@@ -3428,9 +3428,6 @@ impl Generator for RangeTerrain {
     }
 }
 
-/// A unit's box and the body sizes it was measured on (ADR-661).
-type MeasuredBox = (Vec<u16>, ([i32; 3], [i32; 3]));
-
 /// The sizes of a unit's body and segments: what its box and the cells
 /// a wave cell owns of it depend on besides the frozen poses.
 fn body_sizes(u: &RangeUnit) -> Vec<u16> {
@@ -3439,18 +3436,21 @@ fn body_sizes(u: &RangeUnit) -> Vec<u16> {
     for seg in &b.segments {
         key.extend([seg.body.vol.nx, seg.body.vol.ny, seg.body.vol.nz]);
     }
-    key.into_iter().map(u16::from).collect()
+    let mut out: Vec<u16> = key.into_iter().map(u16::from).collect();
+    out.push(u16::from(u.articulated_siege()));
+    out
 }
 
 /// `u` has the body sizes `sizes`, as [`body_sizes`] lists them.
 fn same_sizes(u: &RangeUnit, sizes: &[u16]) -> bool {
     let b = &u.body;
-    sizes.len() == 4 + 3 * b.segments.len()
+    sizes.len() == 5 + 3 * b.segments.len()
         && sizes[..4] == [b.vol.nx, b.vol.ny, b.vol.nz, b.turret_y].map(u16::from)
         && b.segments.iter().enumerate().all(|(i, seg)| {
             sizes[4 + 3 * i..7 + 3 * i]
                 == [seg.body.vol.nx, seg.body.vol.ny, seg.body.vol.nz].map(u16::from)
         })
+        && sizes.last().copied() == Some(u16::from(u.articulated_siege()))
 }
 
 #[path = "range_contact_mask.rs"]
@@ -3491,7 +3491,8 @@ pub struct Explosion {
     /// was measured on (plan 240, F3). The poses never change during the
     /// burst; a box is measured again only if the sizes did. Derived, not
     /// saved: a loaded burst measures on its first step.
-    boxes: Vec<MeasuredBox>,
+    boxes: Vec<Vec<u16>>,
+    box_bounds: Vec<([i32; 3], [i32; 3])>,
     pending: std::collections::VecDeque<phys::blast::Hit>,
     /// Cells of the grid whose resistance is captured (ADR-311). The
     /// capture runs under a ceiling per tick and the wave waits for all
@@ -3547,28 +3548,25 @@ impl Explosion {
     }
     /// Each unit's box at the burst's frozen poses: as
     /// `bounds_aimed` measures it, measured once per body size.
-    fn unit_boxes(&mut self, units: &[RangeUnit]) -> Vec<([i32; 3], [i32; 3])> {
-        let mut memo = std::mem::take(&mut self.boxes);
-        memo.resize_with(units.len(), Default::default);
-        let out = units
-            .iter()
-            .enumerate()
-            .map(|(i, u)| {
-                let (known, bounds) = &mut memo[i];
-                if known.is_empty() || !same_sizes(u,known) {
-                    *bounds = u.bounds_aimed(
-                        Some(&self.poses[i]),
-                        &self.seg_poses[i],
-                        self.turret_deltas[i],
-                        self.turret_pitches[i],
-                    );
-                    *known = body_sizes(u);
-                }
-                *bounds
-            })
-            .collect::<Vec<_>>();
-        self.boxes = memo;
-        out
+    fn unit_boxes(&mut self, units: &[RangeUnit]) -> &[([i32; 3], [i32; 3])] {
+        if self.boxes.len() < units.len() {
+            self.boxes.resize_with(units.len(), Vec::new);
+        }
+        if self.box_bounds.len() < units.len() {
+            self.box_bounds.resize(units.len(), ([0; 3], [0; 3]));
+        }
+        for (i, u) in units.iter().enumerate() {
+            if self.boxes[i].is_empty() || !same_sizes(u, &self.boxes[i]) {
+                self.box_bounds[i] = u.bounds_aimed(
+                    Some(&self.poses[i]),
+                    &self.seg_poses[i],
+                    self.turret_deltas[i],
+                    self.turret_pitches[i],
+                );
+                self.boxes[i] = body_sizes(u);
+            }
+        }
+        &self.box_bounds[..units.len()]
     }
     /// Capture material resistance once. Results do not depend on how many
     /// edits the world has drained when a later piece of the wave is visited.
@@ -3623,6 +3621,7 @@ impl Explosion {
             turret_pitches: units.iter().map(|u| u.turret_pitch).collect(),
             seg_poses: units.iter().map(|u| u.seg_frames.clone()).collect(),
             boxes: Default::default(),
+            box_bounds: Default::default(),
             origin,
             cell,
             offsets: subcell_offsets(cell),
@@ -3833,8 +3832,8 @@ impl Explosion {
             // index below; a cell not read is read when visited.
             let visits = self.pending.len().min(budget);
             let roster = &units[..self.roster(units.len())];
-            let boxes = self.unit_boxes(roster);
-            let near_boxes = self.near_boxes(&boxes);
+            let _ = self.unit_boxes(roster);
+            let near_boxes = self.near_boxes(&self.box_bounds[..roster.len()]);
             let order: Vec<phys::blast::Hit> =
                 if self.contact_resumes.is_empty() || near_boxes.is_empty() {
                     self.pending.range(..visits).copied().collect()
@@ -4217,14 +4216,15 @@ impl Explosion {
         if units.is_empty() || self.solid.is_empty() {
             return;
         }
-        let boxes = self.unit_boxes(units);
         let (domain_lo, domain_hi) = self.domain();
+        let boxes = self.unit_boxes(units);
         let near: Vec<usize> = (0..units.len())
             .filter(|&i| {
                 let (lo, hi) = boxes[i];
                 (0..3).all(|a| domain_lo[a] <= hi[a] && domain_hi[a] > lo[a])
             })
             .collect();
+        let boxes = &self.box_bounds[..units.len()];
         if near.is_empty() {
             return;
         }
@@ -4465,10 +4465,11 @@ impl Explosion {
         let hits = self.wave.advance_contacts(room);
         observe("physics_wave_heap_end");
         observe("physics_wave_filter_begin");
-        let boxes = self.unit_boxes(units);
         let (domain_lo, domain_hi) = self.domain();
+        let boxes = self.unit_boxes(units);
         let near: Vec<([i32; 3], [i32; 3])> = boxes
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|(lo, hi)| (0..3).all(|a| domain_lo[a] <= hi[a] && domain_hi[a] > lo[a]))
             .collect();
         let near_bounds = near.iter().copied().reduce(|(alo, ahi), (blo, bhi)| {
@@ -4663,9 +4664,9 @@ impl Explosion {
                 })
             })
             .collect();
-        let boxes = self.unit_boxes(units);
+        let _ = self.unit_boxes(units);
         if FAIR && !self.contact_resumes.is_empty() {
-            self.prefer_body_contacts(&boxes, units.len());
+            self.prefer_body_contacts(units.len());
         }
         // For each coarse wave cell, skip actors whose complete frozen box
         // cannot intersect it. Keep the canonical contact cursor and actor
@@ -4675,7 +4676,7 @@ impl Explosion {
         let (domain_lo, domain_hi) = self.domain();
         let near: Vec<usize> = (0..units.len())
             .filter(|&i| {
-                let (lo, hi) = boxes[i];
+                let (lo, hi) = self.box_bounds[i];
                 (0..3).all(|a| domain_lo[a] <= hi[a] && domain_hi[a] > lo[a])
             })
             .collect();
@@ -4703,7 +4704,7 @@ impl Explosion {
                 here.clear();
                 if self.point_contacts || self.contact_cursor < ground {
                     here.extend(near.iter().copied().filter(|&i| {
-                        let (lo, hi) = boxes[i];
+                        let (lo, hi) = self.box_bounds[i];
                         (0..3).all(|a| p[a] <= hi[a] && p[a] + self.cell > lo[a])
                     }));
                 }
@@ -4732,7 +4733,7 @@ impl Explosion {
                             self.contact_cursor += 1;
                             continue;
                         }
-                        let (lo, hi) = boxes[actor];
+                        let (lo, hi) = self.box_bounds[actor];
                         if self.point_contacts && (0..3).any(|a| q[a] < lo[a] || q[a] > hi[a]) {
                             self.contact_cursor += 1;
                             continue;
@@ -5225,11 +5226,11 @@ impl Explosion {
     /// During pool contention, reached unit contacts precede crater retries.
     /// Stable partition preserves pressure order within both classes; a hit
     /// stops having priority as soon as its unit actors have been visited.
-    fn prefer_body_contacts(&mut self, boxes: &[([i32; 3], [i32; 3])], count: usize) {
+    fn prefer_body_contacts(&mut self, count: usize) {
         let Some(front) = self.pending.front() else {
             return;
         };
-        let boxes = self.near_boxes(boxes);
+        let boxes = self.near_boxes(&self.box_bounds[..count]);
         self.contact_resumes
             .insert(front.cell, (self.contact_cursor, self.body_cursor));
         let (mut body, mut ground) = (
@@ -13192,6 +13193,7 @@ impl Explosion {
             poses,
             seg_poses,
             boxes: Default::default(),
+            box_bounds: Default::default(),
             pending,
             contact_cursor,
             body_cursor: 0,

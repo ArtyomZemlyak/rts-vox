@@ -24,6 +24,7 @@ impl BlastRange {
         &mut self,
         b: &mut Battle,
         mut r: Round,
+        boxes: &[([i32; 3], [i32; 3])],
         budget: &mut usize,
     ) -> Option<Round> {
         let tuning = &b.tuning.razlom_wave;
@@ -63,12 +64,10 @@ impl BlastRange {
             start.y.to_int_trunc() + height,
             corners.iter().map(|p| p.z.to_int_trunc()).max().unwrap() + 1,
         ];
-        let near: Vec<_> = self
-            .units
+        let near: Vec<_> = boxes
             .iter()
             .enumerate()
-            .filter_map(|(id, u)| {
-                let (lo, hi) = u.bounds();
+            .filter_map(|(id, &(lo, hi))| {
                 (id != r.owner && (0..3).all(|a| min[a] < hi[a] && lo[a] <= max[a])).then_some(id)
             })
             .collect();

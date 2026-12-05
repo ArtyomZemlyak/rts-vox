@@ -401,64 +401,38 @@ impl CellDivisor {
     }
 }
 
-/// Append the cells of one layer of one part, each under the wave cell
-/// owning it, if that cell's conservative box reaches it (as `cells`
-/// requires) and `reaches` admits the cell.
 #[allow(clippy::too_many_arguments)]
-fn bucket(
+fn bucket_z_slice(
     body: &UnitBody,
     frame: &Frame,
     layers: [usize; 2],
     layer: usize,
     grid: Grid,
-    reaches: impl Fn([i32; 3]) -> bool,
+    min: [i32; 3],
+    max: [i32; 3],
+    tx: &[V3],
+    ty: &[V3],
+    z_start: i32,
+    tz_slice: &[V3],
+    reaches: &(impl Fn([i32; 3]) -> bool + Sync),
     out: &mut Vec<u64>,
 ) {
-    let (dom_lo, dom_hi) = candidate_box(
-        body,
-        frame,
-        layers,
-        grid.origin,
-        (grid.n as i32).saturating_mul(grid.edge),
-    );
-    let min = [
-        dom_lo[0].saturating_sub(1).max(0),
-        dom_lo[1].saturating_sub(1).max(layers[0] as i32),
-        dom_lo[2].saturating_sub(1).max(0),
-    ];
-    let max = [
-        dom_hi[0].saturating_add(1).min(body.vol.nx as i32),
-        dom_hi[1].saturating_add(1).min(layers[1] as i32),
-        dom_hi[2].saturating_add(1).min(body.vol.nz as i32),
-    ];
-    if (0..3).any(|a| min[a] >= max[a]) {
-        return;
-    }
-    let term = |a: usize| axis_terms(frame, a, min[a], max[a]);
-    let (tx, ty, tz) = (term(0), term(1), term(2));
     let divisor = CellDivisor::new(grid.edge);
     let span = i64::from(grid.edge) << 32;
-    // Signed arithmetic shift is Euclidean division by a positive power
-    // of two, including negative positions and exact cell boundaries.
     let shift = (grid.edge > 0 && (grid.edge as u32).is_power_of_two())
         .then(|| 32 + grid.edge.trailing_zeros());
     let origin = grid.origin.map(|v| i64::from(v) << 32);
-    // Keep both the immediate run's cell and a small direct-mapped table of
-    // wave-cell candidate boxes so sweeping X across successive Y/Z rows does
-    // not recompute candidate_box at every cell boundary.
     let mut last: Option<(u32, OwnerBox)> = None;
     let mut last_low = [0i64; 3];
     let mut table = [(u32::MAX, [0i32; 3], [0i32; 3], false); 64];
-    for (z, dz) in (min[2]..max[2]).zip(&tz) {
+    for (offset, dz) in tz_slice.iter().enumerate() {
+        let z = z_start + offset as i32;
         let plane = frame.base.add(*dz);
-        for (y, dy) in (min[1]..max[1]).zip(&ty) {
+        for (y, dy) in (min[1]..max[1]).zip(ty) {
             let row = plane.add(*dy);
-            for (x, dx) in (min[0]..max[0]).zip(&tx) {
+            for (x, dx) in (min[0]..max[0]).zip(tx) {
                 let w = row.add(*dx);
                 let w = [w.x.raw(), w.y.raw(), w.z.raw()];
-                // A run of neighbouring hull voxels often shares its owning
-                // wave cell. Check the exact half-open fixed-point box before
-                // repeating division; binary edges keep the cheaper old shifts.
                 let (cell_idx, (_, lo, hi, admitted)) = if shift.is_none()
                     && last.is_some()
                     && (0..3).all(|a| (w[a].wrapping_sub(last_low[a]) as u64) < span as u64)
@@ -511,6 +485,94 @@ fn bucket(
                 }
             }
         }
+    }
+}
+
+/// Append the cells of one layer of one part, each under the wave cell
+/// owning it, if that cell's conservative box reaches it (as `cells`
+/// requires) and `reaches` admits the cell.
+#[allow(clippy::too_many_arguments)]
+fn bucket(
+    body: &UnitBody,
+    frame: &Frame,
+    layers: [usize; 2],
+    layer: usize,
+    grid: Grid,
+    reaches: impl Fn([i32; 3]) -> bool + Sync,
+    out: &mut Vec<u64>,
+) {
+    let (dom_lo, dom_hi) = candidate_box(
+        body,
+        frame,
+        layers,
+        grid.origin,
+        (grid.n as i32).saturating_mul(grid.edge),
+    );
+    let min = [
+        dom_lo[0].saturating_sub(1).max(0),
+        dom_lo[1].saturating_sub(1).max(layers[0] as i32),
+        dom_lo[2].saturating_sub(1).max(0),
+    ];
+    let max = [
+        dom_hi[0].saturating_add(1).min(body.vol.nx as i32),
+        dom_hi[1].saturating_add(1).min(layers[1] as i32),
+        dom_hi[2].saturating_add(1).min(body.vol.nz as i32),
+    ];
+    if (0..3).any(|a| min[a] >= max[a]) {
+        return;
+    }
+    let term = |a: usize| axis_terms(frame, a, min[a], max[a]);
+    let (tx, ty, tz) = (term(0), term(1), term(2));
+    let volume = (max[0] - min[0]) as usize
+        * (max[1] - min[1]) as usize
+        * (max[2] - min[2]) as usize;
+    let threads = rayon::current_num_threads();
+    if threads > 1 && tz.len() >= 16 && volume >= 16_384 {
+        use rayon::prelude::*;
+        let slab_z = tz.len().div_ceil(threads.min(8)).max(4);
+        let shards: Vec<Vec<u64>> = tz
+            .par_chunks(slab_z)
+            .enumerate()
+            .map(|(chunk_idx, tz_slice)| {
+                let mut local_out = Vec::new();
+                bucket_z_slice(
+                    body,
+                    frame,
+                    layers,
+                    layer,
+                    grid,
+                    min,
+                    max,
+                    &tx,
+                    &ty,
+                    min[2] + (chunk_idx * slab_z) as i32,
+                    tz_slice,
+                    &reaches,
+                    &mut local_out,
+                );
+                local_out
+            })
+            .collect();
+        let added: usize = shards.iter().map(Vec::len).sum();
+        let mut iter = shards.into_iter();
+        if out.is_empty() {
+            if let Some(mut first) = iter.next() {
+                first.reserve(added.saturating_sub(first.len()));
+                for shard in iter {
+                    first.extend_from_slice(&shard);
+                }
+                *out = first;
+            }
+        } else {
+            out.reserve(added);
+            for shard in iter {
+                out.extend_from_slice(&shard);
+            }
+        }
+    } else {
+        bucket_z_slice(
+            body, frame, layers, layer, grid, min, max, &tx, &ty, min[2], &tz, &reaches, out,
+        );
     }
 }
 
@@ -716,6 +778,72 @@ mod tests {
             }
         }
         assert_eq!(BodyMap{sizes:vec![],entries:vec![]}.range(u32::MAX),(0,0));
+    }
+
+    #[test]
+    fn parallel_z_slab_body_map_matches_single_worker_bit_for_bit() {
+        use crate::blast::{HitFrames, RangeUnit};
+        use modding::range::RangeUnitKind;
+
+        let mut u = RangeUnit::of_kind(RangeUnitKind::Spider, [320, 28, 320]);
+        u.turret_delta = 5120;
+        u.turret_pitch = 1024;
+        u.update_pose(6789);
+        let frames = HitFrames::new(&u, u.pose, &u.seg_frames, u.turret_delta, u.turret_pitch);
+        for edge in [6, 8] {
+            // Offset origin so the domain clips a nonzero starting Z inside the Spider root/turret.
+            let grid = Grid {
+                origin: [300, 0, 316],
+                edge,
+                n: 25,
+            };
+            let pool1 = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+            let split = usize::from(u.body.turret_y);
+            let end = usize::from(u.body.vol.ny);
+            let mut serial_raw = Vec::new();
+            pool1.install(|| {
+                super::bucket(&u.body, &u.pose, [0, split], 0, grid, |_| true, &mut serial_raw);
+                super::bucket(
+                    &u.body,
+                    &frames.turret,
+                    [split, end],
+                    1,
+                    grid,
+                    |_| true,
+                    &mut serial_raw,
+                );
+            });
+            let serial_map = pool1
+                .install(|| frames.body_map(&u, &u.pose, &u.seg_frames, grid, vec![1]))
+                .unwrap();
+            assert!(!serial_raw.is_empty());
+            assert!(!serial_map.entries.is_empty());
+
+            for threads in [2, 3, 4, 8] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                let mut par_raw = Vec::new();
+                pool.install(|| {
+                    super::bucket(&u.body, &u.pose, [0, split], 0, grid, |_| true, &mut par_raw);
+                    super::bucket(
+                        &u.body,
+                        &frames.turret,
+                        [split, end],
+                        1,
+                        grid,
+                        |_| true,
+                        &mut par_raw,
+                    );
+                });
+                assert_eq!(par_raw, serial_raw, "raw slab order mismatch for edge={edge} threads={threads}");
+                let par_map = pool
+                    .install(|| frames.body_map(&u, &u.pose, &u.seg_frames, grid, vec![1]))
+                    .unwrap();
+                assert_eq!(par_map.entries, serial_map.entries, "BodyMap mismatch for edge={edge} threads={threads}");
+            }
+        }
     }
 
 }

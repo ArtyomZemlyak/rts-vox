@@ -187,6 +187,10 @@ struct ChunkNodes {
     /// Local components without direct bedrock or conservative face anchors.
     /// A small mask handles the common one- or two-component terrain chunk.
     missing_mask: u64,
+    /// Inline epoch-stamped rootedness tag for component 0 (no heap alloc on 1-comp chunks)
+    /// plus overflow storage for components `1..n`.
+    rooted_tag0: u32,
+    rooted_tag_extra: Vec<u32>,
     /// Сколько компонент в чанке.
     n: usize,
     /// Метки компонент на граничных ячейках грани — **отрезками**,
@@ -217,11 +221,37 @@ impl ChunkNodes {
             links: Vec::new(),
             link_starts: Vec::new(),
             missing_mask: 0,
+            rooted_tag0: 0,
+            rooted_tag_extra: Vec::new(),
             n: 0,
             faces: Default::default(),
             bedrock: Vec::new(),
             edges: Default::default(),
             ground: Default::default(),
+        }
+    }
+    #[inline]
+    fn get_rooted_tag(&self, lab: usize) -> u32 {
+        if lab == 0 {
+            self.rooted_tag0
+        } else {
+            self.rooted_tag_extra[lab - 1]
+        }
+    }
+    #[inline]
+    fn set_rooted_tag(&mut self, lab: usize, tag: u32) {
+        if lab == 0 {
+            self.rooted_tag0 = tag;
+        } else {
+            self.rooted_tag_extra[lab - 1] = tag;
+        }
+    }
+    #[inline]
+    fn reset_rooted_tags(&mut self) {
+        self.rooted_tag0 = 0;
+        self.rooted_tag_extra.clear();
+        if self.n > 1 {
+            self.rooted_tag_extra.resize(self.n - 1, 0);
         }
     }
     fn without_direct_anchor<'a>(&'a self, overflow: &'a [u16]) -> impl Iterator<Item = u16> + 'a {
@@ -249,6 +279,8 @@ pub struct CollapseLayer {
     /// Chunks with components lacking a direct anchor, one bit per chunk.
     /// Word order and low-bit order preserve increasing chunk index.
     anchor_bits: Vec<u64>,
+    /// Chunks with at least one unrooted `ground[f]` face contact, allocated lazily.
+    ground_bits: Vec<u64>,
     anchor_count: usize,
     /// Rare chunks with more than 64 components keep their extra labels here.
     anchor_overflow: BTreeMap<u32, Vec<u16>>,
@@ -300,6 +332,9 @@ pub struct CollapseLayer {
     /// по глобальному номеру узла и очередь.
     rooted: Vec<bool>,
     rooted_walk: Vec<(u32, u16)>,
+    root_visited: Vec<(u32, u16)>,
+    root_epoch: u32,
+    asymmetric_loaded_edges: bool,
     /// Потолок втягивания за тик.
     pub max_promote_per_tick: usize,
     /// Потолок переразметок за тик.
@@ -391,6 +426,7 @@ impl CollapseLayer {
         CollapseLayer {
             comps: Components::new(),
             anchor_bits: vec![0; n.div_ceil(64)],
+            ground_bits: Vec::new(),
             anchor_count: 0,
             anchor_overflow: BTreeMap::new(),
             edge_count: 0,
@@ -429,6 +465,9 @@ impl CollapseLayer {
             frontier: Vec::new(),
             rooted: Vec::new(),
             rooted_walk: Vec::new(),
+            root_visited: Vec::new(),
+            root_epoch: 0,
+            asymmetric_loaded_edges: false,
             max_promote_per_tick: DEFAULT_PROMOTE_PER_TICK,
             max_relabel_per_tick: DEFAULT_RELABEL_PER_TICK,
             use_split_probe: true,
@@ -480,11 +519,17 @@ impl CollapseLayer {
         }
         let mask = u32::MAX >> (32 - width);
         let wx = w.bit_words_per_row() as usize;
-        for z in 0..w.nz.saturating_sub(oz).min(cs) {
-            for y in 0..w.ny.saturating_sub(oy).min(cs) {
-                let row = ((oy + y) as usize * w.nz as usize + (oz + z) as usize) * wx;
-                c.cols[z as usize * CS + y as usize] =
-                    ((w.bits()[row + (ox / 64) as usize] >> (ox % 64)) as u32) & mask;
+        let z_end = w.nz.saturating_sub(oz).min(cs) as usize;
+        let y_end = w.ny.saturating_sub(oy).min(cs) as usize;
+        let word_idx = (ox / 64) as usize;
+        let shift = ox % 64;
+        let bits = w.bits();
+        let wz = w.nz as usize;
+        for y in 0..y_end {
+            let y_base = (oy as usize + y) * wz;
+            for z in 0..z_end {
+                let row = (y_base + (oz as usize + z)) * wx;
+                c.cols[z * CS + y] = ((bits[row + word_idx] >> shift) as u32) & mask;
             }
         }
         c
@@ -767,9 +812,11 @@ impl CollapseLayer {
             self.label_batch(w, &batch, true);
             done += batch.len();
             self.frontier.retain(|&i| self.nodes[i as usize].is_none());
-            self.rebuild_index();
             self.refresh_faces(w);
             frontier_current = false;
+        }
+        if done > 0 {
+            self.rebuild_index();
         }
         if frontier_current {
             // An empty batch ended the loop on this same graph. At the quota
@@ -788,37 +835,202 @@ impl CollapseLayer {
         self.normalize_frontier();
         if cfg!(any(test, debug_assertions)) || self.verify_frontier_reuse {
             let expected = self.frontier.clone();
-            let walks = self.frontier_walks;
-            self.extend_frontier();
-            self.frontier_walks = walks;
+            let full = self.reference_extend_frontier(expected.clone());
             assert_eq!(
-                self.frontier, expected,
-                "reused frontier differs from a full walk"
+                full, expected,
+                "reused frontier differs from a full bedrock flood-fill walk"
             );
         }
     }
 
-    /// Добавить во фронтир неразмеченных соседей тех компонент, до которых
-    /// от коренной породы не доходит путь по размеченным узлам (ADR-460).
-    /// Контакт с неразмеченным держит такую компоненту только оценкой
-    /// сверху, и уточнить её может лишь втягивание соседа. Компонента
-    /// на породе держится, что бы ни лежало за её прочими гранями, и
-    /// соседей не тянет: прежде тянула любая, и граф после первой правки
-    /// заливал весь сплошной грунт карты по потолку втягивания за тик,
-    /// а разбор каждого тика шёл по растущему графу. Фронтир остаётся
-    /// по возрастанию номера чанка, без размеченных.
     fn extend_frontier(&mut self) {
         self.frontier_walks += 1;
-        let total = self.reached.len();
+        if self.asymmetric_loaded_edges {
+            let seed = std::mem::take(&mut self.frontier);
+            self.frontier = self.reference_extend_frontier(seed);
+            return;
+        }
+        let check_oracle = cfg!(test) || self.verify_frontier_reuse;
+        let oracle_seed = if check_oracle {
+            self.frontier.clone()
+        } else {
+            Vec::new()
+        };
+
+        if self.root_epoch > u32::MAX - 8 {
+            for &ci in &self.known {
+                if let Some(nd) = self.nodes[ci as usize].as_mut() {
+                    nd.reset_rooted_tags();
+                }
+            }
+            self.root_epoch = 0;
+        }
+        self.root_epoch += 4;
+        let tag_visiting = self.root_epoch + 1;
+        let tag_unrooted = self.root_epoch + 2;
+        let tag_rooted = self.root_epoch + 3;
+
+        for wi in 0..self.ground_bits.len() {
+            let mut bits = self.ground_bits[wi];
+            while bits != 0 {
+                let i = wi * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let Some(nd_len) = self.nodes[i].as_ref().map(|nd| nd.n) else {
+                    continue;
+                };
+                if nd_len == 0 {
+                    continue;
+                }
+                for f in 0..FACES {
+                    let ground_len = self.nodes[i].as_ref().unwrap().ground[f].len();
+                    if ground_len == 0 {
+                        continue;
+                    }
+                    let mut all_rooted = true;
+                    for gk in 0..ground_len {
+                        let a = self.nodes[i].as_ref().unwrap().ground[f][gk] as usize;
+                        if !self.is_component_rooted(i, a, tag_visiting, tag_unrooted, tag_rooted) {
+                            all_rooted = false;
+                            break;
+                        }
+                    }
+                    if all_rooted {
+                        continue;
+                    }
+                    if let Some(j) = self.neighbour(i, f) {
+                        if self.nodes[j].is_none() {
+                            self.frontier.push(j as u32);
+                        }
+                    }
+                }
+            }
+        }
+        self.normalize_frontier();
+
+        if check_oracle {
+            let expected = self.reference_extend_frontier(oracle_seed);
+            assert_eq!(
+                self.frontier, expected,
+                "local backward extend_frontier diverged from full bedrock flood-fill"
+            );
+        }
+    }
+
+    fn is_component_rooted(
+        &mut self,
+        start_i: usize,
+        start_a: usize,
+        tag_visiting: u32,
+        tag_unrooted: u32,
+        tag_rooted: u32,
+    ) -> bool {
+        {
+            let nd = self.nodes[start_i].as_ref().expect("known");
+            if start_a >= nd.n {
+                return false;
+            }
+            if nd.bedrock[start_a] {
+                return true;
+            }
+            let t = nd.get_rooted_tag(start_a);
+            if t == tag_rooted {
+                return true;
+            }
+            if t == tag_unrooted {
+                return false;
+            }
+            for &CachedLink {
+                chunk: j, lab: b, ..
+            } in nd.links_for(start_a)
+            {
+                if let Some(nd_j) = self.nodes[j as usize].as_ref() {
+                    let bu = b as usize;
+                    if bu < nd_j.n && (nd_j.bedrock[bu] || nd_j.get_rooted_tag(bu) == tag_rooted) {
+                        self.nodes[start_i]
+                            .as_mut()
+                            .unwrap()
+                            .set_rooted_tag(start_a, tag_rooted);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        self.rooted_walk.clear();
+        self.root_visited.clear();
+        self.nodes[start_i]
+            .as_mut()
+            .unwrap()
+            .set_rooted_tag(start_a, tag_visiting);
+        self.rooted_walk.push((start_i as u32, start_a as u16));
+        self.root_visited.push((start_i as u32, start_a as u16));
+        let mut found_bedrock = false;
+
+        'search: while let Some((ci, lab)) = self.rooted_walk.pop() {
+            let (link_start, link_end) = {
+                let nd = self.nodes[ci as usize].as_ref().expect("known");
+                let l = lab as usize;
+                (nd.link_starts[l] as usize, nd.link_starts[l + 1] as usize)
+            };
+            for li in link_start..link_end {
+                let link = self.nodes[ci as usize].as_ref().unwrap().links[li];
+                let j = link.chunk as usize;
+                let b = link.lab as usize;
+                let Some(nd_j) = self.nodes[j].as_mut() else {
+                    continue;
+                };
+                if b >= nd_j.n {
+                    continue;
+                }
+                if nd_j.bedrock[b] || nd_j.get_rooted_tag(b) == tag_rooted {
+                    found_bedrock = true;
+                    break 'search;
+                }
+                let tj = nd_j.get_rooted_tag(b);
+                if tj == tag_visiting || tj == tag_unrooted {
+                    continue;
+                }
+                nd_j.set_rooted_tag(b, tag_visiting);
+                self.rooted_walk.push((j as u32, b as u16));
+                self.root_visited.push((j as u32, b as u16));
+            }
+        }
+
+        let final_tag = if found_bedrock {
+            tag_rooted
+        } else {
+            tag_unrooted
+        };
+        for k in 0..self.root_visited.len() {
+            let (vi, vlab) = self.root_visited[k];
+            if let Some(nd) = self.nodes[vi as usize].as_mut() {
+                nd.set_rooted_tag(vlab as usize, final_tag);
+            }
+        }
+        found_bedrock
+    }
+
+    fn reference_extend_frontier(&mut self, mut frontier: Vec<u32>) -> Vec<u32> {
+        let mut local_base = vec![0u32; self.chunks.len()];
+        let mut total = 0usize;
+        for &ci in &self.known {
+            let i = ci as usize;
+            if let Some(nd) = self.nodes[i].as_ref().filter(|nd| nd.n > 0) {
+                local_base[i] = total as u32;
+                total += nd.n;
+            }
+        }
         self.rooted.clear();
         self.rooted.resize(total, false);
         self.rooted_walk.clear();
         for &ci in &self.known {
             let i = ci as usize;
-            let nd = self.nodes[i].as_ref().expect("known");
+            let Some(nd) = self.nodes[i].as_ref().filter(|nd| nd.n > 0) else {
+                continue;
+            };
             for lab in 0..nd.n {
                 if nd.bedrock[lab] {
-                    self.rooted[self.base[i] as usize + lab] = true;
+                    self.rooted[local_base[i] as usize + lab] = true;
                     self.rooted_walk.push((ci, lab as u16));
                 }
             }
@@ -829,10 +1041,13 @@ impl CollapseLayer {
                 chunk: j, lab: b, ..
             } in nd.links_for(lab as usize)
             {
-                if self.nodes[j as usize].is_none() {
+                let Some(nd_j) = self.nodes[j as usize].as_ref().filter(|nd| nd.n > 0) else {
+                    continue;
+                };
+                if (b as usize) >= nd_j.n {
                     continue;
                 }
-                let id = (self.base[j as usize] + u32::from(b)) as usize;
+                let id = (local_base[j as usize] + u32::from(b)) as usize;
                 if !self.rooted[id] {
                     self.rooted[id] = true;
                     self.rooted_walk.push((j, b));
@@ -841,8 +1056,10 @@ impl CollapseLayer {
         }
         for &ci in &self.known {
             let i = ci as usize;
-            let nd = self.nodes[i].as_ref().expect("known");
-            let base = self.base[i] as usize;
+            let Some(nd) = self.nodes[i].as_ref().filter(|nd| nd.n > 0) else {
+                continue;
+            };
+            let base = local_base[i] as usize;
             for f in 0..FACES {
                 if nd.ground[f]
                     .iter()
@@ -852,12 +1069,15 @@ impl CollapseLayer {
                 }
                 if let Some(j) = self.neighbour(i, f) {
                     if self.nodes[j].is_none() {
-                        self.frontier.push(j as u32);
+                        frontier.push(j as u32);
                     }
                 }
             }
         }
-        self.normalize_frontier();
+        frontier.sort_unstable();
+        frontier.dedup();
+        frontier.retain(|&i| self.nodes[i as usize].is_none());
+        frontier
     }
 
     fn normalize_frontier(&mut self) {
@@ -944,6 +1164,14 @@ impl CollapseLayer {
     /// Install a chunk's labelling, in chunk order: whether its faces
     /// changed.
     fn apply_labels(&mut self, i: usize, labels: ChunkLabels) -> bool {
+        self.apply_labels_with_cache(i, labels, false)
+    }
+    fn apply_labels_with_cache(
+        &mut self,
+        i: usize,
+        labels: ChunkLabels,
+        defer_cache_on_change: bool,
+    ) -> bool {
         self.relabelled += 1;
         let ChunkLabels { n, faces, bedrock } = labels;
         let mut nd = self.nodes[i]
@@ -962,7 +1190,9 @@ impl CollapseLayer {
             }
         }
         self.nodes[i] = Some(nd);
-        self.cache_nodes(i);
+        if !(defer_cache_on_change && changed) {
+            self.cache_nodes(i);
+        }
         changed
     }
     /// Label the chunks `batch` (built from `w` first when `build`), in
@@ -997,7 +1227,7 @@ impl CollapseLayer {
                 self.chunks[i] = Some(c);
                 self.built += 1;
             }
-            if self.apply_labels(i, labels) || build {
+            if self.apply_labels_with_cache(i, labels, true) || build {
                 self.mark_faces(i);
             }
         }
@@ -1064,20 +1294,33 @@ impl CollapseLayer {
     /// Пересчитать помеченные грани: рёбра и заземления.
     fn refresh_faces(&mut self, w: &World) {
         // Порядок обхода не влияет на результат — каждая грань считается
-        // независимо, — но сортировка убирает повторы и делает работу
-        // предсказуемой.
+        // независимо, — но сортировка убирает повторы и позволяет пересобрать
+        // кэш рёбер ровно один раз на затронутый чанк вместо шести.
         self.face_todo.sort_unstable();
         self.face_todo.dedup();
         let todo = std::mem::take(&mut self.face_todo);
         self.faces += todo.len();
+        let mut last_ci: Option<usize> = None;
         for &(ci, f) in &todo {
-            self.refresh_face(w, ci as usize, f as usize);
+            let ci = ci as usize;
+            if let Some(prev) = last_ci.filter(|&prev| prev != ci) {
+                if self.nodes[prev].is_some() {
+                    self.cache_nodes(prev);
+                }
+            }
+            self.refresh_face_only(w, ci, f as usize);
+            last_ci = Some(ci);
+        }
+        if let Some(prev) = last_ci {
+            if self.nodes[prev].is_some() {
+                self.cache_nodes(prev);
+            }
         }
         self.face_todo = todo;
         self.face_todo.clear();
     }
 
-    fn refresh_face(&mut self, w: &World, i: usize, f: usize) {
+    fn refresh_face_only(&mut self, w: &World, i: usize, f: usize) {
         if self.nodes[i].is_none() {
             return;
         }
@@ -1150,7 +1393,6 @@ impl CollapseLayer {
             }
         }
         self.nodes[i] = Some(nd);
-        self.cache_nodes(i);
     }
 
     /// Мировые координаты граничной ячейки грани.
@@ -1234,6 +1476,22 @@ impl CollapseLayer {
             self.anchor_overflow.remove(&(i as u32));
         } else {
             self.anchor_overflow.insert(i as u32, overflow);
+        }
+        nd.reset_rooted_tags();
+        let needs_frontier_check = nd.n > 0
+            && nd
+                .ground
+                .iter()
+                .any(|g| g.iter().any(|&a| (a as usize) < nd.n && !nd.bedrock[a as usize]));
+        let g_word_idx = i / 64;
+        let g_bit = 1u64 << (i % 64);
+        if needs_frontier_check {
+            if self.ground_bits.len() <= g_word_idx {
+                self.ground_bits.resize(self.anchor_bits.len(), 0);
+            }
+            self.ground_bits[g_word_idx] |= g_bit;
+        } else if let Some(gw) = self.ground_bits.get_mut(g_word_idx) {
+            *gw &= !g_bit;
         }
         let bit = 1u64 << (i % 64);
         let word = &mut self.anchor_bits[i / 64];
@@ -1668,6 +1926,9 @@ impl CollapseLayer {
             self.edge_count -= nd.cached_edges;
         }
         let bit = 1u64 << (i % 64);
+        if let Some(gw) = self.ground_bits.get_mut(i / 64) {
+            *gw &= !bit;
+        }
         let word = &mut self.anchor_bits[i / 64];
         if *word & bit != 0 {
             *word &= !bit;
@@ -1684,6 +1945,8 @@ impl CollapseLayer {
     /// и обязана быть видна.
     pub fn graph_bytes(&self) -> usize {
         let mut n = self.anchor_bits.capacity() * std::mem::size_of::<u64>()
+            + self.ground_bits.capacity() * std::mem::size_of::<u64>()
+            + self.root_visited.capacity() * std::mem::size_of::<(u32, u16)>()
             + self.anchor_candidates.capacity() * std::mem::size_of::<AnchorCandidate>();
         for nd in self.nodes.iter().flatten() {
             n += nd.faces.iter().map(|v| v.len() * 6).sum::<usize>() + nd.bedrock.len();
@@ -1691,6 +1954,7 @@ impl CollapseLayer {
             n += nd.ground.iter().map(|g| g.len() * 2).sum::<usize>();
             n += nd.links.capacity() * std::mem::size_of::<CachedLink>();
             n += nd.link_starts.capacity() * std::mem::size_of::<u32>();
+            n += nd.rooted_tag_extra.capacity() * std::mem::size_of::<u32>();
         }
         n += self
             .anchor_overflow
@@ -1845,10 +2109,38 @@ impl CollapseLayer {
             return Err("collapse_graph_references");
         }
         self.anchor_bits.fill(0);
+        self.ground_bits.fill(0);
         self.anchor_count = 0;
         self.anchor_overflow.clear();
         self.edge_count = 0;
+        self.asymmetric_loaded_edges = false;
         for i in 0..self.nodes.len() {
+            if let Some(nd) = self.nodes[i].as_ref() {
+                for f in 0..FACES {
+                    if !nd.edges[f].is_empty() {
+                        let opp = opposite(f);
+                        let symmetric = self.neighbour(i, f).is_some_and(|j| {
+                            self.nodes[j].as_ref().is_some_and(|other| {
+                                let opp_edges = &other.edges[opp];
+                                if opp_edges.windows(2).all(|w| w[0] <= w[1]) {
+                                    nd.edges[f]
+                                        .iter()
+                                        .all(|&(a, b)| opp_edges.binary_search(&(b, a)).is_ok())
+                                } else {
+                                    let mut sorted = opp_edges.clone();
+                                    sorted.sort_unstable();
+                                    nd.edges[f]
+                                        .iter()
+                                        .all(|&(a, b)| sorted.binary_search(&(b, a)).is_ok())
+                                }
+                            })
+                        });
+                        if !symmetric {
+                            self.asymmetric_loaded_edges = true;
+                        }
+                    }
+                }
+            }
             if let Some(nd) = self.nodes[i].as_mut() {
                 nd.cached_edges = 0;
                 self.cache_nodes(i);

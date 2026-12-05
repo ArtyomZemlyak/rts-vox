@@ -1303,14 +1303,69 @@ fn armour_cover_along_ray_bounded(
 }
 
 #[derive(Clone, Copy)]
-struct AimCellEntry {
-    unverified: bool,
+struct LocalCoreCell {
     neg_density: i32,
     d_live: i32,
     d_orig: i32,
     lin: usize,
     p: [u16; 3],
+}
+
+#[derive(Clone, Copy)]
+struct AimCellEntry {
+    unverified: bool,
+    local_idx: u32,
     q: [i32; 3],
+}
+
+fn core_topology_hash(u: &RangeUnit) -> u64 {
+    let origin = [u.body.core.0, u.body.core.1, u.body.core.2].map(usize::from);
+    let size = usize::from(u.body.core_size);
+    let dims = [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz].map(usize::from);
+    let mut h = 0x9e37_79b9_7f4a_7c15u64;
+    let mut mix = |v: u64| {
+        h = (h ^ v).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    };
+    let mut any_in_seed = false;
+    let lo = origin.map(|v| v.saturating_sub(1));
+    let hi = [0, 1, 2].map(|a| (origin[a] + size + 1).min(dims[a]));
+    for z in lo[2]..hi[2] {
+        for y in lo[1]..hi[1] {
+            for x in lo[0]..hi[0] {
+                let occ = u.body.vol.get(x, y, z);
+                if occ
+                    && (0..3).all(|a| [x, y, z][a] >= origin[a] && [x, y, z][a] < origin[a] + size)
+                {
+                    any_in_seed = true;
+                }
+                let is_core = occ && u.body.part_at(x, y, z) == voxel::Part::Core;
+                mix((u64::from(occ) << 1) | u64::from(is_core));
+            }
+        }
+    }
+    if !any_in_seed {
+        for &w in &u.body.vol.cols {
+            mix(w);
+        }
+        let words = usize::from(u.body.vol.words);
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                let col = u.body.vol.col(y, z);
+                for (w_i, &word_val) in col.iter().take(words).enumerate() {
+                    let mut word = word_val;
+                    while word != 0 {
+                        let bit = word.trailing_zeros() as usize;
+                        word &= word - 1;
+                        let x = w_i * 64 + bit;
+                        if x < dims[0] && u.body.part_at(x, y, z) == voxel::Part::Core {
+                            mix(((z * 256 + y) * 256 + x) as u64);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    h ^ (h >> 31)
 }
 
 #[derive(Clone)]
@@ -1320,12 +1375,20 @@ struct CachedTargetAim {
     removed_len: usize,
     seg_removed_len: usize,
     revision: u64,
+    core_hash: u64,
+    body_dims: [u8; 3],
+    core_origin: [u8; 3],
+    core_size: u8,
+    turret_y: u8,
     pose_base: phys::V3,
     pose_x: phys::V3,
     pose_y: phys::V3,
     pose_z: phys::V3,
     turret_delta: i32,
     turret_pitch: i32,
+    pristine_center: Option<[usize; 3]>,
+    local_built: bool,
+    local_cells: Vec<LocalCoreCell>,
     fast_q: Option<[i32; 3]>,
     fallback_q: [i32; 3],
     entries: Vec<AimCellEntry>,
@@ -1333,13 +1396,22 @@ struct CachedTargetAim {
 
 impl CachedTargetAim {
     #[inline]
-    fn matches(&self, u: &RangeUnit) -> bool {
+    fn matches_topology_with_hash(&self, u: &RangeUnit, core_hash: u64) -> bool {
         self.kind == u.kind
             && self.skoba_form == u.skoba_form
             && self.removed_len == u.removed.len()
             && self.seg_removed_len == u.seg_removed.len()
             && self.revision == u.revision
-            && self.pose_base == u.pose.base
+            && self.body_dims == [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz]
+            && self.core_origin == [u.body.core.0, u.body.core.1, u.body.core.2]
+            && self.core_size == u.body.core_size
+            && self.turret_y == u.body.turret_y
+            && self.core_hash == core_hash
+    }
+
+    #[inline]
+    fn matches_pose(&self, u: &RangeUnit) -> bool {
+        self.pose_base == u.pose.base
             && self.pose_x == u.pose.x
             && self.pose_y == u.pose.y
             && self.pose_z == u.pose.z
@@ -1347,38 +1419,15 @@ impl CachedTargetAim {
             && self.turret_pitch == u.turret_pitch
     }
 
-    fn build(u: &RangeUnit) -> Self {
+    fn ensure_local_cells(&mut self, u: &RangeUnit) {
+        if self.local_built {
+            return;
+        }
+        self.local_built = true;
+        self.local_cells.clear();
         let origin = [u.body.core.0, u.body.core.1, u.body.core.2].map(usize::from);
         let size = usize::from(u.body.core_size);
         let dims = [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz].map(usize::from);
-        if u.removed.is_empty()
-            && u.seg_removed.is_empty()
-            && size > 0
-            && (0..3).all(|a| origin[a] + size <= dims[a])
-        {
-            let p = std::array::from_fn(|a| origin[a] + (size - 1) / 2);
-            if u.body.vol.get(p[0], p[1], p[2]) {
-                let (verified, q) = verified_world_pos(u, p);
-                if verified {
-                    return Self {
-                        kind: u.kind,
-                        skoba_form: u.skoba_form,
-                        removed_len: u.removed.len(),
-                        seg_removed_len: u.seg_removed.len(),
-                        revision: u.revision,
-                        pose_base: u.pose.base,
-                        pose_x: u.pose.x,
-                        pose_y: u.pose.y,
-                        pose_z: u.pose.z,
-                        turret_delta: u.turret_delta,
-                        turret_pitch: u.turret_pitch,
-                        fast_q: Some(q),
-                        fallback_q: q,
-                        entries: Vec::new(),
-                    };
-                }
-            }
-        }
         let mut cells = Vec::new();
         for z in origin[2]..(origin[2] + size).min(dims[2]) {
             for y in origin[1]..(origin[1] + size).min(dims[1]) {
@@ -1402,24 +1451,8 @@ impl CachedTargetAim {
                 }
             }
         }
-        let fallback_q = verified_world_pos(u, origin).1;
         if cells.is_empty() {
-            return Self {
-                kind: u.kind,
-                skoba_form: u.skoba_form,
-                removed_len: u.removed.len(),
-                seg_removed_len: u.seg_removed.len(),
-                revision: u.revision,
-                pose_base: u.pose.base,
-                pose_x: u.pose.x,
-                pose_y: u.pose.y,
-                pose_z: u.pose.z,
-                turret_delta: u.turret_delta,
-                turret_pitch: u.turret_pitch,
-                fast_q: None,
-                fallback_q,
-                entries: Vec::new(),
-            };
+            return;
         }
         let mut sum2 = [0i64; 3];
         for p in &cells {
@@ -1429,22 +1462,13 @@ impl CachedTargetAim {
         }
         let count = cells.len() as i64;
         let centroid2 = sum2.map(|s| (s / count) as i32);
-        let turret_y = usize::from(u.body.turret_y);
-        let hull_frame = u.pose;
-        let turret_frame = u.root_frame(turret_y);
         let orig2 = [
             (2 * origin[0] + size - 1) as i32,
             (2 * origin[1] + size - 1) as i32,
             (2 * origin[2] + size - 1) as i32,
         ];
-        let mut entries = Vec::with_capacity(cells.len());
+        self.local_cells.reserve(cells.len());
         for p in cells {
-            let frame = if p[1] >= turret_y {
-                &turret_frame
-            } else {
-                &hull_frame
-            };
-            let (verified, q) = verified_world_pos_with_frame(u, frame, p);
             let density = core_neighbours(&u.body, p, origin, size);
             let d_live = (0..3)
                 .map(|a| (2 * p[a] as i32 - centroid2[a]).pow(2))
@@ -1453,33 +1477,138 @@ impl CachedTargetAim {
                 .map(|a| ((2 * p[a]) as i32 - orig2[a]).pow(2))
                 .sum::<i32>();
             let lin = p[0] + dims[0] * (p[1] + dims[1] * p[2]);
-            entries.push(AimCellEntry {
-                unverified: !verified,
+            self.local_cells.push(LocalCoreCell {
                 neg_density: -(density as i32),
                 d_live,
                 d_orig,
                 lin,
                 p: [p[0] as u16, p[1] as u16, p[2] as u16],
+            });
+        }
+        // `lin` is strictly distinct per local voxel, so this pre-sort is unique.
+        self.local_cells
+            .sort_unstable_by_key(|c| (c.neg_density, c.d_live, c.d_orig, c.lin));
+    }
+
+    fn refresh_pose(&mut self, u: &RangeUnit) {
+        self.pose_base = u.pose.base;
+        self.pose_x = u.pose.x;
+        self.pose_y = u.pose.y;
+        self.pose_z = u.pose.z;
+        self.turret_delta = u.turret_delta;
+        self.turret_pitch = u.turret_pitch;
+        self.entries.clear();
+
+        if let Some(p) = self.pristine_center {
+            let (verified, q) = verified_world_pos(u, p);
+            if verified {
+                self.fast_q = Some(q);
+                self.fallback_q = q;
+                if self.entries.capacity() > 64 {
+                    self.entries = Vec::new();
+                }
+                return;
+            }
+        }
+        self.fast_q = None;
+        self.ensure_local_cells(u);
+        let origin = [u.body.core.0, u.body.core.1, u.body.core.2].map(usize::from);
+        self.fallback_q = verified_world_pos(u, origin).1;
+        if self.local_cells.is_empty() {
+            return;
+        }
+        let turret_y = usize::from(u.body.turret_y);
+        let hull_frame = u.pose;
+        let turret_frame = u.root_frame(turret_y);
+        self.entries.reserve(self.local_cells.len());
+        let mut any_unverified = false;
+        for (local_idx, lc) in self.local_cells.iter().enumerate() {
+            let p = lc.p.map(usize::from);
+            let frame = if p[1] >= turret_y {
+                &turret_frame
+            } else {
+                &hull_frame
+            };
+            let (verified, q) = verified_world_pos_with_frame(u, frame, p);
+            let unverified = !verified;
+            any_unverified |= unverified;
+            self.entries.push(AimCellEntry {
+                unverified,
+                local_idx: local_idx as u32,
                 q,
             });
         }
-        entries.sort_unstable_by_key(|e| (e.unverified, e.neg_density, e.d_live, e.d_orig, e.lin));
-        Self {
+        if any_unverified {
+            self.entries
+                .sort_unstable_by_key(|e| (e.unverified, e.local_idx));
+        }
+    }
+
+    fn build(u: &RangeUnit) -> Self {
+        Self::build_with_hash(u, core_topology_hash(u))
+    }
+
+    fn build_with_hash(u: &RangeUnit, core_hash: u64) -> Self {
+        let origin = [u.body.core.0, u.body.core.1, u.body.core.2].map(usize::from);
+        let size = usize::from(u.body.core_size);
+        let dims = [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz].map(usize::from);
+        let pristine_center = if u.removed.is_empty()
+            && u.seg_removed.is_empty()
+            && size > 0
+            && (0..3).all(|a| origin[a] + size <= dims[a])
+        {
+            let p = std::array::from_fn(|a| origin[a] + (size - 1) / 2);
+            u.body.vol.get(p[0], p[1], p[2]).then_some(p)
+        } else {
+            None
+        };
+        let mut entry = Self {
             kind: u.kind,
             skoba_form: u.skoba_form,
             removed_len: u.removed.len(),
             seg_removed_len: u.seg_removed.len(),
             revision: u.revision,
+            core_hash,
+            body_dims: [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz],
+            core_origin: [u.body.core.0, u.body.core.1, u.body.core.2],
+            core_size: u.body.core_size,
+            turret_y: u.body.turret_y,
             pose_base: u.pose.base,
             pose_x: u.pose.x,
             pose_y: u.pose.y,
             pose_z: u.pose.z,
             turret_delta: u.turret_delta,
             turret_pitch: u.turret_pitch,
+            pristine_center,
+            local_built: false,
+            local_cells: Vec::new(),
             fast_q: None,
-            fallback_q,
-            entries,
+            fallback_q: [0; 3],
+            entries: Vec::new(),
+        };
+        if pristine_center.is_none() {
+            entry.ensure_local_cells(u);
         }
+        entry.refresh_pose(u);
+        entry
+    }
+
+    #[inline]
+    fn sync_slot(slot: &mut Option<Self>, u: &RangeUnit) {
+        Self::sync_slot_with_hash(slot, u, core_topology_hash(u));
+    }
+
+    #[inline]
+    fn sync_slot_with_hash(slot: &mut Option<Self>, u: &RangeUnit, core_hash: u64) {
+        if let Some(entry) = slot.as_mut() {
+            if entry.matches_topology_with_hash(u, core_hash) {
+                if !entry.matches_pose(u) {
+                    entry.refresh_pose(u);
+                }
+                return;
+            }
+        }
+        *slot = Some(Self::build_with_hash(u, core_hash));
     }
 
     fn eval(&self, u: &RangeUnit, from: Option<[Fx; 3]>) -> [i32; 3] {
@@ -1497,9 +1626,9 @@ impl CachedTargetAim {
         let turret_frame = u.root_frame(turret_y);
         let mut local_cache = [(0i64, false, [Fx::ZERO; 3]); 16];
         let mut local_len = 0usize;
-        let mut best: Option<((bool, i32, i32, i32, i32, usize), [i32; 3])> = None;
+        let mut best: Option<((bool, i32, u32), [i32; 3])> = None;
         for e in &self.entries {
-            let cutoff = if let Some(((best_unv, best_band, _, _, _, _), _)) = best {
+            let cutoff = if let Some(((best_unv, best_band, _), _)) = best {
                 if e.unverified > best_unv {
                     break;
                 }
@@ -1510,7 +1639,7 @@ impl CachedTargetAim {
             } else {
                 i32::MAX
             };
-            let p = e.p.map(usize::from);
+            let p = self.local_cells[e.local_idx as usize].p.map(usize::from);
             let is_turret = p[1] >= turret_y;
             let arrival_y = eye[1].max(Fx::from_int(e.q[1]));
             let s_local = if let Some(&(_, _, cached)) = local_cache[..local_len]
@@ -1532,7 +1661,7 @@ impl CachedTargetAim {
                 loc
             };
             let cover_band = armour_cover_along_ray_bounded(&u.body, p, s_local, cutoff) / 2;
-            let key = (e.unverified, cover_band, e.neg_density, e.d_live, e.d_orig, e.lin);
+            let key = (e.unverified, cover_band, e.local_idx);
             if best.is_none_or(|(old, _)| key < old) {
                 best = Some((key, e.q));
             }
@@ -1548,12 +1677,7 @@ fn aim_point_cached(
     from: Option<[Fx; 3]>,
 ) -> [i32; 3] {
     let u = &units[target_id];
-    let needs_build = cache[target_id]
-        .as_ref()
-        .is_none_or(|entry| !entry.matches(u));
-    if needs_build {
-        cache[target_id] = Some(CachedTargetAim::build(u));
-    }
+    CachedTargetAim::sync_slot(&mut cache[target_id], u);
     cache[target_id].as_ref().unwrap().eval(u, from)
 }
 
@@ -3344,6 +3468,10 @@ impl BlastRange {
                     let pool = self.navigation_pool.as_ref().unwrap();
                     {
                         let aims = &mut b.cached_target_aims[..unit_len];
+                        let core_hashes: Vec<u64> = units[..unit_len]
+                            .iter()
+                            .map(|u| if u.status.alive { core_topology_hash(u) } else { 0 })
+                            .collect();
                         let stale_heavy_targets = aims
                             .iter()
                             .enumerate()
@@ -3351,27 +3479,33 @@ impl BlastRange {
                                 let u = &units[tid];
                                 u.status.alive
                                     && (!u.removed.is_empty() || !u.seg_removed.is_empty())
-                                    && slot.as_ref().is_none_or(|entry| !entry.matches(u))
+                                    && slot.as_ref().is_none_or(|entry| {
+                                        !entry.matches_topology_with_hash(u, core_hashes[tid])
+                                    })
                             })
                             .count();
                         if stale_heavy_targets >= 2 {
                             pool.install(|| {
                                 aims.par_iter_mut().enumerate().for_each(|(tid, slot)| {
                                     let u = &units[tid];
-                                    if u.status.alive
-                                        && slot.as_ref().is_none_or(|entry| !entry.matches(u))
-                                    {
-                                        *slot = Some(CachedTargetAim::build(u));
+                                    if u.status.alive {
+                                        CachedTargetAim::sync_slot_with_hash(
+                                            slot,
+                                            u,
+                                            core_hashes[tid],
+                                        );
                                     }
                                 });
                             });
                         } else {
                             for (tid, slot) in aims.iter_mut().enumerate() {
                                 let u = &units[tid];
-                                if u.status.alive
-                                    && slot.as_ref().is_none_or(|entry| !entry.matches(u))
-                                {
-                                    *slot = Some(CachedTargetAim::build(u));
+                                if u.status.alive {
+                                    CachedTargetAim::sync_slot_with_hash(
+                                        slot,
+                                        u,
+                                        core_hashes[tid],
+                                    );
                                 }
                             }
                         }
@@ -4855,7 +4989,7 @@ impl BlastRange {
         let mut razlom_work = b.tuning.razlom_wave.cells_per_tick;
         for mut r in std::mem::take(&mut b.rounds) {
             if r.weapon == Weapon::Laser && self.units[r.owner].kind == RangeUnitKind::RazlomT3 {
-                if let Some(round) = self.step_razlom_wave(b, r, &mut razlom_work) {
+                if let Some(round) = self.step_razlom_wave(b, r, &boxes, &mut razlom_work) {
                     b.rounds.push(round);
                 }
                 continue;
@@ -5280,3 +5414,68 @@ mod instant_blast_tests;
 #[cfg(test)]
 #[path = "range_attack_tests.rs"]
 mod attack_tests;
+
+#[cfg(test)]
+mod p1_aim_cache_tests {
+    use super::*;
+
+    #[test]
+    fn cached_target_aim_pose_refresh_matches_fresh_build_across_damaged_spider_motions() {
+        let mut u = RangeUnit::of_kind(RangeUnitKind::Spider, [320, 24, 320]);
+        let origin = [u.body.core.0, u.body.core.1, u.body.core.2].map(usize::from);
+        // Chip the core center and record removed cells so the full core-cell table is active.
+        let center: [usize; 3] =
+            std::array::from_fn(|a| origin[a] + usize::from(u.body.core_size.saturating_sub(1)) / 2);
+        u.body.vol.set(center[0], center[1], center[2], false);
+        u.removed.push([center[0] as u8, center[1] as u8, center[2] as u8]);
+        u.revision = u.revision.wrapping_add(1);
+
+        let mut slot: Option<CachedTargetAim> = None;
+        for step in 0..16i32 {
+            u.motion.pos[0] = Fx::from_int(320 + step * 3);
+            u.motion.pos[2] = Fx::from_int(320 - step * 2);
+            u.turret_delta = step * 1024;
+            u.turret_pitch = (step % 5 - 2) * 512;
+            u.update_pose(step * 2048);
+
+            CachedTargetAim::sync_slot(&mut slot, &u);
+            let fresh = CachedTargetAim::build(&u);
+            for eye in [
+                None,
+                Some([Fx::from_int(260), Fx::from_int(40), Fx::from_int(280)]),
+                Some([Fx::from_int(400), Fx::from_int(18), Fx::from_int(370)]),
+            ] {
+                assert_eq!(
+                    slot.as_ref().unwrap().eval(&u, eye),
+                    fresh.eval(&u, eye),
+                    "pose refresh diverged from fresh build at step={step} eye={eye:?}"
+                );
+            }
+        }
+
+        // Direct public `UnitBody::set` edits without bumping `u.revision` must also
+        // invalidate topology on both empty-seed and populated-seed bodies.
+        let mut custom = RangeUnit::new([100, 16, 100]);
+        let mut row = voxel::UnitBody::new(5, 1, 1, 1);
+        row.core = (0, 0, 0);
+        row.set(4, 0, 0, voxel::Part::Core);
+        custom.body = row;
+        custom.removed.push([0, 0, 0]);
+        custom.update_pose(0);
+        let mut custom_slot: Option<CachedTargetAim> = None;
+        CachedTargetAim::sync_slot(&mut custom_slot, &custom);
+        assert_eq!(
+            custom_slot.as_ref().unwrap().eval(&custom, None),
+            CachedTargetAim::build(&custom).eval(&custom, None)
+        );
+        custom.body.set(0, 0, 0, voxel::Part::Core);
+        custom.motion.pos[0] = custom.motion.pos[0].add(Fx::from_int(5));
+        custom.update_pose(0);
+        CachedTargetAim::sync_slot(&mut custom_slot, &custom);
+        assert_eq!(
+            custom_slot.as_ref().unwrap().eval(&custom, None),
+            CachedTargetAim::build(&custom).eval(&custom, None),
+            "direct UnitBody::set without revision bump left stale cached aim point"
+        );
+    }
+}

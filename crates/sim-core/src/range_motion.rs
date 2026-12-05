@@ -9448,15 +9448,14 @@ impl Motion {
         let mut current_safe_prefix: Option<[i32; 2]> = None;
         if !self.rigs.is_empty() {
             if let Some((w, rubble, pass_id)) = live_world {
-                let mut touched_any = false;
-                for seg_idx in self.cursor..self.path.len() {
+                let first_hit = (self.cursor..self.path.len()).find(|&seg_idx| {
                     let seg_to = self.path[seg_idx];
                     let seg_from = if seg_idx == self.cursor {
                         from
                     } else {
                         self.path[seg_idx - 1]
                     };
-                    let touched = if seg_idx == self.cursor {
+                    if seg_idx == self.cursor {
                         if let Some(near) = near {
                             changed.touches_segment_beyond(from, seg_to, radius, near)
                         } else {
@@ -9464,35 +9463,33 @@ impl Motion {
                         }
                     } else {
                         changed.touches_segment(seg_from, seg_to, radius)
-                    };
-                    if touched {
-                        touched_any = true;
-                        break;
                     }
-                }
-                if !touched_any {
+                });
+                let Some(first_hit) = first_hit else {
                     return;
-                }
+                };
                 let yielding = self.yielding.clone();
                 with_traffic_probe(w, rubble, &yielding, pass_id, |probe| {
-                    for seg_idx in self.cursor..self.path.len() {
+                    for seg_idx in first_hit..self.path.len() {
                         let seg_to = self.path[seg_idx];
                         let seg_from = if seg_idx == self.cursor {
                             from
                         } else {
                             self.path[seg_idx - 1]
                         };
-                        let touched = if seg_idx == self.cursor {
-                            if let Some(near) = near {
-                                changed.touches_segment_beyond(from, seg_to, radius, near)
+                        if seg_idx > first_hit {
+                            let touched = if seg_idx == self.cursor {
+                                if let Some(near) = near {
+                                    changed.touches_segment_beyond(from, seg_to, radius, near)
+                                } else {
+                                    changed.touches_segment(from, seg_to, radius)
+                                }
                             } else {
-                                changed.touches_segment(from, seg_to, radius)
+                                changed.touches_segment(seg_from, seg_to, radius)
+                            };
+                            if !touched {
+                                continue;
                             }
-                        } else {
-                            changed.touches_segment(seg_from, seg_to, radius)
-                        };
-                        if !touched {
-                            continue;
                         }
                         if seg_idx == self.cursor {
                             match self.check_current_segment(w, rubble, probe, shape, seg_from, seg_to) {

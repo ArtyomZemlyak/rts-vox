@@ -149,7 +149,8 @@ fn capture_inner<const COLUMNS: bool>(
     // Frozen poses plus the checked live sizes define these exact bounds.
     // Share the existing size-keyed memo with later frontier/contact reads;
     // damage and occupied-voxel tests still run against the live bodies.
-    let boxes=e.unit_boxes(units);
+    let _ = e.unit_boxes(units);
+    let boxes = &e.box_bounds[..units.len()];
     let queries: Vec<_> = units
         .iter()
         .enumerate()
@@ -707,15 +708,18 @@ mod tests {
         let dents=SurfaceWork::new();
         warm.capture(&world,&c,&units,&dents,1);
         assert_eq!(warm.boxes.len(),units.len(),"capture must share the checked bounds memo");
-        let original=warm.unit_boxes(&units);
+        for (i, u) in units.iter().enumerate() {
+            assert!(crate::blast::same_sizes(u, &warm.boxes[i]), "unchanged unit {i} must hit same_sizes cache");
+        }
+        let original=warm.unit_boxes(&units).to_vec();
         units[0].motion.pos[0]=units[0].motion.pos[0].add(Fx::from_int(80));
         units[0].update_pose(8192);
-        assert_eq!(warm.unit_boxes(&units),original,"live motion cannot move frozen wave geometry");
+        assert_eq!(warm.unit_boxes(&units),original.as_slice(),"live motion cannot move frozen wave geometry");
         units[0].body=units[0].body.resampled(100).unwrap();
         let exact:Vec<_>=units.iter().enumerate().map(|(i,u)|u.bounds_aimed(
             Some(&warm.poses[i]),&warm.seg_poses[i],warm.turret_deltas[i],warm.turret_pitches[i])).collect();
         assert_ne!(exact,original,"exercise an actual root/segment size change");
-        assert_eq!(warm.unit_boxes(&units),exact);
+        assert_eq!(warm.unit_boxes(&units),exact.as_slice());
 
         // Restore the actual current range format, including the separate
         // pitch/contact sections; Explosion::load alone is the legacy base.
