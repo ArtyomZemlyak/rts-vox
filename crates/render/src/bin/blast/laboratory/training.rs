@@ -5181,11 +5181,12 @@ mod tests {
     #[test]
     fn replay_training_watch_frames_the_arena_with_a_voxel_draft_open() {
         use super::super::{
-            BlastRange, Definition, LabAction, Workshop, config,
+            BlastRange, Definition, LabAction, Scene, Workshop, config,
             integration_tests::{app_with_base, click, enter}, orbit, panel,
         };
 
         let mut layout = Definition::stock().layout;
+        layout.battle = true;
         layout.size = [128, 128, 128];
         layout.clear_min = [1, 1];
         layout.clear_max = [127, 127];
@@ -5238,9 +5239,19 @@ mod tests {
             assert!(!lab.flying());
         }
 
-        app.world_mut().resource_mut::<Workshop>().pan = Vec2::ONE;
-        click(&mut app, LabAction::Frame);
-        assert_eq!(app.world().resource::<Workshop>().pan, Vec2::ZERO);
+        for (walking, view, zoom) in [(false, 6, 1.0), (true, 1, 0.9)] {
+            app.world_mut().resource_mut::<Laboratory>().training_sample.as_mut().unwrap().walking = walking;
+            {
+                let mut edit = app.world_mut().resource_mut::<Workshop>();
+                edit.pan = Vec2::ONE;
+                edit.zoom = 0.4;
+            }
+            click(&mut app, LabAction::Frame);
+            assert_eq!(app.world().resource::<Scene>().view, view);
+            let edit = app.world().resource::<Workshop>();
+            assert_eq!(edit.pan, Vec2::ZERO);
+            assert_eq!(edit.zoom, zoom);
+        }
         let lab = app.world().resource::<Laboratory>();
         assert!(lab.constructor.voxel_editing());
         assert_eq!(lab.constructor.selected, Some(0));

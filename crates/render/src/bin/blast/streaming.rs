@@ -58,7 +58,7 @@ struct Job {
 }
 impl Streaming {
     pub fn loading(&self) -> bool {
-        !self.map_scale && self.invalid
+        self.invalid
     }
     pub fn invalidate(&mut self) {
         self.invalid = true;
@@ -536,9 +536,9 @@ pub fn camera(
         .logical_viewport_size()
         .map_or(16.0 / 9.0, |v| v.x / v.y.max(1.0));
     let local_limit = window_height_limit(-*transform.forward(), aspect, scene.sim.size());
-    // At map scale leave the detailed window in place. The same raytracer
-    // continues into compact world columns outside it; no picture replacement.
-    if matches!(
+    // At map scale a valid detailed window can stay in place. After a scene
+    // change or replay seek, replace it before drawing over the new distant terrain.
+    if !stream.invalid && matches!(
         *projection,
             Projection::Orthographic(ref p)
                 if matches!(p.scaling_mode, bevy::camera::ScalingMode::FixedVertical { viewport_height } if map_scale(scene.sim.size(), viewport_height, local_limit, stream.map_scale))
@@ -922,6 +922,14 @@ mod tests {
                 "GPU patches include late old occupancy at {workers} workers"
             );
         }
+    }
+
+    #[test]
+    fn invalidated_detail_holds_the_loading_boundary_even_at_map_scale() {
+        let mut stream = Streaming { map_scale: true, ..default() };
+        assert!(!stream.loading());
+        stream.invalidate();
+        assert!(stream.loading());
     }
 
     #[test]

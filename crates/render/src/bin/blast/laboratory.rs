@@ -526,6 +526,17 @@ impl Laboratory {
     pub(super) fn watching_training_replay(&self) -> bool {
         self.active() && self.training_sample.is_some()
     }
+
+    fn frame_overview(&self, scene: &mut Scene, edit: &mut Workshop, local_zoom: f32) {
+        let battle_replay = scene.sim.battle_mode()
+            && self.training_sample.as_ref().is_some_and(|sample| !sample.walking);
+        // The layout is constant over the replay, including when seeking.
+        // Fit its full footprint so losing a vehicle cannot move the camera.
+        (scene.view, edit.zoom) = if battle_replay { (6, 1.0) } else { (1, local_zoom) };
+        edit.pan = Vec2::ZERO;
+        edit.orbit = 0.0;
+        edit.pitch = 0.0;
+    }
     pub(super) fn watch_acceptance(&self) -> Option<TrainingWatchState> {
         self.training_sample.as_ref()?;
         Some(TrainingWatchState {
@@ -1784,11 +1795,7 @@ pub fn actions(
                         }
                     }
                     if !keep_camera {
-                        scene.view = 1;
-                        edit.pan = Vec2::ZERO;
-                        edit.zoom = battle_ai::CAMERA_ZOOM;
-                        edit.orbit = 0.;
-                        edit.pitch = 0.;
+                        lab.frame_overview(&mut scene, &mut edit, battle_ai::CAMERA_ZOOM);
                     }
                     if let Some(sample) = &lab.training_sample {
                         println!("TRAINING_DUEL {}", sample.label);
@@ -2707,11 +2714,7 @@ pub fn actions(
                 for mut projection in &mut projections {
                     *projection = Projection::Orthographic(OrthographicProjection::default_3d());
                 }
-                scene.view = 1;
-                edit.pan = Vec2::ZERO;
-                edit.zoom = 0.9;
-                edit.orbit = 0.0;
-                edit.pitch = 0.0;
+                lab.frame_overview(&mut scene, &mut edit, 0.9);
                 lab.notice = "Общий вид · живые инструменты доступны в панели".into();
             }
             LabAction::Camera => {
