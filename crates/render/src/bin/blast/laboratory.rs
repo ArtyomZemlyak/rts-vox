@@ -3256,10 +3256,12 @@ pub fn refresh_attempt_ticks(
         ));
     }
     for (chip, mut node) in &mut chips {
-        let display = if lab
-            .training_watch
-            .allows(chip.0)
-        {
+        use training::{WatchAction, WatchCadence};
+        let population_filter = matches!(chip.0, WatchAction::Cadence(
+            WatchCadence::All | WatchCadence::Every(_) | WatchCadence::Leaders
+        ));
+        let reinforcement = lab.training_sample.as_ref().is_some_and(|sample| sample.reinforcement);
+        let display = if lab.training_watch.allows(chip.0) && !(reinforcement && population_filter) {
             Display::Flex
         } else {
             Display::None

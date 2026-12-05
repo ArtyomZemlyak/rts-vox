@@ -296,6 +296,7 @@ pub(super) struct WatchControls {
     pub support_camera: Option<(Transform, f32)>,
     pub show_metrics: bool,
     pub live_run: bool,
+    pub live_reward: Option<f64>,
     pub metric: String,
     metric_cursor: Option<data::JournalCursor>,
     pub scrubbing: bool,
@@ -654,6 +655,24 @@ impl Training {
         }
         let sample = self.live_sample(ordinal, true)?;
         (!self.bad_first_attempts.contains(&sample.path)).then_some(sample)
+    }
+
+    fn live_entry(&self) -> Option<BattleSample> {
+        self.current_live_sample().or_else(|| {
+            if self.selected.status.is_some() || self.selected.activity != data::Activity::Recent
+                || self.selected.active_stage != "rl_walk" || self.watched_attempt_stopped()
+            {
+                return None;
+            }
+            let (&ordinal, progress) = self.selected.live_attempts.last_key_value()?;
+            if progress.end_hash.is_none() || progress.commands.is_none() {
+                return None;
+            }
+            let path = progress.path.with_file_name(format!("attempt-{ordinal:08}.rtsr"));
+            self.battle_samples(false).rev()
+                .find(|&index| self.selected.artifacts[index].0 == path)
+                .and_then(|index| self.battle_sample(index, true))
+        })
     }
 
     fn campaign_sample(&self, index: usize) -> Option<BattleSample> {
@@ -2030,7 +2049,7 @@ impl Training {
                 self.choose_battle_sample(index, true)?;
             }
             Action::BattleLive => {
-                let sample = self.current_live_sample().ok_or("Сейчас нет трансляции")?;
+                let sample = self.live_entry().ok_or("Сейчас нет трансляции")?;
                 self.auto_watch = false;
                 self.cancel_replay_load();
                 self.pending_replay = Some(ReplaySource::Battle(sample));
@@ -3390,14 +3409,14 @@ impl Training {
             }
             _ => return Some(Err("Запись боя больше не доступна".into())),
         };
-        Some(result.map(|mut replay| {
+        Some(result.and_then(|mut replay| {
             if let Some(progress) = sample.as_ref().and_then(|sample| sample.live)
                 .and_then(|ordinal| self.selected.live_attempts.get(&ordinal))
             {
                 replay.begin_live();
-                replay.live_progress(progress.tick, progress.end_hash);
+                replay.live_progress(progress.tick, progress.end_hash, progress.commands.as_deref())?;
             }
-            (replay, sample)
+            Ok((replay, sample))
         }))
     }
 
@@ -3608,11 +3627,15 @@ impl Training {
             return;
         };
         let status = &mut lab.training_watch;
-        if let Some(ordinal) = sample.live.filter(|_| sample.run == self.selected.path
+        if let Some(ordinal) = sample.live.filter(|_| !status.failed_playback && sample.run == self.selected.path
             && sample.attempt == self.watch_node)
         {
             if let Some(progress) = self.selected.live_attempts.get(&ordinal) {
-                lab.replay.live_progress(progress.tick, progress.end_hash);
+                if let Err(error) = lab.replay.live_progress(progress.tick, progress.end_hash, progress.commands.as_deref()) {
+                    lab.report_playback_failure(error);
+                    return;
+                }
+                status.live_reward = progress.reward;
                 let at_end = lab.replay.position == Some(progress.tick)
                     && !lab.replay.playing && lab.replay.target.is_none();
                 if progress.end_hash.is_some() && (at_end || status.metric_cursor != Some(self.selected.cursor)) {
@@ -4199,7 +4222,9 @@ pub fn sync_run_progress(
     let live_view = lab.training_sample.as_ref().filter(|sample|
         sample.run == training.selected.path && sample.attempt == training.watch_node
             && !lab.training_watch.failed_playback && lab.training_watch.error.is_empty()
-    ).and_then(|sample| sample.live);
+    ).and_then(|sample| sample.live.or_else(|| {
+        (sample.reinforcement && sample.follow).then(|| attempt_ordinal(&sample.path)).flatten()
+    }));
     if refreshed.as_ref().is_some_and(|last| {
         last.entity == entity && last.cursor == cursor && last.live_view == live_view
             && last.updated.elapsed() < Duration::from_millis(200)
@@ -4235,8 +4260,10 @@ pub fn sync_run_progress(
         status
     });
     let live = if let Ok((entity, disabled, mut colors, mut border, mut fill)) = live_button.single_mut() {
-        let sample = training.current_live_sample();
-        let watching = live_view.is_some() && sample.as_ref().and_then(|sample| sample.live) == live_view;
+        let sample = training.live_entry();
+        let broadcasting = sample.as_ref().is_some_and(BattleSample::live);
+        let watching = live_view.is_some() && sample.as_ref()
+            .and_then(|sample| sample.live.or_else(|| attempt_ordinal(&sample.path))) == live_view;
         let enabled = sample.is_some() && !watching;
         if enabled == disabled {
             if enabled {
@@ -4252,10 +4279,14 @@ pub fn sync_run_progress(
             *border = outline;
         }
         if let Ok((mut caption, mut ink)) = live_caption.single_mut() {
-            caption.set_if_neq(Text::new(if watching { "Сейчас в 3D" } else { "Смотреть вживую" }));
+            caption.set_if_neq(Text::new(match (watching, broadcasting, sample.is_some()) {
+                (true, _, _) => "Сейчас в 3D",
+                (false, false, true) => "Следить за 3D",
+                _ => "Смотреть вживую",
+            }));
             ink.set_if_neq(color);
         }
-        sample.is_none().then(|| view::live_hint(&training))
+        (!broadcasting).then(|| view::live_hint(&training))
     } else {
         None
     };
@@ -6372,6 +6403,36 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         assert!(!attempt_text.contains("20.000"));
         assert!(super::super::ui::watch_text(&lab, 49)
             .starts_with("Прогон · Эволюционный отбор при повреждениях · Лидер отбора 25.000"));
+    }
+
+    #[test]
+    fn rl_live_button_can_follow_recordings_between_broadcasts() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("rl-live".into());
+        training.selected.activity = data::Activity::Recent;
+        for line in [
+            r#"{"type":"stage","stage":"rl_walk","label":"Обучение","total":12}"#,
+            r#"{"type":"live_attempt","ordinal":1,"tape":"attempts/attempt-00000001.live.rtsr","label":"Овраг","tick":8,"stage":"rl_walk","step":1,"commands":[]}"#,
+            r#"{"type":"live_attempt","ordinal":1,"tape":"attempts/attempt-00000001.live.rtsr","label":"Овраг","tick":20,"stage":"rl_walk","step":1,"commands":[12]}"#,
+            r#"{"type":"live_attempt","ordinal":1,"tape":"attempts/attempt-00000001.live.rtsr","label":"Овраг","tick":30,"stage":"rl_walk","step":1,"commands":[13]}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        assert_eq!(training.selected.live_attempts[&1].tick, 20);
+        assert_eq!(training.live_entry().unwrap().live, Some(1));
+        for line in [
+            r#"{"type":"live_attempt","ordinal":1,"tape":"attempts/attempt-00000001.live.rtsr","label":"Овраг","tick":32,"stage":"rl_walk","step":1,"commands":[12,15],"end_hash":42}"#,
+            r#"{"type":"attempt","tape":"attempts/attempt-00000001.rtsr","label":"Овраг","stage":"rl_walk","generation":1,"kind":"walking-attempt","ordinal":1,"score":1.0,"sha256":"old"}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let waiting = training.live_entry().unwrap();
+        assert!(waiting.follow && waiting.reinforcement && !waiting.live());
+        assert_eq!(attempt_ordinal(&waiting.path), Some(1));
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"live_attempt","ordinal":6,"tape":"attempts/attempt-00000006.live.rtsr","label":"Валуны","tick":8,"stage":"rl_walk","step":6,"commands":[]}"#,
+        ).unwrap());
+        assert_eq!(training.live_entry().unwrap().live, Some(6));
     }
 
     #[test]

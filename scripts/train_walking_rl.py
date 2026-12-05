@@ -113,11 +113,18 @@ class Learner:
         scores[action] += 0.30 * (after["reward"] + 0.97**blocks * future - scores[action])
 
 
-def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, training=False):
+def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, training=False, live_step=None):
     surface, walker, leg, offset = case
     reply = worker.call(f"RESET {surface} {walker} {leg} {offset} {int(path is not None)}")
     total, overrides = 0.0, 0
     heartbeat.touch()
+    live = None
+    if live_step is not None:
+        live_path = path.with_suffix(".live.rtsr")
+        live = dict(ordinal=live_step, stage="rl_walk", step=live_step, label=label(case),
+                    tape=live_path.relative_to(lab.run_directory()).as_posix())
+        initial = worker.call(f"SNAPSHOT {live_path}")
+        lab.emit("live_attempt", **live, **initial, reward=0.0)
     while not (reply["terminated"] or reply["truncated"]):
         action = learner.select(reply, epsilon) if learner else 0
         previous = reply
@@ -126,8 +133,14 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
             learner.update(previous, action, reply)
         total += reply["reward"]
         overrides += int(action != 0)
+        if live is not None and "end_hash" not in reply:
+            lab.emit("live_attempt", **live, tick=reply["tick"], commands=reply["commands"],
+                     reward=round(total, 6))
     if path is not None:
         worker.call(f"SAVE {path}")
+    if live is not None:
+        lab.emit("live_attempt", **live, tick=reply["tick"], commands=reply["commands"],
+                 end_hash=reply["end_hash"], reward=round(total, 6))
     return {"reward": round(total, 6), "arrived": reply["arrived"],
             "ticks": reply["ticks"], "overrides": overrides}
 
@@ -158,7 +171,7 @@ def main():
         "worker_sha256": hashlib.sha256(args.worker.read_bytes()).hexdigest(),
         "parameters": {"watch_every": 6, "engine_courses": True},
     }
-    (run / "run.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    manifest_path = run / "run.json"
     rng = random.Random(args.seed)
     fit = [(surface, walker, leg, offset)
            for surface in ("stairs", "canyon", "side-slope", "boulders")
@@ -174,6 +187,9 @@ def main():
             protocol = worker.call("HELLO")
             if protocol["version"] != 3:
                 raise RuntimeError("Unsupported walking RL protocol")
+            live_commands = bool(protocol.get("live_commands")) and args.policy is None
+            manifest["parameters"]["rl_live_commands"] = live_commands
+            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             learner = Learner(rng, protocol["actions"], protocol["ticks_per_action"])
             policy = run / "policy.json"
             if args.policy is not None:
@@ -186,7 +202,7 @@ def main():
                         raise ValueError("Invalid walking policy table")
                     learner.values[key] = values
             else:
-                train(worker, learner, fit, attempts, heartbeat, args.episodes)
+                train(worker, learner, fit, attempts, heartbeat, args.episodes, live_commands)
             table = dict(version=protocol["version"],
                          table=[{"state": key, "values": values} for key, values in learner.values.items()])
             policy.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
@@ -225,6 +241,8 @@ def main():
         lab.terminal("stopped", "Прогон остановлен")
         raise
     except Exception as error:
+        if not manifest_path.exists():
+            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         lab.terminal("failed", str(error))
         raise
     lab.terminal("complete", "Проверка закончена")
@@ -241,8 +259,8 @@ def label(case, compact=False):
     return f"{terrain[surface]} · {unit[walker]} · потеря ноги {leg + 1} · цель {offset:+}"
 
 
-def train(worker, learner, fit, attempts, heartbeat, count):
-    lab.stage("rl_walk", "Обучение с подкреплением · попытки доступны после прохода", count)
+def train(worker, learner, fit, attempts, heartbeat, count, live_commands):
+    lab.stage("rl_walk", "Обучение с подкреплением", count)
     wins = 0
     for index in range(1, count + 1):
         if (index - 1) % len(fit) == 0:
@@ -250,7 +268,8 @@ def train(worker, learner, fit, attempts, heartbeat, count):
         case = fit[(index - 1) % len(fit)]
         record = attempts / f"attempt-{index:08}.rtsr" if index == 1 or index % 6 == 0 else None
         epsilon = 0.7 - 0.6 * (index - 1) / max(count - 1, 1)
-        result = episode(worker, case, heartbeat, record, learner, epsilon, training=True)
+        live_step = index if record is not None and live_commands else None
+        result = episode(worker, case, heartbeat, record, learner, epsilon, training=True, live_step=live_step)
         wins += result["arrived"]
         lab.metrics("rl_walk", index, reward=result["reward"], finish_rate=100 * wins / index)
         if record is not None:

@@ -2480,6 +2480,9 @@ impl BlastRange {
     pub fn finish_battle_command_capture(&mut self) -> Option<commands::CommandTrace> {
         self.finish_command_capture()
     }
+    pub fn captured_commands(&self) -> Option<&[commands::Record]> {
+        self.battle.command_capture.as_ref().map(|capture| capture.records())
+    }
     pub fn finish_command_capture(&mut self) -> Option<commands::CommandTrace> {
         self.battle
             .command_capture

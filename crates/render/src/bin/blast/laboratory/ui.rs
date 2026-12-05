@@ -1975,7 +1975,11 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         48 if sample.live() && lab.replay.live_unsealed() => {
             lab.replay.bounds().map_or_else(String::new, |(start, available)| {
                 let current = lab.replay.position.unwrap_or(start).saturating_sub(start);
-                format!("Тик {current} · рассчитано до {}", available.saturating_sub(start))
+                let mut text = format!("Тик {current} · рассчитано до {}", available.saturating_sub(start));
+                if let Some(reward) = state.live_reward {
+                    text.push_str(&format!(" · награда {reward:+.3}"));
+                }
+                text
             })
         }
         48 => match (lab.replay.target, lab.replay.bounds()) {

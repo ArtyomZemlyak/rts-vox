@@ -2,6 +2,7 @@
 use super::*;
 use sim_core::blast::motion::floor;
 use sim_core::blast::walking_arenas::parse_walker_token;
+use sim_core::range_replay::{encode_live_commands, MAX_LIVE_COMMAND_BYTES};
 
 const TICKS_PER_ACTION: u32 = 12;
 const TICKS_PER_DETOUR: u32 = 36;
@@ -20,6 +21,7 @@ struct Episode {
     terminated: bool,
     truncated: bool,
     tape: Option<Tape>,
+    streaming: bool,
 }
 
 impl Episode {
@@ -46,7 +48,7 @@ impl Episode {
         let distance = Self::distance(&sim, goal);
         Ok(Self {
             sim, goal, timeout: fixture.ticks, started, distance, last_progress: 0.0,
-            previous_action: None, terminated: false, truncated: false, tape,
+            previous_action: None, terminated: false, truncated: false, tape, streaming: false,
         })
     }
 
@@ -139,12 +141,33 @@ impl Episode {
         let look = [heading - angle::QUARTER / 2, heading, heading + angle::QUARTER / 2]
             .map(|bearing| floor_at(bearing, 32) - base);
         let arrived = walker.status.alive && evaluate_unit_arrival(motion, self.goal).arrived();
-        writeln!(
+        write!(
             out,
-            "{{\"observation\":[{error},{:.6},{:.6},{},{},{},{}],\"reward\":{reward:.8},\"terminated\":{},\"truncated\":{},\"arrived\":{arrived},\"ticks\":{}}}",
+            "{{\"observation\":[{error},{:.6},{:.6},{},{},{},{}],\"reward\":{reward:.8},\"terminated\":{},\"truncated\":{},\"arrived\":{arrived},\"ticks\":{}",
             self.last_progress, self.distance, look[0], look[1], look[2],
             self.previous_action.unwrap_or(0), self.terminated, self.truncated, self.sim.tick - self.started,
-        )
+        )?;
+        if self.streaming {
+            let tape = self.tape.as_ref().expect("streamed episodes are recorded");
+            let records = self.sim.captured_commands().unwrap_or(&tape.records);
+            let commands = encode_live_commands(records);
+            assert!(commands.len() <= MAX_LIVE_COMMAND_BYTES, "live command prefix exceeds replay limit");
+            write!(out, ",\"tick\":{},\"commands\":{commands:?}", self.sim.tick)?;
+            if self.terminated || self.truncated {
+                write!(out, ",\"end_hash\":{}", tape.end_hash)?;
+            }
+        }
+        writeln!(out, "}}")
+    }
+
+    fn start_stream(&mut self, path: &Path) -> io::Result<()> {
+        let tape = self.tape.as_mut().filter(|_| self.sim.tick == self.started && !self.streaming)
+            .ok_or_else(|| io::Error::other("live snapshot requires a fresh recorded episode"))?;
+        tape.end_hash = self.sim.state_hash();
+        let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
+        write_atomic(path, &staging, &tape.encode(), false)?;
+        self.streaming = true;
+        Ok(())
     }
 
     fn save(&self, path: &Path) -> io::Result<()> {
@@ -169,7 +192,7 @@ pub(super) fn serve() -> io::Result<()> {
         let result = match args.next() {
             Some("HELLO") if args.next().is_none() => {
                 writeln!(out, concat!(
-                    "{{\"version\":3,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
+                    "{{\"version\":3,\"live_commands\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
                     "\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
                     "\"turn_left\",\"turn_right\",\"detour_left\",\"detour_right\"],",
                     "\"observation_fields\":[\"heading_error\",\"progress\",\"distance\",\"floor_left\",",
@@ -183,6 +206,13 @@ pub(super) fn serve() -> io::Result<()> {
                 let episode = episode.as_mut().ok_or_else(|| io::Error::other("reset before stepping"))?;
                 let reward = episode.step(action).map_err(io::Error::other)?;
                 episode.reply(&mut out, reward)
+            })(),
+            Some("SNAPSHOT") => (|| {
+                let path = line.trim().strip_prefix("SNAPSHOT ").filter(|p| !p.is_empty())
+                    .ok_or_else(|| io::Error::other("SNAPSHOT requires a path"))?;
+                let episode = episode.as_mut().ok_or_else(|| io::Error::other("reset before taking a snapshot"))?;
+                episode.start_stream(Path::new(path))?;
+                writeln!(out, "{{\"tick\":{},\"commands\":[]}}", episode.started)
             })(),
             Some("SAVE") => (|| {
                 let path = line.trim().strip_prefix("SAVE ").filter(|p| !p.is_empty())
@@ -244,6 +274,7 @@ fn reset(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sim_core::range_replay::decode_live_commands;
 
     #[test]
     fn experimental_recovery_actions_replay_to_the_terminal_state() {
@@ -251,8 +282,12 @@ mod tests {
         fixture.ticks = 30;
         let mut episode = Episode::new(&fixture, 36, true).unwrap();
         assert!(episode.step(999).is_err());
+        let mut prefixes = Vec::new();
         for action in [0, 1, FIRST_DETOUR] {
             episode.step(action).unwrap();
+            if let Some(commands) = episode.sim.captured_commands() {
+                prefixes.push((episode.sim.tick, encode_live_commands(commands)));
+            }
         }
         assert!(episode.truncated && !episode.terminated);
         assert!(episode.step(0).is_err());
@@ -260,6 +295,9 @@ mod tests {
         assert_eq!(tape.records.len(), 3);
         assert_eq!(tape.end - tape.start, 30);
         assert_eq!(tape.end_hash, episode.sim.state_hash());
+        for (index, (tick, bytes)) in prefixes.iter().enumerate() {
+            assert_eq!(decode_live_commands(bytes, tape.start, *tick).unwrap(), tape.records[..=index]);
+        }
         verify_tape(tape).unwrap();
     }
 }

@@ -468,7 +468,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
     p.spawn(row()).with_children(|p| {
         button(p, t, "Записи 3D", Action::Recordings, false, true);
         if show_live {
-            button(p, t, "Смотреть вживую", Action::BattleLive, false, t.current_live_sample().is_some());
+            button(p, t, "Смотреть вживую", Action::BattleLive, false, t.live_entry().is_some());
         }
         if matches!(trainer, Some("walking" | "navigation")) {
             button(
@@ -519,8 +519,8 @@ pub(super) fn live_hint(t: &Training) -> &'static str {
     if t.selected.active_stage == "verify" && parameters.is_some_and(|parameters| parameters.engine_courses == Some(true)) {
         return "Итоговые записи появятся в «Трассах» после проверки.";
     }
-    if matches!(t.selected.active_stage.as_str(), "rl_walk" | "rl_verify") {
-        return "Запись 3D появляется после завершения прохода.";
+    if t.selected.active_stage == "rl_verify" {
+        return "Проверочные проходы появятся в «Трассах».";
     }
     if parameters.is_some_and(|parameters| parameters.watch_every == Some(0)) {
         return "В этом прогоне трансляция отключена.";
@@ -529,6 +529,9 @@ pub(super) fn live_hint(t: &Training) -> &'static str {
         return "Нет новых данных от тренера.";
     }
     match t.selected.active_stage.as_str() {
+        "rl_walk" if parameters.is_some_and(|p| p.rl_live_commands == Some(true)) =>
+            "В эфире первая и каждая шестая попытка.",
+        "rl_walk" => "Готовые проходы доступны в меню «Записи 3D».",
         "oracle" | "qat" | "target_pairs" | "maneuver_trials" =>
             "3D станет доступно, когда начнутся попытки в симуляции.",
         "seeded_verify" => "Записи появятся в «Новых аренах» по мере проверки.",

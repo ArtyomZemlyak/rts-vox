@@ -196,6 +196,7 @@ pub(super) struct Manifest {
 pub(super) struct RunParameters {
     pub watch_every: Option<i64>,
     pub engine_courses: Option<bool>,
+    pub rl_live_commands: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -293,6 +294,8 @@ pub(super) enum Event {
         label: String,
         tick: u32,
         end_hash: Option<u64>,
+        commands: Option<Vec<u8>>,
+        reward: Option<f64>,
         #[serde(default)]
         stage: String,
         #[serde(default)]
@@ -444,6 +447,8 @@ pub(super) struct LiveAttempt {
     pub label: String,
     pub tick: u32,
     pub end_hash: Option<u64>,
+    pub commands: Option<Vec<u8>>,
+    pub reward: Option<f64>,
     pub stage: String,
     pub step: u32,
     pub split: Option<String>,
@@ -648,16 +653,24 @@ impl Run {
                 step,
                 opponents,
             } => self.leagues.push((stage, step, opponents)),
-            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, stage, step, split, side, variant } => {
+            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, commands, reward, stage, step, split, side, variant } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
                 if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
                     && path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+                    && commands.as_ref().is_none_or(|bytes| {
+                        stage == "rl_walk" && bytes.len() <= sim_core::range_replay::MAX_LIVE_COMMAND_BYTES
+                    })
                     && self.live_attempts.get(&ordinal).is_none_or(|previous| {
                         previous.path == path && previous.end_hash.is_none() && tick >= previous.tick
+                            && match (&previous.commands, &commands) {
+                                (None, None) => true,
+                                (Some(old), Some(new)) => new.starts_with(old),
+                                _ => false,
+                            }
                     })
                 {
-                    self.live_attempts.insert(ordinal, LiveAttempt { path, label, tick, end_hash, stage, step, split, side, variant });
+                    self.live_attempts.insert(ordinal, LiveAttempt { path, label, tick, end_hash, commands, reward, stage, step, split, side, variant });
                     if self.live_attempts.len() > 64 {
                         self.live_attempts.pop_first();
                     }

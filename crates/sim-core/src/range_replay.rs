@@ -11,6 +11,7 @@ use modding::explosion::ExplosionConfig;
 pub const MAX_COMMANDS: usize = 16_384;
 pub const MAX_SNAPSHOT: usize = 128 * 1024 * 1024;
 pub const MAX_FILE: usize = 192 * 1024 * 1024;
+pub const MAX_LIVE_COMMAND_BYTES: usize = 8192;
 const MAGIC: &[u8; 8] = b"RTSLAB01";
 
 pub struct Tape {
@@ -73,6 +74,52 @@ impl<'a> Reader<'a> {
         Some(c)
     }
 }
+fn write_record(blob: &mut fx::blob::Blob, record: &Record) {
+    blob.u32(record.assigned_tick);
+    blob.u8(outcome_code(record.outcome));
+    save_recorded_command(blob, record.command);
+}
+
+fn read_record(reader: &mut Reader<'_>, sequence: usize) -> Option<Record> {
+    let tick = reader.u32()?;
+    Some(Record {
+        requested_tick: tick,
+        assigned_tick: tick,
+        phase: CommandPhase::BetweenTicks,
+        producer: Producer::Player,
+        sequence: sequence as u64,
+        outcome: outcome_from(reader.u8()?)?,
+        command: reader.command()?,
+    })
+}
+
+/// A cumulative replay command prefix, published without the initial snapshot.
+pub fn encode_live_commands(records: &[Record]) -> Vec<u8> {
+    let mut blob = fx::blob::Blob::new();
+    for record in records {
+        write_record(&mut blob, record);
+    }
+    blob.v
+}
+
+pub fn decode_live_commands(bytes: &[u8], start: u32, frontier: u32) -> Option<Vec<Record>> {
+    if bytes.len() > MAX_LIVE_COMMAND_BYTES {
+        return None;
+    }
+    let mut reader = Reader { data: bytes, at: 0 };
+    let mut previous = start;
+    let mut records = Vec::new();
+    while reader.at < bytes.len() {
+        let record = read_record(&mut reader, records.len())?;
+        // The frontier is a world state that already includes every preceding command.
+        if record.assigned_tick < previous || record.assigned_tick >= frontier {
+            return None;
+        }
+        previous = record.assigned_tick;
+        records.push(record);
+    }
+    Some(records)
+}
 impl Tape {
     pub fn encode(&self) -> Vec<u8> {
         let mut b = fx::blob::Blob::new();
@@ -91,9 +138,7 @@ impl Tape {
         b.v.extend_from_slice(&self.snapshot);
         b.u32(self.records.len() as u32);
         for r in &self.records {
-            b.u32(r.assigned_tick);
-            b.u8(outcome_code(r.outcome));
-            save_recorded_command(&mut b, r.command);
+            write_record(&mut b, r);
         }
         b.u64(checksum(&b.v));
         b.v
@@ -135,22 +180,12 @@ impl Tape {
         let mut records = Vec::with_capacity(count);
         let mut previous = start;
         for sequence in 0..count {
-            let tick = r.u32()?;
-            if tick < previous || tick > end {
+            let record = read_record(&mut r, sequence)?;
+            if record.assigned_tick < previous || record.assigned_tick > end {
                 return None;
             }
-            previous = tick;
-            let outcome = outcome_from(r.u8()?)?;
-            let command = r.command()?;
-            records.push(Record {
-                requested_tick: tick,
-                assigned_tick: tick,
-                phase: CommandPhase::BetweenTicks,
-                producer: Producer::Player,
-                sequence: sequence as u64,
-                command,
-                outcome,
-            });
+            previous = record.assigned_tick;
+            records.push(record);
         }
         if r.at != payload.len() {
             return None;

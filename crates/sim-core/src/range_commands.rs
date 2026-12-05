@@ -204,6 +204,9 @@ impl Capture {
     pub fn remaining(&self) -> usize {
         self.limit - self.records.len()
     }
+    pub fn records(&self) -> &[Record] {
+        &self.records
+    }
     pub fn omit(&mut self, count: usize) {
         self.omitted = self.omitted.saturating_add(count as u64);
     }
