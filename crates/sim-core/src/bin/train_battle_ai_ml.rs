@@ -19,6 +19,7 @@
 //! - `--benchmark-family <ml_ron> <report_csv> <seed> <variants> <family> <deployment>` : One family.
 //! - Append `--opening-gate` to a benchmark to choose a controller once from opening weapon reach.
 //!   `RTS_ML_REPLAY_DIR` saves both sides of the first held-out arena from that same evaluation.
+//!   `RTS_ML_REPLAY_ALL_DIR` saves both sides of every held-out arena, keyed by arena and side.
 //! - `--inspect-match <ml_ron> <report_tsv> <arena> <side> [<seed> <variants> [--mixed-armies]]` : Order trace.
 //! - `--probe-fire-cadence <ml_ron> <opening_csv> <seed> <variants> <close|approach> [<matches_csv>] [--fire-ticks <ticks>] [--fire-life] [--opponent-model <ron>] [--mixed-armies] [--family <name>]` : First shots, actual firing gates, and optional full outcomes.
 //! - `--export-target-pairs <ml_ron> <report_tsv> <seed> <variants>` : Winning decisions for imitation.
@@ -1596,12 +1597,18 @@ fn run_benchmark(arenas: &[SkirmishArena], ml_path: &str, csv_path: &str, openin
     let replay_arena = replay_dir.as_ref().and_then(|directory| {
         arenas.iter().find(|arena| arena.split == Split::Holdout).map(|arena| (directory, arena))
     });
+    let all_replays = std::env::var_os("RTS_ML_REPLAY_ALL_DIR").map(std::path::PathBuf::from);
     let results: Vec<_> = jobs
         .par_iter()
         .map(|(arena, side, allied)| {
-            let path = replay_arena
-                .filter(|(_, selected)| std::ptr::eq(*selected, *arena))
-                .map(|(directory, _)| directory.join(format!("{side}.rtsr")));
+            let path = if let Some(directory) = all_replays.as_ref().filter(|_| arena.split == Split::Holdout) {
+                assert!(arena.name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')),
+                        "invalid held-out arena name for replay");
+                Some(directory.join(format!("{}-{side}.rtsr", arena.name)))
+            } else {
+                replay_arena.filter(|(_, selected)| std::ptr::eq(*selected, *arena))
+                    .map(|(directory, _)| directory.join(format!("{side}.rtsr")))
+            };
             benchmark_match(arena, &ml, &rules, *allied, opening_gate, path.as_deref(), None)
         })
         .collect();

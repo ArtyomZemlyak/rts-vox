@@ -736,6 +736,11 @@ fn arena_name(id: &str) -> &str {
         "traffic_bridge_2v2_striders" => "Узкий мост · 2×2",
         _ if id.starts_with("generated_tanks10_") => "Танки 10×10 · близкий бой",
         _ if id.starts_with("approach_tanks10_") => "Танки 10×10 · бой с подходом",
+        _ if id.starts_with("approach_open_") => "Открытое поле · бой с подходом",
+        _ if id.starts_with("approach_ridge_") => "Гребень · бой с подходом",
+        _ if id.starts_with("approach_shield_") => "Под щитами · бой с подходом",
+        _ if id.starts_with("approach_crossing_") => "Переправа · бой с подходом",
+        _ if id.starts_with("approach_spider_") => "Пауки и рельеф · бой с подходом",
         _ if id.starts_with("generated_open") => "Открытое поле",
         _ if id.starts_with("generated_ridge") => "Гребень",
         _ if id.starts_with("generated_shield") => "Под щитами",
@@ -2112,7 +2117,7 @@ fn unseen_pairs(generation: &Generation) -> BTreeMap<(&str, &str), UnseenPair<'_
 fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
     let Some(generation) = t.selected.generations.get(&("seeded_verify".into(), 0)) else {
         let status = if t.selected.status.is_none() {
-            "После отбора модели здесь появится сравнение на новых аренах для прогона с заданным набором карт."
+            "После отбора модели здесь появится сравнение на новых аренах."
         } else {
             "В журнале этого прогона нет парной проверки на новых аренах."
         };

@@ -65,6 +65,7 @@ struct SeekProgress {
     target: AtomicU64,
     tick: AtomicU32,
     support_trace: AtomicBool,
+    battle_trace: bool,
 }
 
 impl SeekProgress {
@@ -73,6 +74,7 @@ impl SeekProgress {
             target: AtomicU64::new(u64::from(target)),
             tick: AtomicU32::new(start),
             support_trace: AtomicBool::new(false),
+            battle_trace: false,
         }
     }
 }
@@ -203,7 +205,12 @@ fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress
             // an exact cached tick, since snapshots omit diagnostic scratch.
             let restore_through = if trace { target - 1 } else { target };
             match Job::restore(tape, &cache, restore_through) {
-                Ok(restored) => job = Some(restored),
+                Ok(mut restored) => {
+                    if progress.battle_trace {
+                        restored.sim.enable_battle_ai_trace();
+                    }
+                    job = Some(restored);
+                }
                 Err(error) => break (target, Err(error)),
             }
         }
@@ -233,6 +240,13 @@ fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum TrainingStart {
+    First,
+    Last,
+    Compare { elapsed: u32, trace: bool },
+}
+
 #[derive(Default)]
 pub struct Replay {
     pub recording: bool,
@@ -247,6 +261,7 @@ pub struct Replay {
     opened: Option<std::path::PathBuf>,
     live: Option<LivePlayback>,
     seek_support_trace: bool,
+    pub(super) comparison_pause: bool,
 }
 
 #[derive(Default)]
@@ -613,13 +628,18 @@ impl Replay {
         path: &std::path::Path,
         checksum: Option<u64>,
         sha256: Option<[u8; 32]>,
-        seek_to_end: bool,
+        start: TrainingStart,
     ) -> Result<Self, String> {
         let file = PreparedFile::load(path, checksum, sha256)?;
-        let tick = if seek_to_end { file.tape.end } else { file.tape.start };
+        let tick = match start {
+            TrainingStart::First => file.tape.start,
+            TrainingStart::Last => file.tape.end,
+            TrainingStart::Compare { elapsed, .. } => file.tape.start.saturating_add(elapsed).min(file.tape.end),
+        };
         // The F9 loader is already on a background worker. Deliver the first
         // prepared scene with the tape so prefetch also covers its restore.
-        let progress = SeekProgress::new(file.tape.start, tick);
+        let mut progress = SeekProgress::new(file.tape.start, tick);
+        progress.battle_trace = matches!(start, TrainingStart::Compare { trace: true, .. });
         let cache = SeekCache::new(file.tape.snapshot.len());
         let prepared = seek_in_background(&file.tape, cache, &progress).ok_or("Перемотка отменена")?;
         if let Err(error) = &prepared.scene {
@@ -629,6 +649,7 @@ impl Replay {
         replay.open_prepared(file)?;
         replay.target = Some(tick);
         replay.prepared = Some(prepared);
+        replay.comparison_pause = matches!(start, TrainingStart::Compare { .. });
         Ok(replay)
     }
     fn open_prepared(&mut self, file: PreparedFile) -> Result<String, String> {
@@ -644,6 +665,7 @@ impl Replay {
         let label = file.path.display().to_string();
         self.opened = Some(file.path);
         self.live = None;
+        self.comparison_pause = false;
         Ok(label)
     }
     /// Play the existing tape on a matching loaded world, using the normal
@@ -1028,6 +1050,7 @@ mod tests {
         let initial = original.snapshot();
         let mut recorded = Replay::default();
         recorded.start(&mut original).unwrap();
+        let mut comparable_hash = 0;
         for tick in 0..8 {
             if tick == 3 {
                 assert!(original.execute_command(Command::Sculpt {
@@ -1035,6 +1058,9 @@ mod tests {
                 }).accepted());
             }
             original.step();
+            if original.tick == 5 {
+                comparable_hash = original.state_hash();
+            }
         }
         recorded.stop(&mut original).unwrap();
         let bytes = recorded.tape.as_ref().unwrap().encode();
@@ -1045,6 +1071,15 @@ mod tests {
         assert!(PreparedFile::load(&path, Some(published ^ 1), None).is_err());
         assert!(PreparedFile::load(&path, None, Some([0; 32])).is_err());
         let digest = super::super::replay_digest::sha256(&bytes);
+        let mut comparison = Replay::prepare_training(&path, Some(published), Some(digest),
+            TrainingStart::Compare { elapsed: 5, trace: true }).unwrap();
+        let aligned = finish(&mut comparison);
+        assert!(comparison.comparison_pause && !comparison.playing);
+        assert_eq!((aligned.tick, aligned.state_hash()), (5, comparable_hash));
+        let mut shorter = Replay::prepare_training(&path, Some(published), Some(digest),
+            TrainingStart::Compare { elapsed: 25, trace: true }).unwrap();
+        let aligned = finish(&mut shorter);
+        assert_eq!((aligned.tick, aligned.state_hash()), (8, original.state_hash()));
         replay.open_prepared(PreparedFile::load(&path, Some(published), Some(digest)).unwrap()).unwrap();
         assert!(replay.play_loaded(&path, &original).is_err(), "a different tick/world must be rejected");
         let mut loaded = BlastRange::restore(original.config, &initial).unwrap();

@@ -570,6 +570,7 @@ impl Laboratory {
         };
         let show_metrics = keep_camera && self.training_open && self.training_watch.show_metrics;
         let show_decisions = keep_camera && self.training_watch.show_decisions;
+        let review_actor = if replay.comparison_pause { self.training_watch.review_actor } else { None };
         if sample.is_some() {
             orbit::leave(self);
             first_person::release(self);
@@ -585,6 +586,7 @@ impl Laboratory {
         self.training_watch.show_supports = show_supports;
         self.training_watch.show_metrics = show_metrics;
         self.training_watch.show_decisions = show_decisions;
+        self.training_watch.review_actor = review_actor;
         self.training_open = show_metrics;
         self.training_replay_pending = Some(keep_camera);
         self.training_battle_follow = None;
@@ -1815,8 +1817,13 @@ pub fn actions(
                                 || std::env::var("RTS_LAB_CAPTURE_CASE").as_deref()
                                     == Ok(training::CAPTURE_LOOPLAB_LIVE)
                         });
-                    if capture_paused {
-                        lab.training_capture_ready = true;
+                    if lab.replay.comparison_pause || capture_paused {
+                        if lab.training_capture {
+                            lab.training_capture_ready = true;
+                            if lab.replay.comparison_pause {
+                                println!("TRAINING_PAIR_READY tick={} state_hash={}", scene.sim.tick, scene.sim.state_hash());
+                            }
+                        }
                     } else if lab.training_capture_play() || lab.training_sample.is_some() {
                         lab.replay_motion(&mut scene, LabAction::ReplayPlay);
                     } else if lab.training_capture {

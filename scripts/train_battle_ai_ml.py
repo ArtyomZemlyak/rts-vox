@@ -515,11 +515,13 @@ def verify_seeded_battles(worker, repo, model, arena_seed, family):
     lab.emit("match_plan", stage=stage, step=0, count=len(families) * 8)
     with tempfile.TemporaryDirectory(prefix=".battle-unseen-", dir=model.parent) as temporary:
         stock = Path(temporary) / "stock.ron"
+        candidate = Path(temporary) / "candidate.ron"
         shutil.copyfile(repo / STOCK_MODEL, stock)
+        shutil.copyfile(model, candidate)
         step = 0
         for deployment, prefix in (("close", "generated"), ("approach", "approach")):
             expected = {("HOLDOUT", f"{prefix}_{name}_{seed}_00") for name in families}
-            for role, weights, title in (("stock", stock, "Текущая модель"), ("candidate", model, "Обученная модель")):
+            for role, weights, title in (("stock", stock, "Текущая модель"), ("candidate", candidate, "Обученная модель")):
                 directory = output / deployment / role
                 directory.mkdir(parents=True, exist_ok=True)
                 report = directory / "matches.csv"
@@ -529,21 +531,26 @@ def verify_seeded_battles(worker, repo, model, arena_seed, family):
                     command[1] = "--benchmark-family"
                     command.extend((family, deployment))
                 subprocess.run(command, cwd=repo, check=True,
-                               env={**os.environ, "RTS_ML_REPLAY_DIR": str(directory)})
+                               env={**os.environ, "RTS_ML_REPLAY_DIR": str(directory),
+                                    "RTS_ML_REPLAY_ALL_DIR": str(directory)})
                 with report.open(encoding="utf-8", newline="") as stream:
                     rows = list(csv.DictReader(stream))
                 if paired_results(rows).keys() != expected:
                     raise ValueError(f"Unexpected held-out arenas for {deployment}/{role}")
-                # The benchmark records both sides of its first held-out arena from these exact rollouts.
-                first_arena = rows[0]["arena"]
+                tapes = {(row["arena"], row["side"]): directory / f"{row['arena']}-{row['side']}.rtsr" for row in rows}
+                if not any(path.is_file() for path in tapes.values()):
+                    # Older workers only save both sides of the first arena.
+                    tapes = {(rows[0]["arena"], side): directory / f"{side}.rtsr" for side in ("Allied", "Enemy")}
+                if not all(path.is_file() for path in tapes.values()):
+                    raise RuntimeError(f"Incomplete held-out recordings for {deployment}/{role}")
                 for row in rows:
                     arena, side = row["arena"], row["side"]
                     outcome, score = int(row["win"]), float(row["score"])
                     lab.emit("match", stage=stage, step=0, id=role, opponent="Rules",
                              arena=arena, side=side, outcome=outcome, score=score,
                              split=split, details=benchmark_details(row))
-                    if arena == first_arena:
-                        lab.attempt(directory / f"{side}.rtsr", f"{title} · {side} · {arena}",
+                    if tape := tapes.get((arena, side)):
+                        lab.attempt(tape, f"{title} · {side} · {arena}",
                                     stage, 0, "battle-attempt", candidate=role, score=score,
                                     outcome=outcome, side=side, arena=arena, split=split)
                 step += 1

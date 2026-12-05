@@ -1926,6 +1926,8 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
             format!("{} · Загружаю запись…", state.phase)
         } else if state.waiting {
             format!("{} · Жду следующую запись…", state.phase)
+        } else if lab.replay.comparison_pause && !lab.replay.playing {
+            "Пауза для сравнения".into()
         } else {
             state.phase.clone()
         };

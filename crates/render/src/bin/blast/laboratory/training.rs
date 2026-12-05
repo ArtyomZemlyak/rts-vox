@@ -14,7 +14,7 @@ mod view;
 pub(super) use view::clean_watch_label;
 pub use spatial::{draw as spatial_draw, register as register_spatial};
 
-use super::{replay::Replay, ui, Laboratory};
+use super::{replay::{Replay, TrainingStart}, ui, Laboratory};
 use crate::{frontend, panel};
 use bevy::input::{keyboard::KeyboardInput, ButtonState};
 use bevy::prelude::*;
@@ -3153,10 +3153,17 @@ impl Training {
             lab.training_open = true;
         }
         if self.pending_replay.is_some() {
-            let seek_to_end = lab.training_capture
+            let start = if let Some(elapsed) = self.unseen_comparison_tick(lab) {
+                TrainingStart::Compare { elapsed, trace: lab.training_watch.show_decisions }
+            } else if lab.training_capture
                 && !lab.training_capture_play()
-                && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some();
-            if let Err(error) = self.start_replay_load(seek_to_end, ReplayLoadOrigin::Training) {
+                && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some()
+            {
+                TrainingStart::Last
+            } else {
+                TrainingStart::First
+            };
+            if let Err(error) = self.start_replay_load(start, ReplayLoadOrigin::Training) {
                 self.notice = error;
                 self.auto_watch = false;
             }
@@ -3227,7 +3234,49 @@ impl Training {
         }
     }
 
-    fn start_replay_load(&mut self, seek_to_end: bool, origin: ReplayLoadOrigin) -> Result<(), String> {
+    fn unseen_comparison_tick(&self, lab: &Laboratory) -> Option<u32> {
+        let ReplaySource::Battle(next) = self.pending_replay.as_ref()? else { return None };
+        let current = lab.training_sample.as_ref()?;
+        if !current.verification || !next.verification || !current.same_run(next)
+            || current.run != self.selected.path || current.path == next.path
+            || lab.training_watch.failed_playback || lab.training_replay_pending.is_some()
+            || lab.replay.target.is_some()
+        {
+            return None;
+        }
+        let before = self.selected.attempts.get(&current.path)?;
+        let after = self.selected.attempts.get(&next.path)?;
+        if before.arena.is_none() || before.side.is_none() || before.candidate.is_none()
+            || before.arena != after.arena || before.side != after.side
+            || after.candidate.is_none() || before.candidate == after.candidate
+        {
+            return None;
+        }
+        let (start, _) = lab.replay.bounds()?;
+        lab.replay.position?.checked_sub(start)
+    }
+
+    fn capture_unseen_switch(&mut self, lab: &Laboratory) -> bool {
+        let Some(tick) = std::env::var("RTS_ML_CAPTURE_UNSEEN_SWITCH_TICK").ok()
+            .and_then(|value| value.parse::<u32>().ok()) else { return false };
+        if self.pending_replay.is_some() || self.replay_load.is_some() {
+            return false;
+        }
+        let Some(at) = lab.replay.position.filter(|&at| at >= tick) else { return false };
+        let Some(attempt) = lab.training_sample.as_ref().and_then(|sample| self.selected.attempts.get(&sample.path)) else { return false };
+        if attempt.candidate.as_deref() != Some("candidate") {
+            return false;
+        }
+        let Some((arena, side)) = attempt.arena.as_deref().zip(attempt.side.as_deref()) else { return false };
+        let Some(index) = self.unseen_replay("stock", arena, side) else { return false };
+        if self.action(Action::BattleSample(index)).is_err() {
+            return false;
+        }
+        println!("TRAINING_PAIR_SWITCH tick={at}");
+        true
+    }
+
+    fn start_replay_load(&mut self, start: TrainingStart, origin: ReplayLoadOrigin) -> Result<(), String> {
         let Some(recording) = self.pending_replay.take() else {
             return Ok(());
         };
@@ -3236,7 +3285,7 @@ impl Training {
         std::thread::Builder::new()
             .name("looplab-replay".into())
             .spawn(move || {
-                let result = artifact.prepare(seek_to_end);
+                let result = artifact.prepare(start);
                 let _ = sender.send(result);
             })
             .map_err(|error| error.to_string())?;
@@ -3866,7 +3915,7 @@ impl Training {
                 _ => None,
             };
             self.pending_replay = Some(source);
-            if let Err(error) = self.start_replay_load(false, origin) {
+            if let Err(error) = self.start_replay_load(TrainingStart::First, origin) {
                 if let Some(recording) = check.filter(|_| origin == ReplayLoadOrigin::CampaignCheck) {
                     Self::skip_campaign_check(lab, recording, error);
                 } else {
@@ -3902,11 +3951,11 @@ pub(super) fn record_failed_playback(lab: &mut Laboratory, error: String) {
 }
 
 impl ReplaySource {
-    fn prepare(&self, seek_to_end: bool) -> Result<Replay, String> {
+    fn prepare(&self, start: TrainingStart) -> Result<Replay, String> {
         match self {
             Self::Campaign(recording, _) => {
                 let path = recording.path().ok_or("Запись боя больше не доступна")?;
-                Replay::prepare_training(&path, recording.wire_checksum, recording.sha256, seek_to_end)
+                Replay::prepare_training(&path, recording.wire_checksum, recording.sha256, start)
             }
             Self::Battle(sample) => {
                 let run = sample.run.canonicalize().map_err(|error| error.to_string())?;
@@ -3922,7 +3971,7 @@ impl ReplaySource {
                     super::replay_digest::parse_hex(hash)
                         .ok_or("Некорректная контрольная сумма записи")
                 }).transpose()?;
-                Replay::prepare_training(&path, None, sha256, seek_to_end)
+                Replay::prepare_training(&path, None, sha256, start)
             }
         }
     }
@@ -4385,6 +4434,9 @@ pub fn update(
     let campaign_detail = training.campaign_detail_revision;
     let recent_recordings = (training.selected.artifacts.len(), training.selected.attempt_floor);
     let data_changed = training.poll();
+    if lab.training_capture && training.fixture_focus {
+        dirty |= training.capture_unseen_switch(&lab);
+    }
     dirty |= training.drive_first_replay(&mut lab);
     if !lab.training_open {
         node.display = Display::None;
@@ -4508,12 +4560,14 @@ pub fn update(
         } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-watch") {
             let league = std::env::var_os("RTS_ML_CAPTURE_WATCH_LEAGUE").is_some();
             let action = if let Ok(side) = std::env::var("RTS_ML_CAPTURE_UNSEEN_3D") {
+                let arena = std::env::var("RTS_ML_CAPTURE_UNSEEN_ARENA").ok();
                 let Some(index) = training.battle_samples(false).find(|&index| {
                     let artifact = &training.selected.artifacts[index];
                     artifact.2 == "seeded_verify" && training.selected.attempts.get(&artifact.0)
                         .is_some_and(|attempt| attempt.candidate.as_deref() == Some("candidate")
                             && attempt.side.as_deref() == Some(side.as_str())
-                            && attempt.arena.as_deref().is_some_and(|arena| arena.starts_with("approach_")))
+                            && attempt.arena.as_deref().is_some_and(|name| arena.as_deref()
+                                .map_or_else(|| name.starts_with("approach_"), |arena| name == arena)))
                 }) else { return };
                 Action::BattleSample(index)
             } else if std::env::var_os("RTS_ML_CAPTURE_WATCH_LIVE").is_some() {
@@ -5625,7 +5679,7 @@ mod tests {
             "battle-attempt".into(),
         ));
         assert!(training.open_first_attempt().unwrap());
-        training.start_replay_load(false, ReplayLoadOrigin::Training).unwrap();
+        training.start_replay_load(TrainingStart::First, ReplayLoadOrigin::Training).unwrap();
         assert!(training.auto_watch);
         let (sender, receiver) = mpsc::channel();
         sender.send(Ok(Replay::default())).unwrap();
@@ -5873,6 +5927,25 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         assert_eq!(replay.candidate_side, Some(0));
         assert_eq!(replay.label, "Обученная модель");
         assert!(replay.verification);
+
+        let mut lab = Laboratory::new(false);
+        lab.training_sample = Some(replay);
+        lab.replay.tape = Some(std::sync::Arc::new(sim_core::range_replay::Tape {
+            start: 5, end: 100, end_hash: 0, snapshot: Vec::new(), records: Vec::new(),
+            config: modding::explosion::ExplosionConfig::from_ron(
+                include_str!("../../../../../../data/explosion.ron")
+            ).unwrap(),
+        }));
+        lab.replay.position = Some(26);
+        let stock = training.unseen_replay("stock", "a", "Allied").unwrap();
+        training.action(Action::BattleSample(stock)).unwrap();
+        assert_eq!(training.unseen_comparison_tick(&lab), Some(21));
+        lab.replay.target = Some(35);
+        assert_eq!(training.unseen_comparison_tick(&lab), None);
+        lab.replay.target = None;
+        let other_side = training.unseen_replay("candidate", "a", "Enemy").unwrap();
+        training.action(Action::BattleSample(other_side)).unwrap();
+        assert_eq!(training.unseen_comparison_tick(&lab), None);
     }
 
     #[test]
@@ -6182,7 +6255,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
 
         publish(&mut training, 0, &bad);
         let first = training.battle_sample(0, true).unwrap();
-        let prepared = ReplaySource::Battle(first.clone()).prepare(false).unwrap();
+        let prepared = ReplaySource::Battle(first.clone()).prepare(TrainingStart::First).unwrap();
         lab.open_training_replay(prepared, Some(first)).unwrap();
         for index in 0..3 {
             if index != 0 {
