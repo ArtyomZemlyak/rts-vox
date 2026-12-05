@@ -161,6 +161,18 @@ fn trained_stock_walking_ml_is_enabled_and_valid() {
 }
 
 #[test]
+fn foothold_head_applies_only_below_the_mode_width_limit() {
+    use modding::walking_ml::LocomotionMode;
+
+    let ml = motion::stock_walking_ml().with_mode(LocomotionMode::Hybrid);
+    let full = ml.with_mode(LocomotionMode::Ml);
+    assert!(super::foothold_ml_scores_width(&ml, Fx::from_ratio(59, 10)));
+    assert!(!super::foothold_ml_scores_width(&ml, Fx::from_int(6)));
+    assert!(super::foothold_ml_scores_width(&full, Fx::from_ratio(99, 10)));
+    assert!(!super::foothold_ml_scores_width(&full, Fx::from_int(10)));
+}
+
+#[test]
 fn stationary_damaged_walker_retains_exact_passive_sag() {
     let world = World::new(
         512,

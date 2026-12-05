@@ -1139,6 +1139,12 @@ pub fn foothold_ml_active(ml: &Tuning) -> bool {
         && (ml.foot_b2[0] != 0 || ml.foot_w2.iter().any(|&w| w != 0))
 }
 
+#[inline]
+pub(crate) fn foothold_ml_scores_width(ml: &Tuning, width: Fx) -> bool {
+    let max_sole_width = Fx::from_int(if ml.is_full_ml() { 10 } else { 6 });
+    width < max_sole_width && foothold_ml_active(ml)
+}
+
 /// Deterministic `sqrt`-free kinematic manipulability tie-break cost favoring
 /// `~75%..85%` (`rho_opt = 0.64`) of `l1 + l2` while penalizing `> 96%`
 /// hyperextension (`rho > 0.92`) and inner knee fold.
@@ -1195,12 +1201,7 @@ pub fn score_foothold_candidate(
         return base_cost;
     }
     let base_cost = base_cost.add(manipulability_cost(rig, clamped_local, span.min(width)));
-    let max_sole_width = if ml.is_full_ml() {
-        Fx::from_int(10)
-    } else {
-        Fx::from_int(6)
-    };
-    if !foothold_ml_active(ml) || width >= max_sole_width {
+    if !foothold_ml_scores_width(ml, width) {
         return base_cost;
     }
     let reach = rig.l1.add(rig.l2).max(Fx::ONE);

@@ -3055,8 +3055,13 @@ impl Motion {
     }
 
     pub fn trace_anchors(&mut self, enabled:bool) {
-        if enabled {self.anchor_trace.get_or_insert_with(Default::default);}
+        if enabled {self.anchor_trace.get_or_insert_with(Default::default).compare_footholds = false;}
         else {self.anchor_trace=None;}
+    }
+    pub fn compare_traced_footholds(&mut self) {
+        if let Some(trace) = self.anchor_trace.as_deref_mut() {
+            trace.compare_footholds = true;
+        }
     }
     pub fn anchor_trace(&self)->Option<&crate::gait::AnchorTrace> {self.anchor_trace.as_deref()}
     pub fn clear_anchor_trace(&mut self) {if let Some(t)=self.anchor_trace.as_deref_mut(){t.clear();}}
@@ -3300,7 +3305,7 @@ impl Motion {
             self.ml_override.clone(),
             self.pilot.is_some(),
         )
-        .with_foothold_tracing(self.anchor_trace.is_some())
+        .with_foothold_tracing(self.anchor_trace.as_deref())
     }
 
     #[inline]
@@ -11785,7 +11790,7 @@ impl Motion {
                     } else {
                         20
                     };
-                    let alt_memo=crate::gait::AlternativeMemo::with_ml_budget_and_pilot(self.ml_override.clone(),max_rim_evals,self.pilot.is_some()).with_foothold_tracing(self.anchor_trace.is_some());
+                    let alt_memo=crate::gait::AlternativeMemo::with_ml_budget_and_pilot(self.ml_override.clone(),max_rim_evals,self.pilot.is_some()).with_foothold_tracing(self.anchor_trace.as_deref());
                     let floor=|x:Fx,z:Fx|scratch.floor_at(x,z,||probe.borrow_mut().foot_floor_cell(x,z,ceiling));
                     let support_floor=|at,head|scratch.support_at(at,head,||probe.borrow_mut().support_floors(at,head,shape));
                     let window_reason=std::cell::Cell::new(None);

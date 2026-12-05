@@ -4,7 +4,7 @@ use super::*;
 use modding::range::RangeUnitKind;
 use modding::walking_ml::LocomotionMode;
 use sim_core::blast::RangeUnit;
-use sim_core::gait::{AnchorEvent, AnchorReason, FootholdTrace, Readiness};
+use sim_core::gait::{AnchorEvent, AnchorReason, FootholdComparison, FootholdTrace, Readiness};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -530,6 +530,7 @@ pub(super) fn trace_training_walker(
         let motion = &mut sim.units[i].motion;
         motion.trace_anchors(true);
         motion.clear_anchor_trace();
+        motion.compare_traced_footholds();
     }
     actor
 }
@@ -558,6 +559,21 @@ fn rejected_goal(reason: AnchorReason) -> bool {
 fn recent<T: Copy>(sample: Option<(u32, T)>, tick: u32) -> Option<T> {
     sample.filter(|(at, _)| *at <= tick && tick - *at <= STEP_REVIEW_TICKS)
         .map(|(_, data)| data)
+}
+
+fn foothold_review_text(foothold: FootholdTrace) -> &'static str {
+    match (foothold.chosen, foothold.comparison) {
+        (Some(_), Some(FootholdComparison::Same)) => "С поправкой модели и без неё выбрана одна точка",
+        (None, Some(FootholdComparison::Same)) => "Поиск с поправкой модели и без неё завершился без опоры",
+        (Some(_), Some(FootholdComparison::Different { without_model: Some(_) })) =>
+            "Модель изменила точку · Жёлтая с поправкой · Белая с нулевым весом",
+        (Some(_), Some(FootholdComparison::Different { without_model: None })) =>
+            "Жёлтая точка найдена с поправкой · При нулевом весе поиск завершился без опоры",
+        (None, Some(FootholdComparison::Different { without_model: Some(_) })) =>
+            "С поправкой поиск завершился без опоры · Белая точка найдена при нулевом весе",
+        (Some(_), None) => "Жёлтая точка найдена без поправки модели",
+        (None, None | Some(FootholdComparison::Different { without_model: None })) => "Поиск завершился без опоры",
+    }
 }
 
 impl StepReview {
@@ -605,9 +621,9 @@ impl StepReview {
             }
             if let Some(foothold) = recent(self.foothold, sim.tick) {
                 if !text.is_empty() { text.push_str("   |   "); }
-                text.push_str(if foothold.chosen.is_some() { "Жёлтая точка — найденный вариант" } else { "Ищет место для опоры" });
-                if foothold.ml_active && foothold.candidates_scored > 0 {
-                    text.push_str(" · модель участвовала в оценке");
+                text.push_str(foothold_review_text(foothold));
+                if foothold.sole_too_wide {
+                    text.push_str(" · Ширина лапы вне диапазона оценки моделью");
                 }
             }
         }
@@ -2242,6 +2258,12 @@ pub fn draw_gizmos(
                             0.85,
                             Color::srgb(1.0, 0.95, 0.20),
                         );
+                    }
+                    if replay {
+                        if let Some(FootholdComparison::Different { without_model: Some(point) }) = fh.comparison {
+                            gizmos.sphere(Isometry3d::from_translation(v3_vec3(point) + Vec3::Y * 0.45),
+                                0.85, Color::srgb(0.94, 0.97, 1.0));
+                        }
                     }
                 }
             }

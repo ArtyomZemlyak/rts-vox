@@ -1912,6 +1912,14 @@ pub struct FootholdTrace {
     pub candidate_pts: [V3; 8],
     pub chosen: Option<V3>,
     pub chosen_rank: u8,
+    pub comparison: Option<FootholdComparison>,
+    pub sole_too_wide: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FootholdComparison {
+    Same,
+    Different { without_model: Option<V3> },
 }
 
 /// Opt-in diagnostic snapshot of `LimpHullHead` / damaged-leg posture compensation.
@@ -1960,6 +1968,7 @@ pub struct AnchorTrace {
     pub motor_step:Option<[i64;5]>,
     /// Per-tick ML & locomotion decision trace, populated only when tracing is enabled.
     pub ml: MlStepTrace,
+    pub(crate) compare_footholds: bool,
 }
 impl AnchorTrace {
     pub const LIMIT: usize = 32;
@@ -1985,6 +1994,8 @@ impl AnchorTrace {
             self.ml.foothold.candidate_pts = fh.candidate_pts;
             self.ml.foothold.chosen = fh.chosen;
             self.ml.foothold.chosen_rank = fh.chosen_rank;
+            self.ml.foothold.comparison = fh.comparison;
+            self.ml.foothold.sole_too_wide = fh.sole_too_wide;
         }
     }
     pub(crate) fn append(&mut self,other:Self) {
@@ -2143,6 +2154,7 @@ pub(crate) struct AlternativeMemo {
     max_rim_evals: u16,
     pub(crate) direct_pilot: bool,
     pub(crate) trace_footholds: bool,
+    compare_footholds: bool,
     foothold_trace: std::cell::RefCell<FootholdTrace>,
 }
 
@@ -2157,6 +2169,7 @@ impl Default for AlternativeMemo {
             max_rim_evals: u16::MAX,
             direct_pilot: false,
             trace_footholds: false,
+            compare_footholds: false,
             foothold_trace: std::cell::RefCell::new(FootholdTrace::default()),
         }
     }
@@ -2187,8 +2200,9 @@ impl AlternativeMemo {
         }
     }
 
-    pub(crate) fn with_foothold_tracing(mut self, enabled: bool) -> Self {
-        self.trace_footholds = enabled;
+    pub(crate) fn with_foothold_tracing(mut self, trace: Option<&AnchorTrace>) -> Self {
+        self.trace_footholds = trace.is_some();
+        self.compare_footholds = trace.is_some_and(|trace| trace.compare_footholds);
         self
     }
 
@@ -3295,33 +3309,51 @@ impl Foot {
                 }
             }
         }
-        if let Some(memo) = alt_memo.filter(|m| m.trace_footholds) {
-            let mut ft = memo.foothold_trace.borrow_mut();
-            ft.ml_active |= crate::walking_ml::foothold_ml_active(ml);
-            ft.calls = ft.calls.saturating_add(1);
-            ft.candidates_scored = ft.candidates_scored.saturating_add(cand_count as u16);
-            let n_vis = cand_count.min(8);
-            if best.is_some() || ft.candidate_len == 0 {
-                ft.candidate_len = n_vis as u8;
-                for (k, &(_, _, at_p, _)) in candidates[..n_vis].iter().enumerate() {
-                    let y = floor(at_p.x, at_p.z);
-                    ft.candidate_pts[k] = V3::new(at_p.x, y, at_p.z);
-                }
-                if let Some((_, _, goal, rank)) = best {
-                    ft.chosen = Some(goal.pos);
-                    ft.chosen_rank = rank;
+        let observe = |result: Option<(Contact, u8)>| {
+            if let Some(memo) = alt_memo.filter(|m| m.trace_footholds) {
+                let mut ft = memo.foothold_trace.borrow_mut();
+                let scored = cand_count > 0 && crate::walking_ml::foothold_ml_scores_width(ml, w);
+                ft.ml_active |= scored;
+                ft.calls = ft.calls.saturating_add(1);
+                ft.candidates_scored = ft.candidates_scored.saturating_add(cand_count as u16);
+                let chosen = result.map(|(goal, _)| goal.pos);
+                // Keep one coherent observation if this tick contains several searches.
+                if chosen.is_some() || ft.chosen.is_none() {
+                    let n_vis = cand_count.min(8);
+                    ft.candidate_len = n_vis as u8;
+                    for (k, &(_, _, at_p, _)) in candidates[..n_vis].iter().enumerate() {
+                        ft.candidate_pts[k] = V3::new(at_p.x, floor(at_p.x, at_p.z), at_p.z);
+                    }
+                    ft.chosen = chosen;
+                    ft.chosen_rank = result.map_or(0, |(_, rank)| rank);
+                    ft.sole_too_wide = cand_count > 0 && !scored && crate::walking_ml::foothold_ml_active(ml);
+                    ft.comparison = (scored && memo.compare_footholds).then(|| {
+                        let mut reference = ml.clone();
+                        reference.foothold_weight_milli = 0;
+                        // Compare the same search input. The reference does not use or fill
+                        // the real search cache and does not spend the real search budget.
+                        let without_model = self.eval_rim_alternative(
+                            rig, root, head, contact, surface, floor, profile, &reference, sole_sig, None,
+                        ).map(|goal| goal.pos);
+                        if without_model == chosen {
+                            FootholdComparison::Same
+                        } else {
+                            FootholdComparison::Different { without_model }
+                        }
+                    });
                 }
             }
-        }
-        if let Some((_, _, goal, _)) = best {
-            return Some(goal);
+            result.map(|(goal, _)| goal)
+        };
+        if let Some((_, _, goal, rank)) = best {
+            return observe(Some((goal, rank)));
         }
 
         // Pass 2: 3-point upper supporting plane on the top 8 nearest in-lane
         // candidates when scattered rocks or vitrified slag reject both the
         // least-squares average plane and the horizontal max-height plane.
         if sole_depth <= ONE || probes_len < 3 {
-            return None;
+            return observe(None);
         }
         let (fc, fs) = if foot_head == 0 {
             (ONE, ZERO)
@@ -3372,11 +3404,12 @@ impl Foot {
             None
         };
         let eval_plane = |at_cand: V3,
+                          rank: u8,
                           is_retracted: bool,
                           n: V3,
                           normals: &mut [V3; 96],
                           used: &mut usize,
-                          best_plane: &mut Option<(usize, Fx, Fx, Contact)>|
+                          best_plane: &mut Option<(usize, Fx, Fx, Contact, u8)>|
          -> bool {
             if n.y < min_up {
                 return false;
@@ -3409,7 +3442,7 @@ impl Foot {
             }
             let goal_local = to_local(root, goal.pos);
             let cost = cand_cost(goal_local, goal.pos, is_retracted);
-            if best_plane.as_ref().is_some_and(|&(old_cnt, old_ny, old_cost, _)| {
+            if best_plane.as_ref().is_some_and(|&(old_cnt, old_ny, old_cost, _, _)| {
                 old_cnt == probes_len && (old_ny > goal.normal.y || (old_ny == goal.normal.y && old_cost <= cost))
             }) {
                 return false;
@@ -3425,21 +3458,21 @@ impl Foot {
             if let Some(count) = Self::support_count(rig, goal, surface, profile) {
                 let better = match best_plane.as_ref() {
                     None => true,
-                    Some(&(old_cnt, old_ny, old_cost, _)) => {
+                    Some(&(old_cnt, old_ny, old_cost, _, _)) => {
                         count > old_cnt
                             || (count == old_cnt && goal.normal.y > old_ny)
                             || (count == old_cnt && goal.normal.y == old_ny && cost < old_cost)
                     }
                 };
                 if better {
-                    *best_plane = Some((count, goal.normal.y, cost, goal));
+                    *best_plane = Some((count, goal.normal.y, cost, goal, rank));
                 }
                 return true;
             }
             false
         };
 
-        let mut best_plane: Option<(usize, Fx, Fx, Contact)> = None;
+        let mut best_plane: Option<(usize, Fx, Fx, Contact, u8)> = None;
         let pass2_limit = if profile.min_up_pct == 74 {
             cand_count.min(if cliff_mode { 5 } else { 3 })
         } else {
@@ -3452,7 +3485,7 @@ impl Foot {
             }
             if best_plane
                 .as_ref()
-                .is_some_and(|&(cnt, ny, _, _)| cnt == probes_len && ny >= Fx::from_ratio(96, 100))
+                .is_some_and(|&(cnt, ny, _, _, _)| cnt == probes_len && ny >= Fx::from_ratio(96, 100))
             {
                 break;
             }
@@ -3532,6 +3565,7 @@ impl Foot {
                         }
                         let ok0 = eval_plane(
                             at_cand,
+                            c_idx as u8,
                             is_retracted,
                             n0,
                             &mut normals,
@@ -3551,6 +3585,7 @@ impl Foot {
                                 ) {
                                     eval_plane(
                                         at_cand,
+                                        c_idx as u8,
                                         is_retracted,
                                         n1,
                                         &mut normals,
@@ -3564,7 +3599,7 @@ impl Foot {
                 }
             }
         }
-        best_plane.map(|(_, _, _, goal)| goal)
+        observe(best_plane.map(|(_, _, _, goal, rank)| (goal, rank)))
     }
 
     /// Active airborne swing state `(from, goal, progress, clearance)`, or `None` when planted.
@@ -6182,6 +6217,37 @@ mod tests {
     fn proof_roundtrip(foot:&Foot) {
         let mut bytes=blob::Blob::new();foot.save(&mut bytes);
         let copy=Foot::load(&mut blob::Scan::new(&bytes.v)).unwrap();assert_eq!(&copy,foot);
+    }
+    #[test]
+    fn support_foothold_comparison_preserves_result_and_search_budget() {
+        use modding::walking_ml::LocomotionMode;
+
+        let (rig, root, foot, surface, profile) = live_fixture();
+        let ml = crate::blast::motion::stock_walking_ml().with_mode(LocomotionMode::Hybrid);
+        let mut reference = ml.clone();
+        reference.foothold_weight_milli = 0;
+        let plain = AlternativeMemo::with_ml_budget_and_pilot(Some(std::sync::Arc::new(ml.clone())), 1, false);
+        let trace = AnchorTrace { compare_footholds: true, ..Default::default() };
+        let compared = AlternativeMemo::with_ml_budget_and_pilot(Some(std::sync::Arc::new(ml)), 1, false)
+            .with_foothold_tracing(Some(&trace));
+        let baseline = AlternativeMemo::with_ml_budget_and_pilot(Some(std::sync::Arc::new(reference)), 1, false);
+        let find = |memo: &AlternativeMemo| {
+            foot.rim_alternative_memo(&rig, &root, 0, foot.goal, &surface, &flat, profile, Some(memo))
+                .expect("supported small sole must find a contact")
+        };
+        let original = find(&plain);
+        let without_model = find(&baseline);
+        assert_eq!(find(&compared), original);
+        assert_eq!(compared.rim_evals_used(), 1);
+        let actual = compared.take_foothold_trace();
+        assert!(actual.ml_active);
+        assert_eq!(actual.chosen, Some(original.pos));
+        let expected = if original.pos == without_model.pos {
+            FootholdComparison::Same
+        } else {
+            FootholdComparison::Different { without_model: Some(without_model.pos) }
+        };
+        assert_eq!(actual.comparison, Some(expected));
     }
     #[test]
     fn support_legacy_geometry_loads_pending_and_earns_fresh_ready() {
