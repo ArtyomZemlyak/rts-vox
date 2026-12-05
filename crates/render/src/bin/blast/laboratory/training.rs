@@ -1,3 +1,5 @@
+#[path = "training/battle_review.rs"]
+pub(super) mod battle_review;
 #[path = "training/campaign.rs"]
 mod campaign;
 #[path = "training/comparison.rs"]
@@ -222,12 +224,7 @@ pub(super) struct BattleTeam {
 }
 
 pub(super) fn watch_battle_teams(lab: &Laboratory, sim: &sim_core::blast::BlastRange) -> Option<[BattleTeam; 2]> {
-    let sample = lab.training_sample.as_ref()?;
-    if sample.walking
-        || lab.training_watch.failed_playback
-        || lab.training_replay_pending.is_some()
-        || lab.replay.position != Some(sim.tick)
-    {
+    if !battle_review::installed(lab, sim) {
         return None;
     }
     let mut teams = [BattleTeam::default(), BattleTeam::default()];
@@ -261,6 +258,7 @@ pub enum WatchAction {
     Tick(usize),
     Metrics,
     Supports,
+    Decisions,
 }
 
 pub(super) const ATTEMPT_TICKS: usize = 160;
@@ -287,6 +285,10 @@ pub(super) struct WatchControls {
     pub archived: bool,
     pub has_supports: bool,
     pub show_supports: bool,
+    pub has_battle: bool,
+    pub show_decisions: bool,
+    pub review_actor: Option<usize>,
+    pub review_trace: Option<u64>,
     pub step_review: super::locomotion::StepReview,
     pub support_camera: Option<(Transform, f32)>,
     pub show_metrics: bool,
@@ -330,6 +332,7 @@ impl WatchControls {
             WatchAction::Tick(slot) => can_navigate && slot < self.ticks.len(),
             WatchAction::Metrics => true,
             WatchAction::Supports => self.has_supports,
+            WatchAction::Decisions => self.has_battle,
             WatchAction::Cadence(WatchCadence::League) => self.has_league,
             WatchAction::Cadence(WatchCadence::Checks) => self.has_checks,
             WatchAction::Cadence(_) => !self.archived || self.has_training,
@@ -3621,6 +3624,9 @@ impl Training {
                 WatchAction::Supports if status.has_supports => {
                     status.show_supports = !status.show_supports;
                 }
+                WatchAction::Decisions if status.has_battle => {
+                    status.show_decisions = !status.show_decisions;
+                }
                 WatchAction::Follow if status.allows(WatchAction::Follow) => {
                     sample.follow = !sample.follow;
                     status.error.clear();
@@ -5879,8 +5885,27 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let role = sealed.candidate_side;
         assert_eq!(ui::watch_team_text(&teams[0], 0, role), "Синие · соперник · 1/2 в строю · 0 с орудием");
         assert_eq!(ui::watch_team_text(&teams[1], 1, role), "Красные · модель · 1/2 в строю · 1 с орудием");
+        lab.training_watch.has_battle = true;
+        lab.training_watch.command = Some(WatchAction::Decisions);
+        training.advance_battle_watch(&mut lab);
+        assert!(lab.training_watch.show_decisions);
+        sim.battle.actors[1].order = sim_core::blast::battle::Order::Attack(0);
+        sim.battle.actors[1].target = Some(0);
+        sim.units[1].motion.destination = Some([70, 120]);
+        sim.units[1].motion.path = vec![[20, 40], [45, 80], [70, 120]];
+        sim.units[1].motion.cursor = 1;
+        let selection = battle_review::selection(&lab, &sim).unwrap();
+        assert_eq!((selection.id, selection.target()), (1, Some(0)));
+        assert_eq!(selection.next, Some([45, 80]));
+        assert!(battle_review::caption(&lab, &sim).contains("К точке 70, 120"));
+        lab.training_watch.review_actor = Some(0);
+        assert_eq!(battle_review::selection(&lab, &sim).unwrap().id, 0);
+        sim.units[0].status.alive = false;
+        assert!(battle_review::selection(&lab, &sim).is_none());
+        assert!(battle_review::caption(&lab, &sim).contains("выбыл"));
         lab.training_replay_pending = Some(false);
         assert!(watch_battle_teams(&lab, &sim).is_none());
+        assert!(battle_review::caption(&lab, &sim).is_empty());
     }
 
     #[test]

@@ -1139,7 +1139,11 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     crate::ui_layout::FixedContentBox,
                 ));
             });
-            label(p, &font(&f, 13.), "", Some(49));
+            p.spawn(Node { column_gap: px(20), flex_wrap: FlexWrap::Wrap, ..default() })
+                .with_children(|p| {
+                    label(p, &font(&f, 13.), "", Some(49));
+                    label(p, &font(&f, 13.), "", Some(52));
+                });
             p.spawn(Node {
                 height: px(12),
                 column_gap: px(2),
@@ -1195,6 +1199,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     &[
                         ("Метрики", LabAction::Watch(Metrics)),
                         ("Опоры", LabAction::Watch(Supports)),
+                        ("Решения", LabAction::Watch(Decisions)),
                         ("Общий вид", LabAction::Frame),
                         ("Лаборатория · F9", LabAction::Training),
                     ],
@@ -1222,7 +1227,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                                 BackgroundColor(theme::BUTTON),
                                 BorderColor::all(theme::FRAME),
                             ));
-                            if let LabAction::Watch(optional @ (Cadence(_) | Supports | Follow)) = action {
+                            if let LabAction::Watch(optional @ (Cadence(_) | Supports | Decisions | Follow)) = action {
                                 button.insert(OptionalWatchAction(optional));
                             }
                             button.with_children(|p| {
@@ -1362,6 +1367,7 @@ pub fn selected(lab: &Laboratory, a: LabAction) -> bool {
             return lab.training_open && lab.training_watch.show_metrics;
         }
         LabAction::Watch(training::WatchAction::Supports) => return lab.training_watch.show_supports,
+        LabAction::Watch(training::WatchAction::Decisions) => return lab.training_watch.show_decisions,
         _ => {}
     }
     if let LabAction::Watch(training::WatchAction::Cadence(cadence)) = a {

@@ -62,6 +62,7 @@ pub fn tick_live(lab: &mut Laboratory, scene: &mut Scene) -> bool {
     if !lab.active() {
         return true;
     }
+    training::battle_review::update_trace(lab, scene);
     if lab.replay.playing {
         if let Err(e) = lab.replay.before_tick(&mut scene.sim) {
             scene.paused = true;
@@ -568,6 +569,7 @@ impl Laboratory {
             sample.as_ref().is_some_and(|sample| sample.walking && sample.live())
         };
         let show_metrics = keep_camera && self.training_open && self.training_watch.show_metrics;
+        let show_decisions = keep_camera && self.training_watch.show_decisions;
         if sample.is_some() {
             orbit::leave(self);
             first_person::release(self);
@@ -582,6 +584,7 @@ impl Laboratory {
         self.training_watch = training::WatchControls::default();
         self.training_watch.show_supports = show_supports;
         self.training_watch.show_metrics = show_metrics;
+        self.training_watch.show_decisions = show_decisions;
         self.training_open = show_metrics;
         self.training_replay_pending = Some(keep_camera);
         self.training_battle_follow = None;
@@ -1786,9 +1789,14 @@ pub fn actions(
                 replay_effects = Some(restored_effects);
                 if let Some(keep_camera) = lab.training_replay_pending.take() {
                     lab.training_watch.has_supports = scene.sim.units.iter().any(|unit| !unit.motion.rigs().is_empty());
+                    lab.training_watch.has_battle = scene.sim.battle_mode()
+                        && lab.training_sample.as_ref().is_some_and(|sample| !sample.walking);
                     if lab.training_capture {
                         if lab.training_watch.has_supports && std::env::var_os("RTS_ML_CAPTURE_WATCH_SUPPORTS").is_some() {
                             lab.training_watch.show_supports = true;
+                        }
+                        if lab.training_watch.has_battle && std::env::var_os("RTS_ML_CAPTURE_WATCH_DECISIONS").is_some() {
+                            lab.training_watch.show_decisions = true;
                         }
                         if std::env::var_os("RTS_ML_CAPTURE_WATCH_METRICS").is_some() {
                             lab.training_watch.command = Some(training::WatchAction::Metrics);
@@ -3354,7 +3362,7 @@ pub fn refresh(
     let teams = if active && watching { training::watch_battle_teams(&lab, &scene.sim) } else { None };
     let candidate_side = lab.training_sample.as_ref().and_then(|sample| sample.candidate_side);
     for (Label(kind), mut text) in &mut labels {
-        let visible = if matches!(*kind, 46..=51) { watching } else { standard_controls };
+        let visible = if matches!(*kind, 46..=52) { watching } else { standard_controls };
         if !visible {
             continue;
         }
@@ -3467,6 +3475,7 @@ pub fn refresh(
                 let side = usize::from(*kind - 50);
                 ui::watch_team_text(&teams[side], side, candidate_side)
             }),
+            52 => training::battle_review::caption(&lab, &scene.sim),
             13 if locomotion::tracing_needed(&lab) && scene.sim.tick > 0 => {
                 locomotion::hud_banner_text(&lab, &scene.sim)
             }

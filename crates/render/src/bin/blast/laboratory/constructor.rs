@@ -1021,6 +1021,14 @@ pub fn pointer(
     let Ok((camera, transform)) = cameras.single() else {
         return;
     };
+    if lab.watching_training_replay() {
+        if mouse.just_pressed(MouseButton::Left) && training::battle_review::active(&lab, &scene.sim) {
+            if let Some(id) = battle_ai::pick_replay_actor(&scene.sim, camera, transform, cursor) {
+                lab.training_watch.review_actor = Some(id);
+            }
+        }
+        return;
+    }
     if battle_ai::active(&lab) && lab.ui.tab == battle_ai::DECISIONS
         && lab.replay.position.is_none() && !first_person::immersive(&lab)
     {

@@ -1,4 +1,5 @@
 use super::*;
+use super::super::training::battle_review;
 use bevy::ui::FocusPolicy;
 
 const INK: Color = Color::srgb(0.035, 0.065, 0.085);
@@ -11,6 +12,9 @@ pub struct Stroke;
 
 #[derive(Component)]
 pub struct Marker;
+
+#[derive(Component)]
+pub struct MapLegend;
 
 pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
     let font = TextFont {
@@ -34,6 +38,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
         ))
         .with_child((
             super::Label(40),
+            MapLegend,
             Node {
                 position_type: PositionType::Absolute,
                 left: px(16),
@@ -98,6 +103,24 @@ pub(in super::super) fn pick_actor(
     }
 }
 
+pub(in super::super) fn pick_replay_actor(
+    sim: &BlastRange,
+    camera: &Camera,
+    transform: &GlobalTransform,
+    cursor: Vec2,
+) -> Option<usize> {
+    sim.units.iter().enumerate()
+        .filter(|(_, unit)| unit.status.alive)
+        .filter_map(|(id, _)| {
+            let point = unit_point(sim, id)? - Vec3::Y * 12.0;
+            let pixel = camera.world_to_viewport(transform, point).ok()?;
+            let distance = cursor.distance_squared(pixel);
+            (distance <= 26.0_f32.powi(2)).then_some((id, distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
+}
+
 struct Segment {
     from: Vec2,
     to: Vec2,
@@ -152,13 +175,17 @@ impl Drawing {
     }
 
     fn alternative(&mut self, from: Vec2, to: Vec2, inspected: bool) {
-        let dir = (to - from).normalize_or_zero();
-        let len = from.distance(to);
         let (ink, width) = if inspected {
             (INSPECTED, 3.5)
         } else {
             (Color::srgb(0.82, 0.9, 0.93), 1.8)
         };
+        self.dashed(from, to, ink, width);
+    }
+
+    fn dashed(&mut self, from: Vec2, to: Vec2, ink: Color, width: f32) {
+        let dir = (to - from).normalize_or_zero();
+        let len = from.distance(to);
         let step = (len / 24.0).max(16.0);
         let count = ((len - 24.0) / step).ceil().clamp(0.0, 24.0) as usize;
         for start in 0..count {
@@ -176,6 +203,42 @@ impl Drawing {
                 ink,
                 width,
             });
+        }
+    }
+
+    fn brackets(&mut self, at: Vec2, color: Color, radius: f32) {
+        for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
+            let corner = at + radius * Vec2::new(x, y);
+            for inward in [Vec2::new(-x, 0.), Vec2::new(0., -y)] {
+                let to = corner + inward * (radius * 0.55);
+                self.lines.push(Segment { from: corner, to, ink: INK, width: 5. });
+                self.lines.push(Segment { from: corner, to, ink: color, width: 2.5 });
+            }
+        }
+    }
+
+    fn replay_actor(&mut self, sim: &BlastRange, selected: battle_review::Selection, project: impl Fn(Vec3) -> Option<Vec2>) {
+        let hull = |id| unit_point(sim, id).map(|p| p - Vec3::Y * 12.0).and_then(&project);
+        let Some(from) = hull(selected.id) else { return };
+        let y = sim.units[selected.id].motion.pos[1].to_int_trunc();
+        let ground = |[x, z]: [i32; 2]| {
+            let top = sim_core::battle_ai_ml::ground_top_near(&sim.world, x, z, y);
+            project(Vec3::new(x as f32, top as f32 + 3., z as f32))
+        };
+        self.brackets(from, Color::WHITE, 13.);
+        if let Some(to) = selected.next.and_then(ground) {
+            self.arrow(from, to, panel::theme::CYAN);
+        }
+        if let Some(to) = selected.destination.and_then(ground) {
+            self.brackets(to, panel::theme::CYAN, 8.);
+        }
+        if let Some((id, to)) = selected.target()
+            .filter(|&id| sim.units.get(id).is_some_and(|unit| unit.status.alive))
+            .and_then(|id| hull(id).map(|point| (id, point)))
+        {
+            let ink = COLORS[usize::from(!sim.allied(id))];
+            self.dashed(from, to, ink, 3.5);
+            self.brackets(to, ink, 10.);
         }
     }
 
@@ -282,7 +345,7 @@ impl Drawing {
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn draw(
     mut commands: Commands,
     scene: Res<Scene>,
@@ -295,21 +358,22 @@ pub fn draw(
         (With<Stroke>, Without<Marker>),
     >,
     mut markers: Query<(&mut Node, &mut Text, &mut BorderColor), (With<Marker>, Without<Stroke>)>,
+    mut legend: Query<&mut Visibility, With<MapLegend>>,
     mut drawing: Local<Drawing>,
 ) {
     let Ok((root, layer, mut node)) = layers.single_mut() else {
         return;
     };
     let state = &lab.battle_ai;
-    let view = (lab.active()
+    let decisions = (lab.active()
         && active(&lab)
         && lab.ui.tab == DECISIONS
         && state.overlay
         && lab.replay.position.is_none()
         && !first_person::immersive(&lab))
-    .then(|| state.frame_index().zip(cameras.single().ok()))
-    .flatten();
-    let Some((index, (camera, transform))) = view else {
+    .then(|| state.frame_index()).flatten();
+    let replay = lab.active().then(|| battle_review::selection(&lab, &scene.sim)).flatten();
+    let Some((camera, transform)) = cameras.single().ok().filter(|_| decisions.is_some() || replay.is_some()) else {
         if node.display != Display::None {
             node.display = Display::None;
         }
@@ -317,6 +381,9 @@ pub fn draw(
     };
     if node.display != Display::Flex {
         node.display = Display::Flex;
+    }
+    if let Ok(mut legend) = legend.single_mut() {
+        legend.set_if_neq(if replay.is_some() { Visibility::Hidden } else { Visibility::Inherited });
     }
     let transform = GlobalTransform::from(*transform);
     let viewport = camera.logical_viewport_size().unwrap_or_default() / scale.0;
@@ -329,26 +396,26 @@ pub fn draw(
             .ok()
             .map(|p| p / scale.0)
     };
-    let frame = &state.journal[index];
-    let frozen = state.archived() || state.terminal.is_some();
     drawing.lines.clear();
     drawing.tags.clear();
-    if state.overview {
-        let mode = Mode::Overview {
-            label_units: frame.decision.allied.actors.len() + frame.decision.enemy.actors.len()
-                <= 8,
-        };
-        for (side, data) in [&frame.decision.allied, &frame.decision.enemy]
-            .into_iter()
-            .enumerate()
-        {
-            for actor in &data.actors {
-                drawing.actor(frame, sim, actor, COLORS[side], frozen, mode, project);
+    if let Some(selection) = replay {
+        drawing.replay_actor(sim, selection, project);
+    } else if let Some(index) = decisions {
+        let frame = &state.journal[index];
+        let frozen = state.archived() || state.terminal.is_some();
+        if state.overview {
+            let mode = Mode::Overview {
+                label_units: frame.decision.allied.actors.len() + frame.decision.enemy.actors.len() <= 8,
+            };
+            for (side, data) in [&frame.decision.allied, &frame.decision.enemy].into_iter().enumerate() {
+                for actor in &data.actors {
+                    drawing.actor(frame, sim, actor, COLORS[side], frozen, mode, project);
+                }
             }
+        } else if let Some(actor) = state.focus(&frame.decision) {
+            let mode = Mode::Focus(state.inspected_target(actor));
+            drawing.actor(frame, sim, actor, COLORS[state.side], frozen, mode, project);
         }
-    } else if let Some(actor) = state.focus(&frame.decision) {
-        let mode = Mode::Focus(state.inspected_target(actor));
-        drawing.actor(frame, sim, actor, COLORS[state.side], frozen, mode, project);
     }
 
     let Drawing {

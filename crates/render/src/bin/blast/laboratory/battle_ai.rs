@@ -12,7 +12,7 @@ use std::{
 
 #[path = "battle_ai/map.rs"]
 mod map;
-pub(super) use map::pick_actor;
+pub(super) use map::{pick_actor, pick_replay_actor};
 pub use map::{build as build_map, draw};
 #[path = "battle_ai/comparison.rs"]
 pub(super) mod comparison;
@@ -797,7 +797,7 @@ fn outcome_text(outcome: Option<Outcome>) -> &'static str {
     }
 }
 
-fn reason(reason: Reason) -> &'static str {
+pub(super) fn reason(reason: Reason) -> &'static str {
     match reason {
         Reason::Ranked => "ранжирование",
         Reason::Emplacement => "цели в радиусе орудия",
@@ -817,7 +817,7 @@ fn side_trace(frame: &DecisionFrame, side: usize) -> &SideTrace {
     }
 }
 
-fn unit_name(sim: &BlastRange, id: usize) -> String {
+pub(super) fn unit_name(sim: &BlastRange, id: usize) -> String {
     sim.units.get(id).map_or_else(
         || target_id(Some(id)),
         |u| format!("#{} {}", id + 1, locomotion::unit_short_name(u.kind)),
@@ -1683,10 +1683,11 @@ mod tests {
                 let mut camera = Camera::default();
                 camera.computed.clip_from_view = projection.get_clip_from_view();
                 camera.computed.target_info = Some(RenderTargetInfo {
-                    physical_size: UVec2::new(960, 540),
+                    physical_size: UVec2::new(1920, 1080),
                     scale_factor: 1.0,
                 });
                 let cursor = camera.world_to_viewport(&transform, point).unwrap();
+                assert_eq!(pick_replay_actor(sim, &camera, &transform, cursor), Some(actor));
                 state.overview = true;
                 pick_actor(state, sim, &camera, &transform, cursor);
                 assert_eq!(state.side, 0);
