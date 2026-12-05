@@ -1380,12 +1380,11 @@ struct CachedTargetAim {
     core_origin: [u8; 3],
     core_size: u8,
     turret_y: u8,
-    pose_base: phys::V3,
-    pose_x: phys::V3,
-    pose_y: phys::V3,
-    pose_z: phys::V3,
+    pose: crate::damage::Frame,
     turret_delta: i32,
     turret_pitch: i32,
+    seg_frames: Vec<crate::damage::Frame>,
+    seg_gone: Vec<bool>,
     pristine_center: Option<[usize; 3]>,
     local_built: bool,
     local_cells: Vec<LocalCoreCell>,
@@ -1411,12 +1410,11 @@ impl CachedTargetAim {
 
     #[inline]
     fn matches_pose(&self, u: &RangeUnit) -> bool {
-        self.pose_base == u.pose.base
-            && self.pose_x == u.pose.x
-            && self.pose_y == u.pose.y
-            && self.pose_z == u.pose.z
+        self.pose == u.pose
             && self.turret_delta == u.turret_delta
             && self.turret_pitch == u.turret_pitch
+            && self.seg_frames == u.seg_frames
+            && self.seg_gone == u.seg_gone
     }
 
     fn ensure_local_cells(&mut self, u: &RangeUnit) {
@@ -1491,12 +1489,11 @@ impl CachedTargetAim {
     }
 
     fn refresh_pose(&mut self, u: &RangeUnit) {
-        self.pose_base = u.pose.base;
-        self.pose_x = u.pose.x;
-        self.pose_y = u.pose.y;
-        self.pose_z = u.pose.z;
+        self.pose = u.pose;
         self.turret_delta = u.turret_delta;
         self.turret_pitch = u.turret_pitch;
+        self.seg_frames.clone_from(&u.seg_frames);
+        self.seg_gone.clone_from(&u.seg_gone);
         self.entries.clear();
 
         if let Some(p) = self.pristine_center {
@@ -1573,12 +1570,11 @@ impl CachedTargetAim {
             core_origin: [u.body.core.0, u.body.core.1, u.body.core.2],
             core_size: u.body.core_size,
             turret_y: u.body.turret_y,
-            pose_base: u.pose.base,
-            pose_x: u.pose.x,
-            pose_y: u.pose.y,
-            pose_z: u.pose.z,
+            pose: u.pose,
             turret_delta: u.turret_delta,
             turret_pitch: u.turret_pitch,
+            seg_frames: Vec::new(),
+            seg_gone: Vec::new(),
             pristine_center,
             local_built: false,
             local_cells: Vec::new(),
@@ -1689,19 +1685,18 @@ pub(super) fn aim_point_from(u: &RangeUnit, from: Option<[Fx; 3]>) -> [i32; 3] {
     CachedTargetAim::build(u).eval(u, from)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct UnitAimSnapshot {
     kind: RangeUnitKind,
     skoba_form: u8,
     removed_len: usize,
     seg_removed_len: usize,
     revision: u64,
-    pose_base: phys::V3,
-    pose_x: phys::V3,
-    pose_y: phys::V3,
-    pose_z: phys::V3,
+    pose: crate::damage::Frame,
     turret_delta: i32,
     turret_pitch: i32,
+    seg_frames: Vec<crate::damage::Frame>,
+    seg_gone: Vec<bool>,
     arm_targets: Option<[[i32; 3]; 4]>,
     velocity: phys::V3,
 }
@@ -1715,12 +1710,11 @@ impl UnitAimSnapshot {
             removed_len: u.removed.len(),
             seg_removed_len: u.seg_removed.len(),
             revision: u.revision,
-            pose_base: u.pose.base,
-            pose_x: u.pose.x,
-            pose_y: u.pose.y,
-            pose_z: u.pose.z,
+            pose: u.pose,
             turret_delta: u.turret_delta,
             turret_pitch: u.turret_pitch,
+            seg_frames: u.seg_frames.clone(),
+            seg_gone: u.seg_gone.clone(),
             arm_targets: u.arm_targets,
             velocity: u.motion.velocity(),
         }
@@ -1733,18 +1727,17 @@ impl UnitAimSnapshot {
             && self.removed_len == u.removed.len()
             && self.seg_removed_len == u.seg_removed.len()
             && self.revision == u.revision
-            && self.pose_base == u.pose.base
-            && self.pose_x == u.pose.x
-            && self.pose_y == u.pose.y
-            && self.pose_z == u.pose.z
+            && self.pose == u.pose
             && self.turret_delta == u.turret_delta
             && self.turret_pitch == u.turret_pitch
+            && self.seg_frames == u.seg_frames
+            && self.seg_gone == u.seg_gone
             && self.arm_targets == u.arm_targets
             && self.velocity == u.motion.velocity()
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct OrdersPrepassAim {
     turret_angle: i32,
     actor_snap: UnitAimSnapshot,
@@ -1753,7 +1746,7 @@ struct OrdersPrepassAim {
     artillery_aim: Option<artillery::Aim>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct OrdersPrepass {
     actor_order: Order,
     actor_weapon: Option<Weapon>,
@@ -3828,11 +3821,14 @@ impl BlastRange {
                 a.target = None;
                 continue;
             }
-            let actor_prepass = prepass.as_ref().and_then(|list| list[id]).filter(|pre| {
-                self.world.mutation_epoch() == prepass_world_epoch
-                    && live_alive_bits == prepass_alive_bits
-                    && a.order == pre.actor_order
-            });
+            let actor_prepass = prepass
+                .as_ref()
+                .and_then(|list| list[id].as_ref())
+                .filter(|pre| {
+                    self.world.mutation_epoch() == prepass_world_epoch
+                        && live_alive_bits == prepass_alive_bits
+                        && a.order == pre.actor_order
+                });
             let (target, target_distance) = if let Some(pre) = actor_prepass {
                 (pre.target, pre.target_distance)
             } else {
@@ -3893,14 +3889,14 @@ impl BlastRange {
             }
             let prepass_aim = actor_prepass
                 .filter(|pre| a.weapon == pre.actor_weapon)
-                .and_then(|pre| pre.aim)
+                .and_then(|pre| pre.aim.as_ref())
                 .filter(|pre_aim| {
                     a.turret.angle == pre_aim.turret_angle
                         && pre_aim.actor_snap.matches(&self.units[id])
-                        && match pre_aim.target_snap {
+                        && match pre_aim.target_snap.as_ref() {
                             None => a.order.point().is_some(),
                             Some((other, snap)) => {
-                                target == Some(other) && snap.matches(&self.units[other])
+                                target == Some(*other) && snap.matches(&self.units[*other])
                             }
                         }
                 });
@@ -5477,5 +5473,40 @@ mod p1_aim_cache_tests {
             CachedTargetAim::build(&custom).eval(&custom, None),
             "direct UnitBody::set without revision bump left stale cached aim point"
         );
+    }
+
+    #[test]
+    fn aim_cache_and_prepass_snapshot_invalidate_on_segment_frames_seg_gone_and_frame_scale() {
+        let mut spider = RangeUnit::of_kind(RangeUnitKind::Spider, [240, 20, 240]);
+        assert!(
+            !spider.seg_frames.is_empty() && !spider.seg_gone.is_empty(),
+            "Spider fixture must carry articulated leg segments"
+        );
+        let mut slot: Option<CachedTargetAim> = None;
+        CachedTargetAim::sync_slot(&mut slot, &spider);
+        let snap = UnitAimSnapshot::of(&spider);
+        assert!(slot.as_ref().unwrap().matches_pose(&spider));
+        assert!(snap.matches(&spider));
+
+        // 1. Segment pose change without hull pose or revision change must invalidate both.
+        spider.seg_frames[0].base.y = spider.seg_frames[0].base.y.add(Fx::ONE);
+        assert!(!slot.as_ref().unwrap().matches_pose(&spider));
+        assert!(!snap.matches(&spider));
+        CachedTargetAim::sync_slot(&mut slot, &spider);
+        let snap = UnitAimSnapshot::of(&spider);
+        assert!(slot.as_ref().unwrap().matches_pose(&spider));
+        assert!(snap.matches(&spider));
+
+        // 2. Segment detachment (`seg_gone`) without revision bump must invalidate both.
+        spider.seg_gone[0] = !spider.seg_gone[0];
+        assert!(!slot.as_ref().unwrap().matches_pose(&spider));
+        assert!(!snap.matches(&spider));
+        CachedTargetAim::sync_slot(&mut slot, &spider);
+        let snap = UnitAimSnapshot::of(&spider);
+
+        // 3. `pose.scale` / `pose.centre` changes must invalidate both.
+        spider.pose.scale = spider.pose.scale.add(Fx::from_ratio(1, 8));
+        assert!(!slot.as_ref().unwrap().matches_pose(&spider));
+        assert!(!snap.matches(&spider));
     }
 }
