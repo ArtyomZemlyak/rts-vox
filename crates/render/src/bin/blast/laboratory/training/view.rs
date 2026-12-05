@@ -786,7 +786,8 @@ pub(super) fn latest_metric(run: &Run) -> String {
     })
 }
 
-pub(super) fn card_metric(run: &Run) -> Option<String> {
+pub(super) fn card_metric(t: &Training) -> Option<String> {
+    let run = &t.selected;
     if run.status.is_some() || run.active_stage.is_empty() {
         return None;
     }
@@ -803,8 +804,17 @@ pub(super) fn card_metric(run: &Run) -> Option<String> {
             return Some(format!("{} {value:.3}", metric_name(metric)));
         }
     }
+    if let Some((path, ..)) = run.artifacts.last()
+        .filter(|(_, _, stage, _, kind)| stage == &run.active_stage && kind == "walking-attempt")
+    {
+        if let Some(score) = run.attempts.get(path).and_then(|attempt| attempt.score) {
+            return Some(format!("Балл за последний проход {score:.3}"));
+        }
+    }
+    let walking = matches!(t.trainer_for(run), Some("walking" | "navigation"));
     Some(match run.active_stage.as_str() {
         "prepare" | "oracle" => return None,
+        "arena" | "verify" if walking => "Балл появится после оценки трассы.",
         "arena" | "league" | "seeded_verify" => "Балл появится после первого боя.",
         "qat" | "target_pairs" | "maneuver_trials" => "Ошибка обучения появится после первой эпохи.",
         _ => "Метрики появятся после первого замера.",

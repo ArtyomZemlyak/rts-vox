@@ -4234,7 +4234,7 @@ pub fn sync_run_progress(
     } else {
         None
     };
-    let metric = view::card_metric(&training.selected);
+    let metric = view::card_metric(&training);
     for (_, kind, mut text, mut node) in &mut labels {
         let value = match kind {
             view::RunLabel::Progress => progress.as_deref(),
@@ -5136,6 +5136,22 @@ mod tests {
         assert!(training.details_open && training.tab == Tab::Attempts);
         assert!(training.pending_replay.is_none());
         assert!(app.world().resource::<Laboratory>().training_sample.is_none());
+    }
+
+    #[test]
+    fn walking_card_waits_for_a_course_score() {
+        let mut training = Training::new(TextFont::default());
+        training.selected.manifest = Some(serde_json::from_str(
+            r#"{"schema":1,"trainer":"walking","profile":"quick","started_at":"","seed":1,"threads":2,"python":"test"}"#,
+        ).unwrap());
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"stage","stage":"arena","label":"Начальная оценка","total":3}"#,
+        ).unwrap());
+        assert_eq!(view::card_metric(&training).as_deref(), Some("Балл появится после оценки трассы."));
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"attempt","tape":"attempt-00000001.rtsr","label":"Овраг","stage":"arena","generation":0,"kind":"walking-attempt","sha256":"c","score":19.5}"#,
+        ).unwrap());
+        assert_eq!(view::card_metric(&training).as_deref(), Some("Балл за последний проход 19.500"));
     }
 
     #[test]
