@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ml_lab_events as lab
-from score_battle_ai_ml import SELECTABLE_FAMILIES, paired_results, summarize
+from score_battle_ai_ml import PROCEDURAL_FAMILIES, SELECTABLE_FAMILIES, paired_results, summarize
 
 TGT_IN, TGT_HID, TGT_OUT = 24, 20, 4
 LAYER_SIZES = (TGT_HID * TGT_IN, TGT_HID, TGT_OUT * TGT_HID, TGT_OUT)
@@ -492,6 +492,63 @@ def benchmark_rows(worker: Path, repo: Path, model: Path, report: Path) -> list[
     subprocess.run([str(worker), "--benchmark", str(model), str(report)], cwd=repo, check=True)
     with report.open(encoding="utf-8", newline="") as stream:
         return list(csv.DictReader(stream))
+
+
+def benchmark_details(row):
+    details = {"alive": [int(row["ml_alive"]), int(row["rules_alive"])],
+               "damage": [float(row["ml_dmg_pct"]), float(row["rules_dmg_pct"])]}
+    if "score_alive" in row:
+        details["armed"] = [int(row["ml_armed"]), int(row["rules_armed"])]
+        details["score_parts"] = [float(row[f"score_{name}"]) for name in ("alive", "armed", "damage", "outcome")]
+    return details
+
+
+def verify_seeded_battles(worker, repo, model, arena_seed, family):
+    """Compare the saved model and a fixed stock snapshot on separately seeded arenas."""
+    stage = "seeded_verify"
+    split = "HOLDOUT_UNSEEN"
+    seed = arena_seed ^ 0x9E3779B97F4A7C15
+    families = (family,) if family else PROCEDURAL_FAMILIES
+    output = model.parent / "unseen-arenas"
+    lab.stage(stage, "Текущая и обученная модели против одних правил на новых аренах", 4)
+    lab.begin_generation(stage, 0, len(families) * 4, "score")
+    lab.emit("match_plan", stage=stage, step=0, count=len(families) * 8)
+    with tempfile.TemporaryDirectory(prefix=".battle-unseen-", dir=model.parent) as temporary:
+        stock = Path(temporary) / "stock.ron"
+        shutil.copyfile(repo / STOCK_MODEL, stock)
+        step = 0
+        for deployment, prefix in (("close", "generated"), ("approach", "approach")):
+            expected = {("HOLDOUT", f"{prefix}_{name}_{seed}_00") for name in families}
+            for role, weights, title in (("stock", stock, "Текущая модель"), ("candidate", model, "Обученная модель")):
+                directory = output / deployment / role
+                directory.mkdir(parents=True, exist_ok=True)
+                report = directory / "matches.csv"
+                command = [str(worker), "--benchmark-extra" if deployment == "close" else "--benchmark-approach",
+                           str(weights), str(report), str(seed), "1"]
+                if family:
+                    command[1] = "--benchmark-family"
+                    command.extend((family, deployment))
+                subprocess.run(command, cwd=repo, check=True,
+                               env={**os.environ, "RTS_ML_REPLAY_DIR": str(directory)})
+                with report.open(encoding="utf-8", newline="") as stream:
+                    rows = list(csv.DictReader(stream))
+                if paired_results(rows).keys() != expected:
+                    raise ValueError(f"Unexpected held-out arenas for {deployment}/{role}")
+                # The benchmark records both sides of its first held-out arena from these exact rollouts.
+                first_arena = rows[0]["arena"]
+                for row in rows:
+                    arena, side = row["arena"], row["side"]
+                    outcome, score = int(row["win"]), float(row["score"])
+                    lab.emit("match", stage=stage, step=0, id=role, opponent="Rules",
+                             arena=arena, side=side, outcome=outcome, score=score,
+                             split=split, details=benchmark_details(row))
+                    if arena == first_arena:
+                        lab.attempt(directory / f"{side}.rtsr", f"{title} · {side} · {arena}",
+                                    stage, 0, "battle-attempt", candidate=role, score=score,
+                                    outcome=outcome, side=side, arena=arena, split=split)
+                step += 1
+                lab.metrics(stage, step)
+                lab.artifact(report, f"{title} · {'близкий бой' if deployment == 'close' else 'бой с подходом'}", stage, step)
 
 
 def promote_to_stock(worker: Path, repo: Path, candidate: Path, allow_regression: bool) -> None:
@@ -964,15 +1021,12 @@ def main() -> None:
             lab.metrics("verify", step, **{f"{split.lower()}_score": sum(float(r["score"]) for r in subset) / len(subset),
                         f"{split.lower()}_win_rate": 100 * sum((int(r["win"]) + 1) / 2 for r in subset) / len(subset)})
             for row in subset:
-                details = {"alive": [int(row["ml_alive"]), int(row["rules_alive"])],
-                           "damage": [float(row["ml_dmg_pct"]), float(row["rules_dmg_pct"])]}
-                if "score_alive" in row:
-                    details["armed"] = [int(row["ml_armed"]), int(row["rules_armed"])]
-                    details["score_parts"] = [float(row[f"score_{name}"]) for name in ("alive", "armed", "damage", "outcome")]
                 lab.emit("match", stage="verify", step=step, id="Итоговая модель", opponent="Rules",
                          arena=row["arena"], side=row["side"], outcome=int(row["win"]), score=float(row["score"]),
-                         split=split, details=details)
+                         split=split, details=benchmark_details(row))
         lab.artifact(report, "Проверка по аренам: обучение и holdout", "verify")
+        if args.arena_seed is not None:
+            verify_seeded_battles(worker_exe, repo, out_path, args.arena_seed, args.arena_family)
     if args.promote_to_stock:
         promote_to_stock(worker_exe, repo, out_path, args.allow_holdout_regression)
 

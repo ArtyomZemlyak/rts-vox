@@ -1949,6 +1949,7 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
     }
     match label {
         46 if sample.live() => format!("Трансляция · {}", training::clean_watch_label(&sample.label)),
+        46 if sample.verification => format!("Проверочный бой · {}", training::clean_watch_label(&sample.label)),
         46 if state.current > 0 => format!(
             "{} {} / {} · {}",
             if sample.archived() { "Проверка" } else if sample.league { "Матч лиги" } else { "Учебная запись" },
@@ -2019,6 +2020,7 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
             | "ml-training-settings"
             | "ml-training-battle-live"
             | "ml-training-battle-watch"
+            | "ml-training-unseen"
             | "ml-training-looplab"
             | "ml-training-looplab-replay"
             | training::CAPTURE_LOOPLAB_LIVE

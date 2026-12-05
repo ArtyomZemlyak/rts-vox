@@ -129,6 +129,7 @@ pub(crate) enum Tab {
     #[default]
     Curves,
     Courses,
+    Unseen,
     Population,
     Matches,
     Attempts,
@@ -190,6 +191,7 @@ pub(super) struct BattleSample {
     pub label: String,
     pub context: String,
     pub league: bool,
+    pub verification: bool,
     pub follow: bool,
     campaign: Option<campaign::ReplayArtifact>,
 }
@@ -540,6 +542,17 @@ fn repo() -> Option<PathBuf> {
 }
 
 impl Training {
+    fn unseen_replay(&self, role: &str, arena: &str, side: &str) -> Option<usize> {
+        self.battle_samples(false).find(|&index| {
+            let artifact = &self.selected.artifacts[index];
+            artifact.2 == "seeded_verify" && self.selected.attempts.get(&artifact.0).is_some_and(|attempt| {
+                attempt.candidate.as_deref() == Some(role)
+                    && attempt.arena.as_deref() == Some(arena)
+                    && attempt.side.as_deref() == Some(side)
+            })
+        })
+    }
+
     fn battle_samples(&self, league: bool) -> impl DoubleEndedIterator<Item = usize> + '_ {
         self.selected
             .artifacts
@@ -587,6 +600,7 @@ impl Training {
                 metadata.and_then(|m| m.split.as_deref()), score, walking_attempt,
                 metadata.and_then(|m| m.variant)),
             league: artifact.4 == "battle-league",
+            verification: artifact.2 == "seeded_verify",
             follow,
             campaign: None,
         })
@@ -609,6 +623,7 @@ impl Training {
             label: progress.label.clone(),
             context: view::attempt_context(&progress.stage, progress.step, progress.split.as_deref(), None, false, progress.variant),
             league: false,
+            verification: progress.stage == "seeded_verify",
             follow,
             campaign: None,
         })
@@ -641,6 +656,7 @@ impl Training {
             label: artifact.label.clone(),
             context: artifact.score_label.as_ref().map_or_else(String::new, |score| format!("Итоговый балл {score}")),
             league: false,
+            verification: false,
             follow: false,
             campaign: Some(artifact.clone()),
         })
@@ -809,7 +825,7 @@ impl Training {
 
     fn reset_view(&mut self, path: PathBuf) {
         self.selected = Run { path, ..default() };
-        if self.tab == Tab::Courses {
+        if matches!(self.tab, Tab::Courses | Tab::Unseen) {
             self.tab = Tab::Curves;
         }
         self.confirm_stop = None;
@@ -3154,6 +3170,9 @@ impl Training {
             let first = self.replay_load.as_ref().and_then(|load| load.recording.clone());
             if let Some(result) = self.poll_replay_load() {
                 self.notice.clear();
+                let keep_checks = lab.training_open && self.tab == Tab::Unseen
+                    && matches!(&first, Some(ReplaySource::Battle(sample)) if sample.run == self.selected.path
+                        && self.selected.artifacts.get(sample.index).is_some_and(|artifact| artifact.2 == "seeded_verify"));
                 match result.and_then(|(replay, sample)| lab.open_training_replay(replay, sample)) {
                     Err(error) => {
                         self.notice = error;
@@ -3175,6 +3194,11 @@ impl Training {
                         }
                     }
                     Ok(()) => {
+                        if keep_checks {
+                            lab.training_open = true;
+                            lab.training_watch.show_metrics = true;
+                            self.details_open = true;
+                        }
                         if self.auto_watch && lab.training_sample.as_ref().is_some_and(|sample| sample.follow) {
                             let status = &mut lab.training_watch;
                             status.failures = self.bad_first_attempts.len() + self.bad_first_checks.len();
@@ -3549,7 +3573,7 @@ impl Training {
         status.archived = archived;
         status.live_run = !archived && same_run && self.selected.status.is_none()
             && self.selected.activity == data::Activity::Recent;
-        if !archived && same_run {
+        if !archived && same_run && !sample.verification {
             if status.metric_cursor != Some(self.selected.cursor) {
                 status.metric_cursor = Some(self.selected.cursor);
                 status.metric = view::latest_metric(&self.selected);
@@ -4259,6 +4283,8 @@ pub fn update(
             training.reset_view(path);
         }
         training.tab = match std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() {
+            Ok("ml-training-battle-watch") if std::env::var_os("RTS_ML_CAPTURE_UNSEEN_3D").is_some() => Tab::Unseen,
+            Ok("ml-training-unseen") => Tab::Unseen,
             Ok("ml-training-battle-live" | "ml-training-battle-watch") => Tab::Curves,
             Ok(CAPTURE_LOOPLAB_FOLLOW) => {
                 let campaign = training.external_root.as_deref().and_then(|root| {
@@ -4481,7 +4507,16 @@ pub fn update(
             }
         } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-watch") {
             let league = std::env::var_os("RTS_ML_CAPTURE_WATCH_LEAGUE").is_some();
-            let action = if std::env::var_os("RTS_ML_CAPTURE_WATCH_LIVE").is_some() {
+            let action = if let Ok(side) = std::env::var("RTS_ML_CAPTURE_UNSEEN_3D") {
+                let Some(index) = training.battle_samples(false).find(|&index| {
+                    let artifact = &training.selected.artifacts[index];
+                    artifact.2 == "seeded_verify" && training.selected.attempts.get(&artifact.0)
+                        .is_some_and(|attempt| attempt.candidate.as_deref() == Some("candidate")
+                            && attempt.side.as_deref() == Some(side.as_str())
+                            && attempt.arena.as_deref().is_some_and(|arena| arena.starts_with("approach_")))
+                }) else { return };
+                Action::BattleSample(index)
+            } else if std::env::var_os("RTS_ML_CAPTURE_WATCH_LIVE").is_some() {
                 Action::BattleLive
             } else {
                 Action::BattleWatch(league)
@@ -4713,6 +4748,7 @@ mod tests {
             label: String::new(),
             context: String::new(),
             league: false,
+            verification: false,
             follow: false,
             campaign: None,
         });
@@ -4841,6 +4877,21 @@ mod tests {
         assert_eq!(app.world().get::<Children>(detail).unwrap()[0], drawer);
         assert_eq!(app.world().get::<Children>(drawer).unwrap()[1], tabs);
         assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 23.);
+        use std::io::Write;
+        writeln!(fs::OpenOptions::new().append(true).open(run.join("events.jsonl")).unwrap(),
+                 r#"{{"type":"stage","stage":"seeded_verify","label":"Новые арены","total":4}}"#).unwrap();
+        let cursor = app.world().resource::<Training>().selected.cursor;
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Scan {
+            history: None, campaigns: None, campaign_details: None, watch_node: None,
+            selected: Some(data::read_delta(run.clone(), cursor, false, false)), pinned: None,
+        }).unwrap();
+        *app.world_mut().resource_mut::<Training>().scan.get_mut().unwrap() = Some(receiver);
+        app.update();
+        assert_eq!(app.world().get::<Children>(drawer).unwrap()[1], tabs);
+        assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 23.);
+        let world = app.world_mut();
+        assert!(world.query::<&Action>().iter(world).any(|action| matches!(action, Action::Tab(Tab::Unseen))));
         fs::remove_dir_all(run).unwrap();
     }
 
@@ -5235,6 +5286,7 @@ mod tests {
                     label: "До обучения".into(),
                     context: String::new(),
                     league: false,
+                    verification: false,
                     follow: true,
                     campaign: None,
                 }),
@@ -5800,6 +5852,27 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             run.add(serde_json::from_str(line).unwrap());
         }
         assert_eq!(view::latest_metric(&run), "Эволюционный отбор в боях · Лидер отбора 25.000 · шаг 1");
+    }
+
+    #[test]
+    fn unseen_comparison_opens_the_recording_for_the_exact_model_arena_and_side() {
+        let mut training = Training::new(TextFont::default());
+        for line in [
+            r#"{"type":"attempt","tape":"old.rtsr","label":"Итог","stage":"verify","generation":2,"kind":"battle-attempt","candidate":"candidate","arena":"a","side":"Allied","sha256":"old"}"#,
+            r#"{"type":"attempt","tape":"candidate-red.rtsr","label":"Обученная модель","stage":"seeded_verify","generation":0,"kind":"battle-attempt","candidate":"candidate","arena":"a","side":"Enemy","sha256":"red"}"#,
+            r#"{"type":"attempt","tape":"stock-blue.rtsr","label":"Текущая модель","stage":"seeded_verify","generation":0,"kind":"battle-attempt","candidate":"stock","arena":"a","side":"Allied","sha256":"stock"}"#,
+            r#"{"type":"attempt","tape":"candidate-blue.rtsr","label":"Обученная модель","stage":"seeded_verify","generation":0,"kind":"battle-attempt","candidate":"candidate","arena":"a","side":"Allied","sha256":"blue"}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        assert!(training.unseen_replay("stock", "a", "Enemy").is_none());
+        assert!(training.unseen_replay("candidate", "b", "Allied").is_none());
+        let index = training.unseen_replay("candidate", "a", "Allied").unwrap();
+        let replay = training.battle_sample(index, false).unwrap();
+        assert_eq!(replay.sha256.as_deref(), Some("blue"));
+        assert_eq!(replay.candidate_side, Some(0));
+        assert_eq!(replay.label, "Обученная модель");
+        assert!(replay.verification);
     }
 
     #[test]

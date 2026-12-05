@@ -354,6 +354,7 @@ pub(super) struct AttemptMetadata {
     pub course: Option<usize>,
     pub side: Option<String>,
     pub variant: Option<[usize; 2]>,
+    pub arena: Option<String>,
 }
 
 #[derive(Deserialize)]

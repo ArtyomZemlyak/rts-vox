@@ -1,5 +1,5 @@
 use super::comparison::{self, Metric as CompareMetric, Observation};
-use super::data::{Activity, CourseSeries, Entry, Generation, Group, Run, Stage};
+use super::data::{Activity, CourseSeries, Entry, Generation, Group, Match, Run, Stage};
 use super::spatial::{self, Control as Motion};
 use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training};
 use crate::panel;
@@ -573,6 +573,7 @@ pub(super) fn stage_name(stage: &str) -> &str {
         "pycma_damaged" => "Эволюционный отбор при повреждениях",
         "pycma_joint" => "Совместный эволюционный отбор",
         "verify" => "Проверка",
+        "seeded_verify" => "Проверка на новых аренах",
         "calibration" => "Смена соперников",
         _ => stage,
     }
@@ -623,6 +624,7 @@ fn metric_name(metric: &str) -> &str {
         "population_mean" => "Средний в поколении",
         "population_min" => "Худший в поколении",
         "champion" => "Лидер отбора",
+        "selection_score" => "Балл для отбора",
         "holdout" => "Незнакомые сценарии",
         "win_rate" => "Доля побед с учётом ничьих",
         "train_win_rate" => "Знакомые арены · победы",
@@ -982,6 +984,7 @@ pub(super) struct DetailsPane {
     tabs: Option<Entity>,
     tab: Tab,
     courses_tab: bool,
+    unseen_tab: bool,
     run: std::path::PathBuf,
     campaign: Option<String>,
     content: Entity,
@@ -1006,9 +1009,11 @@ impl DetailsPane {
             commands.entity(self.content).insert(ScrollPosition::default());
         }
         let courses_tab = show_courses_tab(t);
-        if changed_tab || self.courses_tab != courses_tab {
+        let unseen_tab = show_unseen_tab(t);
+        if changed_tab || self.courses_tab != courses_tab || self.unseen_tab != unseen_tab {
             self.tab = t.tab;
             self.courses_tab = courses_tab;
+            self.unseen_tab = unseen_tab;
             if let Some(tabs) = self.tabs {
                 commands.entity(tabs).despawn_related::<Children>()
                     .with_children(|p| workspace_tabs(p, t));
@@ -1068,6 +1073,7 @@ pub(super) fn draw_details(
         let campaign = if kind == DetailsKind::Campaign { t.campaign_id.clone() } else { None };
         pane = Some(DetailsPane {
             kind, overview, tabs, tab: t.tab, courses_tab: show_courses_tab(t),
+            unseen_tab: show_unseen_tab(t),
             run: t.selected.path.clone(), campaign, content,
         });
     });
@@ -2038,6 +2044,10 @@ fn show_courses_tab(t: &Training) -> bool {
     t.trainer_for(&t.selected) == Some("walking") || !t.selected.courses.is_empty()
 }
 
+fn show_unseen_tab(t: &Training) -> bool {
+    t.trainer_for(&t.selected) == Some("battle") || t.selected.stages.iter().any(|stage| stage.id == "seeded_verify")
+}
+
 fn workspace_tabs(p: &mut ChildSpawnerCommands, t: &Training) {
     let attempts_open = matches!(t.tab, Tab::Attempts | Tab::Population | Tab::Matches | Tab::Comparison);
     p.spawn(row()).with_children(|p| {
@@ -2046,6 +2056,9 @@ fn workspace_tabs(p: &mut ChildSpawnerCommands, t: &Training) {
             button(p, t, "Трассы", Action::Tab(Tab::Courses), t.tab == Tab::Courses, true);
         }
         button(p, t, "Попытки", Action::Tab(Tab::Attempts), attempts_open, true);
+        if show_unseen_tab(t) {
+            button(p, t, "Новые арены", Action::Tab(Tab::Unseen), t.tab == Tab::Unseen, true);
+        }
         button(p, t, "Файлы", Action::Tab(Tab::Reports), t.tab == Tab::Reports, true);
     });
     if attempts_open {
@@ -2066,12 +2079,95 @@ fn workspace_tab_content(p: &mut ChildSpawnerCommands, t: &Training, short: bool
     match t.tab {
         Tab::Curves => curves(p, t, short),
         Tab::Courses => course_progress(p, t),
+        Tab::Unseen => unseen_battles(p, t),
         Tab::Population => table(p, t, false, short),
         Tab::Matches => table(p, t, true, short),
         Tab::Comparison => compare(p, t, short),
         Tab::Attempts => attempts(p, t),
         Tab::Reports => reports(p, t, short),
     }
+}
+
+const UNSEEN_ROLES: [(&str, &str); 2] = [("stock", "Текущая модель"), ("candidate", "Обученная модель")];
+
+#[derive(Default)]
+struct UnseenPair<'a> {
+    results: [Option<&'a Match>; 2],
+    counts: [usize; 2],
+}
+
+fn unseen_pairs(generation: &Generation) -> BTreeMap<(&str, &str), UnseenPair<'_>> {
+    let mut pairs = BTreeMap::<_, UnseenPair<'_>>::new();
+    for record in generation.matches.iter().filter(|record| record.split == "HOLDOUT_UNSEEN" && record.opponent == "Rules") {
+        let Some(column) = UNSEEN_ROLES.iter().position(|(role, _)| *role == record.id) else { continue };
+        let pair = pairs.entry((record.arena.as_str(), record.side.as_str())).or_default();
+        pair.counts[column] += 1;
+        pair.results[column] = (pair.counts[column] == 1 && record.score.is_finite()
+            && (-1..=1).contains(&record.outcome)
+            && !record.details.as_ref().is_some_and(|detail| detail.failed)).then_some(record);
+    }
+    pairs
+}
+
+fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
+    let Some(generation) = t.selected.generations.get(&("seeded_verify".into(), 0)) else {
+        let status = if t.selected.status.is_none() {
+            "После отбора модели здесь появится сравнение на новых аренах для прогона с заданным набором карт."
+        } else {
+            "В журнале этого прогона нет парной проверки на новых аренах."
+        };
+        text(p, t, status, 14., theme::MUTED);
+        return;
+    };
+    let pairs = unseen_pairs(generation);
+    let mut summary = [[0usize; 3]; 2];
+    let mut scores = [0.; 2];
+    let mut complete = 0;
+    for pair in pairs.values() {
+        if let [Some(a), Some(b)] = pair.results {
+            complete += 1;
+            for (column, result) in [a, b].into_iter().enumerate() {
+                summary[column][(1 - result.outcome) as usize] += 1;
+                scores[column] += result.score;
+            }
+        }
+    }
+    heading(p, t, format!("Одинаковые условия · {complete} из {} пар", generation.expected));
+    text(p, t, "Бой против одних и тех же правил за обе стороны. Арены взяты из отдельного набора.", 13., theme::MUTED);
+    if complete > 0 {
+        for (column, (_, label)) in UNSEEN_ROLES.into_iter().enumerate() {
+            let [wins, draws, losses] = summary[column];
+            let mean = scores[column] / complete as f64;
+            text(p, t, format!("{label} · победы {wins} · ничьи {draws} · поражения {losses} · средний балл {mean:+.1}"),
+                 14., [theme::TEXT, theme::CYAN][column]);
+        }
+    }
+    let rows = 4;
+    let offset = t.page.min(pairs.len().saturating_sub(1) / rows) * rows;
+    for ((arena, side), pair) in pairs.iter().skip(offset).take(rows) {
+        p.spawn((box_node(3., 6.), BackgroundColor(BACKGROUND))).with_children(|p| {
+            text(p, t, format!("{} · {}", arena_name(arena), arena_name(side)), 14., theme::TEXT);
+            p.spawn(row()).with_children(|p| {
+                for (column, (role, title)) in UNSEEN_ROLES.into_iter().enumerate() {
+                    p.spawn(Node { flex_basis: px(0.), flex_grow: 1., min_width: px(0.), ..row() })
+                        .with_children(|p| {
+                            let Some(record) = pair.results[column] else {
+                                let status = if t.selected.status.is_none() && pair.counts[column] == 0 { "жду результат" } else { "нет замера" };
+                                text(p, t, format!("{title} · {status}"), 13., theme::MUTED);
+                                return;
+                            };
+                            let (outcome, color) = match_outcome(record);
+                            text(p, t, format!("{} · {outcome} {:+.1}", ["Текущая", "Обученная"][column], record.score), 13., color);
+                            if let Some(index) = t.unseen_replay(role, arena, side) {
+                                spacer(p);
+                                button(p, t, "3D", Action::BattleSample(index), false, true);
+                            }
+                        });
+                }
+            });
+        });
+    }
+    paging(p, t, pairs.len(), rows);
 }
 
 fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
@@ -3672,7 +3768,10 @@ pub(super) fn generation_keys(t: &Training) -> Vec<&(String, u32)> {
         .selected
         .generations
         .iter()
-        .filter(|(_, generation)| {
+        .filter(|((stage, _), generation)| {
+            if stage == "seeded_verify" {
+                return false;
+            }
             if t.tab == Tab::Matches {
                 !generation.matches.is_empty()
             } else {
