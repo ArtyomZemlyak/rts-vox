@@ -94,15 +94,31 @@ fn button(
     enabled: bool,
 ) {
     let label = label.into();
-    let chevron = label == "Дополнительно";
+    let disclosure = matches!(action, Action::Settings(_) | Action::History(_) | Action::Details(_));
+    let choice = matches!(action, Action::Trainer(_) | Action::Full(_) | Action::UseLoopLab(_)
+        | Action::RunFilter(_) | Action::Tab(_));
+    let playback = matches!(action, Action::BattleLive | Action::BattleWatch(_)
+        | Action::BattleSample(_) | Action::CampaignReplay(_));
+    let destructive = matches!(action, Action::Stop | Action::ConfirmStop(true));
     let ink = if !enabled {
         theme::MUTED
+    } else if destructive {
+        theme::DANGER_TEXT
     } else if selected {
         theme::CYAN
     } else {
         theme::TEXT
     };
-    let color = if selected { SELECTED } else { CONTROL };
+    let color = if destructive {
+        theme::DANGER.with_alpha(0.13)
+    } else if selected {
+        SELECTED
+    } else if choice || matches!(action, Action::Close) {
+        Color::NONE
+    } else {
+        CONTROL
+    };
+    let border = if destructive { theme::DANGER } else if selected { theme::CYAN } else { theme::FRAME };
     let mut e = p.spawn((
         Button,
         action,
@@ -115,18 +131,21 @@ fn button(
             column_gap: px(3),
             padding: UiRect::axes(px(8), px(3)),
             align_items: AlignItems::Center,
-            border: UiRect::bottom(px(1)),
+            border: if disclosure || destructive { UiRect::all(px(1)) } else { UiRect::bottom(px(1)) },
             ..default()
         },
         BackgroundColor(color),
-        BorderColor::all(if selected { theme::CYAN } else { theme::FRAME }),
+        BorderColor::all(border),
     ));
     if !enabled {
         e.insert(bevy::ui::InteractionDisabled);
     }
     e.with_children(|p| {
+        if playback {
+            super::super::ui::icon(p, "play");
+        }
         text(p, t, label, 14., ink);
-        if chevron {
+        if disclosure {
             super::super::ui::icon(p, "chevron-down");
         }
     });
@@ -180,16 +199,14 @@ fn title(p: &mut ChildSpawnerCommands, t: &Training) {
     p.spawn(row()).with_children(|p| {
         text(p, t, "Обучение", 20., theme::TEXT);
         spacer(p);
-        let runs = t.history_open || t.campaigns_open;
-        button(
-            p,
-            t,
-            "Прогоны",
-            Action::History(!runs),
-            runs,
-            true,
-        );
         button(p, t, "Закрыть", Action::Close, false, true);
+    });
+    p.spawn(row()).with_children(|p| {
+        let runs = t.runs_visible();
+        let metrics = t.details_visible();
+        button(p, t, "Прогоны", Action::History(!runs), runs, true);
+        button(p, t, "Настройки", Action::Settings(!t.settings), t.settings, t.configuring());
+        button(p, t, "Метрики", Action::Details(!metrics), metrics, true);
     });
 }
 
@@ -204,6 +221,9 @@ pub(crate) struct NumberError(pub NumberField);
 
 #[derive(Component)]
 pub(crate) struct SettingsScroll(pub usize);
+
+#[derive(Component)]
+pub(crate) struct RunsScroll(pub RunFilter);
 
 #[derive(Component)]
 pub(crate) struct DetailsScroll;
@@ -269,13 +289,6 @@ fn number_error(p: &mut ChildSpawnerCommands, t: &Training, field: NumberField) 
     ));
 }
 
-fn number_box(p: &mut ChildSpawnerCommands, t: &Training, field: NumberField, label: &str) {
-    p.spawn(column(3.)).with_children(|p| {
-        text(p, t, label, 14., theme::MUTED);
-        number_input(p, t, field);
-    });
-}
-
 fn button_primary(p: &mut ChildSpawnerCommands, t: &Training, enabled: bool) {
     let (action, busy) = if t.use_looplab {
         (Action::LoopLab, t.looplab.is_some())
@@ -283,7 +296,7 @@ fn button_primary(p: &mut ChildSpawnerCommands, t: &Training, enabled: bool) {
         (Action::Start, t.child.is_some())
     };
     let fill = if enabled {
-        theme::CYAN.with_alpha(0.12)
+        theme::CYAN
     } else {
         CONTROL
     };
@@ -292,7 +305,7 @@ fn button_primary(p: &mut ChildSpawnerCommands, t: &Training, enabled: bool) {
         action,
         ButtonColors {
             normal: fill,
-            highlight: if enabled { SELECTED } else { fill },
+            highlight: if enabled { theme::CYAN.with_alpha(0.82) } else { fill },
         },
         Node {
             align_self: AlignSelf::FlexStart,
@@ -319,13 +332,13 @@ fn button_primary(p: &mut ChildSpawnerCommands, t: &Training, enabled: bool) {
                 "Начать обучение"
             },
             14.,
-            if enabled { theme::TEXT } else { theme::MUTED },
+            if enabled { BACKGROUND } else { theme::MUTED },
         )
     });
 }
 
 fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
-    text(p, t, "Что учим", 14., theme::MUTED);
+    heading(p, t, "Новый прогон");
     p.spawn(row()).with_children(|p| {
         for (i, trainer) in t.trainers.iter().enumerate() {
             let name = if trainer.id == "battle" {
@@ -340,30 +353,7 @@ fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
     p.spawn(row()).with_children(|p| {
         button(p, t, "Быстрый", Action::Full(false), !t.full, true);
         button(p, t, "Полный", Action::Full(true), t.full, true);
-        button(
-            p,
-            t,
-            "Дополнительно",
-            Action::Settings(!t.settings),
-            t.settings,
-            true,
-        );
     });
-    if t.settings {
-        p.spawn(row()).with_children(|p| {
-            number_box(p, t, NumberField::Budget(1), "Поколения");
-            number_box(p, t, NumberField::Budget(2), "Кандидаты");
-        });
-        number_error(p, t, NumberField::Budget(1));
-        number_error(p, t, NumberField::Budget(2));
-        if let Some(field) = t.watch_field() {
-            p.spawn(row()).with_children(|p| {
-                text(p, t, "Сохранять каждую N-ю попытку", 14., theme::MUTED);
-                number_input(p, t, field);
-            });
-            number_error(p, t, field);
-        }
-    }
     p.spawn(row()).with_children(|p| {
         button(
             p,
@@ -381,23 +371,15 @@ fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
             t.use_looplab,
             true,
         );
-        button_primary(
-            p,
-            t,
-            t.repo.is_some()
-                && if t.use_looplab {
-                    t.looplab.is_none()
-                } else {
-                    t.child.is_none()
-                },
-        );
     });
-    if t.budget.iter().any(Option::is_some) || !t.options.is_empty() || t.motor {
-        button(p, t, "Восстановить пресет", Action::ResetBudget, false, true);
-    }
+    button_primary(
+        p,
+        t,
+        t.repo.is_some() && if t.use_looplab { t.looplab.is_none() } else { t.child.is_none() },
+    );
 }
 
-fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
+fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
     if t.selected.path.as_os_str().is_empty() {
         let message = if t.looplab.is_some() {
             "Запускаю обучение в LoopLab…"
@@ -472,10 +454,6 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
                 false,
                 true,
             );
-        }
-        button(p, t, "Метрики", Action::Details(!expanded), expanded, true);
-        if expanded && t.configuring() {
-            button(p, t, "Настройка", Action::Settings(true), false, true);
         }
         if t.looplab_url.is_some() {
             button(p, t, "LoopLab ↗", Action::LoopLabOpen, false, true);
@@ -802,20 +780,17 @@ fn timeline(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
 pub(super) fn draw_main(
     p: &mut ChildSpawnerCommands,
     t: &Training,
-    compact: bool,
-    short: bool,
-    settings_scroll: f32,
+    scroll: f32,
 ) {
     let runs = t.runs_visible();
-    let expanded = t.details_visible();
-    let setup = !expanded && t.configuring();
-    let height = if short { 85. } else { 79. };
+    let setup = t.configuring();
+    let height = 79.;
     p.spawn((
         Node {
             position_type: PositionType::Absolute,
             top: px(DRAWER_TOP),
             left: px(16),
-            width: px(if compact { 300. } else { 360. }),
+            width: px(392.),
             max_height: Val::Vh(height),
             ..column(6.)
         },
@@ -832,7 +807,7 @@ pub(super) fn draw_main(
         ))
         .with_children(|p| {
             title(p, t);
-            current_run(p, t, expanded);
+            current_run(p, t);
             stop_controls(p, t);
             if !t.notice.is_empty()
                 && !t.number_error.as_ref().is_some_and(|(_, error)| error == &t.notice)
@@ -840,10 +815,18 @@ pub(super) fn draw_main(
                 text(p, t, &t.notice, 14., theme::MUTED);
             }
         });
-        if !runs && !setup {
+        if setup {
+            p.spawn((
+                Node { flex_shrink: 0., ..box_node(6., 10.) },
+                BackgroundColor(SURFACE),
+                BorderColor::all(theme::FRAME),
+                panel::HitIsland,
+            )).with_children(|p| launch_card(p, t));
+        }
+        let settings = !runs && setup && t.settings;
+        if !runs && !settings {
             return;
         }
-        let settings = !runs && t.settings;
         let mut island = p.spawn((
             Node {
                 min_height: px(0),
@@ -854,11 +837,13 @@ pub(super) fn draw_main(
             BorderColor::all(theme::FRAME),
             panel::HitIsland,
             panel::ScrollPanel,
-            ScrollPosition(Vec2::new(0., if settings { settings_scroll } else { 0. })),
+            ScrollPosition(Vec2::new(0., scroll)),
             bevy::ui::RelativeCursorPosition::default(),
         ));
         if settings {
             island.insert(SettingsScroll(t.trainer));
+        } else {
+            island.insert(RunsScroll(t.run_filter));
         }
         island.with_children(|p| {
             if runs {
@@ -878,10 +863,16 @@ pub(super) fn draw_main(
                     campaign_list(p, t);
                 }
             } else {
-                launch_card(p, t);
-                if settings {
-                    budget(p, t);
+                heading(p, t, "Параметры обучения");
+                if t.budget.iter().any(Option::is_some) || !t.options.is_empty() || t.motor {
+                    button(p, t, "Восстановить пресет", Action::ResetBudget, false, true);
                 }
+                core_budget_row(p, t, 1);
+                core_budget_row(p, t, 2);
+                for index in t.basic_parameters() {
+                    parameter_row(p, t, index);
+                }
+                budget(p, t);
             }
         });
     });
@@ -897,14 +888,14 @@ enum DetailsKind {
 
 impl DetailsKind {
     fn visible(t: &Training) -> Option<Self> {
-        if t.campaign_visible() {
-            Some(Self::Campaign)
-        } else if t.details_visible() {
+        if t.details_visible() {
             Some(if t.selected.path.as_os_str().is_empty() {
                 Self::EmptyRun
             } else {
                 Self::Run
             })
+        } else if t.campaign_visible() {
+            Some(Self::Campaign)
         } else {
             None
         }
@@ -922,11 +913,13 @@ impl DetailsKind {
 pub(super) struct DetailsPane {
     kind: DetailsKind,
     overview: Option<Entity>,
+    tabs: Option<Entity>,
+    tab: Tab,
     content: Entity,
 }
 
 impl DetailsPane {
-    pub(super) fn refresh(&self, commands: &mut Commands, t: &Training, short: bool) -> bool {
+    pub(super) fn refresh(&mut self, commands: &mut Commands, t: &Training) -> bool {
         if DetailsKind::visible(t) != Some(self.kind) {
             return false;
         }
@@ -934,12 +927,20 @@ impl DetailsPane {
             commands
                 .entity(overview)
                 .despawn_related::<Children>()
-                .with_children(|p| workspace_overview(p, t, short));
+                .with_children(|p| workspace_overview(p, t, false));
+        }
+        if self.tab != t.tab {
+            self.tab = t.tab;
+            commands.entity(self.content).insert(ScrollPosition::default());
+            if let Some(tabs) = self.tabs {
+                commands.entity(tabs).despawn_related::<Children>()
+                    .with_children(|p| workspace_tabs(p, t));
+            }
         }
         commands
             .entity(self.content)
             .despawn_related::<Children>()
-            .with_children(|p| self.kind.draw(p, t, short));
+            .with_children(|p| self.kind.draw(p, t, false));
         true
     }
 }
@@ -947,52 +948,47 @@ impl DetailsPane {
 pub(super) fn draw_details(
     p: &mut ChildSpawnerCommands,
     t: &Training,
-    compact: bool,
-    short: bool,
     scroll: f32,
-    watching: bool,
 ) -> Option<DetailsPane> {
     let kind = DetailsKind::visible(t)?;
-    let height = if short { 71. } else { 79. };
+    let height = 79.;
     let mut pane = None;
     p.spawn((
         Node {
             position_type: PositionType::Absolute,
             top: px(DRAWER_TOP),
             right: px(16),
-            width: px(match (watching, compact) {
-                (true, true) => 350.,
-                (true, false) => 460.,
-                (false, true) => 520.,
-                (false, false) => 600.,
-            }),
+            width: px(560.),
             max_height: Val::Vh(height),
-            overflow: Overflow::scroll_y(),
             ..box_node(8., 12.)
         },
         DrawerHeight(height),
         BackgroundColor(theme::PANEL_SHEET),
         BorderColor::all(theme::FRAME),
         panel::HitIsland,
-        panel::ScrollPanel,
-        DetailsScroll,
-        ScrollPosition(Vec2::new(0., scroll)),
-        bevy::ui::RelativeCursorPosition::default(),
     ))
     .with_children(|p| {
-        let overview = if kind == DetailsKind::Run {
+        let (overview, tabs) = if kind == DetailsKind::Run {
             let overview = p.spawn(column(8.))
-                .with_children(|p| workspace_overview(p, t, short))
+                .with_children(|p| workspace_overview(p, t, false))
                 .id();
-            workspace_tabs(p, t);
-            Some(overview)
+            let tabs = p.spawn(column(4.))
+                .with_children(|p| workspace_tabs(p, t))
+                .id();
+            (Some(overview), Some(tabs))
         } else {
-            None
+            (None, None)
         };
-        let content = p.spawn(column(8.))
-            .with_children(|p| kind.draw(p, t, short))
+        let content = p.spawn((
+            Node { min_height: px(0), overflow: Overflow::scroll_y(), ..column(8.) },
+            panel::ScrollPanel,
+            DetailsScroll,
+            ScrollPosition(Vec2::new(0., scroll)),
+            bevy::ui::RelativeCursorPosition::default(),
+        ))
+            .with_children(|p| kind.draw(p, t, false))
             .id();
-        pane = Some(DetailsPane { kind, overview, content });
+        pane = Some(DetailsPane { kind, overview, tabs, tab: t.tab, content });
     });
     pane
 }

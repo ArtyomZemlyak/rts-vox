@@ -140,7 +140,7 @@ pub(crate) struct Sheet {
 
 #[derive(Default)]
 pub(crate) struct RenderedSheet {
-    viewport: Option<(bool, bool)>,
+    visible: bool,
     card: Option<RunCardState>,
     detail: Option<view::DetailsPane>,
 }
@@ -1508,30 +1508,22 @@ impl Training {
         &self.trainers[self.trainer].budget_limits[BUDGET_FIELDS[index]]
     }
 
-    fn watch_field(&self) -> Option<NumberField> {
-        self.trainers[self.trainer]
-            .options
-            .iter()
-            .position(|option| option.id == "watch_every" && option.tier == data::Tier::Basic)
-            .map(NumberField::Parameter)
+    fn basic_parameters(&self) -> impl Iterator<Item = usize> + '_ {
+        self.trainers[self.trainer].options.iter().enumerate()
+            .filter_map(|(index, option)| (option.tier == data::Tier::Basic).then_some(index))
     }
 
     fn visible_numbers(&self) -> Vec<NumberField> {
-        if self.details_open || self.history_open || self.campaigns_open || !self.configuring() {
+        if !self.settings || self.runs_visible() || !self.configuring() {
             return Vec::new();
         }
         let options = &self.trainers[self.trainer].options;
         let mut fields = vec![NumberField::Budget(1), NumberField::Budget(2)];
-        fields.extend(self.watch_field());
-        if self.settings {
-            for group in data::Group::ORDER {
-                fields.extend(self.advanced_budget(group).map(NumberField::Budget));
-                fields.extend(
-                    self.advanced_parameters(group)
-                        .filter(|&index| matches!(options[index].kind.as_str(), "integer" | "number"))
-                        .map(NumberField::Parameter),
-                );
-            }
+        let is_numeric = |&index: &usize| matches!(options[index].kind.as_str(), "integer" | "number");
+        fields.extend(self.basic_parameters().filter(is_numeric).map(NumberField::Parameter));
+        for group in data::Group::ORDER {
+            fields.extend(self.advanced_budget(group).map(NumberField::Budget));
+            fields.extend(self.advanced_parameters(group).filter(is_numeric).map(NumberField::Parameter));
         }
         fields
     }
@@ -1964,7 +1956,6 @@ impl Training {
             Action::Settings(show) => {
                 self.settings = show;
                 if show {
-                    self.details_open = false;
                     self.history_open = false;
                     self.campaigns_open = false;
                 }
@@ -1973,18 +1964,11 @@ impl Training {
                 self.history_open = show;
                 self.campaigns_open = false;
                 if show {
-                    self.details_open = false;
+                    self.settings = false;
                 }
                 self.last_campaign_scan = None;
             }
-            Action::Details(show) => {
-                self.details_open = show;
-                if show {
-                    self.settings = false;
-                    self.history_open = false;
-                    self.campaigns_open = false;
-                }
-            }
+            Action::Details(show) => self.details_open = show,
             Action::UseLoopLab(enabled) => self.use_looplab = enabled,
             Action::RunFilter(filter) => self.run_filter = filter,
             Action::EditNumber(field) => self.begin_number_edit(field),
@@ -2025,6 +2009,7 @@ impl Training {
                     self.watch_campaign = self.campaign_id.clone();
                     self.watch_node = None;
                     self.auto_watch = item.status != "Завершена";
+                    self.details_open = false;
                     self.reset_view(PathBuf::new());
                     self.campaign_replay_page = 0;
                     self.cancel_replay_load();
@@ -2088,7 +2073,7 @@ impl Training {
                 self.watch_node = None;
                 if let Some(entry) = self.history.get(i) {
                     self.browse(entry.path.clone());
-                    self.history_open = false;
+                    self.details_open = true;
                 }
             }
             Action::HistoryPage(delta) => {
@@ -2462,7 +2447,7 @@ impl Training {
     }
 
     fn details_visible(&self) -> bool {
-        !self.runs_visible() && (self.details_open || self.fixture && self.tab != Tab::Curves)
+        self.details_open || self.fixture && !self.runs_visible() && self.tab != Tab::Curves
     }
 
     fn campaign_visible(&self) -> bool {
@@ -3541,14 +3526,12 @@ impl Training {
                 WatchAction::Metrics => {
                     status.show_metrics = !(status.show_metrics && lab.training_open);
                     lab.training_open = status.show_metrics;
-                    self.settings = false;
-                    self.history_open = false;
-                    self.campaigns_open = archived && status.show_metrics;
-                    self.details_open = !archived && status.show_metrics;
-                    if self.campaigns_open {
+                    if archived && status.show_metrics {
+                        self.settings = false;
+                        self.campaigns_open = true;
                         self.run_filter = RunFilter::LoopLab;
                     }
-                    self.tab = Tab::Curves;
+                    self.details_open = !archived && status.show_metrics;
                 }
                 WatchAction::Supports if status.has_supports => {
                     status.show_supports = !status.show_supports;
@@ -4078,11 +4061,9 @@ pub fn update(
     sizes: Query<&ComputedNode>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     menu: Option<Res<frontend::Menu>>,
-    window: Query<&Window>,
-    scale: Res<UiScale>,
     scrolls: Query<
-        (&ScrollPosition, Option<&view::SettingsScroll>, Has<view::DetailsScroll>),
-        Or<(With<view::SettingsScroll>, With<view::DetailsScroll>)>,
+        (&ScrollPosition, Option<&view::SettingsScroll>, Option<&view::RunsScroll>, Has<view::DetailsScroll>),
+        Or<(With<view::SettingsScroll>, With<view::RunsScroll>, With<view::DetailsScroll>)>,
     >,
     mut rendered: Local<RenderedSheet>,
     mut ready_frames: Local<u8>,
@@ -4095,6 +4076,7 @@ pub fn update(
     };
     let stopped = training.tick_looplab_stop();
     let mut dirty = training.tick_child() | training.tick_looplab() | stopped;
+    let mut detail_input = false;
     let lab_visible = lab.active() && !menu.is_some_and(|menu| menu.shown());
     if !lab_visible {
         training.cancel_replay_load();
@@ -4118,7 +4100,7 @@ pub fn update(
         if node.display != Display::None {
             node.display = Display::None;
         }
-        rendered.viewport = None;
+        rendered.visible = false;
         return;
     }
     let editing_number = training.number_edit.is_some();
@@ -4149,6 +4131,22 @@ pub fn update(
         training.comparison.source = None;
         dirty = true;
     }
+    if keys.just_pressed(KeyCode::Escape) && !editing_number {
+        let close = if training.settings {
+            Some(Action::Settings(false))
+        } else if training.history_open {
+            Some(Action::History(false))
+        } else if training.details_open {
+            Some(Action::Details(false))
+        } else {
+            None
+        };
+        if let Some(action) = close {
+            keys.reset(KeyCode::Escape);
+            let _ = training.action(action);
+            dirty = true;
+        }
+    }
     if keys.just_pressed(KeyCode::Escape)
         || buttons.iter().any(|(action, interaction)| {
             matches!(action, Action::Close) && *interaction == Interaction::Pressed
@@ -4158,7 +4156,7 @@ pub fn update(
         let _ = training.action(Action::Close);
         lab.training_open = false;
         node.display = Display::None;
-        rendered.viewport = None;
+        rendered.visible = false;
         return;
     }
     if !training.fixture && lab.training_capture {
@@ -4245,8 +4243,17 @@ pub fn update(
                 {
                     training.notice = error;
                 }
+                dirty |= !matches!(action, Action::EditNumber(_));
+            } else if matches!(action, Action::Tab(_) | Action::Stage(_) | Action::Metric(_)
+                | Action::FollowPlot | Action::StepPlot(_) | Action::ShowChart
+                | Action::InspectGeneration(..) | Action::Generation(_) | Action::Latest
+                | Action::Page(_) | Action::Candidate(_) | Action::BackToCandidates
+                | Action::AllMatches | Action::Opponent(_) | Action::MatchDetail(_))
+            {
+                detail_input = true;
+            } else {
+                dirty |= !matches!(action, Action::EditNumber(_));
             }
-            dirty |= !matches!(action, Action::EditNumber(_));
         }
     }
     let run_list = training.run_list_revision;
@@ -4256,14 +4263,14 @@ pub fn update(
     dirty |= training.drive_first_replay(&mut lab);
     if !lab.training_open {
         node.display = Display::None;
-        rendered.viewport = None;
+        rendered.visible = false;
         return;
     }
     dirty |= lab.training_watch.command == Some(WatchAction::Metrics);
     training.advance_battle_watch(&mut lab);
     if !lab.training_open {
         node.display = Display::None;
-        rendered.viewport = None;
+        rendered.visible = false;
         return;
     }
     if let Some(request) = training.pending_battle.take() {
@@ -4292,7 +4299,7 @@ pub fn update(
                 keys.reset(key);
                 if view::adjacent_plot_step(training, direction).is_some() {
                     let _ = training.action(Action::StepPlot(direction));
-                    dirty = true;
+                    detail_input = true;
                 }
             }
         }
@@ -4305,7 +4312,7 @@ pub fn update(
             {
                 training.stage = Some(plot.stage);
                 training.chart_step = Some(step);
-                dirty = true;
+                detail_input = true;
             }
         }
     }
@@ -4453,10 +4460,7 @@ pub fn update(
                                             a.score.abs().total_cmp(&b.score.abs())
                                         })
                                         .map(|(row, (index, _))| {
-                                            let short = window
-                                                .single()
-                                                .is_ok_and(|window| window.height() / scale.0 < 780.);
-                                            (row / view::match_rows(short, generation), index)
+                                            (row / view::match_rows(false, generation), index)
                                         })
                                 });
                             if let Some((page, index)) = selection {
@@ -4505,24 +4509,20 @@ pub fn update(
         }
         dirty = true;
     }
-    let (compact, short) = window.single().map_or((false, false), |window| {
-        let short = window.height() / scale.0 < 780.;
-        (window.width() / scale.0 < 1400. || short, short)
-    });
-    let full = rendered.viewport != Some((compact, short)) || dirty;
+    let full = !rendered.visible || dirty;
     let card = (full || data_changed).then(|| training.summary_signature());
     let card_changed = card.as_ref().is_some_and(|card| rendered.card.as_ref() != Some(card));
     let runs_changed = training.runs_visible() && run_list != training.run_list_revision;
     let draw_main = full || !training.spatial.open && (card_changed || runs_changed);
     let draw_detail = full || !training.spatial.open && (
-        data_changed && training.details_visible()
+        (data_changed || detail_input) && training.details_visible()
             || training.runs_visible() && (runs_changed || campaign_detail != training.campaign_detail_revision
                 || recent_recordings != (training.selected.artifacts.len(), training.selected.attempt_floor))
     );
     let draw_spatial = full || data_changed && training.spatial.open;
     if draw_main || draw_detail || draw_spatial {
         *ready_frames = 0;
-        rendered.viewport = Some((compact, short));
+        rendered.visible = true;
         if node.display != Display::Flex {
             node.display = Display::Flex;
         }
@@ -4533,24 +4533,30 @@ pub fn update(
         dock.despawn_related::<Children>();
         if !training.spatial.open {
             let scroll = scrolls.iter()
-                .find(|(_, settings, _)| settings.is_some_and(|settings| settings.0 == training.trainer))
-                .map_or(0., |(position, _, _)| position.y);
-            dock.with_children(|parent| view::draw_main(parent, training, compact, short, scroll));
+                .find(|(_, settings, runs, _)| {
+                    if training.runs_visible() {
+                        runs.is_some_and(|runs| runs.0 == training.run_filter)
+                    } else {
+                        settings.is_some_and(|settings| settings.0 == training.trainer)
+                    }
+                })
+                .map_or(0., |(position, _, _, _)| position.y);
+            dock.with_children(|parent| view::draw_main(parent, training, scroll));
         }
     }
     if draw_detail {
-        let refreshed = !full && rendered.detail.as_ref()
-            .is_some_and(|pane| pane.refresh(&mut commands, training, short));
+        let refreshed = !full && rendered.detail.as_mut()
+            .is_some_and(|pane| pane.refresh(&mut commands, training));
         if !refreshed {
             rendered.detail = None;
             let mut dock = commands.entity(sheet.detail);
             dock.despawn_related::<Children>();
             if !training.spatial.open {
                 let scroll = if full { 0. } else {
-                    scrolls.iter().find(|(_, _, detail)| *detail).map_or(0., |(position, _, _)| position.y)
+                    scrolls.iter().find(|(_, _, _, detail)| *detail).map_or(0., |(position, _, _, _)| position.y)
                 };
                 dock.with_children(|parent| {
-                    rendered.detail = view::draw_details(parent, training, compact, short, scroll, lab.watching_training_replay());
+                    rendered.detail = view::draw_details(parent, training, scroll);
                 });
             }
         }
@@ -4559,7 +4565,7 @@ pub fn update(
         let mut dock = commands.entity(sheet.spatial);
         dock.despawn_related::<Children>();
         if training.spatial.open {
-            dock.with_children(|parent| view::motion_view(parent, training, short));
+            dock.with_children(|parent| view::motion_view(parent, training, false));
         }
     }
     if training.spatial.open && training.spatial.running {
@@ -4681,7 +4687,7 @@ mod tests {
         let tabs = parts[1];
         let plot = parts[2];
         let initial_plot = app.world().get::<Children>(plot).unwrap()[0];
-        app.world_mut().get_mut::<ScrollPosition>(drawer).unwrap().y = 23.;
+        app.world_mut().get_mut::<ScrollPosition>(plot).unwrap().y = 23.;
         fs::write(run.join("events.jsonl"), concat!(
             "{\"type\":\"stage\",\"stage\":\"league\",\"label\":\"Лига\",\"total\":12}\n",
             "{\"type\":\"metric\",\"stage\":\"league\",\"step\":3,\"values\":{\"win_rate\":0.6}}\n",
@@ -4706,9 +4712,23 @@ mod tests {
         assert_eq!(app.world().get::<Children>(main).unwrap()[0], initial_main_content);
         assert_eq!(app.world().get::<Children>(detail).unwrap()[0], drawer);
         assert_eq!(app.world().get::<Children>(drawer).unwrap()[1], tabs);
-        assert_eq!(app.world().get::<ScrollPosition>(drawer).unwrap().y, 23.);
+        assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 23.);
         assert_ne!(app.world().get::<Children>(plot).unwrap()[0], initial_plot);
         assert_eq!(app.world().resource::<Training>().active_stage().unwrap().progress, 3);
+
+        let reports = {
+            let world = app.world_mut();
+            world.query::<(Entity, &Action)>().iter(world)
+                .find_map(|(entity, action)| matches!(action, Action::Tab(Tab::Reports)).then_some(entity))
+                .unwrap()
+        };
+        *app.world_mut().get_mut::<Interaction>(reports).unwrap() = Interaction::Pressed;
+        app.update();
+        assert!(app.world().resource::<Training>().tab == Tab::Reports);
+        assert_eq!(app.world().get::<Children>(main).unwrap()[0], initial_main_content);
+        assert_eq!(app.world().get::<Children>(detail).unwrap()[0], drawer);
+        assert_eq!(app.world().get::<Children>(drawer).unwrap()[1], tabs);
+        assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 0.);
         fs::remove_dir_all(run).unwrap();
     }
 
@@ -5506,6 +5526,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
     #[test]
     fn invalid_number_blur_keeps_stop_available_and_tab_steps_visible_fields() {
         let mut training = Training::new(TextFont::default());
+        training.action(Action::Settings(true)).unwrap();
         training.auto_watch = true;
         training.begin_number_edit(NumberField::Budget(2));
         training.number_edit.as_mut().unwrap().text = "3".into();
@@ -5649,6 +5670,19 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             r#"{"type":"metric","stage":"arena","step":1,"values":{"baseline":223.96}}"#,
         ).unwrap());
         assert_eq!(view::latest_metric(&run), "Начальная оценка · Базовый контроллер 223.960 · шаг 1");
+    }
+
+    #[test]
+    fn metric_drawer_and_left_disclosures_can_stay_open_together() {
+        let mut training = Training::new(TextFont::default());
+        training.action(Action::Settings(true)).unwrap();
+        training.action(Action::Details(true)).unwrap();
+        assert!(training.settings && training.details_visible());
+        training.action(Action::History(true)).unwrap();
+        assert!(training.runs_visible() && training.details_visible());
+        assert!(!training.settings);
+        training.action(Action::Details(false)).unwrap();
+        assert!(training.runs_visible());
     }
 
     #[test]
