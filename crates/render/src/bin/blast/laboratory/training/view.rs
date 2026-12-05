@@ -757,6 +757,23 @@ fn metric_name(metric: &str) -> &str {
     }
 }
 
+fn finish_count(step: u32, rate: f64) -> Option<u32> {
+    let count = f64::from(step) * rate / 100.;
+    let rounded = count.round();
+    (step > 0 && (0.0..=100.0).contains(&rate) && (count - rounded).abs() < 0.0001)
+        .then_some(rounded as u32)
+}
+
+fn paired_finish_caption(stage: &Stage) -> Option<String> {
+    let &(step, model) = stage.series.get("finish_rate")?.last()?;
+    let &(other, rules) = stage.series.get("baseline_finish_rate")?.last()?;
+    if step != other {
+        return None;
+    }
+    Some(format!("Финиши · модель {}/{step} · правила {}/{step}",
+        finish_count(step, model)?, finish_count(step, rules)?))
+}
+
 pub(super) fn evaluation_progress(run: &Run) -> Option<String> {
     if run.status.is_some() {
         return None;
@@ -807,6 +824,9 @@ pub(super) fn latest_metric(run: &Run) -> String {
     let previous = run.stages.iter().rev()
         .filter(|_| run.status.is_some() || run.active_stage.is_empty());
     active.into_iter().chain(previous).find_map(|stage| {
+        if stage.id == "rl_verify" {
+            return paired_finish_caption(stage);
+        }
         ["champion", "population_best", "mean_score", "final_score", "warmstart", "baseline",
             "holdout", "loss", "score", "reward", "finish_rate"]
             .into_iter()
@@ -815,7 +835,9 @@ pub(super) fn latest_metric(run: &Run) -> String {
                 Some(format!("{} · {} {:.3} · шаг {}", stage_name(&stage.id), metric_name(metric), value, step))
             })
     }).unwrap_or_else(|| {
-        if run.status.is_none() && !run.active_stage.is_empty() {
+        if run.status.is_none() && run.active_stage == "rl_verify" {
+            "Жду первую пару проверочных проходов".into()
+        } else if run.status.is_none() && !run.active_stage.is_empty() {
             format!("{} · Жду первый замер", stage_name(&run.active_stage))
         } else {
             String::new()
@@ -825,6 +847,11 @@ pub(super) fn latest_metric(run: &Run) -> String {
 
 pub(super) fn card_metric(t: &Training) -> Option<String> {
     let run = &t.selected;
+    if run.active_stage == "rl_verify" {
+        return run.stages.iter().find(|stage| stage.id == "rl_verify")
+            .and_then(paired_finish_caption)
+            .or_else(|| run.status.is_none().then(|| "Модель и правила проходят первую трассу".into()));
+    }
     if run.status.is_some() || run.active_stage.is_empty() {
         return None;
     }
@@ -854,6 +881,7 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
         "arena" | "verify" if walking => "Балл появится после оценки трассы.",
         "arena" | "league" | "seeded_verify" => "Балл появится после первого боя.",
         "qat" | "target_pairs" | "maneuver_trials" => "Ошибка обучения появится после первой эпохи.",
+        "rl_walk" => "Награда появится после первой попытки.",
         _ => "Метрики появятся после первого замера.",
     }.to_owned())
 }
@@ -3378,7 +3406,13 @@ fn metric_order(name: &str) -> u8 {
 
 pub(super) fn metric_names(stage: &Stage) -> Vec<&String> {
     let mut names: Vec<_> = stage.series.keys().collect();
-    names.sort_by_key(|name| metric_order(name));
+    if stage.id == "rl_verify" && stage.series.contains_key("finish_rate") {
+        names.retain(|name| name.as_str() != "baseline_finish_rate");
+    }
+    names.sort_by_key(|name| match (stage.id.as_str(), name.as_str()) {
+        ("rl_walk", "reward") | ("rl_verify", "finish_rate") => 0,
+        _ => metric_order(name),
+    });
     names
 }
 
@@ -3388,7 +3422,8 @@ pub(super) fn plot_stage(t: &Training) -> Option<usize> {
         .iter()
         .position(|stage| stage.id == t.selected.active_stage);
     t.stage
-        .or_else(|| active.filter(|i| t.selected.status.is_none() && !stages[*i].series.is_empty()))
+        .or_else(|| active.filter(|&i| t.selected.status.is_none()
+            && (!stages[i].series.is_empty() || matches!(stages[i].id.as_str(), "rl_walk" | "rl_verify"))))
         .or_else(|| {
             stages
                 .iter()
@@ -3463,6 +3498,10 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
                 && t.trainer_for(&t.selected) == Some("battle")
             {
                 "График обновится после оценки. Баллы отдельных боёв видны под записью."
+            } else if stage.id == "rl_verify" {
+                "График появится после первых попыток модели и правил на одной трассе."
+            } else if stage.id == "rl_walk" {
+                "Награда появится после первой учебной попытки."
             } else {
                 "Здесь появятся значения, как только тренер закончит первый замер."
             },
@@ -3472,11 +3511,18 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         return;
     }
     let index = selected_metric(t, &names);
-    p.spawn(row()).with_children(|p| {
-        for (i, name) in names.iter().enumerate() {
-            button(p, t, metric_name(name), Action::Metric(i), i == index, true);
-        }
-    });
+    if names.len() > 1 || stage.id != "rl_verify" {
+        p.spawn(row()).with_children(|p| {
+            for (i, name) in names.iter().enumerate() {
+                let label = if stage.id == "rl_walk" && name.as_str() == "finish_rate" {
+                    "Финиши на обучении, %"
+                } else {
+                    metric_name(name)
+                };
+                button(p, t, label, Action::Metric(i), i == index, true);
+            }
+        });
+    }
     let metric = names[index];
     let primary = &stage.series[metric];
     let comparison = t
@@ -3488,10 +3534,13 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
                 .zip(t.trainer_for(&t.selected))
                 .is_none_or(|(a, b)| a == b)
         });
-    let reference = comparison
+    let pinned_reference = comparison
         .and_then(|run| run.stages.iter().find(|other| other.id == stage.id))
         .and_then(|stage| stage.series.get(metric))
         .map(Vec::as_slice);
+    let paired_reference = (stage.id == "rl_verify" && metric == "finish_rate" && pinned_reference.is_none())
+        .then(|| stage.series.get("baseline_finish_rate").map(Vec::as_slice)).flatten();
+    let reference = pinned_reference.or(paired_reference);
     let league_changes: Vec<_> = t
         .selected
         .leagues
@@ -3500,7 +3549,7 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         .map(|(_, step, _)| *step)
         .collect();
     let reference_changes: Vec<_> = comparison
-        .filter(|_| reference.is_some())
+        .filter(|_| pinned_reference.is_some())
         .into_iter()
         .flat_map(|run| &run.leagues)
         .filter(|(id, _, _)| *id == stage.id)
@@ -3523,6 +3572,7 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         metric,
         primary,
         reference,
+        paired_reference.is_some(),
         band,
         &league_changes,
         &reference_changes,
@@ -3541,7 +3591,7 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             theme::AMBER,
         );
     }
-    if reference.is_none()
+    if pinned_reference.is_none()
         && t.pinned
             .as_ref()
             .is_some_and(|run| run.path != t.selected.path)
@@ -3708,6 +3758,7 @@ fn chart(
     metric: &str,
     primary: &[(u32, f64)],
     reference: Option<&[(u32, f64)]>,
+    paired_finish_rates: bool,
     band: Option<(&[(u32, f64)], &[(u32, f64)])>,
     league_changes: &[u32],
     reference_changes: &[u32],
@@ -3720,6 +3771,7 @@ fn chart(
         .max()
         .unwrap_or(1)
         .max(t.chart_step.unwrap_or_default())
+        .max(if matches!(stage.id.as_str(), "rl_walk" | "rl_verify") { stage.total } else { 0 })
         .max(1);
     let percent_metric = metric.contains("win_rate") || metric.ends_with("finish_rate");
     let mut limits = series
@@ -3746,36 +3798,47 @@ fn chart(
         .max()
         .unwrap_or_default();
     let selected_step = t.chart_step.unwrap_or(latest_step);
+    let names = if paired_finish_rates {
+        ["Модель", "Обычные правила"]
+    } else if reference.is_some() {
+        ["A", "B"]
+    } else {
+        ["", ""]
+    };
     p.spawn(row()).with_children(|p| {
         for (data, name, ink, boundaries) in [
-            (primary, "A", theme::CYAN, league_changes),
+            (primary, names[0], theme::CYAN, league_changes),
             (
                 reference.unwrap_or_default(),
-                "B",
+                names[1],
                 theme::AMBER,
                 reference_changes,
             ),
         ] {
-            if let Some((_, last)) = data.last() {
+            if let Some(&(step, last)) = data.last() {
                 let first = data.first().unwrap().1;
                 let suffix = if percent_metric { "%" } else { "" };
-                let change = if data.len() == 1 {
-                    format!("{} {suffix}  ·  1 замер", short_number(*last))
+                let change = if paired_finish_rates {
+                    finish_count(step, last).map_or_else(|| format!("{}{suffix}", short_number(last)),
+                        |count| format!("{count}/{step}"))
+                } else if name.is_empty() || data.len() == 1 {
+                    format!("Последнее значение {}{suffix}", short_number(last))
                 } else if !boundaries.is_empty() {
                     format!(
                         "Первый {}  ·  последний {}{suffix}",
                         short_number(first),
-                        short_number(*last)
+                        short_number(last)
                     )
                 } else {
                     format!(
                         "{}  /  {}{suffix}   Δ {:+.2}",
                         short_number(first),
-                        short_number(*last),
-                        *last - first
+                        short_number(last),
+                        last - first
                     )
                 };
-                text(p, t, format!("{name}   {change}"), 14., ink);
+                let legend = if name.is_empty() { change } else { format!("{name} · {change}") };
+                text(p, t, legend, 14., ink);
             }
         }
         spacer(p);
@@ -3785,6 +3848,12 @@ fn chart(
             "Полоса — от худшего до лучшего кандидата"
         } else if metric.contains("win_rate") {
             "Ничья считается половиной победы"
+        } else if paired_finish_rates && reference == Some(primary) {
+            "Доли финишей совпадают"
+        } else if paired_finish_rates {
+            "Доли финишей на одних и тех же трассах"
+        } else if stage.id == "rl_walk" && metric == "reward" {
+            "Продвижение и финиш повышают награду, время снижает"
         } else if metric.ends_with("finish_rate") {
             "Доля завершённых маршрутов"
         } else {
@@ -3925,13 +3994,13 @@ fn chart(
         text(
             p,
             t,
-            if stage.id == "qat" {
-                "Эпоха"
-            } else if stage.id == "league" || stage.id == "nav_cma" || stage.id.starts_with("pycma")
-            {
-                "Поколение"
-            } else {
-                "Замер"
+            match stage.id.as_str() {
+                "qat" => "Эпоха",
+                "league" | "nav_cma" => "Поколение",
+                "rl_walk" => "Попытка",
+                "rl_verify" => "Проверено трасс",
+                id if id.starts_with("pycma") => "Поколение",
+                _ => "Замер",
             },
             12.,
             theme::MUTED,
@@ -3947,12 +4016,12 @@ fn chart(
         BackgroundColor(BACKGROUND),
     ))
     .with_children(|p| {
-        let unit = if stage.id == "qat" {
-            "Эпоха"
-        } else if t.selected.generations.contains_key(&key) && stage.id != "verify" {
-            "Поколение"
-        } else {
-            "Замер"
+        let unit = match stage.id.as_str() {
+            "qat" => "Эпоха",
+            "rl_walk" => "Попытка",
+            "rl_verify" => "Трасса",
+            id if id != "verify" && t.selected.generations.contains_key(&key) => "Поколение",
+            _ => "Замер",
         };
         text(p, t, format!("{unit} {selected_step}"), 14., theme::CYAN);
         if primary.len() > 1 {
@@ -3974,18 +4043,23 @@ fn chart(
             );
         }
         for (points, name, ink) in [
-            (primary, "A", theme::TEXT),
-            (reference.unwrap_or_default(), "B", theme::AMBER),
+            (primary, names[0], theme::TEXT),
+            (reference.unwrap_or_default(), names[1], theme::AMBER),
         ] {
             if let Some((_, value)) = points.iter().rev().find(|(step, _)| *step == selected_step) {
+                if paired_finish_rates && t.chart_step.is_none() {
+                    continue;
+                }
+                let value = if paired_finish_rates {
+                    finish_count(selected_step, *value).map_or_else(|| format!("{}%", short_number(*value)),
+                        |count| format!("{count}/{selected_step}"))
+                } else {
+                    format!("{}{}", short_number(*value), if percent_metric { "%" } else { "" })
+                };
                 text(
                     p,
                     t,
-                    format!(
-                        "{name} {}{}",
-                        short_number(*value),
-                        if percent_metric { "%" } else { "" }
-                    ),
+                    if name.is_empty() { value } else { format!("{name} · {value}") },
                     14.,
                     ink,
                 );
@@ -4015,7 +4089,12 @@ fn chart(
             }
         }
         if t.chart_step.is_some() {
-            button(p, t, "Последний замер", Action::FollowPlot, false, true);
+            let latest = match stage.id.as_str() {
+                "rl_walk" => "Последняя попытка",
+                "rl_verify" => "Последняя трасса",
+                _ => "Последний замер",
+            };
+            button(p, t, latest, Action::FollowPlot, false, true);
         } else {
             text(
                 p,
@@ -4026,6 +4105,29 @@ fn chart(
             );
         }
     });
+    if stage.id == "rl_verify" {
+        if let Some(course) = selected_step.checked_sub(1).map(|index| index as usize) {
+            let model = t.course_check(course, "candidate");
+            let rules = t.course_check(course, "rules");
+            if model.is_some() || rules.is_some() {
+                p.spawn(row()).with_children(|p| {
+                    if let Some((index, _)) = model {
+                        button(p, t, "Смотреть модель", Action::BattleSample(index), false, true);
+                    }
+                    if let Some((index, _)) = rules {
+                        button(p, t, "Смотреть правила", Action::BattleSample(index), false, true);
+                    }
+                });
+            }
+        }
+    } else if stage.id == "rl_walk" {
+        if let Some(index) = t.battle_samples(false).rev().find(|&index| {
+            let artifact = &t.selected.artifacts[index];
+            artifact.2 == stage.id && artifact.3 == selected_step && artifact.4 == "walking-attempt"
+        }) {
+            button(p, t, "Запись этой попытки", Action::BattleSample(index), false, true);
+        }
+    }
 }
 
 pub(super) fn generation_keys(t: &Training) -> Vec<&(String, u32)> {

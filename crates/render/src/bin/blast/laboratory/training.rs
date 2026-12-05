@@ -4697,7 +4697,13 @@ pub fn update(
     let fixture_stop = training.fixture
         && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok(CAPTURE_LOOPLAB_STOP);
     if training.fixture && !training.fixture_focus {
-        if training.reinforcement() && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-settings")
+        if std::env::var_os("RTS_ML_CAPTURE_CURVES").is_some() {
+            if training.selected.caught_up && !training.selected.stages.is_empty() {
+                training.details_open = true;
+                training.fixture_focus = true;
+                dirty = true;
+            }
+        } else if training.reinforcement() && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-settings")
             && std::env::var_os("RTS_ML_CAPTURE_WALKING_RL_START").is_some()
         {
             training.fixture_focus = true;
@@ -6476,6 +6482,50 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             r#"{"type":"live_attempt","ordinal":6,"tape":"attempts/attempt-00000006.live.rtsr","label":"Валуны","tick":8,"stage":"rl_walk","step":6,"commands":[]}"#,
         ).unwrap());
         assert_eq!(training.live_entry().unwrap().live, Some(6));
+    }
+
+    #[test]
+    fn reinforcement_graph_follows_training_then_shows_paired_finish_counts() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("rl-graph".into());
+        let mut add = |line: &str| training.selected.add(serde_json::from_str(line).unwrap());
+        add(r#"{"type":"stage","stage":"rl_walk","label":"Обучение","total":24}"#);
+        add(r#"{"type":"metric","stage":"rl_walk","step":3,"values":{"finish_rate":0,"reward":-0.8}}"#);
+        assert_eq!(view::metric_names(&training.selected.stages[view::plot_stage(&training).unwrap()])[0], "reward");
+
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"stage","stage":"rl_verify","label":"Проверка","total":16}"#,
+        ).unwrap());
+        let current = view::plot_stage(&training).unwrap();
+        assert_eq!(training.selected.stages[current].id, "rl_verify");
+        assert_eq!(view::card_metric(&training).unwrap(), "Модель и правила проходят первую трассу");
+
+        for line in [
+            r#"{"type":"metric","stage":"rl_verify","step":3,"values":{"finish_rate":66.66666666666667,"baseline_finish_rate":33.333333333333336}}"#,
+            r#"{"type":"attempt","tape":"course-checks/2-candidate.rtsr","label":"Модель · Лесные холмы","stage":"rl_verify","generation":0,"kind":"walking-check","candidate":"candidate","course":2,"sha256":"test"}"#,
+            r#"{"type":"attempt","tape":"course-checks/2-rules.rtsr","label":"Правила · Лесные холмы","stage":"rl_verify","generation":0,"kind":"walking-check","candidate":"rules","course":2,"sha256":"test"}"#,
+            r#"{"type":"status","status":"complete","message":"Проверка закончена"}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        assert_eq!(view::metric_names(&training.selected.stages[current]), ["finish_rate"]);
+        let counts = "Финиши · модель 2/3 · правила 1/3";
+        assert_eq!(view::card_metric(&training).unwrap(), counts);
+        assert_eq!(view::latest_metric(&training.selected), counts);
+        training.details_open = true;
+        let mut world = World::new();
+        world.run_system_once(move |mut commands: Commands| {
+            commands.spawn_empty().with_children(|p| {
+                assert!(view::draw_details(p, &training, 0.).is_some());
+            });
+        }).unwrap();
+        let mut actions = world.query::<&Action>();
+        assert!(actions.iter(&world).any(|action| matches!(action, Action::BattleSample(0))));
+        assert!(actions.iter(&world).any(|action| matches!(action, Action::BattleSample(1))));
+        let mut labels = world.query::<&Text>();
+        assert!(labels.iter(&world).any(|text| text.0 == "Модель · 2/3"));
+        assert!(labels.iter(&world).any(|text| text.0 == "Обычные правила · 1/3"));
     }
 
     #[test]
