@@ -578,7 +578,10 @@ pub(super) fn stage_name(stage: &str) -> &str {
     }
 }
 
-pub(super) fn attempt_context(stage: &str, step: u32, split: Option<&str>, score: Option<f64>, walking: bool) -> String {
+pub(super) fn attempt_context(
+    stage: &str, step: u32, split: Option<&str>, score: Option<f64>, walking: bool,
+    variant: Option<[usize; 2]>,
+) -> String {
     let mut context = if split == Some("HOLDOUT") {
         "Проверка на новых трассах".to_owned()
     } else {
@@ -586,6 +589,9 @@ pub(super) fn attempt_context(stage: &str, step: u32, split: Option<&str>, score
     };
     if step > 0 && matches!(stage, "pycma_intact" | "pycma_damaged" | "pycma_joint" | "nav_cma" | "league") {
         context.push_str(&format!(" · поколение {step}"));
+    }
+    if let Some([index, total]) = variant.filter(|[index, total]| *index > 0 && index <= total) {
+        context.push_str(&format!(" · вариант {index} из {total}"));
     }
     if let Some(score) = score {
         if !context.is_empty() {
@@ -645,12 +651,40 @@ fn metric_name(metric: &str) -> &str {
     }
 }
 
+pub(super) fn evaluation_progress(run: &Run) -> Option<String> {
+    if run.status.is_some() {
+        return None;
+    }
+    let (step, generation) = run.active_generation()?;
+    let count = generation.matches.len();
+    let progress = if let Some(total) = generation.planned_matches.filter(|&total| count < total) {
+        format!("Бои {count} из {total}")
+    } else if matches!(run.active_stage.as_str(), "pycma_intact" | "pycma_damaged" | "pycma_joint" | "nav_cma")
+        && generation.candidates.len() < generation.expected
+    {
+        format!("Вариантов на проверке · {}", generation.expected)
+    } else {
+        return None;
+    };
+    if step == 0 {
+        return Some(progress);
+    }
+    let total = run.stages.iter().find(|stage| stage.id == run.active_stage).map_or(0, |stage| stage.total);
+    let round = if total > 0 { format!("Поколение {step} из {total}") } else { format!("Поколение {step}") };
+    Some(format!("{round} · {progress}"))
+}
+
 pub(super) fn latest_metric(run: &Run) -> String {
+    if let Some(progress) = evaluation_progress(run) {
+        let last = run.active_generation().and_then(|(_, generation)| generation.matches.last())
+            .filter(|result| !result.details.as_ref().is_some_and(|detail| detail.failed));
+        return match last {
+            Some(result) => format!("{progress} · Балл за последний бой {:+.1}", result.score),
+            None => progress,
+        };
+    }
     if run.status.is_none() && matches!(run.active_stage.as_str(), "arena" | "league") {
-        let stage = &run.active_stage;
-        if let Some((_, generation)) = run.generations
-            .range((stage.clone(), 0)..=(stage.clone(), u32::MAX)).next_back()
-        {
+        if let Some((_, generation)) = run.active_generation() {
             if generation.expected == 0 || generation.candidates.len() < generation.expected {
                 if let Some(last) = generation.matches.last()
                     .filter(|result| !result.details.as_ref().is_some_and(|detail| detail.failed))
@@ -758,7 +792,8 @@ fn timeline(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         .find(|stage| stage.id == t.selected.active_stage);
     if let Some(stage) = stage {
         let (label, color) = status(t);
-        let progress = if stage.total > 0 {
+        let evaluation = evaluation_progress(&t.selected);
+        let progress = if stage.total > 0 && evaluation.is_none() {
             format!("  ·  {} / {}", stage.progress, stage.total)
         } else {
             String::new()
@@ -778,6 +813,9 @@ fn timeline(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
                 theme::MUTED,
             );
         });
+        if let Some(evaluation) = evaluation {
+            text(p, t, evaluation, 14., theme::CYAN);
+        }
         if stage.total > 0 {
             p.spawn((
                 Node {

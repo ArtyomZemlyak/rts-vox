@@ -227,6 +227,11 @@ pub(super) enum Event {
         count: usize,
         objective: String,
     },
+    MatchPlan {
+        stage: String,
+        step: u32,
+        count: usize,
+    },
     Candidate {
         stage: String,
         step: u32,
@@ -294,6 +299,7 @@ pub(super) enum Event {
         step: u32,
         split: Option<String>,
         side: Option<String>,
+        variant: Option<[usize; 2]>,
     },
     League {
         stage: String,
@@ -347,6 +353,7 @@ pub(super) struct AttemptMetadata {
     pub weights: Option<String>,
     pub course: Option<usize>,
     pub side: Option<String>,
+    pub variant: Option<[usize; 2]>,
 }
 
 #[derive(Deserialize)]
@@ -375,6 +382,7 @@ pub(super) struct Generation {
     pub objective: String,
     pub candidates: Vec<Candidate>,
     pub matches: Vec<Match>,
+    pub planned_matches: Option<usize>,
 }
 
 pub(super) struct Candidate {
@@ -439,9 +447,18 @@ pub(super) struct LiveAttempt {
     pub step: u32,
     pub split: Option<String>,
     pub side: Option<String>,
+    pub variant: Option<[usize; 2]>,
 }
 
 impl Run {
+    pub fn active_generation(&self) -> Option<(u32, &Generation)> {
+        let stage = &self.active_stage;
+        self.generations
+            .range((stage.clone(), 0)..=(stage.clone(), u32::MAX))
+            .next_back()
+            .map(|((_, step), generation)| (*step, generation))
+    }
+
     pub fn retains_attempt(&self, path: &Path) -> bool {
         self.attempt_floor
             .zip(super::attempt_ordinal(path))
@@ -528,6 +545,10 @@ impl Run {
                 let generation = self.generations.entry((stage, step)).or_default();
                 generation.expected = count;
                 generation.objective = objective;
+            }
+            Event::MatchPlan { stage, step, count } => {
+                let generation = self.generations.entry((stage, step)).or_default();
+                generation.planned_matches = Some(generation.matches.len().saturating_add(count));
             }
             Event::Candidate {
                 stage,
@@ -626,7 +647,7 @@ impl Run {
                 step,
                 opponents,
             } => self.leagues.push((stage, step, opponents)),
-            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, stage, step, split, side } => {
+            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, stage, step, split, side, variant } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
                 if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
@@ -635,7 +656,7 @@ impl Run {
                         previous.path == path && previous.end_hash.is_none() && tick >= previous.tick
                     })
                 {
-                    self.live_attempts.insert(ordinal, LiveAttempt { path, label, tick, end_hash, stage, step, split, side });
+                    self.live_attempts.insert(ordinal, LiveAttempt { path, label, tick, end_hash, stage, step, split, side, variant });
                     if self.live_attempts.len() > 64 {
                         self.live_attempts.pop_first();
                     }

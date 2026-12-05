@@ -581,7 +581,8 @@ impl Training {
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
             label: view::attempt_label(&artifact.1, score, walking_attempt),
             context: view::attempt_context(&artifact.2, artifact.3,
-                metadata.and_then(|m| m.split.as_deref()), score, walking_attempt),
+                metadata.and_then(|m| m.split.as_deref()), score, walking_attempt,
+                metadata.and_then(|m| m.variant)),
             league: artifact.4 == "battle-league",
             follow,
             campaign: None,
@@ -603,7 +604,7 @@ impl Training {
                 battle_side(side)
             }),
             label: progress.label.clone(),
-            context: view::attempt_context(&progress.stage, progress.step, progress.split.as_deref(), None, false),
+            context: view::attempt_context(&progress.stage, progress.step, progress.split.as_deref(), None, false, progress.variant),
             league: false,
             follow,
             campaign: None,
@@ -3293,12 +3294,7 @@ impl Training {
     fn stage_progress(&self) -> Option<String> {
         let stage = self.active_stage()?;
         let name = view::stage_name(&stage.id);
-        let step = self
-            .selected
-            .generations
-            .range((stage.id.clone(), 0)..=(stage.id.clone(), u32::MAX))
-            .next_back()
-            .map_or(stage.progress, |((_, step), _)| *step);
+        let step = self.selected.active_generation().map_or(stage.progress, |(step, _)| step);
         Some(if stage.total == 0 {
             format!("Этап · {name}")
         } else {
@@ -3492,6 +3488,7 @@ impl Training {
                         sample.context = view::attempt_context(
                             &progress.stage, progress.step, metadata.split.as_deref(),
                             metadata.score, progress.split.is_some() || sample.walking,
+                            metadata.variant.or(progress.variant),
                         );
                     }
                     if at_end {
@@ -4063,7 +4060,9 @@ pub fn sync_run_progress(
     if let Some(stage) = stage {
         let stage_name = view::stage_name(&stage.id);
         let mut status = stage_name.to_string();
-        if stage.total > 0 {
+        if let Some(evaluation) = view::evaluation_progress(&training.selected) {
+            status.push_str(&format!(" · {evaluation}"));
+        } else if stage.total > 0 {
             status.push_str(&format!(" · {}/{}", stage.progress.min(stage.total), stage.total));
         }
         if training.selected.status.is_none() && !training.watched_attempt_stopped()
@@ -5795,6 +5794,36 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             run.add(serde_json::from_str(line).unwrap());
         }
         assert_eq!(view::latest_metric(&run), "Эволюционный отбор в боях · Лидер отбора 25.000 · шаг 1");
+    }
+
+    #[test]
+    fn battle_progress_and_playing_variant_keep_their_own_generation() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("watched-league".into());
+        for line in [
+            r#"{"type":"stage","stage":"league","label":"Лига","total":3}"#,
+            r#"{"type":"generation","stage":"league","step":1,"count":4,"objective":"score"}"#,
+            r#"{"type":"match_plan","stage":"league","step":1,"count":16}"#,
+            r#"{"type":"match","stage":"league","step":1,"id":"g0001-0001","arena":"arena","side":"Allied","opponent":"Rules","outcome":1,"score":25}"#,
+            r#"{"type":"live_battle","ordinal":6,"label":"Allied · arena","tick":48,"stage":"league","step":1,"variant":[2,4]}"#,
+            r#"{"type":"attempt","tape":"battle-attempts/attempt-00000006.rtsr","label":"arena","stage":"league","generation":1,"kind":"battle-attempt","ordinal":6,"score":12,"sha256":"test","variant":[2,4]}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        assert_eq!(view::latest_metric(&training.selected), "Поколение 1 из 3 · Бои 1 из 16 · Балл за последний бой +25.0");
+        let live = training.live_sample(6, false).unwrap();
+        let saved = training.battle_sample(0, false).unwrap();
+        assert!(live.context.ends_with("поколение 1 · вариант 2 из 4"));
+        assert!(saved.context.ends_with("поколение 1 · вариант 2 из 4 · Итоговый балл 12.0"));
+
+        for line in [
+            r#"{"type":"generation","stage":"league","step":2,"count":4,"objective":"score"}"#,
+            r#"{"type":"match_plan","stage":"league","step":2,"count":24}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        assert_eq!(view::latest_metric(&training.selected), "Поколение 2 из 3 · Бои 0 из 24");
+        assert!(live.context.ends_with("поколение 1 · вариант 2 из 4"));
     }
 
     #[test]

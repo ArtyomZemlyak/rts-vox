@@ -1436,8 +1436,9 @@ impl AttemptWatch {
 }
 
 enum TrainReport<'a> {
+    Planned(usize),
     Match { arena: &'a str, opponent: usize, allied: bool, result: &'a MatchOutcome, sample: Option<usize> },
-    Live { arena: &'a str, allied: bool, ordinal: usize, tick: u32, end_hash: Option<u64> },
+    Live { arena: &'a str, opponent: usize, allied: bool, ordinal: usize, tick: u32, end_hash: Option<u64> },
 }
 
 enum TrainUpdate {
@@ -1514,6 +1515,7 @@ fn eval_candidate_train(
         rayon::in_place_scope(|scope| {
             let (finished, completions) = std::sync::mpsc::channel();
             let count = jobs.len();
+            trace(TrainReport::Planned(count));
             let next = &next;
             for _ in 0..count.min(rayon::current_num_threads()) {
                 let finished = finished.clone();
@@ -1532,9 +1534,9 @@ fn eval_candidate_train(
             for (index, update) in completions {
                 match update {
                     TrainUpdate::Tick(tick, end_hash) => {
-                        let (arena, _, _, allied) = jobs[index];
+                        let (arena, _, opponent, allied) = jobs[index];
                         trace(TrainReport::Live {
-                            arena: &arena.name, allied, ordinal: base_completed + index + 1, tick, end_hash,
+                            arena: &arena.name, opponent, allied, ordinal: base_completed + index + 1, tick, end_hash,
                         });
                         continue;
                     }
@@ -4530,7 +4532,7 @@ fn main() {
     let mut out = BufWriter::new(stdout.lock());
     writeln!(
         out,
-        "READY arenas={} param_dim={} match_trace={} watch_replay=1 watch_attempts=1 live_battle=1",
+        "READY arenas={} param_dim={} match_trace={} watch_replay=1 watch_attempts=1 live_battle=1 batch_report=1",
         arenas.len(),
         PARAM_DIM,
         u8::from(!weights_only),
@@ -4570,9 +4572,10 @@ fn main() {
             }
             writeln!(out, "OK pool={}", opponents.len()).unwrap();
             out.flush().unwrap();
-        } else if let Some((rest, trace, live)) = line.strip_prefix("EVAL_BATCH_LIVE ").map(|rest| (rest, true, true))
-            .or_else(|| line.strip_prefix("EVAL_BATCH_TRACE ").map(|rest| (rest, true, false)))
-            .or_else(|| line.strip_prefix("EVAL_BATCH ").map(|rest| (rest, false, false))) {
+        } else if let Some((rest, trace, live, report_batch)) = line.strip_prefix("EVAL_BATCH_REPORT ").map(|rest| (rest, true, true, true))
+            .or_else(|| line.strip_prefix("EVAL_BATCH_LIVE ").map(|rest| (rest, true, true, false)))
+            .or_else(|| line.strip_prefix("EVAL_BATCH_TRACE ").map(|rest| (rest, true, false, false)))
+            .or_else(|| line.strip_prefix("EVAL_BATCH ").map(|rest| (rest, false, false, false))) {
             if weights_only {
                 writeln!(out, "ERROR weight worker has no arenas").unwrap();
                 out.flush().unwrap();
@@ -4590,12 +4593,23 @@ fn main() {
                     let watch = attempt_watch.as_mut().filter(|_| trace);
                     let mut report = |report: TrainReport<'_>| {
                         let (arena, opponent, allied, result, sample) = match report {
+                            TrainReport::Planned(per_candidate) => {
+                                if report_batch && i == 0 {
+                                    writeln!(out, "MATCH_PLAN\t{}", per_candidate * cands.len()).unwrap();
+                                    out.flush().unwrap();
+                                }
+                                return;
+                            }
                             TrainReport::Match { arena, opponent, allied, result, sample } =>
                                 (arena, opponent, allied, result, sample),
-                            TrainReport::Live { arena, allied, ordinal, tick, end_hash } => {
+                            TrainReport::Live { arena, opponent, allied, ordinal, tick, end_hash } => {
                                 let side = if allied { "Allied" } else { "Enemy" };
                                 let hash = end_hash.map_or_else(|| "-".into(), |hash| hash.to_string());
-                                writeln!(out, "LIVE_BATTLE\t{ordinal}\t{arena}\t{side}\t{tick}\t{hash}").unwrap();
+                                write!(out, "LIVE_BATTLE\t{ordinal}\t{arena}\t{side}\t{tick}\t{hash}").unwrap();
+                                if report_batch {
+                                    write!(out, "\t{i}\t{opponent}").unwrap();
+                                }
+                                writeln!(out).unwrap();
                                 out.flush().unwrap();
                                 return;
                             }
