@@ -27,6 +27,19 @@ mod tests {
         assert_eq!(courses.fixtures[8].walker, Walker04);
         assert_eq!(courses.fixtures[9].walker, Strider);
     }
+
+    #[test]
+    fn cold_batch_can_score_two_candidates_with_one_worker() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let rules = Arc::new(Tuning::disabled_zero());
+        let mut courses = ScoredCourses::new();
+        pool.install(|| {
+            let candidates = [rules.clone(), rules.clone()];
+            let scores = courses.evaluate("ALL", &candidates, None, false, false, &mut Vec::new());
+            let expected = format!("{:.6}", courses.score("ALL", rules));
+            assert_eq!(scores, [expected.clone(), expected]);
+        });
+    }
 }
 
 impl Course {
@@ -53,9 +66,12 @@ impl Course {
         capture: bool,
         live: Option<LiveAttempt>,
     ) -> io::Result<CourseRun> {
+        self.prepare().run(tuning, capture, live, true)
+    }
+
+    fn prepare(&self) -> &SurfaceWatch {
         self.prepared
             .get_or_init(|| SurfaceWatch::with_walker(self.surface, self.walker, self.lost_leg))
-            .run(tuning, capture, live, true)
     }
 
     fn score(&self, tuning: Arc<Tuning>) -> f64 {
@@ -197,6 +213,13 @@ impl ScoredCourses {
             self.next[group] = (self.next[group] + 1) % indices.len();
         }
         let fixtures = &self.fixtures;
+        // World construction can schedule Rayon work. Prepare each course once
+        // before candidates on the same pool can block on its initialization.
+        if indices.iter().any(|&i| fixtures[i].prepared.get().is_none()) {
+            indices.par_iter().for_each(|&i| {
+                fixtures[i].prepare();
+            });
+        }
         let evaluate = |candidate: usize, recorded: Option<f64>| {
             let courses = indices
                 .iter()
