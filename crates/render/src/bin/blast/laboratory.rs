@@ -567,14 +567,15 @@ impl Laboratory {
         let keep_camera = same_run && (!walking_check || replay.comparison_pause);
         let first_walking_check = walking_check && (!same_run || self.training_sample.as_ref()
             .is_none_or(|current| !current.walking || !current.verification));
+        let reinforcement = sample.as_ref().is_some_and(|sample| sample.reinforcement);
         let show_supports = if first_walking_check {
             true
         } else if same_run {
             self.training_watch.show_supports
         } else {
-            sample.as_ref().is_some_and(|sample| sample.walking && sample.live())
+            reinforcement || sample.as_ref().is_some_and(|sample| sample.walking && sample.live())
         };
-        let show_metrics = same_run && self.training_open && self.training_watch.show_metrics;
+        let show_metrics = self.training_open && (if same_run { self.training_watch.show_metrics } else { reinforcement });
         let show_decisions = keep_camera && self.training_watch.show_decisions;
         let review_actor = if replay.comparison_pause { self.training_watch.review_actor } else { None };
         if sample.is_some() {

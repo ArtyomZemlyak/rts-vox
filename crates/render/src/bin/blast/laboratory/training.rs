@@ -45,6 +45,7 @@ pub(crate) enum Action {
     BattleSample(usize),
     Spatial(spatial::Control),
     Trainer(usize),
+    Reinforcement(bool),
     Full(bool),
     Motor(bool),
     Settings(bool),
@@ -444,6 +445,7 @@ pub struct Training {
     number_edit: Option<NumberEdit>,
     number_error: Option<(NumberField, String)>,
     use_looplab: bool,
+    walking_reinforcement: bool,
     run_filter: RunFilter,
     options: BTreeMap<String, data::Value>,
     history: Vec<Entry>,
@@ -778,6 +780,7 @@ impl Training {
             number_edit: None,
             number_error: None,
             use_looplab: false,
+            walking_reinforcement: false,
             run_filter: RunFilter::All,
             options: BTreeMap::new(),
             history: Vec::new(),
@@ -912,7 +915,10 @@ impl Training {
         if self.child.is_some() {
             return Err("Дождитесь окончания локального прогона или остановите его".into());
         }
-        self.validate_launch_rules()?;
+        let reinforcement = self.reinforcement();
+        if !reinforcement {
+            self.validate_launch_rules()?;
+        }
         let repo = self
             .repo
             .clone()
@@ -923,25 +929,32 @@ impl Training {
             .unwrap_or_default()
             .as_nanos();
         let trainer = self.trainers[self.trainer].id.clone();
-        let path = root.join(format!("{trainer}-{}-{stamp}", std::process::id()));
-        let mut args: Vec<OsString> = vec![
-            "run".into(), trainer.clone().into(),
+        let name = if reinforcement { "walking-rl" } else { &trainer };
+        let path = root.join(format!("{name}-{}-{stamp}", std::process::id()));
+        let mut args: Vec<OsString> = if reinforcement {
+            vec!["run-walking-rl".into()]
+        } else {
+            vec!["run".into(), trainer.clone().into()]
+        };
+        args.extend([
             "--profile".into(), if self.full { "full" } else { "quick" }.into(),
             "--run-dir".into(), path.clone().into_os_string(),
-        ];
-        if self.motor && trainer == "navigation" {
-            args.push("--tune-motor".into());
-        }
-        for (flag, value) in ["--epochs", "--generations", "--population", "--threads"]
-            .into_iter()
-            .zip(self.budget)
-        {
-            if let Some(value) = value {
-                args.extend([flag.into(), value.to_string().into()]);
+        ]);
+        if !reinforcement {
+            if self.motor && trainer == "navigation" {
+                args.push("--tune-motor".into());
             }
-        }
-        for (name, value) in &self.options {
-            args.extend(["--set".into(), format!("{name}={}", value.argument()).into()]);
+            for (flag, value) in ["--epochs", "--generations", "--population", "--threads"]
+                .into_iter()
+                .zip(self.budget)
+            {
+                if let Some(value) = value {
+                    args.extend([flag.into(), value.to_string().into()]);
+                }
+            }
+            for (name, value) in &self.options {
+                args.extend(["--set".into(), format!("{name}={}", value.argument()).into()]);
+            }
         }
         let worker_path = path.clone();
         let (stop, stop_requests) = mpsc::channel();
@@ -992,6 +1005,9 @@ impl Training {
     }
 
     fn start_looplab(&mut self) -> Result<(), String> {
+        if self.reinforcement() {
+            return Err("Обучение с подкреплением доступно в локальном режиме".into());
+        }
         if self.looplab.is_some() {
             return Err("Запуск Loop Lab уже выполняется".into());
         }
@@ -1643,7 +1659,9 @@ impl Training {
     }
 
     fn visible_numbers(&self) -> Vec<NumberField> {
-        if !self.settings || !self.launch_parameters || self.runs_visible() || !self.configuring() {
+        if !self.settings || !self.launch_parameters || self.runs_visible() || !self.configuring()
+            || self.reinforcement()
+        {
             return Vec::new();
         }
         let options = &self.trainers[self.trainer].options;
@@ -2084,8 +2102,12 @@ impl Training {
                 }
                 self.trainer = i;
             }
+            Action::Reinforcement(enabled) => {
+                self.walking_reinforcement = enabled;
+                self.launch_parameters = false;
+            }
             Action::Full(full) => {
-                if self.full != full {
+                if self.full != full && !self.reinforcement() {
                     self.reset_parameters();
                 }
                 self.full = full;
@@ -2618,6 +2640,10 @@ impl Training {
             self.trainers[self.trainer].id.as_str(),
             "battle" | "walking" | "navigation"
         )
+    }
+
+    fn reinforcement(&self) -> bool {
+        self.walking_reinforcement && self.trainers[self.trainer].id == "walking"
     }
 
     fn open_first_attempt(&mut self) -> Result<bool, String> {
@@ -4513,7 +4539,9 @@ pub fn update(
                     training.trainer = index;
                 }
                 training.settings = true;
-                training.launch_parameters = std::env::var_os("RTS_ML_CAPTURE_LAUNCH_ONLY").is_none();
+                training.walking_reinforcement = std::env::var_os("RTS_ML_CAPTURE_WALKING_RL").is_some();
+                training.launch_parameters = !training.reinforcement()
+                    && std::env::var_os("RTS_ML_CAPTURE_LAUNCH_ONLY").is_none();
                 Tab::Curves
             }
             Ok("ml-training-spatial") => {
@@ -4669,7 +4697,17 @@ pub fn update(
     let fixture_stop = training.fixture
         && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok(CAPTURE_LOOPLAB_STOP);
     if training.fixture && !training.fixture_focus {
-        if fixture_stop || std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok(CAPTURE_LOOPLAB_LIVE) {
+        if training.reinforcement() && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-settings")
+            && std::env::var_os("RTS_ML_CAPTURE_WALKING_RL_START").is_some()
+        {
+            training.fixture_focus = true;
+            if let Err(error) = training.action(Action::Start) {
+                eprintln!("TRAINING_CAPTURE_LAUNCH_ERROR {error}");
+                training.notice = error;
+                lab.training_capture_ready = true;
+            }
+            dirty = true;
+        } else if fixture_stop || std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok(CAPTURE_LOOPLAB_LIVE) {
             training.fixture_focus = true;
             if let Some(battle) = training.trainers.iter().position(|trainer| trainer.id == "battle") {
                 training.trainer = battle;
@@ -6429,6 +6467,11 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let waiting = training.live_entry().unwrap();
         assert!(waiting.follow && waiting.reinforcement && !waiting.live());
         assert_eq!(attempt_ordinal(&waiting.path), Some(1));
+        let mut lab = Laboratory::new(false);
+        lab.training_open = true;
+        lab.open_training_replay(Replay::default(), Some(waiting)).unwrap();
+        assert!(lab.training_open && lab.training_watch.show_metrics);
+        assert!(lab.training_watch.show_supports);
         training.selected.add(serde_json::from_str(
             r#"{"type":"live_attempt","ordinal":6,"tape":"attempts/attempt-00000006.live.rtsr","label":"Валуны","tick":8,"stage":"rl_walk","step":6,"commands":[]}"#,
         ).unwrap());

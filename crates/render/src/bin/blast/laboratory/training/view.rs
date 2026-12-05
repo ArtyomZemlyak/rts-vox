@@ -96,7 +96,7 @@ fn button(
     let label = label.into();
     let disclosure = matches!(action, Action::Settings(_) | Action::LaunchParameters(_)
         | Action::History(_) | Action::Details(_));
-    let choice = matches!(action, Action::Trainer(_) | Action::Full(_) | Action::UseLoopLab(_)
+    let choice = matches!(action, Action::Trainer(_) | Action::Reinforcement(_) | Action::Full(_) | Action::UseLoopLab(_)
         | Action::RunFilter(_) | Action::Tab(_) | Action::Course(_));
     let playback = matches!(action, Action::BattleLive | Action::BattleWatch(_)
         | Action::BattleSample(_) | Action::CampaignReplay(_));
@@ -339,7 +339,9 @@ fn number_error(p: &mut ChildSpawnerCommands, t: &Training, field: NumberField) 
 }
 
 fn button_primary(p: &mut ChildSpawnerCommands, t: &Training, enabled: bool) {
-    let (action, label) = if t.use_looplab {
+    let (action, label) = if t.reinforcement() {
+        (Action::Start, "Начать и смотреть")
+    } else if t.use_looplab {
         (Action::LoopLab, "Запустить в LoopLab")
     } else {
         (Action::Start, "Начать обучение")
@@ -394,12 +396,30 @@ fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
             button(p, t, name, Action::Trainer(i), t.trainer == i, true);
         }
     });
-    text(p, t, &t.trainers[t.trainer].description, 12., theme::MUTED);
+    let reinforcement = t.reinforcement();
+    if t.trainers[t.trainer].id == "walking" {
+        p.spawn(row()).with_children(|p| {
+            button(p, t, "Примеры и отбор", Action::Reinforcement(false), !reinforcement, true);
+            button(p, t, "С подкреплением", Action::Reinforcement(true), reinforcement, true);
+        });
+    }
+    let description = if reinforcement {
+        "Повреждённый шагоход пробует обходы и учится добираться до цели."
+    } else {
+        &t.trainers[t.trainer].description
+    };
+    text(p, t, description, 12., theme::MUTED);
     text(p, t, "Объём", 14., theme::MUTED);
     p.spawn(row()).with_children(|p| {
-        button(p, t, "Быстрый", Action::Full(false), !t.full, true);
-        button(p, t, "Полный", Action::Full(true), t.full, true);
+        let (quick, full) = if reinforcement { ("24 попытки", "96 попыток") } else { ("Быстрый", "Полный") };
+        button(p, t, quick, Action::Full(false), !t.full, true);
+        button(p, t, full, Action::Full(true), t.full, true);
     });
+    if reinforcement {
+        text(p, t, "Локально · в эфире первая и каждая шестая попытка", 12., theme::MUTED);
+        button_primary(p, t, t.repo.is_some());
+        return;
+    }
     text(p, t, "Где запустить", 14., theme::MUTED);
     p.spawn(row()).with_children(|p| {
         button(
@@ -1015,7 +1035,7 @@ pub(super) fn draw_main(
                 panel::HitIsland,
             )).with_children(|p| launch_card(p, t));
         }
-        let settings = setup && t.launch_parameters;
+        let settings = setup && t.launch_parameters && !t.reinforcement();
         if !runs && !settings {
             return;
         }

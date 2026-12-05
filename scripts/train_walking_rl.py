@@ -153,12 +153,17 @@ def main():
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--seed", type=int, default=20261205)
     parser.add_argument("--policy", type=Path, help="Evaluate a saved table without learning")
+    parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.episodes < 1 or not 1 <= args.threads <= 6 or not 0 <= args.seed < 2**64:
         parser.error("episodes must be positive, threads 1–6, seed must be an unsigned 64-bit integer")
 
     run = args.run_dir.resolve()
-    run.mkdir(parents=True)
+    if args.managed:
+        if lab.run_directory() != run or not (run / "run.json").is_file() or args.policy is not None:
+            parser.error("The managed walking run must be initialized by the laboratory")
+    else:
+        run.mkdir(parents=True)
     os.environ["RTS_ML_RUN"] = str(run)
     attempts, checks = run / "attempts", run / "course-checks"
     attempts.mkdir()
@@ -188,8 +193,11 @@ def main():
             if protocol["version"] != 3:
                 raise RuntimeError("Unsupported walking RL protocol")
             live_commands = bool(protocol.get("live_commands")) and args.policy is None
+            if args.managed and not live_commands:
+                raise RuntimeError("Воркер не поддерживает эфир обучения. Обновите train_walking_ml.")
             manifest["parameters"]["rl_live_commands"] = live_commands
-            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            if not args.managed:
+                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             learner = Learner(rng, protocol["actions"], protocol["ticks_per_action"])
             policy = run / "policy.json"
             if args.policy is not None:
@@ -238,14 +246,17 @@ def main():
                   f"{sum(row['ticks'] for row in results)} ticks, "
                   f"{sum(row['overrides'] for row in results)} recovery actions", flush=True)
     except KeyboardInterrupt:
-        lab.terminal("stopped", "Прогон остановлен")
+        if not args.managed:
+            lab.terminal("stopped", "Прогон остановлен")
         raise
     except Exception as error:
-        if not manifest_path.exists():
-            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        lab.terminal("failed", str(error))
+        if not args.managed:
+            if not manifest_path.exists():
+                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            lab.terminal("failed", str(error))
         raise
-    lab.terminal("complete", "Проверка закончена")
+    if not args.managed:
+        lab.terminal("complete", "Проверка закончена")
 
 
 def label(case, compact=False):

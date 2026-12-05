@@ -52,10 +52,11 @@ def make_command(args, entry, directory, worker, base):
     return engine.command_for(args.resolved, entry, directory, worker, base)
 
 
-def run(args):
+def run(args, reinforcement=False):
     entry = CATALOG[args.trainer]
     now = datetime.now(timezone.utc)
-    name = f"{now:%Y%m%d-%H%M%S}-{args.trainer}-{uuid.uuid4().hex[:8]}"
+    trainer_name = "walking-rl" if reinforcement else args.trainer
+    name = f"{now:%Y%m%d-%H%M%S}-{trainer_name}-{uuid.uuid4().hex[:8]}"
     runs = Path(os.environ.get("RTS_ML_RUNS", ROOT / "out/ml-lab"))
     directory = (args.run_dir or runs / name).resolve()
     directory.mkdir(parents=True, exist_ok=False)
@@ -67,14 +68,33 @@ def run(args):
 
     suffix = ".exe" if os.name == "nt" else ""
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-    worker = (args.worker or target / "sim-test" / (entry["worker"] + suffix)).resolve()
-    source_base = args.base_ron or (ROOT / "data/walking-ml.ron" if args.trainer == "navigation" else None)
-    base = directory / "base.ron" if source_base else None
-    cmd = make_command(args, entry, directory, worker, base)
+    worker = target / "sim-test" / (entry["worker"] + suffix)
+    source_base = None
+    base = None
+    if reinforcement:
+        release_worker = target / "release" / worker.name
+        worker = (args.worker or (release_worker if release_worker.is_file() else worker)).resolve()
+        episodes = 96 if args.profile == "full" else 24
+        parameters = {"seed": 20261205, "episodes": episodes, "watch_every": 6,
+                      "engine_courses": True, "rl_live_commands": True}
+        cmd = [sys.executable, "-u", str(ROOT / "scripts/train_walking_rl.py"),
+               "--managed", "--worker", str(worker), "--run-dir", str(directory),
+               "--episodes", str(episodes), "--threads", str(args.threads),
+               "--seed", str(parameters["seed"])]
+        outputs = ("policy.json", "evaluation.csv")
+    else:
+        worker = (args.worker or worker).resolve()
+        source_base = args.base_ron or (ROOT / "data/walking-ml.ron" if args.trainer == "navigation" else None)
+        base = directory / "base.ron" if source_base else None
+        cmd = make_command(args, entry, directory, worker, base)
+        parameters = args.resolved["parameters"]
+        outputs = ("model.ron",)
     info = {"schema": 1, "id": directory.name, "trainer": args.trainer, "profile": args.profile,
-            "started_at": now.isoformat(), "seed": args.resolved["parameters"].get("seed", entry["seed"]),
+            "started_at": now.isoformat(), "seed": parameters.get("seed", entry["seed"]),
             "threads": args.threads, "python": sys.version.split()[0], "command": cmd,
-            "parameters": args.resolved["parameters"], "experiment": args.resolved, "base_sha256": None}
+            "parameters": parameters, "base_sha256": None}
+    if not reinforcement:
+        info["experiment"] = args.resolved
     if looplab := os.environ.get("RTS_ML_LOOPLAB_METADATA"):
         manifest(directory / "looplab.json", json.loads(looplab))
     manifest(directory / "run.json", info)
@@ -86,7 +106,8 @@ def run(args):
         heartbeat.touch()
         if stop_request.exists():
             raise KeyboardInterrupt
-        versions = {package: metadata.version(package) for package in ("torch", "numpy", "cma")}
+        required_packages = () if reinforcement else ("torch", "numpy", "cma")
+        versions = {package: metadata.version(package) for package in required_packages}
         if not worker.is_file():
             raise FileNotFoundError(f"Нет {worker}. Соберите: cargo build --profile sim-test -p sim-core --bin {entry['worker']}")
         if base:
@@ -116,9 +137,10 @@ def run(args):
                         next_heartbeat = now + 3
         if code != 0:
             raise RuntimeError(f"Тренер завершился с кодом {code}. Подробности в trainer.log.")
-        if not (directory / "model.ron").is_file():
-            raise RuntimeError("Тренер завершился без model.ron.")
-        terminal("complete", "Веса и отчёты сохранены в папке прогона")
+        for output in outputs:
+            if not (directory / output).is_file():
+                raise RuntimeError(f"Тренер завершился без {output}.")
+        terminal("complete", "Модель и отчёты сохранены в папке прогона")
         return 0
     except KeyboardInterrupt:
         if process is not None:
@@ -175,10 +197,18 @@ def main():
     launch.add_argument("--tune-motor", action=argparse.BooleanOptionalAction, default=None,
                         help="Train NavHead and multi-leg MotorHead jointly")
     launch.add_argument("--dry-run", action="store_true", help="Validate and print the resolved command without running")
+    reinforcement = subs.add_parser("run-walking-rl", help="Learn walking recovery actions in the game simulator")
+    reinforcement.add_argument("--profile", choices=("quick", "full"), default="quick")
+    reinforcement.add_argument("--run-dir", type=Path)
+    reinforcement.add_argument("--worker", type=Path)
+    reinforcement.add_argument("--threads", type=int, choices=range(1, 5), default=2)
     args = parser.parse_args()
     if args.command == "list":
         print(json.dumps(list(CATALOG.values()), ensure_ascii=True, indent=2))
         return 0
+    if args.command == "run-walking-rl":
+        args.trainer = "walking"
+        return run(args, reinforcement=True)
     try:
         spec = engine.load_experiment(args.experiment_file) if args.experiment_file else {}
         if args.trainer:
