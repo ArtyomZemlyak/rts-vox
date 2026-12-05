@@ -473,7 +473,7 @@ class HostScoreTests(unittest.TestCase):
                         str(args.report.resolve()),
                         "--threads",
                         "2",
-                    ],
+                    ] + (["--engine-courses"] if getattr(args, "engine_courses", False) else []),
                 )
                 self.assertEqual(env["RTS_ML_THREADS"], "2")
                 args.report.write_text(
@@ -488,6 +488,11 @@ class HostScoreTests(unittest.TestCase):
             self.assertEqual(result["metric_name"], "walking_holdout_score")
             self.assertTrue(result["measured"])
             self.assertEqual(result["worker_sha256"], host.digest(args.worker))
+
+            args.engine_courses = True
+            with mock.patch("ml_lab_host_score.subprocess.run", side_effect=fake_run):
+                with self.assertRaisesRegex(ValueError, "без зачётных трасс"):
+                    host.score(args)
 
     def test_navigation_gate_is_reported_separately_from_its_score(self):
         with tempfile.TemporaryDirectory() as temporary:

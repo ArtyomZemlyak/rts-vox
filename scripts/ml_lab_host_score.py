@@ -249,10 +249,13 @@ def measure(args, command, env, workspace, model, worker, report, staging) -> di
         metric_name = "battle_holdout_robust"
     else:
         rows = [row for row in read_rows(report) if row["split"] in {"HOLDOUT", "HOLDOUT_UNSEEN"}]
+        engine_courses = args.trainer == "walking" and getattr(args, "engine_courses", False)
+        if engine_courses and any("ml_arrived" not in row for row in rows):
+            raise ValueError("Воркер вернул отчёт без зачётных трасс")
         key = "ml_score" if args.trainer == "walking" else "v5_score"
         metric = finite_mean(rows, key)
         metric_name = f"{args.trainer}_holdout_score"
-        if args.trainer == "walking" and getattr(args, "engine_courses", False):
+        if engine_courses:
             metric_name = "walking_engine_holdout_score"
         if args.trainer == "navigation":
             extra["gate_passed"] = float("PROMOTION_GATE: PASS" in completed.stdout)

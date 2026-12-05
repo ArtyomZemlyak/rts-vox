@@ -2305,6 +2305,10 @@ fn run_benchmark(scenarios: &[Scenario], ron_path: &str, csv_path: &str) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--engine-courses-version") {
+        println!("1");
+        return;
+    }
     let arg_val = |key: &str| -> Option<&str> {
         args.windows(2).find(|w| w[0] == key).map(|w| w[1].as_str())
     };

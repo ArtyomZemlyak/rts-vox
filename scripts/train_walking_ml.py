@@ -491,6 +491,14 @@ def main() -> None:
     ap.add_argument("--reuse-oracle", action="store_true")
     args = ap.parse_args()
 
+    if args.engine_courses:
+        capability = subprocess.run(
+            [str(args.rust_bin), "--engine-courses-version"], capture_output=True,
+            encoding="utf-8", timeout=10,
+        )
+        if capability.returncode != 0 or capability.stdout.strip() != "1":
+            raise RuntimeError("Воркер ходьбы не поддерживает зачётные трассы. Соберите train_walking_ml заново.")
+
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     torch.set_num_threads(min(64, args.threads))
