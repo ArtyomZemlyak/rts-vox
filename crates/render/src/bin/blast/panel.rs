@@ -1981,6 +1981,7 @@ pub fn actions(
                 scene.notice = "Поддержка: щёлкните ПКМ по союзному электротанку".into();
             }
             Action::Stop => {
+                edit.clear_rmb_drag();
                 if scene.sim.battle_mode() {
                     let selected = edit.battle_selected_ids(&scene.sim);
                     panel.script.retain(|order| !selected.contains(&order.actor));

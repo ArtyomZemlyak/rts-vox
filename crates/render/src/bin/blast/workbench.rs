@@ -159,6 +159,17 @@ enum RmbDirective {
     Reclaim,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RmbPendingOrder {
+    generation: u64,
+    directive: RmbDirective,
+    fallback_order: sim_core::blast::battle::Order,
+    fallback_hit: [i32; 3],
+    dig: bool,
+    salvage: bool,
+    queue: bool,
+}
+
 #[derive(Resource)]
 pub struct Workshop {
     pub layout: Option<RangeLayout>,
@@ -189,7 +200,7 @@ pub struct Workshop {
     pub rmb_drag_start: Option<(Vec2, [i32; 3])>,
     pub rmb_drag_current: Option<(Vec2, [i32; 3])>,
     rmb_drag_directive: Option<RmbDirective>,
-    rmb_provisional_queued: bool,
+    rmb_pending: Option<RmbPendingOrder>,
     pub pending: Option<(ExplosionConfig, RangeLayout)>,
 }
 #[derive(Clone, Copy)]
@@ -243,7 +254,7 @@ impl Workshop {
             rmb_drag_start: None,
             rmb_drag_current: None,
             rmb_drag_directive: None,
-            rmb_provisional_queued: false,
+            rmb_pending: None,
             pending: None,
         }
     }
@@ -251,7 +262,7 @@ impl Workshop {
         self.rmb_drag_start = None;
         self.rmb_drag_current = None;
         self.rmb_drag_directive = None;
-        self.rmb_provisional_queued = false;
+        self.rmb_pending = None;
     }
     pub fn battle_selected_ids(&self, sim: &BlastRange) -> Vec<usize> {
         let ids: Vec<_> = if self.selected_units.is_empty() {
@@ -2084,6 +2095,127 @@ impl Workshop {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn commit_single_battle_order(
+    scene: &mut Scene,
+    mut panel: Option<&mut panel::Panel>,
+    ids: &[usize],
+    order: sim_core::blast::battle::Order,
+    hit: [i32; 3],
+    dig: bool,
+    salvage: bool,
+    fire: bool,
+    want_queue: bool,
+) {
+    use sim_core::blast::battle::Order;
+    if ids.is_empty() {
+        scene.notice = "Сначала выделите своих юнитов левой кнопкой".into();
+        return;
+    }
+    if scene.sim.battle.phase == sim_core::blast::battle::Phase::Setup
+        && !matches!(
+            order,
+            Order::Move | Order::Hold | Order::Dig(_) | Order::Reclaim(_)
+        )
+    {
+        scene.notice = if dig {
+            "Для добычи сначала начните бой или свободное управление."
+        } else {
+            "Стрельба выключена: сначала нажмите «Начать бой»."
+        }
+        .into();
+        return;
+    }
+    let eligible = if matches!(order, Order::Dig(_) | Order::Reclaim(_)) {
+        ids.iter()
+            .filter(|&&id| {
+                scene.sim.units.get(id).is_some_and(|u| {
+                    matches!(u.kind, RangeUnitKind::Crawler | RangeUnitKind::Commander)
+                })
+            })
+            .count()
+    } else if order == Order::Move {
+        ids.iter()
+            .filter(|&&id| {
+                scene
+                    .sim
+                    .units
+                    .get(id)
+                    .is_some_and(|u| !u.kind.emplacement())
+            })
+            .count()
+    } else {
+        ids.len()
+    };
+    let autonomous = scene.sim.battle.autonomous;
+    let diggers: Vec<_> = if dig {
+        ids.iter()
+            .copied()
+            .filter(|&id| {
+                scene.sim.units.get(id).is_some_and(|u| {
+                    matches!(u.kind, RangeUnitKind::Crawler | RangeUnitKind::Commander)
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let issue = if want_queue {
+        queue_battle_group_order
+    } else {
+        issue_battle_group_order
+    };
+    let accepted = issue(
+        &mut scene.sim,
+        if dig { &diggers } else { ids },
+        order,
+        if dig { None } else { Some([hit[0], hit[2]]) },
+    );
+    if accepted > 0 {
+        if let Some(p) = panel.as_deref_mut() {
+            p.script.clear();
+        }
+    }
+    if accepted > 0
+        && fire
+        && ids
+            .iter()
+            .all(|&id| scene.sim.units[id].kind == RangeUnitKind::NuclearSilo)
+    {
+        if let Some(p) = panel.as_deref_mut() {
+            p.ground_fire = false;
+        }
+    }
+    if eligible == 0 && order == Order::Move {
+        scene.notice = "В выделении нет подвижных юнитов".into();
+    } else if accepted == eligible && accepted > 0 && dig {
+        scene.notice = if salvage {
+            "Краулер: выбранный обломок, затем соседние кучи и выгрузка"
+        } else {
+            "Краулер: бурение"
+        }
+        .into();
+    } else if accepted == eligible && accepted > 0 {
+        if autonomous && !scene.sim.battle.autonomous {
+            scene.notice =
+                "Ручное управление: союзный ИИ передал вам управление. ЛКМ — выбор, ПКМ — приказ."
+                    .into();
+        } else {
+            scene.notice.clear();
+        }
+    } else if accepted > 0 {
+        scene.notice = format!("Приказ получили {accepted} из {eligible} юнитов");
+    } else if fire
+        && ids
+            .iter()
+            .all(|&id| scene.sim.units[id].kind == RangeUnitKind::NuclearSilo)
+    {
+        scene.notice = "Шахта не готова или точка вне радиуса запуска".into();
+    } else {
+        scene.notice = "Приказ недоступен: проверьте фазу боя и состояние отряда".into();
+    }
+}
+
 // Bevy injects each resource independently into this system.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn input(
@@ -2154,6 +2286,12 @@ pub fn input(
         edit.previous_cursor = None;
         wheel.clear();
         return;
+    }
+    if edit
+        .rmb_pending
+        .is_some_and(|p| p.generation != scene.generation)
+    {
+        edit.clear_rmb_drag();
     }
     let group_state = &mut *group_state;
     if group_state.generation.is_some_and(|g| g != scene.generation) {
@@ -2489,8 +2627,11 @@ pub fn input(
             edit.drag_start = None;
             edit.drag_current = None;
         }
-        if battle && !fire && !blocked && !mouse.just_pressed(MouseButton::Right) {
-            if edit.rmb_drag_start.is_some() && mouse.pressed(MouseButton::Right) {
+        if battle && !fire && !blocked {
+            if edit.rmb_drag_start.is_some()
+                && mouse.pressed(MouseButton::Right)
+                && !mouse.just_pressed(MouseButton::Right)
+            {
                 if let Some(c) = cursor {
                     if let Ok(ray) = camera.viewport_to_world(gt, c) {
                         let selected_ids = edit.battle_selected_ids(&scene.sim);
@@ -2500,129 +2641,144 @@ pub fn input(
                     }
                 }
             }
-            if mouse.just_released(MouseButton::Right) {
+            if mouse.just_released(MouseButton::Right) && edit.rmb_pending.is_some() {
                 let start_opt = edit.rmb_drag_start.take();
                 let saved_cur = edit.rmb_drag_current.take();
                 let saved_dir = edit.rmb_drag_directive.take();
-                let was_provisional_queued = std::mem::take(&mut edit.rmb_provisional_queued);
-                if let Some((start_px, start_hit)) = start_opt {
-                    let selected_ids = edit.battle_selected_ids(&scene.sim);
-                    let end_opt = cursor
-                        .and_then(|c| {
-                            let ray = camera.viewport_to_world(gt, c).ok()?;
-                            let hit = pick_rmb_drag_point(&scene.sim, ray, &selected_ids)?;
-                            Some((c, hit))
-                        })
-                        .or(saved_cur);
-                    if let Some((end_px, end_hit)) = end_opt {
-                        if rmb_line_drag_active(start_px, start_hit, end_px, end_hit) {
-                            let crawler_mode = panel
-                                .as_ref()
-                                .map_or(panel::CrawlerMode::Move, |p| p.crawler_mode);
-                            let directive = saved_dir.unwrap_or_else(|| {
-                                edit.active_rmb_directive(&scene.sim, crawler_mode)
-                            });
-                            let eligible_ids =
-                                eligible_line_actors(&scene.sim, &selected_ids, directive);
-                            if eligible_ids.len() >= 2 {
-                                let slots = compute_line_front_slots(
-                                    &scene.sim,
-                                    &eligible_ids,
-                                    [start_hit[0], start_hit[2]],
-                                    [end_hit[0], end_hit[2]],
-                                );
-                                if slots.len() >= 2 {
-                                    use sim_core::blast::battle::{commands::Command, Order};
-                                    let ctrl = keys.pressed(KeyCode::ControlLeft)
-                                        || keys.pressed(KeyCode::ControlRight);
-                                    let shift = keys.pressed(KeyCode::ShiftLeft)
-                                        || keys.pressed(KeyCode::ShiftRight);
-                                    let want_queue = was_provisional_queued || (shift && !ctrl);
-                                    if was_provisional_queued {
-                                        for &(actor, _) in &slots {
-                                            scene.sim.execute_command(Command::CancelLastOrder {
-                                                actor,
-                                            });
-                                        }
-                                    }
-                                    let midpoint = clamp_formation_xz(
-                                        scene.sim.size(),
-                                        [
-                                            (start_hit[0] + end_hit[0]) / 2,
-                                            (start_hit[2] + end_hit[2]) / 2,
-                                        ],
+                let pending_opt = edit.rmb_pending.take();
+                if let (Some((start_px, start_hit)), Some(pending)) = (start_opt, pending_opt) {
+                    if pending.generation == scene.generation {
+                        let selected_ids = edit.battle_selected_ids(&scene.sim);
+                        let ctrl = keys.pressed(KeyCode::ControlLeft)
+                            || keys.pressed(KeyCode::ControlRight);
+                        let shift = keys.pressed(KeyCode::ShiftLeft)
+                            || keys.pressed(KeyCode::ShiftRight);
+                        let want_queue = pending.queue || (shift && !ctrl);
+                        let end_opt = cursor
+                            .and_then(|c| {
+                                let ray = camera.viewport_to_world(gt, c).ok()?;
+                                let hit = pick_rmb_drag_point(&scene.sim, ray, &selected_ids)?;
+                                Some((c, hit))
+                            })
+                            .or(saved_cur);
+                        let mut committed_line = false;
+                        if let Some((end_px, end_hit)) = end_opt {
+                            if rmb_line_drag_active(start_px, start_hit, end_px, end_hit) {
+                                let directive = saved_dir.unwrap_or(pending.directive);
+                                let eligible_ids =
+                                    eligible_line_actors(&scene.sim, &selected_ids, directive);
+                                if eligible_ids.len() >= 2 {
+                                    let slots = compute_line_front_slots(
+                                        &scene.sim,
+                                        &eligible_ids,
+                                        [start_hit[0], start_hit[2]],
+                                        [end_hit[0], end_hit[2]],
                                     );
-                                    let accepted = match directive {
-                                        RmbDirective::Move => {
-                                            if want_queue {
+                                    if slots.len() >= 2 {
+                                        use sim_core::blast::battle::{commands::Command, Order};
+                                        let midpoint = clamp_formation_xz(
+                                            scene.sim.size(),
+                                            [
+                                                (start_hit[0] + end_hit[0]) / 2,
+                                                (start_hit[2] + end_hit[2]) / 2,
+                                            ],
+                                        );
+                                        let accepted = match directive {
+                                            RmbDirective::Move => {
+                                                if want_queue {
+                                                    slots
+                                                        .iter()
+                                                        .filter(|&&(actor, slot)| {
+                                                            scene
+                                                                .sim
+                                                                .execute_command(
+                                                                    Command::QueueOrder {
+                                                                        actor,
+                                                                        order: Order::Move,
+                                                                        destination: Some(slot),
+                                                                    },
+                                                                )
+                                                                .accepted()
+                                                        })
+                                                        .count()
+                                                } else {
+                                                    scene.sim.battle_group_move(&slots, midpoint)
+                                                }
+                                            }
+                                            RmbDirective::Dig | RmbDirective::Reclaim => {
+                                                let ceil_y = scene.sim.size()[1] as i32 - 1;
                                                 slots
                                                     .iter()
                                                     .filter(|&&(actor, slot)| {
-                                                        scene
-                                                            .sim
-                                                            .execute_command(Command::QueueOrder {
-                                                                actor,
-                                                                order: Order::Move,
-                                                                destination: Some(slot),
-                                                            })
-                                                            .accepted()
+                                                        let y = sim_core::blast::motion::floor(
+                                                            &scene.sim.world,
+                                                            slot[0],
+                                                            slot[1],
+                                                        )
+                                                        .saturating_sub(1)
+                                                        .clamp(0, ceil_y);
+                                                        let slot3d = [slot[0], y, slot[1]];
+                                                        let order =
+                                                            if directive == RmbDirective::Reclaim {
+                                                                Order::Reclaim(slot3d)
+                                                            } else {
+                                                                Order::Dig(slot3d)
+                                                            };
+                                                        if want_queue {
+                                                            scene
+                                                                .sim
+                                                                .execute_command(
+                                                                    Command::QueueOrder {
+                                                                        actor,
+                                                                        order,
+                                                                        destination: None,
+                                                                    },
+                                                                )
+                                                                .accepted()
+                                                        } else {
+                                                            scene
+                                                                .sim
+                                                                .battle_order(actor, order, None)
+                                                        }
                                                     })
                                                     .count()
-                                            } else {
-                                                scene.sim.battle_group_move(&slots, midpoint)
-                                            }
-                                        }
-                                        RmbDirective::Dig | RmbDirective::Reclaim => {
-                                            let ceil_y = scene.sim.size()[1] as i32 - 1;
-                                            slots
-                                                .iter()
-                                                .filter(|&&(actor, slot)| {
-                                                    let y = sim_core::blast::motion::floor(
-                                                        &scene.sim.world,
-                                                        slot[0],
-                                                        slot[1],
-                                                    )
-                                                    .saturating_sub(1)
-                                                    .clamp(0, ceil_y);
-                                                    let slot3d = [slot[0], y, slot[1]];
-                                                    let order =
-                                                        if directive == RmbDirective::Reclaim {
-                                                            Order::Reclaim(slot3d)
-                                                        } else {
-                                                            Order::Dig(slot3d)
-                                                        };
-                                                    if want_queue {
-                                                        scene
-                                                            .sim
-                                                            .execute_command(Command::QueueOrder {
-                                                                actor,
-                                                                order,
-                                                                destination: None,
-                                                            })
-                                                            .accepted()
-                                                    } else {
-                                                        scene.sim.battle_order(actor, order, None)
-                                                    }
-                                                })
-                                                .count()
-                                        }
-                                    };
-                                    if accepted > 0 {
-                                        if let Some(panel) = panel.as_mut() {
-                                            panel.script.clear();
-                                        }
-                                        scene.notice = match directive {
-                                            RmbDirective::Move => {
-                                                format!("Рубеж назначен · юнитов: {accepted}")
-                                            }
-                                            RmbDirective::Dig | RmbDirective::Reclaim => {
-                                                format!("Полоса выработки · машин: {accepted}")
                                             }
                                         };
+                                        if accepted > 0 {
+                                            if let Some(panel) = panel.as_mut() {
+                                                panel.script.clear();
+                                            }
+                                            scene.notice = match directive {
+                                                RmbDirective::Move => {
+                                                    format!("Рубеж назначен · юнитов: {accepted}")
+                                                }
+                                                RmbDirective::Dig | RmbDirective::Reclaim => {
+                                                    format!("Полоса выработки · машин: {accepted}")
+                                                }
+                                            };
+                                        } else {
+                                            scene.notice = "Приказ недоступен: проверьте фазу боя и состояние отряда".into();
+                                        }
+                                        committed_line = true;
                                     }
-                                    return;
                                 }
                             }
+                        }
+                        if !committed_line {
+                            commit_single_battle_order(
+                                &mut scene,
+                                panel.as_deref_mut(),
+                                &selected_ids,
+                                pending.fallback_order,
+                                pending.fallback_hit,
+                                pending.dig,
+                                pending.salvage,
+                                false,
+                                want_queue,
+                            );
+                        }
+                        if !mouse.just_pressed(MouseButton::Right) {
+                            return;
                         }
                     }
                 }
@@ -2886,85 +3042,46 @@ pub fn input(
                                         } else {
                                             ids.len()
                                         };
-                                    let autonomous = scene.sim.battle.autonomous;
-                                    let diggers: Vec<_> = if dig {
-                                        ids.iter()
-                                            .copied()
-                                            .filter(|&id| {
-                                                matches!(scene.sim.units[id].kind, RangeUnitKind::Crawler | RangeUnitKind::Commander)
-                                            })
-                                            .collect()
-                                    } else {
-                                        Vec::new()
-                                    };
-                                    let issue=if shift && !ctrl {queue_battle_group_order}else{issue_battle_group_order};
-                                    let accepted = issue(
-                                        &mut scene.sim,
-                                        if dig { &diggers } else { &ids },
-                                        order,
-                                        if dig { None } else { Some([hit[0], hit[2]]) },
-                                    );
-                                    if !fire
+                                    let want_queue = shift && !ctrl;
+                                    let can_defer_until_release = !fire
                                         && eligible >= 2
-                                        && accepted > 0
                                         && matches!(
                                             order,
                                             Order::Move | Order::Dig(_) | Order::Reclaim(_)
                                         )
-                                    {
-                                        edit.rmb_drag_start = Some((c, hit));
-                                        edit.rmb_drag_current = Some((c, hit));
-                                        edit.rmb_drag_directive = Some(match order {
+                                        && mouse.pressed(MouseButton::Right)
+                                        && !mouse.just_released(MouseButton::Right);
+                                    if can_defer_until_release {
+                                        let directive = match order {
                                             Order::Dig(_) => RmbDirective::Dig,
                                             Order::Reclaim(_) => RmbDirective::Reclaim,
                                             _ => RmbDirective::Move,
+                                        };
+                                        edit.rmb_drag_start = Some((c, hit));
+                                        edit.rmb_drag_current = Some((c, hit));
+                                        edit.rmb_drag_directive = Some(directive);
+                                        edit.rmb_pending = Some(RmbPendingOrder {
+                                            generation: scene.generation,
+                                            directive,
+                                            fallback_order: order,
+                                            fallback_hit: hit,
+                                            dig,
+                                            salvage,
+                                            queue: want_queue,
                                         });
-                                        edit.rmb_provisional_queued = shift && !ctrl;
+                                        return;
                                     }
-                                    if accepted > 0 {
-                                        if let Some(panel) = panel.as_mut() {
-                                            panel.script.clear();
-                                        }
-                                    }
-                                    if accepted > 0
-                                        && fire
-                                        && ids.iter().all(|&id| {
-                                            scene.sim.units[id].kind == RangeUnitKind::NuclearSilo
-                                        })
-                                    {
-                                        if let Some(panel) = panel.as_mut() {
-                                            panel.ground_fire = false;
-                                        }
-                                    }
-                                    if eligible == 0 && order == Order::Move {
-                                        scene.notice = "В выделении нет подвижных юнитов".into();
-                                    } else if accepted == eligible && accepted > 0 && dig {
-                                        scene.notice = if salvage {
-                                            "Краулер: выбранный обломок, затем соседние кучи и выгрузка"
-                                        } else {
-                                            "Краулер: бурение"
-                                        }
-                                        .into();
-                                    } else if accepted == eligible && accepted > 0 {
-                                        if autonomous && !scene.sim.battle.autonomous {
-                                            scene.notice = "Ручное управление: союзный ИИ передал вам управление. ЛКМ — выбор, ПКМ — приказ.".into();
-                                        } else {
-                                            scene.notice.clear();
-                                        }
-                                    } else if accepted > 0 {
-                                        scene.notice = format!(
-                                            "Приказ получили {accepted} из {eligible} юнитов"
-                                        );
-                                    } else if fire
-                                        && ids.iter().all(|&id| {
-                                            scene.sim.units[id].kind == RangeUnitKind::NuclearSilo
-                                        })
-                                    {
-                                        scene.notice =
-                                            "Шахта не готова или точка вне радиуса запуска".into();
-                                    } else {
-                                        scene.notice = "Приказ недоступен: проверьте фазу боя и состояние отряда".into();
-                                    }
+                                    commit_single_battle_order(
+                                        &mut scene,
+                                        panel.as_deref_mut(),
+                                        &ids,
+                                        order,
+                                        hit,
+                                        dig,
+                                        salvage,
+                                        fire,
+                                        want_queue,
+                                    );
                                 } else {
                                     scene.notice =
                                         "Сначала выделите своих юнитов левой кнопкой".into();
@@ -6090,6 +6207,276 @@ mod tests {
             (dig_a[0] - dig_b[0]).abs() >= 100,
             "crawlers must spread along mining swath: {dig_a:?} vs {dig_b:?}"
         );
+    }
+
+    #[test]
+    fn rmb_drag_preview_until_release_emits_zero_press_commands_and_cancels_cleanly() {
+        use bevy::camera::{CameraProjection, RenderTargetInfo};
+        use sim_core::blast::battle::{commands::Command, Order};
+
+        let (workshop, c) = fixture();
+        let mut layout = workshop.layout.unwrap();
+        layout.size = [1024, 256, 1024];
+        layout.battle = true;
+        layout.gun_point = true;
+        layout.idle_enemies = true;
+        layout.course = None;
+        layout.ready = None;
+        layout.shields.clear();
+        layout.unit_yaws.clear();
+        layout.gun = [48, 16, 48];
+        layout.target = [960, 16, 960];
+        layout.clear_min = [1, 1];
+        layout.clear_max = [1023, 1023];
+        layout.blocks = vec![
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [1024, 256, 1024],
+                material: 0,
+            },
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [1024, 16, 1024],
+                material: 1,
+            },
+        ];
+        layout.units = vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [180, 16, 480],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [320, 16, 480],
+                weapon: None,
+            },
+        ];
+        let mut sim = BlastRange::with_layout(c, layout.clone()).unwrap();
+        sim.start_free_control().unwrap();
+        let mut edit = Workshop::new(Some(layout), false);
+        edit.editing = false;
+        edit.selected_units = vec![0, 1];
+        edit.controlled = Some(0);
+        let mut app = panel::hud::tests::app_with_scene(sim, edit);
+        app.init_resource::<ButtonInput<MouseButton>>()
+            .add_message::<MouseWheel>()
+            .add_systems(Update, input);
+
+        let projection = OrthographicProjection {
+            area: Rect::from_corners(Vec2::new(-512.0, -384.0), Vec2::new(512.0, 384.0)),
+            near: 1.0,
+            far: 1200.0,
+            ..OrthographicProjection::default_3d()
+        };
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view = projection.get_clip_from_view();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(1600, 900),
+            scale_factor: 1.0,
+        });
+        let gt = GlobalTransform::from(
+            Transform::from_xyz(512.0, 300.0, 512.0)
+                .looking_at(Vec3::new(512.0, 0.0, 512.0), Vec3::NEG_Z),
+        );
+        let p_start = camera
+            .world_to_viewport(&gt, Vec3::new(200.0, 16.0, 220.0))
+            .unwrap();
+        let p_sub_threshold = p_start + Vec2::new(4.0, 3.0);
+        let p_far = camera
+            .world_to_viewport(&gt, Vec3::new(480.0, 16.0, 280.0))
+            .unwrap();
+        let mut window = Window {
+            resolution: bevy::window::WindowResolution::new(1600, 900)
+                .with_scale_factor_override(1.0),
+            focused: true,
+            ..default()
+        };
+        window.set_cursor_position(Some(p_start));
+        app.world_mut().spawn(window);
+        app.world_mut().spawn((camera, gt, GasCamera));
+
+        // 1. Sub-threshold click: ZERO commands emitted on press/hold, single-click FormationMove on release.
+        app.world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .start_command_capture(16)
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        app.world_mut()
+            .query::<&mut Window>()
+            .single_mut(app.world_mut())
+            .unwrap()
+            .set_cursor_position(Some(p_sub_threshold));
+        app.update();
+        {
+            let trace = app
+                .world_mut()
+                .resource_mut::<Scene>()
+                .sim
+                .finish_command_capture()
+                .unwrap();
+            assert!(
+                trace.records.is_empty(),
+                "RMB press/hold must emit zero authoritative commands: {:?}",
+                trace.records
+            );
+        }
+        app.world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .start_command_capture(16)
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Right);
+        app.update();
+        {
+            let trace = app
+                .world_mut()
+                .resource_mut::<Scene>()
+                .sim
+                .finish_command_capture()
+                .unwrap();
+            assert_eq!(
+                trace.records.len(),
+                2,
+                "sub-threshold release must emit one FormationMove per selected mobile unit"
+            );
+            assert!(trace
+                .records
+                .iter()
+                .all(|r| matches!(r.command, Command::FormationMove { .. })));
+        }
+
+        // 2. Shift-queued line drag: ZERO commands on press/hold, QueueOrder on release, NEVER CancelLastOrder.
+        *app.world_mut().resource_mut::<ButtonInput<MouseButton>>() = default();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ShiftLeft);
+        app.world_mut()
+            .query::<&mut Window>()
+            .single_mut(app.world_mut())
+            .unwrap()
+            .set_cursor_position(Some(p_start));
+        app.world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .start_command_capture(16)
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        app.world_mut()
+            .query::<&mut Window>()
+            .single_mut(app.world_mut())
+            .unwrap()
+            .set_cursor_position(Some(p_far));
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Right);
+        app.update();
+        {
+            let trace = app
+                .world_mut()
+                .resource_mut::<Scene>()
+                .sim
+                .finish_command_capture()
+                .unwrap();
+            assert_eq!(trace.records.len(), 2);
+            assert!(
+                trace
+                    .records
+                    .iter()
+                    .all(|r| matches!(r.command, Command::QueueOrder { order: Order::Move, .. })),
+                "Shift line drag must emit only QueueOrder without CancelLastOrder: {:?}",
+                trace.records
+            );
+        }
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+
+        // 3. Escape mid-drag cancels cleanly; subsequent release emits ZERO commands.
+        *app.world_mut().resource_mut::<ButtonInput<MouseButton>>() = default();
+        app.world_mut()
+            .query::<&mut Window>()
+            .single_mut(app.world_mut())
+            .unwrap()
+            .set_cursor_position(Some(p_start));
+        app.world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .start_command_capture(16)
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        assert!(app.world().resource::<Workshop>().rmb_drag_start.is_none());
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Right);
+        app.update();
+        {
+            let trace = app
+                .world_mut()
+                .resource_mut::<Scene>()
+                .sim
+                .finish_command_capture()
+                .unwrap();
+            assert!(trace.records.is_empty(), "cancelled drag must emit zero commands on release");
+        }
+
+        // 4. Generation bump mid-drag cancels cleanly; subsequent release emits ZERO commands.
+        *app.world_mut().resource_mut::<ButtonInput<MouseButton>>() = default();
+        app.world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .start_command_capture(16)
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        app.world_mut().resource_mut::<Scene>().generation += 1;
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Right);
+        app.update();
+        {
+            let trace = app
+                .world_mut()
+                .resource_mut::<Scene>()
+                .sim
+                .finish_command_capture()
+                .unwrap();
+            assert!(trace.records.is_empty(), "generation change must discard pending RMB drag");
+        }
     }
 
     #[test]
