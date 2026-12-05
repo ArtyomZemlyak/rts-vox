@@ -2347,7 +2347,10 @@ fn main() {
         let csv_path = arg_val("--csv").unwrap_or("out/walking-ml-20261121/benchmark-comparison.csv");
         if engine_courses {
             let replays = std::env::var_os("RTS_ML_WALK_CHECK_REPLAYS");
-            ScoredCourses::new().benchmark(ron_path, csv_path, replays.as_deref().map(Path::new))
+            ScoredCourses::new().benchmark(
+                ron_path, csv_path, replays.as_deref().map(Path::new),
+                arg_val("--selection-start").map(Path::new),
+            )
                 .expect("engine course benchmark");
         } else {
             run_benchmark(&build_all_scenarios(), ron_path, csv_path);

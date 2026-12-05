@@ -2322,7 +2322,7 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
                 text(p, t, label, 17., theme::TEXT);
                 text(p, t, "Для перестановки опор нужны хотя бы две ноги. У Ходка осталась одна.", 14., theme::MUTED);
                 if let (Some(rules), Some(candidate)) = (t.course_check(id, "rules"), t.course_check(id, "candidate")) {
-                    course_checks(p, t, rules, candidate);
+                    course_checks(p, t, rules, candidate, None);
                 } else {
                     text(p, t, "Жду вторую запись проверки.", 13., theme::MUTED);
                 }
@@ -2335,6 +2335,7 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
         .expect("course has a point");
     let rules = t.course_check(course_id, "rules");
     let candidate = t.course_check(course_id, "candidate");
+    let start_recording = t.course_check(course_id, "start");
     let has_comparison = rules.is_some() && candidate.is_some();
     let start = course.points.get(&0);
     let span = courses.values().filter_map(|course| course.points.last_key_value())
@@ -2344,8 +2345,8 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
         .with_children(|p| {
             text(p, t, course.label.trim_start_matches("Проверка · "), 17., theme::TEXT);
             if let (Some(rules), Some(candidate)) = (rules, candidate) {
-                heading(p, t, "Итоговая проверка");
-                course_checks(p, t, rules, candidate);
+                heading(p, t, if start_recording.is_some() { "Сравнение проходов" } else { "Итоговая проверка" });
+                course_checks(p, t, rules, candidate, start_recording);
                 heading(p, t, "Баллы по поколениям");
             }
             let caption = if point.is_final {
@@ -2369,7 +2370,7 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
                     }
                 }
             });
-            course_plot(p, t, course, span, step);
+            course_plot(p, t, course_id, course, span, step);
             let previous = course.points.range(..step).next_back().map(|(&step, _)| step);
             let next = course.points.range((std::ops::Bound::Excluded(step), std::ops::Bound::Unbounded))
                 .next().map(|(&step, _)| step);
@@ -2378,7 +2379,7 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
                 button(p, t, "Следующий замер", Action::CoursePoint(next), false, next.is_some());
                 button(p, t, "Последний", Action::CoursePoint(None), t.course_point.is_none(), t.course_point.is_some());
                 spacer(p);
-                if !point.is_final || !has_comparison {
+                if (!point.is_final || !has_comparison) && (step != 0 || start_recording.is_none()) {
                     if let Some(index) = t.course_replay(course_id, &point.weights) {
                         button(p, t, "Смотреть в 3D", Action::BattleSample(index), false, true);
                     } else {
@@ -2397,12 +2398,17 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
 
 fn course_checks(p: &mut ChildSpawnerCommands, t: &Training,
                  (rules_index, rules): (usize, &super::data::AttemptMetadata),
-                 (candidate_index, candidate): (usize, &super::data::AttemptMetadata)) {
+                 (candidate_index, candidate): (usize, &super::data::AttemptMetadata),
+                 start: Option<(usize, &super::data::AttemptMetadata)>) {
     p.spawn(row()).with_children(|p| {
-        for (index, attempt, title) in [
-            (rules_index, rules, "Обычные правила"),
-            (candidate_index, candidate, "Обученная модель"),
-        ] {
+        let comparisons = if start.is_some() {
+            [(candidate_index, candidate, "Итоговая модель"), (rules_index, rules, "Обычные правила")]
+        } else {
+            [(rules_index, rules, "Обычные правила"), (candidate_index, candidate, "Обученная модель")]
+        };
+        for (index, attempt, title) in start.map(|(index, attempt)| (index, attempt, "Начало отбора"))
+            .into_iter().chain(comparisons)
+        {
             p.spawn((Node { flex_basis: px(0.), flex_grow: 1., ..box_node(4., 7.) }, BackgroundColor(BACKGROUND)))
                 .with_children(|p| {
                     text(p, t, title, 14., theme::TEXT);
@@ -2428,14 +2434,13 @@ fn course_checks(p: &mut ChildSpawnerCommands, t: &Training,
     });
 }
 
-fn course_plot(p: &mut ChildSpawnerCommands, t: &Training, course: &CourseSeries, span: u32, selected: u32) {
+fn course_plot(p: &mut ChildSpawnerCommands, t: &Training, id: usize, course: &CourseSeries, span: u32, selected: u32) {
     let (lo, hi) = course.points.values().map(|point| point.score)
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), score| (lo.min(score), hi.max(score)));
     let padding = (0.12 * (hi - lo)).max(1.);
     let position = |step, score: f64| {
-        let x = 4. + 78. * step as f32 / span.max(1) as f32;
         let y = 8. + 80. * ((hi + padding - score) / (hi - lo + 2. * padding)) as f32;
-        Vec2::new(if step > span { 96. } else { x }, y)
+        Vec2::new(course_x(step, span), y)
     };
     p.spawn(row()).with_children(|p| {
         p.spawn(Node { height: px(112), width: px(50), justify_content: JustifyContent::SpaceBetween, ..column(0.) })
@@ -2450,10 +2455,12 @@ fn course_plot(p: &mut ChildSpawnerCommands, t: &Training, course: &CourseSeries
                 }
                 let mut previous: Option<(u32, Vec2)> = None;
                 let stride = course.points.len().div_ceil(96);
+                let mut steps = Vec::new();
                 for (index, (&step, point)) in course.points.iter().enumerate() {
                     if index % stride != 0 && step != selected && index + 1 != course.points.len() {
                         continue;
                     }
+                    steps.push(step);
                     let pos = position(step, point.score);
                     if let Some((before, from)) = previous {
                         if !point.is_final && step == before + 1 {
@@ -2468,6 +2475,7 @@ fn course_plot(p: &mut ChildSpawnerCommands, t: &Training, course: &CourseSeries
                     mark(p, pos.x, pos.y, px(size), px(size), ink);
                     previous = Some((step, pos));
                 }
+                plot_target(p, Plot { target: PlotTarget::Course(id), span, steps });
             });
     });
     p.spawn(row()).with_children(|p| {
@@ -3504,13 +3512,29 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
 
 #[derive(Component)]
 pub(crate) struct Plot {
-    pub stage: usize,
+    pub target: PlotTarget,
     span: u32,
     steps: Vec<u32>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PlotTarget {
+    Stage(usize),
+    Course(usize),
+}
+
+fn course_x(step: u32, span: u32) -> f32 {
+    if step > span { 96. } else { 4. + 78. * step as f32 / span.max(1) as f32 }
+}
+
 impl Plot {
     pub(super) fn nearest(&self, x: f32) -> Option<u32> {
+        if matches!(self.target, PlotTarget::Course(_)) {
+            let x = x.clamp(0., 1.) * 100.;
+            return self.steps.iter().copied().min_by(|&a, &b| {
+                (course_x(a, self.span) - x).abs().total_cmp(&(course_x(b, self.span) - x).abs())
+            });
+        }
         let step = f64::from(x.clamp(0., 1.)) * f64::from(self.span) / 0.99;
         let i = self.steps.partition_point(|&value| f64::from(value) < step);
         [
@@ -3528,20 +3552,47 @@ impl Plot {
     }
 }
 
+fn plot_target(p: &mut ChildSpawnerCommands, plot: Plot) {
+    p.spawn((
+        Button,
+        plot,
+        bevy::ui::RelativeCursorPosition::default(),
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        },
+    ));
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Plot;
+    use super::{Plot, PlotTarget};
 
     #[test]
     fn training_plot_selects_recorded_steps_on_sparse_series() {
         let plot = Plot {
-            stage: 0,
+            target: PlotTarget::Stage(0),
             span: 20,
             steps: vec![2, 7, 19],
         };
         assert_eq!(plot.nearest(0.0), Some(2));
         assert_eq!(plot.nearest(0.35), Some(7));
         assert_eq!(plot.nearest(1.0), Some(19));
+    }
+
+    #[test]
+    fn course_plot_selects_actual_points_with_the_separate_final_column() {
+        let plot = Plot {
+            target: PlotTarget::Course(7),
+            span: 20,
+            steps: vec![0, 5, 20, 21],
+        };
+        assert_eq!(plot.nearest(0.04), Some(0));
+        assert_eq!(plot.nearest(0.24), Some(5));
+        assert_eq!(plot.nearest(0.82), Some(20));
+        assert_eq!(plot.nearest(0.96), Some(21));
     }
 }
 
@@ -3813,21 +3864,7 @@ fn chart(
             let mut steps: Vec<_> = primary.iter().map(|(step, _)| *step).collect();
             steps.sort_unstable();
             steps.dedup();
-            p.spawn((
-                Button,
-                Plot {
-                    stage: stage_index,
-                    span,
-                    steps,
-                },
-                bevy::ui::RelativeCursorPosition::default(),
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: percent(100),
-                    height: percent(100),
-                    ..default()
-                },
-            ));
+            plot_target(p, Plot { target: PlotTarget::Stage(stage_index), span, steps });
         });
     });
     p.spawn(Node {

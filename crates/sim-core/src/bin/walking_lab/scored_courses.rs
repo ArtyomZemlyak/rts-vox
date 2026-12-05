@@ -273,10 +273,19 @@ impl ScoredCourses {
         scores.into_iter().map(|candidate| candidate.fitness).collect()
     }
 
-    pub(super) fn benchmark(&self, ron_path: &str, csv_path: &str, replays: Option<&Path>) -> io::Result<()> {
+    pub(super) fn benchmark(
+        &self,
+        ron_path: &str,
+        csv_path: &str,
+        replays: Option<&Path>,
+        selection_start: Option<&Path>,
+    ) -> io::Result<()> {
         let model =
             Arc::new(Tuning::from_ron(&fs::read_to_string(ron_path)?).map_err(io::Error::other)?);
         let baseline = Arc::new(Tuning::disabled_zero());
+        let selection_start = selection_start.map(|path| {
+            Tuning::from_ron(&fs::read_to_string(path)?).map(Arc::new).map_err(io::Error::other)
+        }).transpose()?;
         if let Some(parent) = Path::new(csv_path)
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -287,7 +296,11 @@ impl ScoredCourses {
             fs::create_dir_all(directory)?;
         }
         let mut csv = BufWriter::new(File::create(csv_path)?);
-        writeln!(csv, "scenario,split,base_score,ml_score,delta_score,base_arrived,ml_arrived,base_ticks,ml_ticks,base_progress,ml_progress,base_stalls,ml_stalls")?;
+        write!(csv, "scenario,split,base_score,ml_score,delta_score,base_arrived,ml_arrived,base_ticks,ml_ticks,base_progress,ml_progress,base_stalls,ml_stalls")?;
+        if selection_start.is_some() {
+            write!(csv, ",start_score,start_arrived,start_ticks")?;
+        }
+        writeln!(csv)?;
         for (index, course) in self.fixtures.iter().enumerate() {
             let split = match course.split {
                 Some(TrainIntact) => "train_intact",
@@ -296,32 +309,45 @@ impl ScoredCourses {
                 None => "MOBILITY_CHECK",
             };
             let base = course.run(baseline.clone(), replays.is_some(), None)?;
-            let model = course.run(model.clone(), replays.is_some(), None)?;
+            let trained = course.run(model.clone(), replays.is_some(), None)?;
+            let start_model = selection_start.as_ref().filter(|_| course.split.is_some());
+            let different_start = start_model.filter(|start| *start != &model)
+                .map(|start| course.run(start.clone(), replays.is_some(), None))
+                .transpose()?;
+            let start = start_model.map(|_| different_start.as_ref().unwrap_or(&trained));
             if let Some(directory) = replays {
-                for (role, run) in [("rules", &base), ("candidate", &model)] {
+                for (role, run) in [("rules", &base), ("candidate", &trained)]
+                    .into_iter().chain(start.map(|run| ("start", run)))
+                {
                     let tape = run.tape.as_ref().expect("recorded course benchmark");
                     let path = directory.join(format!("{index}-{role}.rtsr"));
                     let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
                     write_atomic(&path, &staging, &tape.encode(), true)?;
                 }
             }
-            writeln!(
+            write!(
                 csv,
                 "{},{},{:.6},{:.6},{:.6},{},{},{},{},{:.3},{:.3},{},{}",
                 course.label,
                 split,
                 base.score,
-                model.score,
-                model.score - base.score,
+                trained.score,
+                trained.score - base.score,
                 base.arrived,
-                model.arrived,
+                trained.arrived,
                 base.elapsed,
-                model.elapsed,
+                trained.elapsed,
                 base.progress,
-                model.progress,
+                trained.progress,
                 base.stalls,
-                model.stalls,
+                trained.stalls,
             )?;
+            if let Some(start) = start {
+                write!(csv, ",{:.6},{},{}", start.score, start.arrived, start.elapsed)?;
+            } else if selection_start.is_some() {
+                write!(csv, ",,,")?;
+            }
+            writeln!(csv)?;
         }
         csv.flush()
     }

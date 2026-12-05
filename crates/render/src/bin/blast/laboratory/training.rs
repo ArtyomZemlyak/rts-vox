@@ -15,7 +15,7 @@ pub(super) use view::clean_watch_label;
 pub use spatial::{draw as spatial_draw, register as register_spatial};
 
 use super::{replay::{Replay, TrainingStart}, ui, Laboratory};
-use crate::{frontend, panel};
+use crate::{frontend, panel, Scene};
 use bevy::input::{keyboard::KeyboardInput, ButtonState};
 use bevy::prelude::*;
 use data::{Delta, Entry, Run, Trainer};
@@ -3163,7 +3163,7 @@ impl Training {
             .filter(|details| !details.loading && details.replay_page == self.campaign_replay_page)
     }
 
-    fn drive_first_replay(&mut self, lab: &mut Laboratory) -> bool {
+    fn drive_first_replay(&mut self, lab: &mut Laboratory, scene: &mut Scene) -> bool {
         let mut changed = match self.open_first_attempt() {
             Ok(opened) => opened,
             Err(error) => {
@@ -3176,7 +3176,8 @@ impl Training {
             lab.training_open = true;
         }
         if self.pending_replay.is_some() {
-            let start = if let Some(elapsed) = self.comparison_tick(lab) {
+            let comparison = self.comparison_tick(lab);
+            let start = if let Some(elapsed) = comparison {
                 TrainingStart::Compare { elapsed, trace: lab.training_watch.show_decisions,
                     supports: lab.training_watch.show_supports }
             } else if lab.training_capture
@@ -3190,6 +3191,8 @@ impl Training {
             if let Err(error) = self.start_replay_load(start, ReplayLoadOrigin::Training) {
                 self.notice = error;
                 self.auto_watch = false;
+            } else if comparison.is_some() && !scene.paused {
+                lab.replay_motion(scene, super::LabAction::Pause);
             }
             changed = true;
         }
@@ -3229,6 +3232,23 @@ impl Training {
                             lab.training_open = true;
                             lab.training_watch.show_metrics = true;
                             self.details_open = true;
+                        }
+                        if self.tab == Tab::Courses {
+                            let displayed_course = self.course.or_else(|| {
+                                self.selected.courses.first_key_value().map(|(&id, _)| id)
+                            });
+                            if let Some(role) = lab.training_sample.as_ref()
+                                .filter(|sample| sample.walking && sample.verification && sample.run == self.selected.path)
+                                .and_then(|sample| self.selected.attempts.get(&sample.path))
+                                .filter(|attempt| attempt.course == displayed_course)
+                                .and_then(|attempt| attempt.candidate.as_deref())
+                            {
+                                match role {
+                                    "start" => self.course_point = Some(0),
+                                    "candidate" => self.course_point = None,
+                                    _ => {}
+                                }
+                            }
                         }
                         if self.auto_watch && lab.training_sample.as_ref().is_some_and(|sample| sample.follow) {
                             let status = &mut lab.training_watch;
@@ -3295,7 +3315,8 @@ impl Training {
             return false;
         }
         let index = if let Some(course) = attempt.course {
-            self.course_check(course, "rules").map(|(index, _)| index)
+            let role = std::env::var("RTS_ML_CAPTURE_COURSE_SWITCH_ROLE").unwrap_or_else(|_| "rules".into());
+            self.course_check(course, &role).map(|(index, _)| index)
         } else {
             attempt.arena.as_deref().zip(attempt.side.as_deref())
                 .and_then(|(arena, side)| self.unseen_replay("stock", arena, side))
@@ -4302,6 +4323,7 @@ pub(crate) fn fit_watch_panes(
 pub fn update(
     mut commands: Commands,
     mut lab: ResMut<Laboratory>,
+    mut scene: ResMut<Scene>,
     mut training: Option<ResMut<Training>>,
     mut sheet: Query<(&Sheet, &mut Node)>,
     buttons: Query<(&Action, &Interaction), Changed<Interaction>>,
@@ -4343,7 +4365,7 @@ pub fn update(
                 training.finish_number(false);
             }
             training.poll();
-            training.drive_first_replay(&mut lab);
+            training.drive_first_replay(&mut lab, &mut scene);
             training.advance_battle_watch(&mut lab);
         }
         if let Some(follow) = lab.training_battle_follow.take() {
@@ -4528,7 +4550,7 @@ pub fn update(
     if lab.training_capture && training.fixture_focus {
         dirty |= training.capture_comparison_switch(&lab);
     }
-    dirty |= training.drive_first_replay(&mut lab);
+    dirty |= training.drive_first_replay(&mut lab, &mut scene);
     if !lab.training_open {
         node.display = Display::None;
         rendered.visible = false;
@@ -4578,8 +4600,16 @@ pub fn update(
                 .normalized
                 .and_then(|point| plot.nearest(point.x + 0.5))
             {
-                training.stage = Some(plot.stage);
-                training.chart_step = Some(step);
+                match plot.target {
+                    view::PlotTarget::Stage(stage) => {
+                        training.stage = Some(stage);
+                        training.chart_step = Some(step);
+                    }
+                    view::PlotTarget::Course(course) => {
+                        training.course = Some(course);
+                        training.course_point = Some(step);
+                    }
+                }
                 detail_input = true;
             }
         }
@@ -5184,6 +5214,7 @@ mod tests {
             r#"{"type":"attempt","tape":"7-candidate.rtsr","label":"Завалы","stage":"verify","generation":0,"kind":"walking-check","sha256":"a","course":7,"candidate":"candidate"}"#,
             r#"{"type":"attempt","tape":"8-rules.rtsr","label":"Косогор","stage":"verify","generation":0,"kind":"walking-check","sha256":"b","course":8,"candidate":"rules","split":"MOBILITY_CHECK","score":-24.519231}"#,
             r#"{"type":"attempt","tape":"7-rules.rtsr","label":"Завалы","stage":"verify","generation":0,"kind":"walking-check","sha256":"c","course":7,"candidate":"rules"}"#,
+            r#"{"type":"attempt","tape":"7-start.rtsr","label":"Модель в начале отбора · Завалы","stage":"verify","generation":0,"kind":"walking-check","sha256":"d","course":7,"candidate":"start"}"#,
         ] {
             training.selected.add(serde_json::from_str(line).unwrap());
         }
@@ -5203,6 +5234,9 @@ mod tests {
         lab.replay.position = Some(30);
         let (same, _) = training.course_check(7, "rules").unwrap();
         training.action(Action::BattleSample(same)).unwrap();
+        assert_eq!(training.comparison_tick(&lab), Some(25));
+        let (start, _) = training.course_check(7, "start").unwrap();
+        training.action(Action::BattleSample(start)).unwrap();
         assert_eq!(training.comparison_tick(&lab), Some(25));
         let (different, _) = training.course_check(8, "rules").unwrap();
         assert_eq!(training.battle_sample(different, false).unwrap().context, "Проверка подвижности");
@@ -5931,7 +5965,8 @@ mod tests {
             .receiver
             .get_mut()
             .unwrap() = receiver;
-        assert!(training.drive_first_replay(&mut lab));
+        let mut game = super::super::integration_tests::app();
+        assert!(training.drive_first_replay(&mut lab, &mut game.world_mut().resource_mut::<Scene>()));
         assert!(lab.training_sample.is_some());
         assert!(!training.auto_watch);
         wait_for_local_trainer(&mut training);

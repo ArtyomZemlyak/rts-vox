@@ -473,7 +473,7 @@ def quantize_vec(x: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> list[int]:
     return np.clip(np.rint(x), lo, hi).astype(np.int32).tolist()
 
 
-def publish_course_checks(report, source, destination):
+def publish_course_checks(report, source, destination, selection_start):
     with report.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
     tapes = set(source.glob("*.rtsr"))
@@ -481,8 +481,12 @@ def publish_course_checks(report, source, destination):
         return  # Pre-existing workers still provide the CSV without tapes.
     checks = []
     for index, row in enumerate(rows):
-        for role, column, label in (("rules", "base", "Обычные правила"),
-                                    ("candidate", "ml", "Обученная модель")):
+        roles = [("rules", "base", "Обычные правила"), ("candidate", "ml", "Обученная модель")]
+        if "start_score" in row and (index in selection_start or row["start_score"]):
+            if selection_start.get(index) != float(row["start_score"]):
+                raise ValueError(f"Walking start replay score does not match the recorded course: {index}")
+            roles.append(("start", "start", "Модель в начале отбора"))
+        for role, column, label in roles:
             tape = source / f"{index}-{role}.rtsr"
             with tape.open("rb") as stream:
                 magic, version, start, end = struct.unpack("<8sIII", stream.read(20))
@@ -743,7 +747,8 @@ def main() -> None:
         qat_holdout = server.eval_batch("HOLDOUT", [cal_g])[0]
         lab.metrics("arena", 1, baseline=base_all, baseline_holdout=base_holdout)
         lab.metrics("arena", 2, warmstart=qat_all, holdout=qat_holdout)
-        lab.course_progress(0, cal_g, calibrated_courses + server.last_courses[0])
+        start_courses = calibrated_courses + server.last_courses[0]
+        lab.course_progress(0, cal_g, start_courses)
         print(
             f"  Post-QAT Calibrated (a_int={best_ai:.2f}, a_dmg={best_ad:.2f}): "
             f"all={qat_all:.2f} intact={qat_intact:.2f} damaged={qat_damaged:.2f} unseen_holdout={qat_holdout:.2f}",
@@ -961,8 +966,10 @@ def main() -> None:
                "--threads", str(args.threads), *(["--engine-courses"] if args.engine_courses else [])]
     if args.engine_courses and lab.run_directory() is not None:
         with tempfile.TemporaryDirectory(prefix=".walking-checks-", dir=args.report_dir) as temporary:
+            command.extend(("--selection-start", str(warmstart)))
             subprocess.run(command, env={**os.environ, "RTS_ML_WALK_CHECK_REPLAYS": temporary}, check=True)
-            publish_course_checks(report, Path(temporary), args.report_dir / "course-checks")
+            publish_course_checks(report, Path(temporary), args.report_dir / "course-checks",
+                                  {course["id"]: course["score"] for course in start_courses})
     else:
         subprocess.run(command, check=True)
     label = ("По трассам: балл, время, прогресс и застревания" if args.engine_courses
