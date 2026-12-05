@@ -1901,7 +1901,11 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         } else {
             format!("Выбрана вручную · {detail}")
         };
-        let detail = if sample.context.is_empty() { detail } else { format!("{} · {detail}", sample.context) };
+        let detail = if sample.context.is_empty() || !state.error.is_empty() {
+            detail
+        } else {
+            format!("{} · {detail}", sample.context)
+        };
         return if state.skipped > 0 {
             format!("{detail} · пропущено +{}", state.skipped)
         } else {
