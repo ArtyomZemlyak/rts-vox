@@ -99,6 +99,7 @@ fn button(
         | Action::RunFilter(_) | Action::Tab(_) | Action::Course(_));
     let playback = matches!(action, Action::BattleLive | Action::BattleWatch(_)
         | Action::BattleSample(_) | Action::CampaignReplay(_));
+    let live = matches!(action, Action::BattleLive);
     let destructive = matches!(action, Action::Stop | Action::ConfirmStop(true));
     let ink = if !enabled {
         theme::MUTED
@@ -119,32 +120,55 @@ fn button(
         CONTROL
     };
     let border = if destructive { theme::DANGER } else if selected { theme::CYAN } else { theme::FRAME };
+    let (style, border, ink) = if live {
+        live_button_style(enabled)
+    } else {
+        (
+            ButtonColors { normal: color, highlight: if enabled { SELECTED } else { color } },
+            BorderColor::all(border),
+            TextColor(ink),
+        )
+    };
+    let fill = style.normal;
     let mut e = p.spawn((
         Button,
         action,
-        ButtonColors {
-            normal: color,
-            highlight: if enabled { SELECTED } else { color },
-        },
+        style,
         Node {
             min_height: px(26),
             column_gap: px(3),
             padding: UiRect::axes(px(8), px(3)),
             align_items: AlignItems::Center,
-            border: if disclosure || destructive { UiRect::all(px(1)) } else { UiRect::bottom(px(1)) },
+            border: if disclosure || destructive || live { UiRect::all(px(1)) } else { UiRect::bottom(px(1)) },
             ..default()
         },
-        BackgroundColor(color),
-        BorderColor::all(border),
+        BackgroundColor(fill),
+        border,
     ));
     if !enabled {
         e.insert(bevy::ui::InteractionDisabled);
+    }
+    if live {
+        e.insert(LiveButton);
     }
     e.with_children(|p| {
         if playback {
             super::super::ui::icon(p, "play");
         }
-        text(p, t, label, 14., ink);
+        if matches!(action, Action::Recordings) {
+            super::super::ui::icon(p, "file-text");
+        }
+        if live {
+            p.spawn((
+                LiveCaption,
+                Text::new(label),
+                TextFont { font_size: 14.0.into(), ..t.font.clone() },
+                ink,
+                Pickable::IGNORE,
+            ));
+        } else {
+            text(p, t, label, 14., ink.0);
+        }
         if disclosure {
             super::super::ui::icon(p, "chevron-down");
         }
@@ -232,7 +256,26 @@ pub(crate) struct DetailsScroll;
 pub(crate) struct DrawerHeight(pub f32);
 
 #[derive(Component)]
-pub(crate) struct ProgressLabel;
+pub(crate) enum RunLabel {
+    Progress,
+    Metric,
+    Live,
+}
+
+#[derive(Component)]
+pub(crate) struct LiveButton;
+
+#[derive(Component)]
+pub(crate) struct LiveCaption;
+
+pub(super) fn live_button_style(enabled: bool) -> (ButtonColors, BorderColor, TextColor) {
+    let fill = if enabled { SELECTED } else { CONTROL };
+    (
+        ButtonColors { normal: fill, highlight: if enabled { SELECTED.with_alpha(0.88) } else { fill } },
+        BorderColor::all(if enabled { theme::CYAN } else { theme::FRAME }),
+        TextColor(if enabled { theme::TEXT } else { theme::MUTED }),
+    )
+}
 
 #[derive(Component)]
 pub(crate) enum ProgressBar {
@@ -408,42 +451,12 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             text(p, t, format!("Узел LoopLab №{} · попытка {}", node.node, node.attempt.saturating_add(1)), 14., theme::MUTED);
         }
     });
-    p.spawn((
-        ProgressLabel,
-        Text::default(),
-        TextFont { font_size: 14.0.into(), ..t.font.clone() },
-        TextColor(theme::MUTED),
-        Node { display: Display::None, ..default() },
-        Pickable::IGNORE,
-    ));
-    p.spawn((
-        ProgressBar::Track,
-        Node { display: Display::None, width: percent(100), height: px(2), ..default() },
-        BackgroundColor(GRID),
-        Pickable::IGNORE,
-    ))
-    .with_child((
-        ProgressBar::Fill,
-        Node { width: px(0), height: percent(100), ..default() },
-        BackgroundColor(theme::CYAN),
-        Pickable::IGNORE,
-    ));
+    let show_live = t.selected.status.is_none() && !t.watched_attempt_stopped()
+        && matches!(trainer, Some("walking" | "navigation" | "battle"));
     p.spawn(row()).with_children(|p| {
-        let native = t.battle_samples(false).next().is_some();
-        let league = t.battle_samples(true).next().is_some();
-        if t.current_live_sample().is_some() {
-            let label = if trainer == Some("battle") { "Текущий бой" } else { "Текущая попытка" };
-            button(p, t, label, Action::BattleLive, false, true);
-        }
-        if native || league {
-            button(
-                p,
-                t,
-                "Смотреть записи",
-                Action::BattleWatch(!native),
-                false,
-                true,
-            );
+        button(p, t, "Записи 3D", Action::Recordings, false, true);
+        if show_live {
+            button(p, t, "Смотреть вживую", Action::BattleLive, false, t.current_live_sample().is_some());
         }
         if matches!(trainer, Some("walking" | "navigation")) {
             button(
@@ -459,14 +472,55 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             button(p, t, "LoopLab ↗", Action::LoopLabOpen, false, true);
         }
     });
-    if t.auto_watch {
-        text(
-            p,
-            t,
-            "Первая запись откроется автоматически. Метрики появятся после замеров.",
-            14.,
-            theme::MUTED,
-        );
+    if show_live {
+        run_label(p, t, RunLabel::Live, theme::MUTED);
+    }
+    run_label(p, t, RunLabel::Progress, theme::MUTED);
+    p.spawn((
+        ProgressBar::Track,
+        Node { display: Display::None, width: percent(100), height: px(2), ..default() },
+        BackgroundColor(GRID),
+        Pickable::IGNORE,
+    ))
+    .with_child((
+        ProgressBar::Fill,
+        Node { width: px(0), height: percent(100), ..default() },
+        BackgroundColor(theme::CYAN),
+        Pickable::IGNORE,
+    ));
+    run_label(p, t, RunLabel::Metric, theme::TEXT);
+}
+
+fn run_label(p: &mut ChildSpawnerCommands, t: &Training, label: RunLabel, color: Color) {
+    p.spawn((
+        label,
+        Text::default(),
+        TextFont { font_size: 14.0.into(), ..t.font.clone() },
+        TextColor(color),
+        Node { display: Display::None, ..default() },
+        Pickable::IGNORE,
+    ));
+}
+
+pub(super) fn live_hint(t: &Training, ready: bool) -> &'static str {
+    if ready {
+        return match t.trainer_for(&t.selected) {
+            Some("battle") => "Идёт бой. Можно открыть его в 3D.",
+            _ => "Идёт попытка. Можно открыть её в 3D.",
+        };
+    }
+    if t.manifest_for(&t.selected).and_then(|manifest| manifest.parameters.watch_every) == Some(0) {
+        return "В этом прогоне запись попыток отключена.";
+    }
+    if t.selected.activity == Activity::Stale {
+        return "Нет новых данных от тренера.";
+    }
+    match t.selected.active_stage.as_str() {
+        "oracle" | "qat" | "target_pairs" | "maneuver_trials" =>
+            "3D станет доступно, когда начнутся попытки в симуляции.",
+        "seeded_verify" => "Записи появятся в «Новых аренах» по мере проверки.",
+        _ if t.selected.live_attempts.is_empty() => "Жду первую 3D-попытку от тренера.",
+        _ => "Жду следующую 3D-попытку от тренера.",
     }
 }
 
@@ -566,6 +620,9 @@ pub(super) fn stage_name(stage: &str) -> &str {
         "prepare" => "Подготовка",
         "oracle" => "Примеры",
         "qat" => "Обучение на примерах",
+        "target_pairs" => "Обучение выбора цели",
+        "maneuver_trials" => "Обучение манёвров",
+        "checkpoint" => "Сохранение модели",
         "arena" => "Начальная оценка",
         "nav_cma" => "Эволюционный отбор маршрутов",
         "league" => "Эволюционный отбор в боях",
@@ -717,6 +774,31 @@ pub(super) fn latest_metric(run: &Run) -> String {
             String::new()
         }
     })
+}
+
+pub(super) fn card_metric(run: &Run) -> Option<String> {
+    if run.status.is_some() || run.active_stage.is_empty() {
+        return None;
+    }
+    if let Some((_, generation)) = run.active_generation() {
+        if let Some(last) = generation.matches.iter().rev()
+            .find(|result| !result.details.as_ref().is_some_and(|detail| detail.failed))
+        {
+            return Some(format!("Балл за последний бой {:+.1}", last.score));
+        }
+    }
+    let stage = run.stages.iter().find(|stage| stage.id == run.active_stage)?;
+    for metric in ["champion", "population_best", "mean_score", "holdout", "loss", "score", "baseline"] {
+        if let Some((_, value)) = stage.series.get(metric).and_then(|points| points.last()) {
+            return Some(format!("{} {value:.3}", metric_name(metric)));
+        }
+    }
+    Some(match run.active_stage.as_str() {
+        "prepare" | "oracle" => return None,
+        "arena" | "league" | "seeded_verify" => "Балл появится после первого боя.",
+        "qat" | "target_pairs" | "maneuver_trials" => "Ошибка обучения появится после первой эпохи.",
+        _ => "Метрики появятся после первого замера.",
+    }.to_owned())
 }
 
 fn arena_name(id: &str) -> &str {

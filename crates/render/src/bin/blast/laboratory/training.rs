@@ -41,6 +41,7 @@ pub(crate) enum Action {
     BattleOpen(Option<usize>),
     BattleWatch(bool),
     BattleLive,
+    Recordings,
     BattleSample(usize),
     Spatial(spatial::Control),
     Trainer(usize),
@@ -158,8 +159,6 @@ struct RunCardState {
     activity: data::Activity,
     caught_up: bool,
     terminal: Option<String>,
-    training_recording: bool,
-    league_recording: bool,
     attempt: Option<campaign::NodeAttempt>,
     active_attempt: Option<campaign::NodeAttempt>,
     stopped: bool,
@@ -630,7 +629,9 @@ impl Training {
     }
 
     fn current_live_sample(&self) -> Option<BattleSample> {
-        if self.selected.status.is_some() || self.selected.activity == data::Activity::Stale {
+        if self.selected.status.is_some() || self.selected.activity == data::Activity::Stale
+            || self.watched_attempt_stopped()
+        {
             return None;
         }
         let (&ordinal, progress) = self.selected.live_attempts.last_key_value()?;
@@ -2017,6 +2018,15 @@ impl Training {
                 self.cancel_replay_load();
                 self.pending_replay = Some(ReplaySource::Battle(sample));
             }
+            Action::Recordings => {
+                if self.auto_watch {
+                    self.auto_watch = false;
+                    self.pending_replay = None;
+                    self.cancel_replay_load();
+                }
+                self.details_open = true;
+                self.select_tab(Tab::Attempts);
+            }
             Action::BattleSample(index) => {
                 self.auto_watch = false;
                 self.cancel_replay_load();
@@ -2558,8 +2568,6 @@ impl Training {
             activity: self.selected.activity,
             caught_up: self.selected.caught_up,
             terminal: self.selected.status.as_ref().map(|(status, _)| status.clone()),
-            training_recording: self.battle_samples(false).next().is_some(),
-            league_recording: self.battle_samples(true).next().is_some(),
             attempt: self.watch_node,
             active_attempt: self.campaign_details.as_ref().and_then(|details| details.active_attempt),
             stopped: self.watched_attempt_stopped(),
@@ -4115,12 +4123,18 @@ pub fn sync_numbers(
 }
 
 pub fn sync_run_progress(
+    mut commands: Commands,
     training: Option<Res<Training>>,
-    mut label: Query<(Entity, &mut Text, &mut Node), With<view::ProgressLabel>>,
-    mut bars: Query<(&view::ProgressBar, &mut Node), Without<view::ProgressLabel>>,
+    mut labels: Query<(Entity, &view::RunLabel, &mut Text, &mut Node)>,
+    mut bars: Query<(&view::ProgressBar, &mut Node), Without<view::RunLabel>>,
+    mut live_button: Query<(Entity, Has<bevy::ui::InteractionDisabled>, &mut view::ButtonColors,
+        &mut BorderColor, &mut BackgroundColor), With<view::LiveButton>>,
+    mut live_caption: Query<&mut TextColor, With<view::LiveCaption>>,
     mut refreshed: Local<Option<(Entity, Instant)>>,
 ) {
-    let (Some(training), Ok((entity, mut text, mut label))) = (training, label.single_mut()) else {
+    let (Some(training), Some(entity)) = (training, labels.iter().find_map(|(entity, label, _, _)| {
+        matches!(label, view::RunLabel::Progress).then_some(entity)
+    })) else {
         *refreshed = None;
         return;
     };
@@ -4132,11 +4146,7 @@ pub fn sync_run_progress(
     let fraction = stage
         .filter(|stage| stage.total > 0)
         .map(|stage| 100. * stage.progress.min(stage.total) as f32 / stage.total as f32);
-    let display = if stage.is_some() { Display::Flex } else { Display::None };
-    if label.display != display {
-        label.display = display;
-    }
-    if let Some(stage) = stage {
+    let progress = stage.map(|stage| {
         let stage_name = view::stage_name(&stage.id);
         let mut status = stage_name.to_string();
         if let Some(evaluation) = view::evaluation_progress(&training.selected) {
@@ -4157,7 +4167,43 @@ pub fn sync_run_progress(
                 status.push_str(&format!(" · осталось ≈ {estimate}"));
             }
         }
-        text.set_if_neq(Text::new(status));
+        status
+    });
+    let live = if let Ok((entity, disabled, mut colors, mut border, mut fill)) = live_button.single_mut() {
+        let sample = training.current_live_sample();
+        let enabled = sample.is_some();
+        if enabled == disabled {
+            if enabled {
+                commands.entity(entity).remove::<bevy::ui::InteractionDisabled>();
+            } else {
+                commands.entity(entity).insert(bevy::ui::InteractionDisabled);
+            }
+            let (style, outline, color) = view::live_button_style(enabled);
+            *fill = BackgroundColor(style.normal);
+            *colors = style;
+            *border = outline;
+            if let Ok(mut caption) = live_caption.single_mut() {
+                *caption = color;
+            }
+        }
+        Some(view::live_hint(&training, enabled))
+    } else {
+        None
+    };
+    let metric = view::card_metric(&training.selected);
+    for (_, kind, mut text, mut node) in &mut labels {
+        let value = match kind {
+            view::RunLabel::Progress => progress.as_deref(),
+            view::RunLabel::Metric => metric.as_deref(),
+            view::RunLabel::Live => live,
+        };
+        let display = if value.is_some() { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+        if let Some(value) = value {
+            text.set_if_neq(Text::new(value));
+        }
     }
     for (bar, mut node) in &mut bars {
         match bar {
@@ -4417,7 +4463,7 @@ pub fn update(
                     training.notice = error;
                 }
                 dirty |= !matches!(action, Action::EditNumber(_));
-            } else if matches!(action, Action::Tab(_) | Action::Stage(_) | Action::Metric(_)
+            } else if matches!(action, Action::Recordings | Action::Tab(_) | Action::Stage(_) | Action::Metric(_)
                 | Action::Course(_) | Action::CoursePoint(_)
                 | Action::FollowPlot | Action::StepPlot(_) | Action::ShowChart
                 | Action::InspectGeneration(..) | Action::Generation(_) | Action::Latest
@@ -4947,6 +4993,66 @@ mod tests {
         let world = app.world_mut();
         assert!(world.query::<&Action>().iter(world).any(|action| matches!(action, Action::Tab(Tab::Unseen))));
         fs::remove_dir_all(run).unwrap();
+    }
+
+    #[test]
+    fn run_card_enables_live_playback_in_place_and_recordings_open_a_list() {
+        use bevy::ecs::system::RunSystemOnce;
+        use super::super::integration_tests::{app, enter};
+
+        let mut app = app();
+        enter(&mut app);
+        app.init_resource::<UiScale>().add_systems(Update, update);
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("live-card-test".into());
+        training.selected.manifest = Some(serde_json::from_value(serde_json::json!({
+            "schema": 1, "trainer": "battle", "profile": "quick", "started_at": "",
+            "seed": 1, "threads": 2, "python": "test"
+        })).unwrap());
+        training.selected.caught_up = true;
+        training.selected.activity = data::Activity::Recent;
+        training.last_poll = Some(Instant::now());
+        let mut push = |line: &str| training.selected.add(serde_json::from_str(line).unwrap());
+        push(r#"{"type":"stage","stage":"league","label":"Лига","total":3}"#);
+        push(r#"{"type":"generation","stage":"league","step":1,"count":4,"objective":"score"}"#);
+        push(r#"{"type":"match_plan","stage":"league","step":1,"count":16}"#);
+        app.insert_resource(training);
+        app.world_mut().resource_mut::<Laboratory>().training_open = true;
+        app.world_mut().run_system_once(|mut commands: Commands| {
+            let camera = commands.spawn_empty().id();
+            spawn_sheet(&mut commands, camera);
+        }).unwrap();
+        app.update();
+        let world = app.world_mut();
+        world.run_system_once(sync_run_progress).unwrap();
+        let live = world.query_filtered::<Entity, With<view::LiveButton>>().single(world).unwrap();
+        let metric = world.query::<(Entity, &view::RunLabel)>().iter(world)
+            .find_map(|(entity, label)| matches!(label, view::RunLabel::Metric).then_some(entity)).unwrap();
+        assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
+        assert_eq!(world.get::<Text>(metric).unwrap().0, "Балл появится после первого боя.");
+        {
+            let mut training = world.resource_mut::<Training>();
+            let mut push = |line: &str| training.selected.add(serde_json::from_str(line).unwrap());
+            push(r#"{"type":"match","stage":"league","step":1,"id":"g0001-0001","arena":"a","side":"Allied","opponent":"Rules","outcome":1,"score":25}"#);
+            push(r#"{"type":"live_battle","ordinal":6,"label":"Allied · a","tick":48,"stage":"league","step":1,"variant":[2,4]}"#);
+        }
+        world.run_system_once(sync_run_progress).unwrap();
+        assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_none());
+        assert_eq!(world.get::<Text>(metric).unwrap().0, "Балл за последний бой +25.0");
+        world.resource_mut::<Training>().selected.add(serde_json::from_str(
+            r#"{"type":"live_battle","ordinal":6,"label":"Allied · a","tick":64,"end_hash":42,"stage":"league","step":1}"#,
+        ).unwrap());
+        world.run_system_once(sync_run_progress).unwrap();
+        assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
+        let recordings = world.query::<(Entity, &Action)>().iter(world)
+            .find_map(|(entity, action)| matches!(action, Action::Recordings).then_some(entity)).unwrap();
+        *world.get_mut::<Interaction>(recordings).unwrap() = Interaction::Pressed;
+        app.update();
+        assert!(app.world().get::<view::LiveButton>(live).is_some());
+        let training = app.world().resource::<Training>();
+        assert!(training.details_open && training.tab == Tab::Attempts);
+        assert!(training.pending_replay.is_none());
+        assert!(app.world().resource::<Laboratory>().training_sample.is_none());
     }
 
     #[test]
