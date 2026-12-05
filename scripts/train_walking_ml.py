@@ -14,8 +14,10 @@ import argparse
 import csv
 import json
 import os
+import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -469,6 +471,35 @@ def build_bounds_and_sigmas() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 def quantize_vec(x: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> list[int]:
     return np.clip(np.rint(x), lo, hi).astype(np.int32).tolist()
+
+
+def publish_course_checks(report, source, destination):
+    with report.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    tapes = set(source.glob("*.rtsr"))
+    if not tapes:
+        return  # Pre-existing workers still provide the CSV without tapes.
+    checks = []
+    for index, row in enumerate(rows):
+        for role, column, label in (("rules", "base", "Обычные правила"),
+                                    ("candidate", "ml", "Обученная модель")):
+            tape = source / f"{index}-{role}.rtsr"
+            with tape.open("rb") as stream:
+                magic, version, start, end = struct.unpack("<8sIII", stream.read(20))
+            arrived = row[f"{column}_arrived"]
+            if (magic, version) != (b"RTSLAB01", 1) or end - start != int(row[f"{column}_ticks"]) \
+                    or arrived not in ("true", "false"):
+                raise ValueError(f"Walking replay does not match the benchmark: {tape.name}")
+            checks.append((tape, label, role, index, row, column, arrived))
+    if {tape for tape, *_ in checks} != tapes:
+        raise ValueError("Walking benchmark produced unexpected course recordings")
+    destination.mkdir(parents=True, exist_ok=True)
+    for tape, *_ in checks:
+        tape.replace(destination / tape.name)
+    for tape, label, role, index, row, column, arrived in checks:
+        lab.attempt(destination / tape.name, f"{label} · {row['scenario']}", "verify", 0,
+                    "walking-check", candidate=role, course=index, split=row["split"],
+                    score=float(row[f"{column}_score"]), outcome=int(arrived == "true"))
 
 
 def main() -> None:
@@ -925,20 +956,15 @@ def main() -> None:
     print("\n=== Step 4/4: Detailed Per-Scenario A/B Verification ===", flush=True)
     lab.stage("verify", "Сравнение на игровых трассах" if args.engine_courses
               else "Сравнение на отдельных сценариях, включая шестиногий ходок")
-    subprocess.run(
-        [
-            str(args.rust_bin),
-            "--benchmark",
-            str(args.out_ron),
-            "--csv",
-            str(args.report_dir / "benchmark-comparison.csv"),
-            "--threads",
-            str(args.threads),
-            *(["--engine-courses"] if args.engine_courses else []),
-        ],
-        check=True,
-    )
     report = args.report_dir / "benchmark-comparison.csv"
+    command = [str(args.rust_bin), "--benchmark", str(args.out_ron), "--csv", str(report),
+               "--threads", str(args.threads), *(["--engine-courses"] if args.engine_courses else [])]
+    if args.engine_courses and lab.run_directory() is not None:
+        with tempfile.TemporaryDirectory(prefix=".walking-checks-", dir=args.report_dir) as temporary:
+            subprocess.run(command, env={**os.environ, "RTS_ML_WALK_CHECK_REPLAYS": temporary}, check=True)
+            publish_course_checks(report, Path(temporary), args.report_dir / "course-checks")
+    else:
+        subprocess.run(command, check=True)
     label = ("По трассам: балл, время, прогресс и застревания" if args.engine_courses
              else "По сценариям: балл, прогресс, застревания и скольжение")
     lab.artifact(report, label, "verify")

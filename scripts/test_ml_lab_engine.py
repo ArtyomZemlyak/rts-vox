@@ -32,6 +32,13 @@ class ExperimentSchemaTests(unittest.TestCase):
                 with self.assertRaises(engine.ExperimentError):
                     engine.normalize_experiment(spec, self.catalog)
 
+    def test_walking_passes_game_courses_by_default_and_respects_opt_out(self):
+        entry = self.catalog["walking"]
+        for parameters, scored in [({}, True), ({"engine_courses": False}, False)]:
+            resolved = engine.normalize_experiment({"trainer": "walking", "parameters": parameters}, self.catalog)
+            command = engine.command_for(resolved, entry, Path("run"), Path("worker"), None, python="python")
+            self.assertEqual("--engine-courses" in command, scored)
+
     def test_generic_catalog_options_construct_a_command_without_runner_branches(self):
         entry = {
             "id": "custom",

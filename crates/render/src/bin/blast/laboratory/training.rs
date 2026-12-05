@@ -501,7 +501,7 @@ pub struct Training {
 }
 
 pub(super) fn is_attempt_kind(kind: &str) -> bool {
-    matches!(kind, "battle-attempt" | "walking-attempt")
+    matches!(kind, "battle-attempt" | "walking-attempt" | "walking-check")
 }
 
 fn sample_looplab_node(path: &Path) -> Option<u64> {
@@ -572,9 +572,18 @@ impl Training {
     fn course_replay(&self, course: usize, weights: &str) -> Option<usize> {
         self.battle_samples(false).rev().find(|&index| {
             let artifact = &self.selected.artifacts[index];
-            self.selected.attempts.get(&artifact.0).is_some_and(|attempt| {
+            artifact.4 == "walking-attempt" && self.selected.attempts.get(&artifact.0).is_some_and(|attempt| {
                 attempt.course == Some(course) && attempt.weights.as_deref() == Some(weights)
             })
+        })
+    }
+
+    fn course_check(&self, course: usize, role: &str) -> Option<(usize, &data::AttemptMetadata)> {
+        self.battle_samples(false).rev().find_map(|index| {
+            let artifact = &self.selected.artifacts[index];
+            let attempt = self.selected.attempts.get(&artifact.0)?;
+            (artifact.4 == "walking-check" && attempt.course == Some(course)
+                && attempt.candidate.as_deref() == Some(role)).then_some((index, attempt))
         })
     }
 
@@ -583,7 +592,7 @@ impl Training {
         let kind = artifact.4.as_str();
         let metadata = self.selected.attempts.get(&artifact.0);
         let score = metadata.and_then(|m| m.score);
-        let walking_attempt = kind == "walking-attempt";
+        let walking_attempt = matches!(kind, "walking-attempt" | "walking-check");
         (is_attempt_kind(kind) || matches!(kind, "battle-preview" | "battle-league"))
         .then(|| BattleSample {
             run: self.selected.path.clone(),
@@ -592,14 +601,14 @@ impl Training {
             path: artifact.0.clone(),
             sha256: metadata.map(|m| m.sha256.clone()),
             live: None,
-            walking: self.trainer_for(&self.selected) == Some("walking"),
+            walking: walking_attempt || self.trainer_for(&self.selected) == Some("walking"),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
             label: view::attempt_label(&artifact.1, score, walking_attempt),
             context: view::attempt_context(&artifact.2, artifact.3,
                 metadata.and_then(|m| m.split.as_deref()), score, walking_attempt,
                 metadata.and_then(|m| m.variant)),
             league: artifact.4 == "battle-league",
-            verification: artifact.2 == "seeded_verify",
+            verification: artifact.2 == "seeded_verify" || kind == "walking-check",
             follow,
             campaign: None,
         })
@@ -3161,8 +3170,9 @@ impl Training {
             lab.training_open = true;
         }
         if self.pending_replay.is_some() {
-            let start = if let Some(elapsed) = self.unseen_comparison_tick(lab) {
-                TrainingStart::Compare { elapsed, trace: lab.training_watch.show_decisions }
+            let start = if let Some(elapsed) = self.comparison_tick(lab) {
+                TrainingStart::Compare { elapsed, trace: lab.training_watch.show_decisions,
+                    supports: lab.training_watch.show_supports }
             } else if lab.training_capture
                 && !lab.training_capture_play()
                 && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some()
@@ -3185,9 +3195,9 @@ impl Training {
             let first = self.replay_load.as_ref().and_then(|load| load.recording.clone());
             if let Some(result) = self.poll_replay_load() {
                 self.notice.clear();
-                let keep_checks = lab.training_open && self.tab == Tab::Unseen
-                    && matches!(&first, Some(ReplaySource::Battle(sample)) if sample.run == self.selected.path
-                        && self.selected.artifacts.get(sample.index).is_some_and(|artifact| artifact.2 == "seeded_verify"));
+                let keep_checks = lab.training_open && matches!(&first, Some(ReplaySource::Battle(sample))
+                    if sample.run == self.selected.path && sample.verification
+                        && matches!((self.tab, sample.walking), (Tab::Unseen, false) | (Tab::Courses, true)));
                 match result.and_then(|(replay, sample)| lab.open_training_replay(replay, sample)) {
                     Err(error) => {
                         self.notice = error;
@@ -3242,7 +3252,7 @@ impl Training {
         }
     }
 
-    fn unseen_comparison_tick(&self, lab: &Laboratory) -> Option<u32> {
+    fn comparison_tick(&self, lab: &Laboratory) -> Option<u32> {
         let ReplaySource::Battle(next) = self.pending_replay.as_ref()? else { return None };
         let current = lab.training_sample.as_ref()?;
         if !current.verification || !next.verification || !current.same_run(next)
@@ -3254,17 +3264,20 @@ impl Training {
         }
         let before = self.selected.attempts.get(&current.path)?;
         let after = self.selected.attempts.get(&next.path)?;
-        if before.arena.is_none() || before.side.is_none() || before.candidate.is_none()
-            || before.arena != after.arena || before.side != after.side
-            || after.candidate.is_none() || before.candidate == after.candidate
-        {
+        let same_case = if current.walking && next.walking {
+            before.course.is_some() && before.course == after.course
+        } else {
+            !current.walking && !next.walking && before.arena.is_some() && before.side.is_some()
+                && before.arena == after.arena && before.side == after.side
+        };
+        if !same_case || before.candidate.is_none() || after.candidate.is_none() || before.candidate == after.candidate {
             return None;
         }
         let (start, _) = lab.replay.bounds()?;
         lab.replay.position?.checked_sub(start)
     }
 
-    fn capture_unseen_switch(&mut self, lab: &Laboratory) -> bool {
+    fn capture_comparison_switch(&mut self, lab: &Laboratory) -> bool {
         let Some(tick) = std::env::var("RTS_ML_CAPTURE_UNSEEN_SWITCH_TICK").ok()
             .and_then(|value| value.parse::<u32>().ok()) else { return false };
         if self.pending_replay.is_some() || self.replay_load.is_some() {
@@ -3275,8 +3288,13 @@ impl Training {
         if attempt.candidate.as_deref() != Some("candidate") {
             return false;
         }
-        let Some((arena, side)) = attempt.arena.as_deref().zip(attempt.side.as_deref()) else { return false };
-        let Some(index) = self.unseen_replay("stock", arena, side) else { return false };
+        let index = if let Some(course) = attempt.course {
+            self.course_check(course, "rules").map(|(index, _)| index)
+        } else {
+            attempt.arena.as_deref().zip(attempt.side.as_deref())
+                .and_then(|(arena, side)| self.unseen_replay("stock", arena, side))
+        };
+        let Some(index) = index else { return false };
         if self.action(Action::BattleSample(index)).is_err() {
             return false;
         }
@@ -4490,7 +4508,7 @@ pub fn update(
     let recent_recordings = (training.selected.artifacts.len(), training.selected.attempt_floor);
     let data_changed = training.poll();
     if lab.training_capture && training.fixture_focus {
-        dirty |= training.capture_unseen_switch(&lab);
+        dirty |= training.capture_comparison_switch(&lab);
     }
     dirty |= training.drive_first_replay(&mut lab);
     if !lab.training_open {
@@ -4611,6 +4629,11 @@ pub fn update(
                     training.fixture_focus = true;
                     return;
                 }
+            }
+        } else if training.tab == Tab::Courses && std::env::var_os("RTS_ML_CAPTURE_COURSE_CHECK").is_some() {
+            let Some((index, _)) = training.course.and_then(|course| training.course_check(course, "candidate")) else { return };
+            if training.action(Action::BattleSample(index)).is_ok() {
+                training.fixture_focus = true;
             }
         } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-watch") {
             let league = std::env::var_os("RTS_ML_CAPTURE_WATCH_LEAGUE").is_some();
@@ -5088,6 +5111,39 @@ mod tests {
         assert_eq!(training.course_replay(7, "other"), None);
         training.selected.attempt_floor = Some(5);
         assert_eq!(training.course_replay(7, "end"), None);
+    }
+
+    #[test]
+    fn walking_checks_compare_the_same_course_and_ignore_training_retention() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("course-checks".into());
+        for line in [
+            r#"{"type":"attempt","tape":"7-candidate.rtsr","label":"Завалы","stage":"verify","generation":0,"kind":"walking-check","sha256":"a","course":7,"candidate":"candidate"}"#,
+            r#"{"type":"attempt","tape":"8-rules.rtsr","label":"Косогор","stage":"verify","generation":0,"kind":"walking-check","sha256":"b","course":8,"candidate":"rules"}"#,
+            r#"{"type":"attempt","tape":"7-rules.rtsr","label":"Завалы","stage":"verify","generation":0,"kind":"walking-check","sha256":"c","course":7,"candidate":"rules"}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        training.selected.attempt_floor = Some(99);
+        let (candidate, _) = training.course_check(7, "candidate").unwrap();
+        let sample = training.battle_sample(candidate, false).unwrap();
+        assert!(sample.walking && sample.verification);
+
+        let mut lab = Laboratory::new(false);
+        lab.training_sample = Some(sample);
+        lab.replay.tape = Some(std::sync::Arc::new(sim_core::range_replay::Tape {
+            start: 5, end: 100, end_hash: 0, snapshot: Vec::new(), records: Vec::new(),
+            config: modding::explosion::ExplosionConfig::from_ron(
+                include_str!("../../../../../../data/explosion.ron")
+            ).unwrap(),
+        }));
+        lab.replay.position = Some(30);
+        let (same, _) = training.course_check(7, "rules").unwrap();
+        training.action(Action::BattleSample(same)).unwrap();
+        assert_eq!(training.comparison_tick(&lab), Some(25));
+        let (different, _) = training.course_check(8, "rules").unwrap();
+        training.action(Action::BattleSample(different)).unwrap();
+        assert_eq!(training.comparison_tick(&lab), None);
     }
 
     #[test]
@@ -6058,13 +6114,13 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         lab.replay.position = Some(26);
         let stock = training.unseen_replay("stock", "a", "Allied").unwrap();
         training.action(Action::BattleSample(stock)).unwrap();
-        assert_eq!(training.unseen_comparison_tick(&lab), Some(21));
+        assert_eq!(training.comparison_tick(&lab), Some(21));
         lab.replay.target = Some(35);
-        assert_eq!(training.unseen_comparison_tick(&lab), None);
+        assert_eq!(training.comparison_tick(&lab), None);
         lab.replay.target = None;
         let other_side = training.unseen_replay("candidate", "a", "Enemy").unwrap();
         training.action(Action::BattleSample(other_side)).unwrap();
-        assert_eq!(training.unseen_comparison_tick(&lab), None);
+        assert_eq!(training.comparison_tick(&lab), None);
     }
 
     #[test]

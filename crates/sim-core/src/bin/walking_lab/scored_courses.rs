@@ -228,7 +228,7 @@ impl ScoredCourses {
         scores.into_iter().map(|candidate| candidate.fitness).collect()
     }
 
-    pub(super) fn benchmark(&self, ron_path: &str, csv_path: &str) -> io::Result<()> {
+    pub(super) fn benchmark(&self, ron_path: &str, csv_path: &str, replays: Option<&Path>) -> io::Result<()> {
         let model =
             Arc::new(Tuning::from_ron(&fs::read_to_string(ron_path)?).map_err(io::Error::other)?);
         let baseline = Arc::new(Tuning::disabled_zero());
@@ -238,16 +238,27 @@ impl ScoredCourses {
         {
             fs::create_dir_all(parent)?;
         }
+        if let Some(directory) = replays {
+            fs::create_dir_all(directory)?;
+        }
         let mut csv = BufWriter::new(File::create(csv_path)?);
         writeln!(csv, "scenario,split,base_score,ml_score,delta_score,base_arrived,ml_arrived,base_ticks,ml_ticks,base_progress,ml_progress,base_stalls,ml_stalls")?;
-        for course in &self.fixtures {
+        for (index, course) in self.fixtures.iter().enumerate() {
             let split = match course.split {
                 TrainIntact => "train_intact",
                 TrainDamaged => "train_damaged",
                 HoldoutUnseen => "HOLDOUT_UNSEEN",
             };
-            let base = course.run(baseline.clone(), false, None)?;
-            let model = course.run(model.clone(), false, None)?;
+            let base = course.run(baseline.clone(), replays.is_some(), None)?;
+            let model = course.run(model.clone(), replays.is_some(), None)?;
+            if let Some(directory) = replays {
+                for (role, run) in [("rules", &base), ("candidate", &model)] {
+                    let tape = run.tape.as_ref().expect("recorded course benchmark");
+                    let path = directory.join(format!("{index}-{role}.rtsr"));
+                    let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
+                    write_atomic(&path, &staging, &tape.encode(), true)?;
+                }
+            }
             writeln!(
                 csv,
                 "{},{},{:.6},{:.6},{:.6},{},{},{},{},{:.3},{:.3},{},{}",

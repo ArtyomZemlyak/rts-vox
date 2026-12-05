@@ -1951,6 +1951,7 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
     }
     match label {
         46 if sample.live() => format!("Трансляция · {}", training::clean_watch_label(&sample.label)),
+        46 if sample.walking && sample.verification => format!("Проверочный проход · {}", training::clean_watch_label(&sample.label)),
         46 if sample.verification => format!("Проверочный бой · {}", training::clean_watch_label(&sample.label)),
         46 if state.current > 0 => format!(
             "{} {} / {} · {}",

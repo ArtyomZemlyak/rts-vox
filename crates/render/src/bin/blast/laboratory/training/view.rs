@@ -509,8 +509,12 @@ pub(super) fn live_hint(t: &Training, ready: bool) -> &'static str {
             _ => "Идёт попытка. Можно открыть её в 3D.",
         };
     }
-    if t.manifest_for(&t.selected).and_then(|manifest| manifest.parameters.watch_every) == Some(0) {
-        return "В этом прогоне запись попыток отключена.";
+    let parameters = t.manifest_for(&t.selected).map(|manifest| &manifest.parameters);
+    if t.selected.active_stage == "verify" && parameters.is_some_and(|parameters| parameters.engine_courses == Some(true)) {
+        return "Итоговые записи появятся в «Трассах» после проверки.";
+    }
+    if parameters.is_some_and(|parameters| parameters.watch_every == Some(0)) {
+        return "В этом прогоне трансляция отключена.";
     }
     if t.selected.activity == Activity::Stale {
         return "Нет новых данных от тренера.";
@@ -2285,6 +2289,9 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
     let (&step, point) = t.course_point.and_then(|step| course.points.get_key_value(&step))
         .or_else(|| course.points.last_key_value())
         .expect("course has a point");
+    let rules = t.course_check(course_id, "rules");
+    let candidate = t.course_check(course_id, "candidate");
+    let has_comparison = rules.is_some() && candidate.is_some();
     let start = course.points.get(&0);
     let span = courses.values().filter_map(|course| course.points.last_key_value())
         .map(|(&step, point)| if point.is_final { step.saturating_sub(1) } else { step })
@@ -2292,6 +2299,10 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
     p.spawn((box_node(8., 10.), BackgroundColor(SURFACE), BorderColor::all(theme::FRAME)))
         .with_children(|p| {
             text(p, t, course.label.trim_start_matches("Проверка · "), 17., theme::TEXT);
+            if let (Some(rules), Some(candidate)) = (rules, candidate) {
+                course_checks(p, t, rules, candidate);
+                heading(p, t, "Баллы по поколениям");
+            }
             let caption = if point.is_final {
                 "Итог".to_owned()
             } else if step == 0 {
@@ -2322,10 +2333,12 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
                 button(p, t, "Следующий замер", Action::CoursePoint(next), false, next.is_some());
                 button(p, t, "Последний", Action::CoursePoint(None), t.course_point.is_none(), t.course_point.is_some());
                 spacer(p);
-                if let Some(index) = t.course_replay(course_id, &point.weights) {
-                    button(p, t, "Смотреть в 3D", Action::BattleSample(index), false, true);
-                } else {
-                    text(p, t, "Для этого замера нет записи 3D", 13., theme::MUTED);
+                if !point.is_final || !has_comparison {
+                    if let Some(index) = t.course_replay(course_id, &point.weights) {
+                        button(p, t, "Смотреть в 3D", Action::BattleSample(index), false, true);
+                    } else {
+                        text(p, t, "Для этого замера нет записи 3D", 13., theme::MUTED);
+                    }
                 }
             });
             let explanation = if course.holdout {
@@ -2335,6 +2348,35 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
             };
             text(p, t, explanation, 13., theme::MUTED);
         });
+}
+
+fn course_checks(p: &mut ChildSpawnerCommands, t: &Training,
+                 (rules_index, rules): (usize, &super::data::AttemptMetadata),
+                 (candidate_index, candidate): (usize, &super::data::AttemptMetadata)) {
+    heading(p, t, "Итоговая проверка");
+    p.spawn(row()).with_children(|p| {
+        for (index, attempt, title) in [
+            (rules_index, rules, "Обычные правила"),
+            (candidate_index, candidate, "Обученная модель"),
+        ] {
+            p.spawn((Node { flex_basis: px(0.), flex_grow: 1., ..box_node(4., 7.) }, BackgroundColor(BACKGROUND)))
+                .with_children(|p| {
+                    text(p, t, title, 14., theme::TEXT);
+                    p.spawn(row()).with_children(|p| {
+                        if let Some(score) = attempt.score {
+                            let (outcome, color) = if attempt.outcome == Some(1) {
+                                ("Финиш", GREEN)
+                            } else {
+                                ("Без финиша", theme::AMBER)
+                            };
+                            text(p, t, format!("{outcome} · {score:.1}"), 13., color);
+                        }
+                        spacer(p);
+                        button(p, t, "3D", Action::BattleSample(index), false, true);
+                    });
+                });
+        }
+    });
 }
 
 fn course_plot(p: &mut ChildSpawnerCommands, t: &Training, course: &CourseSeries, span: u32, selected: u32) {
@@ -2406,13 +2448,13 @@ fn attempts(p: &mut ChildSpawnerCommands, t: &Training) {
     for &index in episodes.iter().rev().skip(page * rows).take(rows) {
         let artifact = &t.selected.artifacts[index];
         let metadata = t.selected.attempts.get(&artifact.0);
-        let walking = artifact.4 == "walking-attempt";
+        let walking = matches!(artifact.4.as_str(), "walking-attempt" | "walking-check");
         let label = attempt_label(&artifact.1, metadata.and_then(|m| m.score), walking);
         p.spawn(row()).with_children(|p| {
             button(p, t, clean_watch_label(&label), Action::BattleSample(index), false, true);
             if let Some(attempt) = metadata {
                 if let Some(candidate) = &attempt.candidate {
-                    if !artifact.1.contains(candidate) {
+                    if artifact.4 != "walking-check" && !artifact.1.contains(candidate) {
                         text(p, t, candidate, 12., theme::MUTED);
                     }
                 }

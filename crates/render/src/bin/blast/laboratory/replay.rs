@@ -244,7 +244,7 @@ fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress
 pub(super) enum TrainingStart {
     First,
     Last,
-    Compare { elapsed: u32, trace: bool },
+    Compare { elapsed: u32, trace: bool, supports: bool },
 }
 
 #[derive(Default)]
@@ -640,6 +640,7 @@ impl Replay {
         // prepared scene with the tape so prefetch also covers its restore.
         let mut progress = SeekProgress::new(file.tape.start, tick);
         progress.battle_trace = matches!(start, TrainingStart::Compare { trace: true, .. });
+        progress.support_trace.store(matches!(start, TrainingStart::Compare { supports: true, .. }), Relaxed);
         let cache = SeekCache::new(file.tape.snapshot.len());
         let prepared = seek_in_background(&file.tape, cache, &progress).ok_or("Перемотка отменена")?;
         if let Err(error) = &prepared.scene {
@@ -1072,12 +1073,12 @@ mod tests {
         assert!(PreparedFile::load(&path, None, Some([0; 32])).is_err());
         let digest = super::super::replay_digest::sha256(&bytes);
         let mut comparison = Replay::prepare_training(&path, Some(published), Some(digest),
-            TrainingStart::Compare { elapsed: 5, trace: true }).unwrap();
+            TrainingStart::Compare { elapsed: 5, trace: true, supports: false }).unwrap();
         let aligned = finish(&mut comparison);
         assert!(comparison.comparison_pause && !comparison.playing);
         assert_eq!((aligned.tick, aligned.state_hash()), (5, comparable_hash));
         let mut shorter = Replay::prepare_training(&path, Some(published), Some(digest),
-            TrainingStart::Compare { elapsed: 25, trace: true }).unwrap();
+            TrainingStart::Compare { elapsed: 25, trace: true, supports: false }).unwrap();
         let aligned = finish(&mut shorter);
         assert_eq!((aligned.tick, aligned.state_hash()), (8, original.state_hash()));
         replay.open_prepared(PreparedFile::load(&path, Some(published), Some(digest)).unwrap()).unwrap();

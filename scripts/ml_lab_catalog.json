@@ -33,7 +33,7 @@
       {"id": "sigma_damaged", "tier": "advanced", "group": "selection", "label": "Sigma · повреждения", "description": "Начальный шаг поиска компенсации потери опоры.", "kind": "number", "flag": "--sigma-damaged", "default": 0.25, "min": 0.001, "max": 2.0, "step": 0.05},
       {"id": "sigma_joint", "tier": "advanced", "group": "selection", "label": "Sigma · совместный отбор", "description": "Начальный шаг финальной совместной настройки голов.", "kind": "number", "flag": "--sigma-joint", "default": 0.2, "min": 0.001, "max": 2.0, "step": 0.05},
       {"id": "watch_every", "tier": "basic", "group": "system", "label": "Запись попыток", "description": "Лидеры, первая и каждая N-я попытка в 3D. При нуле записываются только лидеры.", "kind": "integer", "flag": "--watch-every", "default": 10, "min": 0, "max": 1000, "step": 1},
-      {"id": "engine_courses", "tier": "basic", "group": "arenas", "label": "Зачётные трассы в 3D", "description": "Отбор на игровых трассах с валунами, оврагом и уступами. 3D показывает тот проход, за который выставлен балл.", "kind": "boolean", "flag": "--engine-courses", "default": false}
+      {"id": "engine_courses", "tier": "basic", "group": "arenas", "label": "Зачётные трассы в 3D", "description": "Отбор на игровых трассах с валунами, оврагом и уступами. 3D показывает тот проход, за который выставлен балл.", "kind": "boolean", "flag": "--engine-courses", "default": true, "emit_default": true}
     ]
   },
   {

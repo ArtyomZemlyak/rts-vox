@@ -561,14 +561,20 @@ impl Laboratory {
         if self.replay.recording {
             return Err("Сначала остановите запись".into());
         }
-        let keep_camera = self.training_sample.as_ref().zip(sample.as_ref())
+        let same_run = self.training_sample.as_ref().zip(sample.as_ref())
             .is_some_and(|(current, next)| current.same_run(next));
-        let show_supports = if keep_camera {
+        let walking_check = sample.as_ref().is_some_and(|sample| sample.walking && sample.verification);
+        let keep_camera = same_run && (!walking_check || replay.comparison_pause);
+        let first_walking_check = walking_check && (!same_run || self.training_sample.as_ref()
+            .is_none_or(|current| !current.walking || !current.verification));
+        let show_supports = if first_walking_check {
+            true
+        } else if same_run {
             self.training_watch.show_supports
         } else {
             sample.as_ref().is_some_and(|sample| sample.walking && sample.live())
         };
-        let show_metrics = keep_camera && self.training_open && self.training_watch.show_metrics;
+        let show_metrics = same_run && self.training_open && self.training_watch.show_metrics;
         let show_decisions = keep_camera && self.training_watch.show_decisions;
         let review_actor = if replay.comparison_pause { self.training_watch.review_actor } else { None };
         if sample.is_some() {
