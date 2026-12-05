@@ -79,6 +79,8 @@ pub(crate) enum Action {
     CompareMatch(usize, usize),
     CloseCompareMatch,
     Tab(Tab),
+    Course(usize),
+    CoursePoint(Option<u32>),
     Stage(usize),
     Metric(usize),
     FollowPlot,
@@ -124,6 +126,7 @@ struct NumberEdit {
 pub(crate) enum Tab {
     #[default]
     Curves,
+    Courses,
     Population,
     Matches,
     Attempts,
@@ -436,6 +439,8 @@ pub struct Training {
     confirm_stop: Option<StopTarget>,
     stopping: bool,
     tab: Tab,
+    course: Option<usize>,
+    course_point: Option<u32>,
     stage: Option<usize>,
     metric: Option<String>,
     chart_step: Option<u32>,
@@ -495,7 +500,7 @@ fn repo() -> Option<PathBuf> {
 }
 
 impl Training {
-    fn battle_samples(&self, league: bool) -> impl Iterator<Item = usize> + '_ {
+    fn battle_samples(&self, league: bool) -> impl DoubleEndedIterator<Item = usize> + '_ {
         self.selected
             .artifacts
             .iter()
@@ -510,6 +515,15 @@ impl Training {
                 })
                 .then_some(index)
             })
+    }
+
+    fn course_replay(&self, course: usize, weights: &str) -> Option<usize> {
+        self.battle_samples(false).rev().find(|&index| {
+            let artifact = &self.selected.artifacts[index];
+            self.selected.attempts.get(&artifact.0).is_some_and(|attempt| {
+                attempt.course == Some(course) && attempt.weights.as_deref() == Some(weights)
+            })
+        })
     }
 
     fn battle_sample(&self, index: usize, follow: bool) -> Option<BattleSample> {
@@ -705,6 +719,8 @@ impl Training {
             confirm_stop: None,
             stopping: false,
             tab: Tab::Curves,
+            course: None,
+            course_point: None,
             stage: None,
             metric: None,
             chart_step: None,
@@ -746,6 +762,9 @@ impl Training {
 
     fn reset_view(&mut self, path: PathBuf) {
         self.selected = Run { path, ..default() };
+        if self.tab == Tab::Courses {
+            self.tab = Tab::Curves;
+        }
         self.confirm_stop = None;
         self.bad_first_attempts.clear();
         self.bad_first_checks.clear();
@@ -756,6 +775,8 @@ impl Training {
     }
 
     fn reset_selection(&mut self) {
+        self.course = None;
+        self.course_point = None;
         self.stage = None;
         self.metric = None;
         self.chart_step = None;
@@ -2213,6 +2234,11 @@ impl Training {
             }
             Action::CloseCompareMatch => self.comparison.source = None,
             Action::Tab(tab) => self.select_tab(tab),
+            Action::Course(course) => {
+                self.course = Some(course);
+                self.course_point = None;
+            }
+            Action::CoursePoint(step) => self.course_point = step,
             Action::Stage(i) => {
                 self.stage = Some(i);
                 self.metric = None;
@@ -4242,6 +4268,11 @@ pub fn update(
             Ok("ml-training-population") => Tab::Population,
             Ok("ml-training-matches") => Tab::Matches,
             Ok("ml-training-reports") => Tab::Reports,
+            Ok("ml-training-courses") => {
+                training.course = std::env::var("RTS_ML_CAPTURE_COURSE")
+                    .ok().and_then(|value| value.parse().ok());
+                Tab::Courses
+            }
             Ok("ml-training-compare") => {
                 if let Some(path) = std::env::var_os("RTS_ML_CAPTURE_COMPARE").map(PathBuf::from) {
                     training.pin(path);
@@ -4263,6 +4294,7 @@ pub fn update(
                 }
                 dirty |= !matches!(action, Action::EditNumber(_));
             } else if matches!(action, Action::Tab(_) | Action::Stage(_) | Action::Metric(_)
+                | Action::Course(_) | Action::CoursePoint(_)
                 | Action::FollowPlot | Action::StepPlot(_) | Action::ShowChart
                 | Action::InspectGeneration(..) | Action::Generation(_) | Action::Latest
                 | Action::Page(_) | Action::Candidate(_) | Action::BackToCandidates
@@ -4760,6 +4792,28 @@ mod tests {
         assert_eq!(app.world().get::<Children>(drawer).unwrap()[1], tabs);
         assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 23.);
         fs::remove_dir_all(run).unwrap();
+    }
+
+    #[test]
+    fn walking_course_progress_links_only_retained_attempts_of_the_same_course_and_model() {
+        let mut training = Training::new(TextFont::default());
+        for line in [
+            r#"{"type":"course_progress","step":0,"is_final":false,"weights":"start","courses":[{"id":7,"label":"Завалы","holdout":true,"score":15.0}]}"#,
+            r#"{"type":"course_progress","step":5,"is_final":true,"weights":"end","courses":[{"id":7,"label":"Завалы","holdout":true,"score":22.25}]}"#,
+            r#"{"type":"attempt","tape":"attempt-00000002.rtsr","label":"Завалы","stage":"arena","generation":0,"kind":"walking-attempt","sha256":"a","weights":"start","course":7}"#,
+            r#"{"type":"attempt","tape":"attempt-00000003.rtsr","label":"Холмы","stage":"arena","generation":5,"kind":"walking-attempt","sha256":"b","weights":"end","course":6}"#,
+            r#"{"type":"attempt","tape":"attempt-00000004.rtsr","label":"Завалы","stage":"arena","generation":5,"kind":"walking-attempt","sha256":"c","weights":"end","course":7}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let course = &training.selected.courses[&7];
+        assert!(course.holdout && course.points[&5].is_final);
+        assert_eq!(course.points.keys().copied().collect::<Vec<_>>(), [0, 5]);
+        assert_eq!(training.course_replay(7, &course.points[&0].weights), Some(0));
+        assert_eq!(training.course_replay(7, &course.points[&5].weights), Some(2));
+        assert_eq!(training.course_replay(7, "other"), None);
+        training.selected.attempt_floor = Some(5);
+        assert_eq!(training.course_replay(7, "end"), None);
     }
 
     #[test]

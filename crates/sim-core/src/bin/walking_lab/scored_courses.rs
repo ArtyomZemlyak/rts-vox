@@ -50,6 +50,12 @@ impl Course {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct CandidateScores {
+    fitness: String,
+    courses: Vec<f64>,
+}
+
 pub(super) struct ScoredCourses {
     fixtures: [Course; 9],
     next: [usize; 4],
@@ -157,6 +163,7 @@ impl ScoredCourses {
         candidates: &[Arc<Tuning>],
         attempts: Option<&mut Attempts>,
         live: bool,
+        course_metrics: bool,
         out: &mut impl Write,
     ) -> Vec<String> {
         let (group, indices) = self.indices(mode);
@@ -169,7 +176,7 @@ impl ScoredCourses {
         }
         let fixtures = &self.fixtures;
         let evaluate = |candidate: usize, recorded: Option<f64>| {
-            let mean = indices
+            let courses = indices
                 .iter()
                 .map(|&i| {
                     if i == sampled {
@@ -179,18 +186,22 @@ impl ScoredCourses {
                     }
                     fixtures[i].score(candidates[candidate].clone())
                 })
-                .sum::<f64>()
-                / indices.len() as f64;
-            format!("{mean:.6}")
+                .collect::<Vec<_>>();
+            let mean = courses.iter().sum::<f64>() / courses.len() as f64;
+            CandidateScores { fitness: format!("{mean:.6}"), courses }
         };
-        if let Some(attempts) = attempts {
+        let scores = if let Some(attempts) = attempts {
             let course = &fixtures[sampled];
+            if course_metrics {
+                writeln!(out, "COURSE_TAPE\t{sampled}").unwrap();
+            }
             attempts.record_scored_batch(
                 candidates.len(),
                 out,
                 course.label,
                 live,
                 evaluate,
+                |scores| &scores.fitness,
                 |candidate, live| {
                     let run = course.run(candidates[candidate].clone(), true, live)?;
                     let tape = run.tape.expect("recorded walking score");
@@ -202,7 +213,19 @@ impl ScoredCourses {
                 .into_par_iter()
                 .map(|candidate| evaluate(candidate, None))
                 .collect()
+        };
+        if course_metrics {
+            for (column, &id) in indices.iter().enumerate() {
+                let course = &fixtures[id];
+                let holdout = u8::from(course.split == HoldoutUnseen);
+                write!(out, "COURSE\t{id}\t{holdout}\t{}", course.label).unwrap();
+                for candidate in &scores {
+                    write!(out, "\t{:.6}", candidate.courses[column]).unwrap();
+                }
+                writeln!(out).unwrap();
+            }
         }
+        scores.into_iter().map(|candidate| candidate.fitness).collect()
     }
 
     pub(super) fn benchmark(&self, ron_path: &str, csv_path: &str) -> io::Result<()> {

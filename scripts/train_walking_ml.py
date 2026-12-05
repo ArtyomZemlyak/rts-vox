@@ -372,9 +372,13 @@ class RustSimServer:
         configured = (os.environ if env is None else env).get("RTS_ML_ATTEMPT_DIR")
         self.attempt_directory = Path(configured).resolve() if configured else None
         self.engine_courses = engine_courses
+        self.course_metrics = engine_courses and lab.run_directory() is not None
+        self.last_courses = []
         arguments = [str(bin_path), "--serve", "--threads", str(threads)]
         if engine_courses:
             arguments.append("--engine-courses")
+        if self.course_metrics:
+            arguments.append("--engine-course-metrics")
         self.proc = subprocess.Popen(
             arguments,
             stdin=subprocess.PIPE,
@@ -397,11 +401,13 @@ class RustSimServer:
     ) -> list[float]:
         assert self.proc.stdin and self.proc.stdout
         candidates = [" ".join(str(v) for v in genome) for genome in genomes]
+        self.last_courses = [[] for _ in genomes]
         flat = " ".join(candidates)
         self.proc.stdin.write(f"EVAL_BATCH {mode} {len(genomes)} {flat}\n")
         self.proc.stdin.flush()
         line = read_eval_reply(self.proc.stdout, self.attempt_directory, stage, step, candidates,
-                               scored=self.engine_courses, split=mode if self.engine_courses else None)
+                               scored=self.engine_courses, split=mode if self.engine_courses else None,
+                               course_scores=self.last_courses)
         return [float(x) for x in line.split()]
 
     def load_ron(self, in_path: Path) -> list[int]:
@@ -702,9 +708,11 @@ def main() -> None:
         qat_intact = server.eval_batch("INTACT", [cal_g])[0]
         qat_damaged = server.eval_batch("DAMAGED", [cal_g])[0]
         qat_all = server.eval_batch("ALL", [cal_g])[0]
+        calibrated_courses = server.last_courses[0]
         qat_holdout = server.eval_batch("HOLDOUT", [cal_g])[0]
         lab.metrics("arena", 1, baseline=base_all, baseline_holdout=base_holdout)
         lab.metrics("arena", 2, warmstart=qat_all, holdout=qat_holdout)
+        lab.course_progress(0, cal_g, calibrated_courses + server.last_courses[0])
         print(
             f"  Post-QAT Calibrated (a_int={best_ai:.2f}, a_dmg={best_ad:.2f}): "
             f"all={qat_all:.2f} intact={qat_intact:.2f} damaged={qat_damaged:.2f} unseen_holdout={qat_holdout:.2f}",
@@ -743,6 +751,7 @@ def main() -> None:
                 incumbent_score = server.eval_batch(
                     eval_mode, [quantize_vec(incumbent_x, lo, hi)], stage_name, 0,
                 )[0]
+                incumbent_courses = server.last_courses[0]
                 # Also test pure identity fallback on this subspace so incumbent >= baseline!
                 id_try = x_cur.copy()
                 id_try[active_indices] = x_id[active_indices]
@@ -750,6 +759,7 @@ def main() -> None:
                 if id_score > incumbent_score:
                     incumbent_score = id_score
                     incumbent_x = id_try.copy()
+                    incumbent_courses = server.last_courses[0]
                     sub_x0 = incumbent_x[active_indices].copy()
 
                 es = cma.CMAEvolutionStrategy(
@@ -791,6 +801,7 @@ def main() -> None:
                     if scores[gen_best_idx] > incumbent_score + 0.01:
                         incumbent_score = scores[gen_best_idx]
                         incumbent_x = full_vecs[gen_best_idx].copy()
+                        incumbent_courses = server.last_courses[gen_best_idx]
                         improved = True
 
                     # Also check `es.result.xfavorite` (mean of CMA distribution)!
@@ -802,6 +813,7 @@ def main() -> None:
                     if fav_score > incumbent_score + 0.01:
                         incumbent_score = fav_score
                         incumbent_x = fav_v.copy()
+                        incumbent_courses = server.last_courses[0]
                         improved = True
 
                     if (improved or g in (1, n_gens) or g % 5 == 0) and lab.run_directory() is not None:
@@ -810,17 +822,19 @@ def main() -> None:
                         label = "Новый лидер" if improved else "Лидер без улучшения"
                         lab.artifact(preview, label, stage_name, g, "checkpoint")
 
-                    hold = (
-                        server.eval_batch("HOLDOUT", [quantize_vec(incumbent_x, lo, hi)], stage_name, g)[0]
-                        if (g % 5 == 0 or g == n_gens)
-                        else float("nan")
-                    )
+                    incumbent_genome = quantize_vec(incumbent_x, lo, hi)
+                    hold = float("nan")
+                    holdout_courses = []
+                    if g % 5 == 0 or g == n_gens:
+                        hold = server.eval_batch("HOLDOUT", [incumbent_genome], stage_name, g)[0]
+                        holdout_courses = server.last_courses[0]
                     ms = int((time.perf_counter() - t0) * 1000.0)
                     global_gen += 1
                     pop_mean = float(np.mean(scores))
                     pop_best = float(np.max(scores))
                     lab.population(stage_name, g, scores, anchor_penalty=regs)
                     lab.metrics(stage_name, g, champion=incumbent_score, holdout=hold)
+                    lab.course_progress(global_gen, incumbent_genome, incumbent_courses + holdout_courses)
                     writer.writerow(
                         [global_gen, stage_name, g, f"{pop_mean:.4f}", f"{pop_best:.4f}", f"{incumbent_score:.4f}", f"{hold:.4f}", ms]
                     )
@@ -865,6 +879,7 @@ def main() -> None:
 
             final_genome = quantize_vec(x_cur, lo, hi)
             final_all = server.eval_batch("ALL", [final_genome])[0]
+            final_courses = server.last_courses[0]
             final_intact = server.eval_batch("INTACT", [final_genome])[0]
             final_damaged = server.eval_batch("DAMAGED", [final_genome])[0]
             final_holdout = server.eval_batch("HOLDOUT", [final_genome])[0]
@@ -872,6 +887,7 @@ def main() -> None:
             ron_bytes = server.save_ron(args.out_ron, final_genome)
             lab.artifact(args.out_ron, "Итоговые веса", kind="checkpoint")
             lab.metrics("arena", 3, final_score=final_all, final_holdout=final_holdout)
+            lab.course_progress(global_gen + 1, final_genome, final_courses + server.last_courses[0], is_final=True)
             print(f"\nSaved validated {ron_bytes}-byte RON weights to {args.out_ron}", flush=True)
 
             summary = {

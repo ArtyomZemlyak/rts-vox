@@ -1,5 +1,5 @@
 use super::comparison::{self, Metric as CompareMetric, Observation};
-use super::data::{Activity, Entry, Generation, Group, Run, Stage};
+use super::data::{Activity, CourseSeries, Entry, Generation, Group, Run, Stage};
 use super::spatial::{self, Control as Motion};
 use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training};
 use crate::panel;
@@ -96,7 +96,7 @@ fn button(
     let label = label.into();
     let disclosure = matches!(action, Action::Settings(_) | Action::History(_) | Action::Details(_));
     let choice = matches!(action, Action::Trainer(_) | Action::Full(_) | Action::UseLoopLab(_)
-        | Action::RunFilter(_) | Action::Tab(_));
+        | Action::RunFilter(_) | Action::Tab(_) | Action::Course(_));
     let playback = matches!(action, Action::BattleLive | Action::BattleWatch(_)
         | Action::BattleSample(_) | Action::CampaignReplay(_));
     let destructive = matches!(action, Action::Stop | Action::ConfirmStop(true));
@@ -943,6 +943,7 @@ pub(super) struct DetailsPane {
     overview: Option<Entity>,
     tabs: Option<Entity>,
     tab: Tab,
+    courses_tab: bool,
     run: std::path::PathBuf,
     campaign: Option<String>,
     content: Entity,
@@ -966,8 +967,10 @@ impl DetailsPane {
             self.campaign = campaign.map(str::to_owned);
             commands.entity(self.content).insert(ScrollPosition::default());
         }
-        if changed_tab {
+        let courses_tab = show_courses_tab(t);
+        if changed_tab || self.courses_tab != courses_tab {
             self.tab = t.tab;
+            self.courses_tab = courses_tab;
             if let Some(tabs) = self.tabs {
                 commands.entity(tabs).despawn_related::<Children>()
                     .with_children(|p| workspace_tabs(p, t));
@@ -1026,7 +1029,8 @@ pub(super) fn draw_details(
             .id();
         let campaign = if kind == DetailsKind::Campaign { t.campaign_id.clone() } else { None };
         pane = Some(DetailsPane {
-            kind, overview, tabs, tab: t.tab, run: t.selected.path.clone(), campaign, content,
+            kind, overview, tabs, tab: t.tab, courses_tab: show_courses_tab(t),
+            run: t.selected.path.clone(), campaign, content,
         });
     });
     pane
@@ -1992,10 +1996,17 @@ fn workspace_overview(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     }
 }
 
+fn show_courses_tab(t: &Training) -> bool {
+    t.trainer_for(&t.selected) == Some("walking") || !t.selected.courses.is_empty()
+}
+
 fn workspace_tabs(p: &mut ChildSpawnerCommands, t: &Training) {
     let attempts_open = matches!(t.tab, Tab::Attempts | Tab::Population | Tab::Matches | Tab::Comparison);
     p.spawn(row()).with_children(|p| {
         button(p, t, "Графики", Action::Tab(Tab::Curves), t.tab == Tab::Curves, true);
+        if show_courses_tab(t) {
+            button(p, t, "Трассы", Action::Tab(Tab::Courses), t.tab == Tab::Courses, true);
+        }
         button(p, t, "Попытки", Action::Tab(Tab::Attempts), attempts_open, true);
         button(p, t, "Файлы", Action::Tab(Tab::Reports), t.tab == Tab::Reports, true);
     });
@@ -2016,12 +2027,136 @@ fn workspace_tabs(p: &mut ChildSpawnerCommands, t: &Training) {
 fn workspace_tab_content(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     match t.tab {
         Tab::Curves => curves(p, t, short),
+        Tab::Courses => course_progress(p, t),
         Tab::Population => table(p, t, false, short),
         Tab::Matches => table(p, t, true, short),
         Tab::Comparison => compare(p, t, short),
         Tab::Attempts => attempts(p, t),
         Tab::Reports => reports(p, t, short),
     }
+}
+
+fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
+    let courses = &t.selected.courses;
+    let Some((&course_id, course)) = t.course.and_then(|id| courses.get_key_value(&id))
+        .or_else(|| courses.first_key_value())
+    else {
+        let message = if t.selected.status.is_some() {
+            "В журнале этого прогона нет баллов по трассам."
+        } else {
+            "Первые баллы по трассам появятся после замера стартовой модели."
+        };
+        text(p, t, message, 14., theme::MUTED);
+        return;
+    };
+    for (holdout, title) in [(false, "Тренировочные трассы"), (true, "Незнакомые трассы")] {
+        if courses.values().any(|course| course.holdout == holdout) {
+            heading(p, t, title);
+            p.spawn(row()).with_children(|p| {
+                for (&id, course) in courses.iter().filter(|(_, course)| course.holdout == holdout) {
+                    let label = course.label.trim_start_matches("Проверка · ");
+                    button(p, t, label, Action::Course(id), id == course_id, true);
+                }
+            });
+        }
+    }
+    let (&step, point) = t.course_point.and_then(|step| course.points.get_key_value(&step))
+        .or_else(|| course.points.last_key_value())
+        .expect("course has a point");
+    let start = course.points.get(&0);
+    let span = courses.values().filter_map(|course| course.points.last_key_value())
+        .map(|(&step, point)| if point.is_final { step.saturating_sub(1) } else { step })
+        .max().unwrap_or_default();
+    p.spawn((box_node(8., 10.), BackgroundColor(SURFACE), BorderColor::all(theme::FRAME)))
+        .with_children(|p| {
+            text(p, t, course.label.trim_start_matches("Проверка · "), 17., theme::TEXT);
+            let caption = if point.is_final {
+                "Итог".to_owned()
+            } else if step == 0 {
+                "Старт эволюции".to_owned()
+            } else {
+                format!("Поколение {step}")
+            };
+            p.spawn(row()).with_children(|p| {
+                text(p, t, format!("{caption} · {:.3} балла", point.score), 15., theme::CYAN);
+                if step != 0 {
+                    if let Some(start) = start {
+                        text(p, t, format!("{:+.3} от старта", point.score - start.score), 13., theme::TEXT);
+                    }
+                }
+            });
+            course_plot(p, t, course, span, step);
+            let previous = course.points.range(..step).next_back().map(|(&step, _)| step);
+            let next = course.points.range((std::ops::Bound::Excluded(step), std::ops::Bound::Unbounded))
+                .next().map(|(&step, _)| step);
+            p.spawn(row()).with_children(|p| {
+                button(p, t, "← Назад", Action::CoursePoint(previous), false, previous.is_some());
+                button(p, t, "Дальше →", Action::CoursePoint(next), false, next.is_some());
+                button(p, t, "К последнему", Action::CoursePoint(None), t.course_point.is_none(), t.course_point.is_some());
+                spacer(p);
+                if let Some(index) = t.course_replay(course_id, &point.weights) {
+                    button(p, t, "Смотреть в 3D", Action::BattleSample(index), false, true);
+                } else {
+                    text(p, t, "Для этого замера нет записи 3D", 13., theme::MUTED);
+                }
+            });
+            let explanation = if course.holdout {
+                "Эти трассы проверяют перенос на новые препятствия. Точки есть только в поколениях с замером."
+            } else {
+                "Баллы модели, которую выбрало обучение. Выше — лучше."
+            };
+            text(p, t, explanation, 13., theme::MUTED);
+        });
+}
+
+fn course_plot(p: &mut ChildSpawnerCommands, t: &Training, course: &CourseSeries, span: u32, selected: u32) {
+    let (lo, hi) = course.points.values().map(|point| point.score)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), score| (lo.min(score), hi.max(score)));
+    let padding = (0.12 * (hi - lo)).max(1.);
+    let position = |step, score: f64| {
+        let x = 4. + 78. * step as f32 / span.max(1) as f32;
+        let y = 8. + 80. * ((hi + padding - score) / (hi - lo + 2. * padding)) as f32;
+        Vec2::new(if step > span { 96. } else { x }, y)
+    };
+    p.spawn(row()).with_children(|p| {
+        p.spawn(Node { height: px(112), width: px(50), justify_content: JustifyContent::SpaceBetween, ..column(0.) })
+            .with_children(|p| {
+                text(p, t, format!("{:.1}", hi + padding), 12., theme::MUTED);
+                text(p, t, format!("{:.1}", lo - padding), 12., theme::MUTED);
+            });
+        p.spawn((Node { flex_grow: 1., height: px(112), ..default() }, BackgroundColor(BACKGROUND)))
+            .with_children(|p| {
+                for y in [8., 48., 88.] {
+                    mark(p, 0., y, percent(100.), px(1.), GRID);
+                }
+                let mut previous: Option<(u32, Vec2)> = None;
+                for (&step, point) in &course.points {
+                    let pos = position(step, point.score);
+                    if let Some((before, from)) = previous {
+                        if !point.is_final && step == before + 1 {
+                            segment(p, from, pos, theme::CYAN);
+                        }
+                    }
+                    let ink = if point.is_final { GREEN } else { theme::CYAN };
+                    if step == selected {
+                        mark(p, pos.x, 0., px(1.), percent(100.), theme::AMBER);
+                    }
+                    mark(p, pos.x, pos.y, px(5.), px(5.), ink);
+                    previous = Some((step, pos));
+                }
+            });
+    });
+    p.spawn(row()).with_children(|p| {
+        text(p, t, "Старт", 12., theme::MUTED);
+        spacer(p);
+        if span > 0 {
+            text(p, t, format!("Поколения 1–{span}"), 12., theme::MUTED);
+            spacer(p);
+        }
+        if course.points.values().any(|point| point.is_final) {
+            text(p, t, "Итог", 12., GREEN);
+        }
+    });
 }
 
 fn attempts(p: &mut ChildSpawnerCommands, t: &Training) {

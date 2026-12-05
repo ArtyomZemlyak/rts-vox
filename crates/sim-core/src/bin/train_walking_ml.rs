@@ -2074,7 +2074,12 @@ const WATCH_SURFACES: [EngineSurface; 3] = [
     EngineSurface::RockyBoulders, EngineSurface::SCanyonCauseway, EngineSurface::CrossSideSlope,
 ];
 
-fn serve_loop(scenarios: &[Scenario], watch_every: Option<&str>, mut courses: Option<ScoredCourses>) {
+fn serve_loop(
+    scenarios: &[Scenario],
+    watch_every: Option<&str>,
+    mut courses: Option<ScoredCourses>,
+    course_metrics: bool,
+) {
     let mut attempts = Attempts::open(watch_every).unwrap_or_else(|e| {
         eprintln!("walking attempt setup: {e}");
         None
@@ -2143,7 +2148,7 @@ fn serve_loop(scenarios: &[Scenario], watch_every: Option<&str>, mut courses: Op
                 .map(|c| Arc::new(decode_genome(&all_vals[c * dim..(c + 1) * dim])))
                 .collect();
             if let Some(courses) = &mut courses {
-                let scores = courses.evaluate(mode, &tunings, attempts.as_mut(), live, &mut stdout);
+                let scores = courses.evaluate(mode, &tunings, attempts.as_mut(), live, course_metrics, &mut stdout);
                 writeln!(stdout, "{}", scores.join(" ")).unwrap();
                 stdout.flush().unwrap();
                 continue;
@@ -2332,7 +2337,12 @@ fn main() {
         dump_oracle(&build_all_scenarios(), oracle_path);
     } else if args.iter().any(|a| a == "--serve") {
         let scenarios = if engine_courses { Vec::new() } else { build_all_scenarios() };
-        serve_loop(&scenarios, arg_val("--watch-every"), engine_courses.then(ScoredCourses::new));
+        serve_loop(
+            &scenarios,
+            arg_val("--watch-every"),
+            engine_courses.then(ScoredCourses::new),
+            args.iter().any(|arg| arg == "--engine-course-metrics"),
+        );
     } else if let Some(ron_path) = arg_val("--benchmark") {
         let csv_path = arg_val("--csv").unwrap_or("out/walking-ml-20261121/benchmark-comparison.csv");
         if engine_courses {
@@ -2358,8 +2368,10 @@ mod tests {
         let candidates = [Arc::new(Tuning::disabled_zero())];
         let mut courses = ScoredCourses::new();
         let mut out = Vec::new();
-        let plain = courses.evaluate("DAMAGED", &candidates, None, false, &mut out);
-        let watched = courses.evaluate("DAMAGED", &candidates, Some(&mut attempts), true, &mut out);
+        let plain = courses.evaluate("DAMAGED", &candidates, None, false, true, &mut out);
+        let plain_rows = std::str::from_utf8(&out).unwrap().to_owned();
+        out.clear();
+        let watched = courses.evaluate("DAMAGED", &candidates, Some(&mut attempts), true, true, &mut out);
         assert_eq!(watched, plain);
         let bytes = fs::read(directory.0.join("attempt-00000001.rtsr")).unwrap();
         verify_tape_bytes(&bytes).unwrap();
@@ -2367,6 +2379,9 @@ mod tests {
         let resumed = BlastRange::restore(tape.config, &tape.snapshot).unwrap();
         assert!(resumed.units[0].motion.legs_lost[0]);
         let log = String::from_utf8(out).unwrap();
+        assert!(log.contains("COURSE_TAPE\t3\n"));
+        assert_eq!(log.lines().filter(|line| line.starts_with("COURSE\t")).collect::<Vec<_>>(),
+            plain_rows.lines().collect::<Vec<_>>());
         assert!(log.contains(&format!("\t{}\t{}\n", tape.end, tape.end_hash)));
         assert!(log.contains("WATCH_SAMPLE\t1\t0\tХолмы"));
     }

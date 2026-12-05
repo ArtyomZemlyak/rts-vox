@@ -1978,6 +1978,7 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
             | "ml-training-population"
             | "ml-training-matches"
             | "ml-training-reports"
+            | "ml-training-courses"
             | "ml-training-compare"
             | "ml-training-spatial"
             | "ml-training-settings"

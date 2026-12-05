@@ -146,19 +146,20 @@ impl Attempts {
             }, evaluate)
         };
         let (recordings, scores) = self.stream(live_ordinal, out, scenario, run);
-        self.finish_batch(population, out, scenario, start, recordings, &scores, record);
+        self.finish_batch(population, out, scenario, start, recordings, scores.iter().map(String::as_str), record);
         scores
     }
 
-    pub(super) fn record_scored_batch(
+    pub(super) fn record_scored_batch<T: Send>(
         &mut self,
         population: usize,
         out: &mut impl Write,
         scenario: &str,
         live: bool,
-        evaluate: impl Fn(usize, Option<f64>) -> String + Sync,
+        evaluate: impl Fn(usize, Option<f64>) -> T + Sync,
+        fitness: impl Fn(&T) -> &str,
         record: impl Fn(usize, Option<LiveAttempt>) -> io::Result<(f64, Vec<u8>)> + Sync,
-    ) -> Vec<String> {
+    ) -> Vec<T> {
         let start = self.ordinal;
         let samples = self.batch(population).collect::<std::collections::BTreeMap<_, _>>();
         let first = samples.first_key_value().filter(|_| live).map(|(&index, &ordinal)| (index, ordinal));
@@ -189,7 +190,7 @@ impl Attempts {
         };
         let rows = self.stream(first.map(|(_, ordinal)| ordinal), out, scenario, run);
         let (scores, recordings): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-        self.finish_batch(population, out, scenario, start, recordings.into_iter().flatten().collect(), &scores, record);
+        self.finish_batch(population, out, scenario, start, recordings.into_iter().flatten().collect(), scores.iter().map(fitness), record);
         scores
     }
 
@@ -220,14 +221,14 @@ impl Attempts {
         }
     }
 
-    fn finish_batch(
+    fn finish_batch<'a>(
         &self,
         population: usize,
         out: &mut impl Write,
         scenario: &str,
         start: u64,
         mut recordings: Vec<Recording>,
-        scores: &[String],
+        scores: impl Iterator<Item = &'a str>,
         record: impl Fn(usize, Option<LiveAttempt>) -> io::Result<(f64, Vec<u8>)>,
     ) {
         let leader = if self.leaders && population > 1 {
@@ -267,10 +268,10 @@ impl Attempts {
     }
 }
 
-fn first_best(scores: &[String]) -> Option<usize> {
+fn first_best<'a>(scores: impl Iterator<Item = &'a str>) -> Option<usize> {
     // Both clients rank the transmitted, rounded fitness and keep the first tie.
     let mut best = None;
-    for (index, row) in scores.iter().enumerate() {
+    for (index, row) in scores.enumerate() {
         let Ok(fitness) = row.split(':').next().unwrap_or_default().parse::<f64>() else {
             continue;
         };

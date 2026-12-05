@@ -73,8 +73,18 @@ def artifact(path, label, stage="", step=0, kind="report"):
         emit("artifact", path=rel.as_posix(), label=label, stage=stage, step=step, kind=kind)
 
 
+def weights_id(weights):
+    return "sha256:" + hashlib.sha256(weights.encode("ascii")).hexdigest()
+
+
+def course_progress(step, genome, courses, *, is_final=False):
+    if courses and run_directory() is not None:
+        emit("course_progress", step=step, is_final=is_final,
+             weights=weights_id(" ".join(str(value) for value in genome)), courses=courses)
+
+
 def attempt(path, label, stage, generation, kind, *, ordinal=None, candidate=None,
-            score=None, outcome=None, leader=False, weights=None, split=None):
+            score=None, outcome=None, leader=False, weights=None, split=None, course=None):
     directory = run_directory()
     if directory is None:
         return
@@ -86,11 +96,11 @@ def attempt(path, label, stage, generation, kind, *, ordinal=None, candidate=Non
         # A retained replay can be pruned while the native worker is still evaluating.
         return
     if weights is not None:
-        weights = "sha256:" + hashlib.sha256(weights.encode("ascii")).hexdigest()
+        weights = weights_id(weights)
     time_now = round(time.time(), 3)
     append(directory, (
         dict(type="attempt", time=time_now, tape=tape, label=label, stage=stage, generation=generation,
              kind=kind, ordinal=ordinal, candidate=candidate, score=score, outcome=outcome,
-             leader=leader, sha256=checksum, weights=weights, split=split),
+             leader=leader, sha256=checksum, weights=weights, split=split, course=course),
         dict(type="artifact", time=time_now, path=tape, label=label, stage=stage, step=generation, kind=kind),
     ))

@@ -10,9 +10,38 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from train_walking_v5 import checkpoint_staging, read_eval_reply, watch_environment
+import ml_lab_events as lab
 
 
 class WalkingWorkerProtocolTests(unittest.TestCase):
+    def test_course_rows_and_saved_attempt_agree_on_course_and_weights(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            (run / "attempt-00000001.rtsr").touch()
+            worker = io.StringIO(
+                "COURSE_TAPE\t7\n"
+                "WATCH_SAMPLE\t1\t1\tЗавалы\t22.250\n"
+                "COURSE\t6\t1\tХолмы\t0.000000\t10.000000\n"
+                "COURSE\t7\t1\tЗавалы\t-0.500000\t22.250000\n"
+                "-0.250000 16.125000\n"
+            )
+            points = [[], []]
+            with patch.dict(os.environ, {"RTS_ML_RUN": str(run)}), redirect_stdout(io.StringIO()):
+                self.assertEqual(read_eval_reply(
+                    worker, run, "pycma_damaged", 4, ["1 1", "2 2"],
+                    scored=True, split="HOLDOUT", course_scores=points,
+                ), "-0.250000 16.125000")
+                lab.course_progress(9, [2, 2], points[1], is_final=True)
+            attempt, _, progress = [
+                json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual([row["score"] for row in points[0]], [0.0, -0.5])
+            self.assertEqual(progress["step"], 9)
+            self.assertTrue(progress["is_final"])
+            self.assertEqual(progress["weights"], attempt["weights"])
+            self.assertEqual(progress["courses"][1],
+                             {"id": attempt["course"], "holdout": True, "label": "Завалы", "score": attempt["score"]})
+
     def test_checkpoint_replaces_only_after_worker_acknowledgment(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "run with spaces" / "checkpoint.ron"

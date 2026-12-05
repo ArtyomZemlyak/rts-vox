@@ -258,6 +258,12 @@ pub(super) enum Event {
         split: String,
         values: Values,
     },
+    CourseProgress {
+        step: u32,
+        is_final: bool,
+        weights: String,
+        courses: Vec<CourseScore>,
+    },
     Artifact {
         path: PathBuf,
         label: String,
@@ -337,6 +343,27 @@ pub(super) struct AttemptMetadata {
     pub leader: bool,
     pub sha256: String,
     pub weights: Option<String>,
+    pub course: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct CourseScore {
+    id: usize,
+    label: String,
+    holdout: bool,
+    score: f64,
+}
+
+pub(super) struct CourseSeries {
+    pub label: String,
+    pub holdout: bool,
+    pub points: BTreeMap<u32, CoursePoint>,
+}
+
+pub(super) struct CoursePoint {
+    pub score: f64,
+    pub weights: String,
+    pub is_final: bool,
 }
 
 #[derive(Default)]
@@ -387,6 +414,7 @@ pub(super) struct Run {
     pub active_stage: String,
     pub generations: BTreeMap<(String, u32), Generation>,
     pub evaluations: Vec<(String, u32, String, String, Values)>,
+    pub courses: BTreeMap<usize, CourseSeries>,
     pub artifacts: Vec<(PathBuf, String, String, u32, String)>,
     pub attempts: BTreeMap<PathBuf, AttemptMetadata>,
     pub live_attempts: BTreeMap<usize, LiveAttempt>,
@@ -552,6 +580,20 @@ impl Run {
                 split,
                 values,
             } => self.evaluations.push((stage, step, id, split, values)),
+            Event::CourseProgress { step, is_final, weights, courses } => {
+                for course in courses {
+                    let series = self.courses.entry(course.id).or_insert_with(|| CourseSeries {
+                        label: course.label,
+                        holdout: course.holdout,
+                        points: BTreeMap::new(),
+                    });
+                    series.points.insert(step, CoursePoint {
+                        score: course.score,
+                        weights: weights.clone(),
+                        is_final,
+                    });
+                }
+            }
             Event::Artifact {
                 path,
                 label,
