@@ -341,6 +341,7 @@ impl Matter {
         }
         fragments.truncate(write);
         self.debris.refresh_molten_slots_from(first);
+        self.debris.bump_render_seq();
     }
 }
 

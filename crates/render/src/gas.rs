@@ -225,6 +225,8 @@ pub struct GasInput {
     pub distant_uploads: distant::Uploads,
     pub distant_edits: std::collections::BTreeSet<[u32; 2]>,
     pub terrain_dirty: Vec<std::ops::Range<usize>>,
+    /// Chronological `(revision, end_index_in_terrain_dirty)` watermarks for prefix retirement.
+    terrain_revisions: Vec<(u64, usize)>,
     /// Mask invalidation consumes each dirty span once, independently of the
     /// GPU upload acknowledgement that controls `terrain_dirty` retention.
     mask_dirty_cursor: usize,
@@ -271,6 +273,7 @@ impl Default for GasInput {
             distant_uploads: default(),
             distant_edits: default(),
             terrain_dirty: vec![],
+            terrain_revisions: vec![],
             mask_dirty_cursor: 0,
             compacted_dirty_cursor: 0,
             window: TerrainWindow::default(),
@@ -294,20 +297,29 @@ impl ExtractResource for GasInput {
             .load(Ordering::Relaxed)
             .then(std::time::Instant::now);
         let uploaded = source.uploaded.load(Ordering::Acquire);
+        let distant_ack = source.distant_uploads.acknowledged.load(Ordering::Acquire);
         let phase = scope.as_ref().map(|_| std::time::Instant::now());
-        let dirty_ranges = if uploaded == source.terrain_revision {
+        let dirty_start = source.effective_dirty_start(uploaded);
+        let dirty_ranges = if uploaded >= source.terrain_revision {
             0
         } else if uploaded == 0 {
             1
         } else {
-            source.terrain_dirty.len() as u64
+            (source.terrain_dirty.len() - dirty_start) as u64
         };
-        let mut spans = if uploaded == source.terrain_revision {
+        let word_len = source.terrain_words.len();
+        let mut spans = if uploaded >= source.terrain_revision {
             Vec::new()
         } else if uploaded == 0 {
-            std::iter::once(0..source.terrain_words.len()).collect()
+            std::iter::once(0..word_len).collect()
         } else {
-            source.terrain_dirty.clone()
+            source.terrain_dirty[dirty_start..]
+                .iter()
+                .filter_map(|r| {
+                    let end = r.end.min(word_len);
+                    (r.start < end).then_some(r.start..end)
+                })
+                .collect()
         };
         let used = merge_ranges(&mut spans);
         spans.truncate(used);
@@ -334,9 +346,10 @@ impl ExtractResource for GasInput {
             patches: merged,
             patch_words,
             terrain_revision: source.terrain_revision,
-            distant_uploads: source.distant_uploads.clone(),
+            distant_uploads: source.distant_uploads.unacknowledged_since(distant_ack),
             distant_edits: default(),
             terrain_dirty: Vec::new(),
+            terrain_revisions: Vec::new(),
             mask_dirty_cursor: 0,
             compacted_dirty_cursor: 0,
             window: source.window,
@@ -390,30 +403,167 @@ impl GasInput {
             ..default()
         }
     }
+    #[inline]
+    fn revisions_synced(&self) -> bool {
+        self.terrain_revisions
+            .last()
+            .is_some_and(|&(rev, end)| rev == self.terrain_revision && end == self.terrain_dirty.len())
+    }
+
+    #[inline]
+    fn effective_dirty_start(&self, uploaded: u64) -> usize {
+        if uploaded >= self.terrain_revision {
+            return self.terrain_dirty.len();
+        }
+        if uploaded == 0 || !self.revisions_synced() {
+            return 0;
+        }
+        let cut = self
+            .terrain_revisions
+            .partition_point(|&(rev, _)| rev <= uploaded);
+        if cut == 0 {
+            0
+        } else {
+            self.terrain_revisions[cut - 1].1.min(self.terrain_dirty.len())
+        }
+    }
+
+    pub fn publish_terrain(&mut self, spans: impl IntoIterator<Item = std::ops::Range<usize>>) {
+        if !self.terrain_revisions.is_empty() && !self.revisions_synced() {
+            self.terrain_revisions.clear();
+        }
+        self.terrain_dirty.extend(spans);
+        self.terrain_revision += 1;
+        self.terrain_revisions
+            .push((self.terrain_revision, self.terrain_dirty.len()));
+    }
+
+    pub fn replace_terrain_dirty(&mut self, span: std::ops::Range<usize>) {
+        self.terrain_dirty.clear();
+        self.terrain_dirty.push(span);
+        self.mask_dirty_cursor = 0;
+        self.compacted_dirty_cursor = 0;
+        self.terrain_revision += 1;
+        self.terrain_revisions.clear();
+        self.terrain_revisions.push((self.terrain_revision, 1));
+    }
+
     /// Preserve patches until the renderer acknowledges them, including frames
     /// that only pan a paused camera and never execute a simulation tick.
     pub fn begin_frame(&mut self) {
-        if self.uploaded.load(Ordering::Acquire) == self.terrain_revision {
+        self.mask_dirty_cursor = self.mask_dirty_cursor.min(self.terrain_dirty.len());
+        self.compacted_dirty_cursor = self.compacted_dirty_cursor.min(self.mask_dirty_cursor);
+        let uploaded = self.uploaded.load(Ordering::Acquire);
+        if uploaded >= self.terrain_revision {
+            if self.mask_dirty_cursor < self.terrain_dirty.len() {
+                self.atmosphere
+                    .notify_dirty_gpu(self.window, &self.terrain_dirty[self.mask_dirty_cursor..]);
+            }
             self.terrain_dirty.clear();
+            self.terrain_revisions.clear();
             self.mask_dirty_cursor = 0;
             self.compacted_dirty_cursor = 0;
-        } else if self.mask_dirty_cursor >= 1024
+            return;
+        }
+        if uploaded > 0 && self.revisions_synced() {
+            let cut = self
+                .terrain_revisions
+                .partition_point(|&(rev, _)| rev <= uploaded);
+            if cut > 0 {
+                let ack_end = self.terrain_revisions[cut - 1]
+                    .1
+                    .min(self.terrain_dirty.len());
+                if ack_end > 0 {
+                    if self.mask_dirty_cursor < ack_end {
+                        self.atmosphere.notify_dirty_gpu(
+                            self.window,
+                            &self.terrain_dirty[self.mask_dirty_cursor..ack_end],
+                        );
+                    }
+                    self.terrain_dirty.drain(..ack_end);
+                    self.mask_dirty_cursor = self.mask_dirty_cursor.saturating_sub(ack_end);
+                    self.compacted_dirty_cursor =
+                        self.compacted_dirty_cursor.saturating_sub(ack_end);
+                    for (_, end) in &mut self.terrain_revisions[cut..] {
+                        *end -= ack_end;
+                    }
+                }
+                self.terrain_revisions.drain(..cut);
+            }
+        }
+        const COMPACT_THRESHOLD: usize = 1_024;
+        if self.mask_dirty_cursor >= COMPACT_THRESHOLD
             && self.mask_dirty_cursor > self.compacted_dirty_cursor
         {
-            // A lagging upload must retain the union of edits, not every repeat
-            // of every edit since the last exact revision acknowledgement.
-            // Only compact mask-consumed entries: the pending tail must still
-            // reach advance_gpu exactly once, even during multi-tick frames.
+            // A lagging upload must retain the union of edits without growing with
+            // repeats, while preserving recent per-revision retirement boundaries
+            // under steady 1-4 frame pipelined lag and never splitting publications.
             let start = self
                 .timings
                 .enabled
                 .load(Ordering::Relaxed)
                 .then(std::time::Instant::now);
-            let consumed = self.mask_dirty_cursor;
-            let used = merge_ranges(&mut self.terrain_dirty[..consumed]);
-            self.terrain_dirty.drain(used..consumed);
-            self.mask_dirty_cursor = used;
-            self.compacted_dirty_cursor = used;
+            if self.revisions_synced() && !self.terrain_revisions.is_empty() {
+                let pub_cut = self
+                    .terrain_revisions
+                    .partition_point(|&(_, end)| end <= self.mask_dirty_cursor);
+                let older_cut = pub_cut.saturating_sub(4);
+                let mut recent_idx = 0usize;
+                if older_cut > 0 {
+                    let older_rev = self.terrain_revisions[older_cut - 1].0;
+                    let older_end = self.terrain_revisions[older_cut - 1].1;
+                    let used = merge_ranges(&mut self.terrain_dirty[..older_end]);
+                    let removed = older_end - used;
+                    if removed > 0 || older_cut > 16 {
+                        if removed > 0 {
+                            self.terrain_dirty.drain(used..older_end);
+                            self.mask_dirty_cursor -= removed;
+                            for (_, end) in &mut self.terrain_revisions[older_cut..] {
+                                *end -= removed;
+                            }
+                        }
+                        self.terrain_revisions.drain(..older_cut);
+                        self.terrain_revisions.insert(0, (older_rev, used));
+                        recent_idx = 1;
+                    } else {
+                        recent_idx = older_cut;
+                    }
+                }
+                let recent_end = self
+                    .terrain_revisions
+                    .partition_point(|&(_, end)| end <= self.mask_dirty_cursor);
+                let mut i = recent_idx;
+                while i < recent_end {
+                    let slice_start = if i == 0 {
+                        0
+                    } else {
+                        self.terrain_revisions[i - 1].1
+                    };
+                    let slice_end = self.terrain_revisions[i].1;
+                    let slice_len = slice_end - slice_start;
+                    if slice_len >= 512 {
+                        let used = merge_ranges(&mut self.terrain_dirty[slice_start..slice_end]);
+                        let removed = slice_len - used;
+                        if removed > 0 {
+                            self.terrain_dirty
+                                .drain((slice_start + used)..slice_end);
+                            self.mask_dirty_cursor -= removed;
+                            for (_, end) in &mut self.terrain_revisions[i..] {
+                                *end -= removed;
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+                self.compacted_dirty_cursor = self.mask_dirty_cursor;
+            } else {
+                let consumed = self.mask_dirty_cursor;
+                let used = merge_ranges(&mut self.terrain_dirty[..consumed]);
+                self.terrain_dirty.drain(used..consumed);
+                self.mask_dirty_cursor = used;
+                self.compacted_dirty_cursor = used;
+                self.terrain_revisions.clear();
+            }
             if let Some(start) = start {
                 let ns = start.elapsed().as_nanos() as u64;
                 self.timings.compact_calls.fetch_add(1, Ordering::Relaxed);
@@ -450,6 +600,7 @@ impl GasInput {
         regions::surface_source(&self.terrain_words, self.window, point, outward, edge)
     }
     pub fn advance(&mut self, step: u32) {
+        self.mask_dirty_cursor = self.mask_dirty_cursor.min(self.terrain_dirty.len());
         let new_dirty = &self.terrain_dirty[self.mask_dirty_cursor..];
         self.atmosphere
             .advance_gpu(step, &self.terrain_words, self.window, new_dirty);
@@ -754,6 +905,376 @@ mod window_tests {
             }
         }
     }
+
+    #[test]
+    fn watermark_journal_retires_acknowledged_revisions_when_render_lags_behind_main_world() {
+        let mut source = GasInput {
+            terrain_words: Arc::new(vec![0; 4096]),
+            ..default()
+        };
+        source.replace_terrain_dirty(0..4096);
+        source.advance(0);
+        source.uploaded.store(1, Ordering::Release);
+        source.begin_frame();
+        assert!(source.terrain_dirty.is_empty());
+
+        let mut gpu_terrain = vec![0u32; 4096];
+        let mut expected_distant = vec![0u32; 512];
+        let mut gpu_distant = vec![0u32; 512];
+        // Simulate pipelined rendering where `uploaded` / `acknowledged` continuously
+        // lags `terrain_revision` by 1-2 revisions without ever catching up to exact equality.
+        for step in 1..=120u64 {
+            source.begin_frame();
+            source.distant_uploads.retire();
+            let at = ((step as usize * 29) % 4080).min(4090);
+            for w in at..at + 4 {
+                Arc::make_mut(&mut source.terrain_words)[w] = step as u32;
+            }
+            source.publish_terrain(std::iter::once(at..at + 4));
+            source.advance(step as u32);
+
+            // Exercise both partially overlapping (offset + 2, len 6) and identical (offset, len 4)
+            // distant range overwrites against a separate GPU mirror starting from zeros.
+            let d_off = ((step as usize * 7) % 116) * 4;
+            let partial = [
+                step as u32 * 10,
+                step as u32 * 10 + 1,
+                step as u32 * 10 + 2,
+                step as u32 * 10 + 3,
+                step as u32 * 10 + 4,
+                step as u32 * 10 + 5,
+            ];
+            expected_distant[d_off + 2..d_off + 8].copy_from_slice(&partial);
+            source.distant_uploads.push(d_off + 2, &partial);
+            let exact_first = [0xaaaa_0000 | step as u32; 4];
+            let exact_replacement = [step as u32, step as u32 + 1, step as u32 + 2, step as u32 + 3];
+            expected_distant[d_off..d_off + 4].copy_from_slice(&exact_first);
+            source.distant_uploads.push(d_off, &exact_first);
+            expected_distant[d_off..d_off + 4].copy_from_slice(&exact_replacement);
+            source.distant_uploads.push(d_off, &exact_replacement);
+
+            if step >= 2 {
+                let extracted = GasInput::extract_resource(&source);
+                assert!(
+                    extracted.patch_words.len() <= 16,
+                    "expected delta-only extraction under 1-2 frame lag, got {} words",
+                    extracted.patch_words.len()
+                );
+                assert!(
+                    extracted.distant_uploads.patches.len() <= 6,
+                    "expected delta-only distant extraction, got {} patches",
+                    extracted.distant_uploads.patches.len()
+                );
+                for (start, words) in extracted.patches() {
+                    gpu_terrain[start..start + words.len()].copy_from_slice(words);
+                }
+                for (start, words) in &extracted.distant_uploads.patches {
+                    gpu_distant[*start..*start + words.len()].copy_from_slice(words);
+                }
+                if step % 2 == 0 {
+                    source
+                        .uploaded
+                        .store(source.terrain_revision, Ordering::Release);
+                    source
+                        .distant_uploads
+                        .acknowledged
+                        .store(source.distant_uploads.revision, Ordering::Release);
+                }
+            } else {
+                let extracted = GasInput::extract_resource(&source);
+                for (start, words) in extracted.patches() {
+                    gpu_terrain[start..start + words.len()].copy_from_slice(words);
+                }
+                for (start, words) in &extracted.distant_uploads.patches {
+                    gpu_distant[*start..*start + words.len()].copy_from_slice(words);
+                }
+            }
+        }
+        // Final catch-up frame applies any last unacknowledged delta and matches authoritative state.
+        let final_ext = GasInput::extract_resource(&source);
+        for (start, words) in final_ext.patches() {
+            gpu_terrain[start..start + words.len()].copy_from_slice(words);
+        }
+        for (start, words) in &final_ext.distant_uploads.patches {
+            gpu_distant[*start..*start + words.len()].copy_from_slice(words);
+        }
+        assert_eq!(&gpu_terrain, source.terrain_words.as_ref());
+        assert_eq!(gpu_distant, expected_distant);
+
+        // Empty publications under steady 1-revision lag must still prune acknowledged watermarks.
+        source
+            .uploaded
+            .store(source.terrain_revision, Ordering::Release);
+        source.begin_frame();
+        for _ in 0..200 {
+            let prev_rev = source.terrain_revision;
+            source.publish_terrain(std::iter::empty());
+            source.advance(0);
+            if prev_rev > 0 {
+                source.uploaded.store(prev_rev, Ordering::Release);
+            }
+            source.begin_frame();
+        }
+        assert!(
+            source.terrain_revisions.len() <= 2,
+            "empty publications accumulated {} watermarks",
+            source.terrain_revisions.len()
+        );
+
+        // Full GPU acknowledgement before `advance()` must notify live gas masks immediately
+        // and retire the acknowledged journal cleanly without leaking paused spans.
+        source.window = TerrainWindow {
+            origin: [0, 0, 0],
+            dims: [64, 64, 64],
+        };
+        source.atmosphere.emit_at(
+            GasParams {
+                origin: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                source: Vec4::new(8.0, 8.0, 8.0, 1.0),
+                control: Vec4::new(0.0, 0.0, 10.0, 0.0),
+                ..default()
+            },
+            0,
+        );
+        source.advance(0);
+        let mask_rev_before = source.atmosphere.regions[0].as_ref().unwrap().mask_revision;
+        source.publish_terrain(std::iter::once(0..64));
+        source
+            .uploaded
+            .store(source.terrain_revision, Ordering::Release);
+        source.begin_frame();
+        assert!(source.terrain_dirty.is_empty());
+        assert!(source.terrain_revisions.is_empty());
+        assert!(
+            source.atmosphere.regions[0].as_ref().unwrap().mask_revision > mask_rev_before,
+            "full GPU acknowledgement before advance() dropped gas mask invalidation"
+        );
+
+        // Emergency compaction (> 65,536 spans) under steady 2-revision lag must preserve recent
+        // retirement points instead of promoting the whole prefix to the newest revision.
+        for step in 0..72usize {
+            let base = (step % 3) * 2048;
+            source.publish_terrain((0..1024).map(|i| {
+                let s = (base + i * 2) % 4094;
+                s..s + 1
+            }));
+            source.advance(step as u32);
+            if source.terrain_revision > 2 {
+                source
+                    .uploaded
+                    .store(source.terrain_revision - 2, Ordering::Release);
+            }
+            source.begin_frame();
+        }
+        let post_compact = GasInput::extract_resource(&source);
+        assert!(
+            post_compact.patches.len() <= 2048,
+            "compaction promoted acknowledged terrain into extraction: {} spans",
+            post_compact.patches.len()
+        );
+    }
+
+    #[test]
+    fn coarse_32_bricks_match_exact_voxel_dda_for_unaligned_8_step_window_origins() {
+        let dims = [64u32, 64, 64];
+        for ox in [0i32, 8, 16, 24] {
+            for oy in [0i32, 8] {
+                for oz in [0i32, 8, 16, 24] {
+                    let w = TerrainWindow {
+                        origin: [ox, oy, oz],
+                        dims,
+                    };
+                    let mut terrain = vec![0u32; w.words()];
+                    let mut put = |q: [i32; 3], mat: u32| {
+                        let i = w.index(q).unwrap();
+                        let shift = (i % 8) * 4;
+                        terrain[i / 8] = (terrain[i / 8] & !(15 << shift)) | ((mat & 15) << shift);
+                    };
+                    // Ground floor + seam cliffs at both edges of the wrapped window + mid-window tower.
+                    for z in w.span(2) {
+                        for x in w.span(0) {
+                            put([x, oy, z], 1);
+                            put([x, oy + 1, z], 7);
+                        }
+                    }
+                    for y in oy..oy + 44 {
+                        put([ox + 2, y, oz + 3], 3);
+                        put([ox + 61, y, oz + 59], 2);
+                    }
+                    for y in oy..oy + 29 {
+                        put([ox + 33, y, oz + 27], 6);
+                    }
+                    // Simulate exact `terrain_bricks.wgsl` `build` + `reduce`.
+                    let fine = dims.map(|v| (v / 8) as usize);
+                    let coarse = dims.map(|v| (v / 32) as usize);
+                    let fine_len = fine[0] * fine[1] * fine[2];
+                    let coarse_len = coarse[0] * coarse[1] * coarse[2];
+                    let mut bricks = vec![0u32; fine_len + coarse_len];
+                    for bz in 0..fine[2] {
+                        for by in 0..fine[1] {
+                            for bx in 0..fine[0] {
+                                let mut c = 0u32;
+                                for lane in 0..64usize {
+                                    let y = by * 8 + lane % 8;
+                                    let z = bz * 8 + lane / 8;
+                                    if terrain[bx + fine[0] * (y + dims[1] as usize * z)] != 0 {
+                                        c = c.max((lane % 8 + 1) as u32);
+                                    }
+                                }
+                                bricks[bx + fine[0] * (by + fine[1] * bz)] = c;
+                            }
+                        }
+                    }
+                    for cz in 0..coarse[2] {
+                        for cy in 0..coarse[1] {
+                            for cx in 0..coarse[0] {
+                                let mut c = 0u32;
+                                for lz in 0..4usize {
+                                    for ly in 0..4usize {
+                                        for lx in 0..4usize {
+                                            let h = bricks[(cx * 4 + lx)
+                                                + fine[0]
+                                                    * ((cy * 4 + ly) + fine[1] * (cz * 4 + lz))];
+                                            if h > 0 {
+                                                c = c.max((ly * 8) as u32 + h);
+                                            }
+                                        }
+                                    }
+                                }
+                                bricks[fine_len + cx + coarse[0] * (cy + coarse[1] * cz)] = c;
+                            }
+                        }
+                    }
+                    let wrap = [0, 1, 2].map(|a| w.origin[a] as u32 % dims[a]);
+                    let wrap_voxel = |q: [u32; 3]| -> [u32; 3] {
+                        [0, 1, 2].map(|a| {
+                            let rel = q[a] - w.origin[a] as u32 + wrap[a];
+                            if rel >= dims[a] { rel - dims[a] } else { rel }
+                        })
+                    };
+                    let packed_mat = |q: [i32; 3]| -> (u32, u32) {
+                        if !w.holds(q) {
+                            return (0, 0);
+                        }
+                        let m = wrap_voxel(q.map(|v| v as u32));
+                        let i = (m[0] + dims[0] * (m[1] + dims[1] * m[2])) as usize;
+                        let word = terrain[i / 8];
+                        (word, (word >> ((i % 8) * 4)) & 15)
+                    };
+                    let trace = |ro: Vec3, rd: Vec3, use_coarse: bool| -> (u32, Vec3) {
+                        let lo_v = Vec3::new(ox as f32, oy as f32, oz as f32);
+                        let hi_v = lo_v + Vec3::new(dims[0] as f32, dims[1] as f32, dims[2] as f32);
+                        let inv = Vec3::new(
+                            1.0 / if rd.x == 0.0 { 1e-30 } else { rd.x },
+                            1.0 / if rd.y == 0.0 { 1e-30 } else { rd.y },
+                            1.0 / if rd.z == 0.0 { 1e-30 } else { rd.z },
+                        );
+                        let aa = (lo_v - ro) * inv;
+                        let bb = (hi_v - ro) * inv;
+                        let a = aa.min(bb);
+                        let b = aa.max(bb);
+                        let mut t = a.x.max(a.y.max(a.z)).max(0.0);
+                        let end = b.x.min(b.y.min(b.z)).min(200.0);
+                        for _ in 0..1050 {
+                            if t >= end {
+                                break;
+                            }
+                            let pos = ro + rd * (t + 0.001);
+                            let q = [
+                                pos.x.floor() as i32,
+                                pos.y.floor() as i32,
+                                pos.z.floor() as i32,
+                            ];
+                            let (ceiling, edge) = if !w.holds(q) {
+                                (q[1] + 1, 8)
+                            } else {
+                                let wrapped = wrap_voxel(q.map(|v| v as u32));
+                                let coarse_hit = if use_coarse {
+                                    let b32 = wrapped.map(|v| (v / 32) as usize);
+                                    let h = ((q[1] as f32 / 32.0).floor() as i32) * 32
+                                        + bricks[fine_len
+                                            + b32[0]
+                                            + coarse[0] * (b32[1] + coarse[1] * b32[2])]
+                                            as i32;
+                                    (q[1] >= h).then_some((h, 32))
+                                } else {
+                                    None
+                                };
+                                coarse_hit.unwrap_or_else(|| {
+                                    if !use_coarse {
+                                        (q[1] + 1, 1)
+                                    } else {
+                                        let b8 = wrapped.map(|v| (v / 8) as usize);
+                                        let h = ((q[1] as f32 / 8.0).floor() as i32) * 8
+                                            + bricks[b8[0] + fine[0] * (b8[1] + fine[1] * b8[2])]
+                                                as i32;
+                                        (h, 8)
+                                    }
+                                })
+                            };
+                            let (word, m) = if q[1] < ceiling {
+                                packed_mat(q)
+                            } else {
+                                (0, 0)
+                            };
+                            if m > 0 {
+                                return (m, Vec3::new(q[0] as f32, q[1] as f32, q[2] as f32));
+                            }
+                            let mut low = Vec3::new(q[0] as f32, q[1] as f32, q[2] as f32);
+                            let mut high = low + Vec3::ONE;
+                            if q[1] >= ceiling {
+                                let e = edge as f32;
+                                low = (low / e).floor() * e;
+                                high = low + Vec3::splat(e);
+                                low.y = ceiling as f32;
+                            } else if use_coarse && word == 0 {
+                                low.x = (low.x / 8.0).floor() * 8.0;
+                                high.x = low.x + 8.0;
+                            }
+                            let face = Vec3::new(
+                                if rd.x > 0.0 { high.x } else { low.x },
+                                if rd.y > 0.0 { high.y } else { low.y },
+                                if rd.z > 0.0 { high.z } else { low.z },
+                            );
+                            let dist = Vec3::new(
+                                if rd.x == 0.0 { 1e30 } else { (face.x - pos.x) * inv.x },
+                                if rd.y == 0.0 { 1e30 } else { (face.y - pos.y) * inv.y },
+                                if rd.z == 0.0 { 1e30 } else { (face.z - pos.z) * inv.z },
+                            );
+                            let d = dist.x.min(dist.y.min(dist.z)).max(0.002);
+                            t += d + 0.002;
+                        }
+                        (0, Vec3::ZERO)
+                    };
+                    for &(ro, rd) in &[
+                        (
+                            Vec3::new((ox + 58) as f32, (oy + 56) as f32, (oz + 58) as f32),
+                            Vec3::new(-0.62, -0.58, -0.53).normalize(),
+                        ),
+                        (
+                            Vec3::new((ox + 6) as f32, (oy + 52) as f32, (oz + 6) as f32),
+                            Vec3::new(0.55, -0.64, 0.54).normalize(),
+                        ),
+                        (
+                            Vec3::new((ox + 20) as f32, (oy + 40) as f32, (oz + 30) as f32),
+                            Vec3::new(-0.92, -0.25, -0.30).normalize(),
+                        ),
+                        (
+                            Vec3::new((ox + 10) as f32, (oy + 10) as f32, (oz + 10) as f32),
+                            Vec3::new(0.45, 0.75, 0.48).normalize(),
+                        ),
+                    ] {
+                        assert_eq!(
+                            trace(ro, rd, true),
+                            trace(ro, rd, false),
+                            "origin={:?} ro={ro:?} rd={rd:?}",
+                            w.origin
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 #[derive(Resource)]
 struct Shaders {
@@ -921,6 +1442,9 @@ struct Pipeline {
     bounds_pool: Buffer,
     regions: [Option<GpuRegion>; REGIONS],
     terrain: Buffer,
+    patch_spans_buf: Option<(Buffer, usize)>,
+    patch_values_buf: Option<(Buffer, usize)>,
+    cached_upload_group: Option<([BufferId; 3], BindGroup)>,
     metric: Buffer,
     metric_bytes: usize,
     metric_revision: u64,
@@ -1233,6 +1757,9 @@ fn init(
         display: display::DisplayPipeline::new(&cache, shaders.display.clone()),
         bounds: bounds::BoundsPipeline::new(&cache, shaders.bounds.clone()),
         terrain,
+        patch_spans_buf: None,
+        patch_values_buf: None,
+        cached_upload_group: None,
         metric,
         metric_bytes: (8192 + 16) * 4 * 4,
         metric_revision: u64::MAX,
@@ -1330,9 +1857,11 @@ fn prepare(
             input.patches.len() > 128
                 && count > 0
                 && count * 4 <= device.limits().max_storage_buffer_binding_size as usize
-                && descriptors * 12 <= device.limits().max_storage_buffer_binding_size as usize
+                && (1 + descriptors * 3) * 4
+                    <= device.limits().max_storage_buffer_binding_size as usize
         }) {
-            let mut spans = Vec::with_capacity(descriptors * 3);
+            let mut spans = Vec::with_capacity(1 + descriptors * 3);
+            spans.push(descriptors as u32);
             let mut offset = 0u32;
             for (start, words) in input.patches() {
                 for chunk in (0..words.len()).step_by(WORDS_PER_UPLOAD_SPAN) {
@@ -1345,36 +1874,66 @@ fn prepare(
                 offset += words.len() as u32;
             }
             debug_assert_eq!(offset as usize, count);
-            debug_assert_eq!(spans.len() / 3, descriptors);
+            debug_assert_eq!((spans.len() - 1) / 3, descriptors);
             let descriptor_bytes = le_bytes(&spans);
             let value_bytes = le_bytes(&input.patch_words);
-            let spans = device.create_buffer(&BufferDescriptor {
-                label: Some("terrain patch spans"),
-                size: descriptor_bytes.len() as u64,
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let values = device.create_buffer(&BufferDescriptor {
-                label: Some("terrain patch values"),
-                size: value_bytes.len() as u64,
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            queue.write_buffer(&spans, 0, descriptor_bytes.as_ref());
-            queue.write_buffer(&values, 0, value_bytes.as_ref());
+            if pipeline
+                .patch_spans_buf
+                .as_ref()
+                .is_none_or(|(_, cap)| *cap < spans.len())
+            {
+                let next_cap = spans.len().next_power_of_two().max(4096);
+                let buf = device.create_buffer(&BufferDescriptor {
+                    label: Some("terrain patch spans"),
+                    size: (next_cap * 4) as u64,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                pipeline.patch_spans_buf = Some((buf, next_cap));
+            }
+            if pipeline
+                .patch_values_buf
+                .as_ref()
+                .is_none_or(|(_, cap)| *cap < input.patch_words.len())
+            {
+                let next_cap = input.patch_words.len().next_power_of_two().max(4096);
+                let buf = device.create_buffer(&BufferDescriptor {
+                    label: Some("terrain patch values"),
+                    size: (next_cap * 4) as u64,
+                    usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                pipeline.patch_values_buf = Some((buf, next_cap));
+            }
+            let spans_buf = &pipeline.patch_spans_buf.as_ref().expect("spans buf").0;
+            let values_buf = &pipeline.patch_values_buf.as_ref().expect("values buf").0;
+            queue.write_buffer(spans_buf, 0, descriptor_bytes.as_ref());
+            queue.write_buffer(values_buf, 0, value_bytes.as_ref());
             if let Some(work) = &mut work {
                 work.terrain_writes += 2;
                 work.terrain_bytes += (descriptor_bytes.len() + value_bytes.len()) as u64;
             }
-            let group = device.create_bind_group(
-                "terrain sparse upload",
-                &cache.get_bind_group_layout(&pipeline.upload_layout),
-                &BindGroupEntries::sequential((
-                    spans.as_entire_binding(),
-                    values.as_entire_binding(),
-                    pipeline.terrain.as_entire_binding(),
-                )),
-            );
+            let upload_ids = [spans_buf.id(), values_buf.id(), pipeline.terrain.id()];
+            if pipeline
+                .cached_upload_group
+                .as_ref()
+                .is_none_or(|(ids, _)| *ids != upload_ids)
+            {
+                let bg = device.create_bind_group(
+                    "terrain sparse upload",
+                    &cache.get_bind_group_layout(&pipeline.upload_layout),
+                    &BindGroupEntries::sequential((
+                        spans_buf.as_entire_binding(),
+                        values_buf.as_entire_binding(),
+                        pipeline.terrain.as_entire_binding(),
+                    )),
+                );
+                pipeline.cached_upload_group = Some((upload_ids, bg));
+            }
+            let (_, group) = pipeline
+                .cached_upload_group
+                .as_ref()
+                .expect("cached terrain upload group");
             let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("terrain sparse upload"),
             });
@@ -1384,7 +1943,7 @@ fn prepare(
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(compute);
-                pass.set_bind_group(0, &group, &[]);
+                pass.set_bind_group(0, group, &[]);
                 let groups = (descriptors as u32).div_ceil(4);
                 pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
             }

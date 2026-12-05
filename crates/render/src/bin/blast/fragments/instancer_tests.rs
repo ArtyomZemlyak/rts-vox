@@ -725,3 +725,86 @@ fn linear_cursor_lookahead_and_relock_prevent_hashmap_probe_storm_after_retireme
         inst.last_hashmap_probes
     );
 }
+
+#[test]
+fn paused_frames_run_single_cleanup_pass_then_cache_until_scene_or_render_seq_changes() {
+    let mut app = gpu_app();
+    app.insert_resource(Workshop::new(None, false))
+        .init_resource::<fire::Effects>()
+        .init_resource::<GasInput>()
+        .init_resource::<Time<Real>>()
+        .add_systems(Update, animate_energy.before(draw));
+    app.world()
+        .resource::<GasInput>()
+        .ready
+        .store(true, std::sync::atomic::Ordering::Release);
+
+    let mut f = lifecycle_tests::piece(901);
+    f.resting = false;
+    f.position = V3::new(Fx::from_int(10), Fx::from_int(20), Fx::from_int(10));
+    f.velocity = V3::new(Fx::from_int(4), Fx::ZERO, Fx::ZERO);
+    {
+        let mut scene = app.world_mut().resource_mut::<Scene>();
+        scene.paused = false;
+        scene.sim.tick = 1;
+        scene.acc = 0.0125;
+        scene.sim.matter.debris.fragments = vec![f];
+    }
+    app.update();
+    let active_slot = app.world().resource::<FragmentGpuInput>().cpu_mirror()[0].active_idx();
+    assert_ne!(active_slot, u32::MAX);
+
+    // Same-tick metric/look refresh while unpaused preserves active motion interpolation.
+    {
+        let mut inst = instancer::Instancer::default();
+        app.world_mut()
+            .resource_scope(|world, mut gpu: Mut<FragmentGpuInput>| {
+                let mut s = world.resource_mut::<Scene>();
+                s.sim.tick = 1;
+                inst.sync(&s, 0, 0.5, &mut gpu);
+                s.sim.tick = 2;
+                s.sim.matter.debris.fragments[0].position.x = Fx::from_int(12);
+                inst.sync(&s, 0, 0.5, &mut gpu);
+                assert_eq!(gpu.active_motion().len(), 1);
+                inst.sync(&s, 3, 0.5, &mut gpu);
+                assert_eq!(
+                    gpu.active_motion().len(),
+                    1,
+                    "same-tick metric refresh dropped active motion interpolation"
+                );
+            });
+    }
+
+    // Transition `running -> paused`: first paused frame MUST clear `active_idx` and `active_motion`.
+    app.world_mut().resource_mut::<Scene>().paused = true;
+    app.update();
+    let rev_after_pause_cleanup = {
+        let gpu = app.world().resource::<FragmentGpuInput>();
+        assert_eq!(gpu.cpu_mirror()[0].active_idx(), u32::MAX);
+        assert!(gpu.active_motion().is_empty());
+        gpu.revision()
+    };
+
+    // Subsequent idle paused frames (with `animate_energy` running every frame!) hit the O(1) cache!
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world().resource::<FragmentGpuInput>().revision(),
+        rev_after_pause_cleanup,
+        "idle paused frames with live animate_energy rescanned/reuploaded fragments"
+    );
+
+    // Mutating fragments while paused via `ResMut<Scene>` invalidates the cache immediately.
+    app.world_mut()
+        .resource_mut::<Scene>()
+        .sim
+        .matter
+        .debris
+        .fragments[0]
+        .position
+        .x = Fx::from_int(25);
+    app.update();
+    let gpu = app.world().resource::<FragmentGpuInput>();
+    assert_eq!(gpu.cpu_mirror()[0].pos_scale[0], 25.0);
+    assert!(gpu.revision() > rev_after_pause_cleanup);
+}

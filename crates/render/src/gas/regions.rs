@@ -149,6 +149,17 @@ impl Atmosphere {
     ) {
         self.advance_impl(clock, words, window, dirty, true);
     }
+    pub(super) fn notify_dirty_gpu(&mut self, window: TerrainWindow, dirty: &[Range<usize>]) {
+        if dirty.is_empty() {
+            return;
+        }
+        for r in self.regions.iter_mut().flatten() {
+            if window != r.mask_window || touches_mask(r, window, dirty) {
+                r.mask_window = window;
+                r.mask_revision += 1;
+            }
+        }
+    }
     fn advance_impl(
         &mut self,
         clock: u32,

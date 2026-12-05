@@ -40,7 +40,7 @@ pub struct Instancer {
     last_mode: u8,
     last_look_id: Option<u8>,
     seen_counter: u32,
-    last_synced: Option<(u32, u64, u8, u8, usize)>,
+    last_synced: Option<(u32, u64, u8, u8, bool, u64, usize)>,
     #[cfg(test)]
     pub(super) last_hashmap_probes: usize,
 }
@@ -141,6 +141,7 @@ impl Instancer {
 
     /// Synchronize `chunk.is_none()` fragments into `FragmentGpuInput` and return the
     /// indices of `chunk.is_some()` detached unit sections.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sync<'a>(
         &'a mut self,
         scene: &Scene,
@@ -148,10 +149,29 @@ impl Instancer {
         alpha: f32,
         gpu: &mut FragmentGpuInput,
     ) -> &'a [usize] {
+        self.sync_with_change(scene, false, mode, alpha, gpu)
+    }
+
+    pub fn sync_with_change<'a>(
+        &'a mut self,
+        scene: &Scene,
+        paused_scene_changed: bool,
+        mode: u8,
+        alpha: f32,
+        gpu: &mut FragmentGpuInput,
+    ) -> &'a [usize] {
         let fragments = &scene.sim.matter.debris.fragments;
         let look_id = render::look::active() as u8;
-        let sync_key = (scene.sim.tick, scene.generation, mode, look_id, fragments.len());
-        if !scene.paused && self.last_synced == Some(sync_key) {
+        let sync_key = (
+            scene.sim.tick,
+            scene.generation,
+            mode,
+            look_id,
+            scene.paused,
+            scene.sim.matter.debris.render_seq(),
+            fragments.len(),
+        );
+        if !paused_scene_changed && self.last_synced == Some(sync_key) {
             gpu.set_frame_params(alpha, mode);
             return &self.chunk_indices;
         }
@@ -200,11 +220,22 @@ impl Instancer {
         self.seen_counter = self.seen_counter.wrapping_add(1).max(1);
         let cur_mark = self.seen_counter;
 
+        let same_tick_refresh = !generation_changed
+            && !scene.paused
+            && self.last_synced.is_some_and(|prev| {
+                prev.0 == sync_key.0 && prev.5 == sync_key.5 && prev.6 == sync_key.6
+            });
+        let prev_active_motion = if same_tick_refresh {
+            std::mem::take(&mut self.active_motion)
+        } else {
+            self.active_motion.clear();
+            Vec::new()
+        };
+
         self.chunk_indices.clear();
         self.next_live_slots.clear();
         self.next_live_slots.reserve(fragments.len());
         self.new_birth_indices.clear();
-        self.active_motion.clear();
         #[cfg(test)]
         {
             self.last_hashmap_probes = 0;
@@ -335,6 +366,14 @@ impl Instancer {
                         rot_prev: align_quat_hemisphere(meta.rot, curr_rot),
                     });
                     (a_idx, false)
+                } else if same_tick_refresh
+                    && !moved
+                    && (meta.active_idx as usize) < prev_active_motion.len()
+                {
+                    let a_idx = self.active_motion.len() as u32;
+                    self.active_motion
+                        .push(prev_active_motion[meta.active_idx as usize]);
+                    (a_idx, false)
                 } else {
                     (u32::MAX, false)
                 }
@@ -350,6 +389,15 @@ impl Instancer {
                     delta_pos: [dx, dy, dz, 0.0],
                     rot_prev: align_quat_hemisphere(meta.rot, curr_rot),
                 });
+                (a_idx, true)
+            } else if same_tick_refresh
+                && !moved
+                && meta.landing
+                && (meta.active_idx as usize) < prev_active_motion.len()
+            {
+                let a_idx = self.active_motion.len() as u32;
+                self.active_motion
+                    .push(prev_active_motion[meta.active_idx as usize]);
                 (a_idx, true)
             } else {
                 // Exact-join snap (`geom_changed`), already-resting edit, or post-landing sleep.
@@ -494,7 +542,7 @@ impl Instancer {
         gpu.set_active_motion_slice(&self.active_motion);
         gpu.set_frame_params(alpha, mode);
 
-        self.last_synced = (!scene.paused).then_some(sync_key);
+        self.last_synced = Some(sync_key);
         &self.chunk_indices
     }
 }

@@ -638,6 +638,7 @@ impl BlastRange {
                         };
                         fragment.keep_on_map([self.size[0], self.size[2]]);
                         self.matter.debris.fragments.push(fragment);
+                        self.matter.debris.bump_render_seq();
                     }
                 }
                 continue;

@@ -1633,8 +1633,7 @@ pub(super) fn finish_occupancy(
         // Changed addresses are already ordered, including duplicates.
         append_dirty_word(&mut spans, i / 8);
     });
-    gas.terrain_dirty.extend(spans);
-    gas.terrain_revision += 1;
+    gas.publish_terrain(spans);
     v.scratch = std::mem::replace(&mut v.occupied, next);
 }
 

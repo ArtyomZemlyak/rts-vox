@@ -612,7 +612,7 @@ impl Laboratory {
         }
     }
 
-    fn poll_training_battle(&mut self, scene: &mut Scene, edit: &mut Workshop) -> bool {
+    fn poll_training_battle(&mut self, scene: &mut ResMut<Scene>, edit: &mut Workshop) -> bool {
         if let Some(request) = self.training_battle.take() {
             let path = request.weights.clone();
             self.training_battle_load = Some(TrainingBattleLoad {
@@ -633,7 +633,7 @@ impl Laboratory {
             return false;
         };
         let request = self.training_battle_load.take().unwrap().request;
-        match result.and_then(|model| open_training_battle(self, scene, edit, request, model)) {
+        match result.and_then(|model| open_training_battle(self, &mut *scene, edit, request, model)) {
             Ok(()) => true,
             Err(error) => {
                 self.notice = error;

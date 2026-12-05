@@ -1092,10 +1092,15 @@ struct FragmentGpuPipeline {
     indirect_init_buf: Buffer,
     visible_meshlets_buf: Buffer,
     slice_capacity: u32,
+    patch_indices_buf: Buffer,
+    patch_indices_capacity: usize,
+    patch_values_buf: Buffer,
+    patch_values_capacity: usize,
 
     cull_uniforms: DynamicUniformBuffer<FragmentCullUniform>,
     view_uniforms: DynamicUniformBuffer<FragmentViewUniform>,
     shade_uniforms: DynamicUniformBuffer<FragmentShadeParams>,
+    cached_upload_group: Option<([BufferId; 3], BindGroup)>,
     cached_cull_group: Option<([BufferId; 6], BindGroup)>,
     cached_geom_group: Option<([BufferId; 6], BindGroup)>,
     cached_shade_group: std::sync::Mutex<Option<([BufferId; 8], TextureViewId, SamplerId, BindGroup)>>,
@@ -1446,6 +1451,20 @@ fn init_fragment_gpu(
         usage: BufferUsages::STORAGE,
         mapped_at_creation: false,
     });
+    let patch_indices_capacity = 4_096usize;
+    let patch_indices_buf = device.create_buffer(&BufferDescriptor {
+        label: Some("fragment patch indices"),
+        size: (patch_indices_capacity * 4) as u64,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let patch_values_capacity = 4_096usize;
+    let patch_values_buf = device.create_buffer(&BufferDescriptor {
+        label: Some("fragment patch values"),
+        size: (patch_values_capacity * 48) as u64,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
 
     commands.insert_resource(FragmentGpuPipeline {
         upload_layout,
@@ -1472,9 +1491,14 @@ fn init_fragment_gpu(
         indirect_init_buf,
         visible_meshlets_buf,
         slice_capacity,
+        patch_indices_buf,
+        patch_indices_capacity,
+        patch_values_buf,
+        patch_values_capacity,
         cull_uniforms: DynamicUniformBuffer::default(),
         view_uniforms: DynamicUniformBuffer::default(),
         shade_uniforms: DynamicUniformBuffer::default(),
+        cached_upload_group: None,
         cached_cull_group: None,
         cached_geom_group: None,
         cached_shade_group: std::sync::Mutex::new(None),
@@ -1737,6 +1761,7 @@ fn prepare_fragments(
                                 | BufferUsages::COPY_SRC,
                             mapped_at_creation: false,
                         });
+                        pipeline.cached_upload_group = None;
                         resize_visibility_buffers(&mut pipeline, &device, &queue, want_cap);
                     }
                     if !words.is_empty() {
@@ -1772,6 +1797,7 @@ fn prepare_fragments(
                         });
                         let old_buf = std::mem::replace(&mut pipeline.slots_buf, new_buf);
                         pipeline.slots_capacity = want_cap;
+                        pipeline.cached_upload_group = None;
                         resize_visibility_buffers(&mut pipeline, &device, &queue, want_cap);
                         let mut enc = device.create_command_encoder(&CommandEncoderDescriptor {
                             label: Some("fragment slots grow copy"),
@@ -1787,32 +1813,61 @@ fn prepare_fragments(
                     }
 
                     if let Some(scatter) = cache.get_compute_pipeline(pipeline.scatter_pipeline) {
+                        let need_idx_words = indices.len().saturating_add(1).max(2);
+                        if need_idx_words > pipeline.patch_indices_capacity {
+                            let next_cap = need_idx_words.next_power_of_two().max(4_096);
+                            pipeline.patch_indices_buf = device.create_buffer(&BufferDescriptor {
+                                label: Some("fragment patch indices"),
+                                size: (next_cap * 4) as u64,
+                                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            });
+                            pipeline.patch_indices_capacity = next_cap;
+                        }
+                        let need_val_slots = words.len().max(1);
+                        if need_val_slots > pipeline.patch_values_capacity {
+                            let next_cap = need_val_slots.next_power_of_two().max(4_096);
+                            pipeline.patch_values_buf = device.create_buffer(&BufferDescriptor {
+                                label: Some("fragment patch values"),
+                                size: (next_cap * 48) as u64,
+                                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            });
+                            pipeline.patch_values_capacity = next_cap;
+                        }
+                        let count_word = (indices.len() as u32).to_le_bytes();
                         let idx_bytes = le_u32_bytes(indices);
                         let slot_bytes = le_slot_bytes(words);
-                        let idx_buf = device.create_buffer(&BufferDescriptor {
-                            label: Some("fragment patch indices"),
-                            size: idx_bytes.len().max(4) as u64,
-                            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                            mapped_at_creation: false,
-                        });
-                        let val_buf = device.create_buffer(&BufferDescriptor {
-                            label: Some("fragment patch values"),
-                            size: slot_bytes.len().max(48) as u64,
-                            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                            mapped_at_creation: false,
-                        });
-                        queue.write_buffer(&idx_buf, 0, idx_bytes.as_ref());
-                        queue.write_buffer(&val_buf, 0, slot_bytes.as_ref());
+                        queue.write_buffer(&pipeline.patch_indices_buf, 0, &count_word);
+                        if !idx_bytes.is_empty() {
+                            queue.write_buffer(&pipeline.patch_indices_buf, 4, idx_bytes.as_ref());
+                        }
+                        if !slot_bytes.is_empty() {
+                            queue.write_buffer(&pipeline.patch_values_buf, 0, slot_bytes.as_ref());
+                        }
 
-                        let group = device.create_bind_group(
-                            "fragment scatter upload",
-                            &cache.get_bind_group_layout(&pipeline.upload_layout),
-                            &BindGroupEntries::sequential((
-                                idx_buf.as_entire_binding(),
-                                val_buf.as_entire_binding(),
-                                pipeline.slots_buf.as_entire_binding(),
-                            )),
-                        );
+                        let upload_ids = [
+                            pipeline.patch_indices_buf.id(),
+                            pipeline.patch_values_buf.id(),
+                            pipeline.slots_buf.id(),
+                        ];
+                        if pipeline
+                            .cached_upload_group
+                            .as_ref()
+                            .is_none_or(|(ids, _)| *ids != upload_ids)
+                        {
+                            let bg = device.create_bind_group(
+                                "fragment scatter upload",
+                                &cache.get_bind_group_layout(&pipeline.upload_layout),
+                                &BindGroupEntries::sequential((
+                                    pipeline.patch_indices_buf.as_entire_binding(),
+                                    pipeline.patch_values_buf.as_entire_binding(),
+                                    pipeline.slots_buf.as_entire_binding(),
+                                )),
+                            );
+                            pipeline.cached_upload_group = Some((upload_ids, bg));
+                        }
+                        let (_, group) = pipeline.cached_upload_group.as_ref().expect("upload bg");
                         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
                             label: Some("fragment scatter upload"),
                         });
@@ -1822,13 +1877,15 @@ fn prepare_fragments(
                                 timestamp_writes: None,
                             });
                             pass.set_pipeline(scatter);
-                            pass.set_bind_group(0, &group, &[]);
+                            pass.set_bind_group(0, group, &[]);
                             let groups = (indices.len() as u32).div_ceil(64);
-                            pass.dispatch_workgroups(
-                                groups.min(65535),
-                                groups.div_ceil(65535).max(1),
-                                1,
-                            );
+                            if groups > 0 {
+                                pass.dispatch_workgroups(
+                                    groups.min(65535),
+                                    groups.div_ceil(65535).max(1),
+                                    1,
+                                );
+                            }
                         }
                         queue.submit([encoder.finish()]);
                     } else {

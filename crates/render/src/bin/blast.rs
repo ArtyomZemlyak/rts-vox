@@ -1637,13 +1637,13 @@ fn write_window_in_for(
         }
     }
     gas.window = window;
-    gas.terrain_revision += 1;
     // Occupancy restores moving bodies after a shift; only the newly exposed
     // rows are uploaded, not the 157 MB volume.
     if had.is_none() {
-        gas.terrain_dirty = std::iter::once(0..gas.terrain_words.len()).collect();
+        let len = gas.terrain_words.len();
+        gas.replace_terrain_dirty(0..len);
     } else {
-        gas.terrain_dirty.extend(dirty);
+        gas.publish_terrain(dirty);
     }
     let d = window.dims;
     gas.params.terrain = Vec4::new(d[0] as f32, d[1] as f32, d[2] as f32, 0.0);
@@ -1747,7 +1747,7 @@ fn apply_terrain(sim: &BlastRange, gas: &mut GasInput, unit_start: &[usize]) {
         }
     }
     if !changed {
-        gas.terrain_revision += 1;
+        gas.publish_terrain(std::iter::empty());
         return;
     }
     let words = Arc::make_mut(&mut gas.terrain_words);
@@ -1785,8 +1785,7 @@ fn apply_terrain(sim: &BlastRange, gas: &mut GasInput, unit_start: &[usize]) {
         }
         spans.push(i..i + 1);
     }
-    gas.terrain_dirty.extend(spans);
-    gas.terrain_revision += 1;
+    gas.publish_terrain(spans);
 }
 fn mesh(b: &MeshBuf) -> Mesh {
     let mut mesh = Mesh::new(
@@ -2241,11 +2240,15 @@ fn advance(
     if streaming.loading()
         || (scene.out.is_some() && gas.params.distant.z > 0.0 && gas.params.distant.w < 0.5)
     {
-        scene.skip_delta = true;
+        if !scene.skip_delta {
+            scene.skip_delta = true;
+        }
         return;
     }
     if !recording.running() || !profile.running() {
-        scene.skip_delta = false;
+        if scene.skip_delta {
+            scene.skip_delta = false;
+        }
         return;
     }
     let single_step = laboratory
@@ -2809,7 +2812,8 @@ fn weapon_art(
 }
 fn animate_energy(
     effects: Res<fire::Effects>,
-    mut scene: ResMut<Scene>,
+    scene: Res<Scene>,
+    mut smoothed_fps: Local<Option<f32>>,
     visual: Res<moving::Visual>,
     workshop: Res<Workshop>,
     lab: Option<Res<laboratory::Laboratory>>,
@@ -2820,7 +2824,9 @@ fn animate_energy(
     if !gas.ready.load(Ordering::Relaxed) {
         return;
     }
-    scene.fps = 1.0 / ((1.0 / scene.fps) * 0.95 + time.delta_secs().max(0.0001) * 0.05);
+    let prev_fps = smoothed_fps.unwrap_or(scene.fps).max(0.1);
+    let fps = 1.0 / ((1.0 / prev_fps) * 0.95 + time.delta_secs().max(0.0001) * 0.05);
+    *smoothed_fps = Some(fps);
     // Interpolation is presentation only; collision and ablation use the fixed simulation clock.
     let fraction = if scene.realtime {
         (scene.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0)
@@ -2851,7 +2857,7 @@ fn animate_energy(
             } else {
                 speed_str.as_str()
             },
-            scene.fps
+            fps
         );
     }
 }

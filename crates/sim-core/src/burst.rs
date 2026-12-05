@@ -6382,6 +6382,8 @@ pub struct Bursts {
     /// Diagnostic only: confirmed cells pulverised for want of a slot
     /// (ADR-659); not saved or hashed.
     pub dusted: u64,
+    /// Monotonic presentation mutation counter; never saved or hashed.
+    render_seq: u64,
 }
 
 pub const IDENTITY: [V3; 3] = [
@@ -6982,6 +6984,18 @@ impl Bursts {
         }
     }
     #[inline]
+    pub fn render_seq(&self) -> u64 {
+        self.render_seq
+    }
+    #[inline]
+    pub(crate) fn set_render_seq(&mut self, seq: u64) {
+        self.render_seq = seq;
+    }
+    #[inline]
+    pub(crate) fn bump_render_seq(&mut self) {
+        self.render_seq = self.render_seq.wrapping_add(1);
+    }
+    #[inline]
     pub(crate) fn refresh_molten_slots_from(&mut self, start_idx: usize) {
         if self.molten.cells.is_empty() || self.molten.slots.is_empty() {
             return;
@@ -7055,6 +7069,7 @@ impl Bursts {
         f.id = self.next_id;
         self.body_removed += f.count as u64;
         self.fragments.push(f);
+        self.bump_render_seq();
     }
     /// A whole section inherits the parent's motion. That energy was already
     /// present in the vehicle and is not counted as new blast kinetic energy.
@@ -7064,6 +7079,7 @@ impl Bursts {
         f.id = self.next_id;
         self.body_removed += u64::from(f.count);
         self.fragments.push(f);
+        self.bump_render_seq();
     }
     pub fn ready(&self, t: &Blast) -> bool {
         self.jobs.len() < t.max_pending as usize
@@ -7360,6 +7376,9 @@ impl Bursts {
         t: &Blast,
         reserve: u32,
     ) {
+        if !completed.is_empty() {
+            self.bump_render_seq();
+        }
         self.confirm_reserving_inner::<true>(completed, e, t, reserve);
     }
 
@@ -7608,6 +7627,9 @@ impl Bursts {
                 }
             }
         }
+        if made > 0 {
+            self.bump_render_seq();
+        }
         (made, returned)
     }
 
@@ -7694,6 +7716,7 @@ impl Bursts {
         completed: impl FnMut(&'static str),
         task: &(impl Fn(usize, &'static str) + Sync),
     ) {
+        self.bump_render_seq();
         if is_dense_oracle_override() {
             self.step_fragments_kernel::<false, false>(
                 world,
@@ -9796,9 +9819,13 @@ impl Bursts {
                 "a reclaimed piece leaves empty debris"
             );
         }
+        if !taken.is_empty() {
+            self.bump_render_seq();
+        }
     }
     /// Before empty wreck containers are released/reused, remove their geometry.
     pub fn sweep(&mut self, e: &Economy) {
+        let before_len = self.fragments.len() + self.corpses.len();
         self.corpses.retain(|held, _| e.ledger.held(*held) > 0);
         let has_molten = !self.molten.cells.is_empty();
         let cells = &mut self.molten.cells;
@@ -9844,6 +9871,9 @@ impl Bursts {
         }
         if has_molten && self.molten.cells.is_empty() {
             self.molten.reset_cursors_if_empty();
+        }
+        if self.fragments.len() + self.corpses.len() != before_len {
+            self.bump_render_seq();
         }
     }
 

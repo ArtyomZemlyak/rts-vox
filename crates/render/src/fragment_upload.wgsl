@@ -1,4 +1,5 @@
 // Sparse scatter upload of dirty fragment slots into the persistent GPU slot table.
+// `patch_indices[0]` holds the active patch count; slot destinations follow at `1 + idx`.
 // Self-contained WGSL: no imports, no preprocessor directives, clamped array indices.
 
 struct GpuFragmentSlot {
@@ -17,11 +18,14 @@ fn scatter_patches(
     @builtin(num_workgroups) num_wg: vec3<u32>,
     @builtin(local_invocation_index) local_idx: u32,
 ) {
-    let idx = (wg_id.x + wg_id.y * num_wg.x) * 64u + local_idx;
-    if idx >= arrayLength(&patch_indices) || idx >= arrayLength(&patch_slots) {
+    if arrayLength(&patch_indices) == 0u {
         return;
     }
-    let dst = patch_indices[idx];
+    let idx = (wg_id.x + wg_id.y * num_wg.x) * 64u + local_idx;
+    if idx >= patch_indices[0] || idx + 1u >= arrayLength(&patch_indices) || idx >= arrayLength(&patch_slots) {
+        return;
+    }
+    let dst = patch_indices[idx + 1u];
     if dst < arrayLength(&slots) {
         slots[dst] = patch_slots[idx];
     }

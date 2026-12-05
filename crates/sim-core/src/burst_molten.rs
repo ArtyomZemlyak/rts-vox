@@ -155,6 +155,7 @@ impl Bursts {
         if sorted_slots.is_empty() || self.fragments.is_empty() {
             return;
         }
+        self.bump_render_seq();
         if !self.molten.cells.is_empty() && self.molten.slots.len() != self.molten.cells.len() {
             self.rebuild_molten_slots();
         }
@@ -225,6 +226,7 @@ impl Bursts {
 
     #[inline]
     pub(crate) fn register_molten_fragment(&mut self, slot: usize, id: u64, heat: u32) {
+        self.bump_render_seq();
         let was_complete = self.molten.slots.len() == self.molten.cells.len();
         let existed = self.molten.cells.insert(id, heat).is_some();
         if was_complete || existed {
@@ -319,6 +321,7 @@ impl Bursts {
             }
             return;
         }
+        self.bump_render_seq();
         if self.index.initialized && !self.index.debris_phase_open {
             self.index.ensure_synced(&self.fragments, t.pile_cell);
             let _ = self.index.prepare_debris_phase(
@@ -917,6 +920,7 @@ impl Bursts {
         let total = energy.saturating_add(used).min(crate::heat::HEAT_CAP);
         if total < threshold {
             self.molten.cells.insert(id, total);
+            self.bump_render_seq();
             return (used, false);
         }
         let held = f.held;

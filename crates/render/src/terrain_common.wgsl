@@ -29,7 +29,10 @@ fn brick_space(q:vec3<i32>)->vec2<i32> {
        any(lo<vec3(0)) || any((vec3<u32>(lo)&vec3(7u))!=vec3(0u)) {return none;}
     if any(q<lo) || any(q>=lo+vec3<i32>(dims)) {return none;}
     let wrapped=wrap_voxel(vec3<u32>(q),dims);
-    if all((dims&vec3(31u))==vec3(0u)) && all((vec3<u32>(lo)&vec3(31u))==vec3(0u)) {
+    // When dims is a multiple of 32, `(q % dims) % 32 == q % 32` holds for
+    // every 8-aligned window origin `lo >= 0`, keeping 32^3 coarse bricks
+    // valid across 8-voxel camera streaming shifts.
+    if all((dims&vec3(31u))==vec3(0u)) {
         let size=dims/32u;let b=wrapped/32u;let fine=dims/8u;
         let h=i32(floor(f32(q.y)/32.0))*32+i32(bricks[fine.x*fine.y*fine.z+b.x+size.x*(b.y+size.y*b.z)]);
         if q.y>=h {return vec2<i32>(h,32);}

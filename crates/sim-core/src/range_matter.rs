@@ -2249,6 +2249,7 @@ impl Matter {
                 })
                 .collect(),
         );
+        let next_render_seq = self.debris.render_seq().wrapping_add(1);
         self.debris = Bursts::load_material(
             s,
             Some(w),
@@ -2258,6 +2259,7 @@ impl Matter {
             false,
             claim_materials,
         )?;
+        self.debris.set_render_seq(next_render_seq);
         let n = s.usize();
         // An atomic body batch can use up to 64 temporary cell containers for
         // each reserved legacy component, before panels join them further.

@@ -10,7 +10,7 @@ pub(super) struct Bricks {
     indices: Buffer,
     coarse_indices: Buffer,
     config: UniformBuffer<UVec4>,
-    group: Option<BindGroup>,
+    group: Option<([BufferId; 2], BindGroup)>,
     layout: BindGroupLayoutDescriptor,
     build: CachedComputePipelineId,
     reduce: CachedComputePipelineId,
@@ -139,8 +139,7 @@ impl Bricks {
             return;
         }
         if !self.full {
-            let bytes: Vec<u8> = indices.iter().flat_map(|v| v.to_le_bytes()).collect();
-            queue.write_buffer(&self.indices, 0, &bytes);
+            queue.write_buffer(&self.indices, 0, super::le_bytes(&indices).as_ref());
         }
         self.coarse_pending = 0;
         if self.dims.iter().all(|n| n % 32 == 0) {
@@ -150,8 +149,7 @@ impl Bricks {
             } else {
                 let coarse = coarse_dirty(&indices, self.dims);
                 self.coarse_pending = coarse.len() as u32;
-                let bytes: Vec<u8> = coarse.iter().flat_map(|v| v.to_le_bytes()).collect();
-                queue.write_buffer(&self.coarse_indices, 0, &bytes);
+                queue.write_buffer(&self.coarse_indices, 0, super::le_bytes(&coarse).as_ref());
             }
         }
         self.config.set(UVec4::new(
@@ -161,24 +159,29 @@ impl Bricks {
             self.pending | if self.full { 0x80000000 } else { 0 },
         ));
         self.config.write_buffer(device, queue);
-        self.group = Some(device.create_bind_group(
-            "terrain brick build",
-            &cache.get_bind_group_layout(&self.layout),
-            &BindGroupEntries::sequential((
-                self.config.binding().unwrap(),
-                terrain.as_entire_binding(),
-                self.indices.as_entire_binding(),
-                self.buffer.as_entire_binding(),
-                self.coarse_indices.as_entire_binding(),
-            )),
-        ));
+        let cfg_buf_id = self.config.buffer().expect("brick config buffer").id();
+        let group_ids = [cfg_buf_id, terrain.id()];
+        if self.group.as_ref().is_none_or(|(ids, _)| *ids != group_ids) {
+            let bg = device.create_bind_group(
+                "terrain brick build",
+                &cache.get_bind_group_layout(&self.layout),
+                &BindGroupEntries::sequential((
+                    self.config.binding().unwrap(),
+                    terrain.as_entire_binding(),
+                    self.indices.as_entire_binding(),
+                    self.buffer.as_entire_binding(),
+                    self.coarse_indices.as_entire_binding(),
+                )),
+            );
+            self.group = Some((group_ids, bg));
+        }
     }
 
     pub fn encode(&mut self, cache: &PipelineCache, encoder: &mut CommandEncoder) -> bool {
         if self.pending == 0 {
             return true;
         }
-        let (Some(build), Some(reduce), Some(group)) = (
+        let (Some(build), Some(reduce), Some((_, group))) = (
             cache.get_compute_pipeline(self.build),
             cache.get_compute_pipeline(self.reduce),
             &self.group,

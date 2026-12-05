@@ -149,7 +149,8 @@ pub fn draw(
             chunks,
             ..
         } = &mut *cache;
-        let chunk_indices = instancer.sync(&scene, mode, alpha, &mut gpu);
+        let chunk_indices =
+            instancer.sync_with_change(&scene, scene.paused && scene.is_changed(), mode, alpha, &mut gpu);
         slots.align_indices(fragments, chunk_indices);
         for slot in slots.retired.drain(..) {
             if old.contains(slot.entity) {

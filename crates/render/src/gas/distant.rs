@@ -19,18 +19,64 @@ pub fn column_words(height: u32) -> usize {
 pub struct Uploads {
     pub revision: u64,
     pub patches: Vec<(usize, Arc<[u32]>)>,
+    pub revisions: Vec<u64>,
     pub acknowledged: Arc<AtomicU64>,
 }
 impl Uploads {
     pub fn retire(&mut self) {
-        if self.acknowledged.load(Ordering::Acquire) == self.revision {
+        let ack = self.acknowledged.load(Ordering::Acquire);
+        if ack >= self.revision {
             self.patches.clear();
+            self.revisions.clear();
+        } else if self.revisions.len() == self.patches.len() {
+            let cut = self.revisions.partition_point(|&rev| rev <= ack);
+            if cut > 0 {
+                self.patches.drain(..cut);
+                self.revisions.drain(..cut);
+            }
         }
     }
     pub fn push(&mut self, offset: usize, words: &[u32]) {
         self.retire();
-        self.patches.push((offset, Arc::from(words)));
+        if self.revisions.len() != self.patches.len() {
+            self.revisions = vec![self.revision; self.patches.len()];
+        }
+        if let Some(pos) = self
+            .patches
+            .iter()
+            .position(|(off, prev)| *off == offset && prev.len() == words.len())
+        {
+            self.patches.remove(pos);
+            self.revisions.remove(pos);
+        }
         self.revision += 1;
+        self.patches.push((offset, Arc::from(words)));
+        self.revisions.push(self.revision);
+    }
+    pub fn unacknowledged_since(&self, ack: u64) -> Self {
+        if ack >= self.revision {
+            return Self {
+                revision: self.revision,
+                patches: Vec::new(),
+                revisions: Vec::new(),
+                acknowledged: self.acknowledged.clone(),
+            };
+        }
+        let start = if self.revisions.len() == self.patches.len() {
+            self.revisions.partition_point(|&rev| rev <= ack)
+        } else {
+            0
+        };
+        Self {
+            revision: self.revision,
+            patches: self.patches[start..].to_vec(),
+            revisions: if self.revisions.len() == self.patches.len() {
+                self.revisions[start..].to_vec()
+            } else {
+                Vec::new()
+            },
+            acknowledged: self.acknowledged.clone(),
+        }
     }
 }
 
@@ -192,7 +238,9 @@ mod tests {
             .acknowledged
             .store(extracted.revision, Ordering::Release);
         u.retire();
-        assert_eq!(u.patches.len(), 2);
+        assert_eq!(u.patches.len(), 1);
+        assert_eq!(u.patches[0].0, 4);
+        assert_eq!(&*u.patches[0].1, &[8; 4]);
         u.acknowledged.store(u.revision, Ordering::Release);
         u.retire();
         assert!(u.patches.is_empty());

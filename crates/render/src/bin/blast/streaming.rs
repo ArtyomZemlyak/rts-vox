@@ -638,15 +638,20 @@ pub fn camera(
         let job = stream.job.take().unwrap();
         let want = job.window;
         work.measure(2, || {
+            let old_dims = gas.window.dims;
+            let old_len = gas.terrain_words.len();
+            let new_len = job.words.len();
             let old = std::mem::replace(&mut gas.terrain_words, Arc::new(job.words));
             if let Ok(words) = Arc::try_unwrap(old) {
                 stream.spare = words;
             }
             gas.window = want;
             gas.terrain_column_top = job.tops;
-            gas.terrain_dirty.extend(job.dirty);
-            gas.terrain_dirty.extend(job.aliases.ranges());
-            gas.terrain_revision += 1;
+            if want.dims != old_dims || new_len != old_len {
+                gas.replace_terrain_dirty(0..new_len);
+            } else {
+                gas.publish_terrain(job.dirty.into_iter().chain(job.aliases.ranges()));
+            }
             gas.params.terrain = Vec4::new(
                 want.dims[0] as f32,
                 want.dims[1] as f32,
