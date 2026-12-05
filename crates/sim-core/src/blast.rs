@@ -51,6 +51,8 @@ mod obstacles;
 pub mod placement;
 #[path = "range_plate.rs"]
 mod plate;
+#[path = "range_published_frame.rs"]
+pub mod published_frame;
 #[path = "range_read_model.rs"]
 pub mod read_model;
 #[path = "range_upheaval.rs"]
@@ -6583,6 +6585,11 @@ pub struct BlastRange {
     /// in the snapshot or the hash.
     physics_pool: Option<rayon::ThreadPool>,
     physics_workers: usize,
+    /// Client read-replica mode: retains configured worker counts for telemetry
+    /// without instantiating duplicate Rayon thread pools on the render thread.
+    pub(crate) replica_mode: bool,
+    pub(crate) published_explosion_or_section_busy: Option<bool>,
+    pub(crate) published_unloading_bays: Option<Vec<(u16, usize, [i32; 2])>>,
     pub(crate) walking_ml_override: Option<std::sync::Arc<modding::walking_ml::Tuning>>,
     pub shields: Vec<RangeShield>,
     /// Transient renderer notification, like `surface_changed`.
@@ -6697,6 +6704,42 @@ impl BlastRange {
     pub fn worker_counts(&self) -> [usize; 2] {
         [self.physics_workers, self.navigation_workers]
     }
+    #[inline]
+    pub fn is_replica(&self) -> bool {
+        self.replica_mode
+    }
+    /// Marks this `BlastRange` as a client read-replica so worker count changes
+    /// update telemetry metadata without spawning duplicate Rayon pools or retaining
+    /// a duplicate world-scale `CollapseLayer`.
+    pub fn set_replica_mode(&mut self, enabled: bool) {
+        let was_replica = self.replica_mode;
+        self.replica_mode = enabled;
+        if enabled {
+            self.physics_pool = None;
+            self.navigation_pool = None;
+            let tiny = World::new(1, 1, 1, 1, Box::new(RangeTerrain::new(false, None)));
+            self.collapse = CollapseLayer::new(&tiny);
+        } else if was_replica {
+            let mut collapse = CollapseLayer::new(&self.world);
+            collapse.set_max_body_cells(self.collapse_cap);
+            collapse.set_chunk_map(Box::new(|n, f| {
+                if n < 4 {
+                    (0..n).map(f).collect()
+                } else {
+                    (0..n).into_par_iter().map(f).collect()
+                }
+            }));
+            self.collapse = collapse;
+            self.published_explosion_or_section_busy = None;
+            self.published_unloading_bays = None;
+            self.matter.published_felling_pending = None;
+            self.kinetic.published_pending = None;
+            self.battle.published_wave_progress = None;
+            self.world.clear_published_state();
+            let seq = self.matter.debris.render_seq();
+            self.matter.debris.set_published_replica_state(seq, None, &[]);
+        }
+    }
     /// Set a fixed physics-worker count for this scene (1..=8). The tick's
     /// result does not depend on it; only its wall time does.
     pub fn set_physics_workers(&mut self, workers: usize) -> bool {
@@ -6714,6 +6757,11 @@ impl BlastRange {
     pub fn set_navigation_workers(&mut self, workers: usize) -> bool {
         if !(1..=8).contains(&workers) {
             return false;
+        }
+        if self.replica_mode {
+            self.navigation_pool = None;
+            self.navigation_workers = workers;
+            return true;
         }
         let pool = if workers == 1 {
             None
@@ -7095,12 +7143,13 @@ impl BlastRange {
             );
             completed("world");
             let witness = config.unit_ablation_resistance > 0;
-            let mut next = Self::build_in_world_observed(
+            let mut next = Self::build_in_world_observed_for(
                 config,
                 Some(layout),
                 true,
                 witness,
                 world,
+                self.replica_mode,
                 &mut completed,
             );
             next.configure_enemy_ai(ai_tuning)
@@ -7120,12 +7169,13 @@ impl BlastRange {
         completed("world");
         world.max_edits_per_tick = config.edits_per_tick;
         let witness = config.unit_ablation_resistance > 0;
-        let mut next = Self::build_in_world_observed(
+        let mut next = Self::build_in_world_observed_for(
             config,
             Some(layout),
             true,
             witness,
             world,
+            self.replica_mode,
             &mut completed,
         );
         next.configure_enemy_ai(ai_tuning)
@@ -7179,6 +7229,19 @@ impl BlastRange {
         world: World,
         completed: &mut impl FnMut(&'static str),
     ) -> Self {
+        Self::build_in_world_observed_for(
+            config, layout, extended, witness, world, false, completed,
+        )
+    }
+    fn build_in_world_observed_for(
+        config: ExplosionConfig,
+        layout: Option<RangeLayout>,
+        extended: bool,
+        witness: bool,
+        world: World,
+        replica: bool,
+        completed: &mut impl FnMut(&'static str),
+    ) -> Self {
         let navigation = modding::navigation::Navigation::from_ron(include_str!(
             "../../../data/range-navigation.ron"
         ))
@@ -7188,7 +7251,12 @@ impl BlastRange {
         let size = [world.nx, world.ny, world.nz];
         let stock =
             crate::Tuning::from_ron(include_str!("../../../data/sim.ron")).expect("stock tuning");
-        let mut collapse = CollapseLayer::new(&world);
+        let mut collapse = if replica {
+            let tiny = World::new(1, 1, 1, 1, Box::new(RangeTerrain::new(false, None)));
+            CollapseLayer::new(&tiny)
+        } else {
+            CollapseLayer::new(&world)
+        };
         collapse.set_max_body_cells(stock.max_body_cells as usize);
         // Chunks label on the tick's pool; results come back in index
         // order, so the layer's answers do not depend on it (plan 240, G4).
@@ -7349,6 +7417,9 @@ impl BlastRange {
             navigation_workers,
             physics_pool: None,
             physics_workers: DEFAULT_PHYSICS_WORKERS,
+            replica_mode: replica,
+            published_explosion_or_section_busy: None,
+            published_unloading_bays: None,
             walking_ml_override: None,
             shields,
             shield_hits: Vec::new(),
@@ -7496,7 +7567,7 @@ impl BlastRange {
             let site = self
                 .create_construction_site(order.kind, true, order.at)
                 .ok_or("ready construction site is occupied")?;
-            if !self.set_construction_quota(site, order.quota) {
+            if !self.set_construction_quota_inner(site, order.quota) {
                 return Err("ready construction quota is invalid".into());
             }
         }
@@ -7973,6 +8044,10 @@ impl BlastRange {
         s.ok().then_some((allied, enemy, walking))
     }
     fn snapshot_into(&self, out: &mut fx::blob::Blob) {
+        assert!(
+            !self.replica_mode,
+            "client replica cannot be snapshotted as authoritative simulation state"
+        );
         let mut b = std::mem::take(out);
         b.v.clear();
         // The nested layout versions describe geometry; the outer envelope
@@ -9541,16 +9616,18 @@ impl BlastRange {
         !self.battle_mode() && (self.point_gun() || self.gun_armed()) && self.shot_ready()
     }
     fn shot_ready(&self) -> bool {
+        let busy = self.published_explosion_or_section_busy.unwrap_or_else(|| {
+            self.explosion
+                .as_ref()
+                .is_some_and(|e| !e.wave.finished() || !e.pending.is_empty())
+                || self.units.iter().any(|u| u.section.is_some())
+        });
         self.streams.ready(self.tick)
             && self.shell.is_none()
             && self.solid_flight_room(&self.battle.rounds, 1)
             && (self.fire_tick == u32::MAX || self.tick > self.fire_tick)
-            && self
-                .explosion
-                .as_ref()
-                .is_none_or(|e| e.wave.finished() && e.pending.is_empty())
+            && !busy
             && self.world.queued() == 0
-            && self.units.iter().all(|u| u.section.is_none())
     }
     fn refire_inner(&mut self) -> bool {
         if !self.ready() {
@@ -10498,6 +10575,10 @@ impl BlastRange {
         task_detail: impl Fn(usize, &'static str) + Sync + Send,
         physics_detail: impl Fn(usize, &'static str) + Sync + Send,
     ) {
+        assert!(
+            !self.replica_mode,
+            "client replica cannot execute an authoritative simulation step"
+        );
         // Every parallel phase of the tick runs on this scene's fixed pool;
         // the route pool is entered explicitly from inside it.
         let pool = self.physics_pool.take().unwrap_or_else(|| {

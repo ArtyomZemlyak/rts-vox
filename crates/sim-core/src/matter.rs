@@ -136,6 +136,7 @@ pub struct Container {
 ///
 /// Инвариант, ради которого всё это существует:
 /// **начальный запас + учтённые входы == контейнеры + стоки**.
+#[derive(Clone)]
 pub struct Ledger {
     containers: Vec<Container>,
     /// Списано по каждому стоку. Длина — из самого перечня, а не
@@ -166,6 +167,57 @@ impl Ledger {
             free_head: NIL,
             free: Vec::new(),
             free_slots: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn container_len(&self) -> usize {
+        self.containers.len()
+    }
+
+    #[inline]
+    pub(crate) fn sunk_and_initial(&self) -> ([Amount; SINKS.len()], Amount) {
+        (self.sunk, self.initial)
+    }
+
+    pub(crate) fn apply_published_sparse(
+        &mut self,
+        container_len: usize,
+        sunk: [Amount; SINKS.len()],
+        initial: Amount,
+        entries: &[(ContainerId, Container)],
+    ) {
+        if self.free_head != NIL {
+            self.free_slots.fill(false);
+            self.free_head = NIL;
+        }
+        if self.containers.len() < container_len {
+            self.containers.resize(
+                container_len,
+                Container {
+                    kind: Kind::Debris,
+                    held: 0,
+                    cap: 0,
+                    alive: false,
+                },
+            );
+            self.free.resize(container_len, NIL);
+            self.free_slots.resize(container_len, false);
+        } else if self.containers.len() > container_len {
+            self.containers.truncate(container_len);
+            self.free.truncate(container_len);
+            self.free_slots.truncate(container_len);
+        }
+        self.sunk = sunk;
+        self.initial = initial;
+        for &(id, c) in entries {
+            let idx = id as usize;
+            if let Some(slot) = self.containers.get_mut(idx) {
+                *slot = c;
+                if c.alive {
+                    self.free_slots[idx] = false;
+                }
+            }
         }
     }
 

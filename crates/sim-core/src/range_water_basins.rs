@@ -172,7 +172,7 @@ impl Basin {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct CalmBasins {
     revision: Option<u64>,
     basins: Vec<Basin>,

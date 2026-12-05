@@ -138,7 +138,7 @@ pub struct PrintTrace {
     pub impact: [Fx; 3],
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Construction {
     sites: Vec<Site>,
     drones: BTreeMap<u16, Drone>,
@@ -151,6 +151,10 @@ pub struct Construction {
 }
 
 impl Construction {
+    pub(crate) fn push_non_debris_containers(&self, out: &mut Vec<ContainerId>) {
+        out.extend(self.drones.values().filter_map(|d| d.cargo.map(|b| b.container)));
+    }
+
     fn home_point(&self, r: &BlastRange, home: u16, id: u16) -> [i32;3] {
         let pad=if r.economic_rules().queued_crews {
             self.drones.range(..id).filter(|(&other,d)| d.home==home && r.units[usize::from(other)].status.alive).count() as u16
@@ -1640,6 +1644,14 @@ impl BlastRange {
     }
 
     pub fn set_construction_quota(&mut self, site: usize, quota: u8) -> bool {
+        self.execute_command(super::super::battle::commands::Command::SetConstructionQuota {
+            site,
+            quota,
+        })
+        .accepted()
+    }
+
+    pub(crate) fn set_construction_quota_inner(&mut self, site: usize, quota: u8) -> bool {
         self.mining
             .as_mut()
             .and_then(|m| m.construction.as_mut())
@@ -1710,6 +1722,13 @@ impl BlastRange {
     }
 
     pub fn upgrade_crawler_drones(&mut self, id: usize) -> bool {
+        self.execute_command(super::super::battle::commands::Command::UpgradeCrawlerDrones {
+            actor: id,
+        })
+        .accepted()
+    }
+
+    pub(crate) fn upgrade_crawler_drones_inner(&mut self, id: usize) -> bool {
         if !self
             .units
             .get(id)

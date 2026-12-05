@@ -168,6 +168,9 @@ impl CommandRuntime {
     /// commands use the same bounded ingress; reset_world retires that ingress.
     /// Limits are explicit owner configuration, not scenario physics settings.
     pub fn new(world: BlastRange, epoch: u64, limits: Limits) -> Result<Self, &'static str> {
+        if world.is_replica() {
+            return Err("command runtime requires an authoritative world");
+        }
         if world.battle_mode() && !matches!(world.battle.phase, Phase::Setup | Phase::Fighting) {
             return Err("command runtime needs a prepared or started battle");
         }
@@ -339,15 +342,51 @@ impl CommandRuntime {
         inbox.next_id = next_id;
         Ok(receipt)
     }
-    /// Drain external orders before ANY tick work. AI still runs after motion.
-    /// Admission reserves both the per-tick slot and its eventual receipt.
-    pub fn step(&mut self) -> Result<(), &'static str> {
-        if self.world.tick == u32::MAX {
-            return Err("command runtime clock exhausted");
+    /// Update runtime worker counts atomically without exposing `&mut BlastRange`.
+    pub fn configure_workers(
+        &mut self,
+        physics: Option<usize>,
+        navigation: Option<usize>,
+    ) -> bool {
+        if physics.is_some_and(|w| !(1..=8).contains(&w))
+            || navigation.is_some_and(|w| !(1..=8).contains(&w))
+        {
+            return false;
         }
+        if let Some(w) = physics {
+            assert!(self.world.set_physics_workers(w));
+        }
+        if let Some(w) = navigation {
+            assert!(self.world.set_navigation_workers(w));
+        }
+        true
+    }
+    /// Execute one paused/setup command directly between ticks when the inbox is
+    /// empty and no external AI plan is pending, preserving all checkpoint and
+    /// per-tick reservation invariants.
+    pub fn execute_paused_command(&mut self, command: Command) -> Result<Outcome, &'static str> {
+        if self.retained() != 0 || self.world.battle.plan_execution.is_some() {
+            return Err("paused command requires an idle runtime inbox");
+        }
+        Ok(self.world.execute_command(command))
+    }
+    /// Extract the authoritative world for exclusive client handoff, executing
+    /// any remaining scheduled commands in canonical `(assigned_tick, ordinal)`
+    /// order so no accepted command is ever discarded.
+    pub fn into_world_draining_commands(mut self) -> BlastRange {
+        for entry in &mut self.inbox.entries {
+            if entry.outcome.is_none() {
+                let _ = self.world.execute_command(entry.envelope.command);
+            }
+        }
+        self.world
+    }
+    fn drain_due_commands(&mut self) -> usize {
+        let mut executed = 0;
         for entry in &mut self.inbox.entries {
             if entry.outcome.is_none() && entry.assigned_tick == self.world.tick {
                 entry.outcome = Some(self.world.execute_command(entry.envelope.command));
+                executed += 1;
                 if matches!(entry.envelope.command, Command::ConfigureEnemyAi { .. })
                     && entry.outcome == Some(Outcome::Applied)
                     && self.world.battle.plan_execution.take().is_some()
@@ -366,7 +405,9 @@ impl CommandRuntime {
                 }
             }
         }
-        self.world.step();
+        executed
+    }
+    fn finish_step_plans(&mut self) {
         if self
             .world
             .battle
@@ -400,6 +441,55 @@ impl CommandRuntime {
                 tick: self.world.tick - 1,
             };
         }
+    }
+    /// Drain external orders before ANY tick work. AI still runs after motion.
+    /// Admission reserves both the per-tick slot and its eventual receipt.
+    pub fn step(&mut self) -> Result<(), &'static str> {
+        if self.world.tick == u32::MAX {
+            return Err("command runtime clock exhausted");
+        }
+        self.drain_due_commands();
+        self.world.step();
+        self.finish_step_plans();
+        Ok(())
+    }
+    /// Observed step with phase and motion detail boundaries for stall capture.
+    pub fn step_observed_detail(
+        &mut self,
+        completed: impl FnMut(&'static str) + Send,
+        detail: impl FnMut(&'static str) + Send,
+        unit_detail: impl FnMut(usize, &'static str) + Send,
+    ) -> Result<(), &'static str> {
+        if self.world.tick == u32::MAX {
+            return Err("command runtime clock exhausted");
+        }
+        self.drain_due_commands();
+        self.world
+            .step_observed_detail(completed, detail, unit_detail);
+        self.finish_step_plans();
+        Ok(())
+    }
+    /// Observed step with all physics and navigation task boundaries for `--profile-core`.
+    pub fn step_observed_all_tasks(
+        &mut self,
+        completed: impl FnMut(&'static str) + Send,
+        detail: impl FnMut(&'static str) + Send,
+        unit_detail: impl FnMut(usize, &'static str) + Send,
+        task_detail: impl Fn(usize, &'static str) + Sync + Send,
+        physics_detail: impl Fn(usize, &'static str) + Sync + Send,
+    ) -> Result<(), &'static str> {
+        if self.world.tick == u32::MAX {
+            return Err("command runtime clock exhausted");
+        }
+        self.drain_due_commands();
+        self.world.step_observed_all_tasks(
+            completed,
+            detail,
+            unit_detail,
+            task_detail,
+            physics_detail,
+        );
+        self.finish_step_plans();
         Ok(())
     }
     pub fn checkpoint(&self) -> Checkpoint {

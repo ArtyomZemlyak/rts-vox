@@ -20,6 +20,7 @@ pub(super) struct Pending {
     // Diagnostics, deliberately absent from save/hash.
     pub stats: [u64; 3],        // completed jobs, resumed cells, blocked attempts
     pub direct_stats: [u64; 3], // completed, retry attempts, blocked (including initial)
+    pub published_pending: Option<usize>,
 }
 
 struct Pose {
@@ -122,7 +123,7 @@ impl BlastRange {
         if self.battle_mode() && self.battle.autonomous {
             return true;
         }
-        self.kinetic.jobs.len()
+        self.pending_kinetic_impacts()
             + self.streams.rounds.len()
             + rounds
                 .iter()
@@ -178,7 +179,9 @@ impl BlastRange {
     }
 
     pub fn pending_kinetic_impacts(&self) -> usize {
-        self.kinetic.jobs.len()
+        self.kinetic
+            .published_pending
+            .unwrap_or(self.kinetic.jobs.len())
     }
     pub fn kinetic_progress(&self) -> [u64; 3] {
         self.kinetic.stats

@@ -117,6 +117,26 @@ pub enum Command {
     Cancel {
         actor: usize,
     },
+    /// Upgrade a friendly Kil factory `actor` in place (`T1 -> T2 -> T3 -> T4`).
+    UpgradeKil {
+        actor: usize,
+    },
+    /// Outfit a friendly Crawler `actor` with four construction drones.
+    UpgradeCrawlerDrones {
+        actor: usize,
+    },
+    /// Set drone assignment quota on construction `site`.
+    SetConstructionQuota {
+        site: usize,
+        quota: u8,
+    },
+    /// Place a sandbox unit at `at` with quarter-turn `yaw`.
+    PlaceSandboxUnit {
+        kind: crate::blast::RangeUnitKind,
+        allied: bool,
+        at: [i32; 3],
+        yaw: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

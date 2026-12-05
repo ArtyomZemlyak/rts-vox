@@ -113,7 +113,9 @@ impl CommandRuntime {
             .reset_candidate(config, layout, validator)
             .map_err(ResetError::World)?;
         // Execution configuration belongs to the owner. Move the existing
-        // idle pool, avoiding a fallible thread-pool creation after reset.
+        // idle pools, avoiding fallible thread-pool creation after reset.
+        world.physics_workers = self.world.physics_workers;
+        world.physics_pool = self.world.physics_pool.take();
         world.navigation_workers = self.world.navigation_workers;
         world.navigation_pool = self.world.navigation_pool.take();
         self.world = world;

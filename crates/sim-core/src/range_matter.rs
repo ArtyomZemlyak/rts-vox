@@ -282,7 +282,7 @@ pub struct Matter {
     /// and authoritative hashes. Never used to choose work or damage.
     pub admission: AdmissionProfile,
     /// Cells per side of the current weapon's debris pieces (ADR-284).
-    fragment_box: u8,
+    pub(super) fragment_box: u8,
     pub economy: Economy,
     pub tuning: modding::tuning::Blast,
     phase_changes: [Option<modding::heat::Transformation>; 4],
@@ -291,12 +291,12 @@ pub struct Matter {
     pub remaining_mj: u64,
     pub supplied_mj: u64,
     pub spent_mj: u64,
-    bodies: Vec<u32>,
+    pub(super) bodies: Vec<u32>,
     /// Physical construction grades are captured in the layout's economy.
     /// These derived tables are reconstructed, never additional saved state.
     body_densities: [u32; modding::range::RangeUnitKind::COUNT],
-    body_quanta: Vec<Vec<u64>>,
-    body_masses: Vec<Vec<u64>>,
+    pub(super) body_quanta: Vec<Vec<u64>>,
+    pub(super) body_masses: Vec<Vec<u64>>,
     /// Fixed pack used to create initial bodies and fuel, reconstructed on load.
     source_densities: Vec<(modding::Mat, u32)>,
     /// Snapshot57: fragment quantities are intrinsic, possibly mixed-density.
@@ -307,6 +307,8 @@ pub struct Matter {
     /// Yielding cells still to be released after a cut, each with the cut
     /// cell it hangs from. Ordered, bounded per tick, saved whole.
     felling: felling_front::Front,
+    /// Optional published felling queue length on a client read-replica; never saved or hashed.
+    pub(crate) published_felling_pending: Option<usize>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AdmissionProfile {
@@ -510,6 +512,7 @@ impl Matter {
             section_jobs: t.impact.detach_jobs_per_tick,
             section_cursor: 0,
             felling: felling_front::Front::default(),
+            published_felling_pending: None,
         };
         for u in units {
             let (quanta, masses) = result.body_tables(u);
@@ -591,7 +594,8 @@ impl Matter {
         }
     }
     pub fn felling_pending(&self) -> usize {
-        self.felling.len()
+        self.published_felling_pending
+            .unwrap_or_else(|| self.felling.len())
     }
     /// Stable identity of the first pending record, without a full queue scan.
     /// Not a work selector: felling still uses its existing ordered queue.

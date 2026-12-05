@@ -178,7 +178,7 @@ impl Mark {
 }
 
 #[derive(Clone)]
-pub(super) struct Tick {
+pub(crate) struct Tick {
     generation: u64,
     tick: u32,
     start_ns: u128,
@@ -224,6 +224,43 @@ impl Tick {
             marks,
             physics: Vec::new(),
         }
+    }
+    pub(crate) fn record_phases_runtime(
+        runtime: &mut sim_core::blast::battle::commands::runtime::CommandRuntime,
+        generation: u64,
+        profile_epoch: Instant,
+    ) -> Result<Self, &'static str> {
+        let marks = std::sync::Mutex::new(Vec::with_capacity(64));
+        let epoch = Instant::now();
+        let start_ns = epoch.duration_since(profile_epoch).as_nanos();
+        marks
+            .lock()
+            .unwrap()
+            .push(Mark::new(epoch, "tick", "begin", None));
+        runtime.step_observed_detail(
+            |event| {
+                marks
+                    .lock()
+                    .unwrap()
+                    .push(Mark::phase(epoch, "phase", event))
+            },
+            |event| {
+                marks
+                    .lock()
+                    .unwrap()
+                    .push(Mark::phase(epoch, "detail", event))
+            },
+            |_, _| {},
+        )?;
+        let mut marks = marks.into_inner().unwrap();
+        marks.push(Mark::new(epoch, "tick", "end", None));
+        Ok(Self {
+            generation,
+            tick: runtime.world().tick,
+            start_ns,
+            marks,
+            physics: Vec::new(),
+        })
     }
     fn wall_ns(&self) -> u128 {
         let begin = self
@@ -290,6 +327,58 @@ impl Tick {
             marks,
             physics,
         }
+    }
+    pub(crate) fn record_runtime(
+        runtime: &mut sim_core::blast::battle::commands::runtime::CommandRuntime,
+        generation: u64,
+        profile_epoch: Instant,
+    ) -> Result<Self, &'static str> {
+        let workers = WorkerMarks::new();
+        let unit_len = runtime.world().units.len();
+        let marks = std::sync::Mutex::new(Vec::with_capacity(128 + unit_len * 14));
+        let epoch = Instant::now();
+        let start_ns = epoch.duration_since(profile_epoch).as_nanos();
+        marks
+            .lock()
+            .unwrap()
+            .push(Mark::new(epoch, "tick", "begin", None));
+        runtime.step_observed_all_tasks(
+            |event| {
+                marks
+                    .lock()
+                    .unwrap()
+                    .push(Mark::new(epoch, "phase", event, None))
+            },
+            |event| {
+                marks
+                    .lock()
+                    .unwrap()
+                    .push(Mark::new(epoch, "detail", event, None))
+            },
+            |unit, event| {
+                marks
+                    .lock()
+                    .unwrap()
+                    .push(Mark::new(epoch, "unit", event, Some(unit)))
+            },
+            |unit, event| {
+                let mark = Mark::new(epoch, "task", event, Some(unit));
+                workers.push(mark);
+            },
+            |slot, event| {
+                workers.push(Mark::new(epoch, "task", event, Some(slot)));
+            },
+        )?;
+        let mut marks = marks.into_inner().unwrap();
+        marks.push(Mark::new(epoch, "tick", "end", None));
+        let physics = workers.append_to(&mut marks);
+        Ok(Self {
+            generation,
+            tick: runtime.world().tick,
+            start_ns,
+            marks,
+            physics,
+        })
     }
 }
 

@@ -6313,6 +6313,7 @@ impl Surroundings<'static> {
 
 /// A real removed world voxel, or a settled local pile of them. Coordinates and
 /// velocity are in world units and units/tick. Matter stays in `held` until haul.
+#[derive(Clone)]
 pub struct Fragment {
     pub id: u64,
     pub position: V3,
@@ -6384,6 +6385,8 @@ pub struct Bursts {
     pub dusted: u64,
     /// Monotonic presentation mutation counter; never saved or hashed.
     render_seq: u64,
+    /// Optional published `(claims_len, pending_len)` on a client read-replica; never saved or hashed.
+    published_counts: Option<(usize, usize)>,
 }
 
 pub const IDENTITY: [V3; 3] = [
@@ -6785,10 +6788,24 @@ impl Bursts {
         Ok(())
     }
     pub fn pending(&self) -> usize {
-        self.jobs.len()
+        self.published_counts
+            .map_or(self.jobs.len(), |(_, p)| p)
     }
     pub fn claims(&self) -> usize {
-        self.claims.len()
+        self.published_counts
+            .map_or(self.claims.len(), |(c, _)| c)
+    }
+    #[inline]
+    pub(crate) fn set_published_replica_state(
+        &mut self,
+        render_seq: u64,
+        counts: Option<(usize, usize)>,
+        chunk_slots: &[u32],
+    ) {
+        self.render_seq = render_seq;
+        self.published_counts = counts;
+        self.index.chunk_slots.clear();
+        self.index.chunk_slots.extend_from_slice(chunk_slots);
     }
     #[inline]
     pub fn claimed(&self, p: [u32; 3]) -> bool {
@@ -6938,6 +6955,19 @@ impl Bursts {
     /// Visit every `chunk.is_some()` fragment in exact ascending `self.fragments`
     /// vector order, using `SettledIndexState::chunk_slots` + unsynced tail when valid.
     pub fn for_each_chunk_fragment(&self, mut visit: impl FnMut(usize, &Fragment)) {
+        if self.published_counts.is_some() {
+            let valid = self.index.chunk_slots.iter().all(|&idx32| {
+                let idx = idx32 as usize;
+                idx < self.fragments.len() && self.fragments[idx].chunk.is_some()
+            });
+            if valid {
+                for &idx32 in &self.index.chunk_slots {
+                    let idx = idx32 as usize;
+                    visit(idx, &self.fragments[idx]);
+                }
+                return;
+            }
+        }
         if let Ok((synced_len, _)) = self.index.synced_prefix_if_valid(&self.fragments) {
             let slots_intact = self.index.chunk_slots.iter().all(|&idx32| {
                 let idx = idx32 as usize;

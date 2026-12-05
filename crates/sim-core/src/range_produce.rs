@@ -135,7 +135,88 @@ pub struct Production {
     pub lost: Amount,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PublishedLine {
+    slot: u16,
+    queue: VecDeque<RangeUnitKind>,
+    blank: ContainerId,
+    ticks: u32,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct PublishedProduction {
+    queue: u32,
+    lines: Vec<PublishedLine>,
+    wrecks: BTreeMap<u16, ContainerId>,
+    costs: [Amount; RangeUnitKind::COUNT],
+    build: [u32; RangeUnitKind::COUNT],
+    exits: BTreeMap<usize, (usize, u32)>,
+    pipes: BTreeMap<usize, Pipeline>,
+    paid: Amount,
+    produced: u64,
+    refunded: Amount,
+    overflow: Amount,
+    stalled: u64,
+    capped: u64,
+    blocked: u64,
+    lost: Amount,
+}
+
 impl Production {
+    pub(crate) fn push_non_debris_containers(&self, out: &mut Vec<ContainerId>) {
+        out.extend(self.lines.iter().map(|l| l.blank));
+        out.extend(self.wrecks.values().copied());
+        out.extend(self.pipes.values().map(|p| p.container));
+    }
+
+    pub(crate) fn export_published(&self, out: &mut PublishedProduction) {
+        out.queue = self.queue;
+        out.lines.clear();
+        out.lines.extend(self.lines.iter().map(|l| PublishedLine {
+            slot: l.slot,
+            queue: l.queue.clone(),
+            blank: l.blank,
+            ticks: l.ticks,
+        }));
+        out.wrecks.clone_from(&self.wrecks);
+        out.costs = self.costs;
+        out.build = self.build;
+        out.exits.clone_from(&self.exits);
+        out.pipes.clone_from(&self.pipes);
+        out.paid = self.paid;
+        out.produced = self.produced;
+        out.refunded = self.refunded;
+        out.overflow = self.overflow;
+        out.stalled = self.stalled;
+        out.capped = self.capped;
+        out.blocked = self.blocked;
+        out.lost = self.lost;
+    }
+
+    pub(crate) fn apply_published(&mut self, src: &PublishedProduction) {
+        self.queue = src.queue;
+        self.lines.clear();
+        self.lines.extend(src.lines.iter().map(|l| Line {
+            slot: l.slot,
+            queue: l.queue.clone(),
+            blank: l.blank,
+            ticks: l.ticks,
+        }));
+        self.wrecks.clone_from(&src.wrecks);
+        self.costs = src.costs;
+        self.build = src.build;
+        self.exits.clone_from(&src.exits);
+        self.pipes.clone_from(&src.pipes);
+        self.paid = src.paid;
+        self.produced = src.produced;
+        self.refunded = src.refunded;
+        self.overflow = src.overflow;
+        self.stalled = src.stalled;
+        self.capped = src.capped;
+        self.blocked = src.blocked;
+        self.lost = src.lost;
+    }
+
     pub(crate) fn new(data: &RangeProduction) -> Self {
         let placement = Validator::default();
         for producer in &data.producers {
@@ -335,6 +416,31 @@ impl BlastRange {
     /// Explicit sandbox authoring: add initial matter without rebuilding or
     /// healing the running scene. Combat UI must use Produce/construction.
     pub fn place_sandbox_unit(
+        &mut self,
+        kind: RangeUnitKind,
+        allied: bool,
+        at: [i32; 3],
+        yaw: u8,
+    ) -> Result<usize, &'static str> {
+        let res = self.place_sandbox_unit_inner(kind, allied, at, yaw);
+        let outcome = if res.is_ok() {
+            battle::commands::Outcome::Applied
+        } else {
+            battle::commands::Outcome::Rejected
+        };
+        self.record_player_command(
+            battle::commands::Command::PlaceSandboxUnit {
+                kind,
+                allied,
+                at,
+                yaw,
+            },
+            outcome,
+        );
+        res
+    }
+
+    pub(crate) fn place_sandbox_unit_inner(
         &mut self,
         kind: RangeUnitKind,
         allied: bool,
@@ -749,6 +855,11 @@ impl BlastRange {
     }
 
     pub fn upgrade_kil(&mut self, id: usize) -> bool {
+        self.execute_command(battle::commands::Command::UpgradeKil { actor: id })
+            .accepted()
+    }
+
+    pub(crate) fn upgrade_kil_inner(&mut self, id: usize) -> bool {
         if !self
             .units
             .get(id)
@@ -1182,7 +1293,11 @@ impl BlastRange {
                         p[0] + fx::angle::cos(head).mul(Fx::from_int(120)).to_int_trunc(),
                         p[2] + fx::angle::sin(head).mul(Fx::from_int(120)).to_int_trunc()]);
                     let goal = [goal[0].clamp(1, self.size[0] as i32 - 2), goal[1].clamp(1, self.size[2] as i32 - 2)];
-                    self.battle_order(product, battle::Order::Move, Some(goal));
+                    let _ = self.execute_order_continuation(battle::commands::Command::Order {
+                        actor: product,
+                        order: battle::Order::Move,
+                        destination: Some(goal),
+                    });
                 }
             }
             if self.units[slot].kind==RangeUnitKind::GrebenStorage && kind==RangeUnitKind::SkobaDrone {

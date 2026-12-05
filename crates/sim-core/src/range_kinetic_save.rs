@@ -337,6 +337,7 @@ impl Pending {
             jobs,
             stats: [0; 3],
             direct_stats: [0; 3],
+            published_pending: None,
         })
     }
 }

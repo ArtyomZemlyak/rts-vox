@@ -18,7 +18,7 @@ pub struct PlannedOrder {
     pub order: Order,
     pub destination: Option<[i32; 2]>,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Plans {
     pub queues: BTreeMap<u16, VecDeque<PlannedOrder>>,
     pub cancelled: BTreeSet<usize>,
@@ -258,7 +258,7 @@ impl BlastRange {
     fn apply_planned_order(&mut self, actor: usize, p: PlannedOrder) -> Outcome {
         if self.units[actor].kind == RangeUnitKind::GrebenStorage {
             if let Order::Build(site) = p.order {
-                return if self.set_construction_quota(site, 4) {
+                return if self.set_construction_quota_inner(site, 4) {
                     Outcome::Applied
                 } else {
                     Outcome::Rejected
@@ -293,7 +293,7 @@ impl BlastRange {
             {
                 for entry in q {
                     if let Order::Build(site) = entry.order {
-                        self.set_construction_quota(site, 0);
+                        self.set_construction_quota_inner(site, 0);
                     }
                 }
             }
@@ -373,7 +373,7 @@ impl BlastRange {
         let Some(site) = self.create_construction_site(kind, true, at) else {
             return Outcome::Rejected;
         };
-        self.set_construction_quota(site, 0);
+        self.set_construction_quota_inner(site, 0);
         let p = PlannedOrder {
             order: Order::Build(site),
             destination: None,
@@ -401,7 +401,7 @@ impl BlastRange {
         if !s.allied || s.delivered != 0 || s.complete || s.destroyed || s.cancelled {
             return Outcome::Rejected;
         }
-        self.set_construction_quota(site, 0);
+        self.set_construction_quota_inner(site, 0);
         self.build_plans.cancelled.insert(site);
         Outcome::Applied
     }

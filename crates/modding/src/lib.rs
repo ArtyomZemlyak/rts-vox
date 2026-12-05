@@ -130,6 +130,7 @@ impl MatDef {
 }
 
 /// Плотный реестр: номер это индекс, дыры допустимы.
+#[derive(Clone)]
 pub struct Registry {
     defs: Vec<Option<MatDef>>,
 }

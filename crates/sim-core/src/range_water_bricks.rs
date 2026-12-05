@@ -33,6 +33,7 @@ fn world_from_brick_local(bk: [u32; 3], idx: usize) -> Pos {
     [(bk[0] << 3) | lx, (bk[2] << 3) | ly, (bk[1] << 3) | lz]
 }
 
+#[derive(Clone)]
 pub(super) struct WaterBrick {
     /// Indexed by `(lx << 6) | (lz << 3) | ly` (matches `[x, z, y]` column layout).
     pub(super) cells: [u32; BRICK_CELLS],
@@ -99,6 +100,7 @@ impl WaterBrick {
 
 /// Sparse `8x8x8` water volume grid with `O(1)` cell lookup, deterministic
 /// `[x, z, y]` export order, and integrated per-chunk render revisions.
+#[derive(Clone)]
 pub(super) struct WaterGrid {
     bricks: Vec<Option<Box<WaterBrick>>>,
     free: Vec<u32>,

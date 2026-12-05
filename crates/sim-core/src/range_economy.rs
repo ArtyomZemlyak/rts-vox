@@ -460,7 +460,115 @@ pub struct Mining {
     construction: Option<construction::Construction>,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct PublishedMining {
+    data: Option<RangeEconomy>,
+    tanks: Vec<Option<ContainerId>>,
+    reserved: BTreeMap<[u32; 3], Reservation>,
+    inflight: Vec<Amount>,
+    mined: Amount,
+    cells: u64,
+    misses: u64,
+    deferred: u64,
+    haul: Option<haul::Haul>,
+    reclaim: Option<reclaim::Reclaim>,
+    reclaim_events: Vec<ReclaimVisual>,
+    production: Option<produce::PublishedProduction>,
+    construction: Option<construction::Construction>,
+}
+
+impl PublishedMining {
+    pub(crate) fn export_from(&mut self, src: Option<&Mining>) {
+        let Some(m) = src else {
+            self.data = None;
+            return;
+        };
+        match &mut self.data {
+            Some(d) => d.clone_from(&m.data),
+            None => self.data = Some(m.data.clone()),
+        }
+        self.tanks.clone_from(&m.tanks);
+        self.reserved.clone_from(&m.reserved);
+        self.inflight.clone_from(&m.inflight);
+        self.mined = m.mined;
+        self.cells = m.cells;
+        self.misses = m.misses;
+        self.deferred = m.deferred;
+        self.haul.clone_from(&m.haul);
+        self.reclaim.clone_from(&m.reclaim);
+        self.reclaim_events.clone_from(&m.reclaim_events);
+        match &m.production {
+            Some(p) => {
+                let dst = self.production.get_or_insert_with(Default::default);
+                p.export_published(dst);
+            }
+            None => self.production = None,
+        }
+        self.construction.clone_from(&m.construction);
+    }
+
+    pub(crate) fn apply_to(&self, dst: &mut Option<Mining>) {
+        let Some(data) = &self.data else {
+            *dst = None;
+            return;
+        };
+        let m = dst.get_or_insert_with(|| Mining {
+            data: data.clone(),
+            balls: BTreeMap::new(),
+            tanks: Vec::new(),
+            reserved: BTreeMap::new(),
+            inflight: Vec::new(),
+            mined: 0,
+            cells: 0,
+            misses: 0,
+            deferred: 0,
+            haul: None,
+            reclaim: None,
+            reclaim_events: Vec::new(),
+            production: None,
+            construction: None,
+        });
+        m.data.clone_from(data);
+        m.tanks.clone_from(&self.tanks);
+        m.reserved.clone_from(&self.reserved);
+        m.inflight.clone_from(&self.inflight);
+        m.mined = self.mined;
+        m.cells = self.cells;
+        m.misses = self.misses;
+        m.deferred = self.deferred;
+        m.haul.clone_from(&self.haul);
+        m.reclaim.clone_from(&self.reclaim);
+        m.reclaim_events.clone_from(&self.reclaim_events);
+        match &self.production {
+            Some(sp) => {
+                let prod_cfg = m
+                    .data
+                    .production
+                    .clone()
+                    .unwrap_or_else(|| modding::range_economy::RangeEconomy::stock().production.unwrap());
+                let dp = m.production.get_or_insert_with(|| produce::Production::new(&prod_cfg));
+                dp.apply_published(sp);
+            }
+            None => m.production = None,
+        }
+        m.construction.clone_from(&self.construction);
+    }
+}
+
 impl Mining {
+    pub(crate) fn push_non_debris_containers(&self, out: &mut Vec<ContainerId>) {
+        out.extend(self.tanks.iter().flatten().copied());
+        if let Some(h) = &self.haul {
+            out.push(h.store(true));
+            out.push(h.store(false));
+        }
+        if let Some(p) = &self.production {
+            p.push_non_debris_containers(out);
+        }
+        if let Some(c) = &self.construction {
+            c.push_non_debris_containers(out);
+        }
+    }
     /// Tanks are created after every other container of the scene, so the
     /// numbering of bodies and fuel is that of a layout without economy.
     /// With a bank section the enemy side's store follows the tanks;
@@ -736,6 +844,8 @@ impl BlastRange {
         let r_outer = (reach_i - 10).max(r_mid);
         let r_inner = (reach_i * 3 / 4).clamp(1, reach_i - 6);
         let reach2 = i64::from(reach) * i64::from(reach);
+        let fresh_rubble = self.replica_mode.then(|| self.current_rubble());
+        let rubble = fresh_rubble.as_ref().unwrap_or(&self.rubble);
         for r in [r_mid, r_outer, r_inner] {
             for step in [0i32, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8] {
                 let ang = fx::angle::norm(base_ang + step * (fx::angle::FULL / 16));
@@ -752,7 +862,7 @@ impl BlastRange {
                 let face_head = fx::angle::atan2(cdz << 16, cdx << 16);
                 if u.motion.standable_pose_clear(
                     &self.world,
-                    &self.rubble,
+                    rubble,
                     &u.body,
                     &others,
                     cand,

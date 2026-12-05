@@ -396,6 +396,12 @@ impl Panel {
         self.ground_move = false;
         self.ground_patrol = false;
     }
+    pub(super) fn needs_exclusive_sim(&self) -> bool {
+        self.scenario_run.is_some()
+            || self.crawler_charges.is_some()
+            || !self.script.is_empty()
+            || self.demo
+    }
     pub fn new(drive: bool, demo: bool) -> Self {
         Self {
             sandbox: true,
@@ -1404,6 +1410,7 @@ pub fn actions(
             panel.free_launch = false;
             panel.free_placement = false;
             panel.crawler_charges = None;
+            panel.script.clear();
         }
         match action {
             Action::BattleWorld

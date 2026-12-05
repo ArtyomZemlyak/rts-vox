@@ -43,7 +43,7 @@ impl FireContacts {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Exchange {
     world_cursor: Option<[u32; 3]>,
     body_cursor: Option<Cell>,

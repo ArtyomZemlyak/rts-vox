@@ -60,6 +60,7 @@ impl std::ops::Deref for WaveTrace {
         &self.trace
     }
 }
+#[derive(Clone)]
 pub struct Streams {
     pub rounds: Vec<Round>,
     pub traces: Vec<Trace>,

@@ -46,6 +46,7 @@ enum Leg {
 }
 
 /// The haul's state on a layout whose economy has a bank section.
+#[derive(Clone)]
 pub(crate) struct Haul {
     bank: RangeBank,
     /// Allied store (container 1), enemy store (appended).
@@ -408,6 +409,12 @@ impl BlastRange {
 
     /// The assigned unloading position, if this crawler is travelling to Greben.
     pub fn crawler_unloading_bay(&self, id: usize) -> Option<(usize, [i32; 2])> {
+        if let Some(bays) = &self.published_unloading_bays {
+            return bays
+                .binary_search_by_key(&(id as u16), |&(slot, _, _)| slot)
+                .ok()
+                .map(|pos| (bays[pos].1, bays[pos].2));
+        }
         let unit = self.units.get(id)?;
         if unit.kind != modding::range::RangeUnitKind::Crawler { return None; }
         let h = self.mining.as_ref()?.haul.as_ref()?;

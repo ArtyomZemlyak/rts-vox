@@ -62,6 +62,7 @@ enum Work {
 }
 
 /// Reclaim's state on a layout whose economy has a reclaim section.
+#[derive(Clone)]
 pub struct Reclaim {
     data: RangeReclaim,
     /// Each slot's work; kept only while the digger stands at its face.

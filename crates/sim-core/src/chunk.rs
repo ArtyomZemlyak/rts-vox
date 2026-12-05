@@ -6,6 +6,7 @@ use std::sync::Arc;
 use voxel::impact::{Cell, Dents};
 use voxel::UnitBody;
 
+#[derive(Clone)]
 pub struct Chunk {
     pub template: u16,
     pub owner: u8,

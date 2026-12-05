@@ -195,6 +195,7 @@ pub struct WaveProgress {
     pub body_cursor: usize,
     pub energy_mj: u64,
 }
+#[derive(Clone, Copy)]
 pub struct Actor {
     pub turret: crate::turret::Traverse,
     pub elevation: crate::turret::Traverse,
@@ -224,6 +225,7 @@ struct ProjectileLaunch {
     artillery_velocity: Option<[Fx; 3]>,
     ready: u32,
 }
+#[derive(Clone, Copy)]
 pub struct Round {
     pub owner: usize,
     pub weapon: Weapon,
@@ -277,7 +279,7 @@ pub struct Battle {
     pub shell_config: ExplosionConfig,
     /// The tank's armour-piercing round (ADR-456).
     pub kinetic_config: ExplosionConfig,
-    bullet_config: ExplosionConfig,
+    pub(super) bullet_config: ExplosionConfig,
     pub canister_config: ExplosionConfig,
     pub siege_config: ExplosionConfig,
     pub nuclear_config: ExplosionConfig,
@@ -287,7 +289,7 @@ pub struct Battle {
     /// Both teams use the same deterministic decision clock in spectator mode.
     pub autonomous: bool,
     // Derived diagnostics: absent in hashes/snapshots, never read by combat.
-    fire_trace: Option<Vec<FireGate>>,
+    pub(super) fire_trace: Option<Vec<FireGate>>,
     ai_trace: Option<Box<crate::battle_ai_ml::trace::DecisionFrame>>,
     command_capture: Option<Box<commands::Capture>>,
     // Transient phase handoff; the command owner retains the authoritative
@@ -299,6 +301,10 @@ pub struct Battle {
     pub wave_held: [usize; 2],
     /// Derived cross-tick cache of target core aim cells; absent in hashes and snapshots.
     cached_target_aims: Vec<Option<CachedTargetAim>>,
+    /// Client read-replica command outbox; absent in hashes and snapshots.
+    pub(super) client_outbox: Option<Vec<commands::Command>>,
+    /// Published wave progress on a client read-replica; absent in hashes and snapshots.
+    pub(super) published_wave_progress: Option<Vec<WaveProgress>>,
 }
 pub(super) fn attack_range(
     tuning: &Tuning,
@@ -472,6 +478,38 @@ impl Actor {
     }
 }
 
+enum WaveProgressIter<'a> {
+    Live(std::slice::Iter<'a, Burst>),
+    Published(std::slice::Iter<'a, WaveProgress>),
+}
+impl Iterator for WaveProgressIter<'_> {
+    type Item = WaveProgress;
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Live(it) => it.next().map(|w| WaveProgress {
+                weapon: w.weapon,
+                at: w.wave.at,
+                capturing: w.wave.capturing(),
+                frontier_finished: w.wave.wave.finished(),
+                heap_examined: w.wave.wave.examined,
+                pending: w.wave.pending.len(),
+                queued_continuations: w.wave.contact_resumes.len(),
+                contact_cursor: w.wave.contact_cursor,
+                body_cursor: w.wave.body_cursor,
+                energy_mj: w.energy,
+            }),
+            Self::Published(it) => it.next().copied(),
+        }
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Live(it) => it.size_hint(),
+            Self::Published(it) => it.size_hint(),
+        }
+    }
+}
+impl ExactSizeIterator for WaveProgressIter<'_> {}
+
 impl Battle {
     pub(crate) fn reload_until(&self, id: usize) -> Option<u32> {
         self.actors.get(id).map(|actor| actor.next)
@@ -572,6 +610,8 @@ impl Battle {
             ai_step: None,
             wave_held: [0; 2],
             cached_target_aims: Vec::new(),
+            client_outbox: None,
+            published_wave_progress: None,
         }
     }
     pub fn trace_fire(&mut self, enabled: bool) {
@@ -583,19 +623,12 @@ impl Battle {
         }
         self.fire_trace.as_ref()?.get(id).copied()
     }
-    pub fn wave_progress(&self) -> impl Iterator<Item = WaveProgress> + '_ {
-        self.waves.iter().map(|w| WaveProgress {
-            weapon: w.weapon,
-            at: w.wave.at,
-            capturing: w.wave.capturing(),
-            frontier_finished: w.wave.wave.finished(),
-            heap_examined: w.wave.wave.examined,
-            pending: w.wave.pending.len(),
-            queued_continuations: w.wave.contact_resumes.len(),
-            contact_cursor: w.wave.contact_cursor,
-            body_cursor: w.wave.body_cursor,
-            energy_mj: w.energy,
-        })
+    pub fn wave_progress(&self) -> impl ExactSizeIterator<Item = WaveProgress> + '_ {
+        if let Some(published) = &self.published_wave_progress {
+            WaveProgressIter::Published(published.iter())
+        } else {
+            WaveProgressIter::Live(self.waves.iter())
+        }
     }
     /// Layout validation has already checked compatibility with each unit kind.
     pub(super) fn apply_loadouts(&mut self, defs: &[modding::range::RangeUnitDef]) {
@@ -645,6 +678,10 @@ impl Battle {
     }
     /// Read-only diagnostic counts: capturing resistance, applying pressure.
     pub fn wave_counts(&self) -> [usize; 2] {
+        if let Some(published) = &self.published_wave_progress {
+            let capturing = published.iter().filter(|w| w.capturing).count();
+            return [capturing, published.len() - capturing];
+        }
         let capturing = self.waves.iter().filter(|w| w.wave.capturing()).count();
         [capturing, self.waves.len() - capturing]
     }
@@ -2528,7 +2565,11 @@ impl BlastRange {
         if let Some(error) = self.battle_start_rejection() {
             return Err(error);
         }
-        if self.units.len() >= 16 && self.navigation_workers > 1 && self.navigation_pool.is_none() {
+        if !self.replica_mode
+            && self.units.len() >= 16
+            && self.navigation_workers > 1
+            && self.navigation_pool.is_none()
+        {
             self.set_navigation_workers(self.navigation_workers);
         }
         self.control_inner();
@@ -2564,7 +2605,11 @@ impl BlastRange {
             u.motion.route.clear();
             u.motion.stop();
         }
-        if self.units.len() >= 16 && self.navigation_workers > 1 && self.navigation_pool.is_none() {
+        if !self.replica_mode
+            && self.units.len() >= 16
+            && self.navigation_workers > 1
+            && self.navigation_pool.is_none()
+        {
             self.set_navigation_workers(self.navigation_workers);
         }
         Ok(())
@@ -2606,6 +2651,28 @@ impl BlastRange {
             .take()
             .map(|capture| capture.finish(self.tick))
     }
+    pub fn enable_client_outbox(&mut self, enabled: bool) {
+        if enabled {
+            if self.battle.client_outbox.is_none() {
+                self.battle.client_outbox = Some(Vec::with_capacity(64));
+            }
+        } else {
+            self.battle.client_outbox = None;
+        }
+    }
+    pub fn take_client_outbox(&mut self) -> Vec<commands::Command> {
+        match &mut self.battle.client_outbox {
+            Some(outbox) => std::mem::take(outbox),
+            None => Vec::new(),
+        }
+    }
+    #[inline]
+    pub fn has_client_outbox_pending(&self) -> bool {
+        self.battle
+            .client_outbox
+            .as_ref()
+            .is_some_and(|outbox| !outbox.is_empty())
+    }
     /// Synchronous player ingress; formation search remains a continuation.
     pub fn execute_battle_command(&mut self, command: commands::Command) -> commands::Outcome {
         self.execute_command(command)
@@ -2615,8 +2682,11 @@ impl BlastRange {
     }
     pub(super) fn execute_order_continuation(&mut self,command:commands::Command)->commands::Outcome {
         let capture=self.battle.command_capture.take();
+        let outbox=self.battle.client_outbox.take();
         let result=self.execute_command(command);
-        self.battle.command_capture=capture;result
+        self.battle.command_capture=capture;
+        self.battle.client_outbox=outbox;
+        result
     }
     fn manual_order_admission(&self, phase: Phase, request: orders::Request) -> orders::Admission {
         if !self.battle_mode()
@@ -2753,6 +2823,51 @@ impl BlastRange {
                 self.record_player_command(command, outcome);
                 return outcome;
             }
+            commands::Command::UpgradeKil { actor } => {
+                let outcome = if self.upgrade_kil_inner(actor) {
+                    commands::Outcome::Applied
+                } else {
+                    commands::Outcome::Rejected
+                };
+                self.record_player_command(command, outcome);
+                return outcome;
+            }
+            commands::Command::UpgradeCrawlerDrones { actor } => {
+                let outcome = if self.upgrade_crawler_drones_inner(actor) {
+                    commands::Outcome::Applied
+                } else {
+                    commands::Outcome::Rejected
+                };
+                self.record_player_command(command, outcome);
+                return outcome;
+            }
+            commands::Command::SetConstructionQuota { site, quota } => {
+                let outcome = if self
+                    .construction_site_state(site)
+                    .is_some_and(|s| s.allied)
+                    && self.set_construction_quota_inner(site, quota)
+                {
+                    commands::Outcome::Applied
+                } else {
+                    commands::Outcome::Rejected
+                };
+                self.record_player_command(command, outcome);
+                return outcome;
+            }
+            commands::Command::PlaceSandboxUnit {
+                kind,
+                allied,
+                at,
+                yaw,
+            } => {
+                let outcome = if self.place_sandbox_unit_inner(kind, allied, at, yaw).is_ok() {
+                    commands::Outcome::Applied
+                } else {
+                    commands::Outcome::Rejected
+                };
+                self.record_player_command(command, outcome);
+                return outcome;
+            }
             commands::Command::Order {
                 actor,
                 order,
@@ -2828,7 +2943,10 @@ impl BlastRange {
         self.record_player_command(command, outcome);
         outcome
     }
-    fn record_player_command(&mut self, command: commands::Command, outcome: commands::Outcome) {
+    pub(crate) fn record_player_command(&mut self, command: commands::Command, outcome: commands::Outcome) {
+        if let Some(outbox) = &mut self.battle.client_outbox {
+            outbox.push(command);
+        }
         if let Some(capture) = &mut self.battle.command_capture {
             capture.record(
                 self.tick,
@@ -3112,6 +3230,8 @@ impl BlastRange {
             ai_step: None,
             wave_held: [0; 2],
             cached_target_aims: Vec::new(),
+            client_outbox: None,
+            published_wave_progress: None,
         };
         let mut battle = std::mem::replace(&mut self.battle, empty);
         battle.impacts.clear();

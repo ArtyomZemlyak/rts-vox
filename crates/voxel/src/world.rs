@@ -331,6 +331,8 @@ pub struct World {
     /// Derived per-chunk monotonic counter incremented whenever committed voxel contents
     /// in that chunk change (`apply`, reset, `load`). Never saved or hashed.
     chunk_epoch: Vec<u64>,
+    /// Optional published queue length on a client read-replica; never saved or hashed.
+    published_queued: Option<usize>,
 }
 
 /// Запомненный чанк для [`World::material_cached`].
@@ -606,6 +608,7 @@ impl World {
             mutation_epoch: 1,
             flush_epoch: 1,
             chunk_epoch: vec![1; (cx * cy * cz) as usize],
+            published_queued: None,
         }
     }
 
@@ -1492,6 +1495,7 @@ impl World {
         self.taken.clear();
         self.completed.clear();
         self.defer_buf.clear();
+        self.published_queued = None;
         self.materialized = 0;
         self.materialized_in_tick = 0;
         self.in_tick = false;
@@ -1609,7 +1613,13 @@ impl World {
     }
 
     pub fn queued(&self) -> usize {
-        self.queue.len() + self.transfers.len()
+        self.published_queued
+            .unwrap_or(self.queue.len() + self.transfers.len())
+    }
+
+    #[inline]
+    pub fn set_published_queued(&mut self, queued: Option<usize>) {
+        self.published_queued = queued;
     }
 
     /// Edits waiting in the queue, in drain order; transfers apart.
@@ -1876,6 +1886,37 @@ impl World {
     /// (ADR-103), вход связности и переворотов нав-клеток.
     pub fn edits(&self) -> &[Edit] {
         &self.applied
+    }
+
+    /// Replays authoritative voxel edits onto a client read-replica without
+    /// conditional requester filtering or pending-dig table allocations.
+    pub fn apply_published_edits(&mut self, edits: &[Edit], queued: usize) {
+        if !self.queue.is_empty() || !self.transfers.is_empty() {
+            self.queue.clear();
+            self.transfers.clear();
+            self.pending_digs.clear();
+        }
+        self.applied.clear();
+        self.taken.clear();
+        self.completed.clear();
+        let mut mutated = false;
+        for &e in edits {
+            let was = self.material(e.x, e.y, e.z);
+            if self.apply(e, was).is_some() {
+                mutated = true;
+            }
+            self.applied.push(e);
+        }
+        self.flush_epoch = self.flush_epoch.wrapping_add(1);
+        if mutated {
+            self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        }
+        self.published_queued = Some(queued);
+    }
+
+    #[inline]
+    pub fn clear_published_state(&mut self) {
+        self.published_queued = None;
     }
 
     /// Что снято последним дренажем: заказчик и материал, который

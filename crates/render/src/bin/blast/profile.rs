@@ -5,6 +5,14 @@ use std::{io::Write, time::Instant};
 #[path = "profile/core.rs"]
 mod core;
 pub use self::core::render_sample;
+pub(crate) use self::core::Tick as CoreTick;
+
+#[derive(Clone, Copy)]
+pub(crate) enum StepTraceMode {
+    None,
+    Core { generation: u64, epoch: Instant },
+    Phases { generation: u64, epoch: Instant },
+}
 #[path = "profile/camera.rs"]
 mod camera;
 pub(crate) use camera::Work as CameraWork;
@@ -246,6 +254,37 @@ impl Profile {
         (self.camera_tour && !self.finished)
             .then(|| camera::sample(now - self.start.unwrap_or(now), size))
     }
+    pub fn step_trace_mode(&self, generation: u64) -> StepTraceMode {
+        if self.core && self.start.is_some() && !self.finished {
+            StepTraceMode::Core {
+                generation,
+                epoch: self.epoch.unwrap(),
+            }
+        } else if self.start.is_some() && !self.finished && self.trigger.is_some() {
+            StepTraceMode::Phases {
+                generation,
+                epoch: self.epoch.unwrap(),
+            }
+        } else {
+            StepTraceMode::None
+        }
+    }
+    pub fn record_worker_step(
+        &mut self,
+        duration: std::time::Duration,
+        core_tick: Option<CoreTick>,
+    ) {
+        self.record_tick(duration);
+        if let Some(tick) = core_tick {
+            if self.core && self.start.is_some() && !self.finished {
+                self.core_rows.push(tick);
+            } else if self.start.is_some() && !self.finished {
+                if let Some(trigger) = &mut self.trigger {
+                    trigger.push(tick);
+                }
+            }
+        }
+    }
     pub fn step(&mut self, sim: &mut BlastRange, generation: u64) {
         if self.core && self.start.is_some() && !self.finished {
             self.core_rows
@@ -455,6 +494,7 @@ pub struct Output<'w> {
     timeline: Option<Res<'w, render::timeline::Timeline>>,
     #[cfg(feature = "render-tasks")]
     tasks: Option<Res<'w, render::timeline::tasks::Tasks>>,
+    sim_worker: Option<ResMut<'w, super::sim_worker::SimWorkerClient>>,
 }
 pub fn end(
     time: Res<Time<Real>>,
@@ -472,6 +512,7 @@ pub fn end(
         timeline,
         #[cfg(feature = "render-tasks")]
         tasks,
+        mut sim_worker,
     } = output;
     let Some(start) = p.start else {
         return;
@@ -828,7 +869,11 @@ pub fn end(
         "PROFILE render_context_changed={}",
         p.render_context_invalid
     );
-    println!("PROFILE state_hash={:016x}", scene.sim.state_hash());
+    let state_hash = match sim_worker.as_deref_mut() {
+        Some(w) => w.authoritative_state_hash(&scene.sim),
+        None => scene.sim.state_hash(),
+    };
+    println!("PROFILE state_hash={state_hash:016x}");
     if let Err(e) = result {
         eprintln!("profile output: {e}");
         exit.write(AppExit::error());

@@ -42,6 +42,7 @@ struct Stock {
     burning: bool,
     spill: Option<Spill>,
 }
+#[derive(Clone)]
 pub struct Combustion {
     stocks: Vec<Stock>,
     pub tuning: Tuning,
@@ -115,6 +116,9 @@ impl Combustion {
             .get(id)
             .and_then(|s| s.held)
             .map_or(0, |c| matter.economy.ledger.get(c).held)
+    }
+    pub(super) fn fuel_containers(&self) -> impl Iterator<Item = u32> + '_ {
+        self.stocks.iter().filter_map(|s| s.held)
     }
     pub fn sources(&self, units: &[RangeUnit], matter: &Matter) -> Vec<Source> {
         let tail = self.amount(matter, self.tuning.burn_ml_per_tick)

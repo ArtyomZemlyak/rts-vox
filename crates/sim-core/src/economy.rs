@@ -120,6 +120,7 @@ fn drive_factors(kinds: &Kinds, t: &Tuning) -> Vec<fx::Fx> {
 }
 
 /// Учёт партии целиком.
+#[derive(Clone)]
 pub struct Economy {
     /// Таблица типов из `data/kinds.ron`.
     pub kinds: Kinds,

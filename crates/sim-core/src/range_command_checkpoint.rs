@@ -104,8 +104,8 @@ impl Checkpoint {
             next.push(r.0.u64());
         }
         let count = r.count(retained)?;
-        // Header/outcome 49 + tag/target/subtag 10 (lifecycle/ammunition).
-        let mut entries = r.vector(count, 59)?;
+        // Header/outcome 49 + tag/target 9 (short cancellation/upgrade commands).
+        let mut entries = r.vector(count, 58)?;
         for _ in 0..count {
             let id = r.id()?;
             let epoch = r.0.u64();
@@ -380,6 +380,18 @@ impl Reader<'_> {
             16=>Command::PlaceConstruction{actor,kind:*crate::blast::RangeUnitKind::ALL.get(usize::from(self.0.u8()))?,at:std::array::from_fn(|_|self.0.i32()),queued:self.boolean()?},
             17=>Command::CancelConstruction{site:actor},
             18=>Command::CancelLastOrder{actor},
+            19 => Command::UpgradeKil { actor },
+            20 => Command::UpgradeCrawlerDrones { actor },
+            21 => Command::SetConstructionQuota {
+                site: actor,
+                quota: self.0.u8(),
+            },
+            22 => Command::PlaceSandboxUnit {
+                kind: *crate::blast::RangeUnitKind::ALL.get(actor)?,
+                allied: self.boolean()?,
+                at: std::array::from_fn(|_| self.0.i32()),
+                yaw: self.0.u8(),
+            },
             14 => Command::UnloadCrawler { actor, dock: if self.boolean()? { Some(self.size()?) } else { None } },
             13 if actor == 0 => Command::Sculpt {
                 at: std::array::from_fn(|_| self.0.i32()),
@@ -1033,6 +1045,33 @@ pub(super) fn save_recorded_command(b: &mut Blob, command: Command) {
         }
         Command::CancelConstruction{site}=>{b.u8(17);b.usize(site);}
         Command::CancelLastOrder{actor}=>{b.u8(18);b.usize(actor);}
+        Command::UpgradeKil { actor } => {
+            b.u8(19);
+            b.usize(actor);
+        }
+        Command::UpgradeCrawlerDrones { actor } => {
+            b.u8(20);
+            b.usize(actor);
+        }
+        Command::SetConstructionQuota { site, quota } => {
+            b.u8(21);
+            b.usize(site);
+            b.u8(quota);
+        }
+        Command::PlaceSandboxUnit {
+            kind,
+            allied,
+            at,
+            yaw,
+        } => {
+            b.u8(22);
+            b.usize(kind.index());
+            b.bool(allied);
+            for v in at {
+                b.i32(v);
+            }
+            b.u8(yaw);
+        }
         Command::Order {
             actor,
             order,

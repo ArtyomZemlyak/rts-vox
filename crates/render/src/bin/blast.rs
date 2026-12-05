@@ -64,6 +64,8 @@ mod panel;
 mod pilot;
 #[path = "blast/profile.rs"]
 mod profile;
+#[path = "blast/sim_worker.rs"]
+mod sim_worker;
 #[path = "blast/status_log.rs"]
 mod status_log;
 #[path = "blast/strategic_icons.rs"]
@@ -286,17 +288,36 @@ fn a_fixture_save_loads_with_the_default_weapon() {
     assert!(read_snapshot(file.to_str().unwrap(), c).is_err());
 }
 impl Scene {
+    fn replace_sim(&mut self, next: BlastRange) {
+        self.sim = next;
+    }
+
+    #[cfg(test)]
     fn reset_world(
         &mut self,
         config: ExplosionConfig,
         layout: Option<RangeLayout>,
         validator: &sim_core::blast::placement::Validator,
     ) -> Result<(), String> {
+        self.reset_world_with_worker(config, layout, validator, None)
+    }
+
+    fn reset_world_with_worker(
+        &mut self,
+        config: ExplosionConfig,
+        layout: Option<RangeLayout>,
+        validator: &sim_core::blast::placement::Validator,
+        worker: Option<&mut sim_worker::SimWorkerClient>,
+    ) -> Result<(), String> {
         let generation = self
             .generation
             .checked_add(1)
             .ok_or_else(|| "Scene generation exhausted".to_string())?;
-        self.sim.reset_world(config, layout, validator)?;
+        if let Some(w) = worker {
+            w.reset_world(&mut self.sim, config, layout, validator)?;
+        } else {
+            self.sim.reset_world(config, layout, validator)?;
+        }
         self.generation = generation;
         Ok(())
     }
@@ -1234,6 +1255,11 @@ fn main() {
     if profile_gpu {
         app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
     }
+    let replica_sim = sim
+        .build_replica()
+        .expect("initial client replica simulation");
+    let sim_worker_client = sim_worker::SimWorkerClient::spawn(sim, 0);
+    let sim = replica_sim;
     app.insert_resource(ClearColor(Color::srgb(0.12, 0.15, 0.19)))
         .insert_resource(DirectionalLightShadowMap {
             size: look::scene().shadow_map,
@@ -1243,6 +1269,7 @@ fn main() {
             brightness: look::scene().ambient_brightness,
             ..default()
         })
+        .insert_resource(sim_worker_client)
         .insert_resource(Scene {
             sim,
             generation: 0,
@@ -1669,7 +1696,7 @@ fn recentre_terrain(sim: &BlastRange, gas: &mut GasInput, focus: [i32; 3]) -> bo
     false
 }
 /// Publish authoritative terrain and surface damage to the visible window.
-fn apply_terrain(sim: &BlastRange, gas: &mut GasInput, unit_start: &[usize]) {
+pub(crate) fn apply_terrain(sim: &BlastRange, gas: &mut GasInput, unit_start: &[usize]) {
     let unit_edits: Vec<_> = sim
         .units
         .iter()
@@ -1997,6 +2024,7 @@ fn advance(
         mut runtime_log,
         _main_thread,
         mut laboratory,
+        mut sim_worker,
     ): (
         Res<Recording>,
         Res<pilot::Pilot>,
@@ -2009,6 +2037,7 @@ fn advance(
         // still fan out into their own persistent pools before ordered join.
         bevy::ecs::system::NonSendMarker,
         Option<ResMut<laboratory::Laboratory>>,
+        Option<ResMut<sim_worker::SimWorkerClient>>,
     ),
     mut gas: ResMut<GasInput>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -2050,6 +2079,16 @@ fn advance(
     mut exit: MessageWriter<AppExit>,
 ) {
     gas.begin_frame();
+    let exclusive_needed = laboratory.as_ref().is_some_and(|l| l.active())
+        || pilot.active()
+        || panel.needs_exclusive_sim();
+    if let Some(w) = sim_worker.as_deref_mut() {
+        if exclusive_needed && !w.is_exclusive() {
+            w.enter_exclusive_presenting(&mut scene, Some(&mut gas), Some(&mut profile));
+        } else if !exclusive_needed && w.is_exclusive() {
+            w.leave_exclusive(&mut scene);
+        }
+    }
     if keys.just_pressed(KeyCode::Escape) && !pilot.consumed_escape {
         exit.write(AppExit::Success);
     }
@@ -2145,21 +2184,23 @@ fn advance(
         } else {
             workshop.layout.clone()
         };
-        let authored = workshop.pending.take();
+        let authored = workshop.pending.clone();
         if authored.is_some() || workshop.editing {
             uncovered = false;
             kind = None;
         }
         let mut keep_terrain = false;
-        let mut rebuild = |config, layout: RangeLayout| {
+        let next = if let Some((config, layout)) = authored.filter(|_| !changed) {
             keep_terrain = !streaming.loading()
                 && scene.sim.same_authored_terrain(&layout)
                 && scene.sim.world.touched_chunks() == 0
                 && scene.sim.surface_work.is_empty();
-            scene.reset_world(config, Some(layout), &workshop.validator)
-        };
-        let next = if let Some((config, layout)) = authored.filter(|_| !changed) {
-            rebuild(config, layout)
+            scene.reset_world_with_worker(
+                config,
+                Some(layout),
+                &workshop.validator,
+                sim_worker.as_deref_mut(),
+            )
         } else if let Some(mut layout) = reloaded.clone() {
             if uncovered {
                 layout.blocks.clear();
@@ -2169,20 +2210,36 @@ fn advance(
                     u.kind = kind;
                 }
             }
-            rebuild(weapon_config(energy, anni, power, delivery), layout)
+            let cfg = weapon_config(energy, anni, power, delivery);
+            keep_terrain = !streaming.loading()
+                && scene.sim.same_authored_terrain(&layout)
+                && scene.sim.world.touched_chunks() == 0
+                && scene.sim.surface_work.is_empty();
+            scene.reset_world_with_worker(
+                cfg,
+                Some(layout),
+                &workshop.validator,
+                sim_worker.as_deref_mut(),
+            )
         } else {
-            scene.reset_world(
+            scene.reset_world_with_worker(
                 weapon_config(energy, anni, power, delivery),
                 None,
                 &workshop.validator,
+                sim_worker.as_deref_mut(),
             )
         };
         let Ok(()) = next else {
+            let _ = workshop.pending.take();
             scene.notice = format!("Layout rejected: {}", next.err().unwrap());
             eprintln!("{}", scene.notice);
             return;
         };
+        let _ = workshop.pending.take();
         profile.configure_workers(&mut scene.sim);
+        if let Some(w) = sim_worker.as_deref_mut() {
+            w.configure_workers(profile.physics_workers, profile.navigation_workers);
+        }
         scene.notice.clear();
         if keys.just_pressed(KeyCode::F5) {
             *workshop = Workshop::new(reloaded, workshop.editing);
@@ -2193,6 +2250,9 @@ fn advance(
         fire_fx.clear();
         if panel.drive {
             scene.sim.control();
+        }
+        if let Some(w) = sim_worker.as_deref_mut() {
+            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
         }
         moving::reset(&mut visual);
         scene.energy = energy;
@@ -2235,6 +2295,9 @@ fn advance(
         return;
     }
     if !gas.ready.load(Ordering::Relaxed) {
+        if let Some(w) = sim_worker.as_deref_mut() {
+            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
+        }
         return;
     }
     if streaming.loading()
@@ -2243,11 +2306,17 @@ fn advance(
         if !scene.skip_delta {
             scene.skip_delta = true;
         }
+        if let Some(w) = sim_worker.as_deref_mut() {
+            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
+        }
         return;
     }
     if !recording.running() || !profile.running() {
         if scene.skip_delta {
             scene.skip_delta = false;
+        }
+        if let Some(w) = sim_worker.as_deref_mut() {
+            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
         }
         return;
     }
@@ -2255,16 +2324,23 @@ fn advance(
         .as_ref()
         .is_some_and(|l| l.active() && l.step_requested);
     if (scene.paused && !single_step) || (scene.out.is_some() && scene.frame >= scene.finish) {
+        if let Some(w) = sim_worker.as_deref_mut() {
+            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
+        }
         return;
     }
     if scene.skip_delta && !single_step {
         scene.skip_delta = false;
+        if let Some(w) = sim_worker.as_deref_mut() {
+            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
+        }
         return;
     }
     if single_step {
         laboratory.as_mut().unwrap().step_requested = false;
         scene.skip_delta = false;
     }
+    let worker_active = sim_worker.as_ref().is_some_and(|w| !w.is_exclusive());
     let lab_scale = laboratory
         .as_ref()
         .filter(|l| l.active())
@@ -2284,6 +2360,18 @@ fn advance(
         // rather than replaying the backlog as a later fast-forward.
         scene.acc = scene.acc.min(max_debt);
         scene.live_elapsed += time.delta_secs();
+        if worker_active {
+            let trace = profile.step_trace_mode(scene.generation);
+            let max_buf = if scene.acc * sim_core::TICKS_PER_SECOND as f32 >= 0.80 {
+                2
+            } else {
+                1
+            };
+            sim_worker
+                .as_mut()
+                .unwrap()
+                .ensure_lookahead_bounded(&mut scene.sim, trace, max_buf);
+        }
         if scene.acc * sim_core::TICKS_PER_SECOND as f32 + f32::EPSILON * 8.0 < 1.0 {
             return;
         }
@@ -2302,13 +2390,33 @@ fn advance(
     let batch_started = std::time::Instant::now();
     let batch_budget = std::time::Duration::from_millis(if lab_scale > 1.0 { 10 } else { 4 });
     let mut completed = 0;
+    let mut budget_limited = 0;
     for batch_step in 0..steps {
         if scene.realtime
             && batch_step > 0
             && batch_started.elapsed() >= batch_budget
         {
+            budget_limited = steps - batch_step;
             break;
         }
+        let worker_done = if worker_active {
+            if scene.realtime && !single_step {
+                let Some(done) = sim_worker.as_mut().unwrap().take_ready_realtime() else {
+                    break;
+                };
+                Some(done)
+            } else {
+                let trace = profile.step_trace_mode(scene.generation);
+                Some(
+                    sim_worker
+                        .as_mut()
+                        .unwrap()
+                        .step_blocking(&mut scene.sim, trace),
+                )
+            }
+        } else {
+            None
+        };
         if scene.realtime {
             scene.acc = (scene.acc - 1.0 / sim_core::TICKS_PER_SECOND as f32).max(0.0);
         }
@@ -2348,8 +2456,27 @@ fn advance(
         }
         let started = std::time::Instant::now();
         let generation = scene.generation;
-        profile.step(&mut scene.sim, generation);
-        profile.record_tick(started.elapsed());
+        let step_us_override = if let Some(mut done) = worker_done {
+            let step_us = done.step_duration.as_micros();
+            scene.sim.apply_published_frame(&mut done.frame);
+            profile.record_worker_step(done.step_duration, done.core_tick);
+            let w = sim_worker.as_mut().unwrap();
+            w.recycle_frame(done.frame);
+            if scene.realtime && !single_step {
+                let trace = profile.step_trace_mode(generation);
+                let max_buf = if scene.acc * sim_core::TICKS_PER_SECOND as f32 >= 0.80 {
+                    2
+                } else {
+                    1
+                };
+                w.ensure_lookahead_bounded(&mut scene.sim, trace, max_buf);
+            }
+            Some(step_us)
+        } else {
+            profile.step(&mut scene.sim, generation);
+            profile.record_tick(started.elapsed());
+            None
+        };
         for impact in scene
             .sim
             .battle
@@ -2394,7 +2521,7 @@ fn advance(
                 .emit_at(params, render::gas::gas_clock(scene.sim.tick));
         }
         fire_fx.capture(&scene.sim);
-        let us = started.elapsed().as_micros();
+        let us = step_us_override.unwrap_or_else(|| started.elapsed().as_micros());
         let lab_stopped = laboratory
             .as_mut()
             .is_some_and(|lab| laboratory::after_tick(lab, &mut scene, us));
@@ -2740,7 +2867,14 @@ fn advance(
             }
         }
     }
-    profile.record_batch(batch_started.elapsed(), steps - completed);
+    profile.record_batch(
+        batch_started.elapsed(),
+        if worker_active {
+            budget_limited
+        } else {
+            steps - completed
+        },
+    );
 }
 
 fn orient_gun(

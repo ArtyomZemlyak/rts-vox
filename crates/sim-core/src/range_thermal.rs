@@ -95,7 +95,7 @@ pub fn temperature(heat: u32, mm: u16) -> u32 {
     (u64::from(heat) * u64::from(WORLD_MM).pow(3) / u64::from(mm).max(1).pow(3))
         .min(u64::from(HEAT_CAP)) as u32
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Thermals {
     cells: BTreeMap<Cell, u32>,
     cursor: Option<Cell>,

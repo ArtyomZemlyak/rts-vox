@@ -60,6 +60,7 @@ pub(super) struct Flux {
 /// derived macro-basin summaries (`CalmBasins`). Prevents repeated rebuilds
 /// around floating bodies or slow evaporation trickles.
 const CALM_SETTLE_TICKS: u32 = 4;
+#[derive(Clone)]
 pub struct Water {
     pub tuning: Tuning,
     // Sparse 8x8x8 bricks: O(1) cell lookup, integrated chunk revisions, and

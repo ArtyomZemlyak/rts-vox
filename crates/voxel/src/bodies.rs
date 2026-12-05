@@ -723,6 +723,7 @@ fn landing_cell(w: &World, marks: &Marks, axis: u8, p: (i64, i64, i64)) -> Optio
         .map(|yy| [x, yy, z])
 }
 
+#[derive(Clone)]
 pub struct Bodies {
     pub list: Vec<Body>,
     /// Жёсткий потолок числа живых тел.

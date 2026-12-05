@@ -363,7 +363,7 @@ impl BlastRange {
                         }
                         let at = [x, motion::floor(&self.world, x, z), z];
                         if let Some(id) = self.create_construction_site(kind, side, at) {
-                            self.set_construction_quota(id, 0);
+                            self.set_construction_quota_inner(id, 0);
                             site = Some(id);
                             break;
                         }

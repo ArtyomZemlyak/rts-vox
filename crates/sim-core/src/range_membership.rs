@@ -1,7 +1,7 @@
 //! Derived membership only: queue order lives in the authoritative FIFO.
 //! Lookup has no unordered iterator, so hash bucket layout cannot select work.
 use std::hash::BuildHasherDefault;
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Positions(
     fx::lookup::Lookup<[u32; 3], (), BuildHasherDefault<rustc_hash::FxHasher>>,
 );

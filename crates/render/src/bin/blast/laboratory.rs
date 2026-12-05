@@ -1055,7 +1055,16 @@ pub fn actions(
     mut scene: ResMut<Scene>,
     mut edit: ResMut<Workshop>,
     mut panel: ResMut<panel::Panel>,
-    (mut overrides, mut pilot, profile, mut streaming, mut visual, mut effects, mut gas): (
+    (
+        mut overrides,
+        mut pilot,
+        mut profile,
+        mut streaming,
+        mut visual,
+        mut effects,
+        mut gas,
+        mut sim_worker,
+    ): (
         ResMut<knobs::Overrides>,
         ResMut<pilot::Pilot>,
         ResMut<profile::Profile>,
@@ -1063,7 +1072,9 @@ pub fn actions(
         ResMut<moving::Visual>,
         ResMut<fire::Effects>,
         ResMut<GasInput>,
+        Option<ResMut<super::sim_worker::SimWorkerClient>>,
     ),
+    _main_thread: bevy::ecs::system::NonSendMarker,
     inputs: Query<(&LabAction, &Interaction), Changed<Interaction>>,
     open: Query<(&panel::Action, &Interaction), Changed<Interaction>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -1337,6 +1348,9 @@ pub fn actions(
                         Projection::Orthographic(OrthographicProjection::default_3d()),
                     )
                 });
+                if let Some(w) = sim_worker.as_deref_mut() {
+                    w.enter_exclusive_presenting(&mut scene, Some(&mut gas), Some(&mut profile));
+                }
                 lab.saved = Some(Box::new(Suspended {
                     scene: std::mem::replace(&mut *scene, replacement),
                     workshop: std::mem::replace(&mut *edit, workshop),
