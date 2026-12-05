@@ -4545,7 +4545,7 @@ pub fn update(
         }
     }
     if draw_detail {
-        let refreshed = !full && rendered.detail.as_mut()
+        let refreshed = !training.spatial.open && rendered.detail.as_mut()
             .is_some_and(|pane| pane.refresh(&mut commands, training));
         if !refreshed {
             rendered.detail = None;
@@ -4716,11 +4716,14 @@ mod tests {
         assert_ne!(app.world().get::<Children>(plot).unwrap()[0], initial_plot);
         assert_eq!(app.world().resource::<Training>().active_stage().unwrap().progress, 3);
 
-        let reports = {
+        let (reports, settings) = {
             let world = app.world_mut();
-            world.query::<(Entity, &Action)>().iter(world)
-                .find_map(|(entity, action)| matches!(action, Action::Tab(Tab::Reports)).then_some(entity))
-                .unwrap()
+            let mut buttons = world.query::<(Entity, &Action)>();
+            let reports = buttons.iter(world)
+                .find_map(|(entity, action)| matches!(action, Action::Tab(Tab::Reports)).then_some(entity));
+            let settings = buttons.iter(world)
+                .find_map(|(entity, action)| matches!(action, Action::Settings(true)).then_some(entity));
+            (reports.unwrap(), settings.unwrap())
         };
         *app.world_mut().get_mut::<Interaction>(reports).unwrap() = Interaction::Pressed;
         app.update();
@@ -4729,6 +4732,14 @@ mod tests {
         assert_eq!(app.world().get::<Children>(detail).unwrap()[0], drawer);
         assert_eq!(app.world().get::<Children>(drawer).unwrap()[1], tabs);
         assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 0.);
+
+        app.world_mut().get_mut::<ScrollPosition>(plot).unwrap().y = 23.;
+        *app.world_mut().get_mut::<Interaction>(settings).unwrap() = Interaction::Pressed;
+        app.update();
+        assert!(app.world().resource::<Training>().settings);
+        assert_eq!(app.world().get::<Children>(detail).unwrap()[0], drawer);
+        assert_eq!(app.world().get::<Children>(drawer).unwrap()[1], tabs);
+        assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 23.);
         fs::remove_dir_all(run).unwrap();
     }
 
@@ -5425,8 +5436,8 @@ mod tests {
             1,
             "battle-attempt".into(),
         ));
-        assert!(training.drive_first_replay(&mut lab));
-        assert!(training.replay_load.is_some());
+        assert!(training.open_first_attempt().unwrap());
+        training.start_replay_load(false, ReplayLoadOrigin::Training).unwrap();
         assert!(training.auto_watch);
         let (sender, receiver) = mpsc::channel();
         sender.send(Ok(Replay::default())).unwrap();

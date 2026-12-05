@@ -915,6 +915,8 @@ pub(super) struct DetailsPane {
     overview: Option<Entity>,
     tabs: Option<Entity>,
     tab: Tab,
+    run: std::path::PathBuf,
+    campaign: Option<String>,
     content: Entity,
 }
 
@@ -929,9 +931,15 @@ impl DetailsPane {
                 .despawn_related::<Children>()
                 .with_children(|p| workspace_overview(p, t, false));
         }
-        if self.tab != t.tab {
-            self.tab = t.tab;
+        let changed_tab = self.tab != t.tab;
+        let campaign = if self.kind == DetailsKind::Campaign { t.campaign_id.as_deref() } else { None };
+        if changed_tab || self.run != t.selected.path || self.campaign.as_deref() != campaign {
+            self.run.clone_from(&t.selected.path);
+            self.campaign = campaign.map(str::to_owned);
             commands.entity(self.content).insert(ScrollPosition::default());
+        }
+        if changed_tab {
+            self.tab = t.tab;
             if let Some(tabs) = self.tabs {
                 commands.entity(tabs).despawn_related::<Children>()
                     .with_children(|p| workspace_tabs(p, t));
@@ -988,7 +996,10 @@ pub(super) fn draw_details(
         ))
             .with_children(|p| kind.draw(p, t, false))
             .id();
-        pane = Some(DetailsPane { kind, overview, tabs, tab: t.tab, content });
+        let campaign = if kind == DetailsKind::Campaign { t.campaign_id.clone() } else { None };
+        pane = Some(DetailsPane {
+            kind, overview, tabs, tab: t.tab, run: t.selected.path.clone(), campaign, content,
+        });
     });
     pane
 }
