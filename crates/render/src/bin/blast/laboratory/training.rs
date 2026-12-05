@@ -298,6 +298,7 @@ pub(super) struct WatchControls {
     pub show_metrics: bool,
     pub live_run: bool,
     pub live_reward: Option<f64>,
+    walking_decisions: Vec<data::WalkingDecision>,
     pub metric: String,
     metric_cursor: Option<data::JournalCursor>,
     pub scrubbing: bool,
@@ -320,6 +321,21 @@ pub(super) struct WatchControls {
 }
 
 impl WatchControls {
+    pub(super) fn walking_reason(&self, elapsed: u32) -> Option<&'static str> {
+        use data::WalkingReason;
+        let next = self.walking_decisions.partition_point(|(tick, _)| *tick < elapsed);
+        let (_, reason) = self.walking_decisions.get(next.checked_sub(1)?)?;
+        Some(match reason {
+            WalkingReason::Starting => "Первые шаги по маршруту",
+            WalkingReason::Progress => "Продвигается к цели",
+            WalkingReason::Exploration => "Учебная проба действия",
+            WalkingReason::Learned => "Модель выбрала манёвр по своему опыту",
+            WalkingReason::Route => "Модель оставила обычный маршрут",
+            WalkingReason::Rules => "Ведут обычные правила",
+            WalkingReason::Unknown => return None,
+        })
+    }
+
     pub(super) fn verified_playback(&mut self) {
         self.failures = 0;
         self.failed_playback = false;
@@ -3662,6 +3678,9 @@ impl Training {
                     return;
                 }
                 status.live_reward = progress.reward;
+                if status.walking_decisions.len() != progress.walking_decisions.len() {
+                    status.walking_decisions.clone_from(&progress.walking_decisions);
+                }
                 let at_end = lab.replay.position == Some(progress.tick)
                     && !lab.replay.playing && lab.replay.target.is_none();
                 if progress.end_hash.is_some() && (at_end || status.metric_cursor != Some(self.selected.cursor)) {
@@ -3682,6 +3701,15 @@ impl Training {
                             *sample = sealed;
                         }
                     }
+                }
+            }
+        }
+        if sample.reinforcement && !sample.live() && sample.run == self.selected.path && sample.attempt == self.watch_node {
+            if let Some(decisions) = self.selected.attempts.get(&sample.path)
+                .and_then(|attempt| attempt.walking_decisions.as_ref())
+            {
+                if status.walking_decisions != *decisions {
+                    status.walking_decisions.clone_from(decisions);
                 }
             }
         }
@@ -6482,6 +6510,31 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             r#"{"type":"live_attempt","ordinal":6,"tape":"attempts/attempt-00000006.live.rtsr","label":"Валуны","tick":8,"stage":"rl_walk","step":6,"commands":[]}"#,
         ).unwrap());
         assert_eq!(training.live_entry().unwrap().live, Some(6));
+    }
+
+    #[test]
+    fn walking_decision_annotations_follow_playback_and_keep_the_published_prefix() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("rl-decisions".into());
+        for line in [
+            r#"{"type":"live_attempt","ordinal":1,"label":"Овраг","tick":44,"stage":"rl_walk","walking_decisions":[[0,"starting"],[12,"progress"],[24,"exploration"]]}"#,
+            r#"{"type":"live_attempt","ordinal":1,"label":"Овраг","tick":68,"stage":"rl_walk","walking_decisions":[[0,"starting"],[12,"progress"],[24,"learned"]]}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let mut lab = Laboratory::new(false);
+        lab.training_sample = training.live_sample(1, false);
+        training.advance_battle_watch(&mut lab);
+        assert!(lab.training_watch.walking_reason(0).is_none());
+        assert_eq!(lab.training_watch.walking_reason(24), Some("Продвигается к цели"));
+        assert_eq!(lab.training_watch.walking_reason(25), Some("Учебная проба действия"));
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"attempt","tape":"holdout.rtsr","label":"Овраг","stage":"rl_verify","generation":0,"kind":"walking-check","sha256":"test","walking_decisions":[[0,"rules"],[12,"rules"]]}"#,
+        ).unwrap());
+        let recorded = training.battle_sample(0, false).unwrap();
+        lab.open_training_replay(Replay::default(), Some(recorded)).unwrap();
+        training.advance_battle_watch(&mut lab);
+        assert_eq!(lab.training_watch.walking_reason(13), Some("Ведут обычные правила"));
     }
 
     #[test]

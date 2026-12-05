@@ -296,6 +296,7 @@ pub(super) enum Event {
         end_hash: Option<u64>,
         commands: Option<Vec<u8>>,
         reward: Option<f64>,
+        walking_decisions: Option<Vec<WalkingDecision>>,
         #[serde(default)]
         stage: String,
         #[serde(default)]
@@ -358,6 +359,27 @@ pub(super) struct AttemptMetadata {
     pub side: Option<String>,
     pub variant: Option<[usize; 2]>,
     pub arena: Option<String>,
+    pub walking_decisions: Option<Vec<WalkingDecision>>,
+}
+
+pub(super) type WalkingDecision = (u32, WalkingReason);
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum WalkingReason {
+    Starting,
+    Progress,
+    Exploration,
+    Learned,
+    Route,
+    Rules,
+    #[serde(other)]
+    Unknown,
+}
+
+fn valid_walking_decisions(decisions: &[WalkingDecision]) -> bool {
+    decisions.len() <= 128 && decisions.first().is_none_or(|(tick, _)| *tick == 0)
+        && decisions.windows(2).all(|pair| pair[0].0 < pair[1].0)
 }
 
 #[derive(Deserialize)]
@@ -449,6 +471,7 @@ pub(super) struct LiveAttempt {
     pub end_hash: Option<u64>,
     pub commands: Option<Vec<u8>>,
     pub reward: Option<f64>,
+    pub walking_decisions: Vec<WalkingDecision>,
     pub stage: String,
     pub step: u32,
     pub split: Option<String>,
@@ -639,11 +662,14 @@ impl Run {
                     self.artifacts.push((path, label, stage, step, kind));
                 }
             }
-            Event::Attempt { tape, label, stage, generation, kind, metadata } => {
+            Event::Attempt { tape, label, stage, generation, kind, mut metadata } => {
                 if tape.extension().is_some_and(|ext| ext == "rtsr")
                     && tape.components().all(|part| matches!(part, std::path::Component::Normal(_)))
                     && !self.attempts.contains_key(&tape)
                 {
+                    metadata.walking_decisions = metadata.walking_decisions.filter(|decisions| {
+                        matches!(stage.as_str(), "rl_walk" | "rl_verify") && valid_walking_decisions(decisions)
+                    });
                     self.artifacts.push((tape.clone(), label, stage, generation, kind));
                     self.attempts.insert(tape, metadata);
                 }
@@ -653,7 +679,7 @@ impl Run {
                 step,
                 opponents,
             } => self.leagues.push((stage, step, opponents)),
-            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, commands, reward, stage, step, split, side, variant } => {
+            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, commands, reward, walking_decisions, stage, step, split, side, variant } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
                 if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
@@ -670,7 +696,14 @@ impl Run {
                             }
                     })
                 {
-                    self.live_attempts.insert(ordinal, LiveAttempt { path, label, tick, end_hash, commands, reward, stage, step, split, side, variant });
+                    let previous = self.live_attempts.get(&ordinal).map(|update| update.walking_decisions.as_slice())
+                        .unwrap_or_default();
+                    let walking_decisions = walking_decisions.filter(|decisions| {
+                        stage == "rl_walk" && valid_walking_decisions(decisions) && decisions.starts_with(previous)
+                    }).unwrap_or_else(|| previous.to_vec());
+                    self.live_attempts.insert(ordinal, LiveAttempt {
+                        path, label, tick, end_hash, commands, reward, walking_decisions, stage, step, split, side, variant,
+                    });
                     if self.live_attempts.len() > 64 {
                         self.live_attempts.pop_first();
                     }

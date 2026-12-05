@@ -1948,6 +1948,12 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
                 detail.push_str(" · ");
                 detail.push_str(&action);
             }
+            let elapsed = lab.replay.position.zip(lab.replay.bounds())
+                .and_then(|(tick, (start, _))| tick.checked_sub(start));
+            if let Some(reason) = elapsed.and_then(|tick| state.walking_reason(tick)) {
+                detail.push_str(" · ");
+                detail.push_str(reason);
+            }
         }
         return if state.skipped > 0 {
             format!("{detail} · пропущено +{}", state.skipped)

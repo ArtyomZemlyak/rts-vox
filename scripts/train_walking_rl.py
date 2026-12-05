@@ -5,6 +5,7 @@ import argparse
 import csv
 import datetime
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -76,6 +77,7 @@ class Learner:
         self.actions = actions
         self.ticks_per_action = ticks_per_action
         self.values = {}
+        self.last_reason = None
 
     @staticmethod
     def key(observation):
@@ -93,12 +95,21 @@ class Learner:
 
     def select(self, reply, epsilon):
         if not self.can_recover(reply):
+            if reply["ticks"] < 24:
+                self.last_reason = "starting"
+            else:
+                self.last_reason = "progress" if reply["observation"][1] >= 1.0 else "route"
             return 0
         if epsilon and self.rng.random() < epsilon:
+            self.last_reason = "exploration"
             return self.rng.randrange(self.actions)
         scores = self.scores(reply)
         best = max(range(self.actions), key=scores.__getitem__)
-        return best if scores[best] > scores[0] + 0.01 else 0
+        if scores[best] > scores[0] + 0.01:
+            self.last_reason = "learned"
+            return best
+        self.last_reason = "route"
+        return 0
 
     def update(self, before, action, after):
         if not self.can_recover(before):
@@ -113,7 +124,8 @@ class Learner:
         scores[action] += 0.30 * (after["reward"] + 0.97**blocks * future - scores[action])
 
 
-def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, training=False, live_step=None):
+def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, training=False,
+            live_step=None, decisions=None):
     surface, walker, leg, offset = case
     reply = worker.call(f"RESET {surface} {walker} {leg} {offset} {int(path is not None)}")
     total, overrides = 0.0, 0
@@ -124,9 +136,14 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
         live = dict(ordinal=live_step, stage="rl_walk", step=live_step, label=label(case),
                     tape=live_path.relative_to(lab.run_directory()).as_posix())
         initial = worker.call(f"SNAPSHOT {live_path}")
-        lab.emit("live_attempt", **live, **initial, reward=0.0)
+        lab.emit("live_attempt", **live, **initial, reward=0.0, walking_decisions=decisions)
     while not (reply["terminated"] or reply["truncated"]):
+        if decisions is not None and learner is not None:
+            learner.last_reason = None
         action = learner.select(reply, epsilon) if learner else 0
+        if decisions is not None:
+            reason = learner.last_reason if learner else "rules"
+            decisions.append((reply["ticks"], reason or "unknown"))
         previous = reply
         reply = worker.call(f"STEP {action}")
         if training:
@@ -135,12 +152,12 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
         overrides += int(action != 0)
         if live is not None and "end_hash" not in reply:
             lab.emit("live_attempt", **live, tick=reply["tick"], commands=reply["commands"],
-                     reward=round(total, 6))
+                     reward=round(total, 6), walking_decisions=decisions)
     if path is not None:
         worker.call(f"SAVE {path}")
     if live is not None:
         lab.emit("live_attempt", **live, tick=reply["tick"], commands=reply["commands"],
-                 end_hash=reply["end_hash"], reward=round(total, 6))
+                 end_hash=reply["end_hash"], reward=round(total, 6), walking_decisions=decisions)
     return {"reward": round(total, 6), "arrived": reply["arrived"],
             "ticks": reply["ticks"], "overrides": overrides}
 
@@ -153,6 +170,7 @@ def main():
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--seed", type=int, default=20261205)
     parser.add_argument("--policy", type=Path, help="Evaluate a saved table without learning")
+    parser.add_argument("--curriculum", choices=("fixed", "varied"), default="fixed")
     parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.episodes < 1 or not 1 <= args.threads <= 6 or not 0 <= args.seed < 2**64:
@@ -177,6 +195,8 @@ def main():
         "parameters": {"watch_every": 6, "engine_courses": True},
     }
     manifest_path = run / "run.json"
+    if args.curriculum == "varied" and args.policy is None:
+        manifest["parameters"]["curriculum"] = "varied"
     rng = random.Random(args.seed)
     fit = [(surface, walker, leg, offset)
            for surface in ("stairs", "canyon", "side-slope", "boulders")
@@ -210,7 +230,11 @@ def main():
                         raise ValueError("Invalid walking policy table")
                     learner.values[key] = values
             else:
-                train(worker, learner, fit, attempts, heartbeat, args.episodes, live_commands)
+                if args.curriculum == "varied":
+                    case_order = varied_cases(args.seed, args.episodes)
+                    train(worker, learner, fit, attempts, heartbeat, args.episodes, live_commands, case_order)
+                else:
+                    train(worker, learner, fit, attempts, heartbeat, args.episodes, live_commands)
             table = dict(version=protocol["version"],
                          table=[{"state": key, "values": values} for key, values in learner.values.items()])
             policy.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
@@ -220,11 +244,12 @@ def main():
                 for role, policy_runner, title in (("rules", None, "Обычные правила"),
                                                     ("candidate", learner, "Модель с подкреплением")):
                     record = checks / f"{index}-{role}.rtsr"
-                    result = episode(worker, case, heartbeat, record, policy_runner)
+                    decisions = []
+                    result = episode(worker, case, heartbeat, record, policy_runner, decisions=decisions)
                     totals[role].append({"case": case, **result})
                     lab.attempt(record, f"{title} · {label(case)}", "rl_verify", 0, "walking-check",
                                 candidate=role, course=index, split="HOLDOUT", score=result["reward"],
-                                outcome=int(result["arrived"]))
+                                outcome=int(result["arrived"]), walking_decisions=decisions)
                 lab.metrics("rl_verify", index + 1,
                             finish_rate=100 * sum(row["arrived"] for row in totals["candidate"]) / (index + 1),
                             baseline_finish_rate=100 * sum(row["arrived"] for row in totals["rules"]) / (index + 1))
@@ -267,26 +292,55 @@ def label(case, compact=False):
     unit = {"strider": "Страйдер", "spider": "Паук"}
     if compact:
         return f"{terrain[surface]} · {unit[walker]} · {offset:+}"
-    return f"{terrain[surface]} · {unit[walker]} · потеря ноги {leg + 1} · цель {offset:+}"
+    condition = "без повреждений" if leg == "-" else f"потеря ноги {leg + 1}"
+    return f"{terrain[surface]} · {unit[walker]} · {condition} · цель {offset:+}"
 
 
-def train(worker, learner, fit, attempts, heartbeat, count, live_commands):
-    lab.stage("rl_walk", "Обучение с подкреплением", count)
+def varied_cases(seed, count):
+    rng = random.Random(seed)
+    all_surfaces = ("stairs", "canyon", "side-slope", "boulders")
+    first_end, second_end = (count + 3) // 4, (7 * count + 11) // 12
+    stages = (
+        (first_end, ("stairs", "boulders"),
+         (("strider", "-"), ("strider", 1), ("spider", "-"), ("spider", 3)), (-40, 40)),
+        (second_end - first_end, all_surfaces,
+         (("strider", "-"), ("strider", 1), ("spider", "-"), ("spider", 3), ("spider", 5)), (-52, 52)),
+        (count - second_end, all_surfaces,
+         (("strider", 1), ("strider", 2), ("spider", 3), ("spider", 5), ("spider", 6)), (-68, 68)),
+    )
+    for attempts, surfaces, units, offsets in stages:
+        cases = list(itertools.product(surfaces, units, offsets))
+        for index in range(attempts):
+            if index % len(cases) == 0:
+                rng.shuffle(cases)
+            surface, (walker, leg), offset = cases[index % len(cases)]
+            yield surface, walker, leg, offset
+
+
+def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_order=None):
+    description = "Целые и повреждённые шагоходы на разных трассах" if case_order is not None else "Обучение с подкреплением"
+    lab.stage("rl_walk", description, count)
     wins = 0
     for index in range(1, count + 1):
-        if (index - 1) % len(fit) == 0:
-            learner.rng.shuffle(fit)
-        case = fit[(index - 1) % len(fit)]
+        if case_order is None:
+            if (index - 1) % len(fit) == 0:
+                learner.rng.shuffle(fit)
+            case = fit[(index - 1) % len(fit)]
+        else:
+            case = next(case_order)
         record = attempts / f"attempt-{index:08}.rtsr" if index == 1 or index % 6 == 0 else None
         epsilon = 0.7 - 0.6 * (index - 1) / max(count - 1, 1)
         live_step = index if record is not None and live_commands else None
-        result = episode(worker, case, heartbeat, record, learner, epsilon, training=True, live_step=live_step)
+        decisions = [] if record is not None else None
+        result = episode(worker, case, heartbeat, record, learner, epsilon, training=True,
+                         live_step=live_step, decisions=decisions)
         wins += result["arrived"]
         lab.metrics("rl_walk", index, reward=result["reward"], finish_rate=100 * wins / index)
         if record is not None:
             outcome = "Финиш" if result["arrived"] else "Без финиша"
             lab.attempt(record, f"{label(case)} · {outcome}", "rl_walk", index, "walking-attempt",
-                        ordinal=index, score=result["reward"], outcome=int(result["arrived"]))
+                        ordinal=index, score=result["reward"], outcome=int(result["arrived"]),
+                        walking_decisions=decisions)
 
 
 if __name__ == "__main__":

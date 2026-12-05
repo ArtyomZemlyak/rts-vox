@@ -404,7 +404,7 @@ fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
         });
     }
     let description = if reinforcement {
-        "Повреждённый шагоход пробует обходы и учится добираться до цели."
+        "Целые и повреждённые шагоходы учатся добираться до цели на разных трассах."
     } else {
         &t.trainers[t.trainer].description
     };

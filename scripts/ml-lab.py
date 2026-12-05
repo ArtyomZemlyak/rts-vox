@@ -76,11 +76,11 @@ def run(args, reinforcement=False):
         worker = (args.worker or (release_worker if release_worker.is_file() else worker)).resolve()
         episodes = 96 if args.profile == "full" else 24
         parameters = {"seed": 20261205, "episodes": episodes, "watch_every": 6,
-                      "engine_courses": True, "rl_live_commands": True}
+                      "engine_courses": True, "rl_live_commands": True, "curriculum": "varied"}
         cmd = [sys.executable, "-u", str(ROOT / "scripts/train_walking_rl.py"),
                "--managed", "--worker", str(worker), "--run-dir", str(directory),
                "--episodes", str(episodes), "--threads", str(args.threads),
-               "--seed", str(parameters["seed"])]
+               "--seed", str(parameters["seed"]), "--curriculum", parameters["curriculum"]]
         outputs = ("policy.json", "evaluation.csv")
     else:
         worker = (args.worker or worker).resolve()
