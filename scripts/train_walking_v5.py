@@ -66,7 +66,7 @@ def watch_environment(default_directory: Path, every: int, cwd: Path):
     return env, directory
 
 
-def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: int, candidates=(), *, scored=False) -> str:
+def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: int, candidates=(), *, scored=False, split=None) -> str:
     course_kind = "зачётная попытка" if scored else "контрольная трасса"
     for line in stdout:
         line = line.rstrip("\r\n")
@@ -78,6 +78,7 @@ def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: in
                 if live_path.is_relative_to(run_directory.resolve()):
                     lab.emit("live_attempt", ordinal=int(ordinal), label=f"{scenario} · {course_kind}",
                              tape=live_path.relative_to(run_directory.resolve()).as_posix(), tick=int(tick),
+                             stage=stage, step=step, split=split,
                              end_hash=None if seal == "-" else int(seal))
             continue
         if not line.startswith("WATCH_SAMPLE\t"):
@@ -96,7 +97,7 @@ def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: in
                 path, f"{prefix}{scenario} · {course_kind} · #{ordinal} · {score}",
                 stage, step, "walking-attempt",
                 ordinal=int(ordinal), candidate=f"g{step:04d}-{index + 1:04d}", score=float(score),
-                leader=leader,
+                leader=leader, split=split,
                 weights=candidates[index] if 0 <= index < len(candidates) else None,
             )
             try:

@@ -281,6 +281,11 @@ pub(super) enum Event {
         label: String,
         tick: u32,
         end_hash: Option<u64>,
+        #[serde(default)]
+        stage: String,
+        #[serde(default)]
+        step: u32,
+        split: Option<String>,
     },
     League {
         stage: String,
@@ -326,6 +331,7 @@ pub(super) struct AttemptMetadata {
     pub ordinal: Option<usize>,
     pub candidate: Option<String>,
     pub score: Option<f64>,
+    pub split: Option<String>,
     pub outcome: Option<i8>,
     #[serde(default)]
     pub leader: bool,
@@ -398,6 +404,9 @@ pub(super) struct LiveAttempt {
     pub label: String,
     pub tick: u32,
     pub end_hash: Option<u64>,
+    pub stage: String,
+    pub step: u32,
+    pub split: Option<String>,
 }
 
 impl Run {
@@ -571,7 +580,7 @@ impl Run {
                 step,
                 opponents,
             } => self.leagues.push((stage, step, opponents)),
-            Event::LiveAttempt { ordinal, tape, label, tick, end_hash } => {
+            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, stage, step, split } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
                 if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
@@ -580,7 +589,7 @@ impl Run {
                         previous.path == path && previous.end_hash.is_none() && tick >= previous.tick
                     })
                 {
-                    self.live_attempts.insert(ordinal, LiveAttempt { path, label, tick, end_hash });
+                    self.live_attempts.insert(ordinal, LiveAttempt { path, label, tick, end_hash, stage, step, split });
                     if self.live_attempts.len() > 64 {
                         self.live_attempts.pop_first();
                     }

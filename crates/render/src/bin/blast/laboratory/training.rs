@@ -182,6 +182,7 @@ pub(super) struct BattleSample {
     live: Option<usize>,
     pub walking: bool,
     pub label: String,
+    pub context: String,
     pub league: bool,
     pub follow: bool,
     campaign: Option<campaign::ReplayArtifact>,
@@ -514,16 +515,21 @@ impl Training {
     fn battle_sample(&self, index: usize, follow: bool) -> Option<BattleSample> {
         let artifact = self.selected.artifacts.get(index)?;
         let kind = artifact.4.as_str();
+        let metadata = self.selected.attempts.get(&artifact.0);
+        let score = metadata.and_then(|m| m.score);
+        let walking_attempt = kind == "walking-attempt";
         (is_attempt_kind(kind) || matches!(kind, "battle-preview" | "battle-league"))
         .then(|| BattleSample {
             run: self.selected.path.clone(),
             attempt: self.watch_node,
             index,
             path: artifact.0.clone(),
-            sha256: self.selected.attempts.get(&artifact.0).map(|metadata| metadata.sha256.clone()),
+            sha256: metadata.map(|m| m.sha256.clone()),
             live: None,
             walking: self.trainer_for(&self.selected) == Some("walking"),
-            label: artifact.1.clone(),
+            label: view::attempt_label(&artifact.1, score, walking_attempt),
+            context: view::attempt_context(&artifact.2, artifact.3,
+                metadata.and_then(|m| m.split.as_deref()), score, walking_attempt),
             league: artifact.4 == "battle-league",
             follow,
             campaign: None,
@@ -541,6 +547,7 @@ impl Training {
             live: Some(ordinal),
             walking: self.trainer_for(&self.selected) == Some("walking"),
             label: progress.label.clone(),
+            context: view::attempt_context(&progress.stage, progress.step, progress.split.as_deref(), None, false),
             league: false,
             follow,
             campaign: None,
@@ -571,6 +578,7 @@ impl Training {
             live: None,
             walking: false,
             label: artifact.label.clone(),
+            context: String::new(),
             league: false,
             follow: false,
             campaign: Some(artifact.clone()),
@@ -3407,15 +3415,23 @@ impl Training {
         {
             if let Some(progress) = self.selected.live_attempts.get(&ordinal) {
                 lab.replay.live_progress(progress.tick, progress.end_hash);
-                if progress.end_hash.is_some() && lab.replay.position == Some(progress.tick)
-                    && !lab.replay.playing && lab.replay.target.is_none()
-                {
+                let at_end = lab.replay.position == Some(progress.tick)
+                    && !lab.replay.playing && lab.replay.target.is_none();
+                if progress.end_hash.is_some() && (at_end || status.metric_cursor != Some(self.selected.cursor)) {
                     let path = progress.path.with_file_name(format!("attempt-{ordinal:08}.rtsr"));
-                    if let Some(sealed) = self.battle_samples(false)
-                        .find(|&index| self.selected.artifacts[index].0 == path)
-                        .and_then(|index| self.battle_sample(index, sample.follow))
-                    {
-                        *sample = sealed;
+                    if let Some(metadata) = self.selected.attempts.get(&path) {
+                        sample.context = view::attempt_context(
+                            &progress.stage, progress.step, metadata.split.as_deref(),
+                            metadata.score, progress.split.is_some() || sample.walking,
+                        );
+                    }
+                    if at_end {
+                        if let Some(sealed) = self.battle_samples(false)
+                            .find(|&index| self.selected.artifacts[index].0 == path)
+                            .and_then(|index| self.battle_sample(index, sample.follow))
+                        {
+                            *sample = sealed;
+                        }
                     }
                 }
             }
@@ -3488,19 +3504,21 @@ impl Training {
         }
         status.phase = if sample.live() && !lab.replay.live_unsealed() {
             "Попытка рассчитана · Досматриваем".into()
-        } else if sample.live() && same_run && self.selected.status.is_some() {
+        } else if sample.live() && same_run
+            && (self.selected.status.is_some() || self.selected.activity == data::Activity::Stale)
+        {
             self.watch_phase()
         } else if sample.live() && lab.replay.live_waiting() {
             "Жду следующий кадр симуляции".into()
         } else if sample.live() {
-            format!("Идёт симуляция · {}", self.watch_phase())
+            "Идёт симуляция".into()
         } else if archived {
             "Запись проверки LoopLab".into()
         } else if let Some(attempt) = sample.attempt {
-            let phase = if handoff { "Доигрываю предыдущую запись".into() } else { self.watch_phase() };
+            let phase = if handoff { "Доигрываю предыдущую запись" } else { "Воспроизведение" };
             format!("Узел LoopLab №{} · запуск {} · {phase}", attempt.node, attempt.attempt.saturating_add(1))
         } else {
-            self.watch_phase()
+            "Воспроизведение".into()
         };
         status.waiting = false;
         let done = (status.failed_playback || lab
@@ -4611,6 +4629,7 @@ mod tests {
             live: None,
             walking: false,
             label: String::new(),
+            context: String::new(),
             league: false,
             follow: false,
             campaign: None,
@@ -5108,6 +5127,7 @@ mod tests {
                     walking: false,
                     index: 0,
                     label: "До обучения".into(),
+                    context: String::new(),
                     league: false,
                     follow: true,
                     campaign: None,
@@ -5681,6 +5701,43 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             r#"{"type":"metric","stage":"arena","step":1,"values":{"baseline":223.96}}"#,
         ).unwrap());
         assert_eq!(view::latest_metric(&run), "Начальная оценка · Базовый контроллер 223.960 · шаг 1");
+    }
+
+    #[test]
+    fn replay_keeps_its_course_and_score_when_the_run_moves_on() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("watched-walk".into());
+        training.selected.activity = data::Activity::Recent;
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"live_attempt","ordinal":6,"tape":"attempts/attempt-00000006.live.rtsr","label":"Овраг","tick":48,"stage":"pycma_intact","step":2,"split":"HOLDOUT"}"#,
+        ).unwrap());
+        let mut lab = Laboratory::new(false);
+        lab.replay.begin_live();
+        lab.training_sample = training.live_sample(6, false);
+        assert!(super::super::ui::watch_text(&lab, 47)
+            .contains("Проверка на новых трассах · поколение 2"));
+
+        for line in [
+            r#"{"type":"live_attempt","ordinal":6,"tape":"attempts/attempt-00000006.live.rtsr","label":"Овраг","tick":339,"end_hash":42,"stage":"pycma_intact","step":2,"split":"HOLDOUT"}"#,
+            r#"{"type":"attempt","tape":"attempts/attempt-00000006.rtsr","label":"Овраг · 19.500","stage":"pycma_intact","generation":2,"kind":"walking-attempt","ordinal":6,"split":"HOLDOUT","score":19.5,"sha256":"old"}"#,
+            r#"{"type":"stage","stage":"pycma_damaged","label":"Следующий этап","total":3}"#,
+            r#"{"type":"metric","stage":"pycma_damaged","step":1,"values":{"champion":25.0}}"#,
+            r#"{"type":"attempt","tape":"attempts/attempt-00000007.rtsr","label":"Лестница · 20.000","stage":"pycma_damaged","generation":1,"kind":"walking-attempt","ordinal":7,"score":20.0,"sha256":"new"}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let recorded = training.battle_sample(0, false).unwrap();
+        assert_eq!(recorded.label, "Овраг");
+        assert!(recorded.context.ends_with("Балл трассы 19.500"));
+
+        training.advance_battle_watch(&mut lab);
+        assert!(lab.training_sample.as_ref().unwrap().live());
+        let attempt_text = super::super::ui::watch_text(&lab, 47);
+        assert!(attempt_text.starts_with(
+            "Проверка на новых трассах · поколение 2 · Балл трассы 19.500"));
+        assert!(!attempt_text.contains("20.000"));
+        assert!(super::super::ui::watch_text(&lab, 49)
+            .starts_with("Прогон · Эволюционный отбор при повреждениях · Лидер отбора 25.000"));
     }
 
     #[test]

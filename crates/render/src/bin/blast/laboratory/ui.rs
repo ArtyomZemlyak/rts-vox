@@ -1901,6 +1901,7 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         } else {
             format!("Выбрана вручную · {detail}")
         };
+        let detail = if sample.context.is_empty() { detail } else { format!("{} · {detail}", sample.context) };
         return if state.skipped > 0 {
             format!("{detail} · пропущено +{}", state.skipped)
         } else {
@@ -1919,9 +1920,9 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         46 => training::clean_watch_label(&sample.label),
         49 if state.show_supports && state.has_supports => {
             let legend = "Зелёный — опора · Голубой — перенос · Оранжевый — цель шага";
-            if state.metric.is_empty() { legend.into() } else { format!("{}   |   {legend}", state.metric) }
+            if state.metric.is_empty() { legend.into() } else { format!("Прогон · {}   |   {legend}", state.metric) }
         }
-        49 => state.metric.clone(),
+        49 if !state.metric.is_empty() => format!("Прогон · {}", state.metric),
         48 if sample.live() && lab.replay.live_unsealed() => {
             lab.replay.bounds().map_or_else(String::new, |(start, available)| {
                 let current = lab.replay.position.unwrap_or(start).saturating_sub(start);

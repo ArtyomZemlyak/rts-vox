@@ -570,12 +570,40 @@ pub(super) fn stage_name(stage: &str) -> &str {
         "nav_cma" => "Эволюционный отбор маршрутов",
         "league" => "Эволюционный отбор в боях",
         "pycma_intact" => "Эволюционный отбор шагов",
-        "pycma_damaged" => "Отбор при повреждениях",
-        "pycma_joint" => "Совместный отбор шагов",
+        "pycma_damaged" => "Эволюционный отбор при повреждениях",
+        "pycma_joint" => "Совместный эволюционный отбор",
         "verify" => "Проверка",
         "calibration" => "Смена соперников",
         _ => stage,
     }
+}
+
+pub(super) fn attempt_context(stage: &str, step: u32, split: Option<&str>, score: Option<f64>, walking: bool) -> String {
+    let mut context = if split == Some("HOLDOUT") {
+        "Проверка на новых трассах".to_owned()
+    } else {
+        stage_name(stage).to_owned()
+    };
+    if step > 0 && matches!(stage, "pycma_intact" | "pycma_damaged" | "pycma_joint" | "nav_cma" | "league") {
+        context.push_str(&format!(" · поколение {step}"));
+    }
+    if let Some(score) = score {
+        if !context.is_empty() {
+            context.push_str(" · ");
+        }
+        let label = if walking { "Балл трассы" } else { "Очки боя" };
+        let digits = if walking { 3 } else { 1 };
+        context.push_str(&format!("{label} {score:.digits$}"));
+    }
+    context
+}
+
+pub(super) fn attempt_label(label: &str, score: Option<f64>, walking: bool) -> String {
+    let Some(score) = score else { return label.to_owned() };
+    if walking {
+        return label.strip_suffix(&format!(" · {score:.3}")).unwrap_or(label).to_owned();
+    }
+    label.replace(&format!(" · очки {score:+.1} · "), " · ")
 }
 
 fn metric_name(metric: &str) -> &str {
@@ -2009,18 +2037,20 @@ fn attempts(p: &mut ChildSpawnerCommands, t: &Training) {
     let page = t.page.min(episodes.len().saturating_sub(1) / rows);
     for &index in episodes.iter().rev().skip(page * rows).take(rows) {
         let artifact = &t.selected.artifacts[index];
+        let metadata = t.selected.attempts.get(&artifact.0);
+        let walking = artifact.4 == "walking-attempt";
+        let label = attempt_label(&artifact.1, metadata.and_then(|m| m.score), walking);
         p.spawn(row()).with_children(|p| {
-            button(p, t, clean_watch_label(&artifact.1), Action::BattleSample(index), false, true);
-            if let Some(attempt) = t.selected.attempts.get(&artifact.0) {
+            button(p, t, clean_watch_label(&label), Action::BattleSample(index), false, true);
+            if let Some(attempt) = metadata {
                 if let Some(candidate) = &attempt.candidate {
                     if !artifact.1.contains(candidate) {
                         text(p, t, candidate, 12., theme::MUTED);
                     }
                 }
                 if let Some(score) = attempt.score {
-                    if !artifact.1.contains(" · очки ") {
-                        text(p, t, format!("{score:+.1}"), 12., theme::MUTED);
-                    }
+                    let digits = if walking { 3 } else { 1 };
+                    text(p, t, format!("{score:.digits$}"), 12., theme::MUTED);
                 }
                 if let Some(weights) = attempt.weights.as_deref().and_then(|value| value.strip_prefix("sha256:")) {
                     if let Some(prefix) = weights.get(..8) {

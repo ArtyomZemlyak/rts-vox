@@ -401,7 +401,7 @@ class RustSimServer:
         self.proc.stdin.write(f"EVAL_BATCH {mode} {len(genomes)} {flat}\n")
         self.proc.stdin.flush()
         line = read_eval_reply(self.proc.stdout, self.attempt_directory, stage, step, candidates,
-                               scored=self.engine_courses)
+                               scored=self.engine_courses, split=mode if self.engine_courses else None)
         return [float(x) for x in line.split()]
 
     def load_ron(self, in_path: Path) -> list[int]:

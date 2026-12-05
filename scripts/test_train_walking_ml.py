@@ -66,11 +66,14 @@ class WalkingWorkerProtocolTests(unittest.TestCase):
                 "259.522176\n"
             )
             with patch.dict(os.environ, {"RTS_ML_RUN": str(run)}), redirect_stdout(io.StringIO()):
-                self.assertEqual(read_eval_reply(worker, attempts, "pycma_intact", 1, scored=True), "259.522176")
+                self.assertEqual(read_eval_reply(worker, attempts, "pycma_intact", 1, scored=True, split="HOLDOUT"), "259.522176")
             events = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual([event["type"] for event in events], ["live_attempt", "live_attempt", "attempt", "artifact"])
             self.assertEqual([event["tape"] for event in events[:2]], ["attempts/attempt-00000001.live.rtsr"] * 2)
             self.assertEqual([event["end_hash"] for event in events[:2]], [None, 2025131282906869618])
+            self.assertEqual([(event["stage"], event["step"], event["split"]) for event in events[:2]],
+                             [("pycma_intact", 1, "HOLDOUT")] * 2)
+            self.assertEqual(events[2]["split"], "HOLDOUT")
             self.assertTrue(all("зачётная попытка" in event["label"] for event in events[:3]))
             self.assertFalse(prefix.exists())
 

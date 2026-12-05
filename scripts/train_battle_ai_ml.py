@@ -776,6 +776,7 @@ def main() -> None:
             if resp.startswith("LIVE_BATTLE\t"):
                 _, number, arena, side, tick, end_hash = resp.split("\t")
                 lab.emit("live_battle", ordinal=int(number), label=f"{side} · {arena}", tick=int(tick),
+                         stage=phase, step=generation,
                          end_hash=None if end_hash == "-" else int(end_hash))
                 resp = proc.stdout.readline().strip()
                 continue
