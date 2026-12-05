@@ -4122,6 +4122,12 @@ pub fn sync_numbers(
     }
 }
 
+pub(crate) struct ProgressRefresh {
+    entity: Entity,
+    cursor: data::JournalCursor,
+    updated: Instant,
+}
+
 pub fn sync_run_progress(
     mut commands: Commands,
     training: Option<Res<Training>>,
@@ -4130,7 +4136,7 @@ pub fn sync_run_progress(
     mut live_button: Query<(Entity, Has<bevy::ui::InteractionDisabled>, &mut view::ButtonColors,
         &mut BorderColor, &mut BackgroundColor), With<view::LiveButton>>,
     mut live_caption: Query<&mut TextColor, With<view::LiveCaption>>,
-    mut refreshed: Local<Option<(Entity, Instant)>>,
+    mut refreshed: Local<Option<ProgressRefresh>>,
 ) {
     let (Some(training), Some(entity)) = (training, labels.iter().find_map(|(entity, label, _, _)| {
         matches!(label, view::RunLabel::Progress).then_some(entity)
@@ -4138,10 +4144,13 @@ pub fn sync_run_progress(
         *refreshed = None;
         return;
     };
-    if refreshed.is_some_and(|(previous, last)| previous == entity && last.elapsed() < Duration::from_millis(200)) {
+    let cursor = training.selected.cursor;
+    if refreshed.as_ref().is_some_and(|last| {
+        last.entity == entity && last.cursor == cursor && last.updated.elapsed() < Duration::from_millis(200)
+    }) {
         return;
     }
-    *refreshed = Some((entity, Instant::now()));
+    *refreshed = Some(ProgressRefresh { entity, cursor, updated: Instant::now() });
     let stage = training.active_stage();
     let fraction = stage
         .filter(|stage| stage.total > 0)
@@ -4895,7 +4904,7 @@ mod tests {
 
         let mut app = app();
         enter(&mut app);
-        app.init_resource::<UiScale>().add_systems(Update, update);
+        app.init_resource::<UiScale>().add_systems(Update, (update, sync_run_progress).chain());
         app.insert_resource(Training::new(TextFont::default()));
         app.world_mut().run_system_once(|mut commands: Commands| {
             let camera = commands.spawn_empty().id();
@@ -4952,6 +4961,10 @@ mod tests {
         assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 23.);
         assert_ne!(app.world().get::<Children>(plot).unwrap()[0], initial_plot);
         assert_eq!(app.world().resource::<Training>().active_stage().unwrap().progress, 3);
+        let world = app.world_mut();
+        let progress = world.query::<(&view::RunLabel, &Text)>().iter(world)
+            .find_map(|(label, text)| matches!(label, view::RunLabel::Progress).then_some(text)).unwrap();
+        assert!(progress.0.starts_with("Эволюционный отбор в боях · 3/12"));
 
         let (reports, settings) = {
             let world = app.world_mut();
