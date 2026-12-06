@@ -1914,7 +1914,8 @@ pub(super) fn watch_team_text(team: &training::BattleTeam, side: usize, candidat
         Some(_) => " · соперник",
         None => "",
     };
-    format!("{name}{role} · {}/{} в строю · {} с орудием", team.alive, team.units, team.armed)
+    format!("{name}{role} · {}/{} в строю · {} с орудием · урон {:.0}%",
+        team.alive, team.units, team.armed, team.damage() * 100.0)
 }
 
 pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {

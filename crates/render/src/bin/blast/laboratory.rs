@@ -3292,9 +3292,16 @@ pub fn refresh_attempt_ticks(
     }
 }
 
+pub(crate) struct BattleReadout {
+    generation: u64,
+    tick: u32,
+    teams: [training::BattleTeam; 2],
+}
+
 pub fn refresh(
     mut lab: ResMut<Laboratory>,
     scene: Res<Scene>,
+    mut battle_readout: Local<Option<BattleReadout>>,
     mut roots: Query<
         (&mut Node, Option<&experiments::Menu>, Option<&ui::Help>, Option<&ui::Dock>),
         (With<Root>, Without<panel::PanelRoot>),
@@ -3394,7 +3401,16 @@ pub fn refresh(
     if active {
         tools::inspector::refresh(&mut lab, &scene);
     }
-    let teams = if active && watching { training::watch_battle_teams(&lab, &scene.sim) } else { None };
+    if active && watching && training::battle_review::installed(&lab, &scene.sim) {
+        if battle_readout.as_ref().is_none_or(|readout| {
+            (readout.generation, readout.tick) != (scene.generation, scene.sim.tick)
+        }) {
+            *battle_readout = training::watch_battle_teams(&lab, &scene.sim)
+                .map(|teams| BattleReadout { generation: scene.generation, tick: scene.sim.tick, teams });
+        }
+    } else {
+        *battle_readout = None;
+    }
     let candidate_side = lab.training_sample.as_ref().and_then(|sample| sample.candidate_side);
     for (Label(kind), mut text) in &mut labels {
         let visible = if matches!(*kind, 46..=52) { watching } else { standard_controls };
@@ -3506,10 +3522,10 @@ pub fn refresh(
                 if decision.is_empty() { legend } else { format!("{legend}\n{decision}") }
             }
             46..=49 => ui::watch_text(&lab, *kind),
-            50..=51 => teams.as_ref().map_or_else(String::new, |teams| {
+            50..=51 => battle_readout.as_ref().map_or_else(String::new, |readout| {
                 let side = usize::from(*kind - 50);
                 let rules_control = lab.training_sample.as_ref().is_some_and(|sample| sample.rules_control);
-                ui::watch_team_text(&teams[side], side, candidate_side, rules_control)
+                ui::watch_team_text(&readout.teams[side], side, candidate_side, rules_control)
             }),
             52 => training::battle_review::caption(&lab, &scene.sim),
             13 if locomotion::tracing_needed(&lab) && scene.sim.tick > 0 => {

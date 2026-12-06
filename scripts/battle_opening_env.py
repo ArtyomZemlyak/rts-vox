@@ -241,8 +241,12 @@ class BattleOpeningEnv(ParallelEnv):
     def _publish_live(self, reply, tape, label):
         live = tape.with_suffix(".live.rtsr").relative_to(self.run_dir).as_posix()
         tactics = {} if self.decision_ticks is None else {"tactic_switches": reply.get("switches", [])}
+        progress = reply.get("battle_progress")
+        if reply.get("done"):
+            progress = {name: reply[name] for name in ("alive", "armed", "damage")}
         lab.emit("live_battle", directory=self.run_dir, stage=STAGE, step=self._number, ordinal=self._number,
-                 tape=live, label=label, tick=reply["tick"], end_hash=reply.get("end_hash"), **tactics)
+                 tape=live, label=label, tick=reply["tick"], end_hash=reply.get("end_hash"),
+                 battle_progress=progress, **tactics)
 
     def _start_run(self):
         manifest = {

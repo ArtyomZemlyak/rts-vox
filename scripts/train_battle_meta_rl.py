@@ -183,7 +183,7 @@ def watch_rollout(command, environment, directory, round_number, titles):
     side_names = {"Allied": "Синие", "Enemy": "Красные"}
     planned, completed, watched = None, set(), None
     opening = {}
-    with supervised_worker([*command, f"--watch-first={tape}"], environment, directory,
+    with supervised_worker([*command, f"--watch-first={tape}"], {**environment, "RTS_ML_BATTLE_PROGRESS": "1"}, directory,
                            stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
         for line in process.stdout:
             event, *fields = line.rstrip("\n").split("\t")
@@ -196,11 +196,12 @@ def watch_rollout(command, environment, directory, round_number, titles):
                     raise RuntimeError("The watched match reported more than one opening choice")
                 opening[key] = choice
             elif event == "META_LIVE":
-                arena, side, tick, end_hash = fields
+                arena, side, tick, end_hash, *metrics = fields
                 label = f"Самоигра · {side_names[side]}"
                 lab.emit("live_battle", stage="rl_battle", step=round_number, ordinal=round_number,
                          tick=int(tick), end_hash=None if end_hash == "-" else int(end_hash),
-                         label=label, side=side, opening_choice=opening.get((arena, side)))
+                         label=label, side=side, opening_choice=opening.get((arena, side)),
+                         battle_progress=json.loads(metrics[0]) if metrics else None)
                 if end_hash != "-":
                     watched = arena, side
             elif event == "META_MATCH":

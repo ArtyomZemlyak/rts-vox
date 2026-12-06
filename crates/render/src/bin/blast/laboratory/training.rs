@@ -233,6 +233,13 @@ pub(super) struct BattleTeam {
     pub units: usize,
     pub alive: usize,
     pub armed: usize,
+    hull_loss: f64,
+}
+
+impl BattleTeam {
+    pub(super) fn damage(&self) -> f64 {
+        self.hull_loss / self.units.max(1) as f64
+    }
 }
 
 pub(super) fn watch_battle_teams(lab: &Laboratory, sim: &sim_core::blast::BlastRange) -> Option<[BattleTeam; 2]> {
@@ -247,6 +254,8 @@ pub(super) fn watch_battle_teams(lab: &Laboratory, sim: &sim_core::blast::BlastR
             team.alive += 1;
             team.armed += usize::from(unit.status.weapon);
         }
+        let (lost, total) = sim_core::battle_ai_ml::unit_hull_loss(unit);
+        team.hull_loss += lost as f64 / total as f64;
     }
     teams.iter().all(|team| team.units > 0).then_some(teams)
 }
@@ -4339,7 +4348,8 @@ pub fn sync_run_progress(
     mut refreshed: Local<Option<ProgressRefresh>>,
 ) {
     let (Some(training), Some(entity)) = (training, labels.iter().find_map(|(entity, label, _, _)| {
-        matches!(label, view::RunLabel::Progress | view::RunLabel::WalkingLive).then_some(entity)
+        matches!(label, view::RunLabel::Progress | view::RunLabel::WalkingLive | view::RunLabel::BattleLive)
+            .then_some(entity)
     })) else {
         *refreshed = None;
         return;
@@ -4418,12 +4428,14 @@ pub fn sync_run_progress(
     };
     let metric = view::card_metric(&training);
     let walking_live = view::walking_live_metric(&training.selected);
+    let battle_live = view::battle_live_metric(&training.selected);
     for (_, kind, mut text, mut node) in &mut labels {
         let value = match kind {
             view::RunLabel::Progress => progress.as_deref(),
             view::RunLabel::Metric => metric.as_deref(),
             view::RunLabel::Live => live,
             view::RunLabel::WalkingLive => walking_live.as_deref(),
+            view::RunLabel::BattleLive => battle_live.as_deref(),
         };
         let display = if value.is_some() { Display::Flex } else { Display::None };
         if node.display != display {
@@ -6654,8 +6666,9 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
 
         let mut training = Training::new(TextFont::default());
         for line in [
+            r#"{"type":"stage","stage":"rl_battle","label":"Самоигра","total":1}"#,
             r#"{"type":"live_battle","ordinal":1,"label":"Enemy · arena","tick":0,"stage":"rl_battle","step":1,"opening_choice":{"tactic":"Штатная модель","reason":"exploration","opponent":"Обычные правила"}}"#,
-            r#"{"type":"live_battle","ordinal":1,"label":"Enemy · arena","tick":12,"stage":"rl_battle","step":1}"#,
+            r#"{"type":"live_battle","ordinal":1,"label":"Enemy · arena","tick":12,"stage":"rl_battle","step":1,"battle_progress":{"alive":[1,1],"armed":[0,1],"damage":[0.6,0.7]}}"#,
             r#"{"type":"attempt","tape":"battle-attempts/attempt-00000001.rtsr","label":"arena","stage":"rl_battle","generation":1,"kind":"battle-attempt","sha256":"ok","side":"Enemy","opening_choice":{"tactic":"Штатная модель","reason":"exploration","opponent":"Обычные правила"}}"#,
         ] {
             training.selected.add(serde_json::from_str(line).unwrap());
@@ -6665,15 +6678,18 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         assert_eq!(live.candidate_side, Some(1));
         assert_eq!(sealed.candidate_side, live.candidate_side);
         assert_eq!(sealed.opening_choice, live.opening_choice);
+        assert_eq!(view::battle_live_metric(&training.selected).as_deref(), Some(
+            "Тренер · бой 1 · тик 12\nСиние   1 в строю · 0 с орудием · урон 60%\nКрасные   1 в строю · 1 с орудием · урон 70%"
+        ));
         let mut lab = Laboratory::new(false);
         lab.training_sample = Some(live);
         assert!(watch_battle_teams(&lab, &sim).is_none());
         lab.replay.position = Some(sim.tick);
         let teams = watch_battle_teams(&lab, &sim).unwrap();
         let role = sealed.candidate_side;
-        assert_eq!(ui::watch_team_text(&teams[0], 0, role, false), "Синие · соперник · 1/2 в строю · 0 с орудием");
-        assert_eq!(ui::watch_team_text(&teams[1], 1, role, false), "Красные · модель · 1/2 в строю · 1 с орудием");
-        assert_eq!(ui::watch_team_text(&teams[1], 1, role, true), "Красные · правила · 1/2 в строю · 1 с орудием");
+        assert_eq!(ui::watch_team_text(&teams[0], 0, role, false), "Синие · соперник · 1/2 в строю · 0 с орудием · урон 50%");
+        assert_eq!(ui::watch_team_text(&teams[1], 1, role, false), "Красные · модель · 1/2 в строю · 1 с орудием · урон 50%");
+        assert_eq!(ui::watch_team_text(&teams[1], 1, role, true), "Красные · правила · 1/2 в строю · 1 с орудием · урон 50%");
         lab.training_watch.has_battle = true;
         lab.training_watch.command = Some(WatchAction::Decisions);
         training.advance_battle_watch(&mut lab);
@@ -6697,6 +6713,10 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         lab.training_replay_pending = Some(false);
         assert!(watch_battle_teams(&lab, &sim).is_none());
         assert!(battle_review::caption(&lab, &sim).is_empty());
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"live_battle","ordinal":1,"label":"Enemy · arena","tick":13,"stage":"rl_battle","step":1,"battle_progress":{"alive":[0,1],"armed":[1,1],"damage":[1.1,0.7]}}"#
+        ).unwrap());
+        assert!(view::battle_live_metric(&training.selected).is_none());
     }
 
     #[test]

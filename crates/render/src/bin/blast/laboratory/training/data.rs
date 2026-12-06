@@ -307,6 +307,7 @@ pub(super) enum Event {
         walking_decisions: Option<Vec<WalkingDecision>>,
         walking_goal: Option<[i32; 2]>,
         walking_progress: Option<WalkingProgress>,
+        battle_progress: Option<BattleProgress>,
         opening_choice: Option<OpeningChoice>,
         #[serde(default)]
         stage: String,
@@ -512,6 +513,7 @@ pub(super) struct LiveAttempt {
     pub walking_decisions: Vec<WalkingDecision>,
     pub walking_goal: Option<[i32; 2]>,
     pub walking_progress: Option<WalkingProgress>,
+    pub battle_progress: Option<BattleProgress>,
     pub opening_choice: Option<OpeningChoice>,
     pub stage: String,
     pub step: u32,
@@ -526,6 +528,20 @@ pub(super) struct WalkingProgress {
     pub remaining: f64,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+pub(super) struct BattleProgress {
+    pub alive: [u32; 2],
+    pub armed: [u32; 2],
+    pub damage: [f64; 2],
+}
+
+impl BattleProgress {
+    fn valid(self) -> bool {
+        self.armed.iter().zip(self.alive).all(|(&armed, alive)| armed <= alive)
+            && self.damage.iter().all(|damage| (0.0..=1.0).contains(damage))
+    }
+}
+
 impl Run {
     pub fn active_walking_attempt(&self) -> Option<(usize, &LiveAttempt)> {
         if self.active_stage != "rl_walk" || self.status.is_some() || self.activity == Activity::Stale {
@@ -533,6 +549,15 @@ impl Run {
         }
         let (&ordinal, attempt) = self.live_attempts.last_key_value()?;
         (attempt.stage == "rl_walk" && attempt.end_hash.is_none()).then_some((ordinal, attempt))
+    }
+
+    pub fn active_battle_attempt(&self) -> Option<(usize, &LiveAttempt)> {
+        if self.status.is_some() || self.activity == Activity::Stale {
+            return None;
+        }
+        let (&ordinal, attempt) = self.live_attempts.last_key_value()?;
+        (attempt.stage == self.active_stage && attempt.end_hash.is_none()
+            && attempt.battle_progress.is_some()).then_some((ordinal, attempt))
     }
 
     pub fn active_generation(&self) -> Option<(u32, &Generation)> {
@@ -739,7 +764,7 @@ impl Run {
             } => self.leagues.push((stage, step, opponents)),
             Event::LiveAttempt {
                 ordinal, tape, label, tick, end_hash, commands, tactic_switches, reward, walking_decisions,
-                walking_goal, walking_progress, opening_choice, stage, step, split, side, variant,
+                walking_goal, walking_progress, battle_progress, opening_choice, stage, step, split, side, variant,
             } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
@@ -778,11 +803,15 @@ impl Run {
                         stage == "rl_walk" && progress.elapsed <= tick
                             && progress.remaining.is_finite() && progress.remaining >= 0.0
                     });
+                    let battle_progress = battle_progress.filter(|progress| {
+                        matches!(stage.as_str(), "arena" | "league" | "rl_battle" | "seeded_verify")
+                            && progress.valid()
+                    });
                     let opening_choice = self.live_attempts.get(&ordinal).and_then(|update| update.opening_choice.clone())
                         .or_else(|| opening_choice.filter(|choice| stage == "rl_battle" && valid_opening_choice(choice)));
                     self.live_attempts.insert(ordinal, LiveAttempt {
                         path, label, tick, end_hash, commands, tactic_switches, reward, walking_decisions,
-                        walking_goal, walking_progress, opening_choice, stage, step, split, side, variant,
+                        walking_goal, walking_progress, battle_progress, opening_choice, stage, step, split, side, variant,
                     });
                     if self.live_attempts.len() > 64 {
                         self.live_attempts.pop_first();

@@ -1067,10 +1067,22 @@ struct MatchOutcome {
     failed: bool,
 }
 
+impl MatchOutcome {
+    /// Broadcast metrics always use blue first and red second.
+    fn battle_progress(self) -> String {
+        format!(
+            "{{\"alive\":[{},{}],\"armed\":[{},{}],\"damage\":[{:.8},{:.8}]}}",
+            self.own_alive, self.opp_alive, self.own_armed, self.opp_armed,
+            self.own_dmg_pct, self.opp_dmg_pct,
+        )
+    }
+}
+
 type MatchObserver<'a> = dyn FnMut(&BlastRange, &DecisionFrame) + 'a;
 type StepController<'a> = dyn FnMut(&mut BlastRange) + 'a;
 type StepObserver<'a> = dyn FnMut(&BlastRange) + 'a;
-type ReplayProgress<'path, 'callback> = (&'path Path, &'callback mut dyn FnMut(u32, Option<u64>));
+type MatchProgress<'a> = &'a mut (dyn FnMut(u32, Option<u64>, MatchOutcome) + 'a);
+type ReplayProgress<'path, 'callback> = (&'path Path, MatchProgress<'callback>);
 
 fn eval_match(
     arena: &SkirmishArena,
@@ -1088,7 +1100,7 @@ fn benchmark_match(
     allied: bool,
     opening_gate: bool,
     replay: Option<&Path>,
-    progress: Option<&mut dyn FnMut(u32, Option<u64>)>,
+    progress: Option<MatchProgress<'_>>,
 ) -> (MatchOutcome, bool) {
     let mut range = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
     let mut gated_to_rules = false;
@@ -1126,18 +1138,18 @@ fn record_match(
     let world = if let Some((path, send)) = progress {
         tape.end_hash = range.state_hash();
         if save_replay_tape(path, &tape).is_ok() {
-            send(start, None);
+            send(start, None, assess_match(&range, true));
             let mut observe = |world: &BlastRange| {
                 if (world.tick - start) % 24 == 0 && world.tick - start < ticks
                     && both_sides_armed(world)
                 {
-                    send(world.tick, None);
+                    send(world.tick, None, assess_match(world, true));
                 }
             };
             let world = simulate_controlled_world(range, ticks, None, None, Some(&mut observe));
             tape.end = world.tick;
             tape.end_hash = world.state_hash();
-            send(tape.end, Some(tape.end_hash));
+            send(tape.end, Some(tape.end_hash), assess_match(&world, true));
             return (world, tape);
         }
         simulate_controlled_world(range, ticks, None, None, None)
@@ -1309,14 +1321,8 @@ fn assess_match(r: &BlastRange, cand_is_allied: bool) -> MatchOutcome {
 
     for (id, u) in r.units.iter().enumerate() {
         let is_own = r.allied(id) == cand_is_allied;
-        let orig = sim_core::battle_ai_ml::unit_solid_voxels(u)
-            .saturating_add(u.removed.len())
-            .max(1);
-        let dmg = if !u.status.alive {
-            1.0
-        } else {
-            (u.removed.len() as f64 / orig as f64).min(1.0)
-        };
+        let (lost, total) = sim_core::battle_ai_ml::unit_hull_loss(u);
+        let dmg = lost as f64 / total as f64;
         if is_own {
             own_n += 1;
             if u.status.alive {
@@ -1455,12 +1461,15 @@ impl AttemptWatch {
 enum TrainReport<'a> {
     Planned(usize),
     Match { arena: &'a str, opponent: usize, allied: bool, result: &'a MatchOutcome, sample: Option<usize> },
-    Live { arena: &'a str, opponent: usize, allied: bool, ordinal: usize, tick: u32, end_hash: Option<u64> },
+    Live {
+        arena: &'a str, opponent: usize, allied: bool, ordinal: usize, tick: u32,
+        end_hash: Option<u64>, progress: MatchOutcome,
+    },
 }
 
 enum TrainUpdate {
     Finished(MatchOutcome, Option<usize>),
-    Tick(u32, Option<u64>),
+    Tick(u32, Option<u64>, MatchOutcome),
 }
 
 type MatchReporter<'a> = dyn FnMut(TrainReport<'_>) + 'a;
@@ -1497,13 +1506,13 @@ fn eval_candidate_train(
         let recording = watch.as_ref().and_then(|watch| watch.recording(ordinal));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if let Some(path) = &recording {
-                let mut progress = |tick, hash| {
+                let mut progress = |tick, hash, status| {
                     if let Some(channel) = channel {
-                        let _ = channel.send((index, TrainUpdate::Tick(tick, hash)));
+                        let _ = channel.send((index, TrainUpdate::Tick(tick, hash, status)));
                     }
                 };
                 let progress = (live_index == Some(index) && channel.is_some())
-                    .then_some(&mut progress as &mut dyn FnMut(u32, Option<u64>));
+                    .then_some(&mut progress as MatchProgress<'_>);
                 benchmark_match(arena, &cand, opp, side, false, Some(path), progress).0
             } else {
                 eval_match(arena, cand.clone(), Arc::clone(opp), side)
@@ -1550,10 +1559,11 @@ fn eval_candidate_train(
             let mut results = Vec::with_capacity(count);
             for (index, update) in completions {
                 match update {
-                    TrainUpdate::Tick(tick, end_hash) => {
+                    TrainUpdate::Tick(tick, end_hash, progress) => {
                         let (arena, _, opponent, allied) = jobs[index];
                         trace(TrainReport::Live {
-                            arena: &arena.name, opponent, allied, ordinal: base_completed + index + 1, tick, end_hash,
+                            arena: &arena.name, opponent, allied, ordinal: base_completed + index + 1,
+                            tick, end_hash, progress,
                         });
                         continue;
                     }
@@ -3585,7 +3595,7 @@ impl MetaLeague {
         allied: bool,
         index: usize,
         forced_action: Option<usize>,
-        replay: Option<(&Path, Option<&mut dyn FnMut(u32, Option<u64>)>)>,
+        replay: Option<(&Path, Option<MatchProgress<'_>>)>,
     ) -> (MatchOutcome, Vec<MetaSample>) {
         let rules = &self.packs[0];
         let mut range = restore_match(arena, Arc::clone(rules), Arc::clone(rules), allied);
@@ -4340,15 +4350,20 @@ fn rollout_meta(args: &[String]) {
     if let Some(directory) = record_all {
         fs::create_dir_all(directory).expect("create self-play recording directory");
     }
+    let report_progress = std::env::var_os("RTS_ML_BATTLE_PROGRESS").is_some();
     let results: Vec<_> = jobs
         .par_iter()
         .enumerate()
         .map(|(index, (arena, allied))| {
             let side = if *allied { "Allied" } else { "Enemy" };
             let result = if let Some(path) = watch_first.filter(|_| index == 0) {
-                let mut send = |tick, end_hash: Option<u64>| {
+                let mut send = |tick, end_hash: Option<u64>, progress: MatchOutcome| {
                     let hash = end_hash.map_or_else(|| "-".to_owned(), |value| value.to_string());
-                    println!("META_LIVE\t{}\t{side}\t{tick}\t{hash}", arena.name);
+                    if report_progress {
+                        println!("META_LIVE\t{}\t{side}\t{tick}\t{hash}\t{}", arena.name, progress.battle_progress());
+                    } else {
+                        println!("META_LIVE\t{}\t{side}\t{tick}\t{hash}", arena.name);
+                    }
                 };
                 league.fight_recorded(arena, *allied, index, None, Some((path, Some(&mut send))))
             } else if let Some(directory) = record_all {
@@ -4423,6 +4438,7 @@ fn rollout_meta(args: &[String]) {
 }
 
 fn main() {
+    let report_progress = std::env::var_os("RTS_ML_BATTLE_PROGRESS").is_some();
     let workers = std::env::var("RTS_ML_THREADS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
@@ -4716,12 +4732,15 @@ fn main() {
                             }
                             TrainReport::Match { arena, opponent, allied, result, sample } =>
                                 (arena, opponent, allied, result, sample),
-                            TrainReport::Live { arena, opponent, allied, ordinal, tick, end_hash } => {
+                            TrainReport::Live { arena, opponent, allied, ordinal, tick, end_hash, progress } => {
                                 let side = if allied { "Allied" } else { "Enemy" };
                                 let hash = end_hash.map_or_else(|| "-".into(), |hash| hash.to_string());
                                 write!(out, "LIVE_BATTLE\t{ordinal}\t{arena}\t{side}\t{tick}\t{hash}").unwrap();
                                 if report_batch {
                                     write!(out, "\t{i}\t{opponent}").unwrap();
+                                }
+                                if report_progress {
+                                    write!(out, "\t{}", progress.battle_progress()).unwrap();
                                 }
                                 writeln!(out).unwrap();
                                 out.flush().unwrap();

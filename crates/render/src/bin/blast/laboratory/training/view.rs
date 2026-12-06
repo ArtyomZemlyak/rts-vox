@@ -268,6 +268,7 @@ pub(crate) enum RunLabel {
     Metric,
     Live,
     WalkingLive,
+    BattleLive,
 }
 
 #[derive(Component)]
@@ -3670,6 +3671,16 @@ pub(super) fn walking_live_metric(run: &Run) -> Option<String> {
     Some(line)
 }
 
+pub(super) fn battle_live_metric(run: &Run) -> Option<String> {
+    let (ordinal, attempt) = run.active_battle_attempt()?;
+    let stats = attempt.battle_progress?;
+    Some(format!(
+        "Тренер · бой {ordinal} · тик {}\nСиние   {} в строю · {} с орудием · урон {:.0}%\nКрасные   {} в строю · {} с орудием · урон {:.0}%",
+        attempt.tick, stats.alive[0], stats.armed[0], stats.damage[0] * 100.0,
+        stats.alive[1], stats.armed[1], stats.damage[1] * 100.0,
+    ))
+}
+
 fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     let stages = &t.selected.stages;
     let focus = plot_stage(t);
@@ -3698,6 +3709,9 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     if stage.id == "rl_walk" {
         run_label(p, t, RunLabel::WalkingLive, theme::CYAN);
     }
+    if t.trainer_for(&t.selected) == Some("battle") {
+        run_label(p, t, RunLabel::BattleLive, theme::TEXT);
+    }
     let names = metric_names(stage);
     if names.is_empty() {
         text(
@@ -3712,7 +3726,11 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             } else if stage.id == "rl_walk" {
                 "График обновится после первого прохода."
             } else if stage.id == "rl_battle" {
-                "График обновится после раунда. Результат каждого боя появится сразу."
+                if t.manifest_for(&t.selected).is_some_and(|run| !run.parameters.tactics.is_empty()) {
+                    "График результатов пополняется после каждого боя."
+                } else {
+                    "График результатов пополняется после каждого раунда."
+                }
             } else {
                 "Здесь появятся значения, как только тренер закончит первый замер."
             },

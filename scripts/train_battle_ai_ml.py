@@ -689,7 +689,8 @@ def main() -> None:
     if preview_dir is not None and args.watch_every and not args.fit_only:
         attempts = preview_dir.resolve() / "battle-attempts"
         attempts.mkdir(exist_ok=True)
-        worker_env.update(RTS_ML_ATTEMPT_DIR=str(attempts), RTS_ML_ATTEMPT_EVERY=str(args.watch_every))
+        worker_env.update(RTS_ML_ATTEMPT_DIR=str(attempts), RTS_ML_ATTEMPT_EVERY=str(args.watch_every),
+                          RTS_ML_BATTLE_PROGRESS="1")
     proc = subprocess.Popen(
         serve_command,
         cwd=str(repo),
@@ -846,6 +847,7 @@ def main() -> None:
                 continue
             if resp.startswith("LIVE_BATTLE\t"):
                 _, number, arena, side, tick, end_hash, *identity = resp.split("\t")
+                progress = json.loads(identity.pop()) if identity and identity[-1].startswith("{") else None
                 label = f"{side} · {arena}"
                 variant = None
                 if identity:
@@ -857,7 +859,7 @@ def main() -> None:
                         variant = (index + 1, len(candidates))
                 lab.emit("live_battle", ordinal=int(number), label=label, tick=int(tick),
                          stage=phase, step=generation, side=side, variant=variant,
-                         end_hash=None if end_hash == "-" else int(end_hash))
+                         end_hash=None if end_hash == "-" else int(end_hash), battle_progress=progress)
                 resp = proc.stdout.readline().strip()
                 continue
             if resp.startswith("WATCH_SAMPLE\t"):

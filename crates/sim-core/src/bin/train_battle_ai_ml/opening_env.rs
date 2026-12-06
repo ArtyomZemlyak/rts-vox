@@ -132,7 +132,12 @@ impl Battle {
             None
         };
         self.phase = Phase::Running(recording);
-        writeln!(out, "{{\"tick\":{}}}", self.start)
+        if matches!(self.phase, Phase::Running(Some(_))) {
+            let progress = assess_match(&self.range, true).battle_progress();
+            writeln!(out, "{{\"tick\":{},\"battle_progress\":{progress}}}", self.start)
+        } else {
+            writeln!(out, "{{\"tick\":{}}}", self.start)
+        }
     }
 
     fn at_decision(&self) -> bool {
@@ -182,7 +187,12 @@ impl Battle {
             .map_or_else(|| "null".into(), |tactics| format!("{:?}", tactics.switches()));
         if tick < end && !disarmed {
             let ready = tick == self.next_decision;
-            return writeln!(out, "{{\"tick\":{tick},\"done\":false,\"ready\":{ready},\"switches\":{switches}}}");
+            let progress = if recording.is_some() {
+                assess_match(&self.range, true).battle_progress()
+            } else {
+                "null".into()
+            };
+            return writeln!(out, "{{\"tick\":{tick},\"done\":false,\"ready\":{ready},\"switches\":{switches},\"battle_progress\":{progress}}}");
         }
         let hash = self.range.state_hash();
         if let Some(recording) = recording {

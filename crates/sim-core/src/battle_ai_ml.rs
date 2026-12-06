@@ -204,7 +204,6 @@ pub fn dist_euclid(a: [i32; 2], b: [i32; 2]) -> i64 {
     (dx * dx + dz * dz).isqrt() as i64
 }
 
-/// Pure-integer voxel armor damage ratio in `[0..=127]` (`0` = pristine, `127` = heavily ablated).
 #[inline]
 pub fn unit_solid_voxels(unit: &RangeUnit) -> usize {
     unit.body
@@ -215,6 +214,20 @@ pub fn unit_solid_voxels(unit: &RangeUnit) -> usize {
         .sum()
 }
 
+/// Lost voxels and original hull voxels for the match's damage metric.
+/// A destroyed machine counts as a complete loss.
+pub fn unit_hull_loss(unit: &RangeUnit) -> (usize, usize) {
+    if !unit.status.alive {
+        return (1, 1);
+    }
+    let lost = unit.removed.len();
+    if lost == 0 {
+        return (0, 1);
+    }
+    (lost, unit_solid_voxels(unit).saturating_add(lost))
+}
+
+/// Pure-integer voxel armor damage ratio in `[0..=127]` (`0` = pristine, `127` = heavily ablated).
 #[inline]
 fn unit_damage_i8(unit: &RangeUnit) -> i8 {
     let orig = unit_solid_voxels(unit).saturating_add(unit.removed.len());
