@@ -151,6 +151,7 @@ pub struct RangeUnit {
     /// Local work already spent deforming surviving body cells.
     pub dents: BTreeMap<[u8; 3], u32>,
     pub revision: u64,
+    pub(crate) geom_rev: u64,
     pub status: Status,
     pub mobility: crate::mobility::Mobility,
     pub integrity: crate::integrity::Report,
@@ -763,19 +764,54 @@ fn hash_frame(h: u64, f: &crate::damage::Frame) -> u64 {
 }
 
 impl RangeUnit {
+    /// Canonical, history-independent geometry digest saved in persistent
+    /// `SupportRef.content` (outer tag `90`). Must depend ONLY on current
+    /// geometry and saved damage counts — never on transient edit/replace
+    /// counters — so continuing and restored runs produce bit-exact support IDs.
     pub(crate) fn geometry_fingerprint(&self) -> u64 {
         use nav::vehicle::support::mix;
+        let (root_solid, root_hash) = self.body.vol.solid_and_hash();
         let mut h = 0xcbf29ce484222325u64;
+        h = mix(h, u64::from(self.body.mm));
+        h = mix(
+            h,
+            u64::from(self.body.vol.nx)
+                | (u64::from(self.body.vol.ny) << 8)
+                | (u64::from(self.body.vol.nz) << 16)
+                | (u64::from(self.body.core.0) << 24)
+                | (u64::from(self.body.core.1) << 32)
+                | (u64::from(self.body.core.2) << 40)
+                | (u64::from(self.body.core_size) << 48)
+                | (u64::from(self.body.turret_y) << 56),
+        );
         h = mix(h, self.removed.len() as u64);
         h = mix(h, self.detached as u64);
         h = mix(h, self.seg_removed.len() as u64);
         h = mix(h, self.seg_detached as u64);
-        h = mix(h, u64::from(self.body.solid_count()));
+        h = mix(h, u64::from(root_solid));
+        h = mix(h, root_hash);
         for (i, seg) in self.body.segments.iter().enumerate() {
             let gone = self.seg_gone.get(i).copied().unwrap_or(false);
             h = mix(h, u64::from(gone));
             if !gone {
-                h = mix(h, u64::from(seg.body.solid_count()));
+                let (seg_solid, seg_hash) = seg.body.vol.solid_and_hash();
+                h = mix(h, u64::from(seg_solid));
+                h = mix(h, seg_hash);
+            }
+        }
+        h
+    }
+
+    /// Transient in-memory cache key mixing [`Self::geometry_fingerprint`] with
+    /// non-serialized `geom_rev` and `UnitBody::edit_rev()` (catches finish/part
+    /// mutations and whole-body swaps without leaking into saved support IDs).
+    pub(crate) fn cache_geometry_fingerprint(&self) -> u64 {
+        use nav::vehicle::support::mix;
+        let mut h = mix(self.geometry_fingerprint(), self.geom_rev);
+        h = mix(h, self.body.edit_rev());
+        for (i, seg) in self.body.segments.iter().enumerate() {
+            if !self.seg_gone.get(i).copied().unwrap_or(false) {
+                h = mix(h, seg.body.edit_rev());
             }
         }
         h
@@ -818,7 +854,8 @@ impl RangeUnit {
         if self.pose.scale <= Fx::ZERO {
             return None;
         }
-        let key = (mix(self.geometry_fingerprint(), self.pose_fingerprint()) | (1u64 << 24))
+        let key = (mix(self.cache_geometry_fingerprint(), self.pose_fingerprint())
+            | (1u64 << 24))
             & !0x00ff_ffffu64;
         let cached = self.wreck_top_memo.0.load(std::sync::atomic::Ordering::Relaxed);
         if cached != 0 && (cached & !0x00ff_ffffu64) == key {
@@ -1470,6 +1507,7 @@ impl RangeUnit {
             detached: 0,
             dents: BTreeMap::new(),
             revision: 0,
+            geom_rev: 0,
             status,
             mobility: crate::mobility::Mobility::intact(status.engine)
                 .with_traction(integrity.drive),
@@ -1526,9 +1564,11 @@ impl RangeUnit {
             }
         }
         // A dead body's legs carry nothing: they all fold, and the hull
-        // comes down on them (ADR-304).
+        // comes down on them (ADR-304). Drop any in-flight navigation searches
+        // immediately so corpses never consume route-planning budgets.
         if !self.status.alive {
             self.motion.legs_buckled.fill(true);
+            self.motion.clear_dead_navigation();
         }
         // A segment whose mount in the root is gone leaves whole, and
         // everything hanging from it goes with it (ADR-278).
@@ -8090,12 +8130,7 @@ impl BlastRange {
                 }
             }
         }
-        let any_feet = self
-            .units
-            .iter()
-            .chain(std::iter::once(&self.gun))
-            .any(|u| !u.motion.feet.is_empty());
-        if any_feet && !self.rubble.structures().is_empty() {
+        if !self.rubble.structures().is_empty() {
             b.u32(90);
             self.rubble.structures().save_baseline(&mut b);
         }
@@ -9634,9 +9669,6 @@ impl BlastRange {
             r.rubble.replace_sources(baseline);
         }
         if let Some(structures) = structures_baseline {
-            if !live_support {
-                return None;
-            }
             r.rubble.replace_structures(structures);
         }
         if let Some(origins) = razlom_origins {
@@ -10065,6 +10097,14 @@ impl BlastRange {
         // its height. Publish those local support events independently.
         let mut support_changed=nav::vehicle::Changed::default();
         self.rubble.mark_support_changes(&rubble,&mut support_changed);
+        // Destroyed unit hulks and large detached chunks (`Structures`) contribute
+        // directly to `Probe` terrain heights cached in `Motion::terrain_columns`
+        // and `Hunt::columns`, while `RubblePrint` hashes only `rubble.0` columns.
+        // Propagate `Structures` page deltas into `changed` so live caches stay
+        // bit-identical with cold `restore()`.
+        self.rubble
+            .structures()
+            .changes(rubble.structures(), &mut changed);
         self.rubble_print_work = Default::default();
         // The print is a function of the map: an unchanged map has the
         // print it had and changes no page (ADR-465). Most steps leave
@@ -10727,6 +10767,17 @@ impl BlastRange {
                     .min(self.shield_tuning.capacity);
             }
         }
+        // Refresh any 8x8 navigation floor tiles dirtied by out-of-band or
+        // upheaval edits so `prepared_floor_tile` stays bit-exact with `restore()`.
+        self.world
+            .refresh_dirty_floor_tiles(self.navigation.fell.materials);
+        // Graduate completed factory launches before capturing `positions` so
+        // newly-departed hulls immediately publish `has_goal = true` in the
+        // phase's obstacle snapshot.
+        self.finish_factory_launches();
+        let launch_owners: Vec<_> = (0..self.units.len())
+            .map(|id| self.factory_launch_owner(id))
+            .collect();
         // Commit motion in stable spatial order. Later actors see accepted
         // positions, so two approaching tanks cannot each consume the same
         // free gap. Physical contact must not depend on which unit was placed
@@ -10749,16 +10800,34 @@ impl BlastRange {
         // Bound concurrent starts as well as each search's work (ADR-312,
         // ADR-326). Hulls over this ceiling retain their orders and ask
         // again next tick, in the same stable spatial order as motion below.
-        self.finish_factory_launches();
-        let launch_owners: Vec<_> = (0..self.units.len()).map(|id| self.factory_launch_owner(id)).collect();
         let battle_mode = self.battle_mode();
         let physical_gun = self.physical_gun();
         let mut starts = self.navigation.searches_started_per_tick;
+        let can_plan_unit = |u: &RangeUnit| -> bool {
+            u.status.alive
+                && u.status.engine
+                && u.motion.can_drive(u.mobility)
+                && u.motion.enabled
+        };
+        let can_plan: Vec<bool> = self.units.iter().map(can_plan_unit).collect();
+        let gun_can_plan = physical_gun && can_plan_unit(&self.gun);
         self.gun.motion.clear_contact();
+        if physical_gun {
+            if !self.gun.status.alive {
+                self.gun.motion.clear_dead_navigation();
+            } else if !gun_can_plan && !changed.is_empty() {
+                self.gun.motion.note_parked_terrain_change(&changed);
+            }
+        }
         for id in 0..self.units.len() {
             let docking_pilot = self.crawler_docking_pilot(id);
             let u = &mut self.units[id];
             u.motion.clear_contact();
+            if !u.status.alive {
+                u.motion.clear_dead_navigation();
+            } else if !can_plan[id] && !changed.is_empty() {
+                u.motion.note_parked_terrain_change(&changed);
+            }
             u.motion.pilot = self.battle.actors.get(id).and_then(|a| match a.order {
                 battle::Order::Pilot { throttle, turn, .. }
                     if battle_mode && !u.kind.emplacement() =>
@@ -10880,6 +10949,7 @@ impl BlastRange {
         if self.units.len() >= 16 {
             if let Some(pool) = &self.navigation_pool {
                 let units = &self.units;
+                let can_plan_ref = &can_plan;
                 let traffic_ref = &traffic;
                 let index_ref = traffic_index.as_ref();
                 pool.install(|| {
@@ -10892,7 +10962,7 @@ impl BlastRange {
                             for (offset, slot) in out.iter_mut().enumerate() {
                                 let id = base + offset;
                                 let u = &units[id];
-                                if !u.motion.enabled || u.motion.destination.is_none() {
+                                if !can_plan_ref[id] || u.motion.destination.is_none() {
                                     continue;
                                 }
                                 *slot = if let Some(index) = index_ref {
@@ -10913,7 +10983,7 @@ impl BlastRange {
             } else {
                 let mut traffic_candidates = Vec::new();
                 for (id, u) in self.units.iter().enumerate() {
-                    if !u.motion.enabled || u.motion.destination.is_none() {
+                    if !can_plan[id] || u.motion.destination.is_none() {
                         continue;
                     }
                     traffic_hints[id] = if let Some(index) = &traffic_index {
@@ -10933,7 +11003,7 @@ impl BlastRange {
         } else {
             let mut traffic_candidates = Vec::new();
             for (id, u) in self.units.iter().enumerate() {
-                if !u.motion.enabled || u.motion.destination.is_none() {
+                if !can_plan[id] || u.motion.destination.is_none() {
                     continue;
                 }
                 traffic_hints[id] = if let Some(index) = &traffic_index {
@@ -10975,6 +11045,7 @@ impl BlastRange {
                 .map(|u| &u.motion)
                 .chain(physical_gun.then_some(&self.gun.motion))
                 .enumerate()
+                .filter(|&(id, _)| if id == gun_id { gun_can_plan } else { can_plan[id] })
                 .filter_map(|(id, m)| m.coarse_waited().map(|w| (std::cmp::Reverse(w), id)))
                 .collect();
             queue.sort_unstable();
@@ -11151,17 +11222,24 @@ impl BlastRange {
         // whole-map phase: a fine search it handed an order to walks in
         // this tick's shares (ADR-691). Slot-order ranks and tick-based
         // remainders survive saves without scheduler state.
-        let searching = |m: &motion::Motion| m.enabled && m.hunting();
-        let count = self.units.iter().filter(|u| searching(&u.motion)).count()
-            + usize::from(physical_gun && searching(&self.gun.motion));
+        let count = (0..self.units.len())
+            .filter(|&id| can_plan[id] && self.units[id].motion.hunting())
+            .count()
+            + usize::from(gun_can_plan && self.gun.motion.hunting());
         let mut rank = 0;
-        for m in self
+        for (slot_idx, m) in self
             .units
             .iter_mut()
             .map(|u| &mut u.motion)
             .chain(physical_gun.then_some(&mut self.gun.motion))
+            .enumerate()
         {
-            let work = if searching(m) {
+            let slot_can_plan = if slot_idx < can_plan.len() {
+                can_plan[slot_idx]
+            } else {
+                gun_can_plan
+            };
+            let work = if slot_can_plan && m.hunting() {
                 let work = motion::resume_share(
                     self.navigation.search_resume_budget,
                     self.navigation.search_resume_per_unit,
@@ -11186,7 +11264,7 @@ impl BlastRange {
         // that want a start, in slot order; no scheduler state is kept.
         let offered = start_offers(
             (0..self.units.len())
-                .filter(|&id| self.units[id].motion.wants_start(self.tick))
+                .filter(|&id| can_plan[id] && self.units[id].motion.wants_start(self.tick))
                 .collect(),
             starts,
             self.tick,
@@ -11195,8 +11273,7 @@ impl BlastRange {
         // consume a real route search's start or evict an in-flight search.
         let shortcut_offers = start_offers(
             (0..self.units.len())
-                .filter(|&id| self.units[id].status.alive && self.units[id].status.engine
-                    && self.units[id].motion.wants_visible_shortcut())
+                .filter(|&id| can_plan[id] && self.units[id].motion.wants_visible_shortcut())
                 .collect(),
             self.navigation.searches_started_per_tick,
             self.tick,
@@ -11235,7 +11312,7 @@ impl BlastRange {
                 let mut job_order: Vec<usize> = (0..unit_count).collect();
                 job_order.sort_unstable_by_key(|&id| {
                     let u = &self.units[id];
-                    let tier = if driven && u.motion.needs_local_hunt() {
+                    let tier = if driven && can_plan[id] && u.motion.needs_local_hunt() {
                         0u8
                     } else if driven && !u.motion.rigs().is_empty() && u.motion.enabled {
                         1u8
@@ -11250,6 +11327,7 @@ impl BlastRange {
                 let rubble = &self.rubble;
                 let tick = self.tick;
                 let gravity = self.config.gravity;
+                let can_plan_ref = &can_plan;
                 let live_hulls_ref = live_hulls.as_ref();
                 let unit_slots: Vec<std::sync::Mutex<Option<&mut RangeUnit>>> = self
                     .units
@@ -11281,11 +11359,12 @@ impl BlastRange {
                                 .unwrap()
                                 .take()
                                 .expect("unique motion job slot");
-                            let local = if count >= 2
-                                || (count == 1
-                                    && driven
-                                    && !u.motion.rigs().is_empty()
-                                    && u.motion.needs_local_hunt())
+                            let local = if can_plan_ref[id]
+                                && (count >= 2
+                                    || (count == 1
+                                        && driven
+                                        && !u.motion.rigs().is_empty()
+                                        && u.motion.needs_local_hunt()))
                             {
                                 task_detail(id, "route_begin");
                                 // Every speculative continuation is validated against the
@@ -11328,7 +11407,7 @@ impl BlastRange {
                                     task_detail(id, "ground_begin");
                                     let mut prepared =
                                         u.motion.prepare_ground(world, &u.body, rubble, &changed);
-                                    let spec = if u.motion.enabled
+                                    let spec = if can_plan_ref[id]
                                         && !u.motion.rigs().is_empty()
                                         && !manual_flight
                                         && offered.binary_search(&id).is_err()
@@ -11403,6 +11482,8 @@ impl BlastRange {
                                             );
                                             if !spec_motion.started_search()
                                                 && spec_motion.coarse_spent() == 0
+                                                && !(coarse_left > 0
+                                                    && spec_motion.coarse_touched())
                                             {
                                                 let blockers = spec_neighbors.as_slice().to_vec();
                                                 let blocker_targets: Vec<usize> =
@@ -12806,64 +12887,41 @@ impl BlastRange {
             },
         );
         // Merge settled full-voxel molten droplets into cellular world melt
-        // while conserving exact matter in `Ledger`, rejecting live unit/body
-        // volumes, and notifying all terrain/water/granular observers.
-        if self.matter.debris.has_molten() {
-            let mut melt_boxes: Vec<water::Obstacle> = self
-                .bodies
-                .list
-                .iter()
-                .filter(|b| !b.voxels.is_empty())
-                .map(|b| water::Obstacle {
-                    min: [b.ox, b.oy, b.oz],
-                    max: [
-                        b.ox + i64::from(b.sx),
-                        b.oy + i64::from(b.height()),
-                        b.oz + i64::from(b.sz),
-                    ],
-                })
-                .collect();
-            melt_boxes.extend(
-                self.units
-                    .iter()
-                    .chain(physical_gun.then_some(&self.gun))
-                    .filter(|u| u.status.alive)
-                    .map(|u| {
-                        let (lo, hi) = u.bounds();
-                        water::Obstacle {
-                            min: lo.map(i64::from),
-                            max: hi.map(|v| i64::from(v) + 1),
-                        }
-                    }),
-            );
-            let melt_obstacles = obstacles::Index::new(melt_boxes);
+        // while conserving exact matter in `Ledger`, rejecting live/dead units,
+        // tilted `Bodies`, wave domains, pending fills, and active reclaim pieces.
+        if self.matter.debris.has_molten() && self.heat_tuning.melt_moves_per_tick > 0 {
+            let (melt_obstacles, pending_fills, reclaim_busy) = self.world_deposit_blockers();
+            let melt_begin = self.world.edits().len();
             let merged_melt = self.matter.debris.drain_settled_world_melt(
-                &self.world,
+                &mut self.world,
                 &mut self.matter.economy,
+                &self.matter.tuning,
                 &self.heat_tuning,
-                |p| self.water.amount(p) > 0 || melt_obstacles.contains(p),
+                &reclaim_busy,
+                |p| {
+                    self.water.amount(p) > 0
+                        || pending_fills.contains(&p)
+                        || melt_obstacles.contains(p)
+                },
             );
-            if !merged_melt.is_empty() {
-                let melt_begin = self.world.edits().len();
-                for &(p, mat, _) in &merged_melt {
-                    self.world
-                        .queue_transfer(voxel::Edit::put(p[0], p[1], p[2], mat));
-                }
-                self.world.flush_transfers();
-                let melt_edits = &self.world.edits()[melt_begin..];
-                self.matter.debris.index.notify_world_edits(melt_edits);
+            let melt_edits = &self.world.edits()[melt_begin..];
+            if !melt_edits.is_empty() {
                 self.world_changed
                     .columns(melt_edits.iter().map(|e| [e.x as i32, e.z as i32]));
                 self.collapse_backlog.extend(melt_edits);
                 self.water.observe(melt_edits, self.size);
                 self.granular.observe(melt_edits, self.size);
-                for (p, _, energy) in merged_melt {
-                    // Clear any stale `HeatCell` (e.g. unvisited `burn > 0`
-                    // from a previously dug burning voxel) before placing melt.
-                    self.heat.forget(p);
-                    self.heat.add(&self.world, p, energy);
-                    self.heat.mark_molten(p);
+            }
+            for (p, _, energy) in merged_melt {
+                // Clear any stale `HeatCell` or `surface_work` entry on the
+                // confirmed deposit cell before recording fresh molten heat.
+                self.heat.forget(p);
+                if !self.surface_work.is_empty() {
+                    self.surface_work
+                        .remove(&[p[0] as i32, p[1] as i32, p[2] as i32]);
                 }
+                self.heat.add(&self.world, p, energy);
+                self.heat.mark_molten(p);
             }
         }
         if battle_mode && self.battle.tuning.rebake_cells_per_tick > 0 {
@@ -12886,7 +12944,7 @@ impl BlastRange {
         // the collapse layer's — are counted where they crumble (ADR-300)
         // or not at all when the body bakes back.
         // Each cell's last say decides: a dig marks it removed with what it
-        // held, a fill clears the mark (zero), and a dig that removed
+        // held, a confirmed fill clears the mark (zero), and a dig that removed
         // nobody's matter says nothing. In drain order, the last
         // entry of each cell is that say.
         let mut says: Vec<([u32; 3], u16)> = Vec::new();
@@ -12899,7 +12957,7 @@ impl BlastRange {
                 {
                     says.push((p, previous));
                 }
-            } else {
+            } else if previous != e.mat && e.expected_material().is_none_or(|x| x == previous) {
                 says.push((p, 0));
             }
         }
@@ -12925,22 +12983,20 @@ impl BlastRange {
         self.production_phase();
         self.debris_env_tracker.last_world_sig = Some(DebrisEnvTracker::world_sig(&self.world));
         self.tick += 1;
+        self.world
+            .refresh_dirty_floor_tiles(self.navigation.fell.materials);
         completed("accounting");
     }
 
-    pub(crate) fn rebake_settled_natural_debris(
-        &mut self,
-        resting_threshold: usize,
-        cell_budget: usize,
-    ) -> usize {
-        if cell_budget == 0
-            || self.battle.tuning.rebake_materials.is_empty()
-            || self.matter.debris.fragments.len() <= resting_threshold
-        {
-            return 0;
-        }
+    fn world_deposit_blockers(
+        &self,
+    ) -> (
+        obstacles::Index,
+        std::collections::BTreeSet<[u32; 3]>,
+        std::collections::BTreeSet<u64>,
+    ) {
         let physical_gun = self.physical_gun();
-        let mut rebake_boxes: Vec<water::Obstacle> = self
+        let mut boxes: Vec<water::Obstacle> = self
             .bodies
             .list
             .iter()
@@ -12975,7 +13031,7 @@ impl BlastRange {
             .collect();
         let mut pending_fills = std::collections::BTreeSet::new();
         self.world.collect_pending_fills(&mut pending_fills);
-        rebake_boxes.extend(
+        boxes.extend(
             self.units
                 .iter()
                 .chain(physical_gun.then_some(&self.gun))
@@ -12987,7 +13043,7 @@ impl BlastRange {
                     }
                 }),
         );
-        rebake_boxes.extend(
+        boxes.extend(
             self.explosion
                 .as_ref()
                 .filter(|e| e.working())
@@ -12999,14 +13055,36 @@ impl BlastRange {
                     max: hi.map(i64::from),
                 }),
         );
-        let obstacles = obstacles::Index::new(rebake_boxes);
         let mut reclaim_busy = std::collections::BTreeSet::new();
         if let Some(reclaim) = self.mining.as_ref().and_then(|m| m.reclaim()) {
             reclaim.collect_active_pieces(&mut reclaim_busy);
         }
+        if let Some(layout) = self.layout.as_ref().filter(|l| l.laboratory) {
+            for d in &layout.lab_devices {
+                if let Some(id) = d.collector.as_ref().and_then(|c| c.target) {
+                    reclaim_busy.insert(id);
+                }
+            }
+        }
+        (obstacles::Index::new(boxes), pending_fills, reclaim_busy)
+    }
+
+    pub(crate) fn rebake_settled_natural_debris(
+        &mut self,
+        resting_threshold: usize,
+        cell_budget: usize,
+    ) -> usize {
+        if cell_budget == 0
+            || self.battle.tuning.rebake_materials.is_empty()
+            || self.matter.debris.fragments.len() <= resting_threshold
+        {
+            return 0;
+        }
+        let (obstacles, pending_fills, reclaim_busy) = self.world_deposit_blockers();
         let allowed = &self.battle.tuning.rebake_materials;
+        let rebake_begin = self.world.edits().len();
         let edits = self.matter.debris.drain_settled_natural_rebake(
-            &self.world,
+            &mut self.world,
             &mut self.matter.economy,
             &self.matter.tuning,
             resting_threshold,
@@ -13019,20 +13097,15 @@ impl BlastRange {
         if edits.is_empty() {
             return 0;
         }
-        let rebake_begin = self.world.edits().len();
-        for &(p, mat) in &edits {
-            self.world
-                .queue_transfer(voxel::Edit::put(p[0], p[1], p[2], mat));
-        }
-        self.world.flush_transfers();
         let rebake_edits = &self.world.edits()[rebake_begin..];
-        self.matter.debris.index.notify_world_edits(rebake_edits);
-        self.rubble_fresh = false;
-        self.world_changed
-            .columns(rebake_edits.iter().map(|e| [e.x as i32, e.z as i32]));
-        self.collapse_backlog.extend(rebake_edits);
-        self.water.observe(rebake_edits, self.size);
-        self.granular.observe(rebake_edits, self.size);
+        if !rebake_edits.is_empty() {
+            self.rubble_fresh = false;
+            self.world_changed
+                .columns(rebake_edits.iter().map(|e| [e.x as i32, e.z as i32]));
+            self.collapse_backlog.extend(rebake_edits);
+            self.water.observe(rebake_edits, self.size);
+            self.granular.observe(rebake_edits, self.size);
+        }
         for &(p, _) in &edits {
             self.heat.forget(p);
             if !self.surface_work.is_empty() {
@@ -13052,6 +13125,7 @@ struct UnitHullSig {
     half: [Fx; 2],
     height: Fx,
     revision: u64,
+    geom_fp: u64,
     pose_hash: u64,
     turret_delta: i32,
     turret_pitch: i32,
@@ -13122,6 +13196,7 @@ impl DebrisEnvTracker {
                 half: hull.half,
                 height: hull.height,
                 revision: u.revision,
+                geom_fp: u.cache_geometry_fingerprint(),
                 pose_hash: h,
                 turret_delta: u.turret_delta,
                 turret_pitch: u.turret_pitch,
@@ -20267,5 +20342,178 @@ mod tests {
             "expected parallel local_hunt_accepted events on hunting walkers"
         );
         assert_eq!(s1.snapshot(), s8.snapshot());
+    }
+
+    #[test]
+    fn c2_p0a_pulverize_if_credits_pulverised_sink_and_says_ignores_failed_cas() {
+        let mut r = BlastRange::new(config());
+        let p_pulv = [40u32, 8u32, 40u32];
+        let p_dig_keep = [42u32, 8u32, 40u32];
+        let m_pulv = r.world.material(p_pulv[0], p_pulv[1], p_pulv[2]);
+        let m_dig = r.world.material(p_dig_keep[0], p_dig_keep[1], p_dig_keep[2]);
+        assert!(m_pulv != 0 && m_dig != 0);
+
+        let pulv_before = r.matter.economy.sunk(crate::matter::Sink::Pulverised);
+        let annih_before = r.matter.economy.sunk(crate::matter::Sink::Annihilation);
+        let removed_before = r.removed;
+
+        // 1) Queue `Edit::pulverize_if`: must credit `Sink::Pulverised`, NOT `Sink::Annihilation`.
+        r.world.queue_edit(voxel::Edit::pulverize_if(
+            p_pulv[0], p_pulv[1], p_pulv[2], m_pulv,
+        ));
+        // 2) Queue an `Edit::pulverize_if` with a mismatched expected material -> CAS no-op!
+        r.world.queue_edit(voxel::Edit::pulverize_if(
+            44,
+            8,
+            40,
+            m_pulv.wrapping_add(1).max(1),
+        ));
+        // 3) Queue a real dig on `p_dig_keep`, followed in the same tick by a FAILED
+        //    `Edit::replace_if` expecting solid `m_dig` after it already became `AIR`!
+        //    `says` must NOT clear `p_dig_keep`'s removal mark on the failed `replace_if`!
+        r.world.queue_edit(voxel::Edit::pulverize_if(
+            p_dig_keep[0],
+            p_dig_keep[1],
+            p_dig_keep[2],
+            m_dig,
+        ));
+        r.world.queue_edit(voxel::Edit::replace_if(
+            p_dig_keep[0],
+            p_dig_keep[1],
+            p_dig_keep[2],
+            m_dig,
+            6,
+        ));
+
+        r.step();
+
+        let expected_pulv =
+            r.matter.economy.per_voxel(m_pulv) + r.matter.economy.per_voxel(m_dig);
+        assert_eq!(
+            r.matter.economy.sunk(crate::matter::Sink::Pulverised) - pulv_before,
+            expected_pulv,
+            "pulverize_if must route strictly to Sink::Pulverised"
+        );
+        assert_eq!(
+            r.matter.economy.sunk(crate::matter::Sink::Annihilation),
+            annih_before,
+            "pulverize_if must not leak into Sink::Annihilation"
+        );
+        assert_eq!(
+            r.removed - removed_before,
+            2,
+            "failed CAS replace_if must not wipe an earlier dig's removal mark in says"
+        );
+        assert!(r.matter.economy.balanced());
+    }
+
+    #[test]
+    fn c2_p0a_dead_unit_drops_navigation_and_leg_loss_invalidates_stale_hunt_shape() {
+        let mut layout =
+            modding::range::RangeLayout::from_ron(include_str!("../../../data/range-motion-yard.ron"))
+                .unwrap();
+        layout.course = None;
+        layout.blocks = vec![modding::range::RangeBlock {
+            min: [260, 0, 120],
+            max: [276, 64, 340],
+            material: 3,
+        }];
+        layout.units = vec![modding::range::RangeUnitDef {
+            kind: RangeUnitKind::Strider,
+            at: [180, 16, 220],
+            allied: true,
+            weapon: None,
+        }];
+        let mut r = BlastRange::with_layout(config(), layout).unwrap();
+        r.set_navigation_workers(2);
+        r.start_free_control().unwrap();
+        let walker_id = 0usize;
+        r.units[walker_id].motion.set_search(4096, 120);
+        r.navigation.search_nodes_per_tick = 16;
+        r.navigation.search_start_budget = 16;
+        r.navigation.search_resume_budget = 16;
+        r.navigation.search_resume_per_unit = 16;
+        r.units[walker_id].motion.enabled = true;
+        r.units[walker_id]
+            .motion
+            .queue_move(&r.world, [420, 220]);
+        r.step();
+        assert!(
+            r.units[walker_id].motion.searching(),
+            "expected multi-tick Hunt frontier across steel wall before leg buckle"
+        );
+
+        // Check `UnitBody::edit_rev`, canonical `geometry_fingerprint` (history-free),
+        // and `cache_geometry_fingerprint` (sensitive to finish/role edits too).
+        let rev0 = r.units[walker_id].body.edit_rev();
+        let fp0 = r.units[walker_id].geometry_fingerprint();
+        let cfp0 = r.units[walker_id].cache_geometry_fingerprint();
+        r.units[walker_id].body.set(0, 0, 0, voxel::Part::Armour);
+        assert!(r.units[walker_id].body.edit_rev() > rev0);
+        assert_ne!(r.units[walker_id].geometry_fingerprint(), fp0);
+        assert_ne!(r.units[walker_id].cache_geometry_fingerprint(), cfp0);
+        assert!(r.units[walker_id].body.remove(0, 0, 0));
+        assert_eq!(
+            r.units[walker_id].geometry_fingerprint(),
+            fp0,
+            "canonical geometry_fingerprint must return to exact digest when voxel is removed again"
+        );
+        assert_ne!(
+            r.units[walker_id].cache_geometry_fingerprint(),
+            cfp0,
+            "transient cache_geometry_fingerprint must still advance across add+remove"
+        );
+
+        // Buckle a leg so `Shape::passability_key` (`min_up`) changes while a search is live:
+        let shape_before = r.units[walker_id]
+            .motion
+            .probe_shape(&r.units[walker_id].body)
+            .passability_key();
+        r.units[walker_id].motion.legs_buckled[0] = true;
+        let shape_after = r.units[walker_id]
+            .motion
+            .probe_shape(&r.units[walker_id].body)
+            .passability_key();
+        assert_ne!(
+            shape_before, shape_after,
+            "buckled leg must change Shape::passability_key"
+        );
+        // Disable new starts for one tick so we directly observe the stale `Hunt` being dropped!
+        r.navigation.searches_started_per_tick = 0;
+        r.step();
+        assert!(
+            !r.units[walker_id].motion.searching(),
+            "stale Hunt with outdated Shape::passability_key must restart rather than continue"
+        );
+
+        // Now kill `walker_id` by clearing its core cells and calling `refresh_damage`:
+        let dims = [
+            usize::from(r.units[walker_id].body.vol.nx),
+            usize::from(r.units[walker_id].body.vol.ny),
+            usize::from(r.units[walker_id].body.vol.nz),
+        ];
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    if r.units[walker_id].body.part_at(x, y, z) == voxel::Part::Core {
+                        r.units[walker_id].body.remove(x, y, z);
+                    }
+                }
+            }
+        }
+        r.units[walker_id].refresh_damage(walker_id);
+        assert!(!r.units[walker_id].status.alive);
+        assert!(!r.units[walker_id].motion.searching());
+        assert!(r.units[walker_id].motion.destination.is_none());
+        assert!(r.units[walker_id].motion.path.is_empty());
+
+        // Even if a legacy state injected a destination onto a dead unit, `step()` must clear it
+        // without spending search work!
+        r.units[walker_id].motion.destination = Some([300, 300]);
+        let coarse_before = r.coarse_work;
+        r.step();
+        assert!(r.units[walker_id].motion.destination.is_none());
+        assert!(!r.units[walker_id].motion.searching());
+        assert_eq!(r.coarse_work, coarse_before);
     }
 }

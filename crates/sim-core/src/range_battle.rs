@@ -1418,6 +1418,7 @@ struct CachedTargetAim {
     removed_len: usize,
     seg_removed_len: usize,
     revision: u64,
+    geom_fp: u64,
     core_hash: u64,
     body_dims: [u8; 3],
     core_origin: [u8; 3],
@@ -1444,6 +1445,7 @@ impl CachedTargetAim {
             && self.removed_len == u.removed.len()
             && self.seg_removed_len == u.seg_removed.len()
             && self.revision == u.revision
+            && self.geom_fp == u.cache_geometry_fingerprint()
             && self.body_dims == [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz]
             && self.core_origin == [u.body.core.0, u.body.core.1, u.body.core.2]
             && self.core_size == u.body.core_size
@@ -1608,6 +1610,7 @@ impl CachedTargetAim {
             removed_len: u.removed.len(),
             seg_removed_len: u.seg_removed.len(),
             revision: u.revision,
+            geom_fp: u.cache_geometry_fingerprint(),
             core_hash,
             body_dims: [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz],
             core_origin: [u.body.core.0, u.body.core.1, u.body.core.2],
@@ -1735,6 +1738,7 @@ struct UnitAimSnapshot {
     removed_len: usize,
     seg_removed_len: usize,
     revision: u64,
+    geom_fp: u64,
     pose: crate::damage::Frame,
     turret_delta: i32,
     turret_pitch: i32,
@@ -1753,6 +1757,7 @@ impl UnitAimSnapshot {
             removed_len: u.removed.len(),
             seg_removed_len: u.seg_removed.len(),
             revision: u.revision,
+            geom_fp: u.cache_geometry_fingerprint(),
             pose: u.pose,
             turret_delta: u.turret_delta,
             turret_pitch: u.turret_pitch,
@@ -1770,6 +1775,7 @@ impl UnitAimSnapshot {
             && self.removed_len == u.removed.len()
             && self.seg_removed_len == u.seg_removed.len()
             && self.revision == u.revision
+            && self.geom_fp == u.cache_geometry_fingerprint()
             && self.pose == u.pose
             && self.turret_delta == u.turret_delta
             && self.turret_pitch == u.turret_pitch
@@ -3858,7 +3864,13 @@ impl BlastRange {
                 let distance = ((dx * dx + dz * dz) as u64).isqrt().max(1) as i64;
                 if distance > i64::from(LINK_RANGE) {
                     idle_aim::follow(&mut self.units[id], &mut b.actors[id], self.turret_limits);
-                    if self.tick % 20 == 0 || self.units[id].motion.destination.is_none() {
+                    let can_reposition = self.units[id].status.alive
+                        && self.units[id].status.engine
+                        && self.units[id].motion.can_drive(self.units[id].mobility)
+                        && !self.units[id].kind.emplacement();
+                    if can_reposition
+                        && (self.tick % 20 == 0 || self.units[id].motion.destination.is_none())
+                    {
                         let back = 120i64.min(distance);
                         self.units[id].motion.queue_move(
                             &self.world,
@@ -4212,6 +4224,12 @@ impl BlastRange {
                 // A move order owns its route. Track and fire at hostiles that
                 // enter range, but never turn the move into an attack pursuit.
                 if a.order == Order::Move || matches!(a.order, Order::Pilot { .. }) {
+                    continue;
+                }
+                let can_reposition = self.units[id].status.alive
+                    && self.units[id].status.engine
+                    && self.units[id].motion.can_drive(self.units[id].mobility);
+                if !can_reposition {
                     continue;
                 }
                 if self.tick >= a.pursuit {

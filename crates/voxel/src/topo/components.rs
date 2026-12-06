@@ -187,13 +187,7 @@ impl UnitComponents {
         {
             return None;
         }
-        let remaining = UnitVol {
-            nx: dims[0],
-            ny: dims[1],
-            nz: dims[2],
-            words,
-            cols,
-        };
+        let remaining = UnitVol::from_parts(dims[0], dims[1], dims[2], words, cols);
         let count = s.list(3);
         if count > remaining.voxels() || head > count || (count > 0 && head == count) {
             return None;

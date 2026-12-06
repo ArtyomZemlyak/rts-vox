@@ -138,9 +138,17 @@ use sim_core::blast::BlastRange;
 // ADR-913 & ADR-914: bounded autonomous AI-battle ceilings (`data/range-battle.ron`), zero-pop
 // wave frontier guard, `resume_ground` subcell/work accounting, tick-rotated `RazlomT3` service,
 // capped autonomous pool pressure relief (`autonomous_pool_caps`), and deterministic re-baking
-// of settled natural mineral debris back into `World` terrain via `Ledger::unreveal_ground`.
-// All 600 intermediate states agree on workers 1/2/4/8; combat-load assertions stay.
-const GOLDEN_600: u64 = 0x57fd_c3c9_4f21_0b3b;
+// of settled natural mineral debris back into `World` terrain via `Ledger::unreveal_ground`
+// (`0x57fd_c3c9_4f21_0b3b`).
+// ADR-916: `Edit::pulverize_if` (`0xfffa_0000`) & two-phase CAS world-deposit reconciliation for
+// `melt` and `rebake`, `says` CAS accounting guard, `PlanningGate` + dead-unit navigation purge +
+// `Shape::passability_key()` + `finish_factory_launches` pre-snapshot ordering + Commander leg
+// repair unbuckling, separated `UnitBody::edit_rev` / `RangeUnit::geom_rev` vs `seg_frames`, and
+// mid-fight `save/load` parity (`set_grade_slack`, `World::refresh_dirty_floor_tiles`,
+// `Structures::changes` into `changed`, `Motion::sync_emergency_swing`, unconditional envelope 90
+// when `Structures` is non-empty). All 600 intermediate states agree on workers 1/2/4/8 and across
+// 300+300 mid-battle snapshot roundtrip; combat-load assertions stay.
+const GOLDEN_600: u64 = 0x869b_50fd_f896_154a;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

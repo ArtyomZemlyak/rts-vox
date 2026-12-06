@@ -7426,7 +7426,7 @@ impl Bursts {
         // Components each touched group held before this confirmation.
         let mut held: BTreeMap<ClaimGroup, u32> = BTreeMap::new();
         for &(edit, old) in completed {
-            if edit.mat != AIR {
+            if edit.mat != AIR || edit.is_pulverize() {
                 continue;
             }
             let Some(expected) = edit.expected_material() else {
@@ -7497,29 +7497,35 @@ impl Bursts {
                 freed,
             ));
         }
-        let mut spawn = |b: &mut Self,
-                         (key, old, at, side): ClaimGroup,
-                         whole: u64,
-                         motion: u64,
-                         shape: u64| {
+        let spawn = |b: &mut Self,
+                     e: &mut Economy,
+                     (key, old, at, side): ClaimGroup,
+                     whole: u64,
+                     motion: u64,
+                     shape: u64| {
             let count = shape.count_ones();
             let motion_mj = motion * count as u64 / whole.count_ones() as u64;
             b.spawn(key, old, at, side, shape, motion_mj, e, t)
         };
         for &(group, whole, motion, ref shapes, freed) in &pieces {
             for &shape in shapes.iter().take(freed) {
-                spawn(self, group, whole, motion, shape);
+                spawn(self, e, group, whole, motion, shape);
             }
         }
-        // Extra pieces take what the pool has left.
+        // Extra pieces take what the pool has left; overflow is pulverised (ADR-659).
         let mut room = self.fragment_room(t).saturating_sub(reserve);
         for (group, whole, motion, shapes, freed) in pieces {
             for shape in shapes.into_iter().skip(freed) {
                 if room == 0 {
-                    self.dusted += u64::from(shape.count_ones());
+                    let cells = shape.count_ones();
+                    self.dusted += u64::from(cells);
+                    let amount = u64::from(cells) * e.per_voxel(group.1);
+                    e.ledger.reveal(e.ground, amount);
+                    e.ledger
+                        .sink(e.ground, amount, crate::matter::Sink::Pulverised);
                     continue;
                 }
-                if spawn(self, group, whole, motion, shape) {
+                if spawn(self, e, group, whole, motion, shape) {
                     room -= 1;
                 }
             }

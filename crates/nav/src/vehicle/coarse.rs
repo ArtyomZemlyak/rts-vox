@@ -2020,6 +2020,14 @@ impl Search {
             }
         }
     }
+    #[inline]
+    pub fn shape(&self) -> Shape {
+        self.shape
+    }
+    #[inline]
+    pub fn set_grade_slack(&mut self, grade_slack: Fx) {
+        self.shape.grade_slack = grade_slack;
+    }
     /// A search read back for a world of `size` columns. `None` when the
     /// bytes do not describe one.
     pub fn load(s: &mut fx::blob::Scan, size: [u32; 2]) -> Option<Self> {

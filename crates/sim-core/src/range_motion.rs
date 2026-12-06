@@ -1278,6 +1278,9 @@ pub struct Motion {
     coarse_budget: Option<u64>,
     /// Coarse work spent since the range last set the allowance. Scratch.
     coarse_spent: u64,
+    /// True if any coarse-planner branch inspected or touched `coarse_budget`
+    /// since the range last called `allow_coarse`. Scratch; never saved.
+    coarse_touched: bool,
     /// The coming call sets a fine search up without walking it
     /// (ADR-691): the range's continuation shares pay its work. Scratch
     /// set by the range around a call; never saved.
@@ -2239,6 +2242,7 @@ impl Motion {
             coarse: None,
             coarse_budget: None,
             coarse_spent: 0,
+            coarse_touched: false,
             fine_unwalked: false,
             walked_start: false,
             dry: false,
@@ -2991,6 +2995,9 @@ impl Motion {
         changed: Option<&nav::vehicle::Changed>,
     ) {
         self.invalidate_ground(changed);
+        if let Some(chg) = changed {
+            self.note_parked_terrain_change(chg);
+        }
         self.cut.clear();
         self.clear_contact();
         if self.hold_foundation(w, b) {
@@ -3020,6 +3027,17 @@ impl Motion {
     pub(super) fn defer_feet(&mut self) {
         debug_assert!(!self.defer_feet && self.pending_feet.is_none());
         self.defer_feet = true;
+    }
+    #[inline]
+    pub(super) fn invalidate_support_fresh(&mut self) {
+        self.support_fresh = false;
+    }
+    #[inline]
+    fn sync_emergency_swing(&mut self) {
+        let emergency_swing = self.shove != V3::ZERO || !self.hull.grounded();
+        for rig in &mut self.rigs {
+            rig.emergency_swing = emergency_swing;
+        }
     }
     pub(super) fn finish_feet(&mut self, w: &World, rubble: &nav::vehicle::Rubble, b: &UnitBody) {
         self.defer_feet = false;
@@ -3360,10 +3378,7 @@ impl Motion {
         let fold_milli = self.fold_milli;
         let side_guard = self.leg_side_guard;
         let multilegged = self.rigs.len() > 4;
-        let emergency_swing = self.shove != V3::ZERO || !grounded;
-        for rig in &mut self.rigs {
-            rig.emergency_swing = emergency_swing;
-        }
+        self.sync_emergency_swing();
         let prepared=self.prepared_feet.take().filter(|p|p.position==self.pos && p.head==head
             && p.up==self.hull.up && p.phase==phase && p.step==FeetStep{linear,angular,cycles}
             && lock_anchors && p.feet.len()==self.feet.len());
@@ -4875,6 +4890,7 @@ impl Motion {
     /// contacts afterwards, but cannot move the accepted blocker pose.
     fn fit_stance_height(&mut self,w:&World,rubble:&nav::vehicle::Rubble,b:&UnitBody,previous_hull:phys::Chassis,root:&crate::damage::Frame,cycles:Fx,linear:V3,angular:i32) {
         self.prepared_feet=None;
+        self.sync_emergency_swing();
         if !self.hull.grounded() || !self.carried() {return;}
         let Some(gait)=self.chassis.gait.as_ref().map(crate::gait::Gait::of) else {return;};
         let ground=std::cell::RefCell::new(nav::vehicle::Probe::for_search(
@@ -6385,57 +6401,59 @@ impl Motion {
         let mut corridor_guided_fine = false;
         if avoid
             && !prefer_global_coarse
-            && !(self.fine_unwalked && self.coarse_budget == Some(0))
             && !self.rigs.is_empty()
             && self.coarse.is_none()
             && self.route.is_empty()
             && self.destination.is_some()
             && wants_coarse_dist
         {
-            if let Ok(search) = nav::vehicle::coarse::Search::new(
-                [w.nx, w.nz],
-                shape,
-                from,
-                to,
-                self.coarse_config(),
-            ) {
-                let saved_budget = self.coarse_budget;
-                let saved_spent = self.coarse_spent;
-                if saved_budget == Some(0) {
-                    self.coarse_budget = Some(4_096);
-                    self.coarse_spent = 0;
-                }
-                let pending = Box::new(CoarsePending { search, waited: 0 });
-                let advance = self.walk_coarse(pending, shape, w, rubble);
-                if saved_budget == Some(0) {
-                    self.coarse_budget = saved_budget;
-                    self.coarse_spent = saved_spent;
-                }
-                match advance {
-                    CoarseAdvance::Planned(plan, _) => {
-                        if let Some(wp) = self.corridor_bypass_goal(
-                            w,
-                            rubble,
-                            from,
-                            shape,
-                            &own,
-                            &plan.path,
-                            others,
-                        ) {
-                            fine_goal = wp;
-                            corridor_guided_fine = wp != to;
-                        }
-                        corridor_fallback = Some(plan);
+            self.coarse_touched = true;
+            if !(self.fine_unwalked && self.coarse_budget == Some(0)) {
+                if let Ok(search) = nav::vehicle::coarse::Search::new(
+                    [w.nx, w.nz],
+                    shape,
+                    from,
+                    to,
+                    self.coarse_config(),
+                ) {
+                    let saved_budget = self.coarse_budget;
+                    let saved_spent = self.coarse_spent;
+                    if saved_budget == Some(0) {
+                        self.coarse_budget = Some(4_096);
+                        self.coarse_spent = 0;
                     }
-                    CoarseAdvance::Refused(Some(entry)) if !self.rigs.is_empty() => {
-                        if self.try_direct_entry(w, entry, b, others, rubble) {
-                            completed("plan_coarse");
-                            return true;
-                        }
+                    let pending = Box::new(CoarsePending { search, waited: 0 });
+                    let advance = self.walk_coarse(pending, shape, w, rubble);
+                    if saved_budget == Some(0) {
+                        self.coarse_budget = saved_budget;
+                        self.coarse_spent = saved_spent;
                     }
-                    CoarseAdvance::Refused(_) => {}
-                    CoarseAdvance::Pending => {
-                        self.coarse = None;
+                    match advance {
+                        CoarseAdvance::Planned(plan, _) => {
+                            if let Some(wp) = self.corridor_bypass_goal(
+                                w,
+                                rubble,
+                                from,
+                                shape,
+                                &own,
+                                &plan.path,
+                                others,
+                            ) {
+                                fine_goal = wp;
+                                corridor_guided_fine = wp != to;
+                            }
+                            corridor_fallback = Some(plan);
+                        }
+                        CoarseAdvance::Refused(Some(entry)) if !self.rigs.is_empty() => {
+                            if self.try_direct_entry(w, entry, b, others, rubble) {
+                                completed("plan_coarse");
+                                return true;
+                            }
+                        }
+                        CoarseAdvance::Refused(_) => {}
+                        CoarseAdvance::Pending => {
+                            self.coarse = None;
+                        }
                     }
                 }
             }
@@ -6556,6 +6574,7 @@ impl Motion {
         w: &World,
         rubble: &nav::vehicle::Rubble,
     ) -> CoarseAdvance {
+        self.coarse_touched = true;
         let budget = self.coarse_budget.unwrap_or(u64::MAX);
         let left = budget.saturating_sub(self.coarse_spent);
         if left == 0 {
@@ -7640,10 +7659,15 @@ impl Motion {
     pub fn allow_coarse(&mut self, budget: Option<u64>) {
         self.coarse_budget = budget;
         self.coarse_spent = 0;
+        self.coarse_touched = false;
     }
     /// Coarse work spent since the allowance was last set.
     pub fn coarse_spent(&self) -> u64 {
         self.coarse_spent
+    }
+    #[inline]
+    pub(super) fn coarse_touched(&self) -> bool {
+        self.coarse_touched
     }
     /// Whether the coming call sets fine searches up without walking them
     /// (ADR-691); the range clears it after the call.
@@ -7685,15 +7709,18 @@ impl Motion {
         // drives on or brakes within `retarget_units` of where it began. An
         // escape, or a hull carried farther, drops it; the order stands and
         // asks again under the start allowance.
+        let shape = self.shape(b);
         let from = pending.search.origin();
         let (dx, dz) = (self.pos[0].sub(from[0]), self.pos[2].sub(from[1]));
         let reach = Fx::from_int(self.navigation.retarget_units);
-        if self.escape_left > 0 || dx.mul(dx).add(dz.mul(dz)) > reach.mul(reach) {
+        if self.escape_left > 0
+            || dx.mul(dx).add(dz.mul(dz)) > reach.mul(reach)
+            || pending.search.shape().passability_key() != shape.passability_key()
+        {
             self.next_plan = tick;
             return 0;
         }
         let to = pending.search.goal();
-        let shape = self.shape(b);
         self.allow_coarse(Some(budget));
         let result = self.walk_coarse(pending, shape, w, rubble);
         let spent = self.coarse_spent;
@@ -7750,15 +7777,18 @@ impl Motion {
             return PreparedCoarse::Done { spent: 0 };
         };
         pending.search.note(changed);
+        let shape = self.shape(b);
         let from = pending.search.origin();
         let (dx, dz) = (self.pos[0].sub(from[0]), self.pos[2].sub(from[1]));
         let reach = Fx::from_int(self.navigation.retarget_units);
-        if self.escape_left > 0 || dx.mul(dx).add(dz.mul(dz)) > reach.mul(reach) {
+        if self.escape_left > 0
+            || dx.mul(dx).add(dz.mul(dz)) > reach.mul(reach)
+            || pending.search.shape().passability_key() != shape.passability_key()
+        {
             self.next_plan = tick;
             return PreparedCoarse::Done { spent: 0 };
         }
         let to = pending.search.goal();
-        let shape = self.shape(b);
         self.allow_coarse(Some(budget));
         let result = self.walk_coarse(pending, shape, w, rubble);
         let spent = self.coarse_spent;
@@ -8456,9 +8486,13 @@ impl Motion {
     /// not describe one this hull could own.
     pub(super) fn load_coarse(&mut self, s: &mut Scan, size: [u32; 2]) -> bool {
         let waited = s.u32();
-        let Some(search) = nav::vehicle::coarse::Search::load_with_surface(s, size, self.terrain_detail, self.rigs.is_empty()) else {
+        let Some(mut search) = nav::vehicle::coarse::Search::load_with_surface(s, size, self.terrain_detail, self.rigs.is_empty()) else {
             return false;
         };
+        search.set_grade_slack(Fx::from_ratio(
+            self.navigation.grade_exit_slack_mm,
+            voxel::unit::WORLD_MM as i32,
+        ));
         if !self.enabled || self.destination != Some(search.goal()) {
             return false;
         }
@@ -8555,6 +8589,10 @@ impl Motion {
         detail: impl Fn(&'static str),
         sweep_detail: impl Fn(usize, bool) + Sync,
     ) -> HuntAdvance {
+        let shape_now = self.shape(b);
+        if hunt.shape().passability_key() != shape_now.passability_key() {
+            return HuntAdvance::Restart;
+        }
         let allow_prefix = self.omnidirectional_walk() || self.escape == 0;
         let slice = self
             .resume_budget
@@ -8595,7 +8633,6 @@ impl Motion {
         detail("route_forget_begin");
         hunt.forget(changed);
         detail("route_forget_end");
-        let shape_now = self.shape(b);
         let half = shape_now.half.map(Fx::from_int);
         let own_clearance = if self.rigs.is_empty() {
             Fx::ZERO
@@ -8842,16 +8879,7 @@ impl Motion {
             return false;
         }
         let blockers = self.local_blockers(prepared.origin, shape, others);
-        let unchanged = blockers.len() == prepared.blockers.len()
-            && blockers.iter().zip(&prepared.blockers).all(|(a, b)| {
-                a.pos == b.pos
-                    && a.height == b.height
-                    && a.wreck == b.wreck
-                    && a.head == b.head
-                    && a.half == b.half
-                    && a.moving == b.moving
-                    && a.has_goal == b.has_goal
-            });
+        let unchanged = blockers == prepared.blockers;
         if !unchanged
             && !prepared.checked.iter().all(|q| {
                 let half = shape.half.map(Fx::from_int);
@@ -9693,6 +9721,23 @@ impl Motion {
         self.needs_recovery = false;
         self.next_plan = 0;
     }
+    pub(super) fn clear_dead_navigation(&mut self) {
+        self.stop();
+        self.route.clear();
+        self.waypoint = 0;
+        self.prepared_hunt = false;
+    }
+    pub(super) fn note_parked_terrain_change(&mut self, changed: &nav::vehicle::Changed) {
+        if changed.is_empty() {
+            return;
+        }
+        if let Some(hunt) = &mut self.hunt {
+            hunt.forget(changed);
+        }
+        if let Some(pending) = &mut self.coarse {
+            pending.search.note(changed);
+        }
+    }
     /// The footprint the range probes with, for diagnostics and tests.
     pub fn probe_shape(&self, b: &UnitBody) -> nav::vehicle::Shape {
         self.shape(b)
@@ -10031,96 +10076,126 @@ impl Motion {
         }
         let engine = engine && self.can_drive(response);
         if self.pilot.is_none() {
-            // A search begun on an earlier tick walks on before anything asks
-            // for another (ADR-306).
-            if !std::mem::take(&mut self.prepared_hunt) {
-                self.hunt_step(w, b, others, rubble, tick, changed, |_| {}, |_, _| {});
-            } else if self.unsmoothed_plan {
-                self.smooth_accepted_path(w, b, others, rubble);
-            }
-            if !self.searching()
-                && self.escape_left == 0
-                && !(self.escape > 0
-                    && self.escape < ESCAPES
-                    && self.blocked_ticks >= self.navigation.recovery_ticks)
-                && self.path.is_empty()
-                && self.destination.is_some()
-                && self.may_start
-            {
-                let pre_ground = prepared.as_mut().and_then(|p| {
-                    (std::ptr::eq(p.world, w)
-                        && std::ptr::eq(p.rubble, rubble)
-                        && p.probe.matches_yielding(&self.yielding))
-                    .then_some(&mut p.probe)
-                });
-                self.try_unwedge_start_inner(
-                    w,
-                    b,
-                    others,
-                    rubble,
-                    None,
-                    None,
-                    tick >= self.next_plan,
-                    pre_ground,
-                );
-            }
-            completed("hunt");
-            // Finish a checked prefix before searching its continuation. Replacing
-            // it on the cadence from a moving source can lead back behind the hull
-            // into the pocket it just left. A block or a new pursuit goal still
-            // requests a replacement; real steps always check fresh geometry.
-            if self.escape >= ESCAPES
-                && self.escape_left == 0
-                && self.path.is_empty()
-                && !self.searching()
-                && self.destination.is_some()
-                && has_other_units
-            {
-                let own_obs = Obstacle::of(self, b);
-                let pad = Fx::from_int(self.navigation.cell_units + 8);
-                let contact_near = others.iter().any(|o| {
-                    if !own_obs.overlaps_obstacle(o) {
-                        return false;
-                    }
-                    let s_eff = own_obs.effective_half(o);
-                    let o_eff = o.effective_half(&own_obs);
-                    let reach = s_eff[0]
-                        .max(s_eff[1])
-                        .add(o_eff[0].max(o_eff[1]))
-                        .add(pad);
-                    (0..2).all(|a| o.pos[a * 2].sub(own_obs.pos[a * 2]).abs() <= reach)
-                });
-                let retry_ready =
-                    !contact_near || (!self.rigs.is_empty() && tick >= self.next_plan);
-                if !contact_near || (retry_ready && (self.needs_recovery || tick >= self.next_plan)) {
-                    self.escape = 0;
-                    self.blocked = false;
-                    self.needs_recovery = false;
-                    self.next_plan = self.next_plan.min(tick.saturating_add(2));
+            if !alive {
+                self.clear_dead_navigation();
+            } else if !engine {
+                self.prepared_hunt = false;
+                self.note_parked_terrain_change(changed);
+            } else {
+                // A search begun on an earlier tick walks on before anything asks
+                // for another (ADR-306).
+                if !std::mem::take(&mut self.prepared_hunt) {
+                    self.hunt_step(w, b, others, rubble, tick, changed, |_| {}, |_, _| {});
+                } else if self.unsmoothed_plan {
+                    self.smooth_accepted_path(w, b, others, rubble);
                 }
-            }
-            if !self.rigs.is_empty()
-                && self.escape_left == 0
-                && self.path.is_empty()
-                && !self.searching()
-                && self.destination.is_some()
-                && has_other_units
-            {
-                let portal_ticks = self.active_walking_terrain().portal_replan_ticks;
-                self.next_plan = self.next_plan.min(tick.saturating_add(portal_ticks));
-            }
-            if !self.searching()
-                && self.escape_left == 0
-                && (self.blocked
-                    || self.path.is_empty()
-                    || self.retargeted_path()
-                    || self.early_partial_continuation())
-                && tick >= self.next_plan
-                && self.may_start
-            {
-                if let Some(goal) = self.destination {
+                if !self.searching()
+                    && self.escape_left == 0
+                    && !(self.escape > 0
+                        && self.escape < ESCAPES
+                        && self.blocked_ticks >= self.navigation.recovery_ticks)
+                    && self.path.is_empty()
+                    && self.destination.is_some()
+                    && self.may_start
+                {
+                    let pre_ground = prepared.as_mut().and_then(|p| {
+                        (std::ptr::eq(p.world, w)
+                            && std::ptr::eq(p.rubble, rubble)
+                            && p.probe.matches_yielding(&self.yielding))
+                        .then_some(&mut p.probe)
+                    });
+                    self.try_unwedge_start_inner(
+                        w,
+                        b,
+                        others,
+                        rubble,
+                        None,
+                        None,
+                        tick >= self.next_plan,
+                        pre_ground,
+                    );
+                }
+                completed("hunt");
+                // Finish a checked prefix before searching its continuation. Replacing
+                // it on the cadence from a moving source can lead back behind the hull
+                // into the pocket it just left. A block or a new pursuit goal still
+                // requests a replacement; real steps always check fresh geometry.
+                if self.escape >= ESCAPES
+                    && self.escape_left == 0
+                    && self.path.is_empty()
+                    && !self.searching()
+                    && self.destination.is_some()
+                    && has_other_units
+                {
+                    let own_obs = Obstacle::of(self, b);
+                    let pad = Fx::from_int(self.navigation.cell_units + 8);
+                    let contact_near = others.iter().any(|o| {
+                        if !own_obs.overlaps_obstacle(o) {
+                            return false;
+                        }
+                        let s_eff = own_obs.effective_half(o);
+                        let o_eff = o.effective_half(&own_obs);
+                        let reach = s_eff[0]
+                            .max(s_eff[1])
+                            .add(o_eff[0].max(o_eff[1]))
+                            .add(pad);
+                        (0..2).all(|a| o.pos[a * 2].sub(own_obs.pos[a * 2]).abs() <= reach)
+                    });
+                    let retry_ready =
+                        !contact_near || (!self.rigs.is_empty() && tick >= self.next_plan);
+                    if !contact_near
+                        || (retry_ready && (self.needs_recovery || tick >= self.next_plan))
+                    {
+                        self.escape = 0;
+                        self.blocked = false;
+                        self.needs_recovery = false;
+                        self.next_plan = self.next_plan.min(tick.saturating_add(2));
+                    }
+                }
+                if !self.rigs.is_empty()
+                    && self.escape_left == 0
+                    && self.path.is_empty()
+                    && !self.searching()
+                    && self.destination.is_some()
+                    && has_other_units
+                {
+                    let portal_ticks = self.active_walking_terrain().portal_replan_ticks;
+                    self.next_plan = self.next_plan.min(tick.saturating_add(portal_ticks));
+                }
+                if !self.searching()
+                    && self.escape_left == 0
+                    && (self.blocked
+                        || self.path.is_empty()
+                        || self.retargeted_path()
+                        || self.early_partial_continuation())
+                    && tick >= self.next_plan
+                    && self.may_start
+                {
+                    if let Some(goal) = self.destination {
+                        self.started = true;
+                        self.plan_to_observed(
+                            w,
+                            goal,
+                            b,
+                            others,
+                            rubble,
+                            prepared.as_ref(),
+                            &mut completed,
+                        );
+                        self.next_plan = tick.saturating_add(self.replan_after_search());
+                    }
+                }
+                if self.cursor == self.path.len()
+                    && !self.searching()
+                    && self.escape_left == 0
+                    && !self.route.is_empty()
+                    && !self.partial_path
+                    && (!self.blocked || (tick.is_multiple_of(self.replan) && tick >= self.next_plan))
+                    && self.may_start
+                {
+                    let goal = self.route[self.waypoint];
                     self.started = true;
-                    self.plan_to_observed(
+                    self.move_to_observed(
                         w,
                         goal,
                         b,
@@ -10129,35 +10204,12 @@ impl Motion {
                         prepared.as_ref(),
                         &mut completed,
                     );
-                    self.next_plan = tick.saturating_add(self.replan_after_search());
+                    if self.dry {
+                        self.next_plan = tick.saturating_add(self.replan_after_search());
+                    }
                 }
+                completed("plan");
             }
-            if self.cursor == self.path.len()
-                && !self.searching()
-                && self.escape_left == 0
-                && !self.route.is_empty()
-                && !self.partial_path
-                && alive
-                && engine
-                && (!self.blocked || (tick.is_multiple_of(self.replan) && tick >= self.next_plan))
-                && self.may_start
-            {
-                let goal = self.route[self.waypoint];
-                self.started = true;
-                self.move_to_observed(
-                    w,
-                    goal,
-                    b,
-                    others,
-                    rubble,
-                    prepared.as_ref(),
-                    &mut completed,
-                );
-                if self.dry {
-                    self.next_plan = tick.saturating_add(self.replan_after_search());
-                }
-            }
-            completed("plan");
         }
         // Unpack `PreparedGround` early (immediately after planning) so steering,
         // traffic shoulder probes, escape checks, and footing refresh all share the
@@ -11731,6 +11783,7 @@ impl Motion {
         // refusal: a short support wait neither cancels nor replans a route.
         let mut transition_cause=None;
         let mut support_hold=false;
+        self.sync_emergency_swing();
         let support_window=self.has_support_window();
         if support_window {
             if let Some(c)=self.step_cycle.get(&self.chassis) {
@@ -13398,9 +13451,16 @@ impl Motion {
         if self.shove.len_sq() > Fx::from_int(1_000_000) {
             return false;
         }
+        self.sync_emergency_swing();
         self.hunt = if s.bool() {
             match nav::vehicle::Hunt::load_with_surface(s, &self.yielding, self.terrain_detail, self.rigs.is_empty()) {
-                Some(hunt) => Some(Box::new(hunt)),
+                Some(mut hunt) => {
+                    hunt.set_grade_slack(Fx::from_ratio(
+                        self.navigation.grade_exit_slack_mm,
+                        voxel::unit::WORLD_MM as i32,
+                    ));
+                    Some(Box::new(hunt))
+                }
                 None => return false,
             }
         } else {

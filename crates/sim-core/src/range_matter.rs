@@ -668,7 +668,10 @@ impl Matter {
         let tile = f.radius.max(1);
         let mut seeds = std::collections::BTreeMap::<[i32; 2], [i32; 3]>::new();
         for &(edit, previous) in w.completed() {
-            if edit.mat != AIR || previous != 5 {
+            if edit.mat != AIR
+                || previous != 5
+                || edit.expected_material().is_some_and(|x| x != previous)
+            {
                 continue;
             }
             let p = [edit.x as i32, edit.y as i32, edit.z as i32];
@@ -788,7 +791,7 @@ impl Matter {
                 if w.has_pending_dig(p[0], p[1], p[2]) {
                     continue;
                 }
-                w.queue_dig_by(p[0], p[1], p[2], crate::heat::VAPOR);
+                w.queue_edit(voxel::world::Edit::pulverize_if(p[0], p[1], p[2], m));
                 let (cost, _) = self.cost_cached(m);
                 if self.felling.remove(&(key, key)) {
                     self.admission.felling[2] += 1;
@@ -1090,7 +1093,7 @@ impl Matter {
                     after = Some(raw);
                 }
                 if !w.has_pending_dig(q[0], q[1], q[2]) {
-                    w.queue_dig_by(q[0], q[1], q[2], crate::heat::VAPOR);
+                    w.queue_edit(voxel::world::Edit::pulverize_if(q[0], q[1], q[2], m));
                     if p == seed {
                         let (cost, _) = self.cost_cached(m);
                         self.supplied_mj += cost;
@@ -1270,6 +1273,17 @@ impl Matter {
             self.economy
                 .ledger
                 .sink(self.economy.ground, amount, Sink::Annihilation);
+        }
+    }
+    /// Confirmed unclaimed pulverize edits (`Edit::pulverize_if`) route to
+    /// `Sink::Pulverised` rather than `Sink::Annihilation`.
+    pub fn pulverize_cells(&mut self, cells: &[([u32; 3], voxel::store::Mat)]) {
+        for &(_, mat) in cells {
+            let amount = self.economy.per_voxel(mat);
+            self.economy.ledger.reveal(self.economy.ground, amount);
+            self.economy
+                .ledger
+                .sink(self.economy.ground, amount, Sink::Pulverised);
         }
     }
     /// A voxel that melted (ADR-290): it runs off as debris of its own
@@ -1494,7 +1508,7 @@ impl Matter {
         // asked after the room, and both end the same here).
         if !self.ground_waits && self.debris.claims() >= self.tuning.max_claims as usize {
             let [x, y, z] = p.map(|v| v as u32);
-            w.queue_edit(voxel::world::Edit::dig_if(x, y, z, m));
+            w.queue_edit(voxel::world::Edit::pulverize_if(x, y, z, m));
             self.admission.pulverized += 1;
             self.pay(cost);
             return ClaimResult::Applied;
@@ -1529,7 +1543,7 @@ impl Matter {
             Ok(()) => self.admission.ground[0] += 1,
             Err(GroundClaimError::NoRoom | GroundClaimError::ClaimLimit) if !self.ground_waits => {
                 let [x, y, z] = p.map(|v| v as u32);
-                w.queue_edit(voxel::world::Edit::dig_if(x, y, z, m));
+                w.queue_edit(voxel::world::Edit::pulverize_if(x, y, z, m));
                 self.admission.pulverized += 1;
             }
             Err(reason) => {
@@ -1846,6 +1860,7 @@ impl Matter {
                         resting: false,
                     });
                     u.body.segments[seg].body = std::sync::Arc::unwrap_or_clone(body);
+                    u.geom_rev = u.geom_rev.wrapping_add(1);
                     u.seg_detached += count as usize;
                     u.revision += u64::from(count);
                     changed = true;
@@ -1948,6 +1963,7 @@ impl Matter {
                 u.revision += u64::from(count);
                 u.status.detached -= count;
                 u.body = std::sync::Arc::unwrap_or_clone(body);
+                u.geom_rev = u.geom_rev.wrapping_add(1);
                 let horiz = u
                     .motion
                     .velocity()
@@ -2061,15 +2077,16 @@ impl Matter {
         water_op: impl FnMut([u32; 3], [u32; 3], u32) -> u32,
         heat_terrain: impl FnMut([u32; 3], u32),
     ) {
-        // Unclaimed compare-and-remove edits are ablation, even alongside a
-        // conventional wave. Claimed edits belong to debris, not this sink.
+        // Unclaimed compare-and-remove edits are ablation, while dedicated
+        // pulverize-if edits always credit `Sink::Pulverised`. Claimed
+        // `dig_if` edits belong to debris, not these sinks.
         for &(edit, old) in w.completed() {
-            if edit.mat == AIR
-                && edit.expected_material() == Some(old)
-                && old != AIR
-                && !self.debris.claimed([edit.x, edit.y, edit.z])
-            {
-                self.annihilate_cells(&[([edit.x, edit.y, edit.z], old)]);
+            if edit.mat == AIR && edit.expected_material() == Some(old) && old != AIR {
+                if edit.is_pulverize() {
+                    self.pulverize_cells(&[([edit.x, edit.y, edit.z], old)]);
+                } else if !self.debris.claimed([edit.x, edit.y, edit.z]) {
+                    self.annihilate_cells(&[([edit.x, edit.y, edit.z], old)]);
+                }
             }
         }
         // Extra pieces keep clear of the thermal reserve (ADR-659).
@@ -2089,10 +2106,16 @@ impl Matter {
             } else if by == crate::heat::VAPOR {
                 Sink::Pulverised
             } else if by == voxel::world::NOBODY
-                || by & 0xffff0000 == 0xfffe0000
+                || matches!(
+                    by & voxel::world::RESERVED_BY_MASK,
+                    voxel::world::COMPARE_IF_PREFIX
+                        | voxel::world::PULVERIZE_IF_PREFIX
+                        | 0xfffc_0000
+                        | 0xfffb_0000
+                )
                 || super::economy::dig_slot(by).is_some()
             {
-                // A digger's take was credited to its tank (ADR-672).
+                // Handled by CAS confirmation, lab accounting, or digger tank (ADR-672).
                 continue;
             } else if !material {
                 Sink::Annihilation

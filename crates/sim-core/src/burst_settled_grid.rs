@@ -2966,6 +2966,29 @@ impl SettledIndexState {
             *s = SmallPoolSnapshot::from_fragment(f);
         }
     }
+
+    /// True if any published settled fragment other than `skip_frag_idx` intersects
+    /// world voxel `p` (`[p .. p + 1]`). Caller must have called `ensure_synced`.
+    #[inline]
+    pub(crate) fn cell_has_other_settled(&self, p: [u32; 3], skip_frag_idx: u32) -> bool {
+        let lo = [
+            Fx::from_int(p[0] as i32),
+            Fx::from_int(p[1] as i32),
+            Fx::from_int(p[2] as i32),
+        ];
+        let hi = [
+            lo[0].add(Fx::ONE),
+            lo[1].add(Fx::ONE),
+            lo[2].add(Fx::ONE),
+        ];
+        let view = SettledPhaseView {
+            state: self,
+            carried_words: &[],
+            bounds_override: None,
+            tuning: None,
+        };
+        view.hit(lo, hi, skip_frag_idx, None)
+    }
 }
 
 /// Immutable read-only phase view over `SettledIndexState`, shared safely across

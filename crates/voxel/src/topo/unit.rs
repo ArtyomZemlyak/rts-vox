@@ -19,7 +19,7 @@ use crate::topo::stage_a::Adjacency;
 
 /// Том юнита. Колонка по X занимает `words` слов подряд:
 /// `cols[(z * ny + y) * words + x / 64]`, бит `x % 64`.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct UnitVol {
     pub nx: u8,
     pub ny: u8,
@@ -30,7 +30,21 @@ pub struct UnitVol {
     /// берётся в самом горячем цикле проекта.
     pub words: u8,
     pub cols: Vec<u64>,
+    edit_rev: u64,
 }
+
+impl PartialEq for UnitVol {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.nx == other.nx
+            && self.ny == other.ny
+            && self.nz == other.nz
+            && self.words == other.words
+            && self.cols == other.cols
+    }
+}
+
+impl Eq for UnitVol {}
 
 /// Сколько слов может занять колонка. `nx` не больше 255, значит
 /// четырёх хватает всегда; константа нужна рабочим колонкам флуда,
@@ -48,7 +62,25 @@ impl UnitVol {
             nz,
             words,
             cols: vec![0; ny as usize * nz as usize * words as usize],
+            edit_rev: 0,
         }
+    }
+
+    #[inline]
+    pub(crate) fn from_parts(nx: u8, ny: u8, nz: u8, words: u8, cols: Vec<u64>) -> UnitVol {
+        UnitVol {
+            nx,
+            ny,
+            nz,
+            words,
+            cols,
+            edit_rev: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub fn edit_rev(&self) -> u64 {
+        self.edit_rev
     }
 
     #[inline(always)]
@@ -71,15 +103,33 @@ impl UnitVol {
     #[inline(always)]
     pub fn set(&mut self, x: usize, y: usize, z: usize, v: bool) {
         let i = self.base(y, z) + (x >> 6);
-        if v {
-            self.cols[i] |= 1u64 << (x & 63);
-        } else {
-            self.cols[i] &= !(1u64 << (x & 63));
+        let bit = 1u64 << (x & 63);
+        let old = self.cols[i];
+        let next = if v { old | bit } else { old & !bit };
+        if old != next {
+            self.cols[i] = next;
+            self.edit_rev = self.edit_rev.wrapping_add(1);
         }
     }
 
     pub fn solid_count(&self) -> u32 {
         self.cols.iter().map(|c| c.count_ones()).sum()
+    }
+
+    /// Canonical count and 64-bit word digest of `self.cols` in one pass
+    /// (history-independent across save/load, sensitive to any bit move).
+    pub fn solid_and_hash(&self) -> (u32, u64) {
+        let mut count = 0u32;
+        let mut h = 0x9e37_79b9_7f4a_7c15u64
+            ^ u64::from(self.nx)
+            ^ (u64::from(self.ny) << 8)
+            ^ (u64::from(self.nz) << 16)
+            ^ (u64::from(self.words) << 24);
+        for &w in &self.cols {
+            count += w.count_ones();
+            h = (h ^ w).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        }
+        (count, h ^ (h >> 31))
     }
 
     pub fn voxels(&self) -> usize {

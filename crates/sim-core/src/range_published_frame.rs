@@ -46,6 +46,7 @@ fn chunk_cache_key(c: &Chunk) -> u64 {
     use nav::vehicle::support::mix;
     let mut h = mix(c.hash(), u64::from(c.turret_y));
     if let Some(body) = &c.body {
+        h = mix(h, body.edit_rev());
         h = mix(h, u64::from(body.mm));
         h = mix(
             h,
@@ -70,6 +71,7 @@ pub struct PublishedUnit {
     last_push: Option<([i32; 3], [i32; 3], u32, u64)>,
     detached: usize,
     revision: u64,
+    geom_rev: u64,
     status: Status,
     mobility: crate::mobility::Mobility,
     integrity: crate::integrity::Report,
@@ -101,7 +103,7 @@ impl PublishedUnit {
             src.skoba_form,
             src.legacy_commander,
             vol_sig,
-            src.geometry_fingerprint(),
+            src.cache_geometry_fingerprint(),
             src.removed.len(),
             src.dents.len(),
             src.seg_removed.len(),
@@ -121,6 +123,7 @@ impl PublishedUnit {
             last_push: src.last_push,
             detached: src.detached,
             revision: src.revision,
+            geom_rev: src.geom_rev,
             status: src.status,
             mobility: src.mobility,
             integrity: src.integrity,
@@ -150,6 +153,7 @@ impl PublishedUnit {
         self.last_push = src.last_push;
         self.detached = src.detached;
         self.revision = src.revision;
+        self.geom_rev = src.geom_rev;
         self.status = src.status;
         self.mobility = src.mobility;
         self.integrity = src.integrity;
@@ -197,6 +201,7 @@ impl PublishedUnit {
         dst.last_push = self.last_push;
         dst.detached = self.detached;
         dst.revision = self.revision;
+        dst.geom_rev = self.geom_rev;
         dst.status = self.status;
         dst.mobility = self.mobility;
         dst.integrity = self.integrity;

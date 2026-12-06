@@ -22,7 +22,7 @@ impl Bursts {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn drain_settled_natural_rebake(
         &mut self,
-        world: &voxel::World,
+        world: &mut voxel::World,
         e: &mut Economy,
         blast_tuning: &Blast,
         resting_threshold: usize,
@@ -69,11 +69,18 @@ impl Bursts {
 
         self.index.ensure_synced(&self.fragments, blast_tuning.pile_cell);
         let unique_held = self.index.has_unique_held;
+        let mut pending_transfers: BTreeSet<[u32; 3]> = BTreeSet::new();
+        if world.transfers_queued() > 0 {
+            for tr in world.transfers() {
+                pending_transfers.insert([tr.x, tr.y, tr.z]);
+            }
+        }
         let n = self.fragments.len();
         let inspect_cap = cell_budget.saturating_mul(8).max(512).min(n);
         let start = ((u64::from(tick).wrapping_mul(257)) % (n as u64)) as usize;
         let mut staged_targets: BTreeSet<[u32; 3]> = BTreeSet::new();
         let mut selected: Vec<RebakeCandidate> = Vec::new();
+        let mut staged_ground_total = 0u64;
         let mut used_cells = 0usize;
         let mut local_cells = [[0u32; 3]; 64];
 
@@ -81,7 +88,8 @@ impl Bursts {
             if used_cells >= cell_budget || selected.len() >= max_pieces {
                 break;
             }
-            let f = &self.fragments[(start + step) % n];
+            let frag_idx = (start + step) % n;
+            let f = &self.fragments[frag_idx];
             if !f.resting
                 || f.velocity != V3::ZERO
                 || f.paint.is_some()
@@ -117,7 +125,12 @@ impl Bursts {
                 continue;
             }
             let expected_amount = u64::from(f.count).saturating_mul(per);
-            if e.ledger.held(f.held) != expected_amount {
+            let Some(next_ground_total) = staged_ground_total.checked_add(expected_amount) else {
+                continue;
+            };
+            if e.ledger.held(f.held) != expected_amount
+                || !e.ledger.can_deposit_ground(e.ground, next_ground_total)
+            {
                 continue;
             }
             let side = usize::from(f.side.clamp(1, 4));
@@ -159,7 +172,9 @@ impl Bursts {
                     || world.solid(p[0], p[1], p[2])
                     || world.on_frame(p[0], p[1], p[2])
                     || world.has_pending_dig(p[0], p[1], p[2])
+                    || pending_transfers.contains(&p)
                     || self.claimed(p)
+                    || self.index.cell_has_other_settled(p, frag_idx as u32)
                     || blocked(p)
                 {
                     valid = false;
@@ -191,6 +206,7 @@ impl Bursts {
             for &q in slice.iter() {
                 staged_targets.insert(q);
             }
+            staged_ground_total = next_ground_total;
             used_cells += out_len;
             selected.push(RebakeCandidate {
                 id: f.id,
@@ -206,14 +222,50 @@ impl Bursts {
         }
 
         // Canonical ascending piece-ID order keeps container retirement and
-        // output edits independent of the tick-rotated inspection start.
+        // `World` transfers independent of the tick-rotated inspection start.
         selected.sort_unstable_by_key(|c| c.id);
+        let mut seen_held = BTreeSet::new();
+        selected.retain(|cand| seen_held.insert(cand.held));
+
+        let applied_begin = world.edits().len();
+        for cand in &selected {
+            for &p in &cand.cells {
+                world.queue_transfer(voxel::Edit::replace_if(
+                    p[0],
+                    p[1],
+                    p[2],
+                    voxel::store::AIR,
+                    cand.material,
+                ));
+            }
+        }
+        world.flush_transfers();
+        let applied_slice = &world.edits()[applied_begin..];
+        self.index.notify_world_edits(applied_slice);
+        let mut applied_cells: BTreeSet<[u32; 3]> = BTreeSet::new();
+        for ed in applied_slice {
+            if ed.mat != voxel::store::AIR {
+                applied_cells.insert([ed.x, ed.y, ed.z]);
+            }
+        }
+
         let mut taken = BTreeSet::new();
         let mut edits = Vec::with_capacity(used_cells);
         for cand in selected {
-            if !taken.insert(cand.held) {
+            let applied_count = cand
+                .cells
+                .iter()
+                .filter(|p| applied_cells.contains(*p))
+                .count();
+            debug_assert!(
+                applied_count == 0 || applied_count == cand.cells.len(),
+                "multi-cell rebake candidate partially applied ({applied_count}/{})",
+                cand.cells.len()
+            );
+            if applied_count != cand.cells.len() {
                 continue;
             }
+            taken.insert(cand.held);
             let moved = e.ledger.transfer(cand.held, e.ground, cand.amount);
             assert_eq!(moved, cand.amount, "rebake transfers exact debris quantum");
             assert!(
@@ -224,7 +276,9 @@ impl Bursts {
                 edits.push((p, cand.material));
             }
         }
-        self.retire_reclaimed(e, &taken);
+        if !taken.is_empty() {
+            self.retire_reclaimed(e, &taken);
+        }
         let _ = VecDeque::<u8>::new;
         edits
     }
@@ -304,7 +358,7 @@ mod tests {
             assert!(e.balanced());
 
             let edits = b.drain_settled_natural_rebake(
-                &w,
+                &mut w,
                 &mut e,
                 &t,
                 0,
@@ -315,10 +369,6 @@ mod tests {
                 |_| false,
             );
             assert_eq!(edits, vec![(cell, 1)]);
-            for &(p, mat) in &edits {
-                w.queue_transfer(voxel::Edit::put(p[0], p[1], p[2], mat));
-            }
-            w.flush_transfers();
             assert_eq!(w.material(cell[0], cell[1], cell[2]), 1);
             assert!(b.fragments.is_empty());
             assert!(e.wrecks.is_empty());
@@ -394,7 +444,7 @@ mod tests {
 
         let busy = BTreeSet::from([3u64]);
         let edits = b.drain_settled_natural_rebake(
-            &w,
+            &mut w,
             &mut e,
             &t,
             0,
@@ -406,6 +456,104 @@ mod tests {
         );
         assert!(edits.is_empty());
         assert_eq!(b.fragments.len(), 4);
+        assert!(e.balanced());
+    }
+
+    #[test]
+    fn c2_p0a_rebake_and_melt_reject_pending_transfers_and_settled_occupants() {
+        let mut w = test_world();
+        w.flush();
+        let mut e = test_economy();
+        let t = test_tuning().blast;
+        let mut b = Bursts::default();
+        for x in [20u32, 22, 24] {
+            w.queue_transfer(voxel::Edit::put(x, 11, 20, 6));
+            w.queue_transfer(voxel::Edit::put(x, 12, 20, 0));
+        }
+        w.flush_transfers();
+
+        // Cell [20, 12, 20]: natural soil chip + a second resting painted unit shard in the same cell!
+        let held_soil = e.ledger.create(matter::Kind::Debris, 0, u64::MAX);
+        let amt_soil = e.per_voxel(1);
+        e.ledger.reveal(e.ground, amt_soil);
+        e.ledger.transfer(e.ground, held_soil, amt_soil);
+        b.fragments.push(Fragment {
+            id: 1,
+            position: centre([20, 12, 20]),
+            velocity: V3::ZERO,
+            material: 1,
+            paint: None,
+            mm: voxel::unit::WORLD_MM,
+            basis: IDENTITY,
+            mass_g: 1200,
+            count: 1,
+            shape: 1,
+            side: 1,
+            chunk: None,
+            held: held_soil,
+            resting: true,
+        });
+        let held_shard = e.ledger.create(matter::Kind::Debris, 0, u64::MAX);
+        let amt_shard = e.per_voxel(3);
+        e.ledger.reveal(e.ground, amt_shard);
+        e.ledger.transfer(e.ground, held_shard, amt_shard);
+        b.fragments.push(Fragment {
+            id: 2,
+            position: centre([20, 12, 20]),
+            velocity: V3::ZERO,
+            material: 3,
+            paint: Some([1, 1, 0]),
+            mm: voxel::unit::WORLD_MM,
+            basis: IDENTITY,
+            mass_g: 1200,
+            count: 1,
+            shape: 1,
+            side: 1,
+            chunk: None,
+            held: held_shard,
+            resting: true,
+        });
+
+        // Cell [22, 12, 20]: natural soil chip blocked by a pre-existing transfer fill!
+        let held_blocked = e.ledger.create(matter::Kind::Debris, 0, u64::MAX);
+        e.ledger.reveal(e.ground, amt_soil);
+        e.ledger.transfer(e.ground, held_blocked, amt_soil);
+        b.fragments.push(Fragment {
+            id: 3,
+            position: centre([22, 12, 20]),
+            velocity: V3::ZERO,
+            material: 1,
+            paint: None,
+            mm: voxel::unit::WORLD_MM,
+            basis: IDENTITY,
+            mass_g: 1200,
+            count: 1,
+            shape: 1,
+            side: 1,
+            chunk: None,
+            held: held_blocked,
+            resting: true,
+        });
+        w.queue_transfer(voxel::Edit::put(22, 12, 20, 6));
+
+        let edits = b.drain_settled_natural_rebake(
+            &mut w,
+            &mut e,
+            &t,
+            0,
+            64,
+            &[1, 6, 7, 8, 10, 12],
+            &BTreeSet::new(),
+            0,
+            |_| false,
+        );
+        assert!(
+            edits.is_empty(),
+            "settled occupant and pending transfer must block rebake"
+        );
+        w.flush_transfers();
+        assert_eq!(b.fragments.len(), 3);
+        assert_eq!(e.ledger.held(e.ground), 0);
         assert!(e.balanced());
     }
 }

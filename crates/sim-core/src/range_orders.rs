@@ -218,21 +218,28 @@ impl Executor<'_> {
             if replacement == Replacement::Explicit {
                 u.motion.route.clear();
             }
-            // A whole-map search begins with no work here; the range walks
-            // it under its shared allowance from the next tick (ADR-680).
-            u.motion.allow_coarse(Some(0));
             let dest = destination.expect("admitted move");
-            let accepted = if order == Order::Move
-                && replacement == Replacement::Explicit
-                && u.motion.can_retarget_in_stride(dest)
-            {
-                u.motion
-                    .retarget(self.world, dest, &u.body, &others, self.rubble)
+            let can_plan_now =
+                u.status.alive && u.status.engine && u.motion.can_drive(u.mobility);
+            let accepted = if !can_plan_now {
+                u.motion.queue_move(self.world, dest)
             } else {
-                u.motion
-                    .move_to(self.world, dest, &u.body, &others, self.rubble)
+                // A whole-map search begins with no work here; the range walks
+                // it under its shared allowance from the next tick (ADR-680).
+                u.motion.allow_coarse(Some(0));
+                let ok = if order == Order::Move
+                    && replacement == Replacement::Explicit
+                    && u.motion.can_retarget_in_stride(dest)
+                {
+                    u.motion
+                        .retarget(self.world, dest, &u.body, &others, self.rubble)
+                } else {
+                    u.motion
+                        .move_to(self.world, dest, &u.body, &others, self.rubble)
+                };
+                u.motion.allow_coarse(None);
+                ok
             };
-            u.motion.allow_coarse(None);
             if !accepted {
                 return commands::Outcome::PathFailed;
             }

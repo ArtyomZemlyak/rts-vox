@@ -71,6 +71,27 @@ impl Shape {
             && self.half[0]>self.support[0].saturating_mul(3)
             && self.half[1]>self.support[1].saturating_mul(3)
     }
+    /// Normalized terrain-passability signature shared across live `Shape`,
+    /// serialized `Hunt`, and serialized `coarse::Search` (excluding planner
+    /// lookahead `reach`).
+    #[inline]
+    pub fn passability_key(
+        self,
+    ) -> (bool, i32, [i32; 2], [i32; 2], Fx, i32, Fx, i32, i32, Fx, Fx) {
+        (
+            self.continuous,
+            self.detail,
+            self.half,
+            self.support,
+            self.clearance,
+            self.step,
+            self.min_up,
+            self.height,
+            self.span,
+            self.grade_slack,
+            self.ramp,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -3706,6 +3727,14 @@ impl Hunt {
             }
         }
         b.i32(self.head);
+    }
+    #[inline]
+    pub fn shape(&self) -> Shape {
+        self.shape
+    }
+    #[inline]
+    pub fn set_grade_slack(&mut self, grade_slack: Fx) {
+        self.shape.grade_slack = grade_slack;
     }
     /// A search read back. `None` when the bytes do not describe one.
     pub fn load(s: &mut fx::blob::Scan, yielding: &[Mat]) -> Option<Hunt> {

@@ -59,21 +59,47 @@ pub struct Edit {
     pub by: u32,
 }
 
+pub const COMPARE_IF_PREFIX: u32 = 0xfffe_0000;
+pub const PULVERIZE_IF_PREFIX: u32 = 0xfffa_0000;
+pub const RESERVED_BY_MASK: u32 = 0xffff_0000;
+
 impl Edit {
     /// Unowned conditional edit. The reserved requester range encodes the
     /// expected material, preserving the existing fixed-width edit wire format.
-    /// Unit requester IDs must stay below 0xfffe0000.
+    /// Unit requester IDs must stay below 0xfffa0000.
     pub fn dig_if(x: u32, y: u32, z: u32, expected: Mat) -> Edit {
         Edit {
             x,
             y,
             z,
             mat: AIR,
-            by: 0xfffe0000 | expected as u32,
+            by: COMPARE_IF_PREFIX | expected as u32,
         }
     }
+
+    /// Unclaimed conditional pulverize/vaporize removal (`Sink::Pulverised`).
+    pub fn pulverize_if(x: u32, y: u32, z: u32, expected: Mat) -> Edit {
+        Edit {
+            x,
+            y,
+            z,
+            mat: AIR,
+            by: PULVERIZE_IF_PREFIX | expected as u32,
+        }
+    }
+
+    #[inline]
+    pub fn is_pulverize(self) -> bool {
+        self.by & RESERVED_BY_MASK == PULVERIZE_IF_PREFIX
+    }
+
+    #[inline]
     pub fn expected_material(self) -> Option<Mat> {
-        (self.by & 0xffff0000 == 0xfffe0000).then_some(self.by as Mat)
+        matches!(
+            self.by & RESERVED_BY_MASK,
+            COMPARE_IF_PREFIX | PULVERIZE_IF_PREFIX
+        )
+        .then_some(self.by as Mat)
     }
 
     /// Replace only the material that was observed by the producer.
@@ -83,7 +109,7 @@ impl Edit {
             y,
             z,
             mat,
-            by: 0xfffe0000 | expected as u32,
+            by: COMPARE_IF_PREFIX | expected as u32,
         }
     }
 
@@ -288,6 +314,10 @@ pub struct World {
     floor_tiles: Vec<std::sync::OnceLock<FloorTile>>,
     /// Shared capability requirements, derived from 4x4 floor tiles.
     floor_blocks: Vec<std::sync::OnceLock<navigation_floor::Block>>,
+    /// Set once `prepare_navigation` populated `floor_tiles` for the scene.
+    floor_prepared: std::sync::OnceLock<()>,
+    /// Tile indices invalidated since `prepare_navigation` / `refresh_dirty_floor_tiles`.
+    dirty_floor_tiles: Vec<u32>,
     wx: u32,
     /// Очередь отложенных правок. FIFO — порядок дренажа детерминирован.
     queue: std::collections::VecDeque<Edit>,
@@ -596,6 +626,8 @@ impl World {
             floor_blocks: (0..nx.div_ceil(32) as usize * nz.div_ceil(32) as usize)
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
+            floor_prepared: std::sync::OnceLock::new(),
+            dirty_floor_tiles: Vec::new(),
             wx: nx.div_ceil(64),
             queue: std::collections::VecDeque::new(),
             pending_digs: PendingDigs::new((cx * cy * cz) as usize),
@@ -662,6 +694,53 @@ impl World {
             }
         });
         self.prepare_floor_requirements(yielding);
+        let _ = self.floor_prepared.set(());
+    }
+
+    /// Re-populate only the `8x8` floor tiles and `32x32` capability blocks
+    /// invalidated since `prepare_navigation`, keeping prepared terrain queries
+    /// bit-identical across continuing ticks, worker counts, and `save/load`.
+    pub fn refresh_dirty_floor_tiles(&mut self, yielding: [Mat; 2]) {
+        if self.floor_prepared.get().is_none() {
+            self.dirty_floor_tiles.clear();
+            return;
+        }
+        let mut tiles = std::mem::take(&mut self.dirty_floor_tiles);
+        if tiles.is_empty() {
+            return;
+        }
+        tiles.sort_unstable();
+        tiles.dedup();
+        let stride = self.nx.div_ceil(8);
+        let block_w = self.nx.div_ceil(32);
+        let block_h = self.nz.div_ceil(32);
+        let mut blocks = Vec::with_capacity(tiles.len() * 2);
+        for idx in tiles {
+            let i = idx as usize;
+            if self.floor_tiles[i]
+                .get()
+                .is_some_and(|(k, _, _, _)| *k != yielding)
+            {
+                self.floor_tiles[i].take();
+            }
+            let tx = idx % stride;
+            let tz = idx / stride;
+            let _ = self.floor_tile(tx, tz, yielding);
+            let bx = tx / 4;
+            let bz = tz / 4;
+            blocks.push((bx, bz));
+            if tx % 4 == 3 && bx + 1 < block_w {
+                blocks.push((bx + 1, bz));
+            }
+            if tz % 4 == 3 && bz + 1 < block_h {
+                blocks.push((bx, bz + 1));
+            }
+        }
+        blocks.sort_unstable();
+        blocks.dedup();
+        for (bx, bz) in blocks {
+            self.refresh_requirements_block(bx, bz, yielding);
+        }
     }
     /// Terrain heights excluding the two crushable materials. An alternate
     /// material profile remains correct without replacing the resident cache.
@@ -853,7 +932,10 @@ impl World {
     }
     fn forget_floor_tile(&mut self, x: u32, z: u32) {
         let i = (x / 8) as usize + self.nx.div_ceil(8) as usize * (z / 8) as usize;
-        self.floor_tiles[i].take();
+        let had = self.floor_tiles[i].take().is_some();
+        if had || self.floor_prepared.get().is_some() {
+            self.dirty_floor_tiles.push(i as u32);
+        }
         self.forget_floor_requirements(x, z);
     }
     #[inline]

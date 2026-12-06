@@ -1565,6 +1565,7 @@ mod tests {
         r.world.queue_transfer(voxel::Edit::put(target[0], target[1], target[2], 0));
         r.world.flush_transfers();
         let ground_before = r.matter.economy.ledger.held(r.matter.economy.ground);
+        let initial_before = r.matter.economy.ledger.sunk_and_initial().1;
         r.step();
         assert!(
             r.matter.debris.molten_heat(frag_id).is_none(),
@@ -1586,7 +1587,11 @@ mod tests {
         );
         assert_eq!(
             r.matter.economy.ledger.held(r.matter.economy.ground),
-            ground_before + full_vol
+            ground_before
+        );
+        assert_eq!(
+            r.matter.economy.ledger.sunk_and_initial().1,
+            initial_before - full_vol
         );
         assert!(r.matter.economy.balanced());
         // Verify snapshot roundtrip AND multi-tick live-vs-restored hash parity
@@ -1838,11 +1843,14 @@ mod tests {
         let tail_id = r.matter.debris.fragments.last().unwrap().id;
         assert!(r.matter.economy.balanced());
 
+        let empty_busy = std::collections::BTreeSet::new();
         // Drain pass 1 inspects at most `cap == 16` droplets and saves a non-None `drain_cursor`.
         let m1 = r.matter.debris.drain_settled_world_melt(
-            &r.world,
+            &mut r.world,
             &mut r.matter.economy,
+            &r.matter.tuning,
             &r.heat_tuning,
+            &empty_busy,
             |_| false,
         );
         assert!(m1.is_empty());
@@ -1858,15 +1866,19 @@ mod tests {
         assert_eq!(r.state_hash(), restored.state_hash());
 
         let m2_a = r.matter.debris.drain_settled_world_melt(
-            &r.world,
+            &mut r.world,
             &mut r.matter.economy,
+            &r.matter.tuning,
             &r.heat_tuning,
+            &empty_busy,
             |_| false,
         );
         let m2_b = restored.matter.debris.drain_settled_world_melt(
-            &restored.world,
+            &mut restored.world,
             &mut restored.matter.economy,
+            &restored.matter.tuning,
             &restored.heat_tuning,
+            &empty_busy,
             |_| false,
         );
         assert!(m2_a.is_empty() && m2_b.is_empty());
@@ -1874,15 +1886,19 @@ mod tests {
         assert_eq!(r.state_hash(), restored.state_hash());
 
         let m3_a = r.matter.debris.drain_settled_world_melt(
-            &r.world,
+            &mut r.world,
             &mut r.matter.economy,
+            &r.matter.tuning,
             &r.heat_tuning,
+            &empty_busy,
             |_| false,
         );
         let m3_b = restored.matter.debris.drain_settled_world_melt(
-            &restored.world,
+            &mut restored.world,
             &mut restored.matter.economy,
+            &restored.matter.tuning,
             &restored.heat_tuning,
+            &empty_busy,
             |_| false,
         );
         assert_eq!(m3_a.len(), 1, "round-robin cursor must reach tail droplet on pass 3");

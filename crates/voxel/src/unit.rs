@@ -181,6 +181,7 @@ pub struct UnitBody {
     weapon_paths: std::sync::Arc<Vec<WeaponPath>>,
     /// Independent load-bearing tracks or leg roots, authored in body space.
     load_paths: std::sync::Arc<Vec<WeaponPath>>,
+    edit_rev: u64,
 }
 
 /// Half-open local box along a barrel axis. This is authored geometry, not HP.
@@ -367,7 +368,14 @@ impl UnitBody {
             turret_y: 0,
             weapon_paths: std::sync::Arc::new(Vec::new()),
             load_paths: std::sync::Arc::new(Vec::new()),
+            edit_rev: 0,
         }
+    }
+
+    /// Monotonic revision of mutations applied to this `UnitBody` or its `UnitVol`.
+    #[inline]
+    pub fn edit_rev(&self) -> u64 {
+        self.edit_rev.wrapping_add(self.vol.edit_rev())
     }
 
     pub fn weapon_paths(&self) -> &[WeaponPath] {
@@ -384,6 +392,7 @@ impl UnitBody {
         assert!(path.axis < 3);
         assert!((0..3).all(|a| path.min[a] < path.max[a] && path.max[a] <= size[a]));
         std::sync::Arc::make_mut(&mut self.load_paths).push(path);
+        self.edit_rev = self.edit_rev.wrapping_add(1);
     }
 
     pub fn push_weapon_path(&mut self, path: WeaponPath) {
@@ -392,6 +401,7 @@ impl UnitBody {
         assert!(path.axis < 3);
         assert!((0..3).all(|a| path.min[a] < path.max[a] && path.max[a] <= size[a]));
         std::sync::Arc::make_mut(&mut self.weapon_paths).push(path);
+        self.edit_rev = self.edit_rev.wrapping_add(1);
     }
 
     /// Whether this individual barrel still joins its breech to its muzzle.
@@ -433,6 +443,7 @@ impl UnitBody {
         }
         assert!(leg.support < 4, "опора {} — их четыре", leg.support);
         self.legs.push(leg);
+        self.edit_rev = self.edit_rev.wrapping_add(1);
     }
 
     /// Назначить вокселю отделку. Ничего не делает у пустого воксела:
@@ -444,6 +455,7 @@ impl UnitBody {
         }
         let i = self.idx(x, y, z);
         std::sync::Arc::make_mut(&mut self.finish)[i] = code;
+        self.edit_rev = self.edit_rev.wrapping_add(1);
     }
 
     /// Отделка воксела кодом; ноль — по роли.
@@ -466,6 +478,7 @@ impl UnitBody {
             self.segments.len()
         );
         self.segments.push(Segment { attach, body });
+        self.edit_rev = self.edit_rev.wrapping_add(1);
     }
 
     /// Габарит тела в миллиметрах: `(длина, высота, ширина)`.
@@ -699,6 +712,7 @@ impl UnitBody {
             }
         }
         self.core = (lo.0 as u8, lo.1 as u8, lo.2 as u8);
+        self.edit_rev = self.edit_rev.wrapping_add(1);
         true
     }
 
@@ -735,6 +749,7 @@ impl UnitBody {
         if let Some(k) = subsystem_slot(p) {
             self.masks[k * self.mstride + w] |= bit;
         }
+        self.edit_rev = self.edit_rev.wrapping_add(1);
     }
 
     pub fn part_at(&self, x: usize, y: usize, z: usize) -> Part {
@@ -757,6 +772,7 @@ impl UnitBody {
             let c = self.col(y, z);
             self.masks[k * self.mstride + c + (x >> 6)] &= !(1u64 << (x & 63));
         }
+        self.edit_rev = self.edit_rev.wrapping_add(1);
         true
     }
 
