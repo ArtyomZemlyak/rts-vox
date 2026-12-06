@@ -191,6 +191,7 @@ pub(super) struct BattleSample {
     pub reinforcement: bool,
     pub candidate_side: Option<usize>,
     pub rules_control: bool,
+    opening_choice: Option<data::OpeningChoice>,
     pub label: String,
     pub context: String,
     pub league: bool,
@@ -637,6 +638,7 @@ impl Training {
             reinforcement: self_play_check || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
             rules_control: self_play_check && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
+            opening_choice: metadata.and_then(|m| m.opening_choice.clone()),
             label: view::attempt_label(&artifact.1, score, walking_attempt),
             context: view::attempt_context(&artifact.2, artifact.3,
                 metadata.and_then(|m| m.split.as_deref()), score, walking_attempt,
@@ -664,6 +666,7 @@ impl Training {
                 battle_side(side)
             }),
             rules_control: false,
+            opening_choice: progress.opening_choice.clone(),
             label: progress.label.clone(),
             context: view::attempt_context(&progress.stage, progress.step, progress.split.as_deref(), None, false, progress.variant),
             league: false,
@@ -719,6 +722,7 @@ impl Training {
             reinforcement: false,
             candidate_side: artifact.side.as_deref().and_then(battle_side),
             rules_control: false,
+            opening_choice: None,
             label: artifact.label.clone(),
             context: artifact.score_label.as_ref().map_or_else(String::new, |score| format!("Итоговый балл {score}")),
             league: false,
@@ -3714,6 +3718,7 @@ impl Training {
                             .and_then(|index| self.battle_sample(index, sample.follow))
                         {
                             sealed.candidate_side = sealed.candidate_side.or(sample.candidate_side);
+                            sealed.opening_choice = sealed.opening_choice.or_else(|| sample.opening_choice.clone());
                             *sample = sealed;
                         }
                     }
@@ -5050,6 +5055,7 @@ mod tests {
             reinforcement: false,
             candidate_side: None,
             rules_control: false,
+            opening_choice: None,
             label: String::new(),
             context: String::new(),
             league: false,
@@ -5736,6 +5742,7 @@ mod tests {
                     reinforcement: false,
                     candidate_side: None,
                     rules_control: false,
+                    opening_choice: None,
                     index: 0,
                     label: "До обучения".into(),
                     context: String::new(),
@@ -6418,8 +6425,9 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
 
         let mut training = Training::new(TextFont::default());
         for line in [
-            r#"{"type":"live_battle","ordinal":1,"label":"Enemy · arena","tick":0,"stage":"league","step":1}"#,
-            r#"{"type":"attempt","tape":"battle-attempts/attempt-00000001.rtsr","label":"arena","stage":"league","generation":1,"kind":"battle-attempt","sha256":"ok","side":"Enemy"}"#,
+            r#"{"type":"live_battle","ordinal":1,"label":"Enemy · arena","tick":0,"stage":"rl_battle","step":1,"opening_choice":{"tactic":"Штатная модель","reason":"exploration","opponent":"Обычные правила"}}"#,
+            r#"{"type":"live_battle","ordinal":1,"label":"Enemy · arena","tick":12,"stage":"rl_battle","step":1}"#,
+            r#"{"type":"attempt","tape":"battle-attempts/attempt-00000001.rtsr","label":"arena","stage":"rl_battle","generation":1,"kind":"battle-attempt","sha256":"ok","side":"Enemy","opening_choice":{"tactic":"Штатная модель","reason":"exploration","opponent":"Обычные правила"}}"#,
         ] {
             training.selected.add(serde_json::from_str(line).unwrap());
         }
@@ -6427,6 +6435,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let sealed = training.battle_sample(0, false).unwrap();
         assert_eq!(live.candidate_side, Some(1));
         assert_eq!(sealed.candidate_side, live.candidate_side);
+        assert_eq!(sealed.opening_choice, live.opening_choice);
         let mut lab = Laboratory::new(false);
         lab.training_sample = Some(live);
         assert!(watch_battle_teams(&lab, &sim).is_none());
@@ -6448,7 +6457,9 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let selection = battle_review::selection(&lab, &sim).unwrap();
         assert_eq!((selection.id, selection.target()), (1, Some(0)));
         assert_eq!(selection.next, Some([45, 80]));
-        assert!(battle_review::caption(&lab, &sim).contains("К точке 70, 120"));
+        let caption = battle_review::caption(&lab, &sim);
+        assert!(caption.starts_with("Тактика на старте · Штатная модель (пробный выбор при обучении) · Соперник — Обычные правила\n"));
+        assert!(caption.contains("К точке 70, 120"));
         lab.training_watch.review_actor = Some(0);
         assert_eq!(battle_review::selection(&lab, &sim).unwrap().id, 0);
         sim.units[0].status.alive = false;

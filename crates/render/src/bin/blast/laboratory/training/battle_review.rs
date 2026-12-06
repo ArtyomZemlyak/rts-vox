@@ -1,3 +1,4 @@
+use super::data::OpeningReason;
 use super::super::{battle_ai, Laboratory, Scene};
 use sim_core::{
     battle_ai_ml::trace::{ActorTrace, Reason},
@@ -87,14 +88,24 @@ pub(in super::super) fn caption(lab: &Laboratory, sim: &BlastRange) -> String {
     if !active(lab, sim) {
         return String::new();
     }
-    let Some(id) = actor_id(lab, sim) else { return String::new() };
+    let mut caption = lab.training_sample.as_ref().and_then(|sample| sample.opening_choice.as_ref())
+        .map_or_else(String::new, |choice| {
+            let reason = match choice.reason {
+                OpeningReason::Model => "выбор модели",
+                OpeningReason::Exploration => "пробный выбор при обучении",
+                OpeningReason::Control => "контрольный бой",
+                OpeningReason::Unknown => return String::new(),
+            };
+            format!("Тактика на старте · {} ({reason}) · Соперник — {}\n", choice.tactic, choice.opponent)
+        });
+    let Some(id) = actor_id(lab, sim) else { return caption };
     if sim.units.get(id).is_none() {
-        return format!("Машина #{} ещё вне боя · Выберите другую машину на поле", id + 1);
+        return format!("{caption}Машина #{} ещё вне боя · Выберите другую машину на поле", id + 1);
     }
     let name = battle_ai::unit_name(sim, id);
     let side = if sim.allied(id) { "Синие" } else { "Красные" };
     let Some(selected) = selection(lab, sim) else {
-        return format!("{side} · {name} выбыл · Выберите другую машину на поле");
+        return format!("{caption}{side} · {name} выбыл · Выберите другую машину на поле");
     };
     let order = match selected.order {
         Order::Attack(target) => format!("Атака {}", battle_ai::unit_name(sim, target)),
@@ -110,7 +121,7 @@ pub(in super::super) fn caption(lab: &Laboratory, sim: &BlastRange) -> String {
         Order::Repair(_) => "Ремонт".into(),
         Order::Support(_) => "Поддержка".into(),
     };
-    let mut caption = format!("{side} · {name} · {order}");
+    caption.push_str(&format!("{side} · {name} · {order}"));
     if let Some([x, z]) = selected.destination {
         caption.push_str(&format!(" · К точке {x}, {z}"));
     }

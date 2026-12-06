@@ -297,6 +297,7 @@ pub(super) enum Event {
         commands: Option<Vec<u8>>,
         reward: Option<f64>,
         walking_decisions: Option<Vec<WalkingDecision>>,
+        opening_choice: Option<OpeningChoice>,
         #[serde(default)]
         stage: String,
         #[serde(default)]
@@ -360,6 +361,30 @@ pub(super) struct AttemptMetadata {
     pub variant: Option<[usize; 2]>,
     pub arena: Option<String>,
     pub walking_decisions: Option<Vec<WalkingDecision>>,
+    pub opening_choice: Option<OpeningChoice>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub(in super::super) struct OpeningChoice {
+    pub tactic: String,
+    pub reason: OpeningReason,
+    pub opponent: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(in super::super) enum OpeningReason {
+    Model,
+    Exploration,
+    Control,
+    #[serde(other)]
+    Unknown,
+}
+
+fn valid_opening_choice(choice: &OpeningChoice) -> bool {
+    choice.reason != OpeningReason::Unknown && [&choice.tactic, &choice.opponent].into_iter().all(|title| {
+        !title.trim().is_empty() && title.chars().count() <= 64 && !title.chars().any(char::is_control)
+    })
 }
 
 pub(super) type WalkingDecision = (u32, WalkingReason);
@@ -472,6 +497,7 @@ pub(super) struct LiveAttempt {
     pub commands: Option<Vec<u8>>,
     pub reward: Option<f64>,
     pub walking_decisions: Vec<WalkingDecision>,
+    pub opening_choice: Option<OpeningChoice>,
     pub stage: String,
     pub step: u32,
     pub split: Option<String>,
@@ -670,6 +696,9 @@ impl Run {
                     metadata.walking_decisions = metadata.walking_decisions.filter(|decisions| {
                         matches!(stage.as_str(), "rl_walk" | "rl_verify") && valid_walking_decisions(decisions)
                     });
+                    metadata.opening_choice = metadata.opening_choice.filter(|choice| {
+                        matches!(stage.as_str(), "rl_battle" | "seeded_verify") && valid_opening_choice(choice)
+                    });
                     self.artifacts.push((tape.clone(), label, stage, generation, kind));
                     self.attempts.insert(tape, metadata);
                 }
@@ -679,7 +708,7 @@ impl Run {
                 step,
                 opponents,
             } => self.leagues.push((stage, step, opponents)),
-            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, commands, reward, walking_decisions, stage, step, split, side, variant } => {
+            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, commands, reward, walking_decisions, opening_choice, stage, step, split, side, variant } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
                 if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
@@ -701,8 +730,10 @@ impl Run {
                     let walking_decisions = walking_decisions.filter(|decisions| {
                         stage == "rl_walk" && valid_walking_decisions(decisions) && decisions.starts_with(previous)
                     }).unwrap_or_else(|| previous.to_vec());
+                    let opening_choice = self.live_attempts.get(&ordinal).and_then(|update| update.opening_choice.clone())
+                        .or_else(|| opening_choice.filter(|choice| stage == "rl_battle" && valid_opening_choice(choice)));
                     self.live_attempts.insert(ordinal, LiveAttempt {
-                        path, label, tick, end_hash, commands, reward, walking_decisions, stage, step, split, side, variant,
+                        path, label, tick, end_hash, commands, reward, walking_decisions, opening_choice, stage, step, split, side, variant,
                     });
                     if self.live_attempts.len() > 64 {
                         self.live_attempts.pop_first();

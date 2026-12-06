@@ -157,10 +157,22 @@ def supervised_worker(command, environment, directory, **streams):
         raise KeyboardInterrupt
 
 
-def watch_rollout(command, environment, directory, round_number):
+def opening_choice(fields, titles, control=False):
+    arena, side, chosen, reason, opponent = fields
+    chosen, opponent = int(chosen), int(opponent)
+    if (side not in {"Allied", "Enemy"} or reason not in {"model", "exploration", "control"}
+            or not 0 <= chosen < len(titles) or not 0 <= opponent < len(titles)
+            or (control and chosen != 0)):
+        raise ValueError(f"Invalid starting tactic for {arena}/{side}")
+    return (arena, side), {"tactic": titles[chosen], "reason": "control" if control else reason,
+                           "opponent": titles[opponent]}
+
+
+def watch_rollout(command, environment, directory, round_number, titles):
     tape = directory / "battle-attempts" / f"attempt-{round_number:08d}.rtsr"
     side_names = {"Allied": "Синие", "Enemy": "Красные"}
     planned, completed, watched = None, set(), None
+    opening = {}
     with supervised_worker([*command, f"--watch-first={tape}"], environment, directory,
                            stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
         for line in process.stdout:
@@ -168,12 +180,17 @@ def watch_rollout(command, environment, directory, round_number):
             if event == "META_PLAN":
                 planned = int(fields[0])
                 lab.emit("match_plan", stage="rl_battle", step=round_number, count=planned)
+            elif event == "META_OPENING":
+                key, choice = opening_choice(fields, titles)
+                if opening:
+                    raise RuntimeError("The watched match reported more than one opening choice")
+                opening[key] = choice
             elif event == "META_LIVE":
                 arena, side, tick, end_hash = fields
                 label = f"Самоигра · {side_names[side]}"
                 lab.emit("live_battle", stage="rl_battle", step=round_number, ordinal=round_number,
                          tick=int(tick), end_hash=None if end_hash == "-" else int(end_hash),
-                         label=label, side=side)
+                         label=label, side=side, opening_choice=opening.get((arena, side)))
                 if end_hash != "-":
                     watched = arena, side
             elif event == "META_MATCH":
@@ -189,13 +206,13 @@ def watch_rollout(command, environment, directory, round_number):
                         raise RuntimeError("The watched match did not finish its recording")
                     lab.attempt(tape, f"Самоигра · {side_names[side]}", "rl_battle", round_number,
                                 "battle-attempt", ordinal=round_number, side=side, arena=arena,
-                                score=float(score), outcome=int(outcome))
+                                score=float(score), outcome=int(outcome), opening_choice=opening.get(watched))
             else:
                 print(line.rstrip(), flush=True)
         code = process.wait()
     if code:
         raise subprocess.CalledProcessError(code, command)
-    if planned is None or len(completed) != planned or watched is None:
+    if planned is None or len(completed) != planned or watched is None or (opening and watched not in opening):
         raise RuntimeError("The simulator did not report all self-play results")
 
 
@@ -236,7 +253,18 @@ def verify_opening(args):
             command = [str(args.rust_bin), "--rollout-meta", str(policy), "rules", "-", str(report),
                        str(seed), str(args.variants), "0", *(str(pack) for pack in args.packs),
                        *arena_options(args), f"--record-all={directory}"]
-            with supervised_worker(command, environment, args.watch_dir) as process:
+            openings = {}
+            with supervised_worker(command, environment, args.watch_dir, stdout=subprocess.PIPE,
+                                   text=True, encoding="utf-8") as process:
+                for line in process.stdout:
+                    event, *fields = line.rstrip("\n").split("\t")
+                    if event != "META_OPENING":
+                        print(line.rstrip(), flush=True)
+                        continue
+                    key, choice = opening_choice(fields, args.tactic_titles, control=role == "rules")
+                    if key in openings:
+                        raise RuntimeError(f"Duplicate starting tactic for {key}")
+                    openings[key] = choice
                 code = process.wait()
             if code:
                 raise subprocess.CalledProcessError(code, command)
@@ -244,6 +272,8 @@ def verify_opening(args):
                 rows = list(csv.DictReader(stream))
             if paired_results(rows).keys() != expected:
                 raise ValueError(f"Unexpected held-out arenas for {seed}/{role}")
+            if openings and openings.keys() != {(row["arena"], row["side"]) for row in rows}:
+                raise ValueError(f"Incomplete starting tactics for {seed}/{role}")
             tapes = {directory / f"{row['arena']}-{row['side']}.rtsr" for row in rows}
             if set(directory.glob("*.rtsr")) != tapes or not all(tape.stat().st_size for tape in tapes):
                 raise RuntimeError(f"Incomplete held-out recordings for {seed}/{role}")
@@ -255,7 +285,7 @@ def verify_opening(args):
                          split=split, details=benchmark_details(row))
                 lab.attempt(directory / f"{arena}-{side}.rtsr", f"{label} · {side} · {arena}",
                             stage, 0, "battle-attempt", candidate=role, score=score, outcome=outcome,
-                            side=side, arena=arena, split=split)
+                            side=side, arena=arena, split=split, opening_choice=openings.get((arena, side)))
             step += 1
             lab.metrics(stage, step)
             lab.artifact(report, f"{label} · {seed}", stage, step)
@@ -310,6 +340,13 @@ def main():
         (args.watch_dir / "battle-attempts").mkdir()
         os.environ["RTS_ML_RUN"] = str(args.watch_dir)
         pack_metadata = [{"path": str(pack.resolve()), "sha256": sha256(pack)} for pack in args.packs]
+        stock = Path(__file__).resolve().parents[1] / "data/battle-ai-ml.ron"
+        stock_sha = sha256(stock) if stock.is_file() else None
+        titles = ["Штатная модель" if pack["sha256"] == stock_sha else
+                  "".join(c for c in Path(pack["path"]).stem if c.isprintable())[:40]
+                  for pack in pack_metadata]
+        args.tactic_titles = ["Обычные правила", *(f"Пакет {index} · {title}" if title and titles.count(title) > 1
+                               else title or f"Пакет {index}" for index, title in enumerate(titles, 1))]
         if args.verify_seed:
             pack_dir = args.watch_dir / "packs"
             pack_dir.mkdir()
@@ -381,7 +418,7 @@ def train(args):
                    str(args.seed + index), str(args.variants), str(args.exploration), *packs, *options]
         environment = {**os.environ, "RTS_ML_THREADS": str(args.threads)}
         if args.watch_dir:
-            watch_rollout(command, environment, args.watch_dir, index + 1)
+            watch_rollout(command, environment, args.watch_dir, index + 1, args.tactic_titles)
         else:
             subprocess.run(command, env=environment, check=True)
         matches_per_variant = 4 if args.tanks10 else 20

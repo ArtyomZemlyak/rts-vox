@@ -3368,10 +3368,14 @@ impl MetaPolicy {
     }
 
     fn choose(&self, features: &[i8], rng: &mut Rng, exploration: i32) -> usize {
+        self.select(features, rng, exploration).0
+    }
+
+    fn select(&self, features: &[i8], rng: &mut Rng, exploration: i32) -> (usize, bool) {
         if exploration > 0 && rng.range(0, 999) < exploration {
-            return rng.range(0, self.weights.len() as i32 - 1) as usize;
+            return (rng.range(0, self.weights.len() as i32 - 1) as usize, true);
         }
-        self.weights
+        let action = self.weights
             .iter()
             .enumerate()
             .min_by_key(|(index, row)| {
@@ -3380,7 +3384,8 @@ impl MetaPolicy {
                 (-score, *index)
             })
             .expect("at least one self-play action")
-            .0
+            .0;
+        (action, false)
     }
 }
 
@@ -3574,6 +3579,8 @@ impl MetaLeague {
             return self.fight_with_opening_orders(range, arena.ticks, allied, &mut rng, forced_action);
         }
         let mut samples = Vec::new();
+        let capture_opening = replay.is_some();
+        let mut recorded_choice = None;
         let mut next_observation = range.tick;
         let mut committed = false;
         let opening_contact = if self.rules_opening_ticks > 0 {
@@ -3606,12 +3613,13 @@ impl MetaLeague {
                 self.learner.feature_count > META_INPUTS,
             );
             let opening = observation.decision_tick < rules_until;
-            let action = if let Some(action) = forced_action {
-                action
+            let (action, reason) = if let Some(action) = forced_action {
+                (action, "control")
             } else if opening && opening_contact[0] {
-                0
+                (0, "control")
             } else {
-                self.learner.choose(&features, &mut rng, self.exploration)
+                let (action, explored) = self.learner.select(&features, &mut rng, self.exploration);
+                (action, if explored { "exploration" } else { "model" })
             };
             let opponent_action = self.opponent.as_ref().map_or(0, |opponent| {
                 if opening && opening_contact[1] {
@@ -3626,6 +3634,9 @@ impl MetaLeague {
                 );
                 opponent.choose(&features, &mut rng, self.opponent_exploration)
             });
+            if capture_opening {
+                recorded_choice = Some((action, reason, opponent_action));
+            }
             let (allies, enemies) = if allied { (action, opponent_action) } else { (opponent_action, action) };
             range.set_battle_ai_ml_overrides(
                 Some(Arc::clone(&self.packs[allies])), Some(Arc::clone(&self.packs[enemies])),
@@ -3642,6 +3653,9 @@ impl MetaLeague {
             // fixed for this fight, so the ordinary tape reproduces every autonomous tick.
             update(&mut range);
             assert!(committed, "watched opening must choose its policy before the first tick");
+            let (action, reason, opponent) = recorded_choice.expect("recorded opening choice");
+            let side = if allied { "Allied" } else { "Enemy" };
+            println!("META_OPENING\t{}\t{side}\t{action}\t{reason}\t{opponent}", arena.name);
             let live_path = path.with_extension("live.rtsr");
             let (world, tape) = record_match(range, arena.ticks, send.map(|send| (live_path.as_path(), send)));
             save_replay_tape(path, &tape).expect("save recorded self-play battle");
