@@ -2567,14 +2567,6 @@ fn decide_anchored_contact_hybrid(
         if !actor.can_reposition {
             continue;
         }
-        let is_guard = trace
-            .as_ref()
-            .and_then(|s| s.actors.iter().find(|a| a.actor == actor_id))
-            .is_some_and(|a| a.reason == Reason::Guard);
-        if is_guard {
-            continue;
-        }
-
         let actor_meta = unit_meta[actor.id];
         let rules_target_meta = unit_meta[rules_tid];
         let probe_los = |from_xz: [i32; 2], from_ground_y: i32, target: &UnitObservation| -> TerrainLos {

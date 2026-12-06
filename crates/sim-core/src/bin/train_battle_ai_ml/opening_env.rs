@@ -426,6 +426,26 @@ mod tests {
     }
 
     #[test]
+    fn battle_tactics_decision_trace_preserves_mixed_approach_replay_state() {
+        let arena = Case::parse("20261206 spider approach 3 mixed").unwrap().build();
+        let packs = [Arc::new(Tuning::disabled_zero()), Arc::new(Tuning::stock())];
+        let mut baseline = Battle::new(&arena, &packs[0], Some(80));
+        let mut inspected = Battle::new(&arena, &packs[0], Some(80));
+        inspected.range.enable_battle_ai_trace();
+        for _ in 0..160 {
+            baseline.range.step();
+            inspected.range.step();
+        }
+        assert_eq!(baseline.range.state_hash(), inspected.range.state_hash());
+        for battle in [&mut baseline, &mut inspected] {
+            battle.apply_choice(&packs, [0, 1]);
+            battle.range.step();
+        }
+        assert_eq!(inspected.range.battle_ai_trace().unwrap().tick, 160);
+        assert_eq!(baseline.range.state_hash(), inspected.range.state_hash());
+    }
+
+    #[test]
     fn battle_tactics_windows_preserve_the_sides_and_exact_native_replay() {
         let arena = Case::parse("73161 tanks10 close 1").unwrap().build();
         let packs = [Arc::new(Tuning::disabled_zero()), Arc::new(Tuning::stock())];
