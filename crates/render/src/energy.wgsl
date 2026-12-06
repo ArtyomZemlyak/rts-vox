@@ -15,6 +15,21 @@ fn energy_segment(ro:vec3<f32>,rd:vec3<f32>,a:vec3<f32>,b:vec3<f32>,limit:f32)->
     let t=clamp(dot(a+v*u-ro,rd),0.0,limit);
     return length(ro+rd*t-a-v*u);
 }
+fn energy_seg_bound(ro:vec3<f32>,rd:vec3<f32>,a:vec3<f32>,b:vec3<f32>,limit:f32)->f32 {
+    let v=b-a;let vv=dot(v,v);
+    if vv<=0.0001 {
+        let t0=clamp(dot(a-ro,rd),0.0,limit);
+        return length(ro+rd*t0-a);
+    }
+    let w=ro-a;let rv=dot(rd,v);let denom=vv-rv*rv;
+    var u0=0.0;
+    if denom>0.0001 {u0=clamp((dot(v,w)-rv*dot(rd,w))/denom,0.0,1.0);}
+    let t1=clamp(dot(a+v*u0-ro,rd),0.0,limit);
+    let u1=clamp(dot(ro+rd*t1-a,v)/vv,0.0,1.0);
+    let t2=clamp(dot(a+v*u1-ro,rd),0.0,limit);
+    let u2=clamp(dot(ro+rd*t2-a,v)/vv,0.0,1.0);
+    return length(ro+rd*t2-(a+v*u2));
+}
 fn energy_path(ro:vec3<f32>,rd:vec3<f32>,a:vec3<f32>,b:vec3<f32>,limit:f32,time:f32)->vec3<f32> {
     let d=energy_segment(ro,rd,a,b,limit);
     if d>8.0 {return vec3(0.0);}
@@ -92,8 +107,10 @@ fn anni_core_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec2<f32> 
         // The charge: a small dark sphere growing at the muzzle.
         let r=0.5+e.beam.w*1.6;
         let d=energy_segment(ro,rd,e.beam.xyz,e.beam.xyz,limit);
-        out.x=max(out.x,(1.0-smoothstep(0.5*r,0.9*r,d))*e.beam.w);
-        out.y=max(out.y,exp(-pow((d-1.05*r)/(0.3*r),2.0))*e.beam.w);
+        if d<3.2*r {
+            out.x=max(out.x,(1.0-smoothstep(0.5*r,0.9*r,d))*e.beam.w);
+            out.y=max(out.y,exp(-pow((d-1.05*r)/(0.3*r),2.0))*e.beam.w);
+        }
     }
     if e.energy.w>0.0 {
         // In flight: a capsule stretched along the way it goes.
@@ -101,9 +118,11 @@ fn anni_core_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec2<f32> 
         let dir=normalize(e.energy.xyz-e.beam.xyz+vec3(0.0001));
         let half=r*2.4;
         let d=energy_segment(ro,rd,e.energy.xyz-dir*half,e.energy.xyz+dir*half,limit);
-        let pulse=0.85+0.15*sin(time*47.0);
-        out.x=max(out.x,1.0-smoothstep(0.55*r*pulse,0.95*r*pulse,d));
-        out.y=max(out.y,exp(-pow((d-1.1*r)/(0.28*r),2.0)));
+        if d<3.2*r {
+            let pulse=0.85+0.15*sin(time*47.0);
+            out.x=max(out.x,1.0-smoothstep(0.55*r*pulse,0.95*r*pulse,d));
+            out.y=max(out.y,exp(-pow((d-1.1*r)/(0.28*r),2.0)));
+        }
     }
     if e.control.z>0.5 && e.energy.w<=0.0 {
         // The strike: a dark sphere that swells and collapses in half a second.
@@ -112,8 +131,10 @@ fn anni_core_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec2<f32> 
             let grow=sin(min(age/0.55,1.0)*3.14159);
             let r=3.0+11.0*grow;
             let d=energy_segment(ro,rd,e.energy.xyz,e.energy.xyz,limit);
-            out.x=max(out.x,(1.0-smoothstep(0.6*r,r,d))*grow);
-            out.y=max(out.y,exp(-pow((d-1.15*r)/(0.3*r),2.0))*grow);
+            if d<3.2*r {
+                out.x=max(out.x,(1.0-smoothstep(0.6*r,r,d))*grow);
+                out.y=max(out.y,exp(-pow((d-1.15*r)/(0.3*r),2.0))*grow);
+            }
         }
     }
     return out;
@@ -140,17 +161,19 @@ fn energy_effect_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec3<f
             if age<1.0 {
                 let centre=e.energy.xyz;
                 let distance=energy_segment(ro,rd,centre,centre,limit);
-                let ring_radius=3.0+age*46.0;
-                let ring_width=1.6+age*3.5;
-                let ring=exp(-pow((distance-ring_radius)/ring_width,2.0));
-                let flash=exp(-age*15.0)*exp(-distance*distance/130.0);
-                colour+=vec3(3.4,1.5,8.0)*ring*exp(-age*2.8);
-                colour+=vec3(5.0,3.0,9.0)*flash;
-                for(var j=0;j<11;j++) {
-                    let a=f32(j)*2.39996+0.2*sin(f32(j)*9.7);
-                    let spread=11.0+age*53.0+6.0*sin(f32(j)*7.13);
-                    let end=centre+vec3(cos(a),0.3+0.5*abs(sin(a*3.0)),sin(a))*spread;
-                    colour+=energy_path(ro,rd,centre,end,limit,time+f32(j))*vec3(1.6,0.7,2.2)*exp(-age*4.0)*0.7;
+                if distance<=99.0 {
+                    let ring_radius=3.0+age*46.0;
+                    let ring_width=1.6+age*3.5;
+                    let ring=exp(-pow((distance-ring_radius)/ring_width,2.0));
+                    let flash=exp(-age*15.0)*exp(-distance*distance/130.0);
+                    colour+=vec3(3.4,1.5,8.0)*ring*exp(-age*2.8);
+                    colour+=vec3(5.0,3.0,9.0)*flash;
+                    for(var j=0;j<11;j++) {
+                        let a=f32(j)*2.39996+0.2*sin(f32(j)*9.7);
+                        let spread=11.0+age*53.0+6.0*sin(f32(j)*7.13);
+                        let end=centre+vec3(cos(a),0.3+0.5*abs(sin(a*3.0)),sin(a))*spread;
+                        colour+=energy_path(ro,rd,centre,end,limit,time+f32(j))*vec3(1.6,0.7,2.2)*exp(-age*4.0)*0.7;
+                    }
                 }
             }
         }
@@ -158,24 +181,30 @@ fn energy_effect_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec3<f
     }
     if e.beam.w>0.01 {
         let charge=e.beam.w;
-        colour+=energy_ball(ro,rd,e.beam.xyz,0.6+charge*2.5,limit,time)*charge;
-        for(var j=0;j<3;j++) {
-            let a=f32(j)*2.094+time*1.8;
-            let feed=e.beam.xyz+vec3(-7.0,cos(a)*3.0,sin(a)*3.0);
-            colour+=energy_path(ro,rd,feed,e.beam.xyz,limit,time+f32(j))*charge*0.28;
+        if energy_segment(ro,rd,e.beam.xyz,e.beam.xyz,limit)<=max(16.0,2.7*(0.6+charge*2.5)) {
+            colour+=energy_ball(ro,rd,e.beam.xyz,0.6+charge*2.5,limit,time)*charge;
+            for(var j=0;j<3;j++) {
+                let a=f32(j)*2.094+time*1.8;
+                let feed=e.beam.xyz+vec3(-7.0,cos(a)*3.0,sin(a)*3.0);
+                colour+=energy_path(ro,rd,feed,e.beam.xyz,limit,time+f32(j))*charge*0.28;
+            }
         }
     }
     if e.energy.w>0.0 {
-        colour+=energy_ball(ro,rd,e.energy.xyz,e.energy.w*1.7,limit,time);
-        for(var j=0;j<3;j++) {
-            let phase=f32(j)*2.4+time*4.3;
-            let tuft=e.energy.xyz+vec3(-4.0-2.0*sin(phase*3.1),sin(phase)*6.5,cos(phase*1.7)*5.0);
-            colour+=energy_path(ro,rd,tuft,e.energy.xyz,limit,time+f32(j))*0.55;
+        let delta_bm=e.energy.xyz-e.beam.xyz;
+        let len_bm=length(delta_bm);
+        let direction=select(vec3(1.0,0.0,0.0),delta_bm/max(len_bm,0.0001),len_bm>0.0001);
+        let start=e.energy.xyz-direction*min(80.0,len_bm);
+        if energy_seg_bound(ro,rd,start,e.energy.xyz,limit)<=max(19.0,e.energy.w*4.7) {
+            colour+=energy_ball(ro,rd,e.energy.xyz,e.energy.w*1.7,limit,time);
+            for(var j=0;j<3;j++) {
+                let phase=f32(j)*2.4+time*4.3;
+                let tuft=e.energy.xyz+vec3(-4.0-2.0*sin(phase*3.1),sin(phase)*6.5,cos(phase*1.7)*5.0);
+                colour+=energy_path(ro,rd,tuft,e.energy.xyz,limit,time+f32(j))*0.55;
+            }
+            // Finite luminous wake instead of a permanent muzzle-to-target beam.
+            colour+=energy_path(ro,rd,start,e.energy.xyz,limit,time)*0.75;
         }
-        // Finite luminous wake instead of a permanent muzzle-to-target beam.
-        let direction=normalize(e.energy.xyz-e.beam.xyz);
-        let start=e.energy.xyz-direction*min(80.0,length(e.energy.xyz-e.beam.xyz));
-        colour+=energy_path(ro,rd,start,e.energy.xyz,limit,time)*0.75;
     }
     if e.control.z>0.5 {
         let age=e.control.y/60.0;
@@ -185,11 +214,13 @@ fn energy_effect_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec3<f
         }
         if age<0.7 {
             let centre=e.energy.xyz;
-            for(var j=0;j<11;j++) {
-                let a=f32(j)*2.39996+0.2*sin(f32(j)*9.7);
-                let spread=11.0+age*54.0+7.0*sin(f32(j)*7.13);
-                let end=centre+vec3(cos(a),0.25+0.6*abs(sin(a*3.0)),sin(a))*spread;
-                colour+=energy_path(ro,rd,centre,end,limit,time+f32(j))*exp(-age*7.0)*0.75;
+            if energy_segment(ro,rd,centre,centre,limit)<=82.0 {
+                for(var j=0;j<11;j++) {
+                    let a=f32(j)*2.39996+0.2*sin(f32(j)*9.7);
+                    let spread=11.0+age*54.0+7.0*sin(f32(j)*7.13);
+                    let end=centre+vec3(cos(a),0.25+0.6*abs(sin(a*3.0)),sin(a))*spread;
+                    colour+=energy_path(ro,rd,centre,end,limit,time+f32(j))*exp(-age*7.0)*0.75;
+                }
             }
         }
     }
@@ -210,9 +241,33 @@ fn anni_absorb(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->f32 {
     for(var i=0u;i<min(u32(p.energy_count.x),24u);i++) {opacity=max(opacity,anni_absorb_one(ro,rd,limit,p.energy_sources[i]));}
     return opacity;
 }
+fn anni_absorb_masked(ro:vec3<f32>,rd:vec3<f32>,limit:f32,vol_mask:u32)->f32 {
+    if p.energy_count.w<0.5 {return anni_absorb_one(ro,rd,limit,solo_energy());}
+    let count=min(u32(p.energy_count.x),24u);
+    var m=vol_mask&((1u<<count)-1u);
+    var opacity=0.0;
+    while m!=0u {
+        let i=firstTrailingBit(m);
+        m&=m-1u;
+        opacity=max(opacity,anni_absorb_one(ro,rd,limit,p.energy_sources[i]));
+    }
+    return opacity;
+}
 fn energy_effect(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->vec3<f32> {
     if p.energy_count.w<0.5 {return energy_effect_one(ro,rd,limit,solo_energy());}
     var light=vec3(0.0);
     for(var i=0u;i<min(u32(p.energy_count.x),24u);i++) {light+=energy_effect_one(ro,rd,limit,p.energy_sources[i]);}
+    return light;
+}
+fn energy_effect_masked(ro:vec3<f32>,rd:vec3<f32>,limit:f32,vol_mask:u32)->vec3<f32> {
+    if p.energy_count.w<0.5 {return energy_effect_one(ro,rd,limit,solo_energy());}
+    let count=min(u32(p.energy_count.x),24u);
+    var m=vol_mask&((1u<<count)-1u);
+    var light=vec3(0.0);
+    while m!=0u {
+        let i=firstTrailingBit(m);
+        m&=m-1u;
+        light+=energy_effect_one(ro,rd,limit,p.energy_sources[i]);
+    }
     return light;
 }

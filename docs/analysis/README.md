@@ -84,7 +84,7 @@
 | `07` | [07-voxel-scale-and-shape.md](07-voxel-scale-and-shape.md) — Динамический размер воксела и сложные формы | 228 | — |
 | `08` | [08-economy-and-factions.md](08-economy-and-factions.md) — Экономика, энергия, фракции | 313 | — |
 | `09` | [09-gpu-compute.md](09-gpu-compute.md) — Вычисления на GPU: что можно, что нельзя и почему | 794 | — |
-| `10` | [10-decisions-full.md](10-decisions-full.md) — Решения целиком: контекст, основание, цена, поправки | 33623 | — |
+| `10` | [10-decisions-full.md](10-decisions-full.md) — Решения целиком: контекст, основание, цена, поправки | 33643 | — |
 | `11` | [11-eikonal-bench.md](11-eikonal-bench.md) — Эйконал: первый замер вместо оценки | 320 | — |
 | `12` | [12-meshing-bench.md](12-meshing-bench.md) — Мешинг: перемер на сценах, которые игра действительно порождает | 267 | — |
 | `13` | [13-vision-bench.md](13-vision-bench.md) — Видимость: строка «не определён» закрыта замером | 199 | — |

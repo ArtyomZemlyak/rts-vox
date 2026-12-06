@@ -65,8 +65,11 @@ fn visible_gas_bounds_reset_and_cover_sparse_boundary_cells() {
 fn both_shader_declarations_of_the_params_agree() {
     let solver = common::Layout::of(include_str!("../../render/src/gas.wgsl"));
     let view = common::Layout::of(include_str!("../../render/src/terrain_common.wgsl"));
+    let tiles = common::Layout::of(include_str!("../../render/src/tile_lights.wgsl"));
     assert_eq!(solver.fields(), view.fields());
     assert_eq!(solver.floats, view.floats);
+    assert_eq!(solver.fields(), tiles.fields());
+    assert_eq!(solver.floats, tiles.floats);
 }
 #[test]
 fn gas_burns_rises_and_cannot_cross_a_sealed_wall() {
@@ -111,6 +114,32 @@ fn check_field(energy: bool, wide: bool) {
         let _ = g.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gas visual validation"),
             source: wgpu::ShaderSource::Wgsl(full.into()),
+        });
+    }
+    for compute_wgsl in [
+        include_str!("../../render/src/distant_mip.wgsl").to_owned(),
+        include_str!("../../render/src/tile_lights.wgsl").to_owned(),
+        format!(
+            "{}\n{}",
+            include_str!("../../render/src/terrain_common.wgsl"),
+            include_str!("../../render/src/voxel_gi.wgsl")
+        ),
+        format!(
+            "{}\n{}\n{}",
+            include_str!("../../render/src/terrain_common.wgsl"),
+            include_str!("../../render/src/gas_sampling.wgsl"),
+            include_str!("../../render/src/gas_plume_half.wgsl")
+        ),
+        format!(
+            "{}\n{}\n{}",
+            include_str!("../../render/src/terrain_common.wgsl"),
+            include_str!("../../render/src/gas_sampling.wgsl"),
+            include_str!("../../render/src/gas_surf_half.wgsl")
+        ),
+    ] {
+        let _ = g.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gas compute validation"),
+            source: wgpu::ShaderSource::Wgsl(compute_wgsl.into()),
         });
     }
     let shader = include_str!("../../render/src/gas.wgsl");

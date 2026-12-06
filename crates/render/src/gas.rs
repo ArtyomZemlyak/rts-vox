@@ -1078,7 +1078,7 @@ mod window_tests {
     fn coarse_32_bricks_match_exact_voxel_dda_for_unaligned_8_step_window_origins() {
         let dims = [64u32, 64, 64];
         for ox in [0i32, 8, 16, 24] {
-            for oy in [0i32, 8] {
+            for oy in [0i32, 8, 16] {
                 for oz in [0i32, 8, 16, 24] {
                     let w = TerrainWindow {
                         origin: [ox, oy, oz],
@@ -1090,7 +1090,7 @@ mod window_tests {
                         let shift = (i % 8) * 4;
                         terrain[i / 8] = (terrain[i / 8] & !(15 << shift)) | ((mat & 15) << shift);
                     };
-                    // Ground floor + seam cliffs at both edges of the wrapped window + mid-window tower.
+                    // Ground floor + seam cliffs + mid-window tower + floating overhang & canopy.
                     for z in w.span(2) {
                         for x in w.span(0) {
                             put([x, oy, z], 1);
@@ -1104,6 +1104,17 @@ mod window_tests {
                     for y in oy..oy + 29 {
                         put([ox + 33, y, oz + 27], 6);
                     }
+                    for z in oz + 12..oz + 26 {
+                        for x in ox + 12..ox + 26 {
+                            put([x, oy + 22, z], 4);
+                            put([x, oy + 23, z], 4);
+                        }
+                    }
+                    for z in oz + 36..oz + 46 {
+                        for x in ox + 14..ox + 28 {
+                            put([x, oy + 15, z], 2);
+                        }
+                    }
                     // Simulate exact `terrain_bricks.wgsl` `build` + `reduce`.
                     let fine = dims.map(|v| (v / 8) as usize);
                     let coarse = dims.map(|v| (v / 32) as usize);
@@ -1114,14 +1125,31 @@ mod window_tests {
                         for by in 0..fine[1] {
                             for bx in 0..fine[0] {
                                 let mut c = 0u32;
+                                let mut min_y = 8u32;
+                                let mut oct_mask = 0u32;
                                 for lane in 0..64usize {
-                                    let y = by * 8 + lane % 8;
-                                    let z = bz * 8 + lane / 8;
-                                    if terrain[bx + fine[0] * (y + dims[1] as usize * z)] != 0 {
-                                        c = c.max((lane % 8 + 1) as u32);
+                                    let ly = (lane & 7) as u32;
+                                    let lz = (lane >> 3) as u32;
+                                    let y = by * 8 + ly as usize;
+                                    let z = bz * 8 + lz as usize;
+                                    let row = terrain[bx + fine[0] * (y + dims[1] as usize * z)];
+                                    if row != 0 {
+                                        c = c.max(ly + 1);
+                                        min_y = min_y.min(ly);
+                                        let mut xbits = 0u32;
+                                        if (row & 0x0000_ffff) != 0 {
+                                            xbits |= 1;
+                                        }
+                                        if (row & 0xffff_0000) != 0 {
+                                            xbits |= 2;
+                                        }
+                                        let oct_shift = 2 * ((ly >> 2) + 2 * (lz >> 2));
+                                        oct_mask |= xbits << oct_shift;
                                     }
                                 }
-                                bricks[bx + fine[0] * (by + fine[1] * bz)] = c;
+                                let my = if c > 0 { min_y } else { 0 };
+                                bricks[bx + fine[0] * (by + fine[1] * bz)] =
+                                    (my & 0xff) | ((c & 0xff) << 8) | ((oct_mask & 0xff) << 16);
                             }
                         }
                     }
@@ -1129,22 +1157,33 @@ mod window_tests {
                         for cy in 0..coarse[1] {
                             for cx in 0..coarse[0] {
                                 let mut c = 0u32;
-                                for lz in 0..4usize {
-                                    for ly in 0..4usize {
-                                        for lx in 0..4usize {
-                                            let h = bricks[(cx * 4 + lx)
-                                                + fine[0]
-                                                    * ((cy * 4 + ly) + fine[1] * (cz * 4 + lz))];
-                                            if h > 0 {
-                                                c = c.max((ly * 8) as u32 + h);
-                                            }
-                                        }
+                                let mut min_y = 32u32;
+                                let mut oct_mask = 0u32;
+                                for lane in 0..64usize {
+                                    let lx = lane & 3;
+                                    let ly = (lane >> 2) & 3;
+                                    let lz = lane >> 4;
+                                    let cw = bricks[(cx * 4 + lx)
+                                        + fine[0] * ((cy * 4 + ly) + fine[1] * (cz * 4 + lz))];
+                                    let h = (cw >> 8) & 0xff;
+                                    if h > 0 {
+                                        let cmin = cw & 0xff;
+                                        c = c.max((ly * 8) as u32 + h);
+                                        min_y = min_y.min((ly * 8) as u32 + cmin);
+                                        let oct = (lx >> 1) + 2 * ((ly >> 1) + 2 * (lz >> 1));
+                                        oct_mask |= 1u32 << oct;
                                     }
                                 }
-                                bricks[fine_len + cx + coarse[0] * (cy + coarse[1] * cz)] = c;
+                                let my = if c > 0 { min_y } else { 0 };
+                                bricks[fine_len + cx + coarse[0] * (cy + coarse[1] * cz)] =
+                                    (my & 0xff) | ((c & 0xff) << 8) | ((oct_mask & 0xff) << 16);
                             }
                         }
                     }
+                    let octant_bit_set = |word: u32, oct: [u32; 3]| -> bool {
+                        let bit = oct[0] + 2 * (oct[1] + 2 * oct[2]);
+                        ((word >> (16 + bit)) & 1) != 0
+                    };
                     let wrap = [0, 1, 2].map(|a| w.origin[a] as u32 % dims[a]);
                     let wrap_voxel = |q: [u32; 3]| -> [u32; 3] {
                         [0, 1, 2].map(|a| {
@@ -1160,6 +1199,98 @@ mod window_tests {
                         let i = (m[0] + dims[0] * (m[1] + dims[1] * m[2])) as usize;
                         let word = terrain[i / 8];
                         (word, (word >> ((i % 8) * 4)) & 15)
+                    };
+                    let brick_step = |q: [i32; 3]| -> (bool, Vec3, Vec3) {
+                        let qf = Vec3::new(q[0] as f32, q[1] as f32, q[2] as f32);
+                        if !w.holds(q) {
+                            return (false, qf, qf + Vec3::ONE);
+                        }
+                        let wrapped = wrap_voxel(q.map(|v| v as u32));
+                        let b8_lo = [0, 1, 2].map(|a| q[a].div_euclid(8) * 8);
+                        let b32 = wrapped.map(|v| (v >> 5) as usize);
+                        let cw = bricks[fine_len + b32[0] + coarse[0] * (b32[1] + coarse[1] * b32[2])];
+                        let c_ceil = ((cw >> 8) & 0xff) as i32;
+                        let c32_lo = [0, 1, 2].map(|a| q[a].div_euclid(32) * 32);
+                        if (w.origin[1] as u32 & 31) == 0 {
+                            if c_ceil == 0 {
+                                let l = Vec3::new(c32_lo[0] as f32, c32_lo[1] as f32, c32_lo[2] as f32);
+                                return (true, l, l + Vec3::splat(32.0));
+                            }
+                            if q[1] >= c32_lo[1] + c_ceil {
+                                return (
+                                    true,
+                                    Vec3::new(
+                                        c32_lo[0] as f32,
+                                        (c32_lo[1] + c_ceil) as f32,
+                                        c32_lo[2] as f32,
+                                    ),
+                                    Vec3::new(
+                                        (c32_lo[0] + 32) as f32,
+                                        (c32_lo[1] + 32) as f32,
+                                        (c32_lo[2] + 32) as f32,
+                                    ),
+                                );
+                            }
+                            let c_min = (cw & 0xff) as i32;
+                            if q[1] < c32_lo[1] + c_min {
+                                return (
+                                    true,
+                                    Vec3::new(c32_lo[0] as f32, c32_lo[1] as f32, c32_lo[2] as f32),
+                                    Vec3::new(
+                                        (c32_lo[0] + 32) as f32,
+                                        (c32_lo[1] + c_min) as f32,
+                                        (c32_lo[2] + 32) as f32,
+                                    ),
+                                );
+                            }
+                        }
+                        if (w.origin[1] as u32 & 15) == 0 {
+                            let oct16 = wrapped.map(|v| (v >> 4) & 1);
+                            if !octant_bit_set(cw, oct16) {
+                                let b16_lo = (qf / 16.0).floor() * 16.0;
+                                return (true, b16_lo, b16_lo + Vec3::splat(16.0));
+                            }
+                        }
+                        let b8 = wrapped.map(|v| (v >> 3) as usize);
+                        let fw = bricks[b8[0] + fine[0] * (b8[1] + fine[1] * b8[2])];
+                        let f_ceil = ((fw >> 8) & 0xff) as i32;
+                        if f_ceil == 0 {
+                            let l = Vec3::new(b8_lo[0] as f32, b8_lo[1] as f32, b8_lo[2] as f32);
+                            return (true, l, l + Vec3::splat(8.0));
+                        }
+                        if q[1] >= b8_lo[1] + f_ceil {
+                            return (
+                                true,
+                                Vec3::new(
+                                    b8_lo[0] as f32,
+                                    (b8_lo[1] + f_ceil) as f32,
+                                    b8_lo[2] as f32,
+                                ),
+                                Vec3::new(
+                                    (b8_lo[0] + 8) as f32,
+                                    (b8_lo[1] + 8) as f32,
+                                    (b8_lo[2] + 8) as f32,
+                                ),
+                            );
+                        }
+                        let f_min = (fw & 0xff) as i32;
+                        if q[1] < b8_lo[1] + f_min {
+                            return (
+                                true,
+                                Vec3::new(b8_lo[0] as f32, b8_lo[1] as f32, b8_lo[2] as f32),
+                                Vec3::new(
+                                    (b8_lo[0] + 8) as f32,
+                                    (b8_lo[1] + f_min) as f32,
+                                    (b8_lo[2] + 8) as f32,
+                                ),
+                            );
+                        }
+                        let oct4 = wrapped.map(|v| (v >> 2) & 1);
+                        if !octant_bit_set(fw, oct4) {
+                            let b4_lo = (qf / 4.0).floor() * 4.0;
+                            return (true, b4_lo, b4_lo + Vec3::splat(4.0));
+                        }
+                        (false, qf, qf + Vec3::ONE)
                     };
                     let trace = |ro: Vec3, rd: Vec3, use_coarse: bool| -> (u32, Vec3) {
                         let lo_v = Vec3::new(ox as f32, oy as f32, oz as f32);
@@ -1185,51 +1316,21 @@ mod window_tests {
                                 pos.y.floor() as i32,
                                 pos.z.floor() as i32,
                             ];
-                            let (ceiling, edge) = if !w.holds(q) {
-                                (q[1] + 1, 8)
+                            let qf = Vec3::new(q[0] as f32, q[1] as f32, q[2] as f32);
+                            let (empty, mut low, mut high) = if use_coarse {
+                                brick_step(q)
                             } else {
-                                let wrapped = wrap_voxel(q.map(|v| v as u32));
-                                let coarse_hit = if use_coarse {
-                                    let b32 = wrapped.map(|v| (v / 32) as usize);
-                                    let h = ((q[1] as f32 / 32.0).floor() as i32) * 32
-                                        + bricks[fine_len
-                                            + b32[0]
-                                            + coarse[0] * (b32[1] + coarse[1] * b32[2])]
-                                            as i32;
-                                    (q[1] >= h).then_some((h, 32))
-                                } else {
-                                    None
-                                };
-                                coarse_hit.unwrap_or_else(|| {
-                                    if !use_coarse {
-                                        (q[1] + 1, 1)
-                                    } else {
-                                        let b8 = wrapped.map(|v| (v / 8) as usize);
-                                        let h = ((q[1] as f32 / 8.0).floor() as i32) * 8
-                                            + bricks[b8[0] + fine[0] * (b8[1] + fine[1] * b8[2])]
-                                                as i32;
-                                        (h, 8)
-                                    }
-                                })
+                                (false, qf, qf + Vec3::ONE)
                             };
-                            let (word, m) = if q[1] < ceiling {
-                                packed_mat(q)
-                            } else {
-                                (0, 0)
-                            };
-                            if m > 0 {
-                                return (m, Vec3::new(q[0] as f32, q[1] as f32, q[2] as f32));
-                            }
-                            let mut low = Vec3::new(q[0] as f32, q[1] as f32, q[2] as f32);
-                            let mut high = low + Vec3::ONE;
-                            if q[1] >= ceiling {
-                                let e = edge as f32;
-                                low = (low / e).floor() * e;
-                                high = low + Vec3::splat(e);
-                                low.y = ceiling as f32;
-                            } else if use_coarse && word == 0 {
-                                low.x = (low.x / 8.0).floor() * 8.0;
-                                high.x = low.x + 8.0;
+                            if !empty {
+                                let (word, m) = packed_mat(q);
+                                if m > 0 {
+                                    return (m, qf);
+                                }
+                                if use_coarse && word == 0 {
+                                    low.x = (low.x / 8.0).floor() * 8.0;
+                                    high.x = low.x + 8.0;
+                                }
                             }
                             let face = Vec3::new(
                                 if rd.x > 0.0 { high.x } else { low.x },
@@ -1263,6 +1364,14 @@ mod window_tests {
                             Vec3::new((ox + 10) as f32, (oy + 10) as f32, (oz + 10) as f32),
                             Vec3::new(0.45, 0.75, 0.48).normalize(),
                         ),
+                        (
+                            Vec3::new((ox + 18) as f32, (oy + 4) as f32, (oz + 18) as f32),
+                            Vec3::new(0.15, 0.96, 0.22).normalize(),
+                        ),
+                        (
+                            Vec3::new((ox + 5) as f32, (oy + 14) as f32, (oz + 40) as f32),
+                            Vec3::new(0.98, 0.05, 0.04).normalize(),
+                        ),
                     ] {
                         assert_eq!(
                             trace(ro, rd, true),
@@ -1280,12 +1389,17 @@ mod window_tests {
 struct Shaders {
     bounds: Handle<Shader>,
     bricks: Handle<Shader>,
+    distant_mip: Handle<Shader>,
     display: Handle<Shader>,
     mask: Handle<Shader>,
     upload: Handle<Shader>,
     compute: Handle<Shader>,
     draw: Handle<Shader>,
     terrain: Handle<Shader>,
+    tile_lights: Handle<Shader>,
+    voxel_gi: Handle<Shader>,
+    plume_half: Handle<Shader>,
+    surf_half: Handle<Shader>,
 }
 impl Plugin for GasPlugin {
     fn build(&self, app: &mut App) {
@@ -1294,7 +1408,7 @@ impl Plugin for GasPlugin {
         let source = |name: &str, embedded: &str| -> String {
             if let Ok(dir) = std::env::var("RTS_VOX_SHADER_DIR") {
                 std::fs::read_to_string(std::path::Path::new(&dir).join(name))
-                    .expect("development shader")
+                    .unwrap_or_else(|_| embedded.to_owned())
             } else {
                 embedded.to_owned()
             }
@@ -1312,6 +1426,10 @@ impl Plugin for GasPlugin {
         let bricks = assets.add(Shader::from_wgsl(
             source("terrain_bricks.wgsl", include_str!("terrain_bricks.wgsl")),
             "render/src/terrain_bricks.wgsl",
+        ));
+        let distant_mip = assets.add(Shader::from_wgsl(
+            source("distant_mip.wgsl", include_str!("distant_mip.wgsl")),
+            "render/src/distant_mip.wgsl",
         ));
         let upload = assets.add(Shader::from_wgsl(
             include_str!("terrain_upload.wgsl"),
@@ -1351,6 +1469,31 @@ impl Plugin for GasPlugin {
             ),
             "render/src/terrain_prepass.wgsl",
         ));
+        let tile_lights = assets.add(Shader::from_wgsl(
+            source("tile_lights.wgsl", include_str!("tile_lights.wgsl")),
+            "render/src/tile_lights.wgsl",
+        ));
+        let voxel_gi = assets.add(Shader::from_wgsl(
+            format!(
+                "{common}\n{}",
+                source("voxel_gi.wgsl", include_str!("voxel_gi.wgsl"))
+            ),
+            "render/src/voxel_gi.wgsl",
+        ));
+        let plume_half = assets.add(Shader::from_wgsl(
+            format!(
+                "{common}\n{sampling}\n{}",
+                source("gas_plume_half.wgsl", include_str!("gas_plume_half.wgsl"))
+            ),
+            "render/src/gas_plume_half.wgsl",
+        ));
+        let surf_half = assets.add(Shader::from_wgsl(
+            format!(
+                "{common}\n{sampling}\n{}",
+                source("gas_surf_half.wgsl", include_str!("gas_surf_half.wgsl"))
+            ),
+            "render/src/gas_surf_half.wgsl",
+        ));
         app.init_resource::<GasInput>().add_plugins((
             ExtractResourcePlugin::<GasInput>::default(),
             ExtractComponentPlugin::<GasCamera>::default(),
@@ -1367,12 +1510,17 @@ impl Plugin for GasPlugin {
         r.insert_resource(Shaders {
             bounds,
             bricks,
+            distant_mip,
             display,
             mask,
             upload,
             compute,
             draw,
             terrain,
+            tile_lights,
+            voxel_gi,
+            plume_half,
+            surf_half,
         })
         .add_systems(RenderStartup, init)
         .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
@@ -1421,6 +1569,81 @@ struct GpuRegionsUniform {
     count: UVec4,
     regions: [GpuRegionDraw; REGIONS],
 }
+const MAX_TILE_LIGHTS: usize = 512 * 512;
+
+struct HalfResTargets {
+    half_dims: UVec2,
+    _gi_sky: Texture,
+    gi_sky_view: TextureView,
+    _gi_bounce: Texture,
+    gi_bounce_view: TextureView,
+    _plume_half: Texture,
+    plume_half_view: TextureView,
+    _surf_half: Texture,
+    surf_half_view: TextureView,
+}
+impl HalfResTargets {
+    fn new(device: &RenderDevice, half_dims: UVec2) -> Self {
+        let make_2d = |label: &'static str, format: TextureFormat| {
+            let tex = device.create_texture(&TextureDescriptor {
+                label: Some(label),
+                size: Extent3d {
+                    width: half_dims.x,
+                    height: half_dims.y,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&TextureViewDescriptor {
+                label: Some(label),
+                dimension: Some(TextureViewDimension::D2),
+                ..default()
+            });
+            (tex, view)
+        };
+        let (gi_sky, gi_sky_view) = make_2d("voxel gi sky half-res", TextureFormat::Rgba16Float);
+        let (gi_bounce, gi_bounce_view) =
+            make_2d("voxel gi bounce half-res", TextureFormat::Rgba16Float);
+        let (surf_half, surf_half_view) =
+            make_2d("gas surface shadow half-res", TextureFormat::Rgba32Uint);
+        let plume_half = device.create_texture(&TextureDescriptor {
+            label: Some("gas plume half-res array"),
+            size: Extent3d {
+                width: half_dims.x,
+                height: half_dims.y,
+                depth_or_array_layers: REGIONS as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let plume_half_view = plume_half.create_view(&TextureViewDescriptor {
+            label: Some("gas plume half-res array view"),
+            dimension: Some(TextureViewDimension::D2Array),
+            ..default()
+        });
+        Self {
+            half_dims,
+            _gi_sky: gi_sky,
+            gi_sky_view,
+            _gi_bounce: gi_bounce,
+            gi_bounce_view,
+            _plume_half: plume_half,
+            plume_half_view,
+            _surf_half: surf_half,
+            surf_half_view,
+        }
+    }
+}
+
 #[derive(Resource)]
 struct Pipeline {
     mask_layout: BindGroupLayoutDescriptor,
@@ -1428,6 +1651,14 @@ struct Pipeline {
     upload_layout: BindGroupLayoutDescriptor,
     upload: CachedComputePipelineId,
     compute_layout: BindGroupLayoutDescriptor,
+    tile_lights_layout: BindGroupLayoutDescriptor,
+    tile_lights_build: CachedComputePipelineId,
+    gi_layout: BindGroupLayoutDescriptor,
+    gi_build: CachedComputePipelineId,
+    plume_half_layout: BindGroupLayoutDescriptor,
+    plume_half_build: CachedComputePipelineId,
+    surf_half_layout: BindGroupLayoutDescriptor,
+    surf_half_build: CachedComputePipelineId,
     draw_layout: BindGroupLayoutDescriptor,
     colour_layout: BindGroupLayoutDescriptor,
     init: CachedComputePipelineId,
@@ -1440,6 +1671,10 @@ struct Pipeline {
     gas_pools: [Buffer; 2],
     display_pool: Buffer,
     bounds_pool: Buffer,
+    tile_lights: Buffer,
+    tile_lights_cap: usize,
+    tile_lights_built_for: Option<Entity>,
+    half_targets: Option<HalfResTargets>,
     regions: [Option<GpuRegion>; REGIONS],
     terrain: Buffer,
     patch_spans_buf: Option<(Buffer, usize)>,
@@ -1456,6 +1691,22 @@ struct Pipeline {
     ready_frames: u32,
     terrain_layout: BindGroupLayoutDescriptor,
     terrain_prepass: CachedRenderPipelineId,
+}
+impl Pipeline {
+    fn ensure_half_targets(&mut self, device: &RenderDevice, full_size: Extent3d) -> &HalfResTargets {
+        let wanted = UVec2::new(
+            full_size.width.div_ceil(2).max(1),
+            full_size.height.div_ceil(2).max(1),
+        );
+        if self
+            .half_targets
+            .as_ref()
+            .is_none_or(|t| t.half_dims != wanted)
+        {
+            self.half_targets = Some(HalfResTargets::new(device, wanted));
+        }
+        self.half_targets.as_ref().expect("half-res targets")
+    }
 }
 struct GpuRegion {
     bounds: bounds::Bounds,
@@ -1605,6 +1856,106 @@ fn init(
         entry_point: Some("step".into()),
         ..default()
     });
+    let tile_lights_layout = BindGroupLayoutDescriptor::new(
+        "tile lights cull",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            (
+                (0, texture_depth_2d()),
+                (3, uniform_buffer::<GasParams>(false)),
+                (4, storage_buffer::<Vec<UVec4>>(false)),
+            ),
+        ),
+    );
+    let tile_lights_build = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("tile lights cull".into()),
+        layout: vec![tile_lights_layout.clone()],
+        shader: shaders.tile_lights.clone(),
+        entry_point: Some("build".into()),
+        ..default()
+    });
+    let gi_layout = BindGroupLayoutDescriptor::new(
+        "voxel gi half-res",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            (
+                (2, texture_depth_2d()),
+                (3, uniform_buffer::<GasParams>(false)),
+                (5, storage_buffer_read_only::<Vec<u32>>(false)),
+                (6, texture_2d(TextureSampleType::Float { filterable: true })),
+                (7, storage_buffer_read_only::<Vec<u32>>(false)),
+                (
+                    15,
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                ),
+                (
+                    16,
+                    texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                ),
+            ),
+        ),
+    );
+    let gi_build = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("voxel gi half-res".into()),
+        layout: vec![gi_layout.clone()],
+        shader: shaders.voxel_gi.clone(),
+        entry_point: Some("build".into()),
+        ..default()
+    });
+    let plume_half_layout = BindGroupLayoutDescriptor::new(
+        "gas plume half-res",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            (
+                (2, texture_depth_2d()),
+                (3, uniform_buffer::<GasParams>(false)),
+                (4, storage_buffer_read_only::<Vec<GpuCell>>(false)),
+                (8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
+                (12, storage_buffer_read_only::<Vec<u32>>(false)),
+                (14, uniform_buffer::<GpuRegionsUniform>(false)),
+                (
+                    17,
+                    texture_storage_2d_array(
+                        TextureFormat::Rgba16Float,
+                        StorageTextureAccess::WriteOnly,
+                    ),
+                ),
+            ),
+        ),
+    );
+    let plume_half_build = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("gas plume half-res".into()),
+        layout: vec![plume_half_layout.clone()],
+        shader: shaders.plume_half.clone(),
+        entry_point: Some("build".into()),
+        ..default()
+    });
+    let surf_half_layout = BindGroupLayoutDescriptor::new(
+        "gas surface shadow half-res",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            (
+                (2, texture_depth_2d()),
+                (3, uniform_buffer::<GasParams>(false)),
+                (4, storage_buffer_read_only::<Vec<GpuCell>>(false)),
+                (5, storage_buffer_read_only::<Vec<u32>>(false)),
+                (6, texture_2d(TextureSampleType::Float { filterable: true })),
+                (7, storage_buffer_read_only::<Vec<u32>>(false)),
+                (14, uniform_buffer::<GpuRegionsUniform>(false)),
+                (
+                    19,
+                    texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::WriteOnly),
+                ),
+            ),
+        ),
+    );
+    let surf_half_build = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("gas surface shadow half-res".into()),
+        layout: vec![surf_half_layout.clone()],
+        shader: shaders.surf_half.clone(),
+        entry_point: Some("build".into()),
+        ..default()
+    });
     let draw_layout = BindGroupLayoutDescriptor::new(
         "gas composite",
         &BindGroupLayoutEntries::with_indices(
@@ -1621,6 +1972,12 @@ fn init(
                 (8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
                 (12, storage_buffer_read_only::<Vec<u32>>(false)),
                 (14, uniform_buffer::<GpuRegionsUniform>(false)),
+                (
+                    17,
+                    texture_2d_array(TextureSampleType::Float { filterable: false }),
+                ),
+                (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
+                (19, texture_2d(TextureSampleType::Uint)),
             ),
         ),
     );
@@ -1655,6 +2012,15 @@ fn init(
                 (10, sampler(SamplerBindingType::Comparison)),
                 (11, uniform_buffer::<GpuLights>(true)),
                 (13, storage_buffer_read_only::<Vec<u32>>(false)),
+                (
+                    15,
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                ),
+                (
+                    16,
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                ),
+                (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
             ),
         ),
     );
@@ -1734,12 +2100,26 @@ fn init(
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    let tile_lights = device.create_buffer(&BufferDescriptor {
+        label: Some("tile battle light masks"),
+        size: (MAX_TILE_LIGHTS * 16) as u64,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     commands.insert_resource(Pipeline {
         mask_layout,
         mask_build,
         upload_layout,
         upload,
         compute_layout,
+        tile_lights_layout,
+        tile_lights_build,
+        gi_layout,
+        gi_build,
+        plume_half_layout,
+        plume_half_build,
+        surf_half_layout,
+        surf_half_build,
         draw_layout,
         colour_layout,
         init,
@@ -1752,8 +2132,17 @@ fn init(
         gas_pools,
         display_pool,
         bounds_pool,
+        tile_lights,
+        tile_lights_cap: MAX_TILE_LIGHTS,
+        tile_lights_built_for: None,
+        half_targets: None,
         regions: std::array::from_fn(|_| None),
-        bricks: bricks::Bricks::new(&device, &cache, shaders.bricks.clone()),
+        bricks: bricks::Bricks::new(
+            &device,
+            &cache,
+            shaders.bricks.clone(),
+            shaders.distant_mip.clone(),
+        ),
         display: display::DisplayPipeline::new(&cache, shaders.display.clone()),
         bounds: bounds::BoundsPipeline::new(&cache, shaders.bounds.clone()),
         terrain,
@@ -1834,6 +2223,7 @@ fn prepare(
         let terrain = pipeline.colours.specialize(&cache, key)?;
         commands.entity(entity).insert(DrawId { gas, terrain });
     }
+    pipeline.tile_lights_built_for = None;
     params.control.z = 0.0;
     params.control.w = -1.0; // base pass, without raymarching a plume
     pipeline.uniform.set(params);
@@ -1968,7 +2358,9 @@ fn prepare(
             .uploaded
             .store(input.terrain_revision, Ordering::Release);
     }
+    let mut distant_uploaded = false;
     if pipeline.distant_revision != input.distant_uploads.revision {
+        distant_uploaded = true;
         for (offset, words) in &input.distant_uploads.patches {
             assert!(*offset + words.len() <= distant::WORDS);
             queue.write_buffer(
@@ -1995,6 +2387,10 @@ fn prepare(
     pipeline.bricks.prepare(
         input.window,
         &input.patches,
+        distant_uploaded,
+        &input.distant_uploads.patches,
+        params.distant,
+        params.distant_bounds,
         &terrain_buffer,
         &device,
         &queue,
@@ -2264,15 +2660,76 @@ fn terrain_prepass(
     );
 }
 
+fn encode_tile_lights(
+    ctx: &mut RenderContext,
+    pipeline: &mut Pipeline,
+    cache: &PipelineCache,
+    entity: Entity,
+    depth: &TextureView,
+    size: Extent3d,
+) -> bool {
+    if pipeline.uniform.get().energy_count.x <= 0.0 {
+        return true;
+    }
+    if pipeline.tile_lights_built_for == Some(entity) {
+        return true;
+    }
+    let Some(tile_pipe) = cache.get_compute_pipeline(pipeline.tile_lights_build) else {
+        return false;
+    };
+    let tiles_x = size.width.div_ceil(16);
+    let tiles_y = size.height.div_ceil(16);
+    let needed = (tiles_x as usize) * (tiles_y as usize);
+    if needed > pipeline.tile_lights_cap {
+        let next_cap = needed.next_power_of_two().max(MAX_TILE_LIGHTS);
+        pipeline.tile_lights = ctx.render_device().create_buffer(&BufferDescriptor {
+            label: Some("tile battle light masks"),
+            size: (next_cap * 16) as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        pipeline.tile_lights_cap = next_cap;
+    }
+    let group = ctx.render_device().create_bind_group(
+        "tile lights cull",
+        &cache.get_bind_group_layout(&pipeline.tile_lights_layout),
+        &BindGroupEntries::with_indices((
+            (0, depth),
+            (3, pipeline.uniform.binding().unwrap()),
+            (4, pipeline.tile_lights.as_entire_binding()),
+        )),
+    );
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "tile-lights");
+    {
+        let mut pass = ctx
+            .command_encoder()
+            .begin_compute_pass(&ComputePassDescriptor {
+                label: Some("tile battle lights cull"),
+                timestamp_writes: None,
+            });
+        pass.set_pipeline(tile_pipe);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(tiles_x, tiles_y, 1);
+    }
+    span.end(ctx.command_encoder());
+    pipeline.tile_lights_built_for = Some(entity);
+    true
+}
+
 fn draw_gas(
-    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &DrawId), With<GasCamera>>,
+    view: ViewQuery<(Entity, &ViewTarget, &ViewPrepassTextures, &DrawId), With<GasCamera>>,
     mut pipeline: ResMut<Pipeline>,
     input: Res<GasInput>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (target, prepass, id) = view.into_inner();
+    let (entity, target, prepass, id) = view.into_inner();
+    if !pipeline.bricks.is_ready() {
+        return;
+    }
     let (
         Some(_draw),
         Some(init),
@@ -2280,8 +2737,10 @@ fn draw_gas(
         Some(display_build),
         Some(bounds_build),
         Some(mask_build),
-        Some(_depth),
-        Some(_normals),
+        Some(plume_half_build),
+        Some(surf_half_build),
+        Some(depth),
+        Some(normals),
     ) = (
         cache.get_render_pipeline(id.gas),
         cache.get_compute_pipeline(pipeline.init),
@@ -2289,6 +2748,8 @@ fn draw_gas(
         cache.get_compute_pipeline(pipeline.display.build),
         cache.get_compute_pipeline(pipeline.bounds.build),
         cache.get_compute_pipeline(pipeline.mask_build),
+        cache.get_compute_pipeline(pipeline.plume_half_build),
+        cache.get_compute_pipeline(pipeline.surf_half_build),
         prepass.depth_view(),
         prepass.normal_view(),
     )
@@ -2462,6 +2923,73 @@ fn draw_gas(
     pipeline
         .regions_uniform
         .write_buffer(ctx.render_device(), &queue);
+    pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
+    if !encode_tile_lights(&mut ctx, &mut pipeline, &cache, entity, depth, prepass.size) {
+        return;
+    }
+    if draw_regions.count.x > 0
+        && pipeline.uniform.get().section.truncate().length_squared() <= 0.5
+    {
+        let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
+        let half_dims = half_targets.half_dims;
+        let surf_group = ctx.render_device().create_bind_group(
+            "gas surface shadow half-res",
+            &cache.get_bind_group_layout(&pipeline.surf_half_layout),
+            &BindGroupEntries::with_indices((
+                (2, depth),
+                (3, pipeline.uniform.binding().unwrap()),
+                (4, pipeline.gas_pools[0].as_entire_binding()),
+                (5, pipeline.terrain.as_entire_binding()),
+                (6, normals),
+                (7, pipeline.bricks.buffer.as_entire_binding()),
+                (14, pipeline.regions_uniform.binding().unwrap()),
+                (19, &half_targets.surf_half_view),
+            )),
+        );
+        let surf_span = diagnostics.time_span(ctx.command_encoder(), "gas-surf-half");
+        {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("gas surface shadow half-res"),
+                    timestamp_writes: None,
+                });
+            pass.set_pipeline(surf_half_build);
+            pass.set_bind_group(0, &surf_group, &[]);
+            pass.dispatch_workgroups(half_dims.x.div_ceil(8), half_dims.y.div_ceil(8), 1);
+        }
+        surf_span.end(ctx.command_encoder());
+        let group = ctx.render_device().create_bind_group(
+            "gas plume half-res",
+            &cache.get_bind_group_layout(&pipeline.plume_half_layout),
+            &BindGroupEntries::with_indices((
+                (2, depth),
+                (3, pipeline.uniform.binding().unwrap()),
+                (4, pipeline.gas_pools[0].as_entire_binding()),
+                (8, pipeline.display_pool.as_entire_binding()),
+                (12, pipeline.bounds_pool.as_entire_binding()),
+                (14, pipeline.regions_uniform.binding().unwrap()),
+                (17, &half_targets.plume_half_view),
+            )),
+        );
+        let plume_span = diagnostics.time_span(ctx.command_encoder(), "gas-plume-half");
+        {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("gas plume half-res"),
+                    timestamp_writes: None,
+                });
+            pass.set_pipeline(plume_half_build);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(
+                half_dims.x.div_ceil(8),
+                half_dims.y.div_ceil(8),
+                draw_regions.count.x,
+            );
+        }
+        plume_span.end(ctx.command_encoder());
+    }
     // Projectile/refraction effects and all plumes follow the completed opaque,
     // sky and transparent passes in a single postprocess write.
     composite(&mut ctx, &pipeline, &cache, target, prepass, id);
@@ -2473,6 +3001,7 @@ fn draw_gas(
 fn shade_terrain(
     view: ViewQuery<
         (
+            Entity,
             &ViewTarget,
             &ViewPrepassTextures,
             &DrawId,
@@ -2481,20 +3010,60 @@ fn shade_terrain(
         ),
         With<GasCamera>,
     >,
-    pipeline: Res<Pipeline>,
+    mut pipeline: ResMut<Pipeline>,
     cache: Res<PipelineCache>,
     lights: Res<LightMeta>,
     samplers: Res<ShadowSamplers>,
     mut ctx: RenderContext,
 ) {
-    let (target, prepass, id, shadows, offset) = view.into_inner();
-    let (Some(draw), Some(depth), Some(normals)) = (
+    let (entity, target, prepass, id, shadows, offset) = view.into_inner();
+    if !pipeline.bricks.is_ready() {
+        return;
+    }
+    let (Some(draw), Some(gi_build), Some(depth), Some(normals)) = (
         cache.get_render_pipeline(id.terrain),
+        cache.get_compute_pipeline(pipeline.gi_build),
         prepass.depth_view(),
         prepass.normal_view(),
     ) else {
         return;
     };
+    pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
+    if !encode_tile_lights(&mut ctx, &mut pipeline, &cache, entity, depth, prepass.size) {
+        return;
+    }
+    let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
+    let half_dims = half_targets.half_dims;
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    if pipeline.uniform.get().look.y as u32 == 0 {
+        let gi_group = ctx.render_device().create_bind_group(
+            "voxel gi half-res",
+            &cache.get_bind_group_layout(&pipeline.gi_layout),
+            &BindGroupEntries::with_indices((
+                (2, depth),
+                (3, pipeline.uniform.binding().unwrap()),
+                (5, pipeline.terrain.as_entire_binding()),
+                (6, normals),
+                (7, pipeline.bricks.buffer.as_entire_binding()),
+                (15, &half_targets.gi_sky_view),
+                (16, &half_targets.gi_bounce_view),
+            )),
+        );
+        let gi_span = diagnostics.time_span(ctx.command_encoder(), "voxel-gi");
+        {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("voxel gi half-res"),
+                    timestamp_writes: None,
+                });
+            pass.set_pipeline(gi_build);
+            pass.set_bind_group(0, &gi_group, &[]);
+            pass.dispatch_workgroups(half_dims.x.div_ceil(8), half_dims.y.div_ceil(8), 1);
+        }
+        gi_span.end(ctx.command_encoder());
+    }
     let group = ctx.render_device().create_bind_group(
         "terrain colour",
         &cache.get_bind_group_layout(&pipeline.colour_layout),
@@ -2508,10 +3077,11 @@ fn shade_terrain(
             (10, &samplers.directional_light_comparison_sampler),
             (11, lights.view_gpu_lights.binding().unwrap()),
             (13, pipeline.metric.as_entire_binding()),
+            (15, &half_targets.gi_sky_view),
+            (16, &half_targets.gi_bounce_view),
+            (18, pipeline.tile_lights.as_entire_binding()),
         )),
     );
-    let diagnostics = ctx.diagnostic_recorder();
-    let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "terrain-colour");
     let mut pass = ctx
         .command_encoder()
@@ -2537,10 +3107,11 @@ fn composite(
     prepass: &ViewPrepassTextures,
     id: &DrawId,
 ) {
-    let (Some(draw), Some(depth), Some(normals)) = (
+    let (Some(draw), Some(depth), Some(normals), Some(half_targets)) = (
         cache.get_render_pipeline(id.gas),
         prepass.depth_view(),
         prepass.normal_view(),
+        pipeline.half_targets.as_ref(),
     ) else {
         return;
     };
@@ -2563,6 +3134,9 @@ fn composite(
             (8, pipeline.display_pool.as_entire_binding()),
             (12, pipeline.bounds_pool.as_entire_binding()),
             (14, pipeline.regions_uniform.binding().unwrap()),
+            (17, &half_targets.plume_half_view),
+            (18, pipeline.tile_lights.as_entire_binding()),
+            (19, &half_targets.surf_half_view),
         )),
     );
     let mut pass = ctx

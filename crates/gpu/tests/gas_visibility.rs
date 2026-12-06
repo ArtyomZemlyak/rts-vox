@@ -135,3 +135,56 @@ fn check_light(@builtin(global_invocation_id) id:vec3<u32>) {
         }
     }
 }
+
+#[test]
+fn finite_segment_bound_preserves_visible_bolt_when_wake_extends_behind_camera() {
+    let Some(g) = Gpu::new(wgpu::Backends::VULKAN) else {
+        return;
+    };
+    let shader = format!(
+        "{}\n{}\n{}",
+        include_str!("../../render/src/terrain_common.wgsl"),
+        include_str!("../../render/src/energy.wgsl"),
+        r#"
+@group(0) @binding(9) var<storage,read_write> out_vals:array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn check_bolt() {
+    // Camera ray from origin along +Z, plasma bolt at (2, 0, 8) whose wake
+    // line passes behind the camera near (0, 0, -60).
+    let ro = vec3(0.0, 0.0, 0.0);
+    let rd = vec3(0.0, 0.0, 1.0);
+    let bolt = vec3(2.0, 0.0, 8.0);
+    let beam = bolt - normalize(bolt - vec3(0.0, 0.0, -60.0)) * 80.0;
+    let e = EnergySource(vec4(bolt, 2.8), vec4(beam, 0.0), vec4(1.0, 0.5, 0.0, 0.0), vec4(0.0));
+    let lit = energy_effect_one(ro, rd, 200.0, e);
+    let d_seg = energy_seg_bound(ro, rd, beam, bolt, 200.0);
+    out_vals[0] = vec4(lit, d_seg);
+}
+"#
+    );
+    let pipe = g.pipeline(&shader, "check_bolt", "finite bolt bound");
+    let out = g.storage(16, "bolt output");
+    let group = g.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipe.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 9,
+            resource: out.as_entire_binding(),
+        }],
+    });
+    let mut encoder = g.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipe);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    g.queue.submit([encoder.finish()]);
+    let raw = g.read_u32(&out, 4);
+    let vals: Vec<f32> = raw.into_iter().map(f32::from_bits).collect();
+    assert!(vals[3] <= 2.1, "expected finite segment distance <= 2.1, got {}", vals[3]);
+    assert!(
+        vals[0] > 0.1 || vals[1] > 0.1 || vals[2] > 0.1,
+        "visible plasma bolt in front of camera was culled: {vals:?}"
+    );
+}

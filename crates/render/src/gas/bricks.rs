@@ -1,9 +1,20 @@
-//! Conservative empty-space acceleration for the wrapped terrain window.
-//! Only changed bricks are rebuilt; the GPU still tests each occupied voxel.
+//! Conservative empty-space acceleration for the wrapped terrain window and
+//! two-level `[min_y, max_y]` mipmap for distant column raymarching.
+//! Only changed bricks and changed distant tiles are rebuilt.
 use super::*;
 use std::ops::Range;
 
 const MAX_BRICKS: usize = TERRAIN_WORDS / 64;
+pub(super) const DISTANT_MIP_BASE: usize = MAX_BRICKS + MAX_BRICKS / 64;
+const DISTANT_L0_MAX: usize = (distant::MAX_SIDE as usize / 4) * (distant::MAX_SIDE as usize / 4);
+const DISTANT_L1_MAX: usize = (distant::MAX_SIDE as usize / 16) * (distant::MAX_SIDE as usize / 16);
+const DISTANT_MIP_WORDS: usize = DISTANT_L0_MAX + DISTANT_L1_MAX;
+
+#[derive(Clone, Copy, Default, ShaderType)]
+struct DistantMipConfig {
+    grid: UVec4,
+    counts: UVec4,
+}
 
 pub(super) struct Bricks {
     pub buffer: Buffer,
@@ -14,6 +25,19 @@ pub(super) struct Bricks {
     layout: BindGroupLayoutDescriptor,
     build: CachedComputePipelineId,
     reduce: CachedComputePipelineId,
+    distant_config: UniformBuffer<DistantMipConfig>,
+    distant_l0_indices: Buffer,
+    distant_l1_indices: Buffer,
+    distant_group: Option<([BufferId; 2], BindGroup)>,
+    distant_layout: BindGroupLayoutDescriptor,
+    distant_l0: CachedComputePipelineId,
+    distant_l1: CachedComputePipelineId,
+    distant_key: [u32; 4],
+    distant_full: bool,
+    distant_l0_pending: u32,
+    distant_l1_pending: u32,
+    distant_l0_dirty: Vec<u64>,
+    distant_l1_dirty: Vec<u64>,
     pending: u32,
     coarse_pending: u32,
     dirty: Vec<u64>,
@@ -22,7 +46,12 @@ pub(super) struct Bricks {
 }
 
 impl Bricks {
-    pub fn new(device: &RenderDevice, cache: &PipelineCache, shader: Handle<Shader>) -> Self {
+    pub fn new(
+        device: &RenderDevice,
+        cache: &PipelineCache,
+        shader: Handle<Shader>,
+        distant_shader: Handle<Shader>,
+    ) -> Self {
         let layout = BindGroupLayoutDescriptor::new(
             "terrain brick build",
             &BindGroupLayoutEntries::sequential(
@@ -50,23 +79,66 @@ impl Bricks {
             entry_point: Some("reduce".into()),
             ..default()
         });
-        let buffer = |label| {
+        let distant_layout = BindGroupLayoutDescriptor::new(
+            "distant column mip build",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::COMPUTE,
+                (
+                    uniform_buffer::<DistantMipConfig>(false),
+                    storage_buffer_read_only::<Vec<u32>>(false),
+                    storage_buffer::<Vec<u32>>(false),
+                    storage_buffer_read_only::<Vec<u32>>(false),
+                    storage_buffer_read_only::<Vec<u32>>(false),
+                ),
+            ),
+        );
+        let distant_l0 = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("distant column mip l0".into()),
+            layout: vec![distant_layout.clone()],
+            shader: distant_shader.clone(),
+            entry_point: Some("build_l0".into()),
+            ..default()
+        });
+        let distant_l1 = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("distant column mip l1".into()),
+            layout: vec![distant_layout.clone()],
+            shader: distant_shader,
+            entry_point: Some("build_l1".into()),
+            ..default()
+        });
+        let make_buffer = |label, words: usize| {
             device.create_buffer(&BufferDescriptor {
                 label: Some(label),
-                size: ((MAX_BRICKS + MAX_BRICKS / 64) * 4) as u64,
+                size: (words * 4) as u64,
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
         };
         Self {
-            buffer: buffer("terrain occupied bricks"),
-            indices: buffer("terrain dirty bricks"),
-            coarse_indices: buffer("terrain dirty coarse bricks"),
+            buffer: make_buffer(
+                "terrain occupied bricks and distant mip",
+                DISTANT_MIP_BASE + DISTANT_MIP_WORDS,
+            ),
+            indices: make_buffer("terrain dirty bricks", DISTANT_MIP_BASE),
+            coarse_indices: make_buffer("terrain dirty coarse bricks", DISTANT_MIP_BASE),
             config: UniformBuffer::from(UVec4::ZERO),
             group: None,
             layout,
             build,
             reduce,
+            distant_config: UniformBuffer::from(DistantMipConfig::default()),
+            distant_l0_indices: make_buffer("distant dirty mip l0", DISTANT_L0_MAX),
+            distant_l1_indices: make_buffer("distant dirty mip l1", DISTANT_L1_MAX),
+            distant_group: None,
+            distant_layout,
+            distant_l0,
+            distant_l1,
+            distant_key: [0; 4],
+            distant_full: false,
+            distant_l0_pending: 0,
+            distant_l1_pending: 0,
+            distant_l0_dirty: vec![],
+            distant_l1_dirty: vec![],
             pending: 0,
             coarse_pending: 0,
             dirty: vec![],
@@ -75,15 +147,154 @@ impl Bricks {
         }
     }
 
+    pub fn is_ready(&self) -> bool {
+        self.distant_l0_pending == 0 && self.distant_l1_pending == 0 && self.pending == 0
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         window: TerrainWindow,
         patches: &[Range<usize>],
+        distant_uploaded: bool,
+        distant_patches: &[(usize, Arc<[u32]>)],
+        distant: Vec4,
+        distant_bounds: Vec4,
         terrain: &Buffer,
         device: &RenderDevice,
         queue: &RenderQueue,
         cache: &PipelineCache,
     ) {
+        let cols = if distant.w >= 0.5 {
+            [distant.x.max(0.0) as u32, distant.y.max(0.0) as u32]
+        } else {
+            [0, 0]
+        };
+        let wide = u32::from(distant_bounds.y > 255.0);
+        let word_offset = distant_bounds.w.max(0.0) as u32;
+        let next_key = [cols[0], cols[1], wide, word_offset];
+        if cols[0] == 0 || cols[1] == 0 {
+            self.distant_key = [0; 4];
+            self.distant_full = false;
+            self.distant_l0_pending = 0;
+            self.distant_l1_pending = 0;
+        } else {
+            let l0_w = cols[0].div_ceil(4) as usize;
+            let l0_h = cols[1].div_ceil(4) as usize;
+            let l0_total = l0_w * l0_h;
+            let l1_w = l0_w.div_ceil(4);
+            let l1_h = l0_h.div_ceil(4);
+            let l1_total = l1_w * l1_h;
+            if self.distant_key != next_key {
+                self.distant_key = next_key;
+                self.distant_l0_dirty = vec![0; l0_total.div_ceil(64)];
+                self.distant_l1_dirty = vec![0; l1_total.div_ceil(64)];
+                self.distant_full = true;
+            }
+            let total_col_words =
+                (cols[0] as usize) * (cols[1] as usize) * if wide != 0 { 8 } else { 4 };
+            let patched_words: usize = distant_patches.iter().map(|(_, w)| w.len()).sum();
+            if distant_uploaded && patched_words >= total_col_words / 8 {
+                self.distant_full = true;
+            }
+            if distant_uploaded && !self.distant_full {
+                let stride = if wide != 0 { 8usize } else { 4usize };
+                for (off, words) in distant_patches {
+                    if words.is_empty() {
+                        continue;
+                    }
+                    let first_col = off / stride;
+                    let last_col = (off + words.len() - 1) / stride;
+                    for col in first_col..=last_col.min((cols[0] as usize) * (cols[1] as usize) - 1)
+                    {
+                        let qx = col % cols[0] as usize;
+                        let qz = col / cols[0] as usize;
+                        let i0 = (qx >> 2) + l0_w * (qz >> 2);
+                        let i1 = (qx >> 4) + l1_w * (qz >> 4);
+                        self.distant_l0_dirty[i0 / 64] |= 1u64 << (i0 % 64);
+                        self.distant_l1_dirty[i1 / 64] |= 1u64 << (i1 % 64);
+                    }
+                }
+            }
+            if self.distant_full
+                || distant_uploaded
+                || self.distant_l0_pending > 0
+                || self.distant_l1_pending > 0
+            {
+                let (l0_count, l1_count, full_flag) = if self.distant_full {
+                    (l0_total as u32, l1_total as u32, 0x8000_0000u32)
+                } else {
+                    let collect_bits = |bits_slice: &[u64]| -> Vec<u32> {
+                        bits_slice
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(i, &bits)| {
+                                let mut b = bits;
+                                std::iter::from_fn(move || {
+                                    if b == 0 {
+                                        return None;
+                                    }
+                                    let bit = b.trailing_zeros();
+                                    b &= b - 1;
+                                    Some(i as u32 * 64 + bit)
+                                })
+                            })
+                            .collect()
+                    };
+                    let l0_idx = collect_bits(&self.distant_l0_dirty);
+                    let l1_idx = collect_bits(&self.distant_l1_dirty);
+                    if !l0_idx.is_empty() {
+                        queue.write_buffer(
+                            &self.distant_l0_indices,
+                            0,
+                            super::le_bytes(&l0_idx).as_ref(),
+                        );
+                    }
+                    if !l1_idx.is_empty() {
+                        queue.write_buffer(
+                            &self.distant_l1_indices,
+                            0,
+                            super::le_bytes(&l1_idx).as_ref(),
+                        );
+                    }
+                    (l0_idx.len() as u32, l1_idx.len() as u32, 0u32)
+                };
+                self.distant_l0_pending = l0_count;
+                self.distant_l1_pending = l1_count;
+                if l0_count > 0 || l1_count > 0 {
+                    self.distant_config.set(DistantMipConfig {
+                        grid: UVec4::new(cols[0], cols[1], wide, word_offset),
+                        counts: UVec4::new(l0_count | full_flag, l1_count | full_flag, 0, 0),
+                    });
+                    self.distant_config.write_buffer(device, queue);
+                    let dcfg_id = self
+                        .distant_config
+                        .buffer()
+                        .expect("distant mip config buffer")
+                        .id();
+                    let d_ids = [dcfg_id, terrain.id()];
+                    if self
+                        .distant_group
+                        .as_ref()
+                        .is_none_or(|(ids, _)| *ids != d_ids)
+                    {
+                        let bg = device.create_bind_group(
+                            "distant column mip build",
+                            &cache.get_bind_group_layout(&self.distant_layout),
+                            &BindGroupEntries::sequential((
+                                self.distant_config.binding().unwrap(),
+                                terrain.as_entire_binding(),
+                                self.buffer.as_entire_binding(),
+                                self.distant_l0_indices.as_entire_binding(),
+                                self.distant_l1_indices.as_entire_binding(),
+                            )),
+                        );
+                        self.distant_group = Some((d_ids, bg));
+                    }
+                }
+            }
+        }
+
         // Misaligned or tiny diagnostic windows use the original voxel march.
         if window.dims.iter().any(|d| *d == 0 || d % 8 != 0)
             || window.origin.iter().any(|v| *v < 0 || v % 8 != 0)
@@ -178,6 +389,38 @@ impl Bricks {
     }
 
     pub fn encode(&mut self, cache: &PipelineCache, encoder: &mut CommandEncoder) -> bool {
+        if self.distant_l0_pending > 0 || self.distant_l1_pending > 0 {
+            let (Some(l0), Some(l1), Some((_, dgroup))) = (
+                cache.get_compute_pipeline(self.distant_l0),
+                cache.get_compute_pipeline(self.distant_l1),
+                &self.distant_group,
+            ) else {
+                return false;
+            };
+            if self.distant_l0_pending > 0 {
+                let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("distant column mip l0"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(l0);
+                pass.set_bind_group(0, dgroup, &[]);
+                pass.dispatch_workgroups(self.distant_l0_pending.div_ceil(64), 1, 1);
+            }
+            if self.distant_l1_pending > 0 {
+                let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("distant column mip l1"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(l1);
+                pass.set_bind_group(0, dgroup, &[]);
+                pass.dispatch_workgroups(self.distant_l1_pending.div_ceil(64), 1, 1);
+            }
+            self.distant_l0_pending = 0;
+            self.distant_l1_pending = 0;
+            self.distant_full = false;
+            self.distant_l0_dirty.fill(0);
+            self.distant_l1_dirty.fill(0);
+        }
         if self.pending == 0 {
             return true;
         }
@@ -268,6 +511,19 @@ fn mark(bits: &mut [u64], dims: [u32; 3], mut words: Range<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distant_mip_base_matches_shader_constants() {
+        assert_eq!(DISTANT_MIP_BASE, 624_000);
+        assert!(
+            include_str!("../distant_mip.wgsl").contains("const MIP_BASE: u32 = 624000u;"),
+            "distant_mip.wgsl MIP_BASE out of sync with DISTANT_MIP_BASE"
+        );
+        assert!(
+            include_str!("../terrain_common.wgsl")
+                .contains("const DISTANT_MIP_BASE: u32 = 624000u;"),
+            "terrain_common.wgsl DISTANT_MIP_BASE out of sync with DISTANT_MIP_BASE"
+        );
+    }
     #[test]
     fn sparse_coarse_bricks_cover_every_changed_child_once() {
         for dims in [[32, 32, 32], [96, 64, 160], [1280, 192, 1280]] {

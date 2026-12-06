@@ -13,6 +13,7 @@ struct Params {
 @group(0) @binding(3) var<uniform> p: Params;
 @group(0) @binding(5) var<storage, read> terrain: array<u32>;
 @group(0) @binding(7) var<storage, read> bricks: array<u32>;
+const DISTANT_MIP_BASE: u32 = 624000u;
 fn wrap_voxel(q:vec3<u32>,dims:vec3<u32>)->vec3<u32> {
     // Callers have already proved q lies in [origin, origin+dims).
     // Adding the prewrapped origin gives [0, 2*dims); one subtraction
@@ -20,33 +21,70 @@ fn wrap_voxel(q:vec3<u32>,dims:vec3<u32>)->vec3<u32> {
     let relative=q-vec3<u32>(p.terrain_origin.xyz)+vec3<u32>(p.terrain_wrap.xyz);
     return select(relative,relative-dims,relative>=dims);
 }
-// The hierarchy is enabled only for aligned windows. Small test layouts
-// remain valid without padding or changing their physical storage.
-fn brick_space(q:vec3<i32>)->vec2<i32> {
+fn octant_bit_set(word:u32,oct:vec3<u32>)->bool {
+    let bit=oct.x+2u*(oct.y+2u*oct.z);
+    return ((word>>(16u+bit))&1u)!=0u;
+}
+struct BrickStep { empty:bool, low:vec3<f32>, high:vec3<f32> };
+fn brick_step(q:vec3<i32>)->BrickStep {
+    let qf=vec3<f32>(q);
+    let occupied=BrickStep(false,qf,qf+vec3(1.0));
     let dims=vec3<u32>(p.terrain.xyz);let lo=vec3<i32>(p.terrain_origin.xyz);
-    let none=vec2<i32>(q.y+1,8);
     if any(dims==vec3(0u)) || any((dims&vec3(7u))!=vec3(0u)) ||
-       any(lo<vec3(0)) || any((vec3<u32>(lo)&vec3(7u))!=vec3(0u)) {return none;}
-    if any(q<lo) || any(q>=lo+vec3<i32>(dims)) {return none;}
+       any(lo<vec3(0)) || any((vec3<u32>(lo)&vec3(7u))!=vec3(0u)) {return occupied;}
+    if any(q<lo) || any(q>=lo+vec3<i32>(dims)) {return occupied;}
     let wrapped=wrap_voxel(vec3<u32>(q),dims);
-    // When dims is a multiple of 32, `(q % dims) % 32 == q % 32` holds for
-    // every 8-aligned window origin `lo >= 0`, keeping 32^3 coarse bricks
-    // valid across 8-voxel camera streaming shifts.
+    let fine=dims>>vec3(3u);
+    let b8_lo=vec3<i32>(floor(qf/8.0))*8;
     if all((dims&vec3(31u))==vec3(0u)) {
-        let size=dims/32u;let b=wrapped/32u;let fine=dims/8u;
-        let h=i32(floor(f32(q.y)/32.0))*32+i32(bricks[fine.x*fine.y*fine.z+b.x+size.x*(b.y+size.y*b.z)]);
-        if q.y>=h {return vec2<i32>(h,32);}
+        let coarse=dims>>vec3(5u);let b32=wrapped>>vec3(5u);
+        let cw=bricks[fine.x*fine.y*fine.z+b32.x+coarse.x*(b32.y+coarse.y*b32.z)];
+        let c_ceil=i32((cw>>8u)&0xffu);
+        let c32_lo=vec3<i32>(floor(qf/32.0))*32;
+        if (u32(lo.y)&31u)==0u {
+            if c_ceil==0 {
+                let l=vec3<f32>(c32_lo);return BrickStep(true,l,l+vec3(32.0));
+            }
+            if q.y>=c32_lo.y+c_ceil {
+                return BrickStep(true,vec3<f32>(f32(c32_lo.x),f32(c32_lo.y+c_ceil),f32(c32_lo.z)),vec3<f32>(c32_lo+vec3(32)));
+            }
+            let c_min=i32(cw&0xffu);
+            if q.y<c32_lo.y+c_min {
+                return BrickStep(true,vec3<f32>(c32_lo),vec3<f32>(f32(c32_lo.x+32),f32(c32_lo.y+c_min),f32(c32_lo.z+32)));
+            }
+        }
+        if (u32(lo.y)&15u)==0u {
+            let oct16=(wrapped>>vec3(4u))&vec3(1u);
+            if !octant_bit_set(cw,oct16) {
+                let b16_lo=floor(qf/16.0)*16.0;return BrickStep(true,b16_lo,b16_lo+vec3(16.0));
+            }
+        }
     }
-    let b=wrapped/8u;let size=dims/8u;
-    return vec2<i32>(i32(floor(f32(q.y)/8.0))*8+i32(bricks[b.x+size.x*(b.y+size.y*b.z)]),8);
+    let b8=wrapped>>vec3(3u);
+    let fw=bricks[b8.x+fine.x*(b8.y+fine.y*b8.z)];
+    let f_ceil=i32((fw>>8u)&0xffu);
+    if f_ceil==0 {
+        let l=vec3<f32>(b8_lo);return BrickStep(true,l,l+vec3(8.0));
+    }
+    if q.y>=b8_lo.y+f_ceil {
+        return BrickStep(true,vec3<f32>(f32(b8_lo.x),f32(b8_lo.y+f_ceil),f32(b8_lo.z)),vec3<f32>(b8_lo+vec3(8)));
+    }
+    let f_min=i32(fw&0xffu);
+    if q.y<b8_lo.y+f_min {
+        return BrickStep(true,vec3<f32>(b8_lo),vec3<f32>(f32(b8_lo.x+8),f32(b8_lo.y+f_min),f32(b8_lo.z+8)));
+    }
+    let oct4=(wrapped>>vec3(2u))&vec3(1u);
+    if !octant_bit_set(fw,oct4) {
+        let b4_lo=floor(qf/4.0)*4.0;return BrickStep(true,b4_lo,b4_lo+vec3(4.0));
+    }
+    return occupied;
+}
+fn brick_space(q:vec3<i32>)->vec2<i32> {
+    let s=brick_step(q);
+    if s.empty {return vec2<i32>(q.y,8);}
+    return vec2<i32>(q.y+1,8);
 }
 struct In { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };
-// The volume is a window on the world, not the whole of it (ADR-318):
-// it holds `dims` voxels from `lo`, and its storage wraps, so a voxel
-// lives at `q % dims` whatever the window's corner. Unsigned modulo
-// throughout: a signed one is forbidden on our backend.
-// Packed row and the material at q; tracing can reuse the same load to skip
-// eight empty x cells even below a neighbouring tree's brick ceiling.
 fn packed_material(q: vec3<i32>) -> vec2<u32> {
     let dims=vec3<i32>(p.terrain.xyz);
     let lo=vec3<i32>(p.terrain_origin.xyz);
@@ -58,6 +96,9 @@ fn packed_material(q: vec3<i32>) -> vec2<u32> {
 }
 fn local_contains(pos:vec3<f32>)->bool {
     return all(pos>=p.terrain_origin.xyz) && all(pos<p.terrain_origin.xyz+p.terrain.xyz);
+}
+fn local_contains_safe(pos:vec3<f32>)->bool {
+    return all(pos>=p.terrain_origin.xyz+vec3(0.25)) && all(pos<p.terrain_origin.xyz+p.terrain.xyz-vec3(0.25));
 }
 fn distant_word(q:vec2<u32>,span:u32)->vec2<u32> {
     let wide=p.distant_bounds.y>255.0;
@@ -83,57 +124,39 @@ fn raw_material(q:vec3<i32>)->u32 {
 }
 struct TerrainHit { t:f32, normal:vec3<f32>, material:u32 };
 fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->TerrainHit {
-    // A parallel axis has no next face. Adding epsilon to the direction
-    // changed its sign near zero and made horizontal rays crawl backwards.
     let inv=1.0/select(vec3(1e-30),rd,rd!=vec3(0.0));
     let aa=(p.terrain_origin.xyz-ro)*inv;
     let bb=(p.terrain_origin.xyz+p.terrain.xyz-ro)*inv;
     let a=min(aa,bb);let b=max(aa,bb);
     var t=max(0.0,max(a.x,max(a.y,a.z)));var end=min(limit,min(b.x,min(b.y,b.z)));
     var normal=vec3(0.0,1.0,0.0);
-    // Nothing in the window stands above this height (ADR-321). A ray up
-    // there meets nothing at all if it climbs, and if it falls it may go
-    // straight to that height instead of stepping through empty sky a
-    // tenth of a metre at a time. The march is the cost of the picture,
-    // and sky was most of it.
     let top=p.terrain_origin.w;
     if (rd.y>0.0) {
-        // A climbing ray, which a shadow ray usually is, is done the
-        // moment it passes the top: there is nothing above to meet.
         end=min(end,(top-ro.y)*inv.y);
     } else if (ro.y+rd.y*t>top) {
-        // A falling ray starts at the top instead of stepping down
-        // through empty sky a tenth of a metre at a time.
         t=max(t,(top-ro.y)*inv.y);
     }
     for(var j=0;j<1050;j++) {
         if t>=end {break;}
         let pos=ro+rd*(t+0.001);let q=vec3<i32>(floor(pos));
-        let skip=brick_space(q);let ceiling=skip.x;
-        var packed=vec2(0u);
-        if q.y<ceiling {packed=packed_material(q);}
-        let m=packed.y;
-        // 15 is the render-only occupancy of a PBR unit, used just for shadows.
-        if m>0u && (m!=15u || actors) {
-            // A camera section can begin inside solid terrain. Its exposed
-            // face is the near plane, so sample the material behind that
-            // plane rather than the unrelated voxel below the old top normal.
-            if j==0 && t<0.001 && !shadow {normal=-rd;}
-            // Persisted work selects an eroded subcell surface. Collision and
-            // shadows retain the authoritative solid voxel until it fractures.
-            var inset=0.0;
-            if m>=9u && m<=10u && !shadow {
-                let grain=fract(sin(dot(vec3<f32>(q),vec3(17.1,7.7,23.3)))*437.1);
-                inset=(0.06+0.065*f32(m-8u))*(0.65+abs(grain)*0.35);
+        let skip=brick_step(q);
+        var low=skip.low;var high=skip.high;
+        if !skip.empty {
+            let packed=packed_material(q);
+            let m=packed.y;
+            // 15 is the render-only occupancy of a PBR unit, used just for shadows.
+            if m>0u && (m!=15u || actors) {
+                if j==0 && t<0.001 && !shadow {normal=-rd;}
+                var inset=0.0;
+                if m>=9u && m<=10u && !shadow {
+                    let grain=fract(sin(dot(vec3<f32>(q),vec3(17.1,7.7,23.3)))*437.1);
+                    inset=(0.06+0.065*f32(m-8u))*(0.65+abs(grain)*0.35);
+                }
+                return TerrainHit(t+inset,normal,m);
             }
-            return TerrainHit(t+inset,normal,m);
-        }
-        var low=vec3<f32>(q);var high=low+vec3(1.0);
-        if q.y>=ceiling {
-            let edge=f32(skip.y);low=floor(low/edge)*edge;high=low+vec3(edge);
-            low.y=f32(ceiling);
-        } else if packed.x==0u && (u32(p.terrain.x)&7u)==0u {
-            low.x=floor(low.x/8.0)*8.0;high.x=low.x+8.0;
+            if packed.x==0u && (u32(p.terrain.x)&7u)==0u {
+                low.x=floor(low.x/8.0)*8.0;high.x=low.x+8.0;
+            }
         }
         let face=select(low,high,rd>vec3(0.0));
         let dist=select((face-pos)*inv,vec3(1e30),rd==vec3(0.0));
@@ -146,9 +169,38 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
     return TerrainHit(limit,normal,0u);
 }
 
-// Column DDA: exact vertical faces, bounded horizontal sampling. Local and
-// distant domains are disjoint, including for shadows, so they cannot fight
-// over depth. They share materials, lighting, prepass and postprocessing.
+fn distant_tile_skip(
+    pos:vec3<f32>,
+    ro:vec3<f32>,
+    rd:vec3<f32>,
+    inv:vec3<f32>,
+    t:f32,
+    tile_lo:vec2<f32>,
+    tile_hi:vec2<f32>,
+    mip_word:u32,
+)->f32 {
+    let aa=(tile_lo-ro.xz)*inv.xz;
+    let bb=(tile_hi-ro.xz)*inv.xz;
+    let far=max(aa,bb);
+    let tile_exit=min(far.x,far.y)+0.005;
+    let max_y=f32(mip_word>>16u);
+    if max_y<=0.0 {return tile_exit;}
+    if pos.y>max_y+0.01 {
+        if rd.y>=0.0 {return tile_exit;}
+        let ty=(max_y-ro.y)*inv.y;
+        let next_t=min(tile_exit,ty);
+        if next_t>t+0.005 {return next_t;}
+    }
+    let min_y=f32(mip_word&0xffffu);
+    if pos.y<min_y-0.01 {
+        if rd.y<=0.0 {return tile_exit;}
+        let ty=(min_y-ro.y)*inv.y;
+        let next_t=min(tile_exit,ty);
+        if next_t>t+0.005 {return next_t;}
+    }
+    return -1.0;
+}
+
 fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
     let miss=TerrainHit(limit,vec3(0.0,1.0,0.0),0u);
     if p.distant.w<0.5 {return miss;}
@@ -156,8 +208,14 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
     let a=min(-ro*inv,(p.distant_bounds.xyz-ro)*inv);
     let b=max(-ro*inv,(p.distant_bounds.xyz-ro)*inv);
     var t=max(0.0,max(a.x,max(a.y,a.z)));
-    let end=min(limit,min(b.x,min(b.y,b.z)));
+    var end=min(limit,min(b.x,min(b.y,b.z)));
+    if t>=end {return miss;}
     let edge=p.distant.z;
+    let cols=vec2<u32>(p.distant.xy);
+    let l0_dims=(cols+vec2(3u))>>vec2(2u);
+    let l1_dims=(l0_dims+vec2(3u))>>vec2(2u);
+    let l1_base=DISTANT_MIP_BASE+l0_dims.x*l0_dims.y;
+    let has_mip=cols.x>0u && cols.y>0u && arrayLength(&bricks)>=l1_base+l1_dims.x*l1_dims.y;
     for(var j=0;j<2048;j++) {
         if t>=end {break;}
         let pos=ro+rd*(t+0.004);
@@ -168,7 +226,22 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
             continue;
         }
         let q=vec2<i32>(floor(pos.xz/edge));
-        if any(q<vec2(0)) || any(q>=vec2<i32>(p.distant.xy)) {break;}
+        if any(q<vec2(0)) || any(q>=vec2<i32>(cols)) {break;}
+        if has_mip {
+            let uq=vec2<u32>(q);
+            let q1=uq>>vec2(4u);
+            let c1_lo=vec2<f32>(q1*16u)*edge;
+            let c1_hi=min(c1_lo+vec2(16.0*edge),p.distant_bounds.xz);
+            let w1=bricks[l1_base+q1.x+l1_dims.x*q1.y];
+            let s1=distant_tile_skip(pos,ro,rd,inv,t,c1_lo,c1_hi,w1);
+            if s1>0.0 {t=s1;continue;}
+            let q0=uq>>vec2(2u);
+            let c0_lo=vec2<f32>(q0*4u)*edge;
+            let c0_hi=min(c0_lo+vec2(4.0*edge),p.distant_bounds.xz);
+            let w0=bricks[DISTANT_MIP_BASE+q0.x+l0_dims.x*q0.y];
+            let s0=distant_tile_skip(pos,ro,rd,inv,t,c0_lo,c0_hi,w0);
+            if s0>0.0 {t=s0;continue;}
+        }
         let lo=vec2<f32>(q)*edge;let hi=min(lo+vec2(edge),p.distant_bounds.xz);
         let aa=(lo-ro.xz)*inv.xz;let bb=(hi-ro.xz)*inv.xz;
         let near=min(aa,bb);let far=max(aa,bb);
@@ -194,17 +267,28 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
     }
     return miss;
 }
+fn distant_can_precede(ro:vec3<f32>,rd:vec3<f32>,close:TerrainHit)->bool {
+    if p.distant.w<0.5 {return false;}
+    if close.material==0u {return true;}
+    let hit_pos=ro+rd*close.t;
+    if local_contains_safe(ro) && local_contains_safe(hit_pos) {return false;}
+    if rd.y<-0.00001 && ro.y>=p.distant_bounds.y {
+        let t_top=(p.distant_bounds.y-ro.y)/rd.y;
+        if t_top>=close.t {return false;}
+        if local_contains_safe(ro+rd*t_top) && local_contains_safe(hit_pos) {return false;}
+    }
+    return true;
+}
 fn trace_terrain(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool)->TerrainHit {
     let close=trace_local(ro,rd,limit,shadow,shadow);
+    if !distant_can_precede(ro,rd,close) {return close;}
     let distant=trace_distant(ro,rd,close.t);
     if distant.material>0u {return distant;}
     return close;
 }
-// Mesh shadow maps follow the interpolated model. Do not union the unit's
-// tick-quantised voxel silhouette with that same moving mesh a second time.
-// Other ray callers retain actor occupancy for gas and effect visibility.
 fn trace_ground_sun(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
     let close=trace_local(ro,rd,limit,true,false);
+    if !distant_can_precede(ro,rd,close) {return close;}
     let distant=trace_distant(ro,rd,close.t);
     if distant.material>0u {return distant;}
     return close;
