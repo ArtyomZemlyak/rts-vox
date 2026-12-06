@@ -45,7 +45,8 @@ struct Job {
     next: usize,
     effects: fire::Effects,
     trace_actor: Option<usize>,
-    traced: bool,
+    traced_from: Option<u32>,
+    step_review: super::locomotion::StepReview,
 }
 struct Cached {
     tick: u32,
@@ -94,6 +95,7 @@ struct SeekReply {
     target: u32,
     cache: SeekCache,
     scene: Result<(BlastRange, fire::Effects), String>,
+    step_review: Option<super::locomotion::StepReview>,
 }
 
 impl SeekCache {
@@ -146,7 +148,7 @@ impl Job {
         sim.set_physics_workers(1);
         sim.set_navigation_workers(1);
         effects.before(&sim);
-        Ok(Self { sim, next, effects, trace_actor: None, traced: false })
+        Ok(Self { sim, next, effects, trace_actor: None, traced_from: None, step_review: Default::default() })
     }
 
     fn apply_at(&mut self, tape: &Tape) -> Result<(), String> {
@@ -196,15 +198,17 @@ impl Job {
 
 fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress) -> Option<SeekReply> {
     let mut job: Option<Job> = None;
-    let (target, scene) = loop {
+    let (target, scene, step_review) = loop {
         let target = u32::try_from(progress.target.load(Relaxed)).ok()?;
-        let trace = progress.support_trace.load(Relaxed) && target > tape.start;
+        // A paused frame uses the same recent decisions as playback through that frame.
+        let trace_from = (progress.support_trace.load(Relaxed) && target > tape.start)
+            .then(|| target.saturating_sub(super::locomotion::STEP_REVIEW_TICKS + 1).max(tape.start));
         if job.as_ref().is_none_or(|job| job.sim.tick > target
-            || trace && job.sim.tick == target && !job.traced)
+            || trace_from.is_some_and(|start| job.sim.tick > start
+                && job.traced_from.is_none_or(|traced| traced > start)))
         {
-            // Diagnostics describe the last step. Recreate it instead of using
-            // an exact cached tick, since snapshots omit diagnostic scratch.
-            let restore_through = if trace { target - 1 } else { target };
+            // Snapshots omit diagnostics. Restore before the requested trace window.
+            let restore_through = trace_from.unwrap_or(target);
             match Job::restore(tape, &cache, restore_through) {
                 Ok(mut restored) => {
                     if progress.battle_trace {
@@ -212,23 +216,31 @@ fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress
                     }
                     job = Some(restored);
                 }
-                Err(error) => break (target, Err(error)),
+                Err(error) => break (target, Err(error), None),
             }
         }
         let current = job.as_mut().unwrap();
         progress.tick.store(current.sim.tick, Relaxed);
         if current.sim.tick == target {
-            break (target, job.take().unwrap().finish(tape, &mut cache));
+            let step_review = trace_from.map(|_| std::mem::take(&mut current.step_review));
+            break (target, job.take().unwrap().finish(tape, &mut cache), step_review);
         }
-        let trace_step = trace && current.sim.tick + 1 == target;
+        let trace_step = trace_from.is_some_and(|start| current.sim.tick >= start);
         if trace_step || current.trace_actor.is_some() {
             current.trace_actor = super::locomotion::trace_training_walker(
                 &mut current.sim, current.trace_actor, trace_step,
             );
         }
-        current.traced = trace_step;
+        if trace_step {
+            current.traced_from.get_or_insert(current.sim.tick);
+        } else if current.traced_from.take().is_some() {
+            current.step_review = Default::default();
+        }
         if let Err(error) = current.step(tape) {
-            break (target, Err(error));
+            break (target, Err(error), None);
+        }
+        if trace_step {
+            current.step_review.observe(&current.sim);
         }
         if current.sim.tick < target && current.sim.tick % CACHE_INTERVAL == 0 {
             cache.remember(current);
@@ -238,6 +250,7 @@ fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress
         target,
         cache,
         scene,
+        step_review,
     })
 }
 
@@ -263,6 +276,7 @@ pub struct Replay {
     live: Option<LivePlayback>,
     seek_support_trace: bool,
     pub(super) comparison_pause: bool,
+    pub(super) step_review: Option<super::locomotion::StepReview>,
 }
 
 #[derive(Default)]
@@ -483,7 +497,8 @@ impl Replay {
         };
         self.seek_task = None;
         self.cache = reply.cache;
-        if self.target != Some(reply.target) {
+        let expects_review = self.seek_support_trace && self.tape.as_ref().is_some_and(|tape| reply.target > tape.start);
+        if self.target != Some(reply.target) || reply.scene.is_ok() && reply.step_review.is_some() != expects_review {
             // A new click can arrive after the worker has sent its result.
             // Reuse the cache without installing the superseded scene.
             if let Some(target) = self.target {
@@ -493,6 +508,7 @@ impl Replay {
         }
         self.target = None;
         let scene = reply.scene?;
+        self.step_review = reply.step_review;
         self.position = Some(reply.target);
         Ok(Some(scene))
     }
@@ -500,6 +516,7 @@ impl Replay {
         self.seek_task = None;
         self.prepared = None;
         self.target = None;
+        self.step_review = None;
     }
     pub fn leave(&mut self) {
         self.cancel();
@@ -677,6 +694,7 @@ impl Replay {
         replay.open_prepared(file)?;
         replay.target = Some(tick);
         replay.prepared = Some(prepared);
+        replay.seek_support_trace = progress.support_trace.load(Relaxed);
         replay.comparison_pause = matches!(start, TrainingStart::Compare { .. });
         Ok(replay)
     }
@@ -878,7 +896,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replay_seek_reconstructs_support_decision_on_a_cached_tick() {
+    fn replay_seek_restores_the_same_recent_support_decision_as_playback() {
         use sim_core::blast::battle::Order;
         use sim_core::blast::walking_arenas::{
             materialize_arena_for_snapshot, setup_surface_case_unissued, EngineSurface,
@@ -894,19 +912,22 @@ mod tests {
 
         let mut actor = None;
         let mut expected = None;
-        // Observe an actual short walking decision rather than requiring it to
-        // land on a hard-coded tick of the controller's gait cycle.
+        let mut play_review = StepReview::default();
+        let start = sim.tick;
+        // Find a quiet frame immediately after an observed decision.
         for _ in 0..144 {
             actor = trace_training_walker(&mut sim, actor, true);
             sim.step();
-            if sim.units[0].motion.anchor_trace().is_some_and(|trace| {
-                trace.lift_phase_count > 0 || trace.lift_urgent_count > 0
-            }) {
-                expected = Some((sim.tick, sim.state_hash()));
+            play_review.observe(&sim);
+            let mut last_tick = StepReview::default();
+            last_tick.observe(&sim);
+            let text = play_review.text(&sim, start);
+            if text.contains("Нога") && !last_tick.text(&sim, start).contains("Нога") {
+                expected = Some((sim.tick, sim.state_hash(), text));
                 break;
             }
         }
-        let (tick, hash) = expected.expect("walking course should start a step");
+        let (tick, hash, text) = expected.expect("walking course should have a quiet frame after a decision");
         sim.step();
         replay.stop(&mut sim).unwrap();
 
@@ -915,14 +936,11 @@ mod tests {
         assert_eq!(ordinary.state_hash(), hash);
         assert!(ordinary.units[0].motion.anchor_trace().is_none());
 
-        // The second seek must recreate the traced step even though the
-        // ordinary seek supplied a cache entry at exactly this tick.
+        // The cached tick alone contains no diagnostics from earlier frames.
         replay.seek_with_support_trace(tick, true).unwrap();
         let traced = finish(&mut replay);
         assert_eq!(traced.state_hash(), hash);
-        let mut review = StepReview::default();
-        review.observe(&traced);
-        assert!(review.text(&traced).contains("Нога"));
+        assert_eq!(replay.step_review.take().unwrap().text(&traced, start), text);
     }
 
     #[test]

@@ -1205,6 +1205,11 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                         ("Лаборатория · F9", LabAction::Training),
                     ],
                     &[
+                        ("Закрепить камеру", LabAction::Watch(SupportCamera)),
+                        ("‹ Кадр", LabAction::Watch(SupportFrame(false))),
+                        ("Кадр ›", LabAction::Watch(SupportFrame(true))),
+                    ],
+                    &[
                         ("‹ Пред. решение", LabAction::Watch(Decision(false))),
                         ("След. решение ›", LabAction::Watch(Decision(true))),
                     ],
@@ -1223,6 +1228,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                                 action,
                                 Node {
                                     min_height: px(26),
+                                    min_width: if action == LabAction::Watch(SupportCamera) { px(164) } else { Val::Auto },
                                     align_items: AlignItems::Center,
                                     padding: UiRect::axes(px(7), px(2)),
                                     border: UiRect::bottom(px(1)),
@@ -1232,7 +1238,8 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                                 BackgroundColor(theme::BUTTON),
                                 BorderColor::all(theme::FRAME),
                             ));
-                            if let LabAction::Watch(optional @ (Cadence(_) | Supports | Decisions | Follow | Decision(_) | Pair)) = action {
+                            if let LabAction::Watch(optional @ (Cadence(_) | Supports | SupportCamera | SupportFrame(_)
+                                | Decisions | Follow | Decision(_) | Pair)) = action {
                                 button.insert(OptionalWatchAction(optional));
                             }
                             button.with_children(|p| {
@@ -1248,6 +1255,8 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                                     text.insert(Label(56));
                                 } else if action == LabAction::Watch(Metrics) {
                                     text.insert(Label(57));
+                                } else if action == LabAction::Watch(SupportCamera) {
+                                    text.insert(Label(58));
                                 }
                             });
                         }
@@ -1376,6 +1385,7 @@ pub fn selected(lab: &Laboratory, a: LabAction) -> bool {
             return lab.training_open && lab.training_watch.show_metrics;
         }
         LabAction::Watch(training::WatchAction::Supports) => return lab.training_watch.show_supports,
+        LabAction::Watch(training::WatchAction::SupportCamera) => return lab.training_watch.support_camera_locked,
         LabAction::Watch(training::WatchAction::Decisions) => return lab.training_watch.show_decisions,
         _ => {}
     }
@@ -2584,6 +2594,9 @@ pub fn enabled(lab: &Laboratory, a: LabAction) -> bool {
     if a == LabAction::Training { return true; }
     if let LabAction::Watch(training::WatchAction::Decision(forward)) = a {
         return training::decision_target(lab, forward).is_some();
+    }
+    if let LabAction::Watch(training::WatchAction::SupportFrame(forward)) = a {
+        return training::support_frame_target(lab, forward).is_some();
     }
     if let LabAction::Watch(action) = a {
         return lab.training_sample.is_some() && lab.training_watch.allows(action);

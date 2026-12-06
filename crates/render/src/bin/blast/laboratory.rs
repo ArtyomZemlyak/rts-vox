@@ -586,6 +586,9 @@ impl Laboratory {
             next_probe.is_some() || tactical_training
         };
         let review_actor = if keep_camera && replay.comparison_pause { self.training_watch.review_actor } else { None };
+        let support_camera_locked = show_supports && keep_camera && replay.comparison_pause
+            && self.training_watch.support_camera_locked;
+        let support_camera = if support_camera_locked { self.training_watch.support_camera } else { None };
         if sample.is_some() {
             orbit::leave(self);
             first_person::release(self);
@@ -599,6 +602,8 @@ impl Laboratory {
         self.training_sample_done = None;
         self.training_watch = training::WatchControls::default();
         self.training_watch.show_supports = show_supports;
+        self.training_watch.support_camera_locked = support_camera_locked;
+        self.training_watch.support_camera = support_camera;
         self.training_watch.show_metrics = show_metrics;
         self.training_watch.show_decisions = show_decisions;
         self.training_watch.review_actor = review_actor;
@@ -1779,7 +1784,7 @@ pub fn actions(
     let mut replay_restored = false;
     let supersedes_seek = |action| matches!(action,
         LabAction::ReplaySeek(_) | LabAction::ReplayJump(_) | LabAction::ReplayLeave | LabAction::Back
-        | LabAction::Watch(training::WatchAction::Decision(_)));
+        | LabAction::Watch(training::WatchAction::Decision(_) | training::WatchAction::SupportFrame(_)));
     let replay_action = lab_navigation.is_some_and(supersedes_seek)
         || lab.constructor.pending.iter().copied().any(supersedes_seek)
         || inputs.iter().any(|(action, interaction)| {
@@ -1812,10 +1817,7 @@ pub fn actions(
                 scene.acc = 0.0;
                 scene.previous_shell = None;
                 lab.sampled = None;
-                lab.training_watch.step_review = Default::default();
-                if lab.training_sample.is_some() && lab.training_watch.show_supports {
-                    lab.training_watch.step_review.observe(&scene.sim);
-                }
+                lab.training_watch.step_review = lab.replay.step_review.take().unwrap_or_default();
                 lab.notice = format!("Показан тик {}", scene.sim.tick);
                 transition = true;
                 replay_effects = Some(restored_effects);
@@ -1853,9 +1855,15 @@ pub fn actions(
                     if let Some(from) = capture_decision {
                         lab.replay.comparison_pause = false;
                         let forward = from >= 0;
-                        if let Some(tick) = training::decision_target(&lab, forward) {
+                        let (action, tick) = if std::env::var_os("RTS_ML_CAPTURE_WATCH_FRAME").is_some() {
+                            lab.training_watch.command = Some(training::WatchAction::SupportCamera);
+                            (training::WatchAction::SupportFrame(forward), training::support_frame_target(&lab, forward))
+                        } else {
+                            (training::WatchAction::Decision(forward), training::decision_target(&lab, forward))
+                        };
+                        if let Some(tick) = tick {
                             println!("TRAINING_DECISION_JUMP tick={tick}");
-                            lab.constructor.pending.push(LabAction::Watch(training::WatchAction::Decision(forward)));
+                            lab.constructor.pending.push(LabAction::Watch(action));
                         } else {
                             eprintln!("TRAINING_DECISION_ERROR no adjacent decision in this recording");
                             lab.training_capture_ready = true;
@@ -2015,6 +2023,10 @@ pub fn actions(
         let action = match action {
             LabAction::Watch(training::WatchAction::Decision(forward)) => {
                 let Some(tick) = training::decision_target(&lab, forward) else { continue };
+                LabAction::ReplaySeek(tick)
+            }
+            LabAction::Watch(training::WatchAction::SupportFrame(forward)) => {
+                let Some(tick) = training::support_frame_target(&lab, forward) else { continue };
                 LabAction::ReplaySeek(tick)
             }
             LabAction::Watch(command) => {
@@ -2768,6 +2780,7 @@ pub fn actions(
             LabAction::Frame => {
                 if lab.watching_training_replay() {
                     lab.training_watch.show_supports = false;
+                    lab.training_watch.support_camera_locked = false;
                 }
                 if lab.constructor.voxel_editing() && lab.training_sample.is_none() {
                     orbit::frame(&mut lab);
@@ -3314,6 +3327,8 @@ pub fn refresh_attempt_ticks(
         let reinforcement = lab.training_sample.as_ref().is_some_and(|sample| sample.reinforcement);
         let show = if matches!(chip.0, WatchAction::Decision(_)) {
             training::decision_controls(&lab)
+        } else if matches!(chip.0, WatchAction::SupportFrame(_)) {
+            lab.training_watch.has_supports && lab.training_watch.show_supports && !lab.replay.live_unsealed()
         } else if probe && matches!(chip.0, WatchAction::Follow | WatchAction::Cadence(_)) {
             false
         } else {
@@ -3451,7 +3466,7 @@ pub fn refresh(
     }
     let candidate_side = lab.training_sample.as_ref().and_then(|sample| sample.candidate_side);
     for (Label(kind), mut text) in &mut labels {
-        let visible = if matches!(*kind, 46..=52 | 56 | 57) { watching } else { standard_controls };
+        let visible = if matches!(*kind, 46..=52 | 56..=58) { watching } else { standard_controls };
         if !visible {
             continue;
         }
@@ -3556,7 +3571,8 @@ pub fn refresh(
             45 => lab.constructor.experiment.as_ref().map_or_else(String::new, |plan| plan.name.clone()),
             49 if lab.watching_training_replay() && lab.training_watch.show_supports => {
                 let legend = ui::watch_text(&lab, 49);
-                let decision = lab.training_watch.step_review.text(&scene.sim);
+                let start = lab.replay.bounds().map_or(0, |(start, _)| start);
+                let decision = lab.training_watch.step_review.text(&scene.sim, start);
                 if decision.is_empty() { legend } else { format!("{legend}\n{decision}") }
             }
             46..=49 => ui::watch_text(&lab, *kind),
@@ -3579,6 +3595,11 @@ pub fn refresh(
                 "Записи 3D".into()
             } else {
                 "Метрики".into()
+            },
+            58 => if lab.training_watch.support_camera_locked {
+                "Камера закреплена".into()
+            } else {
+                "Закрепить камеру".into()
             },
             13 if locomotion::tracing_needed(&lab) && scene.sim.tick > 0 => {
                 locomotion::hud_banner_text(&lab, &scene.sim)

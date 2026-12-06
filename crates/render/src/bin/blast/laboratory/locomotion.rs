@@ -504,13 +504,14 @@ pub fn tracing_needed(lab: &Laboratory) -> bool {
                 .is_some_and(|p| p.name.starts_with("Проходимость:") || p.name.contains("Движение по рельефу")))
 }
 
-const STEP_REVIEW_TICKS: u32 = 30;
+pub(super) const STEP_REVIEW_TICKS: u32 = 30;
 
 #[derive(Default)]
 pub(super) struct StepReview {
     actor: Option<usize>,
-    event: Option<(u32, AnchorEvent)>,
-    foothold: Option<(u32, FootholdTrace)>,
+    events: [Option<(u32, AnchorEvent)>; 4],
+    foothold_found: Option<(u32, FootholdTrace)>,
+    foothold_missing: Option<(u32, FootholdTrace)>,
 }
 
 pub(super) fn training_walker(sim: &BlastRange) -> Option<usize> {
@@ -535,7 +536,7 @@ pub(super) fn trace_training_walker(
     actor
 }
 
-fn step_reason(reason: AnchorReason) -> Option<(u8, &'static str)> {
+fn step_reason(reason: AnchorReason) -> Option<(usize, &'static str)> {
     use AnchorReason::*;
     Some(match reason {
         LandingBlocked => (4, "Препятствие мешает опустить ногу"),
@@ -556,9 +557,8 @@ fn rejected_goal(reason: AnchorReason) -> bool {
     matches!(reason, AnchorReason::LandingBlocked | AnchorReason::LandingRejected)
 }
 
-fn recent<T: Copy>(sample: Option<(u32, T)>, tick: u32) -> Option<T> {
+fn recent<T: Copy>(sample: Option<(u32, T)>, tick: u32) -> Option<(u32, T)> {
     sample.filter(|(at, _)| *at <= tick && tick - *at <= STEP_REVIEW_TICKS)
-        .map(|(_, data)| data)
 }
 
 fn foothold_review_text(foothold: FootholdTrace) -> &'static str {
@@ -591,37 +591,42 @@ impl StepReview {
     pub(super) fn observe(&mut self, sim: &BlastRange) {
         self.select(training_walker(sim));
         let Some(trace) = self.actor.and_then(|i| sim.units[i].motion.anchor_trace()) else { return };
-        let previous = recent(self.event, sim.tick)
-            .and_then(|event| step_reason(event.reason)).map_or(0, |(rank, _)| rank);
-        if let Some(event) = trace.events().iter()
-            .filter_map(|event| step_reason(event.reason).map(|(rank, _)| (rank, event)))
-            .filter(|(rank, _)| *rank >= previous)
-            .max_by_key(|(rank, _)| *rank).map(|(_, event)| *event)
-        {
-            self.event = Some((sim.tick, event));
+        for event in trace.events() {
+            if let Some((rank, _)) = step_reason(event.reason) {
+                self.events[rank - 1] = Some((sim.tick, *event));
+            }
         }
         let foothold = trace.ml.foothold;
-        if foothold.chosen.is_some() || (foothold.calls > 0
-            && recent(self.foothold, sim.tick).is_none_or(|old| old.chosen.is_none()))
-        {
-            self.foothold = Some((sim.tick, foothold));
+        if foothold.chosen.is_some() {
+            self.foothold_found = Some((sim.tick, foothold));
+        } else if foothold.calls > 0 {
+            self.foothold_missing = Some((sim.tick, foothold));
         }
     }
 
-    pub(super) fn text(&self, sim: &BlastRange) -> String {
+    fn event_at(&self, tick: u32) -> Option<(u32, AnchorEvent)> {
+        self.events.iter().rev().find_map(|&event| recent(event, tick))
+    }
+
+    fn foothold_at(&self, tick: u32) -> Option<(u32, FootholdTrace)> {
+        recent(self.foothold_found, tick).or_else(|| recent(self.foothold_missing, tick))
+    }
+
+    pub(super) fn text(&self, sim: &BlastRange, start: u32) -> String {
         let actor = training_walker(sim);
         let Some(walker) = actor.and_then(|i| sim.units.get(i)) else { return String::new() };
         let mut text = String::new();
         if self.actor == actor {
-            if let Some(event) = recent(self.event, sim.tick) {
+            if let Some((tick, event)) = self.event_at(sim.tick) {
                 if let Some((_, reason)) = step_reason(event.reason) {
                     let marker = if rejected_goal(event.reason) { " (красный крест)" } else { "" };
-                    text = format!("Нога {} · {reason}{marker}", event.leg + 1);
+                    text = format!("Нога {} · {reason}{marker} · Кадр {}", event.leg + 1, tick.saturating_sub(start));
                 }
             }
-            if let Some(foothold) = recent(self.foothold, sim.tick) {
+            if let Some((tick, foothold)) = self.foothold_at(sim.tick) {
                 if !text.is_empty() { text.push_str("   |   "); }
                 text.push_str(foothold_review_text(foothold));
+                text.push_str(&format!(" · Кадр {}", tick.saturating_sub(start)));
                 if foothold.sole_too_wide {
                     text.push_str(" · Ширина лапы вне диапазона оценки моделью");
                 }
@@ -2044,6 +2049,9 @@ pub fn update_camera(mut lab: ResMut<Laboratory>, scene: Res<Scene>, time: Res<T
         }
         let walker = training_walker(&scene.sim).map(|i| &scene.sim.units[i]);
         if let Some(walker) = walker {
+            if watch.support_camera_locked && watch.support_camera.is_some() {
+                return;
+            }
             let target = support_camera_target(walker);
             watch.support_camera = Some(follow_support_camera(
                 watch.support_camera.unwrap_or(target), target, time.delta_secs(),
@@ -2101,7 +2109,7 @@ pub fn draw_gizmos(
         }
         let is_primary = focused == Some(idx);
         let viewed_event = if replay && lab.training_watch.step_review.actor == Some(idx) {
-            recent(lab.training_watch.step_review.event, scene.sim.tick)
+            lab.training_watch.step_review.event_at(scene.sim.tick).map(|(_, event)| event)
         } else {
             None
         };
@@ -2262,7 +2270,7 @@ pub fn draw_gizmos(
                     gizmos.cross(point, 1.2, Color::srgb(1.0, 0.30, 0.23));
                 }
                 let foothold = if replay && lab.training_watch.step_review.actor == Some(idx) {
-                    recent(lab.training_watch.step_review.foothold, scene.sim.tick)
+                    lab.training_watch.step_review.foothold_at(scene.sim.tick).map(|(_, foothold)| foothold)
                 } else if replay {
                     None
                 } else {

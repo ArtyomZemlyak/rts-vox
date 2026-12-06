@@ -289,6 +289,8 @@ pub enum WatchAction {
     Tick(usize),
     Metrics,
     Supports,
+    SupportCamera,
+    SupportFrame(bool),
     Decisions,
     Decision(bool),
     Pair,
@@ -325,6 +327,7 @@ pub(super) struct WatchControls {
     pub review_trace: Option<u64>,
     pub step_review: super::locomotion::StepReview,
     pub support_camera: Option<(Transform, f32)>,
+    pub support_camera_locked: bool,
     pub show_metrics: bool,
     pub live_run: bool,
     pub live_reward: Option<f64>,
@@ -384,6 +387,8 @@ impl WatchControls {
             WatchAction::Tick(slot) => can_navigate && slot < self.ticks.len(),
             WatchAction::Metrics => true,
             WatchAction::Supports => self.has_supports,
+            WatchAction::SupportCamera => self.has_supports && self.show_supports,
+            WatchAction::SupportFrame(_) => can_navigate && self.has_supports && self.show_supports,
             WatchAction::Decisions => self.has_battle,
             WatchAction::Decision(_) => can_navigate,
             WatchAction::Pair => can_navigate && self.has_pair,
@@ -400,6 +405,18 @@ pub(super) fn walking_command(record: &sim_core::blast::battle::commands::Record
         Command::Order { actor: 0, order: Order::Move, destination: Some(_) }
         | Command::Order { actor: 0, order: Order::Pilot { fire: false, .. }, destination: None }
     )
+}
+
+pub(super) fn support_frame_target(lab: &Laboratory, forward: bool) -> Option<u32> {
+    if lab.training_sample.is_none() || lab.replay.live_unsealed() || lab.replay.target.is_some()
+        || lab.training_watch.failed_playback || !lab.training_watch.allows(WatchAction::SupportFrame(forward))
+    {
+        return None;
+    }
+    let (start, end) = lab.replay.bounds()?;
+    let current = lab.replay.position?;
+    let tick = if forward { current.checked_add(1)? } else { current.checked_sub(1)? };
+    (start..=end).contains(&tick).then_some(tick)
 }
 
 pub(super) fn decision_controls(lab: &Laboratory) -> bool {
@@ -4117,6 +4134,12 @@ impl Training {
                 }
                 WatchAction::Supports if status.has_supports => {
                     status.show_supports = !status.show_supports;
+                    if !status.show_supports {
+                        status.support_camera_locked = false;
+                    }
+                }
+                WatchAction::SupportCamera if status.allows(command) => {
+                    status.support_camera_locked = !status.support_camera_locked;
                 }
                 WatchAction::Decisions if status.has_battle => {
                     status.show_decisions = !status.show_decisions;
@@ -5398,6 +5421,7 @@ mod tests {
         };
         let mut lab = Laboratory::new(false);
         lab.training_sample = training.battle_sample(0, false);
+        lab.training_watch.has_supports = true;
         lab.training_watch.show_supports = true;
         lab.replay.tape = Some(Arc::new(Tape {
             snapshot: Vec::new(),
@@ -5408,10 +5432,13 @@ mod tests {
             tactics: None,
         }));
         lab.replay.position = Some(40);
+        assert_eq!(support_frame_target(&lab, false), None);
+        assert_eq!(support_frame_target(&lab, true), Some(41));
         assert!(decision_controls(&lab));
         assert_eq!(decision_target(&lab, false), None);
         assert_eq!(decision_target(&lab, true), Some(41));
         lab.replay.position = Some(41);
+        assert_eq!(support_frame_target(&lab, false), Some(40));
         assert_eq!(decision_target(&lab, true), Some(66));
         lab.replay.position = Some(66);
         assert_eq!(decision_target(&lab, false), Some(41));
@@ -5443,6 +5470,7 @@ mod tests {
         lab.replay.begin_live();
         assert!(!decision_controls(&lab));
         assert_eq!(decision_target(&lab, false), None);
+        assert_eq!(support_frame_target(&lab, false), None);
     }
 
     #[test]
@@ -7331,6 +7359,14 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         lab.training_watch.command = Some(WatchAction::Supports);
         training.advance_battle_watch(&mut lab);
         assert!(lab.training_watch.show_supports);
+        lab.training_watch.command = Some(WatchAction::SupportCamera);
+        training.advance_battle_watch(&mut lab);
+        assert!(lab.training_watch.support_camera_locked);
+        lab.training_watch.command = Some(WatchAction::Supports);
+        training.advance_battle_watch(&mut lab);
+        assert!(!lab.training_watch.support_camera_locked);
+        lab.training_watch.command = Some(WatchAction::Supports);
+        training.advance_battle_watch(&mut lab);
         assert_eq!(lab.training_sample, Some(sample));
 
         lab.training_watch.command = Some(WatchAction::Metrics);
