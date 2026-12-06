@@ -266,6 +266,7 @@ pub(crate) enum RunLabel {
     Progress,
     Metric,
     Live,
+    WalkingLive,
 }
 
 #[derive(Component)]
@@ -865,7 +866,7 @@ pub(super) fn latest_metric(run: &Run) -> String {
     }).unwrap_or_else(|| {
         if run.status.is_none() && run.active_stage == "rl_verify" {
             "Жду первую пару проверочных проходов".into()
-        } else if run.status.is_none() && !run.active_stage.is_empty() {
+        } else if run.status.is_none() && !run.active_stage.is_empty() && run.active_stage != "rl_walk" {
             format!("{} · Жду первый замер", stage_name(&run.active_stage))
         } else {
             String::new()
@@ -882,6 +883,9 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
     }
     if run.status.is_some() || run.active_stage.is_empty() {
         return None;
+    }
+    if let Some((ordinal, _)) = run.active_walking_attempt() {
+        return Some(format!("В эфире · попытка {ordinal}"));
     }
     if let Some((_, generation)) = run.active_generation() {
         if let Some(last) = generation.matches.iter().rev()
@@ -909,7 +913,7 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
         "arena" | "verify" if walking => "Балл появится после оценки трассы.",
         "arena" | "league" | "seeded_verify" | "rl_battle" => "Балл появится после первого боя.",
         "qat" | "target_pairs" | "maneuver_trials" => "Ошибка обучения появится после первой эпохи.",
-        "rl_walk" => "Награда появится после первой попытки.",
+        "rl_walk" => "График обновится после первого прохода.",
         _ => "Метрики появятся после первого замера.",
     }.to_owned())
 }
@@ -977,6 +981,11 @@ fn status(t: &Training) -> (&str, Color) {
         None if t.child_exits.contains_key(&t.selected.path) => ("Тренер завершился", theme::AMBER),
         None if (local || t.watch_node.is_some()) && t.selected.activity != Activity::Stale => {
             ("Обучается", theme::CYAN)
+        }
+        None if t.selected.activity == Activity::Recent && t.manifest_for(&t.selected)
+            .is_some_and(|manifest| manifest.parameters.rl_live_commands == Some(true)) =>
+        {
+            ("Идёт прогон", theme::CYAN)
         }
         None => match t.selected.activity {
             Activity::Recent => ("Недавнее обновление", theme::CYAN),
@@ -3530,6 +3539,16 @@ fn selected_metric(t: &Training, names: &[&String]) -> usize {
         .unwrap_or(0)
 }
 
+pub(super) fn walking_live_metric(run: &Run) -> Option<String> {
+    let (_, attempt) = run.active_walking_attempt()?;
+    let progress = attempt.walking_progress?;
+    let mut line = format!("Тик {} · До цели {:.0} вокс.", progress.elapsed, progress.remaining);
+    if let Some(reward) = attempt.reward.filter(|reward| reward.is_finite()) {
+        line.push_str(&format!(" · Награда {reward:+.3}"));
+    }
+    Some(line)
+}
+
 fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     let stages = &t.selected.stages;
     let focus = plot_stage(t);
@@ -3555,6 +3574,9 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     if !short {
         text(p, t, &stage.label, 14., theme::TEXT);
     }
+    if stage.id == "rl_walk" {
+        run_label(p, t, RunLabel::WalkingLive, theme::CYAN);
+    }
     let names = metric_names(stage);
     if names.is_empty() {
         text(
@@ -3567,7 +3589,7 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             } else if stage.id == "rl_verify" {
                 "График появится после первых попыток модели и правил на одной трассе."
             } else if stage.id == "rl_walk" {
-                "Награда появится после первой учебной попытки."
+                "График обновится после первого прохода."
             } else if stage.id == "rl_battle" {
                 "График обновится после раунда. Результат каждого боя появится сразу."
             } else {

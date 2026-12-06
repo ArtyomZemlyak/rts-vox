@@ -297,6 +297,8 @@ pub(super) enum Event {
         commands: Option<Vec<u8>>,
         reward: Option<f64>,
         walking_decisions: Option<Vec<WalkingDecision>>,
+        walking_goal: Option<[i32; 2]>,
+        walking_progress: Option<WalkingProgress>,
         opening_choice: Option<OpeningChoice>,
         #[serde(default)]
         stage: String,
@@ -361,6 +363,7 @@ pub(super) struct AttemptMetadata {
     pub variant: Option<[usize; 2]>,
     pub arena: Option<String>,
     pub walking_decisions: Option<Vec<WalkingDecision>>,
+    pub walking_goal: Option<[i32; 2]>,
     pub opening_choice: Option<OpeningChoice>,
 }
 
@@ -498,6 +501,8 @@ pub(super) struct LiveAttempt {
     pub commands: Option<Vec<u8>>,
     pub reward: Option<f64>,
     pub walking_decisions: Vec<WalkingDecision>,
+    pub walking_goal: Option<[i32; 2]>,
+    pub walking_progress: Option<WalkingProgress>,
     pub opening_choice: Option<OpeningChoice>,
     pub stage: String,
     pub step: u32,
@@ -506,7 +511,21 @@ pub(super) struct LiveAttempt {
     pub variant: Option<[usize; 2]>,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+pub(super) struct WalkingProgress {
+    pub elapsed: u32,
+    pub remaining: f64,
+}
+
 impl Run {
+    pub fn active_walking_attempt(&self) -> Option<(usize, &LiveAttempt)> {
+        if self.active_stage != "rl_walk" || self.status.is_some() || self.activity == Activity::Stale {
+            return None;
+        }
+        let (&ordinal, attempt) = self.live_attempts.last_key_value()?;
+        (attempt.stage == "rl_walk" && attempt.end_hash.is_none()).then_some((ordinal, attempt))
+    }
+
     pub fn active_generation(&self) -> Option<(u32, &Generation)> {
         let stage = &self.active_stage;
         self.generations
@@ -709,7 +728,10 @@ impl Run {
                 step,
                 opponents,
             } => self.leagues.push((stage, step, opponents)),
-            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, commands, reward, walking_decisions, opening_choice, stage, step, split, side, variant } => {
+            Event::LiveAttempt {
+                ordinal, tape, label, tick, end_hash, commands, reward, walking_decisions,
+                walking_goal, walking_progress, opening_choice, stage, step, split, side, variant,
+            } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
                 if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
@@ -731,10 +753,17 @@ impl Run {
                     let walking_decisions = walking_decisions.filter(|decisions| {
                         stage == "rl_walk" && valid_walking_decisions(decisions) && decisions.starts_with(previous)
                     }).unwrap_or_else(|| previous.to_vec());
+                    let walking_goal = self.live_attempts.get(&ordinal).and_then(|update| update.walking_goal)
+                        .or_else(|| walking_goal.filter(|_| stage == "rl_walk"));
+                    let walking_progress = walking_progress.filter(|progress| {
+                        stage == "rl_walk" && progress.elapsed <= tick
+                            && progress.remaining.is_finite() && progress.remaining >= 0.0
+                    });
                     let opening_choice = self.live_attempts.get(&ordinal).and_then(|update| update.opening_choice.clone())
                         .or_else(|| opening_choice.filter(|choice| stage == "rl_battle" && valid_opening_choice(choice)));
                     self.live_attempts.insert(ordinal, LiveAttempt {
-                        path, label, tick, end_hash, commands, reward, walking_decisions, opening_choice, stage, step, split, side, variant,
+                        path, label, tick, end_hash, commands, reward, walking_decisions,
+                        walking_goal, walking_progress, opening_choice, stage, step, split, side, variant,
                     });
                     if self.live_attempts.len() > 64 {
                         self.live_attempts.pop_first();

@@ -1944,8 +1944,8 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         } else {
             format!("{} · {detail}", sample.context)
         };
-        if sample.reinforcement {
-            if let Some(action) = walking_recovery_action(&lab.replay) {
+        if sample.walking && sample.reinforcement {
+            if let Some(action) = walking_recovery_action(&lab.replay, sample.walking_goal) {
                 detail.push_str(" · ");
                 detail.push_str(&action);
             }
@@ -1982,9 +1982,9 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         48 if sample.live() && lab.replay.live_unsealed() => {
             lab.replay.bounds().map_or_else(String::new, |(start, available)| {
                 let current = lab.replay.position.unwrap_or(start).saturating_sub(start);
-                let mut text = format!("Тик {current} · рассчитано до {}", available.saturating_sub(start));
+                let mut text = format!("Кадр {current} · тренер на тике {}", available.saturating_sub(start));
                 if let Some(reward) = state.live_reward {
-                    text.push_str(&format!(" · награда {reward:+.3}"));
+                    text.push_str(&format!(" · текущая награда {reward:+.3}"));
                 }
                 text
             })
@@ -2003,7 +2003,7 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
     }
 }
 
-fn walking_recovery_action(replay: &super::replay::Replay) -> Option<String> {
+fn walking_recovery_action(replay: &super::replay::Replay, goal: Option<[i32; 2]>) -> Option<String> {
     use sim_core::blast::battle::{commands::Command, Order};
     let tape = replay.tape.as_ref()?;
     let tick = replay.position?;
@@ -2013,15 +2013,12 @@ fn walking_recovery_action(replay: &super::replay::Replay) -> Option<String> {
     };
     match order {
         Order::Move => {
-            let goal = match tape.records.first()?.command {
-                Command::Order { destination, .. } => destination,
-                _ => None,
-            };
-            if destination == goal {
+            let [x, z] = destination?;
+            if goal == Some([x, z]) {
                 return Some("Команда · Идти к цели".into());
             }
-            let [x, z] = destination?;
-            Some(format!("Команда · Обход через [{x}, {z}]"))
+            let action = if goal.is_some() { "Обход через" } else { "Идти к точке" };
+            Some(format!("Команда · {action} [{x}, {z}]"))
         }
         Order::Pilot { throttle, turn, .. } => {
             let instruction = match (throttle, turn) {

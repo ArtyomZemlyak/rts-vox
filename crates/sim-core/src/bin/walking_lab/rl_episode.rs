@@ -208,9 +208,10 @@ impl Episode {
         let arrived = walker.status.alive && evaluate_unit_arrival(motion, self.goal).arrived();
         write!(
             out,
-            "{{\"observation\":[{error},{:.6},{:.6},{},{},{},{}],\"reward\":{reward:.8},\"terminated\":{},\"truncated\":{},\"arrived\":{arrived},\"ticks\":{}",
+            "{{\"observation\":[{error},{:.6},{:.6},{},{},{},{}],\"reward\":{reward:.8},\"terminated\":{},\"truncated\":{},\"arrived\":{arrived},\"ticks\":{},\"goal\":[{},{}]",
             self.last_progress, self.distance, look[0], look[1], look[2],
             self.previous_action.unwrap_or(0), self.terminated, self.truncated, self.sim.tick - self.started,
+            self.goal[0], self.goal[1],
         )?;
         if self.streaming {
             let tape = self.tape.as_ref().expect("streamed episodes are recorded");

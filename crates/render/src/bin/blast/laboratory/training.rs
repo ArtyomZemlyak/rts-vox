@@ -192,6 +192,7 @@ pub(super) struct BattleSample {
     live: Option<usize>,
     pub walking: bool,
     pub reinforcement: bool,
+    pub walking_goal: Option<[i32; 2]>,
     pub candidate_side: Option<usize>,
     pub rules_control: bool,
     opening_choice: Option<data::OpeningChoice>,
@@ -645,6 +646,7 @@ impl Training {
             live: None,
             walking: walking_attempt || self.trainer_for(&self.selected) == Some("walking"),
             reinforcement: opening_check || (artifact.2 == "seeded_verify" && self.contact_check()) || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
+            walking_goal: metadata.and_then(|m| m.walking_goal),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
             rules_control: opening_check && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
             opening_choice: metadata.and_then(|m| m.opening_choice.clone()),
@@ -670,6 +672,7 @@ impl Training {
             live: Some(ordinal),
             walking: self.trainer_for(&self.selected) == Some("walking"),
             reinforcement: matches!(progress.stage.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
+            walking_goal: progress.walking_goal,
             candidate_side: progress.side.as_deref().and_then(battle_side).or_else(|| {
                 let (side, _) = progress.label.split_once(" · ")?;
                 battle_side(side)
@@ -729,6 +732,7 @@ impl Training {
             live: None,
             walking: false,
             reinforcement: false,
+            walking_goal: None,
             candidate_side: artifact.side.as_deref().and_then(battle_side),
             rules_control: false,
             opening_choice: None,
@@ -3050,8 +3054,13 @@ fn apply(run: &mut Run, delta: Delta, with_log: bool) -> bool {
     if run.path != delta.path || run.cursor != delta.start {
         return false;
     }
+    // The watch and its live text read these updates in place. A graph only changes
+    // when the trainer appends a completed measurement.
+    let walking_live_only = !delta.events.is_empty() && delta.events.iter().all(|event| {
+        matches!(event, data::Event::LiveAttempt { stage, .. } if stage == "rl_walk")
+    });
     let changed = delta.restarted
-        || run.cursor != delta.cursor
+        || run.cursor != delta.cursor && !walking_live_only
         || run.caught_up != delta.caught_up
         || run.activity != delta.activity
         || delta
@@ -4311,7 +4320,7 @@ pub fn sync_run_progress(
     mut refreshed: Local<Option<ProgressRefresh>>,
 ) {
     let (Some(training), Some(entity)) = (training, labels.iter().find_map(|(entity, label, _, _)| {
-        matches!(label, view::RunLabel::Progress).then_some(entity)
+        matches!(label, view::RunLabel::Progress | view::RunLabel::WalkingLive).then_some(entity)
     })) else {
         *refreshed = None;
         return;
@@ -4389,11 +4398,13 @@ pub fn sync_run_progress(
         None
     };
     let metric = view::card_metric(&training);
+    let walking_live = view::walking_live_metric(&training.selected);
     for (_, kind, mut text, mut node) in &mut labels {
         let value = match kind {
             view::RunLabel::Progress => progress.as_deref(),
             view::RunLabel::Metric => metric.as_deref(),
             view::RunLabel::Live => live,
+            view::RunLabel::WalkingLive => walking_live.as_deref(),
         };
         let display = if value.is_some() { Display::Flex } else { Display::None };
         if node.display != display {
@@ -5078,6 +5089,7 @@ mod tests {
             live: None,
             walking: false,
             reinforcement: false,
+            walking_goal: None,
             candidate_side: None,
             rules_control: false,
             opening_choice: None,
@@ -5166,8 +5178,8 @@ mod tests {
         let initial_plot = app.world().get::<Children>(plot).unwrap()[0];
         app.world_mut().get_mut::<ScrollPosition>(plot).unwrap().y = 23.;
         fs::write(run.join("events.jsonl"), concat!(
-            "{\"type\":\"stage\",\"stage\":\"league\",\"label\":\"Лига\",\"total\":12}\n",
-            "{\"type\":\"metric\",\"stage\":\"league\",\"step\":3,\"values\":{\"win_rate\":0.6}}\n",
+            "{\"type\":\"stage\",\"stage\":\"rl_walk\",\"label\":\"Ходьба\",\"total\":12}\n",
+            "{\"type\":\"metric\",\"stage\":\"rl_walk\",\"step\":3,\"values\":{\"reward\":0.6}}\n",
         )).unwrap();
         let mut selected = data::read_delta(run.clone(), default(), false, false);
         selected.activity = data::Activity::Recent;
@@ -5195,7 +5207,26 @@ mod tests {
         let world = app.world_mut();
         let progress = world.query::<(&view::RunLabel, &Text)>().iter(world)
             .find_map(|(label, text)| matches!(label, view::RunLabel::Progress).then_some(text)).unwrap();
-        assert!(progress.0.starts_with("Эволюционный отбор в боях · 3/12"));
+        assert!(progress.0.starts_with("Обучение с подкреплением · 3/12"));
+
+        use std::io::Write;
+        let plot_content = app.world().get::<Children>(plot).unwrap()[0];
+        let cursor = app.world().resource::<Training>().selected.cursor;
+        writeln!(fs::OpenOptions::new().append(true).open(run.join("events.jsonl")).unwrap(),
+                 "{}", r#"{"type":"live_attempt","stage":"rl_walk","ordinal":6,"tick":20,"label":"Овраг","reward":0.06,"walking_progress":{"elapsed":12,"remaining":412}}"#).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Scan {
+            history: None, campaigns: None, campaign_details: None, watch_node: None,
+            selected: Some(data::read_delta(run.clone(), cursor, false, false)), pinned: None,
+        }).unwrap();
+        *app.world_mut().resource_mut::<Training>().scan.get_mut().unwrap() = Some(receiver);
+        app.update();
+        assert_eq!(app.world().get::<Children>(plot).unwrap()[0], plot_content);
+        assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 23.);
+        let world = app.world_mut();
+        let live = world.query::<(&view::RunLabel, &Text)>().iter(world)
+            .find_map(|(label, text)| matches!(label, view::RunLabel::WalkingLive).then_some(text)).unwrap();
+        assert_eq!(live.0, "Тик 12 · До цели 412 вокс. · Награда +0.060");
 
         let (reports, settings) = {
             let world = app.world_mut();
@@ -5238,7 +5269,6 @@ mod tests {
         }
         assert_eq!(app.world().get::<Children>(detail).unwrap()[0], drawer);
         assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 23.);
-        use std::io::Write;
         writeln!(fs::OpenOptions::new().append(true).open(run.join("events.jsonl")).unwrap(),
                  r#"{{"type":"stage","stage":"seeded_verify","label":"Новые арены","total":4}}"#).unwrap();
         let cursor = app.world().resource::<Training>().selected.cursor;
@@ -5765,6 +5795,7 @@ mod tests {
                     live: None,
                     walking: false,
                     reinforcement: false,
+                    walking_goal: None,
                     candidate_side: None,
                     rules_control: false,
                     opening_choice: None,
@@ -6605,22 +6636,32 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         training.selected.activity = data::Activity::Recent;
         for line in [
             r#"{"type":"stage","stage":"rl_walk","label":"Обучение","total":12}"#,
-            r#"{"type":"live_attempt","ordinal":1,"tape":"attempts/attempt-00000001.live.rtsr","label":"Овраг","tick":8,"stage":"rl_walk","step":1,"commands":[]}"#,
-            r#"{"type":"live_attempt","ordinal":1,"tape":"attempts/attempt-00000001.live.rtsr","label":"Овраг","tick":20,"stage":"rl_walk","step":1,"commands":[12]}"#,
+            r#"{"type":"live_attempt","ordinal":1,"tape":"attempts/attempt-00000001.live.rtsr","label":"Овраг","tick":8,"stage":"rl_walk","step":1,"commands":[],"walking_goal":[544,336],"walking_progress":{"elapsed":0,"remaining":400}}"#,
+            r#"{"type":"live_attempt","ordinal":1,"tape":"attempts/attempt-00000001.live.rtsr","label":"Овраг","tick":20,"stage":"rl_walk","step":1,"commands":[12],"reward":0.04,"walking_progress":{"elapsed":12,"remaining":391.5}}"#,
             r#"{"type":"live_attempt","ordinal":1,"tape":"attempts/attempt-00000001.live.rtsr","label":"Овраг","tick":30,"stage":"rl_walk","step":1,"commands":[13]}"#,
         ] {
             training.selected.add(serde_json::from_str(line).unwrap());
         }
         assert_eq!(training.selected.live_attempts[&1].tick, 20);
-        assert_eq!(training.live_entry().unwrap().live, Some(1));
+        let live = training.live_entry().unwrap();
+        assert_eq!(live.live, Some(1));
+        assert_eq!(live.walking_goal, Some([544, 336]));
+        assert_eq!(view::card_metric(&training).as_deref(), Some("В эфире · попытка 1"));
+        assert_eq!(view::walking_live_metric(&training.selected).as_deref(),
+            Some("Тик 12 · До цели 392 вокс. · Награда +0.040"));
+        training.selected.activity = data::Activity::Stale;
+        assert!(view::walking_live_metric(&training.selected).is_none());
+        training.selected.activity = data::Activity::Recent;
         for line in [
             r#"{"type":"live_attempt","ordinal":1,"tape":"attempts/attempt-00000001.live.rtsr","label":"Овраг","tick":32,"stage":"rl_walk","step":1,"commands":[12,15],"end_hash":42}"#,
-            r#"{"type":"attempt","tape":"attempts/attempt-00000001.rtsr","label":"Овраг","stage":"rl_walk","generation":1,"kind":"walking-attempt","ordinal":1,"score":1.0,"sha256":"old"}"#,
+            r#"{"type":"attempt","tape":"attempts/attempt-00000001.rtsr","label":"Овраг","stage":"rl_walk","generation":1,"kind":"walking-attempt","ordinal":1,"score":1.0,"sha256":"old","walking_goal":[544,336]}"#,
         ] {
             training.selected.add(serde_json::from_str(line).unwrap());
         }
         let waiting = training.live_entry().unwrap();
         assert!(waiting.follow && waiting.reinforcement && !waiting.live());
+        assert_eq!(waiting.walking_goal, live.walking_goal);
+        assert!(view::walking_live_metric(&training.selected).is_none());
         assert_eq!(attempt_ordinal(&waiting.path), Some(1));
         let mut lab = Laboratory::new(false);
         lab.training_open = true;

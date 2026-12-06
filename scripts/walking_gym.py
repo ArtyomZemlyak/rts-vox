@@ -7,6 +7,7 @@ import operator
 import platform
 import re
 import secrets
+import threading
 from pathlib import Path
 
 import gymnasium as gym
@@ -52,6 +53,7 @@ class WalkingEnv(gym.Env):
         self._active = False
         self._record = None
         self._case = None
+        self._heartbeat = None
         self._worker_path = Path(worker).resolve(strict=True)
         self._worker = Worker(self._worker_path, self.threads)
         try:
@@ -98,7 +100,7 @@ class WalkingEnv(gym.Env):
             live_path = path.with_suffix(".live.rtsr")
             initial = self._worker.call(f"SNAPSHOT {live_path}")
             self._record = path
-            self._publish_live(initial)
+            self._publish_live({**reply, **initial})
         return self._observation(reply), self._info(reply)
 
     def step(self, action):
@@ -153,6 +155,21 @@ class WalkingEnv(gym.Env):
         staging.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         staging.replace(path)
         lab.stage(STAGE, "Обучение внешним агентом", directory=self.run_dir)
+        heartbeat = self.run_dir / "runner.heartbeat"
+        heartbeat.touch()
+        stop = threading.Event()
+        process = self._worker.proc
+
+        def keep_alive():
+            while not stop.wait(3) and process.poll() is None:
+                try:
+                    heartbeat.touch()
+                except OSError:
+                    return
+
+        monitor = threading.Thread(target=keep_alive, name="walking-heartbeat", daemon=True)
+        monitor.start()
+        self._heartbeat = stop, monitor
 
     def _publish_live(self, reply):
         if self._record is None:
@@ -161,7 +178,8 @@ class WalkingEnv(gym.Env):
         end = {"end_hash": reply["end_hash"]} if "end_hash" in reply else {}
         lab.emit("live_attempt", directory=self.run_dir, ordinal=self._number, stage=STAGE,
                  step=self._number, label=label(self._case), tape=live.relative_to(self.run_dir).as_posix(),
-                 tick=reply["tick"], commands=reply["commands"], reward=round(self._reward, 6), **end)
+                 tick=reply["tick"], commands=reply["commands"], reward=round(self._reward, 6),
+                 **lab.walking_update(reply), **end)
 
     def _archive(self, reply, *, interrupted=False):
         path = self._record
@@ -172,7 +190,8 @@ class WalkingEnv(gym.Env):
         outcome = None if interrupted else int(reply["arrived"])
         summary = "Прервано" if interrupted else "Финиш" if outcome else "Без финиша"
         lab.attempt(path, f"{label(self._case)} · {summary}", STAGE, self._number, "walking-attempt",
-                    directory=self.run_dir, ordinal=self._number, score=self._reward, outcome=outcome)
+                    directory=self.run_dir, ordinal=self._number, score=self._reward, outcome=outcome,
+                    walking_goal=reply.get("goal"))
         self._record = None
         return path
 
@@ -194,6 +213,11 @@ class WalkingEnv(gym.Env):
             if self.run_dir is not None and self._number:
                 lab.terminal("complete", "Внешний тренер закрыл среду", directory=self.run_dir)
         finally:
+            if self._heartbeat is not None:
+                stop, monitor = self._heartbeat
+                stop.set()
+                monitor.join()
+                self._heartbeat = None
             worker, self._worker = self._worker, None
             self._active = False
             worker.__exit__(None, None, None)

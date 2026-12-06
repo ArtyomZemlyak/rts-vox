@@ -140,7 +140,8 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
         live = dict(ordinal=live_step, stage="rl_walk", step=live_step, label=label(case),
                     tape=live_path.relative_to(lab.run_directory()).as_posix())
         initial = worker.call(f"SNAPSHOT {live_path}")
-        lab.emit("live_attempt", **live, **initial, reward=0.0, walking_decisions=decisions)
+        lab.emit("live_attempt", **live, **initial, **lab.walking_update(reply), reward=0.0,
+                 walking_decisions=decisions)
     while not (reply["terminated"] or reply["truncated"]):
         if decisions is not None and learner is not None:
             learner.last_reason = None
@@ -156,14 +157,15 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
         overrides += int(action != 0)
         if live is not None and "end_hash" not in reply:
             lab.emit("live_attempt", **live, tick=reply["tick"], commands=reply["commands"],
-                     reward=round(total, 6), walking_decisions=decisions)
+                     **lab.walking_update(reply), reward=round(total, 6), walking_decisions=decisions)
     if path is not None:
         worker.call(f"SAVE {path}")
     if live is not None:
         lab.emit("live_attempt", **live, tick=reply["tick"], commands=reply["commands"],
-                 end_hash=reply["end_hash"], reward=round(total, 6), walking_decisions=decisions)
+                 end_hash=reply["end_hash"], **lab.walking_update(reply), reward=round(total, 6),
+                 walking_decisions=decisions)
     return {"reward": round(total, 6), "arrived": reply["arrived"],
-            "ticks": reply["ticks"], "overrides": overrides}
+            "ticks": reply["ticks"], "overrides": overrides, "goal": reply.get("goal")}
 
 
 def load_learner(args, protocol, rng):
@@ -291,7 +293,8 @@ def main():
                     totals[role].append({"case": case, **result})
                     lab.attempt(record, f"{title} · {label(case)}", "rl_verify", 0, "walking-check",
                                 candidate=role, course=index, split="HOLDOUT", score=result["reward"],
-                                outcome=int(result["arrived"]), walking_decisions=decisions)
+                                outcome=int(result["arrived"]), walking_decisions=decisions,
+                                walking_goal=result["goal"])
                 lab.metrics("rl_verify", index + 1,
                             finish_rate=100 * sum(row["arrived"] for row in totals["candidate"]) / (index + 1),
                             baseline_finish_rate=100 * sum(row["arrived"] for row in totals["rules"]) / (index + 1))
@@ -390,7 +393,7 @@ def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_
             outcome = "Финиш" if result["arrived"] else "Без финиша"
             lab.attempt(record, f"{label(case)} · {outcome}", "rl_walk", index, "walking-attempt",
                         ordinal=index, score=result["reward"], outcome=int(result["arrived"]),
-                        walking_decisions=decisions)
+                        walking_decisions=decisions, walking_goal=result["goal"])
 
 
 if __name__ == "__main__":

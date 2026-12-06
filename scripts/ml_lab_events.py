@@ -77,6 +77,13 @@ def weights_id(weights):
     return "sha256:" + hashlib.sha256(weights.encode("ascii")).hexdigest()
 
 
+def walking_update(reply):
+    return {
+        "walking_goal": reply.get("goal"),
+        "walking_progress": {"elapsed": reply["ticks"], "remaining": reply["observation"][2]},
+    }
+
+
 def course_progress(step, genome, courses, *, is_final=False):
     if courses and run_directory() is not None:
         emit("course_progress", step=step, is_final=is_final,
@@ -85,7 +92,8 @@ def course_progress(step, genome, courses, *, is_final=False):
 
 def attempt(path, label, stage, generation, kind, *, ordinal=None, candidate=None,
             score=None, outcome=None, leader=False, weights=None, split=None, course=None, side=None,
-            variant=None, arena=None, walking_decisions=None, opening_choice=None, directory=None):
+            variant=None, arena=None, walking_decisions=None, walking_goal=None, opening_choice=None,
+            directory=None):
     directory = run_directory() if directory is None else directory
     if directory is None:
         return
@@ -100,6 +108,8 @@ def attempt(path, label, stage, generation, kind, *, ordinal=None, candidate=Non
         weights = weights_id(weights)
     time_now = round(time.time(), 3)
     metadata = {} if walking_decisions is None else {"walking_decisions": walking_decisions}
+    if walking_goal is not None:
+        metadata["walking_goal"] = walking_goal
     if opening_choice is not None:
         metadata["opening_choice"] = opening_choice
     append(directory, (
