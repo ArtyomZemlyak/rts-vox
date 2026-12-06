@@ -138,7 +138,16 @@ class BattleOpeningEnv(ParallelEnv):
             if self.run_dir is not None and self._heartbeat is None and not 0 <= self._seed < 2**64:
                 raise ValueError("F9 run seed must be an unsigned 64-bit integer")
             self._rng, _ = seeding.np_random(self._seed)
-        requested = (options or {}).get("case")
+        options = options or {}
+        requested = options.get("case")
+        side = options.get("candidate_side")
+        if side is not None and side not in SIDES:
+            raise ValueError("candidate_side must be blue or red")
+        round_number = options.get("round")
+        if round_number is not None:
+            round_number = operator.index(round_number)
+            if not 1 <= round_number <= np.iinfo(np.uint32).max:
+                raise ValueError("The training round must be a positive uint32")
         if requested is not None:
             self.case = self._case(requested)
         elif self._cases is not None:
@@ -148,6 +157,9 @@ class BattleOpeningEnv(ParallelEnv):
                          self._rng.choice(("close", "approach")), int(self._rng.integers(8)))
 
         self._abort_episode()
+        self._candidate_side = side
+        self._round = round_number
+        self._opponent = options.get("opponent")
         request = "RESET " + " ".join(map(str, self.case))
         if self.mixed_armies and self.case[1] != "tanks10":
             request += " mixed"
@@ -190,7 +202,7 @@ class BattleOpeningEnv(ParallelEnv):
                 observations, infos = self._observe(self._worker.call("OBSERVE"))
                 return (observations, dict.fromkeys(SIDES, 0), dict.fromkeys(SIDES, False),
                         dict.fromkeys(SIDES, False), infos)
-            self._report_result(result, tape, label, red)
+            self._report_result(result, tape, label, blue if self._candidate_side == "red" else red)
             self._episode = None
         except BaseException as error:
             self._failure = (("cancelled", "Внешний тренер остановлен") if isinstance(error, KeyboardInterrupt)
@@ -228,7 +240,9 @@ class BattleOpeningEnv(ParallelEnv):
             label = f"{ARENA_TITLES[family]} {blue_units}×{red_units} · {start}"
             if self.mixed_armies and family != "tanks10":
                 label += " · Смешанный состав"
-        if self.run_dir is not None:
+        if self._candidate_side is not None:
+            label += " · Модель за синих" if self._candidate_side == "blue" else " · Модель за красных"
+        if self.run_dir is not None and self._round is None:
             lab.emit("match_plan", directory=self.run_dir, stage=STAGE, step=self._number, count=1)
         reply = self._worker.call(f"START {blue} {red}" + (f" {tape}" if tape is not None else ""))
         self._episode = tape, label
@@ -244,19 +258,25 @@ class BattleOpeningEnv(ParallelEnv):
             if reply["done"] or reply.get("ready"):
                 return reply
 
-    def _report_result(self, reply, tape, label, red):
+    def _report_result(self, reply, tape, label, opposing_tactic):
         ordinal = self._number
+        step = self._round or ordinal
+        side = "Enemy" if self._candidate_side == "red" else "Allied"
+        sign = -1 if side == "Enemy" else 1
+        score, outcome = sign * reply["score"], sign * reply["win"]
         if self.run_dir is not None:
-            lab.emit("match", directory=self.run_dir, stage=STAGE, step=ordinal, id=f"battle-{ordinal:08}",
-                     arena=self._arena["arena"], side="Allied",
-                     opponent=self.tactic_names[red] if self.decision_ticks is None else "Внешний агент",
-                     outcome=reply["win"], score=reply["score"])
-            lab.metrics(STAGE, ordinal, directory=self.run_dir, battle_score=reply["score"],
-                        battle_reward=reply["win"], win_rate=(reply["win"] + 1) / 2)
+            opponent = self._opponent or (
+                self.tactic_names[opposing_tactic] if self.decision_ticks is None else "Внешний агент"
+            )
+            lab.emit("match", directory=self.run_dir, stage=STAGE, step=step, id=f"battle-{ordinal:08}",
+                     arena=self._arena["arena"], side=side, opponent=opponent, outcome=outcome, score=score)
+            if self._round is None:
+                lab.metrics(STAGE, step, directory=self.run_dir, battle_score=score,
+                            battle_reward=outcome, win_rate=(outcome + 1) / 2)
         if tape is not None:
-            lab.attempt(tape, label, STAGE, ordinal, "battle-attempt", ordinal=ordinal,
+            lab.attempt(tape, label, STAGE, step, "battle-attempt", ordinal=ordinal,
                         directory=self.run_dir, arena=self._arena["arena"],
-                        score=reply["score"], outcome=reply["win"])
+                        score=score, outcome=outcome, side=side if self._candidate_side else None)
 
     def _abort_episode(self):
         if self._episode is not None:
@@ -272,9 +292,10 @@ class BattleOpeningEnv(ParallelEnv):
         progress = reply.get("battle_progress")
         if reply.get("done"):
             progress = {name: reply[name] for name in ("alive", "armed", "damage")}
-        lab.emit("live_battle", directory=self.run_dir, stage=STAGE, step=self._number, ordinal=self._number,
+        side = {"blue": "Allied", "red": "Enemy"}.get(self._candidate_side)
+        lab.emit("live_battle", directory=self.run_dir, stage=STAGE, step=self._round or self._number, ordinal=self._number,
                  tape=live, label=label, tick=reply["tick"], end_hash=reply.get("end_hash"),
-                 battle_progress=progress, **tactics)
+                 battle_progress=progress, side=side, **tactics)
 
     def _start_run(self):
         manifest = {
@@ -300,13 +321,13 @@ class BattleOpeningEnv(ParallelEnv):
         lab.stage(STAGE, label, directory=self.run_dir)
         self._heartbeat = lab.WorkerHeartbeat(self.run_dir, self._worker.proc)
 
-    def close(self):
+    def close(self, *, status=None, message=None):
         if self._worker is None:
             return
         try:
             if self._heartbeat is not None:
                 self._heartbeat.close()
-                status, message = self._failure or ("complete", "Внешний тренер закрыл среду")
+                status, message = self._failure or (status or "complete", message or "Внешний тренер закрыл среду")
                 if self._failure is None:
                     try:
                         self._abort_episode()

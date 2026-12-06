@@ -197,6 +197,7 @@ pub(super) struct RunParameters {
     pub watch_every: Option<i64>,
     pub engine_courses: Option<bool>,
     pub rl_live_commands: Option<bool>,
+    pub algorithm: Option<String>,
     #[serde(default)]
     pub tactics: Vec<TacticTitle>,
 }

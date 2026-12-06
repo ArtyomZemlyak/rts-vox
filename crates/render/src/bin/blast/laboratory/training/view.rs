@@ -3726,7 +3726,9 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             } else if stage.id == "rl_walk" {
                 "График обновится после первого прохода."
             } else if stage.id == "rl_battle" {
-                if t.manifest_for(&t.selected).is_some_and(|run| !run.parameters.tactics.is_empty()) {
+                if t.manifest_for(&t.selected).is_some_and(|run| {
+                    !run.parameters.tactics.is_empty() && run.parameters.algorithm.as_deref() != Some("PPO")
+                }) {
                     "График результатов пополняется после каждого боя."
                 } else {
                     "График результатов пополняется после каждого раунда."
