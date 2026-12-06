@@ -563,8 +563,10 @@ impl Laboratory {
         }
         let same_run = self.training_sample.as_ref().zip(sample.as_ref())
             .is_some_and(|(current, next)| current.same_run(next));
+        let current_probe = self.training_sample.as_ref().and_then(|sample| sample.probe.as_ref());
+        let next_probe = sample.as_ref().and_then(|sample| sample.probe.as_ref());
         let walking_check = sample.as_ref().is_some_and(|sample| sample.walking && sample.verification);
-        let keep_camera = same_run && (!walking_check || replay.comparison_pause);
+        let keep_camera = same_run && current_probe == next_probe && (!walking_check || replay.comparison_pause);
         let first_walking_check = walking_check && (!same_run || self.training_sample.as_ref()
             .is_none_or(|current| !current.walking || !current.verification));
         let reinforcement = sample.as_ref().is_some_and(|sample| sample.reinforcement);
@@ -576,8 +578,8 @@ impl Laboratory {
             sample.as_ref().is_some_and(|sample| sample.walking && (reinforcement || sample.live()))
         };
         let show_metrics = self.training_open && (if same_run { self.training_watch.show_metrics } else { reinforcement });
-        let show_decisions = keep_camera && self.training_watch.show_decisions;
-        let review_actor = if replay.comparison_pause { self.training_watch.review_actor } else { None };
+        let show_decisions = if keep_camera { self.training_watch.show_decisions } else { next_probe.is_some() };
+        let review_actor = if keep_camera && replay.comparison_pause { self.training_watch.review_actor } else { None };
         if sample.is_some() {
             orbit::leave(self);
             first_person::release(self);
@@ -3297,6 +3299,7 @@ pub fn refresh_attempt_ticks(
             item.map_or(Color::NONE, |(_, color)| *color),
         ));
     }
+    let probe = lab.training_sample.as_ref().is_some_and(|sample| sample.probe.is_some());
     for (chip, mut node) in &mut chips {
         use training::{WatchAction, WatchCadence};
         let population_filter = matches!(chip.0, WatchAction::Cadence(
@@ -3305,6 +3308,8 @@ pub fn refresh_attempt_ticks(
         let reinforcement = lab.training_sample.as_ref().is_some_and(|sample| sample.reinforcement);
         let show = if matches!(chip.0, WatchAction::Decision(_)) {
             training::decision_controls(&lab)
+        } else if probe && matches!(chip.0, WatchAction::Follow | WatchAction::Cadence(_)) {
+            false
         } else {
             lab.training_watch.allows(chip.0) && !(reinforcement && population_filter)
         };
@@ -3440,7 +3445,7 @@ pub fn refresh(
     }
     let candidate_side = lab.training_sample.as_ref().and_then(|sample| sample.candidate_side);
     for (Label(kind), mut text) in &mut labels {
-        let visible = if matches!(*kind, 46..=52) { watching } else { standard_controls };
+        let visible = if matches!(*kind, 46..=52 | 56 | 57) { watching } else { standard_controls };
         if !visible {
             continue;
         }
@@ -3551,10 +3556,24 @@ pub fn refresh(
             46..=49 => ui::watch_text(&lab, *kind),
             50..=51 => battle_readout.as_ref().map_or_else(String::new, |readout| {
                 let side = usize::from(*kind - 50);
-                let rules_control = lab.training_sample.as_ref().is_some_and(|sample| sample.rules_control);
-                ui::watch_team_text(&readout.teams[side], side, candidate_side, rules_control)
+                let role = match lab.training_sample.as_ref() {
+                    Some(sample) if sample.rules_control => "правила",
+                    Some(sample) if sample.probe.is_some() => "проба",
+                    _ => "модель",
+                };
+                ui::watch_team_text(&readout.teams[side], side, candidate_side, role)
             }),
             52 => training::battle_review::caption(&lab, &scene.sim),
+            56 => if lab.training_sample.as_ref().is_some_and(|sample| sample.probe.is_some()) {
+                "Проба / правила".into()
+            } else {
+                "Модель / правила".into()
+            },
+            57 => if lab.training_sample.as_ref().is_some_and(|sample| sample.probe.is_some()) {
+                "Записи 3D".into()
+            } else {
+                "Метрики".into()
+            },
             13 if locomotion::tracing_needed(&lab) && scene.sim.tick > 0 => {
                 locomotion::hud_banner_text(&lab, &scene.sim)
             }

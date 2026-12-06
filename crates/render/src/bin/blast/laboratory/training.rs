@@ -30,6 +30,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const OPENING_CHECK_PROFILE: &str = "opening-check";
 const CONTACT_CHECK_PROFILE: &str = "contact-check";
+const TACTIC_PROBE_PROFILE: &str = "tactic-probes";
 
 pub(super) const CAPTURE_LOOPLAB_LIVE: &str = "ml-training-looplab-live";
 pub(super) const CAPTURE_LOOPLAB_STOP: &str = "ml-training-looplab-stop";
@@ -196,6 +197,7 @@ pub(super) struct BattleSample {
     pub walking_goal: Option<[i32; 2]>,
     pub candidate_side: Option<usize>,
     pub rules_control: bool,
+    pub probe: Option<TacticProbe>,
     opening_choice: Option<data::OpeningChoice>,
     tactic_titles: Vec<data::TacticTitle>,
     pub label: String,
@@ -204,6 +206,13 @@ pub(super) struct BattleSample {
     pub verification: bool,
     pub follow: bool,
     campaign: Option<campaign::ReplayArtifact>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TacticProbe {
+    arena: String,
+    side: usize,
+    pub tick: u32,
 }
 
 impl BattleSample {
@@ -707,6 +716,11 @@ impl Training {
         let score = metadata.filter(|m| m.split.as_deref() != Some("MOBILITY_CHECK")).and_then(|m| m.score);
         let walking_attempt = matches!(kind, "walking-attempt" | "walking-check");
         let opening_check = artifact.2 == "seeded_verify" && self.unseen_reference().0 == "rules";
+        let probe = self.probe_metadata(index).and_then(|metadata| Some(TacticProbe {
+            arena: metadata.arena.clone()?,
+            side: battle_side(metadata.side.as_deref()?)?,
+            tick: metadata.tactic_probe_tick?,
+        }));
         (is_attempt_kind(kind) || matches!(kind, "battle-preview" | "battle-league"))
         .then(|| BattleSample {
             run: self.selected.path.clone(),
@@ -719,7 +733,9 @@ impl Training {
             reinforcement: opening_check || (artifact.2 == "seeded_verify" && self.contact_check()) || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             walking_goal: metadata.and_then(|m| m.walking_goal),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
-            rules_control: opening_check && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
+            rules_control: (opening_check || probe.is_some())
+                && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
+            probe,
             opening_choice: metadata.and_then(|m| m.opening_choice.clone()),
             tactic_titles: self.selected.manifest.as_ref().map(|m| m.parameters.tactics.clone()).unwrap_or_default(),
             label: view::attempt_label(&artifact.1, score, walking_attempt),
@@ -750,6 +766,7 @@ impl Training {
                 battle_side(side)
             }),
             rules_control: false,
+            probe: None,
             opening_choice: progress.opening_choice.clone(),
             tactic_titles: self.selected.manifest.as_ref().map(|m| m.parameters.tactics.clone()).unwrap_or_default(),
             label: progress.label.clone(),
@@ -813,6 +830,7 @@ impl Training {
             walking_goal: None,
             candidate_side: artifact.side.as_deref().and_then(battle_side),
             rules_control: artifact.comparison.as_ref().is_some_and(|pair| pair.role == campaign::ReplayRole::Rules),
+            probe: None,
             opening_choice: None,
             tactic_titles: artifact.comparison.as_ref().map(|pair| {
                 pair.tactics.iter().map(|title| data::TacticTitle { title: title.clone() }).collect()
@@ -834,6 +852,40 @@ impl Training {
         let mut matches = archive.iter().enumerate().filter(|(_, other)| current.is_counterpart(other));
         let (index, _) = matches.next()?;
         matches.next().is_none().then_some(index)
+    }
+
+    fn probe_metadata(&self, index: usize) -> Option<&data::AttemptMetadata> {
+        let artifact = self.selected.artifacts.get(index)?;
+        let metadata = self.selected.attempts.get(&artifact.0)?;
+        (self.tactic_probe_run()
+            && artifact.2 == "prepare" && artifact.4 == "battle-attempt"
+            && metadata.arena.as_ref().is_some_and(|arena| !arena.is_empty())
+            && metadata.side.as_deref().and_then(battle_side).is_some()
+            && metadata.tactic_probe_tick.is_some()
+            && matches!(metadata.candidate.as_deref(), Some("probe" | "rules"))
+            && super::replay_digest::parse_hex(&metadata.sha256).is_some()).then_some(metadata)
+    }
+
+    fn tactic_probe_run(&self) -> bool {
+        self.manifest_for(&self.selected).is_some_and(|manifest| manifest.profile == TACTIC_PROBE_PROFILE)
+    }
+
+    fn probe_counterpart(&self, sample: &BattleSample) -> Option<usize> {
+        let probe = sample.probe.as_ref()?;
+        if sample.run != self.selected.path || sample.attempt != self.watch_node {
+            return None;
+        }
+        let counterpart = if sample.rules_control { "probe" } else { "rules" };
+        let mut pairs = self.battle_samples(false).filter(|&index| {
+            index != sample.index && self.probe_metadata(index).is_some_and(|metadata| {
+                metadata.candidate.as_deref() == Some(counterpart)
+                    && metadata.arena.as_deref() == Some(probe.arena.as_str())
+                    && metadata.side.as_deref().and_then(battle_side) == Some(probe.side)
+                    && metadata.tactic_probe_tick == Some(probe.tick)
+            })
+        });
+        let index = pairs.next()?;
+        pairs.next().is_none().then_some(index)
     }
 
     fn sample_source(&self, current: &BattleSample, index: usize) -> Option<ReplaySource> {
@@ -2380,8 +2432,12 @@ impl Training {
                 self.watch_campaign = None;
                 self.watch_node = None;
                 if let Some(entry) = self.history.get(i) {
+                    let probe = entry.manifest.profile == TACTIC_PROBE_PROFILE;
                     self.browse(entry.path.clone());
                     self.details_open = true;
+                    if probe {
+                        self.select_tab(Tab::Attempts);
+                    }
                 }
             }
             Action::HistoryPage(delta) => {
@@ -3388,8 +3444,12 @@ impl Training {
         }
         if self.pending_replay.is_some() {
             let comparison = self.comparison_tick(lab);
+            let probe = match self.pending_replay.as_ref() {
+                Some(ReplaySource::Battle(sample)) => sample.probe.as_ref(),
+                _ => None,
+            };
             if lab.training_capture && comparison.is_some()
-                && matches!(&self.pending_replay, Some(ReplaySource::Campaign(..)))
+                && (probe.is_some() || matches!(&self.pending_replay, Some(ReplaySource::Campaign(..))))
                 && std::env::var_os("RTS_ML_CAPTURE_UNSEEN_SWITCH_TICK").is_some()
             {
                 if let Some(tick) = lab.replay.position {
@@ -3402,6 +3462,8 @@ impl Training {
             } else if let Some(capture) = lab.training_capture.then(capture_decision).flatten() {
                 TrainingStart::Compare { elapsed: capture.unsigned_abs(), trace: false,
                     supports: std::env::var_os("RTS_ML_CAPTURE_WATCH_SUPPORTS").is_some() }
+            } else if let Some(probe) = probe.filter(|_| !lab.training_capture_play()) {
+                TrainingStart::Compare { elapsed: probe.tick, trace: false, supports: false }
             } else if lab.training_capture
                 && !lab.training_capture_play()
                 && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some()
@@ -3519,6 +3581,12 @@ impl Training {
             return lab.replay.position?.checked_sub(lab.replay.bounds()?.0);
         }
         let ReplaySource::Battle(next) = next else { return None };
+        if current.probe.is_some() || next.probe.is_some() {
+            if !current.same_run(next) || self.probe_counterpart(current) != Some(next.index) {
+                return None;
+            }
+            return lab.replay.position?.checked_sub(lab.replay.bounds()?.0);
+        }
         if !current.verification || !next.verification || !current.same_run(next)
             || current.run != self.selected.path || current.path == next.path
         {
@@ -3546,6 +3614,14 @@ impl Training {
             return false;
         }
         let Some(at) = lab.replay.position.filter(|&at| at >= tick) else { return false };
+        if let Some(sample) = lab.training_sample.as_ref().filter(|sample| sample.probe.is_some()) {
+            if !sample.rules_control && lab.training_watch.command.is_none()
+                && lab.training_watch.allows(WatchAction::Pair)
+            {
+                lab.training_watch.command = Some(WatchAction::Pair);
+            }
+            return false;
+        }
         if let Some(recording) = lab.training_sample.as_ref().and_then(|sample| sample.campaign.as_ref()) {
             if recording.comparison.as_ref().is_some_and(|pair| pair.role == campaign::ReplayRole::Candidate)
                 && lab.training_watch.command.is_none() && lab.training_watch.allows(WatchAction::Pair)
@@ -3936,9 +4012,14 @@ impl Training {
             status.skipped_bad.clear();
         }
         status.archived = archived;
-        let counterpart = sample.campaign.as_ref()
-            .filter(|_| associated)
-            .and_then(|artifact| self.campaign_counterpart(artifact));
+        let counterpart = if associated {
+            sample.campaign.as_ref().map_or_else(
+                || self.probe_counterpart(sample),
+                |artifact| self.campaign_counterpart(artifact),
+            )
+        } else {
+            None
+        };
         status.has_pair = counterpart.is_some();
         status.live_run = !archived && same_run && self.selected.status.is_none()
             && self.selected.activity == data::Activity::Recent;
@@ -4745,6 +4826,10 @@ pub fn update(
             Ok("ml-training-battle-watch") if std::env::var_os("RTS_ML_CAPTURE_UNSEEN_3D").is_some() => Tab::Unseen,
             Ok("ml-training-unseen") => Tab::Unseen,
             Ok("ml-training-battle-live" | "ml-training-battle-watch") => Tab::Curves,
+            Ok("ml-training-probes") => {
+                training.details_open = true;
+                Tab::Attempts
+            }
             Ok(CAPTURE_LOOPLAB_FOLLOW) => {
                 let campaign = training.external_root.as_deref().and_then(|root| {
                     let mut relative = training.selected.path.strip_prefix(root).ok()?.components();
@@ -5232,6 +5317,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tactic_probe_matches_only_the_other_role_for_the_same_arena_side_and_tick() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("tactic-probe-test".into());
+        training.selected.manifest = Some(serde_json::from_str(
+            r#"{"schema":1,"trainer":"battle","profile":"tactic-probes","started_at":"","seed":1,"threads":1,"python":"test"}"#,
+        ).unwrap());
+        let sha = "a".repeat(64);
+        for (tape, role, side, tick) in [
+            ("probe.rtsr", "probe", "Enemy", 160),
+            ("rules.rtsr", "rules", "Enemy", 160),
+            ("other-side.rtsr", "rules", "Allied", 160),
+            ("other-tick.rtsr", "rules", "Enemy", 0),
+        ] {
+            training.selected.add(serde_json::from_value(serde_json::json!({
+                "type":"attempt","tape":tape,"label":"Сближение","stage":"prepare","generation":1,
+                "kind":"battle-attempt","sha256":sha,"arena":"spider-1","candidate":role,
+                "side":side,"tactic_probe_tick":tick
+            })).unwrap());
+        }
+        let probe = training.battle_sample(0, false).unwrap();
+        let rules = training.battle_sample(1, false).unwrap();
+        assert_eq!(probe.probe.as_ref().map(|probe| probe.tick), Some(160));
+        assert!(rules.rules_control && !rules.verification);
+        assert_eq!(training.probe_counterpart(&probe), Some(1));
+        assert_eq!(training.probe_counterpart(&rules), Some(0));
+        training.selected.add(serde_json::from_value(serde_json::json!({
+            "type":"attempt","tape":"duplicate.rtsr","label":"Сближение","stage":"prepare","generation":1,
+            "kind":"battle-attempt","sha256":sha,"arena":"spider-1","candidate":"rules",
+            "side":"Enemy","tactic_probe_tick":160
+        })).unwrap());
+        assert_eq!(training.probe_counterpart(&probe), None);
+    }
+
+    #[test]
     fn decision_navigation_lands_after_applied_commands_and_tactic_switches() {
         use modding::{battle_ai_ml::Tuning, explosion::ExplosionConfig};
         use sim_core::{
@@ -5316,6 +5435,7 @@ mod tests {
             walking_goal: None,
             candidate_side: None,
             rules_control: false,
+            probe: None,
             opening_choice: None,
             tactic_titles: Vec::new(),
             label: String::new(),
@@ -6109,6 +6229,7 @@ mod tests {
                     walking_goal: None,
                     candidate_side: None,
                     rules_control: false,
+                    probe: None,
                     opening_choice: None,
                     tactic_titles: Vec::new(),
                     index: 0,
@@ -6880,9 +7001,9 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         lab.replay.position = Some(sim.tick);
         let teams = watch_battle_teams(&lab, &sim).unwrap();
         let role = sealed.candidate_side;
-        assert_eq!(ui::watch_team_text(&teams[0], 0, role, false), "Синие · соперник · 1/2 в строю · 0 с орудием · урон 50%");
-        assert_eq!(ui::watch_team_text(&teams[1], 1, role, false), "Красные · модель · 1/2 в строю · 1 с орудием · урон 50%");
-        assert_eq!(ui::watch_team_text(&teams[1], 1, role, true), "Красные · правила · 1/2 в строю · 1 с орудием · урон 50%");
+        assert_eq!(ui::watch_team_text(&teams[0], 0, role, "модель"), "Синие · соперник · 1/2 в строю · 0 с орудием · урон 50%");
+        assert_eq!(ui::watch_team_text(&teams[1], 1, role, "модель"), "Красные · модель · 1/2 в строю · 1 с орудием · урон 50%");
+        assert_eq!(ui::watch_team_text(&teams[1], 1, role, "правила"), "Красные · правила · 1/2 в строю · 1 с орудием · урон 50%");
         lab.training_watch.has_battle = true;
         lab.training_watch.command = Some(WatchAction::Decisions);
         training.advance_battle_watch(&mut lab);

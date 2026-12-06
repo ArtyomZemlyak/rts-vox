@@ -376,6 +376,7 @@ pub(super) struct AttemptMetadata {
     pub walking_decisions: Option<Vec<WalkingDecision>>,
     pub walking_goal: Option<[i32; 2]>,
     pub opening_choice: Option<OpeningChoice>,
+    pub tactic_probe_tick: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

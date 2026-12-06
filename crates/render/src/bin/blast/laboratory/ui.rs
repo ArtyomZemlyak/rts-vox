@@ -1244,6 +1244,10 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                                 ));
                                 if action == LabAction::Pause {
                                     text.insert(parameters::Info::Pause);
+                                } else if action == LabAction::Watch(Pair) {
+                                    text.insert(Label(56));
+                                } else if action == LabAction::Watch(Metrics) {
+                                    text.insert(Label(57));
                                 }
                             });
                         }
@@ -1911,13 +1915,12 @@ pub fn sync(
     }
 }
 
-pub(super) fn watch_team_text(team: &training::BattleTeam, side: usize, candidate: Option<usize>, rules_control: bool) -> String {
+pub(super) fn watch_team_text(team: &training::BattleTeam, side: usize, candidate: Option<usize>, selected_role: &str) -> String {
     let name = ["Синие", "Красные"][side];
     let role = match candidate {
-        Some(candidate) if candidate == side && rules_control => " · правила",
-        Some(candidate) if candidate == side => " · модель",
-        Some(_) => " · соперник",
-        None => "",
+        Some(candidate) if candidate == side => format!(" · {selected_role}"),
+        Some(_) => " · соперник".into(),
+        None => String::new(),
     };
     format!("{name}{role} · {}/{} в строю · {} с орудием · урон {:.0}%",
         team.alive, team.units, team.armed, team.damage() * 100.0)
@@ -1970,6 +1973,8 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
     }
     match label {
         46 if sample.live() => format!("Трансляция · {}", training::clean_watch_label(&sample.label)),
+        46 if sample.probe.is_some() => format!("{} · {}", if sample.rules_control { "Правила" } else { "Пробный бой" },
+                                               training::clean_watch_label(&sample.label)),
         46 if sample.walking && sample.verification => format!("Проверочный проход · {}", training::clean_watch_label(&sample.label)),
         46 if sample.verification => format!("Проверочный бой · {}", training::clean_watch_label(&sample.label)),
         46 if state.current > 0 => format!(
@@ -2081,6 +2086,7 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
             | "ml-training-settings"
             | "ml-training-battle-live"
             | "ml-training-battle-watch"
+            | "ml-training-probes"
             | "ml-training-unseen"
             | "ml-training-looplab"
             | "ml-training-looplab-replay"

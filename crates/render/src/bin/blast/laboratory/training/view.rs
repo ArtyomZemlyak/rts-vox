@@ -235,7 +235,8 @@ fn title(p: &mut ChildSpawnerCommands, t: &Training) {
         let runs = t.runs_visible();
         let metrics = t.details_visible();
         button(p, t, "Прогоны", Action::History(!runs), runs, true);
-        button(p, t, "Метрики", Action::Details(!metrics), metrics, true);
+        let details = if t.tactic_probe_run() { "Записи 3D" } else { "Метрики" };
+        button(p, t, details, Action::Details(!metrics), metrics, true);
         spacer(p);
         button(p, t, "Новый запуск", Action::Settings(!t.settings), t.settings, t.configuring());
     });
@@ -495,8 +496,11 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
         return;
     }
     let trainer = t.trainer_for(&t.selected);
+    let probe = t.tactic_probe_run();
     p.spawn(row()).with_children(|p| {
-        if let Some(trainer) = trainer {
+        if probe {
+            text(p, t, run_profile_label(super::TACTIC_PROBE_PROFILE), 16., theme::TEXT);
+        } else if let Some(trainer) = trainer {
             text(p, t, trainer_name(t, trainer), 16., theme::TEXT);
         }
         let (state, color) = status(t);
@@ -505,26 +509,23 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             text(p, t, format!("Узел LoopLab №{} · попытка {}", node.node, node.attempt.saturating_add(1)), 14., theme::MUTED);
         }
     });
-    let show_live = matches!(trainer, Some("walking" | "navigation" | "battle"));
-    p.spawn(row()).with_children(|p| {
-        button(p, t, "Записи 3D", Action::Recordings, false, true);
-        if show_live {
-            button(p, t, "Смотреть вживую", Action::BattleLive, false, t.live_entry().is_some());
-        }
-        if matches!(trainer, Some("walking" | "navigation")) {
-            button(
-                p,
-                t,
-                "Сравнить опоры",
-                Action::SpatialOpen(None),
-                false,
-                true,
-            );
-        }
-        if t.looplab_url.is_some() {
-            button(p, t, "LoopLab ↗", Action::LoopLabOpen, false, true);
-        }
-    });
+    let show_live = !probe && matches!(trainer, Some("walking" | "navigation" | "battle"));
+    if !probe || t.looplab_url.is_some() {
+        p.spawn(row()).with_children(|p| {
+            if !probe {
+                button(p, t, "Записи 3D", Action::Recordings, false, true);
+            }
+            if show_live {
+                button(p, t, "Смотреть вживую", Action::BattleLive, false, t.live_entry().is_some());
+            }
+            if matches!(trainer, Some("walking" | "navigation")) {
+                button(p, t, "Сравнить опоры", Action::SpatialOpen(None), false, true);
+            }
+            if t.looplab_url.is_some() {
+                button(p, t, "LoopLab ↗", Action::LoopLabOpen, false, true);
+            }
+        });
+    }
     if show_live {
         run_label(p, t, RunLabel::Live, theme::MUTED);
     }
@@ -622,6 +623,7 @@ fn stop_controls(p: &mut ChildSpawnerCommands, t: &Training) {
 
 fn run_profile_label(profile: &str) -> &'static str {
     match profile {
+        super::TACTIC_PROBE_PROFILE => "Пробные бои",
         "full" => "Полный",
         "self-play" => "Самоигра",
         OPENING_CHECK_PROFILE => "Проверка модели",
@@ -2257,10 +2259,11 @@ fn empty_workspace(p: &mut ChildSpawnerCommands, t: &Training) {
 
 fn workspace_overview(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     p.spawn(row()).with_children(|p| {
-        let label = t
-            .trainer_for(&t.selected)
-            .map(|trainer| trainer_name(t, trainer))
-            .unwrap_or("Прогон обучения");
+        let label = if t.tactic_probe_run() {
+            run_profile_label(super::TACTIC_PROBE_PROFILE)
+        } else {
+            t.trainer_for(&t.selected).map(|trainer| trainer_name(t, trainer)).unwrap_or("Прогон обучения")
+        };
         text(p, t, label, 20., theme::TEXT);
         if let Some(manifest) = t.manifest_for(&t.selected) {
             text(
@@ -2305,6 +2308,14 @@ fn show_unseen_tab(t: &Training) -> bool {
 }
 
 fn workspace_tabs(p: &mut ChildSpawnerCommands, t: &Training) {
+    if t.tactic_probe_run() {
+        let files = t.tab == Tab::Reports;
+        p.spawn(row()).with_children(|p| {
+            button(p, t, "Записи 3D", Action::Tab(Tab::Attempts), !files, true);
+            button(p, t, "Файлы", Action::Tab(Tab::Reports), files, true);
+        });
+        return;
+    }
     let attempts_open = matches!(t.tab, Tab::Attempts | Tab::Population | Tab::Matches | Tab::Comparison);
     p.spawn(row()).with_children(|p| {
         button(p, t, "Графики", Action::Tab(Tab::Curves), t.tab == Tab::Curves, true);
@@ -2332,6 +2343,10 @@ fn workspace_tabs(p: &mut ChildSpawnerCommands, t: &Training) {
 }
 
 fn workspace_tab_content(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
+    if t.tactic_probe_run() && t.tab != Tab::Reports {
+        attempts(p, t);
+        return;
+    }
     match t.tab {
         Tab::Curves => curves(p, t, short),
         Tab::Courses => course_progress(p, t),
@@ -2814,6 +2829,11 @@ fn course_plot(p: &mut ChildSpawnerCommands, t: &Training, id: usize, course: &C
 }
 
 fn attempts(p: &mut ChildSpawnerCommands, t: &Training) {
+    if t.tactic_probe_run()
+        && tactic_probes(p, t)
+    {
+        return;
+    }
     let episodes: Vec<_> = t
         .battle_samples(false)
         .chain(t.battle_samples(true))
@@ -2852,6 +2872,39 @@ fn attempts(p: &mut ChildSpawnerCommands, t: &Training) {
         });
     }
     paging_at(p, t, episodes.len(), rows, page);
+}
+
+fn tactic_probes(p: &mut ChildSpawnerCommands, t: &Training) -> bool {
+    let pairs = t.battle_samples(false).filter_map(|index| {
+        let probe = t.battle_sample(index, false)?;
+        if probe.rules_control {
+            return None;
+        }
+        Some((index, t.probe_counterpart(&probe)?))
+    }).collect::<Vec<_>>();
+    if pairs.is_empty() {
+        return false;
+    }
+    for (probe, rules) in pairs {
+        heading(p, t, &t.selected.artifacts[probe].1);
+        p.spawn(row()).with_children(|p| {
+            for (index, role) in [(rules, "Правила"), (probe, "Проба")] {
+                let metadata = &t.selected.attempts[&t.selected.artifacts[index].0];
+                let outcome = match metadata.outcome {
+                    Some(1) => "победа",
+                    Some(0) => "ничья",
+                    Some(-1) => "поражение",
+                    _ => "",
+                };
+                let mut label = if outcome.is_empty() { role.to_owned() } else { format!("{role} · {outcome}") };
+                if let Some(score) = metadata.score {
+                    label.push_str(&format!(" · {score:+.1}"));
+                }
+                button(p, t, &label, Action::BattleSample(index), false, t.replay_load.is_none());
+            }
+        });
+    }
+    true
 }
 
 fn compare(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {

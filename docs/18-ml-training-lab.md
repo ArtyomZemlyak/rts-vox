@@ -355,6 +355,20 @@ python scripts/train_battle_tactics_rl.py --worker target/release/train_battle_a
 Файл подготовки подходит для прогонов с теми же зернами, раскладками,
 пакетами тактик, интервалом решений и версией симулятора.
 
+Чтобы посмотреть решения в 3D, запишите пробные бои из готового файла подготовки.
+
+```powershell
+python scripts/replay_battle_tactic_probes.py --worker target/release/train_battle_ai_ml.exe `
+  --warmup-data D:/rts-vox-ml/paired-warmup.npz --run-dir out/ml-lab/battle-tactic-probes `
+  data/battle-ai-ml.ron
+```
+
+В **F9 → Прогоны → Пробные бои** выберите запись со сменой тактики или
+продолжение по обычным правилам. Запись открывается на паузе в момент решения.
+Кнопка **Проба / правила** меняет запись с сохранением тика и ракурса.
+Архив содержит выбранные примеры из подготовки. Их результаты описывают эти
+конкретные бои. Качество обученной модели оценивается на отложенных аренах.
+
 #### Внешняя проверка PPO через LoopLab
 
 Экспортёр `ml_lab_looplab_tactics.py` собирает задачу LoopLab master с
