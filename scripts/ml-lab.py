@@ -55,7 +55,8 @@ def make_command(args, entry, directory, worker, base):
 def run(args, reinforcement=False):
     entry = CATALOG[args.trainer]
     now = datetime.now(timezone.utc)
-    trainer_name = "walking-rl" if reinforcement else args.trainer
+    battle_rl = reinforcement and args.trainer == "battle"
+    trainer_name = f"{args.trainer}-rl" if reinforcement else args.trainer
     name = f"{now:%Y%m%d-%H%M%S}-{trainer_name}-{uuid.uuid4().hex[:8]}"
     runs = Path(os.environ.get("RTS_ML_RUNS", ROOT / "out/ml-lab"))
     directory = (args.run_dir or runs / name).resolve()
@@ -71,7 +72,27 @@ def run(args, reinforcement=False):
     worker = target / "sim-test" / (entry["worker"] + suffix)
     source_base = None
     base = None
-    if reinforcement:
+    if battle_rl:
+        release_worker = target / "release" / worker.name
+        worker = (args.worker or (worker if worker.is_file() else release_worker)).resolve()
+        source_base = ROOT / "data/battle-ai-ml.ron"
+        base = directory / "base.ron"
+        iterations, variants = (4, 3) if args.profile == "full" else (2, 1)
+        verify_seeds = [20261241, 20261242, 20261243] if args.profile == "full" else [20261241]
+        parameters = {"seed": 20261208, "preset": args.profile, "iterations": iterations, "variants": variants,
+                      "watch_every": 1, "tanks10": True, "exploration": 750, "paired_reward": True,
+                      "dense_reward": True, "verify_seeds": verify_seeds}
+        cmd = [sys.executable, "-u", str(ROOT / "scripts/train_battle_meta_rl.py"),
+               "--managed", "--rust-bin", str(worker), "--watch-dir", str(directory),
+               "--out", str(directory / "policy.tsv"), "--tanks10", "--opening-only",
+               "--seed", str(parameters["seed"]), "--iterations", str(iterations), "--variants", str(variants),
+               "--exploration", str(parameters["exploration"]), "--threads", str(args.threads),
+               "--paired-reward", "--dense-reward"]
+        for seed in verify_seeds:
+            cmd.extend(("--verify-seed", str(seed)))
+        cmd.append(str(base))
+        outputs = ("policy.tsv",)
+    elif reinforcement:
         release_worker = target / "release" / worker.name
         worker = (args.worker or (release_worker if release_worker.is_file() else worker)).resolve()
         episodes = 96 if args.profile == "full" else 24
@@ -89,7 +110,8 @@ def run(args, reinforcement=False):
         cmd = make_command(args, entry, directory, worker, base)
         parameters = args.resolved["parameters"]
         outputs = ("model.ron",)
-    info = {"schema": 1, "id": directory.name, "trainer": args.trainer, "profile": args.profile,
+    info = {"schema": 1, "id": directory.name, "trainer": args.trainer,
+            "profile": "self-play" if battle_rl else args.profile,
             "started_at": now.isoformat(), "seed": parameters.get("seed", entry["seed"]),
             "threads": args.threads, "python": sys.version.split()[0], "command": cmd,
             "parameters": parameters, "base_sha256": None}
@@ -106,7 +128,7 @@ def run(args, reinforcement=False):
         heartbeat.touch()
         if stop_request.exists():
             raise KeyboardInterrupt
-        required_packages = () if reinforcement else ("torch", "numpy", "cma")
+        required_packages = ("numpy",) if battle_rl else () if reinforcement else ("torch", "numpy", "cma")
         versions = {package: metadata.version(package) for package in required_packages}
         if not worker.is_file():
             raise FileNotFoundError(f"Нет {worker}. Соберите: cargo build --profile sim-test -p sim-core --bin {entry['worker']}")
@@ -114,6 +136,9 @@ def run(args, reinforcement=False):
             contents = source_base.read_bytes()
             base.write_bytes(contents)
             info["base_sha256"] = hashlib.sha256(contents).hexdigest()
+            if battle_rl:
+                parameters["packs"] = [{"path": str(source_base), "snapshot": base.name,
+                                         "sha256": info["base_sha256"]}]
         info["packages"] = versions
         info["worker_sha256"] = hashlib.sha256(worker.read_bytes()).hexdigest()
         manifest(directory / "run.json", info)
@@ -135,6 +160,8 @@ def run(args, reinforcement=False):
                     if now >= next_heartbeat:
                         heartbeat.touch()
                         next_heartbeat = now + 3
+        if code == 130 and stop_request.exists():
+            raise KeyboardInterrupt
         if code != 0:
             raise RuntimeError(f"Тренер завершился с кодом {code}. Подробности в trainer.log.")
         for output in outputs:
@@ -151,7 +178,8 @@ def run(args, reinforcement=False):
         if process is not None:
             terminate_tree(process)
         if isinstance(error, metadata.PackageNotFoundError):
-            message = f"В выбранном Python отсутствует {error.name}. Нужны torch, numpy и cma."
+            message = (f"В выбранном Python отсутствует {error.name}. Нужен numpy для боевой самоигры."
+                       if battle_rl else f"В выбранном Python отсутствует {error.name}. Нужны torch, numpy и cma.")
         else:
             message = str(error)
         with (directory / "trainer.log").open("a", encoding="utf-8") as log:
@@ -197,17 +225,20 @@ def main():
     launch.add_argument("--tune-motor", action=argparse.BooleanOptionalAction, default=None,
                         help="Train NavHead and multi-leg MotorHead jointly")
     launch.add_argument("--dry-run", action="store_true", help="Validate and print the resolved command without running")
-    reinforcement = subs.add_parser("run-walking-rl", help="Learn walking recovery actions in the game simulator")
-    reinforcement.add_argument("--profile", choices=("quick", "full"), default="quick")
-    reinforcement.add_argument("--run-dir", type=Path)
-    reinforcement.add_argument("--worker", type=Path)
-    reinforcement.add_argument("--threads", type=int, choices=range(1, 5), default=2)
+    rl_commands = {"run-walking-rl": ("walking", "Learn walking recovery actions in the game simulator"),
+                   "run-battle-rl": ("battle", "Learn opening tactics in tank self-play")}
+    for name, (_, help_text) in rl_commands.items():
+        reinforcement = subs.add_parser(name, help=help_text)
+        reinforcement.add_argument("--profile", choices=("quick", "full"), default="quick")
+        reinforcement.add_argument("--run-dir", type=Path)
+        reinforcement.add_argument("--worker", type=Path)
+        reinforcement.add_argument("--threads", type=int, choices=range(1, 5), default=2)
     args = parser.parse_args()
     if args.command == "list":
         print(json.dumps(list(CATALOG.values()), ensure_ascii=True, indent=2))
         return 0
-    if args.command == "run-walking-rl":
-        args.trainer = "walking"
+    if args.command in rl_commands:
+        args.trainer = rl_commands[args.command][0]
         return run(args, reinforcement=True)
     try:
         spec = engine.load_experiment(args.experiment_file) if args.experiment_file else {}

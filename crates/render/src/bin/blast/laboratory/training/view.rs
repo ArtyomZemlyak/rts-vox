@@ -397,26 +397,40 @@ fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
         }
     });
     let reinforcement = t.reinforcement();
-    if t.trainers[t.trainer].id == "walking" {
+    let trainer = &t.trainers[t.trainer];
+    let battle = trainer.id == "battle";
+    if battle || trainer.id == "walking" {
         p.spawn(row()).with_children(|p| {
-            button(p, t, "Примеры и отбор", Action::Reinforcement(false), !reinforcement, true);
+            let evolution = if battle { "Эволюционный отбор" } else { "Примеры и отбор" };
+            button(p, t, evolution, Action::Reinforcement(false), !reinforcement, true);
             button(p, t, "С подкреплением", Action::Reinforcement(true), reinforcement, true);
         });
     }
-    let description = if reinforcement {
+    let description = if reinforcement && battle {
+        "Танковые роты 10×10 играют друг против друга. Модель учится выбирать тактику на старте боя."
+    } else if reinforcement {
         "Целые и повреждённые шагоходы учатся добираться до цели на разных трассах."
     } else {
-        &t.trainers[t.trainer].description
+        &trainer.description
     };
     text(p, t, description, 12., theme::MUTED);
     text(p, t, "Объём", 14., theme::MUTED);
     p.spawn(row()).with_children(|p| {
-        let (quick, full) = if reinforcement { ("24 попытки", "96 попыток") } else { ("Быстрый", "Полный") };
+        let (quick, full) = match (reinforcement, battle) {
+            (true, true) => ("2 раунда", "4 раунда"),
+            (true, false) => ("24 попытки", "96 попыток"),
+            _ => ("Быстрый", "Полный"),
+        };
         button(p, t, quick, Action::Full(false), !t.full, true);
         button(p, t, full, Action::Full(true), t.full, true);
     });
     if reinforcement {
-        text(p, t, "Локально · в эфире первая и каждая шестая попытка", 12., theme::MUTED);
+        let schedule = if battle {
+            "Локально · первый бой каждого раунда в эфире. Затем сравнение с правилами на новых аренах."
+        } else {
+            "Локально · в эфире первая и каждая шестая попытка"
+        };
+        text(p, t, schedule, 12., theme::MUTED);
         button_primary(p, t, t.repo.is_some());
         return;
     }

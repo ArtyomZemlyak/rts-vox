@@ -464,6 +464,7 @@ pub struct Training {
     number_error: Option<(NumberField, String)>,
     use_looplab: bool,
     walking_reinforcement: bool,
+    battle_reinforcement: bool,
     run_filter: RunFilter,
     options: BTreeMap<String, data::Value>,
     history: Vec<Entry>,
@@ -814,6 +815,7 @@ impl Training {
             number_error: None,
             use_looplab: false,
             walking_reinforcement: false,
+            battle_reinforcement: false,
             run_filter: RunFilter::All,
             options: BTreeMap::new(),
             history: Vec::new(),
@@ -962,10 +964,10 @@ impl Training {
             .unwrap_or_default()
             .as_nanos();
         let trainer = self.trainers[self.trainer].id.clone();
-        let name = if reinforcement { "walking-rl" } else { &trainer };
+        let name = if reinforcement { format!("{trainer}-rl") } else { trainer.clone() };
         let path = root.join(format!("{name}-{}-{stamp}", std::process::id()));
         let mut args: Vec<OsString> = if reinforcement {
-            vec!["run-walking-rl".into()]
+            vec![format!("run-{name}").into()]
         } else {
             vec!["run".into(), trainer.clone().into()]
         };
@@ -2139,7 +2141,11 @@ impl Training {
                 self.trainer = i;
             }
             Action::Reinforcement(enabled) => {
-                self.walking_reinforcement = enabled;
+                match self.trainers[self.trainer].id.as_str() {
+                    "walking" => self.walking_reinforcement = enabled,
+                    "battle" => self.battle_reinforcement = enabled,
+                    _ => return Ok(()),
+                }
                 self.launch_parameters = false;
             }
             Action::Full(full) => {
@@ -2679,7 +2685,11 @@ impl Training {
     }
 
     fn reinforcement(&self) -> bool {
-        self.walking_reinforcement && self.trainers[self.trainer].id == "walking"
+        match self.trainers[self.trainer].id.as_str() {
+            "walking" => self.walking_reinforcement,
+            "battle" => self.battle_reinforcement,
+            _ => false,
+        }
     }
 
     fn open_first_attempt(&mut self) -> Result<bool, String> {
@@ -4589,6 +4599,7 @@ pub fn update(
                 }
                 training.settings = true;
                 training.walking_reinforcement = std::env::var_os("RTS_ML_CAPTURE_WALKING_RL").is_some();
+                training.battle_reinforcement = std::env::var_os("RTS_ML_CAPTURE_BATTLE_RL").is_some();
                 training.launch_parameters = !training.reinforcement()
                     && std::env::var_os("RTS_ML_CAPTURE_LAUNCH_ONLY").is_none();
                 Tab::Curves
@@ -4753,7 +4764,8 @@ pub fn update(
                 dirty = true;
             }
         } else if training.reinforcement() && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-settings")
-            && std::env::var_os("RTS_ML_CAPTURE_WALKING_RL_START").is_some()
+            && (std::env::var_os("RTS_ML_CAPTURE_WALKING_RL_START").is_some()
+                || std::env::var_os("RTS_ML_CAPTURE_BATTLE_RL_START").is_some())
         {
             training.fixture_focus = true;
             if let Err(error) = training.action(Action::Start) {
@@ -6056,6 +6068,25 @@ mod tests {
         assert_eq!(sample.run, training.selected.path);
         assert!(sample.follow);
         assert!(training.auto_watch);
+    }
+
+    #[test]
+    fn battle_and_walking_keep_their_own_reinforcement_selection() {
+        let mut training = Training::new(TextFont::default());
+        let battle = training.trainers.iter().position(|trainer| trainer.id == "battle").unwrap();
+        let walking = training.trainers.iter().position(|trainer| trainer.id == "walking").unwrap();
+        training.action(Action::Trainer(battle)).unwrap();
+        assert!(!training.reinforcement());
+        training.action(Action::Reinforcement(true)).unwrap();
+        assert!(training.reinforcement());
+        training.action(Action::Trainer(walking)).unwrap();
+        assert!(!training.reinforcement());
+        training.action(Action::Reinforcement(true)).unwrap();
+        training.action(Action::Trainer(battle)).unwrap();
+        assert!(training.reinforcement());
+        training.action(Action::Reinforcement(false)).unwrap();
+        training.action(Action::Trainer(walking)).unwrap();
+        assert!(training.reinforcement());
     }
 
     #[test]

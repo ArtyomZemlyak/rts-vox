@@ -307,6 +307,7 @@ def main():
     rosters.add_argument("--tanks10", action="store_true")
     parser.add_argument("--opening-only", action="store_true", help="Choose the tactical policy once at battle start")
     parser.add_argument("--watch-dir", type=Path, help="Publish an F9 run with one live battle per round")
+    parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--verify-seed", type=int, action="append", default=[],
                         help="Add a separate, fully recorded arena seed to the F9 comparison")
     parser.add_argument("--initial-policy", type=Path)
@@ -327,6 +328,8 @@ def main():
         parser.error("--watch-dir requires --opening-only to make an exact deterministic recording")
     if args.verify_seed and not args.watch_dir:
         parser.error("--verify-seed requires --watch-dir")
+    if args.managed and (not args.watch_dir or lab.run_directory() != args.watch_dir.resolve()):
+        parser.error("Managed runs require the watch directory prepared by ml-lab.py")
     if len(set(args.verify_seed)) != len(args.verify_seed) or any(
         not 0 <= seed < 2**64 or args.seed <= seed < args.seed + args.iterations for seed in args.verify_seed
     ):
@@ -336,9 +339,10 @@ def main():
         args.watch_dir = args.watch_dir.resolve()
         if not args.out.resolve().is_relative_to(args.watch_dir):
             parser.error("--out must be inside --watch-dir")
-        args.watch_dir.mkdir(parents=True, exist_ok=False)
+        if not args.managed:
+            args.watch_dir.mkdir(parents=True, exist_ok=False)
+            os.environ["RTS_ML_RUN"] = str(args.watch_dir)
         (args.watch_dir / "battle-attempts").mkdir()
-        os.environ["RTS_ML_RUN"] = str(args.watch_dir)
         pack_metadata = [{"path": str(pack.resolve()), "sha256": sha256(pack)} for pack in args.packs]
         stock = Path(__file__).resolve().parents[1] / "data/battle-ai-ml.ron"
         stock_sha = sha256(stock) if stock.is_file() else None
@@ -347,7 +351,7 @@ def main():
                   for pack in pack_metadata]
         args.tactic_titles = ["Обычные правила", *(f"Пакет {index} · {title}" if title and titles.count(title) > 1
                                else title or f"Пакет {index}" for index, title in enumerate(titles, 1))]
-        if args.verify_seed:
+        if args.verify_seed and not args.managed:
             pack_dir = args.watch_dir / "packs"
             pack_dir.mkdir()
             for index, (pack, metadata) in enumerate(zip(args.packs, pack_metadata), 1):
@@ -357,19 +361,20 @@ def main():
                     raise RuntimeError(f"Tactical pack changed before it could be saved: {pack}")
                 metadata["snapshot"] = snapshot.relative_to(args.watch_dir).as_posix()
                 args.packs[index - 1] = snapshot
-        staging = args.watch_dir / "run.json.partial"
-        staging.write_text(json.dumps({
-            "schema": 1, "trainer": "battle", "profile": "self-play", "threads": args.threads,
-            "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "python": platform.python_version(), "worker_sha256": sha256(args.rust_bin),
-            "seed": args.seed, "parameters": {"watch_every": 1, "iterations": args.iterations,
-                "tanks10": args.tanks10, "mixed_armies": args.mixed_armies, "variants": args.variants,
-                "exploration": args.exploration, "paired_reward": args.paired_reward,
-                "dense_reward": args.dense_reward, "regularization": args.regularization,
-                "packs": pack_metadata, "verify_seeds": args.verify_seed,
-                "initial_policy_sha256": sha256(args.initial_policy) if args.initial_policy else None},
-        }) + "\n", encoding="utf-8")
-        staging.replace(args.watch_dir / "run.json")
+        if not args.managed:
+            staging = args.watch_dir / "run.json.partial"
+            staging.write_text(json.dumps({
+                "schema": 1, "trainer": "battle", "profile": "self-play", "threads": args.threads,
+                "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "python": platform.python_version(), "worker_sha256": sha256(args.rust_bin),
+                "seed": args.seed, "parameters": {"watch_every": 1, "iterations": args.iterations,
+                    "tanks10": args.tanks10, "mixed_armies": args.mixed_armies, "variants": args.variants,
+                    "exploration": args.exploration, "paired_reward": args.paired_reward,
+                    "dense_reward": args.dense_reward, "regularization": args.regularization,
+                    "packs": pack_metadata, "verify_seeds": args.verify_seed,
+                    "initial_policy_sha256": sha256(args.initial_policy) if args.initial_policy else None},
+            }) + "\n", encoding="utf-8")
+            staging.replace(args.watch_dir / "run.json")
         (args.watch_dir / "runner.heartbeat").touch()
         lab.stage("rl_battle", "Самоигра с подкреплением", args.iterations)
     try:
@@ -377,17 +382,18 @@ def main():
         if args.verify_seed:
             verify_opening(args)
     except KeyboardInterrupt:
-        if args.watch_dir:
+        if args.watch_dir and not args.managed:
             lab.terminal("cancelled", "Остановлено пользователем")
         raise SystemExit(130) from None
     except Exception:
-        if args.watch_dir:
+        if args.watch_dir and not args.managed:
             lab.terminal("failed", "Ошибка симуляции или обучения")
         raise
     else:
         if args.watch_dir:
             lab.artifact(args.out, "Тактика на старте боя", "rl_battle", args.iterations, "model")
-            lab.terminal("complete", "Самоигра завершена")
+            if not args.managed:
+                lab.terminal("complete", "Самоигра завершена")
 
 
 def train(args):
