@@ -213,9 +213,9 @@ def verify(executor, envs, policy, cases, directory):
             score=sum(row["score"] for row in results) / len(results),
         )
     baseline, model = summaries["rules"], summaries["candidate"]
-    lab.metrics(VERIFY, 1, directory=directory, baseline=baseline["score"], final_score=model["score"],
+    lab.metrics(VERIFY, len(rows), directory=directory, baseline=baseline["score"], final_score=model["score"],
                 holdout_win_rate=(model["wins"] + model["draws"] / 2) / model["matches"])
-    artifact(path, "Парное сравнение с правилами", VERIFY, 1, directory)
+    artifact(path, "Парное сравнение с правилами", VERIFY, len(rows), directory)
     return summaries
 
 
