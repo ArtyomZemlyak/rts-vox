@@ -311,6 +311,7 @@ pub(super) enum Event {
         walking_progress: Option<WalkingProgress>,
         battle_progress: Option<BattleProgress>,
         opening_choice: Option<OpeningChoice>,
+        tactical_decisions: Option<Vec<TacticalDecision>>,
         #[serde(default)]
         stage: String,
         #[serde(default)]
@@ -376,6 +377,7 @@ pub(super) struct AttemptMetadata {
     pub walking_decisions: Option<Vec<WalkingDecision>>,
     pub walking_goal: Option<[i32; 2]>,
     pub opening_choice: Option<OpeningChoice>,
+    pub tactical_decisions: Option<Vec<TacticalDecision>>,
     pub tactic_probe_tick: Option<u32>,
 }
 
@@ -400,6 +402,18 @@ fn valid_opening_choice(choice: &OpeningChoice) -> bool {
     choice.reason != OpeningReason::Unknown && [&choice.tactic, &choice.opponent].into_iter().all(|title| {
         !title.trim().is_empty() && title.chars().count() <= 64 && !title.chars().any(char::is_control)
     })
+}
+
+/// Simulation tick, selected tactic, and its probability in basis points.
+pub(in super::super) type TacticalDecision = (u32, u32, u16);
+
+fn valid_tactical_decisions(decisions: &[TacticalDecision]) -> bool {
+    use sim_core::range_replay::{MAX_TACTIC_PACKS, MAX_TACTIC_SWITCHES};
+    decisions.len() <= MAX_TACTIC_SWITCHES
+        && decisions.windows(2).all(|pair| pair[0].0 < pair[1].0)
+        && decisions.iter().all(|&(_, action, probability)| {
+            (action as usize) < MAX_TACTIC_PACKS && probability <= 10_000
+        })
 }
 
 pub(super) type WalkingDecision = (u32, WalkingReason);
@@ -518,6 +532,7 @@ pub(super) struct LiveAttempt {
     pub walking_progress: Option<WalkingProgress>,
     pub battle_progress: Option<BattleProgress>,
     pub opening_choice: Option<OpeningChoice>,
+    pub tactical_decisions: Vec<TacticalDecision>,
     pub stage: String,
     pub step: u32,
     pub split: Option<String>,
@@ -756,6 +771,9 @@ impl Run {
                     metadata.opening_choice = metadata.opening_choice.filter(|choice| {
                         matches!(stage.as_str(), "rl_battle" | "seeded_verify") && valid_opening_choice(choice)
                     });
+                    metadata.tactical_decisions = metadata.tactical_decisions.filter(|choices| {
+                        stage == "rl_battle" && valid_tactical_decisions(choices)
+                    });
                     self.artifacts.push((tape.clone(), label, stage, generation, kind));
                     self.attempts.insert(tape, metadata);
                 }
@@ -767,7 +785,8 @@ impl Run {
             } => self.leagues.push((stage, step, opponents)),
             Event::LiveAttempt {
                 ordinal, tape, label, tick, end_hash, commands, tactic_switches, reward, walking_decisions,
-                walking_goal, walking_progress, battle_progress, opening_choice, stage, step, split, side, variant,
+                walking_goal, walking_progress, battle_progress, opening_choice, tactical_decisions,
+                stage, step, split, side, variant,
             } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
@@ -795,7 +814,8 @@ impl Run {
                             }
                     })
                 {
-                    let previous = self.live_attempts.get(&ordinal).map(|update| update.walking_decisions.as_slice())
+                    let previous_attempt = self.live_attempts.get(&ordinal);
+                    let previous = previous_attempt.map(|update| update.walking_decisions.as_slice())
                         .unwrap_or_default();
                     let walking_decisions = walking_decisions.filter(|decisions| {
                         stage == "rl_walk" && valid_walking_decisions(decisions) && decisions.starts_with(previous)
@@ -812,9 +832,17 @@ impl Run {
                     });
                     let opening_choice = self.live_attempts.get(&ordinal).and_then(|update| update.opening_choice.clone())
                         .or_else(|| opening_choice.filter(|choice| stage == "rl_battle" && valid_opening_choice(choice)));
+                    let previous_choices = previous_attempt.map(|update| update.tactical_decisions.as_slice())
+                        .unwrap_or_default();
+                    let tactical_decisions = tactical_decisions.filter(|choices| {
+                        stage == "rl_battle" && valid_tactical_decisions(choices)
+                            && choices.starts_with(previous_choices)
+                            && choices.last().is_none_or(|choice| choice.0 < tick)
+                    }).unwrap_or_else(|| previous_choices.to_vec());
                     self.live_attempts.insert(ordinal, LiveAttempt {
                         path, label, tick, end_hash, commands, tactic_switches, reward, walking_decisions,
-                        walking_goal, walking_progress, battle_progress, opening_choice, stage, step, split, side, variant,
+                        walking_goal, walking_progress, battle_progress, opening_choice, tactical_decisions,
+                        stage, step, split, side, variant,
                     });
                     if self.live_attempts.len() > 64 {
                         self.live_attempts.pop_first();

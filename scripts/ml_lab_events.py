@@ -115,7 +115,7 @@ def course_progress(step, genome, courses, *, is_final=False):
 def attempt(path, label, stage, generation, kind, *, ordinal=None, candidate=None,
             score=None, outcome=None, leader=False, weights=None, split=None, course=None, side=None,
             variant=None, arena=None, walking_decisions=None, walking_goal=None, opening_choice=None,
-            tactic_probe_tick=None, directory=None):
+            tactic_probe_tick=None, tactical_decisions=None, directory=None):
     directory = run_directory() if directory is None else directory
     if directory is None:
         return
@@ -136,6 +136,8 @@ def attempt(path, label, stage, generation, kind, *, ordinal=None, candidate=Non
         metadata["opening_choice"] = opening_choice
     if tactic_probe_tick is not None:
         metadata["tactic_probe_tick"] = tactic_probe_tick
+    if tactical_decisions:
+        metadata["tactical_decisions"] = tactical_decisions
     append(directory, (
         dict(type="attempt", time=time_now, tape=tape, label=label, stage=stage, generation=generation,
              kind=kind, ordinal=ordinal, candidate=candidate, score=score, outcome=outcome,

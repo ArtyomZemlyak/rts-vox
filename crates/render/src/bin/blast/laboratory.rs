@@ -578,7 +578,13 @@ impl Laboratory {
             sample.as_ref().is_some_and(|sample| sample.walking && (reinforcement || sample.live()))
         };
         let show_metrics = self.training_open && (if same_run { self.training_watch.show_metrics } else { reinforcement });
-        let show_decisions = if keep_camera { self.training_watch.show_decisions } else { next_probe.is_some() };
+        let tactical_training = sample.as_ref().is_some_and(|sample| sample.reinforcement && !sample.walking)
+            && replay.tape.as_ref().is_some_and(|tape| tape.tactics.is_some());
+        let show_decisions = if keep_camera {
+            self.training_watch.show_decisions
+        } else {
+            next_probe.is_some() || tactical_training
+        };
         let review_actor = if keep_camera && replay.comparison_pause { self.training_watch.review_actor } else { None };
         if sample.is_some() {
             orbit::leave(self);

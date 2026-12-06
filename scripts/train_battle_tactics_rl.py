@@ -8,6 +8,7 @@ import csv
 from dataclasses import dataclass
 from itertools import product
 import json
+import math
 from pathlib import Path
 import random
 
@@ -104,7 +105,8 @@ def play(executor, envs, trials, policy, *, frozen=None, round_number=None, seed
                 commands[index][side] = action
 
         def step(index):
-            return index, envs[index].step(commands[index])
+            probability_bps = round(10_000 * math.exp(details[index][1])) if explore and index == 0 else None
+            return index, envs[index].step(commands[index], sampled_probability_bps=probability_bps)
 
         for index, (observation, reward, terminated, truncated, info) in executor.map(step, indices):
             side = trials[index].side

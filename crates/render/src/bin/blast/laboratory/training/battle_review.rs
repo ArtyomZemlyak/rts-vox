@@ -159,9 +159,23 @@ pub(in super::super) fn tactic_caption(lab: &Laboratory, sim: &BlastRange) -> Op
             .filter(|title| !title.is_empty() && title.chars().count() <= 56 && !title.chars().any(char::is_control))
             .map(Cow::Borrowed).unwrap_or_else(|| Cow::Owned(format!("Модель {id}")))
     };
-    let [blue, red] = tactics.choices_at(sim.tick);
+    let active_choices = tactics.choices_at(sim.tick);
+    let [blue, red] = active_choices;
     let mut caption = format!("Тактика · Синие — {} · Красные — {}", title(blue), title(red));
     if lab.training_watch.show_decisions {
+        let choices = &sample.tactical_decisions;
+        let chosen = choices.partition_point(|choice| choice.0 < sim.tick);
+        if let Some((side, &(tick, action, probability))) = sample.candidate_side.zip(
+            chosen.checked_sub(1).and_then(|index| choices.get(index))
+        ).filter(|&(side, &(tick, action, _))| {
+            tick >= tape.start && active_choices.get(side) == Some(&action)
+        }) {
+            let team = if side == 0 { "Синие" } else { "Красные" };
+            let tick = tick - tape.start + 1;
+            caption.push_str(&format!("\nPPO · {team} выбрали «{}» · Вероятность {:.1}% · Тик {tick}",
+                                      title(action), f64::from(probability) / 100.0));
+            return Some(caption);
+        }
         let next = tactics.switches().partition_point(|switch| switch[0] < sim.tick);
         if let Some(switch) = next.checked_sub(1).and_then(|index| tactics.switches().get(index)) {
             let tick = switch[0].saturating_sub(tape.start) + 1;

@@ -199,6 +199,7 @@ pub(super) struct BattleSample {
     pub rules_control: bool,
     pub probe: Option<TacticProbe>,
     opening_choice: Option<data::OpeningChoice>,
+    tactical_decisions: Vec<data::TacticalDecision>,
     tactic_titles: Vec<data::TacticTitle>,
     pub label: String,
     pub context: String,
@@ -411,7 +412,9 @@ pub(super) fn decision_controls(lab: &Laboratory) -> bool {
         sample.reinforcement && lab.training_watch.show_supports && !tape.records.is_empty()
     } else {
         lab.training_watch.show_decisions
-            && tape.tactics.as_ref().is_some_and(|tactics| !tactics.switches().is_empty())
+            && tape.tactics.as_ref().is_some_and(|tactics| {
+                !sample.tactical_decisions.is_empty() || !tactics.switches().is_empty()
+            })
     }
 }
 
@@ -428,7 +431,8 @@ pub(super) fn decision_target(lab: &Laboratory, forward: bool) -> Option<u32> {
         let frame = tick.saturating_add(1);
         frame < at || forward && frame == at
     };
-    let tick = if lab.training_sample.as_ref()?.walking {
+    let sample = lab.training_sample.as_ref()?;
+    let tick = if sample.walking {
         let records = &tape.records;
         let i = records.partition_point(|record| before(record.assigned_tick));
         if forward {
@@ -436,6 +440,13 @@ pub(super) fn decision_target(lab: &Laboratory, forward: bool) -> Option<u32> {
         } else {
             records[..i].iter().rfind(|record| walking_command(record))
         }?.assigned_tick
+    } else if !sample.tactical_decisions.is_empty() {
+        let choices = &sample.tactical_decisions;
+        let i = choices.partition_point(|choice| before(choice.0));
+        if !forward && i == 0 {
+            return (tape.start < at).then_some(tape.start);
+        }
+        choices.get(if forward { i } else { i - 1 })?.0
     } else {
         let switches = tape.tactics.as_ref()?.switches();
         let i = switches.partition_point(|switch| before(switch[0]));
@@ -444,7 +455,7 @@ pub(super) fn decision_target(lab: &Laboratory, forward: bool) -> Option<u32> {
         }
         switches.get(if forward { i } else { i - 1 })?[0]
     };
-    (tick < tape.end).then(|| tick + 1)
+    (tape.start <= tick && tick < tape.end).then(|| tick + 1)
 }
 
 #[derive(Clone)]
@@ -737,6 +748,7 @@ impl Training {
                 && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
             probe,
             opening_choice: metadata.and_then(|m| m.opening_choice.clone()),
+            tactical_decisions: metadata.and_then(|m| m.tactical_decisions.clone()).unwrap_or_default(),
             tactic_titles: self.selected.manifest.as_ref().map(|m| m.parameters.tactics.clone()).unwrap_or_default(),
             label: view::attempt_label(&artifact.1, score, walking_attempt),
             context: view::attempt_context(&artifact.2, artifact.3,
@@ -768,6 +780,7 @@ impl Training {
             rules_control: false,
             probe: None,
             opening_choice: progress.opening_choice.clone(),
+            tactical_decisions: progress.tactical_decisions.clone(),
             tactic_titles: self.selected.manifest.as_ref().map(|m| m.parameters.tactics.clone()).unwrap_or_default(),
             label: progress.label.clone(),
             context: view::attempt_context(&progress.stage, progress.step, progress.split.as_deref(), None, false, progress.variant),
@@ -832,6 +845,7 @@ impl Training {
             rules_control: artifact.comparison.as_ref().is_some_and(|pair| pair.role == campaign::ReplayRole::Rules),
             probe: None,
             opening_choice: None,
+            tactical_decisions: Vec::new(),
             tactic_titles: artifact.comparison.as_ref().map(|pair| {
                 pair.tactics.iter().map(|title| data::TacticTitle { title: title.clone() }).collect()
             }).unwrap_or_default(),
@@ -3935,6 +3949,9 @@ impl Training {
                     return;
                 }
                 status.live_reward = progress.reward;
+                if sample.tactical_decisions.len() != progress.tactical_decisions.len() {
+                    sample.tactical_decisions.clone_from(&progress.tactical_decisions);
+                }
                 if status.walking_decisions.len() != progress.walking_decisions.len() {
                     status.walking_decisions.clone_from(&progress.walking_decisions);
                 }
@@ -3956,6 +3973,9 @@ impl Training {
                         {
                             sealed.candidate_side = sealed.candidate_side.or(sample.candidate_side);
                             sealed.opening_choice = sealed.opening_choice.or_else(|| sample.opening_choice.clone());
+                            if !sealed.tactical_decisions.starts_with(&sample.tactical_decisions) {
+                                sealed.tactical_decisions.clone_from(&sample.tactical_decisions);
+                            }
                             *sample = sealed;
                         }
                     }
@@ -5413,9 +5433,39 @@ mod tests {
         lab.replay.position = Some(66);
         assert_eq!(decision_target(&lab, false), Some(55));
         assert_eq!(decision_target(&lab, true), None);
+        // PPO can select the same tactic twice without adding a switch to the tape.
+        lab.training_sample.as_mut().unwrap().tactical_decisions = vec![
+            (40, 0, 6400), (54, 1, 3600), (60, 1, 4100), (65, 1, 5100),
+        ];
+        assert_eq!(decision_target(&lab, false), Some(61));
+        lab.replay.position = Some(55);
+        assert_eq!(decision_target(&lab, true), Some(61));
         lab.replay.begin_live();
         assert!(!decision_controls(&lab));
         assert_eq!(decision_target(&lab, false), None);
+    }
+
+    #[test]
+    fn live_ppo_choices_cannot_be_rewritten_or_move_ahead_of_simulation() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("live-ppo-test".into());
+        for (tick, choices) in [
+            (24, vec![(0, 0, 5622)]),
+            (80, vec![(0, 0, 5622), (80, 1, 4378)]),
+            (104, vec![(0, 0, 5622), (80, 1, 4378)]),
+            (128, vec![(0, 0, 9000), (80, 1, 1000)]),
+        ] {
+            training.selected.add(serde_json::from_value(serde_json::json!({
+                "type":"live_battle","ordinal":1,"label":"Танки","stage":"rl_battle",
+                "side":"Allied","tick":tick,"tactical_decisions":choices
+            })).unwrap());
+            let live = training.selected.live_attempts.get(&1).unwrap();
+            assert_eq!(live.tick, tick);
+            let expected = if tick < 104 { &[(0, 0, 5622)][..] } else { &[(0, 0, 5622), (80, 1, 4378)][..] };
+            assert_eq!(live.tactical_decisions, expected);
+        }
+        assert_eq!(training.live_sample(1, false).unwrap().tactical_decisions,
+                   [(0, 0, 5622), (80, 1, 4378)]);
     }
 
     #[test]
@@ -5437,6 +5487,7 @@ mod tests {
             rules_control: false,
             probe: None,
             opening_choice: None,
+            tactical_decisions: Vec::new(),
             tactic_titles: Vec::new(),
             label: String::new(),
             context: String::new(),
@@ -6231,6 +6282,7 @@ mod tests {
                     rules_control: false,
                     probe: None,
                     opening_choice: None,
+                    tactical_decisions: Vec::new(),
                     tactic_titles: Vec::new(),
                     index: 0,
                     label: "До обучения".into(),

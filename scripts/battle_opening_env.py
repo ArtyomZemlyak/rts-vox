@@ -157,10 +157,12 @@ class BattleOpeningEnv(ParallelEnv):
         self._candidate_side = side
         self._round = round_number
         self._opponent = options.get("opponent")
+        self._tactical_decisions = []
         request = "RESET " + " ".join(map(str, self.case))
         if self.mixed_armies and self.case[1] != "tanks10":
             request += " mixed"
         self._arena = self._worker.call(request)
+        self._decision_tick = self._arena["tick"]
         self.agents = list(SIDES)
         if self.run_dir is not None and self._heartbeat is None:
             self._start_run()
@@ -179,7 +181,7 @@ class BattleOpeningEnv(ParallelEnv):
             raise ResetNeeded("Reset the opening environment first")
         return np.concatenate([self._observations[side] for side in SIDES])
 
-    def step(self, actions):
+    def step(self, actions, *, sampled_probability_bps=None):
         if not self.agents:
             if not actions:
                 return {}, {}, {}, {}, {}
@@ -194,8 +196,12 @@ class BattleOpeningEnv(ParallelEnv):
             else:
                 self._worker.call(f"DECIDE {blue} {red}")
             tape, label = self._episode
+            if tape is not None and self._candidate_side is not None and sampled_probability_bps is not None:
+                self._tactical_decisions.append((self._decision_tick, int(actions[self._candidate_side]),
+                                                 sampled_probability_bps))
             result = self._advance(tape, label)
             if not result["done"]:
+                self._decision_tick = result["tick"]
                 observations, infos = self._observe(self._worker.call("OBSERVE"))
                 return (observations, dict.fromkeys(SIDES, 0), dict.fromkeys(SIDES, False),
                         dict.fromkeys(SIDES, False), infos)
@@ -269,7 +275,8 @@ class BattleOpeningEnv(ParallelEnv):
         if tape is not None:
             lab.attempt(tape, label, STAGE, step, "battle-attempt", ordinal=ordinal,
                         directory=self.run_dir, arena=self._arena["arena"],
-                        score=score, outcome=outcome, side=side if self._candidate_side else None)
+                        score=score, outcome=outcome, side=side if self._candidate_side else None,
+                        tactical_decisions=self._tactical_decisions)
 
     def _abort_episode(self):
         if self._episode is not None:
@@ -282,6 +289,8 @@ class BattleOpeningEnv(ParallelEnv):
     def _publish_live(self, reply, tape, label):
         live = tape.with_suffix(".live.rtsr").relative_to(self.run_dir).as_posix()
         tactics = {} if self.decision_ticks is None else {"tactic_switches": reply.get("switches", [])}
+        if self._tactical_decisions:
+            tactics["tactical_decisions"] = self._tactical_decisions
         progress = reply.get("battle_progress")
         if reply.get("done"):
             progress = {name: reply[name] for name in ("alive", "armed", "damage")}
