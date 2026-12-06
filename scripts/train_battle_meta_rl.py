@@ -11,10 +11,12 @@ import platform
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import ml_lab_events as lab
-from score_battle_ai_ml import summarize
+from score_battle_ai_ml import PROCEDURAL_FAMILIES, paired_results, summarize
+from train_battle_ai_ml import benchmark_details
 
 INPUTS = 14
 QUANTIZATION = 10_000
@@ -127,16 +129,12 @@ def fit_values(parameters, trajectories, rewards, discount, regularization):
     return np.rint(values * QUANTIZATION).astype(np.int32)
 
 
-def watch_rollout(command, environment, directory, round_number):
+@contextmanager
+def supervised_worker(command, environment, directory, **streams):
     heartbeat = directory / "runner.heartbeat"
-    attempts = directory / "battle-attempts"
-    tape = attempts / f"attempt-{round_number:08d}.rtsr"
-    side_names = {"Allied": "Синие", "Enemy": "Красные"}
-    planned, completed, watched = None, set(), None
     finished = threading.Event()
     cancellation = threading.Event()
-    with subprocess.Popen([*command, f"--watch-first={tape}"], env=environment,
-                          stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
+    with subprocess.Popen(command, env=environment, **streams) as process:
         def supervise():
             while not finished.is_set():
                 if (directory / "stop.request").exists():
@@ -149,36 +147,7 @@ def watch_rollout(command, environment, directory, round_number):
         monitor = threading.Thread(target=supervise)
         monitor.start()
         try:
-            for line in process.stdout:
-                event, *fields = line.rstrip("\n").split("\t")
-                if event == "META_PLAN":
-                    planned = int(fields[0])
-                    lab.emit("match_plan", stage="rl_battle", step=round_number, count=planned)
-                elif event == "META_LIVE":
-                    arena, side, tick, end_hash = fields
-                    label = f"Самоигра · {side_names[side]}"
-                    lab.emit("live_battle", stage="rl_battle", step=round_number, ordinal=round_number,
-                             tick=int(tick), end_hash=None if end_hash == "-" else int(end_hash),
-                             label=label, side=side)
-                    if end_hash != "-":
-                        watched = arena, side
-                elif event == "META_MATCH":
-                    index, arena, side, outcome, score = fields
-                    if index in completed:
-                        raise RuntimeError(f"Duplicate self-play result {index}")
-                    completed.add(index)
-                    lab.emit("match", stage="rl_battle", step=round_number, id=f"r{round_number:03}",
-                             arena=arena, side=side, opponent="Замороженная модель",
-                             outcome=int(outcome), score=float(score))
-                    if index == "0":
-                        if watched != (arena, side) or not tape.is_file():
-                            raise RuntimeError("The watched match did not finish its recording")
-                        lab.attempt(tape, f"Самоигра · {side_names[side]}", "rl_battle", round_number,
-                                    "battle-attempt", ordinal=round_number, side=side, arena=arena,
-                                    score=float(score), outcome=int(outcome))
-                else:
-                    print(line.rstrip(), flush=True)
-            code = process.wait()
+            yield process
         finally:
             finished.set()
             monitor.join()
@@ -186,10 +155,110 @@ def watch_rollout(command, environment, directory, round_number):
                 process.kill()
     if cancellation.is_set():
         raise KeyboardInterrupt
+
+
+def watch_rollout(command, environment, directory, round_number):
+    tape = directory / "battle-attempts" / f"attempt-{round_number:08d}.rtsr"
+    side_names = {"Allied": "Синие", "Enemy": "Красные"}
+    planned, completed, watched = None, set(), None
+    with supervised_worker([*command, f"--watch-first={tape}"], environment, directory,
+                           stdout=subprocess.PIPE, text=True, encoding="utf-8") as process:
+        for line in process.stdout:
+            event, *fields = line.rstrip("\n").split("\t")
+            if event == "META_PLAN":
+                planned = int(fields[0])
+                lab.emit("match_plan", stage="rl_battle", step=round_number, count=planned)
+            elif event == "META_LIVE":
+                arena, side, tick, end_hash = fields
+                label = f"Самоигра · {side_names[side]}"
+                lab.emit("live_battle", stage="rl_battle", step=round_number, ordinal=round_number,
+                         tick=int(tick), end_hash=None if end_hash == "-" else int(end_hash),
+                         label=label, side=side)
+                if end_hash != "-":
+                    watched = arena, side
+            elif event == "META_MATCH":
+                index, arena, side, outcome, score = fields
+                if index in completed:
+                    raise RuntimeError(f"Duplicate self-play result {index}")
+                completed.add(index)
+                lab.emit("match", stage="rl_battle", step=round_number, id=f"r{round_number:03}",
+                         arena=arena, side=side, opponent="Замороженная модель",
+                         outcome=int(outcome), score=float(score))
+                if index == "0":
+                    if watched != (arena, side) or not tape.is_file():
+                        raise RuntimeError("The watched match did not finish its recording")
+                    lab.attempt(tape, f"Самоигра · {side_names[side]}", "rl_battle", round_number,
+                                "battle-attempt", ordinal=round_number, side=side, arena=arena,
+                                score=float(score), outcome=int(outcome))
+            else:
+                print(line.rstrip(), flush=True)
+        code = process.wait()
     if code:
         raise subprocess.CalledProcessError(code, command)
     if planned is None or len(completed) != planned or watched is None:
         raise RuntimeError("The simulator did not report all self-play results")
+
+
+def arena_options(args):
+    options = []
+    if args.mixed_armies:
+        options.append("--mixed-armies")
+    if args.tanks10:
+        options.append("--meta-family=tanks10")
+    if args.opening_only:
+        options.append("--meta-opening-only")
+    return options
+
+
+def verify_opening(args):
+    stage = "seeded_verify"
+    split = "HOLDOUT_UNSEEN"
+    root = args.watch_dir / "opening-checks"
+    root.mkdir()
+    rules = root / "rules.tsv"
+    rules.write_text(",".join(["0"] * ((len(args.packs) + 1) * (INPUTS + 1))), encoding="utf-8")
+    families = ("tanks10",) if args.tanks10 else PROCEDURAL_FAMILIES
+    pair_count = len(args.verify_seed) * len(families) * args.variants * 4
+    lab.stage(stage, "Обученная модель и обычные правила на новых аренах", len(args.verify_seed) * 2)
+    lab.begin_generation(stage, 0, pair_count, "score")
+    lab.emit("match_plan", stage=stage, step=0, count=pair_count * 2)
+    environment = {**os.environ, "RTS_ML_THREADS": str(args.threads)}
+    step = 0
+    for seed in args.verify_seed:
+        expected = {("HOLDOUT", f"{prefix}_{family}_{seed}_{variant:02}")
+                    for prefix in ("generated", "approach") for family in families
+                    for variant in range(args.variants)}
+        for role, policy, label in (("rules", rules, "Обычные правила"),
+                                    ("candidate", args.out, "Обученная модель")):
+            directory = root / str(seed) / role
+            directory.mkdir(parents=True)
+            report = directory / "matches.csv"
+            command = [str(args.rust_bin), "--rollout-meta", str(policy), "rules", "-", str(report),
+                       str(seed), str(args.variants), "0", *(str(pack) for pack in args.packs),
+                       *arena_options(args), f"--record-all={directory}"]
+            with supervised_worker(command, environment, args.watch_dir) as process:
+                code = process.wait()
+            if code:
+                raise subprocess.CalledProcessError(code, command)
+            with report.open(encoding="utf-8", newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            if paired_results(rows).keys() != expected:
+                raise ValueError(f"Unexpected held-out arenas for {seed}/{role}")
+            tapes = {directory / f"{row['arena']}-{row['side']}.rtsr" for row in rows}
+            if set(directory.glob("*.rtsr")) != tapes or not all(tape.stat().st_size for tape in tapes):
+                raise RuntimeError(f"Incomplete held-out recordings for {seed}/{role}")
+            for row in rows:
+                arena, side = row["arena"], row["side"]
+                outcome, score = int(row["win"]), float(row["score"])
+                lab.emit("match", stage=stage, step=0, id=role, opponent="Rules",
+                         arena=arena, side=side, outcome=outcome, score=score,
+                         split=split, details=benchmark_details(row))
+                lab.attempt(directory / f"{arena}-{side}.rtsr", f"{label} · {side} · {arena}",
+                            stage, 0, "battle-attempt", candidate=role, score=score, outcome=outcome,
+                            side=side, arena=arena, split=split)
+            step += 1
+            lab.metrics(stage, step)
+            lab.artifact(report, f"{label} · {seed}", stage, step)
 
 
 def main():
@@ -208,6 +277,8 @@ def main():
     rosters.add_argument("--tanks10", action="store_true")
     parser.add_argument("--opening-only", action="store_true", help="Choose the tactical policy once at battle start")
     parser.add_argument("--watch-dir", type=Path, help="Publish an F9 run with one live battle per round")
+    parser.add_argument("--verify-seed", type=int, action="append", default=[],
+                        help="Add a separate, fully recorded arena seed to the F9 comparison")
     parser.add_argument("--initial-policy", type=Path)
     parser.add_argument("--paired-reward", action="store_true")
     parser.add_argument("--dense-reward", action="store_true")
@@ -224,6 +295,12 @@ def main():
         parser.error("--dense-reward requires --paired-reward")
     if args.watch_dir and not args.opening_only:
         parser.error("--watch-dir requires --opening-only to make an exact deterministic recording")
+    if args.verify_seed and not args.watch_dir:
+        parser.error("--verify-seed requires --watch-dir")
+    if len(set(args.verify_seed)) != len(args.verify_seed) or any(
+        not 0 <= seed < 2**64 or args.seed <= seed < args.seed + args.iterations for seed in args.verify_seed
+    ):
+        parser.error("Choose distinct verification seeds outside the training rounds")
 
     if args.watch_dir:
         args.watch_dir = args.watch_dir.resolve()
@@ -232,6 +309,17 @@ def main():
         args.watch_dir.mkdir(parents=True, exist_ok=False)
         (args.watch_dir / "battle-attempts").mkdir()
         os.environ["RTS_ML_RUN"] = str(args.watch_dir)
+        pack_metadata = [{"path": str(pack.resolve()), "sha256": sha256(pack)} for pack in args.packs]
+        if args.verify_seed:
+            pack_dir = args.watch_dir / "packs"
+            pack_dir.mkdir()
+            for index, (pack, metadata) in enumerate(zip(args.packs, pack_metadata), 1):
+                snapshot = pack_dir / f"{index}.ron"
+                snapshot.write_bytes(pack.read_bytes())
+                if sha256(snapshot) != metadata["sha256"]:
+                    raise RuntimeError(f"Tactical pack changed before it could be saved: {pack}")
+                metadata["snapshot"] = snapshot.relative_to(args.watch_dir).as_posix()
+                args.packs[index - 1] = snapshot
         staging = args.watch_dir / "run.json.partial"
         staging.write_text(json.dumps({
             "schema": 1, "trainer": "battle", "profile": "self-play", "threads": args.threads,
@@ -241,7 +329,7 @@ def main():
                 "tanks10": args.tanks10, "mixed_armies": args.mixed_armies, "variants": args.variants,
                 "exploration": args.exploration, "paired_reward": args.paired_reward,
                 "dense_reward": args.dense_reward, "regularization": args.regularization,
-                "packs": [{"path": str(pack.resolve()), "sha256": sha256(pack)} for pack in args.packs],
+                "packs": pack_metadata, "verify_seeds": args.verify_seed,
                 "initial_policy_sha256": sha256(args.initial_policy) if args.initial_policy else None},
         }) + "\n", encoding="utf-8")
         staging.replace(args.watch_dir / "run.json")
@@ -249,6 +337,8 @@ def main():
         lab.stage("rl_battle", "Самоигра с подкреплением", args.iterations)
     try:
         train(args)
+        if args.verify_seed:
+            verify_opening(args)
     except KeyboardInterrupt:
         if args.watch_dir:
             lab.terminal("cancelled", "Остановлено пользователем")
@@ -282,19 +372,13 @@ def train(args):
         trace = work / f"trajectories-{index:03d}.tsv"
         report = work / f"matches-{index:03d}.csv"
         baseline = work / f"baseline-{index:03d}.csv"
-        arena_options = []
-        if args.mixed_armies:
-            arena_options.append("--mixed-armies")
-        if args.tanks10:
-            arena_options.append("--meta-family=tanks10")
-        if args.opening_only:
-            arena_options.append("--meta-opening-only")
+        options = arena_options(args)
         if args.paired_reward:
-            arena_options.append(f"--baseline-out={baseline}")
+            options.append(f"--baseline-out={baseline}")
         save_policy(current, parameters)
         # Freeze the opponent for the round, then let both sides use the updated policy next round.
         command = [worker, "--rollout-meta", str(current), str(current), str(trace), str(report),
-                   str(args.seed + index), str(args.variants), str(args.exploration), *packs, *arena_options]
+                   str(args.seed + index), str(args.variants), str(args.exploration), *packs, *options]
         environment = {**os.environ, "RTS_ML_THREADS": str(args.threads)}
         if args.watch_dir:
             watch_rollout(command, environment, args.watch_dir, index + 1)

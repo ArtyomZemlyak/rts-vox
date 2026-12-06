@@ -3565,7 +3565,7 @@ impl MetaLeague {
         allied: bool,
         index: usize,
         forced_action: Option<usize>,
-        replay: Option<ReplayProgress<'_, '_>>,
+        replay: Option<(&Path, Option<&mut dyn FnMut(u32, Option<u64>)>)>,
     ) -> (MatchOutcome, Vec<MetaSample>) {
         let rules = &self.packs[0];
         let mut range = restore_match(arena, Arc::clone(rules), Arc::clone(rules), allied);
@@ -3643,7 +3643,7 @@ impl MetaLeague {
             update(&mut range);
             assert!(committed, "watched opening must choose its policy before the first tick");
             let live_path = path.with_extension("live.rtsr");
-            let (world, tape) = record_match(range, arena.ticks, Some((&live_path, send)));
+            let (world, tape) = record_match(range, arena.ticks, send.map(|send| (live_path.as_path(), send)));
             save_replay_tape(path, &tape).expect("save recorded self-play battle");
             assess_match(&world, allied)
         } else {
@@ -4120,9 +4120,14 @@ fn rollout_meta(args: &[String]) {
     let mut actor_trace = false;
     let mut contact_trials = false;
     let mut watch_first = None;
+    let mut record_all = None;
     for path in &args[9..] {
         if let Some(tape) = path.strip_prefix("--watch-first=") {
             assert!(watch_first.replace(Path::new(tape)).is_none(), "one watched battle per rollout");
+            continue;
+        }
+        if let Some(directory) = path.strip_prefix("--record-all=") {
+            assert!(record_all.replace(Path::new(directory)).is_none(), "one recording directory per rollout");
             continue;
         }
         if path == "--meta-contact-trials" {
@@ -4232,8 +4237,9 @@ fn rollout_meta(args: &[String]) {
         packs.push(Arc::new(pack));
     }
     assert!(packs.len() >= 2, "self-play needs Rules and at least one ML action");
-    assert!(watch_first.is_none() || (opening_only && !order_actions && !action_table),
-            "watched self-play requires a fixed policy chosen at the opening");
+    assert!(watch_first.is_none() || record_all.is_none(), "choose live or archived recording");
+    assert!((watch_first.is_none() && record_all.is_none()) || (opening_only && !order_actions && !action_table),
+            "recorded self-play requires a fixed policy chosen at the opening");
     assert!(!combined_orders || order_actions, "combined orders require --meta-order-actions");
     assert!(!paired_flanks || combined_orders, "paired flanks require --meta-combined-orders");
     assert!(!reactive_flanks || combined_orders, "reactive flanks require --meta-combined-orders");
@@ -4302,6 +4308,9 @@ fn rollout_meta(args: &[String]) {
     if watch_first.is_some() {
         println!("META_PLAN\t{}", jobs.len());
     }
+    if let Some(directory) = record_all {
+        fs::create_dir_all(directory).expect("create self-play recording directory");
+    }
     let results: Vec<_> = jobs
         .par_iter()
         .enumerate()
@@ -4312,7 +4321,12 @@ fn rollout_meta(args: &[String]) {
                     let hash = end_hash.map_or_else(|| "-".to_owned(), |value| value.to_string());
                     println!("META_LIVE\t{}\t{side}\t{tick}\t{hash}", arena.name);
                 };
-                league.fight_recorded(arena, *allied, index, None, Some((path, &mut send)))
+                league.fight_recorded(arena, *allied, index, None, Some((path, Some(&mut send))))
+            } else if let Some(directory) = record_all {
+                let path = directory.join(format!("{}-{side}.rtsr", arena.name));
+                let result = league.fight_recorded(arena, *allied, index, None, Some((&path, None)));
+                assert!(!result.0.failed, "self-play check failed for {} / {side}", arena.name);
+                result
             } else {
                 league.fight(arena, *allied, index, None)
             };

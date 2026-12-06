@@ -563,6 +563,14 @@ fn repo() -> Option<PathBuf> {
 }
 
 impl Training {
+    fn unseen_reference(&self) -> (&'static str, &'static str) {
+        if self.manifest_for(&self.selected).is_some_and(|manifest| manifest.profile == "self-play") {
+            ("rules", "Обычные правила")
+        } else {
+            ("stock", "Текущая модель")
+        }
+    }
+
     fn unseen_replay(&self, role: &str, arena: &str, side: &str) -> Option<usize> {
         self.battle_samples(false).find(|&index| {
             let artifact = &self.selected.artifacts[index];
@@ -3387,7 +3395,7 @@ impl Training {
             self.course_check(course, &role).map(|(index, _)| index)
         } else {
             attempt.arena.as_deref().zip(attempt.side.as_deref())
-                .and_then(|(arena, side)| self.unseen_replay("stock", arena, side))
+                .and_then(|(arena, side)| self.unseen_replay(self.unseen_reference().0, arena, side))
         };
         let Some(index) = index else { return false };
         if self.action(Action::BattleSample(index)).is_err() {

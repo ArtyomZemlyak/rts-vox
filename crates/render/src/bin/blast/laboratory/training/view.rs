@@ -2265,18 +2265,16 @@ fn workspace_tab_content(p: &mut ChildSpawnerCommands, t: &Training, short: bool
     }
 }
 
-const UNSEEN_ROLES: [(&str, &str); 2] = [("stock", "Текущая модель"), ("candidate", "Обученная модель")];
-
 #[derive(Default)]
 struct UnseenPair<'a> {
     results: [Option<&'a Match>; 2],
     counts: [usize; 2],
 }
 
-fn unseen_pairs(generation: &Generation) -> BTreeMap<(&str, &str), UnseenPair<'_>> {
+fn unseen_pairs<'a>(generation: &'a Generation, reference: &str) -> BTreeMap<(&'a str, &'a str), UnseenPair<'a>> {
     let mut pairs = BTreeMap::<_, UnseenPair<'_>>::new();
     for record in generation.matches.iter().filter(|record| record.split == "HOLDOUT_UNSEEN" && record.opponent == "Rules") {
-        let Some(column) = UNSEEN_ROLES.iter().position(|(role, _)| *role == record.id) else { continue };
+        let Some(column) = [reference, "candidate"].iter().position(|role| *role == record.id) else { continue };
         let pair = pairs.entry((record.arena.as_str(), record.side.as_str())).or_default();
         pair.counts[column] += 1;
         pair.results[column] = (pair.counts[column] == 1 && record.score.is_finite()
@@ -2284,6 +2282,17 @@ fn unseen_pairs(generation: &Generation) -> BTreeMap<(&str, &str), UnseenPair<'_
             && !record.details.as_ref().is_some_and(|detail| detail.failed)).then_some(record);
     }
     pairs
+}
+
+fn unseen_case_name(arena: &str, side: &str) -> String {
+    let mut parts = arena.rsplitn(3, '_');
+    let setup = parts.next().and_then(|part| part.parse::<u16>().ok());
+    let seed = parts.next().and_then(|part| part.parse::<u64>().ok());
+    if let (Some(seed), Some(setup), Some(_)) = (seed, setup, parts.next()) {
+        format!("{} · {seed}/{} · {}", arena_name(arena), u32::from(setup) + 1, arena_name(side))
+    } else {
+        format!("{} · {}", arena_name(arena), arena_name(side))
+    }
 }
 
 fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
@@ -2296,13 +2305,17 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
         text(p, t, status, 14., theme::MUTED);
         return;
     };
-    let pairs = unseen_pairs(generation);
+    let reference = t.unseen_reference();
+    let roles = [reference, ("candidate", "Обученная модель")];
+    let pairs = unseen_pairs(generation, reference.0);
     let mut summary = [[0usize; 3]; 2];
     let mut scores = [0.; 2];
+    let mut relative = [0usize; 3];
     let mut complete = 0;
     for pair in pairs.values() {
         if let [Some(a), Some(b)] = pair.results {
             complete += 1;
+            relative[(1 + (a.outcome - b.outcome).signum()) as usize] += 1;
             for (column, result) in [a, b].into_iter().enumerate() {
                 summary[column][(1 - result.outcome) as usize] += 1;
                 scores[column] += result.score;
@@ -2312,20 +2325,35 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
     heading(p, t, format!("Одинаковые условия · {complete} из {} пар", generation.expected));
     text(p, t, "Бой против одних и тех же правил за обе стороны. Арены взяты из отдельного набора.", 13., theme::MUTED);
     if complete > 0 {
-        for (column, (_, label)) in UNSEEN_ROLES.into_iter().enumerate() {
+        for (column, (_, label)) in roles.into_iter().enumerate() {
             let [wins, draws, losses] = summary[column];
             let mean = scores[column] / complete as f64;
             text(p, t, format!("{label} · победы {wins} · ничьи {draws} · поражения {losses} · средний балл {mean:+.1}"),
                  14., [theme::TEXT, theme::CYAN][column]);
         }
+        let [better, tied, worse] = relative;
+        text(p, t, format!("Исходы модели · лучше {better} · такие же {tied} · хуже {worse}"),
+             13., theme::MUTED);
     }
     let rows = 4;
     let offset = t.page.min(pairs.len().saturating_sub(1) / rows) * rows;
     for ((arena, side), pair) in pairs.iter().skip(offset).take(rows) {
         p.spawn((box_node(3., 6.), BackgroundColor(BACKGROUND))).with_children(|p| {
-            text(p, t, format!("{} · {}", arena_name(arena), arena_name(side)), 14., theme::TEXT);
             p.spawn(row()).with_children(|p| {
-                for (column, (role, title)) in UNSEEN_ROLES.into_iter().enumerate() {
+                text(p, t, unseen_case_name(arena, side), 14., theme::TEXT);
+                if let [Some(baseline), Some(candidate)] = pair.results {
+                    use std::cmp::Ordering;
+                    let (result, color) = match candidate.outcome.cmp(&baseline.outcome) {
+                        Ordering::Greater => ("Исход лучше", theme::CYAN),
+                        Ordering::Equal => ("Исход такой же", theme::MUTED),
+                        Ordering::Less => ("Исход хуже", theme::DANGER_TEXT),
+                    };
+                    spacer(p);
+                    text(p, t, result, 13., color);
+                }
+            });
+            p.spawn(row()).with_children(|p| {
+                for (column, (role, title)) in roles.into_iter().enumerate() {
                     p.spawn(Node { flex_basis: px(0.), flex_grow: 1., min_width: px(0.), ..row() })
                         .with_children(|p| {
                             let Some(record) = pair.results[column] else {
@@ -2334,7 +2362,8 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
                                 return;
                             };
                             let (outcome, color) = match_outcome(record);
-                            text(p, t, format!("{} · {outcome} {:+.1}", ["Текущая", "Обученная"][column], record.score), 13., color);
+                            let title = match role { "rules" => "Правила", "stock" => "Текущая", _ => "Обученная" };
+                            text(p, t, format!("{title} · {outcome} {:+.1}", record.score), 13., color);
                             if let Some(index) = t.unseen_replay(role, arena, side) {
                                 spacer(p);
                                 button(p, t, "3D", Action::BattleSample(index), false, true);
@@ -3673,7 +3702,28 @@ fn plot_target(p: &mut ChildSpawnerCommands, plot: Plot) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Plot, PlotTarget};
+    use super::{unseen_case_name, unseen_pairs, Plot, PlotTarget, Run};
+
+    #[test]
+    fn unseen_comparison_pairs_the_selected_reference_and_same_side() {
+        let mut run = Run::default();
+        for line in [
+            r#"{"type":"match","stage":"seeded_verify","step":0,"split":"HOLDOUT_UNSEEN","arena":"a","side":"Allied","id":"stock","opponent":"Rules","outcome":-1,"score":-1}"#,
+            r#"{"type":"match","stage":"seeded_verify","step":0,"split":"HOLDOUT_UNSEEN","arena":"a","side":"Allied","id":"rules","opponent":"Rules","outcome":0,"score":0}"#,
+            r#"{"type":"match","stage":"seeded_verify","step":0,"split":"HOLDOUT_UNSEEN","arena":"a","side":"Allied","id":"candidate","opponent":"Rules","outcome":1,"score":1}"#,
+            r#"{"type":"match","stage":"seeded_verify","step":0,"split":"HOLDOUT_UNSEEN","arena":"a","side":"Enemy","id":"rules","opponent":"Rules","outcome":1,"score":1}"#,
+        ] {
+            run.add(serde_json::from_str(line).unwrap());
+        }
+        let generation = &run.generations[&("seeded_verify".into(), 0)];
+        let rules = unseen_pairs(generation, "rules");
+        assert_eq!(rules[&("a", "Allied")].results.map(|row| row.map(|row| row.outcome)), [Some(0), Some(1)]);
+        assert!(rules[&("a", "Enemy")].results[1].is_none());
+        let stock = unseen_pairs(generation, "stock");
+        assert_eq!(stock[&("a", "Allied")].results[0].unwrap().outcome, -1);
+        assert_ne!(unseen_case_name("generated_tanks10_73161_00", "Allied"),
+                   unseen_case_name("generated_tanks10_73161_01", "Allied"));
+    }
 
     #[test]
     fn training_plot_selects_recorded_steps_on_sparse_series() {
