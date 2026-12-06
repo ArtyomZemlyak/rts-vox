@@ -6,11 +6,15 @@ use sim_core::range_replay::{encode_live_commands, MAX_LIVE_COMMAND_BYTES};
 
 const TICKS_PER_ACTION: u32 = 12;
 const TICKS_PER_DETOUR: u32 = 36;
+const MAX_LOOKAHEAD_TICKS: u32 = 720;
 const PILOT_ACTIONS: [[i8; 2]; 5] = [[1, -1], [1, 1], [-1, 0], [0, -1], [0, 1]];
 const FIRST_DETOUR: usize = PILOT_ACTIONS.len() + 1;
 const ACTIONS: usize = FIRST_DETOUR + 2;
 
 struct Episode {
+    fixture: Arc<SurfaceWatch>,
+    offset: i32,
+    actions: Vec<usize>,
     sim: BlastRange,
     goal: [i32; 2],
     timeout: u32,
@@ -25,7 +29,7 @@ struct Episode {
 }
 
 impl Episode {
-    fn new(fixture: &SurfaceWatch, offset: i32, record: bool) -> Result<Self, &'static str> {
+    fn new(fixture: Arc<SurfaceWatch>, offset: i32, record: bool) -> Result<Self, &'static str> {
         let mut sim = BlastRange::restore(fixture.config, &fixture.snapshot)
             .ok_or("cannot restore course snapshot")?;
         let mut goal = fixture.goal;
@@ -46,8 +50,9 @@ impl Episode {
             None
         };
         let distance = Self::distance(&sim, goal);
+        let timeout = fixture.ticks;
         Ok(Self {
-            sim, goal, timeout: fixture.ticks, started, distance, last_progress: 0.0,
+            fixture, offset, actions: Vec::new(), sim, goal, timeout, started, distance, last_progress: 0.0,
             previous_action: None, terminated: false, truncated: false, tape, streaming: false,
         })
     }
@@ -77,6 +82,12 @@ impl Episode {
     }
 
     fn step(&mut self, action: usize) -> Result<f64, &'static str> {
+        let reward = self.step_capped(action, u32::MAX)?;
+        self.actions.push(action);
+        Ok(reward)
+    }
+
+    fn step_capped(&mut self, action: usize, limit: u32) -> Result<f64, &'static str> {
         if self.terminated || self.truncated {
             return Err("reset a finished episode before stepping");
         }
@@ -100,7 +111,7 @@ impl Episode {
         let duration = if action >= FIRST_DETOUR { TICKS_PER_DETOUR } else { TICKS_PER_ACTION };
         let action_tick = self.sim.tick;
         let mut arrived = false;
-        for _ in 0..duration {
+        for _ in 0..duration.min(limit) {
             self.sim.step();
             let walker = &self.sim.units[0];
             arrived = walker.status.alive && evaluate_unit_arrival(&walker.motion, self.goal).arrived();
@@ -124,6 +135,48 @@ impl Episode {
         let completion = if arrived { 1.0 } else if self.terminated || self.truncated { -1.0 } else { 0.0 };
         let time_cost = 0.01 * f64::from(self.sim.tick - action_tick) / f64::from(TICKS_PER_ACTION);
         Ok(completion + self.last_progress / 256.0 - time_cost)
+    }
+
+    fn preview(&self, ticks: u32, actions: &[usize]) -> io::Result<Vec<Preview>> {
+        if self.terminated || self.truncated {
+            return Err(io::Error::other("reset a finished episode before previewing"));
+        }
+        if !(1..=MAX_LOOKAHEAD_TICKS).contains(&ticks) || actions.is_empty() || actions.len() > ACTIONS
+            || actions.iter().any(|&action| action >= ACTIONS)
+        {
+            return Err(io::Error::other("LOOKAHEAD requires 1–720 ticks and valid actions"));
+        }
+        if actions.iter().enumerate().any(|(i, action)| actions[..i].contains(action)) {
+            return Err(io::Error::other("LOOKAHEAD actions must be distinct"));
+        }
+        let origin = self.sim.state_hash();
+        let end = self.sim.tick.saturating_add(ticks);
+        actions.par_iter().map(|&action| {
+            let mut branch = Self::new(Arc::clone(&self.fixture), self.offset, false).map_err(io::Error::other)?;
+            branch.sim.set_physics_workers(1);
+            branch.sim.set_navigation_workers(1);
+            // Replaying the prefix preserves live support state, including damaged rigs.
+            for &previous in &self.actions {
+                branch.step_capped(previous, u32::MAX).map_err(io::Error::other)?;
+            }
+            if branch.sim.state_hash() != origin {
+                return Err(io::Error::other("preview prefix diverges from the current state"));
+            }
+            let mut reward = branch.step_capped(action, ticks).map_err(io::Error::other)?;
+            while branch.sim.tick < end && !(branch.terminated || branch.truncated) {
+                reward += branch.step_capped(0, end - branch.sim.tick).map_err(io::Error::other)?;
+            }
+            let walker = &branch.sim.units[0];
+            Ok(Preview {
+                action,
+                elapsed: branch.sim.tick - self.sim.tick,
+                remaining: branch.distance,
+                reward,
+                arrived: walker.status.alive && evaluate_unit_arrival(&walker.motion, self.goal).arrived(),
+                done: branch.terminated || branch.truncated,
+                hash: branch.sim.state_hash(),
+            })
+        }).collect()
     }
 
     fn reply(&self, out: &mut impl Write, reward: f64) -> io::Result<()> {
@@ -180,10 +233,38 @@ impl Episode {
     }
 }
 
+struct Preview {
+    action: usize,
+    elapsed: u32,
+    remaining: f64,
+    reward: f64,
+    arrived: bool,
+    done: bool,
+    hash: u64,
+}
+
+fn preview_request(episode: &Episode, mut args: std::str::SplitWhitespace<'_>, out: &mut impl Write) -> io::Result<()> {
+    let ticks = args.next().and_then(|value| value.parse::<u32>().ok())
+        .ok_or_else(|| io::Error::other("LOOKAHEAD requires a tick budget"))?;
+    let actions = args.map(str::parse::<usize>).collect::<Result<Vec<_>, _>>()
+        .map_err(|_| io::Error::other("LOOKAHEAD actions must be integers"))?;
+    let branches = episode.preview(ticks, &actions)?;
+    write!(out, "{{\"origin_tick\":{},\"origin_hash\":{},\"branches\":[", episode.sim.tick, episode.sim.state_hash())?;
+    for (index, branch) in branches.iter().enumerate() {
+        if index != 0 {
+            write!(out, ",")?;
+        }
+        write!(out, concat!("{{\"action\":{},\"elapsed\":{},\"remaining\":{:.6},\"reward\":{:.8},",
+                            "\"arrived\":{},\"done\":{},\"hash\":{}}}"),
+               branch.action, branch.elapsed, branch.remaining, branch.reward, branch.arrived, branch.done, branch.hash)?;
+    }
+    writeln!(out, "]}}")
+}
+
 type FixtureKey = (String, String, Option<usize>);
 
 pub(super) fn serve() -> io::Result<()> {
-    let mut fixtures = std::collections::BTreeMap::<FixtureKey, SurfaceWatch>::new();
+    let mut fixtures = std::collections::BTreeMap::<FixtureKey, Arc<SurfaceWatch>>::new();
     let mut episode: Option<Episode> = None;
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
@@ -192,7 +273,7 @@ pub(super) fn serve() -> io::Result<()> {
         let result = match args.next() {
             Some("HELLO") if args.next().is_none() => {
                 writeln!(out, concat!(
-                    "{{\"version\":3,\"live_commands\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
+                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
                     "\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
                     "\"turn_left\",\"turn_right\",\"detour_left\",\"detour_right\"],",
                     "\"observation_fields\":[\"heading_error\",\"progress\",\"distance\",\"floor_left\",",
@@ -207,6 +288,9 @@ pub(super) fn serve() -> io::Result<()> {
                 let reward = episode.step(action).map_err(io::Error::other)?;
                 episode.reply(&mut out, reward)
             })(),
+            Some("LOOKAHEAD") => episode.as_ref()
+                .ok_or_else(|| io::Error::other("reset before previewing"))
+                .and_then(|episode| preview_request(episode, args, &mut out)),
             Some("SNAPSHOT") => (|| {
                 let path = line.trim().strip_prefix("SNAPSHOT ").filter(|p| !p.is_empty())
                     .ok_or_else(|| io::Error::other("SNAPSHOT requires a path"))?;
@@ -232,7 +316,7 @@ pub(super) fn serve() -> io::Result<()> {
 }
 
 fn reset(
-    fixtures: &mut std::collections::BTreeMap<FixtureKey, SurfaceWatch>,
+    fixtures: &mut std::collections::BTreeMap<FixtureKey, Arc<SurfaceWatch>>,
     episode: &mut Option<Episode>,
     args: std::str::SplitWhitespace<'_>,
     out: &mut impl Write,
@@ -261,11 +345,11 @@ fn reset(
         if fixtures.len() == 8 {
             fixtures.pop_first();
         }
-        fixtures.insert(key.clone(), SurfaceWatch {
+        fixtures.insert(key.clone(), Arc::new(SurfaceWatch {
             snapshot: sim.snapshot(), config: sim.config, goal, ticks: surface.default_ticks(),
-        });
+        }));
     }
-    let next = Episode::new(&fixtures[&key], offset, record).map_err(io::Error::other)?;
+    let next = Episode::new(Arc::clone(&fixtures[&key]), offset, record).map_err(io::Error::other)?;
     next.reply(out, 0.0)?;
     *episode = Some(next);
     Ok(())
@@ -277,10 +361,36 @@ mod tests {
     use sim_core::range_replay::decode_live_commands;
 
     #[test]
+    fn lookahead_matches_the_real_next_steps_without_editing_the_live_episode() {
+        let fixture = Arc::new(SurfaceWatch::with_walker(
+            EngineSurface::ConcreteSteelStairs, RangeUnitKind::Spider, Some(5),
+        ));
+        let mut episode = Episode::new(fixture, -58, true).unwrap();
+        for _ in 0..5 {
+            episode.step(0).unwrap();
+        }
+        let before = episode.sim.state_hash();
+        let original_tick = episode.sim.tick;
+        let commands = episode.sim.captured_commands().unwrap().to_vec();
+        assert!(episode.preview(0, &[0]).is_err());
+        assert!(episode.preview(48, &[0, 0]).is_err());
+        let branches = episode.preview(48, &[0, FIRST_DETOUR]).unwrap();
+        assert_eq!(branches.len(), 2);
+        assert_eq!(episode.sim.state_hash(), before);
+        assert_eq!(episode.sim.captured_commands().unwrap(), commands);
+        let branch = &branches[1];
+        let reward = episode.step(FIRST_DETOUR).unwrap() + episode.step(0).unwrap();
+        assert_eq!(branch.elapsed, episode.sim.tick - original_tick);
+        assert_eq!(branch.hash, episode.sim.state_hash());
+        assert_eq!(branch.remaining, episode.distance);
+        assert_eq!(branch.reward, reward);
+    }
+
+    #[test]
     fn experimental_recovery_actions_replay_to_the_terminal_state() {
         let mut fixture = SurfaceWatch::new(EngineSurface::RockyBoulders);
         fixture.ticks = 30;
-        let mut episode = Episode::new(&fixture, 36, true).unwrap();
+        let mut episode = Episode::new(Arc::new(fixture), 36, true).unwrap();
         assert!(episode.step(999).is_err());
         let mut prefixes = Vec::new();
         for action in [0, 1, FIRST_DETOUR] {
