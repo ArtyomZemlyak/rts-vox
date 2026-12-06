@@ -1987,18 +1987,50 @@ pub fn ml_inspector_text(lab: &Laboratory, sim: &BlastRange) -> String {
 }
 
 pub fn ideal_camera_frame(u: &RangeUnit) -> (Vec3, Vec3) {
+    walker_camera_frame(u, true)
+}
+
+fn walker_camera_frame(u: &RangeUnit, look_ahead: bool) -> (Vec3, Vec3) {
     let (full_half, _, height, head) = u.motion.obstacle_footprint(&u.body);
     let r = fx_f32(full_half[0]).max(fx_f32(full_half[1])).max(26.0);
     let h = fx_f32(height).max(16.0);
-    let rad = (head as f32) * std::f32::consts::TAU / (fx::angle::FULL as f32);
-    let fwd = Vec3::new(rad.cos(), 0.0, rad.sin());
-    let centre = Vec3::new(
-        fx_f32(u.motion.pos[0]) + fwd.x * (r * 0.28 + 8.0),
+    let mut centre = Vec3::new(
+        fx_f32(u.motion.pos[0]),
         fx_f32(u.motion.pos[1]) + h * 0.34,
-        fx_f32(u.motion.pos[2]) + fwd.z * (r * 0.28 + 8.0),
+        fx_f32(u.motion.pos[2]),
     );
+    if look_ahead {
+        let rad = (head as f32) * std::f32::consts::TAU / (fx::angle::FULL as f32);
+        centre += Vec3::new(rad.cos(), 0.0, rad.sin()) * (r * 0.28 + 8.0);
+    }
     let offset = Vec3::new(-(r * 1.65 + 34.0), r * 1.22 + h * 0.38 + 20.0, r * 1.75 + 38.0);
     (centre + offset, centre)
+}
+
+fn follow_support_camera(
+    (previous, previous_height): (Transform, f32),
+    (target, height): (Transform, f32),
+    delta_secs: f32,
+) -> (Transform, f32) {
+    let ease = 1. - (-8. * delta_secs).exp();
+    let mut translation = previous.translation.lerp(target.translation, ease);
+    let vertical_delta = target.translation.y - previous.translation.y;
+    // Let the walker bob in the shot while the camera follows changes in terrain height.
+    let dead_zone = height * 0.04;
+    translation.y = previous.translation.y
+        + (vertical_delta - vertical_delta.clamp(-dead_zone, dead_zone)) * ease;
+    (
+        Transform::from_translation(translation).with_rotation(previous.rotation.slerp(target.rotation, ease)),
+        previous_height + (height - previous_height) * ease,
+    )
+}
+
+fn support_camera_target(walker: &RangeUnit) -> (Transform, f32) {
+    let (eye, centre) = walker_camera_frame(walker, false);
+    let target = Transform::from_translation(eye).looking_at(centre, Vec3::Y);
+    let height = (eye - centre).length() * 0.78;
+    // Keep room around the feet for the playback and decision text.
+    (target.with_translation(eye - *target.up() * (height * 0.075)), height)
 }
 
 pub fn update_camera(mut lab: ResMut<Laboratory>, scene: Res<Scene>, time: Res<Time>) {
@@ -2012,17 +2044,9 @@ pub fn update_camera(mut lab: ResMut<Laboratory>, scene: Res<Scene>, time: Res<T
         }
         let walker = training_walker(&scene.sim).map(|i| &scene.sim.units[i]);
         if let Some(walker) = walker {
-            let (eye, centre) = ideal_camera_frame(walker);
-            let target = Transform::from_translation(eye).looking_at(centre, Vec3::Y);
-            let height = (eye - centre).length() * 0.72;
-            // Leave room under the feet for the playback and decision text.
-            let target = target.with_translation(eye - *target.up() * (height * 0.075));
-            let ease = 1. - (-8. * time.delta_secs()).exp();
-            let (previous, previous_height) = watch.support_camera.unwrap_or((target, height));
-            watch.support_camera = Some((
-                Transform::from_translation(previous.translation.lerp(target.translation, ease))
-                    .with_rotation(previous.rotation.slerp(target.rotation, ease)),
-                previous_height + (height - previous_height) * ease,
+            let target = support_camera_target(walker);
+            watch.support_camera = Some(follow_support_camera(
+                watch.support_camera.unwrap_or(target), target, time.delta_secs(),
             ));
         }
         return;
@@ -2386,6 +2410,34 @@ pub fn draw_gizmos(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn support_camera_tracks_the_walker_without_chasing_a_step_or_turn() {
+        let mut lab = Laboratory::new(true);
+        let index = lab.experiments.iter().position(|experiment| experiment.id == "walk-boulders").unwrap();
+        experiments::select(&mut lab, index).unwrap();
+        let (mut sim, _) = lab.prepare().unwrap();
+        let walker = &mut sim.units[0];
+        let (initial, height) = support_camera_target(walker);
+        let normal = ideal_camera_frame(walker);
+        walker.motion.drive.head += fx::angle::QUARTER;
+        assert_eq!(support_camera_target(walker), (initial, height));
+        assert_ne!(ideal_camera_frame(walker), normal);
+
+        let eye = initial.translation;
+        let bob = initial.with_translation(eye + Vec3::new(30., height * 0.035, 0.));
+        let (held, _) = follow_support_camera((initial, height), (bob, height), 1. / 30.);
+        assert_eq!(held.translation.y, initial.translation.y);
+        assert!(held.translation.x > initial.translation.x && held.translation.x < bob.translation.x);
+
+        let hill = initial.with_translation(eye + Vec3::Y * height * 0.15);
+        let mut camera = (initial, height);
+        for _ in 0..60 {
+            camera = follow_support_camera(camera, (hill, height), 1. / 60.);
+        }
+        assert!(camera.0.translation.y > initial.translation.y + height * 0.1);
+        assert!((hill.translation.y - camera.0.translation.y - height * 0.04).abs() < 0.03);
+    }
 
     #[test]
     fn all_traversal_obstacle_courses_load_launch_and_populate_ml_xray_telemetry() {

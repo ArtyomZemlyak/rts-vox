@@ -5,7 +5,8 @@ use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training, CONTACT_C
 use crate::panel;
 use crate::panel::theme;
 use bevy::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 pub(super) const BACKGROUND: Color = Color::srgb(0.028, 0.050, 0.066);
 const SURFACE: Color = Color::srgb(0.049, 0.077, 0.094);
@@ -97,7 +98,7 @@ fn button(
     let disclosure = matches!(action, Action::Settings(_) | Action::LaunchParameters(_)
         | Action::History(_) | Action::Details(_));
     let choice = matches!(action, Action::Trainer(_) | Action::Reinforcement(_) | Action::Full(_) | Action::UseLoopLab(_)
-        | Action::RunFilter(_) | Action::Tab(_) | Action::Course(_));
+        | Action::RunFilter(_) | Action::Tab(_) | Action::Course(_) | Action::CourseRecordings(_));
     let playback = matches!(action, Action::BattleLive | Action::BattleWatch(_)
         | Action::BattleSample(_) | Action::CampaignReplay(_));
     let live = matches!(action, Action::BattleLive);
@@ -2419,19 +2420,150 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
     paging(p, t, pairs.len(), rows);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CourseSet {
+    Training,
+    Holdout,
+    Mobility,
+}
+
+impl CourseSet {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Training => "Тренировочные",
+            Self::Holdout => "Незнакомые",
+            Self::Mobility => "Проверка подвижности",
+        }
+    }
+}
+
+struct CourseChoice<'a> {
+    label: &'a str,
+    set: CourseSet,
+}
+
+impl<'a> CourseChoice<'a> {
+    fn terrain_and_variant(&self) -> (&'a str, &'a str) {
+        if self.set != CourseSet::Mobility {
+            if let Some((terrain, variant)) = self.label.split_once(" · ") {
+                if !terrain.is_empty() && !variant.is_empty() {
+                    return (terrain, variant);
+                }
+            }
+        }
+        ("", self.label)
+    }
+}
+
+fn course_picker(
+    p: &mut ChildSpawnerCommands, t: &Training, choices: &BTreeMap<usize, CourseChoice<'_>>,
+    recordings: &BTreeSet<usize>, selected_id: usize, recordings_only: bool,
+) {
+    let visible = |id: usize| !recordings_only || recordings.contains(&id);
+    if choices.keys().any(|id| !recordings.contains(id)) {
+        if let Some(&first_recorded) = choices.keys().find(|id| recordings.contains(*id)) {
+            p.spawn(row()).with_children(|p| {
+                button(p, t, "Все трассы", Action::CourseRecordings(None), !recordings_only, true);
+                let recorded_id = if recordings.contains(&selected_id) { selected_id } else { first_recorded };
+                button(p, t, "С записями 3D", Action::CourseRecordings(Some(recorded_id)), recordings_only, true);
+            });
+        }
+    }
+
+    let set = choices[&selected_id].set;
+    let terrain = choices[&selected_id].terrain_and_variant().0;
+    let mut sets = BTreeMap::new();
+    let mut terrains = BTreeMap::<&str, Vec<(usize, &str)>>::new();
+    for (&id, choice) in choices.iter().filter(|(id, _)| visible(**id)) {
+        sets.entry(choice.set).or_insert(id);
+        if choice.set == set {
+            let (terrain, label) = choice.terrain_and_variant();
+            terrains.entry(terrain).or_default().push((id, label));
+        }
+    }
+    if sets.len() > 1 {
+        p.spawn(row()).with_children(|p| {
+            for (category, first) in sets {
+                button(p, t, category.title(), Action::Course(first), category == set, true);
+            }
+        });
+    }
+    if terrains.len() > 1 {
+        let groups: Vec<_> = terrains.iter().map(|(&name, entries)| (name, entries[0].0)).collect();
+        let selected = groups.iter().position(|(name, _)| *name == terrain).unwrap_or_default();
+        let range = course_page_range(selected, groups.len(), 8);
+        p.spawn(row()).with_children(|p| {
+            text(p, t, "Местность", 13., theme::MUTED);
+            for &(name, first) in &groups[range.clone()] {
+                let title = if name.is_empty() { "Другие" } else { name };
+                button(p, t, title, Action::Course(first), name == terrain, true);
+            }
+        });
+        course_pager(p, t, groups.iter().map(|&(_, id)| id), range, 8);
+    }
+    let variants = &terrains[terrain];
+    let selected = variants.iter().position(|(id, _)| *id == selected_id).unwrap_or_default();
+    let range = course_page_range(selected, variants.len(), 6);
+    p.spawn(row()).with_children(|p| {
+        for &(id, label) in &variants[range.clone()] {
+            let label = if recordings.contains(&id) { format!("{label} · 3D") } else { label.to_owned() };
+            button(p, t, label, Action::Course(id), id == selected_id, true);
+        }
+    });
+    course_pager(p, t, variants.iter().map(|&(id, _)| id), range, 6);
+}
+
+fn course_page_range(selected: usize, count: usize, size: usize) -> Range<usize> {
+    let start = selected / size * size;
+    start..(start + size).min(count)
+}
+
+fn course_pager(
+    p: &mut ChildSpawnerCommands, t: &Training, ids: impl ExactSizeIterator<Item = usize> + Clone,
+    range: Range<usize>, size: usize,
+) {
+    let pages = ids.len().div_ceil(size);
+    if pages < 2 {
+        return;
+    }
+    let previous = ids.clone().nth(range.start.saturating_sub(size));
+    let next = ids.clone().nth(range.end);
+    let selected = ids.clone().nth(range.start).unwrap_or_default();
+    p.spawn(row()).with_children(|p| {
+        button(p, t, "‹", Action::Course(previous.unwrap_or(selected)), false, range.start > 0);
+        text(p, t, format!("{} / {pages}", range.start / size + 1), 12., theme::MUTED);
+        button(p, t, "›", Action::Course(next.unwrap_or(selected)), false, next.is_some());
+    });
+}
+
 fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
     let courses = &t.selected.courses;
-    let mobility: BTreeMap<_, _> = t.selected.artifacts.iter().filter_map(|artifact| {
-        let attempt = t.selected.attempts.get(&artifact.0)?;
-        if attempt.split.as_deref() != Some("MOBILITY_CHECK") || attempt.candidate.as_deref() != Some("rules") {
-            return None;
+    let mut choices: BTreeMap<_, _> = courses.iter().map(|(&id, course)| (id, CourseChoice {
+        label: course.label.trim_start_matches("Проверка · "),
+        set: if course.holdout { CourseSet::Holdout } else { CourseSet::Training },
+    })).collect();
+    let mut recordings = BTreeSet::new();
+    for index in t.battle_samples(false) {
+        let artifact = &t.selected.artifacts[index];
+        let Some(attempt) = t.selected.attempts.get(&artifact.0) else { continue };
+        let Some(id) = attempt.course else { continue };
+        match artifact.4.as_str() {
+            "walking-attempt" | "walking-check" => {
+                recordings.insert(id);
+            }
+            _ => continue,
         }
-        Some((attempt.course?, artifact.1.split_once(" · ")?.1))
-    }).collect();
-    let selected_mobility = t.course.and_then(|id| mobility.get_key_value(&id));
-    let Some((&course_id, course)) = t.course.and_then(|id| courses.get_key_value(&id))
-        .or_else(|| courses.first_key_value())
-    else {
+        if attempt.split.as_deref() == Some("MOBILITY_CHECK") && attempt.candidate.as_deref() == Some("rules") {
+            if let Some((_, label)) = artifact.1.split_once(" · ") {
+                choices.insert(id, CourseChoice { label, set: CourseSet::Mobility });
+            }
+        }
+    }
+    let recordings_only = t.course_recordings_only && choices.keys().any(|id| recordings.contains(id));
+    let selected = choices.iter().filter(|(id, _)| !recordings_only || recordings.contains(id));
+    let Some((&course_id, course_choice)) = selected.clone().find(|(id, _)| t.course.as_ref() == Some(id))
+        .or_else(|| selected.clone().find(|(_, choice)| choice.set != CourseSet::Mobility))
+        .or_else(|| selected.into_iter().next()) else {
         let configured = t.manifest_for(&t.selected).and_then(|manifest| manifest.parameters.engine_courses);
         let message = match configured {
             Some(false) => "Чтобы видеть баллы по трассам, включите «Зачётные трассы в 3D» перед запуском.",
@@ -2441,55 +2573,42 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
         text(p, t, message, 14., theme::MUTED);
         return;
     };
-    for (holdout, title) in [(false, "Тренировочные трассы"), (true, "Незнакомые трассы")] {
-        if courses.values().any(|course| course.holdout == holdout) {
-            heading(p, t, title);
-            p.spawn(row()).with_children(|p| {
-                for (&id, course) in courses.iter().filter(|(_, course)| course.holdout == holdout) {
-                    let label = course.label.trim_start_matches("Проверка · ");
-                    button(p, t, label, Action::Course(id), id == course_id && selected_mobility.is_none(), true);
-                }
-            });
-        }
-    }
-    if !mobility.is_empty() {
-        heading(p, t, "Проверка подвижности");
-        p.spawn(row()).with_children(|p| {
-            for (&id, &label) in &mobility {
-                button(p, t, label, Action::Course(id), t.course == Some(id), true);
-            }
-        });
-    }
-    if let Some((&id, &label)) = selected_mobility {
+    course_picker(p, t, &choices, &recordings, course_id, recordings_only);
+    if course_choice.set == CourseSet::Mobility {
         p.spawn((box_node(8., 10.), BackgroundColor(SURFACE), BorderColor::all(theme::FRAME)))
             .with_children(|p| {
-                text(p, t, label, 17., theme::TEXT);
+                text(p, t, course_choice.label, 17., theme::TEXT);
                 text(p, t, "Для перестановки опор нужны хотя бы две ноги. У Ходка осталась одна.", 14., theme::MUTED);
-                if let (Some(rules), Some(candidate)) = (t.course_check(id, "rules"), t.course_check(id, "candidate")) {
-                    course_checks(p, t, rules, candidate, None);
-                } else {
+                let rules = t.course_check(course_id, "rules");
+                let candidate = t.course_check(course_id, "candidate");
+                course_checks(p, t, rules, candidate, None);
+                if candidate.is_none() && t.selected.status.is_none() {
                     text(p, t, "Жду вторую запись проверки.", 13., theme::MUTED);
                 }
                 text(p, t, "Итоговый балл модели считают по зачётным трассам.", 13., theme::MUTED);
             });
         return;
     }
-    let (&step, point) = t.course_point.and_then(|step| course.points.get_key_value(&step))
-        .or_else(|| course.points.last_key_value())
-        .expect("course has a point");
+    let course = &courses[&course_id];
     let rules = t.course_check(course_id, "rules");
     let candidate = t.course_check(course_id, "candidate");
     let start_recording = t.course_check(course_id, "start");
+    let has_check_recording = rules.is_some() || candidate.is_some() || start_recording.is_some();
+    let follow_recording = recordings_only && !has_check_recording;
+    let (&step, point) = t.course_point.and_then(|step| course.points.get_key_value(&step))
+        .or_else(|| follow_recording.then(|| course.points.iter().rev()
+            .find(|(_, point)| t.course_replay(course_id, &point.weights).is_some())).flatten())
+        .or_else(|| course.points.last_key_value())
+        .expect("course has a point");
     let reinforcement = t.selected.stages.iter().any(|stage| matches!(stage.id.as_str(), "rl_walk" | "rl_verify"));
-    let has_comparison = rules.is_some() && candidate.is_some();
     let start = course.points.get(&0);
     let span = courses.values().filter_map(|course| course.points.last_key_value())
         .map(|(&step, point)| if point.is_final { step.saturating_sub(1) } else { step })
         .max().unwrap_or_default();
     p.spawn((box_node(8., 10.), BackgroundColor(SURFACE), BorderColor::all(theme::FRAME)))
         .with_children(|p| {
-            text(p, t, course.label.trim_start_matches("Проверка · "), 17., theme::TEXT);
-            if let (Some(rules), Some(candidate)) = (rules, candidate) {
+            text(p, t, course_choice.label, 17., theme::TEXT);
+            if has_check_recording {
                 heading(p, t, if start_recording.is_some() { "Сравнение проходов" } else { "Итоговая проверка" });
                 course_checks(p, t, rules, candidate, start_recording);
                 heading(p, t, if reinforcement { "Награда за проход" } else { "Баллы по поколениям" });
@@ -2528,9 +2647,10 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
             p.spawn(row()).with_children(|p| {
                 button(p, t, "Предыдущий замер", Action::CoursePoint(previous), false, previous.is_some());
                 button(p, t, "Следующий замер", Action::CoursePoint(next), false, next.is_some());
-                button(p, t, "Последний", Action::CoursePoint(None), t.course_point.is_none(), t.course_point.is_some());
+                let latest = if follow_recording { "Последняя запись" } else { "Последний" };
+                button(p, t, latest, Action::CoursePoint(None), t.course_point.is_none(), t.course_point.is_some());
                 spacer(p);
-                if (!point.is_final || !has_comparison) && (step != 0 || start_recording.is_none()) {
+                if (!point.is_final || !has_check_recording) && (step != 0 || start_recording.is_none()) {
                     if let Some(index) = t.course_replay(course_id, &point.weights) {
                         button(p, t, "Смотреть в 3D", Action::BattleSample(index), false, true);
                     } else {
@@ -2539,7 +2659,7 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
                 }
             });
             let explanation = if reinforcement {
-                "Обычные правила и модель прошли одну и ту же трассу."
+                "Обычные правила и модель проверены на одной трассе."
             } else if course.holdout {
                 "Эти трассы проверяют перенос на новые препятствия. Точки есть только в поколениях с замером."
             } else {
@@ -2550,17 +2670,18 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
 }
 
 fn course_checks(p: &mut ChildSpawnerCommands, t: &Training,
-                 (rules_index, rules): (usize, &super::data::AttemptMetadata),
-                 (candidate_index, candidate): (usize, &super::data::AttemptMetadata),
+                 rules: Option<(usize, &super::data::AttemptMetadata)>,
+                 candidate: Option<(usize, &super::data::AttemptMetadata)>,
                  start: Option<(usize, &super::data::AttemptMetadata)>) {
     p.spawn(row()).with_children(|p| {
+        let rules = rules.map(|(index, meta)| (index, meta, "Обычные правила"));
         let comparisons = if start.is_some() {
-            [(candidate_index, candidate, "Итоговая модель"), (rules_index, rules, "Обычные правила")]
+            [candidate.map(|(index, meta)| (index, meta, "Итоговая модель")), rules]
         } else {
-            [(rules_index, rules, "Обычные правила"), (candidate_index, candidate, "Обученная модель")]
+            [rules, candidate.map(|(index, meta)| (index, meta, "Обученная модель"))]
         };
         for (index, attempt, title) in start.map(|(index, attempt)| (index, attempt, "Начало отбора"))
-            .into_iter().chain(comparisons)
+            .into_iter().chain(comparisons.into_iter().flatten())
         {
             p.spawn((Node { flex_basis: px(0.), flex_grow: 1., ..box_node(4., 7.) }, BackgroundColor(BACKGROUND)))
                 .with_children(|p| {

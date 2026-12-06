@@ -88,6 +88,7 @@ pub(crate) enum Action {
     CloseCompareMatch,
     Tab(Tab),
     Course(usize),
+    CourseRecordings(Option<usize>),
     CoursePoint(Option<u32>),
     Stage(usize),
     Metric(usize),
@@ -511,6 +512,7 @@ pub struct Training {
     stopping: bool,
     tab: Tab,
     course: Option<usize>,
+    course_recordings_only: bool,
     course_point: Option<u32>,
     stage: Option<usize>,
     metric: Option<String>,
@@ -869,6 +871,7 @@ impl Training {
             stopping: false,
             tab: Tab::Curves,
             course: None,
+            course_recordings_only: false,
             course_point: None,
             stage: None,
             metric: None,
@@ -925,6 +928,7 @@ impl Training {
 
     fn reset_selection(&mut self) {
         self.course = None;
+        self.course_recordings_only = false;
         self.course_point = None;
         self.stage = None;
         self.metric = None;
@@ -2424,6 +2428,15 @@ impl Training {
             Action::Course(course) => {
                 self.course = Some(course);
                 self.course_point = None;
+            }
+            Action::CourseRecordings(course) => {
+                self.course_recordings_only = course.is_some();
+                if let Some(course) = course {
+                    if self.course != Some(course) {
+                        self.course = Some(course);
+                        self.course_point = None;
+                    }
+                }
             }
             Action::CoursePoint(step) => self.course_point = step,
             Action::Stage(i) => {
@@ -4678,7 +4691,7 @@ pub fn update(
                 }
                 dirty |= !matches!(action, Action::EditNumber(_));
             } else if matches!(action, Action::Recordings | Action::Tab(_) | Action::Stage(_) | Action::Metric(_)
-                | Action::Course(_) | Action::CoursePoint(_)
+                | Action::Course(_) | Action::CourseRecordings(_) | Action::CoursePoint(_)
                 | Action::FollowPlot | Action::StepPlot(_) | Action::ShowChart
                 | Action::InspectGeneration(..) | Action::Generation(_) | Action::Latest
                 | Action::Page(_) | Action::Candidate(_) | Action::BackToCandidates
@@ -5390,6 +5403,92 @@ mod tests {
         assert_eq!(training.course_replay(7, "other"), None);
         training.selected.attempt_floor = Some(5);
         assert_eq!(training.course_replay(7, "end"), None);
+    }
+
+    #[test]
+    fn course_picker_keeps_the_drawer_and_shows_only_the_selected_terrain_or_recordings() {
+        use bevy::ecs::system::RunSystemOnce;
+        use super::super::integration_tests::{app, enter};
+
+        fn press(app: &mut App, predicate: impl Fn(&Action) -> bool) {
+            let world = app.world_mut();
+            let button = world.query_filtered::<(Entity, &Action), Without<bevy::ui::InteractionDisabled>>()
+                .iter(world).find_map(|(id, action)| predicate(action).then_some(id)).unwrap();
+            *world.get_mut::<Interaction>(button).unwrap() = Interaction::Pressed;
+            app.update();
+        }
+
+        fn shown_courses(app: &mut App) -> std::collections::BTreeSet<usize> {
+            let world = app.world_mut();
+            world.query_filtered::<&Action, Without<bevy::ui::InteractionDisabled>>()
+                .iter(world).filter_map(|action| match action {
+                    Action::Course(id) => Some(*id),
+                    _ => None,
+                }).collect()
+        }
+
+        let mut app = app();
+        enter(&mut app);
+        app.init_resource::<UiScale>().add_systems(Update, update);
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("picker-fixture".into());
+        training.selected.caught_up = true;
+        training.details_open = true;
+        training.tab = Tab::Courses;
+        let labels: Vec<_> = (0..48).map(|id| serde_json::json!({
+            "id": id, "label": format!("Местность {} · Вариант {}", id / 6, id % 6),
+            "holdout": true, "score": 1.0,
+        })).collect();
+        for (step, weights) in [(0, "early"), (1, "end")] {
+            training.selected.add(serde_json::from_value(serde_json::json!({
+                "type": "course_progress", "step": step, "is_final": step == 1, "weights": weights, "courses": labels,
+            })).unwrap());
+        }
+        for line in [
+            r#"{"type":"attempt","tape":"case-check.rtsr","label":"Проверка","stage":"rl_verify","generation":1,"kind":"walking-check","sha256":"fixture","course":19,"candidate":"candidate"}"#,
+            r#"{"type":"attempt","tape":"early-generation.rtsr","label":"Проход","stage":"arena","generation":0,"kind":"walking-attempt","sha256":"fixture","course":25,"weights":"early"}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        app.insert_resource(training);
+        app.world_mut().resource_mut::<Laboratory>().training_open = true;
+        app.world_mut().run_system_once(|mut commands: Commands| {
+            let camera = commands.spawn_empty().id();
+            spawn_sheet(&mut commands, camera);
+        }).unwrap();
+        app.update();
+        let detail = {
+            let world = app.world_mut();
+            world.query::<&Sheet>().single(world).unwrap().detail
+        };
+        let drawer = app.world().get::<Children>(detail).unwrap()[0];
+        let parts = app.world().get::<Children>(drawer).unwrap();
+        let (tabs, content) = (parts[1], parts[2]);
+        assert_eq!(shown_courses(&mut app), (0..6).chain((6..48).step_by(6)).collect());
+        press(&mut app, |action| matches!(action, Action::Course(18)));
+        assert!(shown_courses(&mut app).contains(&19));
+        press(&mut app, |action| matches!(action, Action::Course(19)));
+        press(&mut app, |action| matches!(action, Action::CourseRecordings(Some(19))));
+        assert_eq!(shown_courses(&mut app), [19, 25].into_iter().collect());
+        {
+            let world = app.world_mut();
+            assert!(world.query::<&Action>().iter(world).any(|action| matches!(action, Action::BattleSample(0))));
+        }
+        press(&mut app, |action| matches!(action, Action::Course(25)));
+        {
+            let world = app.world_mut();
+            assert!(world.query::<&Action>().iter(world).any(|action| matches!(action, Action::BattleSample(1))));
+        }
+        let training = app.world().resource::<Training>();
+        assert_eq!(training.course, Some(25));
+        assert!(training.course_recordings_only);
+        assert!(training.pending_replay.is_none());
+        assert_eq!(app.world().get::<Children>(detail).unwrap()[0], drawer);
+        assert_eq!(app.world().get::<Children>(drawer).unwrap()[1], tabs);
+        assert_eq!(app.world().get::<Children>(drawer).unwrap()[2], content);
+        press(&mut app, |action| matches!(action, Action::CourseRecordings(None)));
+        assert!(!app.world().resource::<Training>().course_recordings_only);
+        assert!(shown_courses(&mut app).contains(&26));
     }
 
     #[test]
