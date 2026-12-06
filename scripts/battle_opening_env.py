@@ -23,6 +23,10 @@ from train_battle_meta_rl import sha256, tactic_titles
 
 SIDES = ("blue", "red")
 STAGE = "rl_battle"
+ARENA_TITLES = {
+    "open": "Открытое поле", "ridge": "Гряда", "shield": "Щиты",
+    "crossing": "Перекрёсток", "spider": "Пауки", "tanks10": "Танки",
+}
 
 
 class BattleOpeningEnv(ParallelEnv):
@@ -31,6 +35,8 @@ class BattleOpeningEnv(ParallelEnv):
     metadata = {"name": "rtsvox_battle_opening_v0", "render_modes": [], "is_parallelizable": True}
     render_mode = None
     decision_ticks = None
+    observation_format = "summary"
+    mixed_armies = False
 
     def __init__(self, worker, packs, *, cases=None, threads=1, run_dir=None, record_every=6):
         self.threads = operator.index(threads)
@@ -74,13 +80,15 @@ class BattleOpeningEnv(ParallelEnv):
         self._episode = None
         mode = (["--serve-battle-opening"] if self.decision_ticks is None
                 else ["--serve-battle-tactics", str(self.decision_ticks)])
+        if self.observation_format == "roster":
+            mode.append("--roster-observations")
         self._worker = SimulatorWorker(
             [self._worker_path, *mode, *paths], "Battle worker",
             env={**os.environ, "RTS_ML_THREADS": str(self.threads)},
         )
         try:
             protocol = self._worker.call("HELLO")
-            version = 1 if self.decision_ticks is None else 2
+            version = 1 if self.decision_ticks is None else (3 if self.observation_format == "roster" else 2)
             if protocol["version"] != version or protocol["actions"] != len(self.tactic_names):
                 raise RuntimeError("Unsupported battle protocol")
             self.families = tuple(protocol["families"])
@@ -88,6 +96,16 @@ class BattleOpeningEnv(ParallelEnv):
             if self._cases == ():
                 raise ValueError("Provide at least one arena in cases")
             count = protocol["features"]
+            self.observation_layout = protocol.get("layout") if version == 3 else None
+            self._observation_scale = np.float32(127)
+            if self.observation_layout is not None:
+                layout = self.observation_layout
+                expected = len(layout["global_fields"]) + 2 * layout["team_slots"] * len(layout["unit_fields"])
+                if count != expected or layout["scale"] <= 0 or layout["team_slots"] <= 0:
+                    raise RuntimeError("Invalid roster observation layout")
+                self._observation_scale = np.float32(layout["scale"])
+            elif version == 3:
+                raise RuntimeError("The worker did not report the roster observation layout")
             self.observation_spaces = {side: spaces.Box(0, 1, shape=(count,), dtype=np.float32) for side in SIDES}
             self.action_spaces = {side: spaces.Discrete(protocol["actions"]) for side in SIDES}
             self.state_space = spaces.Box(0, 1, shape=(count * len(SIDES),), dtype=np.float32)
@@ -130,14 +148,17 @@ class BattleOpeningEnv(ParallelEnv):
                          self._rng.choice(("close", "approach")), int(self._rng.integers(8)))
 
         self._abort_episode()
-        self._arena = self._worker.call("RESET " + " ".join(map(str, self.case)))
+        request = "RESET " + " ".join(map(str, self.case))
+        if self.mixed_armies and self.case[1] != "tanks10":
+            request += " mixed"
+        self._arena = self._worker.call(request)
         self.agents = list(SIDES)
         if self.run_dir is not None and self._heartbeat is None:
             self._start_run()
         return self._observe(self._arena)
 
     def _observe(self, observation):
-        self._observations = {side: np.asarray(raw, dtype=np.float32) / np.float32(127)
+        self._observations = {side: np.asarray(raw, dtype=np.float32) / self._observation_scale
                               for side, raw in zip(SIDES, observation["observations"], strict=True)}
         infos = {side: dict(case=self.case, arena=observation["arena"], tick=observation["tick"],
                            horizon=observation["horizon"], units=observation["units"][index])
@@ -198,8 +219,15 @@ class BattleOpeningEnv(ParallelEnv):
         self._number += 1
         record = self.run_dir is not None and (self._number == 1 or self._number % self.record_every == 0)
         tape = self.run_dir / "battle-attempts" / f"attempt-{self._number:08}.rtsr" if record else None
-        label = (f"Синие: {self.tactic_names[blue]} · Красные: {self.tactic_names[red]}"
-                 if self.decision_ticks is None else "Тактика по ходу боя")
+        if self.decision_ticks is None:
+            label = f"Синие: {self.tactic_names[blue]} · Красные: {self.tactic_names[red]}"
+        else:
+            _, family, deployment, _ = self.case
+            blue_units, red_units = self._arena["units"]
+            start = "Ближний старт" if deployment == "close" else "Сближение"
+            label = f"{ARENA_TITLES[family]} {blue_units}×{red_units} · {start}"
+            if self.mixed_armies and family != "tanks10":
+                label += " · Смешанный состав"
         if self.run_dir is not None:
             lab.emit("match_plan", directory=self.run_dir, stage=STAGE, step=self._number, count=1)
         reply = self._worker.call(f"START {blue} {red}" + (f" {tape}" if tape is not None else ""))
@@ -259,7 +287,10 @@ class BattleOpeningEnv(ParallelEnv):
                                        zip(self.tactic_names[1:], self._pack_metadata, strict=True)]},
         }
         if self.decision_ticks is not None:
-            manifest["parameters"]["decision_ticks"] = self.decision_ticks
+            manifest["parameters"].update(decision_ticks=self.decision_ticks,
+                                          observation=self.observation_format, mixed_armies=self.mixed_armies)
+            if self.observation_layout is not None:
+                manifest["parameters"]["observation_layout"] = self.observation_layout
         path = self.run_dir / "run.json"
         staging = path.with_suffix(".tmp")
         staging.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -293,8 +324,16 @@ class BattleTacticsEnv(BattleOpeningEnv):
 
     metadata = {**BattleOpeningEnv.metadata, "name": "rtsvox_battle_tactics_v0"}
 
-    def __init__(self, worker, packs, *, decision_ticks=80, **kwargs):
+    def __init__(self, worker, packs, *, decision_ticks=80, observation="summary", mixed_armies=False, **kwargs):
         self.decision_ticks = operator.index(decision_ticks)
         if not 1 <= self.decision_ticks <= np.iinfo(np.uint32).max:
             raise ValueError("Decision interval must be a positive uint32")
+        if observation not in ("summary", "roster"):
+            raise ValueError("Observation format must be summary or roster")
+        if not isinstance(mixed_armies, bool):
+            raise TypeError("mixed_armies must be a boolean")
+        self.observation_format = observation
+        self.mixed_armies = mixed_armies
+        if observation == "roster":
+            self.metadata = {**self.metadata, "name": "rtsvox_battle_tactics_roster_v0"}
         super().__init__(worker, packs, **kwargs)

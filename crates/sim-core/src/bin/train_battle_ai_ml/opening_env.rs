@@ -3,6 +3,9 @@ use super::*;
 use sim_core::range_replay::{Tactics, MAX_TACTIC_PACKS};
 use std::{collections::VecDeque, path::PathBuf};
 
+#[path = "roster_observation.rs"]
+mod roster_observation;
+
 const FAMILIES: [&str; 6] = ["open", "ridge", "shield", "crossing", "spider", "tanks10"];
 const ARENA_CACHE: usize = 6;
 
@@ -12,13 +15,19 @@ struct Case {
     family: &'static str,
     deployment: Deployment,
     variant: usize,
+    mixed: bool,
 }
 
 impl Case {
     fn parse(fields: &str) -> io::Result<Self> {
         let fields = fields.split_whitespace().collect::<Vec<_>>();
-        let [seed, family, deployment, variant] = fields.as_slice() else {
+        let [seed, family, deployment, variant, extra @ ..] = fields.as_slice() else {
             return Err(io::Error::other("RESET requires seed, family, deployment and layout index"));
+        };
+        let mixed = match extra {
+            [] => false,
+            ["mixed"] if *family != "tanks10" => true,
+            _ => return Err(io::Error::other("mixed rosters apply only to the smaller arenas")),
         };
         Ok(Self {
             seed: seed.parse().map_err(|_| io::Error::other("invalid arena seed"))?,
@@ -31,13 +40,18 @@ impl Case {
             },
             variant: variant.parse::<usize>().ok().filter(|&variant| variant < 8)
                 .ok_or_else(|| io::Error::other("layout index must be between 0 and 7"))?,
+            mixed,
         })
     }
 
     fn build(&self) -> SkirmishArena {
-        procedural_arena_variants(self.seed, self.variant..self.variant + 1,
-                                 Split::Holdout, self.deployment, Some(self.family), false)
-            .pop().expect("validated procedural arena")
+        let mut arena = procedural_arena_variants(self.seed, self.variant..self.variant + 1,
+                                                  Split::Holdout, self.deployment, Some(self.family), self.mixed)
+            .pop().expect("validated procedural arena");
+        if self.mixed {
+            arena.name.push_str("_mixed");
+        }
+        arena
     }
 }
 
@@ -73,17 +87,23 @@ impl Battle {
         }
     }
 
-    fn observations(&self, out: &mut impl Write) -> io::Result<()> {
+    fn observations(&self, out: &mut impl Write, roster: bool) -> io::Result<()> {
         let observation = self.range.enemy_ai_observation()
             .ok_or_else(|| io::Error::other("battle observation unavailable"))?;
-        let sides = [true, false].map(|allied| {
-            meta_policy_features(&self.range, &observation, allied, self.ticks, true)
-        });
+        let sides = if roster {
+            let rows = roster_observation::encode(&self.range, &observation, self.start, self.ticks)?;
+            format!("{rows:?}")
+        } else {
+            let rows = [true, false].map(|allied| {
+                meta_policy_features(&self.range, &observation, allied, self.ticks, true)
+            });
+            format!("{rows:?}")
+        };
         let units = [true, false].map(|allied| {
             self.range.units.iter().enumerate()
                 .filter(|(id, unit)| unit.status.alive && self.range.allied(*id) == allied).count()
         });
-        writeln!(out, "{{\"arena\":{:?},\"tick\":{},\"horizon\":{},\"units\":{units:?},\"observations\":{sides:?}}}",
+        writeln!(out, "{{\"arena\":{:?},\"tick\":{},\"horizon\":{},\"units\":{units:?},\"observations\":{sides}}}",
                  self.arena, self.range.tick, self.ticks)
     }
 
@@ -224,6 +244,15 @@ impl Battle {
 }
 
 pub(super) fn serve(paths: &[String], decision_ticks: Option<u32>) -> io::Result<()> {
+    let roster = paths.first().is_some_and(|path| path == "--roster-observations");
+    let paths = if roster && decision_ticks.is_some() {
+        &paths[1..]
+    } else {
+        paths
+    };
+    if roster && decision_ticks.is_none() {
+        return Err(io::Error::other("roster observations require the battle tactics worker"));
+    }
     if paths.is_empty() {
         return Err(io::Error::other("provide at least one tactic pack"));
     }
@@ -246,6 +275,13 @@ pub(super) fn serve(paths: &[String], decision_ticks: Option<u32>) -> io::Result
         let line = line?;
         let (command, args) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let result = match command {
+            "HELLO" if args.is_empty() && roster => {
+                use roster_observation::{FEATURE_COUNT, GLOBAL_FIELDS, SCALE, TEAM_SLOTS, UNIT_FIELDS};
+                writeln!(out, concat!(
+                    "{{\"version\":3,\"actions\":{},\"features\":{},\"families\":{:?},",
+                    "\"layout\":{{\"scale\":{},\"team_slots\":{},\"global_fields\":{:?},\"unit_fields\":{:?}}}}}"
+                ), packs.len(), FEATURE_COUNT, FAMILIES, SCALE, TEAM_SLOTS, GLOBAL_FIELDS, UNIT_FIELDS)
+            }
             "HELLO" if args.is_empty() => writeln!(out,
                 "{{\"version\":{},\"actions\":{},\"features\":{},\"families\":{FAMILIES:?}}}",
                 if decision_ticks.is_some() { 2 } else { 1 }, packs.len(), META_OPENING_INPUTS),
@@ -263,7 +299,7 @@ pub(super) fn serve(paths: &[String], decision_ticks: Option<u32>) -> io::Result
                 let next = Battle::new(&arena, &packs[0], decision_ticks);
                 arenas.push_front((case, arena));
                 arenas.truncate(ARENA_CACHE);
-                next.observations(&mut out)?;
+                next.observations(&mut out, roster)?;
                 battle = Some(next);
                 Ok(())
             })(),
@@ -275,7 +311,7 @@ pub(super) fn serve(paths: &[String], decision_ticks: Option<u32>) -> io::Result
             "OBSERVE" if decision_ticks.is_some() && args.is_empty() => battle.as_ref()
                 .filter(|battle| battle.at_decision())
                 .ok_or_else(|| io::Error::other("the next decision window is not ready"))
-                .and_then(|battle| battle.observations(&mut out)),
+                .and_then(|battle| battle.observations(&mut out, roster)),
             "ABORT" if decision_ticks.is_some() && args.is_empty() => battle.as_mut()
                 .ok_or_else(|| io::Error::other("there is no battle to abort"))
                 .and_then(|battle| battle.abort(&mut out)),
@@ -299,6 +335,50 @@ pub(super) fn serve(paths: &[String], decision_ticks: Option<u32>) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roster_observations_keep_casualties_slots_and_perspectives_distinct() {
+        use roster_observation::{GLOBAL_FIELDS, SCALE, TEAM_SLOTS, UNIT_FIELDS};
+        let case = Case::parse("73161 tanks10 close 0").unwrap();
+        let mut battle = Battle::new(&case.build(), &Arc::new(Tuning::disabled_zero()), Some(80));
+        let mut observation = battle.range.enemy_ai_observation().unwrap();
+        let read = |battle: &Battle, observation: &Observation| {
+            roster_observation::encode(&battle.range, observation, battle.start, battle.ticks).unwrap()
+        };
+        let field = |name| UNIT_FIELDS.iter().position(|field| *field == name).unwrap();
+        let offset = |block, slot| GLOBAL_FIELDS.len() + (block * TEAM_SLOTS + slot) * UNIT_FIELDS.len();
+        let first = read(&battle, &observation);
+        assert_eq!(&first[0][..7], &[0, SCALE, SCALE, SCALE, SCALE, 0, 0]);
+        for slot in 0..TEAM_SLOTS {
+            let own = offset(0, slot);
+            let other = offset(1, slot);
+            assert_eq!(first[0][own + field("present")], SCALE);
+            assert_eq!(first[0][own + field("tank")], SCALE);
+            assert_eq!(first[0][own + field("across")], first[1][other + field("across")]);
+            assert_eq!(first[0][own + field("forward")] + first[1][other + field("forward")], SCALE);
+        }
+        let original = meta_policy_features(&battle.range, &observation, true, battle.ticks, true);
+        for count in (4..10).rev() {
+            battle.range.units[count].status.alive = false;
+            observation.units[count].alive = false;
+            let perspectives = read(&battle, &observation);
+            assert_eq!(perspectives[0][1], count as u16 * 100);
+            assert_eq!(perspectives[1][2], count as u16 * 100);
+            assert_eq!(perspectives[0][5], (10 - count) as u16 * 100);
+            assert_eq!(perspectives[0][offset(0, count) + field("present")], SCALE);
+            assert_eq!(perspectives[0][offset(0, count) + field("alive")], 0);
+            assert_eq!(perspectives[0][offset(0, count) + field("damage")], SCALE);
+            let legacy = meta_policy_features(&battle.range, &observation, true, battle.ticks, true);
+            assert_eq!(legacy[0], original[0]);
+        }
+        battle.range.units[0].motion.destination = Some([384, 640]);
+        observation.units[0].ordered_target = Some(12);
+        let [blue, red] = read(&battle, &observation);
+        assert_eq!(blue[offset(0, 0) + field("target_slot")], 300);
+        assert_eq!(blue[offset(0, 0) + field("has_destination")], SCALE);
+        assert_eq!(blue[offset(0, 0) + field("destination_forward")], 300);
+        assert_eq!(red[offset(1, 0) + field("destination_forward")], 700);
+    }
 
     #[test]
     fn battle_opening_chunks_preserve_the_sides_and_exact_native_replay() {
