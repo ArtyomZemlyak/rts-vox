@@ -280,6 +280,7 @@ pub enum WatchAction {
     Metrics,
     Supports,
     Decisions,
+    Decision(bool),
     Pair,
 }
 
@@ -374,12 +375,67 @@ impl WatchControls {
             WatchAction::Metrics => true,
             WatchAction::Supports => self.has_supports,
             WatchAction::Decisions => self.has_battle,
+            WatchAction::Decision(_) => can_navigate,
             WatchAction::Pair => can_navigate && self.has_pair,
             WatchAction::Cadence(WatchCadence::League) => self.has_league,
             WatchAction::Cadence(WatchCadence::Checks) => self.has_checks,
             WatchAction::Cadence(_) => !self.archived || self.has_training,
         }
     }
+}
+
+pub(super) fn walking_command(record: &sim_core::blast::battle::commands::Record) -> bool {
+    use sim_core::blast::battle::{commands::Command, Order};
+    record.outcome.accepted() && matches!(record.command,
+        Command::Order { actor: 0, order: Order::Move, destination: Some(_) }
+        | Command::Order { actor: 0, order: Order::Pilot { fire: false, .. }, destination: None }
+    )
+}
+
+pub(super) fn decision_controls(lab: &Laboratory) -> bool {
+    let Some(sample) = &lab.training_sample else { return false };
+    let Some(tape) = &lab.replay.tape else { return false };
+    if lab.replay.live_unsealed() || lab.replay.recording {
+        return false;
+    }
+    if sample.walking {
+        sample.reinforcement && lab.training_watch.show_supports && !tape.records.is_empty()
+    } else {
+        lab.training_watch.show_decisions
+            && tape.tactics.as_ref().is_some_and(|tactics| !tactics.switches().is_empty())
+    }
+}
+
+pub(super) fn decision_target(lab: &Laboratory, forward: bool) -> Option<u32> {
+    if !decision_controls(lab) || !lab.training_watch.allows(WatchAction::Decision(forward))
+        || lab.training_watch.failed_playback || lab.training_replay_pending.is_some() || lab.replay.target.is_some()
+    {
+        return None;
+    }
+    let at = lab.replay.position?;
+    let tape = lab.replay.tape.as_ref()?;
+    // Both records name the tick before the command is reflected in the world.
+    let before = |tick: u32| {
+        let frame = tick.saturating_add(1);
+        frame < at || forward && frame == at
+    };
+    let tick = if lab.training_sample.as_ref()?.walking {
+        let records = &tape.records;
+        let i = records.partition_point(|record| before(record.assigned_tick));
+        if forward {
+            records[i..].iter().find(|record| walking_command(record))
+        } else {
+            records[..i].iter().rfind(|record| walking_command(record))
+        }?.assigned_tick
+    } else {
+        let switches = tape.tactics.as_ref()?.switches();
+        let i = switches.partition_point(|switch| before(switch[0]));
+        if !forward && i == 0 {
+            return (tape.start < at).then_some(tape.start);
+        }
+        switches.get(if forward { i } else { i - 1 })?[0]
+    };
+    (tick < tape.end).then(|| tick + 1)
 }
 
 #[derive(Clone)]
@@ -3343,6 +3399,9 @@ impl Training {
             let start = if let Some(elapsed) = comparison {
                 TrainingStart::Compare { elapsed, trace: lab.training_watch.show_decisions,
                     supports: lab.training_watch.show_supports }
+            } else if let Some(capture) = lab.training_capture.then(capture_decision).flatten() {
+                TrainingStart::Compare { elapsed: capture.unsigned_abs(), trace: false,
+                    supports: std::env::var_os("RTS_ML_CAPTURE_WATCH_SUPPORTS").is_some() }
             } else if lab.training_capture
                 && !lab.training_capture_play()
                 && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some()
@@ -4211,6 +4270,10 @@ impl Training {
         }
     }
 
+}
+
+pub(super) fn capture_decision() -> Option<i32> {
+    std::env::var("RTS_ML_CAPTURE_WATCH_DECISION").ok()?.parse().ok()
 }
 
 pub(super) fn record_failed_playback(lab: &mut Laboratory, error: String) {
@@ -5167,6 +5230,74 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decision_navigation_lands_after_applied_commands_and_tactic_switches() {
+        use modding::{battle_ai_ml::Tuning, explosion::ExplosionConfig};
+        use sim_core::{
+            blast::battle::{commands::{Command, CommandPhase, Outcome, Producer, Record}, Order},
+            range_replay::{Tactics, Tape},
+        };
+        use std::sync::Arc;
+
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("decisions".into());
+        training.selected.manifest = Some(serde_json::from_str(
+            r#"{"schema":1,"trainer":"walking","profile":"quick","started_at":"","seed":1,"threads":2,"python":"test"}"#,
+        ).unwrap());
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"attempt","tape":"walk.rtsr","label":"Овраг","stage":"rl_walk","generation":1,"kind":"walking-attempt","sha256":"old"}"#,
+        ).unwrap());
+        let command = |tick, outcome| Record {
+            requested_tick: tick,
+            assigned_tick: tick,
+            phase: CommandPhase::BetweenTicks,
+            producer: Producer::Player,
+            sequence: 0,
+            command: Command::Order { actor: 0, order: Order::Move, destination: Some([1, 2]) },
+            outcome,
+        };
+        let mut lab = Laboratory::new(false);
+        lab.training_sample = training.battle_sample(0, false);
+        lab.training_watch.show_supports = true;
+        lab.replay.tape = Some(Arc::new(Tape {
+            snapshot: Vec::new(),
+            config: ExplosionConfig::from_ron(include_str!("../../../../../../data/explosion.ron")).unwrap(),
+            start: 40, end: 90, end_hash: 0,
+            records: vec![command(40, Outcome::Applied), command(43, Outcome::Rejected),
+                          command(65, Outcome::Queued), command(90, Outcome::Applied)],
+            tactics: None,
+        }));
+        lab.replay.position = Some(40);
+        assert!(decision_controls(&lab));
+        assert_eq!(decision_target(&lab, false), None);
+        assert_eq!(decision_target(&lab, true), Some(41));
+        lab.replay.position = Some(41);
+        assert_eq!(decision_target(&lab, true), Some(66));
+        lab.replay.position = Some(66);
+        assert_eq!(decision_target(&lab, false), Some(41));
+        assert_eq!(decision_target(&lab, true), None);
+
+        let packs = vec![Arc::new(Tuning::disabled_zero()), Arc::new(Tuning::stock())];
+        let mut tactics = Tactics::new(packs, [0, 0]).unwrap();
+        assert!(tactics.update_live(&[[54, 1, 0], [65, 1, 1]], 40, 40, 90));
+        let tape = Arc::get_mut(lab.replay.tape.as_mut().unwrap()).unwrap();
+        tape.tactics = Some(tactics);
+        lab.training_sample.as_mut().unwrap().walking = false;
+        lab.training_watch.show_decisions = true;
+        lab.replay.position = Some(54);
+        assert_eq!(decision_target(&lab, true), Some(55));
+        assert_eq!(decision_target(&lab, false), Some(40));
+        lab.replay.position = Some(55);
+        assert_eq!(decision_target(&lab, true), Some(66));
+        assert_eq!(decision_target(&lab, false), Some(40));
+        lab.replay.position = Some(66);
+        assert_eq!(decision_target(&lab, false), Some(55));
+        assert_eq!(decision_target(&lab, true), None);
+        lab.replay.begin_live();
+        assert!(!decision_controls(&lab));
+        assert_eq!(decision_target(&lab, false), None);
+    }
 
     #[test]
     fn drawers_keep_the_measured_attempt_rail_clear() {

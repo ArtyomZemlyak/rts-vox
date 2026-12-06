@@ -148,7 +148,8 @@ pub(in super::super) fn tactic_caption(lab: &Laboratory, sim: &BlastRange) -> Op
     if !installed(lab, sim) {
         return None;
     }
-    let tactics = lab.replay.tape.as_ref()?.tactics.as_ref()?;
+    let tape = lab.replay.tape.as_ref()?;
+    let tactics = tape.tactics.as_ref()?;
     let sample = lab.training_sample.as_ref()?;
     let title = |id: u32| {
         if id == 0 {
@@ -159,5 +160,13 @@ pub(in super::super) fn tactic_caption(lab: &Laboratory, sim: &BlastRange) -> Op
             .map(Cow::Borrowed).unwrap_or_else(|| Cow::Owned(format!("Модель {id}")))
     };
     let [blue, red] = tactics.choices_at(sim.tick);
-    Some(format!("Тактика · Синие — {} · Красные — {}", title(blue), title(red)))
+    let mut caption = format!("Тактика · Синие — {} · Красные — {}", title(blue), title(red));
+    if lab.training_watch.show_decisions {
+        let next = tactics.switches().partition_point(|switch| switch[0] < sim.tick);
+        if let Some(switch) = next.checked_sub(1).and_then(|index| tactics.switches().get(index)) {
+            let tick = switch[0].saturating_sub(tape.start) + 1;
+            caption.push_str(&format!(" · Смена на тике {tick}"));
+        }
+    }
+    Some(caption)
 }

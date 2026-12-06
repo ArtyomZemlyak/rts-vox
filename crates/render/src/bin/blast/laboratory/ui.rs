@@ -1204,6 +1204,10 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                         ("Общий вид", LabAction::Frame),
                         ("Лаборатория · F9", LabAction::Training),
                     ],
+                    &[
+                        ("‹ Пред. решение", LabAction::Watch(Decision(false))),
+                        ("След. решение ›", LabAction::Watch(Decision(true))),
+                    ],
                 ];
                 for group in groups {
                     p.spawn(Node {
@@ -1228,7 +1232,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                                 BackgroundColor(theme::BUTTON),
                                 BorderColor::all(theme::FRAME),
                             ));
-                            if let LabAction::Watch(optional @ (Cadence(_) | Supports | Decisions | Follow | Pair)) = action {
+                            if let LabAction::Watch(optional @ (Cadence(_) | Supports | Decisions | Follow | Decision(_) | Pair)) = action {
                                 button.insert(OptionalWatchAction(optional));
                             }
                             button.with_children(|p| {
@@ -2010,31 +2014,34 @@ fn walking_recovery_action(replay: &super::replay::Replay, goal: Option<[i32; 2]
     let tape = replay.tape.as_ref()?;
     let tick = replay.position?;
     let before = tape.records.partition_point(|record| record.assigned_tick < tick);
-    let Command::Order { order, destination, .. } = tape.records.get(before.checked_sub(1)?)?.command else {
+    let record = tape.records[..before].iter().rfind(|record| training::walking_command(record))?;
+    let Command::Order { order, destination, .. } = record.command else {
         return None;
     };
-    match order {
+    let applied = record.assigned_tick.saturating_sub(tape.start) + 1;
+    let action = match order {
         Order::Move => {
             let [x, z] = destination?;
             if goal == Some([x, z]) {
-                return Some("Команда · Идти к цели".into());
+                "Идти к цели".into()
+            } else {
+                let action = if goal.is_some() { "Обход через" } else { "Идти к точке" };
+                format!("{action} [{x}, {z}]")
             }
-            let action = if goal.is_some() { "Обход через" } else { "Идти к точке" };
-            Some(format!("Команда · {action} [{x}, {z}]"))
         }
         Order::Pilot { throttle, turn, .. } => {
-            let instruction = match (throttle, turn) {
+            match (throttle, turn) {
                 (-1, _) => "Отойти назад",
                 (0, -1) => "Повернуть влево на месте",
                 (0, 1) => "Повернуть вправо на месте",
                 (1, -1) => "Шаг вперёд с поворотом влево",
                 (1, 1) => "Шаг вперёд с поворотом вправо",
                 _ => return None,
-            };
-            Some(format!("Команда · {instruction}"))
+            }.into()
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(format!("Команда · {action} · тик {applied}"))
 }
 
 pub fn capture_ready(lab: &Laboratory) -> bool {
@@ -2569,6 +2576,9 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
 
 pub fn enabled(lab: &Laboratory, a: LabAction) -> bool {
     if a == LabAction::Training { return true; }
+    if let LabAction::Watch(training::WatchAction::Decision(forward)) = a {
+        return training::decision_target(lab, forward).is_some();
+    }
     if let LabAction::Watch(action) = a {
         return lab.training_sample.is_some() && lab.training_watch.allows(action);
     }

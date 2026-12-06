@@ -1770,7 +1770,8 @@ pub fn actions(
     let mut replay_effects = None;
     let mut replay_restored = false;
     let supersedes_seek = |action| matches!(action,
-        LabAction::ReplaySeek(_) | LabAction::ReplayJump(_) | LabAction::ReplayLeave | LabAction::Back);
+        LabAction::ReplaySeek(_) | LabAction::ReplayJump(_) | LabAction::ReplayLeave | LabAction::Back
+        | LabAction::Watch(training::WatchAction::Decision(_)));
     let replay_action = lab_navigation.is_some_and(supersedes_seek)
         || lab.constructor.pending.iter().copied().any(supersedes_seek)
         || inputs.iter().any(|(action, interaction)| {
@@ -1810,6 +1811,7 @@ pub fn actions(
                 lab.notice = format!("Показан тик {}", scene.sim.tick);
                 transition = true;
                 replay_effects = Some(restored_effects);
+                let capture_decision = lab.training_capture.then(training::capture_decision).flatten();
                 if let Some(keep_camera) = lab.training_replay_pending.take() {
                     lab.training_watch.has_supports = scene.sim.units.iter().any(|unit| !unit.motion.rigs().is_empty());
                     lab.training_watch.has_battle = scene.sim.battle_mode()
@@ -1840,7 +1842,17 @@ pub fn actions(
                                 || std::env::var("RTS_LAB_CAPTURE_CASE").as_deref()
                                     == Ok(training::CAPTURE_LOOPLAB_LIVE)
                         });
-                    if lab.replay.comparison_pause || capture_paused {
+                    if let Some(from) = capture_decision {
+                        lab.replay.comparison_pause = false;
+                        let forward = from >= 0;
+                        if let Some(tick) = training::decision_target(&lab, forward) {
+                            println!("TRAINING_DECISION_JUMP tick={tick}");
+                            lab.constructor.pending.push(LabAction::Watch(training::WatchAction::Decision(forward)));
+                        } else {
+                            eprintln!("TRAINING_DECISION_ERROR no adjacent decision in this recording");
+                            lab.training_capture_ready = true;
+                        }
+                    } else if lab.replay.comparison_pause || capture_paused {
                         if lab.training_capture {
                             lab.training_capture_ready = true;
                             if lab.replay.comparison_pause {
@@ -1852,6 +1864,9 @@ pub fn actions(
                     } else if lab.training_capture {
                         lab.training_capture_ready = true;
                     }
+                } else if capture_decision.is_some() {
+                    println!("TRAINING_DECISION_READY tick={} state_hash={}", scene.sim.tick, scene.sim.state_hash());
+                    lab.training_capture_ready = true;
                 }
                 replay_restored = true;
             } else {
@@ -1989,10 +2004,17 @@ pub fn actions(
         if !ui::enabled(&lab, action) {
             continue;
         }
-        if let LabAction::Watch(command) = action {
-            lab.training_watch.command = Some(command);
-            continue;
-        }
+        let action = match action {
+            LabAction::Watch(training::WatchAction::Decision(forward)) => {
+                let Some(tick) = training::decision_target(&lab, forward) else { continue };
+                LabAction::ReplaySeek(tick)
+            }
+            LabAction::Watch(command) => {
+                lab.training_watch.command = Some(command);
+                continue;
+            }
+            action => action,
+        };
         if action == LabAction::Back {
             lab.training_sample = None;
             lab.training_sample_done = None;
@@ -3281,7 +3303,12 @@ pub fn refresh_attempt_ticks(
             WatchCadence::All | WatchCadence::Every(_) | WatchCadence::Leaders
         ));
         let reinforcement = lab.training_sample.as_ref().is_some_and(|sample| sample.reinforcement);
-        let display = if lab.training_watch.allows(chip.0) && !(reinforcement && population_filter) {
+        let show = if matches!(chip.0, WatchAction::Decision(_)) {
+            training::decision_controls(&lab)
+        } else {
+            lab.training_watch.allows(chip.0) && !(reinforcement && population_filter)
+        };
+        let display = if show {
             Display::Flex
         } else {
             Display::None
