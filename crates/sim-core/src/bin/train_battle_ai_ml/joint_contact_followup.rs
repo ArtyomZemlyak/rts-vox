@@ -117,9 +117,9 @@ pub(super) fn recorded_orders(specification: &str) -> [[usize; 3]; 2] {
 
 // Snapshot the measured branch after the tactical order has passed through the
 // normal AI phase. The tape then follows the same autonomous continuation.
-fn save_replay(dir: &Path, side: &str, action: [usize; 3], tape: Tape) {
+pub(super) fn save_replay(dir: &Path, side: &str, action: [usize; 3], tape: Tape) {
     let mut restored = BlastRange::restore(tape.config, &tape.snapshot)
-        .expect("restore follow-up replay snapshot");
+        .expect("restore contact replay snapshot");
     restored.set_physics_workers(1);
     restored.set_navigation_workers(1);
     while restored.tick < tape.end {
@@ -127,11 +127,11 @@ fn save_replay(dir: &Path, side: &str, action: [usize; 3], tape: Tape) {
     }
     assert_eq!(
         restored.state_hash(), tape.end_hash,
-        "{side} {action:?} follow-up replay diverged at tick {}", tape.end,
+        "{side} {action:?} contact replay diverged at tick {}", tape.end,
     );
     let [kind, target, route] = action;
     let path = dir.join(format!("{side}-{kind}-{target}-{route}.rtsr"));
-    save_replay_tape(&path, &tape).expect("write verified follow-up replay");
+    save_replay_tape(&path, &tape).expect("write verified contact replay");
 }
 
 pub(super) fn trials(

@@ -1048,6 +1048,27 @@ fn staged_contact_trials(
             arena.name, outcome.win, outcome.score)
 }
 
+fn record_contact_trial(
+    world: BlastRange,
+    end: u32,
+    allied: bool,
+    dir: &Path,
+    side: &str,
+    action: [usize; 3],
+) -> MatchOutcome {
+    let (start, config, snapshot) = (world.tick, world.config, world.snapshot());
+    let finished = finish_trial_world(world, end);
+    followup::save_replay(dir, side, action, Tape {
+        start,
+        end: finished.tick,
+        end_hash: finished.state_hash(),
+        config,
+        snapshot,
+        records: Vec::new(),
+    });
+    assess_match(&finished, allied)
+}
+
 fn contact_trials(
     arena: &SkirmishArena,
     model: &Arc<Tuning>,
@@ -1065,6 +1086,7 @@ fn contact_trials(
     telemetry: PreviewTelemetry,
     mode: DecisionMode,
     label_orders: Option<&BTreeSet<[usize; 3]>>,
+    replay_dir: Option<&Path>,
 ) -> String {
     let origin = || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
     let mut original = origin();
@@ -1157,6 +1179,21 @@ fn contact_trials(
         }
         return text;
     }
+    if let Some((dir, &key)) = replay_dir.zip(label_orders.and_then(|orders| orders.first())) {
+        let state = recorded.as_ref().expect("observed first-shot replay decision");
+        let plan = state.contact_options().into_iter().find(|&plan| contact_key(plan) == key)
+            .expect("contact replay action available at the observed decision");
+        let branch = apply_contact_plan(origin(), state, plan).expect("accept contact replay action");
+        // Both tapes start after the same tactical tick. Only the branch applies the replacement.
+        assert_eq!(branch.tick, original.tick + 1);
+        assert!(both_sides_armed(&original));
+        original.step();
+        let baseline = record_contact_trial(original, end, allied, dir, side, [3, 0, 0]);
+        write_row(0, [3, 0, 0], [0; FEATURE_COUNT], baseline, "");
+        let outcome = record_contact_trial(branch, end, allied, dir, side, key);
+        write_row(0, key, state.features(plan, state.frame.tick()), outcome, "");
+        return text;
+    }
     let start = recorded.as_ref().map_or_else(|| original.tick, |state| state.frame.tick());
     let (outcome, trajectory) = contact_checkpoints(original, start, end, allied, checkpoints, telemetry);
     write_row(0, [3, 0, 0], [0; FEATURE_COUNT], outcome, &trajectory);
@@ -1219,6 +1256,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let flags = args.iter().skip(7);
     let self_play = flags.clone().any(|arg| arg == "--self-play");
     let after_shot = flags.clone().any(|arg| arg == "--after-first-shot");
+    let replay_dir = flags.clone().find_map(|arg| arg.strip_prefix("--contact-replay-dir=")).map(Path::new);
     let followup_delay = flags.clone().find_map(|arg| arg.strip_prefix("--followup-after-order="))
         .map(|value| value.parse::<u32>().expect("unsigned follow-up delay"));
     let followup_first = flags.clone().find_map(|arg| arg.strip_prefix("--followup-first-orders="))
@@ -1332,8 +1370,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let pair_slot = if forecast_batch { None } else { pair_slots.first().copied().flatten() };
     assert!(mode != DecisionMode::PairedMoveLabels || (policies.is_empty() && late_weights.is_none() && forecast_ticks.is_none()),
             "paired moves are available for unweighted labels only");
-    assert!(label_orders.is_none() || (mode == DecisionMode::PairedMoveLabels && followup_delay.is_none()) || followup_first.is_some(),
-            "selected contact labels need paired-move labels or recorded first orders");
+    assert!(label_orders.is_none() || (mode == DecisionMode::PairedMoveLabels && followup_delay.is_none())
+            || followup_first.is_some() || replay_dir.is_some(),
+            "selected contact labels need paired-move labels, recorded first orders or a contact replay");
     let include_context = fixed_swap || slate_prior.is_some() || late_weights.is_some()
         || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
         || policies.iter().any(|weights| [CONTEXT_FEATURE_COUNT, INTERACTION_FEATURE_COUNT].into_iter()
@@ -1461,6 +1500,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--followup-after-order=")
             && !arg.starts_with("--followup-first-orders=")
             && !arg.starts_with("--followup-replay-dir=")
+            && !arg.starts_with("--contact-replay-dir=")
             && !arg.starts_with("--followup-checkpoints=")
             && !arg.starts_with("--followup-fixed-routes=")
             && arg.as_str() != "--pair-geometry-only"
@@ -1472,6 +1512,15 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let opponent = if self_play { Arc::clone(&model) } else { Arc::new(Tuning::disabled_zero()) };
     let arenas = procedural_arenas_with_rosters(seed, variants, Split::Train, deployment, family, mixed);
     assert!(!arenas.is_empty(), "unknown adaptive contact family");
+    if let Some(dir) = replay_dir {
+        assert!(arenas.len() == 1 && after_shot && !dir.as_os_str().is_empty()
+            && followup_delay.is_none() && !pair_geometry_only && late_weights.is_none()
+            && policies.is_empty() && forecast.is_none() && preview_ticks.is_none() && checkpoints.is_empty()
+            && label_orders.as_ref().is_some_and(|sides| sides.iter().map(BTreeSet::len).sum::<usize>() == 1
+                && sides.iter().flatten().all(|key| key[0] < CONTACT_ACTION_KINDS)),
+            "contact replay export needs one arena, the first-shot deadline and one accepted replacement");
+        fs::create_dir(dir).expect("create fresh contact replay directory");
+    }
     let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
     if let Some(delay) = followup_delay {
         if let Some(dir) = followup_replay_dir {
@@ -1526,7 +1575,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
                        &policies, preview_ticks, &checkpoints, forecast, forecast_stats, batch_slots,
                        include_context, telemetry, mode,
-                       label_orders.as_ref().map(|orders| &orders[usize::from(!allied)]))
+                       label_orders.as_ref().map(|orders| &orders[usize::from(!allied)]), replay_dir)
     }).collect();
     let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
     let mut text = String::from("arena\tside\ttick\taction\tfeatures\twin\tscore");

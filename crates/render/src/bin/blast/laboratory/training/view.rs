@@ -1,7 +1,7 @@
 use super::comparison::{self, Metric as CompareMetric, Observation};
 use super::data::{Activity, CourseSeries, Entry, Generation, Group, Match, Run, Stage};
 use super::spatial::{self, Control as Motion};
-use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training, OPENING_CHECK_PROFILE};
+use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training, CONTACT_CHECK_PROFILE, OPENING_CHECK_PROFILE};
 use crate::panel;
 use crate::panel::theme;
 use bevy::prelude::*;
@@ -600,6 +600,7 @@ fn run_profile_label(profile: &str) -> &'static str {
         "full" => "Полный",
         "self-play" => "Самоигра",
         OPENING_CHECK_PROFILE => "Проверка модели",
+        CONTACT_CHECK_PROFILE => "Проверка приказа",
         _ => "Быстрый",
     }
 }
@@ -2325,7 +2326,8 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
         return;
     };
     let reference = t.unseen_reference();
-    let roles = [reference, ("candidate", "Обученная модель")];
+    let contact = t.contact_check();
+    let roles = [reference, ("candidate", if contact { "С заменой приказа" } else { "Обученная модель" })];
     let pairs = unseen_pairs(generation, reference.0);
     let mut summary = [[0usize; 3]; 2];
     let mut scores = [0.; 2];
@@ -2342,7 +2344,12 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
         }
     }
     heading(p, t, format!("Одинаковые условия · {complete} из {} пар", generation.expected));
-    text(p, t, "Бой против одних и тех же правил за обе стороны. Арены взяты из отдельного набора.", 13., theme::MUTED);
+    let description = if contact {
+        "Две записи одного боя сразу после решения. Соперник и момент сравнения совпадают."
+    } else {
+        "Бой против одних и тех же правил за обе стороны. Арены взяты из отдельного набора."
+    };
+    text(p, t, description, 13., theme::MUTED);
     if complete > 0 {
         for (column, (_, label)) in roles.into_iter().enumerate() {
             let [wins, draws, losses] = summary[column];
@@ -2351,7 +2358,8 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
                  14., [theme::TEXT, theme::CYAN][column]);
         }
         let [better, tied, worse] = relative;
-        text(p, t, format!("Исходы модели · лучше {better} · такие же {tied} · хуже {worse}"),
+        let outcome_label = if contact { "Исходы с заменой" } else { "Исходы модели" };
+        text(p, t, format!("{outcome_label} · лучше {better} · такие же {tied} · хуже {worse}"),
              13., theme::MUTED);
     }
     let rows = 4;
@@ -2381,7 +2389,13 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
                                 return;
                             };
                             let (outcome, color) = match_outcome(record);
-                            let title = match role { "rules" => "Правила", "stock" => "Текущая", _ => "Обученная" };
+                            let title = match role {
+                                "rules" => "Правила",
+                                "stock" if contact => "Без смены",
+                                "stock" => "Текущая",
+                                "candidate" if contact => "С заменой",
+                                _ => "Обученная",
+                            };
                             text(p, t, format!("{title} · {outcome} {:+.1}", record.score), 13., color);
                             if let Some(index) = t.unseen_replay(role, arena, side) {
                                 spacer(p);

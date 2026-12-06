@@ -29,6 +29,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const OPENING_CHECK_PROFILE: &str = "opening-check";
+const CONTACT_CHECK_PROFILE: &str = "contact-check";
 
 pub(super) const CAPTURE_LOOPLAB_LIVE: &str = "ml-training-looplab-live";
 pub(super) const CAPTURE_LOOPLAB_STOP: &str = "ml-training-looplab-stop";
@@ -569,13 +570,15 @@ fn repo() -> Option<PathBuf> {
 
 impl Training {
     fn unseen_reference(&self) -> (&'static str, &'static str) {
-        if self.manifest_for(&self.selected).is_some_and(|manifest| {
-            matches!(manifest.profile.as_str(), "self-play" | OPENING_CHECK_PROFILE)
-        }) {
-            ("rules", "Обычные правила")
-        } else {
-            ("stock", "Текущая модель")
+        match self.manifest_for(&self.selected).map(|manifest| manifest.profile.as_str()) {
+            Some("self-play" | OPENING_CHECK_PROFILE) => ("rules", "Обычные правила"),
+            Some(CONTACT_CHECK_PROFILE) => ("stock", "Без смены приказа"),
+            _ => ("stock", "Текущая модель"),
         }
+    }
+
+    fn contact_check(&self) -> bool {
+        self.manifest_for(&self.selected).is_some_and(|manifest| manifest.profile == CONTACT_CHECK_PROFILE)
     }
 
     fn unseen_replay(&self, role: &str, arena: &str, side: &str) -> Option<usize> {
@@ -640,7 +643,7 @@ impl Training {
             sha256: metadata.map(|m| m.sha256.clone()),
             live: None,
             walking: walking_attempt || self.trainer_for(&self.selected) == Some("walking"),
-            reinforcement: opening_check || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
+            reinforcement: opening_check || (artifact.2 == "seeded_verify" && self.contact_check()) || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
             rules_control: opening_check && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
             opening_choice: metadata.and_then(|m| m.opening_choice.clone()),
@@ -2582,7 +2585,9 @@ impl Training {
     fn browse(&mut self, path: PathBuf) {
         if self.selected.path != path {
             self.reset_view(path);
-            if self.manifest_for(&self.selected).is_some_and(|manifest| manifest.profile == OPENING_CHECK_PROFILE) {
+            if self.manifest_for(&self.selected).is_some_and(|manifest| {
+                matches!(manifest.profile.as_str(), OPENING_CHECK_PROFILE | CONTACT_CHECK_PROFILE)
+            }) {
                 self.select_tab(Tab::Unseen);
             }
         }
@@ -6419,6 +6424,29 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let replay = training.battle_sample(index, false).unwrap();
         assert!(replay.verification && replay.rules_control);
         assert!(!replay.live());
+    }
+
+    #[test]
+    fn contact_check_compares_with_the_unchanged_tactical_order() {
+        let mut training = Training::new(TextFont::default());
+        training.history.push(Entry {
+            path: "verified-contact".into(),
+            manifest: serde_json::from_str(r#"{
+                "schema":1,"trainer":"battle","profile":"contact-check","started_at":"2026-12-06",
+                "seed":73309,"threads":2,"python":"3.11"
+            }"#).unwrap(),
+        });
+        training.action(Action::Browse(0)).unwrap();
+        assert!(training.tab == Tab::Unseen && training.details_open);
+        assert_eq!(training.unseen_reference(), ("stock", "Без смены приказа"));
+        training.selected.add(serde_json::from_str(r#"{
+            "type":"attempt","tape":"control.rtsr","label":"Без смены приказа","stage":"seeded_verify",
+            "generation":0,"kind":"battle-attempt","candidate":"stock","arena":"a","side":"Allied",
+            "sha256":"control"
+        }"#).unwrap());
+        let index = training.unseen_replay("stock", "a", "Allied").unwrap();
+        let replay = training.battle_sample(index, false).unwrap();
+        assert!(replay.verification && !replay.rules_control && !replay.live());
     }
 
     #[test]
