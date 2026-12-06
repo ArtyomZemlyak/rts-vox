@@ -1200,6 +1200,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                         ("Метрики", LabAction::Watch(Metrics)),
                         ("Опоры", LabAction::Watch(Supports)),
                         ("Решения", LabAction::Watch(Decisions)),
+                        ("Модель / правила", LabAction::Watch(Pair)),
                         ("Общий вид", LabAction::Frame),
                         ("Лаборатория · F9", LabAction::Training),
                     ],
@@ -1227,7 +1228,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                                 BackgroundColor(theme::BUTTON),
                                 BorderColor::all(theme::FRAME),
                             ));
-                            if let LabAction::Watch(optional @ (Cadence(_) | Supports | Decisions | Follow)) = action {
+                            if let LabAction::Watch(optional @ (Cadence(_) | Supports | Decisions | Follow | Pair)) = action {
                                 button.insert(OptionalWatchAction(optional));
                             }
                             button.with_children(|p| {

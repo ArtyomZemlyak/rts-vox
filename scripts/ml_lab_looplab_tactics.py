@@ -8,10 +8,11 @@ import secrets
 import sys
 
 from ml_lab_looplab import EDITABLE_NAME, ROOT, SEED_EXCLUDE, digest, freeze_input, materialize_host, write_frozen
+from train_battle_meta_rl import tactic_titles
 
 SCORE = "ml_lab_tactics_score.py"
 POLICY = "ml-run/policy.json"
-SCORER_FILES = (SCORE, "battle_tactics_policy.py", "rl_worker.py")
+SCORER_FILES = (SCORE, "battle_tactics_policy.py", "rl_worker.py", "ml_lab_host_score.py")
 
 
 def build_task(args):
@@ -29,9 +30,12 @@ def build_task(args):
                  packs_sha256=[digest(pack) for pack in packs], decision_ticks=args.decision_ticks,
                  training_seed=args.seed, training_fights=args.rounds * args.battles_per_round,
                  workers=args.workers)
+    titles = tactic_titles([{"path": path, "sha256": checksum}
+                            for path, checksum in zip(args.packs, fixed["packs_sha256"], strict=True)])
 
     def scorer(seed, cases, key):
-        config = json.dumps(dict(fixed, verify_seed=seed, cases=cases), sort_keys=True).encode("utf-8")
+        config = json.dumps(dict(fixed, verify_seed=seed, cases=cases, publish_replays=key == "validation",
+                                 tactic_titles=titles), sort_keys=True).encode("utf-8")
         # A filename independent of the seed value keeps the holdout seed out of the task.
         path = host / "evaluation-configs" / secrets.token_hex(16) / f"{key}.json"
         write_frozen(path, config)

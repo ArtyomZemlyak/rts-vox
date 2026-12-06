@@ -56,9 +56,26 @@ pub(super) struct ReplayArtifact {
     pub score_label: Option<String>,
     pub wire_checksum: Option<u64>,
     pub sha256: Option<[u8; 32]>,
+    pub comparison: Option<ReplayComparison>,
     publication_id: Option<String>,
     root: PathBuf,
     relative_path: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ReplayRole {
+    Candidate,
+    Rules,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ReplayComparison {
+    pub arena: String,
+    pub title: String,
+    seed: u64,
+    pub role: ReplayRole,
+    pub tactics: Vec<String>,
 }
 
 impl ReplayArtifact {
@@ -69,6 +86,18 @@ impl ReplayArtifact {
     pub fn path(&self) -> Option<PathBuf> {
         (self.root.canonicalize().ok()? == self.root).then_some(())?;
         artifact_file(&self.root, &self.relative_path)
+    }
+
+    pub fn is_counterpart(&self, other: &Self) -> bool {
+        if self.node != other.node || self.attempt != other.attempt || self.root != other.root
+            || self.publication_id.is_none() || self.publication_id != other.publication_id
+            || self.side.is_none() || self.side != other.side
+        {
+            return false;
+        }
+        self.comparison.as_ref().zip(other.comparison.as_ref()).is_some_and(|(a, b)| {
+            a.arena == b.arena && a.seed == b.seed && a.role != b.role
+        })
     }
 }
 
@@ -89,6 +118,22 @@ struct Artifact {
     sha256: Option<String>,
     scope: Option<serde_json::Value>,
     metrics: Option<serde_json::Value>,
+}
+
+fn replay_comparison(scope: &serde_json::Value, side: &str) -> Option<ReplayComparison> {
+    if !matches!(side, "Allied" | "Enemy") {
+        return None;
+    }
+    let comparison = scope.get("comparison")?;
+    let arena = scope.get("arena")?.as_str().filter(|name| !name.is_empty() && name.len() <= 128)?;
+    let seed = scope.get("seed")?.as_u64()?;
+    let role = serde_json::from_value(comparison.get("role")?.clone()).ok()?;
+    let title = text(comparison.get("title").and_then(|title| title.as_str()).unwrap_or(arena), 102);
+    let tactics = comparison.get("tactics").and_then(|titles| titles.as_array())
+        .iter().flat_map(|titles| titles.iter().skip(1).take(31))
+        .map(|title| text(title.as_str().unwrap_or_default(), 56))
+        .collect();
+    Some(ReplayComparison { arena: arena.to_owned(), title, seed, role, tactics })
 }
 
 fn artifact_file(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -175,6 +220,12 @@ fn node_replays(
             artifact_file(&root, &artifact.path)?;
             let side = artifact.scope.as_ref()
                 .and_then(|scope| scope.get("side")?.as_str()).map(str::to_owned);
+            let comparison = if hashed_manifest && sealed {
+                artifact.scope.as_ref().zip(side.as_deref())
+                    .and_then(|(scope, side)| replay_comparison(scope, side))
+            } else {
+                None
+            };
             let score_label = artifact.metrics.as_ref()
                 .and_then(|metrics| metrics.get("score")?.as_f64())
                 .filter(|score| score.is_finite())
@@ -189,6 +240,7 @@ fn node_replays(
                 relative_path: artifact.path,
                 wire_checksum,
                 sha256,
+                comparison,
                 publication_id: publication_id.clone(),
             })
         })
@@ -790,6 +842,43 @@ mod tests {
             training.adjacent_battle_sample(&after, WatchAction::Previous),
             Some(REPLAYS_PER_PAGE - 1)
         );
+        fs::remove_dir_all(run).unwrap();
+    }
+
+    #[test]
+    fn scorer_pairs_require_a_receipt_and_match_by_node_arena_seed_and_side() {
+        let run = std::env::temp_dir().join(format!("rts-scored-pair-{}", std::process::id()));
+        let node = run.join("nodes/node_0");
+        let manifests = node.join("replays/manifests");
+        fs::create_dir_all(&manifests).unwrap();
+        fs::write(node.join("game.rtsr"), b"fixture").unwrap();
+        let publication_id = "0123456789abcdef0123456789abcdef";
+        let entry = |role, side| serde_json::json!({
+            "kind":"replay", "format":"rts-vox/rtslab01", "path":"game.rtsr", "label":"Бой",
+            "sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "wire_checksum":"0011223344556677",
+            "scope":{"arena":"generated_ridge_73161_00", "seed":73161, "side": side,
+                     "comparison":{"role":role, "title":"Гряда 3×3",
+                                   "tactics":["Обычные правила","Штатная модель"]}}
+        });
+        let manifest = serde_json::json!({"schema":1,"publication_id":publication_id,"artifacts":[
+            entry("candidate", "Allied"), entry("rules", "Allied"), entry("rules", "Enemy")
+        ]}).to_string();
+        fs::write(manifests.join(format!("{publication_id}.json")), &manifest).unwrap();
+        let mut receipt = Evaluated {
+            attempt: 0, order: 0, publication_id: Some(publication_id.into()), manifest_sha256: None,
+        };
+        assert!(node_replays(&run, 0, &receipt).all(|recording| recording.comparison.is_none()));
+        receipt.manifest_sha256 = Some(sha256(manifest.as_bytes()));
+        let replays: Vec<_> = node_replays(&run, 0, &receipt).collect();
+        assert_eq!(replays.len(), 3);
+        assert!(replays[0].is_counterpart(&replays[1]));
+        assert!(!replays[0].is_counterpart(&replays[2]));
+        assert_eq!(replays[0].path(), replays[1].path());
+        assert_eq!(replays[0].comparison.as_ref().unwrap().tactics, ["Штатная модель"]);
+        let mut old = replays[1].clone();
+        old.attempt = 1;
+        assert!(!replays[0].is_counterpart(&old));
         fs::remove_dir_all(run).unwrap();
     }
 

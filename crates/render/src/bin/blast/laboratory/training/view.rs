@@ -1467,13 +1467,41 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
             });
         }
         p.spawn(row()).with_children(|p| {
-            for (i, replay) in details
+            let mut rows = details
                 .replays
                 .iter()
                 .skip(details.replay_page * super::campaign::REPLAYS_PER_PAGE)
                 .take(super::campaign::REPLAYS_PER_PAGE)
                 .enumerate()
-            {
+                .peekable();
+            while let Some((i, replay)) = rows.next() {
+                if let Some((other_index, other)) = rows.peek().copied()
+                    .filter(|(_, other)| replay.is_counterpart(other))
+                {
+                    use super::campaign::ReplayRole;
+                    rows.next();
+                    let pair = replay.comparison.as_ref().unwrap();
+                    let context = format!("№{} · {} · {}", replay.node, pair.title,
+                                          arena_name(replay.side.as_deref().unwrap_or_default()));
+                    p.spawn(Node { width: percent(100), row_gap: px(3),
+                                   flex_direction: FlexDirection::Column, ..default() })
+                        .with_children(|p| {
+                            text(p, t, &context, 13., theme::MUTED);
+                            p.spawn(row()).with_children(|p| {
+                                for (index, entry) in [(i, replay), (other_index, other)] {
+                                    let name = match entry.comparison.as_ref().unwrap().role {
+                                        ReplayRole::Candidate => "Модель",
+                                        ReplayRole::Rules => "Правила",
+                                    };
+                                    let label = entry.score_label.as_ref().map_or_else(
+                                        || name.to_owned(), |score| format!("{name} · {score}"));
+                                    button(p, t, &label, Action::CampaignReplay(index),
+                                           false, ready && t.replay_load.is_none());
+                                }
+                            });
+                        });
+                    continue;
+                }
                 button(
                     p,
                     t,

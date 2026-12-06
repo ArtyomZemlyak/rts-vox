@@ -10,6 +10,17 @@ HIDDEN = 64
 MAX_POLICY_BYTES = 2 * 1024 * 1024
 LAYER_NAMES = ("encoder.0", "encoder.2", "actor")
 DEPLOYMENTS = ("close", "approach")
+ARENA_TITLES = {
+    "open": "Открытое поле", "ridge": "Гряда", "shield": "Щиты",
+    "crossing": "Перекрёсток", "spider": "Пауки", "tanks10": "Танки",
+}
+
+
+def arena_title(family, deployment, units, mixed):
+    blue, red = units
+    start = "Ближний старт" if deployment == "close" else "Сближение"
+    title = f"{ARENA_TITLES[family]} {blue}×{red} · {start}"
+    return title + " · Смешанный состав" if mixed and family != "tanks10" else title
 
 
 def arena_cases(families, seed, index, count):

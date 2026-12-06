@@ -17,16 +17,13 @@ import pettingzoo
 from pettingzoo import ParallelEnv
 
 import ml_lab_events as lab
+from battle_tactics_policy import arena_title
 from rl_worker import SimulatorWorker
 from train_battle_meta_rl import sha256, tactic_titles
 
 
 SIDES = ("blue", "red")
 STAGE = "rl_battle"
-ARENA_TITLES = {
-    "open": "Открытое поле", "ridge": "Гряда", "shield": "Щиты",
-    "crossing": "Перекрёсток", "spider": "Пауки", "tanks10": "Танки",
-}
 
 
 class BattleOpeningEnv(ParallelEnv):
@@ -235,11 +232,7 @@ class BattleOpeningEnv(ParallelEnv):
             label = f"Синие: {self.tactic_names[blue]} · Красные: {self.tactic_names[red]}"
         else:
             _, family, deployment, _ = self.case
-            blue_units, red_units = self._arena["units"]
-            start = "Ближний старт" if deployment == "close" else "Сближение"
-            label = f"{ARENA_TITLES[family]} {blue_units}×{red_units} · {start}"
-            if self.mixed_armies and family != "tanks10":
-                label += " · Смешанный состав"
+            label = arena_title(family, deployment, self._arena["units"], self.mixed_armies)
         if self._candidate_side is not None:
             label += " · Модель за синих" if self._candidate_side == "blue" else " · Модель за красных"
         if self.run_dir is not None and self._round is None:

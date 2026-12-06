@@ -280,6 +280,7 @@ pub enum WatchAction {
     Metrics,
     Supports,
     Decisions,
+    Pair,
 }
 
 pub(super) const ATTEMPT_TICKS: usize = 160;
@@ -308,6 +309,7 @@ pub(super) struct WatchControls {
     pub show_supports: bool,
     pub has_battle: bool,
     pub show_decisions: bool,
+    has_pair: bool,
     pub review_actor: Option<usize>,
     pub review_trace: Option<u64>,
     pub step_review: super::locomotion::StepReview,
@@ -372,6 +374,7 @@ impl WatchControls {
             WatchAction::Metrics => true,
             WatchAction::Supports => self.has_supports,
             WatchAction::Decisions => self.has_battle,
+            WatchAction::Pair => can_navigate && self.has_pair,
             WatchAction::Cadence(WatchCadence::League) => self.has_league,
             WatchAction::Cadence(WatchCadence::Checks) => self.has_checks,
             WatchAction::Cadence(_) => !self.archived || self.has_training,
@@ -748,9 +751,11 @@ impl Training {
             reinforcement: false,
             walking_goal: None,
             candidate_side: artifact.side.as_deref().and_then(battle_side),
-            rules_control: false,
+            rules_control: artifact.comparison.as_ref().is_some_and(|pair| pair.role == campaign::ReplayRole::Rules),
             opening_choice: None,
-            tactic_titles: Vec::new(),
+            tactic_titles: artifact.comparison.as_ref().map(|pair| {
+                pair.tactics.iter().map(|title| data::TacticTitle { title: title.clone() }).collect()
+            }).unwrap_or_default(),
             label: artifact.label.clone(),
             context: artifact.score_label.as_ref().map_or_else(String::new, |score| format!("Итоговый балл {score}")),
             league: false,
@@ -758,6 +763,16 @@ impl Training {
             follow: false,
             campaign: Some(artifact.clone()),
         })
+    }
+
+    fn campaign_counterpart(&self, current: &campaign::ReplayArtifact) -> Option<usize> {
+        let archive = &self.campaign_details.as_ref()?.replays;
+        if !archive.contains(current) {
+            return None;
+        }
+        let mut matches = archive.iter().enumerate().filter(|(_, other)| current.is_counterpart(other));
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
     }
 
     fn sample_source(&self, current: &BattleSample, index: usize) -> Option<ReplaySource> {
@@ -3320,6 +3335,14 @@ impl Training {
         }
         if self.pending_replay.is_some() {
             let comparison = self.comparison_tick(lab);
+            if lab.training_capture && comparison.is_some()
+                && matches!(&self.pending_replay, Some(ReplaySource::Campaign(..)))
+                && std::env::var_os("RTS_ML_CAPTURE_UNSEEN_SWITCH_TICK").is_some()
+            {
+                if let Some(tick) = lab.replay.position {
+                    println!("TRAINING_PAIR_SWITCH tick={tick}");
+                }
+            }
             let start = if let Some(elapsed) = comparison {
                 TrainingStart::Compare { elapsed, trace: lab.training_watch.show_decisions,
                     supports: lab.training_watch.show_supports }
@@ -3347,9 +3370,14 @@ impl Training {
             let first = self.replay_load.as_ref().and_then(|load| load.recording.clone());
             if let Some(result) = self.poll_replay_load() {
                 self.notice.clear();
-                let keep_details = lab.training_open && matches!(&first, Some(ReplaySource::Battle(sample))
-                    if sample.run == self.selected.path
-                        && (self.details_visible() || sample.live()));
+                let keep_details = lab.training_open && match &first {
+                    Some(ReplaySource::Battle(sample)) => sample.run == self.selected.path
+                        && (self.details_visible() || sample.live()),
+                    Some(ReplaySource::Campaign(next, _)) => lab.training_sample.as_ref()
+                        .and_then(|sample| sample.campaign.as_ref())
+                        .is_some_and(|current| current.is_counterpart(next)),
+                    None => false,
+                };
                 match result.and_then(|(replay, sample)| lab.open_training_replay(replay, sample)) {
                     Err(error) => {
                         self.notice = error;
@@ -3374,7 +3402,9 @@ impl Training {
                         if keep_details {
                             lab.training_open = true;
                             lab.training_watch.show_metrics = true;
-                            self.details_open = true;
+                            if matches!(&first, Some(ReplaySource::Battle(_))) {
+                                self.details_open = true;
+                            }
                         }
                         if self.tab == Tab::Courses {
                             let displayed_course = self.course.or_else(|| {
@@ -3422,12 +3452,22 @@ impl Training {
     }
 
     fn comparison_tick(&self, lab: &Laboratory) -> Option<u32> {
-        let ReplaySource::Battle(next) = self.pending_replay.as_ref()? else { return None };
+        let next = self.pending_replay.as_ref()?;
         let current = lab.training_sample.as_ref()?;
+        if lab.training_watch.failed_playback || lab.training_replay_pending.is_some()
+            || lab.replay.target.is_some()
+        {
+            return None;
+        }
+        if let ReplaySource::Campaign(next, _) = next {
+            if !current.campaign.as_ref().is_some_and(|before| before.is_counterpart(next)) {
+                return None;
+            }
+            return lab.replay.position?.checked_sub(lab.replay.bounds()?.0);
+        }
+        let ReplaySource::Battle(next) = next else { return None };
         if !current.verification || !next.verification || !current.same_run(next)
             || current.run != self.selected.path || current.path == next.path
-            || lab.training_watch.failed_playback || lab.training_replay_pending.is_some()
-            || lab.replay.target.is_some()
         {
             return None;
         }
@@ -3446,13 +3486,21 @@ impl Training {
         lab.replay.position?.checked_sub(start)
     }
 
-    fn capture_comparison_switch(&mut self, lab: &Laboratory) -> bool {
+    fn capture_comparison_switch(&mut self, lab: &mut Laboratory) -> bool {
         let Some(tick) = std::env::var("RTS_ML_CAPTURE_UNSEEN_SWITCH_TICK").ok()
             .and_then(|value| value.parse::<u32>().ok()) else { return false };
         if self.pending_replay.is_some() || self.replay_load.is_some() {
             return false;
         }
         let Some(at) = lab.replay.position.filter(|&at| at >= tick) else { return false };
+        if let Some(recording) = lab.training_sample.as_ref().and_then(|sample| sample.campaign.as_ref()) {
+            if recording.comparison.as_ref().is_some_and(|pair| pair.role == campaign::ReplayRole::Candidate)
+                && lab.training_watch.command.is_none() && lab.training_watch.allows(WatchAction::Pair)
+            {
+                lab.training_watch.command = Some(WatchAction::Pair);
+            }
+            return false;
+        }
         let Some(attempt) = lab.training_sample.as_ref().and_then(|sample| self.selected.attempts.get(&sample.path)) else { return false };
         if attempt.candidate.as_deref() != Some("candidate") {
             return false;
@@ -3835,6 +3883,10 @@ impl Training {
             status.skipped_bad.clear();
         }
         status.archived = archived;
+        let counterpart = sample.campaign.as_ref()
+            .filter(|_| associated)
+            .and_then(|artifact| self.campaign_counterpart(artifact));
+        status.has_pair = counterpart.is_some();
         status.live_run = !archived && same_run && self.selected.status.is_none()
             && self.selected.activity == data::Activity::Recent;
         if !archived && same_run && !sample.verification {
@@ -3915,6 +3967,9 @@ impl Training {
                 WatchAction::Decisions if status.has_battle => {
                     status.show_decisions = !status.show_decisions;
                 }
+                WatchAction::Pair if status.allows(command) => {
+                    manual = counterpart.and_then(|index| self.sample_source(sample, index));
+                }
                 WatchAction::Follow if status.allows(WatchAction::Follow) => {
                     sample.follow = !sample.follow;
                     status.error.clear();
@@ -3986,6 +4041,10 @@ impl Training {
                 _ => {}
             }
             if manual.is_some() {
+                if command == WatchAction::Pair {
+                    self.pending_replay = manual;
+                    return;
+                }
                 if let Some(ReplaySource::Battle(next)) = &mut manual {
                     next.follow = matches!(
                         command,
@@ -4540,6 +4599,9 @@ pub fn update(
                 training.finish_number(false);
             }
             training.poll();
+            if lab.training_capture && training.fixture_focus {
+                training.capture_comparison_switch(&mut lab);
+            }
             training.drive_first_replay(&mut lab, &mut scene);
             training.advance_battle_watch(&mut lab);
         }
@@ -4726,7 +4788,7 @@ pub fn update(
     let recent_recordings = (training.selected.artifacts.len(), training.selected.attempt_floor);
     let data_changed = training.poll();
     if lab.training_capture && training.fixture_focus {
-        dirty |= training.capture_comparison_switch(&lab);
+        dirty |= training.capture_comparison_switch(&mut lab);
     }
     dirty |= training.drive_first_replay(&mut lab, &mut scene);
     if !lab.training_open {
