@@ -16,19 +16,21 @@ from torch import nn
 
 import ml_lab_events as lab
 from battle_opening_env import BattleTacticsEnv, SIDES, STAGE
+from battle_tactics_policy import (
+    DEPLOYMENTS, HIDDEN, POLICY_VERSION, PortablePolicy, arena_cases, export_policy, verification_seed,
+)
 from train_battle_meta_rl import sha256
 
 VERIFY = "seeded_verify"
-DEPLOYMENTS = ("close", "approach")
-CHECKPOINT_VERSION = 1
 
 
 class ActorCritic(nn.Module):
     def __init__(self, features, actions):
         super().__init__()
-        self.encoder = nn.Sequential(nn.Linear(features, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh())
-        self.actor = nn.Linear(64, actions)
-        self.critic = nn.Linear(64, 1)
+        self.encoder = nn.Sequential(nn.Linear(features, HIDDEN), nn.Tanh(),
+                                     nn.Linear(HIDDEN, HIDDEN), nn.Tanh())
+        self.actor = nn.Linear(HIDDEN, actions)
+        self.critic = nn.Linear(HIDDEN, 1)
         with torch.no_grad():
             self.actor.weight.zero_()
             self.actor.bias.zero_()
@@ -47,15 +49,6 @@ class Trial:
     candidate: str = "candidate"
 
 
-def arena_cases(families, seed, index, count):
-    order = sorted(families, key=lambda family: family != "tanks10")
-    layouts = tuple(product(order, DEPLOYMENTS))
-    for offset in range(index, index + count):
-        bank, slot = divmod(offset, len(layouts))
-        family, deployment = layouts[slot]
-        yield seed + bank, family, deployment, (slot + bank) % 8
-
-
 def chunks(items, size):
     for offset in range(0, len(items), size):
         yield items[offset:offset + size]
@@ -63,6 +56,8 @@ def chunks(items, size):
 
 @torch.no_grad()
 def choose(model, observations, *, explore):
+    if isinstance(model, PortablePolicy):
+        return [(action, 0.0, 0.0) for action in model.actions(observations)]
     device = next(model.parameters()).device
     states = torch.as_tensor(np.asarray(observations), device=device)
     logits, values = model(states)
@@ -161,7 +156,7 @@ def fit(policy, optimizer, traces):
 
 def policy_settings(env, worker, packs):
     return {
-        "version": CHECKPOINT_VERSION, "features": env.observation_space("blue").shape[0],
+        "version": POLICY_VERSION, "features": env.observation_space("blue").shape[0],
         "actions": int(env.action_space("blue").n), "layout": env.observation_layout,
         "decision_ticks": env.decision_ticks, "worker_sha256": sha256(worker),
         "packs_sha256": [sha256(pack) for pack in packs],
@@ -243,12 +238,15 @@ def run(args):
         train_seed_count = (args.rounds * args.battles_per_round + layouts_per_seed - 1) // layouts_per_seed
         trained_seed = args.seed
         if args.evaluate is not None:
-            saved = load_checkpoint(args.evaluate, policy, settings)
-            trained_seed, train_seed_count = saved["train_seed"], saved["train_seed_count"]
-        verify_seed = trained_seed ^ (1 << 62) if args.verify_seed is None else args.verify_seed
-        verify_seed_count = (args.verify_cases + layouts_per_seed - 1) // layouts_per_seed
-        if max(trained_seed, verify_seed) < min(trained_seed + train_seed_count, verify_seed + verify_seed_count):
-            raise ValueError("Training and verification arena seeds overlap")
+            if args.evaluate.suffix.lower() == ".json":
+                policy = PortablePolicy(args.evaluate, settings)
+                trained_seed, train_seed_count = policy.train_seed, policy.train_seed_count
+            else:
+                saved = load_checkpoint(args.evaluate, policy, settings)
+                trained_seed, train_seed_count = saved["train_seed"], saved["train_seed_count"]
+        verify_seed = None if args.train_only else verification_seed(
+            trained_seed, train_seed_count, args.verify_seed, args.verify_cases, layouts_per_seed
+        )
 
         manifest_path = directory / "run.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -306,6 +304,13 @@ def run(args):
                     save_checkpoint(path, policy, settings, round_number, trained_seed, train_seed_count)
                     artifact(path, f"Политика · раунд {round_number}", STAGE, round_number, directory)
                 load_checkpoint(path, policy, settings)
+                exported = directory / "policy.json"
+                export_policy(exported, policy, settings, trained_seed, train_seed_count)
+                artifact(exported, "Переносимая боевая политика", STAGE, args.rounds, directory)
+                if args.train_only:
+                    status, message = "complete", "Политика сохранена для внешней проверки"
+                    return
+                policy = PortablePolicy(exported, settings)
 
             verifiers = envs[1:]
             if not verifiers:
@@ -339,12 +344,15 @@ def main():
     parser.add_argument("--watch-every", type=int, default=6)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--evaluate", type=Path, help="Check a frozen policy on new arenas")
+    parser.add_argument("--train-only", action="store_true", help="Export the policy for a separate scorer")
     parser.add_argument("packs", type=Path, nargs="+")
     args = parser.parse_args()
     if not 0 <= args.seed < 2**63 or (args.verify_seed is not None and not 0 <= args.verify_seed < 2**63):
         parser.error("Seeds must be nonnegative and smaller than 2^63")
     if min(args.verify_cases, args.rounds, args.battles_per_round) < 1:
         parser.error("Verification cases, rounds and battles per round must be positive")
+    if args.train_only and args.evaluate is not None:
+        parser.error("--train-only and --evaluate are mutually exclusive")
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("CUDA is unavailable in this PyTorch installation")
     try:

@@ -336,13 +336,12 @@ def host_directory(repo: Path, configured: Path | None = None) -> Path:
     return (configured or repo.resolve().parent / ".looplab-rts-vox" / "host").resolve()
 
 
-def materialize_host(repo: Path, configured: Path | None = None) -> Path:
+def materialize_host(repo: Path, configured: Path | None = None,
+                     files=("ml_lab_host_score.py", "score_battle_ai_ml.py")) -> Path:
     directory = host_directory(repo, configured)
     if directory.is_relative_to(repo.resolve()):
         raise engine.ExperimentError("host-scorer LoopLab должен находиться вне репозитория игры")
-    scripts = {name: (repo / "scripts" / name).read_bytes() for name in (
-        "ml_lab_host_score.py", "score_battle_ai_ml.py"
-    )}
+    scripts = {name: (repo / "scripts" / name).read_bytes() for name in files}
     identity = hashlib.sha256()
     for contents in scripts.values():
         identity.update(hashlib.sha256(contents).digest())

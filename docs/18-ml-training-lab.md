@@ -322,6 +322,30 @@ python scripts/train_battle_tactics_rl.py --worker target/release/train_battle_a
 сравниваются за обе стороны на одинаковых аренах с зернами вне обучения.
 Флаг `--device cuda` доступен в среде с PyTorch и CUDA.
 
+#### Внешняя проверка PPO через LoopLab
+
+Экспортёр `ml_lab_looplab_tactics.py` собирает задачу LoopLab master с
+отдельным этапом обучения. Запускайте экспортёр интерпретатором LoopLab.
+Параметр `--python` задаёт внешний интерпретатор с PyTorch, NumPy и PettingZoo
+для самой задачи. Папка `--host-dir` находится вне редактируемого checkout.
+
+```powershell
+python scripts/ml_lab_looplab_tactics.py --looplab-repo ../autornd `
+  --python D:/rts-vox-ml/ppo-env/Scripts/python.exe `
+  --worker target/release/train_battle_ai_ml.exe `
+  --host-dir D:/rts-vox-ml/ppo-scorer --output D:/rts-vox-ml/ppo-task.json `
+  --validation-seed 30561206 data/battle-ai-ml.ron
+```
+
+На этапе обучения `--train-only` публикует попытки в `ml-run` и сохраняет
+переносимый `ml-run/policy.json`. Отдельный оценщик читает веса из JSON,
+проверяет формат входа и контрольные суммы пакетов и воркера. Он сравнивает
+политику с обычными правилами на одинаковых аренах за обе стороны. Метрика
+задачи равна разнице долей матчевых очков. LoopLab использует один набор
+арен при отборе и второй при финальной проверке. Конфигурации обоих
+наборов хранятся вместе с закреплённым оценщиком. Опция `--evaluate`
+тренера также принимает сохранённый `policy.json`.
+
 ### Ходьба через Gymnasium
 
 После сборки `cargo build -p sim-core --bin train_walking_ml --release` установите
