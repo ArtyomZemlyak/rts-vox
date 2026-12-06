@@ -342,6 +342,19 @@ python scripts/train_battle_tactics_rl.py --worker target/release/train_battle_a
 `policy-warmup.pt` веса перед первым раундом PPO. После подготовки
 продолжается обычный прогон со своими 3D-записями и метриками.
 
+Перед перебором кандидатов пробные бои можно посчитать один раз. Флаг
+`--prepare-warmup` записывает наблюдения и результаты проб в отдельный
+файл и завершает прогон после подготовки.
+
+```powershell
+python scripts/train_battle_tactics_rl.py --worker target/release/train_battle_ai_ml.exe `
+  --run-dir out/ml-lab/battle-warmup --paired-warmup-cases 24 --workers 3 `
+  --prepare-warmup D:/rts-vox-ml/paired-warmup.npz data/battle-ai-ml.ron
+```
+
+Файл подготовки подходит для прогонов с теми же зернами, раскладками,
+пакетами тактик, интервалом решений и версией симулятора.
+
 #### Внешняя проверка PPO через LoopLab
 
 Экспортёр `ml_lab_looplab_tactics.py` собирает задачу LoopLab master с
@@ -354,7 +367,8 @@ python scripts/ml_lab_looplab_tactics.py --looplab-repo ../autornd `
   --python D:/rts-vox-ml/ppo-env/Scripts/python.exe `
   --worker target/release/train_battle_ai_ml.exe `
   --host-dir D:/rts-vox-ml/ppo-scorer --output D:/rts-vox-ml/ppo-task.json `
-  --validation-seed 30561206 --paired-warmup-cases 24 data/battle-ai-ml.ron
+  --validation-seed 30561206 --paired-warmup-cases 24 `
+  --paired-warmup-data D:/rts-vox-ml/paired-warmup.npz data/battle-ai-ml.ron
 ```
 
 На этапе обучения `--train-only` публикует попытки в `ml-run` и сохраняет
@@ -367,6 +381,9 @@ python scripts/ml_lab_looplab_tactics.py --looplab-repo ../autornd `
 тренера также принимает сохранённый `policy.json`.
 Оценщик дополнительно показывает прирост очков по семействам арен и число
 фактически выбранных тактик. Номер `0` соответствует обычным правилам.
+При использовании `--paired-warmup-data` LoopLab передаёт всем кандидатам
+одну проверенную копию подготовленных пар. Тренер загружает её на этапе
+**Подготовка**. Наборы для отбора и финальной проверки остаются отдельными.
 
 Оценщик отбора записывает пары для двух арен, выбранных до начала боёв.
 В F9 откройте **Прогоны → LoopLab → Бои проверки**. Одна строка соответствует

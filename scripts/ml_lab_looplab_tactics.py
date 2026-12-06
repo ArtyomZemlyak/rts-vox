@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import sys
 
+import battle_tactics_warmup as warmup
 from ml_lab_looplab import EDITABLE_NAME, ROOT, SEED_EXCLUDE, digest, freeze_input, materialize_host, write_frozen
 from train_battle_meta_rl import tactic_titles
 
@@ -25,6 +26,10 @@ def build_task(args):
     packs = [freeze_input(host, pack.resolve(strict=True)) for pack in args.packs]
     pack_names = [f"tactic-pack-{index:02}.ron" for index in range(1, len(packs) + 1)]
     worker_name = "battle-worker" + worker.suffix
+    references = [{"name": worker_name, "path": str(worker), "mount": True}, *(
+        {"name": name, "path": str(pack), "mount": True}
+        for name, pack in zip(pack_names, packs, strict=True)
+    )]
     metric = {"kind": "stdout_json", "key": "metric"}
     fixed = dict(worker=str(worker), worker_sha256=digest(worker), packs=[str(pack) for pack in packs],
                  packs_sha256=[digest(pack) for pack in packs], decision_ticks=args.decision_ticks,
@@ -56,6 +61,19 @@ def build_task(args):
     if args.paired_warmup_cases:
         train.extend(("--paired-warmup-cases", str(args.paired_warmup_cases)))
         reports.extend(("ml-run/paired-warmup.json", "ml-run/policy-warmup.pt"))
+    if args.paired_warmup_data:
+        dataset = freeze_input(host, args.paired_warmup_data.resolve(strict=True))
+        metadata = warmup.read_metadata(dataset)
+        settings = metadata.get("settings", {})
+        cases = metadata.get("cases")
+        key_fields = ("worker_sha256", "packs_sha256", "decision_ticks")
+        if (metadata.get("seed") != args.seed or metadata.get("windows") != list(warmup.PROBE_WINDOWS)
+                or not isinstance(cases, list) or len(cases) != args.paired_warmup_cases
+                or any(settings.get(key) != fixed[key] for key in key_fields)):
+            raise ValueError("Prepared warm-up data disagrees with the task seed, cases, tactics or worker")
+        name = "paired-warmup.npz"
+        references.append({"name": name, "path": str(dataset), "mount": True})
+        train.extend(("--paired-warmup-data", name))
     train.extend(pack_names)
     return {
         "id": "rts_vox_tactical_policy",
@@ -68,12 +86,10 @@ def build_task(args):
             "name": EDITABLE_NAME, "path": str(repo), "seed_mode": "tracked",
             "seed_exclude": list(SEED_EXCLUDE), "surface": ["scripts/train_battle_tactics_rl.py"],
             "protect": ["crates/**", "data/**", "scripts/ml_lab_tactics_score.py",
-                        "scripts/battle_tactics_policy.py", "scripts/battle_opening_env.py", "scripts/rl_worker.py"],
+                        "scripts/battle_tactics_policy.py", "scripts/battle_opening_env.py", "scripts/rl_worker.py",
+                        "scripts/battle_tactics_warmup.py"],
         }],
-        "references": [{"name": worker_name, "path": str(worker), "mount": True}, *(
-            {"name": name, "path": str(pack), "mount": True}
-            for name, pack in zip(pack_names, packs, strict=True)
-        )],
+        "references": references,
         "cmd": {
             "stages": [{"name": "fit", "role": "training", "command": train, "timeout": 7200,
                         "expect": {"files": reports}}],
@@ -101,6 +117,7 @@ def main():
     parser.add_argument("--battles-per-round", type=int, default=12)
     parser.add_argument("--paired-warmup-cases", type=int, default=0,
                         help="Measure alternate tactics on this many of the training layouts before PPO")
+    parser.add_argument("--paired-warmup-data", type=Path, help="Mount a checked, prepared warm-up dataset")
     parser.add_argument("--decision-ticks", type=int, default=80)
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
@@ -112,6 +129,8 @@ def main():
         parser.error("The decision interval must fit in the worker's uint32 field")
     if not 0 <= args.paired_warmup_cases <= args.rounds * args.battles_per_round:
         parser.error("Paired warm-up must fit within the training layouts")
+    if args.paired_warmup_data and not args.paired_warmup_cases:
+        parser.error("--paired-warmup-data requires --paired-warmup-cases")
     if len(args.packs) >= 32:
         parser.error("The worker accepts at most 31 ML packs")
     if args.holdout_seed is None:
