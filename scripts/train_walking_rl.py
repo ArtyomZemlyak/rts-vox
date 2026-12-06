@@ -5,6 +5,7 @@ import argparse
 import csv
 import datetime
 import hashlib
+import importlib.util
 import itertools
 import json
 import math
@@ -17,6 +18,7 @@ import subprocess
 import threading
 
 import ml_lab_events as lab
+from walking_paired_recovery import PairedRecovery, ROLLOUT_TICKS, training_cases, verification_cases
 
 
 class Worker:
@@ -128,6 +130,8 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
             live_step=None, decisions=None):
     surface, walker, leg, offset = case
     reply = worker.call(f"RESET {surface} {walker} {leg} {offset} {int(path is not None)}")
+    if isinstance(learner, PairedRecovery):
+        learner.begin(worker, case, training)
     total, overrides = 0.0, 0
     heartbeat.touch()
     live = None
@@ -162,6 +166,31 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
             "ticks": reply["ticks"], "overrides": overrides}
 
 
+def load_learner(args, protocol, rng):
+    saved = json.loads(args.policy.read_text(encoding="utf-8")) if args.policy is not None else None
+    if saved is not None and saved["version"] != protocol["version"]:
+        raise ValueError("The policy and worker use different action sets")
+    numpy_available = importlib.util.find_spec("numpy") is not None
+    can_learn = protocol.get("lookahead") and numpy_available
+    if saved is not None:
+        paired = saved.get("kind") == "paired-recovery"
+    else:
+        paired = args.method == "paired" or (args.method == "auto" and can_learn)
+    if paired:
+        if not numpy_available or (saved is None and not can_learn):
+            raise RuntimeError("Парное обучение требует NumPy и train_walking_ml с LOOKAHEAD")
+        return PairedRecovery(rng, protocol["actions"], saved)
+
+    learner = Learner(rng, protocol["actions"], protocol["ticks_per_action"])
+    if saved is not None:
+        for row in saved["table"]:
+            key, values = tuple(row["state"]), row["values"]
+            if len(key) != 7 or len(values) != learner.actions or not all(math.isfinite(v) for v in values):
+                raise ValueError("Invalid walking policy table")
+            learner.values[key] = values
+    return learner
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", type=Path, required=True)
@@ -169,8 +198,9 @@ def main():
     parser.add_argument("--episodes", type=int, default=24)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--seed", type=int, default=20261205)
-    parser.add_argument("--policy", type=Path, help="Evaluate a saved table without learning")
+    parser.add_argument("--policy", type=Path, help="Evaluate a saved walking policy without learning")
     parser.add_argument("--curriculum", choices=("fixed", "varied"), default="fixed")
+    parser.add_argument("--method", choices=("auto", "table", "paired"), default="table")
     parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.episodes < 1 or not 1 <= args.threads <= 6 or not 0 <= args.seed < 2**64:
@@ -195,6 +225,8 @@ def main():
         "parameters": {"watch_every": 6, "engine_courses": True},
     }
     manifest_path = run / "run.json"
+    if args.managed:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if args.curriculum == "varied" and args.policy is None:
         manifest["parameters"]["curriculum"] = "varied"
     rng = random.Random(args.seed)
@@ -215,30 +247,40 @@ def main():
             live_commands = bool(protocol.get("live_commands")) and args.policy is None
             if args.managed and not live_commands:
                 raise RuntimeError("Воркер не поддерживает эфир обучения. Обновите train_walking_ml.")
+            learner = load_learner(args, protocol, rng)
+            paired = isinstance(learner, PairedRecovery)
             manifest["parameters"]["rl_live_commands"] = live_commands
-            if not args.managed:
-                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-            learner = Learner(rng, protocol["actions"], protocol["ticks_per_action"])
-            policy = run / "policy.json"
-            if args.policy is not None:
-                saved = json.loads(args.policy.read_text(encoding="utf-8"))
-                if saved["version"] != protocol["version"]:
-                    raise ValueError("The policy and worker use different action sets")
-                for row in saved["table"]:
-                    key, values = tuple(row["state"]), row["values"]
-                    if len(key) != 7 or len(values) != learner.actions or not all(math.isfinite(v) for v in values):
-                        raise ValueError("Invalid walking policy table")
-                    learner.values[key] = values
+            manifest["parameters"]["learning_method"] = "paired" if paired else "table"
+            if paired and args.policy is None:
+                manifest["parameters"].update(lookahead_ticks=ROLLOUT_TICKS, curriculum="paired")
+            if paired:
+                heldout = verification_cases(args.episodes)
+            if args.managed:
+                # F9 reads the launch manifest while the worker starts. Publish detected capabilities separately.
+                learning = run / "learning.json"
+                staging = learning.with_suffix(".tmp")
+                staging.write_text(json.dumps(manifest["parameters"], indent=2) + "\n", encoding="utf-8")
+                staging.replace(learning)
+                lab.artifact(learning, "Способ обучения", "prepare")
             else:
-                if args.curriculum == "varied":
-                    case_order = varied_cases(args.seed, args.episodes)
-                    train(worker, learner, fit, attempts, heartbeat, args.episodes, live_commands, case_order)
-                else:
-                    train(worker, learner, fit, attempts, heartbeat, args.episodes, live_commands)
-            table = dict(version=protocol["version"],
-                         table=[{"state": key, "values": values} for key, values in learner.values.items()])
-            policy.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
-            lab.artifact(policy, "Таблица действий", "rl_walk", 0 if args.policy else args.episodes, "checkpoint")
+                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            policy = run / "policy.json"
+            if args.policy is None:
+                order = (training_cases(args.seed, args.episodes) if paired else
+                         varied_cases(args.seed, args.episodes) if args.curriculum == "varied" else None)
+                train(worker, learner, fit, attempts, heartbeat, args.episodes, live_commands, order)
+            if paired:
+                model = learner.policy(protocol["version"])
+                if args.policy is None:
+                    labels = run / "recovery-labels.json"
+                    labels.write_text(json.dumps(learner.samples, indent=2) + "\n", encoding="utf-8")
+                    lab.artifact(labels, "Результаты пробных шагов", "rl_walk", args.episodes)
+            else:
+                model = dict(version=protocol["version"],
+                             table=[{"state": key, "values": values} for key, values in learner.values.items()])
+            policy.write_text(json.dumps(model, indent=2) + "\n", encoding="utf-8")
+            lab.artifact(policy, "Модель восстановления" if paired else "Таблица действий",
+                         "rl_walk", 0 if args.policy else args.episodes, "checkpoint")
             lab.stage("rl_verify", "Те же маршруты для модели и обычных правил", len(heldout))
             for index, case in enumerate(heldout):
                 for role, policy_runner, title in (("rules", None, "Обычные правила"),
@@ -288,7 +330,8 @@ def label(case, compact=False):
     surface, walker, leg, offset = case
     terrain = {"stairs": "Лестница", "canyon": "Овраг", "side-slope": "Косогор",
                "boulders": "Валуны", "forest-hills": "Лесные холмы",
-               "split-stair": "Разломанные уступы", "craters": "Воронки", "water": "Брод"}
+               "split-stair": "Разломанные уступы", "craters": "Воронки", "water": "Брод",
+               "rubble": "Завалы", "forest": "Лес", "hills": "Террасы", "sand": "Дюны"}
     unit = {"strider": "Страйдер", "spider": "Паук"}
     if compact:
         return f"{terrain[surface]} · {unit[walker]} · {offset:+}"
@@ -318,7 +361,9 @@ def varied_cases(seed, count):
 
 
 def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_order=None):
-    description = "Целые и повреждённые шагоходы на разных трассах" if case_order is not None else "Обучение с подкреплением"
+    paired = isinstance(learner, PairedRecovery)
+    description = ("Сравнение вариантов шага на сложных трассах" if paired else
+                   "Целые и повреждённые шагоходы на разных трассах" if case_order is not None else "Обучение с подкреплением")
     lab.stage("rl_walk", description, count)
     wins = 0
     for index in range(1, count + 1):
@@ -335,7 +380,10 @@ def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_
         result = episode(worker, case, heartbeat, record, learner, epsilon, training=True,
                          live_step=live_step, decisions=decisions)
         wins += result["arrived"]
-        lab.metrics("rl_walk", index, reward=result["reward"], finish_rate=100 * wins / index)
+        metrics = dict(reward=result["reward"], finish_rate=100 * wins / index)
+        if paired:
+            metrics["recovery_branches"] = len(learner.samples) * learner.actions
+        lab.metrics("rl_walk", index, **metrics)
         if record is not None:
             outcome = "Финиш" if result["arrived"] else "Без финиша"
             lab.attempt(record, f"{label(case)} · {outcome}", "rl_walk", index, "walking-attempt",

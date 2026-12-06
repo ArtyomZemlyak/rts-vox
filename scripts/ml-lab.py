@@ -101,7 +101,7 @@ def run(args, reinforcement=False):
         cmd = [sys.executable, "-u", str(ROOT / "scripts/train_walking_rl.py"),
                "--managed", "--worker", str(worker), "--run-dir", str(directory),
                "--episodes", str(episodes), "--threads", str(args.threads),
-               "--seed", str(parameters["seed"]), "--curriculum", parameters["curriculum"]]
+               "--seed", str(parameters["seed"]), "--curriculum", parameters["curriculum"], "--method", "auto"]
         outputs = ("policy.json", "evaluation.csv")
     else:
         worker = (args.worker or worker).resolve()

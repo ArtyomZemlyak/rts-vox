@@ -397,6 +397,7 @@ pub(super) enum WalkingReason {
     Exploration,
     Learned,
     Route,
+    Paired,
     Rules,
     #[serde(other)]
     Unknown,

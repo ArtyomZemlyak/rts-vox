@@ -336,6 +336,7 @@ impl WatchControls {
             WalkingReason::Exploration => "Учебная проба действия",
             WalkingReason::Learned => "Модель выбрала манёвр по своему опыту",
             WalkingReason::Route => "Модель оставила обычный маршрут",
+            WalkingReason::Paired => "Сравнили шаги, оставили обычный маршрут",
             WalkingReason::Rules => "Ведут обычные правила",
             WalkingReason::Unknown => return None,
         })

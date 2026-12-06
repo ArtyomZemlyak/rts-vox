@@ -746,6 +746,7 @@ fn metric_name(metric: &str) -> &str {
         "limp_leg_loss" => "Ошибка компенсации ног",
         "foot_loss" => "Ошибка постановки лапы",
         "reward" => "Награда за проход",
+        "recovery_branches" => "Проверено вариантов шага",
         "battle_reward" => "Средняя награда за бой",
         "battle_score" => "Средний балл за бой",
         "finish_rate" => "Финиши модели, %",
