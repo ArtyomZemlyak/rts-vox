@@ -478,12 +478,17 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
         } else if t.watched_attempt_stopped() {
             "Остановлен"
         } else if t.watch_campaign.is_some() {
-            "Жду узел LoopLab"
+            "Ждём запуск тренера в LoopLab"
         } else {
             "Выберите прогон или начните обучение"
         };
         if let Some(campaign) = t.selected_campaign().filter(|_| t.campaign_visible()) {
             text(p, t, campaign.status, 14., theme::MUTED);
+            if t.watch_campaign.as_ref() == Some(&campaign.id)
+                && !t.campaign_details.as_ref().is_some_and(|details| details.finished)
+            {
+                text(p, t, message, 14., theme::MUTED);
+            }
             return;
         }
         text(p, t, message, 14., theme::MUTED);
@@ -500,8 +505,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             text(p, t, format!("Узел LoopLab №{} · попытка {}", node.node, node.attempt.saturating_add(1)), 14., theme::MUTED);
         }
     });
-    let show_live = t.selected.status.is_none() && !t.watched_attempt_stopped()
-        && matches!(trainer, Some("walking" | "navigation" | "battle"));
+    let show_live = matches!(trainer, Some("walking" | "navigation" | "battle"));
     p.spawn(row()).with_children(|p| {
         button(p, t, "Записи 3D", Action::Recordings, false, true);
         if show_live {
@@ -551,30 +555,48 @@ fn run_label(p: &mut ChildSpawnerCommands, t: &Training, label: RunLabel, color:
     ));
 }
 
-pub(super) fn live_hint(t: &Training) -> &'static str {
+pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: bool) -> String {
+    if let Some(ordinal) = broadcasting {
+        let label = if t.trainer_for(&t.selected) == Some("battle") { "бой" } else { "попытка" };
+        return format!("В эфире · {label} {ordinal}");
+    }
+    if playable {
+        return "Между эфирами доступна последняя запись.".into();
+    }
+    if t.selected.status.is_some() || t.watched_attempt_stopped() {
+        return "Прямой эфир завершён.".into();
+    }
     let parameters = t.manifest_for(&t.selected).map(|manifest| &manifest.parameters);
-    if t.selected.active_stage == "verify" && parameters.is_some_and(|parameters| parameters.engine_courses == Some(true)) {
-        return "Итоговые записи появятся в «Трассах» после проверки.";
-    }
-    if t.selected.active_stage == "rl_verify" {
-        return "Проверочные проходы появятся в «Трассах».";
-    }
-    if parameters.is_some_and(|parameters| parameters.watch_every == Some(0)) {
-        return "В этом прогоне трансляция отключена.";
-    }
     if t.selected.activity == Activity::Stale {
-        return "Нет новых данных от тренера.";
+        return "Нет новых данных от тренера.".into();
     }
     match t.selected.active_stage.as_str() {
-        "rl_walk" if parameters.is_some_and(|p| p.rl_live_commands == Some(true)) =>
-            "В эфире первая и каждая шестая попытка.",
-        "rl_walk" => "Готовые проходы доступны в меню «Записи 3D».",
-        "rl_battle" => "В эфире первый бой раунда. Модель выбирает тактику в начале боя.",
-        "oracle" | "qat" | "target_pairs" | "maneuver_trials" =>
-            "3D станет доступно, когда начнутся попытки в симуляции.",
+        "verify" if parameters.is_some_and(|parameters| parameters.engine_courses == Some(true)) =>
+            "Итоговые записи появятся в «Трассах» после проверки.",
+        "rl_verify" => "Проверочные проходы появятся в «Трассах».",
         "seeded_verify" => "Записи появятся в «Новых аренах» по мере проверки.",
+        _ if parameters.is_some_and(|parameters| parameters.watch_every == Some(0)) =>
+            "В этом прогоне трансляция отключена.",
+        "rl_walk" if parameters.is_some_and(|p| p.rl_live_commands == Some(true)) =>
+            "В эфир выходят первая и каждая шестая попытка.",
+        "rl_walk" => "Готовые проходы доступны в меню «Записи 3D».",
+        "oracle" | "qat" | "target_pairs" | "maneuver_trials" => "3D появится на этапе проверки в симуляции.",
+        "" => "3D появится после запуска симуляции.",
         _ if t.selected.live_attempts.is_empty() => "Жду первую 3D-попытку от тренера.",
         _ => "Жду следующую 3D-попытку от тренера.",
+    }.into()
+}
+
+pub(super) fn active_stage_title(t: &Training, id: &str) -> String {
+    let Some(parameters) = t.manifest_for(&t.selected).map(|manifest| &manifest.parameters) else {
+        return stage_name(id).to_owned();
+    };
+    match (id, parameters.decision_ticks) {
+        ("rl_battle", Some(interval)) => {
+            let algorithm = parameters.algorithm.as_deref().map_or_else(String::new, |name| format!("{name} · "));
+            format!("{algorithm}Выбор тактики каждые {interval} тиков")
+        }
+        _ => stage_name(id).to_owned(),
     }
 }
 
@@ -885,9 +907,6 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
     }
     if run.status.is_some() || run.active_stage.is_empty() {
         return None;
-    }
-    if let Some((ordinal, _)) = run.active_walking_attempt() {
-        return Some(format!("В эфире · попытка {ordinal}"));
     }
     if let Some((_, generation)) = run.active_generation() {
         if let Some(last) = generation.matches.iter().rev()
@@ -1406,7 +1425,7 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
         text(
             p,
             t,
-            "Для открытия в браузере укажите LOOPLAB_HARNESS_URL.",
+            "Адрес LoopLab для браузера не настроен.",
             12.,
             theme::MUTED,
         );

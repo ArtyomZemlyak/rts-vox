@@ -712,7 +712,9 @@ impl Training {
             return None;
         }
         let (&ordinal, progress) = self.selected.live_attempts.last_key_value()?;
-        if progress.end_hash.is_some() {
+        if progress.end_hash.is_some()
+            || !self.selected.active_stage.is_empty() && progress.stage != self.selected.active_stage
+        {
             return None;
         }
         let sample = self.live_sample(ordinal, true)?;
@@ -722,12 +724,15 @@ impl Training {
     fn live_entry(&self) -> Option<BattleSample> {
         self.current_live_sample().or_else(|| {
             if self.selected.status.is_some() || self.selected.activity != data::Activity::Recent
-                || self.selected.active_stage != "rl_walk" || self.watched_attempt_stopped()
+                || !matches!(self.selected.active_stage.as_str(), "rl_walk" | "rl_battle")
+                || self.watched_attempt_stopped()
             {
                 return None;
             }
             let (&ordinal, progress) = self.selected.live_attempts.last_key_value()?;
-            if progress.end_hash.is_none() || progress.commands.is_none() {
+            if progress.end_hash.is_none() || progress.stage != self.selected.active_stage
+                || progress.stage == "rl_walk" && progress.commands.is_none()
+            {
                 return None;
             }
             let path = progress.path.with_file_name(format!("attempt-{ordinal:08}.rtsr"));
@@ -1054,7 +1059,7 @@ impl Training {
         self.settings = false;
         self.child = Some(LocalTrainer { path, trainer, stop, updates: Mutex::new(receiver) });
         self.watch_campaign = None;
-        self.auto_watch = self.should_auto_watch();
+        self.auto_watch = false;
         self.stopping = false;
         self.last_history = None;
         self.notice.clear();
@@ -1120,7 +1125,7 @@ impl Training {
         self.confirm_stop = None;
         self.watch_campaign = None;
         self.watch_node = None;
-        self.auto_watch = self.should_auto_watch();
+        self.auto_watch = false;
         self.notice = "Запускаю обучение в LoopLab…".into();
         Ok(())
     }
@@ -1154,6 +1159,8 @@ impl Training {
                     self.campaign_replay_page = 0;
                     self.last_campaign_scan = None;
                     self.details_open = false;
+                    self.campaigns_open = true;
+                    self.run_filter = RunFilter::LoopLab;
                     self.settings = false;
                     self.last_history = None;
                     self.last_poll = None;
@@ -2147,9 +2154,6 @@ impl Training {
             }
             Action::BattleLive => {
                 let sample = self.live_entry().ok_or("Сейчас нет трансляции")?;
-                if sample.reinforcement {
-                    self.details_open = true;
-                }
                 self.auto_watch = false;
                 self.cancel_replay_load();
                 self.pending_replay = Some(ReplaySource::Battle(sample));
@@ -2256,7 +2260,7 @@ impl Training {
                     self.campaign_id = Some(item.id.clone());
                     self.watch_campaign = self.campaign_id.clone();
                     self.watch_node = None;
-                    self.auto_watch = item.status != "Завершена";
+                    self.auto_watch = false;
                     self.details_open = false;
                     self.reset_view(PathBuf::new());
                     self.campaign_replay_page = 0;
@@ -2733,13 +2737,6 @@ impl Training {
             stopped: self.watched_attempt_stopped(),
             notice: self.notice.clone(),
         }
-    }
-
-    fn should_auto_watch(&self) -> bool {
-        matches!(
-            self.trainers[self.trainer].id.as_str(),
-            "battle" | "walking" | "navigation"
-        )
     }
 
     fn reinforcement(&self) -> bool {
@@ -3370,12 +3367,12 @@ impl Training {
             let first = self.replay_load.as_ref().and_then(|load| load.recording.clone());
             if let Some(result) = self.poll_replay_load() {
                 self.notice.clear();
-                let keep_details = lab.training_open && match &first {
-                    Some(ReplaySource::Battle(sample)) => sample.run == self.selected.path
-                        && (self.details_visible() || sample.live()),
-                    Some(ReplaySource::Campaign(next, _)) => lab.training_sample.as_ref()
-                        .and_then(|sample| sample.campaign.as_ref())
-                        .is_some_and(|current| current.is_counterpart(next)),
+                let keep_sheet = lab.training_open && match &first {
+                    Some(ReplaySource::Battle(sample)) => sample.run == self.selected.path,
+                    Some(ReplaySource::Campaign(next, _)) => self.campaign_visible()
+                        && self.campaign_details.as_ref().is_some_and(|details| details.replays.contains(next))
+                        || lab.training_sample.as_ref().and_then(|sample| sample.campaign.as_ref())
+                            .is_some_and(|current| current.is_counterpart(next)),
                     None => false,
                 };
                 match result.and_then(|(replay, sample)| lab.open_training_replay(replay, sample)) {
@@ -3399,12 +3396,9 @@ impl Training {
                         }
                     }
                     Ok(()) => {
-                        if keep_details {
+                        if keep_sheet {
                             lab.training_open = true;
                             lab.training_watch.show_metrics = true;
-                            if matches!(&first, Some(ReplaySource::Battle(_))) {
-                                self.details_open = true;
-                            }
                         }
                         if self.tab == Tab::Courses {
                             let displayed_course = self.course.or_else(|| {
@@ -4418,7 +4412,7 @@ pub fn sync_run_progress(
         sample.run == training.selected.path && sample.attempt == training.watch_node
             && !lab.training_watch.failed_playback && lab.training_watch.error.is_empty()
     ).and_then(|sample| sample.live.or_else(|| {
-        (sample.walking && sample.reinforcement && sample.follow).then(|| attempt_ordinal(&sample.path)).flatten()
+        (sample.reinforcement && sample.follow).then(|| attempt_ordinal(&sample.path)).flatten()
     }));
     if refreshed.as_ref().is_some_and(|last| {
         last.entity == entity && last.cursor == cursor && last.live_view == live_view
@@ -4432,8 +4426,7 @@ pub fn sync_run_progress(
         .filter(|stage| stage.total > 0)
         .map(|stage| 100. * stage.progress.min(stage.total) as f32 / stage.total as f32);
     let progress = stage.map(|stage| {
-        let stage_name = view::stage_name(&stage.id);
-        let mut status = stage_name.to_string();
+        let mut status = view::active_stage_title(&training, &stage.id);
         if let Some(evaluation) = view::evaluation_progress(&training.selected) {
             status.push_str(&format!(" · {evaluation}"));
         } else if stage.total > 0 {
@@ -4456,7 +4449,7 @@ pub fn sync_run_progress(
     });
     let live = if let Ok((entity, disabled, mut colors, mut border, mut fill)) = live_button.single_mut() {
         let sample = training.live_entry();
-        let broadcasting = sample.as_ref().is_some_and(BattleSample::live);
+        let broadcasting = sample.as_ref().and_then(|sample| sample.live);
         let watching = live_view.is_some() && sample.as_ref()
             .and_then(|sample| sample.live.or_else(|| attempt_ordinal(&sample.path))) == live_view;
         let enabled = sample.is_some() && !watching;
@@ -4474,14 +4467,14 @@ pub fn sync_run_progress(
             *border = outline;
         }
         if let Ok((mut caption, mut ink)) = live_caption.single_mut() {
-            caption.set_if_neq(Text::new(match (watching, broadcasting, sample.is_some()) {
+            caption.set_if_neq(Text::new(match (watching, broadcasting.is_some(), sample.is_some()) {
                 (true, _, _) => "Сейчас в 3D",
                 (false, false, true) => "Следить за 3D",
                 _ => "Смотреть вживую",
             }));
             ink.set_if_neq(color);
         }
-        (!broadcasting).then(|| view::live_hint(&training))
+        Some(view::live_hint(&training, broadcasting, sample.is_some()))
     } else {
         None
     };
@@ -4492,7 +4485,7 @@ pub fn sync_run_progress(
         let value = match kind {
             view::RunLabel::Progress => progress.as_deref(),
             view::RunLabel::Metric => metric.as_deref(),
-            view::RunLabel::Live => live,
+            view::RunLabel::Live => live.as_deref(),
             view::RunLabel::WalkingLive => walking_live.as_deref(),
             view::RunLabel::BattleLive => battle_live.as_deref(),
         };
@@ -4889,6 +4882,8 @@ pub fn update(
                 eprintln!("TRAINING_CAPTURE_LAUNCH_ERROR {error}");
                 training.notice = error;
                 lab.training_capture_ready = true;
+            } else {
+                training.auto_watch = true;
             }
             dirty = true;
         } else if fixture_stop || std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok(CAPTURE_LOOPLAB_LIVE) {
@@ -4914,8 +4909,8 @@ pub fn update(
                 eprintln!("TRAINING_CAPTURE_LAUNCH_ERROR {error}");
                 training.notice = error;
                 lab.training_capture_ready = true;
-            } else if fixture_stop {
-                training.auto_watch = false;
+            } else {
+                training.auto_watch = !fixture_stop;
             }
             dirty = true;
         } else if training.campaigns_open {
@@ -6315,7 +6310,7 @@ mod tests {
     }
 
     #[test]
-    fn local_launch_arms_the_first_attempt_with_the_sheet_closed() {
+    fn local_launch_leaves_the_workspace_open_until_a_recording_is_selected() {
         let temp = std::env::temp_dir().join(format!("rts-training-launch-{}", std::process::id()));
         let mut training = Training::new(TextFont::default());
         training.repo = Some(std::env::current_dir().unwrap());
@@ -6333,9 +6328,8 @@ mod tests {
         }
         training.start_with(move |_| command).unwrap();
         let mut lab = Laboratory::new(false);
-        assert!(!lab.training_open);
-        assert!(training.auto_watch);
-        training.action(Action::Close).unwrap();
+        lab.training_open = true;
+        assert!(training.details_open && !training.auto_watch);
         training.selected.artifacts.push((
             "attempt-00000001.rtsr".into(),
             "Попытка 1".into(),
@@ -6343,9 +6337,10 @@ mod tests {
             1,
             "battle-attempt".into(),
         ));
-        assert!(training.open_first_attempt().unwrap());
+        assert!(!training.open_first_attempt().unwrap());
+        assert!(training.pending_replay.is_none());
+        training.action(Action::BattleSample(0)).unwrap();
         training.start_replay_load(TrainingStart::First, ReplayLoadOrigin::Training).unwrap();
-        assert!(training.auto_watch);
         let (sender, receiver) = mpsc::channel();
         sender.send(Ok(Replay::default())).unwrap();
         *training
@@ -6358,7 +6353,7 @@ mod tests {
         let mut game = super::super::integration_tests::app();
         assert!(training.drive_first_replay(&mut lab, &mut game.world_mut().resource_mut::<Scene>()));
         assert!(lab.training_sample.is_some());
-        assert!(!training.auto_watch);
+        assert!(lab.training_open && training.details_open && !training.auto_watch);
         wait_for_local_trainer(&mut training);
         fs::remove_dir_all(temp).unwrap();
     }
@@ -6835,7 +6830,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let live = training.live_entry().unwrap();
         assert_eq!(live.live, Some(1));
         assert_eq!(live.walking_goal, Some([544, 336]));
-        assert_eq!(view::card_metric(&training).as_deref(), Some("В эфире · попытка 1"));
+        assert_eq!(view::live_hint(&training, live.live, true), "В эфире · попытка 1");
         assert_eq!(view::walking_live_metric(&training.selected).as_deref(),
             Some("Тик 12 · До цели 392 вокс. · Награда +0.040"));
         training.selected.activity = data::Activity::Stale;
@@ -6861,6 +6856,51 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             r#"{"type":"live_attempt","ordinal":6,"tape":"attempts/attempt-00000006.live.rtsr","label":"Валуны","tick":8,"stage":"rl_walk","step":6,"commands":[]}"#,
         ).unwrap());
         assert_eq!(training.live_entry().unwrap().live, Some(6));
+    }
+
+    #[test]
+    fn external_selection_stays_in_the_workspace_and_battle_watch_survives_between_broadcasts() {
+        let mut training = Training::new(TextFont::default());
+        training.campaigns_open = true;
+        training.campaigns.push(campaign::Campaign {
+            id: "external-ppo".into(),
+            path: "external-ppo".into(),
+            goal: "Тактика".into(),
+            status: "Активна",
+        });
+        training.action(Action::CampaignSelect(0)).unwrap();
+        assert_eq!(training.watch_campaign.as_deref(), Some("external-ppo"));
+        assert!(!training.auto_watch);
+        assert!(!training.open_first_attempt().unwrap());
+        training.reset_view("external-ppo/nodes/node_0/workspace/ml-run".into());
+        training.selected.activity = data::Activity::Recent;
+        training.selected.manifest = Some(serde_json::from_str(concat!(
+            r#"{"schema":1,"trainer":"battle","profile":"self-play","started_at":"","seed":1,"threads":2,"python":"test","#,
+            r#""parameters":{"algorithm":"PPO","decision_ticks":80}}"#,
+        )).unwrap());
+        for line in [
+            r#"{"type":"stage","stage":"rl_battle","label":"Тактика","total":8}"#,
+            r#"{"type":"live_battle","ordinal":1,"tape":"battle-attempts/attempt-00000001.live.rtsr","label":"Танки 10×10","tick":320,"stage":"rl_battle","step":1,"end_hash":42}"#,
+            r#"{"type":"attempt","tape":"battle-attempts/attempt-00000001.rtsr","label":"Танки 10×10","stage":"rl_battle","generation":1,"kind":"battle-attempt","ordinal":1,"sha256":"old"}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        assert_eq!(view::active_stage_title(&training, "rl_battle"), "PPO · Выбор тактики каждые 80 тиков");
+        assert_eq!(view::live_hint(&training, None, true), "Между эфирами доступна последняя запись.");
+        let recorded = training.live_entry().unwrap();
+        assert!(recorded.follow && recorded.reinforcement && !recorded.live());
+        assert!(!training.open_first_attempt().unwrap());
+        training.action(Action::BattleLive).unwrap();
+        assert!(matches!(training.pending_replay.take(), Some(ReplaySource::Battle(sample)) if sample == recorded));
+        assert!(training.campaign_visible() && !training.details_visible());
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"live_battle","ordinal":6,"tape":"battle-attempts/attempt-00000006.live.rtsr","label":"Танки 10×10","tick":80,"stage":"rl_battle","step":2}"#,
+        ).unwrap());
+        assert_eq!(training.live_entry().unwrap().live, Some(6));
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"stage","stage":"seeded_verify","label":"Проверка","total":4}"#,
+        ).unwrap());
+        assert!(training.live_entry().is_none());
     }
 
     #[test]
