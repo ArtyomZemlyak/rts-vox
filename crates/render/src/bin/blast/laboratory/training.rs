@@ -197,6 +197,7 @@ pub(super) struct BattleSample {
     pub candidate_side: Option<usize>,
     pub rules_control: bool,
     opening_choice: Option<data::OpeningChoice>,
+    tactic_titles: Vec<data::TacticTitle>,
     pub label: String,
     pub context: String,
     pub league: bool,
@@ -652,6 +653,7 @@ impl Training {
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
             rules_control: opening_check && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
             opening_choice: metadata.and_then(|m| m.opening_choice.clone()),
+            tactic_titles: self.selected.manifest.as_ref().map(|m| m.parameters.tactics.clone()).unwrap_or_default(),
             label: view::attempt_label(&artifact.1, score, walking_attempt),
             context: view::attempt_context(&artifact.2, artifact.3,
                 metadata.and_then(|m| m.split.as_deref()), score, walking_attempt,
@@ -681,6 +683,7 @@ impl Training {
             }),
             rules_control: false,
             opening_choice: progress.opening_choice.clone(),
+            tactic_titles: self.selected.manifest.as_ref().map(|m| m.parameters.tactics.clone()).unwrap_or_default(),
             label: progress.label.clone(),
             context: view::attempt_context(&progress.stage, progress.step, progress.split.as_deref(), None, false, progress.variant),
             league: false,
@@ -738,6 +741,7 @@ impl Training {
             candidate_side: artifact.side.as_deref().and_then(battle_side),
             rules_control: false,
             opening_choice: None,
+            tactic_titles: Vec::new(),
             label: artifact.label.clone(),
             context: artifact.score_label.as_ref().map_or_else(String::new, |score| format!("Итоговый балл {score}")),
             league: false,
@@ -3521,7 +3525,8 @@ impl Training {
                 .and_then(|ordinal| self.selected.live_attempts.get(&ordinal))
             {
                 replay.begin_live();
-                replay.live_progress(progress.tick, progress.end_hash, progress.commands.as_deref())?;
+                replay.live_progress(progress.tick, progress.end_hash, progress.commands.as_deref(),
+                                     progress.tactic_switches.as_deref())?;
             }
             Ok((replay, sample))
         }))
@@ -3738,7 +3743,8 @@ impl Training {
             && sample.attempt == self.watch_node)
         {
             if let Some(progress) = self.selected.live_attempts.get(&ordinal) {
-                if let Err(error) = lab.replay.live_progress(progress.tick, progress.end_hash, progress.commands.as_deref()) {
+                if let Err(error) = lab.replay.live_progress(progress.tick, progress.end_hash,
+                    progress.commands.as_deref(), progress.tactic_switches.as_deref()) {
                     lab.report_playback_failure(error);
                     return;
                 }
@@ -5106,6 +5112,7 @@ mod tests {
             candidate_side: None,
             rules_control: false,
             opening_choice: None,
+            tactic_titles: Vec::new(),
             label: String::new(),
             context: String::new(),
             league: false,
@@ -5511,7 +5518,7 @@ mod tests {
         let mut lab = Laboratory::new(false);
         lab.training_sample = Some(sample);
         lab.replay.tape = Some(std::sync::Arc::new(sim_core::range_replay::Tape {
-            start: 5, end: 100, end_hash: 0, snapshot: Vec::new(), records: Vec::new(),
+            start: 5, end: 100, tactics: None, end_hash: 0, snapshot: Vec::new(), records: Vec::new(),
             config: modding::explosion::ExplosionConfig::from_ron(
                 include_str!("../../../../../../data/explosion.ron")
             ).unwrap(),
@@ -5898,6 +5905,7 @@ mod tests {
                     candidate_side: None,
                     rules_control: false,
                     opening_choice: None,
+                    tactic_titles: Vec::new(),
                     index: 0,
                     label: "До обучения".into(),
                     context: String::new(),
@@ -6516,7 +6524,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let mut lab = Laboratory::new(false);
         lab.training_sample = Some(replay);
         lab.replay.tape = Some(std::sync::Arc::new(sim_core::range_replay::Tape {
-            start: 5, end: 100, end_hash: 0, snapshot: Vec::new(), records: Vec::new(),
+            start: 5, end: 100, tactics: None, end_hash: 0, snapshot: Vec::new(), records: Vec::new(),
             config: modding::explosion::ExplosionConfig::from_ron(
                 include_str!("../../../../../../data/explosion.ron")
             ).unwrap(),

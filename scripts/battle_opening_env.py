@@ -1,4 +1,4 @@
-"""PettingZoo interface for simultaneous opening tactics in native RTS Vox skirmishes."""
+"""PettingZoo environments for simultaneous tactics in native RTS Vox skirmishes."""
 
 import datetime
 import hashlib
@@ -30,6 +30,7 @@ class BattleOpeningEnv(ParallelEnv):
 
     metadata = {"name": "rtsvox_battle_opening_v0", "render_modes": [], "is_parallelizable": True}
     render_mode = None
+    decision_ticks = None
 
     def __init__(self, worker, packs, *, cases=None, threads=1, run_dir=None, record_every=6):
         self.threads = operator.index(threads)
@@ -70,14 +71,18 @@ class BattleOpeningEnv(ParallelEnv):
         self._heartbeat = None
         self._failure = None
         self._number = 0
+        self._episode = None
+        mode = (["--serve-battle-opening"] if self.decision_ticks is None
+                else ["--serve-battle-tactics", str(self.decision_ticks)])
         self._worker = SimulatorWorker(
-            [self._worker_path, "--serve-battle-opening", *paths], "Battle opening worker",
+            [self._worker_path, *mode, *paths], "Battle worker",
             env={**os.environ, "RTS_ML_THREADS": str(self.threads)},
         )
         try:
             protocol = self._worker.call("HELLO")
-            if protocol["version"] != 1 or protocol["actions"] != len(self.tactic_names):
-                raise RuntimeError("Unsupported battle opening protocol")
+            version = 1 if self.decision_ticks is None else 2
+            if protocol["version"] != version or protocol["actions"] != len(self.tactic_names):
+                raise RuntimeError("Unsupported battle protocol")
             self.families = tuple(protocol["families"])
             self._cases = None if cases is None else tuple(map(self._case, cases))
             if self._cases == ():
@@ -124,14 +129,18 @@ class BattleOpeningEnv(ParallelEnv):
             self.case = (int(self._rng.bit_generator.random_raw()), self._rng.choice(self.families),
                          self._rng.choice(("close", "approach")), int(self._rng.integers(8)))
 
+        self._abort_episode()
         self._arena = self._worker.call("RESET " + " ".join(map(str, self.case)))
-        self._observations = {side: np.asarray(raw, dtype=np.float32) / np.float32(127)
-                              for side, raw in zip(SIDES, self._arena["observations"], strict=True)}
         self.agents = list(SIDES)
         if self.run_dir is not None and self._heartbeat is None:
             self._start_run()
-        infos = {side: dict(case=self.case, arena=self._arena["arena"], tick=self._arena["tick"],
-                           horizon=self._arena["horizon"], units=self._arena["units"][index])
+        return self._observe(self._arena)
+
+    def _observe(self, observation):
+        self._observations = {side: np.asarray(raw, dtype=np.float32) / np.float32(127)
+                              for side, raw in zip(SIDES, observation["observations"], strict=True)}
+        infos = {side: dict(case=self.case, arena=observation["arena"], tick=observation["tick"],
+                           horizon=observation["horizon"], units=observation["units"][index])
                  for index, side in enumerate(SIDES)}
         return {side: value.copy() for side, value in self._observations.items()}, infos
 
@@ -149,12 +158,19 @@ class BattleOpeningEnv(ParallelEnv):
                 self.action_space(side).contains(actions[side]) for side in SIDES):
             raise ValueError("Provide one valid tactic for each side")
         blue, red = (int(actions[side]) for side in SIDES)
-        self._number += 1
-        record = self.run_dir is not None and (self._number == 1 or self._number % self.record_every == 0)
-        tape = self.run_dir / "battle-attempts" / f"attempt-{self._number:08}.rtsr" if record else None
-        label = f"Синие: {self.tactic_names[blue]} · Красные: {self.tactic_names[red]}"
         try:
-            result = self._fight(blue, red, tape, label)
+            if self._episode is None:
+                self._begin_episode(blue, red)
+            else:
+                self._worker.call(f"DECIDE {blue} {red}")
+            tape, label = self._episode
+            result = self._advance(tape, label)
+            if not result["done"]:
+                observations, infos = self._observe(self._worker.call("OBSERVE"))
+                return (observations, dict.fromkeys(SIDES, 0), dict.fromkeys(SIDES, False),
+                        dict.fromkeys(SIDES, False), infos)
+            self._report_result(result, tape, label, red)
+            self._episode = None
         except BaseException as error:
             self._failure = (("cancelled", "Внешний тренер остановлен") if isinstance(error, KeyboardInterrupt)
                              else ("failed", str(error) or type(error).__name__))
@@ -178,23 +194,34 @@ class BattleOpeningEnv(ParallelEnv):
         return ({side: value.copy() for side, value in self._observations.items()}, rewards,
                 dict.fromkeys(SIDES, True), dict.fromkeys(SIDES, False), infos)
 
-    def _fight(self, blue, red, tape, label):
-        ordinal = self._number
+    def _begin_episode(self, blue, red):
+        self._number += 1
+        record = self.run_dir is not None and (self._number == 1 or self._number % self.record_every == 0)
+        tape = self.run_dir / "battle-attempts" / f"attempt-{self._number:08}.rtsr" if record else None
+        label = (f"Синие: {self.tactic_names[blue]} · Красные: {self.tactic_names[red]}"
+                 if self.decision_ticks is None else "Тактика по ходу боя")
         if self.run_dir is not None:
-            lab.emit("match_plan", directory=self.run_dir, stage=STAGE, step=ordinal, count=1)
+            lab.emit("match_plan", directory=self.run_dir, stage=STAGE, step=self._number, count=1)
         reply = self._worker.call(f"START {blue} {red}" + (f" {tape}" if tape is not None else ""))
+        self._episode = tape, label
         if tape is not None:
             self._publish_live(reply, tape, label)
+
+    def _advance(self, tape, label):
         budget = 24 if tape is not None else self._arena["horizon"]
         while True:
             reply = self._worker.call(f"ADVANCE {budget}")
             if tape is not None:
                 self._publish_live(reply, tape, label)
-            if reply["done"]:
-                break
+            if reply["done"] or reply.get("ready"):
+                return reply
+
+    def _report_result(self, reply, tape, label, red):
+        ordinal = self._number
         if self.run_dir is not None:
             lab.emit("match", directory=self.run_dir, stage=STAGE, step=ordinal, id=f"battle-{ordinal:08}",
-                     arena=self._arena["arena"], side="Allied", opponent=self.tactic_names[red],
+                     arena=self._arena["arena"], side="Allied",
+                     opponent=self.tactic_names[red] if self.decision_ticks is None else "Внешний агент",
                      outcome=reply["win"], score=reply["score"])
             lab.metrics(STAGE, ordinal, directory=self.run_dir, battle_score=reply["score"],
                         battle_reward=reply["win"], win_rate=(reply["win"] + 1) / 2)
@@ -202,12 +229,20 @@ class BattleOpeningEnv(ParallelEnv):
             lab.attempt(tape, label, STAGE, ordinal, "battle-attempt", ordinal=ordinal,
                         directory=self.run_dir, arena=self._arena["arena"],
                         score=reply["score"], outcome=reply["win"])
-        return reply
+
+    def _abort_episode(self):
+        if self._episode is not None:
+            tape, label = self._episode
+            reply = self._worker.call("ABORT")
+            if tape is not None:
+                self._publish_live(reply, tape, label)
+            self._episode = None
 
     def _publish_live(self, reply, tape, label):
         live = tape.with_suffix(".live.rtsr").relative_to(self.run_dir).as_posix()
+        tactics = {} if self.decision_ticks is None else {"tactic_switches": reply.get("switches", [])}
         lab.emit("live_battle", directory=self.run_dir, stage=STAGE, step=self._number, ordinal=self._number,
-                 tape=live, label=label, tick=reply["tick"], end_hash=reply.get("end_hash"))
+                 tape=live, label=label, tick=reply["tick"], end_hash=reply.get("end_hash"), **tactics)
 
     def _start_run(self):
         manifest = {
@@ -219,11 +254,15 @@ class BattleOpeningEnv(ParallelEnv):
                            "tactics": [{"title": name, **metadata} for name, metadata in
                                        zip(self.tactic_names[1:], self._pack_metadata, strict=True)]},
         }
+        if self.decision_ticks is not None:
+            manifest["parameters"]["decision_ticks"] = self.decision_ticks
         path = self.run_dir / "run.json"
         staging = path.with_suffix(".tmp")
         staging.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         staging.replace(path)
-        lab.stage(STAGE, "Выбор стартовой тактики внешними агентами", directory=self.run_dir)
+        label = ("Выбор стартовой тактики внешними агентами" if self.decision_ticks is None
+                 else "Внешние агенты выбирают тактику по ходу каждого боя")
+        lab.stage(STAGE, label, directory=self.run_dir)
         self._heartbeat = lab.WorkerHeartbeat(self.run_dir, self._worker.proc)
 
     def close(self):
@@ -233,8 +272,25 @@ class BattleOpeningEnv(ParallelEnv):
             if self._heartbeat is not None:
                 self._heartbeat.close()
                 status, message = self._failure or ("complete", "Внешний тренер закрыл среду")
+                if self._failure is None:
+                    try:
+                        self._abort_episode()
+                    except (OSError, RuntimeError) as error:
+                        status, message = "failed", str(error)
                 lab.terminal(status, message, directory=self.run_dir)
         finally:
             worker, self._worker = self._worker, None
             self.agents = []
             worker.__exit__(None, None, None)
+
+
+class BattleTacticsEnv(BattleOpeningEnv):
+    """Choose one tactic per side at each decision window of a live skirmish."""
+
+    metadata = {**BattleOpeningEnv.metadata, "name": "rtsvox_battle_tactics_v0"}
+
+    def __init__(self, worker, packs, *, decision_ticks=80, **kwargs):
+        self.decision_ticks = operator.index(decision_ticks)
+        if not 1 <= self.decision_ticks <= np.iinfo(np.uint32).max:
+            raise ValueError("Decision interval must be a positive uint32")
+        super().__init__(worker, packs, **kwargs)

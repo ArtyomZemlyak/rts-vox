@@ -4,6 +4,7 @@ use sim_core::{
     battle_ai_ml::trace::{ActorTrace, Reason},
     blast::{ai::AiOrder, battle::Order, BlastRange},
 };
+use std::borrow::Cow;
 
 pub(in super::super) fn installed(lab: &Laboratory, sim: &BlastRange) -> bool {
     lab.training_sample.as_ref().is_some_and(|sample| !sample.walking)
@@ -85,10 +86,12 @@ fn accepted_trace<'a>(sim: &'a BlastRange, selected: &Selection) -> Option<&'a A
 }
 
 pub(in super::super) fn caption(lab: &Laboratory, sim: &BlastRange) -> String {
+    let tactics = tactic_caption(lab, sim);
     if !active(lab, sim) {
-        return String::new();
+        return tactics.unwrap_or_default();
     }
-    let mut caption = lab.training_sample.as_ref().and_then(|sample| sample.opening_choice.as_ref())
+    let mut caption = tactics.map(|text| format!("{text}\n")).unwrap_or_else(||
+        lab.training_sample.as_ref().and_then(|sample| sample.opening_choice.as_ref())
         .map_or_else(String::new, |choice| {
             let reason = match choice.reason {
                 OpeningReason::Model => "выбор модели",
@@ -97,7 +100,7 @@ pub(in super::super) fn caption(lab: &Laboratory, sim: &BlastRange) -> String {
                 OpeningReason::Unknown => return String::new(),
             };
             format!("Тактика на старте · {} ({reason}) · Соперник — {}\n", choice.tactic, choice.opponent)
-        });
+        }));
     let Some(id) = actor_id(lab, sim) else { return caption };
     if sim.units.get(id).is_none() {
         return format!("{caption}Машина #{} ещё вне боя · Выберите другую машину на поле", id + 1);
@@ -139,4 +142,22 @@ pub(in super::super) fn caption(lab: &Laboratory, sim: &BlastRange) -> String {
     }
     caption.push_str("   |   Стрелка — следующий участок пути · Пунктир — цель · Нажмите на машину");
     caption
+}
+
+pub(in super::super) fn tactic_caption(lab: &Laboratory, sim: &BlastRange) -> Option<String> {
+    if !installed(lab, sim) {
+        return None;
+    }
+    let tactics = lab.replay.tape.as_ref()?.tactics.as_ref()?;
+    let sample = lab.training_sample.as_ref()?;
+    let title = |id: u32| {
+        if id == 0 {
+            return Cow::Borrowed("Обычные правила");
+        }
+        sample.tactic_titles.get(id as usize - 1).map(|pack| pack.title.trim())
+            .filter(|title| !title.is_empty() && title.chars().count() <= 56 && !title.chars().any(char::is_control))
+            .map(Cow::Borrowed).unwrap_or_else(|| Cow::Owned(format!("Модель {id}")))
+    };
+    let [blue, red] = tactics.choices_at(sim.tick);
+    Some(format!("Тактика · Синие — {} · Красные — {}", title(blue), title(red)))
 }

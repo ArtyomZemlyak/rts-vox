@@ -45,7 +45,7 @@ impl Episode {
                 return Err("snapshot exceeds replay limit");
             }
             sim.start_command_capture(fixture.ticks.div_ceil(TICKS_PER_ACTION) as usize)?;
-            Some(Tape { snapshot, config: sim.config, start: started, end: started, records: Vec::new(), end_hash: 0 })
+            Some(Tape { snapshot, config: sim.config, start: started, end: started, records: Vec::new(), tactics: None, end_hash: 0 })
         } else {
             None
         };

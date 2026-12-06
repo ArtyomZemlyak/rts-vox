@@ -1061,7 +1061,7 @@ fn record_contact_trial(
     followup::save_replay(dir, side, action, Tape {
         start,
         end: finished.tick,
-        end_hash: finished.state_hash(),
+        tactics: None, end_hash: finished.state_hash(),
         config,
         snapshot,
         records: Vec::new(),

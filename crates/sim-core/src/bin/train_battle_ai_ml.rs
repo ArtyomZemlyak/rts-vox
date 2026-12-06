@@ -6,6 +6,7 @@
 //!   (supports playing against `Rules` AND a Hall-of-Fame pool of past ML checkpoints!).
 //! - `--serve-weights` : Read and write weight packs without constructing arenas.
 //! - `--serve-battle-opening <pack.ron>...` : Two-sided opening choices on native skirmish arenas.
+//! - `--serve-battle-tactics <ticks> <pack.ron>...` : Two-sided choices at repeated decision windows.
 //! - `--benchmark <ml_ron> <report_csv>` : Symmetric `ML vs Rules` evaluation (both Allied and
 //!   Enemy sides) across all 4 training arenas + 2 strict unseen holdout arenas.
 //! - `--benchmark-extra <ml_ron> <report_csv> <seed> <variants>` : Fresh paired procedural maps.
@@ -1120,7 +1121,7 @@ fn record_match(
     let start = range.tick;
     let mut tape = Tape {
         snapshot: range.snapshot(), config: range.config, start, end: start,
-        records: Vec::new(), end_hash: 0,
+        records: Vec::new(), tactics: None, end_hash: 0,
     };
     let world = if let Some((path, send)) = progress {
         tape.end_hash = range.state_hash();
@@ -4441,9 +4442,16 @@ fn main() {
 
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map(String::as_str);
-    if mode == Some("--serve-battle-opening") {
-        opening_env::serve(&args[2..]).unwrap_or_else(|error| {
-            eprintln!("Battle opening worker: {error}");
+    if matches!(mode, Some("--serve-battle-opening" | "--serve-battle-tactics")) {
+        let result = if mode == Some("--serve-battle-tactics") {
+            args.get(2).and_then(|ticks| ticks.parse::<u32>().ok()).filter(|&ticks| ticks > 0)
+                .ok_or_else(|| io::Error::other("provide a positive decision interval"))
+                .and_then(|ticks| opening_env::serve(&args[3..], Some(ticks)))
+        } else {
+            opening_env::serve(&args[2..], None)
+        };
+        result.unwrap_or_else(|error| {
+            eprintln!("Battle worker: {error}");
             std::process::exit(1);
         });
         return;

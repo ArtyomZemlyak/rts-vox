@@ -650,7 +650,7 @@ fn record_arena(arena: &Arena, before_orders: &[u8], ml: Arc<Tuning>) -> (Tape, 
             start,
             end: r.tick,
             records: trace.records,
-            end_hash: r.state_hash(),
+            tactics: None, end_hash: r.state_hash(),
         },
         metrics,
     )

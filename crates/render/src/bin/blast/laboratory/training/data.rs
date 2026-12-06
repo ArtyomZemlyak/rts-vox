@@ -197,6 +197,13 @@ pub(super) struct RunParameters {
     pub watch_every: Option<i64>,
     pub engine_courses: Option<bool>,
     pub rl_live_commands: Option<bool>,
+    #[serde(default)]
+    pub tactics: Vec<TacticTitle>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(super) struct TacticTitle {
+    pub title: String,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -295,6 +302,7 @@ pub(super) enum Event {
         tick: u32,
         end_hash: Option<u64>,
         commands: Option<Vec<u8>>,
+        tactic_switches: Option<Vec<[u32; 3]>>,
         reward: Option<f64>,
         walking_decisions: Option<Vec<WalkingDecision>>,
         walking_goal: Option<[i32; 2]>,
@@ -499,6 +507,7 @@ pub(super) struct LiveAttempt {
     pub tick: u32,
     pub end_hash: Option<u64>,
     pub commands: Option<Vec<u8>>,
+    pub tactic_switches: Option<Vec<[u32; 3]>>,
     pub reward: Option<f64>,
     pub walking_decisions: Vec<WalkingDecision>,
     pub walking_goal: Option<[i32; 2]>,
@@ -729,7 +738,7 @@ impl Run {
                 opponents,
             } => self.leagues.push((stage, step, opponents)),
             Event::LiveAttempt {
-                ordinal, tape, label, tick, end_hash, commands, reward, walking_decisions,
+                ordinal, tape, label, tick, end_hash, commands, tactic_switches, reward, walking_decisions,
                 walking_goal, walking_progress, opening_choice, stage, step, split, side, variant,
             } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
@@ -739,11 +748,21 @@ impl Run {
                     && commands.as_ref().is_none_or(|bytes| {
                         stage == "rl_walk" && bytes.len() <= sim_core::range_replay::MAX_LIVE_COMMAND_BYTES
                     })
+                    && tactic_switches.as_ref().is_none_or(|switches| {
+                        stage == "rl_battle" && switches.len() <= sim_core::range_replay::MAX_TACTIC_SWITCHES
+                            && switches.last().is_none_or(|last| last[0] < tick)
+                    })
                     && self.live_attempts.get(&ordinal).is_none_or(|previous| {
                         previous.path == path && previous.end_hash.is_none() && tick >= previous.tick
                             && match (&previous.commands, &commands) {
                                 (None, None) => true,
                                 (Some(old), Some(new)) => new.starts_with(old),
+                                _ => false,
+                            }
+                            && match (&previous.tactic_switches, &tactic_switches) {
+                                (None, None) => true,
+                                (Some(old), Some(new)) => new.starts_with(old)
+                                    && new.get(old.len()).is_none_or(|switch| switch[0] >= previous.tick),
                                 _ => false,
                             }
                     })
@@ -762,7 +781,7 @@ impl Run {
                     let opening_choice = self.live_attempts.get(&ordinal).and_then(|update| update.opening_choice.clone())
                         .or_else(|| opening_choice.filter(|choice| stage == "rl_battle" && valid_opening_choice(choice)));
                     self.live_attempts.insert(ordinal, LiveAttempt {
-                        path, label, tick, end_hash, commands, reward, walking_decisions,
+                        path, label, tick, end_hash, commands, tactic_switches, reward, walking_decisions,
                         walking_goal, walking_progress, opening_choice, stage, step, split, side, variant,
                     });
                     if self.live_attempts.len() > 64 {

@@ -1,5 +1,6 @@
-//! A single simultaneous opening decision followed by an observable native fight.
+//! Simultaneous tactical choices in an observable native fight.
 use super::*;
+use sim_core::range_replay::{Tactics, MAX_TACTIC_PACKS};
 use std::{collections::VecDeque, path::PathBuf};
 
 const FAMILIES: [&str; 6] = ["open", "ridge", "shield", "crossing", "spider", "tanks10"];
@@ -57,26 +58,48 @@ struct Battle {
     ticks: u32,
     start: u32,
     phase: Phase,
+    decision_ticks: Option<u32>,
+    next_decision: u32,
+    choices: [u32; 2],
 }
 
 impl Battle {
-    fn new(arena: &SkirmishArena, rules: &Arc<Tuning>) -> Self {
+    fn new(arena: &SkirmishArena, rules: &Arc<Tuning>, decision_ticks: Option<u32>) -> Self {
         let range = restore_match(arena, Arc::clone(rules), Arc::clone(rules), true);
         let start = range.tick;
-        Self { range, arena: arena.name.clone(), ticks: arena.ticks, start, phase: Phase::Choose }
+        Self {
+            range, arena: arena.name.clone(), ticks: arena.ticks, start, phase: Phase::Choose,
+            decision_ticks, next_decision: start, choices: [0; 2],
+        }
     }
 
     fn observations(&self, out: &mut impl Write) -> io::Result<()> {
         let observation = self.range.enemy_ai_observation()
-            .ok_or_else(|| io::Error::other("opening observation unavailable"))?;
+            .ok_or_else(|| io::Error::other("battle observation unavailable"))?;
         let sides = [true, false].map(|allied| {
             meta_policy_features(&self.range, &observation, allied, self.ticks, true)
         });
         let units = [true, false].map(|allied| {
-            (0..self.range.units.len()).filter(|&id| self.range.allied(id) == allied).count()
+            self.range.units.iter().enumerate()
+                .filter(|(id, unit)| unit.status.alive && self.range.allied(*id) == allied).count()
         });
         writeln!(out, "{{\"arena\":{:?},\"tick\":{},\"horizon\":{},\"units\":{units:?},\"observations\":{sides:?}}}",
-                 self.arena, self.start, self.ticks)
+                 self.arena, self.range.tick, self.ticks)
+    }
+
+    fn choices(fields: &mut dyn Iterator<Item = &str>, packs: &[Arc<Tuning>]) -> io::Result<[u32; 2]> {
+        let mut next = || fields.next().and_then(|action| action.parse::<u32>().ok())
+            .filter(|&id| (id as usize) < packs.len())
+            .ok_or_else(|| io::Error::other("provide a valid tactic for each side"));
+        Ok([next()?, next()?])
+    }
+
+    fn apply_choice(&mut self, packs: &[Arc<Tuning>], [blue, red]: [u32; 2]) {
+        self.range.set_battle_ai_ml_overrides(
+            Some(Arc::clone(&packs[blue as usize])), Some(Arc::clone(&packs[red as usize])),
+        );
+        self.choices = [blue, red];
+        self.next_decision = self.range.tick.saturating_add(self.decision_ticks.unwrap_or(self.ticks));
     }
 
     fn begin(&mut self, out: &mut impl Write, packs: &[Arc<Tuning>], input: &str) -> io::Result<()> {
@@ -84,13 +107,8 @@ impl Battle {
             return Err(io::Error::other("reset before choosing the opening"));
         }
         let mut fields = input.splitn(3, ' ');
-        let mut tactic = || fields.next().and_then(|action| action.parse::<usize>().ok())
-            .and_then(|action| packs.get(action)).cloned()
-            .ok_or_else(|| io::Error::other("START requires a valid tactic for each side"));
-        let blue = tactic()?;
-        let red = tactic()?;
+        let choices = Self::choices(&mut fields, packs)?;
         let path = fields.next().filter(|path| !path.is_empty()).map(PathBuf::from);
-        self.range.set_battle_ai_ml_overrides(Some(blue), Some(red));
         let recording = if let Some(path) = path {
             if path.extension().and_then(|extension| extension.to_str()) != Some("rtsr") {
                 return Err(io::Error::other("recording path must end in .rtsr"));
@@ -99,32 +117,72 @@ impl Battle {
             if path.exists() || live.exists() {
                 return Err(io::Error::other("recording path already exists"));
             }
+            let tactics = self.decision_ticks.map(|_| {
+                Tactics::new(packs.to_vec(), choices).expect("validated tactics")
+            });
+            self.apply_choice(packs, choices);
             let tape = Tape {
                 snapshot: self.range.snapshot(), config: self.range.config, start: self.start,
-                end: self.start, records: Vec::new(), end_hash: self.range.state_hash(),
+                end: self.start, records: Vec::new(), end_hash: self.range.state_hash(), tactics,
             };
             save_replay_tape(&live, &tape)?;
             Some(Recording { path, tape })
         } else {
+            self.apply_choice(packs, choices);
             None
         };
         self.phase = Phase::Running(recording);
         writeln!(out, "{{\"tick\":{}}}", self.start)
     }
 
+    fn at_decision(&self) -> bool {
+        self.decision_ticks.is_some() && self.range.tick == self.next_decision
+            && matches!(self.phase, Phase::Running(_))
+    }
+
+    fn decide(&mut self, out: &mut impl Write, packs: &[Arc<Tuning>], input: &str) -> io::Result<()> {
+        if !self.at_decision() {
+            return Err(io::Error::other("the next decision window is not ready"));
+        }
+        let mut fields = input.split_whitespace();
+        let [blue, red] = Self::choices(&mut fields, packs)?;
+        if fields.next().is_some() {
+            return Err(io::Error::other("DECIDE requires exactly two tactics"));
+        }
+        let tick = self.range.tick;
+        if self.choices != [blue, red] {
+            if let Phase::Running(Some(recording)) = &mut self.phase {
+                let tactics = recording.tape.tactics.as_mut().expect("decision recording");
+                let mut switches = tactics.switches().to_vec();
+                switches.push([tick, blue, red]);
+                if !tactics.update_live(&switches, self.start, tick, tick + 1) {
+                    return Err(io::Error::other("invalid tactic switch"));
+                }
+            }
+        }
+        self.apply_choice(packs, [blue, red]);
+        writeln!(out, "{{\"tick\":{tick}}}")
+    }
+
     fn advance(&mut self, out: &mut impl Write, budget: u32) -> io::Result<()> {
+        if self.at_decision() {
+            return Err(io::Error::other("choose both tactics before advancing"));
+        }
         let Phase::Running(recording) = &mut self.phase else {
             return Err(io::Error::other("choose the opening before advancing"));
         };
         let end = self.start.saturating_add(self.ticks);
-        let frontier = self.range.tick.saturating_add(budget).min(end);
+        let frontier = self.range.tick.saturating_add(budget).min(end).min(self.next_decision);
         while self.range.tick < frontier && both_sides_armed(&self.range) {
             self.range.step();
         }
         let tick = self.range.tick;
         let disarmed = !both_sides_armed(&self.range);
+        let switches = recording.as_ref().and_then(|rec| rec.tape.tactics.as_ref())
+            .map_or_else(|| "null".into(), |tactics| format!("{:?}", tactics.switches()));
         if tick < end && !disarmed {
-            return writeln!(out, "{{\"tick\":{tick},\"done\":false}}");
+            let ready = tick == self.next_decision;
+            return writeln!(out, "{{\"tick\":{tick},\"done\":false,\"ready\":{ready},\"switches\":{switches}}}");
         }
         let hash = self.range.state_hash();
         if let Some(recording) = recording {
@@ -136,15 +194,31 @@ impl Battle {
         let result = assess_match(&self.range, true);
         writeln!(out, concat!(
             "{{\"tick\":{},\"done\":true,\"end_hash\":{},\"win\":{},\"score\":{:.8},",
-            "\"alive\":[{},{}],\"armed\":[{},{}],\"damage\":[{:.8},{:.8}],\"disarmed\":{}}}"
+            "\"alive\":[{},{}],\"armed\":[{},{}],\"damage\":[{:.8},{:.8}],\"disarmed\":{},\"switches\":{}}}"
         ), tick, hash, result.win, result.score, result.own_alive, result.opp_alive,
-            result.own_armed, result.opp_armed, result.own_dmg_pct, result.opp_dmg_pct, disarmed)
+            result.own_armed, result.opp_armed, result.own_dmg_pct, result.opp_dmg_pct, disarmed, switches)
+    }
+
+    fn abort(&mut self, out: &mut impl Write) -> io::Result<()> {
+        if !self.at_decision() {
+            return Err(io::Error::other("abort at a decision window"));
+        }
+        let tick = self.range.tick;
+        let hash = self.range.state_hash();
+        let Phase::Running(recording) = &mut self.phase else { unreachable!() };
+        let switches = recording.as_ref().and_then(|rec| rec.tape.tactics.as_ref())
+            .map_or_else(|| "null".into(), |tactics| format!("{:?}", tactics.switches()));
+        self.phase = Phase::Finished;
+        writeln!(out, "{{\"tick\":{tick},\"end_hash\":{hash},\"switches\":{switches}}}")
     }
 }
 
-pub(super) fn serve(paths: &[String]) -> io::Result<()> {
+pub(super) fn serve(paths: &[String], decision_ticks: Option<u32>) -> io::Result<()> {
     if paths.is_empty() {
         return Err(io::Error::other("provide at least one tactic pack"));
+    }
+    if decision_ticks.is_some() && paths.len() >= MAX_TACTIC_PACKS {
+        return Err(io::Error::other(format!("provide at most {} tactic packs", MAX_TACTIC_PACKS - 1)));
     }
     let mut packs = vec![Arc::new(Tuning::disabled_zero())];
     for path in paths {
@@ -163,8 +237,8 @@ pub(super) fn serve(paths: &[String]) -> io::Result<()> {
         let (command, args) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let result = match command {
             "HELLO" if args.is_empty() => writeln!(out,
-                "{{\"version\":1,\"actions\":{},\"features\":{},\"families\":{FAMILIES:?}}}",
-                packs.len(), META_OPENING_INPUTS),
+                "{{\"version\":{},\"actions\":{},\"features\":{},\"families\":{FAMILIES:?}}}",
+                if decision_ticks.is_some() { 2 } else { 1 }, packs.len(), META_OPENING_INPUTS),
             "RESET" => (|| {
                 if battle.as_ref().is_some_and(|battle| matches!(battle.phase, Phase::Running(_))) {
                     return Err(io::Error::other("finish the current fight before resetting"));
@@ -176,7 +250,7 @@ pub(super) fn serve(paths: &[String]) -> io::Result<()> {
                     let arena = case.build();
                     (case, arena)
                 });
-                let next = Battle::new(&arena, &packs[0]);
+                let next = Battle::new(&arena, &packs[0], decision_ticks);
                 arenas.push_front((case, arena));
                 arenas.truncate(ARENA_CACHE);
                 next.observations(&mut out)?;
@@ -185,6 +259,16 @@ pub(super) fn serve(paths: &[String]) -> io::Result<()> {
             })(),
             "START" => battle.as_mut().ok_or_else(|| io::Error::other("reset before starting"))
                 .and_then(|battle| battle.begin(&mut out, &packs, args)),
+            "DECIDE" if decision_ticks.is_some() => battle.as_mut()
+                .ok_or_else(|| io::Error::other("reset before choosing tactics"))
+                .and_then(|battle| battle.decide(&mut out, &packs, args)),
+            "OBSERVE" if decision_ticks.is_some() && args.is_empty() => battle.as_ref()
+                .filter(|battle| battle.at_decision())
+                .ok_or_else(|| io::Error::other("the next decision window is not ready"))
+                .and_then(|battle| battle.observations(&mut out)),
+            "ABORT" if decision_ticks.is_some() && args.is_empty() => battle.as_mut()
+                .ok_or_else(|| io::Error::other("there is no battle to abort"))
+                .and_then(|battle| battle.abort(&mut out)),
             "ADVANCE" => (|| {
                 let budget = args.parse::<u32>().ok().filter(|&budget| budget > 0)
                     .ok_or_else(|| io::Error::other("ADVANCE requires a positive tick count"))?;
@@ -219,7 +303,7 @@ mod tests {
         let expected = simulate_controlled_world(
             restore_match(&arena, rules.clone(), model, true), arena.ticks, None, None, None,
         );
-        let mut battle = Battle::new(&arena, &rules);
+        let mut battle = Battle::new(&arena, &rules, None);
         let mut output = Vec::new();
         assert!(battle.advance(&mut output, 24).is_err());
         assert!(battle.begin(&mut output, &packs, "0 2").is_err());
@@ -249,5 +333,68 @@ mod tests {
         fs::remove_file(live_path).unwrap();
         fs::remove_file(tape_path).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn battle_tactics_windows_preserve_the_sides_and_exact_native_replay() {
+        let arena = Case::parse("73161 tanks10 close 1").unwrap().build();
+        let packs = [Arc::new(Tuning::disabled_zero()), Arc::new(Tuning::stock())];
+        let mut battle = Battle::new(&arena, &packs[0], Some(24));
+        let mut output = Vec::new();
+        let root = std::env::temp_dir().join(format!("rts battle tactics {}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join(format!("{}.rtsr", std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        battle.begin(&mut output, &packs, &format!("0 1 {}", path.display())).unwrap();
+        assert!(battle.decide(&mut output, &packs, "1 0").is_err());
+        battle.advance(&mut output, u32::MAX).unwrap();
+        let first = battle.start + 24;
+        assert_eq!(battle.range.tick, first);
+        assert!(battle.advance(&mut output, 1).is_err());
+        assert!(battle.decide(&mut output, &packs, "2 0").is_err());
+        battle.decide(&mut output, &packs, "1 0").unwrap();
+        battle.advance(&mut output, u32::MAX).unwrap();
+        let second = first + 24;
+        assert_eq!(battle.range.tick, second);
+        battle.decide(&mut output, &packs, "1 1").unwrap();
+        while !matches!(battle.phase, Phase::Finished) {
+            if battle.at_decision() {
+                battle.decide(&mut output, &packs, "1 1").unwrap();
+            }
+            battle.advance(&mut output, u32::MAX).unwrap();
+        }
+        let live_path = path.with_extension("live.rtsr");
+        let mut live = Tape::decode(&fs::read(&live_path).unwrap()).unwrap();
+        let tape = Tape::decode(&fs::read(&path).unwrap()).unwrap();
+        let switches = [[first, 1, 0], [second, 1, 1]];
+        let tactics = tape.tactics.as_ref().unwrap();
+        assert_eq!(tactics.switches(), &switches);
+        assert_eq!(tactics.choices_at(first), [0, 1]);
+        assert_eq!(tactics.choices_at(first + 1), [1, 0]);
+        assert_eq!(tactics.choices_at(tape.end), [1, 1]);
+        let live_tactics = live.tactics.as_mut().unwrap();
+        assert!(!live_tactics.update_live(&switches, tape.start, tape.start, first));
+        assert!(live_tactics.update_live(&switches[..1], tape.start, tape.start, second));
+        assert!(!live_tactics.update_live(&[[first, 1, 1]], tape.start, second, tape.end));
+        assert!(live_tactics.update_live(&switches, tape.start, second, tape.end));
+        for replay in [&live, &tape] {
+            let mut world = BlastRange::restore(replay.config, &replay.snapshot).unwrap();
+            while world.tick < tape.end {
+                if world.tick == first || world.tick == second {
+                    let mut before = world.state_hash();
+                    replay.apply_tactics(&mut world);
+                    assert_ne!(before, world.state_hash());
+                    before = world.state_hash();
+                    replay.apply_tactics(&mut world);
+                    assert_eq!(before, world.state_hash());
+                } else {
+                    replay.apply_tactics(&mut world);
+                }
+                world.step();
+            }
+            assert_eq!(world.state_hash(), tape.end_hash);
+        }
+        fs::remove_file(live_path).unwrap();
+        fs::remove_file(path).unwrap();
     }
 }

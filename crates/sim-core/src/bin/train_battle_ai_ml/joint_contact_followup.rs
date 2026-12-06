@@ -226,7 +226,7 @@ pub(super) fn trials(
                     start,
                     end: world.tick,
                     records: Vec::new(),
-                    end_hash: world.state_hash(),
+                    tactics: None, end_hash: world.state_hash(),
                 });
             }
             let outcome = assess_match(&world, allied);

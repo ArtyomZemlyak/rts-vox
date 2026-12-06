@@ -150,6 +150,7 @@ impl Job {
     }
 
     fn apply_at(&mut self, tape: &Tape) -> Result<(), String> {
+        tape.apply_tactics(&mut self.sim);
         while let Some(record) = tape
             .records
             .get(self.next)
@@ -275,7 +276,10 @@ impl Replay {
         self.live = Some(LivePlayback::default());
     }
 
-    pub(super) fn live_progress(&mut self, tick: u32, end_hash: Option<u64>, commands: Option<&[u8]>) -> Result<(), String> {
+    pub(super) fn live_progress(
+        &mut self, tick: u32, end_hash: Option<u64>, commands: Option<&[u8]>,
+        tactic_switches: Option<&[[u32; 3]]>,
+    ) -> Result<(), String> {
         use sim_core::blast::battle::{commands::Command, Order};
         let Some(live) = self.live.as_mut().filter(|live| !live.sealed) else {
             return Ok(());
@@ -285,6 +289,15 @@ impl Replay {
         };
         if tick < tape.end || tick == tape.end && end_hash.is_none() {
             return Ok(());
+        }
+        match (&mut tape.tactics, tactic_switches) {
+            (None, None) => {}
+            (Some(tactics), Some(switches)) if commands.is_none() => {
+                if !tactics.update_live(switches, tape.start, tape.end, tick) {
+                    return Err("Смена тактики не совпадает с записью".into());
+                }
+            }
+            _ => return Err("Трансляция не содержит истории тактики для этой записи".into()),
         }
         if let Some(commands) = commands {
             let records = sim_core::range_replay::decode_live_commands(commands, tape.start, tick)
@@ -344,7 +357,7 @@ impl Replay {
             start: sim.tick,
             end: sim.tick,
             records: Vec::new(),
-            end_hash: 0,
+            tactics: None, end_hash: 0,
         }));
         self.recording = true;
         self.playing = false;
@@ -517,6 +530,7 @@ impl Replay {
     }
     pub fn before_tick(&mut self, sim: &mut BlastRange) -> Result<(), String> {
         let tape = self.tape.as_ref().ok_or("Запись потеряна")?;
+        tape.apply_tactics(sim);
         while let Some(r) = tape
             .records
             .get(self.play_next)
@@ -918,7 +932,7 @@ mod tests {
         let mut replay = Replay {
             tape: Some(Arc::new(Tape {
                 config: world.config, snapshot: world.snapshot(), start, end: start,
-                records: Vec::new(), end_hash: world.state_hash(),
+                records: Vec::new(), tactics: None, end_hash: world.state_hash(),
             })),
             position: Some(start),
             ..Replay::default()
@@ -929,7 +943,7 @@ mod tests {
         assert!(replay.seek(start).is_err());
         assert!(replay.save_in(std::path::Path::new("unused")).is_err());
 
-        replay.live_progress(start + 1, None, None).unwrap();
+        replay.live_progress(start + 1, None, None, None).unwrap();
         assert!(replay.live_waiting() && replay.can_play());
         replay.play(&world).unwrap();
         world.step();
@@ -938,7 +952,7 @@ mod tests {
 
         let mut final_world = BlastRange::restore(world.config, &world.snapshot()).unwrap();
         final_world.step();
-        replay.live_progress(start + 2, Some(final_world.state_hash()), None).unwrap();
+        replay.live_progress(start + 2, Some(final_world.state_hash()), None, None).unwrap();
         replay.play(&world).unwrap();
         world.step();
         assert!(replay.after_tick(&mut world).unwrap());
@@ -957,7 +971,7 @@ mod tests {
         let mut replay = Replay {
             tape: Some(Arc::new(Tape {
                 config: world.config, snapshot, start, end: start,
-                records: Vec::new(), end_hash: world.state_hash(),
+                records: Vec::new(), tactics: None, end_hash: world.state_hash(),
             })),
             position: Some(start),
             ..Replay::default()
@@ -970,9 +984,9 @@ mod tests {
         producer.execute_command(order(10));
         producer.step();
         let first = encode_live_commands(producer.captured_commands().unwrap());
-        assert!(replay.live_progress(start + 1, None, Some(&first[..first.len() - 1])).is_err());
+        assert!(replay.live_progress(start + 1, None, Some(&first[..first.len() - 1]), None).is_err());
         assert_eq!(replay.bounds(), Some((start, start)));
-        replay.live_progress(start + 1, None, Some(&first)).unwrap();
+        replay.live_progress(start + 1, None, Some(&first), None).unwrap();
         replay.play(&world).unwrap();
         replay.before_tick(&mut world).unwrap();
         world.step();
@@ -984,8 +998,8 @@ mod tests {
         let seal = encode_live_commands(producer.captured_commands().unwrap());
         let mut rewritten = seal.clone();
         rewritten[4] ^= 1;
-        assert!(replay.live_progress(start + 2, Some(producer.state_hash()), Some(&rewritten)).is_err());
-        replay.live_progress(start + 2, Some(producer.state_hash()), Some(&seal)).unwrap();
+        assert!(replay.live_progress(start + 2, Some(producer.state_hash()), Some(&rewritten), None).is_err());
+        replay.live_progress(start + 2, Some(producer.state_hash()), Some(&seal), None).unwrap();
         replay.play(&world).unwrap();
         replay.before_tick(&mut world).unwrap();
         world.step();

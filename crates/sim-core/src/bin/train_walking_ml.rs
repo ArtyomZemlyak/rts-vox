@@ -1954,7 +1954,7 @@ impl WatchCourse {
                 start,
                 end: range.tick,
                 records: trace.records,
-                end_hash: range.state_hash(),
+                tactics: None, end_hash: range.state_hash(),
             },
             progress,
         ))
@@ -2008,7 +2008,7 @@ impl SurfaceWatch {
         // route changes and foot placement, come from the simulated controller.
         let mut tape = capture.then(|| Tape {
             snapshot: range.snapshot(), config: self.config, start, end: start,
-            records: Vec::new(), end_hash: range.state_hash(),
+            records: Vec::new(), tactics: None, end_hash: range.state_hash(),
         });
         if tape.as_ref().is_some_and(|tape| tape.snapshot.len() > sim_core::range_replay::MAX_SNAPSHOT) {
             return Err(io::Error::other("walking course exceeds the replay snapshot limit"));
