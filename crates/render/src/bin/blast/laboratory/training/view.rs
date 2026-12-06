@@ -552,6 +552,7 @@ pub(super) fn live_hint(t: &Training) -> &'static str {
         "rl_walk" if parameters.is_some_and(|p| p.rl_live_commands == Some(true)) =>
             "В эфире первая и каждая шестая попытка.",
         "rl_walk" => "Готовые проходы доступны в меню «Записи 3D».",
+        "rl_battle" => "В эфире первый бой раунда. Модель выбирает тактику в начале боя.",
         "oracle" | "qat" | "target_pairs" | "maneuver_trials" =>
             "3D станет доступно, когда начнутся попытки в симуляции.",
         "seeded_verify" => "Записи появятся в «Новых аренах» по мере проверки.",
@@ -625,10 +626,10 @@ fn history(p: &mut ChildSpawnerCommands, t: &Training) {
         {
             let stamp = run_stamp(entry);
             let date = stamp.get(5..16).unwrap_or(&stamp);
-            let mode = if entry.manifest.profile == "full" {
-                "Полный"
-            } else {
-                "Быстрый"
+            let mode = match entry.manifest.profile.as_str() {
+                "full" => "Полный",
+                "self-play" => "Самоигра",
+                _ => "Быстрый",
             };
             let pin = if t.pinned.as_ref().is_some_and(|run| run.path == entry.path) {
                 " · B"
@@ -661,6 +662,7 @@ pub(super) fn stage_name(stage: &str) -> &str {
         "checkpoint" => "Сохранение модели",
         "arena" => "Начальная оценка",
         "rl_walk" => "Обучение с подкреплением",
+        "rl_battle" => "Самоигра с подкреплением",
         "rl_verify" => "Проверка на новых трассах",
         "nav_cma" => "Эволюционный отбор маршрутов",
         "league" => "Эволюционный отбор в боях",
@@ -685,6 +687,8 @@ pub(super) fn attempt_context(
     }.to_owned();
     if step > 0 && matches!(stage, "pycma_intact" | "pycma_damaged" | "pycma_joint" | "nav_cma" | "league") {
         context.push_str(&format!(" · поколение {step}"));
+    } else if step > 0 && stage == "rl_battle" {
+        context.push_str(&format!(" · раунд {step}"));
     }
     if let Some([index, total]) = variant.filter(|[index, total]| *index > 0 && index <= total) {
         context.push_str(&format!(" · вариант {index} из {total}"));
@@ -722,6 +726,8 @@ fn metric_name(metric: &str) -> &str {
         "limp_leg_loss" => "Ошибка компенсации ног",
         "foot_loss" => "Ошибка постановки лапы",
         "reward" => "Награда за проход",
+        "battle_reward" => "Средняя награда за бой",
+        "battle_score" => "Средний балл за бой",
         "finish_rate" => "Финиши модели, %",
         "baseline_finish_rate" => "Финиши по правилам, %",
         "population_best" => "Лучший в поколении",
@@ -793,7 +799,8 @@ pub(super) fn evaluation_progress(run: &Run) -> Option<String> {
         return Some(progress);
     }
     let total = run.stages.iter().find(|stage| stage.id == run.active_stage).map_or(0, |stage| stage.total);
-    let round = if total > 0 { format!("Поколение {step} из {total}") } else { format!("Поколение {step}") };
+    let unit = if run.active_stage == "rl_battle" { "Раунд" } else { "Поколение" };
+    let round = if total > 0 { format!("{unit} {step} из {total}") } else { format!("{unit} {step}") };
     Some(format!("{round} · {progress}"))
 }
 
@@ -828,7 +835,7 @@ pub(super) fn latest_metric(run: &Run) -> String {
             return paired_finish_caption(stage);
         }
         ["champion", "population_best", "mean_score", "final_score", "warmstart", "baseline",
-            "holdout", "loss", "score", "reward", "finish_rate"]
+            "holdout", "loss", "score", "reward", "finish_rate", "battle_score", "battle_reward"]
             .into_iter()
             .find_map(|metric| {
                 let &(step, value) = stage.series.get(metric)?.last()?;
@@ -863,7 +870,7 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
         }
     }
     let stage = run.stages.iter().find(|stage| stage.id == run.active_stage)?;
-    for metric in ["champion", "population_best", "mean_score", "holdout", "loss", "score", "baseline", "reward", "finish_rate"] {
+    for metric in ["champion", "population_best", "mean_score", "holdout", "loss", "score", "baseline", "reward", "finish_rate", "battle_score", "battle_reward"] {
         if let Some((_, value)) = stage.series.get(metric).and_then(|points| points.last()) {
             return Some(format!("{} {value:.3}", metric_name(metric)));
         }
@@ -879,7 +886,7 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
     Some(match run.active_stage.as_str() {
         "prepare" | "oracle" => return None,
         "arena" | "verify" if walking => "Балл появится после оценки трассы.",
-        "arena" | "league" | "seeded_verify" => "Балл появится после первого боя.",
+        "arena" | "league" | "seeded_verify" | "rl_battle" => "Балл появится после первого боя.",
         "qat" | "target_pairs" | "maneuver_trials" => "Ошибка обучения появится после первой эпохи.",
         "rl_walk" => "Награда появится после первой попытки.",
         _ => "Метрики появятся после первого замера.",
@@ -2978,10 +2985,10 @@ fn compare_picker(
         * page_size;
     for &(i, item) in items.iter().skip(offset).take(page_size) {
         p.spawn(row()).with_children(|p| {
-            let profile = if item.manifest.profile == "full" {
-                "Полный"
-            } else {
-                "Быстрый"
+            let profile = match item.manifest.profile.as_str() {
+                "full" => "Полный",
+                "self-play" => "Самоигра",
+                _ => "Быстрый",
             };
             button(
                 p,
@@ -3410,7 +3417,7 @@ pub(super) fn metric_names(stage: &Stage) -> Vec<&String> {
         names.retain(|name| name.as_str() != "baseline_finish_rate");
     }
     names.sort_by_key(|name| match (stage.id.as_str(), name.as_str()) {
-        ("rl_walk", "reward") | ("rl_verify", "finish_rate") => 0,
+        ("rl_walk", "reward") | ("rl_verify", "finish_rate") | ("rl_battle", "battle_reward") => 0,
         _ => metric_order(name),
     });
     names
@@ -3423,7 +3430,7 @@ pub(super) fn plot_stage(t: &Training) -> Option<usize> {
         .position(|stage| stage.id == t.selected.active_stage);
     t.stage
         .or_else(|| active.filter(|&i| t.selected.status.is_none()
-            && (!stages[i].series.is_empty() || matches!(stages[i].id.as_str(), "rl_walk" | "rl_verify"))))
+            && (!stages[i].series.is_empty() || matches!(stages[i].id.as_str(), "rl_walk" | "rl_verify" | "rl_battle"))))
         .or_else(|| {
             stages
                 .iter()
@@ -3502,6 +3509,8 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
                 "График появится после первых попыток модели и правил на одной трассе."
             } else if stage.id == "rl_walk" {
                 "Награда появится после первой учебной попытки."
+            } else if stage.id == "rl_battle" {
+                "График обновится после раунда. Результат каждого боя появится сразу."
             } else {
                 "Здесь появятся значения, как только тренер закончит первый замер."
             },
@@ -3998,6 +4007,7 @@ fn chart(
                 "qat" => "Эпоха",
                 "league" | "nav_cma" => "Поколение",
                 "rl_walk" => "Попытка",
+                "rl_battle" => "Раунд",
                 "rl_verify" => "Проверено трасс",
                 id if id.starts_with("pycma") => "Поколение",
                 _ => "Замер",
@@ -4019,6 +4029,7 @@ fn chart(
         let unit = match stage.id.as_str() {
             "qat" => "Эпоха",
             "rl_walk" => "Попытка",
+            "rl_battle" => "Раунд",
             "rl_verify" => "Трасса",
             id if id != "verify" && t.selected.generations.contains_key(&key) => "Поколение",
             _ => "Замер",

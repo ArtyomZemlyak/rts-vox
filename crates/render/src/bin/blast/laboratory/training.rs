@@ -624,7 +624,7 @@ impl Training {
             sha256: metadata.map(|m| m.sha256.clone()),
             live: None,
             walking: walking_attempt || self.trainer_for(&self.selected) == Some("walking"),
-            reinforcement: matches!(artifact.2.as_str(), "rl_walk" | "rl_verify"),
+            reinforcement: matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
             label: view::attempt_label(&artifact.1, score, walking_attempt),
             context: view::attempt_context(&artifact.2, artifact.3,
@@ -647,7 +647,7 @@ impl Training {
             sha256: None,
             live: Some(ordinal),
             walking: self.trainer_for(&self.selected) == Some("walking"),
-            reinforcement: matches!(progress.stage.as_str(), "rl_walk" | "rl_verify"),
+            reinforcement: matches!(progress.stage.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             candidate_side: progress.side.as_deref().and_then(battle_side).or_else(|| {
                 let (side, _) = progress.label.split_once(" · ")?;
                 battle_side(side)
@@ -2084,6 +2084,9 @@ impl Training {
             }
             Action::BattleLive => {
                 let sample = self.live_entry().ok_or("Сейчас нет трансляции")?;
+                if sample.reinforcement {
+                    self.details_open = true;
+                }
                 self.auto_watch = false;
                 self.cancel_replay_load();
                 self.pending_replay = Some(ReplaySource::Battle(sample));
@@ -3704,7 +3707,7 @@ impl Training {
                 }
             }
         }
-        if sample.reinforcement && !sample.live() && sample.run == self.selected.path && sample.attempt == self.watch_node {
+        if sample.walking && sample.reinforcement && !sample.live() && sample.run == self.selected.path && sample.attempt == self.watch_node {
             if let Some(decisions) = self.selected.attempts.get(&sample.path)
                 .and_then(|attempt| attempt.walking_decisions.as_ref())
             {
@@ -4277,7 +4280,7 @@ pub fn sync_run_progress(
         sample.run == training.selected.path && sample.attempt == training.watch_node
             && !lab.training_watch.failed_playback && lab.training_watch.error.is_empty()
     ).and_then(|sample| sample.live.or_else(|| {
-        (sample.reinforcement && sample.follow).then(|| attempt_ordinal(&sample.path)).flatten()
+        (sample.walking && sample.reinforcement && sample.follow).then(|| attempt_ordinal(&sample.path)).flatten()
     }));
     if refreshed.as_ref().is_some_and(|last| {
         last.entity == entity && last.cursor == cursor && last.live_view == live_view

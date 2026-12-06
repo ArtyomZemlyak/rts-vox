@@ -1055,6 +1055,7 @@ struct MatchOutcome {
 type MatchObserver<'a> = dyn FnMut(&BlastRange, &DecisionFrame) + 'a;
 type StepController<'a> = dyn FnMut(&mut BlastRange) + 'a;
 type StepObserver<'a> = dyn FnMut(&BlastRange) + 'a;
+type ReplayProgress<'path, 'callback> = (&'path Path, &'callback mut dyn FnMut(u32, Option<u64>));
 
 fn eval_match(
     arena: &SkirmishArena,
@@ -1100,7 +1101,7 @@ fn benchmark_match(
 fn record_match(
     range: BlastRange,
     ticks: u32,
-    progress: Option<(&Path, &mut dyn FnMut(u32, Option<u64>))>,
+    progress: Option<ReplayProgress<'_, '_>>,
 ) -> (BlastRange, Tape) {
     let start = range.tick;
     let mut tape = Tape {
@@ -3555,8 +3556,19 @@ impl MetaLeague {
         index: usize,
         forced_action: Option<usize>,
     ) -> (MatchOutcome, Vec<MetaSample>) {
+        self.fight_recorded(arena, allied, index, forced_action, None)
+    }
+
+    fn fight_recorded(
+        &self,
+        arena: &SkirmishArena,
+        allied: bool,
+        index: usize,
+        forced_action: Option<usize>,
+        replay: Option<ReplayProgress<'_, '_>>,
+    ) -> (MatchOutcome, Vec<MetaSample>) {
         let rules = &self.packs[0];
-        let range = restore_match(arena, Arc::clone(rules), Arc::clone(rules), allied);
+        let mut range = restore_match(arena, Arc::clone(rules), Arc::clone(rules), allied);
         let mut rng = Rng::new(self.seed, index as u64);
         if self.order_actions {
             return self.fight_with_opening_orders(range, arena.ticks, allied, &mut rng, forced_action);
@@ -3625,7 +3637,18 @@ impl MetaLeague {
             }
             committed = self.opening_only;
         };
-        let outcome = simulate_controlled_match(range, arena.ticks, allied, None, Some(&mut update), None);
+        let outcome = if let Some((path, send)) = replay {
+            // Commit the starting action before the snapshot. The chosen policy remains
+            // fixed for this fight, so the ordinary tape reproduces every autonomous tick.
+            update(&mut range);
+            assert!(committed, "watched opening must choose its policy before the first tick");
+            let live_path = path.with_extension("live.rtsr");
+            let (world, tape) = record_match(range, arena.ticks, Some((&live_path, send)));
+            save_replay_tape(path, &tape).expect("save recorded self-play battle");
+            assess_match(&world, allied)
+        } else {
+            simulate_controlled_match(range, arena.ticks, allied, None, Some(&mut update), None)
+        };
         (outcome, samples)
     }
 
@@ -4096,7 +4119,12 @@ fn rollout_meta(args: &[String]) {
     let mut hash_end = false;
     let mut actor_trace = false;
     let mut contact_trials = false;
+    let mut watch_first = None;
     for path in &args[9..] {
+        if let Some(tape) = path.strip_prefix("--watch-first=") {
+            assert!(watch_first.replace(Path::new(tape)).is_none(), "one watched battle per rollout");
+            continue;
+        }
         if path == "--meta-contact-trials" {
             contact_trials = true;
             continue;
@@ -4204,6 +4232,8 @@ fn rollout_meta(args: &[String]) {
         packs.push(Arc::new(pack));
     }
     assert!(packs.len() >= 2, "self-play needs Rules and at least one ML action");
+    assert!(watch_first.is_none() || (opening_only && !order_actions && !action_table),
+            "watched self-play requires a fixed policy chosen at the opening");
     assert!(!combined_orders || order_actions, "combined orders require --meta-order-actions");
     assert!(!paired_flanks || combined_orders, "paired flanks require --meta-combined-orders");
     assert!(!reactive_flanks || combined_orders, "reactive flanks require --meta-combined-orders");
@@ -4269,10 +4299,30 @@ fn rollout_meta(args: &[String]) {
         write_meta_action_table(&league, &jobs, trace_path, &checkpoints, plan.as_deref(), preview, store.as_ref(), hash_end, actor_trace);
         return;
     }
+    if watch_first.is_some() {
+        println!("META_PLAN\t{}", jobs.len());
+    }
     let results: Vec<_> = jobs
         .par_iter()
         .enumerate()
-        .map(|(index, (arena, allied))| league.fight(arena, *allied, index, None))
+        .map(|(index, (arena, allied))| {
+            let side = if *allied { "Allied" } else { "Enemy" };
+            let result = if let Some(path) = watch_first.filter(|_| index == 0) {
+                let mut send = |tick, end_hash: Option<u64>| {
+                    let hash = end_hash.map_or_else(|| "-".to_owned(), |value| value.to_string());
+                    println!("META_LIVE\t{}\t{side}\t{tick}\t{hash}", arena.name);
+                };
+                league.fight_recorded(arena, *allied, index, None, Some((path, &mut send)))
+            } else {
+                league.fight(arena, *allied, index, None)
+            };
+            if watch_first.is_some() {
+                let outcome = result.0;
+                assert!(!outcome.failed, "self-play match failed for {}/{side}", arena.name);
+                println!("META_MATCH\t{index}\t{}\t{side}\t{}\t{:.3}", arena.name, outcome.win, outcome.score);
+            }
+            result
+        })
         .collect();
     let mut report = String::from(BATTLE_RESULT_HEADER);
     let mut trace = String::from("arena\tside\ttick\taction\treward\tfeatures\n");

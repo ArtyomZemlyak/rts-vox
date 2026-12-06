@@ -573,7 +573,7 @@ impl Laboratory {
         } else if same_run {
             self.training_watch.show_supports
         } else {
-            reinforcement || sample.as_ref().is_some_and(|sample| sample.walking && sample.live())
+            sample.as_ref().is_some_and(|sample| sample.walking && (reinforcement || sample.live()))
         };
         let show_metrics = self.training_open && (if same_run { self.training_watch.show_metrics } else { reinforcement });
         let show_decisions = keep_camera && self.training_watch.show_decisions;
@@ -1821,7 +1821,9 @@ pub fn actions(
                         if lab.training_watch.has_battle && std::env::var_os("RTS_ML_CAPTURE_WATCH_DECISIONS").is_some() {
                             lab.training_watch.show_decisions = true;
                         }
-                        if std::env::var_os("RTS_ML_CAPTURE_WATCH_METRICS").is_some() {
+                        if !lab.training_watch.show_metrics
+                            && std::env::var_os("RTS_ML_CAPTURE_WATCH_METRICS").is_some()
+                        {
                             lab.training_watch.command = Some(training::WatchAction::Metrics);
                         }
                     }
