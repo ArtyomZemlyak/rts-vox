@@ -124,17 +124,29 @@ impl Episode {
         let distance = Self::distance(&self.sim, self.goal);
         self.last_progress = self.distance - distance;
         self.distance = distance;
-        if (self.terminated || self.truncated) && self.tape.is_some() {
+        if self.terminated || self.truncated {
+            self.seal_recording();
+        }
+        let completion = if arrived { 1.0 } else if self.terminated || self.truncated { -1.0 } else { 0.0 };
+        let time_cost = 0.01 * f64::from(self.sim.tick - action_tick) / f64::from(TICKS_PER_ACTION);
+        Ok(completion + self.last_progress / 256.0 - time_cost)
+    }
+
+    fn seal_recording(&mut self) {
+        if let Some(tape) = &mut self.tape {
             let trace = self.sim.finish_command_capture().expect("active episode capture");
-            let tape = self.tape.as_mut().unwrap();
             tape.end = self.sim.tick;
             tape.end_hash = self.sim.state_hash();
             assert!(trace.complete(), "episode capture must contain every action");
             tape.records = trace.records;
         }
-        let completion = if arrived { 1.0 } else if self.terminated || self.truncated { -1.0 } else { 0.0 };
-        let time_cost = 0.01 * f64::from(self.sim.tick - action_tick) / f64::from(TICKS_PER_ACTION);
-        Ok(completion + self.last_progress / 256.0 - time_cost)
+    }
+
+    fn truncate(&mut self) {
+        if !self.terminated && !self.truncated {
+            self.truncated = true;
+            self.seal_recording();
+        }
     }
 
     fn preview(&self, ticks: u32, actions: &[usize]) -> io::Result<Vec<Preview>> {
@@ -273,7 +285,7 @@ pub(super) fn serve() -> io::Result<()> {
         let result = match args.next() {
             Some("HELLO") if args.next().is_none() => {
                 writeln!(out, concat!(
-                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
+                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"truncate\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
                     "\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
                     "\"turn_left\",\"turn_right\",\"detour_left\",\"detour_right\"],",
                     "\"observation_fields\":[\"heading_error\",\"progress\",\"distance\",\"floor_left\",",
@@ -287,6 +299,11 @@ pub(super) fn serve() -> io::Result<()> {
                 let episode = episode.as_mut().ok_or_else(|| io::Error::other("reset before stepping"))?;
                 let reward = episode.step(action).map_err(io::Error::other)?;
                 episode.reply(&mut out, reward)
+            })(),
+            Some("TRUNCATE") if args.next().is_none() => (|| {
+                let episode = episode.as_mut().ok_or_else(|| io::Error::other("reset before truncating"))?;
+                episode.truncate();
+                episode.reply(&mut out, 0.0)
             })(),
             Some("LOOKAHEAD") => episode.as_ref()
                 .ok_or_else(|| io::Error::other("reset before previewing"))
@@ -409,5 +426,28 @@ mod tests {
             assert_eq!(decode_live_commands(bytes, tape.start, *tick).unwrap(), tape.records[..=index]);
         }
         verify_tape(tape).unwrap();
+    }
+
+    #[test]
+    fn interruption_seals_the_exact_command_prefix() {
+        let fixture = Arc::new(SurfaceWatch::new(EngineSurface::RockyBoulders));
+        for actions in [&[][..], &[0, FIRST_DETOUR][..]] {
+            let mut episode = Episode::new(Arc::clone(&fixture), 36, true).unwrap();
+            for &action in actions {
+                episode.step(action).unwrap();
+            }
+            let tick = episode.sim.tick;
+            let hash = episode.sim.state_hash();
+            let commands = episode.sim.captured_commands().unwrap().to_vec();
+            episode.truncate();
+            episode.truncate();
+            assert!(episode.truncated && !episode.terminated);
+            assert!(episode.step(0).is_err());
+            let tape = episode.tape.as_ref().unwrap();
+            assert_eq!(tape.end, tick);
+            assert_eq!(tape.end_hash, hash);
+            assert_eq!(tape.records, commands);
+            verify_tape(tape).unwrap();
+        }
     }
 }

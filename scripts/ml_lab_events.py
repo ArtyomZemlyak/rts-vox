@@ -13,8 +13,8 @@ def run_directory():
     return Path(value) if value else None
 
 
-def emit(event_type, **fields):
-    directory = run_directory()
+def emit(event_type, *, directory=None, **fields):
+    directory = run_directory() if directory is None else directory
     if directory is None:
         return
     append(directory, ({"type": event_type, "time": round(time.time(), 3), **fields},))
@@ -26,9 +26,9 @@ def append(directory, events):
                                        separators=(",", ":")) + "\n" for event in events))
 
 
-def terminal(status, message):
+def terminal(status, message, *, directory=None):
     """Call after the trainer exits so an interrupted write cannot swallow its status."""
-    directory = run_directory()
+    directory = run_directory() if directory is None else directory
     if directory is None:
         return
     with (directory / "events.jsonl").open("ab+") as stream:
@@ -36,16 +36,16 @@ def terminal(status, message):
             stream.seek(-1, os.SEEK_END)
             if stream.read(1) != b"\n":
                 stream.write(b"\n")
-    emit("status", status=status, message=message)
+    emit("status", directory=directory, status=status, message=message)
 
 
-def stage(id, label, total=0):
-    emit("stage", stage=id, label=label, total=total)
+def stage(id, label, total=0, *, directory=None):
+    emit("stage", directory=directory, stage=id, label=label, total=total)
 
 
-def metrics(stage, step, **values):
-    if run_directory() is not None:
-        emit("metric", stage=stage, step=step,
+def metrics(stage, step, *, directory=None, **values):
+    if directory is not None or run_directory() is not None:
+        emit("metric", directory=directory, stage=stage, step=step,
              values={name: float(value) for name, value in values.items() if math.isfinite(value)})
 
 
@@ -85,8 +85,8 @@ def course_progress(step, genome, courses, *, is_final=False):
 
 def attempt(path, label, stage, generation, kind, *, ordinal=None, candidate=None,
             score=None, outcome=None, leader=False, weights=None, split=None, course=None, side=None,
-            variant=None, arena=None, walking_decisions=None, opening_choice=None):
-    directory = run_directory()
+            variant=None, arena=None, walking_decisions=None, opening_choice=None, directory=None):
+    directory = run_directory() if directory is None else directory
     if directory is None:
         return
     try:

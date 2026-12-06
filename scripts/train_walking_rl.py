@@ -333,10 +333,12 @@ def label(case, compact=False):
                "split-stair": "Разломанные уступы", "craters": "Воронки", "water": "Брод",
                "rubble": "Завалы", "forest": "Лес", "hills": "Террасы", "sand": "Дюны"}
     unit = {"strider": "Страйдер", "spider": "Паук"}
+    surface_title = terrain.get(surface, surface)
+    walker_title = unit.get(walker, walker)
     if compact:
-        return f"{terrain[surface]} · {unit[walker]} · {offset:+}"
+        return f"{surface_title} · {walker_title} · {offset:+}"
     condition = "без повреждений" if leg == "-" else f"потеря ноги {leg + 1}"
-    return f"{terrain[surface]} · {unit[walker]} · {condition} · цель {offset:+}"
+    return f"{surface_title} · {walker_title} · {condition} · цель {offset:+}"
 
 
 def varied_cases(seed, count):
