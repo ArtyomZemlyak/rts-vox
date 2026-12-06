@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 import hashlib
 import json
+from math import comb
 import os
 from pathlib import Path
 import shutil
@@ -89,7 +90,49 @@ def score_group(worker, packs, interval, scale, policy, cases, recordings):
     return rows
 
 
+def family_summary(pairs, score_by, sampled_holdout):
+    families = {}
+    chosen = Counter()
+    for row in pairs:
+        seed, family = row["case"][:2]
+        delta = row["candidate"]["points"] - row["rules"]["points"]
+        families.setdefault(family, {}).setdefault(seed, []).append(delta)
+        chosen.update(row["candidate"]["chosen_tactics"])
+
+    totals = {family: [delta for bank in banks.values() for delta in bank] for family, banks in families.items()}
+    deltas = {family: sum(values) / len(values) for family, values in totals.items()}
+    candidate = sum(row["candidate"]["points"] for row in pairs) / len(pairs)
+    rules = sum(row["rules"]["points"] for row in pairs) / len(pairs)
+    mean = candidate - rules
+    worst = min(deltas.values())
+    result = dict(metric=worst if score_by == "worst-family" else mean,
+                  score_by=score_by, mean_point_delta=mean, worst_family_delta=worst,
+                  candidate_match_points=candidate, rules_match_points=rules,
+                  weakest_families=sorted(family for family, delta in deltas.items() if delta == worst),
+                  family_point_deltas=deltas, candidate_decisions=sum(chosen.values()),
+                  candidate_rules_decisions=chosen[0], candidate_tactic_counts=dict(sorted(chosen.items())))
+    if sampled_holdout:
+        evidence = {}
+        for family, banks in families.items():
+            net = [sum(bank) for bank in banks.values()]
+            count = len(net)
+            positive = sum(delta > 0 for delta in net)
+            # One independent bank is one trial; a tie does not count as improvement.
+            probability = sum(comb(count, k) for k in range(positive, count + 1)) / (1 << count)
+            evidence[family] = dict(seed_banks=count, positive_banks=positive,
+                                    tied_banks=net.count(0), paired_fights=len(totals[family]),
+                                    one_sided_p=probability)
+        joint = max(item["one_sided_p"] for item in evidence.values())
+        result["family_evidence"] = evidence
+        result["all_families_one_sided_p"] = joint
+        result["all_families_improved_on_holdout"] = worst > 0 and joint <= 0.05
+    return result
+
+
 def score(config, subject, workspace):
+    fixed_subject = config.get("fixed_subject")
+    if fixed_subject and subject.resolve(strict=True) != workspace / fixed_subject:
+        raise ValueError("The final scorer must read the declared policy in the node workspace")
     worker = Path(config["worker"])
     packs = [Path(path) for path in config["packs"]]
     worker_hash = digest(worker)
@@ -105,9 +148,27 @@ def score(config, subject, workspace):
     seed_count = (config["training_fights"] + layouts_per_seed - 1) // layouts_per_seed
     if (policy.train_seed, policy.train_seed_count) != (config["training_seed"], seed_count):
         raise ValueError("Portable policy training split does not match the fixed task")
-    seed = verification_seed(config["training_seed"], seed_count, config["verify_seed"],
-                             config["cases"], layouts_per_seed)
-    cases = list(arena_cases(protocol["families"], seed, 0, config["cases"]))
+    score_by = config.get("score_by", "mean")
+    if score_by not in ("mean", "worst-family"):
+        raise ValueError("Invalid tactical scoring objective")
+    if score_by == "worst-family" and config["cases"] % layouts_per_seed:
+        raise ValueError("Worst-family scoring requires complete layout banks")
+    sampled = config.get("sampled_seeds")
+    if sampled is None:
+        seed = verification_seed(config["training_seed"], seed_count, config["verify_seed"],
+                                 config["cases"], layouts_per_seed)
+        cases = list(arena_cases(protocol["families"], seed, 0, config["cases"]))
+    else:
+        fit_start = config["training_seed"]
+        fit_end = fit_start + seed_count
+        if (score_by != "worst-family" or config.get("publish_replays") or not isinstance(sampled, list)
+                or not sampled or len(sampled) * layouts_per_seed != config["cases"]
+                or any(type(seed) is not int or not 0 <= seed < 2**63 or fit_start <= seed < fit_end
+                       for seed in sampled)
+                or len(set(sampled)) != len(sampled)):
+            raise ValueError("Invalid sampled holdout seed banks")
+        cases = [case for seed in sampled
+                 for case in arena_cases(protocol["families"], seed, 0, layouts_per_seed)]
     workers = min(config["workers"], len(cases))
     if not 1 <= workers <= 4:
         raise ValueError("The fixed scorer requires 1 to 4 workers")
@@ -117,12 +178,13 @@ def score(config, subject, workspace):
             staging = Path(directory).resolve()
             return score_cases(worker, packs, interval, settings, policy, cases, groups,
                                digest(subject), workspace=workspace, staging=staging,
-                               titles=config["tactic_titles"])
-    return score_cases(worker, packs, interval, settings, policy, cases, groups, digest(subject))
+                               titles=config["tactic_titles"], score_by=score_by)
+    return score_cases(worker, packs, interval, settings, policy, cases, groups, digest(subject),
+                       score_by=score_by, sampled_holdout=sampled is not None)
 
 
 def score_cases(worker, packs, interval, settings, policy, cases, groups, policy_hash, *,
-                workspace=None, staging=None, titles=()):
+                workspace=None, staging=None, titles=(), score_by="mean", sampled_holdout=False):
     recordings = {}
     if staging is not None:
         selected = [cases[0]]
@@ -143,18 +205,10 @@ def score_cases(worker, packs, interval, settings, policy, cases, groups, policy
         ))
     by_case = {(tuple(row["case"]), row["side"]): row for group in results for row in group}
     pairs = [by_case[(case, side)] for case in cases for side in ("Allied", "Enemy")]
-    candidate = sum(row["candidate"]["points"] for row in pairs) / len(pairs)
-    rules = sum(row["rules"]["points"] for row in pairs) / len(pairs)
-    chosen = Counter()
-    families = {}
-    for row in pairs:
-        chosen.update(row["candidate"]["chosen_tactics"])
-        families.setdefault(row["case"][1], []).append(row["candidate"]["points"] - row["rules"]["points"])
-    result = dict(metric=candidate - rules, candidate_match_points=candidate, rules_match_points=rules,
-                  paired_fights=len(pairs), policy_sha256=policy_hash,
-                  candidate_decisions=sum(chosen.values()), candidate_rules_decisions=chosen[0],
-                  candidate_tactic_counts=dict(sorted(chosen.items())),
-                  family_point_deltas={family: sum(values) / len(values) for family, values in families.items()})
+    result = dict(**family_summary(pairs, score_by, sampled_holdout),
+                  paired_fights=len(pairs), policy_sha256=policy_hash)
+    if sampled_holdout:
+        return result
     if not recordings:
         return dict(**result, pairs=pairs)
 
@@ -176,7 +230,7 @@ def score_cases(worker, packs, interval, settings, policy, cases, groups, policy
                 }))
     publication = publish_replay_artifacts(workspace, staging, entries, {
         "worker_sha256": settings["worker_sha256"], "model_sha256": policy_hash,
-        "packs_sha256": settings["packs_sha256"], "pairs": pairs,
+        "packs_sha256": settings["packs_sha256"], "pairs": pairs, "score_summary": result,
     })
     if publication is None:
         raise ValueError("The scored replay pairs could not be published")
@@ -193,7 +247,16 @@ def main():
     if args.subject.suffix.lower() != ".json":
         parser.error("The fixed scorer accepts only the portable JSON policy")
     config = json.loads(args.config.read_text(encoding="utf-8"))
-    print(json.dumps(score(config, args.subject, Path.cwd().resolve()), allow_nan=False), flush=True)
+    workspace = Path.cwd().resolve()
+    result = score(config, args.subject, workspace)
+    payload = json.dumps(result, allow_nan=False)
+    if "sampled_seeds" in config:
+        # Master retains the terminal metric only. Publish the aggregate without exposing case IDs.
+        with TemporaryDirectory(prefix="rts-holdout-", dir=workspace) as directory:
+            pending = Path(directory) / "summary.json"
+            pending.write_text(payload + "\n", encoding="utf-8")
+            pending.replace(workspace / "looplab-holdout-summary.json")
+    print(payload, flush=True)
 
 
 if __name__ == "__main__":
