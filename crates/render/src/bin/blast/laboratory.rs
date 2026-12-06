@@ -3258,8 +3258,11 @@ pub fn refresh_attempt_ticks(
     mut ticks: Query<(&ui::AttemptTick, &mut BackgroundColor, &mut Node), Without<ui::OptionalWatchAction>>,
     mut chips: Query<(&ui::OptionalWatchAction, &mut Node), Without<ui::AttemptTick>>,
 ) {
+    let comparing_battle = lab.training_sample.as_ref().is_some_and(|sample| {
+        sample.verification && sample.reinforcement && !sample.walking
+    });
     for (tick, mut color, mut node) in &mut ticks {
-        let item = lab.training_watch.ticks.get(tick.0);
+        let item = (!comparing_battle).then(|| lab.training_watch.ticks.get(tick.0)).flatten();
         let display = if item.is_some() {
             Display::Flex
         } else {
@@ -3505,7 +3508,8 @@ pub fn refresh(
             46..=49 => ui::watch_text(&lab, *kind),
             50..=51 => teams.as_ref().map_or_else(String::new, |teams| {
                 let side = usize::from(*kind - 50);
-                ui::watch_team_text(&teams[side], side, candidate_side)
+                let rules_control = lab.training_sample.as_ref().is_some_and(|sample| sample.rules_control);
+                ui::watch_team_text(&teams[side], side, candidate_side, rules_control)
             }),
             52 => training::battle_review::caption(&lab, &scene.sim),
             13 if locomotion::tracing_needed(&lab) && scene.sim.tick > 0 => {

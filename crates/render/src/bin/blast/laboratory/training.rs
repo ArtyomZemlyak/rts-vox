@@ -190,6 +190,7 @@ pub(super) struct BattleSample {
     pub walking: bool,
     pub reinforcement: bool,
     pub candidate_side: Option<usize>,
+    pub rules_control: bool,
     pub label: String,
     pub context: String,
     pub league: bool,
@@ -623,6 +624,7 @@ impl Training {
         let metadata = self.selected.attempts.get(&artifact.0);
         let score = metadata.filter(|m| m.split.as_deref() != Some("MOBILITY_CHECK")).and_then(|m| m.score);
         let walking_attempt = matches!(kind, "walking-attempt" | "walking-check");
+        let self_play_check = artifact.2 == "seeded_verify" && self.unseen_reference().0 == "rules";
         (is_attempt_kind(kind) || matches!(kind, "battle-preview" | "battle-league"))
         .then(|| BattleSample {
             run: self.selected.path.clone(),
@@ -632,8 +634,9 @@ impl Training {
             sha256: metadata.map(|m| m.sha256.clone()),
             live: None,
             walking: walking_attempt || self.trainer_for(&self.selected) == Some("walking"),
-            reinforcement: matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
+            reinforcement: self_play_check || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
+            rules_control: self_play_check && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
             label: view::attempt_label(&artifact.1, score, walking_attempt),
             context: view::attempt_context(&artifact.2, artifact.3,
                 metadata.and_then(|m| m.split.as_deref()), score, walking_attempt,
@@ -660,6 +663,7 @@ impl Training {
                 let (side, _) = progress.label.split_once(" · ")?;
                 battle_side(side)
             }),
+            rules_control: false,
             label: progress.label.clone(),
             context: view::attempt_context(&progress.stage, progress.step, progress.split.as_deref(), None, false, progress.variant),
             league: false,
@@ -714,6 +718,7 @@ impl Training {
             walking: false,
             reinforcement: false,
             candidate_side: artifact.side.as_deref().and_then(battle_side),
+            rules_control: false,
             label: artifact.label.clone(),
             context: artifact.score_label.as_ref().map_or_else(String::new, |score| format!("Итоговый балл {score}")),
             league: false,
@@ -5044,6 +5049,7 @@ mod tests {
             walking: false,
             reinforcement: false,
             candidate_side: None,
+            rules_control: false,
             label: String::new(),
             context: String::new(),
             league: false,
@@ -5729,6 +5735,7 @@ mod tests {
                     walking: false,
                     reinforcement: false,
                     candidate_side: None,
+                    rules_control: false,
                     index: 0,
                     label: "До обучения".into(),
                     context: String::new(),
@@ -6426,8 +6433,9 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         lab.replay.position = Some(sim.tick);
         let teams = watch_battle_teams(&lab, &sim).unwrap();
         let role = sealed.candidate_side;
-        assert_eq!(ui::watch_team_text(&teams[0], 0, role), "Синие · соперник · 1/2 в строю · 0 с орудием");
-        assert_eq!(ui::watch_team_text(&teams[1], 1, role), "Красные · модель · 1/2 в строю · 1 с орудием");
+        assert_eq!(ui::watch_team_text(&teams[0], 0, role, false), "Синие · соперник · 1/2 в строю · 0 с орудием");
+        assert_eq!(ui::watch_team_text(&teams[1], 1, role, false), "Красные · модель · 1/2 в строю · 1 с орудием");
+        assert_eq!(ui::watch_team_text(&teams[1], 1, role, true), "Красные · правила · 1/2 в строю · 1 с орудием");
         lab.training_watch.has_battle = true;
         lab.training_watch.command = Some(WatchAction::Decisions);
         training.advance_battle_watch(&mut lab);

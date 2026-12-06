@@ -1906,9 +1906,10 @@ pub fn sync(
     }
 }
 
-pub(super) fn watch_team_text(team: &training::BattleTeam, side: usize, candidate: Option<usize>) -> String {
+pub(super) fn watch_team_text(team: &training::BattleTeam, side: usize, candidate: Option<usize>, rules_control: bool) -> String {
     let name = ["Синие", "Красные"][side];
     let role = match candidate {
+        Some(candidate) if candidate == side && rules_control => " · правила",
         Some(candidate) if candidate == side => " · модель",
         Some(_) => " · соперник",
         None => "",
