@@ -28,6 +28,8 @@ use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const OPENING_CHECK_PROFILE: &str = "opening-check";
+
 pub(super) const CAPTURE_LOOPLAB_LIVE: &str = "ml-training-looplab-live";
 pub(super) const CAPTURE_LOOPLAB_STOP: &str = "ml-training-looplab-stop";
 pub(super) const CAPTURE_LOOPLAB_FOLLOW: &str = "ml-training-looplab-follow";
@@ -567,7 +569,9 @@ fn repo() -> Option<PathBuf> {
 
 impl Training {
     fn unseen_reference(&self) -> (&'static str, &'static str) {
-        if self.manifest_for(&self.selected).is_some_and(|manifest| manifest.profile == "self-play") {
+        if self.manifest_for(&self.selected).is_some_and(|manifest| {
+            matches!(manifest.profile.as_str(), "self-play" | OPENING_CHECK_PROFILE)
+        }) {
             ("rules", "Обычные правила")
         } else {
             ("stock", "Текущая модель")
@@ -626,7 +630,7 @@ impl Training {
         let metadata = self.selected.attempts.get(&artifact.0);
         let score = metadata.filter(|m| m.split.as_deref() != Some("MOBILITY_CHECK")).and_then(|m| m.score);
         let walking_attempt = matches!(kind, "walking-attempt" | "walking-check");
-        let self_play_check = artifact.2 == "seeded_verify" && self.unseen_reference().0 == "rules";
+        let opening_check = artifact.2 == "seeded_verify" && self.unseen_reference().0 == "rules";
         (is_attempt_kind(kind) || matches!(kind, "battle-preview" | "battle-league"))
         .then(|| BattleSample {
             run: self.selected.path.clone(),
@@ -636,9 +640,9 @@ impl Training {
             sha256: metadata.map(|m| m.sha256.clone()),
             live: None,
             walking: walking_attempt || self.trainer_for(&self.selected) == Some("walking"),
-            reinforcement: self_play_check || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
+            reinforcement: opening_check || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
-            rules_control: self_play_check && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
+            rules_control: opening_check && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
             opening_choice: metadata.and_then(|m| m.opening_choice.clone()),
             label: view::attempt_label(&artifact.1, score, walking_attempt),
             context: view::attempt_context(&artifact.2, artifact.3,
@@ -2578,6 +2582,9 @@ impl Training {
     fn browse(&mut self, path: PathBuf) {
         if self.selected.path != path {
             self.reset_view(path);
+            if self.manifest_for(&self.selected).is_some_and(|manifest| manifest.profile == OPENING_CHECK_PROFILE) {
+                self.select_tab(Tab::Unseen);
+            }
         }
         self.settings = false;
         self.notice.clear();
@@ -6388,6 +6395,30 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let other_side = training.unseen_replay("candidate", "a", "Enemy").unwrap();
         training.action(Action::BattleSample(other_side)).unwrap();
         assert_eq!(training.comparison_tick(&lab), None);
+    }
+
+    #[test]
+    fn opening_check_archives_compare_against_the_rules() {
+        let mut training = Training::new(TextFont::default());
+        training.history.push(Entry {
+            path: "verified-opening".into(),
+            manifest: serde_json::from_str(r#"{
+                "schema":1,"trainer":"battle","profile":"opening-check","started_at":"2026-12-06",
+                "seed":73301,"threads":2,"python":"3.11"
+            }"#).unwrap(),
+        });
+        training.action(Action::Browse(0)).unwrap();
+        assert!(training.tab == Tab::Unseen && training.details_open);
+        training.selected.add(serde_json::from_str(r#"{
+            "type":"attempt","tape":"rules.rtsr","label":"Обычные правила","stage":"seeded_verify",
+            "generation":0,"kind":"battle-attempt","candidate":"rules","arena":"a","side":"Allied",
+            "sha256":"rules"
+        }"#).unwrap());
+        assert_eq!(training.unseen_reference().0, "rules");
+        let index = training.unseen_replay("rules", "a", "Allied").unwrap();
+        let replay = training.battle_sample(index, false).unwrap();
+        assert!(replay.verification && replay.rules_control);
+        assert!(!replay.live());
     }
 
     #[test]

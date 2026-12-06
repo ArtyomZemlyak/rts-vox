@@ -1,7 +1,7 @@
 use super::comparison::{self, Metric as CompareMetric, Observation};
 use super::data::{Activity, CourseSeries, Entry, Generation, Group, Match, Run, Stage};
 use super::spatial::{self, Control as Motion};
-use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training};
+use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training, OPENING_CHECK_PROFILE};
 use crate::panel;
 use crate::panel::theme;
 use bevy::prelude::*;
@@ -595,6 +595,15 @@ fn stop_controls(p: &mut ChildSpawnerCommands, t: &Training) {
     }
 }
 
+fn run_profile_label(profile: &str) -> &'static str {
+    match profile {
+        "full" => "Полный",
+        "self-play" => "Самоигра",
+        OPENING_CHECK_PROFILE => "Проверка модели",
+        _ => "Быстрый",
+    }
+}
+
 fn history(p: &mut ChildSpawnerCommands, t: &Training) {
     p.spawn((
         box_node(8., 12.),
@@ -640,11 +649,7 @@ fn history(p: &mut ChildSpawnerCommands, t: &Training) {
         {
             let stamp = run_stamp(entry);
             let date = stamp.get(5..16).unwrap_or(&stamp);
-            let mode = match entry.manifest.profile.as_str() {
-                "full" => "Полный",
-                "self-play" => "Самоигра",
-                _ => "Быстрый",
-            };
+            let mode = run_profile_label(&entry.manifest.profile);
             let pin = if t.pinned.as_ref().is_some_and(|run| run.path == entry.path) {
                 " · B"
             } else {
@@ -3028,11 +3033,7 @@ fn compare_picker(
         * page_size;
     for &(i, item) in items.iter().skip(offset).take(page_size) {
         p.spawn(row()).with_children(|p| {
-            let profile = match item.manifest.profile.as_str() {
-                "full" => "Полный",
-                "self-play" => "Самоигра",
-                _ => "Быстрый",
-            };
+            let profile = run_profile_label(&item.manifest.profile);
             button(
                 p,
                 t,
