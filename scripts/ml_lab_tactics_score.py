@@ -3,6 +3,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
 import hashlib
 import json
 import os
@@ -39,12 +40,14 @@ def match(simulator, case, scale, policy, side, tape=None):
     initial = simulator.call(request)
     observation = initial["observations"]
     command = "START"
+    chosen = Counter()
     while True:
         action = 0 if policy is None else policy.actions(
             [[value / scale for value in observation[side]]]
         )[0]
         choices = [0, 0]
         choices[side] = action
+        chosen[action] += 1
         suffix = f" {tape}" if tape is not None and command == "START" else ""
         simulator.call(f"{command} {choices[0]} {choices[1]}{suffix}")
         result = simulator.call(f"ADVANCE {initial['horizon']}")
@@ -57,7 +60,7 @@ def match(simulator, case, scale, policy, side, tape=None):
             sign = 1 if side == 0 else -1
             return dict(arena=initial["arena"], points=(sign * result["win"] + 1) / 2,
                         outcome=sign * result["win"], score=sign * result["score"], end_hash=result["end_hash"],
-                        initial_units=initial["units"])
+                        initial_units=initial["units"], chosen_tactics=dict(chosen))
         if not result.get("ready"):
             raise RuntimeError("The fixed battle worker stopped outside a decision boundary")
         command = "DECIDE"
@@ -142,8 +145,16 @@ def score_cases(worker, packs, interval, settings, policy, cases, groups, policy
     pairs = [by_case[(case, side)] for case in cases for side in ("Allied", "Enemy")]
     candidate = sum(row["candidate"]["points"] for row in pairs) / len(pairs)
     rules = sum(row["rules"]["points"] for row in pairs) / len(pairs)
+    chosen = Counter()
+    families = {}
+    for row in pairs:
+        chosen.update(row["candidate"]["chosen_tactics"])
+        families.setdefault(row["case"][1], []).append(row["candidate"]["points"] - row["rules"]["points"])
     result = dict(metric=candidate - rules, candidate_match_points=candidate, rules_match_points=rules,
-                  paired_fights=len(pairs), policy_sha256=policy_hash)
+                  paired_fights=len(pairs), policy_sha256=policy_hash,
+                  candidate_decisions=sum(chosen.values()), candidate_rules_decisions=chosen[0],
+                  candidate_tactic_counts=dict(sorted(chosen.items())),
+                  family_point_deltas={family: sum(values) / len(values) for family, values in families.items()})
     if not recordings:
         return dict(**result, pairs=pairs)
 

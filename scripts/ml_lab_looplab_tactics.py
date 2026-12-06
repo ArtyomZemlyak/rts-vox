@@ -51,8 +51,12 @@ def build_task(args):
         "--worker", worker_name, "--run-dir", "ml-run", "--train-only", "--seed", str(args.seed),
         "--rounds", str(args.rounds), "--battles-per-round", str(args.battles_per_round),
         "--decision-ticks", str(args.decision_ticks), "--workers", str(args.workers), "--device", args.device,
-        *pack_names,
     ]
+    reports = [POLICY, "ml-run/run.json"]
+    if args.paired_warmup_cases:
+        train.extend(("--paired-warmup-cases", str(args.paired_warmup_cases)))
+        reports.extend(("ml-run/paired-warmup.json", "ml-run/policy-warmup.pt"))
+    train.extend(pack_names)
     return {
         "id": "rts_vox_tactical_policy",
         "goal": ("Улучшить выбор тактики по ходу боёв RTS Vox. "
@@ -72,7 +76,7 @@ def build_task(args):
         )],
         "cmd": {
             "stages": [{"name": "fit", "role": "training", "command": train, "timeout": 7200,
-                        "expect": {"files": [POLICY, "ml-run/run.json"]}}],
+                        "expect": {"files": reports}}],
             "metric": {**metric, "subject_glob": [POLICY]},
             "host_scorer": scorer(args.validation_seed, args.validation_cases, "validation"),
             "holdout_scorer": scorer(args.holdout_seed, args.holdout_cases, "holdout"),
@@ -95,6 +99,8 @@ def main():
     parser.add_argument("--holdout-cases", type=int, default=24)
     parser.add_argument("--rounds", type=int, default=8)
     parser.add_argument("--battles-per-round", type=int, default=12)
+    parser.add_argument("--paired-warmup-cases", type=int, default=0,
+                        help="Measure alternate tactics on this many of the training layouts before PPO")
     parser.add_argument("--decision-ticks", type=int, default=80)
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
@@ -104,6 +110,8 @@ def main():
         parser.error("Counts and the decision interval must be positive")
     if args.decision_ticks >= 2**32:
         parser.error("The decision interval must fit in the worker's uint32 field")
+    if not 0 <= args.paired_warmup_cases <= args.rounds * args.battles_per_round:
+        parser.error("Paired warm-up must fit within the training layouts")
     if len(args.packs) >= 32:
         parser.error("The worker accepts at most 31 ML packs")
     if args.holdout_seed is None:

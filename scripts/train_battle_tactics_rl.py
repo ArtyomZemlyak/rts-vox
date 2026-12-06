@@ -3,6 +3,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import csv
 from dataclasses import dataclass
 from itertools import product
@@ -22,6 +23,7 @@ from battle_tactics_policy import (
 from train_battle_meta_rl import sha256
 
 VERIFY = "seeded_verify"
+PROBE_WINDOWS = (0, 2)
 
 
 class ActorCritic(nn.Module):
@@ -154,6 +156,108 @@ def fit(policy, optimizer, traces):
     return (loss_sum / batches).item(), len(samples)
 
 
+def probe_rollout(env, case, stop, pulse=None):
+    observed, infos = env.reset(seed=case[0], options={"case": case})
+    states = {}
+    window = 0
+    while True:
+        if stop.exists():
+            raise KeyboardInterrupt
+        if window in PROBE_WINDOWS:
+            states[window] = (infos["blue"]["tick"], np.stack([observed[side] for side in SIDES]))
+        choices = dict.fromkeys(SIDES, 0)
+        if pulse is not None and window == pulse[0]:
+            choices[pulse[1]] = pulse[2]
+        observed, _, done, truncated, infos = env.step(choices)
+        if any(truncated.values()):
+            raise RuntimeError("The simulator truncated a tactical probe")
+        if done["blue"]:
+            return states, infos
+        window += 1
+
+
+def paired_examples(env, case, stop):
+    # One fully played Rules control provides both perspectives at both windows.
+    states, control = probe_rollout(env, case, stop)
+    samples, comparisons = [], []
+    for window, (tick, observations) in states.items():
+        for index, side in enumerate(SIDES):
+            before = control[side]
+            ranked = [0.0]
+            for action in range(1, env.action_space(side).n):
+                branch, results = probe_rollout(env, case, stop, (window, side, action))
+                same_tick, same_obs = branch[window]
+                if same_tick != tick or not np.array_equal(same_obs, observations):
+                    raise RuntimeError("The alternate action did not start at the control observation")
+                after = results[side]
+                score_delta = after["score"] - before["score"]
+                # The match result takes precedence over the secondary battle score.
+                secondary = np.clip(score_delta / 200, -1.0, 1.0) if abs(score_delta) >= 25 else 0
+                ranked.append(2 * (after["outcome"] - before["outcome"]) + 0.25 * secondary)
+                comparisons.append(dict(case=case, side=side, window=window, tick=tick, action=action,
+                                        control_outcome=before["outcome"], alternate_outcome=after["outcome"],
+                                        control_score=before["score"], alternate_score=after["score"],
+                                        control_hash=before["end_hash"], alternate_hash=after["end_hash"]))
+            regrets = np.asarray(ranked, dtype=np.float32)
+            if np.ptp(regrets) > 0:
+                samples.append((observations[index], regrets.max() - regrets))
+    return samples, comparisons
+
+
+def expected_regret(policy, states, costs):
+    logits, _ = policy(states)
+    return (logits.softmax(dim=1) * costs).sum(dim=1).mean()
+
+
+def warmstart_tactics(executor, envs, policy, cases, directory):
+    label = "Пробные бои · сравниваем тактики из одной и той же ситуации"
+    lab.stage("prepare", label, len(cases), directory=directory)
+    samples, comparisons = [], []
+    stop = directory / "stop.request"
+
+    def probe(job):
+        return paired_examples(*job, stop)
+
+    finished = 0
+    for cohort in chunks(cases, len(envs)):
+        for batch, rows in executor.map(probe, zip(envs[:len(cohort)], cohort, strict=True)):
+            samples.extend(batch)
+            comparisons.extend(rows)
+            finished += 1
+            lab.metrics("prepare", finished, directory=directory)
+
+    initial_regret = final_regret = None
+    if samples:
+        device = next(policy.parameters()).device
+        observations, regrets = zip(*samples, strict=True)
+        states = torch.as_tensor(np.asarray(observations), device=device)
+        costs = torch.as_tensor(np.asarray(regrets), device=device)
+        with torch.no_grad():
+            initial_regret = expected_regret(policy, states, costs).item()
+        optimizer = torch.optim.Adam(policy.parameters(), lr=3e-4)
+        for _ in range(12):
+            if stop.exists():
+                raise KeyboardInterrupt
+            for batch in torch.randperm(len(samples), device=device).split(64):
+                loss = expected_regret(policy, states[batch], costs[batch])
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                nn.utils.clip_grad_norm_(policy.parameters(), 0.5, error_if_nonfinite=True)
+                optimizer.step()
+        with torch.no_grad():
+            final_regret = expected_regret(policy, states, costs).item()
+        lab.metrics("prepare", finished, directory=directory, loss=final_regret)
+
+    summary = dict(arenas=finished, informative_decisions=len(samples), comparisons=len(comparisons),
+                   improved=sum(row["alternate_outcome"] > row["control_outcome"] for row in comparisons),
+                   worsened=sum(row["alternate_outcome"] < row["control_outcome"] for row in comparisons),
+                   expected_regret_before=initial_regret, expected_regret_after=final_regret)
+    path = directory / "paired-warmup.json"
+    path.write_text(json.dumps(dict(**summary, rows=comparisons), allow_nan=False) + "\n", encoding="utf-8")
+    artifact(path, "Пробные бои · сравнение тактик", "prepare", finished, directory)
+    print(json.dumps({"paired_warmup": summary}), flush=True)
+
+
 def policy_settings(env, worker, packs):
     return {
         "version": POLICY_VERSION, "features": env.observation_space("blue").shape[0],
@@ -254,6 +358,8 @@ def run(args):
         manifest["parameters"].update(algorithm="PPO", device=args.device, rounds=args.rounds,
                                       battles_per_round=args.battles_per_round, workers=args.workers,
                                       verify_seed=verify_seed, verify_cases=args.verify_cases)
+        if args.paired_warmup_cases:
+            manifest["parameters"]["paired_warmup_cases"] = args.paired_warmup_cases
         staging = manifest_path.with_suffix(".tmp")
         staging.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         staging.replace(manifest_path)
@@ -264,6 +370,16 @@ def run(args):
             envs.append(BattleTacticsEnv(args.worker, frozen_packs, **common))
         with ThreadPoolExecutor(max_workers=args.workers) as executor:
             if args.evaluate is None:
+                if args.paired_warmup_cases:
+                    cases = list(arena_cases(reporter.families, args.seed, 0, args.paired_warmup_cases))
+                    if len(envs) > 1:
+                        warmstart_tactics(executor, envs[1:], policy, cases, directory)
+                    else:
+                        with closing(BattleTacticsEnv(args.worker, frozen_packs, **common)) as probe_env:
+                            warmstart_tactics(executor, [probe_env], policy, cases, directory)
+                    warmup_checkpoint = directory / "policy-warmup.pt"
+                    save_checkpoint(warmup_checkpoint, policy, settings, 0, trained_seed, train_seed_count)
+                    artifact(warmup_checkpoint, "Политика после пробных боёв", "prepare", len(cases), directory)
                 lab.stage(STAGE, "Политика учится менять тактику по ходу боя", args.rounds, directory=directory)
                 frozen = ActorCritic(settings["features"], settings["actions"]).to(args.device)
                 frozen.load_state_dict(policy.state_dict())
@@ -339,6 +455,8 @@ def main():
     parser.add_argument("--verify-cases", type=int, default=12)
     parser.add_argument("--rounds", type=int, default=8)
     parser.add_argument("--battles-per-round", type=int, default=12)
+    parser.add_argument("--paired-warmup-cases", type=int, default=0,
+                        help="Warm up the actor on this many matched layouts from the training split")
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--decision-ticks", type=int, default=80)
     parser.add_argument("--watch-every", type=int, default=6)
@@ -353,6 +471,10 @@ def main():
         parser.error("Verification cases, rounds and battles per round must be positive")
     if args.train_only and args.evaluate is not None:
         parser.error("--train-only and --evaluate are mutually exclusive")
+    if not 0 <= args.paired_warmup_cases <= args.rounds * args.battles_per_round:
+        parser.error("Paired warm-up must fit within the training layouts")
+    if args.paired_warmup_cases and args.evaluate is not None:
+        parser.error("--paired-warmup-cases is only for training a new policy")
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("CUDA is unavailable in this PyTorch installation")
     try:
