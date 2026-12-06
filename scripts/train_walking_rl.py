@@ -12,65 +12,16 @@ import math
 import os
 from pathlib import Path
 import platform
-import queue
 import random
-import subprocess
-import threading
 
 import ml_lab_events as lab
+from rl_worker import SimulatorWorker
 from walking_paired_recovery import PairedRecovery, ROLLOUT_TICKS, training_cases, verification_cases
 
 
-class Worker:
+class Worker(SimulatorWorker):
     def __init__(self, path, threads):
-        self.proc = subprocess.Popen(
-            [path, "--serve-rl", "--threads", str(threads)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            text=True, encoding="utf-8", bufsize=1,
-        )
-        self.replies = queue.Queue()
-        self.reader = threading.Thread(target=self.read_replies, daemon=True)
-        self.reader.start()
-
-    def read_replies(self):
-        try:
-            for line in self.proc.stdout:
-                self.replies.put(line)
-        finally:
-            self.replies.put(None)
-
-    def call(self, request):
-        self.proc.stdin.write(request + "\n")
-        self.proc.stdin.flush()
-        try:
-            reply = self.replies.get(timeout=45)
-        except queue.Empty as error:
-            raise RuntimeError(f"Walking worker stalled during {request.split()[0]}") from error
-        if reply is None:
-            raise RuntimeError("Walking worker exited before replying")
-        result = json.loads(reply)
-        if "error" in result:
-            raise RuntimeError(result["error"])
-        return result
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        try:
-            self.proc.stdin.write("QUIT\n")
-            self.proc.stdin.flush()
-        except OSError:
-            pass
-        finally:
-            self.proc.stdin.close()
-            try:
-                self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-            self.reader.join(timeout=3)
-            self.proc.stdout.close()
+        super().__init__([path, "--serve-rl", "--threads", str(threads)], "Walking worker")
 
 
 class Learner:

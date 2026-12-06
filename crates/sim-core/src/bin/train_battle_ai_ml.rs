@@ -5,6 +5,7 @@
 //! - `--serve` : Stdin/stdout league self-play batch server for `scripts/train_battle_ai_ml.py`
 //!   (supports playing against `Rules` AND a Hall-of-Fame pool of past ML checkpoints!).
 //! - `--serve-weights` : Read and write weight packs without constructing arenas.
+//! - `--serve-battle-opening <pack.ron>...` : Two-sided opening choices on native skirmish arenas.
 //! - `--benchmark <ml_ron> <report_csv>` : Symmetric `ML vs Rules` evaluation (both Allied and
 //!   Enemy sides) across all 4 training arenas + 2 strict unseen holdout arenas.
 //! - `--benchmark-extra <ml_ron> <report_csv> <seed> <variants>` : Fresh paired procedural maps.
@@ -103,6 +104,8 @@ mod formation;
 mod opening_checkpoints;
 #[path = "train_battle_ai_ml/actor_telemetry.rs"]
 mod actor_telemetry;
+#[path = "train_battle_ai_ml/opening_env.rs"]
+mod opening_env;
 
 const FLOOR: i32 = 16;
 const TARGET_PAIR_HEADER: &str =
@@ -174,7 +177,7 @@ enum Split {
     Holdout,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Deployment {
     Close,
     Approach,
@@ -328,6 +331,17 @@ fn procedural_arenas_with_rosters(
     family_filter: Option<&str>,
     mixed_armies: bool,
 ) -> Vec<SkirmishArena> {
+    procedural_arena_variants(seed, 0..variants, split, deployment, family_filter, mixed_armies)
+}
+
+fn procedural_arena_variants(
+    seed: u64,
+    variants: std::ops::Range<usize>,
+    split: Split,
+    deployment: Deployment,
+    family_filter: Option<&str>,
+    mixed_armies: bool,
+) -> Vec<SkirmishArena> {
     if family_filter == Some("tanks10") {
         return tank_company_arenas(seed, variants, split, deployment);
     }
@@ -344,12 +358,12 @@ fn procedural_arenas_with_rosters(
         ("open", [Tank, Artillery, Tank]),
     ];
     let family_count = if family_filter.is_some() { 1 } else { families.len() };
-    let mut arenas = Vec::with_capacity(family_count * variants);
+    let mut arenas = Vec::with_capacity(family_count * variants.len());
     for (family_index, (family, composition)) in families.into_iter().enumerate() {
         if family_filter.is_some_and(|filter| family != filter) {
             continue;
         }
-        for variant in 0..variants {
+        for variant in variants.clone() {
             let mut rng = Rng::new(seed, (family_index * 8 + variant) as u64);
             let mut units = Vec::with_capacity(6);
             let center = size[2] as i32 / 2 + rng.range(-64, 64);
@@ -414,7 +428,7 @@ fn procedural_arenas_with_rosters(
 
 fn tank_company_arenas(
     seed: u64,
-    variants: usize,
+    variants: std::ops::Range<usize>,
     split: Split,
     deployment: Deployment,
 ) -> Vec<SkirmishArena> {
@@ -422,7 +436,7 @@ fn tank_company_arenas(
         Deployment::Close => ([1280, 144, 1280], 540, "generated"),
         Deployment::Approach => ([1920, 144, 1280], 800, "approach"),
     };
-    (0..variants)
+    variants
         .map(|variant| {
             let mut rng = Rng::new(seed, variant as u64);
             let center = size[2] as i32 / 2;
@@ -4427,6 +4441,13 @@ fn main() {
 
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map(String::as_str);
+    if mode == Some("--serve-battle-opening") {
+        opening_env::serve(&args[2..]).unwrap_or_else(|error| {
+            eprintln!("Battle opening worker: {error}");
+            std::process::exit(1);
+        });
+        return;
+    }
     if mode == Some("--inspect-match") {
         inspect_match(&args);
         return;

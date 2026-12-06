@@ -4,8 +4,30 @@ import hashlib
 import math
 import json
 import os
+import threading
 import time
 from pathlib import Path
+
+
+class WorkerHeartbeat:
+    def __init__(self, directory, process):
+        self.path = directory / "runner.heartbeat"
+        self.path.touch()
+        self.process = process
+        self.stop = threading.Event()
+        self.monitor = threading.Thread(target=self.keep_alive, name="ml-heartbeat", daemon=True)
+        self.monitor.start()
+
+    def keep_alive(self):
+        while not self.stop.wait(3) and self.process.poll() is None:
+            try:
+                self.path.touch()
+            except OSError:
+                return
+
+    def close(self):
+        self.stop.set()
+        self.monitor.join()
 
 
 def run_directory():

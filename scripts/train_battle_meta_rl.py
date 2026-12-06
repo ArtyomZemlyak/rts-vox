@@ -45,6 +45,16 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def tactic_titles(pack_metadata):
+    stock = Path(__file__).resolve().parents[1] / "data/battle-ai-ml.ron"
+    stock_sha = sha256(stock) if stock.is_file() else None
+    titles = ["Штатная модель" if pack["sha256"] == stock_sha else
+              "".join(c for c in Path(pack["path"]).stem if c.isprintable())[:40]
+              for pack in pack_metadata]
+    return ["Обычные правила", *(f"Пакет {index} · {title}" if title and titles.count(title) > 1
+            else title or f"Пакет {index}" for index, title in enumerate(titles, 1))]
+
+
 def read_rollout(match_path, trace_path, actions, expected_matches):
     with match_path.open(encoding="utf-8", newline="") as file:
         rows = list(csv.DictReader(file))
@@ -344,13 +354,7 @@ def main():
             os.environ["RTS_ML_RUN"] = str(args.watch_dir)
         (args.watch_dir / "battle-attempts").mkdir()
         pack_metadata = [{"path": str(pack.resolve()), "sha256": sha256(pack)} for pack in args.packs]
-        stock = Path(__file__).resolve().parents[1] / "data/battle-ai-ml.ron"
-        stock_sha = sha256(stock) if stock.is_file() else None
-        titles = ["Штатная модель" if pack["sha256"] == stock_sha else
-                  "".join(c for c in Path(pack["path"]).stem if c.isprintable())[:40]
-                  for pack in pack_metadata]
-        args.tactic_titles = ["Обычные правила", *(f"Пакет {index} · {title}" if title and titles.count(title) > 1
-                               else title or f"Пакет {index}" for index, title in enumerate(titles, 1))]
+        args.tactic_titles = tactic_titles(pack_metadata)
         if args.verify_seed and not args.managed:
             pack_dir = args.watch_dir / "packs"
             pack_dir.mkdir()

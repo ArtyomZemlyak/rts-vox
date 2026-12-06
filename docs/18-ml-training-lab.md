@@ -220,6 +220,47 @@ python scripts/train_battle_meta_rl.py --rust-bin target/sim-test/train_battle_a
 
 ## Подключение следующего тренера или RL
 
+### Боевая самоигра через PettingZoo
+
+Соберите `cargo build -p sim-core --bin train_battle_ai_ml --release` и установите
+`pettingzoo` в отдельную Python-среду тренера. Из корня репозитория запустите
+пример с двумя агентами.
+
+```python
+import sys
+sys.path.insert(0, "scripts")
+
+from battle_opening_env import BattleOpeningEnv
+
+env = BattleOpeningEnv(
+    "target/release/train_battle_ai_ml.exe",
+    ["data/battle-ai-ml.ron"],
+    cases=[(73161, "tanks10", "close", 0), (73162, "ridge", "approach", 1)],
+    run_dir="out/ml-lab/battle-pettingzoo-01",
+)
+try:
+    observations, info = env.reset(seed=73161)
+    observations, rewards, terminated, truncated, info = env.step({"blue": 0, "red": 1})
+    print(rewards, info["blue"]["arena"])
+finally:
+    env.close()
+```
+
+Агенты `blue` и `red` получают один и тот же старт боя с точки зрения своей
+стороны и выбирают тактики одновременно. Действие 0 использует обычные
+правила. Остальные действия соответствуют переданным файлам моделей.
+За вызов `step` проходит весь бой с выбранными в начале тактиками. Награда
+равна +1 за победу, 0 за ничью и −1 за поражение. В итоговом `info` есть
+баллы, число живых и вооружённых машин, доли урона и причина окончания боя.
+
+Набор `cases` задаёт зерно арены, местность, тип расстановки и её индекс от 0
+до 7. Без этого аргумента среда выбирает арены из шести семейств и двух
+типов расстановки. Чтобы открыть прогон в F9, задайте новый `run_dir`.
+Первый бой и каждый шестой видны в 3D по мере расчёта, а полные записи
+появляются в «Записях 3D». Копии пакетов сохраняются в папке прогона.
+График отражает результат синих. Обе стороны получают свои результаты
+через [Parallel API PettingZoo](https://pettingzoo.farama.org/api/parallel/).
+
 ### Ходьба через Gymnasium
 
 После сборки `cargo build -p sim-core --bin train_walking_ml --release` установите

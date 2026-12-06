@@ -7,7 +7,6 @@ import operator
 import platform
 import re
 import secrets
-import threading
 from pathlib import Path
 
 import gymnasium as gym
@@ -155,21 +154,7 @@ class WalkingEnv(gym.Env):
         staging.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         staging.replace(path)
         lab.stage(STAGE, "Обучение внешним агентом", directory=self.run_dir)
-        heartbeat = self.run_dir / "runner.heartbeat"
-        heartbeat.touch()
-        stop = threading.Event()
-        process = self._worker.proc
-
-        def keep_alive():
-            while not stop.wait(3) and process.poll() is None:
-                try:
-                    heartbeat.touch()
-                except OSError:
-                    return
-
-        monitor = threading.Thread(target=keep_alive, name="walking-heartbeat", daemon=True)
-        monitor.start()
-        self._heartbeat = stop, monitor
+        self._heartbeat = lab.WorkerHeartbeat(self.run_dir, self._worker.proc)
 
     def _publish_live(self, reply):
         if self._record is None:
@@ -214,9 +199,7 @@ class WalkingEnv(gym.Env):
                 lab.terminal("complete", "Внешний тренер закрыл среду", directory=self.run_dir)
         finally:
             if self._heartbeat is not None:
-                stop, monitor = self._heartbeat
-                stop.set()
-                monitor.join()
+                self._heartbeat.close()
                 self._heartbeat = None
             worker, self._worker = self._worker, None
             self._active = False
