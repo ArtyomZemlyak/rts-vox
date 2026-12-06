@@ -4070,6 +4070,14 @@ impl Training {
         } else {
             None
         };
+        let next_live = if done && sample.follow && same_run && !sample.live()
+            && matches!(lab.training_watch.cadence, Some(WatchCadence::All | WatchCadence::Every(_)))
+        {
+            self.current_live_sample()
+                .filter(|next| next.live > attempt_ordinal(&sample.path))
+        } else {
+            None
+        };
 
         if let Some(load) = &self.replay_load {
             if load.origin == ReplayLoadOrigin::Training {
@@ -4093,11 +4101,17 @@ impl Training {
                 }
                 _ => None,
             };
+            let current_target = match &load.recording {
+                Some(ReplaySource::Battle(recording)) if recording.live() => {
+                    next_live.as_ref().is_some_and(|next| next.run == recording.run
+                        && next.attempt == recording.attempt && next.path == recording.path && next.live == recording.live)
+                }
+                _ => wanted.map(|(index, _)| index) == loading_index,
+            };
             if manual.is_some()
                 || !associated
                 || loading_check.is_some() && !sample.follow
-                || automatic
-                    && (!sample.follow || done && wanted.map(|(index, _)| index) != loading_index)
+                || automatic && (!sample.follow || done && !current_target)
             {
                 self.cancel_replay_load();
             } else if load.origin == ReplayLoadOrigin::Prefetch && !done {
@@ -4152,18 +4166,9 @@ impl Training {
         } else {
             None
         };
-        let next_live = if done && sample.follow && same_run && !sample.live()
-            && matches!(lab.training_watch.cadence, Some(WatchCadence::All | WatchCadence::Every(_)))
-        {
-            self.current_live_sample()
-                .filter(|next| next.live > attempt_ordinal(&sample.path))
-                .map(ReplaySource::Battle)
-        } else {
-            None
-        };
         let target = manual
             .map(|source| (source, ReplayLoadOrigin::Watch))
-            .or_else(|| next_live.map(|source| (source, ReplayLoadOrigin::Autoplay)))
+            .or_else(|| next_live.map(|sample| (ReplaySource::Battle(sample), ReplayLoadOrigin::Autoplay)))
             .or_else(|| {
                 let (index, _) = wanted?;
                 let origin = if done {
@@ -6897,6 +6902,17 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             r#"{"type":"live_battle","ordinal":6,"tape":"battle-attempts/attempt-00000006.live.rtsr","label":"Танки 10×10","tick":80,"stage":"rl_battle","step":2}"#,
         ).unwrap());
         assert_eq!(training.live_entry().unwrap().live, Some(6));
+        let mut lab = Laboratory::new(false);
+        lab.training_sample = Some(recorded);
+        lab.training_sample_done = Some(Instant::now() - Duration::from_secs(2));
+        training.advance_battle_watch(&mut lab);
+        let load = training.replay_load.as_mut().unwrap();
+        assert!(load.origin == ReplayLoadOrigin::Autoplay);
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(Replay::default())).unwrap();
+        *load.receiver.get_mut().unwrap() = receiver;
+        training.advance_battle_watch(&mut lab);
+        assert_eq!(lab.training_sample.as_ref().and_then(|sample| sample.live), Some(6));
         training.selected.add(serde_json::from_str(
             r#"{"type":"stage","stage":"seeded_verify","label":"Проверка","total":4}"#,
         ).unwrap());
