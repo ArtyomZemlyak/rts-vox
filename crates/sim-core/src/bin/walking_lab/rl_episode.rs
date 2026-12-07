@@ -213,6 +213,13 @@ impl Episode {
             self.previous_action.unwrap_or(0), self.terminated, self.truncated, self.sim.tick - self.started,
             self.goal[0], self.goal[1],
         )?;
+        if self.sim.tick == self.started {
+            let lost_leg = motion.legs_lost.iter().position(|&lost| lost);
+            match lost_leg {
+                Some(leg) => write!(out, ",\"lost_leg\":{leg}")?,
+                None => write!(out, ",\"lost_leg\":null")?,
+            }
+        }
         if self.streaming {
             let tape = self.tape.as_ref().expect("streamed episodes are recorded");
             let records = self.sim.captured_commands().unwrap_or(&tape.records);
@@ -286,7 +293,7 @@ pub(super) fn serve() -> io::Result<()> {
         let result = match args.next() {
             Some("HELLO") if args.next().is_none() => {
                 writeln!(out, concat!(
-                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"truncate\":true,\"reflected_courses\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
+                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"truncate\":true,\"reflected_courses\":true,\"resolved_lost_leg\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
                     "\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
                     "\"turn_left\",\"turn_right\",\"detour_left\",\"detour_right\"],",
                     "\"observation_fields\":[\"heading_error\",\"progress\",\"distance\",\"floor_left\",",
@@ -405,7 +412,8 @@ mod tests {
         let mut episode = None;
         reset(&mut fixtures, &mut episode, "boulders spider 7 96 0".split_whitespace(), &mut Vec::new()).unwrap();
         let original = episode.take().unwrap();
-        reset(&mut fixtures, &mut episode, "boulders spider 7 96 0 mirror".split_whitespace(), &mut Vec::new()).unwrap();
+        let mut reply = Vec::new();
+        reset(&mut fixtures, &mut episode, "boulders spider 7 96 0 mirror".split_whitespace(), &mut reply).unwrap();
         let reflected = episode.take().unwrap();
         assert_eq!(fixtures.len(), 2);
         let reflected_z = original.sim.world.nz - 1;
@@ -417,6 +425,7 @@ mod tests {
         let reflected_leg = reflected_leg(&original.sim, 7).unwrap();
         assert_ne!(reflected_leg, 7);
         assert!(reflected_motion.legs_lost[reflected_leg]);
+        assert!(std::str::from_utf8(&reply).unwrap().contains(&format!("\"lost_leg\":{reflected_leg}")));
         for x in [220, 352, 440] {
             for z in [260, 302, 352, 408, 532] {
                 for y in [12, 21, 33] {

@@ -10,6 +10,15 @@ FEATURES = 21
 MARGIN = 0.6
 TRAIN_SURFACES = ("stairs", "boulders", "canyon", "side-slope", "forest-hills", "split-stair")
 CHECK_SURFACES = ("craters", "water", "rubble", "forest", "hills", "sand")
+UNREFLECTED_SURFACES = frozenset(("craters", "rubble", "sand", "molten"))
+
+
+def orientations(cases, mirrored):
+    """Keep both versions adjacent and preserve the original dynamic checks."""
+    for case in cases:
+        yield case, False
+        if mirrored and case[0] not in UNREFLECTED_SURFACES:
+            yield case, True
 
 
 def training_cases(seed, count):
@@ -49,18 +58,22 @@ class PairedRecovery:
         self.samples = []
         self.trained_samples = 0
         self.last_reason = None
+        self.mirrored_courses = False
         if saved is not None:
             weights = np.asarray(saved["weights"], dtype=np.float64)
             samples = saved.get("samples", 0)
+            mirrored = saved.get("mirrored_courses", False)
             if (weights.shape != self.weights.shape or not np.isfinite(weights).all()
-                    or type(samples) is not int or samples < 0):
+                    or type(samples) is not int or samples < 0 or type(mirrored) is not bool):
                 raise ValueError("Invalid paired walking policy")
             self.weights = weights
             self.trained_samples = samples
+            self.mirrored_courses = mirrored
 
-    def begin(self, worker, case, training):
+    def begin(self, worker, case, training, *, mirrored=False):
         self.worker = worker
         self.case = case
+        self.mirrored = mirrored
         self.training = training
         self.history = []
         self.considered = False
@@ -118,8 +131,14 @@ class PairedRecovery:
         self.normal += self.np.outer(features, features)
         self.targets += self.np.outer(features, rewards)
         self.weights = self.np.linalg.solve(self.normal, self.targets)
-        self.samples.append(dict(case=self.case, tick=tick, chosen=action, **prediction))
+        sample = dict(case=self.case, tick=tick, chosen=action, **prediction)
+        if self.mirrored:
+            sample["mirrored"] = True
+        self.samples.append(sample)
 
     def policy(self, version):
-        return dict(version=version, kind="paired-recovery", weights=self.weights.tolist(),
-                    samples=self.trained_samples + len(self.samples))
+        policy = dict(version=version, kind="paired-recovery", weights=self.weights.tolist(),
+                      samples=self.trained_samples + len(self.samples))
+        if self.mirrored_courses:
+            policy["mirrored_courses"] = True
+        return policy
