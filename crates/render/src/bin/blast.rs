@@ -1478,6 +1478,7 @@ fn main() {
                 .chain(),
         );
     laboratory::training_spatial_register(&mut app);
+    laboratory::register_support_markers(&mut app);
     app.run();
 }
 fn surface_material(sim: &BlastRange, p: [i32; 3], m: u16) -> u32 {

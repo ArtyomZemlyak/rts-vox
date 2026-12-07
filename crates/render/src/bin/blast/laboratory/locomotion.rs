@@ -2121,10 +2121,56 @@ pub fn update_camera(mut lab: ResMut<Laboratory>, scene: Res<Scene>, time: Res<T
     }
 }
 
+#[derive(Reflect, Default, GizmoConfigGroup)]
+pub(crate) struct ReplaySupportMarkers;
+
+pub fn register_support_markers(app: &mut App) {
+    app.init_gizmo_group::<ReplaySupportMarkers>();
+    let mut store = app.world_mut().resource_mut::<GizmoConfigStore>();
+    let (style, _) = store.config_mut::<ReplaySupportMarkers>();
+    style.depth_bias = -1.;
+    style.line.width = 4.;
+}
+
+fn support_ring(markers: &mut Gizmos<ReplaySupportMarkers>, point: Vec3, radius: f32, ink: Color) {
+    markers.circle(
+        Isometry3d::new(point, Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+        radius,
+        ink,
+    ).resolution(16);
+}
+
+fn landing_marker(
+    markers: &mut Gizmos<ReplaySupportMarkers>,
+    point: Vec3,
+    camera: Transform,
+    rejected: bool,
+    focused: bool,
+) {
+    let (height, radius, ink) = match (rejected, focused) {
+        (true, true) => (10.5, 3.6, Color::srgb(1., 0.27, 0.19)),
+        (true, false) => (8., 2.6, Color::srgb(1., 0.27, 0.19)),
+        (false, true) => (3.8, 2.1, Color::srgb(1., 0.65, 0.19)),
+        (false, false) => (2.8, 1.4, Color::srgba(1., 0.65, 0.19, 0.85)),
+    };
+    let top = point + Vec3::Y * height;
+    let x = *camera.right() * radius;
+    let y = *camera.up() * radius;
+    support_ring(markers, point, radius * 0.65, ink);
+    markers.line(point, top, ink.with_alpha(0.7));
+    if rejected {
+        markers.line(top - x - y, top + x + y, ink);
+        markers.line(top - x + y, top + x - y, ink);
+    } else {
+        markers.linestrip([top + y, top + x, top - y, top - x, top + y], ink);
+    }
+}
+
 pub fn draw_gizmos(
     lab: Res<Laboratory>,
     scene: Res<Scene>,
     mut gizmos: Gizmos,
+    mut support_markers: Gizmos<ReplaySupportMarkers>,
 ) {
     let replay = lab.watching_training_replay();
     let active = if replay { lab.training_watch.show_supports } else { lab.locomotion.any_xray() };
@@ -2154,6 +2200,8 @@ pub fn draw_gizmos(
         }
         let is_primary = focused == Some(idx);
         let pinned = if replay && is_primary { lab.training_watch.support_leg } else { None };
+        let marker_camera = (replay && is_primary).then(|| lab.training_watch.support_camera
+            .map_or_else(|| support_camera_target(u).0, |(camera, _)| camera));
         let viewed_event = if replay && lab.training_watch.step_review.actor == Some(idx) {
             lab.training_watch.step_review.event_at_for(scene.sim.tick, pinned).map(|(_, event)| event)
         } else {
@@ -2277,15 +2325,20 @@ pub fn draw_gizmos(
                 gizmos.sphere(Isometry3d::from_translation(knee), 0.85,
                     Color::srgba(1.0, 0.92, 0.35, if subdued { 0.30 } else { 1.0 }));
                 gizmos.sphere(Isometry3d::from_translation(ankle), 0.75, leg_col);
-                if !lost && f.contact.is_some()
-                    && (pinned == Some(li) || viewed_event.is_some_and(|event| event.leg == li))
-                {
+                if let Some(camera) = marker_camera.filter(|_| !lost && f.contact.is_some()
+                    && (pinned == Some(li) || viewed_event.is_some_and(|event| event.leg == li))) {
                     let marker_radius = if pinned == Some(li) { 2.2 } else { 1.22 };
-                    gizmos.sphere(Isometry3d::from_translation(ankle), marker_radius, Color::WHITE);
+                    support_markers.circle(Isometry3d::new(ankle, camera.rotation), marker_radius, Color::WHITE)
+                        .resolution(16);
                 }
 
                 // Sole probes on ground
                 if !lost && !buckled && !subdued {
+                    if let Some(contact) = f.contact.filter(|_| marker_camera.is_some() && f.ready()) {
+                        let point = v3_vec3(contact.pos);
+                        support_ring(&mut support_markers, point, if pinned.is_some() { 2.2 } else { 1.7 },
+                                     Color::srgba(0.18, 0.96, 0.52, 0.86));
+                    }
                     for sp in rig.sole_world_probes(&c) {
                         let p = v3_vec3(sp) + Vec3::Y * 0.12;
                         gizmos.cross(p, 0.42, leg_col);
@@ -2307,20 +2360,23 @@ pub fn draw_gizmos(
                             gizmos.line(prev_arc, cur_arc, Color::srgba(0.35, 0.92, 1.0, 0.85));
                             prev_arc = cur_arc;
                         }
-                        gizmos.sphere(
-                            Isometry3d::from_translation(p1 + Vec3::Y * 0.2),
-                            if pinned == Some(li) { 1.15 } else { 0.7 },
-                            Color::srgb(1.0, 0.55, 0.15),
-                        );
+                        if let Some(camera) = marker_camera {
+                            landing_marker(&mut support_markers, p1, camera, false, pinned.is_some());
+                        } else {
+                            gizmos.sphere(
+                                Isometry3d::from_translation(p1 + Vec3::Y * 0.2),
+                                0.7,
+                                Color::srgb(1.0, 0.55, 0.15),
+                            );
+                        }
                     }
                 }
             }
 
             // FootholdHead RimTable candidates for primary walker
             if is_primary {
-                if let Some(event) = viewed_event.filter(|event| rejected_goal(event.reason)) {
-                    let point = v3_vec3(event.proposed.pos) + Vec3::Y * 0.45;
-                    gizmos.cross(point, if pinned.is_some() { 2.1 } else { 1.2 }, Color::srgb(1.0, 0.30, 0.23));
+                if let Some((event, camera)) = viewed_event.filter(|event| rejected_goal(event.reason)).zip(marker_camera) {
+                    landing_marker(&mut support_markers, v3_vec3(event.proposed.pos), camera, true, pinned.is_some());
                 }
                 let foothold = if replay && pinned.is_none() && lab.training_watch.step_review.actor == Some(idx) {
                     lab.training_watch.step_review.foothold_at(scene.sim.tick).map(|(_, foothold)| foothold)

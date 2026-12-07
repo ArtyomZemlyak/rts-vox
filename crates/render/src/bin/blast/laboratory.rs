@@ -57,7 +57,9 @@ pub use first_person::{
 mod live_tools;
 #[path = "laboratory/locomotion.rs"]
 pub(super) mod locomotion;
-pub use locomotion::{draw_gizmos as locomotion_draw, update_camera as locomotion_camera};
+pub use locomotion::{
+    draw_gizmos as locomotion_draw, register_support_markers, update_camera as locomotion_camera,
+};
 pub fn tick_live(lab: &mut Laboratory, scene: &mut Scene) -> bool {
     if !lab.active() {
         return true;

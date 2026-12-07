@@ -2006,7 +2006,7 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         ),
         46 => training::clean_watch_label(&sample.label),
         49 if state.show_supports && state.has_supports => {
-            let legend = "Зелёный — опора · Голубой — перенос · Оранжевый — цель шага";
+            let legend = "Зелёное кольцо — опора · Голубая дуга — перенос · Оранжевый ромб — цель · Красный крест — отказ";
             if state.metric.is_empty() { legend.into() } else { format!("Прогон · {}   |   {legend}", state.metric) }
         }
         49 if !state.metric.is_empty() => format!("Прогон · {}", state.metric),
