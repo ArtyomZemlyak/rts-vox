@@ -140,15 +140,21 @@ def fit_values(parameters, trajectories, rewards, discount, regularization):
 
 
 @contextmanager
-def supervised_worker(command, environment, directory, **streams):
+def supervised_worker(command, environment, directory, *, timeout=None, **streams):
     heartbeat = directory / "runner.heartbeat"
     finished = threading.Event()
     cancellation = threading.Event()
+    expired = threading.Event()
+    deadline = None if timeout is None else time.monotonic() + timeout
     with subprocess.Popen(command, env=environment, **streams) as process:
         def supervise():
             while not finished.is_set():
                 if (directory / "stop.request").exists():
                     cancellation.set()
+                    process.kill()
+                    return
+                if deadline is not None and time.monotonic() >= deadline and process.poll() is None:
+                    expired.set()
                     process.kill()
                     return
                 heartbeat.touch()
@@ -165,6 +171,8 @@ def supervised_worker(command, environment, directory, **streams):
                 process.kill()
     if cancellation.is_set():
         raise KeyboardInterrupt
+    if expired.is_set():
+        raise subprocess.TimeoutExpired(command, timeout)
 
 
 def opening_choice(fields, titles, control=False):

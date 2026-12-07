@@ -605,8 +605,8 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
     if t.awaiting_broadcast {
         return "Откроем 3D, как только появятся кадры.".into();
     }
-    if t.contact_check() && t.auto_watch {
-        if t.contact_gain_training() && t.selected.active_stage != "seeded_verify" {
+    if t.contact_broadcast() && t.auto_watch {
+        if t.selected.active_stage != "seeded_verify" {
             return "Проверочный бой откроется после подбора весов.".into();
         }
         return "Откроем бой, как только появятся кадры.".into();
@@ -616,7 +616,7 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
         return format!("В эфире · {label} {ordinal}");
     }
     if playable {
-        if t.contact_check() && !t.contact_can_follow() {
+        if t.contact_broadcast() && !t.contact_can_follow() {
             return "Доступна запись последнего боя.".into();
         }
         return "Между эфирами доступна последняя запись.".into();
@@ -648,11 +648,13 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
     if t.selected.activity == Activity::Stale {
         return "Нет новых данных от тренера.".into();
     }
-    if t.contact_gain_training() && t.contact_can_queue() && !t.contact_can_follow() {
+    if t.contact_can_queue() && !t.contact_can_follow() {
         return "Проверочные бои начнутся после подбора весов.".into();
     }
     let id = t.selected.active_stage.as_str();
     let preview = match stage_preview(t, id) {
+        Some(StagePreview::Live) if t.forecast_breadth_training() && id == "seeded_verify" =>
+            "Эфир боя модели начнётся после выбора приказа.",
         Some(StagePreview::Live) if matches!(id, "league" | "pycma_intact" | "pycma_damaged" | "pycma_joint") =>
             "В эфир выходят отдельные попытки поколения.",
         Some(StagePreview::Recordings) => "Готовые попытки появятся в «Записи 3D».",
@@ -694,7 +696,7 @@ pub(super) fn active_stage_title(t: &Training, id: &str) -> String {
 }
 
 fn training_stage_name<'a>(t: &Training, id: &'a str) -> &'a str {
-    if t.contact_gain_training() {
+    if t.contact_gain_training() || t.forecast_breadth_training() {
         match id {
             "oracle" => return "Сбор примеров",
             "target_pairs" => return "Подбор весов",
@@ -936,6 +938,15 @@ fn metric_name(metric: &str) -> &str {
 }
 
 fn chart_metric_name<'a>(t: &Training, stage: &Stage, metric: &'a str) -> &'a str {
+    if stage.id == "seeded_verify" && t.forecast_breadth_training() {
+        return match metric {
+            "holdout_win_rate" | "final_score" => "Очки модели, %",
+            "baseline" => "Очки до двух вариантов, %",
+            "forecast_ticks" => "Тики прогноза модели",
+            "baseline_forecast_ticks" => "Тики прогноза до двух",
+            _ => metric_name(metric),
+        };
+    }
     match (stage.id.as_str(), metric) {
         (id, "champion") if evolutionary_stage(id) => "Текущий лидер отбора",
         ("rl_walk", "finish_rate") => "Финиши на обучении, %",
@@ -955,6 +966,13 @@ enum ChartUnit {
 
 impl ChartUnit {
     fn for_metric(t: &Training, stage: &Stage, metric: &str) -> Self {
+        if stage.id == "seeded_verify" && t.forecast_breadth_training() {
+            match metric {
+                "holdout_win_rate" | "final_score" | "baseline" => return Self::Fraction,
+                "forecast_ticks" | "baseline_forecast_ticks" => return Self::Count,
+                _ => {}
+            }
+        }
         if metric == "samples" || metric.ends_with("_samples") {
             return Self::Count;
         }
@@ -1124,6 +1142,14 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
     if run.status.is_some() || run.active_stage.is_empty() {
         return None;
     }
+    if t.forecast_breadth_training() && run.active_stage == "seeded_verify" {
+        let stage = run.stages.iter().find(|stage| stage.id == "seeded_verify")?;
+        let points = stage.series.get("holdout_win_rate").and_then(|points| points.last())
+            .zip(stage.series.get("baseline").and_then(|points| points.last()));
+        return Some(points.map(|((_, model), (_, fixed))| {
+            format!("Очки на проверке · модель {:.1}% · до двух {:.1}%", model * 100., fixed * 100.)
+        }).unwrap_or_else(|| "Очки появятся после первого проверочного боя.".into()));
+    }
     if let Some((_, generation)) = run.active_generation() {
         if let Some(last) = generation.matches.iter().rev()
             .find(|result| !result.details.as_ref().is_some_and(|detail| detail.failed))
@@ -1135,6 +1161,9 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
     if stage.id == "oracle" {
         return stage.series.get("samples").and_then(|points| points.last())
             .map(|&(_, value)| format!("Собрано примеров {value:.0}"));
+    }
+    if stage.id == "target_pairs" && t.forecast_breadth_training() {
+        return Some("Подбираем веса по собранным боям.".into());
     }
     if stage.id == "target_pairs" && t.contact_gain_training() {
         return Some(stage.series.get("holdout").and_then(|points| points.last())
@@ -4337,6 +4366,7 @@ fn graph_wait_hint(t: &Training, stage: &Stage) -> &'static str {
     match stage.id.as_str() {
         "prepare" => "Ход подготовки виден над графиком.",
         "oracle" => "Число примеров появится после их сбора.",
+        "target_pairs" if t.forecast_breadth_training() => "После подбора весов начнётся проверка на новых аренах.",
         "target_pairs" if t.contact_gain_training() => "График обновится после проверки первого варианта весов.",
         "qat" | "target_pairs" | "maneuver_trials" => "Ошибка обучения появится после первой эпохи.",
         "league" | "nav_cma" | "pycma_intact" | "pycma_damaged" | "pycma_joint" =>
@@ -4700,6 +4730,25 @@ mod tests {
         assert_eq!(complete, 1);
         assert_eq!(totals.map(|total| total.half_points), [0, 1, 2, 2]);
         assert_eq!(totals.map(|total| total.ticks), [Some(718), Some(1196), None, None]);
+    }
+
+    #[test]
+    fn breadth_verification_labels_points_and_forecast_ticks() {
+        let mut t = Training::new(TextFont::default());
+        t.selected.manifest = Some(serde_json::from_str(
+            r#"{"schema":1,"trainer":"battle","profile":"quick","started_at":"","seed":1,"threads":1,"python":"test","parameters":{"algorithm":"learned-contact-breadth","watch_seeds":[3]}}"#,
+        ).unwrap());
+        for line in [
+            r#"{"type":"stage","stage":"seeded_verify","label":"Проверка","total":8,"preview":"live"}"#,
+            r#"{"type":"metric","stage":"seeded_verify","step":2,"values":{"baseline":0.25,"holdout_win_rate":0.5,"forecast_ticks":1196}}"#,
+        ] {
+            t.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let stage = &t.selected.stages[0];
+        assert_eq!(chart_metric_name(&t, stage, "forecast_ticks"), "Тики прогноза модели");
+        assert_eq!(ChartUnit::for_metric(&t, stage, "baseline").value(0.25, false), "25.0%");
+        assert_eq!(ChartUnit::for_metric(&t, stage, "forecast_ticks").value(1196., false), "1196");
+        assert_eq!(card_metric(&t).as_deref(), Some("Очки на проверке · модель 50.0% · до двух 25.0%"));
     }
 
     #[test]

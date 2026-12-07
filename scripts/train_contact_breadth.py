@@ -17,7 +17,7 @@ import numpy as np
 from battle_tactics_policy import ARENA_TITLES
 import ml_lab_events as lab
 from train_battle_meta_rl import supervised_worker
-from watch_contact_gain import ROOT, SIDES, sha256
+from watch_contact_gain import DEPLOYMENTS, ROOT, SIDES, STAGE, sha256, stream_contact
 
 SCALE = 1_000_000
 HORIZON = 240
@@ -33,7 +33,7 @@ def save(path, data):
         stream.write("\n")
 
 
-def simulate(args, directory, pack, gain, weights, split, seed, family, start, role=None):
+def simulate(args, directory, pack, gain, weights, split, seed, family, start, role=None, *, ordinal=None):
     batched = role is None
     roles = (ROLES if weights is not None else ("two", "four")) if batched else (role,)
     path = directory / "matches" / f"{split}-{seed}-{family}-{start}-{role or 'batch'}.tsv"
@@ -51,11 +51,20 @@ def simulate(args, directory, pack, gain, weights, split, seed, family, start, r
     cmd = [args.worker, "--probe-adaptive-contact", pack, path, str(seed), "1", start, "--family", family,
            "--mixed-armies", "--after-first-shot", "--expanded-menu", f"--forecast-ticks={HORIZON}",
            f"--forecast-limit={limit}", f"--forecast-learned-gain={gain}", "--forecast-stats", *gate]
-    with path.with_suffix(".log").open("wb") as stream:
-        with supervised_worker(cmd, {**os.environ, "RTS_ML_THREADS": "1"}, directory, cwd=ROOT, stdout=stream,
-                               stderr=stream) as worker:
-            if worker.wait(timeout=180):
-                raise RuntimeError(f"Native forecast failed for {path.name}")
+    if ordinal is not None:
+        watch_side = "Allied"
+        tape = directory / "battle-attempts" / f"attempt-{ordinal:08}.rtsr"
+        title = "Танки 10×10" if family == "tanks10" else ARENA_TITLES[family]
+        label = f"{title} · {DEPLOYMENTS[start]} · {SIDES[watch_side]} · Модель"
+        cmd += [f"--forecast-watch={tape}", f"--forecast-watch-side={watch_side}"]
+        sealed, _ = stream_contact(cmd, directory, tape, watch_side, label, ordinal,
+                                   path.with_suffix(".log"), timeout=180)
+    else:
+        with path.with_suffix(".log").open("wb") as stream:
+            with supervised_worker(cmd, {**os.environ, "RTS_ML_THREADS": "1"}, directory, cwd=ROOT, stdout=stream,
+                                   stderr=stream) as worker:
+                if worker.wait(timeout=180):
+                    raise RuntimeError(f"Native forecast failed for {path.name}")
     base = "generated" if start == "close" else "approach"
     arena = f"{base}_{family}_{seed}_00"
     matches = {mode: {} for mode in roles}
@@ -84,10 +93,22 @@ def simulate(args, directory, pack, gain, weights, split, seed, family, start, r
                     raise ValueError(f"Inconsistent shared forecast work in {path.name}")
     if any(results.keys() != SIDES.keys() for results in matches.values()):
         raise ValueError(f"Both sides are required for every mode in {path.name}")
+    if ordinal is not None:
+        model = matches["model"][watch_side]
+        if sealed is not None:
+            _, action, choice = sealed
+            if model["decision_tick"] < 0 or action != model["action"]:
+                raise ValueError(f"The recording disagrees with the verified order in {path.name}")
+            lab.attempt(tape, label, STAGE, 0, "battle-attempt", ordinal=ordinal,
+                        directory=directory, candidate="candidate", side=watch_side, arena=arena,
+                        split="HOLDOUT_UNSEEN", score=model["score"], outcome=model["outcome"],
+                        opening_choice=choice)
+        elif model["decision_tick"] >= 0:
+            raise RuntimeError(f"The verified fight did not finish its recording in {path.name}")
     return matches, shared
 
 
-def table(args, directory, pack, gain, weights, split, task):
+def table(args, directory, pack, gain, weights, split, task, *, ordinal=None):
     seed, family, start = task
     roles = ROLES if weights is not None else ("two", "four")
     if args.separate_forecasts:
@@ -95,7 +116,7 @@ def table(args, directory, pack, gain, weights, split, task):
                   for role in roles}
         shared = {}
     else:
-        trials, shared = simulate(args, directory, pack, gain, weights, split, seed, family, start)
+        trials, shared = simulate(args, directory, pack, gain, weights, split, seed, family, start, ordinal=ordinal)
     pairs = []
     for side in SIDES:
         row = dict(seed=seed, family=family, start=start, side=side, **{role: trials[role][side] for role in roles})
@@ -113,13 +134,19 @@ def table(args, directory, pack, gain, weights, split, task):
     return pairs
 
 
-def collect(args, directory, pack, gain, weights, split, seeds):
-    stage = "oracle" if split == "train" else "seeded_verify"
+def collect(args, directory, pack, gain, weights, split, seeds, *, watch=False):
+    stage = "oracle" if split == "train" else STAGE
     task_list = [(seed, family, start) for seed in seeds for family in args.family for start in STARTS]
+    featured = {(seeds[0], family, "approach") for family in args.family} if watch else set()
     records = []
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        tasks = pool.map(lambda task: table(args, directory, pack, gain, weights, split, task), task_list)
-        for result in tasks:
+        def cases():
+            for ordinal, task in enumerate((task for task in task_list if task in featured), 1):
+                yield table(args, directory, pack, gain, weights, split, task, ordinal=ordinal)
+            remaining = (task for task in task_list if task not in featured)
+            yield from pool.map(lambda task: table(args, directory, pack, gain, weights, split, task), remaining)
+
+        for result in cases():
             records.extend(result)
             if weights is None:
                 samples = sum(row["two"]["inputs"] is not None for row in records)
@@ -136,7 +163,7 @@ def collect(args, directory, pack, gain, weights, split, seeds):
             model = summarize(records, "model")
             base = summarize(records, "two")
             lab.metrics(stage, len(records), directory=directory, baseline=base["point_rate"],
-                        final_score=model["point_rate"], holdout_win_rate=model["point_rate"],
+                        holdout_win_rate=model["point_rate"],
                         forecast_ticks=model["ticks"], baseline_forecast_ticks=base["ticks"])
     return records
 
@@ -215,13 +242,17 @@ def run(args):
     directory = args.run_dir.resolve()
     directory.mkdir(parents=True)
     (directory / "matches").mkdir()
+    watch = not args.separate_forecasts
+    if watch:
+        (directory / "battle-attempts").mkdir()
     pack = directory / "base.ron"
     gain = directory / "forecast-gain.txt"
     shutil.copyfile(args.pack, pack)
     shutil.copyfile(args.gain, gain)
     parameters = dict(algorithm="learned-contact-breadth", forecast_ticks=HORIZON,
                       train_seeds=args.train_seed, holdout_seeds=args.holdout_seed, tick_price=TICK_PRICE,
-                      shared_forecasts=not args.separate_forecasts, arena_families=args.family)
+                      shared_forecasts=not args.separate_forecasts, arena_families=args.family,
+                      watch_seeds=args.holdout_seed[:1] if watch else [])
     save(directory / "run.json", dict(schema=1, id=directory.name, trainer="battle", profile="quick",
          seed=args.train_seed[0], threads=args.workers, python=platform.python_version(),
          started_at=datetime.now(timezone.utc).isoformat(), worker_sha256=sha256(args.worker),
@@ -244,9 +275,9 @@ def run(args):
                  label="Веса выбора числа вариантов", kind="checkpoint")
         verification_title = ("Проверяем выбор между двумя и четырьмя вариантами на новых аренах"
                               if args.separate_forecasts else "Сравниваем четыре режима общим расчётом на новых аренах")
-        lab.stage("seeded_verify", verification_title,
-                  4 * len(args.holdout_seed) * len(args.family), directory=directory, preview="reports")
-        holdout = collect(args, directory, pack, gain, model, "holdout", args.holdout_seed)
+        lab.stage(STAGE, verification_title,
+                  4 * len(args.holdout_seed) * len(args.family), directory=directory, preview="live" if watch else "reports")
+        holdout = collect(args, directory, pack, gain, model, "holdout", args.holdout_seed, watch=watch)
         if sha256(model) != frozen:
             raise RuntimeError("The frozen model changed during verification")
         by_family = {}

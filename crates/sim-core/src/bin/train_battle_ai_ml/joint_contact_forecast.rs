@@ -498,12 +498,14 @@ pub(super) fn select_breadth_batch(
     allied: bool,
     settings: Settings<'_>,
     contexts: &context::ByAction,
+    capture: Option<&watch::Capture<'_>>,
 ) -> (Vec<BreadthResult>, [u32; 2]) {
     let weights = settings.learned_gain.expect("validated learned gain");
     let cutoff = i64::from(weights[0]) * GAIN_SCALE;
     let mut trials = Vec::with_capacity(settings.limit);
     let mut work = Work::default();
     let mut narrow_work = None;
+    let control_tape = state.and_then(|_| capture?.snapshot(&original));
     if let Some(state) = state {
         let plans = state.contact_options();
         if !plans.is_empty() {
@@ -513,7 +515,7 @@ pub(super) fn select_breadth_batch(
             work.baseline_ticks = original.tick - start;
             visit_ranked(&plans, state, settings, contexts, |plan| {
                 let Some(world) = apply_contact_plan(origin(), state, plan) else { return Visit::Reject; };
-                let (trial, ticks) = check_learned_trial(world, plan, state, horizon, control, &weights[1..], None);
+                let (trial, ticks) = check_learned_trial(world, plan, state, horizon, control, &weights[1..], capture);
                 work.final_ticks += ticks;
                 work.finalists += 1;
                 trials.push(trial);
@@ -539,20 +541,24 @@ pub(super) fn select_breadth_batch(
             modes.push(if wide { (name, four, work.clone()) } else { (name, two, narrow_work.clone()) });
         }
     }
+    let watched = modes.iter().find_map(|&(name, index, _)| (name == "model").then_some(index));
 
     // Drop unselected worlds before continuing the branches needed by the table.
     let mut continuations: BTreeMap<_, _> = trials.into_iter().enumerate()
         .filter(|(index, _)| modes.iter().any(|(_, choice, _)| *choice == Some(*index)))
-        .map(|(index, trial)| (Some(index), (Some(trial.plan), trial.world))).collect();
+        .map(|(index, trial)| (Some(index), (Some(trial.plan), trial.world, trial.tape))).collect();
     if modes.iter().any(|(_, index, _)| index.is_none()) {
-        continuations.insert(None, (None, original));
+        continuations.insert(None, (None, original, control_tape));
     } else {
         drop(original);
     }
     let mut terminal_ticks = 0;
-    let outcomes: BTreeMap<_, _> = continuations.into_iter().map(|(index, (plan, world))| {
+    let outcomes: BTreeMap<_, _> = continuations.into_iter().map(|(index, (plan, world, tape))| {
         let start = world.tick;
-        let finished = finish_trial_world(world, end);
+        let finished = match capture.filter(|_| Some(index) == watched) {
+            Some(capture) => capture.finish_breadth(world, end, allied, plan, tape),
+            None => finish_trial_world(world, end),
+        };
         terminal_ticks += finished.tick - start;
         (index, (plan, assess_match(&finished, allied)))
     }).collect();

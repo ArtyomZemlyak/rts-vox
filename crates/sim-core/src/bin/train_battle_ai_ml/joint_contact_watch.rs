@@ -74,7 +74,7 @@ impl<'a> Capture<'a> {
 
     pub(super) fn finish_candidate(
         &mut self,
-        mut world: BlastRange,
+        world: BlastRange,
         end: u32,
         allied: bool,
         side: &str,
@@ -82,8 +82,34 @@ impl<'a> Capture<'a> {
     ) -> MatchOutcome {
         let unchanged = key == [3, 0, 0];
         let tape = if unchanged { self.control.take() } else { self.selected.take() };
+        let finished = self.finish_recorded(world, end, side, key, tape, unchanged);
+        assess_match(&finished, allied)
+    }
+
+    pub(super) fn finish_breadth(
+        &self,
+        world: BlastRange,
+        end: u32,
+        allied: bool,
+        plan: Option<Plan>,
+        tape: Option<Tape>,
+    ) -> BlastRange {
+        let side = if allied { "Allied" } else { "Enemy" };
+        let key = plan.map_or([3, 0, 0], contact_key);
+        self.finish_recorded(world, end, side, key, tape, false)
+    }
+
+    fn finish_recorded(
+        &self,
+        mut world: BlastRange,
+        end: u32,
+        side: &str,
+        key: [usize; 3],
+        tape: Option<Tape>,
+        copy_control: bool,
+    ) -> BlastRange {
         let Some((path, mut tape)) = self.tape.zip(tape) else {
-            return finish_trial(world, end, allied);
+            return finish_trial_world(world, end);
         };
         // One immutable starting snapshot. Progress events expose the real simulated frontier.
         save_replay_tape(&path.with_extension("live.rtsr"), &tape).expect("save forecast live tape");
@@ -95,18 +121,20 @@ impl<'a> Capture<'a> {
         advance(&world, None);
         while world.tick < end && both_sides_armed(&world) {
             let frontier = world.tick.saturating_add(24).min(end);
-            advance_contact_preview(&mut world, frontier, allied);
+            while world.tick < frontier && both_sides_armed(&world) {
+                world.step();
+            }
             if world.tick < end && both_sides_armed(&world) {
                 advance(&world, None);
             }
         }
         seal(path, &world, &mut tape);
-        if unchanged {
+        if copy_control {
             save_replay_tape(&path.with_extension("control.rtsr"), &tape)
                 .expect("save unchanged forecast control tape");
         }
         advance(&world, Some(tape.end_hash));
-        assess_match(&world, allied)
+        world
     }
 }
 

@@ -744,8 +744,13 @@ impl Training {
             manifest.parameters.algorithm.as_deref() == Some("learned-contact-breadth"))
     }
 
+    fn contact_broadcast(&self) -> bool {
+        self.contact_check() || self.forecast_breadth_training()
+            && self.manifest_for(&self.selected).is_some_and(|manifest| !manifest.parameters.watch_seeds.is_empty())
+    }
+
     fn active_contact_check(&self) -> bool {
-        self.contact_check()
+        self.contact_broadcast()
             && self.selected.status.is_none()
             && self.selected.activity == data::Activity::Recent
             && !self.watched_attempt_stopped()
@@ -757,7 +762,8 @@ impl Training {
     }
 
     fn contact_can_queue(&self) -> bool {
-        self.contact_can_follow() || (self.active_contact_check() && self.contact_gain_training()
+        self.contact_can_follow() || (self.active_contact_check()
+            && (self.contact_gain_training() || self.forecast_breadth_training())
             && matches!(self.selected.active_stage.as_str(), "" | "oracle" | "target_pairs")
             && self.manifest_for(&self.selected).is_some_and(|manifest| !manifest.parameters.watch_seeds.is_empty()))
     }
@@ -774,7 +780,7 @@ impl Training {
     }
 
     fn waiting_for_live(&self) -> bool {
-        self.awaiting_broadcast || self.contact_check() && self.auto_watch
+        self.awaiting_broadcast || self.contact_broadcast() && self.auto_watch
     }
 
     fn unseen_replay(&self, role: &str, arena: &str, side: &str) -> Option<usize> {
@@ -890,7 +896,7 @@ impl Training {
                 let (side, _) = progress.label.split_once(" · ")?;
                 battle_side(side)
             }),
-            forecast_mode: None,
+            forecast_mode: (progress.stage == "seeded_verify" && self.forecast_breadth_training()).then_some("Модель"),
             rules_control: false,
             probe: None,
             opening_choice: progress.opening_choice.clone(),
@@ -923,7 +929,7 @@ impl Training {
 
     fn live_entry(&self) -> Option<BattleSample> {
         self.current_live_sample().or_else(|| {
-            if self.contact_check() {
+            if self.contact_broadcast() {
                 let index = self.cadence_indexes(WatchCadence::All).rev()
                     .find(|&index| !self.bad_first_attempts.contains(&self.selected.artifacts[index].0))?;
                 return self.battle_sample(index, self.contact_can_follow());
@@ -2418,7 +2424,7 @@ impl Training {
                     self.awaiting_broadcast = false;
                     return Ok(());
                 }
-                if self.contact_check() && self.auto_watch {
+                if self.contact_broadcast() && self.auto_watch {
                     self.auto_watch = false;
                     self.pending_replay = None;
                     self.cancel_replay_load();
@@ -3106,7 +3112,7 @@ impl Training {
             self.pending_replay = Some(ReplaySource::Battle(sample));
             return Ok(true);
         }
-        if self.contact_check() {
+        if self.contact_broadcast() {
             if let Some(sample) = self.live_entry() {
                 self.pending_replay = Some(ReplaySource::Battle(sample));
                 return Ok(true);
@@ -4011,7 +4017,7 @@ impl Training {
     }
 
     fn cadence_indexes(&self, cadence: WatchCadence) -> impl DoubleEndedIterator<Item = usize> + '_ {
-        let contact = self.contact_check();
+        let contact = self.contact_broadcast();
         self.selected
             .artifacts
             .iter()
@@ -7696,14 +7702,24 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
 
     #[test]
     fn supervised_contact_watch_waits_through_label_collection_and_fitting() {
+        for (profile, algorithm) in [
+            ("contact-check", "supervised-contact-gain"),
+            ("quick", "learned-contact-breadth"),
+        ] {
+            check_contact_fit_broadcast(profile, algorithm);
+        }
+    }
+
+    fn check_contact_fit_broadcast(profile: &str, algorithm: &str) {
         let mut training = Training::new(TextFont::default());
         training.reset_view("contact-training".into());
         training.selected.activity = data::Activity::Recent;
         training.selected.caught_up = true;
-        training.selected.manifest = Some(serde_json::from_str(concat!(
-            r#"{"schema":1,"trainer":"battle","profile":"contact-check","started_at":"","seed":1,"threads":1,"python":"test","#,
-            r#""parameters":{"algorithm":"supervised-contact-gain","watch_seeds":[]}}"#,
-        )).unwrap());
+        training.selected.manifest = Some(serde_json::from_value(serde_json::json!({
+            "schema": 1, "trainer": "battle", "profile": profile, "started_at": "",
+            "seed": 1, "threads": 1, "python": "test",
+            "parameters": {"algorithm": algorithm, "watch_seeds": []}
+        })).unwrap());
         let push = |training: &mut Training, line: &str| training.selected.add(serde_json::from_str(line).unwrap());
         push(&mut training, r#"{"type":"stage","stage":"oracle","label":"Сбор","total":36}"#);
         assert!(training.action(Action::BattleLive).is_err());

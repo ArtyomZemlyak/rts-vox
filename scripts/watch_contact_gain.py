@@ -40,13 +40,58 @@ def check_tape(path, tick, terminal_hash):
     return start
 
 
+def stream_contact(command, directory, tape, side, label, ordinal, log_path, *,
+                   extend=False, require_control=False, timeout=None):
+    live = tape.with_suffix(".live.rtsr")
+    control = tape.with_suffix(".control.rtsr")
+    horizon = None
+    last = None
+    sealed = None
+    with log_path.open("w", encoding="utf-8") as log:
+        with supervised_worker(command, {**os.environ, "RTS_ML_THREADS": "1"}, directory, cwd=ROOT, timeout=timeout,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8") as process:
+            for line in process.stdout:
+                log.write(line)
+                fields = line.rstrip("\n").split("\t")
+                if fields[0] == "CONTACT_HORIZON":
+                    if not extend or horizon is not None or last is not None or fields[1:] not in (["160"], ["240"]):
+                        raise RuntimeError("Unexpected adaptive forecast length")
+                    horizon = int(fields[1])
+                    label = f"{label} · Прогноз {horizon} тиков"
+                    continue
+                if fields[0] != "CONTACT_LIVE":
+                    continue
+                _, source_side, frontier, terminal, key, progress = fields
+                frontier = int(frontier)
+                terminal = None if terminal == "-" else int(terminal)
+                action = json.loads(key)
+                if (source_side != side or len(action) != 3 or action[0] not in range(len(CHOICES))
+                        or sealed or not live.is_file() or extend and horizon is None
+                        or last and (frontier < last[0] or action != last[1])):
+                    raise RuntimeError("Unexpected learned forecast broadcast")
+                choice = dict(tactic=CHOICES[action[0]], reason="model", opponent="Обычные правила")
+                last = frontier, action, choice
+                if terminal is not None:
+                    check_tape(tape, frontier, terminal)
+                    if require_control and not control.is_file() and action[0] == 3:
+                        raise RuntimeError("The unchanged comparison tape was not saved")
+                    sealed = last
+                lab.emit("live_battle", directory=directory, stage=STAGE, step=0, ordinal=ordinal,
+                         tape=live.relative_to(directory).as_posix(), label=label, side=side,
+                         tick=frontier, end_hash=terminal, opening_choice=choice, battle_progress=json.loads(progress))
+            code = process.wait()
+        if code:
+            raise RuntimeError(f"Battle worker failed; see {log_path.name}")
+    if last is not None and sealed is None:
+        raise RuntimeError("The live battle ended without a sealed recording")
+    return sealed, horizon
+
+
 def run_arena(args, directory, arena, ordinal, pack, weights, shortlist=None, breadth=None):
     seed, family, deployment = arena
     prefix = "generated" if deployment == "close" else "approach"
     name = f"{prefix}_{family}_{seed}_00"
-    stem = f"attempt-{ordinal:08}"
-    tape = directory / "battle-attempts" / f"{stem}.rtsr"
-    live = tape.with_suffix(".live.rtsr")
+    tape = directory / "battle-attempts" / f"attempt-{ordinal:08}.rtsr"
     control = tape.with_suffix(".control.rtsr")
     table = directory / f"matches-{ordinal:08}.tsv"
     label = f"{ARENA_TITLES[family]} · {DEPLOYMENTS[deployment]} · {SIDES[args.side]}"
@@ -61,44 +106,9 @@ def run_arena(args, directory, arena, ordinal, pack, weights, shortlist=None, br
         command.append(f"--weights={shortlist}")
     if breadth is not None:
         command.append(breadth)
-    horizon = None
-    last = None
-    sealed = None
-    with (directory / f"worker-{ordinal:08}.log").open("w", encoding="utf-8") as log:
-        with supervised_worker(command, {**os.environ, "RTS_ML_THREADS": "1"}, directory, cwd=ROOT,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8") as process:
-            for line in process.stdout:
-                log.write(line)
-                fields = line.rstrip("\n").split("\t")
-                if fields[0] == "CONTACT_HORIZON":
-                    if not args.extend_forecast or horizon is not None or last is not None or fields[1:] not in (["160"], ["240"]):
-                        raise RuntimeError("Unexpected adaptive forecast length")
-                    horizon = int(fields[1])
-                    label = f"{label} · Прогноз {horizon} тиков"
-                    continue
-                if fields[0] != "CONTACT_LIVE":
-                    continue
-                _, side, frontier, terminal, key, progress = fields
-                frontier = int(frontier)
-                terminal = None if terminal == "-" else int(terminal)
-                action = json.loads(key)
-                if (side != args.side or len(action) != 3 or action[0] not in range(len(CHOICES))
-                        or sealed or not live.is_file() or args.extend_forecast and horizon is None
-                        or last and (frontier < last[0] or action != last[1])):
-                    raise RuntimeError("Unexpected learned forecast broadcast")
-                choice = dict(tactic=CHOICES[action[0]], reason="model", opponent="Обычные правила")
-                last = frontier, action, choice
-                if terminal is not None:
-                    check_tape(tape, frontier, terminal)
-                    if not control.is_file() and action[0] == 3:
-                        raise RuntimeError("The unchanged comparison tape was not saved")
-                    sealed = last
-                lab.emit("live_battle", directory=directory, stage=STAGE, step=0, ordinal=ordinal,
-                         tape=live.relative_to(directory).as_posix(), label=label, side=side,
-                         tick=frontier, end_hash=terminal, opening_choice=choice, battle_progress=json.loads(progress))
-            code = process.wait()
-        if code:
-            raise RuntimeError(f"Battle worker failed for {name}; see {Path(log.name).name}")
+    sealed, horizon = stream_contact(command, directory, tape, args.side, label, ordinal,
+                                     directory / f"worker-{ordinal:08}.log", extend=args.extend_forecast,
+                                     require_control=True)
     with table.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
     if (len(rows) != 2 or {row["side"] for row in rows} != SIDES.keys()
@@ -123,7 +133,7 @@ def run_arena(args, directory, arena, ordinal, pack, weights, shortlist=None, br
             if type(finalists) is not int or not 0 <= finalists <= limit:
                 raise RuntimeError("The watched fight has an invalid forecast count")
             label += f" · Вариантов {finalists}"
-    elif last is not None or any(int(row["tick"]) >= 0 for row in rows if row["side"] == args.side):
+    elif any(int(row["tick"]) >= 0 for row in rows if row["side"] == args.side):
         raise RuntimeError("A forecast decision did not finish its recording")
 
     for result in results:

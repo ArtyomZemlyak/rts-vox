@@ -1127,8 +1127,9 @@ fn contact_trials(
     };
     if let Some(settings) = forecast {
         if settings.batches_breadth() {
+            let capture = forecast_watch.map(|options| watch::Capture::new(options, allied));
             let (results, work) = forecast::select_breadth_batch(original, &origin, recorded.as_ref(),
-                                                               end, allied, settings, &contexts);
+                                                               end, allied, settings, &contexts, capture.as_ref());
             for result in results {
                 let (key, features) = result.plan.zip(recorded.as_ref()).map_or(([3, 0, 0], [0; FEATURE_COUNT]),
                     |(plan, state)| (contact_key(plan), state.features(plan, state.frame.tick())));
@@ -1418,7 +1419,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
     assert!(breadth.is_none() || (forecast_ticks.is_some() && forecast_stats),
             "forecast breadth needs --forecast-ticks and --forecast-stats");
-    assert!(!breadth_batch || forecast_watch.is_none(), "breadth batch is an evaluation without recording");
+    assert!(!breadth_batch || forecast_watch.is_none() || breadth_weights.is_some(),
+            "watching a breadth batch needs a fitted breadth model");
     let forecast_batch = flags.clone().any(|arg| arg == "--forecast-batch");
     assert!(near_tie.is_empty() || (forecast_ticks.is_some()
         && near_tie.iter().all(|&index| if forecast_batch { index < policies.len() } else { index == 0 })),
@@ -1696,7 +1698,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     if telemetry.maneuver {
         text.push_str("\tmaneuver");
     }
-    if forecast_watch.is_some() {
+    if forecast_watch.is_some() && !breadth_batch {
         text.push_str("\tcontrol_win\tcontrol_score");
     }
     if forecast_stats {
