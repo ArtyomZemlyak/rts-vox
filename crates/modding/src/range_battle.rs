@@ -168,6 +168,12 @@ pub struct Tuning {
     pub rebake_cells_per_tick: usize,
     #[serde(default = "default_rebake_materials")]
     pub rebake_materials: Vec<u16>,
+    /// Loose canopy foliage materials (`Mat 4`) pulverised directly to
+    /// `Sink::Pulverised` via `Edit::pulverize_if` / collapse crumble during
+    /// active combat (`Phase != Setup`), preserving physical wood trunks
+    /// (`Mat 5`) and free-control range tests (ADR-919).
+    #[serde(default)]
+    pub canopy_pulverize_materials: Vec<u16>,
     /// Slots of the flying-piece pool a wave's ground cells leave to the
     /// hulls it strikes (ADR-681): ground beyond the rest is pulverised.
     #[serde(default)]
@@ -312,6 +318,13 @@ impl Tuning {
             || t.rebake_materials
                 .iter()
                 .any(|&m| matches!(m, 0 | 2 | 3 | 4 | 5 | 9 | 11 | 13 | 14 | 16))
+            || t.canopy_pulverize_materials.len() > 3
+            || t.canopy_pulverize_materials.iter().enumerate().any(|(i, &m)| {
+                m == 0
+                    || m > 16
+                    || matches!(m, 2 | 3 | 5 | 9 | 11 | 13 | 14 | 15 | 16)
+                    || t.canopy_pulverize_materials[..i].contains(&m)
+            })
             || t.drain_chunk_ceiling > 4096
             || t.hull_piece_reserve > 1 << 20
             || [t.tank_ammo.tank, t.tank_ammo.strider, t.tank_ammo.ground]
@@ -510,11 +523,14 @@ mod tests {
         assert_eq!(t.autonomous_drain_ceiling, 131072);
         assert_eq!(t.autonomous_pool_caps, [8192, 49152, 163840, 8192]);
         assert_eq!(t.rebake_materials, vec![1, 6, 7, 8, 10, 12]);
+        assert_eq!(t.canopy_pulverize_materials, vec![4]);
         let old = shipped
             .lines()
             .filter(|l| {
                 let s = l.trim_start();
-                !s.starts_with("autonomous_") && !s.starts_with("rebake_")
+                !s.starts_with("autonomous_")
+                    && !s.starts_with("rebake_")
+                    && !s.starts_with("canopy_pulverize_materials")
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -522,6 +538,7 @@ mod tests {
         assert_eq!(legacy.autonomous_wave_limit, 32);
         assert_eq!(legacy.autonomous_drain_ceiling, 131072);
         assert_eq!(legacy.rebake_resting_threshold, 16384);
+        assert!(legacy.canopy_pulverize_materials.is_empty());
         // Legacy RON with high wave_capture_ceiling and omitted autonomous_* stays valid.
         let high_legacy = old.replace("wave_capture_ceiling: 294912", "wave_capture_ceiling: 900000");
         assert!(Tuning::from_ron(&high_legacy).is_ok());
@@ -542,6 +559,10 @@ mod tests {
             ),
             shipped.replace("rebake_materials: [1, 6, 7, 8, 10, 12]", "rebake_materials: [0, 1]"),
             shipped.replace("rebake_materials: [1, 6, 7, 8, 10, 12]", "rebake_materials: [1, 3]"),
+            shipped.replace("canopy_pulverize_materials: [4]", "canopy_pulverize_materials: [0]"),
+            shipped.replace("canopy_pulverize_materials: [4]", "canopy_pulverize_materials: [5]"),
+            shipped.replace("canopy_pulverize_materials: [4]", "canopy_pulverize_materials: [15]"),
+            shipped.replace("canopy_pulverize_materials: [4]", "canopy_pulverize_materials: [4, 4]"),
         ] {
             assert!(Tuning::from_ron(&bad).is_err());
         }

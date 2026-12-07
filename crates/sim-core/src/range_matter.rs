@@ -356,6 +356,10 @@ pub struct Matter {
     /// pulverised (ADR-681): the battle tuning's choice, set like
     /// `hull_reserve`. Data, not state; never saved.
     pub(crate) ground_waits: bool,
+    /// Bitmask of canopy foliage material IDs (`1 << mat`, `mat in 1..=16`)
+    /// pulverised directly to `Sink::Pulverised` in active combat (ADR-919).
+    /// Derived from `battle.tuning.canopy_pulverize_materials`; never saved.
+    pub(crate) canopy_pulverize_mask: u32,
     body_heat_reserve: u32,
     damage_waiting: bool,
     damage_tick: u64,
@@ -568,6 +572,7 @@ impl Matter {
             thermal_reserve: 0,
             hull_reserve: 0,
             ground_waits: false,
+            canopy_pulverize_mask: 0,
             body_heat_reserve: 0,
             damage_waiting: false,
             damage_tick: 0,
@@ -647,6 +652,41 @@ impl Matter {
     pub(crate) fn sync_ground_admission(&mut self, hull_reserve: u32, ground_waits: bool) {
         self.hull_reserve = hull_reserve;
         self.ground_waits = ground_waits;
+    }
+    #[inline]
+    pub(crate) fn set_canopy_pulverize_materials(&mut self, mats: &[u16]) {
+        let mut mask = 0u32;
+        for &m in mats {
+            if (1..32).contains(&m) {
+                mask |= 1u32 << m;
+            }
+        }
+        self.canopy_pulverize_mask = mask;
+    }
+    #[inline]
+    pub(crate) fn canopy_pulverize(&self, mat: u16) -> bool {
+        mat < 32 && (self.canopy_pulverize_mask & (1u32 << mat)) != 0
+    }
+    #[inline]
+    fn merge_dust(f: &Felling, extra_dust: &[u16]) -> ([u16; 4], usize) {
+        if extra_dust.is_empty() {
+            let mut out = [0u16; 4];
+            out[0] = f.dust_materials[0];
+            return (out, 1);
+        }
+        let mut out = [0u16; 4];
+        let mut len = 0usize;
+        for &m in f.dust_materials.iter().chain(extra_dust) {
+            if m != 0 && len < out.len() && !out[..len].contains(&m) {
+                out[len] = m;
+                len += 1;
+            }
+        }
+        if len == 0 {
+            (out, 1)
+        } else {
+            (out, len)
+        }
     }
     #[inline]
     pub(crate) fn non_pulverizing_hull_reserve(&self) -> u32 {
@@ -858,11 +898,20 @@ impl Matter {
         cuts: impl IntoIterator<Item = (&'a [[u32; 3]], [i32; 3])>,
         f: &Felling,
     ) {
+        self.felling_phase_with_dust(w, cuts, f, &[]);
+    }
+    pub fn felling_phase_with_dust<'a>(
+        &mut self,
+        w: &mut World,
+        cuts: impl IntoIterator<Item = (&'a [[u32; 3]], [i32; 3])>,
+        f: &Felling,
+        extra_dust: &[u16],
+    ) {
         let mut room = None;
         for (cells, at) in cuts {
-            self.fell_with_room(w, cells, at, f, true, &mut room);
+            self.fell_with_room(w, cells, at, f, extra_dust, true, &mut room);
         }
-        self.step_felling_with_room(w, f, true, &mut room);
+        self.step_felling_with_room(w, f, extra_dust, true, &mut room);
     }
     #[cfg(test)]
     pub(crate) fn set_reference_felling_for_test(&mut self) {
@@ -876,7 +925,7 @@ impl Matter {
         f: &Felling,
         optimized: bool,
     ) -> usize {
-        self.fell_with_room(w, cells, at, f, optimized, &mut None)
+        self.fell_with_room(w, cells, at, f, &[], optimized, &mut None)
     }
     fn fell_with_room(
         &mut self,
@@ -884,17 +933,20 @@ impl Matter {
         cells: &[[u32; 3]],
         at: [i32; 3],
         f: &Felling,
+        extra_dust: &[u16],
         optimized: bool,
         room: &mut Option<RoutineBatchRoom>,
     ) -> usize {
         if cells.is_empty() {
             return 0;
         }
+        let (dust_buf, dust_len) = Self::merge_dust(f, extra_dust);
+        let dust_materials = &dust_buf[..dust_len];
         if optimized {
             self.felling
-                .sync_profile([w.nx, w.ny, w.nz], &f.materials, &f.dust_materials);
+                .sync_profile([w.nx, w.ny, w.nz], &f.materials, dust_materials);
         }
-        let has_yielding_dust = f.materials.iter().any(|m| f.dust_materials.contains(m));
+        let has_yielding_dust = f.materials.iter().any(|m| dust_materials.contains(m));
         let use_seen_cache = optimized && !self.felling.has_reference();
         let mut seen_deferred = [(u64::MAX, 0u64); DEFERRED_WORDS];
         let mut cut = 0;
@@ -937,7 +989,7 @@ impl Matter {
             {
                 continue;
             }
-            if f.dust_materials.contains(&m) {
+            if dust_materials.contains(&m) {
                 if w.has_pending_dig(p[0], p[1], p[2]) {
                     continue;
                 }
@@ -1037,18 +1089,21 @@ impl Matter {
         self.step_felling_in(w, f, true);
     }
     pub(crate) fn step_felling_in(&mut self, w: &mut World, f: &Felling, optimized: bool) {
-        self.step_felling_with_room(w, f, optimized, &mut None);
+        self.step_felling_with_room(w, f, &[], optimized, &mut None);
     }
     fn step_felling_with_room(
         &mut self,
         w: &mut World,
         f: &Felling,
+        extra_dust: &[u16],
         optimized: bool,
         room: &mut Option<RoutineBatchRoom>,
     ) {
+        let (dust_buf, dust_len) = Self::merge_dust(f, extra_dust);
+        let dust_materials = &dust_buf[..dust_len];
         if optimized {
             self.felling
-                .sync_profile([w.nx, w.ny, w.nz], &f.materials, &f.dust_materials);
+                .sync_profile([w.nx, w.ny, w.nz], &f.materials, dust_materials);
         }
         if self.felling.len() == 0 {
             self.felling_cursor = None;
@@ -1271,7 +1326,7 @@ impl Matter {
                         };
                         if !possibly_near_claim
                             || !f.materials.iter().any(|&ym| {
-                                !f.dust_materials.contains(&ym)
+                                !dust_materials.contains(&ym)
                                     && self.debris.can_claim_without_room(
                                         q,
                                         ym,
@@ -1295,7 +1350,7 @@ impl Matter {
                 after = next_after;
                 continue;
             }
-            if f.dust_materials.contains(&m) {
+            if dust_materials.contains(&m) {
                 self.felling.remove(&raw);
                 cursor.invalidate();
                 self.admission.felling[2] += 1;
@@ -1681,6 +1736,17 @@ impl Matter {
             self.admission.ground[1] += 1;
             return ClaimResult::Unaffordable;
         }
+        if self.canopy_pulverize(m) {
+            let [x, y, z] = p.map(|v| v as u32);
+            if w.has_pending_dig(x, y, z) || self.debris.claimed([x, y, z]) {
+                self.admission.ground[4] += 1;
+                return ClaimResult::Deferred;
+            }
+            w.queue_edit(voxel::world::Edit::pulverize_if(x, y, z, m));
+            self.admission.pulverized += 1;
+            self.pay(cost);
+            return ClaimResult::Applied;
+        }
         let mut room = self.claim_room();
         let applied = self.debris.claim_voxel_checked(
             w,
@@ -1751,6 +1817,17 @@ impl Matter {
         if cost > self.remaining_mj {
             self.admission.ground[1] += 1;
             return ClaimResult::Unaffordable;
+        }
+        if self.canopy_pulverize(m) {
+            let [x, y, z] = p.map(|v| v as u32);
+            if self.debris.claimed([x, y, z]) {
+                self.admission.ground[4] += 1;
+                return ClaimResult::Deferred;
+            }
+            w.queue_edit(voxel::world::Edit::pulverize_if(x, y, z, m));
+            self.admission.pulverized += 1;
+            self.pay(cost);
+            return ClaimResult::Applied;
         }
         // At the claim ceiling a claim is refused for want of room or for
         // the ceiling, whichever is asked first, and either way the cell

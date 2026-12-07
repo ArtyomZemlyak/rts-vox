@@ -400,6 +400,9 @@ fn compute_energy_and_tuning_digest(
     }
     h = fnv_mix(h, u64::from(m.ground_waits));
     h = fnv_mix(h, u64::from(m.hull_reserve));
+    if m.canopy_pulverize_mask != 0 {
+        h = fnv_mix(h, u64::from(m.canopy_pulverize_mask));
+    }
     h = fnv_mix(h, u64::from(m.tuning.fracture_kj_m3_per_strength));
     h = fnv_mix(h, u64::from(m.tuning.motion_pct));
     h = fnv_mix(h, u64::from(m.tuning.max_claims));

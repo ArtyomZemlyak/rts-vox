@@ -285,15 +285,20 @@ pub(super) fn fracture_iter(
                 continue;
             }
             let y = roof.min[1] as u32;
-            if w.material(centre[0] as u32, y, centre[1] as u32) != roof.material {
+            if w.material(centre[0] as u32, y, centre[1] as u32) != roof.material
+                || w.has_pending_dig(centre[0] as u32, y, centre[1] as u32)
+            {
                 continue;
             }
             let mut cells = Vec::with_capacity(((x1 - x0) * (z1 - z0) * thick) as usize);
             for yy in roof.min[1]..roof.max[1] {
                 for zz in z0..z1 {
                     for xx in x0..x1 {
-                        if w.material(xx as u32, yy as u32, zz as u32) == roof.material {
-                            cells.push((xx as u32, yy as u32, zz as u32));
+                        let (ux, uy, uz) = (xx as u32, yy as u32, zz as u32);
+                        if w.material(ux, uy, uz) == roof.material
+                            && !w.has_pending_dig(ux, uy, uz)
+                        {
+                            cells.push((ux, uy, uz));
                         }
                     }
                 }
@@ -324,8 +329,11 @@ pub(super) fn fracture_iter(
                 for yy in fitting.min[1]..fitting.max[1] {
                     for zz in fitting.min[2].max(foot[2])..fitting.max[2].min(foot[3]) {
                         for xx in fitting.min[0].max(foot[0])..fitting.max[0].min(foot[1]) {
-                            if w.material(xx as u32, yy as u32, zz as u32) == fitting.material {
-                                cells.push((xx as u32, yy as u32, zz as u32));
+                            let (ux, uy, uz) = (xx as u32, yy as u32, zz as u32);
+                            if w.material(ux, uy, uz) == fitting.material
+                                && !w.has_pending_dig(ux, uy, uz)
+                            {
+                                cells.push((ux, uy, uz));
                             }
                         }
                     }

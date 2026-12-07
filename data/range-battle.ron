@@ -43,6 +43,8 @@
     rebake_batch_hysteresis: 2048,
     rebake_cells_per_tick: 2048,
     rebake_materials: [1, 6, 7, 8, 10, 12],
+    // Canopy foliage (`Mat 4`) pulverised to `Sink::Pulverised` in active combat (ADR-919).
+    canopy_pulverize_materials: [4],
     // Untouched chunks the tick's edit drain changes, built ahead in
     // parallel instead of one by one inside the drain.
     drain_chunk_ceiling: 64,

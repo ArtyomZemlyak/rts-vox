@@ -12093,7 +12093,14 @@ impl BlastRange {
                 .min(self.battle.tuning.autonomous_felling_cells_ceiling as usize);
             felling.cells_per_tick = felling.cells_per_tick.max(backlog as u32);
         }
-        self.matter.felling_phase(&mut self.world, cuts, &felling);
+        let extra_dust: &[u16] =
+            if battle_mode && self.battle.autonomous && self.battle.phase != battle::Phase::Setup {
+                &self.battle.tuning.canopy_pulverize_materials
+            } else {
+                &[]
+            };
+        self.matter
+            .felling_phase_with_dust(&mut self.world, cuts, &felling, extra_dust);
         self.battle.backlog_ages[2] = if self.matter.felling_pending() > 0 {
             self.battle.backlog_ages[2].saturating_add(1)
         } else {
@@ -12592,6 +12599,7 @@ impl BlastRange {
         let fresh_edits = fresh.len();
         detail("collapse_admit_fresh");
         let mut crumbs: Vec<([u32; 3], u16)> = Vec::new();
+        let mut pulv_crumbs: Vec<([u32; 3], u16)> = Vec::new();
         // Regional readiness (analysis 240, C1). The layer used to wait for
         // every wave and claim on the map, and under steady fire it never ran
         // again (3436 blocked ticks in a 3600-tick battle, analysis 237).
@@ -12738,6 +12746,7 @@ impl BlastRange {
                 self.collapsed_cells += b.voxels.len() as u64;
                 let mut keep: Vec<([u32; 3], u16)> = Vec::new();
                 let mut shed: Vec<([u32; 3], u16)> = Vec::new();
+                let mut pulv: Vec<([u32; 3], u16)> = Vec::new();
                 for v in &b.voxels {
                     let p = [
                         (b.ox + i64::from(v.x)) as u32,
@@ -12746,11 +12755,13 @@ impl BlastRange {
                     ];
                     if mats.get(v.mat).is_some_and(|d| !d.loose) {
                         keep.push((p, v.mat));
+                    } else if self.matter.canopy_pulverize(v.mat) {
+                        pulv.push((p, v.mat));
                     } else {
                         shed.push((p, v.mat));
                     }
                 }
-                if shed.is_empty() {
+                if shed.is_empty() && pulv.is_empty() {
                     whole.push(b);
                     continue;
                 }
@@ -12777,6 +12788,7 @@ impl BlastRange {
                 }
                 crumb_room -= crumbling;
                 crumbs.append(&mut shed);
+                pulv_crumbs.append(&mut pulv);
                 match rest {
                     Some(mut rest) => {
                         rest.id = b.id;
@@ -12833,6 +12845,26 @@ impl BlastRange {
             }
         }
         completed("collapse_plate");
+        if self.matter.canopy_pulverize_mask != 0 && !crumbs.is_empty() {
+            let mut keep_crumbs = Vec::with_capacity(crumbs.len());
+            for item in crumbs {
+                if self.matter.canopy_pulverize(item.1) {
+                    pulv_crumbs.push(item);
+                } else {
+                    keep_crumbs.push(item);
+                }
+            }
+            crumbs = keep_crumbs;
+        }
+        if !pulv_crumbs.is_empty() {
+            self.matter.pulverize_cells(&pulv_crumbs);
+            self.removed += pulv_crumbs.len();
+            for &(_, mat) in &pulv_crumbs {
+                if let Some(n) = self.removed_materials.get_mut(usize::from(mat)) {
+                    *n += 1;
+                }
+            }
+        }
         if !crumbs.is_empty() {
             // Crumbled cells — the layer's loose ones and the supports a
             // tearing plate crushed (ADR-439) — are removed matter now
@@ -13301,6 +13333,15 @@ impl BlastRange {
             self.battle.tuning.hull_piece_reserve,
             self.battle.tuning.ground_waits_for_pool,
         );
+        if self.battle_mode()
+            && self.battle.autonomous
+            && self.battle.phase != battle::Phase::Setup
+        {
+            self.matter
+                .set_canopy_pulverize_materials(&self.battle.tuning.canopy_pulverize_materials);
+        } else {
+            self.matter.set_canopy_pulverize_materials(&[]);
+        }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -21706,5 +21747,146 @@ mod tests {
                 "optimized and scalar felling diverged for damage_waiting={damage_waiting}"
             );
         }
+    }
+
+    #[test]
+    fn c2_p1_canopy_pulverize_materials_routes_battle_foliage_to_pulverised_sink_preserving_trunks_and_free_control(
+    ) {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        layout.size = [640, 192, 640];
+        layout.course = None;
+        layout.shields.clear();
+        layout.clear_min = [64, 64];
+        layout.clear_max = [600, 600];
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [180, 16, 200],
+                allied: true,
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [520, 16, 200],
+                allied: false,
+                weapon: None,
+            },
+        ];
+        // Build two trees: Tree A on the tank's drive corridor (felling), and Tree B hit at its
+        // trunk base by a blast wave (wave + structural collapse crumble with trunk keep + canopy shed).
+        layout.blocks = vec![
+            modding::range::RangeBlock {
+                min: [230, 16, 199],
+                max: [232, 32, 201],
+                material: 5,
+            },
+            modding::range::RangeBlock {
+                min: [227, 22, 196],
+                max: [235, 34, 204],
+                material: 4,
+            },
+            modding::range::RangeBlock {
+                min: [340, 16, 340],
+                max: [342, 32, 342],
+                material: 5,
+            },
+            modding::range::RangeBlock {
+                min: [336, 26, 336],
+                max: [346, 36, 346],
+                material: 4,
+            },
+        ];
+        let mut c = config();
+        c.unit_ablation_resistance = layout.unit_resistance;
+
+        // 1. Free-control (`Phase::Setup`) preserves stock physical `Mat 4` foliage pieces.
+        let mut free_sim = BlastRange::with_layout(c.clone(), layout.clone()).unwrap();
+        free_sim.start_free_control().unwrap();
+        assert_eq!(free_sim.matter.canopy_pulverize_mask, 0);
+        assert!(free_sim.battle_order(0, battle::Order::Move, Some([280, 200])));
+        for _ in 0..80 {
+            free_sim.step();
+        }
+        assert!(free_sim.matter.economy.ledger.balanced());
+        assert!(
+            free_sim.matter.debris.fragments.iter().any(|f| f.material == 4),
+            "free-control range must retain physical Mat 4 foliage debris"
+        );
+
+        // 2. Autonomous active battle (`set_ai_vs_ai(true)` + `start_battle()`, `Phase::Fighting`)
+        // pulverizes ALL `Mat 4` canopy foliage across hull felling, direct wave hits, and collapse
+        // crumble (`crumb_room == 0` too!) into `Sink::Pulverised`, while keeping `Mat 5` trunks
+        // physical and `Ledger` balanced.
+        let mut battle_sim = BlastRange::with_layout(c.clone(), layout).unwrap();
+        assert!(battle_sim.set_ai_vs_ai(true));
+        battle_sim.start_battle().unwrap();
+        assert!(battle_sim.battle.autonomous);
+        assert_eq!(battle_sim.matter.canopy_pulverize_mask, 1u32 << 4);
+        // Also detonate a battle shell at Tree B's trunk base `[341, 17, 341]` so both the live
+        // battle wave AND structural collapse crumble (`Mat 5` trunk + `Mat 4` canopy) run!
+        let old_rem = battle_sim.matter.remaining_mj;
+        battle_sim.matter.begin_mj(
+            u64::from(battle_sim.battle.shell_config.material_energy_j) * 1000,
+            battle_sim.battle.shell_config.fragment_box,
+        );
+        battle_sim.matter.remaining_mj = old_rem;
+        battle_sim
+            .battle
+            .push_test_wave(&battle_sim.units, [341, 17, 341]);
+
+        let mut mid_restored: Option<BlastRange> = None;
+        for tick in 0..90 {
+            battle_sim.step();
+            if let Some(copy) = mid_restored.as_mut() {
+                copy.step();
+                assert_eq!(
+                    battle_sim.state_hash(),
+                    copy.state_hash(),
+                    "save/load parity under canopy pulverization diverged at tick {tick}"
+                );
+            } else if tick == 20 {
+                let snap = battle_sim.snapshot();
+                let mut last_stage = ("", 0usize, None);
+                let restored = BlastRange::restore_observed(c.clone(), &snap, |st, off, u| {
+                    last_stage = (st, off, u);
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "restore failed at stage={:?} snap_len={} bodies={} frags={}",
+                        last_stage,
+                        snap.len(),
+                        battle_sim.bodies.list.len(),
+                        battle_sim.matter.debris.fragments.len()
+                    )
+                });
+                mid_restored = Some(restored);
+            }
+            assert!(battle_sim.matter.economy.ledger.balanced());
+            assert!(
+                !battle_sim.matter.debris.fragments.iter().any(|f| f.material == 4),
+                "active combat must not spawn physical Mat 4 foliage fragments (tick {tick})"
+            );
+            assert!(
+                !battle_sim
+                    .bodies
+                    .list
+                    .iter()
+                    .any(|b| b.voxels.iter().any(|v| v.mat == 4)),
+                "detached tree bodies in active combat must shed Mat 4 canopy leaves immediately (tick {tick})"
+            );
+        }
+        assert!(battle_sim.removed_materials[4] > 0);
+        assert!(battle_sim.removed_materials[5] > 0);
+        assert!(
+            battle_sim.matter.economy.sunk(crate::matter::Sink::Pulverised)
+                >= battle_sim.removed_materials[4] as u64 * battle_sim.matter.economy.per_voxel(4),
+            "all removed Mat 4 foliage must be accounted in Sink::Pulverised"
+        );
+        assert!(
+            battle_sim.matter.debris.fragments.iter().any(|f| f.material == 5),
+            "Mat 5 wooden trunks must remain physical debris"
+        );
     }
 }

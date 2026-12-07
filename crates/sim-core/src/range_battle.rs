@@ -2599,6 +2599,7 @@ impl BlastRange {
         self.battle.phase = Phase::Fighting;
         self.battle.ai.next_tick = self.tick;
         self.battle.ai.pending = None;
+        self.sync_ground_admission();
         Ok(())
     }
     /// Drive the prepared roster without starting AI, combat or victory checks.
@@ -2934,6 +2935,7 @@ impl BlastRange {
         // An admitted but unreachable Move also expresses manual ownership.
         if outcome.admitted() && self.battle.autonomous {
             self.battle.autonomous = false;
+            self.sync_ground_admission();
             if outcome == commands::Outcome::Unchanged {
                 outcome = commands::Outcome::Applied;
             }

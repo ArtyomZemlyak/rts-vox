@@ -156,7 +156,14 @@ use sim_core::blast::BlastRange;
 // (`2048`) and preserved `rubble_fresh`, persistent single-wrap `felling_cursor` with universal
 // `non_pulverizing_hull_reserve` across felling/collapse/melt, and `Foot::recover_to` swing
 // readiness reset (`0x01e6_f434_77bf_c530`, bit-exact on workers 1/2/4/8 and 300+300 save/load).
-const GOLDEN_600: u64 = 0x01e6_f434_77bf_c530;
+// ADR-919: autonomous-battle canopy foliage pulverization (`canopy_pulverize_materials: [4]` in
+// `data/range-battle.ron`, active strictly under `battle_mode && autonomous && phase != Setup` and
+// cleared immediately on manual takeover) routes detached `Mat 4` foliage across `Matter::ground`,
+// `ground_or_pulverize_scaled`, `felling_phase_with_dust`, `collapse_crumble`, and `collapse_plate`
+// (with `!w.has_pending_dig` dedup in `plate::fracture_iter`) to `Edit::pulverize_if` ->
+// `Sink::Pulverised`, preserving cohesive `Mat 5` timber trunks and manual/fixture physical tests
+// (`0xc68d_4a2c_17f0_3561`, bit-exact on workers 1/2/4/8 and 300+300 save/load).
+const GOLDEN_600: u64 = 0xc68d_4a2c_17f0_3561;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы
