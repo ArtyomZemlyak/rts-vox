@@ -40,7 +40,7 @@ def check_tape(path, tick, terminal_hash):
     return start
 
 
-def run_arena(args, directory, arena, ordinal, pack, weights, shortlist=None):
+def run_arena(args, directory, arena, ordinal, pack, weights, shortlist=None, breadth=None):
     seed, family, deployment = arena
     prefix = "generated" if deployment == "close" else "approach"
     name = f"{prefix}_{family}_{seed}_00"
@@ -50,14 +50,17 @@ def run_arena(args, directory, arena, ordinal, pack, weights, shortlist=None):
     control = tape.with_suffix(".control.rtsr")
     table = directory / f"matches-{ordinal:08}.tsv"
     label = f"{ARENA_TITLES[family]} · {DEPLOYMENTS[deployment]} · {SIDES[args.side]}"
+    limit = 2 if breadth is None else 4
     command = [args.worker, "--probe-adaptive-contact", pack, table, str(seed), "1", deployment,
                "--family", family, "--mixed-armies", "--after-first-shot", "--expanded-menu",
-               f"--forecast-ticks={args.forecast_ticks}", "--forecast-limit=2", f"--forecast-learned-gain={weights}",
+               f"--forecast-ticks={args.forecast_ticks}", f"--forecast-limit={limit}", f"--forecast-learned-gain={weights}",
                f"--forecast-watch={tape}", f"--forecast-watch-side={args.side}", "--forecast-stats"]
     if args.extend_forecast:
         command.append("--forecast-ambiguous-extension=240")
     if shortlist is not None:
         command.append(f"--weights={shortlist}")
+    if breadth is not None:
+        command.append(breadth)
     horizon = None
     last = None
     sealed = None
@@ -115,6 +118,11 @@ def run_arena(args, directory, arena, ordinal, pack, weights, shortlist=None):
             raise RuntimeError("The watched fight has no matched control")
         if args.extend_forecast and (int(row["forecast_extended"]) > 0) != (horizon == 240):
             raise RuntimeError("The recorded forecast length differs from the worker totals")
+        if breadth is not None:
+            finalists = json.loads(row["forecast_work"])[4]
+            if type(finalists) is not int or not 0 <= finalists <= limit:
+                raise RuntimeError("The watched fight has an invalid forecast count")
+            label += f" · Вариантов {finalists}"
     elif last is not None or any(int(row["tick"]) >= 0 for row in rows if row["side"] == args.side):
         raise RuntimeError("A forecast decision did not finish its recording")
 
@@ -135,12 +143,14 @@ def run_arena(args, directory, arena, ordinal, pack, weights, shortlist=None):
     return results
 
 
-def verify_arenas(args, directory, pack, weights, shortlist=None):
+def verify_arenas(args, directory, pack, weights, shortlist=None, breadth=None):
     (directory / "battle-attempts").mkdir()
     forecast_label = (f"прогноз {args.forecast_ticks} тиков" if not args.extend_forecast
                       else "прогноз 160–240 тиков по обстановке")
     if shortlist is not None:
         forecast_label += " · отбор приказов моделью"
+    if breadth is not None:
+        forecast_label += " · два или четыре варианта"
     count = len(args.arena) * len(SIDES)
     lab.stage(STAGE, f"Проверка приказов модели · {forecast_label}",
               count * 2, directory=directory, preview="live")
@@ -150,7 +160,7 @@ def verify_arenas(args, directory, pack, weights, shortlist=None):
     for ordinal, arena in enumerate(args.arena, 1):
         if (directory / "stop.request").exists():
             raise KeyboardInterrupt
-        results.extend(run_arena(args, directory, arena, ordinal, pack, weights, shortlist))
+        results.extend(run_arena(args, directory, arena, ordinal, pack, weights, shortlist, breadth))
         total = len(results)
         lab.metrics(STAGE, total * 2, directory=directory,
                     baseline=sum(row["baseline_score"] for row in results) / total,
@@ -176,13 +186,21 @@ def run(args):
             shortlist = directory / "shortlist.txt"
             shutil.copyfile(args.shortlist, shortlist)
             parameters["shortlist_sha256"] = sha256(shortlist)
+        breadth = "--forecast-confidence-breadth" if args.confidence_breadth else None
+        if args.confidence_breadth:
+            parameters["breadth_policy"] = "confidence"
+        if args.breadth is not None:
+            breadth_weights = directory / "forecast-breadth.txt"
+            shutil.copyfile(args.breadth, breadth_weights)
+            parameters["breadth_sha256"] = sha256(breadth_weights)
+            breadth = f"--forecast-learned-breadth={breadth_weights}"
         manifest = dict(schema=1, id=directory.name, trainer="battle", profile="contact-check",
                         seed=int(args.arena[0][0]), threads=1, python=platform.python_version(),
                         started_at=datetime.now(timezone.utc).isoformat(),
                         worker_sha256=sha256(args.worker), base_sha256=sha256(pack),
                         parameters=parameters)
         (directory / "run.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        verify_arenas(args, directory, pack, weights, shortlist)
+        verify_arenas(args, directory, pack, weights, shortlist, breadth)
         lab.terminal("complete", "Проверка приказов завершена", directory=directory)
     except KeyboardInterrupt:
         lab.terminal("cancelled", "Проверка приказов остановлена", directory=directory)
@@ -200,6 +218,9 @@ def main():
     parser.add_argument("--pack", type=Path, required=True)
     parser.add_argument("--weights", type=Path, required=True)
     parser.add_argument("--shortlist", type=Path, help="Weights used to rank proposals before the forecast")
+    breadth_modes = parser.add_mutually_exclusive_group()
+    breadth_modes.add_argument("--breadth", type=Path, help="Weights that choose between two and four proposals")
+    breadth_modes.add_argument("--confidence-breadth", action="store_true", help="Widen to four proposals on a close decision")
     parser.add_argument("--forecast-ticks", type=int, choices=(160, 240, 320), default=160)
     parser.add_argument("--extend-forecast", action="store_true", help="Extend 160-tick forecasts for close calls or large battles")
     parser.add_argument("--run-dir", type=Path, required=True)
@@ -208,8 +229,10 @@ def main():
     args = parser.parse_args()
     if args.extend_forecast and args.forecast_ticks != 160:
         parser.error("--extend-forecast requires --forecast-ticks 160")
+    if (args.breadth is not None or args.confidence_breadth) and (args.forecast_ticks != 240 or args.extend_forecast):
+        parser.error("Adaptive breadth requires --forecast-ticks 240 and a fixed horizon")
     args.worker = args.worker.resolve()
-    for path in (args.worker, args.pack, args.weights, args.shortlist):
+    for path in (args.worker, args.pack, args.weights, args.shortlist, args.breadth):
         if path is None:
             continue
         if not path.is_file():

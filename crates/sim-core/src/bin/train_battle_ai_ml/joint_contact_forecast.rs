@@ -3,6 +3,7 @@ use super::*;
 const SCREEN_CHECKPOINTS: [u32; 2] = [40, 80];
 const GAIN_SCALE: i64 = 1_000_000;
 const GAIN_WIDTH: usize = 1 + 3 * 6;
+const BREADTH_WIDTH: usize = 7;
 const LEARNED_EXTEND_MARGIN: i64 = GAIN_SCALE * GAIN_SCALE / 50;
 const LEARNED_EXTEND_ARMED: i32 = 6;
 const SCREEN_FEATURES: usize = 6 * SCREEN_CHECKPOINTS.len();
@@ -58,6 +59,28 @@ impl PairSlot<'_> {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Breadth<'a> {
+    Trace,
+    Confidence,
+    Learned(&'a [i32]),
+}
+
+impl Breadth<'_> {
+    fn widens(self, inputs: [i64; BREADTH_WIDTH]) -> bool {
+        match self {
+            Self::Trace => true,
+            Self::Confidence => {
+                let mut gains = [0, inputs[1], inputs[2]];
+                gains.sort_unstable();
+                inputs[3].min(inputs[4]) > 0 && gains[2] - gains[1] <= LEARNED_EXTEND_MARGIN / GAIN_SCALE
+            }
+            Self::Learned(weights) => inputs.into_iter().zip(weights)
+                .map(|(input, &weight)| input * i64::from(weight)).sum::<i64>() > 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Settings<'a> {
     horizon: u32,
     limit: usize,
@@ -68,6 +91,7 @@ pub(super) struct Settings<'a> {
     diversity: Option<u32>,
     calibration: Option<&'a [i32]>,
     learned_gain: Option<&'a [i32]>,
+    breadth: Option<Breadth<'a>>,
     pair_slot: Option<PairSlot<'a>>,
     fixed_swap: bool,
     slate_prior: Option<&'a [i32]>,
@@ -86,6 +110,22 @@ impl<'a> Settings<'a> {
                     "learned gain needs a nonnegative cutoff and 18 bounded coefficients");
         }
         Self { learned_gain, ..self }
+    }
+
+    pub(super) fn with_breadth(self, breadth: Option<Breadth<'a>>) -> Self {
+        assert!(breadth.is_none_or(|mode| self.learned_gain.is_some() && self.horizon == 240
+            && self.extension.is_none()
+            && (self.limit == 4 || self.limit == 2 && matches!(mode, Breadth::Trace))),
+            "forecast breadth needs learned gain, a fixed 240-tick horizon and an appropriate limit");
+        if let Some(Breadth::Learned(weights)) = breadth {
+            assert!(weights.len() == BREADTH_WIDTH && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)),
+                    "learned forecast breadth needs seven bounded coefficients");
+        }
+        Self { breadth, ..self }
+    }
+
+    pub(super) fn reports_breadth(self) -> bool {
+        self.breadth.is_some()
     }
 
     pub(super) fn with_long_confirms(self, confirms: &'a BTreeMap<usize, Vec<i32>>) -> Self {
@@ -203,6 +243,7 @@ pub(super) struct Work {
     paired_slot: Option<[usize; 3]>,
     fixed_swap: Option<(usize, [usize; 3])>,
     slate: Vec<[usize; 3]>,
+    breadth: Option<[i64; BREADTH_WIDTH]>,
 }
 
 impl Work {
@@ -232,6 +273,13 @@ impl Work {
         }
         if settings.slate_prior.is_some() {
             write!(output, "\t{:?}", self.slate).unwrap();
+        }
+        if settings.reports_breadth() {
+            if let Some(inputs) = self.breadth {
+                write!(output, "\t{inputs:?}").unwrap();
+            } else {
+                output.push_str("\tnull");
+            }
         }
         output
     }
@@ -290,7 +338,7 @@ pub(super) fn settings<'a>(
     assert!(calibration.is_none_or(|weights| horizon == 160 && screen.is_none()
         && weights.len() == CALIBRATION_WIDTH && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w))),
         "forecast calibration needs 22 bounded coefficients and an unscreened 160-tick forecast");
-    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration, learned_gain: None,
+    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration, learned_gain: None, breadth: None,
                     pair_slot: None, fixed_swap: false, slate_prior: None, anchored_slate: None, fill_slate_pair: None,
                     slate_repairs: None, long_confirms: None, near_tie: &[] }
         .with_paired_slot(pair_slot))
@@ -354,6 +402,48 @@ fn gain_features(trial: MatchOutcome, control: MatchOutcome) -> [i64; 6] {
 fn learned_gain_score(trial: [MatchOutcome; 3], control: [MatchOutcome; 3], weights: &[i32]) -> i64 {
     trial.into_iter().zip(control).flat_map(|(trial, control)| gain_features(trial, control))
         .zip(weights).map(|(input, &weight)| input * i64::from(weight)).sum()
+}
+
+fn breadth_inputs(first: (i64, usize), next: (i64, usize), cutoff: i64, control: MatchOutcome)
+    -> [i64; BREADTH_WIDTH]
+{
+    let best = first.0.max(next.0);
+    let second = first.0.min(next.0);
+    let armed = |count: i32| (i64::from(count) * GAIN_SCALE / 10).min(GAIN_SCALE);
+    [
+        GAIN_SCALE,
+        ((best - cutoff) / GAIN_SCALE).clamp(-GAIN_SCALE, GAIN_SCALE),
+        ((second - cutoff) / GAIN_SCALE).clamp(-GAIN_SCALE, GAIN_SCALE),
+        armed(control.own_armed),
+        armed(control.opp_armed),
+        i64::from(control.win) * GAIN_SCALE,
+        i64::from(first.1 == next.1) * GAIN_SCALE,
+    ]
+}
+
+#[test]
+fn breadth_observer_always_continues_and_the_model_uses_a_strict_cutoff() {
+    let mut inputs = [0; BREADTH_WIDTH];
+    inputs[0] = GAIN_SCALE;
+    inputs[3] = 9 * GAIN_SCALE / 10;
+    assert!(Breadth::Trace.widens(inputs));
+    assert!(!Breadth::Learned(&[0; BREADTH_WIDTH]).widens(inputs));
+    assert!(Breadth::Learned(&[-800, 0, 0, 1000, 0, 0, 0]).widens(inputs));
+    assert!(!Breadth::Learned(&[-900, 0, 0, 1000, 0, 0, 0]).widens(inputs));
+}
+
+#[test]
+fn confidence_breadth_checks_the_current_order_and_both_armed_sides() {
+    let margin = LEARNED_EXTEND_MARGIN / GAIN_SCALE;
+    let mut inputs = [GAIN_SCALE, -margin, -2 * margin, GAIN_SCALE, GAIN_SCALE, 0, 0];
+    assert!(Breadth::Confidence.widens(inputs));
+    inputs[1] -= 1;
+    assert!(!Breadth::Confidence.widens(inputs));
+    inputs[1] = 4 * margin;
+    inputs[2] = 3 * margin;
+    assert!(Breadth::Confidence.widens(inputs));
+    inputs[4] = 0;
+    assert!(!Breadth::Confidence.widens(inputs));
 }
 
 struct LearnedTrial {
@@ -435,6 +525,7 @@ fn select_by_learned_gain(
     let mut work = Work { baseline_ticks: original.tick - start, ..Work::default() };
     let cutoff = i64::from(weights[0]) * GAIN_SCALE;
     let mut trials = Vec::<LearnedTrial>::new();
+    let mut first_proposal = None;
     visit_ranked(plans, state, settings, contexts, |plan| {
         let Some(mut world) = apply_contact_plan(origin(), state, plan) else { return Visit::Reject; };
         let start = world.tick;
@@ -449,6 +540,18 @@ fn select_by_learned_gain(
         } else if gain > cutoff && trials.first().is_none_or(|best| trial.priority() > best.priority()) {
             trials.clear();
             trials.push(trial);
+        }
+        if let Some(breadth) = settings.breadth.filter(|_| work.finalists <= 2) {
+            let proposal = (gain, contact_key(plan)[0]);
+            if let Some(first) = first_proposal {
+                let inputs = breadth_inputs(first, proposal, cutoff, control[2]);
+                work.breadth = Some(inputs);
+                if !breadth.widens(inputs) {
+                    return Visit::Stop;
+                }
+            } else {
+                first_proposal = Some(proposal);
+            }
         }
         Visit::Accept
     });
