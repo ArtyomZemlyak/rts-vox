@@ -3,6 +3,8 @@ use super::*;
 const SCREEN_CHECKPOINTS: [u32; 2] = [40, 80];
 const GAIN_SCALE: i64 = 1_000_000;
 const GAIN_WIDTH: usize = 1 + 3 * 6;
+const LEARNED_EXTEND_MARGIN: i64 = GAIN_SCALE * GAIN_SCALE / 50;
+const LEARNED_EXTEND_ARMED: i32 = 6;
 const SCREEN_FEATURES: usize = 6 * SCREEN_CHECKPOINTS.len();
 const SCREEN_WIDTH: usize = INTERACTION_FEATURE_COUNT + SCREEN_FEATURES;
 const MIN_GAIN: f64 = 12.0;
@@ -354,6 +356,45 @@ fn learned_gain_score(trial: [MatchOutcome; 3], control: [MatchOutcome; 3], weig
         .zip(weights).map(|(input, &weight)| input * i64::from(weight)).sum()
 }
 
+struct LearnedTrial {
+    plan: Plan,
+    world: BlastRange,
+    tape: Option<Tape>,
+    points: [MatchOutcome; 3],
+    gain: i64,
+}
+
+impl LearnedTrial {
+    fn priority(&self) -> (i64, Reverse<[usize; 3]>) {
+        (self.gain, Reverse(contact_key(self.plan)))
+    }
+}
+
+fn learned_gains_are_close(gains: impl Iterator<Item = i64>, cutoff: i64) -> bool {
+    let mut leading = i64::MIN;
+    let mut runner_up = i64::MIN;
+    for gain in std::iter::once(cutoff).chain(gains) {
+        if gain > leading {
+            runner_up = leading;
+            leading = gain;
+        } else {
+            runner_up = runner_up.max(gain);
+        }
+    }
+    leading.saturating_sub(runner_up) <= LEARNED_EXTEND_MARGIN
+}
+
+#[cfg(test)]
+#[test]
+fn learned_extension_considers_continuation_and_both_alternatives() {
+    let margin = LEARNED_EXTEND_MARGIN;
+    assert!(!learned_gains_are_close(std::iter::empty(), 0));
+    assert!(learned_gains_are_close([-margin].into_iter(), 0));
+    assert!(!learned_gains_are_close([-margin - 1].into_iter(), 0));
+    assert!(learned_gains_are_close([margin * 5, margin * 4].into_iter(), 0));
+    assert!(!learned_gains_are_close([margin * 5, margin * 2].into_iter(), 0));
+}
+
 pub(super) fn select_watched_gain(
     original: &mut BlastRange,
     origin: &impl Fn() -> BlastRange,
@@ -378,35 +419,71 @@ fn select_by_learned_gain(
     mut capture: Option<&mut watch::Capture<'_>>,
 ) -> (Option<(Plan, BlastRange)>, Work) {
     let end = state.frame.tick().saturating_add(settings.horizon).min(state.end);
+    let longer = settings.extension.map(|horizon| state.frame.tick().saturating_add(horizon).min(state.end))
+        .filter(|&long| long > end);
     let start = original.tick;
     if let Some(replays) = capture.as_deref_mut() {
         replays.start_control(original);
     }
     if plans.is_empty() {
+        if let Some(replays) = capture.as_deref().filter(|_| settings.extends()) {
+            replays.publish_horizon(settings.horizon);
+        }
         return (None, Work { baseline_ticks: original.tick - start, ..Work::default() });
     }
-    let control = forecast_points(original, state, end);
+    let mut control = forecast_points(original, state, end);
     let mut work = Work { baseline_ticks: original.tick - start, ..Work::default() };
     let cutoff = i64::from(weights[0]) * GAIN_SCALE;
-    let mut best = None;
+    let mut trials = Vec::<LearnedTrial>::new();
     visit_ranked(plans, state, settings, contexts, |plan| {
         let Some(mut world) = apply_contact_plan(origin(), state, plan) else { return Visit::Reject; };
         let start = world.tick;
         let tape = capture.as_deref().and_then(|replays| replays.snapshot(&world));
         let points = forecast_points(&mut world, state, end);
-        let score = learned_gain_score(points, control, &weights[1..]);
+        let gain = learned_gain_score(points, control, &weights[1..]);
         work.final_ticks += world.tick - start;
         work.finalists += 1;
-        let key = (score, Reverse(contact_key(plan)));
-        if score > cutoff && best.as_ref().is_none_or(|(previous, _, _)| key > *previous) {
-            best = Some((key, plan, world));
-            if let Some(replays) = capture.as_deref_mut() {
-                replays.selected = tape;
-            }
+        let trial = LearnedTrial { plan, world, tape, points, gain };
+        if longer.is_some() {
+            trials.push(trial);
+        } else if gain > cutoff && trials.first().is_none_or(|best| trial.priority() > best.priority()) {
+            trials.clear();
+            trials.push(trial);
         }
         Visit::Accept
     });
-    (best.map(|(_, plan, world)| (plan, world)), work)
+    if let Some(long) = longer.filter(|_| {
+        let large_battle = trials.iter().any(|trial| {
+            let point = trial.points[2];
+            point.own_armed.min(point.opp_armed) >= LEARNED_EXTEND_ARMED
+        });
+        large_battle || (learned_gains_are_close(trials.iter().map(|trial| trial.gain), cutoff)
+            && trials.iter().any(|trial| both_sides_armed(&trial.world)))
+    }) {
+        let before = original.tick;
+        control[2] = advance_contact_preview(original, long, state.allied);
+        work.baseline_ticks += original.tick - before;
+        for trial in &mut trials {
+            let before = trial.world.tick;
+            trial.points[2] = advance_contact_preview(&mut trial.world, long, state.allied);
+            let extra = trial.world.tick - before;
+            work.final_ticks += extra;
+            work.extended += u32::from(extra > 0);
+            trial.gain = learned_gain_score(trial.points, control, &weights[1..]);
+        }
+    }
+    let best = trials.into_iter().filter(|trial| trial.gain > cutoff).max_by_key(LearnedTrial::priority);
+    if let Some(replays) = capture.as_deref() {
+        if let Some(long) = settings.extension {
+            replays.publish_horizon(if work.extended > 0 { long } else { settings.horizon });
+        }
+    }
+    (best.map(|trial| {
+        if let Some(replays) = capture {
+            replays.selected = trial.tape;
+        }
+        (trial.plan, trial.world)
+    }), work)
 }
 
 fn screen_features(estimate: MatchOutcome, baseline: MatchOutcome) -> [i64; 6] {

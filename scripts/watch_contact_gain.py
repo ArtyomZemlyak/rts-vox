@@ -54,6 +54,9 @@ def run_arena(args, directory, arena, ordinal, pack, weights):
                "--family", family, "--mixed-armies", "--after-first-shot", "--expanded-menu",
                f"--forecast-ticks={args.forecast_ticks}", "--forecast-limit=2", f"--forecast-learned-gain={weights}",
                f"--forecast-watch={tape}", f"--forecast-watch-side={args.side}", "--forecast-stats"]
+    if args.extend_forecast:
+        command.append("--forecast-ambiguous-extension=240")
+    horizon = None
     last = None
     sealed = None
     with (directory / f"worker-{ordinal:08}.log").open("w", encoding="utf-8") as log:
@@ -62,6 +65,12 @@ def run_arena(args, directory, arena, ordinal, pack, weights):
             for line in process.stdout:
                 log.write(line)
                 fields = line.rstrip("\n").split("\t")
+                if fields[0] == "CONTACT_HORIZON":
+                    if not args.extend_forecast or horizon is not None or last is not None or fields[1:] not in (["160"], ["240"]):
+                        raise RuntimeError("Unexpected adaptive forecast length")
+                    horizon = int(fields[1])
+                    label = f"{label} · Прогноз {horizon} тиков"
+                    continue
                 if fields[0] != "CONTACT_LIVE":
                     continue
                 _, side, frontier, terminal, key, progress = fields
@@ -69,7 +78,7 @@ def run_arena(args, directory, arena, ordinal, pack, weights):
                 terminal = None if terminal == "-" else int(terminal)
                 action = json.loads(key)
                 if (side != args.side or len(action) != 3 or action[0] not in range(len(CHOICES))
-                        or sealed or not live.is_file()
+                        or sealed or not live.is_file() or args.extend_forecast and horizon is None
                         or last and (frontier < last[0] or action != last[1])):
                     raise RuntimeError("Unexpected learned forecast broadcast")
                 choice = dict(tactic=CHOICES[action[0]], reason="model", opponent="Обычные правила")
@@ -102,6 +111,8 @@ def run_arena(args, directory, arena, ordinal, pack, weights):
         row = next(row for row in rows if row["side"] == args.side)
         if json.loads(row["action"]) != sealed[1] or not control.is_file():
             raise RuntimeError("The watched fight has no matched control")
+        if args.extend_forecast and (int(row["forecast_extended"]) > 0) != (horizon == 240):
+            raise RuntimeError("The recorded forecast length differs from the worker totals")
     elif last is not None or any(int(row["tick"]) >= 0 for row in rows if row["side"] == args.side):
         raise RuntimeError("A forecast decision did not finish its recording")
 
@@ -131,15 +142,20 @@ def run(args):
         weights = directory / "forecast-gain.txt"
         shutil.copyfile(args.pack, pack)
         shutil.copyfile(args.weights, weights)
+        parameters = dict(algorithm="learned-contact-forecast", forecast_ticks=args.forecast_ticks,
+                          forecast_sha256=sha256(weights))
+        forecast_label = f"прогноз {args.forecast_ticks} тиков"
+        if args.extend_forecast:
+            parameters["forecast_extension"] = 240
+            forecast_label = "прогноз 160–240 тиков по обстановке"
         manifest = dict(schema=1, id=directory.name, trainer="battle", profile="contact-check",
                         seed=int(args.arena[0][0]), threads=1, python=platform.python_version(),
                         started_at=datetime.now(timezone.utc).isoformat(),
                         worker_sha256=sha256(args.worker), base_sha256=sha256(pack),
-                        parameters=dict(algorithm="learned-contact-forecast", forecast_ticks=args.forecast_ticks,
-                                        forecast_sha256=sha256(weights)))
+                        parameters=parameters)
         (directory / "run.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         count = len(args.arena) * len(SIDES)
-        lab.stage(STAGE, f"Проверка приказов модели · прогноз {args.forecast_ticks} тиков",
+        lab.stage(STAGE, f"Проверка приказов модели · {forecast_label}",
                   count * 2, directory=directory, preview="live")
         lab.emit("generation", stage=STAGE, step=0, count=count, directory=directory, objective="score")
         lab.emit("match_plan", stage=STAGE, step=0, count=count * 2, directory=directory)
@@ -170,10 +186,13 @@ def main():
     parser.add_argument("--pack", type=Path, required=True)
     parser.add_argument("--weights", type=Path, required=True)
     parser.add_argument("--forecast-ticks", type=int, choices=(160, 240, 320), default=160)
+    parser.add_argument("--extend-forecast", action="store_true", help="Extend 160-tick forecasts for close calls or large battles")
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--arena", nargs=3, metavar=("SEED", "FAMILY", "START"), required=True, action="append")
     parser.add_argument("--side", choices=SIDES, default="Allied")
     args = parser.parse_args()
+    if args.extend_forecast and args.forecast_ticks != 160:
+        parser.error("--extend-forecast requires --forecast-ticks 160")
     args.worker = args.worker.resolve()
     for path in (args.worker, args.pack, args.weights):
         if not path.is_file():

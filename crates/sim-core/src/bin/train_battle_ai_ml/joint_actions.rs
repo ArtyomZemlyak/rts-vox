@@ -1447,10 +1447,13 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(learned_gain.is_none() || (after_shot && mode == DecisionMode::ExpandedContact
             && matches!(forecast_ticks, Some(160 | 240 | 320)) && forecast_limit.is_some()
             && policies.is_empty() && screen.is_none() && calibration.is_none()
-            && early_stop.is_none() && extension.is_none() && diversity.is_none()
+            && early_stop.is_none() && diversity.is_none()
             && !forecast_batch && pair_slots.is_empty() && !fixed_swap && slate_prior.is_none()
             && near_tie.is_empty() && long_confirms.is_empty()),
             "learned gain needs an expanded first-shot menu, a 160-, 240- or 320-tick forecast and an explicit candidate limit");
+    assert!(learned_gain.is_none() || extension.is_none()
+            || (forecast_ticks == Some(160) && extension == Some(240) && forecast_limit == Some(2)),
+            "learned gain extends two finalists from 160 to 240 ticks");
     let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(),
                                       early_stop, extension, diversity, calibration.as_deref(), pair_slot)
         .map(|settings| settings.with_fixed_swap(fixed_swap)

@@ -49,6 +49,12 @@ impl<'a> Capture<'a> {
         })
     }
 
+    pub(super) fn publish_horizon(&self, horizon: u32) {
+        if self.tape.is_some() {
+            println!("CONTACT_HORIZON\t{horizon}");
+        }
+    }
+
     pub(super) fn start_control(&mut self, world: &mut BlastRange) {
         if self.tape.is_some() && both_sides_armed(world) {
             // The alternative snapshot is taken after the same decision tick.
