@@ -139,6 +139,7 @@ fn button(
         action,
         style,
         Node {
+            display: if live && !enabled { Display::None } else { Display::Flex },
             min_height: px(26),
             min_width: if live { px(146) } else { Val::Auto },
             column_gap: px(3),
@@ -530,10 +531,6 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             if !probe {
                 button(p, t, "Записи 3D", Action::Recordings, false, true);
             }
-            if show_live {
-                button(p, t, "Смотреть вживую", Action::BattleLive, false,
-                    t.live_entry().is_some() || t.contact_can_queue() || t.can_await_broadcast() || t.waiting_for_live());
-            }
             if !reflection && matches!(trainer, Some("walking" | "navigation")) {
                 button(p, t, "Сравнить опоры", Action::SpatialOpen(None), false, true);
             }
@@ -543,9 +540,6 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
                 button(p, t, "LoopLab ↗", Action::LoopLabOpen, false, true);
             }
         });
-    }
-    if show_live {
-        run_label(p, t, RunLabel::Live, theme::MUTED);
     }
     run_label(p, t, RunLabel::Progress, theme::MUTED);
     p.spawn((
@@ -561,6 +555,13 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
         Pickable::IGNORE,
     ));
     run_label(p, t, RunLabel::Metric, theme::TEXT);
+    if show_live {
+        p.spawn(row()).with_children(|p| {
+            button(p, t, "Смотреть вживую", Action::BattleLive, false,
+                t.live_entry().is_some() || t.contact_can_queue() || t.can_await_broadcast() || t.waiting_for_live());
+            run_label(p, t, RunLabel::Live, theme::MUTED);
+        });
+    }
 }
 
 fn run_label(p: &mut ChildSpawnerCommands, t: &Training, label: RunLabel, color: Color) {
@@ -624,8 +625,19 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
         return "Проверочные записи появятся в «Кампании».".into();
     }
     if t.selected.status.is_some() || t.watched_attempt_stopped() {
+        let preview = stage_preview(t, &t.selected.active_stage);
+        if t.selected.status.as_ref().is_some_and(|(status, _)| status == "complete")
+            && matches!(preview, Some(StagePreview::Reports))
+        {
+            return "Итоги проверки — в «Метрики → Файлы».".into();
+        }
         if t.battle_samples(false).next().is_some() {
-            return "Готовые попытки доступны в «Записи 3D».".into();
+            return match preview {
+                Some(StagePreview::CourseChecks | StagePreview::FinalCourseChecks) =>
+                    "Сравнение и повторы — в «Метрики → Трассы».",
+                Some(StagePreview::ArenaChecks) => "Итоги и повторы — в «Метрики → Новые арены».",
+                _ => "Готовые попытки — в разделе «Записи 3D».",
+            }.into();
         }
         return if t.selected.live_attempts.is_empty() { String::new() } else { "Прямой эфир завершён.".into() };
     }

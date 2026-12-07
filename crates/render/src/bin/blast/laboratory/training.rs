@@ -4827,9 +4827,9 @@ pub fn sync_run_progress(
     training: Option<Res<Training>>,
     lab: Res<Laboratory>,
     mut labels: Query<(Entity, &view::RunLabel, &mut Text, &mut Node, &mut TextColor)>,
-    mut bars: Query<(&view::ProgressBar, &mut Node), Without<view::RunLabel>>,
+    mut bars: Query<(&view::ProgressBar, &mut Node), (Without<view::RunLabel>, Without<view::LiveButton>)>,
     mut live_button: Query<(Entity, Has<bevy::ui::InteractionDisabled>, &mut view::ButtonColors,
-        &mut BorderColor, &mut BackgroundColor), With<view::LiveButton>>,
+        &mut BorderColor, &mut BackgroundColor, &mut Node), (With<view::LiveButton>, Without<view::RunLabel>)>,
     mut live_caption: Query<(&mut Text, &mut TextColor), (With<view::LiveCaption>, Without<view::RunLabel>)>,
     mut refreshed: Local<Option<ProgressRefresh>>,
 ) {
@@ -4890,12 +4890,16 @@ pub fn sync_run_progress(
         }
         status
     }));
-    let live = if let Ok((entity, disabled, mut colors, mut border, mut fill)) = live_button.single_mut() {
+    let live = if let Ok((entity, disabled, mut colors, mut border, mut fill, mut node)) = live_button.single_mut() {
         let sample = training.live_entry();
         let broadcasting = sample.as_ref().and_then(|sample| sample.live);
         let queued = waiting_for_live;
         let can_wait = training.can_await_broadcast();
         let can_open = sample.is_some() || training.contact_can_queue() || can_wait || queued;
+        let display = if can_open { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
         let watching = live_view.is_some() && sample.as_ref()
             .and_then(|sample| sample.live.or_else(|| attempt_ordinal(&sample.path))) == live_view;
         let enabled = queued || can_open && !watching;
@@ -4927,12 +4931,8 @@ pub fn sync_run_progress(
                 "Смотреть проверку"
             } else if sample.is_some() {
                 "Следить за 3D"
-            } else if can_wait {
-                "Ждать эфир"
-            } else if scoring.is_some() || training.selected.status.is_some() {
-                "Эфир завершён"
             } else {
-                "Эфир недоступен"
+                "Ждать эфир"
             };
             caption.set_if_neq(Text::new(label));
             ink.set_if_neq(color);
@@ -6145,7 +6145,7 @@ mod tests {
         ).unwrap());
         world.run_system_once(sync_run_progress).unwrap();
         assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
-        assert_eq!(world.get::<Text>(caption).unwrap().0, "Эфир завершён");
+        assert_eq!(world.get::<Node>(live).unwrap().display, Display::None);
         let recordings = world.query::<(Entity, &Action)>().iter(world)
             .find_map(|(entity, action)| matches!(action, Action::Recordings).then_some(entity)).unwrap();
         *world.get_mut::<Interaction>(recordings).unwrap() = Interaction::Pressed;
@@ -6155,6 +6155,45 @@ mod tests {
         assert!(training.details_open && training.tab == Tab::Attempts);
         assert!(training.pending_replay.is_none());
         assert!(app.world().resource::<Laboratory>().training_sample.is_none());
+    }
+
+    #[test]
+    fn verification_without_live_attempts_exposes_course_replays_without_a_live_button() {
+        use bevy::ecs::system::RunSystemOnce;
+        use super::super::integration_tests::{app, enter};
+
+        let mut app = app();
+        enter(&mut app);
+        app.init_resource::<UiScale>().add_systems(Update, update);
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("course-check-card".into());
+        training.last_poll = Some(Instant::now());
+        for line in [
+            r#"{"type":"stage","stage":"rl_verify","label":"Проверка","total":2,"preview":"course_checks"}"#,
+            r#"{"type":"artifact","path":"check.rtsr","label":"Овраг","stage":"rl_verify","step":0,"kind":"walking-check"}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        app.insert_resource(training);
+        app.world_mut().resource_mut::<Laboratory>().training_open = true;
+        app.world_mut().run_system_once(|mut commands: Commands| {
+            let camera = commands.spawn_empty().id();
+            spawn_sheet(&mut commands, camera);
+        }).unwrap();
+        app.update();
+        let world = app.world_mut();
+        world.run_system_once(sync_run_progress).unwrap();
+        let live = world.query_filtered::<Entity, With<view::LiveButton>>().single(world).unwrap();
+        let hint = world.query::<(Entity, &view::RunLabel)>().iter(world)
+            .find_map(|(entity, label)| matches!(label, view::RunLabel::Live).then_some(entity)).unwrap();
+        assert_eq!(world.get::<Node>(live).unwrap().display, Display::None);
+        assert_eq!(world.get::<Text>(hint).unwrap().0, "Записи появятся в «Трассах» по мере проверки.");
+        world.resource_mut::<Training>().selected.add(serde_json::from_str(
+            r#"{"type":"status","status":"complete","message":"Готово"}"#,
+        ).unwrap());
+        world.run_system_once(sync_run_progress).unwrap();
+        assert_eq!(world.get::<Node>(live).unwrap().display, Display::None);
+        assert_eq!(world.get::<Text>(hint).unwrap().0, "Сравнение и повторы — в «Метрики → Трассы».");
     }
 
     #[test]
