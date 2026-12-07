@@ -446,7 +446,7 @@ fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
         let schedule = if battle {
             "В 3D видны бои одного потока обучения. Некоторые бои сохраняются в архив."
         } else {
-            "Локально · в эфире первая и каждая шестая попытка"
+            "В 3D видна текущая попытка. Некоторые попытки сохраняются в архив."
         };
         text(p, t, schedule, 12., theme::MUTED);
         button_primary(p, t, t.repo.is_some());
@@ -620,6 +620,13 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
     if playable {
         if t.contact_broadcast() && !t.contact_can_follow() {
             return "Доступна запись последнего боя.".into();
+        }
+        if t.rolling_live() {
+            return if t.selected.active_stage == "rl_walk" {
+                "Следующая попытка откроется автоматически."
+            } else {
+                "Следующий бой откроется автоматически."
+            }.into();
         }
         return "Между эфирами доступна последняя запись.".into();
     }

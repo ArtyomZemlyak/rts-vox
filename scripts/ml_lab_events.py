@@ -12,6 +12,29 @@ from pathlib import Path
 WALKING_TRIAL_TICKS = 96
 
 
+class LiveReplayBuffer:
+    def __init__(self, directory):
+        self.directory = directory
+        self.paths = []
+
+    def allocate(self, ordinal):
+        # Keep the previous broadcast available while the viewer loads the next.
+        retained = self.paths[-1:]
+        for path in self.paths[:-1]:
+            try:
+                path.unlink(missing_ok=True)
+                path.with_suffix(".live.rtsr").unlink(missing_ok=True)
+            except PermissionError:
+                retained.insert(0, path)
+        self.paths = retained
+        if len(self.paths) >= 3:
+            return None
+        self.directory.mkdir(exist_ok=True)
+        path = self.directory / f"attempt-{ordinal:08}.rtsr"
+        self.paths.append(path)
+        return path
+
+
 class WorkerHeartbeat:
     def __init__(self, directory, process):
         self.path = directory / "runner.heartbeat"
@@ -64,8 +87,10 @@ def terminal(status, message, *, directory=None):
     emit("status", directory=directory, status=status, message=message)
 
 
-def stage(id, label, total=0, *, directory=None, preview=None):
+def stage(id, label, total=0, *, directory=None, preview=None, continuous_live=False):
     options = {} if preview is None else {"preview": preview}
+    if continuous_live:
+        options["continuous_live"] = True
     emit("stage", directory=directory, stage=id, label=label, total=total, **options)
 
 

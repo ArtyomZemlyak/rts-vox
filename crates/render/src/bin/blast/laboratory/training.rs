@@ -905,7 +905,7 @@ impl Training {
             path: progress.path.clone(),
             sha256: None,
             live: Some(ordinal),
-            walking: self.trainer_for(&self.selected) == Some("walking"),
+            walking: progress.stage == "rl_walk" || self.trainer_for(&self.selected) == Some("walking"),
             reinforcement: matches!(progress.stage.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             walking_goal: progress.walking_goal,
             candidate_side: progress.side.as_deref().and_then(battle_side).or_else(|| {
@@ -931,10 +931,11 @@ impl Training {
         self.latest_broadcast(false)
     }
 
-    fn rolling_battle_live(&self) -> bool {
-        self.selected.active_stage == "rl_battle"
-            && self.manifest_for(&self.selected).is_some_and(|manifest|
-                manifest.parameters.continuous_live == Some(true))
+    fn rolling_live(&self) -> bool {
+        self.active_stage().is_some_and(|stage| stage.continuous_live)
+            || self.selected.active_stage == "rl_battle"
+                && self.manifest_for(&self.selected).is_some_and(|manifest|
+                    manifest.parameters.continuous_live == Some(true))
     }
 
     fn latest_broadcast(&self, allow_finished: bool) -> Option<BattleSample> {
@@ -954,7 +955,7 @@ impl Training {
     }
 
     fn live_entry(&self) -> Option<BattleSample> {
-        self.latest_broadcast(self.rolling_battle_live()).or_else(|| {
+        self.latest_broadcast(self.rolling_live()).or_else(|| {
             if self.contact_broadcast() {
                 let index = self.cadence_indexes(WatchCadence::All).rev()
                     .find(|&index| !self.bad_first_attempts.contains(&self.selected.artifacts[index].0))?;
@@ -4309,7 +4310,7 @@ impl Training {
         let latest = self.watch_node.or_else(|| self.watched_campaign_details()?.latest_attempt);
         let newer_attempt = sample.attempt.zip(latest).is_some_and(|(sample, latest)| latest > sample);
         let same_run = sample.run == self.selected.path && sample.attempt == self.watch_node;
-        let rolling_live = self.rolling_battle_live();
+        let rolling_live = self.rolling_live();
         let handoff = !archived
             && sample.follow
             && !same_run
@@ -4625,8 +4626,17 @@ impl Training {
             if let Some(result) = self.poll_replay_load() {
                 let mut controls = std::mem::take(&mut lab.training_watch);
                 let sheet_open = lab.training_open;
-                let opened =
-                    result.and_then(|(replay, next)| lab.open_training_replay(replay, next));
+                let opened = result.and_then(|(replay, next)| {
+                    let new_live_course = lab.training_sample.as_ref().zip(next.as_ref())
+                        .is_some_and(|(current, next)| next.walking && next.live()
+                            && current.same_run(next) && current.path != next.path);
+                    lab.open_training_replay(replay, next)?;
+                    if new_live_course {
+                        controls.support_camera = None;
+                        controls.support_leg = None;
+                    }
+                    Ok(())
+                });
                 if opened.is_ok() {
                     lab.training_open = sheet_open;
                     controls.tick_key = None;
@@ -4977,7 +4987,8 @@ pub fn sync_run_progress(
     }));
     let live = if let Ok((entity, disabled, mut colors, mut border, mut fill, mut node)) = live_button.single_mut() {
         let sample = training.live_entry();
-        let broadcasting = sample.as_ref().and_then(|sample| sample.live);
+        let live_ordinal = sample.as_ref().and_then(|sample| sample.live);
+        let broadcasting = live_ordinal.filter(|ordinal| training.selected.live_attempts[ordinal].end_hash.is_none());
         let queued = waiting_for_live;
         let can_wait = training.can_await_broadcast();
         let can_open = sample.is_some() || training.contact_can_queue() || can_wait || queued;
@@ -5004,7 +5015,7 @@ pub fn sync_run_progress(
         if let Ok((mut caption, mut ink)) = live_caption.single_mut() {
             let label = if queued {
                 "Отменить ожидание"
-            } else if watching && broadcasting.is_some() {
+            } else if watching && live_ordinal.is_some() {
                 "Эфир открыт"
             } else if watching {
                 "Открыта запись"
@@ -8029,6 +8040,49 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let opened = lab.training_sample.unwrap();
         assert_eq!(opened.live, Some(2));
         assert_eq!(opened.tactical_decisions.len(), 1);
+    }
+
+    #[test]
+    fn rolling_walking_live_reframes_the_locked_support_camera_on_the_next_course() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("rolling-walking-run".into());
+        training.selected.activity = data::Activity::Recent;
+        for line in [
+            r#"{"type":"stage","stage":"rl_walk","label":"Ходьба","total":8,"preview":"live","continuous_live":true}"#,
+            r#"{"type":"live_attempt","ordinal":2,"tape":"walking-live/attempt-00000002.live.rtsr","label":"Овраг","tick":32,"stage":"rl_walk","step":2,"commands":[12,15]}"#,
+            r#"{"type":"live_attempt","ordinal":3,"tape":"walking-live/attempt-00000003.live.rtsr","label":"Валуны","tick":20,"stage":"rl_walk","step":3,"commands":[12]}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let mut lab = Laboratory::new(false);
+        lab.training_sample = training.live_sample(2, true);
+        lab.replay.playing = true;
+        lab.training_watch.show_supports = true;
+        lab.training_watch.support_camera_locked = true;
+        lab.training_watch.support_camera = Some((Transform::default(), 1.));
+        lab.training_watch.support_leg = Some(2);
+        training.advance_battle_watch(&mut lab, true);
+        assert!(training.replay_load.is_none());
+        training.advance_battle_watch(&mut lab, false);
+        let load = training.replay_load.as_mut().unwrap();
+        assert!(load.origin == ReplayLoadOrigin::Autoplay);
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(Replay::default())).unwrap();
+        *load.receiver.get_mut().unwrap() = receiver;
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"live_attempt","ordinal":3,"tape":"walking-live/attempt-00000003.live.rtsr","label":"Валуны","tick":32,"stage":"rl_walk","step":3,"commands":[12,15],"end_hash":42}"#,
+        ).unwrap());
+        assert!(training.current_live_sample().is_none());
+        assert_eq!(training.live_entry().unwrap().live, Some(3));
+        assert_eq!(view::live_hint(&training, None, true), "Следующая попытка откроется автоматически.");
+        training.advance_battle_watch(&mut lab, false);
+        assert_eq!(lab.training_sample.unwrap().live, Some(3));
+        assert!(lab.training_watch.show_supports && lab.training_watch.support_camera_locked);
+        assert!(lab.training_watch.support_camera.is_none() && lab.training_watch.support_leg.is_none());
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"stage","stage":"rl_verify","label":"Проверка","total":4}"#,
+        ).unwrap());
+        assert!(training.live_entry().is_none());
     }
 
     #[test]

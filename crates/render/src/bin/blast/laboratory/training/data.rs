@@ -228,6 +228,8 @@ pub(super) enum Event {
         total: u32,
         time: Option<f64>,
         preview: Option<StagePreview>,
+        #[serde(default)]
+        continuous_live: bool,
     },
     Metric {
         stage: String,
@@ -363,6 +365,7 @@ pub(super) struct Stage {
     pub total: u32,
     pub progress: u32,
     pub preview: Option<StagePreview>,
+    pub continuous_live: bool,
     started_at: Option<f64>,
     observed_at: Option<f64>,
     pub series: BTreeMap<String, Vec<(u32, f64)>>,
@@ -774,6 +777,7 @@ impl Run {
                     total: 0,
                     progress: 0,
                     preview: None,
+                    continuous_live: false,
                     started_at: None,
                     observed_at: None,
                     series: BTreeMap::new(),
@@ -791,6 +795,7 @@ impl Run {
                 total,
                 time,
                 preview,
+                continuous_live,
             } => {
                 self.active_stage.clone_from(&stage);
                 let entry = self.stage(stage);
@@ -798,6 +803,7 @@ impl Run {
                 entry.total = total;
                 entry.started_at = time;
                 entry.preview = preview;
+                entry.continuous_live = continuous_live;
             }
             Event::Metric {
                 stage,

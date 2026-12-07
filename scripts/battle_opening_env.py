@@ -79,7 +79,8 @@ class BattleOpeningEnv(ParallelEnv):
         self._failure = None
         self._number = 0
         self._episode = None
-        self._recent_broadcasts = []
+        self._live_replays = (lab.LiveReplayBuffer(self.run_dir / "battle-live")
+                              if self.run_dir is not None and self.continuous_live else None)
         self._trial_next_report = None
         mode = (["--serve-battle-opening"] if self.decision_ticks is None
                 else ["--serve-battle-tactics", str(self.decision_ticks)])
@@ -244,12 +245,8 @@ class BattleOpeningEnv(ParallelEnv):
         tape = None
         if archive:
             tape = self.run_dir / "battle-attempts" / f"attempt-{self._number:08}.rtsr"
-        elif self.run_dir is not None and self.continuous_live:
-            self._retire_broadcasts()
-            if len(self._recent_broadcasts) < 3:
-                live_dir = self.run_dir / "battle-live"
-                live_dir.mkdir(exist_ok=True)
-                tape = live_dir / f"attempt-{self._number:08}.rtsr"
+        elif self._live_replays is not None:
+            tape = self._live_replays.allocate(self._number)
         if self.decision_ticks is None:
             label = f"Синие: {self.tactic_names[blue]} · Красные: {self.tactic_names[red]}"
         else:
@@ -263,8 +260,6 @@ class BattleOpeningEnv(ParallelEnv):
         self._episode = tape, label, archive
         self._trial_next_report = None
         if tape is not None:
-            if not archive:
-                self._recent_broadcasts.append(tape)
             self._publish_live(reply, tape, label)
         elif self.run_dir is not None and self._live_stats:
             self._inspect_trial(label)
@@ -285,17 +280,6 @@ class BattleOpeningEnv(ParallelEnv):
                     self._inspect_trial(label)
             if reply["done"] or reply.get("ready"):
                 return reply
-
-    def _retire_broadcasts(self):
-        # Keep the previous broadcast available while the viewer loads the next.
-        previous = self._recent_broadcasts[-1:]
-        for tape in self._recent_broadcasts[:-1]:
-            try:
-                tape.unlink(missing_ok=True)
-                tape.with_suffix(".live.rtsr").unlink(missing_ok=True)
-            except PermissionError:
-                previous.insert(0, tape)
-        self._recent_broadcasts = previous
 
     def _report_result(self, reply, tape, label, opposing_tactic):
         ordinal = self._number

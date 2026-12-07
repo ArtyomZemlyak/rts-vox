@@ -1,11 +1,55 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from train_walking_rl import episode
+from train_walking_rl import episode, train
 from walking_paired_recovery import PairedRecovery, orientations, seeded_course_plan, training_cases, verification_cases
 
 
 class MirroredCoursesTests(unittest.TestCase):
+    def test_all_live_attempts_stream_and_only_sampled_attempts_are_archived(self):
+        worker = Mock()
+        start = dict(terminated=False, truncated=False, ticks=0, observation=[0, 0, 400])
+        finish = dict(terminated=True, truncated=False, ticks=12, tick=20, commands=[0],
+                      observation=[0, 0, 390], reward=0.1, arrived=False, end_hash=42)
+
+        def run_command(command):
+            operation, _, argument = command.partition(" ")
+            if operation == "RESET":
+                self.assertEqual(argument.split()[4], "1")
+                return start
+            if operation == "STEP":
+                return finish
+            Path(argument).touch()
+            return dict(tick=8, commands=[])
+
+        worker.call.side_effect = run_command
+        learner = Mock()
+        learner.select.return_value = 0
+        with tempfile.TemporaryDirectory() as temporary:
+            run = Path(temporary)
+            attempts = run / "attempts"
+            attempts.mkdir()
+            cases = iter([(("canyon", "spider", "-", 96), False)] * 8)
+            with patch("train_walking_rl.lab.run_directory", return_value=run), patch(
+                "train_walking_rl.lab.emit"
+            ) as emit, patch("train_walking_rl.lab.attempt") as archive:
+                train(worker, learner, [], attempts, Mock(), 8, True, cases)
+
+            self.assertTrue(emit.call_args_list[0].kwargs["continuous_live"])
+            sealed = [event.kwargs for event in emit.call_args_list if "end_hash" in event.kwargs]
+            self.assertEqual([event["ordinal"] for event in sealed], list(range(1, 9)))
+            self.assertTrue(all(event["end_hash"] == 42 and event["commands"] == [0] for event in sealed))
+            self.assertEqual([event.kwargs["ordinal"] for event in archive.call_args_list], [1, 6])
+            self.assertEqual(
+                sorted(path.name for path in (run / "walking-live").iterdir()),
+                ["attempt-00000007.live.rtsr", "attempt-00000008.live.rtsr"],
+            )
+            saves = [str(command.args[0])[5:] for command in worker.call.call_args_list
+                     if command.args[0].startswith("SAVE ")]
+            self.assertEqual([Path(path).name for path in saves], ["attempt-00000001.rtsr", "attempt-00000006.rtsr"])
+
     def test_unstreamed_training_reports_trial_progress_without_creating_a_tape(self):
         worker = Mock()
         start = dict(terminated=False, truncated=False, ticks=0, observation=[0, 0, 400])

@@ -79,7 +79,8 @@ class Learner:
 
 
 def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, training=False,
-            live_step=None, decisions=None, *, mirrored=False, course_seed=None, telemetry_step=None):
+            live_step=None, decisions=None, *, mirrored=False, course_seed=None, telemetry_step=None,
+            keep_recording=True):
     surface, walker, leg, offset = case
     suffix = " mirror" if mirrored else ""
     reset = "RESET" if course_seed is None else f"RESET_VARIANT {course_seed}"
@@ -129,7 +130,7 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
         elif telemetry is not None and reply["ticks"] >= next_report:
             lab.walking_trial(telemetry_step, telemetry, reply, total)
             next_report = reply["ticks"] + lab.WALKING_TRIAL_TICKS
-    if path is not None:
+    if path is not None and keep_recording:
         worker.call(f"SAVE {path}")
     if live is not None:
         lab.emit("live_attempt", **live, tick=reply["tick"], commands=reply["commands"],
@@ -425,7 +426,9 @@ def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_
         description = "Обучение на разных вариантах карт"
     elif mirror_curriculum:
         description = "Обучение на исходных и зеркальных трассах"
-    lab.stage("rl_walk", description, count, preview="live" if live_commands else "recordings")
+    lab.stage("rl_walk", description, count, preview="live" if live_commands else "recordings",
+              continuous_live=live_commands)
+    live_replays = lab.LiveReplayBuffer(attempts.parent / "walking-live") if live_commands else None
     wins = 0
     for index in range(1, count + 1):
         course_seed = None
@@ -440,11 +443,14 @@ def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_
                 course_seed = variant[0]
         record = attempts / f"attempt-{index:08}.rtsr" if index == 1 or index % 6 == 0 or (mirror_curriculum and index == 2) else None
         epsilon = 0.7 - 0.6 * (index - 1) / max(count - 1, 1)
-        live_step = index if record is not None and live_commands else None
-        decisions = [] if record is not None else None
-        result = episode(worker, case, heartbeat, record, learner, epsilon, training=True,
+        tape = record
+        if tape is None and live_replays is not None:
+            tape = live_replays.allocate(index)
+        live_step = index if tape is not None and live_commands else None
+        decisions = [] if tape is not None else None
+        result = episode(worker, case, heartbeat, tape, learner, epsilon, training=True,
                          live_step=live_step, decisions=decisions, mirrored=reflected, course_seed=course_seed,
-                         telemetry_step=index)
+                         telemetry_step=index, keep_recording=record is not None)
         wins += result["arrived"]
         metrics = dict(reward=result["reward"], finish_rate=100 * wins / index)
         if paired:
