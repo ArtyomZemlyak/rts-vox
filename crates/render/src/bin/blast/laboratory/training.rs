@@ -203,7 +203,7 @@ pub(super) struct BattleSample {
     pub reinforcement: bool,
     pub walking_goal: Option<[i32; 2]>,
     pub candidate_side: Option<usize>,
-    pub forecast_mode: Option<&'static str>,
+    pub team_role: Option<&'static str>,
     pub rules_control: bool,
     pub probe: Option<TacticProbe>,
     opening_choice: Option<data::OpeningChoice>,
@@ -855,6 +855,12 @@ impl Training {
             let arena = view::unseen_case_name(m.arena.as_deref()?, m.side.as_deref()?);
             Some(format!("{arena} · {}", forecast_mode?))
         });
+        let contact_role = metadata.filter(|_| artifact.2 == "seeded_verify" && self.contact_check())
+            .and_then(|m| match m.candidate.as_deref() {
+                Some("stock") => Some("штатный приказ"),
+                Some("candidate") => Some("проверяемый приказ"),
+                _ => None,
+            });
         let probe = self.probe_metadata(index).and_then(|metadata| Some(TacticProbe {
             arena: metadata.arena.clone()?,
             side: battle_side(metadata.side.as_deref()?)?,
@@ -872,7 +878,7 @@ impl Training {
             reinforcement: opening_check || (artifact.2 == "seeded_verify" && self.contact_check()) || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             walking_goal: metadata.and_then(|m| m.walking_goal),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
-            forecast_mode,
+            team_role: forecast_mode.or(contact_role),
             rules_control: (opening_check || probe.is_some())
                 && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
             probe,
@@ -906,7 +912,7 @@ impl Training {
                 let (side, _) = progress.label.split_once(" · ")?;
                 battle_side(side)
             }),
-            forecast_mode: (progress.stage == "seeded_verify" && self.forecast_breadth_training()).then_some("Модель"),
+            team_role: (progress.stage == "seeded_verify" && self.forecast_breadth_training()).then_some("Модель"),
             rules_control: false,
             probe: None,
             opening_choice: progress.opening_choice.clone(),
@@ -977,7 +983,7 @@ impl Training {
             reinforcement: artifact.walking.is_some(),
             walking_goal: artifact.walking.as_ref().map(|walking| walking.goal),
             candidate_side: artifact.side.as_deref().and_then(battle_side),
-            forecast_mode: None,
+            team_role: None,
             rules_control: artifact.role() == Some(campaign::ReplayRole::Rules),
             probe: None,
             opening_choice: None,
@@ -5927,7 +5933,7 @@ mod tests {
             reinforcement: false,
             walking_goal: None,
             candidate_side: None,
-            forecast_mode: None,
+            team_role: None,
             rules_control: false,
             probe: None,
             opening_choice: None,
@@ -6889,7 +6895,7 @@ mod tests {
                     reinforcement: false,
                     walking_goal: None,
                     candidate_side: None,
-                    forecast_mode: None,
+                    team_role: None,
                     rules_control: false,
                     probe: None,
                     opening_choice: None,
@@ -7575,6 +7581,15 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let index = training.unseen_replay("stock", "a", "Allied").unwrap();
         let replay = training.battle_sample(index, false).unwrap();
         assert!(replay.verification && !replay.rules_control && !replay.live());
+        assert_eq!(replay.team_role, Some("штатный приказ"));
+        training.selected.add(serde_json::from_str(r#"{
+            "type":"attempt","tape":"candidate.rtsr","label":"Проверяемый приказ","stage":"seeded_verify",
+            "generation":0,"kind":"battle-attempt","candidate":"candidate","arena":"a","side":"Allied",
+            "sha256":"candidate"
+        }"#).unwrap());
+        let index = training.unseen_replay("candidate", "a", "Allied").unwrap();
+        let replay = training.battle_sample(index, false).unwrap();
+        assert_eq!(replay.team_role, Some("проверяемый приказ"));
     }
 
     #[test]

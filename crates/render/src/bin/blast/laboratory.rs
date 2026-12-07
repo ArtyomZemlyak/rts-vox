@@ -3630,7 +3630,7 @@ pub fn refresh(
                 let role = match lab.training_sample.as_ref() {
                     Some(sample) if sample.rules_control => "правила",
                     Some(sample) if sample.probe.is_some() => "проба",
-                    Some(sample) => sample.forecast_mode.unwrap_or("модель"),
+                    Some(sample) => sample.team_role.unwrap_or("модель"),
                     None => "модель",
                 };
                 ui::watch_team_text(&readout.teams[side], side, candidate_side, role)
