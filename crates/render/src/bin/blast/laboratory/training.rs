@@ -693,12 +693,27 @@ impl Training {
         self.manifest_for(&self.selected).is_some_and(|manifest| manifest.profile == CONTACT_CHECK_PROFILE)
     }
 
-    fn contact_can_follow(&self) -> bool {
+    fn contact_gain_training(&self) -> bool {
+        self.manifest_for(&self.selected).is_some_and(|manifest|
+            manifest.parameters.algorithm.as_deref() == Some("supervised-contact-gain"))
+    }
+
+    fn active_contact_check(&self) -> bool {
         self.contact_check()
             && self.selected.status.is_none()
             && self.selected.activity == data::Activity::Recent
             && !self.watched_attempt_stopped()
+    }
+
+    fn contact_can_follow(&self) -> bool {
+        self.active_contact_check()
             && matches!(view::stage_preview(self, &self.selected.active_stage), Some(data::StagePreview::Live))
+    }
+
+    fn contact_can_queue(&self) -> bool {
+        self.contact_can_follow() || (self.active_contact_check() && self.contact_gain_training()
+            && matches!(self.selected.active_stage.as_str(), "" | "oracle" | "target_pairs")
+            && self.manifest_for(&self.selected).is_some_and(|manifest| !manifest.parameters.watch_seeds.is_empty()))
     }
 
     fn unseen_replay(&self, role: &str, arena: &str, side: &str) -> Option<usize> {
@@ -2322,7 +2337,7 @@ impl Training {
                     self.cancel_replay_load();
                     return Ok(());
                 }
-                if self.contact_can_follow() && self.live_entry().is_none() {
+                if self.contact_can_queue() && self.live_entry().is_none() {
                     self.auto_watch = true;
                     self.bad_first_attempts.clear();
                     return Ok(());
@@ -2959,7 +2974,7 @@ impl Training {
                 self.pending_replay = Some(ReplaySource::Battle(sample));
                 return Ok(true);
             }
-            if !self.contact_can_follow() && self.selected.caught_up {
+            if !self.contact_can_queue() && self.selected.caught_up {
                 self.auto_watch = false;
                 return Ok(true);
             }
@@ -4690,8 +4705,9 @@ pub fn sync_run_progress(
         let mut status = view::active_stage_title(&training, &stage.id);
         if let Some(evaluation) = view::evaluation_progress(&training.selected) {
             status.push_str(&format!(" · {evaluation}"));
-        } else if stage.total > 0 {
-            status.push_str(&format!(" · {}/{}", stage.progress.min(stage.total), stage.total));
+        } else if let Some(progress) = view::stage_progress(&training, stage) {
+            status.push_str(" · ");
+            status.push_str(&progress);
         }
         if training.selected.status.is_none() && !training.watched_attempt_stopped()
             && training.selected.activity == data::Activity::Recent
@@ -4712,7 +4728,7 @@ pub fn sync_run_progress(
         let sample = training.live_entry();
         let broadcasting = sample.as_ref().and_then(|sample| sample.live);
         let queued = training.contact_check() && training.auto_watch;
-        let can_open = sample.is_some() || training.contact_can_follow() || queued;
+        let can_open = sample.is_some() || training.contact_can_queue() || queued;
         let watching = live_view.is_some() && sample.as_ref()
             .and_then(|sample| sample.live.or_else(|| attempt_ordinal(&sample.path))) == live_view;
         let enabled = can_open && !watching;
@@ -4738,6 +4754,8 @@ pub fn sync_run_progress(
                 "Смотреть вживую"
             } else if sample.as_ref().is_some_and(|sample| !sample.follow) {
                 "Последний бой"
+            } else if training.contact_can_queue() && !training.contact_can_follow() {
+                "Смотреть проверку"
             } else if can_open {
                 "Следить за 3D"
             } else {
@@ -5155,6 +5173,12 @@ pub fn update(
     if training.fixture && !training.fixture_focus {
         if std::env::var_os("RTS_ML_CAPTURE_CURVES").is_some() {
             if training.selected.caught_up && !training.selected.stages.is_empty() {
+                if let Ok(requested) = std::env::var("RTS_ML_CAPTURE_STAGE") {
+                    let Some(index) = training.selected.stages.iter().position(|stage| stage.id == requested) else {
+                        return;
+                    };
+                    let _ = training.action(Action::Stage(index));
+                }
                 training.details_open = true;
                 training.fixture_focus = true;
                 dirty = true;
@@ -5240,6 +5264,9 @@ pub fn update(
                 Action::BattleWatch(league)
             };
             if training.action(action).is_ok() {
+                if training.auto_watch && training.contact_gain_training() {
+                    println!("TRAINING_WATCH_QUEUED stage={}", training.selected.active_stage);
+                }
                 training.fixture_focus = true;
                 return;
             }
@@ -7315,6 +7342,36 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             r#"{"type":"live_attempt","ordinal":6,"tape":"attempts/attempt-00000006.live.rtsr","label":"Валуны","tick":8,"stage":"rl_walk","step":6,"commands":[]}"#,
         ).unwrap());
         assert_eq!(training.live_entry().unwrap().live, Some(6));
+    }
+
+    #[test]
+    fn supervised_contact_watch_waits_through_label_collection_and_fitting() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("contact-training".into());
+        training.selected.activity = data::Activity::Recent;
+        training.selected.caught_up = true;
+        training.selected.manifest = Some(serde_json::from_str(concat!(
+            r#"{"schema":1,"trainer":"battle","profile":"contact-check","started_at":"","seed":1,"threads":1,"python":"test","#,
+            r#""parameters":{"algorithm":"supervised-contact-gain","watch_seeds":[]}}"#,
+        )).unwrap());
+        let push = |training: &mut Training, line: &str| training.selected.add(serde_json::from_str(line).unwrap());
+        push(&mut training, r#"{"type":"stage","stage":"oracle","label":"Сбор","total":36}"#);
+        assert!(training.action(Action::BattleLive).is_err());
+        training.selected.manifest.as_mut().unwrap().parameters.watch_seeds.push(2);
+        assert!(training.contact_can_queue() && !training.contact_can_follow());
+        training.action(Action::BattleLive).unwrap();
+        assert!(training.auto_watch && !training.open_first_attempt().unwrap());
+        assert_eq!(view::live_hint(&training, None, false), "Проверочный бой откроется после подбора весов.");
+
+        push(&mut training, r#"{"type":"stage","stage":"target_pairs","label":"Подбор","total":3}"#);
+        assert!(training.auto_watch && !training.open_first_attempt().unwrap());
+        assert!(training.pending_replay.is_none());
+        push(&mut training, r#"{"type":"stage","stage":"seeded_verify","label":"Проверка","total":4,"preview":"live"}"#);
+        assert!(training.contact_can_follow());
+        assert!(training.auto_watch && !training.open_first_attempt().unwrap());
+        push(&mut training, r#"{"type":"live_battle","ordinal":1,"label":"Танки 10×10","tick":160,"stage":"seeded_verify","step":0}"#);
+        assert!(training.open_first_attempt().unwrap());
+        assert!(matches!(training.pending_replay.take(), Some(ReplaySource::Battle(sample)) if sample.live == Some(1)));
     }
 
     #[test]

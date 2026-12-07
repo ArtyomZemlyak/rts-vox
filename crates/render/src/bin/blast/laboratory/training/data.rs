@@ -200,6 +200,8 @@ pub(super) struct RunParameters {
     pub algorithm: Option<String>,
     pub decision_ticks: Option<u32>,
     #[serde(default)]
+    pub watch_seeds: Vec<u64>,
+    #[serde(default)]
     pub tactics: Vec<TacticTitle>,
 }
 

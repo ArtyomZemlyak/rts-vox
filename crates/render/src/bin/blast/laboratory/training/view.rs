@@ -517,7 +517,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             }
             if show_live {
                 button(p, t, "Смотреть вживую", Action::BattleLive, false,
-                    t.live_entry().is_some() || t.contact_can_follow());
+                    t.live_entry().is_some() || t.contact_can_queue());
             }
             if matches!(trainer, Some("walking" | "navigation")) {
                 button(p, t, "Сравнить опоры", Action::SpatialOpen(None), false, true);
@@ -587,6 +587,9 @@ pub(super) fn stage_preview(t: &Training, id: &str) -> Option<StagePreview> {
 
 pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: bool) -> String {
     if t.contact_check() && t.auto_watch {
+        if t.contact_gain_training() && t.selected.active_stage != "seeded_verify" {
+            return "Проверочный бой откроется после подбора весов.".into();
+        }
         return "Откроем бой, как только появятся кадры.".into();
     }
     if let Some(ordinal) = broadcasting {
@@ -607,6 +610,9 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
     }
     if t.selected.activity == Activity::Stale {
         return "Нет новых данных от тренера.".into();
+    }
+    if t.contact_gain_training() && t.contact_can_queue() && !t.contact_can_follow() {
+        return "Проверочные бои начнутся после подбора весов.".into();
     }
     let id = t.selected.active_stage.as_str();
     let preview = match stage_preview(t, id) {
@@ -644,8 +650,34 @@ pub(super) fn active_stage_title(t: &Training, id: &str) -> String {
             let algorithm = parameters.algorithm.as_deref().map_or_else(String::new, |name| format!("{name} · "));
             format!("{algorithm}Выбор тактики каждые {interval} тиков")
         }
-        _ => stage_name(id).to_owned(),
+        _ => training_stage_name(t, id).to_owned(),
     }
+}
+
+fn training_stage_name<'a>(t: &Training, id: &'a str) -> &'a str {
+    if t.contact_gain_training() {
+        match id {
+            "oracle" => return "Сбор примеров",
+            "target_pairs" => return "Подбор весов",
+            _ => {}
+        }
+    }
+    stage_name(id)
+}
+
+pub(super) fn stage_progress(t: &Training, stage: &Stage) -> Option<String> {
+    if stage.total == 0 {
+        return None;
+    }
+    let done = stage.progress.min(stage.total);
+    if t.contact_gain_training() {
+        match stage.id.as_str() {
+            "oracle" => return Some(format!("Арен {done} из {}", stage.total)),
+            "target_pairs" => return Some(format!("Вариантов {done} из {}", stage.total)),
+            _ => {}
+        }
+    }
+    Some(format!("{done}/{}", stage.total))
 }
 
 fn stop_controls(p: &mut ChildSpawnerCommands, t: &Training) {
@@ -832,8 +864,8 @@ fn metric_name(metric: &str) -> &str {
         "selection_score" => "Балл для отбора",
         "holdout" => "Незнакомые сценарии",
         "win_rate" => "Доля побед с учётом ничьих",
-        "train_win_rate" => "Знакомые арены · победы",
-        "holdout_win_rate" => "Новые арены · победы",
+        "train_win_rate" => "Очки на знакомых аренах, %",
+        "holdout_win_rate" => "Очки на новых аренах, %",
         "mean_score" => "Средний балл лидера",
         "score" => "Балл симуляции",
         "baseline" => "Базовый контроллер",
@@ -844,6 +876,7 @@ fn metric_name(metric: &str) -> &str {
         "anchor_penalty" => "Штраф за отклонение",
         "train_score" => "Знакомые арены · балл",
         "holdout_score" => "Новые арены · балл",
+        "samples" => "Собрано примеров",
         "motor_samples" => "Примеры движения",
         "limp_samples" => "Примеры компенсации",
         "foot_samples" => "Примеры опоры",
@@ -855,6 +888,69 @@ fn metric_name(metric: &str) -> &str {
         "v4_reach" => "Прибыли V4",
         "v5_reach" => "Прибыли V5",
         _ => metric,
+    }
+}
+
+fn chart_metric_name<'a>(t: &Training, stage: &Stage, metric: &'a str) -> &'a str {
+    match (stage.id.as_str(), metric) {
+        ("rl_walk", "finish_rate") => "Финиши на обучении, %",
+        ("target_pairs", "loss") if t.contact_gain_training() => "Ошибка на отложенных примерах",
+        ("target_pairs", "holdout") if t.contact_gain_training() => "Очки по отложенным наборам, %",
+        _ => metric_name(metric),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChartUnit {
+    Scalar,
+    Count,
+    Percent,
+    Fraction,
+}
+
+impl ChartUnit {
+    fn for_metric(t: &Training, stage: &Stage, metric: &str) -> Self {
+        if metric == "samples" || metric.ends_with("_samples") {
+            return Self::Count;
+        }
+        if (stage.id == "target_pairs" && metric == "holdout" && t.contact_gain_training())
+            || (matches!(stage.id.as_str(), "rl_battle" | "seeded_verify") && metric.contains("win_rate"))
+        {
+            return Self::Fraction;
+        }
+        if metric.contains("win_rate") || metric.ends_with("finish_rate") {
+            Self::Percent
+        } else {
+            Self::Scalar
+        }
+    }
+
+    fn percent_max(self) -> Option<f64> {
+        match self {
+            Self::Fraction => Some(1.),
+            Self::Percent => Some(100.),
+            _ => None,
+        }
+    }
+
+    fn value(self, value: f64, axis: bool) -> String {
+        if let Some(max) = self.percent_max() {
+            let percent = value * (100. / max);
+            return if axis { format!("{percent:.0}%") } else { format!("{percent:.1}%") };
+        }
+        if self == Self::Count {
+            format!("{value:.0}")
+        } else {
+            short_number(value)
+        }
+    }
+
+    fn change(self, value: f64) -> String {
+        match self.percent_max() {
+            Some(max) => format!("{:+.1} п.п.", value * (100. / max)),
+            None if self == Self::Count => format!("{value:+.0}"),
+            None => format!("{value:+.2}"),
+        }
     }
 }
 
@@ -965,6 +1061,15 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
         }
     }
     let stage = run.stages.iter().find(|stage| stage.id == run.active_stage)?;
+    if stage.id == "oracle" {
+        return stage.series.get("samples").and_then(|points| points.last())
+            .map(|&(_, value)| format!("Собрано примеров {value:.0}"));
+    }
+    if stage.id == "target_pairs" && t.contact_gain_training() {
+        return Some(stage.series.get("holdout").and_then(|points| points.last())
+            .map(|&(_, value)| format!("Очки по отложенным наборам {:.1}%", value * 100.))
+            .unwrap_or_else(|| "Оценка появится после проверки первого варианта весов.".into()));
+    }
     for metric in ["champion", "population_best", "mean_score", "holdout", "loss", "score", "baseline", "reward", "finish_rate", "battle_score", "battle_reward"] {
         if let Some((_, value)) = stage.series.get(metric).and_then(|points| points.last()) {
             return Some(format!("{} {value:.3}", metric_name(metric)));
@@ -3775,7 +3880,8 @@ pub(super) fn metric_names(stage: &Stage) -> Vec<&String> {
         names.retain(|name| name.as_str() != "baseline_finish_rate");
     }
     names.sort_by_key(|name| match (stage.id.as_str(), name.as_str()) {
-        ("rl_walk", "reward") | ("rl_verify", "finish_rate") | ("rl_battle", "battle_reward") => 0,
+        ("rl_walk", "reward") | ("rl_verify", "finish_rate") | ("rl_battle", "battle_reward")
+        | ("seeded_verify", "holdout_win_rate") => 0,
         _ => metric_order(name),
     });
     names
@@ -3855,6 +3961,7 @@ fn graph_wait_hint(t: &Training, stage: &Stage) -> &'static str {
     match stage.id.as_str() {
         "prepare" => "Ход подготовки виден над графиком.",
         "oracle" => "Число примеров появится после их сбора.",
+        "target_pairs" if t.contact_gain_training() => "График обновится после проверки первого варианта весов.",
         "qat" | "target_pairs" | "maneuver_trials" => "Ошибка обучения появится после первой эпохи.",
         "league" | "nav_cma" | "pycma_intact" | "pycma_damaged" | "pycma_joint" =>
             "График обновится после оценки первого поколения.",
@@ -3884,7 +3991,7 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             button(
                 p,
                 t,
-                stage_name(&stage.id),
+                training_stage_name(t, &stage.id),
                 Action::Stage(i),
                 focus == Some(i),
                 true,
@@ -3913,11 +4020,7 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     if names.len() > 1 || stage.id != "rl_verify" {
         p.spawn(row()).with_children(|p| {
             for (i, name) in names.iter().enumerate() {
-                let label = if stage.id == "rl_walk" && name.as_str() == "finish_rate" {
-                    "Финиши на обучении, %"
-                } else {
-                    metric_name(name)
-                };
+                let label = chart_metric_name(t, stage, name);
                 button(p, t, label, Action::Metric(i), i == index, true);
             }
         });
@@ -4063,8 +4166,47 @@ fn plot_target(p: &mut ChildSpawnerCommands, plot: Plot) {
 
 #[cfg(test)]
 mod tests {
-    use super::{unseen_case_name, unseen_pair_caption, unseen_pairs, Plot, PlotTarget, Run};
+    use super::{card_metric, chart_metric_name, metric_names, stage_progress, training_stage_name,
+        unseen_case_name, unseen_pair_caption, unseen_pairs, ChartUnit, Plot, PlotTarget, Run, TextFont, Training};
 
+    #[test]
+    fn collection_counts_and_verification_percentages_keep_their_units() {
+        let mut t = Training::new(TextFont::default());
+        t.selected.manifest = Some(serde_json::from_str(concat!(
+            r#"{"schema":1,"trainer":"battle","profile":"contact-check","started_at":"","seed":1,"threads":1,"python":"test","#,
+            r#""parameters":{"algorithm":"supervised-contact-gain","watch_seeds":[2]}}"#,
+        )).unwrap());
+        for line in [
+            r#"{"type":"stage","stage":"oracle","label":"Сбор","total":36}"#,
+            r#"{"type":"metric","stage":"oracle","step":8,"values":{"samples":32}}"#,
+        ] {
+            t.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let stage = &t.selected.stages[0];
+        assert_eq!(stage_progress(&t, stage).as_deref(), Some("Арен 8 из 36"));
+        assert_eq!(card_metric(&t).as_deref(), Some("Собрано примеров 32"));
+        assert_eq!(chart_metric_name(&t, stage, "samples"), "Собрано примеров");
+        assert_eq!(ChartUnit::for_metric(&t, stage, "samples").value(32., false), "32");
+
+        for line in [
+            r#"{"type":"stage","stage":"target_pairs","label":"Подбор","total":3}"#,
+            r#"{"type":"metric","stage":"target_pairs","step":1,"values":{"holdout":0.5694}}"#,
+            r#"{"type":"stage","stage":"seeded_verify","label":"Проверка","total":4,"preview":"live"}"#,
+            r#"{"type":"metric","stage":"seeded_verify","step":2,"values":{"baseline":0,"holdout_win_rate":0.5}}"#,
+            r#"{"type":"stage","stage":"league","label":"Лига","total":8}"#,
+        ] {
+            t.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let unit = ChartUnit::for_metric(&t, &t.selected.stages[1], "holdout");
+        assert_eq!(unit.value(0.5694, false), "56.9%");
+        assert_eq!(training_stage_name(&t, "target_pairs"), "Подбор весов");
+        let stage = &t.selected.stages[2];
+        assert_eq!(metric_names(stage)[0].as_str(), "holdout_win_rate");
+        let unit = ChartUnit::for_metric(&t, stage, "holdout_win_rate");
+        assert_eq!(unit.percent_max(), Some(1.));
+        assert_eq!(unit.value(0.5, false), "50.0%");
+        assert_eq!(ChartUnit::for_metric(&t, &t.selected.stages[3], "win_rate").value(0.5, false), "0.5%");
+    }
     #[test]
     fn unseen_comparison_pairs_the_selected_reference_and_same_side() {
         let mut run = Run::default();
@@ -4205,26 +4347,31 @@ fn chart(
     short: bool,
 ) {
     let series = primary.iter().chain(reference.unwrap_or_default());
+    let unit = ChartUnit::for_metric(t, stage, metric);
+    let contact_fit = t.contact_gain_training();
+    let use_stage_total = matches!(stage.id.as_str(), "rl_walk" | "rl_verify")
+        || contact_fit && matches!(stage.id.as_str(), "oracle" | "target_pairs" | "seeded_verify");
     let span = series
         .clone()
         .map(|(step, _)| *step)
         .max()
         .unwrap_or(1)
         .max(t.chart_step.unwrap_or_default())
-        .max(if matches!(stage.id.as_str(), "rl_walk" | "rl_verify") { stage.total } else { 0 })
+        .max(if use_stage_total { stage.total } else { 0 })
         .max(1);
-    let percent_metric = metric.contains("win_rate") || metric.ends_with("finish_rate");
     let mut limits = series
         .chain(band.into_iter().flat_map(|(lo, hi)| lo.iter().chain(hi)))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, v)| {
             (lo.min(*v), hi.max(*v))
         });
-    if percent_metric {
-        limits = (0., 100.);
+    if let Some(max) = unit.percent_max() {
+        limits = (0., max);
     } else {
         let padding = ((limits.1 - limits.0) * 0.09).max(0.015);
         limits = (limits.0 - padding, limits.1 + padding);
-        if metric.contains("loss") {
+        if unit == ChartUnit::Count {
+            limits = (0., (limits.1.ceil()).max(1.));
+        } else if metric.contains("loss") {
             limits.0 = limits.0.max(0.);
         }
     }
@@ -4257,24 +4404,27 @@ fn chart(
         ] {
             if let Some(&(step, last)) = data.last() {
                 let first = data.first().unwrap().1;
-                let suffix = if percent_metric { "%" } else { "" };
                 let change = if paired_finish_rates {
-                    finish_count(step, last).map_or_else(|| format!("{}{suffix}", short_number(last)),
+                    finish_count(step, last).map_or_else(|| unit.value(last, false),
                         |count| format!("{count}/{step}"))
                 } else if name.is_empty() || data.len() == 1 {
-                    format!("Последнее значение {}{suffix}", short_number(last))
+                    if unit == ChartUnit::Count {
+                        format!("Собрано {}", unit.value(last, false))
+                    } else {
+                        format!("Последнее значение {}", unit.value(last, false))
+                    }
                 } else if !boundaries.is_empty() {
                     format!(
-                        "Первый {}  ·  последний {}{suffix}",
-                        short_number(first),
-                        short_number(last)
+                        "Первый {}  ·  последний {}",
+                        unit.value(first, false),
+                        unit.value(last, false)
                     )
                 } else {
                     format!(
-                        "{}  /  {}{suffix}   Δ {:+.2}",
-                        short_number(first),
-                        short_number(last),
-                        last - first
+                        "{}  /  {}   Δ {}",
+                        unit.value(first, false),
+                        unit.value(last, false),
+                        unit.change(last - first)
                     )
                 };
                 let legend = if name.is_empty() { change } else { format!("{name} · {change}") };
@@ -4282,7 +4432,11 @@ fn chart(
             }
         }
         spacer(p);
-        let note = if metric.contains("loss") {
+        let note = if unit == ChartUnit::Count {
+            "Примеры для подбора весов"
+        } else if contact_fit && stage.id == "target_pairs" && metric == "holdout" {
+            "Очки на учебных картах, отложенных при подборе"
+        } else if metric.contains("loss") {
             "Меньше — точнее на примерах"
         } else if band.is_some() {
             "Полоса — от худшего до лучшего кандидата"
@@ -4321,11 +4475,7 @@ fn chart(
                 text(
                     p,
                     t,
-                    if percent_metric {
-                        format!("{value:.0}%")
-                    } else {
-                        short_number(value)
-                    },
+                    unit.value(value, true),
                     12.,
                     theme::MUTED,
                 );
@@ -4435,6 +4585,9 @@ fn chart(
             p,
             t,
             match stage.id.as_str() {
+                "oracle" if contact_fit => "Проверено арен",
+                "target_pairs" if contact_fit => "Вариант весов",
+                "seeded_verify" if contact_fit => "Сыграно боёв",
                 "qat" => "Эпоха",
                 "league" | "nav_cma" => "Поколение",
                 "rl_walk" => "Попытка",
@@ -4457,7 +4610,10 @@ fn chart(
         BackgroundColor(BACKGROUND),
     ))
     .with_children(|p| {
-        let unit = match stage.id.as_str() {
+        let step_unit = match stage.id.as_str() {
+            "oracle" if contact_fit => "Арена",
+            "target_pairs" if contact_fit => "Вариант весов",
+            "seeded_verify" if contact_fit => "Бой",
             "qat" => "Эпоха",
             "rl_walk" => "Попытка",
             "rl_battle" => "Раунд",
@@ -4465,7 +4621,7 @@ fn chart(
             id if id != "verify" && t.selected.generations.contains_key(&key) => "Поколение",
             _ => "Замер",
         };
-        text(p, t, format!("{unit} {selected_step}"), 14., theme::CYAN);
+        text(p, t, format!("{step_unit} {selected_step}"), 14., theme::CYAN);
         if primary.len() > 1 {
             button(
                 p,
@@ -4493,10 +4649,10 @@ fn chart(
                     continue;
                 }
                 let value = if paired_finish_rates {
-                    finish_count(selected_step, *value).map_or_else(|| format!("{}%", short_number(*value)),
+                    finish_count(selected_step, *value).map_or_else(|| unit.value(*value, false),
                         |count| format!("{count}/{selected_step}"))
                 } else {
-                    format!("{}{}", short_number(*value), if percent_metric { "%" } else { "" })
+                    unit.value(*value, false)
                 };
                 text(
                     p,
