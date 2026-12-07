@@ -2124,6 +2124,11 @@ pub fn update_camera(mut lab: ResMut<Laboratory>, scene: Res<Scene>, time: Res<T
 #[derive(Reflect, Default, GizmoConfigGroup)]
 pub(crate) struct ReplaySupportMarkers;
 
+pub(super) const CONTACT_RING_INK: Color = Color::srgb(0.18, 0.96, 0.52);
+pub(super) const SWING_ARC_INK: Color = Color::srgb(0.35, 0.92, 1.0);
+pub(super) const STEP_GOAL_INK: Color = Color::srgb(1.0, 0.65, 0.19);
+pub(super) const REJECTED_STEP_INK: Color = Color::srgb(1.0, 0.27, 0.19);
+
 pub fn register_support_markers(app: &mut App) {
     app.init_gizmo_group::<ReplaySupportMarkers>();
     let mut store = app.world_mut().resource_mut::<GizmoConfigStore>();
@@ -2148,10 +2153,10 @@ fn landing_marker(
     focused: bool,
 ) {
     let (height, radius, ink) = match (rejected, focused) {
-        (true, true) => (10.5, 3.6, Color::srgb(1., 0.27, 0.19)),
-        (true, false) => (8., 2.6, Color::srgb(1., 0.27, 0.19)),
-        (false, true) => (3.8, 2.1, Color::srgb(1., 0.65, 0.19)),
-        (false, false) => (2.8, 1.4, Color::srgba(1., 0.65, 0.19, 0.85)),
+        (true, true) => (10.5, 3.6, REJECTED_STEP_INK),
+        (true, false) => (8., 2.6, REJECTED_STEP_INK),
+        (false, true) => (3.8, 2.1, STEP_GOAL_INK),
+        (false, false) => (2.8, 1.4, STEP_GOAL_INK.with_alpha(0.85)),
     };
     let top = point + Vec3::Y * height;
     let x = *camera.right() * radius;
@@ -2337,7 +2342,7 @@ pub fn draw_gizmos(
                     if let Some(contact) = f.contact.filter(|_| marker_camera.is_some() && f.ready()) {
                         let point = v3_vec3(contact.pos);
                         support_ring(&mut support_markers, point, if pinned.is_some() { 2.2 } else { 1.7 },
-                                     Color::srgba(0.18, 0.96, 0.52, 0.86));
+                                     CONTACT_RING_INK.with_alpha(0.86));
                     }
                     for sp in rig.sole_world_probes(&c) {
                         let p = v3_vec3(sp) + Vec3::Y * 0.12;
@@ -2357,7 +2362,7 @@ pub fn draw_gizmos(
                             let base_p = p0.lerp(p1, t);
                             let arch = 4.0 * t * (1.0 - t) * lift_h;
                             let cur_arc = base_p + Vec3::Y * arch;
-                            gizmos.line(prev_arc, cur_arc, Color::srgba(0.35, 0.92, 1.0, 0.85));
+                            gizmos.line(prev_arc, cur_arc, SWING_ARC_INK.with_alpha(0.85));
                             prev_arc = cur_arc;
                         }
                         if let Some(camera) = marker_camera {

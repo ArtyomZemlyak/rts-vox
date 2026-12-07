@@ -79,7 +79,11 @@ pub(crate) struct WatchButton;
 pub(crate) struct AttemptTick(pub usize);
 
 #[derive(Component)]
-pub(crate) struct TacticChoiceRow;
+pub(crate) enum WatchReadout {
+    TacticChoices,
+    Walker,
+    SupportLegend,
+}
 
 #[derive(Component)]
 pub(crate) struct OptionalWatchAction(pub training::WatchAction);
@@ -1147,7 +1151,33 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     label(p, &font(&f, 13.), "", Some(49));
                     label(p, &font(&f, 13.), "", Some(52));
                 });
-            p.spawn((TacticChoiceRow, Node {
+            p.spawn((WatchReadout::Walker, Node {
+                display: Display::None,
+                column_gap: px(20),
+                row_gap: px(3),
+                flex_wrap: FlexWrap::Wrap,
+                ..default()
+            })).with_children(|p| {
+                p.spawn((Label(60), Text::default(), font(&f, 14.), TextColor(panel::theme::CYAN), Pickable::IGNORE));
+                label(p, &font(&f, 13.), "", Some(61));
+            });
+            p.spawn((WatchReadout::SupportLegend, Node {
+                display: Display::None,
+                column_gap: px(16),
+                row_gap: px(3),
+                flex_wrap: FlexWrap::Wrap,
+                ..default()
+            })).with_children(|p| {
+                for (caption, ink) in [
+                    ("Кольцо · опора", super::locomotion::CONTACT_RING_INK),
+                    ("Дуга · перенос", super::locomotion::SWING_ARC_INK),
+                    ("Ромб · цель шага", super::locomotion::STEP_GOAL_INK),
+                    ("Крест · точка отклонена", super::locomotion::REJECTED_STEP_INK),
+                ] {
+                    p.spawn((Text::new(caption), font(&f, 13.), TextColor(ink), Pickable::IGNORE));
+                }
+            });
+            p.spawn((WatchReadout::TacticChoices, Node {
                 display: Display::None,
                 align_items: AlignItems::Center,
                 column_gap: px(5),
@@ -1231,7 +1261,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     ],
                     &[
                         ("Метрики", LabAction::Watch(Metrics)),
-                        ("Опоры", LabAction::Watch(Supports)),
+                        ("Рентген опор", LabAction::Watch(Supports)),
                         ("Решения", LabAction::Watch(Decisions)),
                         ("Модель / правила", LabAction::Watch(Pair)),
                         ("Общий вид", LabAction::Frame),
@@ -2001,23 +2031,11 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         } else {
             format!("Выбрана вручную · {detail}")
         };
-        let mut detail = if sample.context.is_empty() || !state.error.is_empty() {
+        let detail = if sample.context.is_empty() || !state.error.is_empty() {
             detail
         } else {
             format!("{} · {detail}", sample.context)
         };
-        if sample.walking && sample.reinforcement {
-            if let Some(action) = walking_recovery_action(&lab.replay, sample.walking_goal) {
-                detail.push_str(" · ");
-                detail.push_str(&action);
-            }
-            let elapsed = lab.replay.position.zip(lab.replay.bounds())
-                .and_then(|(tick, (start, _))| tick.checked_sub(start));
-            if let Some(reason) = elapsed.and_then(|tick| state.walking_reason(tick)) {
-                detail.push_str(" · ");
-                detail.push_str(reason);
-            }
-        }
         return if state.skipped > 0 {
             format!("{detail} · пропущено +{}", state.skipped)
         } else {
@@ -2041,11 +2059,18 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
             training::clean_watch_label(&sample.label)
         ),
         46 => training::clean_watch_label(&sample.label),
-        49 if state.show_supports && state.has_supports => {
-            let legend = "Зелёное кольцо — опора · Голубая дуга — перенос · Оранжевый ромб — цель · Красный крест — отказ";
-            if state.metric.is_empty() { legend.into() } else { format!("Прогон · {}   |   {legend}", state.metric) }
-        }
         49 if !state.metric.is_empty() => format!("Прогон · {}", state.metric),
+        60 if sample.walking && sample.reinforcement && state.error.is_empty() => {
+            let elapsed = lab.replay.position.zip(lab.replay.bounds())
+                .and_then(|(tick, (start, _))| tick.checked_sub(start));
+            let reason = elapsed.and_then(|tick| state.walking_reason(tick));
+            match (walking_recovery_action(&lab.replay, sample.walking_goal), reason) {
+                (Some(action), Some(reason)) => format!("Команда шагоходу · {action} · {reason}"),
+                (Some(action), None) => format!("Команда шагоходу · {action}"),
+                (None, Some(reason)) => reason.into(),
+                (None, None) => String::new(),
+            }
+        }
         48 if sample.live() && lab.replay.live_unsealed() => {
             lab.replay.bounds().map_or_else(String::new, |(start, available)| {
                 let current = lab.replay.position.unwrap_or(start).saturating_sub(start);
@@ -2102,7 +2127,7 @@ fn walking_recovery_action(replay: &super::replay::Replay, goal: Option<[i32; 2]
         }
         _ => return None,
     };
-    Some(format!("Команда · {action} · тик {applied}"))
+    Some(format!("{action} · кадр {applied}"))
 }
 
 pub fn capture_ready(lab: &Laboratory) -> bool {

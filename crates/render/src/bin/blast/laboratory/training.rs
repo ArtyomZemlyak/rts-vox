@@ -5861,12 +5861,17 @@ mod tests {
             tactics: None,
         }));
         lab.replay.position = Some(40);
+        lab.training_watch.walking_decisions = vec![(0, data::WalkingReason::Starting)];
+        assert!(super::super::ui::watch_text(&lab, 60).is_empty());
         assert_eq!(support_frame_target(&lab, false), None);
         assert_eq!(support_frame_target(&lab, true), Some(41));
         assert!(decision_controls(&lab));
         assert_eq!(decision_target(&lab, false), None);
         assert_eq!(decision_target(&lab, true), Some(41));
         lab.replay.position = Some(41);
+        assert_eq!(super::super::ui::watch_text(&lab, 60),
+            "Команда шагоходу · Идти к точке [1, 2] · кадр 1 · Первые шаги по маршруту");
+        assert!(!super::super::ui::watch_text(&lab, 47).contains("Идти к точке"));
         assert_eq!(support_frame_target(&lab, false), Some(40));
         assert_eq!(decision_target(&lab, true), Some(66));
         lab.replay.position = Some(66);
@@ -5879,6 +5884,7 @@ mod tests {
         let tape = Arc::get_mut(lab.replay.tape.as_mut().unwrap()).unwrap();
         tape.tactics = Some(tactics);
         lab.training_sample.as_mut().unwrap().walking = false;
+        assert!(super::super::ui::watch_text(&lab, 60).is_empty());
         lab.training_watch.show_decisions = true;
         lab.replay.position = Some(54);
         assert_eq!(decision_target(&lab, true), Some(55));

@@ -3357,10 +3357,10 @@ fn load_scene(lab: &mut Laboratory) -> Result<(), String> {
 pub fn refresh_attempt_ticks(
     lab: Res<Laboratory>,
     mut ticks: Query<(&ui::AttemptTick, &mut BackgroundColor, &mut Node),
-        (Without<ui::OptionalWatchAction>, Without<ui::TacticChoiceRow>)>,
+        (Without<ui::OptionalWatchAction>, Without<ui::WatchReadout>)>,
     mut chips: Query<(&ui::OptionalWatchAction, &mut Node),
-        (Without<ui::AttemptTick>, Without<ui::TacticChoiceRow>)>,
-    mut choice_rows: Query<&mut Node, With<ui::TacticChoiceRow>>,
+        (Without<ui::AttemptTick>, Without<ui::WatchReadout>)>,
+    mut readouts: Query<(&ui::WatchReadout, &mut Node)>,
 ) {
     let comparing_battle = lab.training_sample.as_ref().is_some_and(|sample| {
         sample.verification && sample.reinforcement && !sample.walking
@@ -3381,8 +3381,15 @@ pub fn refresh_attempt_ticks(
     }
     let probe = lab.training_sample.as_ref().is_some_and(|sample| sample.probe.is_some());
     let choices = training::battle_review::tactic_choices(&lab);
-    for mut node in &mut choice_rows {
-        let display = if choices.is_some() { Display::Flex } else { Display::None };
+    let supports = lab.training_watch.has_supports && lab.training_watch.show_supports;
+    let walking = lab.training_sample.as_ref().is_some_and(|sample| sample.walking && sample.reinforcement);
+    for (readout, mut node) in &mut readouts {
+        let show = match readout {
+            ui::WatchReadout::TacticChoices => choices.is_some(),
+            ui::WatchReadout::Walker => supports || walking,
+            ui::WatchReadout::SupportLegend => supports,
+        };
+        let display = if show { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
         }
@@ -3537,7 +3544,7 @@ pub fn refresh(
     let candidate_side = lab.training_sample.as_ref().and_then(|sample| sample.candidate_side);
     let choices = training::battle_review::tactic_choices(&lab);
     for (Label(kind), mut text) in &mut labels {
-        let visible = if matches!(*kind, 46..=52 | 56..=59 | 70..=76) { watching } else { standard_controls };
+        let visible = if matches!(*kind, 46..=52 | 56..=61 | 70..=76) { watching } else { standard_controls };
         if !visible {
             continue;
         }
@@ -3640,13 +3647,12 @@ pub fn refresh(
             42..=43 if battle_ai::active(&lab) => battle_ai::team_caption(&lab, &scene.sim, usize::from(*kind - 42)),
             44 => if decisions { "БОИ ИИ" } else { "ЛАБОРАТОРИЯ" }.into(),
             45 => lab.constructor.experiment.as_ref().map_or_else(String::new, |plan| plan.name.clone()),
-            49 if lab.watching_training_replay() && lab.training_watch.show_supports => {
-                let legend = ui::watch_text(&lab, 49);
+            61 if lab.training_watch.has_supports && lab.training_watch.show_supports => {
                 let start = lab.replay.bounds().map_or(0, |(start, _)| start);
-                let decision = lab.training_watch.step_review.text(&scene.sim, start, lab.training_watch.support_leg);
-                if decision.is_empty() { legend } else { format!("{legend}\n{decision}") }
+                lab.training_watch.step_review.text(&scene.sim, start, lab.training_watch.support_leg)
             }
-            46..=49 => ui::watch_text(&lab, *kind),
+            61 => String::new(),
+            46..=49 | 60 => ui::watch_text(&lab, *kind),
             50..=51 => battle_readout.as_ref().map_or_else(String::new, |readout| {
                 let side = usize::from(*kind - 50);
                 let role = match lab.training_sample.as_ref() {
