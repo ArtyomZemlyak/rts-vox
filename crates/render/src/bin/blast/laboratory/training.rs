@@ -4922,7 +4922,7 @@ pub fn sync_run_progress(
     mut labels: Query<(Entity, &view::RunLabel, &mut Text, &mut Node, &mut TextColor)>,
     mut bars: Query<(&view::ProgressBar, &mut Node), (Without<view::RunLabel>, Without<view::LiveButton>)>,
     mut live_button: Query<(Entity, Has<bevy::ui::InteractionDisabled>, &mut view::ButtonColors,
-        &mut BorderColor, &mut BackgroundColor, &mut Node), (With<view::LiveButton>, Without<view::RunLabel>)>,
+        &mut BorderColor, &mut BackgroundColor), (With<view::LiveButton>, Without<view::RunLabel>)>,
     mut live_caption: Query<(&mut Text, &mut TextColor), (With<view::LiveCaption>, Without<view::RunLabel>)>,
     mut refreshed: Local<Option<ProgressRefresh>>,
 ) {
@@ -4985,17 +4985,13 @@ pub fn sync_run_progress(
         }
         status
     }));
-    let live = if let Ok((entity, disabled, mut colors, mut border, mut fill, mut node)) = live_button.single_mut() {
+    let live = if let Ok((entity, disabled, mut colors, mut border, mut fill)) = live_button.single_mut() {
         let sample = training.live_entry();
         let live_ordinal = sample.as_ref().and_then(|sample| sample.live);
         let broadcasting = live_ordinal.filter(|ordinal| training.selected.live_attempts[ordinal].end_hash.is_none());
         let queued = waiting_for_live;
         let can_wait = training.can_await_broadcast();
         let can_open = sample.is_some() || training.contact_can_queue() || can_wait || queued;
-        let display = if can_open { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
-        }
         let watching = live_view.is_some() && sample.as_ref()
             .and_then(|sample| sample.live.or_else(|| attempt_ordinal(&sample.path))) == live_view;
         let enabled = queued || can_open && !watching;
@@ -5027,8 +5023,12 @@ pub fn sync_run_progress(
                 "Смотреть проверку"
             } else if sample.is_some() {
                 "Следить за 3D"
-            } else {
+            } else if can_wait {
                 "Ждать эфир"
+            } else if training.selected.status.is_some() || training.watched_attempt_stopped() {
+                "Эфир завершён"
+            } else {
+                "Эфир недоступен"
             };
             caption.set_if_neq(Text::new(label));
             ink.set_if_neq(color);
@@ -6234,10 +6234,9 @@ mod tests {
         training.selected.caught_up = true;
         training.selected.activity = data::Activity::Recent;
         training.last_poll = Some(Instant::now());
-        let mut push = |line: &str| training.selected.add(serde_json::from_str(line).unwrap());
-        push(r#"{"type":"stage","stage":"league","label":"Лига","total":3}"#);
-        push(r#"{"type":"generation","stage":"league","step":1,"count":4,"objective":"score"}"#);
-        push(r#"{"type":"match_plan","stage":"league","step":1,"count":16}"#);
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"stage","stage":"prepare","label":"Подготовка","total":0}"#,
+        ).unwrap());
         app.insert_resource(training);
         app.world_mut().resource_mut::<Laboratory>().training_open = true;
         app.world_mut().run_system_once(|mut commands: Commands| {
@@ -6249,8 +6248,26 @@ mod tests {
         world.run_system_once(sync_run_progress).unwrap();
         let live = world.query_filtered::<Entity, With<view::LiveButton>>().single(world).unwrap();
         let caption = world.query_filtered::<Entity, With<view::LiveCaption>>().single(world).unwrap();
+        let recordings = world.query::<(Entity, &Action)>().iter(world)
+            .find_map(|(entity, action)| matches!(action, Action::Recordings).then_some(entity)).unwrap();
         let metric = world.query::<(Entity, &view::RunLabel)>().iter(world)
             .find_map(|(entity, label)| matches!(label, view::RunLabel::Metric).then_some(entity)).unwrap();
+        let control_width = world.get::<Node>(live).unwrap().width;
+        assert_eq!(world.get::<ChildOf>(live).unwrap().parent(), world.get::<ChildOf>(recordings).unwrap().parent());
+        assert_eq!(world.get::<Node>(live).unwrap().display, Display::Flex);
+        assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
+        assert_eq!(world.get::<Text>(caption).unwrap().0, "Эфир недоступен");
+        {
+            let mut training = world.resource_mut::<Training>();
+            for line in [
+                r#"{"type":"stage","stage":"league","label":"Лига","total":3}"#,
+                r#"{"type":"generation","stage":"league","step":1,"count":4,"objective":"score"}"#,
+                r#"{"type":"match_plan","stage":"league","step":1,"count":16}"#,
+            ] {
+                training.selected.add(serde_json::from_str(line).unwrap());
+            }
+        }
+        world.run_system_once(sync_run_progress).unwrap();
         assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_none());
         assert_eq!(world.get::<Text>(caption).unwrap().0, "Ждать эфир");
         world.resource_mut::<Training>().action(Action::BattleLive).unwrap();
@@ -6287,9 +6304,9 @@ mod tests {
         ).unwrap());
         world.run_system_once(sync_run_progress).unwrap();
         assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
-        assert_eq!(world.get::<Node>(live).unwrap().display, Display::None);
-        let recordings = world.query::<(Entity, &Action)>().iter(world)
-            .find_map(|(entity, action)| matches!(action, Action::Recordings).then_some(entity)).unwrap();
+        assert_eq!(world.get::<Node>(live).unwrap().display, Display::Flex);
+        assert_eq!(world.get::<Node>(live).unwrap().width, control_width);
+        assert_eq!(world.get::<Text>(caption).unwrap().0, "Эфир завершён");
         *world.get_mut::<Interaction>(recordings).unwrap() = Interaction::Pressed;
         app.update();
         assert!(app.world().get::<view::LiveButton>(live).is_some());
@@ -6300,7 +6317,7 @@ mod tests {
     }
 
     #[test]
-    fn verification_without_live_attempts_exposes_course_replays_without_a_live_button() {
+    fn verification_keeps_live_control_disabled_and_points_to_course_replays() {
         use bevy::ecs::system::RunSystemOnce;
         use super::super::integration_tests::{app, enter};
 
@@ -6328,13 +6345,15 @@ mod tests {
         let live = world.query_filtered::<Entity, With<view::LiveButton>>().single(world).unwrap();
         let hint = world.query::<(Entity, &view::RunLabel)>().iter(world)
             .find_map(|(entity, label)| matches!(label, view::RunLabel::Live).then_some(entity)).unwrap();
-        assert_eq!(world.get::<Node>(live).unwrap().display, Display::None);
+        assert_eq!(world.get::<Node>(live).unwrap().display, Display::Flex);
+        assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
         assert_eq!(world.get::<Text>(hint).unwrap().0, "Записи появятся в «Трассах» по мере проверки.");
         world.resource_mut::<Training>().selected.add(serde_json::from_str(
             r#"{"type":"status","status":"complete","message":"Готово"}"#,
         ).unwrap());
         world.run_system_once(sync_run_progress).unwrap();
-        assert_eq!(world.get::<Node>(live).unwrap().display, Display::None);
+        assert_eq!(world.get::<Node>(live).unwrap().display, Display::Flex);
+        assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
         assert_eq!(world.get::<Text>(hint).unwrap().0, "Сравнение и повторы — в «Метрики → Трассы».");
     }
 
@@ -6378,6 +6397,7 @@ mod tests {
             ("prepare", None, "На этапе подготовки 3D пока недоступно."),
             ("league", Some("leaders"), "По итогам отбора в «Записи 3D» появятся попытки лидеров."),
             ("league", Some("live"), "В эфир выходят отдельные попытки поколения."),
+            ("nav_cma", Some("recordings"), "Попытки поколения можно открыть в «Записях 3D» после оценки."),
             ("seeded_verify", Some("reports"), "Проверка без записи 3D. Итоги появятся в «Файлах»."),
             ("seeded_verify", Some("arena_checks"), "Записи появятся в «Новых аренах» по мере проверки."),
             ("seeded_verify", Some("future_version"), "Проверка без записи 3D. Итоги появятся в «Файлах»."),
@@ -6386,6 +6406,10 @@ mod tests {
                 "type":"stage", "stage":stage, "label":"Готовится", "total":2, "preview":preview
             })).unwrap());
             assert_eq!(view::live_hint(&training, None, false), expected);
+            if stage == "nav_cma" {
+                assert_eq!(view::stage_progress(&training, training.active_stage().unwrap()).as_deref(),
+                    Some("Поколений 0 из 2"));
+            }
         }
         let earlier = training.selected.stages.iter().position(|stage| stage.id == "league").unwrap();
         training.selected.add(serde_json::from_str(

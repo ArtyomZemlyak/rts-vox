@@ -139,9 +139,8 @@ fn button(
         action,
         style,
         Node {
-            display: if live && !enabled { Display::None } else { Display::Flex },
             min_height: px(26),
-            min_width: if live { px(146) } else { Val::Auto },
+            width: if live { px(166) } else { Val::Auto },
             column_gap: px(3),
             padding: UiRect::axes(px(8), px(3)),
             align_items: AlignItems::Center,
@@ -175,6 +174,7 @@ fn button(
             p.spawn((
                 LiveCaption,
                 Text::new(label),
+                TextLayout::no_wrap(),
                 TextFont { font_size: 14.0.into(), ..t.font.clone() },
                 ink,
                 Pickable::IGNORE,
@@ -526,20 +526,31 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
         }
     });
     let show_live = !probe && !reflection;
-    if !probe || t.looplab_url.is_some() {
+    if !probe {
         p.spawn(row()).with_children(|p| {
-            if !probe {
-                button(p, t, "Записи 3D", Action::Recordings, false, true);
+            if show_live {
+                button(p, t, "Эфир", Action::BattleLive, false,
+                    t.live_entry().is_some() || t.contact_can_queue() || t.can_await_broadcast() || t.waiting_for_live());
             }
-            if !reflection && matches!(trainer, Some("walking" | "navigation")) {
+            button(p, t, "Записи 3D", Action::Recordings, false, true);
+        });
+    }
+    let supports = !reflection && !probe && matches!(trainer, Some("walking" | "navigation"));
+    let campaign = !probe && t.watching_selected_campaign();
+    if supports || campaign || t.looplab_url.is_some() {
+        p.spawn(row()).with_children(|p| {
+            if supports {
                 button(p, t, "Сравнить опоры", Action::SpatialOpen(None), false, true);
             }
-            if t.watching_selected_campaign() {
+            if campaign {
                 button(p, t, "Кампания", Action::Tab(Tab::Campaign), false, true);
             } else if t.looplab_url.is_some() {
                 button(p, t, "LoopLab ↗", Action::LoopLabOpen, false, true);
             }
         });
+    }
+    if show_live {
+        run_label(p, t, RunLabel::Live, theme::MUTED);
     }
     run_label(p, t, RunLabel::Progress, theme::MUTED);
     p.spawn((
@@ -556,11 +567,6 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
     ));
     run_label(p, t, RunLabel::Metric, theme::TEXT);
     if show_live {
-        p.spawn(row()).with_children(|p| {
-            button(p, t, "Смотреть вживую", Action::BattleLive, false,
-                t.live_entry().is_some() || t.contact_can_queue() || t.can_await_broadcast() || t.waiting_for_live());
-            run_label(p, t, RunLabel::Live, theme::MUTED);
-        });
         run_label(p, t, RunLabel::WalkingLive, theme::CYAN);
         run_label(p, t, RunLabel::BattleLive, theme::CYAN);
     }
@@ -670,8 +676,10 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
     let preview = match stage_preview(t, id) {
         Some(StagePreview::Live) if t.forecast_breadth_training() && id == "seeded_verify" =>
             "Эфир боя модели начнётся после выбора приказа.",
-        Some(StagePreview::Live) if matches!(id, "league" | "pycma_intact" | "pycma_damaged" | "pycma_joint") =>
+        Some(StagePreview::Live) if evolutionary_stage(id) =>
             "В эфир выходят отдельные попытки поколения.",
+        Some(StagePreview::Recordings) if evolutionary_stage(id) =>
+            "Попытки поколения можно открыть в «Записях 3D» после оценки.",
         Some(StagePreview::Recordings) => "Готовые попытки появятся в «Записи 3D».",
         Some(StagePreview::Leaders) => "По итогам отбора в «Записи 3D» появятся попытки лидеров.",
         Some(StagePreview::Reports) if t.forecast_breadth_training() =>
@@ -733,7 +741,14 @@ pub(super) fn stage_progress(t: &Training, stage: &Stage) -> Option<String> {
             _ => {}
         }
     }
-    Some(format!("{done}/{}", stage.total))
+    let unit = match stage.id.as_str() {
+        "rl_walk" => "Попыток",
+        "rl_battle" => "Раундов",
+        "rl_verify" => "Пар проходов",
+        id if evolutionary_stage(id) => "Поколений",
+        _ => return Some(format!("{done}/{}", stage.total)),
+    };
+    Some(format!("{unit} {done} из {}", stage.total))
 }
 
 fn stop_controls(p: &mut ChildSpawnerCommands, t: &Training) {
@@ -1226,7 +1241,8 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
             "Сводка появится после всех проверочных боёв.",
         "arena" | "league" | "seeded_verify" | "rl_battle" => "Балл появится после первого боя.",
         "qat" | "target_pairs" | "maneuver_trials" => "Ошибка обучения появится после первой эпохи.",
-        "rl_walk" => "График обновится после первого прохода.",
+        "rl_walk" if run.active_walking_attempt().is_some() => return None,
+        "rl_walk" => "Итог появится после первой попытки.",
         _ => "Метрики появятся после первого замера.",
     }.to_owned())
 }
