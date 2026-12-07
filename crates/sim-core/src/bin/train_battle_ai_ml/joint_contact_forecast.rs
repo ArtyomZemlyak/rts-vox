@@ -1,6 +1,8 @@
 use super::*;
 
 const SCREEN_CHECKPOINTS: [u32; 2] = [40, 80];
+const GAIN_SCALE: i64 = 1_000_000;
+const GAIN_WIDTH: usize = 1 + 3 * 6;
 const SCREEN_FEATURES: usize = 6 * SCREEN_CHECKPOINTS.len();
 const SCREEN_WIDTH: usize = INTERACTION_FEATURE_COUNT + SCREEN_FEATURES;
 const MIN_GAIN: f64 = 12.0;
@@ -63,6 +65,7 @@ pub(super) struct Settings<'a> {
     extension: Option<u32>,
     diversity: Option<u32>,
     calibration: Option<&'a [i32]>,
+    learned_gain: Option<&'a [i32]>,
     pair_slot: Option<PairSlot<'a>>,
     fixed_swap: bool,
     slate_prior: Option<&'a [i32]>,
@@ -74,6 +77,15 @@ pub(super) struct Settings<'a> {
 }
 
 impl<'a> Settings<'a> {
+    pub(super) fn with_learned_gain(self, learned_gain: Option<&'a [i32]>) -> Self {
+        if let Some(weights) = learned_gain {
+            assert!(weights.len() == GAIN_WIDTH && weights[0] >= 0
+                    && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)),
+                    "learned gain needs a nonnegative cutoff and 18 bounded coefficients");
+        }
+        Self { learned_gain, ..self }
+    }
+
     pub(super) fn with_long_confirms(self, confirms: &'a BTreeMap<usize, Vec<i32>>) -> Self {
         assert!(confirms.is_empty() || (self.horizon == 160 && self.limit == 3 && self.extension == Some(320)
                 && self.early_stop.is_none() && self.calibration.is_none()
@@ -276,7 +288,7 @@ pub(super) fn settings<'a>(
     assert!(calibration.is_none_or(|weights| horizon == 160 && screen.is_none()
         && weights.len() == CALIBRATION_WIDTH && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w))),
         "forecast calibration needs 22 bounded coefficients and an unscreened 160-tick forecast");
-    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration,
+    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration, learned_gain: None,
                     pair_slot: None, fixed_swap: false, slate_prior: None, anchored_slate: None, fill_slate_pair: None,
                     slate_repairs: None, long_confirms: None, near_tie: &[] }
         .with_paired_slot(pair_slot))
@@ -311,14 +323,66 @@ fn final_preview(
     world: &mut BlastRange, state: &RecordedDecision, end: u32, weights: Option<&[i32]>,
 ) -> (MatchOutcome, f64) {
     let Some(weights) = weights else { return (advance_contact_preview(world, end, state.allied), 0.0); };
+    let points = forecast_points(world, state, end);
+    (points[2], calibrated_outcome(points, weights))
+}
+
+fn forecast_points(world: &mut BlastRange, state: &RecordedDecision, end: u32) -> [MatchOutcome; 3] {
     let tick = state.frame.tick();
-    let checkpoints = [
+    [
         tick.saturating_add(SCREEN_CHECKPOINTS[0]).min(end),
         tick.saturating_add(SCREEN_CHECKPOINTS[1]).min(end),
         end,
-    ];
-    let points = checkpoints.map(|checkpoint| advance_contact_preview(world, checkpoint, state.allied));
-    (points[2], calibrated_outcome(points, weights))
+    ].map(|checkpoint| advance_contact_preview(world, checkpoint, state.allied))
+}
+
+fn gain_features(trial: MatchOutcome, control: MatchOutcome) -> [i64; 6] {
+    // Match the millionth-resolution outcome observations exported to the trainer.
+    let micros = |value: f64| (value * 1_000_000.0).round_ties_even() as i64;
+    [
+        i64::from(trial.win - control.win) * (GAIN_SCALE / 2),
+        i64::from((trial.own_alive - trial.opp_alive) - (control.own_alive - control.opp_alive)) * (GAIN_SCALE / 8),
+        i64::from((trial.own_armed - trial.opp_armed) - (control.own_armed - control.opp_armed)) * (GAIN_SCALE / 8),
+        micros(trial.own_dmg_pct) - micros(control.own_dmg_pct),
+        micros(trial.opp_dmg_pct) - micros(control.opp_dmg_pct),
+        (micros(trial.score) - micros(control.score)) / 750,
+    ].map(|value| value.clamp(-GAIN_SCALE, GAIN_SCALE))
+}
+
+fn learned_gain_score(trial: [MatchOutcome; 3], control: [MatchOutcome; 3], weights: &[i32]) -> i64 {
+    trial.into_iter().zip(control).flat_map(|(trial, control)| gain_features(trial, control))
+        .zip(weights).map(|(input, &weight)| input * i64::from(weight)).sum()
+}
+
+fn select_by_learned_gain(
+    original: &mut BlastRange,
+    origin: &impl Fn() -> BlastRange,
+    state: &RecordedDecision,
+    settings: Settings<'_>,
+    contexts: &context::ByAction,
+    plans: &[Plan],
+    weights: &[i32],
+) -> (Option<(Plan, BlastRange)>, Work) {
+    let end = state.frame.tick().saturating_add(settings.horizon).min(state.end);
+    let start = original.tick;
+    let control = forecast_points(original, state, end);
+    let mut work = Work { baseline_ticks: original.tick - start, ..Work::default() };
+    let cutoff = i64::from(weights[0]) * GAIN_SCALE;
+    let mut best = None;
+    visit_ranked(plans, state, settings, contexts, |plan| {
+        let Some(mut world) = apply_contact_plan(origin(), state, plan) else { return Visit::Reject; };
+        let start = world.tick;
+        let points = forecast_points(&mut world, state, end);
+        let score = learned_gain_score(points, control, &weights[1..]);
+        work.final_ticks += world.tick - start;
+        work.finalists += 1;
+        let key = (score, Reverse(contact_key(plan)));
+        if score > cutoff && best.as_ref().is_none_or(|(previous, _, _)| key > *previous) {
+            best = Some((key, plan, world));
+        }
+        Visit::Accept
+    });
+    (best.map(|(_, plan, world)| (plan, world)), work)
 }
 
 fn screen_features(estimate: MatchOutcome, baseline: MatchOutcome) -> [i64; 6] {
@@ -885,6 +949,9 @@ pub(super) fn select(
     let plans = state.contact_options();
     if plans.is_empty() {
         return (None, work);
+    }
+    if let Some(weights) = settings.learned_gain {
+        return select_by_learned_gain(original, origin, state, settings, contexts, &plans, weights);
     }
     let geometry = if settings.pair_slot.is_some_and(PairSlot::uses_geometry) {
         observe_pair_geometry(original, state, &plans)

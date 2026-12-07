@@ -1335,6 +1335,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|value| value.parse::<u32>().expect("unsigned forecast diversity percent"));
     let calibration = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-calibration="))
         .map(|path| parse_vec(fs::read_to_string(path).expect("read forecast calibration weights").trim()));
+    let learned_gain = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-learned-gain="))
+        .map(|path| parse_vec(fs::read_to_string(path).expect("read learned forecast gain weights").trim()));
     let extension = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ambiguous-extension="))
         .map(|value| value.parse::<u32>().expect("unsigned extended forecast horizon"));
     let near_tie: Vec<usize> = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-near-tie="))
@@ -1411,13 +1413,21 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)),
             "slate repairs need one trained slate and one or two bounded repair heads");
     }
+    assert!(learned_gain.is_none() || (after_shot && mode == DecisionMode::ExpandedContact
+            && forecast_ticks == Some(160) && forecast_limit.is_some()
+            && policies.is_empty() && screen.is_none() && calibration.is_none()
+            && early_stop.is_none() && extension.is_none() && diversity.is_none()
+            && !forecast_batch && pair_slots.is_empty() && !fixed_swap && slate_prior.is_none()
+            && near_tie.is_empty() && long_confirms.is_empty()),
+            "learned gain needs an expanded first-shot menu, a 160-tick forecast and an explicit candidate limit");
     let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(),
                                       early_stop, extension, diversity, calibration.as_deref(), pair_slot)
         .map(|settings| settings.with_fixed_swap(fixed_swap)
             .with_slate_prior(slate_prior.as_deref(), anchored_slate, fill_slate_pair)
             .with_slate_repairs(&slate_repairs)
             .with_long_confirms(&long_confirms)
-            .with_near_tie(&near_tie));
+            .with_near_tie(&near_tie)
+            .with_learned_gain(learned_gain.as_deref()));
     if let (Some(settings), Some(slots)) = (forecast, batch_slots) {
         settings.validate_batch_slots(&policies, slots);
     }
@@ -1488,6 +1498,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-stop-gain=")
             && !arg.starts_with("--forecast-stop-min-finalists=") && !arg.starts_with("--forecast-diversity=")
             && !arg.starts_with("--forecast-calibration=")
+            && !arg.starts_with("--forecast-learned-gain=")
             && !arg.starts_with("--forecast-ambiguous-extension=")
             && !arg.starts_with("--forecast-near-tie=")
             && !arg.starts_with("--forecast-long-confirm=")
