@@ -881,6 +881,7 @@ fn metric_name(metric: &str) -> &str {
         "train_win_rate" => "Очки на знакомых аренах, %",
         "holdout_win_rate" => "Очки на новых аренах, %",
         "mean_score" => "Средний балл лидера",
+        "league_score" => "Балл в лиге",
         "score" => "Балл симуляции",
         "baseline" => "Базовый контроллер",
         "warmstart" => "Модель после QAT",
@@ -907,6 +908,7 @@ fn metric_name(metric: &str) -> &str {
 
 fn chart_metric_name<'a>(t: &Training, stage: &Stage, metric: &'a str) -> &'a str {
     match (stage.id.as_str(), metric) {
+        (id, "champion") if evolutionary_stage(id) => "Текущий лидер отбора",
         ("rl_walk", "finish_rate") => "Финиши на обучении, %",
         ("target_pairs", "loss") if t.contact_gain_training() => "Ошибка на отложенных примерах",
         ("target_pairs", "holdout") if t.contact_gain_training() => "Очки по отложенным наборам, %",
@@ -1044,7 +1046,8 @@ pub(super) fn latest_metric(run: &Run) -> String {
             .into_iter()
             .find_map(|metric| {
                 let &(step, value) = stage.series.get(metric)?.last()?;
-                Some(format!("{} · {} {:.3} · шаг {}", stage_name(&stage.id), metric_name(metric), value, step))
+                let unit = if evolutionary_stage(&stage.id) { "поколение" } else { "шаг" };
+                Some(format!("{} · {} {:.3} · {unit} {step}", stage_name(&stage.id), metric_name(metric), value))
             })
     }).unwrap_or_else(|| {
         if run.status.is_none() && run.active_stage == "rl_verify" {
@@ -4129,6 +4132,8 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             t,
             if league_changes.is_empty() {
                 "Разрыв кривой B отмечает смену соперников."
+            } else if pinned_reference.is_none() {
+                "Янтарная линия отмечает смену соперников. Баллы до и после оцениваются в разных составах лиги."
             } else {
                 "Янтарная линия отмечает смену соперников A. Разрывы кривых разделяют составы лиги."
             },
@@ -4209,7 +4214,7 @@ fn plot_target(p: &mut ChildSpawnerCommands, plot: Plot) {
 
 #[cfg(test)]
 mod tests {
-    use super::{card_metric, chart_metric_name, metric_names, plot_recordings, stage_progress, training_stage_name,
+    use super::{candidate_recordings, card_metric, chart_metric_name, metric_names, plot_recordings, stage_progress, training_stage_name,
         unseen_case_name, unseen_pair_caption, unseen_pairs, Action, ChartUnit, Plot, PlotTarget, Run, TextFont, Training};
 
     #[test]
@@ -4330,6 +4335,41 @@ mod tests {
     }
 
     #[test]
+    fn evolution_links_exact_generation_and_candidate_and_prefers_a_rated_leader_over_a_demo() {
+        let mut t = Training::new(TextFont::default());
+        for line in [
+            r#"{"type":"stage","stage":"league","label":"Лига","total":3}"#,
+            r#"{"type":"generation","stage":"league","step":1,"count":2,"objective":"score"}"#,
+            r#"{"type":"candidate","stage":"league","step":1,"id":"first","rank":1,"score":15}"#,
+            r#"{"type":"candidate","stage":"league","step":1,"id":"second","rank":2,"score":10}"#,
+            r#"{"type":"attempt","tape":"attempt-00000001.rtsr","label":"First","stage":"league","generation":1,"kind":"battle-attempt","ordinal":1,"candidate":"first","sha256":"old"}"#,
+            r#"{"type":"attempt","tape":"attempt-00000003.rtsr","label":"Pruned","stage":"league","generation":1,"kind":"battle-attempt","ordinal":3,"candidate":"first","sha256":"old"}"#,
+            r#"{"type":"attempt","tape":"attempt-00000006.rtsr","label":"Second","stage":"league","generation":1,"kind":"battle-attempt","ordinal":6,"candidate":"second","sha256":"old"}"#,
+            r#"{"type":"attempt","tape":"attempt-00000007.rtsr","label":"Different stage","stage":"seeded_verify","generation":1,"kind":"battle-attempt","ordinal":7,"candidate":"first","sha256":"old"}"#,
+            r#"{"type":"attempt","tape":"attempt-00000008.rtsr","label":"Different generation","stage":"league","generation":2,"kind":"battle-attempt","ordinal":8,"candidate":"first","sha256":"old"}"#,
+            r#"{"type":"artifact","path":"leader-demo.rtsr","label":"Preview","stage":"league","step":1,"kind":"battle-preview"}"#,
+        ] {
+            t.selected.add(serde_json::from_str(line).unwrap());
+        }
+        t.selected.attempt_floor = Some(5);
+        let series = [(1, 15.), (2, 20.)];
+        let recordings = plot_recordings(&t, "league", &series).unwrap();
+        assert_eq!(recordings.into_iter().collect::<Vec<_>>(), vec![(1, 0), (2, 4)]);
+        let candidates = candidate_recordings(&t, "league", 1);
+        assert_eq!(candidates["first"], [0]);
+        assert_eq!(candidates["second"], [2]);
+
+        t.action(Action::InspectGeneration(super::Tab::Population, 0, 1)).unwrap();
+        t.action(Action::CandidateRecordings(1)).unwrap();
+        assert_eq!(t.candidate.as_deref(), Some("second"));
+        assert_eq!(t.generation, Some(("league".into(), 1)));
+        assert!(t.tab == super::Tab::Population);
+        assert!(t.pending_replay.is_none());
+        t.action(Action::CandidateRecordings(1)).unwrap();
+        assert!(t.candidate.is_none());
+    }
+
+    #[test]
     fn course_plot_selects_actual_points_with_the_separate_final_column() {
         let plot = Plot {
             target: PlotTarget::Course(7),
@@ -4392,12 +4432,43 @@ fn short_number(value: f64) -> String {
     }
 }
 
-fn metrics_line(values: &super::data::Values) -> String {
+fn metrics_line(values: &super::data::Values, league: bool) -> String {
     values
         .iter()
-        .map(|(key, value)| format!("{} {}", metric_name(key), short_number(*value)))
+        .map(|(key, value)| {
+            if league && key == "win_rate" {
+                format!("Матчевые очки {value:.1}%")
+            } else {
+                format!("{} {}", metric_name(key), short_number(*value))
+            }
+        })
         .collect::<Vec<_>>()
         .join("  ·  ")
+}
+
+fn evolutionary_stage(stage: &str) -> bool {
+    matches!(stage, "league" | "nav_cma") || stage.starts_with("pycma_")
+}
+
+fn evolution_recording_priority(t: &Training, index: usize) -> u8 {
+    let artifact = &t.selected.artifacts[index];
+    if artifact.4 == "battle-preview" {
+        return 0;
+    }
+    if artifact.4 == "battle-league" {
+        return 3;
+    }
+    let metadata = t.selected.attempts.get(&artifact.0);
+    if metadata.is_some_and(|attempt| attempt.split.as_deref() == Some("MOBILITY_CHECK")) {
+        return 1;
+    }
+    let leader = metadata.is_some_and(|attempt| attempt.leader
+        || attempt.candidate.as_deref().is_some_and(|id| {
+            t.selected.generations.get(&(artifact.2.clone(), artifact.3)).is_some_and(|generation| {
+                generation.candidates.iter().any(|candidate| candidate.id == id && candidate.rank == 1)
+            })
+        }));
+    if leader { 4 } else { 2 }
 }
 
 fn plot_recordings(
@@ -4405,20 +4476,24 @@ fn plot_recordings(
     stage: &str,
     points: &[(u32, f64)],
 ) -> Option<BTreeMap<u32, usize>> {
-    let kind = match stage {
-        "rl_walk" => "walking-attempt",
-        "rl_battle" => "battle-attempt",
+    let kinds: &[&str] = match stage {
+        "league" => &["battle-attempt", "battle-league", "battle-preview"],
+        "rl_battle" => &["battle-attempt"],
+        id if id == "rl_walk" || evolutionary_stage(id) => &["walking-attempt"],
         _ => return None,
     };
+    let evolution = evolutionary_stage(stage);
     let steps: BTreeSet<_> = points.iter().map(|point| point.0).collect();
-    let mut recordings = BTreeMap::new();
-    for index in t.battle_samples(false) {
+    let mut recordings: BTreeMap<u32, (u8, usize)> = BTreeMap::new();
+    for index in t.battle_samples(false).chain(t.battle_samples(true)) {
         let artifact = &t.selected.artifacts[index];
-        if artifact.2 == stage && artifact.4 == kind && steps.contains(&artifact.3) {
-            recordings.insert(artifact.3, index);
+        if artifact.2 == stage && kinds.contains(&artifact.4.as_str()) && steps.contains(&artifact.3) {
+            let priority = if evolution { evolution_recording_priority(t, index) } else { 0 };
+            let selected = recordings.entry(artifact.3).or_insert((priority, index));
+            *selected = (*selected).max((priority, index));
         }
     }
-    Some(recordings)
+    Some(recordings.into_iter().map(|(step, (_, index))| (step, index)).collect())
 }
 
 pub(super) fn capture_plot_point(t: &Training, step: u32, play: bool) -> Option<Action> {
@@ -4440,7 +4515,7 @@ fn plot_recording_controls(
     stage_index: usize,
     selected_step: u32,
     recordings: &BTreeMap<u32, usize>,
-    battle: bool,
+    stage: &str,
 ) {
     use std::ops::Bound::{Excluded, Unbounded};
 
@@ -4456,11 +4531,25 @@ fn plot_recording_controls(
             false, next.is_some());
         let caption = match index {
             None => "У этой точки нет записи".into(),
-            Some(index) if battle => {
+            Some(index) if stage == "rl_battle" => {
                 let path = &t.selected.artifacts[index].0;
                 let ordinal = t.selected.attempts.get(path).and_then(|attempt| attempt.ordinal)
                     .or_else(|| super::attempt_ordinal(path));
                 ordinal.map_or_else(|| "Один бой из раунда".into(), |ordinal| format!("Бой №{ordinal}"))
+            }
+            Some(index) if evolutionary_stage(stage) => {
+                let artifact = &t.selected.artifacts[index];
+                let attempt = t.selected.attempts.get(&artifact.0);
+                let label = match artifact.4.as_str() {
+                    "battle-preview" => "Показ лидера",
+                    "battle-league" => "Зачётный бой лиги",
+                    "battle-attempt" => "Бой кандидата",
+                    _ if attempt.is_some_and(|attempt| attempt.split.as_deref() == Some("MOBILITY_CHECK")) =>
+                        "Контрольный проход",
+                    _ => "Проход кандидата",
+                };
+                attempt.and_then(|attempt| attempt.ordinal)
+                    .map_or_else(|| label.into(), |ordinal| format!("{label} · запись №{ordinal}"))
             }
             Some(_) => "Запись этой попытки".into(),
         };
@@ -4486,7 +4575,7 @@ fn chart(
     let series = primary.iter().chain(reference.unwrap_or_default());
     let unit = ChartUnit::for_metric(t, stage, metric);
     let contact_fit = t.contact_gain_training();
-    let use_stage_total = matches!(stage.id.as_str(), "rl_walk" | "rl_verify")
+    let use_stage_total = evolutionary_stage(&stage.id) || matches!(stage.id.as_str(), "rl_walk" | "rl_verify")
         || contact_fit && matches!(stage.id.as_str(), "oracle" | "target_pairs" | "seeded_verify");
     let span = series
         .clone()
@@ -4578,6 +4667,8 @@ fn chart(
             "Меньше — точнее на примерах"
         } else if band.is_some() {
             "Полоса — от худшего до лучшего кандидата"
+        } else if evolutionary_stage(&stage.id) && metric == "champion" {
+            "Балл лидера после оценки поколения"
         } else if metric.contains("win_rate") {
             "Ничья считается половиной победы"
         } else if paired_finish_rates && reference == Some(primary) {
@@ -4828,6 +4919,7 @@ fn chart(
             let latest = match stage.id.as_str() {
                 "rl_walk" => "Последняя попытка",
                 "rl_verify" => "Последняя трасса",
+                id if evolutionary_stage(id) => "Последнее поколение",
                 _ => "Последний замер",
             };
             button(p, t, latest, Action::FollowPlot, false, true);
@@ -4857,7 +4949,7 @@ fn chart(
             }
         }
     } else if let Some(recordings) = recordings.as_ref() {
-        plot_recording_controls(p, t, stage_index, selected_step, recordings, stage.id == "rl_battle");
+        plot_recording_controls(p, t, stage_index, selected_step, recordings, &stage.id);
     }
 }
 
@@ -5038,6 +5130,49 @@ fn match_outcome(record: &super::data::Match) -> (&'static str, Color) {
         (-1, false) => ("Поражение", theme::DANGER_TEXT),
         _ => ("Исход неизвестен", theme::MUTED),
     }
+}
+
+fn candidate_recordings<'a>(
+    t: &'a Training,
+    stage: &str,
+    step: u32,
+) -> BTreeMap<&'a str, Vec<usize>> {
+    let mut recordings: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    if evolutionary_stage(stage) {
+        for index in t.battle_samples(false).rev() {
+            let artifact = &t.selected.artifacts[index];
+            if artifact.2 == stage && artifact.3 == step
+                && matches!(artifact.4.as_str(), "battle-attempt" | "walking-attempt")
+            {
+                if let Some(id) = t.selected.attempts.get(&artifact.0).and_then(|attempt| attempt.candidate.as_deref()) {
+                    recordings.entry(id).or_default().push(index);
+                }
+            }
+        }
+    }
+    recordings
+}
+
+fn candidate_recording_list(p: &mut ChildSpawnerCommands, t: &Training, recordings: &[usize]) {
+    let rows = 4;
+    let pages = recordings.len().div_ceil(rows).max(1);
+    let page = t.candidate_recording_page.min(pages - 1);
+    p.spawn((box_node(4., 7.), BackgroundColor(SURFACE), BorderColor::all(GRID))).with_children(|p| {
+        for &index in recordings.iter().skip(page * rows).take(rows) {
+            let artifact = &t.selected.artifacts[index];
+            p.spawn(Node { flex_wrap: FlexWrap::NoWrap, ..row() }).with_children(|p| {
+                button(p, t, "3D", Action::BattleSample(index), false, true);
+                text(p, t, clean_watch_label(&artifact.1), 13., theme::TEXT);
+            });
+        }
+        if pages > 1 {
+            p.spawn(row()).with_children(|p| {
+                button(p, t, "‹", Action::CandidateRecordingPage(page.saturating_sub(1)), false, page > 0);
+                text(p, t, format!("{} из {pages}", page + 1), 12., theme::MUTED);
+                button(p, t, "›", Action::CandidateRecordingPage(page + 1), false, page + 1 < pages);
+            });
+        }
+    });
 }
 
 fn table(p: &mut ChildSpawnerCommands, t: &Training, matches: bool, short: bool) {
@@ -5262,7 +5397,7 @@ fn table(p: &mut ChildSpawnerCommands, t: &Training, matches: bool, short: bool)
             generation.expected
         };
         let label = if generation.objective == "score" {
-            "Балл в боях"
+            "Рейтинг по баллу отбора"
         } else {
             "Балл в симуляции"
         };
@@ -5285,6 +5420,7 @@ fn table(p: &mut ChildSpawnerCommands, t: &Training, matches: bool, short: bool)
             .iter()
             .map(|record| record.id.as_str())
             .collect();
+        let candidate_recordings = candidate_recordings(t, &key.0, key.1);
         for (i, c) in generation
             .candidates
             .iter()
@@ -5292,6 +5428,8 @@ fn table(p: &mut ChildSpawnerCommands, t: &Training, matches: bool, short: bool)
             .skip(offset)
             .take(rows)
         {
+            let recordings = candidate_recordings.get(c.id.as_str());
+            let expanded = t.candidate.as_deref() == Some(c.id.as_str());
             p.spawn((
                 Node {
                     padding: UiRect::axes(px(7), px(3)),
@@ -5311,14 +5449,15 @@ fn table(p: &mut ChildSpawnerCommands, t: &Training, matches: bool, short: bool)
                         theme::TEXT
                     },
                 );
+                let score_label = if generation.objective == "score" { "Отбор" } else { "Балл" };
                 text(
                     p,
                     t,
-                    format!("Балл {}", short_number(c.score)),
+                    format!("{score_label} {}", short_number(c.score)),
                     14.,
                     theme::TEXT,
                 );
-                text(p, t, metrics_line(&c.values), 12., theme::MUTED);
+                text(p, t, metrics_line(&c.values, key.0 == "league"), 12., theme::MUTED);
                 if let Some(parent) = &c.parent {
                     text(p, t, format!("От {parent}"), 12., theme::LAVENDER);
                 }
@@ -5326,7 +5465,14 @@ fn table(p: &mut ChildSpawnerCommands, t: &Training, matches: bool, short: bool)
                 if matched_ids.contains(c.id.as_str()) {
                     button(p, t, "Матчи", Action::Candidate(i), false, true);
                 }
+                if let Some(recordings) = recordings {
+                    button(p, t, format!("Записи ({})", recordings.len()),
+                        Action::CandidateRecordings(i), expanded, true);
+                }
             });
+            if let Some(recordings) = recordings.filter(|_| expanded) {
+                candidate_recording_list(p, t, recordings);
+            }
         }
         paging(p, t, generation.candidates.len(), rows);
     }
@@ -5452,7 +5598,7 @@ fn reports(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     {
         p.spawn(row()).with_children(|p| {
             text(p, t, format!("{id}  ·  {split}"), 14., theme::CYAN);
-            text(p, t, metrics_line(values), 14., theme::TEXT);
+            text(p, t, metrics_line(values, false), 14., theme::TEXT);
         });
     }
     if artifacts + evaluations > rows {

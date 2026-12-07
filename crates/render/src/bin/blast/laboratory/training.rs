@@ -103,6 +103,8 @@ pub(crate) enum Action {
     Latest,
     Page(usize),
     Candidate(usize),
+    CandidateRecordings(usize),
+    CandidateRecordingPage(usize),
     BackToCandidates,
     AllMatches,
     Opponent(Option<usize>),
@@ -663,6 +665,7 @@ pub struct Training {
     chart_step: Option<u32>,
     generation: Option<(String, u32)>,
     candidate: Option<String>,
+    candidate_recording_page: usize,
     candidate_page: usize,
     opponent: Option<String>,
     match_detail: Option<usize>,
@@ -1132,6 +1135,7 @@ impl Training {
             chart_step: None,
             generation: None,
             candidate: None,
+            candidate_recording_page: 0,
             candidate_page: 0,
             opponent: None,
             match_detail: None,
@@ -2861,6 +2865,17 @@ impl Training {
                     self.candidate = Some(id);
                 }
             }
+            Action::CandidateRecordings(i) => {
+                self.pin_table_generation();
+                if let Some(candidate) = view::generation(self)
+                    .and_then(|(_, generation)| generation.candidates.get(i))
+                {
+                    self.candidate = (self.candidate.as_deref() != Some(candidate.id.as_str()))
+                        .then(|| candidate.id.clone());
+                    self.candidate_recording_page = 0;
+                }
+            }
+            Action::CandidateRecordingPage(page) => self.candidate_recording_page = page,
             Action::BackToCandidates => {
                 self.select_tab(Tab::Population);
                 self.page = self.candidate_page;
@@ -5223,6 +5238,7 @@ pub fn update(
                 | Action::FollowPlot | Action::StepPlot(_) | Action::PlotPoint(..) | Action::ShowChart
                 | Action::InspectGeneration(..) | Action::Generation(_) | Action::Latest
                 | Action::Page(_) | Action::Candidate(_) | Action::BackToCandidates
+                | Action::CandidateRecordings(_) | Action::CandidateRecordingPage(_)
                 | Action::AllMatches | Action::Opponent(_) | Action::MatchDetail(_))
             {
                 detail_input = true;
@@ -5474,14 +5490,23 @@ pub fn update(
             }
         } else if let Ok(value) = std::env::var("RTS_ML_CAPTURE_GENERATION") {
             if let Ok(step) = value.parse::<u32>() {
+                let stage = std::env::var("RTS_ML_CAPTURE_GENERATION_STAGE").unwrap_or_else(|_| "league".into());
+                let key = (stage, step);
                 if training
                     .selected
                     .generations
-                    .get(&(String::from("league"), step))
+                    .get(&key)
                     .is_some_and(|generation| !generation.candidates.is_empty())
                 {
                     training.fixture_focus = true;
-                    training.generation = Some(("league".into(), step));
+                    training.generation = Some(key);
+                    if training.tab == Tab::Population {
+                        if let Some(index) = std::env::var("RTS_ML_CAPTURE_CANDIDATE_RECORDINGS")
+                            .ok().and_then(|value| value.parse::<usize>().ok())
+                        {
+                            let _ = training.action(Action::CandidateRecordings(index));
+                        }
+                    }
                     if training.tab == Tab::Matches
                         && std::env::var_os("RTS_ML_CAPTURE_FIRST_CANDIDATE").is_some()
                     {
