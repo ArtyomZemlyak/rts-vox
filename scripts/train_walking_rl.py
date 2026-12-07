@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+from dataclasses import dataclass
 import datetime
 import hashlib
 import importlib.util
@@ -24,6 +25,13 @@ from walking_start_route import KIND as START_ROUTE_KIND, StartRoute
 class Worker(SimulatorWorker):
     def __init__(self, path, threads):
         super().__init__([path, "--serve-rl", "--threads", str(threads)], "Walking worker")
+
+
+@dataclass(frozen=True)
+class VerificationBroadcast:
+    path: Path
+    pair: int
+    controller: str
 
 
 class Learner:
@@ -81,13 +89,14 @@ class Learner:
 
 def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, training=False,
             live_step=None, decisions=None, *, mirrored=False, course_seed=None, telemetry_step=None,
-            keep_recording=True, prepared_leg_loss=False):
+            keep_recording=True, prepared_leg_loss=False, verification_broadcast=None):
     surface, walker, leg, offset = case
     suffix = " no-debris" if prepared_leg_loss and leg != "-" else ""
     if mirrored:
         suffix += " mirror"
     reset = "RESET" if course_seed is None else f"RESET_VARIANT {course_seed}"
-    reply = worker.call(f"{reset} {surface} {walker} {leg} {offset} {int(path is not None)}{suffix}")
+    recording = path is not None or verification_broadcast is not None
+    reply = worker.call(f"{reset} {surface} {walker} {leg} {offset} {int(recording)}{suffix}")
     if course_seed is not None and reply.get("course_seed") != course_seed:
         raise RuntimeError("Воркер не подтвердил номер варианта карты")
     physical_case = case
@@ -107,10 +116,15 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
     telemetry = None
     next_report = lab.WALKING_TRIAL_TICKS
     if live_step is not None:
-        live_path = path.with_suffix(".live.rtsr")
-        live = dict(ordinal=live_step, stage="rl_walk", step=live_step,
-                    label=label(physical_case, mirrored=mirrored, course_seed=course_seed,
-                                prepared_leg_loss=prepared_leg_loss),
+        caption = label(physical_case, mirrored=mirrored, course_seed=course_seed, prepared_leg_loss=prepared_leg_loss)
+        if verification_broadcast is None:
+            live_path = path.with_suffix(".live.rtsr")
+            stage, step = "rl_walk", live_step
+        else:
+            live_path = verification_broadcast.path.with_suffix(".live.rtsr")
+            stage, step = "rl_verify", verification_broadcast.pair
+            caption = f"{verification_broadcast.controller} · {caption}"
+        live = dict(ordinal=live_step, stage=stage, step=step, label=caption,
                     tape=live_path.relative_to(lab.run_directory()).as_posix())
         initial = worker.call(f"SNAPSHOT {live_path}")
         lab.emit("live_attempt", **live, **initial, **lab.walking_update(reply), reward=0.0,
@@ -256,7 +270,9 @@ def main():
                 if not protocol.get("missing_leg_without_debris"):
                     raise RuntimeError("Воркер не поддерживает старт без ноги и её обломков")
                 manifest["parameters"]["prepared_leg_loss"] = True
-            live_commands = bool(protocol.get("live_commands")) and args.policy is None
+            verification_live = bool(protocol.get("live_commands"))
+            live_commands = verification_live and args.policy is None
+            broadcasts = lab.LiveReplayBuffer(run / "walking-live") if verification_live else None
             if args.managed and not live_commands:
                 raise RuntimeError("Воркер не поддерживает эфир обучения. Обновите train_walking_ml.")
             learner = load_learner(args, protocol, rng)
@@ -319,7 +335,8 @@ def main():
                     lab.artifact(plan, "Исходные и зеркальные трассы", "prepare")
                     order = iter(order)
                 train(worker, learner, fit, attempts, heartbeat, args.episodes, live_commands, order,
-                      mirrored, seeded_courses=args.seeded_courses, prepared_leg_loss=args.prepared_leg_loss)
+                      mirrored, seeded_courses=args.seeded_courses, prepared_leg_loss=args.prepared_leg_loss,
+                      live_replays=broadcasts)
             if paired or starting:
                 model = learner.policy(protocol["version"])
                 if args.policy is None:
@@ -337,7 +354,8 @@ def main():
                                   "Проверка модели и правил на исходных и зеркальных трассах"
                                   if mirrored else "Те же маршруты для модели и обычных правил")
             lab.stage("rl_verify", verification_title, len(heldout),
-                      preview="course_checks")
+                      preview="live" if verification_live else "course_checks", continuous_live=verification_live)
+            ordinal = args.episodes if args.policy is None else 0
             for index, (case, reflected, *variant) in enumerate(heldout):
                 course_seed = variant[0] if variant else None
                 prepared = args.prepared_leg_loss or (len(variant) > 1 and variant[1])
@@ -345,11 +363,15 @@ def main():
                 keep_replay = not starting or index % (2 * len(START_CHECK)) < 2
                 for role, policy_runner, title in (("rules", None, "Обычные правила"),
                                                     ("candidate", learner, title)):
+                    ordinal += 1
                     record = checks / f"{index}-{role}.rtsr" if keep_replay else None
-                    decisions = [] if record is not None else None
+                    stream = broadcasts.allocate(ordinal) if broadcasts is not None else None
+                    verification = VerificationBroadcast(stream, index + 1, title) if stream is not None else None
+                    decisions = [] if record is not None or verification is not None else None
                     result = episode(worker, case, heartbeat, record, policy_runner, decisions=decisions,
                                      mirrored=reflected, course_seed=course_seed,
-                                     prepared_leg_loss=prepared)
+                                     prepared_leg_loss=prepared, live_step=ordinal if verification else None,
+                                     verification_broadcast=verification)
                     totals[role].append({"case": case, "prepared_leg_loss": prepared, **result})
                     caption = label(result.get("physical_case", case), mirrored=reflected, course_seed=course_seed,
                                     prepared_leg_loss=prepared)
@@ -451,7 +473,7 @@ def varied_cases(seed, count):
 
 
 def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_order=None, mirror_curriculum=False,
-          *, seeded_courses=False, prepared_leg_loss=False):
+          *, seeded_courses=False, prepared_leg_loss=False, live_replays=None):
     paired = isinstance(learner, PairedRecovery)
     starting = isinstance(learner, StartRoute)
     description = ("Сравнение вариантов шага на сложных трассах" if paired else
@@ -464,7 +486,8 @@ def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_
         description = "Обучение на исходных и зеркальных трассах"
     lab.stage("rl_walk", description, count, preview="live" if live_commands else "recordings",
               continuous_live=live_commands)
-    live_replays = lab.LiveReplayBuffer(attempts.parent / "walking-live") if live_commands else None
+    if live_replays is None and live_commands:
+        live_replays = lab.LiveReplayBuffer(attempts.parent / "walking-live")
     wins = 0
     for index in range(1, count + 1):
         course_seed = None

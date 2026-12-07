@@ -4,13 +4,48 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from ml_lab_looplab_walking import build_task
 from ml_lab_walking_score import ACTIONS, FEATURES, SUBJECT, SURFACES, load_policy, summarize, trials
+from train_walking_rl import VerificationBroadcast, episode
 from walking_start_route import FEATURES as START_FEATURES, KIND as START_ROUTE_KIND, features
 
 
 class WalkingLoopLabTests(unittest.TestCase):
+    def test_verification_streams_a_pair_without_saving_every_tape(self):
+        requests = []
+        initial = dict(ticks=0, observation=[0, 0, 52], goal=[128, 64], terminated=False, truncated=False)
+
+        def respond(request):
+            requests.append(request)
+            operation = request.split()[0]
+            if operation == "RESET":
+                return initial
+            if operation == "SNAPSHOT":
+                return dict(tick=8, commands=[])
+            if operation == "STEP":
+                return dict(initial, tick=20, ticks=12, arrived=True, terminated=True, reward=1.0,
+                            commands=[7], end_hash=42)
+            self.fail(f"Unexpected request {operation}")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stream = VerificationBroadcast(root / "attempt-00000007.rtsr", 1, "Обычные правила")
+            with patch("ml_lab_events.run_directory", return_value=root), patch("ml_lab_events.emit") as emit:
+                result = episode(SimpleNamespace(call=respond), ("forest", "spider", 5, 58),
+                                 root / "heartbeat", live_step=7, decisions=[], verification_broadcast=stream)
+                self.assertTrue(result["arrived"])
+                self.assertEqual(len(emit.call_args_list), 2)
+                for event in emit.call_args_list:
+                    self.assertEqual(event.args, ("live_attempt",))
+                    self.assertEqual((event.kwargs["ordinal"], event.kwargs["stage"], event.kwargs["step"]),
+                                     (7, "rl_verify", 1))
+                    self.assertIn("Обычные правила", event.kwargs["label"])
+                self.assertEqual(emit.call_args_list[-1].kwargs["end_hash"], 42)
+            self.assertEqual(requests[0], "RESET forest spider 5 58 1")
+            self.assertEqual(len(requests), 3)
+
     def test_seed_boundaries_are_checked_after_expanding_the_training_preview(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

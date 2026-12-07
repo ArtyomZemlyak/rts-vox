@@ -898,6 +898,13 @@ impl Training {
 
     fn live_sample(&self, ordinal: usize, follow: bool) -> Option<BattleSample> {
         let progress = self.selected.live_attempts.get(&ordinal)?;
+        let stage = &progress.stage;
+        let name = view::training_stage_name(self, stage);
+        let context = if stage == "rl_walk" && name != view::stage_name(stage) {
+            format!("{name} · попытка {}", progress.step)
+        } else {
+            view::attempt_context(stage, progress.step, progress.split.as_deref(), None, false, progress.variant)
+        };
         Some(BattleSample {
             run: self.selected.path.clone(),
             attempt: self.watch_node,
@@ -905,7 +912,7 @@ impl Training {
             path: progress.path.clone(),
             sha256: None,
             live: Some(ordinal),
-            walking: progress.stage == "rl_walk" || self.trainer_for(&self.selected) == Some("walking"),
+            walking: data::walking_live_stage(stage) || self.trainer_for(&self.selected) == Some("walking"),
             reinforcement: matches!(progress.stage.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             walking_goal: progress.walking_goal,
             candidate_side: progress.side.as_deref().and_then(battle_side).or_else(|| {
@@ -919,9 +926,9 @@ impl Training {
             tactical_decisions: progress.tactical_decisions.clone(),
             tactic_titles: self.selected.manifest.as_ref().map(|m| m.parameters.tactics.clone()).unwrap_or_default(),
             label: progress.label.clone(),
-            context: view::attempt_context(&progress.stage, progress.step, progress.split.as_deref(), None, false, progress.variant),
+            context,
             league: false,
-            verification: progress.stage == "seeded_verify",
+            verification: matches!(stage.as_str(), "seeded_verify" | "rl_verify"),
             follow,
             campaign: None,
         })
@@ -962,14 +969,14 @@ impl Training {
                 return self.battle_sample(index, self.contact_can_follow());
             }
             if self.selected.status.is_some() || self.selected.activity != data::Activity::Recent
-                || !matches!(self.selected.active_stage.as_str(), "rl_walk" | "rl_battle")
+                || !matches!(self.selected.active_stage.as_str(), "rl_walk" | "rl_verify" | "rl_battle")
                 || self.watched_attempt_stopped()
             {
                 return None;
             }
             let (&ordinal, progress) = self.selected.live_attempts.last_key_value()?;
             if progress.end_hash.is_none() || progress.stage != self.selected.active_stage
-                || progress.stage == "rl_walk" && progress.commands.is_none()
+                || data::walking_live_stage(&progress.stage) && progress.commands.is_none()
             {
                 return None;
             }
@@ -3487,7 +3494,7 @@ fn apply(run: &mut Run, delta: Delta, with_log: bool) -> bool {
     // when the trainer appends a completed measurement.
     let telemetry_only = !delta.events.is_empty() && delta.events.iter().all(|event| {
         matches!(event, data::Event::WalkingTrial { .. } | data::Event::BattleTrial { .. })
-            || matches!(event, data::Event::LiveAttempt { stage, .. } if stage == "rl_walk")
+            || matches!(event, data::Event::LiveAttempt { stage, .. } if data::walking_live_stage(stage))
     });
     let changed = delta.restarted
         || run.cursor != delta.cursor && !telemetry_only
@@ -4029,10 +4036,13 @@ impl Training {
 
     fn watch_phase(&self) -> String {
         if let Some((status, _)) = &self.selected.status {
-            return match status.as_str() {
-                "complete" => "Обучение завершено",
-                "cancelled" => "Обучение остановлено",
-                "failed" => "Ошибка обучения",
+            return match (self.selected.active_stage.as_str(), status.as_str()) {
+                ("rl_verify", "complete") => "Проверка завершена",
+                ("rl_verify", "cancelled" | "stopped") => "Проверка остановлена",
+                ("rl_verify", "failed") => "Ошибка проверки",
+                (_, "complete") => "Обучение завершено",
+                (_, "cancelled") => "Обучение остановлено",
+                (_, "failed") => "Ошибка обучения",
                 _ => status,
             }.into();
         }
@@ -4052,7 +4062,7 @@ impl Training {
 
     fn stage_progress(&self) -> Option<String> {
         let stage = self.active_stage()?;
-        let name = view::stage_name(&stage.id);
+        let name = view::training_stage_name(self, &stage.id);
         let step = self.selected.active_generation().map_or(stage.progress, |(step, _)| step);
         Some(if stage.total == 0 {
             format!("Этап · {name}")
@@ -8113,6 +8123,44 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             r#"{"type":"stage","stage":"rl_verify","label":"Проверка","total":4}"#,
         ).unwrap());
         assert!(training.live_entry().is_none());
+    }
+
+    #[test]
+    fn walking_verification_switches_the_live_context_without_reusing_training_telemetry() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("walking-verification-live".into());
+        training.selected.activity = data::Activity::Recent;
+        training.selected.manifest = Some(serde_json::from_str(
+            r#"{"schema":1,"trainer":"walking","profile":"quick","started_at":"","seed":1,"threads":1,"python":"fixture","parameters":{"learning_method":"start-route"}}"#,
+        ).unwrap());
+        for line in [
+            r#"{"type":"stage","stage":"rl_walk","label":"Обучение","total":2,"preview":"live","continuous_live":true}"#,
+            r#"{"type":"metric","stage":"rl_walk","step":1,"values":{"reward":1.0}}"#,
+            r#"{"type":"live_attempt","ordinal":2,"label":"Уступы","tick":8,"stage":"rl_walk","step":2,"commands":[]}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        assert_eq!(training.live_entry().unwrap().context, "Обучение выбора маршрута · попытка 2");
+        assert!(view::latest_metric(&training.selected).starts_with("Обучение выбора маршрута"));
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"stage","stage":"rl_verify","label":"Проверка","total":4,"preview":"live","continuous_live":true}"#,
+        ).unwrap());
+        assert!(training.live_entry().is_none());
+        assert!(view::walking_live_metric(&training.selected).is_none());
+        for line in [
+            r#"{"type":"live_attempt","ordinal":3,"label":"Обычные правила · Уступы","tick":20,"stage":"rl_verify","step":1,"commands":[12],"walking_progress":{"elapsed":12,"remaining":400}}"#,
+            r#"{"type":"live_attempt","ordinal":3,"label":"Обычные правила · Уступы","tick":32,"stage":"rl_walk","step":3,"commands":[12,15]}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        assert_eq!(training.selected.live_attempts[&3].tick, 20);
+        let sample = training.live_entry().unwrap();
+        assert!(sample.walking && sample.verification);
+        assert_eq!(sample.context, "Проверка на новых трассах · трасса 1");
+        assert_eq!(view::live_hint(&training, sample.live, true), "В эфире · проверка трассы 1");
+        assert!(view::walking_live_metric(&training.selected).unwrap()
+            .starts_with("Проверка · трасса 1\nОбычные правила · Уступы"));
+        assert_eq!(view::live_hint(&training, None, true), "Следующий проверочный проход откроется автоматически.");
     }
 
     #[test]

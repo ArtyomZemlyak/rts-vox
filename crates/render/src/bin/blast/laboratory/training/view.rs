@@ -620,6 +620,10 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
         return "Откроем бой, как только появятся кадры.".into();
     }
     if let Some(ordinal) = broadcasting {
+        if t.selected.active_stage == "rl_verify" {
+            let step = t.selected.live_attempts.get(&ordinal).map_or(0, |attempt| attempt.step);
+            return format!("В эфире · проверка трассы {step}");
+        }
         let label = if t.trainer_for(&t.selected) == Some("battle") { "бой" } else { "попытка" };
         return format!("В эфире · {label} {ordinal}");
     }
@@ -628,10 +632,10 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
             return "Доступна запись последнего боя.".into();
         }
         if t.rolling_live() {
-            return if t.selected.active_stage == "rl_walk" {
-                "Следующая попытка откроется автоматически."
-            } else {
-                "Следующий бой откроется автоматически."
+            return match t.selected.active_stage.as_str() {
+                "rl_walk" => "Следующая попытка откроется автоматически.",
+                "rl_verify" => "Следующий проверочный проход откроется автоматически.",
+                _ => "Следующий бой откроется автоматически.",
             }.into();
         }
         return "Между эфирами доступна последняя запись.".into();
@@ -660,6 +664,8 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
             return match preview {
                 Some(StagePreview::CourseChecks | StagePreview::FinalCourseChecks) =>
                     "Сравнение и повторы — в «Метрики → Трассы».",
+                Some(StagePreview::Live) if t.selected.active_stage == "rl_verify" =>
+                    "Сравнение и повторы — в «Метрики → Трассы».",
                 Some(StagePreview::ArenaChecks) => "Итоги и повторы — в «Метрики → Новые арены».",
                 _ => "Готовые попытки — в разделе «Записи 3D».",
             }.into();
@@ -674,6 +680,8 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
     }
     let id = t.selected.active_stage.as_str();
     let preview = match stage_preview(t, id) {
+        Some(StagePreview::Live) if id == "rl_verify" =>
+            "В эфире проходят модель и правила. Результат появится после обоих проходов.",
         Some(StagePreview::Live) if t.forecast_breadth_training() && id == "seeded_verify" =>
             "Эфир боя модели начнётся после выбора приказа.",
         Some(StagePreview::Live) if evolutionary_stage(id) =>
@@ -718,7 +726,7 @@ pub(super) fn active_stage_title(t: &Training, id: &str) -> String {
     }
 }
 
-fn training_stage_name<'a>(t: &Training, id: &'a str) -> &'a str {
+pub(super) fn training_stage_name<'a>(t: &Training, id: &'a str) -> &'a str {
     if t.contact_gain_training() || t.forecast_breadth_training() {
         match id {
             "oracle" => return "Сбор примеров",
@@ -726,7 +734,16 @@ fn training_stage_name<'a>(t: &Training, id: &'a str) -> &'a str {
             _ => {}
         }
     }
-    stage_name(id)
+    let method = t.manifest_for(&t.selected).and_then(|manifest| manifest.parameters.learning_method.as_deref());
+    walking_stage_name(id, method)
+}
+
+fn walking_stage_name<'a>(id: &'a str, method: Option<&str>) -> &'a str {
+    if id == "rl_walk" && method == Some("start-route") {
+        "Обучение выбора маршрута"
+    } else {
+        stage_name(id)
+    }
 }
 
 pub(super) fn stage_progress(t: &Training, stage: &Stage) -> Option<String> {
@@ -890,6 +907,8 @@ pub(super) fn attempt_context(
         context.push_str(&format!(" · раунд {step}"));
     } else if step > 0 && stage == "rl_walk" {
         context.push_str(&format!(" · попытка {step}"));
+    } else if step > 0 && stage == "rl_verify" {
+        context.push_str(&format!(" · трасса {step}"));
     }
     if let Some([index, total]) = variant.filter(|[index, total]| *index > 0 && index <= total) {
         context.push_str(&format!(" · вариант {index} из {total}"));
@@ -927,7 +946,7 @@ fn metric_name(metric: &str) -> &str {
         "limp_leg_loss" => "Ошибка компенсации ног",
         "foot_loss" => "Ошибка постановки лапы",
         "reward" => "Награда за проход",
-        "recovery_branches" => "Проверено вариантов шага",
+        "recovery_branches" => "Проверено вариантов",
         "battle_reward" => "Средняя награда за бой",
         "battle_score" => "Средний балл за бой",
         "finish_rate" => "Финиши модели, %",
@@ -1135,6 +1154,7 @@ pub(super) fn latest_metric(run: &Run) -> String {
         }
     }
     let active = run.stages.iter().find(|stage| stage.id == run.active_stage);
+    let method = run.manifest.as_ref().and_then(|manifest| manifest.parameters.learning_method.as_deref());
     let previous = run.stages.iter().rev()
         .filter(|_| run.status.is_some() || run.active_stage.is_empty());
     active.into_iter().chain(previous).find_map(|stage| {
@@ -1147,7 +1167,8 @@ pub(super) fn latest_metric(run: &Run) -> String {
             .find_map(|metric| {
                 let &(step, value) = stage.series.get(metric)?.last()?;
                 let unit = if evolutionary_stage(&stage.id) { "поколение" } else { "шаг" };
-                Some(format!("{} · {} {:.3} · {unit} {step}", stage_name(&stage.id), metric_name(metric), value))
+                Some(format!("{} · {} {:.3} · {unit} {step}",
+                    walking_stage_name(&stage.id, method), metric_name(metric), value))
             })
     }).unwrap_or_else(|| {
         if run.status.is_none() && run.active_stage == "rl_verify" {
@@ -4463,7 +4484,8 @@ fn selected_metric(t: &Training, names: &[&String]) -> usize {
 pub(super) fn walking_live_metric(run: &Run) -> Option<String> {
     let attempt = run.active_walking_attempt()?;
     let suffix = if attempt.broadcast { "" } else { " · без эфира" };
-    let mut line = format!("Тренер · попытка {}{suffix}\n{}\nТик {} · до цели {:.0} вокс.",
+    let heading = if run.active_stage == "rl_verify" { "Проверка · трасса" } else { "Тренер · попытка" };
+    let mut line = format!("{heading} {}{suffix}\n{}\nТик {} · до цели {:.0} вокс.",
         attempt.ordinal, attempt.label, attempt.progress.elapsed, attempt.progress.remaining);
     if let Some(reward) = attempt.reward.filter(|reward| reward.is_finite()) {
         line.push_str(&format!(" · Награда {reward:+.3}"));

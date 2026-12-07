@@ -198,6 +198,7 @@ pub(super) struct RunParameters {
     pub continuous_live: Option<bool>,
     pub engine_courses: Option<bool>,
     pub rl_live_commands: Option<bool>,
+    pub learning_method: Option<String>,
     pub algorithm: Option<String>,
     pub decision_ticks: Option<u32>,
     #[serde(default)]
@@ -689,14 +690,19 @@ impl BattleProgress {
     }
 }
 
+pub(super) fn walking_live_stage(stage: &str) -> bool {
+    matches!(stage, "rl_walk" | "rl_verify")
+}
+
 impl Run {
     pub fn active_walking_attempt(&self) -> Option<WalkingReading<'_>> {
-        if self.active_stage != "rl_walk" || self.status.is_some() || self.activity == Activity::Stale {
+        if !walking_live_stage(&self.active_stage) || self.status.is_some() || self.activity == Activity::Stale {
             return None;
         }
-        let latest_broadcast = self.live_attempts.last_key_value().filter(|(_, attempt)| attempt.stage == "rl_walk");
+        let latest_broadcast = self.live_attempts.last_key_value()
+            .filter(|(_, attempt)| attempt.stage == self.active_stage);
         if let Some(trial) = self.walking_trial.as_ref().filter(|trial| {
-            latest_broadcast.is_none_or(|(&ordinal, _)| trial.ordinal > ordinal)
+            self.active_stage == "rl_walk" && latest_broadcast.is_none_or(|(&ordinal, _)| trial.ordinal > ordinal)
         }) {
             let completed = self.stages.iter().find(|stage| stage.id == "rl_walk")?.progress as usize;
             return (trial.ordinal > completed).then_some(WalkingReading {
@@ -706,7 +712,8 @@ impl Run {
         }
         let (&ordinal, attempt) = latest_broadcast.filter(|(_, attempt)| attempt.end_hash.is_none())?;
         Some(WalkingReading {
-            ordinal, label: &attempt.label, progress: attempt.walking_progress?,
+            ordinal: if self.active_stage == "rl_verify" { attempt.step as usize } else { ordinal },
+            label: &attempt.label, progress: attempt.walking_progress?,
             reward: attempt.reward, broadcast: true,
         })
     }
@@ -993,17 +1000,18 @@ impl Run {
             } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
+                let walking = walking_live_stage(&stage);
                 if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
                     && path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
                     && commands.as_ref().is_none_or(|bytes| {
-                        stage == "rl_walk" && bytes.len() <= sim_core::range_replay::MAX_LIVE_COMMAND_BYTES
+                        walking && bytes.len() <= sim_core::range_replay::MAX_LIVE_COMMAND_BYTES
                     })
                     && tactic_switches.as_ref().is_none_or(|switches| {
                         stage == "rl_battle" && switches.len() <= sim_core::range_replay::MAX_TACTIC_SWITCHES
                             && switches.last().is_none_or(|last| last[0] < tick)
                     })
                     && self.live_attempts.get(&ordinal).is_none_or(|previous| {
-                        previous.path == path && previous.end_hash.is_none() && tick >= previous.tick
+                        previous.stage == stage && previous.path == path && previous.end_hash.is_none() && tick >= previous.tick
                             && match (&previous.commands, &commands) {
                                 (None, None) => true,
                                 (Some(old), Some(new)) => new.starts_with(old),
@@ -1021,12 +1029,12 @@ impl Run {
                     let previous = previous_attempt.map(|update| update.walking_decisions.as_slice())
                         .unwrap_or_default();
                     let walking_decisions = walking_decisions.filter(|decisions| {
-                        stage == "rl_walk" && valid_walking_decisions(decisions) && decisions.starts_with(previous)
+                        walking && valid_walking_decisions(decisions) && decisions.starts_with(previous)
                     }).unwrap_or_else(|| previous.to_vec());
                     let walking_goal = self.live_attempts.get(&ordinal).and_then(|update| update.walking_goal)
-                        .or_else(|| walking_goal.filter(|_| stage == "rl_walk"));
+                        .or_else(|| walking_goal.filter(|_| walking));
                     let walking_progress = walking_progress.filter(|progress| {
-                        stage == "rl_walk" && progress.elapsed <= tick && progress.valid()
+                        walking && progress.elapsed <= tick && progress.valid()
                     });
                     let battle_progress = battle_progress.filter(|progress| {
                         matches!(stage.as_str(), "arena" | "league" | "rl_battle" | "seeded_verify")
