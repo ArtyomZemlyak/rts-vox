@@ -121,6 +121,12 @@ pub fn finish_replay_tick(lab: &mut Laboratory, scene: &mut Scene) -> bool {
     if !lab.replay.playing {
         return false;
     }
+    let capture_at_tick = |lab: &Laboratory, current_tick: u32| {
+        lab.training_capture && !lab.training_capture_ready && lab.training_sample.is_some()
+            && std::env::var("RTS_ML_CAPTURE_WATCH_TICK").ok()
+                .and_then(|value| value.parse::<u32>().ok())
+                .is_some_and(|tick| current_tick >= tick)
+    };
     match lab.replay.after_tick(&mut scene.sim) {
         Ok(true) => {
             scene.paused = true;
@@ -140,12 +146,8 @@ pub fn finish_replay_tick(lab: &mut Laboratory, scene: &mut Scene) -> bool {
                 scene.paused = true;
                 return true;
             }
-            if lab.training_capture && !lab.training_capture_ready && lab.training_sample.is_some()
-            {
-                lab.training_capture_ready = std::env::var("RTS_ML_CAPTURE_WATCH_TICK")
-                    .ok()
-                    .and_then(|value| value.parse::<u32>().ok())
-                    .is_some_and(|tick| scene.sim.tick >= tick);
+            if capture_at_tick(lab, scene.sim.tick) {
+                lab.training_capture_ready = true;
             }
             false
         }
@@ -153,6 +155,9 @@ pub fn finish_replay_tick(lab: &mut Laboratory, scene: &mut Scene) -> bool {
             eprintln!("REPLAY_ERROR tick={}: {e}", scene.sim.tick);
             scene.paused = true;
             lab.report_playback_failure(e);
+            if capture_at_tick(lab, scene.sim.tick) {
+                lab.training_capture_ready = true;
+            }
             true
         }
     }

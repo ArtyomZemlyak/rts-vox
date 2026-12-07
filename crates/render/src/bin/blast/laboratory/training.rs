@@ -8226,6 +8226,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             scene.sim.step();
             assert!(finish_replay_tick(&mut lab, &mut scene));
             assert!(lab.training_watch.error.starts_with("Состояние последнего тика не совпало с записью"));
+            assert!(lab.training_watch.error.contains("откройте её в исходной сборке"));
             assert_eq!(lab.training_watch.failures, index + 1);
             assert_eq!(lab.training_sample.as_ref().unwrap().follow, index < 2);
             assert!(lab.training_sample_done.is_none());

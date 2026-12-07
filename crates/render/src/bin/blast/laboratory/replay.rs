@@ -17,6 +17,8 @@ const CACHE_BYTES: usize = 48 * 1024 * 1024;
 const CACHE_COUNT: usize = 3;
 const CACHE_INTERVAL: u32 = 240;
 const SEEK_CANCELLED: u64 = u64::MAX;
+const TERMINAL_STATE_MISMATCH: &str = "Состояние последнего тика не совпало с записью. \
+    Если запись сделана в другой версии игры, откройте её в исходной сборке.";
 
 struct PreparedFile {
     path: std::path::PathBuf,
@@ -187,7 +189,7 @@ impl Job {
             // Commands submitted on the terminal tick belong to the stopped state.
             self.apply_at(tape)?;
             if self.sim.state_hash() != tape.end_hash {
-                return Err("Состояние последнего тика не совпало с записью".into());
+                return Err(TERMINAL_STATE_MISMATCH.into());
             }
         } else if self.sim.tick > tape.start {
             cache.remember(&self);
@@ -577,7 +579,7 @@ impl Replay {
         self.playing = false;
         self.live = None;
         if sim.state_hash() != self.tape.as_ref().unwrap().end_hash {
-            return Err("Состояние последнего тика не совпало с записью".into());
+            return Err(TERMINAL_STATE_MISMATCH.into());
         }
         Ok(true)
     }
@@ -730,7 +732,7 @@ impl Replay {
             self.playing = false;
             self.live = None;
             if sim.state_hash() != self.tape.as_ref().unwrap().end_hash {
-                return Err("Состояние последнего тика не совпало с записью".into());
+                return Err(TERMINAL_STATE_MISMATCH.into());
             }
             println!("REPLAY_COMPLETE tick={} state_hash={}", sim.tick, sim.state_hash());
             return Ok(());
