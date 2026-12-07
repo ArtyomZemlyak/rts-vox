@@ -283,6 +283,10 @@ pub(super) enum Event {
         weights: String,
         courses: Vec<CourseScore>,
     },
+    CourseComparison {
+        reference: String,
+        courses: Vec<ComparedCourse>,
+    },
     Artifact {
         path: PathBuf,
         label: String,
@@ -476,6 +480,43 @@ pub(super) struct CoursePoint {
     pub is_final: bool,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+pub(super) struct CourseOutcome {
+    pub arrived: bool,
+    pub score: f64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ComparedCourse {
+    id: usize,
+    rules: CourseOutcome,
+    candidate: CourseOutcome,
+    reference: CourseOutcome,
+}
+
+impl ComparedCourse {
+    pub fn outcomes(&self) -> [CourseOutcome; 3] {
+        [self.rules, self.candidate, self.reference]
+    }
+}
+
+pub(super) struct CourseComparison {
+    pub reference: String,
+    pub courses: BTreeMap<usize, ComparedCourse>,
+}
+
+impl CourseComparison {
+    pub fn finishes(&self) -> [usize; 3] {
+        let mut finishes = [0; 3];
+        for course in self.courses.values() {
+            for (count, outcome) in finishes.iter_mut().zip(course.outcomes()) {
+                *count += usize::from(outcome.arrived);
+            }
+        }
+        finishes
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Generation {
     pub expected: usize,
@@ -526,6 +567,7 @@ pub(super) struct Run {
     pub generations: BTreeMap<(String, u32), Generation>,
     pub evaluations: Vec<(String, u32, String, String, Values)>,
     pub courses: BTreeMap<usize, CourseSeries>,
+    pub course_comparison: Option<CourseComparison>,
     pub artifacts: Vec<(PathBuf, String, String, u32, String)>,
     pub attempts: BTreeMap<PathBuf, AttemptMetadata>,
     pub live_attempts: BTreeMap<usize, LiveAttempt>,
@@ -767,6 +809,24 @@ impl Run {
                         is_final,
                     });
                 }
+            }
+            Event::CourseComparison { reference, courses } => {
+                let reference = reference.trim();
+                if reference.is_empty() || reference.chars().count() > 32
+                    || reference.chars().any(char::is_control) || courses.is_empty()
+                {
+                    return;
+                }
+                let mut paired = BTreeMap::new();
+                for course in courses {
+                    if !self.courses.get(&course.id).is_some_and(|series| series.holdout)
+                        || course.outcomes().iter().any(|outcome| !outcome.score.is_finite())
+                        || paired.insert(course.id, course).is_some()
+                    {
+                        return;
+                    }
+                }
+                self.course_comparison = Some(CourseComparison { reference: reference.to_owned(), courses: paired });
             }
             Event::Artifact {
                 path,

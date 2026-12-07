@@ -998,6 +998,14 @@ fn paired_finish_caption(stage: &Stage) -> Option<String> {
         finish_count(step, model)?, finish_count(step, rules)?))
 }
 
+fn course_comparison_caption(run: &Run) -> Option<String> {
+    let comparison = run.course_comparison.as_ref()?;
+    let [rules, model, reference] = comparison.finishes();
+    let count = comparison.courses.len();
+    Some(format!("Правила {rules}/{count} · модель {model}/{count} · {} {reference}/{count}",
+        comparison.reference))
+}
+
 pub(super) fn evaluation_progress(run: &Run) -> Option<String> {
     if run.status.is_some() {
         return None;
@@ -1023,6 +1031,11 @@ pub(super) fn evaluation_progress(run: &Run) -> Option<String> {
 }
 
 pub(super) fn latest_metric(run: &Run) -> String {
+    if run.active_stage == "rl_verify" {
+        if let Some(summary) = course_comparison_caption(run) {
+            return summary;
+        }
+    }
     if let Some(progress) = evaluation_progress(run) {
         let last = run.active_generation().and_then(|(_, generation)| generation.matches.last())
             .filter(|result| !result.details.as_ref().is_some_and(|detail| detail.failed));
@@ -1085,8 +1098,9 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
     }
     let run = &t.selected;
     if run.active_stage == "rl_verify" {
-        return run.stages.iter().find(|stage| stage.id == "rl_verify")
-            .and_then(paired_finish_caption)
+        return course_comparison_caption(run)
+            .or_else(|| run.stages.iter().find(|stage| stage.id == "rl_verify")
+                .and_then(paired_finish_caption))
             .or_else(|| run.status.is_none().then(|| "Модель и правила проходят первую трассу".into()));
     }
     if run.status.is_some() || run.active_stage.is_empty() {
@@ -2987,7 +3001,34 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
         text(p, t, message, 14., theme::MUTED);
         return;
     };
+    if let Some(comparison) = &t.selected.course_comparison {
+        let count = comparison.courses.len();
+        let [rules, model, reference] = comparison.finishes();
+        p.spawn((box_node(5., 8.), BackgroundColor(SURFACE))).with_children(|p| {
+            heading(p, t, "Дошли до цели");
+            text(p, t, "Одинаковые трассы и стартовые условия", 13., theme::MUTED);
+            p.spawn(row()).with_children(|p| {
+                for (title, finishes) in [
+                    ("Обычные правила", rules),
+                    ("Обученная модель", model),
+                    (comparison.reference.as_str(), reference),
+                ] {
+                    p.spawn((Node { flex_basis: px(0.), flex_grow: 1., ..box_node(2., 7.) }, BackgroundColor(BACKGROUND)))
+                        .with_children(|p| {
+                            text(p, t, title, 13., theme::TEXT);
+                            text(p, t, format!("{finishes}/{count}"), 20., theme::CYAN);
+                        });
+                }
+            });
+        });
+    }
     course_picker(p, t, &choices, &recordings, course_id, recordings_only);
+    if let Some(comparison) = &t.selected.course_comparison {
+        if let Some(case) = comparison.courses.get(&course_id) {
+            compared_course(p, t, course_id, course_choice.label, &comparison.reference, case);
+            return;
+        }
+    }
     if course_choice.set == CourseSet::Mobility {
         p.spawn((box_node(8., 10.), BackgroundColor(SURFACE), BorderColor::all(theme::FRAME)))
             .with_children(|p| {
@@ -3080,6 +3121,37 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
                 "Баллы модели, которую выбрало обучение. Выше — лучше."
             };
             text(p, t, explanation, 13., theme::MUTED);
+        });
+}
+
+fn compared_course(p: &mut ChildSpawnerCommands, t: &Training, course: usize, title: &str,
+                   reference: &str, comparison: &super::data::ComparedCourse) {
+    p.spawn((box_node(6., 10.), BackgroundColor(SURFACE), BorderColor::all(theme::FRAME)))
+        .with_children(|p| {
+            text(p, t, title, 17., theme::TEXT);
+            p.spawn(row()).with_children(|p| {
+                for ((role, name), outcome) in [
+                    ("rules", "Обычные правила"), ("candidate", "Обученная модель"), ("reference", reference),
+                ].into_iter().zip(comparison.outcomes()) {
+                    p.spawn((Node { flex_basis: px(0.), flex_grow: 1., ..box_node(4., 7.) }, BackgroundColor(BACKGROUND)))
+                        .with_children(|p| {
+                            text(p, t, name, 13., theme::TEXT);
+                            let (caption, color) = if outcome.arrived { ("Финиш", GREEN) } else { ("Без финиша", theme::AMBER) };
+                            text(p, t, caption, 14., color);
+                            text(p, t, format!("{:+.2} балла", outcome.score), 12., theme::MUTED);
+                            if let Some((index, _)) = t.course_check(course, role)
+                                .filter(|(_, attempt)| attempt.split.as_deref() == Some("HOLDOUT")
+                                    && attempt.outcome == Some(i8::from(outcome.arrived))
+                                    && attempt.score == Some(outcome.score))
+                            {
+                                button(p, t, "Смотреть 3D", Action::BattleSample(index), false, t.replay_load.is_none());
+                            } else {
+                                p.spawn(Node { min_height: px(26), align_items: AlignItems::Center, ..default() })
+                                    .with_children(|p| text(p, t, "Без записи 3D", 12., theme::MUTED));
+                            }
+                        });
+                }
+            });
         });
 }
 
@@ -4346,8 +4418,40 @@ fn plot_target(p: &mut ChildSpawnerCommands, plot: Plot) {
 
 #[cfg(test)]
 mod tests {
-    use super::{candidate_recordings, card_metric, chart_metric_name, metric_names, plot_recordings, reflection_cases, reflection_totals, stage_progress, training_stage_name,
+    use super::{candidate_recordings, card_metric, chart_metric_name, latest_metric, metric_names, plot_recordings, reflection_cases, reflection_totals, stage_progress, training_stage_name,
         unseen_case_name, unseen_pair_caption, unseen_pairs, Action, ChartUnit, Plot, PlotTarget, Run, TextFont, Training};
+
+    #[test]
+    fn walking_comparison_counts_only_registered_courses_once() {
+        let mut t = Training::new(TextFont::default());
+        for line in [
+            r#"{"type":"stage","stage":"rl_verify","label":"Проверка","total":2}"#,
+            r#"{"type":"course_progress","step":0,"is_final":false,"weights":"rules","courses":[{"id":7,"label":"Брод","holdout":true,"score":2.5},{"id":9,"label":"Террасы","holdout":true,"score":-1.0}]}"#,
+        ] {
+            t.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let mut event = serde_json::json!({
+            "type": "course_comparison", "reference": "Короткие пробы",
+            "courses": [
+                { "id": 7, "rules": {"arrived": true,"score": 2.5},
+                  "candidate": {"arrived": false,"score": -1.4}, "reference": {"arrived": true,"score": 2.6} },
+                { "id": 9, "rules": {"arrived": false,"score": -1.0},
+                  "candidate": {"arrived": true,"score": 2.1}, "reference": {"arrived": true,"score": 2.2} }
+            ],
+        });
+        t.selected.add(serde_json::from_value(event.clone()).unwrap());
+        let totals = "Правила 1/2 · модель 1/2 · Короткие пробы 2/2";
+        assert_eq!(card_metric(&t).as_deref(), Some(totals));
+        assert_eq!(latest_metric(&t.selected), totals);
+        assert_eq!(t.selected.course_comparison.as_ref().unwrap().courses[&7].outcomes()
+            .map(|outcome| outcome.arrived), [true, false, true]);
+        for invalid_id in [7, 42] {
+            event["courses"][1]["id"] = invalid_id.into();
+            event["reference"] = "Испорченная запись".into();
+            t.selected.add(serde_json::from_value(event.clone()).unwrap());
+            assert_eq!(card_metric(&t).as_deref(), Some(totals));
+        }
+    }
 
     #[test]
     fn reflected_passes_keep_outcomes_and_replays_on_their_own_side() {
