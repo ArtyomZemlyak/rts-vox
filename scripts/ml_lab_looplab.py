@@ -274,6 +274,20 @@ def prepare_fit_directory(run_dir: Path, metadata: dict) -> None:
     run_dir.rename(archive)
 
 
+def fit_metadata(workspace: Path) -> dict:
+    node_dir = next((path for path in (workspace, *workspace.parents)
+                     if path.parent.name == "nodes" and path.name.startswith("node_")
+                     and path.name[5:].isdigit()), None)
+    metadata = {}
+    if node_dir is not None:
+        metadata.update(campaign=node_dir.parent.parent.name, node=int(node_dir.name[5:]))
+    if value := os.environ.get("LOOPLAB_EVAL_WORKDIR"):
+        metadata["eval_workdir"] = value
+    if (attempt := fit_attempt(workspace, node_dir)) is not None:
+        metadata["attempt"] = attempt
+    return metadata
+
+
 def fit(args, repo_root: Path | None = None) -> dict:
     workspace = Path.cwd().resolve()
     workdir = (workspace / repo_root).resolve() if repo_root else workspace
@@ -303,16 +317,7 @@ def fit(args, repo_root: Path | None = None) -> dict:
         "--worker",
         str(worker),
     ]
-    node_dir = next((path for path in (workspace, *workspace.parents)
-                     if path.parent.name == "nodes" and path.name.removeprefix("node_").isdigit()
-                     and path.name.startswith("node_")), None)
-    metadata = {}
-    if node_dir is not None:
-        metadata.update(campaign=node_dir.parent.parent.name, node=int(node_dir.name[5:]))
-    if value := os.environ.get("LOOPLAB_EVAL_WORKDIR"):
-        metadata["eval_workdir"] = value
-    if (attempt := fit_attempt(workspace, node_dir)) is not None:
-        metadata["attempt"] = attempt
+    metadata = fit_metadata(workspace)
     prepare_fit_directory(run_dir, metadata)
     env = dict(os.environ)
     if metadata:

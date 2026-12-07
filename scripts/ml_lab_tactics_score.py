@@ -4,7 +4,6 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
-from contextlib import suppress
 import hashlib
 import json
 from math import comb
@@ -13,8 +12,7 @@ from pathlib import Path
 import shutil
 import struct
 import sys
-from tempfile import NamedTemporaryFile, TemporaryDirectory
-from threading import Lock
+from tempfile import TemporaryDirectory
 
 # The host launches with -I. Import siblings from the fixed scorer snapshot.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from battle_tactics_policy import (
     DEPLOYMENTS, PortablePolicy, arena_cases, arena_title, portable_settings, verification_seed,
 )
-from ml_lab_host_score import publish_replay_artifacts
+from ml_lab_host_score import publish_replay_artifacts, validation_progress
 from rl_worker import SimulatorWorker
 
 
@@ -69,44 +67,6 @@ def match(simulator, case, scale, policy, side, tape=None):
         command = "DECIDE"
         if policy is not None:
             observation = simulator.call("OBSERVE")["observations"]
-
-
-def validation_progress(workspace, total):
-    """Publish counts for the active LoopLab validation, without touching its metrics."""
-    try:
-        receipt = workspace / ".looplab-metrics-attempt.json"
-        with receipt.open("rb") as stream:
-            identity = json.loads(stream.read(4096))
-        attempt = identity["attempt"]
-        if type(attempt) is not int or attempt < 0:
-            return None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-    done = 0
-    guard = Lock()
-
-    def publish(completed):
-        nonlocal done
-        with guard:
-            done += completed
-            pending = None
-            try:
-                with NamedTemporaryFile(mode="w", encoding="utf-8", dir=workspace,
-                                        prefix=".score-progress-", delete=False) as stream:
-                    pending = Path(stream.name)
-                    json.dump(dict(attempt=attempt, done=done, total=total), stream)
-                    stream.write("\n")
-                pending.replace(workspace / "looplab-score-progress.json")
-            except OSError as error:
-                print(f"Could not publish evaluation progress: {error}", file=sys.stderr, flush=True)
-            finally:
-                if pending is not None:
-                    with suppress(OSError):
-                        pending.unlink(missing_ok=True)
-
-    publish(0)
-    return publish
 
 
 def score_group(worker, packs, interval, scale, policy, cases, recordings, progress):

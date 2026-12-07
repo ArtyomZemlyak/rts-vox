@@ -134,7 +134,7 @@ def table(args, directory, pack, gain, weights, split, task, *, ordinal=None):
     return pairs
 
 
-def collect(args, directory, pack, gain, weights, split, seeds, *, watch=False):
+def collect(args, directory, pack, gain, weights, split, seeds, *, watch=False, progress=None):
     stage = "oracle" if split == "train" else STAGE
     task_list = [(seed, family, start) for seed in seeds for family in args.family for start in STARTS]
     featured = {(seeds[0], family, "approach") for family in args.family} if watch else set()
@@ -148,6 +148,8 @@ def collect(args, directory, pack, gain, weights, split, seeds, *, watch=False):
 
         for result in cases():
             records.extend(result)
+            if progress is not None:
+                progress(len(result))
             if weights is None:
                 samples = sum(row["two"]["inputs"] is not None for row in records)
                 lab.metrics(stage, len(records), directory=directory, samples=samples)
@@ -238,9 +240,11 @@ def verify(records, weights):
     return widened
 
 
-def run(args):
+def run(args, looplab=None):
     directory = args.run_dir.resolve()
     directory.mkdir(parents=True)
+    if looplab is not None:
+        save(directory / "looplab.json", looplab)
     (directory / "matches").mkdir()
     watch = not args.separate_forecasts
     if watch:
@@ -311,13 +315,24 @@ def main():
     parser.add_argument("--family", choices=ARENA_TITLES, action="append", help="Arena family, defaults to tanks10")
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--separate-forecasts", action="store_true", help="Run each budget in its own worker invocation")
+    parser.add_argument("--looplab-fit", action="store_true", help="Publish this node attempt to the F9 campaign viewer")
     args = parser.parse_args()
     all_seeds = [*args.train_seed, *args.holdout_seed]
     if len(args.train_seed) < 2 or len(set(all_seeds)) != len(all_seeds) or not all(0 <= seed < 2**64 for seed in all_seeds):
         parser.error("Use at least two training seeds and distinct unsigned seeds in both sets")
     args.family = list(dict.fromkeys(args.family or ("tanks10",)))
     args.worker = args.worker.resolve(strict=True)
-    run(args)
+    metadata = None
+    if args.looplab_fit:
+        from ml_lab_looplab import fit_metadata, prepare_fit_directory
+
+        workspace = Path.cwd().resolve()
+        directory = workspace / "ml-run"
+        metadata = fit_metadata(workspace)
+        if args.run_dir.absolute() != directory or "attempt" not in metadata:
+            parser.error("--looplab-fit requires an active LoopLab node attempt and --run-dir ml-run")
+        prepare_fit_directory(directory, metadata)
+    run(args, metadata)
 
 
 if __name__ == "__main__":

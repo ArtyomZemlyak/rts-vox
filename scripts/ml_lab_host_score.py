@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 import hashlib
 import importlib.util
 import json
@@ -14,7 +14,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from threading import Lock
 import uuid
 
 
@@ -98,6 +99,44 @@ def publish_replays(
             "metrics": {"score": score, "win": win},
         }))
     return publish_replay_artifacts(workspace, staging, entries, producer)
+
+
+def validation_progress(workspace, total):
+    """Publish counts for the active LoopLab validation, without touching its metrics."""
+    try:
+        receipt = workspace / ".looplab-metrics-attempt.json"
+        with receipt.open("rb") as stream:
+            identity = json.loads(stream.read(4096))
+        attempt = identity["attempt"]
+        if type(attempt) is not int or attempt < 0:
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+    done = 0
+    guard = Lock()
+
+    def publish(completed):
+        nonlocal done
+        with guard:
+            done += completed
+            pending = None
+            try:
+                with NamedTemporaryFile(mode="w", encoding="utf-8", dir=workspace,
+                                        prefix=".score-progress-", delete=False) as stream:
+                    pending = Path(stream.name)
+                    json.dump(dict(attempt=attempt, done=done, total=total), stream)
+                    stream.write("\n")
+                pending.replace(workspace / "looplab-score-progress.json")
+            except OSError as error:
+                print(f"Could not publish evaluation progress: {error}", file=sys.stderr, flush=True)
+            finally:
+                if pending is not None:
+                    with suppress(OSError):
+                        pending.unlink(missing_ok=True)
+
+    publish(0)
+    return publish
 
 
 def publish_replay_artifacts(

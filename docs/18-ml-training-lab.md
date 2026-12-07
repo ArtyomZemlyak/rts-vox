@@ -1041,6 +1041,31 @@ forecast-breadth.txt` применяет её в прогоне с эфиром 
 в этом бою не наступил, публикуется только результат. Контрольный режим
 `--separate-forecasts` публикует метрики.
 
+Для внешнего запуска экспортёр `ml_lab_looplab_breadth.py` создаёт задачу
+LoopLab master. Запускайте экспортёр интерпретатором LoopLab. Для самой
+задачи укажите Python вне checkout с NumPy, воркер, базовый пак
+и фиксированные веса оценки приказов. Повторите `--train-seed`,
+`--validation-seed` и `--holdout-seed` для нескольких раздельных наборов.
+`--preview-seed` задаёт арену для просмотра в F9 после подбора весов.
+Экспортёр проверяет схему задачи и сохраняет JSON.
+
+```powershell
+python scripts/ml_lab_looplab_breadth.py --looplab-repo ../autornd `
+  --python D:/rts-vox-ml/venv/Scripts/python.exe `
+  --worker target/release/train_battle_ai_ml.exe `
+  --pack data/battle-ai-ml.ron --gain forecast-gain.txt `
+  --host-dir D:/rts-vox-ml/breadth-scorer --output D:/rts-vox-ml/breadth-task.json `
+  --train-seed 83715601 --train-seed 83715602 --preview-seed 83715611 `
+  --validation-seed 83715621 --holdout-seed 83715631
+```
+
+В F9 журнал, эфир и записи предварительной проверки доступны в узле
+кампании. Защищённый оценщик заново считает четыре режима на своём наборе
+и публикует проверочные записи модели. Результат отбора — прирост очков
+над правилом по уверенности с поправкой на тики прогноза в самом слабом
+семействе. Независимая финальная проверка использует свой набор карт и
+публикует сводку по семействам.
+
 `python scripts/export_contact_gain.py frozen-selector.json gain.txt` переводит
 замороженные поля `cutoff` и `forecast` в 19 целых чисел с масштабом 1 000 000.
 После порога идут три блока по шесть коэффициентов, в порядке 40, 80 и 160
