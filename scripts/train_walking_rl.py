@@ -80,7 +80,7 @@ class Learner:
 
 
 def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, training=False,
-            live_step=None, decisions=None, *, mirrored=False, course_seed=None):
+            live_step=None, decisions=None, *, mirrored=False, course_seed=None, telemetry_step=None):
     surface, walker, leg, offset = case
     suffix = " mirror" if mirrored else ""
     reset = "RESET" if course_seed is None else f"RESET_VARIANT {course_seed}"
@@ -98,6 +98,8 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
     total, overrides = 0.0, 0
     heartbeat.touch()
     live = None
+    telemetry = None
+    next_report = lab.WALKING_TRIAL_TICKS
     if live_step is not None:
         live_path = path.with_suffix(".live.rtsr")
         live = dict(ordinal=live_step, stage="rl_walk", step=live_step,
@@ -106,6 +108,9 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
         initial = worker.call(f"SNAPSHOT {live_path}")
         lab.emit("live_attempt", **live, **initial, **lab.walking_update(reply), reward=0.0,
                  walking_decisions=decisions)
+    elif telemetry_step is not None:
+        telemetry = label(physical_case, mirrored=mirrored, course_seed=course_seed)
+        lab.walking_trial(telemetry_step, telemetry, reply, total)
     while not (reply["terminated"] or reply["truncated"]):
         if decisions is not None and learner is not None:
             learner.last_reason = None
@@ -122,6 +127,9 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
         if live is not None and "end_hash" not in reply:
             lab.emit("live_attempt", **live, tick=reply["tick"], commands=reply["commands"],
                      **lab.walking_update(reply), reward=round(total, 6), walking_decisions=decisions)
+        elif telemetry is not None and reply["ticks"] >= next_report:
+            lab.walking_trial(telemetry_step, telemetry, reply, total)
+            next_report = reply["ticks"] + lab.WALKING_TRIAL_TICKS
     if path is not None:
         worker.call(f"SAVE {path}")
     if live is not None:
@@ -423,7 +431,8 @@ def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_
         live_step = index if record is not None and live_commands else None
         decisions = [] if record is not None else None
         result = episode(worker, case, heartbeat, record, learner, epsilon, training=True,
-                         live_step=live_step, decisions=decisions, mirrored=reflected, course_seed=course_seed)
+                         live_step=live_step, decisions=decisions, mirrored=reflected, course_seed=course_seed,
+                         telemetry_step=index)
         wins += result["arrived"]
         metrics = dict(reward=result["reward"], finish_rate=100 * wins / index)
         if paired:

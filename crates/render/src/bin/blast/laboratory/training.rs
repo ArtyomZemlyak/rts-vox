@@ -3459,7 +3459,8 @@ fn apply(run: &mut Run, delta: Delta, with_log: bool) -> bool {
     // The watch and its live text read these updates in place. A graph only changes
     // when the trainer appends a completed measurement.
     let walking_live_only = !delta.events.is_empty() && delta.events.iter().all(|event| {
-        matches!(event, data::Event::LiveAttempt { stage, .. } if stage == "rl_walk")
+        matches!(event, data::Event::WalkingTrial { .. })
+            || matches!(event, data::Event::LiveAttempt { stage, .. } if stage == "rl_walk")
     });
     let changed = delta.restarted
         || run.cursor != delta.cursor && !walking_live_only
@@ -6028,6 +6029,8 @@ mod tests {
         let progress = world.query::<(&view::RunLabel, &Text)>().iter(world)
             .find_map(|(label, text)| matches!(label, view::RunLabel::Progress).then_some(text)).unwrap();
         assert!(progress.0.starts_with("Обучение с подкреплением · 3/12"));
+        assert_eq!(view::card_metric(world.resource::<Training>()).as_deref(),
+            Some("Итог попытки 3 · награда +0.600"));
 
         use std::io::Write;
         let plot_content = app.world().get::<Children>(plot).unwrap()[0];
@@ -6046,7 +6049,25 @@ mod tests {
         let world = app.world_mut();
         let live = world.query::<(&view::RunLabel, &Text)>().iter(world)
             .find_map(|(label, text)| matches!(label, view::RunLabel::WalkingLive).then_some(text)).unwrap();
-        assert_eq!(live.0, "Тренер · попытка 6 · тик 12 · до цели 412 вокс. · Награда +0.060");
+        assert_eq!(live.0, "Тренер · попытка 6\nОвраг\nТик 12 · до цели 412 вокс. · Награда +0.060");
+
+        let cursor = app.world().resource::<Training>().selected.cursor;
+        writeln!(fs::OpenOptions::new().append(true).open(run.join("events.jsonl")).unwrap(),
+                 "{}", r#"{"type":"walking_trial","ordinal":7,"label":"Валуны","reward":0.1,"walking_progress":{"elapsed":96,"remaining":361}}"#).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Scan {
+            history: None, campaigns: None, campaign_details: None, watch_node: None,
+            selected: Some(data::read_delta(run.clone(), cursor, false, false)), pinned: None,
+        }).unwrap();
+        *app.world_mut().resource_mut::<Training>().scan.get_mut().unwrap() = Some(receiver);
+        app.update();
+        assert_eq!(app.world().get::<Children>(main).unwrap()[0], initial_main_content);
+        assert_eq!(app.world().get::<Children>(plot).unwrap()[0], plot_content);
+        assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 23.);
+        let world = app.world_mut();
+        let trial = world.query::<(&view::RunLabel, &Text)>().iter(world)
+            .find_map(|(label, text)| matches!(label, view::RunLabel::WalkingLive).then_some(text)).unwrap();
+        assert_eq!(trial.0, "Тренер · попытка 7 · без эфира\nВалуны\nТик 96 · до цели 361 вокс. · Награда +0.100");
 
         let (reports, settings) = {
             let world = app.world_mut();
@@ -7680,7 +7701,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         assert_eq!(live.walking_goal, Some([544, 336]));
         assert_eq!(view::live_hint(&training, live.live, true), "В эфире · попытка 1");
         assert_eq!(view::walking_live_metric(&training.selected).as_deref(),
-            Some("Тренер · попытка 1 · тик 12 · до цели 392 вокс. · Награда +0.040"));
+            Some("Тренер · попытка 1\nОвраг\nТик 12 · до цели 392 вокс. · Награда +0.040"));
         training.selected.activity = data::Activity::Stale;
         assert!(view::walking_live_metric(&training.selected).is_none());
         training.selected.activity = data::Activity::Recent;

@@ -1,11 +1,35 @@
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 from train_walking_rl import episode
 from walking_paired_recovery import PairedRecovery, orientations, seeded_course_plan, training_cases, verification_cases
 
 
 class MirroredCoursesTests(unittest.TestCase):
+    def test_unstreamed_training_reports_trial_progress_without_creating_a_tape(self):
+        worker = Mock()
+        start = dict(terminated=False, truncated=False, ticks=0, observation=[0, 0, 400])
+        steps = [dict(ticks=tick, observation=[0, 0, 400 - tick], reward=0.1,
+                      terminated=tick == 110, truncated=False, arrived=False)
+                 for tick in (80, 100, 110)]
+        worker.call.side_effect = [start, *steps]
+        learner = Mock()
+        learner.select.return_value = 0
+
+        with patch("train_walking_rl.lab.emit") as emit:
+            result = episode(worker, ("canyon", "spider", "-", 96), Mock(), learner=learner,
+                             training=True, telemetry_step=3)
+
+        self.assertEqual(worker.call.call_args_list, [call("RESET canyon spider - 96 0")] + [call("STEP 0")] * 3)
+        self.assertEqual([update.args for update in emit.call_args_list], [("walking_trial",)] * 2)
+        first, next_report = [update.kwargs for update in emit.call_args_list]
+        self.assertEqual(first["ordinal"], 3)
+        self.assertIn("Овраг", first["label"])
+        self.assertEqual(first["walking_progress"], dict(elapsed=0, remaining=400))
+        self.assertEqual(next_report["walking_progress"], dict(elapsed=100, remaining=300))
+        self.assertEqual(next_report["reward"], 0.2)
+        self.assertEqual(result["reward"], 0.3)
+
     def test_training_and_verification_keep_both_versions_on_the_same_side_of_the_split(self):
         fit = list(training_cases(17, 12))
         verification = verification_cases(24)

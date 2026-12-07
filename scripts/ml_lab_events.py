@@ -9,6 +9,9 @@ import time
 from pathlib import Path
 
 
+WALKING_TRIAL_TICKS = 96
+
+
 class WorkerHeartbeat:
     def __init__(self, directory, process):
         self.path = directory / "runner.heartbeat"
@@ -105,6 +108,11 @@ def walking_update(reply):
         "walking_goal": reply.get("goal"),
         "walking_progress": {"elapsed": reply["ticks"], "remaining": reply["observation"][2]},
     }
+
+
+def walking_trial(ordinal, label, reply, reward, *, directory=None):
+    emit("walking_trial", directory=directory, ordinal=ordinal, label=label,
+         **walking_update(reply), reward=round(reward, 6))
 
 
 def course_progress(step, genome, courses, *, is_final=False):

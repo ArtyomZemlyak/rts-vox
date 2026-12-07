@@ -52,6 +52,7 @@ class WalkingEnv(gym.Env):
         self._active = False
         self._record = None
         self._case = None
+        self._next_report = 0
         self._heartbeat = None
         self._worker_path = Path(worker).resolve(strict=True)
         self._worker = Worker(self._worker_path, self.threads)
@@ -94,12 +95,15 @@ class WalkingEnv(gym.Env):
         self._active = True
         self._case = case
         self._reward = 0.0
+        self._next_report = 0
         if record:
             path = self.run_dir / "attempts" / f"attempt-{ordinal:08}.rtsr"
             live_path = path.with_suffix(".live.rtsr")
             initial = self._worker.call(f"SNAPSHOT {live_path}")
             self._record = path
             self._publish_live({**reply, **initial})
+        else:
+            self._publish_trial(reply)
         return self._observation(reply), self._info(reply)
 
     def step(self, action):
@@ -114,7 +118,10 @@ class WalkingEnv(gym.Env):
         info["action_name"] = self.action_names[action]
         self._active = not (reply["terminated"] or reply["truncated"])
         if self._active:
-            self._publish_live(reply)
+            if self._record is None:
+                self._publish_trial(reply)
+            else:
+                self._publish_live(reply)
         else:
             tape = self._archive(reply)
             if tape is not None:
@@ -165,6 +172,11 @@ class WalkingEnv(gym.Env):
                  step=self._number, label=label(self._case), tape=live.relative_to(self.run_dir).as_posix(),
                  tick=reply["tick"], commands=reply["commands"], reward=round(self._reward, 6),
                  **lab.walking_update(reply), **end)
+
+    def _publish_trial(self, reply):
+        if self.run_dir is not None and reply["ticks"] >= self._next_report:
+            lab.walking_trial(self._number, label(self._case), reply, self._reward, directory=self.run_dir)
+            self._next_report = reply["ticks"] + lab.WALKING_TRIAL_TICKS
 
     def _archive(self, reply, *, interrupted=False):
         path = self._record

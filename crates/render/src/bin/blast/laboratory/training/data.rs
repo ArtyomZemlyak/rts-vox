@@ -329,6 +329,10 @@ pub(super) enum Event {
         side: Option<String>,
         variant: Option<[usize; 2]>,
     },
+    WalkingTrial {
+        #[serde(flatten)]
+        reading: WalkingTrial,
+    },
     League {
         stage: String,
         step: u32,
@@ -580,6 +584,7 @@ pub(super) struct Run {
     pub artifacts: Vec<(PathBuf, String, String, u32, String)>,
     pub attempts: BTreeMap<PathBuf, AttemptMetadata>,
     pub live_attempts: BTreeMap<usize, LiveAttempt>,
+    pub walking_trial: Option<WalkingTrial>,
     pub checkpoints: BTreeMap<PathBuf, PathBuf>,
     pub attempt_floor: Option<usize>,
     pub leagues: Vec<(String, u32, Vec<String>)>,
@@ -616,6 +621,28 @@ pub(super) struct WalkingProgress {
     pub remaining: f64,
 }
 
+impl WalkingProgress {
+    fn valid(self) -> bool {
+        self.remaining.is_finite() && self.remaining >= 0.0
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct WalkingTrial {
+    ordinal: usize,
+    label: String,
+    walking_progress: WalkingProgress,
+    reward: Option<f64>,
+}
+
+pub(super) struct WalkingReading<'a> {
+    pub ordinal: usize,
+    pub label: &'a str,
+    pub progress: WalkingProgress,
+    pub reward: Option<f64>,
+    pub broadcast: bool,
+}
+
 #[derive(Clone, Copy, Deserialize)]
 pub(super) struct BattleProgress {
     pub alive: [u32; 2],
@@ -631,12 +658,25 @@ impl BattleProgress {
 }
 
 impl Run {
-    pub fn active_walking_attempt(&self) -> Option<(usize, &LiveAttempt)> {
+    pub fn active_walking_attempt(&self) -> Option<WalkingReading<'_>> {
         if self.active_stage != "rl_walk" || self.status.is_some() || self.activity == Activity::Stale {
             return None;
         }
-        let (&ordinal, attempt) = self.live_attempts.last_key_value()?;
-        (attempt.stage == "rl_walk" && attempt.end_hash.is_none()).then_some((ordinal, attempt))
+        let latest_broadcast = self.live_attempts.last_key_value().filter(|(_, attempt)| attempt.stage == "rl_walk");
+        if let Some(trial) = self.walking_trial.as_ref().filter(|trial| {
+            latest_broadcast.is_none_or(|(&ordinal, _)| trial.ordinal > ordinal)
+        }) {
+            let completed = self.stages.iter().find(|stage| stage.id == "rl_walk")?.progress as usize;
+            return (trial.ordinal > completed).then_some(WalkingReading {
+                ordinal: trial.ordinal, label: &trial.label, progress: trial.walking_progress,
+                reward: trial.reward, broadcast: false,
+            });
+        }
+        let (&ordinal, attempt) = latest_broadcast.filter(|(_, attempt)| attempt.end_hash.is_none())?;
+        Some(WalkingReading {
+            ordinal, label: &attempt.label, progress: attempt.walking_progress?,
+            reward: attempt.reward, broadcast: true,
+        })
     }
 
     pub fn active_battle_attempt(&self) -> Option<(usize, &LiveAttempt)> {
@@ -876,6 +916,16 @@ impl Run {
                 step,
                 opponents,
             } => self.leagues.push((stage, step, opponents)),
+            Event::WalkingTrial { reading } => {
+                if self.active_stage == "rl_walk" && reading.ordinal > 0 && reading.walking_progress.valid()
+                    && self.walking_trial.as_ref().is_none_or(|previous| {
+                        reading.ordinal > previous.ordinal || reading.ordinal == previous.ordinal
+                            && reading.walking_progress.elapsed >= previous.walking_progress.elapsed
+                    })
+                {
+                    self.walking_trial = Some(reading);
+                }
+            }
             Event::LiveAttempt {
                 ordinal, tape, label, tick, end_hash, commands, tactic_switches, reward, walking_decisions,
                 walking_goal, walking_progress, battle_progress, opening_choice, tactical_decisions,
@@ -916,8 +966,7 @@ impl Run {
                     let walking_goal = self.live_attempts.get(&ordinal).and_then(|update| update.walking_goal)
                         .or_else(|| walking_goal.filter(|_| stage == "rl_walk"));
                     let walking_progress = walking_progress.filter(|progress| {
-                        stage == "rl_walk" && progress.elapsed <= tick
-                            && progress.remaining.is_finite() && progress.remaining >= 0.0
+                        stage == "rl_walk" && progress.elapsed <= tick && progress.valid()
                     });
                     let battle_progress = battle_progress.filter(|progress| {
                         matches!(stage.as_str(), "arena" | "league" | "rl_battle" | "seeded_verify")

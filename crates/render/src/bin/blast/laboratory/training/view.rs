@@ -561,6 +561,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
                 t.live_entry().is_some() || t.contact_can_queue() || t.can_await_broadcast() || t.waiting_for_live());
             run_label(p, t, RunLabel::Live, theme::MUTED);
         });
+        run_label(p, t, RunLabel::WalkingLive, theme::CYAN);
     }
 }
 
@@ -1176,7 +1177,10 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
             .unwrap_or_else(|| "Оценка появится после проверки первого варианта весов.".into()));
     }
     for metric in ["champion", "population_best", "mean_score", "holdout", "loss", "score", "baseline", "reward", "finish_rate", "battle_score", "battle_reward"] {
-        if let Some((_, value)) = stage.series.get(metric).and_then(|points| points.last()) {
+        if let Some((step, value)) = stage.series.get(metric).and_then(|points| points.last()) {
+            if stage.id == "rl_walk" && metric == "reward" {
+                return Some(format!("Итог попытки {step} · награда {value:+.3}"));
+            }
             return Some(format!("{} {value:.3}", metric_name(metric)));
         }
     }
@@ -4395,9 +4399,10 @@ fn selected_metric(t: &Training, names: &[&String]) -> usize {
 }
 
 pub(super) fn walking_live_metric(run: &Run) -> Option<String> {
-    let (ordinal, attempt) = run.active_walking_attempt()?;
-    let progress = attempt.walking_progress?;
-    let mut line = format!("Тренер · попытка {ordinal} · тик {} · до цели {:.0} вокс.", progress.elapsed, progress.remaining);
+    let attempt = run.active_walking_attempt()?;
+    let suffix = if attempt.broadcast { "" } else { " · без эфира" };
+    let mut line = format!("Тренер · попытка {}{suffix}\n{}\nТик {} · до цели {:.0} вокс.",
+        attempt.ordinal, attempt.label, attempt.progress.elapsed, attempt.progress.remaining);
     if let Some(reward) = attempt.reward.filter(|reward| reward.is_finite()) {
         line.push_str(&format!(" · Награда {reward:+.3}"));
     }
@@ -4465,9 +4470,6 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     };
     if !short {
         text(p, t, &stage.label, 14., theme::TEXT);
-    }
-    if stage.id == "rl_walk" {
-        run_label(p, t, RunLabel::WalkingLive, theme::CYAN);
     }
     if t.trainer_for(&t.selected) == Some("battle") {
         run_label(p, t, RunLabel::BattleLive, theme::TEXT);
