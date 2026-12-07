@@ -92,6 +92,7 @@ pub(super) struct Settings<'a> {
     calibration: Option<&'a [i32]>,
     learned_gain: Option<&'a [i32]>,
     breadth: Option<Breadth<'a>>,
+    breadth_batch: bool,
     pair_slot: Option<PairSlot<'a>>,
     fixed_swap: bool,
     slate_prior: Option<&'a [i32]>,
@@ -126,6 +127,16 @@ impl<'a> Settings<'a> {
 
     pub(super) fn reports_breadth(self) -> bool {
         self.breadth.is_some()
+    }
+
+    pub(super) fn with_breadth_batch(self, enabled: bool) -> Self {
+        assert!(!enabled || self.limit == 4 && matches!(self.breadth, Some(Breadth::Trace | Breadth::Learned(_))),
+                "breadth batch needs limit four and either trace or learned breadth");
+        Self { breadth_batch: enabled, ..self }
+    }
+
+    pub(super) fn batches_breadth(self) -> bool {
+        self.breadth_batch
     }
 
     pub(super) fn with_long_confirms(self, confirms: &'a BTreeMap<usize, Vec<i32>>) -> Self {
@@ -230,7 +241,7 @@ impl<'a> Settings<'a> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Work {
     baseline_ticks: u32,
     screen_ticks: u32,
@@ -338,7 +349,7 @@ pub(super) fn settings<'a>(
     assert!(calibration.is_none_or(|weights| horizon == 160 && screen.is_none()
         && weights.len() == CALIBRATION_WIDTH && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w))),
         "forecast calibration needs 22 bounded coefficients and an unscreened 160-tick forecast");
-    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration, learned_gain: None, breadth: None,
+    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration, learned_gain: None, breadth: None, breadth_batch: false,
                     pair_slot: None, fixed_swap: false, slate_prior: None, anchored_slate: None, fill_slate_pair: None,
                     slate_repairs: None, long_confirms: None, near_tie: &[] }
         .with_paired_slot(pair_slot))
@@ -460,6 +471,98 @@ impl LearnedTrial {
     }
 }
 
+fn check_learned_trial(mut world: BlastRange, plan: Plan, state: &RecordedDecision, end: u32,
+                       control: [MatchOutcome; 3], weights: &[i32], capture: Option<&watch::Capture<'_>>)
+    -> (LearnedTrial, u32)
+{
+    let start = world.tick;
+    let tape = capture.and_then(|replays| replays.snapshot(&world));
+    let points = forecast_points(&mut world, state, end);
+    let gain = learned_gain_score(points, control, weights);
+    let ticks = world.tick - start;
+    (LearnedTrial { plan, world, tape, points, gain }, ticks)
+}
+
+pub(super) struct BreadthResult {
+    pub(super) mode: &'static str,
+    pub(super) plan: Option<Plan>,
+    pub(super) outcome: MatchOutcome,
+    pub(super) work: Work,
+}
+
+pub(super) fn select_breadth_batch(
+    mut original: BlastRange,
+    origin: &impl Fn() -> BlastRange,
+    state: Option<&RecordedDecision>,
+    end: u32,
+    allied: bool,
+    settings: Settings<'_>,
+    contexts: &context::ByAction,
+) -> (Vec<BreadthResult>, [u32; 2]) {
+    let weights = settings.learned_gain.expect("validated learned gain");
+    let cutoff = i64::from(weights[0]) * GAIN_SCALE;
+    let mut trials = Vec::with_capacity(settings.limit);
+    let mut work = Work::default();
+    let mut narrow_work = None;
+    if let Some(state) = state {
+        let plans = state.contact_options();
+        if !plans.is_empty() {
+            let horizon = state.frame.tick().saturating_add(settings.horizon).min(end);
+            let start = original.tick;
+            let control = forecast_points(&mut original, state, horizon);
+            work.baseline_ticks = original.tick - start;
+            visit_ranked(&plans, state, settings, contexts, |plan| {
+                let Some(world) = apply_contact_plan(origin(), state, plan) else { return Visit::Reject; };
+                let (trial, ticks) = check_learned_trial(world, plan, state, horizon, control, &weights[1..], None);
+                work.final_ticks += ticks;
+                work.finalists += 1;
+                trials.push(trial);
+                if let [first, second] = trials.as_slice() {
+                    let proposal = |trial: &LearnedTrial| (trial.gain, contact_key(trial.plan)[0]);
+                    work.breadth = Some(breadth_inputs(proposal(first), proposal(second), cutoff, control[2]));
+                    narrow_work = Some(work.clone());
+                }
+                Visit::Accept
+            });
+        }
+    }
+    let best = |limit| trials.iter().take(limit).enumerate()
+        .filter(|(_, trial)| trial.gain > cutoff)
+        .min_by_key(|(_, trial)| Reverse(trial.priority())).map(|(index, _)| index);
+    let two = best(2);
+    let four = best(settings.limit);
+    let narrow_work = narrow_work.unwrap_or_else(|| work.clone());
+    let mut modes = vec![("two", two, narrow_work.clone()), ("four", four, work.clone())];
+    if let Some(model @ Breadth::Learned(_)) = settings.breadth {
+        for (name, policy) in [("model", model), ("confidence", Breadth::Confidence)] {
+            let wide = work.breadth.is_some_and(|inputs| policy.widens(inputs));
+            modes.push(if wide { (name, four, work.clone()) } else { (name, two, narrow_work.clone()) });
+        }
+    }
+
+    // Drop unselected worlds before continuing the branches needed by the table.
+    let mut continuations: BTreeMap<_, _> = trials.into_iter().enumerate()
+        .filter(|(index, _)| modes.iter().any(|(_, choice, _)| *choice == Some(*index)))
+        .map(|(index, trial)| (Some(index), (Some(trial.plan), trial.world))).collect();
+    if modes.iter().any(|(_, index, _)| index.is_none()) {
+        continuations.insert(None, (None, original));
+    } else {
+        drop(original);
+    }
+    let mut terminal_ticks = 0;
+    let outcomes: BTreeMap<_, _> = continuations.into_iter().map(|(index, (plan, world))| {
+        let start = world.tick;
+        let finished = finish_trial_world(world, end);
+        terminal_ticks += finished.tick - start;
+        (index, (plan, assess_match(&finished, allied)))
+    }).collect();
+    let rows = modes.into_iter().map(|(mode, index, work)| {
+        let (plan, outcome) = outcomes[&index];
+        BreadthResult { mode, plan, outcome, work }
+    }).collect();
+    (rows, [work.baseline_ticks + work.final_ticks, terminal_ticks])
+}
+
 fn learned_gains_are_close(gains: impl Iterator<Item = i64>, cutoff: i64) -> bool {
     let mut leading = i64::MIN;
     let mut runner_up = i64::MIN;
@@ -527,14 +630,11 @@ fn select_by_learned_gain(
     let mut trials = Vec::<LearnedTrial>::new();
     let mut first_proposal = None;
     visit_ranked(plans, state, settings, contexts, |plan| {
-        let Some(mut world) = apply_contact_plan(origin(), state, plan) else { return Visit::Reject; };
-        let start = world.tick;
-        let tape = capture.as_deref().and_then(|replays| replays.snapshot(&world));
-        let points = forecast_points(&mut world, state, end);
-        let gain = learned_gain_score(points, control, &weights[1..]);
-        work.final_ticks += world.tick - start;
+        let Some(world) = apply_contact_plan(origin(), state, plan) else { return Visit::Reject; };
+        let (trial, ticks) = check_learned_trial(world, plan, state, end, control, &weights[1..], capture.as_deref());
+        let gain = trial.gain;
+        work.final_ticks += ticks;
         work.finalists += 1;
-        let trial = LearnedTrial { plan, world, tape, points, gain };
         if longer.is_some() {
             trials.push(trial);
         } else if gain > cutoff && trials.first().is_none_or(|best| trial.priority() > best.priority()) {

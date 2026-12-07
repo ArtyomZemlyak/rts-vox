@@ -1126,6 +1126,18 @@ fn contact_trials(
         text.push('\n');
     };
     if let Some(settings) = forecast {
+        if settings.batches_breadth() {
+            let (results, work) = forecast::select_breadth_batch(original, &origin, recorded.as_ref(),
+                                                               end, allied, settings, &contexts);
+            for result in results {
+                let (key, features) = result.plan.zip(recorded.as_ref()).map_or(([3, 0, 0], [0; FEATURE_COUNT]),
+                    |(plan, state)| (contact_key(plan), state.features(plan, state.frame.tick())));
+                let mut measures = result.work.measurements(settings, false);
+                write!(measures, "\t{}\t{work:?}", result.mode).unwrap();
+                write_row(0, key, features, result.outcome, &measures);
+            }
+            return text;
+        }
         if let Some(options) = forecast_watch {
             let mut capture = watch::Capture::new(options, allied);
             let (choice, work) = recorded.as_ref().map_or_else(Default::default, |state| {
@@ -1379,13 +1391,14 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|path| parse_vec(fs::read_to_string(path).expect("read learned forecast gain weights").trim()));
     let breadth_trace = flags.clone().any(|arg| arg == "--forecast-breadth-trace");
     let breadth_confidence = flags.clone().any(|arg| arg == "--forecast-confidence-breadth");
+    let breadth_batch = flags.clone().any(|arg| arg == "--forecast-breadth-batch");
     let breadth_weights = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-learned-breadth="))
         .map(|path| parse_vec(fs::read_to_string(path).expect("read learned forecast breadth weights").trim()));
     assert!(u8::from(breadth_trace) + u8::from(breadth_confidence) + u8::from(breadth_weights.is_some()) <= 1,
             "select one forecast breadth mode");
     let breadth = breadth_weights.as_deref().map(forecast::Breadth::Learned)
         .or(breadth_confidence.then_some(forecast::Breadth::Confidence))
-        .or(breadth_trace.then_some(forecast::Breadth::Trace));
+        .or((breadth_trace || breadth_batch).then_some(forecast::Breadth::Trace));
     let watch_path = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-watch=")).map(Path::new);
     let watch_side = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-watch-side="));
     assert!(watch_side.is_none() || watch_path.is_some(), "forecast watch side needs a tape path");
@@ -1405,6 +1418,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
     assert!(breadth.is_none() || (forecast_ticks.is_some() && forecast_stats),
             "forecast breadth needs --forecast-ticks and --forecast-stats");
+    assert!(!breadth_batch || forecast_watch.is_none(), "breadth batch is an evaluation without recording");
     let forecast_batch = flags.clone().any(|arg| arg == "--forecast-batch");
     assert!(near_tie.is_empty() || (forecast_ticks.is_some()
         && near_tie.iter().all(|&index| if forecast_batch { index < policies.len() } else { index == 0 })),
@@ -1491,7 +1505,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
             .with_long_confirms(&long_confirms)
             .with_near_tie(&near_tie)
             .with_learned_gain(learned_gain.as_deref())
-            .with_breadth(breadth));
+            .with_breadth(breadth)
+            .with_breadth_batch(breadth_batch));
     if let (Some(settings), Some(slots)) = (forecast, batch_slots) {
         settings.validate_batch_slots(&policies, slots);
     }
@@ -1552,6 +1567,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
         !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu"
             | "--forecast-stats" | "--forecast-batch" | "--forecast-stop-armed-lead" | "--preview-exchange"
             | "--forecast-breadth-trace" | "--forecast-confidence-breadth"
+            | "--forecast-breadth-batch"
             | "--preview-maneuver" | "--label-paired-moves"
             | "--forecast-fixed-swap" | "--followup-after-continue" | "--followup-features-only" | "--followup-phases-only"
             | "--followup-actors")
@@ -1705,6 +1721,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
         }
         if breadth.is_some() {
             text.push_str("\tforecast_breadth");
+        }
+        if breadth_batch {
+            text.push_str("\tforecast_mode\tforecast_batch_work");
         }
     }
     text.push('\n');
