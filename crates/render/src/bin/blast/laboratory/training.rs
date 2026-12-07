@@ -31,6 +31,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const OPENING_CHECK_PROFILE: &str = "opening-check";
 const CONTACT_CHECK_PROFILE: &str = "contact-check";
 const TACTIC_PROBE_PROFILE: &str = "tactic-probes";
+const REFLECTION_CHECK_PROFILE: &str = "mirror-check";
 
 pub(super) const CAPTURE_LOOPLAB_LIVE: &str = "ml-training-looplab-live";
 pub(super) const CAPTURE_LOOPLAB_STOP: &str = "ml-training-looplab-stop";
@@ -983,6 +984,12 @@ impl Training {
 
     fn tactic_probe_run(&self) -> bool {
         self.manifest_for(&self.selected).is_some_and(|manifest| manifest.profile == TACTIC_PROBE_PROFILE)
+    }
+
+    fn reflection_check(&self) -> bool {
+        self.manifest_for(&self.selected).is_some_and(|manifest| {
+            manifest.trainer == "walking" && manifest.profile == REFLECTION_CHECK_PROFILE
+        })
     }
 
     fn probe_counterpart(&self, sample: &BattleSample) -> Option<usize> {
@@ -2596,11 +2603,16 @@ impl Training {
                     self.select_tab(Tab::Curves);
                 }
                 if let Some(entry) = self.history.get(i) {
-                    let probe = entry.manifest.profile == TACTIC_PROBE_PROFILE;
+                    let profile = entry.manifest.profile.as_str();
+                    let tab = match profile {
+                        TACTIC_PROBE_PROFILE => Some(Tab::Attempts),
+                        REFLECTION_CHECK_PROFILE => Some(Tab::Curves),
+                        _ => None,
+                    };
                     self.browse(entry.path.clone());
                     self.details_open = true;
-                    if probe {
-                        self.select_tab(Tab::Attempts);
+                    if let Some(tab) = tab {
+                        self.select_tab(tab);
                     }
                 }
             }

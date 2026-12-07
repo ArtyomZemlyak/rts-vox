@@ -2,7 +2,7 @@ use super::campaign::Scoring;
 use super::comparison::{self, Metric as CompareMetric, Observation};
 use super::data::{Activity, CourseSeries, Entry, Generation, Group, Match, Run, Stage, StagePreview};
 use super::spatial::{self, Control as Motion};
-use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training, CONTACT_CHECK_PROFILE, OPENING_CHECK_PROFILE};
+use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training, CONTACT_CHECK_PROFILE, OPENING_CHECK_PROFILE, REFLECTION_CHECK_PROFILE};
 use crate::panel;
 use crate::panel::theme;
 use bevy::prelude::*;
@@ -241,7 +241,13 @@ fn title(p: &mut ChildSpawnerCommands, t: &Training) {
         let runs = t.runs_visible();
         let metrics = t.details_visible();
         button(p, t, "Прогоны", Action::History(!runs), runs, true);
-        let details = if t.tactic_probe_run() { "Записи 3D" } else { "Метрики" };
+        let details = if t.tactic_probe_run() {
+            "Записи 3D"
+        } else if t.reflection_check() {
+            "Результаты"
+        } else {
+            "Метрики"
+        };
         button(p, t, details, Action::Details(!metrics), metrics, true);
         spacer(p);
         button(p, t, "Новый запуск", Action::Settings(!t.settings), t.settings, t.configuring());
@@ -504,8 +510,11 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
     }
     let trainer = t.trainer_for(&t.selected);
     let probe = t.tactic_probe_run();
+    let reflection = t.reflection_check();
     p.spawn(row()).with_children(|p| {
-        if probe {
+        if reflection {
+            text(p, t, run_profile_label(REFLECTION_CHECK_PROFILE), 16., theme::TEXT);
+        } else if probe {
             text(p, t, run_profile_label(super::TACTIC_PROBE_PROFILE), 16., theme::TEXT);
         } else if let Some(trainer) = trainer {
             text(p, t, trainer_name(t, trainer), 16., theme::TEXT);
@@ -515,7 +524,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             text(p, t, format!("Узел LoopLab №{} · попытка {}", node.node, node.attempt.saturating_add(1)), 14., theme::MUTED);
         }
     });
-    let show_live = !probe;
+    let show_live = !probe && !reflection;
     if !probe || t.looplab_url.is_some() {
         p.spawn(row()).with_children(|p| {
             if !probe {
@@ -525,7 +534,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
                 button(p, t, "Смотреть вживую", Action::BattleLive, false,
                     t.live_entry().is_some() || t.contact_can_queue() || t.can_await_broadcast() || t.waiting_for_live());
             }
-            if matches!(trainer, Some("walking" | "navigation")) {
+            if !reflection && matches!(trainer, Some("walking" | "navigation")) {
                 button(p, t, "Сравнить опоры", Action::SpatialOpen(None), false, true);
             }
             if t.watching_selected_campaign() {
@@ -715,6 +724,7 @@ fn stop_controls(p: &mut ChildSpawnerCommands, t: &Training) {
 fn run_profile_label(profile: &str) -> &'static str {
     match profile {
         super::TACTIC_PROBE_PROFILE => "Пробные бои",
+        REFLECTION_CHECK_PROFILE => "Зеркальные трассы",
         "full" => "Полный",
         "self-play" => "Самоигра",
         OPENING_CHECK_PROFILE => "Проверка модели",
@@ -768,7 +778,11 @@ fn history(p: &mut ChildSpawnerCommands, t: &Training) {
         {
             let stamp = run_stamp(entry);
             let date = stamp.get(5..16).unwrap_or(&stamp);
-            let mode = run_profile_label(&entry.manifest.profile);
+            let (title, mode) = if entry.manifest.profile == REFLECTION_CHECK_PROFILE {
+                (run_profile_label(REFLECTION_CHECK_PROFILE), "Проверка правил")
+            } else {
+                (trainer_name(t, &entry.manifest.trainer), run_profile_label(&entry.manifest.profile))
+            };
             let pin = if t.pinned.as_ref().is_some_and(|run| run.path == entry.path) {
                 " · B"
             } else {
@@ -777,11 +791,7 @@ fn history(p: &mut ChildSpawnerCommands, t: &Training) {
             button(
                 p,
                 t,
-                format!(
-                    "{}{}\n{date} · {mode}",
-                    trainer_name(t, &entry.manifest.trainer),
-                    pin
-                ),
+                format!("{title}{pin}\n{date} · {mode}"),
                 Action::Browse(i),
                 t.selected.path == entry.path,
                 true,
@@ -799,6 +809,7 @@ pub(super) fn stage_name(stage: &str) -> &str {
         "maneuver_trials" => "Обучение манёвров",
         "checkpoint" => "Сохранение модели",
         "arena" => "Начальная оценка",
+        "mirror_check" => "Проверка обходов",
         "rl_walk" => "Обучение с подкреплением",
         "rl_battle" => "Самоигра с подкреплением",
         "rl_verify" => "Проверка на новых трассах",
@@ -1234,7 +1245,7 @@ fn timeline(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         } else {
             String::new()
         };
-        let description = if short {
+        let description = if short && !t.reflection_check() {
             stage_name(&stage.id)
         } else {
             &stage.label
@@ -2461,7 +2472,9 @@ fn empty_workspace(p: &mut ChildSpawnerCommands, t: &Training) {
 
 fn workspace_overview(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     p.spawn(row()).with_children(|p| {
-        let label = if t.tactic_probe_run() {
+        let label = if t.reflection_check() {
+            run_profile_label(REFLECTION_CHECK_PROFILE)
+        } else if t.tactic_probe_run() {
             run_profile_label(super::TACTIC_PROBE_PROFILE)
         } else {
             t.trainer_for(&t.selected).map(|trainer| trainer_name(t, trainer)).unwrap_or("Прогон обучения")
@@ -2511,6 +2524,13 @@ fn show_unseen_tab(t: &Training) -> bool {
 }
 
 fn workspace_tabs(p: &mut ChildSpawnerCommands, t: &Training) {
+    if t.reflection_check() {
+        p.spawn(row()).with_children(|p| {
+            button(p, t, "Результаты", Action::Tab(Tab::Curves), t.tab != Tab::Reports, true);
+            button(p, t, "Файлы", Action::Tab(Tab::Reports), t.tab == Tab::Reports, true);
+        });
+        return;
+    }
     if t.tactic_probe_run() {
         let files = t.tab == Tab::Reports;
         p.spawn(row()).with_children(|p| {
@@ -2549,6 +2569,10 @@ fn workspace_tabs(p: &mut ChildSpawnerCommands, t: &Training) {
 }
 
 fn workspace_tab_content(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
+    if t.reflection_check() && t.tab != Tab::Reports {
+        reflection_results(p, t);
+        return;
+    }
     if t.tactic_probe_run() && t.tab != Tab::Reports {
         attempts(p, t);
         return;
@@ -2563,6 +2587,114 @@ fn workspace_tab_content(p: &mut ChildSpawnerCommands, t: &Training, short: bool
         Tab::Attempts => attempts(p, t),
         Tab::Reports => reports(p, t, short),
         Tab::Campaign => campaign_details(p, t, true),
+    }
+}
+
+const REFLECTION_AXES: [(&str, &str); 2] = [("original", "Исходная"), ("reflected", "Зеркальная")];
+const REFLECTION_MOVES: [(&str, &str); 2] = [("left", "Обход влево"), ("right", "Обход вправо")];
+
+struct ReflectionTotals {
+    pairs: u32,
+    finishes: [[u32; 3]; 2],
+    model: Option<[u32; 2]>,
+}
+
+fn reflection_totals(run: &Run) -> Option<ReflectionTotals> {
+    let stage = run.stages.iter().find(|stage| stage.id == "mirror_check" && stage.total > 0)?;
+    let count = |key| {
+        let &(step, value) = stage.series.get(key)?.last()?;
+        (step == stage.total && value.fract() == 0. && (0. ..=f64::from(u32::MAX)).contains(&value))
+            .then_some(value as u32)
+    };
+    let pairs = count("pairs")?;
+    let finishes = [
+        [count("original_rules")?, count("original_left")?, count("original_right")?],
+        [count("reflected_rules")?, count("reflected_left")?, count("reflected_right")?],
+    ];
+    let model = count("original_model").zip(count("reflected_model"))
+        .filter(|&(original, reflected)| original <= pairs && reflected <= pairs)
+        .map(|(original, reflected)| [original, reflected]);
+    (pairs > 0 && finishes.iter().flatten().all(|&value| value <= pairs))
+        .then_some(ReflectionTotals { pairs, finishes, model })
+}
+
+#[derive(Default)]
+struct ReflectionCase<'a> {
+    title: &'a str,
+    cells: [[Option<(usize, bool)>; 2]; 2],
+    copies: [[usize; 2]; 2],
+}
+
+fn reflection_cases(t: &Training) -> BTreeMap<usize, ReflectionCase<'_>> {
+    let mut cases = BTreeMap::<_, ReflectionCase<'_>>::new();
+    for index in t.battle_samples(false) {
+        let artifact = &t.selected.artifacts[index];
+        if artifact.2 != "mirror_check" || artifact.4 != "walking-attempt" {
+            continue;
+        }
+        let Some(attempt) = t.selected.attempts.get(&artifact.0) else { continue };
+        let (Some(course), Some(title), Some(side), Some(action)) =
+            (attempt.course, attempt.arena.as_deref(), attempt.side.as_deref(), attempt.candidate.as_deref())
+        else { continue };
+        let (Some(row), Some(column)) = (
+            REFLECTION_AXES.iter().position(|&(id, _)| id == side),
+            REFLECTION_MOVES.iter().position(|&(id, _)| id == action),
+        ) else { continue };
+        let case = cases.entry(course).or_insert_with(|| ReflectionCase { title, ..default() });
+        case.copies[row][column] += 1;
+        case.cells[row][column] = match (case.copies[row][column], attempt.outcome) {
+            (1, Some(outcome @ (0 | 1))) if case.title == title => Some((index, outcome == 1)),
+            _ => None,
+        };
+    }
+    cases
+}
+
+fn reflection_results(p: &mut ChildSpawnerCommands, t: &Training) {
+    if let Some(ReflectionTotals { pairs, finishes, model }) = reflection_totals(&t.selected) {
+        heading(p, t, "Дошли до цели");
+        text(p, t, format!("{pairs} условий в исходной и зеркальной версиях"), 13., theme::MUTED);
+        for (index, ((_, title), [rules, left, right])) in REFLECTION_AXES.into_iter().zip(finishes).enumerate() {
+            let mut line = format!("{title} · правила {rules} · влево {left} · вправо {right}");
+            if let Some(model) = model {
+                line.push_str(&format!(" · модель {}", model[index]));
+            }
+            text(p, t, line, 14., theme::TEXT);
+        }
+    }
+    let cases = reflection_cases(t);
+    if cases.is_empty() {
+        attempts(p, t);
+        return;
+    }
+    heading(p, t, "Попытки в 3D");
+    text(p, t, "Выберите проход. В 3D кнопка «Опоры» показывает контакты и цели шагов.", 13., theme::MUTED);
+    let rows = 2;
+    let page = t.page.min(cases.len().saturating_sub(1) / rows);
+    for case in cases.values().skip(page * rows).take(rows) {
+        p.spawn((box_node(4., 7.), BackgroundColor(BACKGROUND))).with_children(|p| {
+            text(p, t, case.title, 15., theme::TEXT);
+            for ((_, orientation), results) in REFLECTION_AXES.into_iter().zip(case.cells) {
+                p.spawn(row()).with_children(|p| {
+                    p.spawn(Node { width: px(100), ..default() }).with_children(|p| {
+                        text(p, t, orientation, 14., theme::TEXT);
+                    });
+                    for ((_, movement), result) in REFLECTION_MOVES.into_iter().zip(results) {
+                        p.spawn(Node { width: px(196), ..column(0.) }).with_children(|p| {
+                            if let Some((index, arrived)) = result {
+                                let outcome = if arrived { "финиш" } else { "без финиша" };
+                                button(p, t, format!("{movement} · {outcome}"), Action::BattleSample(index), false, t.replay_load.is_none());
+                            } else {
+                                text(p, t, format!("{movement} · без записи"), 13., theme::MUTED);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+    }
+    if cases.len() > rows {
+        paging_at(p, t, cases.len(), rows, page);
     }
 }
 
@@ -4214,8 +4346,44 @@ fn plot_target(p: &mut ChildSpawnerCommands, plot: Plot) {
 
 #[cfg(test)]
 mod tests {
-    use super::{candidate_recordings, card_metric, chart_metric_name, metric_names, plot_recordings, stage_progress, training_stage_name,
+    use super::{candidate_recordings, card_metric, chart_metric_name, metric_names, plot_recordings, reflection_cases, reflection_totals, stage_progress, training_stage_name,
         unseen_case_name, unseen_pair_caption, unseen_pairs, Action, ChartUnit, Plot, PlotTarget, Run, TextFont, Training};
+
+    #[test]
+    fn reflected_passes_keep_outcomes_and_replays_on_their_own_side() {
+        let mut t = Training::new(TextFont::default());
+        for line in [
+            r#"{"type":"stage","stage":"mirror_check","label":"Проверка","total":2}"#,
+            r#"{"type":"metric","stage":"mirror_check","step":2,"values":{"pairs":42,"original_rules":5,"original_left":19,"original_right":2,"reflected_rules":18,"reflected_left":21,"reflected_right":16,"original_model":5,"reflected_model":18}}"#,
+        ] {
+            t.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let totals = reflection_totals(&t.selected).unwrap();
+        assert_eq!(totals.pairs, 42);
+        assert_eq!(totals.finishes, [[5, 19, 2], [18, 21, 16]]);
+        assert_eq!(totals.model, Some([5, 18]));
+        let add_attempt = |t: &mut Training, stem: &str, side: &str, action: &str, outcome: i8| {
+            t.selected.add(serde_json::from_value(serde_json::json!({
+                "type": "attempt", "stage": "mirror_check", "generation": 0, "kind": "walking-attempt",
+                "tape": format!("attempts/{stem}.rtsr"), "label": "Косогор", "course": 1,
+                "arena": "Косогор", "side": side, "candidate": action, "outcome": outcome,
+                "sha256": "a".repeat(64)
+            })).unwrap());
+        };
+        add_attempt(&mut t, "right-b", "reflected", "right", 1);
+        add_attempt(&mut t, "right-a", "original", "right", 0);
+        add_attempt(&mut t, "left-a", "original", "left", 1);
+        assert_eq!(reflection_cases(&t)[&1].cells, [
+            [Some((2, true)), Some((1, false))],
+            [None, Some((0, true))],
+        ]);
+        add_attempt(&mut t, "duplicate", "reflected", "right", 0);
+        assert_eq!(reflection_cases(&t)[&1].cells[1][1], None);
+        t.selected.add(serde_json::from_str(
+            r#"{"type":"metric","stage":"mirror_check","step":2,"values":{"reflected_right":43}}"#,
+        ).unwrap());
+        assert!(reflection_totals(&t.selected).is_none());
+    }
 
     #[test]
     fn collection_counts_and_verification_percentages_keep_their_units() {
