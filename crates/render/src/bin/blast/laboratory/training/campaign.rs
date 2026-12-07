@@ -27,6 +27,7 @@ pub(super) struct Details {
     pub latest_attempt: Option<NodeAttempt>,
     pub last_event: Option<&'static str>,
     pub scoring: BTreeMap<NodeAttempt, Scoring>,
+    pub forecast_check: Option<ForecastCheck>,
     pub report: Option<Report>,
     pub replays: Vec<ReplayArtifact>,
     pub replay_page: usize,
@@ -59,6 +60,82 @@ pub(super) struct BattlePoints {
     pub candidate_bps: u16,
     pub rules_bps: u16,
     pub pairs: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ForecastArena {
+    Tanks10,
+    Ridge,
+    Crossing,
+    Open,
+    Shield,
+    Spider,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub(super) struct ForecastMode {
+    wins: u32,
+    draws: u32,
+    losses: u32,
+    pub ticks: u64,
+}
+
+impl ForecastMode {
+    pub fn half_points(&self) -> u64 {
+        u64::from(self.wins) * 2 + u64::from(self.draws)
+    }
+
+    fn cases(&self) -> u64 {
+        u64::from(self.wins) + u64::from(self.draws) + u64::from(self.losses)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub(super) struct ForecastArenaCheck {
+    pub cases: u32,
+    pub model: ForecastMode,
+    pub confidence: ForecastMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ForecastCheck {
+    pub attempt: NodeAttempt,
+    pub score: String,
+    pub matches: u32,
+    pub by_family: BTreeMap<ForecastArena, ForecastArenaCheck>,
+}
+
+fn forecast_check(
+    receipt: &serde_json::Value,
+    attempt: NodeAttempt,
+    metric: f64,
+) -> Option<ForecastCheck> {
+    #[derive(Deserialize)]
+    struct Receipt {
+        metric: f64,
+        matches: u32,
+        by_family: BTreeMap<ForecastArena, ForecastArenaCheck>,
+    }
+
+    if receipt.get("score_by")?.as_str()? != "worst-family-after-forecast-cost" {
+        return None;
+    }
+    let result: Receipt = serde_json::from_value(receipt.clone()).ok()?;
+    if (result.metric - metric).abs() > 1e-9 || result.matches == 0
+        || result.by_family.values().map(|row| u64::from(row.cases)).sum::<u64>() != u64::from(result.matches)
+        || result.by_family.values().any(|row| row.cases == 0
+            || row.model.cases() != u64::from(row.cases)
+            || row.confidence.cases() != u64::from(row.cases))
+    {
+        return None;
+    }
+    Some(ForecastCheck {
+        attempt,
+        score: format!("{metric:+.3}"),
+        matches: result.matches,
+        by_family: result.by_family,
+    })
 }
 
 #[derive(Deserialize)]
@@ -484,6 +561,7 @@ struct Evaluated {
     order: u64,
     publication_id: Option<String>,
     manifest_sha256: Option<[u8; 32]>,
+    forecast_check: Option<ForecastCheck>,
 }
 
 #[derive(Default)]
@@ -605,11 +683,7 @@ impl History {
                                 node.scoring = Some(Scoring::Failed);
                             }
                             self.last_event = Some("Ошибка оценки кандидата");
-                        } else if data.metric.is_some_and(f64::is_finite) {
-                            let points = data.battle_points();
-                            if node.scoring.is_some() || points.is_some() {
-                                node.scoring = Some(Scoring::Evaluated(points));
-                            }
+                        } else if let Some(metric) = data.metric.filter(|value| value.is_finite()) {
                             self.last_event = Some("Есть оценённый кандидат");
                             let receipt = data.stdout_tail.as_deref().and_then(|stdout| {
                                 serde_json::from_str::<serde_json::Value>(stdout.lines().last()?)
@@ -617,7 +691,7 @@ impl History {
                             });
                             let mut publication_id = None;
                             let mut manifest_sha256 = None;
-                            if let Some(receipt) = receipt.filter(|receipt| {
+                            if let Some(receipt) = receipt.as_ref().filter(|receipt| {
                                 receipt.get("artifact_manifest_id").is_some()
                                     || receipt.get("artifact_manifest_sha256").is_some()
                             }) {
@@ -638,11 +712,19 @@ impl History {
                                 }
                                 publication_id = Some(id.to_owned());
                             }
+                            let forecast_check = receipt.as_ref().and_then(|receipt| {
+                                forecast_check(receipt, NodeAttempt { node: id, attempt: node.attempt }, metric)
+                            });
+                            let points = data.battle_points();
+                            if node.scoring.is_some() || points.is_some() || forecast_check.is_some() {
+                                node.scoring = Some(Scoring::Evaluated(points));
+                            }
                             node.evaluated = Some(Evaluated {
                                 attempt: node.attempt,
                                 order: self.order,
                                 publication_id,
                                 manifest_sha256,
+                                forecast_check,
                             });
                         }
                     }
@@ -706,6 +788,7 @@ impl History {
                 (!node.tombstoned).then_some(NodeAttempt { node: id, attempt: node.attempt })
             }),
             last_event: self.last_event,
+            forecast_check: evaluated.iter().find_map(|(_, entry)| entry.forecast_check.clone()),
             scoring: self.nodes.iter().filter_map(|(&node_id, node)| {
                 if node.aborted || node.tombstoned {
                     return None;
@@ -751,6 +834,43 @@ pub(super) fn url(base: &str, id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forecast_check_uses_matching_completed_attempts_and_validated_counts() {
+        let terminal = |attempt, matches| {
+            let receipt = serde_json::json!({
+                "metric": -0.5,
+                "matches": matches,
+                "score_by": "worst-family-after-forecast-cost",
+                "by_family": {
+                    "tanks10": {
+                        "cases": 2,
+                        "model": {"wins": 0, "draws": 1, "losses": 1, "ticks": 718},
+                        "confidence": {"wins": 1, "draws": 1, "losses": 0, "ticks": 1196}
+                    }
+                }
+            });
+            serde_json::json!({
+                "type": "node_evaluated", "data": {"node_id": 8, "attempt": attempt, "metric": -0.5,
+                                                  "stdout_tail": receipt.to_string()}
+            })
+        };
+        let mut history = History::default();
+        history.fold(serde_json::from_value(terminal(0, 2)).unwrap());
+        let report = history.nodes[&8].evaluated.as_ref().unwrap().forecast_check.as_ref().unwrap();
+        assert_eq!(report.attempt, NodeAttempt { node: 8, attempt: 0 });
+        assert_eq!(report.score, "-0.500");
+        let row = &report.by_family[&ForecastArena::Tanks10];
+        assert_eq!((row.model.half_points(), row.confidence.half_points()), (1, 3));
+        assert_eq!((row.model.ticks, row.confidence.ticks), (718, 1196));
+        history.fold(serde_json::from_value(serde_json::json!({
+            "type": "node_reset", "data": {"node_id": 8, "attempt": 0}
+        })).unwrap());
+        history.fold(serde_json::from_value(terminal(0, 2)).unwrap());
+        assert!(history.nodes[&8].evaluated.is_none());
+        history.fold(serde_json::from_value(terminal(1, 3)).unwrap());
+        assert!(history.nodes[&8].evaluated.as_ref().unwrap().forecast_check.is_none());
+    }
 
     #[test]
     fn score_progress_requires_a_running_attempt_and_uses_the_looplab_result() {
@@ -1003,6 +1123,7 @@ mod tests {
         fs::write(manifests.join(format!("{publication_id}.json")), &manifest).unwrap();
         let mut receipt = Evaluated {
             attempt: 0, order: 0, publication_id: Some(publication_id.into()), manifest_sha256: None,
+            forecast_check: None,
         };
         assert!(node_replays(&run, 0, &receipt).all(|recording| recording.comparison.is_none()));
         receipt.manifest_sha256 = Some(sha256(manifest.as_bytes()));

@@ -3682,6 +3682,11 @@ impl Training {
         self.watched_campaign_details()?.scoring.get(&attempt).copied()
     }
 
+    fn external_forecast_check(&self) -> Option<&campaign::ForecastCheck> {
+        let check = self.watched_campaign_details()?.forecast_check.as_ref()?;
+        (Some(check.attempt) == self.watch_node).then_some(check)
+    }
+
     fn visible_replay_page(&self) -> Option<&campaign::Details> {
         self.campaign_details.as_ref()
             .filter(|details| !details.loading && details.replay_page == self.campaign_replay_page)
@@ -4888,10 +4893,11 @@ pub fn sync_run_progress(
     let fraction = match scoring {
         Some(campaign::Scoring::Checking(Some(pairs))) => Some(100. * pairs.done as f32 / pairs.total as f32),
         Some(campaign::Scoring::Evaluated(Some(_))) => Some(100.),
+        Some(campaign::Scoring::Evaluated(None)) if training.external_forecast_check().is_some() => Some(100.),
         Some(_) => None,
         None => training_fraction,
     };
-    let progress = scoring.map(view::scoring_progress).or_else(|| stage.map(|stage| {
+    let progress = scoring.map(|scoring| view::scoring_progress(&training, scoring)).or_else(|| stage.map(|stage| {
         let mut status = view::active_stage_title(&training, &stage.id);
         if let Some(evaluation) = view::evaluation_progress(&training.selected) {
             status.push_str(&format!(" · {evaluation}"));

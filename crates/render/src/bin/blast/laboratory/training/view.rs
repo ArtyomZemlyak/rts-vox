@@ -1,4 +1,4 @@
-use super::campaign::Scoring;
+use super::campaign::{ForecastArena, ForecastCheck, Scoring};
 use super::comparison::{self, Metric as CompareMetric, Observation};
 use super::data::{Activity, CourseSeries, Entry, Generation, Group, Match, Run, Stage, StagePreview};
 use super::spatial::{self, Control as Motion};
@@ -624,6 +624,9 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
     if matches!(t.external_scoring(), Some(Scoring::Checking(Some(_)))) {
         return "Проверочные записи появятся в «Кампании».".into();
     }
+    if t.external_forecast_check().is_some() {
+        return "Итог внешней проверки — в «Кампании».".into();
+    }
     if t.selected.status.is_some() || t.watched_attempt_stopped() {
         let preview = stage_preview(t, &t.selected.active_stage);
         if t.selected.status.as_ref().is_some_and(|(status, _)| status == "complete")
@@ -1129,7 +1132,9 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
                 f64::from(points.candidate_bps) / 100.,
                 f64::from(points.rules_bps) / 100.,
             )),
-            Scoring::Evaluated(None) | Scoring::Failed => None,
+            Scoring::Evaluated(None) => t.external_forecast_check()
+                .map(|check| format!("Оценка LoopLab {}", check.score)),
+            Scoring::Failed => None,
         };
     }
     let run = &t.selected;
@@ -1236,13 +1241,15 @@ pub(crate) fn clean_watch_label(label: &str) -> String {
         .join(" · ")
 }
 
-pub(super) fn scoring_progress(scoring: Scoring) -> String {
+pub(super) fn scoring_progress(t: &Training, scoring: Scoring) -> String {
     match scoring {
         Scoring::Checking(Some(pairs)) => format!("Новые арены · проверено пар {} из {}", pairs.done, pairs.total),
         Scoring::Checking(None) => "LoopLab оценивает кандидата".into(),
         Scoring::Publishing => "LoopLab готовит итог проверки".into(),
         Scoring::Evaluated(Some(points)) => format!("Новые арены · проверено пар {}", points.pairs),
-        Scoring::Evaluated(None) => "Итог проверки доступен в LoopLab".into(),
+        Scoring::Evaluated(None) => t.external_forecast_check()
+            .map(|check| format!("Новые арены · проверено боёв {}", check.matches))
+            .unwrap_or_else(|| "Итог проверки доступен в LoopLab".into()),
         Scoring::Failed => "Подробности проверки в LoopLab".into(),
     }
 }
@@ -1301,12 +1308,19 @@ fn timeline(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     if let Some(stage) = stage {
         let (label, color) = status(t);
         let evaluation = evaluation_progress(&t.selected);
-        let progress = if stage.total > 0 && evaluation.is_none() {
+        let external_check = t.external_forecast_check().filter(|_| t.tab == Tab::Campaign);
+        let progress = if let Some(check) = external_check {
+            format!("  ·  {} боёв", check.matches)
+        } else if stage.total > 0 && evaluation.is_none() {
             format!("  ·  {} / {}", stage.progress, stage.total)
         } else {
             String::new()
         };
-        let description = if short && !t.reflection_check() {
+        let description = if external_check.is_some() {
+            "Внешняя проверка"
+        } else if stage.id == "seeded_verify" && t.watching_selected_campaign() && t.forecast_breadth_training() {
+            "Предварительная проверка"
+        } else if short && !t.reflection_check() {
             stage_name(&stage.id)
         } else {
             &stage.label
@@ -1745,10 +1759,13 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training, in_run: bool) {
         if !verdict.is_empty() {
             text(p, t, verdict.as_str(), 14., theme::TEXT);
         }
-    } else if details.finished {
+    } else if details.finished && details.forecast_check.is_none() {
         text(p, t, "Кампания завершилась без опубликованного отчёта.", 14., theme::MUTED);
-    } else {
+    } else if details.forecast_check.is_none() {
         text(p, t, "Здесь появится отчёт кампании.", 14., theme::MUTED);
+    }
+    if let Some(check) = &details.forecast_check {
+        campaign_forecast_check(p, t, check);
     }
     if !details.replays.is_empty() {
         heading(p, t, "Бои проверки");
@@ -1827,6 +1844,40 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training, in_run: bool) {
             }
         });
     }
+}
+
+fn campaign_forecast_check(p: &mut ChildSpawnerCommands, t: &Training, check: &ForecastCheck) {
+    heading(p, t, format!("Отбор модели · узел №{} · попытка {}",
+                         check.attempt.node, check.attempt.attempt.saturating_add(1)));
+    text(p, t, "Модель / правило по уверенности", 13., theme::MUTED);
+    p.spawn((box_node(3., 6.), BackgroundColor(BACKGROUND))).with_children(|p| {
+        let mut table_row = |cells: [&str; 4], color| {
+            p.spawn(Node { flex_wrap: FlexWrap::NoWrap, ..row() }).with_children(|p| {
+                for (width, title) in [126., 45., 104., 162.].into_iter().zip(cells) {
+                    p.spawn(Node { width: px(width), ..default() })
+                        .with_children(|p| text(p, t, title, 13., color));
+                }
+            });
+        };
+        table_row(["Тип арены", "Бои", "Очки", "Тики прогноза"], theme::MUTED);
+        for (&arena, result) in &check.by_family {
+            let arena = match arena {
+                ForecastArena::Tanks10 => "Танки 10×10",
+                ForecastArena::Ridge => "Гряда",
+                ForecastArena::Crossing => "Перекрёсток",
+                ForecastArena::Open => "Открытое поле",
+                ForecastArena::Shield => "Щиты",
+                ForecastArena::Spider => "Пауки",
+            };
+            let cases = result.cases.to_string();
+            let points = format!("{} / {}", format_half_points(result.model.half_points()),
+                                 format_half_points(result.confidence.half_points()));
+            let ticks = format!("{} / {}", result.model.ticks, result.confidence.ticks);
+            table_row([arena, &cases, &points, &ticks], theme::TEXT);
+        }
+    });
+    text(p, t, format!("Оценка LoopLab {} · очки и тики в слабейшем семействе", check.score),
+         13., theme::MUTED);
 }
 
 pub(super) fn motion_view(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
@@ -2920,6 +2971,14 @@ struct ForecastTotal {
     ticks: Option<u64>,
 }
 
+fn format_half_points(half_points: u64) -> String {
+    if half_points % 2 == 0 {
+        (half_points / 2).to_string()
+    } else {
+        format!("{},5", half_points / 2)
+    }
+}
+
 fn forecast_totals(cases: &UnseenCases<'_, 4>) -> (usize, [ForecastTotal; 4]) {
     let mut totals = [ForecastTotal { half_points: 0, ticks: Some(0) }; 4];
     let mut complete = 0;
@@ -2951,11 +3010,7 @@ fn unseen_forecasts(p: &mut ChildSpawnerCommands, t: &Training, generation: &Gen
             13., theme::MUTED);
         p.spawn((box_node(2., 6.), BackgroundColor(BACKGROUND))).with_children(|p| {
             for (index, ((_, label), total)) in FORECAST_MODES.into_iter().zip(totals).enumerate() {
-                let points = if total.half_points % 2 == 0 {
-                    (total.half_points / 2).to_string()
-                } else {
-                    format!("{},5", total.half_points / 2)
-                };
+                let points = format_half_points(total.half_points as u64);
                 let ticks = total.ticks.map_or_else(|| "—".into(), |ticks| ticks.to_string());
                 let color = if index == 3 { theme::CYAN } else { theme::TEXT };
                 p.spawn(row()).with_children(|p| {
