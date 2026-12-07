@@ -51,6 +51,30 @@ impl BlastRange {
         })
     }
 
+    #[inline]
+    fn laser_cell_slice(
+        &self,
+        p: [i32; 3],
+        bounds: &[HaloBody],
+        slice_units: &[usize],
+    ) -> Option<thermal::Cell> {
+        slice_units.iter().find_map(|&b_idx| {
+            let (id, (lo, hi), frames) = &bounds[b_idx];
+            if (0..3).any(|a| p[a] < lo[a] || p[a] > hi[a]) {
+                return None;
+            }
+            let u = &self.units[*id];
+            frames
+                .as_ref()
+                .map_or_else(|| u.hit(p), |f| f.hit(u, p))
+                .map(|(part, at)| thermal::Cell {
+                    unit: *id as u16,
+                    part: part as u8,
+                    at: at.map(|v| v as u8),
+                })
+        })
+    }
+
     // A short radial visibility ray stops on the first surface or shield.
     // Several world samples can address the same rotated armour voxel.
     fn laser_visible(
@@ -115,7 +139,18 @@ impl BlastRange {
     ) {
         self.laser_halo_in([from, to], contact, tuning, owner, None, (true, &|_, _| {}));
     }
-    pub(super) fn laser_halo_with_boxes(
+    #[cfg(test)]
+    pub(crate) fn laser_halo_serial_oracle(
+        &mut self,
+        from: [Fx; 3],
+        to: [Fx; 3],
+        contact: Option<[i32; 3]>,
+        tuning: &Stream,
+        owner: Option<usize>,
+    ) {
+        self.laser_halo_in([from, to], contact, tuning, owner, None, (false, &|_, _| {}));
+    }
+    pub(crate) fn laser_halo_with_boxes(
         &mut self,
         from: [Fx; 3],
         to: [Fx; 3],
@@ -178,27 +213,44 @@ impl BlastRange {
                 if Some(id) == owner {
                     return None;
                 }
-                let box_at = boxes.map_or_else(|| u.bounds(), |boxes| boxes[id]);
+                let mut box_at = boxes.map_or_else(|| u.bounds(), |boxes| boxes[id]);
                 if !(0..3).all(|i| box_at.0[i] <= region_hi[i] && box_at.1[i] >= region_lo[i]) {
                     return None;
                 }
                 // Geometry is immutable until all radial rays have deposited
-                // their heat. Reuse transforms/segment boxes for this halo;
-                // the serial test oracle retains the original direct hit.
+                // their heat. Reuse transforms and UnitVol::cols-tightened
+                // occupied boxes for this halo; the serial test oracle retains
+                // the original direct hit.
                 let frames = (!cfg!(test) || parallel).then(|| {
-                    HitFrames::new(u, u.pose, &u.seg_frames, u.turret_delta, u.turret_pitch)
+                    HitFrames::new_occupied(
+                        u,
+                        u.pose,
+                        &u.seg_frames,
+                        u.turret_delta,
+                        u.turret_pitch,
+                    )
                 });
+                if let Some(f) = &frames {
+                    if u.pose.scale > Fx::ZERO {
+                        let occ = f.occupied_bounds(u);
+                        if occ.0[0] > occ.1[0] {
+                            return None;
+                        }
+                        box_at = (
+                            std::array::from_fn(|i| box_at.0[i].max(occ.0[i])),
+                            std::array::from_fn(|i| box_at.1[i].min(occ.1[i])),
+                        );
+                        if (0..3).any(|i| box_at.0[i] > box_at.1[i])
+                            || !(0..3)
+                                .all(|i| box_at.0[i] <= region_hi[i] && box_at.1[i] >= region_lo[i])
+                        {
+                            return None;
+                        }
+                    }
+                }
                 Some((id, box_at, frames))
             })
             .collect();
-        // Above both the terrain column and every nearby unit box there is
-        // no heatable matter. Clip vertical loops before evaluating the
-        // exact distance to the beam for each empty-air candidate.
-        let unit_top = bounds
-            .iter()
-            .map(|(_, (_, hi), _)| hi[1] + 1)
-            .max()
-            .unwrap_or(0);
         let core_cell = contact.and_then(|p| self.laser_cell(p, &bounds));
         let r2 = i64::from(radius * 16).pow(2);
         // Reject the many cells in the enclosing square that cannot lie in
@@ -218,6 +270,7 @@ impl BlastRange {
                 "physics_laser_halo_read_end",
             );
             let mut deposits = HaloDeposits::default();
+            let mut slice_units = Vec::with_capacity(bounds.len());
             for along in start..=end {
                 let axial =
                     (i64::from(along) * 16 + 8).clamp(a[axis].min(b[axis]), a[axis].max(b[axis]));
@@ -228,6 +281,25 @@ impl BlastRange {
                 let mut x_hi = (centre[u] + 2 * radius).min(self.size[u] as i32 - 1);
                 let y_lo = (centre[v] - 2 * radius).max(0);
                 let y_hi = (centre[v] + 2 * radius).min(self.size[v] as i32 - 1);
+                if x_lo > x_hi || y_lo > y_hi {
+                    continue;
+                }
+                // Above both the terrain column and every unit overlapping this
+                // specific axial slice there is no heatable matter.
+                slice_units.clear();
+                let mut slice_unit_top = 0i32;
+                for (b_idx, &(_, (b_lo, b_hi), _)) in bounds.iter().enumerate() {
+                    if b_lo[axis] <= along
+                        && along <= b_hi[axis]
+                        && b_lo[u] <= x_hi
+                        && x_lo <= b_hi[u]
+                        && b_lo[v] <= y_hi
+                        && y_lo <= b_hi[v]
+                    {
+                        slice_units.push(b_idx);
+                        slice_unit_top = slice_unit_top.max(b_hi[1] + 1);
+                    }
+                }
                 // For an X-dominant beam, the outer transverse coordinate is
                 // height. A single maximum over this slice rejects only air.
                 if axis == 0 {
@@ -235,16 +307,28 @@ impl BlastRange {
                         .map(|z| self.world.column_ceiling(along as u32, z as u32) as i32)
                         .max()
                         .unwrap_or(0)
-                        .max(unit_top);
+                        .max(slice_unit_top);
                     x_hi = x_hi.min(top - 1);
+                    if x_lo > x_hi {
+                        continue;
+                    }
+                } else if axis == 1 && slice_units.is_empty() {
+                    let top = self.world.column_box_ceiling(
+                        [y_lo as u32, x_lo as u32],
+                        [(y_hi + 1) as u32, (x_hi + 1) as u32],
+                    );
+                    if along as u32 >= top {
+                        continue;
+                    }
                 }
+                let no_slice_units = slice_units.is_empty();
                 // At most sqrt(3) times the radius on an axial slice, including
                 // endpoint caps. Every world cell is visited exactly once.
                 for x in x_lo..=x_hi {
                     let mut column_y_hi = y_hi;
                     if axis == 2 {
                         let top = (self.world.column_ceiling(x as u32, along as u32) as i32)
-                            .max(unit_top);
+                            .max(slice_unit_top);
                         column_y_hi = column_y_hi.min(top - 1);
                     }
                     for y in y_lo..=column_y_hi {
@@ -255,6 +339,13 @@ impl BlastRange {
                         if contact == Some(p) {
                             continue;
                         }
+                        if no_slice_units
+                            && (p[1] as u32
+                                >= self.world.column_ceiling(p[0] as u32, p[2] as u32)
+                                || !self.world.solid(p[0] as u32, p[1] as u32, p[2] as u32))
+                        {
+                            continue;
+                        }
                         let q: [i64; 3] = std::array::from_fn(|i| i64::from(p[i]) * 16 + 8 - a[i]);
                         if outside_halo(q, d, length2, radius) {
                             continue;
@@ -262,7 +353,11 @@ impl BlastRange {
                         // A dose can only reach actual unit or terrain matter.
                         // Test that before the three exact projection divisions;
                         // the vast majority of halo candidates are empty air.
-                        let cell = self.laser_cell(p, &bounds);
+                        let cell = if no_slice_units {
+                            None
+                        } else {
+                            self.laser_cell_slice(p, &bounds, &slice_units)
+                        };
                         if cell.is_some() && cell == core_cell {
                             continue;
                         }

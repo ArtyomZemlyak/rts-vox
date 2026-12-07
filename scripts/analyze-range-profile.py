@@ -518,7 +518,10 @@ def summarize_tick(rows, sampling='all_scopes'):
                 delegated=bool(coordinator and begin.get('os_thread') and
                                coordinator != begin['os_thread']),
                 profile_begin_ns=optional_int(begin, "profile_offset_ns"),
-                profile_end_ns=optional_int(end, "profile_offset_ns"), phases=phases, details=details,
+                profile_end_ns=optional_int(end, "profile_offset_ns"),
+                applied_frame_row=optional_int(begin, "applied_frame_row"),
+                apply_ns=optional_int(begin, "apply_ns"),
+                phases=phases, details=details,
                 unit_intervals=sorted(units, key=lambda r: -r["wall_ms"])[:8],
                 longest_tasks=sorted(jobs, key=lambda r: -r["wall_ms"])[:8],
                 task_count=len(jobs), unidentified_task_events=unidentified_tasks,
@@ -769,9 +772,23 @@ def analyze_stall_trace(directory, scenario, log, manifest, frames, starts, role
         if begin is None or end is None or begin < last_begin:
             raise ValueError("Stall capture clock missing or regressed")
         last_begin = begin
-        idx = bisect.bisect_right(starts, begin) - 1
-        if idx < 0 or end > int(frames[idx]["frame_end_ns"]):
-            raise ValueError("Stall capture outside frame slice")
+        applied_row = tick.get("applied_frame_row")
+        apply_ns = tick.get("apply_ns")
+        if (applied_row is None) != (apply_ns is None):
+            raise ValueError("Stall capture applied_frame_row and apply_ns must be recorded together")
+        if applied_row is not None:
+            idx = applied_row
+            if idx < 0 or idx >= len(frames):
+                raise ValueError("Stall capture applied_frame_row outside frames")
+            min_apply_ns = max(int(frames[idx]["frame_start_ns"]), end)
+            if not (min_apply_ns <= apply_ns <= int(frames[idx]["frame_end_ns"])):
+                raise ValueError("Stall capture apply_ns outside applied frame slice or before tick completion")
+            if begin > int(frames[idx]["frame_end_ns"]) or end > int(frames[idx]["frame_end_ns"]):
+                raise ValueError("Stall capture completed after applied frame slice")
+        else:
+            idx = bisect.bisect_right(starts, begin) - 1
+            if idx < 0 or end > int(frames[idx]["frame_end_ns"]):
+                raise ValueError("Stall capture outside frame slice")
         frame = frames[idx]
         steps = int(frame["simulation_ticks"])
         distance = (tick["tick"] - int(frame["tick"]) + steps - 1) % (1 << 32)
@@ -1420,12 +1437,28 @@ def analyze(directory, scenario="world-battle", top=12):
             for detail in tick['details']:
                 detail_totals.setdefault((detail['group'], detail['name']), []).append(detail['wall_ms'])
             if aligned:
+                applied_row = tick.get("applied_frame_row")
+                apply_ns = tick.get("apply_ns")
                 if tick["profile_begin_ns"] is None or tick["profile_end_ns"] is None:
                     missing_clock += 1
                     idx = -1
+                    valid_slice = False
+                elif (applied_row is None) != (apply_ns is None):
+                    idx = -1
+                    valid_slice = False
+                elif applied_row is not None:
+                    idx = applied_row
+                    valid_slice = (
+                        0 <= idx < len(frames)
+                        and tick["profile_end_ns"] <= int(frames[idx]["frame_end_ns"])
+                        and max(int(frames[idx]["frame_start_ns"]), tick["profile_end_ns"])
+                        <= apply_ns
+                        <= int(frames[idx]["frame_end_ns"])
+                    )
                 else:
                     idx = bisect.bisect_right(starts, tick["profile_begin_ns"]) - 1
-                if idx >= 0 and tick["profile_end_ns"] <= int(frames[idx]["frame_end_ns"]):
+                    valid_slice = idx >= 0 and tick["profile_end_ns"] <= int(frames[idx]["frame_end_ns"])
+                if valid_slice:
                     tick["frame_row"] = idx
                     # A matching total is insufficient: resets and multiple
                     # steps in one frame must preserve each frame's identity.

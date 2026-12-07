@@ -6362,6 +6362,13 @@ pub struct Bursts {
     groups: BTreeMap<ClaimGroup, u64>,
     /// Slots the open claims hold: components summed over the groups.
     reserved: usize,
+    /// Derived per-`32³`-chunk monotonic epoch bumped whenever `claims` in that chunk change.
+    /// Never saved or hashed.
+    claim_chunk_epochs: FxLookup<[u32; 3], u64>,
+    /// Derived monotonic epoch bumped on bulk `claims` regroup/clear/load. Never saved or hashed.
+    claim_global_epoch: u64,
+    /// Persistent fair round-robin cursor across `fragments` IDs for natural terrain rebake (ADR-918).
+    pub(crate) rebake_cursor_id: Option<u64>,
     /// Reused only within a tick; neither cache affects save or ordering.
     settled_scratch: Settled,
     query_scratch: SettledQueries,
@@ -6690,6 +6697,7 @@ impl Bursts {
     /// Reserve one conditional terrain edit for an external spatial envelope.
     /// The caller pays fracture work; confirmation remains the only source of
     /// terrain fragments and uses the same bounded claim pool as ordinary combat.
+    #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn claim_voxel(
         &mut self,
@@ -6785,9 +6793,53 @@ impl Bursts {
             .checked_add_signed(delta as isize)
             .expect("ground reservation");
         cell.insert(claim);
+        self.bump_claim_chunk(p);
         world.queue_edit(Edit::dig_if(p[0], p[1], p[2], mat));
         *room = (*room as i64 - delta).max(0) as u32;
         Ok(())
+    }
+    #[inline]
+    fn bump_claim_chunk(&mut self, p: [u32; 3]) {
+        let key = [p[0] >> 5, p[1] >> 5, p[2] >> 5];
+        let ep = self.claim_chunk_epochs.entry(key).or_insert(1);
+        *ep = ep.wrapping_add(1);
+    }
+    /// Deterministic domain-local digest over `claims` / `groups` epochs overlapping
+    /// `[lo - 4, hi + 4)` (padded by maximum `4³` `ClaimGroup` box reach).
+    /// Derived only; never saved or hashed in authoritative state.
+    pub(crate) fn claim_domain_digest(&self, lo: [i32; 3], hi: [i32; 3]) -> u64 {
+        let mut h = 0x8422_2325_cbf2_9ce4u64 ^ self.claim_global_epoch;
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x1000_0000_01b3);
+        };
+        if self.claims.is_empty() && self.claim_chunk_epochs.is_empty() {
+            return h;
+        }
+        let mut c0 = [0u32; 3];
+        let mut c1 = [0u32; 3];
+        for a in 0..3 {
+            let start = lo[a].saturating_sub(4).max(0);
+            let end = hi[a].saturating_add(4).max(0);
+            if start >= end {
+                return h;
+            }
+            c0[a] = (start as u32) >> 5;
+            c1[a] = ((end - 1) as u32) >> 5;
+        }
+        for cz in c0[2]..=c1[2] {
+            for cy in c0[1]..=c1[1] {
+                for cx in c0[0]..=c1[0] {
+                    let ep = self
+                        .claim_chunk_epochs
+                        .get(&[cx, cy, cz])
+                        .copied()
+                        .unwrap_or(1);
+                    mix(ep);
+                }
+            }
+        }
+        h
     }
     pub fn pending(&self) -> usize {
         self.published_counts
@@ -6877,9 +6929,11 @@ impl Bursts {
             .checked_add_signed(delta as isize)
             .expect("ground reservation");
         self.claims.insert(p, c);
+        self.bump_claim_chunk(p);
     }
     fn take_claim(&mut self, p: [u32; 3], t: &Blast) -> Option<Claim> {
         let c = self.claims.remove(&p)?;
+        self.bump_claim_chunk(p);
         let (key, bit) = Self::claim_group(p, &c, t);
         if let Some(mask) = self.groups.get_mut(&key) {
             let present = *mask & bit != 0;
@@ -6902,6 +6956,7 @@ impl Bursts {
     /// key comes from the tuning, and a reload rebuilds them from the
     /// claims under the tuning it loads with, so a running match must too.
     pub(crate) fn regroup(&mut self, t: &Blast) {
+        self.claim_global_epoch = self.claim_global_epoch.wrapping_add(1);
         let claims = std::mem::take(&mut self.claims);
         self.groups.clear();
         self.reserved = 0;
@@ -6911,6 +6966,7 @@ impl Bursts {
     }
     #[cfg(test)]
     fn clear_claims(&mut self) {
+        self.claim_global_epoch = self.claim_global_epoch.wrapping_add(1);
         self.claims.clear();
         self.groups.clear();
         self.reserved = 0;
@@ -7426,7 +7482,7 @@ impl Bursts {
         // Components each touched group held before this confirmation.
         let mut held: BTreeMap<ClaimGroup, u32> = BTreeMap::new();
         for &(edit, old) in completed {
-            if edit.mat != AIR {
+            if edit.mat != AIR || edit.is_pulverize() {
                 continue;
             }
             let Some(expected) = edit.expected_material() else {
@@ -7434,7 +7490,11 @@ impl Bursts {
             };
             let key = [edit.x, edit.y, edit.z];
             let claim = if GROUPED {
-                self.claims.remove(&key)
+                let removed = self.claims.remove(&key);
+                if removed.is_some() {
+                    self.bump_claim_chunk(key);
+                }
+                removed
             } else {
                 self.claims.get(&key).copied()
             };
@@ -7497,29 +7557,35 @@ impl Bursts {
                 freed,
             ));
         }
-        let mut spawn = |b: &mut Self,
-                         (key, old, at, side): ClaimGroup,
-                         whole: u64,
-                         motion: u64,
-                         shape: u64| {
+        let spawn = |b: &mut Self,
+                     e: &mut Economy,
+                     (key, old, at, side): ClaimGroup,
+                     whole: u64,
+                     motion: u64,
+                     shape: u64| {
             let count = shape.count_ones();
             let motion_mj = motion * count as u64 / whole.count_ones() as u64;
             b.spawn(key, old, at, side, shape, motion_mj, e, t)
         };
         for &(group, whole, motion, ref shapes, freed) in &pieces {
             for &shape in shapes.iter().take(freed) {
-                spawn(self, group, whole, motion, shape);
+                spawn(self, e, group, whole, motion, shape);
             }
         }
-        // Extra pieces take what the pool has left.
+        // Extra pieces take what the pool has left; overflow is pulverised (ADR-659).
         let mut room = self.fragment_room(t).saturating_sub(reserve);
         for (group, whole, motion, shapes, freed) in pieces {
             for shape in shapes.into_iter().skip(freed) {
                 if room == 0 {
-                    self.dusted += u64::from(shape.count_ones());
+                    let cells = shape.count_ones();
+                    self.dusted += u64::from(cells);
+                    let amount = u64::from(cells) * e.per_voxel(group.1);
+                    e.ledger.reveal(e.ground, amount);
+                    e.ledger
+                        .sink(e.ground, amount, crate::matter::Sink::Pulverised);
                     continue;
                 }
-                if spawn(self, group, whole, motion, shape) {
+                if spawn(self, e, group, whole, motion, shape) {
                     room -= 1;
                 }
             }
@@ -7624,15 +7690,27 @@ impl Bursts {
         t: &Blast,
         side: u8,
     ) -> (usize, usize) {
+        self.pieces_from_cells_capped(world, cells, e, t, side, u32::MAX)
+    }
+
+    pub(crate) fn pieces_from_cells_capped(
+        &mut self,
+        world: &mut voxel::World,
+        cells: &[([u32; 3], Mat)],
+        e: &mut Economy,
+        t: &Blast,
+        side: u8,
+        room_cap: u32,
+    ) -> (usize, usize) {
         let side = side.clamp(1, 4);
         let groups = crumb_boxes(cells, side);
         let (mut made, mut returned) = (0, 0);
         // One scan of the pool, not one per shape: each spawn takes one
         // slot from both the flying and the working budget.
-        let mut room = if groups.is_empty() {
+        let mut room = if groups.is_empty() || room_cap == 0 {
             0
         } else {
-            self.fragment_room(t)
+            self.fragment_room(t).min(room_cap)
         };
         for ((key, m), whole) in groups {
             let at = key.map(|v| v as i32 + i32::from(side) / 2);
@@ -7920,6 +7998,8 @@ impl Bursts {
                 t,
                 damage_waiting,
                 init_room > 0,
+                init_working_room > 0,
+                parked_end,
                 task,
             );
             self.settled_queries = requests;
@@ -9854,6 +9934,9 @@ impl Bursts {
         if !taken.is_empty() {
             self.bump_render_seq();
         }
+        if self.fragments.is_empty() {
+            self.rebake_cursor_id = None;
+        }
     }
     /// Before empty wreck containers are released/reused, remove their geometry.
     pub fn sweep(&mut self, e: &Economy) {
@@ -9903,6 +9986,9 @@ impl Bursts {
         }
         if has_molten && self.molten.cells.is_empty() {
             self.molten.reset_cursors_if_empty();
+        }
+        if self.fragments.is_empty() {
+            self.rebake_cursor_id = None;
         }
         if self.fragments.len() + self.corpses.len() != before_len {
             self.bump_render_seq();
@@ -10000,6 +10086,10 @@ impl Bursts {
             }
         }
         self.molten.hash(&mut h);
+        if let Some(rc) = self.rebake_cursor_id.filter(|&rc| rc > 0) {
+            mix(&mut h, 92);
+            mix(&mut h, rc);
+        }
         h
     }
 

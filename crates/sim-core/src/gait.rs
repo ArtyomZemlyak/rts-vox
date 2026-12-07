@@ -4080,6 +4080,9 @@ impl Foot {
         self.stance_age = 0;
         self.cadence=self.cadence.max(Fx::from_ratio(1,80));
         self.swing=true;
+        if self.support.readiness == Readiness::Ready {
+            self.pending_support();
+        }
     }
     #[cfg(test)]
     pub(crate) fn set_ready_for_test(&mut self, contact: Contact) {

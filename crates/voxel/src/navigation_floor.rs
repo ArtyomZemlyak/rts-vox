@@ -461,4 +461,9 @@ impl World {
             self.floor_blocks[(bx + width * (bz + 1)) as usize].take();
         }
     }
+    pub(super) fn refresh_requirements_block(&mut self, x: u32, z: u32, key: [Mat; 2]) {
+        let i = (x + self.nx.div_ceil(32) * z) as usize;
+        self.floor_blocks[i].take();
+        let _ = self.requirements_block(x, z, key);
+    }
 }

@@ -115,6 +115,19 @@ fn word_epoch_tag(w: &World, w_key: u64) -> Option<u64> {
 }
 
 #[inline]
+fn non_pulverizing_hull_reserve(
+    tuning: &modding::tuning::Blast,
+    hull_reserve: u32,
+    ground_waits: bool,
+) -> u32 {
+    if ground_waits || tuning.max_flying <= hull_reserve || tuning.max_fragments <= hull_reserve {
+        0
+    } else {
+        hull_reserve
+    }
+}
+
+#[inline]
 fn ordinary_fragment_room_fields(
     admission: &mut AdmissionProfile,
     debris: &Bursts,
@@ -131,25 +144,94 @@ fn ordinary_fragment_room_fields(
     room.saturating_sub(thermal_reserve)
 }
 
-#[inline]
-fn routine_fragment_room_fields(
-    admission: &mut AdmissionProfile,
-    debris: &Bursts,
-    tuning: &modding::tuning::Blast,
-    thermal_reserve: u32,
-    damage_waiting: bool,
-    damage_tick: u64,
-) -> u32 {
-    let available = ordinary_fragment_room_fields(admission, debris, tuning, thermal_reserve);
-    if !damage_waiting {
-        return available;
+#[derive(Clone, Copy, Debug)]
+struct RoutineBatchRoom {
+    initial_raw: i64,
+    initial_reserved: usize,
+    min_reserve: i64,
+    damage_hold: u32,
+}
+
+impl RoutineBatchRoom {
+    #[inline]
+    fn new_routine(
+        admission: &mut AdmissionProfile,
+        debris: &Bursts,
+        tuning: &modding::tuning::Blast,
+        thermal_reserve: u32,
+        hull_reserve: u32,
+        ground_waits: bool,
+        damage_waiting: bool,
+        damage_tick: u64,
+    ) -> Self {
+        let (pool, scanned) = debris.fragment_pools_counted(tuning);
+        admission.ordinary_room_scans += 1;
+        admission.ordinary_room_items += scanned as u64;
+        let initial_reserved = debris.reserved_claims();
+        let fly_raw = i64::from(tuning.max_flying) - (pool.flying + initial_reserved) as i64;
+        let work_raw = i64::from(tuning.max_fragments) - (pool.working + initial_reserved) as i64;
+        let initial_raw = fly_raw.min(work_raw);
+        let h_res = non_pulverizing_hull_reserve(tuning, hull_reserve, ground_waits);
+        let min_reserve = i64::from(thermal_reserve) + i64::from(h_res);
+        let avail0 = (initial_raw - min_reserve).max(0) as u32;
+        let damage_hold = if damage_waiting {
+            let shared = crate::burst::routine_fragment_share(
+                avail0.saturating_add(thermal_reserve),
+                true,
+                damage_tick,
+            )
+            .saturating_sub(thermal_reserve);
+            avail0.saturating_sub(shared)
+        } else {
+            0
+        };
+        Self {
+            initial_raw,
+            initial_reserved,
+            min_reserve,
+            damage_hold,
+        }
     }
-    crate::burst::routine_fragment_share(
-        available.saturating_add(thermal_reserve),
-        true,
-        damage_tick,
-    )
-    .saturating_sub(thermal_reserve)
+
+    #[inline]
+    fn new_melt(
+        admission: &mut AdmissionProfile,
+        debris: &Bursts,
+        tuning: &modding::tuning::Blast,
+        thermal: bool,
+        body_heat_reserve: u32,
+        thermal_reserve: u32,
+        hull_reserve: u32,
+    ) -> Self {
+        let initial_reserved = debris.reserved_claims();
+        let (pool, scanned) = debris.fragment_pools_counted(tuning);
+        if !thermal {
+            admission.ordinary_room_scans += 1;
+            admission.ordinary_room_items += scanned as u64;
+        }
+        let fly_raw = i64::from(tuning.max_flying) - (pool.flying + initial_reserved) as i64;
+        let work_raw = i64::from(tuning.max_fragments) - (pool.working + initial_reserved) as i64;
+        let initial_raw = fly_raw.min(work_raw);
+        let heat_res = if thermal {
+            body_heat_reserve
+        } else {
+            thermal_reserve
+        };
+        Self {
+            initial_raw,
+            initial_reserved,
+            min_reserve: i64::from(heat_res) + i64::from(hull_reserve),
+            damage_hold: 0,
+        }
+    }
+
+    #[inline]
+    fn allowance(&self, debris: &Bursts) -> u32 {
+        let net_delta = debris.reserved_claims() as i64 - self.initial_reserved as i64;
+        let cur_raw = self.initial_raw - net_delta;
+        let above = (cur_raw - self.min_reserve).max(0) as u32;
+        above.saturating_sub(self.damage_hold)
+    }
 }
 
 struct ClaimedGrid {
@@ -274,6 +356,10 @@ pub struct Matter {
     /// pulverised (ADR-681): the battle tuning's choice, set like
     /// `hull_reserve`. Data, not state; never saved.
     pub(crate) ground_waits: bool,
+    /// Bitmask of canopy foliage material IDs (`1 << mat`, `mat in 1..=16`)
+    /// pulverised directly to `Sink::Pulverised` in active combat (ADR-919).
+    /// Derived from `battle.tuning.canopy_pulverize_materials`; never saved.
+    pub(crate) canopy_pulverize_mask: u32,
     body_heat_reserve: u32,
     damage_waiting: bool,
     damage_tick: u64,
@@ -307,6 +393,8 @@ pub struct Matter {
     /// Yielding cells still to be released after a cut, each with the cut
     /// cell it hangs from. Ordered, bounded per tick, saved whole.
     felling: felling_front::Front,
+    /// Persistent fair round-robin cursor across `felling` (`ADR-918`).
+    pub(crate) felling_cursor: Option<(u64, u64)>,
     /// Optional published felling queue length on a client read-replica; never saved or hashed.
     pub(crate) published_felling_pending: Option<usize>,
 }
@@ -484,6 +572,7 @@ impl Matter {
             thermal_reserve: 0,
             hull_reserve: 0,
             ground_waits: false,
+            canopy_pulverize_mask: 0,
             body_heat_reserve: 0,
             damage_waiting: false,
             damage_tick: 0,
@@ -512,6 +601,7 @@ impl Matter {
             section_jobs: t.impact.detach_jobs_per_tick,
             section_cursor: 0,
             felling: felling_front::Front::default(),
+            felling_cursor: None,
             published_felling_pending: None,
         };
         for u in units {
@@ -546,6 +636,95 @@ impl Matter {
             .and_then(|batch| batch.room)
             .unwrap_or_else(|| self.scan_claim_room())
     }
+    /// Side-effect-free read of current claim capacity (for parallel wave hibernation gating).
+    #[inline]
+    pub(crate) fn peek_claim_room(&self) -> u32 {
+        self.batch
+            .as_ref()
+            .and_then(|batch| batch.room)
+            .unwrap_or_else(|| {
+                self.debris
+                    .fragment_room(&self.tuning)
+                    .saturating_sub(self.thermal_reserve)
+            })
+    }
+    #[inline]
+    pub(crate) fn sync_ground_admission(&mut self, hull_reserve: u32, ground_waits: bool) {
+        self.hull_reserve = hull_reserve;
+        self.ground_waits = ground_waits;
+    }
+    #[inline]
+    pub(crate) fn set_canopy_pulverize_materials(&mut self, mats: &[u16]) {
+        let mut mask = 0u32;
+        for &m in mats {
+            if (1..32).contains(&m) {
+                mask |= 1u32 << m;
+            }
+        }
+        self.canopy_pulverize_mask = mask;
+    }
+    #[inline]
+    pub(crate) fn canopy_pulverize(&self, mat: u16) -> bool {
+        mat < 32 && (self.canopy_pulverize_mask & (1u32 << mat)) != 0
+    }
+    #[inline]
+    fn merge_dust(f: &Felling, extra_dust: &[u16]) -> ([u16; 4], usize) {
+        if extra_dust.is_empty() {
+            let mut out = [0u16; 4];
+            out[0] = f.dust_materials[0];
+            return (out, 1);
+        }
+        let mut out = [0u16; 4];
+        let mut len = 0usize;
+        for &m in f.dust_materials.iter().chain(extra_dust) {
+            if m != 0 && len < out.len() && !out[..len].contains(&m) {
+                out[len] = m;
+                len += 1;
+            }
+        }
+        if len == 0 {
+            (out, 1)
+        } else {
+            (out, len)
+        }
+    }
+    #[inline]
+    pub(crate) fn non_pulverizing_hull_reserve(&self) -> u32 {
+        non_pulverizing_hull_reserve(&self.tuning, self.hull_reserve, self.ground_waits)
+    }
+    #[inline]
+    pub(crate) fn ground_crumb_room(&self) -> u32 {
+        self.debris
+            .fragment_room(&self.tuning)
+            .saturating_sub(self.non_pulverizing_hull_reserve())
+    }
+    pub(crate) fn set_restored_felling_cursor(
+        &mut self,
+        cursor: (u64, u64),
+        dims: [u32; 3],
+    ) -> Option<()> {
+        if self.felling.len() == 0 || (cursor.0 | cursor.1) >> 63 != 0 {
+            return None;
+        }
+        let p = fell_cell(cursor.0);
+        let seed = fell_cell(cursor.1);
+        if (0..3).any(|a| {
+            p[a] < -1
+                || p[a] > dims[a] as i32
+                || seed[a] < 0
+                || seed[a] >= dims[a] as i32
+                || [p[a], seed[a]].into_iter().any(|v| {
+                    let shifted = i64::from(v) + FELL_BIAS;
+                    shifted < 0 || shifted > FELL_MASK as i64
+                })
+        }) || fell_key(p) != cursor.0
+            || fell_key(seed) != cursor.1
+        {
+            return None;
+        }
+        self.felling_cursor = Some(cursor);
+        Some(())
+    }
     pub(super) fn reserve_heat(&mut self, body: usize, ground: usize) {
         let limit = if self.damage_waiting {
             crate::burst::routine_fragment_share(
@@ -564,15 +743,20 @@ impl Matter {
         self.damage_waiting = waiting;
         self.damage_tick = tick;
     }
-    fn routine_fragment_room(&mut self) -> u32 {
-        routine_fragment_room_fields(
+    fn routine_batch_room(&mut self) -> RoutineBatchRoom {
+        RoutineBatchRoom::new_routine(
             &mut self.admission,
             &self.debris,
             &self.tuning,
             self.thermal_reserve,
+            self.hull_reserve,
+            self.ground_waits,
             self.damage_waiting,
             self.damage_tick,
         )
+    }
+    fn routine_fragment_room(&mut self) -> u32 {
+        self.routine_batch_room().allowance(&self.debris)
     }
     fn ordinary_fragment_room(&mut self) -> u32 {
         ordinary_fragment_room_fields(
@@ -668,7 +852,10 @@ impl Matter {
         let tile = f.radius.max(1);
         let mut seeds = std::collections::BTreeMap::<[i32; 2], [i32; 3]>::new();
         for &(edit, previous) in w.completed() {
-            if edit.mat != AIR || previous != 5 {
+            if edit.mat != AIR
+                || previous != 5
+                || edit.expected_material().is_some_and(|x| x != previous)
+            {
                 continue;
             }
             let p = [edit.x as i32, edit.y as i32, edit.z as i32];
@@ -711,13 +898,26 @@ impl Matter {
         cuts: impl IntoIterator<Item = (&'a [[u32; 3]], [i32; 3])>,
         f: &Felling,
     ) {
+        self.felling_phase_with_dust(w, cuts, f, &[]);
+    }
+    pub fn felling_phase_with_dust<'a>(
+        &mut self,
+        w: &mut World,
+        cuts: impl IntoIterator<Item = (&'a [[u32; 3]], [i32; 3])>,
+        f: &Felling,
+        extra_dust: &[u16],
+    ) {
         let mut room = None;
         for (cells, at) in cuts {
-            self.fell_with_room(w, cells, at, f, true, &mut room);
+            self.fell_with_room(w, cells, at, f, extra_dust, true, &mut room);
         }
-        self.step_felling_with_room(w, f, true, &mut room);
+        self.step_felling_with_room(w, f, extra_dust, true, &mut room);
     }
-    fn fell_in(
+    #[cfg(test)]
+    pub(crate) fn set_reference_felling_for_test(&mut self) {
+        self.felling = felling_front::Front::reference([]);
+    }
+    pub(crate) fn fell_in(
         &mut self,
         w: &mut World,
         cells: &[[u32; 3]],
@@ -725,7 +925,7 @@ impl Matter {
         f: &Felling,
         optimized: bool,
     ) -> usize {
-        self.fell_with_room(w, cells, at, f, optimized, &mut None)
+        self.fell_with_room(w, cells, at, f, &[], optimized, &mut None)
     }
     fn fell_with_room(
         &mut self,
@@ -733,21 +933,26 @@ impl Matter {
         cells: &[[u32; 3]],
         at: [i32; 3],
         f: &Felling,
+        extra_dust: &[u16],
         optimized: bool,
-        room: &mut Option<u32>,
+        room: &mut Option<RoutineBatchRoom>,
     ) -> usize {
         if cells.is_empty() {
             return 0;
         }
+        let (dust_buf, dust_len) = Self::merge_dust(f, extra_dust);
+        let dust_materials = &dust_buf[..dust_len];
         if optimized {
             self.felling
-                .sync_profile([w.nx, w.ny, w.nz], &f.materials, &f.dust_materials);
+                .sync_profile([w.nx, w.ny, w.nz], &f.materials, dust_materials);
         }
-        let has_yielding_dust = f.materials.iter().any(|m| f.dust_materials.contains(m));
+        let has_yielding_dust = f.materials.iter().any(|m| dust_materials.contains(m));
         let use_seen_cache = optimized && !self.felling.has_reference();
         let mut seen_deferred = [(u64::MAX, 0u64); DEFERRED_WORDS];
         let mut cut = 0;
-        let mut deferred = optimized && *room == Some(0) && self.debris.claims() == 0;
+        let mut deferred = optimized
+            && room.is_some_and(|r| r.allowance(&self.debris) == 0)
+            && self.debris.claims() == 0;
         let mut mat_cursor = voxel::World::mat_cursor();
         for &p in cells {
             let key = fell_key(p.map(|v| v as i32));
@@ -784,11 +989,11 @@ impl Matter {
             {
                 continue;
             }
-            if f.dust_materials.contains(&m) {
+            if dust_materials.contains(&m) {
                 if w.has_pending_dig(p[0], p[1], p[2]) {
                     continue;
                 }
-                w.queue_dig_by(p[0], p[1], p[2], crate::heat::VAPOR);
+                w.queue_edit(voxel::world::Edit::pulverize_if(p[0], p[1], p[2], m));
                 let (cost, _) = self.cost_cached(m);
                 if self.felling.remove(&(key, key)) {
                     self.admission.felling[2] += 1;
@@ -817,22 +1022,35 @@ impl Matter {
                 continue;
             }
             let (cost, _) = self.cost_cached(m);
-            let claimed = if optimized {
-                let capacity = room.get_or_insert_with(|| self.routine_fragment_room());
-                self.debris.claim_voxel_with_room(
-                    w,
-                    p,
-                    m,
-                    at,
-                    0,
-                    self.fragment_box,
-                    &self.tuning,
-                    capacity,
-                )
+            let mut capacity = if optimized {
+                room.get_or_insert_with(|| self.routine_batch_room())
+                    .allowance(&self.debris)
             } else {
-                self.debris
-                    .claim_voxel(w, p, m, at, 0, self.fragment_box, &self.tuning)
+                // Preserve diagnostic `ordinary_room_scans` per-attempt accounting on the
+                // unoptimized reference branch while enforcing identical initial-batch
+                // `damage_hold` and signed bridge reserve protection (`RoutineBatchRoom`).
+                match *room {
+                    Some(batch) => {
+                        let _ = self.routine_fragment_room();
+                        batch.allowance(&self.debris)
+                    }
+                    None => {
+                        let batch = self.routine_batch_room();
+                        *room = Some(batch);
+                        batch.allowance(&self.debris)
+                    }
+                }
             };
+            let claimed = self.debris.claim_voxel_with_room(
+                w,
+                p,
+                m,
+                at,
+                0,
+                self.fragment_box,
+                &self.tuning,
+                &mut capacity,
+            );
             if !claimed {
                 deferred = true;
                 let ver_epoch = optimized.then(|| word_epoch_tag(w, w_key)).flatten();
@@ -859,6 +1077,9 @@ impl Matter {
             cut += 1;
             self.spread(p.map(|v| v as i32), p.map(|v| v as i32), f.radius);
         }
+        if self.felling.len() == 0 {
+            self.felling_cursor = None;
+        }
         cut
     }
     /// Release the crown hanging from earlier cuts: connected yielding cells
@@ -867,30 +1088,49 @@ impl Matter {
     pub fn step_felling(&mut self, w: &mut World, f: &Felling) {
         self.step_felling_in(w, f, true);
     }
-    fn step_felling_in(&mut self, w: &mut World, f: &Felling, optimized: bool) {
-        self.step_felling_with_room(w, f, optimized, &mut None);
+    pub(crate) fn step_felling_in(&mut self, w: &mut World, f: &Felling, optimized: bool) {
+        self.step_felling_with_room(w, f, &[], optimized, &mut None);
     }
     fn step_felling_with_room(
         &mut self,
         w: &mut World,
         f: &Felling,
+        extra_dust: &[u16],
         optimized: bool,
-        room: &mut Option<u32>,
+        room: &mut Option<RoutineBatchRoom>,
     ) {
+        let (dust_buf, dust_len) = Self::merge_dust(f, extra_dust);
+        let dust_materials = &dust_buf[..dust_len];
         if optimized {
             self.felling
-                .sync_profile([w.nx, w.ny, w.nz], &f.materials, &f.dust_materials);
+                .sync_profile([w.nx, w.ny, w.nz], &f.materials, dust_materials);
+        }
+        if self.felling.len() == 0 {
+            self.felling_cursor = None;
+            return;
+        }
+        if f.cells_per_tick == 0 {
+            return;
         }
         let mut claimed_grid: Option<ClaimedGrid> =
             (optimized && self.debris.claims() > 0).then(|| ClaimedGrid::new(w, &self.debris));
         let mut left = f.cells_per_tick;
-        let mut after = None;
+        let initial_cursor = self.felling_cursor;
+        let mut wrapped = false;
+        let mut upper_inclusive: Option<(u64, u64)> = None;
+        let mut after = initial_cursor;
+        let mut last_processed: Option<(u64, u64)> = None;
         let mut cursor = felling_front::Cursor::default();
         let mut mat_cursor = voxel::World::mat_cursor();
         while left > 0 {
-            if optimized && room.is_none_or(|r| r == 0) {
+            if optimized && room.is_none_or(|r| r.allowance(&self.debris) == 0) {
                 if let Some((w_key, first_p, last_p, take_n, rem_after, verified, ver_epoch)) =
-                    self.felling.peek_verified_contact_run(after, left, &mut cursor)
+                    self.felling.peek_verified_contact_run_bounded(
+                        after,
+                        left,
+                        upper_inclusive,
+                        &mut cursor,
+                    )
                 {
                     if word_epoch_tag(w, w_key) != Some(ver_epoch) {
                         self.felling.clear_word_verified(w_key, &mut cursor);
@@ -915,7 +1155,10 @@ impl Matter {
                                 )
                             };
                             if span_clear
-                                && *room.get_or_insert_with(|| self.routine_fragment_room()) == 0
+                                && room
+                                    .get_or_insert_with(|| self.routine_batch_room())
+                                    .allowance(&self.debris)
+                                    == 0
                             {
                                 self.felling.advance_contact_word(
                                     w_key,
@@ -928,79 +1171,102 @@ impl Matter {
                                 self.admission.felling[1] += u64::from(take_n);
                                 self.admission.felling[4] += u64::from(take_n);
                                 after = Some((last_p, last_p));
+                                last_processed = Some((last_p, last_p));
                                 continue;
                             }
                         }
                     }
                 }
-                if room.is_none_or(|r| r == 0) {
+                if room.is_none_or(|r| r.allowance(&self.debris) == 0) {
                     let debris = &self.debris;
                     let admission = &mut self.admission;
                     let tuning = &self.tuning;
                     let thermal_reserve = self.thermal_reserve;
+                    let hull_reserve = self.hull_reserve;
+                    let ground_waits = self.ground_waits;
                     let damage_waiting = self.damage_waiting;
                     let damage_tick = self.damage_tick;
                     let grid_slot = &mut claimed_grid;
-                    if let Some((last_pair, take_n)) = self.felling.peek_verified_nearby_run(
-                        after,
-                        left,
-                        &mut cursor,
-                        [w.nx, w.ny, w.nz],
-                        |cell0, ep0| {
-                            let q0 = cell0.map(|v| v as u32);
-                            let Some(ci) = w.chunk_of(q0[0], q0[1], q0[2]) else {
-                                return (false, true, false);
-                            };
-                            if w.chunk_epoch(ci) != ep0 {
-                                return (false, true, false);
-                            }
-                            let (q0_clear, chunk_clear) = if debris.claims() == 0 {
-                                (true, true)
-                            } else {
-                                let grid =
-                                    grid_slot.get_or_insert_with(|| ClaimedGrid::new(w, debris));
-                                if grid.chunk_clear(ci) {
-                                    (true, true)
-                                } else if !grid.cell_pm4_possibly_touched(q0) {
-                                    (true, false)
-                                } else {
-                                    let exact = !debris.claims_touch_box(
-                                        q0.map(|v| v.saturating_sub(4)),
-                                        q0.map(|v| v + 4),
-                                    );
-                                    (exact, false)
+                    if let Some((last_pair, take_n)) =
+                        self.felling.peek_verified_nearby_run_bounded(
+                            after,
+                            left,
+                            upper_inclusive,
+                            &mut cursor,
+                            [w.nx, w.ny, w.nz],
+                            |cell0, ep0| {
+                                let q0 = cell0.map(|v| v as u32);
+                                let Some(ci) = w.chunk_of(q0[0], q0[1], q0[2]) else {
+                                    return (false, true, false);
+                                };
+                                if w.chunk_epoch(ci) != ep0 {
+                                    return (false, true, false);
                                 }
-                            };
-                            if !q0_clear {
-                                return (false, false, false);
-                            }
-                            let cap = *room.get_or_insert_with(|| {
-                                routine_fragment_room_fields(
-                                    admission,
-                                    debris,
-                                    tuning,
-                                    thermal_reserve,
-                                    damage_waiting,
-                                    damage_tick,
-                                )
-                            });
-                            if cap != 0 {
-                                return (false, false, false);
-                            }
-                            (true, false, chunk_clear)
-                        },
-                    ) {
+                                let (q0_clear, chunk_clear) = if debris.claims() == 0 {
+                                    (true, true)
+                                } else {
+                                    let grid = grid_slot
+                                        .get_or_insert_with(|| ClaimedGrid::new(w, debris));
+                                    if grid.chunk_clear(ci) {
+                                        (true, true)
+                                    } else if !grid.cell_pm4_possibly_touched(q0) {
+                                        (true, false)
+                                    } else {
+                                        let exact = !debris.claims_touch_box(
+                                            q0.map(|v| v.saturating_sub(4)),
+                                            q0.map(|v| v + 4),
+                                        );
+                                        (exact, false)
+                                    }
+                                };
+                                if !q0_clear {
+                                    return (false, false, false);
+                                }
+                                let cap = room
+                                    .get_or_insert_with(|| {
+                                        RoutineBatchRoom::new_routine(
+                                            admission,
+                                            debris,
+                                            tuning,
+                                            thermal_reserve,
+                                            hull_reserve,
+                                            ground_waits,
+                                            damage_waiting,
+                                            damage_tick,
+                                        )
+                                    })
+                                    .allowance(debris);
+                                if cap != 0 {
+                                    return (false, false, false);
+                                }
+                                (true, false, chunk_clear)
+                            },
+                        )
+                    {
                         left -= take_n;
                         self.admission.felling[1] += u64::from(take_n);
                         self.admission.felling[4] += u64::from(take_n);
                         after = Some(last_pair);
+                        last_processed = Some(last_pair);
                         continue;
                     }
                 }
             }
-            let Some((raw, ver_epoch)) = self.felling.next_verified(after, &mut cursor) else {
+            let next_cand = self
+                .felling
+                .next_verified(after, &mut cursor)
+                .filter(|&(raw, _)| upper_inclusive.is_none_or(|lim| raw <= lim));
+            let Some((raw, ver_epoch)) = next_cand else {
+                if !wrapped && initial_cursor.is_some() && self.felling.len() > 0 {
+                    wrapped = true;
+                    upper_inclusive = initial_cursor;
+                    after = None;
+                    cursor = felling_front::Cursor::default();
+                    continue;
+                }
                 break;
             };
+            last_processed = Some(raw);
             let (p, seed) = (fell_cell(raw.0), fell_cell(raw.1));
             left -= 1;
             self.admission.felling[1] += 1;
@@ -1011,7 +1277,7 @@ impl Matter {
                 || p[1] >= w.ny as i32
                 || p[2] >= w.nz as i32
             {
-                let next_after = after.map(|_| raw);
+                let next_after = if wrapped { Some(raw) } else { after.map(|_| raw) };
                 self.felling.remove_popped(&raw, next_after, &mut cursor);
                 self.admission.felling[2] += 1;
                 after = next_after;
@@ -1028,7 +1294,7 @@ impl Matter {
                 self.debris.claimed(q)
             };
             if w.on_frame(q[0], q[1], q[2]) || is_claimed {
-                let next_after = after.map(|_| raw);
+                let next_after = if wrapped { Some(raw) } else { after.map(|_| raw) };
                 self.felling.remove_popped(&raw, next_after, &mut cursor);
                 self.admission.felling[2] += 1;
                 after = next_after;
@@ -1047,7 +1313,9 @@ impl Matter {
                         self.felling.clear_nearby_verified(raw.0, &mut cursor);
                     }
                 } else if w.solid(q[0], q[1], q[2]) {
-                    let cap = *room.get_or_insert_with(|| self.routine_fragment_room());
+                    let cap = room
+                        .get_or_insert_with(|| self.routine_batch_room())
+                        .allowance(&self.debris);
                     if cap == 0 {
                         let possibly_near_claim = if self.debris.claims() == 0 {
                             false
@@ -1058,7 +1326,7 @@ impl Matter {
                         };
                         if !possibly_near_claim
                             || !f.materials.iter().any(|&ym| {
-                                !f.dust_materials.contains(&ym)
+                                !dust_materials.contains(&ym)
                                     && self.debris.can_claim_without_room(
                                         q,
                                         ym,
@@ -1076,21 +1344,21 @@ impl Matter {
             }
             let m = w.material_cached(&mut mat_cursor, q[0], q[1], q[2]);
             if m == AIR || !f.materials.contains(&m) {
-                let next_after = after.map(|_| raw);
+                let next_after = if wrapped { Some(raw) } else { after.map(|_| raw) };
                 self.felling.remove_popped(&raw, next_after, &mut cursor);
                 self.admission.felling[2] += 1;
                 after = next_after;
                 continue;
             }
-            if f.dust_materials.contains(&m) {
+            if dust_materials.contains(&m) {
                 self.felling.remove(&raw);
                 cursor.invalidate();
                 self.admission.felling[2] += 1;
-                if after.is_some() {
+                if wrapped || after.is_some() {
                     after = Some(raw);
                 }
                 if !w.has_pending_dig(q[0], q[1], q[2]) {
-                    w.queue_dig_by(q[0], q[1], q[2], crate::heat::VAPOR);
+                    w.queue_edit(voxel::world::Edit::pulverize_if(q[0], q[1], q[2], m));
                     if p == seed {
                         let (cost, _) = self.cost_cached(m);
                         self.supplied_mj += cost;
@@ -1102,9 +1370,24 @@ impl Matter {
                 continue;
             }
             // Keep each cut's propagation origin; group only its physical pieces.
+            let mut capacity = if optimized {
+                room.get_or_insert_with(|| self.routine_batch_room())
+                    .allowance(&self.debris)
+            } else {
+                match *room {
+                    Some(batch) => {
+                        let _ = self.routine_fragment_room();
+                        batch.allowance(&self.debris)
+                    }
+                    None => {
+                        let batch = self.routine_batch_room();
+                        *room = Some(batch);
+                        batch.allowance(&self.debris)
+                    }
+                }
+            };
             let claimed = if optimized {
-                let capacity = room.get_or_insert_with(|| self.routine_fragment_room());
-                (*capacity > 0
+                (capacity > 0
                     || self
                         .debris
                         .can_claim_without_room(q, m, self.fragment_box, &self.tuning))
@@ -1116,10 +1399,19 @@ impl Matter {
                         0,
                         self.fragment_box,
                         &self.tuning,
-                        capacity,
+                        &mut capacity,
                     )
             } else {
-                self.debris.claim_voxel(w, q, m, seed, 0, self.fragment_box, &self.tuning)
+                self.debris.claim_voxel_with_room(
+                    w,
+                    q,
+                    m,
+                    seed,
+                    0,
+                    self.fragment_box,
+                    &self.tuning,
+                    &mut capacity,
+                )
             };
             if !claimed {
                 if optimized {
@@ -1144,7 +1436,7 @@ impl Matter {
             self.felling.remove(&raw);
             cursor.invalidate();
             self.admission.felling[2] += 1;
-            if after.is_some() {
+            if wrapped || after.is_some() {
                 after = Some(raw);
             }
             // A self-seed is a hull contact rejected before a successful cut.
@@ -1158,6 +1450,11 @@ impl Matter {
             self.admission.felling[3] += 1;
             self.spread(p, seed, f.radius);
         }
+        self.felling_cursor = if self.felling.len() == 0 {
+            None
+        } else {
+            after.or(last_processed)
+        };
     }
     pub(super) fn fragment_size(&mut self, size: u32) {
         self.fragment_box = size.clamp(1, 4) as u8;
@@ -1258,8 +1555,15 @@ impl Matter {
         w: &mut World,
         cells: &[([u32; 3], voxel::store::Mat)],
     ) -> (usize, usize) {
-        self.debris
-            .pieces_from_cells(w, cells, &mut self.economy, &self.tuning, self.fragment_box)
+        let cap = self.ground_crumb_room();
+        self.debris.pieces_from_cells_capped(
+            w,
+            cells,
+            &mut self.economy,
+            &self.tuning,
+            self.fragment_box,
+            cap,
+        )
     }
     /// Loose terrain that fell on an annihilating range (ADR-285) leaves
     /// no pieces: its matter goes to the annihilation sink at once.
@@ -1270,6 +1574,17 @@ impl Matter {
             self.economy
                 .ledger
                 .sink(self.economy.ground, amount, Sink::Annihilation);
+        }
+    }
+    /// Confirmed unclaimed pulverize edits (`Edit::pulverize_if`) route to
+    /// `Sink::Pulverised` rather than `Sink::Annihilation`.
+    pub fn pulverize_cells(&mut self, cells: &[([u32; 3], voxel::store::Mat)]) {
+        for &(_, mat) in cells {
+            let amount = self.economy.per_voxel(mat);
+            self.economy.ledger.reveal(self.economy.ground, amount);
+            self.economy
+                .ledger
+                .sink(self.economy.ground, amount, Sink::Pulverised);
         }
     }
     /// A voxel that melted (ADR-290): it runs off as debris of its own
@@ -1284,7 +1599,7 @@ impl Matter {
         &mut self,
         w: &mut World,
         p: [u32; 3],
-        room: &mut Option<u32>,
+        room: &mut Option<RoutineBatchRoom>,
         thermal: bool,
     ) -> bool {
         self.admission.terrain_melt[0] += 1;
@@ -1292,21 +1607,25 @@ impl Matter {
         if m == 0 || self.economy.mats.get(m).is_none() || !claimable(w, p.map(|v| v as i32)) {
             return false;
         }
-        let room = room.get_or_insert_with(|| {
+        let batch = room.get_or_insert_with(|| {
             self.admission.terrain_melt[2] += 1;
             self.admission.terrain_melt[3] += self.debris.fragments.len() as u64;
-            if thermal {
-                self.debris
-                    .fragment_room(&self.tuning)
-                    .saturating_sub(self.body_heat_reserve)
-            } else {
-                self.ordinary_fragment_room()
-            }
+            let reserve = self.non_pulverizing_hull_reserve();
+            RoutineBatchRoom::new_melt(
+                &mut self.admission,
+                &self.debris,
+                &self.tuning,
+                thermal,
+                self.body_heat_reserve,
+                self.thermal_reserve,
+                reserve,
+            )
         });
+        let mut capacity = batch.allowance(&self.debris);
         let at = p.map(|v| v as i32);
         let applied = self
             .debris
-            .claim_voxel_with_room(w, p, m, at, 0, 2, &self.tuning, room);
+            .claim_voxel_with_room(w, p, m, at, 0, 2, &self.tuning, &mut capacity);
         self.admission.terrain_melt[1] += u64::from(applied);
         applied
     }
@@ -1417,6 +1736,17 @@ impl Matter {
             self.admission.ground[1] += 1;
             return ClaimResult::Unaffordable;
         }
+        if self.canopy_pulverize(m) {
+            let [x, y, z] = p.map(|v| v as u32);
+            if w.has_pending_dig(x, y, z) || self.debris.claimed([x, y, z]) {
+                self.admission.ground[4] += 1;
+                return ClaimResult::Deferred;
+            }
+            w.queue_edit(voxel::world::Edit::pulverize_if(x, y, z, m));
+            self.admission.pulverized += 1;
+            self.pay(cost);
+            return ClaimResult::Applied;
+        }
         let mut room = self.claim_room();
         let applied = self.debris.claim_voxel_checked(
             w,
@@ -1488,13 +1818,24 @@ impl Matter {
             self.admission.ground[1] += 1;
             return ClaimResult::Unaffordable;
         }
+        if self.canopy_pulverize(m) {
+            let [x, y, z] = p.map(|v| v as u32);
+            if self.debris.claimed([x, y, z]) {
+                self.admission.ground[4] += 1;
+                return ClaimResult::Deferred;
+            }
+            w.queue_edit(voxel::world::Edit::pulverize_if(x, y, z, m));
+            self.admission.pulverized += 1;
+            self.pay(cost);
+            return ClaimResult::Applied;
+        }
         // At the claim ceiling a claim is refused for want of room or for
         // the ceiling, whichever is asked first, and either way the cell
         // is pulverised: neither question needs asking (the ceiling is
         // asked after the room, and both end the same here).
         if !self.ground_waits && self.debris.claims() >= self.tuning.max_claims as usize {
             let [x, y, z] = p.map(|v| v as u32);
-            w.queue_edit(voxel::world::Edit::dig_if(x, y, z, m));
+            w.queue_edit(voxel::world::Edit::pulverize_if(x, y, z, m));
             self.admission.pulverized += 1;
             self.pay(cost);
             return ClaimResult::Applied;
@@ -1529,7 +1870,7 @@ impl Matter {
             Ok(()) => self.admission.ground[0] += 1,
             Err(GroundClaimError::NoRoom | GroundClaimError::ClaimLimit) if !self.ground_waits => {
                 let [x, y, z] = p.map(|v| v as u32);
-                w.queue_edit(voxel::world::Edit::dig_if(x, y, z, m));
+                w.queue_edit(voxel::world::Edit::pulverize_if(x, y, z, m));
                 self.admission.pulverized += 1;
             }
             Err(reason) => {
@@ -1846,6 +2187,7 @@ impl Matter {
                         resting: false,
                     });
                     u.body.segments[seg].body = std::sync::Arc::unwrap_or_clone(body);
+                    u.geom_rev = u.geom_rev.wrapping_add(1);
                     u.seg_detached += count as usize;
                     u.revision += u64::from(count);
                     changed = true;
@@ -1948,6 +2290,7 @@ impl Matter {
                 u.revision += u64::from(count);
                 u.status.detached -= count;
                 u.body = std::sync::Arc::unwrap_or_clone(body);
+                u.geom_rev = u.geom_rev.wrapping_add(1);
                 let horiz = u
                     .motion
                     .velocity()
@@ -2061,15 +2404,16 @@ impl Matter {
         water_op: impl FnMut([u32; 3], [u32; 3], u32) -> u32,
         heat_terrain: impl FnMut([u32; 3], u32),
     ) {
-        // Unclaimed compare-and-remove edits are ablation, even alongside a
-        // conventional wave. Claimed edits belong to debris, not this sink.
+        // Unclaimed compare-and-remove edits are ablation, while dedicated
+        // pulverize-if edits always credit `Sink::Pulverised`. Claimed
+        // `dig_if` edits belong to debris, not these sinks.
         for &(edit, old) in w.completed() {
-            if edit.mat == AIR
-                && edit.expected_material() == Some(old)
-                && old != AIR
-                && !self.debris.claimed([edit.x, edit.y, edit.z])
-            {
-                self.annihilate_cells(&[([edit.x, edit.y, edit.z], old)]);
+            if edit.mat == AIR && edit.expected_material() == Some(old) && old != AIR {
+                if edit.is_pulverize() {
+                    self.pulverize_cells(&[([edit.x, edit.y, edit.z], old)]);
+                } else if !self.debris.claimed([edit.x, edit.y, edit.z]) {
+                    self.annihilate_cells(&[([edit.x, edit.y, edit.z], old)]);
+                }
             }
         }
         // Extra pieces keep clear of the thermal reserve (ADR-659).
@@ -2089,10 +2433,16 @@ impl Matter {
             } else if by == crate::heat::VAPOR {
                 Sink::Pulverised
             } else if by == voxel::world::NOBODY
-                || by & 0xffff0000 == 0xfffe0000
+                || matches!(
+                    by & voxel::world::RESERVED_BY_MASK,
+                    voxel::world::COMPARE_IF_PREFIX
+                        | voxel::world::PULVERIZE_IF_PREFIX
+                        | 0xfffc_0000
+                        | 0xfffb_0000
+                )
                 || super::economy::dig_slot(by).is_some()
             {
-                // A digger's take was credited to its tank (ADR-672).
+                // Handled by CAS confirmation, lab accounting, or digger tank (ADR-672).
                 continue;
             } else if !material {
                 Sink::Annihilation
@@ -2202,6 +2552,7 @@ impl Matter {
             return None;
         }
         self.felling.clear();
+        self.felling_cursor = None;
         for _ in 0..n {
             let p: [i32; 3] = std::array::from_fn(|_| s.i32());
             let seed: [i32; 3] = std::array::from_fn(|_| s.i32());
@@ -3083,28 +3434,35 @@ mod felling_key_tests {
         assert_eq!(opt.felling.iter().collect::<Vec<_>>(), reference.felling.iter().collect::<Vec<_>>());
         assert_eq!(opt.admission.felling, reference.admission.felling);
 
-        // Lock max_flying=0 so the entire 256-budget hits verified contacts + deferred hull cuts.
+        // Lock max_flying=0 and complete one full round-robin lap so every contact
+        // and spread neighbor in `felling` has been verified once.
         opt.tuning.max_flying = 0;
         reference.tuning.max_flying = 0;
-        opt.felling_phase(&mut w_opt, [(&cuts[..], [24, 8, 48])], &f);
-        reference.fell_in(&mut w_ref, &cuts, [24, 8, 48], &f, false);
-        reference.step_felling_in(&mut w_ref, &f, false);
-        assert_eq!(opt.admission.felling, reference.admission.felling);
+        let lap = opt.felling.len().div_ceil(f.cells_per_tick as usize) + 1;
+        for _ in 0..lap {
+            opt.felling_phase(&mut w_opt, [(&cuts[..], [24, 8, 48])], &f);
+            reference.fell_in(&mut w_ref, &cuts, [24, 8, 48], &f, false);
+            reference.step_felling_in(&mut w_ref, &f, false);
+            assert_eq!(opt.admission.felling, reference.admission.felling);
+        }
 
-        // Now arm the procedural read counter: another saturated tick over the same hull cuts
-        // and verified contact prefix must perform ZERO procedural generator material reads!
+        // Now arm the procedural read counter: a full repeated round-robin lap over
+        // all hull cuts, verified contact words, and verified nearby spread pairs
+        // must perform ZERO procedural generator material reads!
         reads.store(0, Ordering::Relaxed);
         armed.store(true, Ordering::Relaxed);
-        opt.felling_phase(&mut w_opt, [(&cuts[..], [24, 8, 48])], &f);
+        for _ in 0..lap {
+            opt.felling_phase(&mut w_opt, [(&cuts[..], [24, 8, 48])], &f);
+            reference.fell_in(&mut w_ref, &cuts, [24, 8, 48], &f, false);
+            reference.step_felling_in(&mut w_ref, &f, false);
+            assert_eq!(opt.admission.felling, reference.admission.felling);
+        }
         armed.store(false, Ordering::Relaxed);
-        reference.fell_in(&mut w_ref, &cuts, [24, 8, 48], &f, false);
-        reference.step_felling_in(&mut w_ref, &f, false);
         assert_eq!(
             reads.load(Ordering::Relaxed),
             0,
-            "repeated saturated felling tick over verified pristine contacts must do 0 procedural reads"
+            "repeated saturated felling lap over verified pristine contacts and nearby runs must do 0 procedural reads"
         );
-        assert_eq!(opt.admission.felling, reference.admission.felling);
 
         // Mutate previously pristine chunks via dig + non-yielding put, then drain everything to completion.
         for p in [[17, 9, 20], [18, 10, 40]] {

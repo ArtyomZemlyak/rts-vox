@@ -95,10 +95,14 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let side = reg.offsets.w;
     let gas_base = reg.offsets.x;
     let display_base = reg.offsets.y;
+    let reg_cells = max(vec3(1), vec3<i32>(round(vec3(f32(N) * reg.origin.w / edge))));
+    let ro_rel = ro - reg.origin.xyz;
     for (var step_i = 0; step_i < 360; step_i++) {
-        if t >= end || transmit < 0.012 { break; }
-        let pos = ro + rd * (t + 0.002);
-        let vi = vec3<i32>(floor((pos - reg.origin.xyz) / edge));
+        let rem = end - t;
+        if rem <= 1e-4 || transmit < 0.012 { break; }
+        let sample_t = min(t + min(0.002, 0.5 * rem), end);
+        let pos_rel = ro_rel + rd * sample_t;
+        let vi = clamp(vec3<i32>(floor(pos_rel / edge)), vec3(0), reg_cells - vec3(1));
         let centre = (vec3<f32>(vi) + vec3(0.5)) * edge;
         let gas_pos = centre / reg.origin.w;
         var sample: DisplayCell;
@@ -109,9 +113,11 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
             sample = display_cell_at(gas_base, vi, reg.origin.w, reg.charge.z, reg.control.y, reg.weapon.x, reg.source.w);
         }
         let gm = sample.matter;
-        let face = select(vec3<f32>(vi), vec3<f32>(vi) + vec3(1.0), rd > vec3(0.0)) * edge + reg.origin.xyz;
-        let distance = select((face - pos) * inv, vec3(1e30), rd == vec3(0.0));
+        let pos_t_rel = ro_rel + rd * t;
+        let face_rel = select(vec3<f32>(vi), vec3<f32>(vi) + vec3(1.0), rd > vec3(0.0)) * edge;
+        let distance = select((face_rel - pos_t_rel) * inv, vec3(1e30), rd == vec3(0.0));
         let dt = max(0.005, min(distance.x, min(distance.y, distance.z)));
+        let opt_dt = min(dt, rem);
         if gas_may_show(gm) {
             let detail = sample.detail.x;
             let grain = sample.detail.y;
@@ -144,7 +150,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 let density = max(0.0, occupancy - (0.12 + grain * 0.15));
                 let ext_scale = select(select(0.55, 0.75, reg.weapon.x > 0.5), 0.36, is_steam);
-                let opacity = 1.0 - exp(-density * dt * reg.control.z * ext_scale * p.weapon.w);
+                let opacity = 1.0 - exp(-density * opt_dt * reg.control.z * ext_scale * p.weapon.w);
                 light += transmit * colour * opacity;
                 transmit *= 1.0 - opacity;
             }

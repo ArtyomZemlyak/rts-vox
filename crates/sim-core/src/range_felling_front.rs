@@ -589,10 +589,21 @@ impl Front {
     }
     /// Peek a contiguous run of verified contact bits inside the current word
     /// that strictly precedes any nearby/branch record and fits `max_take`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn peek_verified_contact_run(
         &self,
         after: Option<Pair>,
         max_take: u32,
+        cursor: &mut Cursor,
+    ) -> Option<(u64, u64, u64, u32, u64, u64, u64)> {
+        self.peek_verified_contact_run_bounded(after, max_take, None, cursor)
+    }
+
+    pub(super) fn peek_verified_contact_run_bounded(
+        &self,
+        after: Option<Pair>,
+        max_take: u32,
+        upper_inclusive: Option<Pair>,
         cursor: &mut Cursor,
     ) -> Option<(u64, u64, u64, u32, u64, u64, u64)> {
         #[cfg(test)]
@@ -607,13 +618,37 @@ impl Front {
         if ver_epoch == 0 {
             return None;
         }
+        let bound_mask = if let Some(lim) = upper_inclusive {
+            let base_p = w << 6;
+            if lim.0 < base_p {
+                return None;
+            }
+            if lim.0 > base_p + 63 {
+                u64::MAX
+            } else {
+                let k = (lim.0 - base_p) as u32;
+                if lim.0 <= lim.1 {
+                    if k == 63 {
+                        u64::MAX
+                    } else {
+                        (1u64 << (k + 1)) - 1
+                    }
+                } else if k == 0 {
+                    return None;
+                } else {
+                    (1u64 << k) - 1
+                }
+            }
+        } else {
+            u64::MAX
+        };
         let unverified = bits & !verified;
         let prefix_mask = if unverified == 0 {
             u64::MAX
         } else {
             (1u64 << unverified.trailing_zeros()) - 1
         };
-        let verified_prefix = bits & prefix_mask;
+        let verified_prefix = bits & prefix_mask & bound_mask;
         let avail = verified_prefix.count_ones();
         if avail < 2 {
             return None;
@@ -674,10 +709,23 @@ impl Front {
     /// starting at `cursor.nearby` (across lanes of `p0` and, when `chunk_claim_free`
     /// holds, consecutive entries in the same `32³` chunk sharing `ep0`), strictly
     /// bounded below `head_word` and `cursor.branch` so 3-way merge order is exact.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn peek_verified_nearby_run(
         &mut self,
         after: Option<Pair>,
         max_take: u32,
+        cursor: &mut Cursor,
+        dims: [u32; 3],
+        check_head: impl FnOnce([i32; 3], u64) -> (bool, bool, bool),
+    ) -> Option<(Pair, u32)> {
+        self.peek_verified_nearby_run_bounded(after, max_take, None, cursor, dims, check_head)
+    }
+
+    pub(super) fn peek_verified_nearby_run_bounded(
+        &mut self,
+        after: Option<Pair>,
+        max_take: u32,
+        upper_inclusive: Option<Pair>,
         cursor: &mut Cursor,
         dims: [u32; 3],
         check_head: impl FnOnce([i32; 3], u64) -> (bool, bool, bool),
@@ -710,7 +758,9 @@ impl Front {
             (None, None) => None,
         };
         let first_pair = Self::absolute(p0, first_lane);
-        if limit_pair.is_some_and(|lim| first_pair >= lim) {
+        if limit_pair.is_some_and(|lim| first_pair >= lim)
+            || upper_inclusive.is_some_and(|up| first_pair > up)
+        {
             return None;
         }
         let cell0 = super::fell_cell(p0);
@@ -746,7 +796,9 @@ impl Front {
                 return Some((last_pair, take_n));
             }
             let pair = Self::absolute(p0, lane);
-            if limit_pair.is_some_and(|lim| pair >= lim) {
+            if limit_pair.is_some_and(|lim| pair >= lim)
+                || upper_inclusive.is_some_and(|up| pair > up)
+            {
                 cursor.nearby = Some((p0, word0, ep0, ver0, idx));
                 return Some((last_pair, take_n));
             }
@@ -776,7 +828,9 @@ impl Front {
                 return Some((last_pair, take_n));
             }
             let pair0 = Self::absolute(np, lane0);
-            if limit_pair.is_some_and(|lim| pair0 >= lim) {
+            if limit_pair.is_some_and(|lim| pair0 >= lim)
+                || upper_inclusive.is_some_and(|up| pair0 > up)
+            {
                 cursor.nearby = Some((np, nword, nep, nver, 0));
                 return Some((last_pair, take_n));
             }
@@ -810,7 +864,9 @@ impl Front {
                     return Some((last_pair, take_n));
                 }
                 let pair = Self::absolute(np, lane);
-                if limit_pair.is_some_and(|lim| pair >= lim) {
+                if limit_pair.is_some_and(|lim| pair >= lim)
+                    || upper_inclusive.is_some_and(|up| pair > up)
+                {
                     cursor.nearby = Some((np, nword, nep, nver, n_idx));
                     return Some((last_pair, take_n));
                 }

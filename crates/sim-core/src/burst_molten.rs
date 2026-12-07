@@ -195,6 +195,9 @@ impl Bursts {
                 self.fragments.truncate(write);
             }
         }
+        if self.fragments.is_empty() {
+            self.rebake_cursor_id = None;
+        }
         #[cfg(debug_assertions)]
         {
             for &mid in self.molten.cells.keys() {
@@ -331,6 +334,8 @@ impl Bursts {
                 t,
                 false,
                 false,
+                false,
+                0,
                 &|_, _| {},
             );
         }
@@ -658,11 +663,17 @@ impl Bursts {
     /// Candidate inspection is bounded by `drain_check_cap(heat)` per tick and
     /// resumes round-robin from `self.molten.drain_cursor` so a large airborne
     /// droplet cloud never forces an unbounded full-map scan every tick.
+    ///
+    /// Commits via two-phase `Edit::replace_if(x, y, z, AIR, mat)` + `flush_transfers()`,
+    /// reconciling container transfer, `Ledger::unreveal_ground`, and retirement strictly
+    /// against applied entries in `world.edits()[begin..]` (never `world.completed()`).
     pub(crate) fn drain_settled_world_melt(
         &mut self,
-        world: &voxel::World,
+        world: &mut voxel::World,
         e: &mut Economy,
+        blast_tuning: &Blast,
         heat: &HeatTuning,
+        reclaim_busy: &std::collections::BTreeSet<u64>,
         occupied: impl Fn([u32; 3]) -> bool,
     ) -> Vec<([u32; 3], u16, u32)> {
         self.molten.last_drain_checks = 0;
@@ -671,6 +682,14 @@ impl Bursts {
                 self.molten.drain_cursor = None;
             }
             return Vec::new();
+        }
+        self.index.ensure_synced(&self.fragments, blast_tuning.pile_cell);
+        let unique_held = self.index.has_unique_held;
+        let mut pending_transfers = std::collections::BTreeSet::new();
+        if world.transfers_queued() > 0 {
+            for tr in world.transfers() {
+                pending_transfers.insert([tr.x, tr.y, tr.z]);
+            }
         }
         let check_cap = drain_check_cap(heat);
         let total_candidates = self.molten.cells.len();
@@ -688,20 +707,35 @@ impl Bursts {
             .collect();
         let mut merged = Vec::new();
         let mut claimed_targets = std::collections::BTreeSet::new();
-        let mut retire_slots: Vec<(usize, u64, [u32; 3], u16, u32)> = Vec::new();
+        let mut staged: Vec<(usize, u64, u32, [u32; 3], u16, u32)> = Vec::new();
+        let mut staged_ground_total = 0u64;
         let mut inspected = 0usize;
         let mut last_checked_id = None;
         for (id, energy) in candidates {
-            if retire_slots.len() >= heat.melt_moves_per_tick {
+            if staged.len() >= heat.melt_moves_per_tick {
                 break;
             }
             inspected += 1;
             last_checked_id = Some(id);
+            if reclaim_busy.contains(&id) {
+                continue;
+            }
             let Some(i) = self.resolve_molten_slot(id) else {
                 continue;
             };
             let f = &self.fragments[i];
             if f.mm != voxel::unit::WORLD_MM || f.count != 1 || f.velocity != phys::V3::ZERO {
+                continue;
+            }
+            if !unique_held
+                && self
+                    .fragments
+                    .iter()
+                    .filter(|other| other.held == f.held)
+                    .take(2)
+                    .count()
+                    != 1
+            {
                 continue;
             }
             let Some(flow) = heat
@@ -746,17 +780,27 @@ impl Bursts {
                 || !world.solid(below[0], below[1], below[2])
                 || world.on_frame(p[0], p[1], p[2])
                 || world.has_pending_dig(p[0], p[1], p[2])
+                || pending_transfers.contains(&p)
                 || self.claimed(p)
+                || self.index.cell_has_other_settled(p, i as u32)
                 || occupied(p)
-                || !claimed_targets.insert(p)
+                || claimed_targets.contains(&p)
             {
                 continue;
             }
             let expected = e.per_voxel(flow.solid);
-            if e.ledger.held(f.held) != expected {
+            let Some(next_ground_total) = staged_ground_total.checked_add(expected) else {
+                continue;
+            };
+            if expected == 0
+                || e.ledger.held(f.held) != expected
+                || !e.ledger.can_deposit_ground(e.ground, next_ground_total)
+            {
                 continue;
             }
-            retire_slots.push((i, id, p, f.material, energy));
+            staged_ground_total = next_ground_total;
+            claimed_targets.insert(p);
+            staged.push((i, id, f.held, p, f.material, energy));
         }
         self.molten.last_drain_checks = inspected;
         // Persist a round-robin cursor only when this tick stopped before
@@ -764,20 +808,48 @@ impl Bursts {
         // `check_cap` without hitting `melt_moves_per_tick` keep `None` (0 extra
         // snapshot bytes).
         let partial_sweep = inspected < total_candidates;
-        if retire_slots.is_empty() {
+        if staged.is_empty() {
             self.molten.drain_cursor = if partial_sweep { last_checked_id } else { None };
             return merged;
         }
-        // Retire `Ledger` containers in canonical ascending-`id` order even when
-        // `drain_cursor` wrapped around `molten.cells`, batching `e.wrecks`
-        // cleanup into a single pass and updating `molten.slots` via suffix-only compaction.
-        retire_slots.sort_unstable_by_key(|&(_, id, _, _, _)| id);
+        // Canonical ascending-`id` order for both `World` transfer order and
+        // `Ledger` container retirement even when `drain_cursor` wrapped around.
+        staged.sort_unstable_by_key(|&(_, id, _, _, _, _)| id);
+        let mut seen_held = std::collections::BTreeSet::new();
+        staged.retain(|&(_, _, held, _, _, _)| seen_held.insert(held));
+
+        let applied_begin = world.edits().len();
+        for &(_, _, _, p, mat, _) in &staged {
+            world.queue_transfer(voxel::Edit::replace_if(
+                p[0],
+                p[1],
+                p[2],
+                voxel::store::AIR,
+                mat,
+            ));
+        }
+        world.flush_transfers();
+        let applied_slice = &world.edits()[applied_begin..];
+        self.index.notify_world_edits(applied_slice);
+        let mut applied_cells = std::collections::BTreeSet::new();
+        for ed in applied_slice {
+            if ed.mat != voxel::store::AIR {
+                applied_cells.insert([ed.x, ed.y, ed.z]);
+            }
+        }
+
         let mut retired_held = std::collections::BTreeSet::new();
-        let mut sorted_slots = Vec::with_capacity(retire_slots.len());
-        for (i, id, p, mat, energy) in retire_slots {
-            let held = self.fragments[i].held;
+        let mut sorted_slots = Vec::with_capacity(staged.len());
+        for (i, id, held, p, mat, energy) in staged {
+            if !applied_cells.contains(&p) {
+                continue;
+            }
             let amount = e.ledger.held(held);
             assert_eq!(e.ledger.transfer(held, e.ground, amount), amount);
+            assert!(
+                e.ledger.unreveal_ground(e.ground, amount),
+                "world melt unreveals exact ground quantum"
+            );
             assert!(e.ledger.retire_empty_debris(held));
             retired_held.insert(held);
             sorted_slots.push((i, id));

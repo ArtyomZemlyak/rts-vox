@@ -445,7 +445,8 @@ fn sample_voxel_gi(
     let far=p.world_from_clip*vec4(ndc,0.00001,1.0);
     let ro=near.xyz/near.w;let rd=normalize(far.xyz/far.w-ro);
     let d=textureLoad(depth,px,0);
-    let opaque=p.world_from_clip*vec4(ndc,max(d,0.00001),1.0);
+    let d_pos=select(0.00001,d,d>0.0);
+    let opaque=p.world_from_clip*vec4(ndc,d_pos,1.0);
     let maxdist=length(opaque.xyz/opaque.w-ro);
     // Reuse the voxel prepass once for base effects and every atmosphere region.
     let world_pos=opaque.xyz/opaque.w;
@@ -657,6 +658,7 @@ fn sample_voxel_gi(
             if needs_soot || needs_light {
                 var vw_sum=0.0;
                 var v_acc=0.0;
+                var all_vis_valid=true;
                 if surf_w_sum>1e-4 {
                     for(var k=0;k<4;k++) {
                         if surf_w[k]>0.0 {
@@ -664,12 +666,14 @@ fn sample_voxel_gi(
                             if (slot&0x4000u)!=0u {
                                 vw_sum+=surf_w[k];
                                 if (slot&0x8000u)!=0u {v_acc+=surf_w[k];}
+                            } else {
+                                all_vis_valid=false;
                             }
                         }
                     }
                 }
                 var vis_f=0.0;
-                if vw_sum>1e-4 {
+                if all_vis_valid && vw_sum>1e-4 {
                     vis_f=v_acc/vw_sum;
                 } else {
                     let visible=trace_terrain(pos+ground.normal*surface_offset,normalize(delta),max(0.0,length(delta)-5.0),true).material==0u;
@@ -700,6 +704,7 @@ fn sample_voxel_gi(
             if weight>0.0 && any(direct>vec3(LIGHT_EPSILON)) {
                 var vw_sum=0.0;
                 var v_acc=0.0;
+                var all_vis_valid=true;
                 if !hdr_mesh_overflow && surf_w_sum>1e-4 {
                     for(var k=0;k<4;k++) {
                         if surf_w[k]>0.0 {
@@ -707,12 +712,14 @@ fn sample_voxel_gi(
                             if (slot&0x4000u)!=0u {
                                 vw_sum+=surf_w[k];
                                 if (slot&0x8000u)!=0u {v_acc+=surf_w[k];}
+                            } else {
+                                all_vis_valid=false;
                             }
                         }
                     }
                 }
                 var vis_f=0.0;
-                if vw_sum>1e-4 {
+                if all_vis_valid && vw_sum>1e-4 {
                     vis_f=v_acc/vw_sum;
                 } else {
                     let visible=trace_terrain(world_pos+world_normal*0.15,normalize(delta),max(0.0,dist-3.0),false).material==0u;
@@ -757,10 +764,14 @@ fn sample_voxel_gi(
         let side=reg.offsets.w;
         let gas_base=reg.offsets.x;
         let display_base=reg.offsets.y;
+        let reg_cells=max(vec3(1),vec3<i32>(round(vec3(f32(N)*reg.origin.w/edge))));
+        let ro_rel=ro-reg.origin.xyz;
         for(var step_i=0;step_i<360;step_i++) {
-            if t>=end || transmit<0.012 {break;}
-            let pos=ro+rd*(t+0.002);
-            let vi=vec3<i32>(floor((pos-reg.origin.xyz)/edge));
+            let rem=end-t;
+            if rem<=1e-4 || transmit<0.012 {break;}
+            let sample_t=min(t+min(0.002,0.5*rem),end);
+            let pos_rel=ro_rel+rd*sample_t;
+            let vi=clamp(vec3<i32>(floor(pos_rel/edge)),vec3(0),reg_cells-vec3(1));
             let centre=(vec3<f32>(vi)+vec3(0.5))*edge;
             let gas_pos=centre/reg.origin.w;
             var sample:DisplayCell;
@@ -770,9 +781,11 @@ fn sample_voxel_gi(
                 sample=display_cell_at(gas_base,vi,reg.origin.w,reg.charge.z,reg.control.y,reg.weapon.x,reg.source.w);
             }
             let gm=sample.matter;
-            let face=select(vec3<f32>(vi),vec3<f32>(vi)+vec3(1.0),rd>vec3(0.0))*edge+reg.origin.xyz;
-            let distance=select((face-pos)*inv,vec3(1e30),rd==vec3(0.0));
+            let pos_t_rel=ro_rel+rd*t;
+            let face_rel=select(vec3<f32>(vi),vec3<f32>(vi)+vec3(1.0),rd>vec3(0.0))*edge;
+            let distance=select((face_rel-pos_t_rel)*inv,vec3(1e30),rd==vec3(0.0));
             let dt=max(0.005,min(distance.x,min(distance.y,distance.z)));
+            let opt_dt=min(dt,rem);
             // Even the largest possible noise multiplier cannot make this cell
             // visible. Skip procedural detail only; the ray takes the same step.
             if gas_may_show(gm) {
@@ -816,7 +829,7 @@ fn sample_voxel_gi(
                     // The look scales the extinction (ADR-283): p.weapon.w.
                     let density=max(0.0,occupancy-(0.12+grain*0.15));
                     let ext_scale=select(select(0.55,0.75,reg.weapon.x>0.5),0.36,is_steam);
-                    let opacity=1.0-exp(-density*dt*reg.control.z*ext_scale*p.weapon.w);
+                    let opacity=1.0-exp(-density*opt_dt*reg.control.z*ext_scale*p.weapon.w);
                     light+=transmit*colour*opacity;transmit*=1.0-opacity;
                 }
             }

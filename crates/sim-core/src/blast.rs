@@ -151,6 +151,7 @@ pub struct RangeUnit {
     /// Local work already spent deforming surviving body cells.
     pub dents: BTreeMap<[u8; 3], u32>,
     pub revision: u64,
+    pub(crate) geom_rev: u64,
     pub status: Status,
     pub mobility: crate::mobility::Mobility,
     pub integrity: crate::integrity::Report,
@@ -348,8 +349,59 @@ fn frame_world_bounds_span(
     }
     (lo, hi)
 }
+/// Encloses every world voxel `p` whose centre `Frame::local(p + 0.5)` (`LocalMap::local_in`)
+/// maps into `[min, max)`, even when an analytic segment basis (e.g. close-aim `Walker04`
+/// forearm) has orthogonal axes with `||axis||^2 != 1`.
+fn frame_local_preimage_bounds_span(
+    frame: &crate::damage::Frame,
+    min: [u8; 3],
+    max: [u8; 3],
+) -> ([i32; 3], [i32; 3]) {
+    let (mut lo, mut hi) = frame_world_bounds_span(frame, min, max);
+    if lo[0] > hi[0] || frame.scale <= Fx::ZERO {
+        return (lo, hi);
+    }
+    let n2 = [
+        frame.x.dot(frame.x),
+        frame.y.dot(frame.y),
+        frame.z.dot(frame.z),
+    ];
+    let eps = Fx::from_ratio(1, 256);
+    if n2
+        .iter()
+        .all(|&len2| len2 > Fx::ZERO && len2.sub(Fx::ONE).abs() <= eps)
+    {
+        return (lo, hi);
+    }
+    if n2.iter().any(|&len2| len2 <= Fx::from_ratio(1, 1024)) {
+        return (lo, hi);
+    }
+    for k in 0..8 {
+        let local = std::array::from_fn::<_, 3, _>(|a| {
+            Fx::from_int(if k & (1 << a) == 0 {
+                min[a] as i32
+            } else {
+                max[a] as i32
+            })
+        });
+        let v = std::array::from_fn::<_, 3, _>(|a| {
+            local[a].sub(frame.centre[a]).div(frame.scale).div(n2[a])
+        });
+        let p = frame
+            .base
+            .add(frame.x.scale(v[0]))
+            .add(frame.y.scale(v[1]))
+            .add(frame.z.scale(v[2]));
+        for (a, coord) in [p.x, p.y, p.z].into_iter().enumerate() {
+            let cell = (coord.raw() >> 32) as i32;
+            lo[a] = lo[a].min(cell - 1);
+            hi[a] = hi[a].max(cell + 2);
+        }
+    }
+    (lo, hi)
+}
 fn frame_world_bounds(frame: &crate::damage::Frame, dims: [u8; 3]) -> ([i32; 3], [i32; 3]) {
-    frame_world_bounds_span(frame, [0; 3], dims)
+    frame_local_preimage_bounds_span(frame, [0; 3], dims)
 }
 fn vol_occupied_span(
     vol: &voxel::topo::unit::UnitVol,
@@ -763,19 +815,54 @@ fn hash_frame(h: u64, f: &crate::damage::Frame) -> u64 {
 }
 
 impl RangeUnit {
+    /// Canonical, history-independent geometry digest saved in persistent
+    /// `SupportRef.content` (outer tag `90`). Must depend ONLY on current
+    /// geometry and saved damage counts — never on transient edit/replace
+    /// counters — so continuing and restored runs produce bit-exact support IDs.
     pub(crate) fn geometry_fingerprint(&self) -> u64 {
         use nav::vehicle::support::mix;
+        let (root_solid, root_hash) = self.body.vol.solid_and_hash();
         let mut h = 0xcbf29ce484222325u64;
+        h = mix(h, u64::from(self.body.mm));
+        h = mix(
+            h,
+            u64::from(self.body.vol.nx)
+                | (u64::from(self.body.vol.ny) << 8)
+                | (u64::from(self.body.vol.nz) << 16)
+                | (u64::from(self.body.core.0) << 24)
+                | (u64::from(self.body.core.1) << 32)
+                | (u64::from(self.body.core.2) << 40)
+                | (u64::from(self.body.core_size) << 48)
+                | (u64::from(self.body.turret_y) << 56),
+        );
         h = mix(h, self.removed.len() as u64);
         h = mix(h, self.detached as u64);
         h = mix(h, self.seg_removed.len() as u64);
         h = mix(h, self.seg_detached as u64);
-        h = mix(h, u64::from(self.body.solid_count()));
+        h = mix(h, u64::from(root_solid));
+        h = mix(h, root_hash);
         for (i, seg) in self.body.segments.iter().enumerate() {
             let gone = self.seg_gone.get(i).copied().unwrap_or(false);
             h = mix(h, u64::from(gone));
             if !gone {
-                h = mix(h, u64::from(seg.body.solid_count()));
+                let (seg_solid, seg_hash) = seg.body.vol.solid_and_hash();
+                h = mix(h, u64::from(seg_solid));
+                h = mix(h, seg_hash);
+            }
+        }
+        h
+    }
+
+    /// Transient in-memory cache key mixing [`Self::geometry_fingerprint`] with
+    /// non-serialized `geom_rev` and `UnitBody::edit_rev()` (catches finish/part
+    /// mutations and whole-body swaps without leaking into saved support IDs).
+    pub(crate) fn cache_geometry_fingerprint(&self) -> u64 {
+        use nav::vehicle::support::mix;
+        let mut h = mix(self.geometry_fingerprint(), self.geom_rev);
+        h = mix(h, self.body.edit_rev());
+        for (i, seg) in self.body.segments.iter().enumerate() {
+            if !self.seg_gone.get(i).copied().unwrap_or(false) {
+                h = mix(h, seg.body.edit_rev());
             }
         }
         h
@@ -818,7 +905,8 @@ impl RangeUnit {
         if self.pose.scale <= Fx::ZERO {
             return None;
         }
-        let key = (mix(self.geometry_fingerprint(), self.pose_fingerprint()) | (1u64 << 24))
+        let key = (mix(self.cache_geometry_fingerprint(), self.pose_fingerprint())
+            | (1u64 << 24))
             & !0x00ff_ffffu64;
         let cached = self.wreck_top_memo.0.load(std::sync::atomic::Ordering::Relaxed);
         if cached != 0 && (cached & !0x00ff_ffffu64) == key {
@@ -912,7 +1000,9 @@ impl HitFrames {
             .map(|(s, frame)| {
                 if tight_occupied {
                     vol_occupied_span(&s.body.vol, 0..usize::from(s.body.vol.ny))
-                        .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(frame, lo, hi))
+                        .map_or(EMPTY_HIT_BOX, |(lo, hi)| {
+                            frame_local_preimage_bounds_span(frame, lo, hi)
+                        })
                 } else {
                     frame_world_bounds(frame, [s.body.vol.nx, s.body.vol.ny, s.body.vol.nz])
                 }
@@ -924,13 +1014,19 @@ impl HitFrames {
             let ny = usize::from(u.body.vol.ny);
             if shared_root {
                 vol_occupied_span(&u.body.vol, 0..ny)
-                    .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&root, lo, hi))
+                    .map_or(EMPTY_HIT_BOX, |(lo, hi)| {
+                        frame_local_preimage_bounds_span(&root, lo, hi)
+                    })
             } else {
                 let split = usize::from(u.body.turret_y).min(ny);
-                let lower = vol_occupied_span(&u.body.vol, 0..split)
-                    .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&root, lo, hi));
-                let upper = vol_occupied_span(&u.body.vol, split..ny)
-                    .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&turret, lo, hi));
+                let lower = vol_occupied_span(&u.body.vol, 0..split).map_or(
+                    EMPTY_HIT_BOX,
+                    |(lo, hi)| frame_local_preimage_bounds_span(&root, lo, hi),
+                );
+                let upper = vol_occupied_span(&u.body.vol, split..ny).map_or(
+                    EMPTY_HIT_BOX,
+                    |(lo, hi)| frame_local_preimage_bounds_span(&turret, lo, hi),
+                );
                 union_hit_boxes(lower, upper)
             }
         } else {
@@ -954,6 +1050,15 @@ impl HitFrames {
                 .collect(),
             boxes,
         }
+    }
+    fn occupied_bounds(&self, u: &RangeUnit) -> ([i32; 3], [i32; 3]) {
+        let mut combined = self.root_box;
+        for (i, &seg_box) in self.boxes.iter().take(u.body.segments.len()).enumerate() {
+            if !u.seg_gone.get(i).copied().unwrap_or(false) {
+                combined = union_hit_boxes(combined, seg_box);
+            }
+        }
+        combined
     }
     fn overlaps_box(&self, u: &RangeUnit, lo: [i32; 3], hi: [i32; 3]) -> bool {
         if self.root_box.0[0] <= self.root_box.1[0]
@@ -1470,6 +1575,7 @@ impl RangeUnit {
             detached: 0,
             dents: BTreeMap::new(),
             revision: 0,
+            geom_rev: 0,
             status,
             mobility: crate::mobility::Mobility::intact(status.engine)
                 .with_traction(integrity.drive),
@@ -1526,9 +1632,11 @@ impl RangeUnit {
             }
         }
         // A dead body's legs carry nothing: they all fold, and the hull
-        // comes down on them (ADR-304).
+        // comes down on them (ADR-304). Drop any in-flight navigation searches
+        // immediately so corpses never consume route-planning budgets.
         if !self.status.alive {
             self.motion.legs_buckled.fill(true);
+            self.motion.clear_dead_navigation();
         }
         // A segment whose mount in the root is gone leaves whole, and
         // everything hanging from it goes with it (ADR-278).
@@ -3458,6 +3566,9 @@ fn same_sizes(u: &RangeUnit, sizes: &[u16]) -> bool {
 #[path = "range_contact_mask.rs"]
 mod contact_mask;
 
+#[path = "range_wave_hibernation.rs"]
+pub(crate) mod wave_hibernation;
+
 #[cfg(test)]
 #[path = "range_nuclear_crater_tests.rs"]
 mod nuclear_crater_tests;
@@ -3519,6 +3630,8 @@ pub struct Explosion {
     /// contact first needs them (ADR-681): a function of the frozen poses
     /// and the body sizes, kept while the sizes hold. Never saved.
     body_maps: Vec<Option<wave_cells::BodyMap>>,
+    pub(crate) hibernation: Option<wave_hibernation::WaveHibernation>,
+    step_mutated: bool,
     #[cfg(test)]
     read_work: ContactReadWork,
 }
@@ -3639,6 +3752,8 @@ impl Explosion {
             solid_next: 0,
             solid_mats: Vec::new(),
             body_maps: Vec::new(),
+            hibernation: None,
+            step_mutated: false,
             #[cfg(test)]
             read_work: ContactReadWork::default(),
         }
@@ -3662,6 +3777,7 @@ impl Explosion {
         dents: &SurfaceWork,
         budget: usize,
     ) -> bool {
+        self.hibernation = None;
         let units = &units[..self.roster(units.len())];
         capture::capture(self, w, c, units, dents, budget, true)
     }
@@ -3739,9 +3855,53 @@ impl Explosion {
         observe: &impl Fn(&'static str),
     ) {
         self.prepare_soil_plane(w, c);
+        if FAIR {
+            if let Some(m) = matter.as_deref_mut() {
+                let cur_room = room
+                    .as_deref()
+                    .copied()
+                    .unwrap_or_else(|| m.peek_claim_room());
+                if self.can_skip_hibernated(w, m, units, c, m.remaining_mj, cur_room, budget) {
+                    if room.is_none() {
+                        let _ = m.claim_room();
+                    }
+                    observe("physics_wave_claims_begin");
+                    self.apply_hibernated_step(budget, units, Some(m));
+                    observe("physics_wave_claims_end");
+                    observe("physics_wave_contact_release_begin");
+                    observe("physics_wave_contact_release_end");
+                    observe("physics_wave_body_join_begin");
+                    observe("physics_wave_body_join_end");
+                    return;
+                }
+            }
+        }
+        self.hibernation = None;
+        self.step_mutated = false;
+        let min_hib_budget = self
+            .pending
+            .len()
+            .saturating_add(usize::from(self.nuclear_ground));
+        let probe = if FAIR
+            && matter.is_some()
+            && !self.capturing()
+            && self.wave.finished()
+            && !self.pending.is_empty()
+            && budget >= min_hib_budget
+        {
+            Some(wave_hibernation::WaveHibernationProbe::begin(
+                self,
+                w,
+                dents,
+                changed,
+                matter.as_deref().unwrap(),
+            ))
+        } else {
+            None
+        };
         observe("physics_wave_claims_begin");
         let n = self.roster(units.len());
-        let units = &mut units[..n];
+        let roster_units = &mut units[..n];
         if let Some(m) = matter.as_deref_mut() {
             if let Some(room) = room.as_deref() {
                 m.begin_body_batch_with_room(*room);
@@ -3749,7 +3909,15 @@ impl Explosion {
                 m.begin_body_batch();
             }
         }
-        self.step_inner::<FAIR>(w, budget, units, dents, changed, c, matter.as_deref_mut());
+        self.step_inner::<FAIR>(
+            w,
+            budget,
+            roster_units,
+            dents,
+            changed,
+            c,
+            matter.as_deref_mut(),
+        );
         observe("physics_wave_claims_end");
         observe("physics_wave_contact_release_begin");
         self.drop_contacts();
@@ -3759,6 +3927,9 @@ impl Explosion {
             let remaining = m.finish_body_batch();
             if let Some(room) = room {
                 *room = remaining;
+            }
+            if let Some(probe) = probe {
+                probe.finish(self, w, units, dents, changed, c, m, remaining);
             }
         }
         observe("physics_wave_body_join_end");
@@ -4557,6 +4728,9 @@ impl Explosion {
         mut matter: Option<&mut matter::Matter>,
     ) {
         let advanced = std::mem::take(&mut self.frontier_ready);
+        if !LAZY_GEOMETRY || !FAIR {
+            self.step_mutated = true;
+        }
         if FAIR && budget == 0 {
             return;
         }
@@ -4859,6 +5033,7 @@ impl Explosion {
                                             }
                                         }
                                         if apply {
+                                            self.step_mutated = true;
                                             u.receive_cell(cell, hit.pressure, c);
                                             u.absorbed = u.absorbed.saturating_add(hit.pressure);
                                         }
@@ -4900,6 +5075,7 @@ impl Explosion {
                                         }
                                     }
                                     if apply {
+                                        self.step_mutated = true;
                                         u.receive_seg_cell(seg, cell, hit.pressure, c);
                                         u.absorbed = u.absorbed.saturating_add(hit.pressure);
                                     }
@@ -4965,6 +5141,7 @@ impl Explosion {
                         let mut cur_oz = i32::MIN;
                         for (rank, s) in mask.ranked_from(subcell) {
                             if self.nuclear_ground && work == 0 {
+                                self.step_mutated = true;
                                 self.contact_cursor = s * actors + units.len();
                                 return;
                             }
@@ -5155,6 +5332,7 @@ impl Explosion {
                 let mut cur_oz = i32::MIN;
                 for (rank, subcell) in mask.ranked_from(from) {
                     if self.nuclear_ground && work == 0 {
+                        self.step_mutated = true;
                         self.contact_cursor = subcell * actors + count;
                         return;
                     }
@@ -5224,6 +5402,7 @@ impl Explosion {
         self.resume_front();
     }
     fn finish_contact(&mut self) {
+        self.step_mutated = true;
         self.pending.pop_front();
         self.resume_front();
     }
@@ -5397,9 +5576,11 @@ impl Explosion {
                     self.queued += 1;
                 }
             } else {
+                self.step_mutated = true;
                 dents.insert(q, total);
             }
             if apply {
+                self.step_mutated = true;
                 changed.push(q);
             }
         }
@@ -7463,6 +7644,7 @@ impl BlastRange {
         };
         result.turret = crate::turret::Traverse::new(result.aim_angle());
         result.gun.update_pose(result.turret.angle);
+        result.sync_ground_admission();
         if let Some(layout) = result
             .layout
             .as_ref()
@@ -8080,6 +8262,56 @@ impl BlastRange {
                     .then_some((idx as u32, r.previous))
             })
             .collect();
+        let rebake_cursor_id = self
+            .matter
+            .debris
+            .rebake_cursor_id
+            .filter(|&rc| {
+                !self.matter.debris.fragments.is_empty()
+                    && rc > 0
+                    && rc <= self.matter.debris.next_id
+            });
+        let felling_cursor = self
+            .matter
+            .felling_cursor
+            .filter(|_| self.matter.felling_pending() > 0);
+        let explosion_hib = self.explosion.as_ref().and_then(|e| {
+            e.clean_hibernation_for_snapshot(
+                &self.world,
+                &self.matter,
+                &self.units,
+                &self.config,
+                self.matter.remaining_mj,
+            )
+        });
+        let wave_hibs =
+            self.battle
+                .collect_wave_hibernations(&self.world, &self.matter, &self.units);
+        let env92_flags = u8::from(rebake_cursor_id.is_some())
+            | (u8::from(felling_cursor.is_some()) << 1)
+            | (u8::from(explosion_hib.is_some()) << 2)
+            | (u8::from(!wave_hibs.is_empty()) << 3);
+        if env92_flags != 0 {
+            b.u32(92);
+            b.u8(env92_flags);
+            if let Some(rc) = rebake_cursor_id {
+                b.u64(rc);
+            }
+            if let Some((p0, p1)) = felling_cursor {
+                b.u64(p0);
+                b.u64(p1);
+            }
+            if let Some(saved) = explosion_hib {
+                saved.save(&mut b);
+            }
+            if !wave_hibs.is_empty() {
+                b.u32(wave_hibs.len() as u32);
+                for (idx, saved) in wave_hibs {
+                    b.u32(idx);
+                    saved.save(&mut b);
+                }
+            }
+        }
         if !razlom_origins.is_empty() {
             b.u32(91);
             b.u32(razlom_origins.len() as u32);
@@ -8090,12 +8322,7 @@ impl BlastRange {
                 }
             }
         }
-        let any_feet = self
-            .units
-            .iter()
-            .chain(std::iter::once(&self.gun))
-            .any(|u| !u.motion.feet.is_empty());
-        if any_feet && !self.rubble.structures().is_empty() {
+        if !self.rubble.structures().is_empty() {
             b.u32(90);
             self.rubble.structures().save_baseline(&mut b);
         }
@@ -8694,6 +8921,68 @@ impl BlastRange {
         } else if crate::TICKS_PER_SECOND != modding::clock::STREAM_HZ as i32 {
             return None;
         }
+        let (rebake_cursor_id, felling_cursor, explosion_hib, wave_hibs) = if version == 92 {
+            if s.left() < 5 {
+                return None;
+            }
+            let flags = s.u8();
+            if flags == 0 || (flags & !0x0f) != 0 {
+                return None;
+            }
+            let rc = if flags & 1 != 0 {
+                if s.left() < 8 {
+                    return None;
+                }
+                let rc = s.u64();
+                if rc == 0 {
+                    return None;
+                }
+                Some(rc)
+            } else {
+                None
+            };
+            let fc = if flags & 2 != 0 {
+                if s.left() < 16 {
+                    return None;
+                }
+                Some((s.u64(), s.u64()))
+            } else {
+                None
+            };
+            let exp_hib = if flags & 4 != 0 {
+                Some(wave_hibernation::WaveHibernationSaved::load(&mut s)?)
+            } else {
+                None
+            };
+            let whibs = if flags & 8 != 0 {
+                if s.left() < 4 {
+                    return None;
+                }
+                let count = s.u32() as usize;
+                let per_entry = 4 + wave_hibernation::WaveHibernationSaved::WIRE_BYTES;
+                if count == 0 || count > 1024 || count > s.left() / per_entry {
+                    return None;
+                }
+                let mut list = Vec::with_capacity(count);
+                let mut last_idx = None;
+                for _ in 0..count {
+                    let idx = s.u32() as usize;
+                    if last_idx.is_some_and(|prev| prev >= idx) {
+                        return None;
+                    }
+                    last_idx = Some(idx);
+                    let saved = wave_hibernation::WaveHibernationSaved::load(&mut s)?;
+                    list.push((idx, saved));
+                }
+                list
+            } else {
+                Vec::new()
+            };
+            version = s.u32();
+            (rc, fc, exp_hib, whibs)
+        } else {
+            (None, None, None, Vec::new())
+        };
         let razlom_origins = if version == 91 {
             let count = s.u32() as usize;
             if count == 0 || count > s.left() / 28 {
@@ -9634,9 +9923,6 @@ impl BlastRange {
             r.rubble.replace_sources(baseline);
         }
         if let Some(structures) = structures_baseline {
-            if !live_support {
-                return None;
-            }
             r.rubble.replace_structures(structures);
         }
         if let Some(origins) = razlom_origins {
@@ -9654,6 +9940,31 @@ impl BlastRange {
                 }
                 round.previous = prev;
             }
+        }
+        r.sync_ground_admission();
+        if let Some(rc) = rebake_cursor_id {
+            if r.matter.debris.fragments.is_empty() || rc == 0 || rc > r.matter.debris.next_id {
+                return None;
+            }
+            r.matter.debris.rebake_cursor_id = Some(rc);
+        }
+        if let Some(fc) = felling_cursor {
+            r.matter.set_restored_felling_cursor(fc, r.size)?;
+        }
+        if let Some(saved) = explosion_hib {
+            let e = r.explosion.as_mut()?;
+            if e.capturing() || !e.wave.finished() || e.pending.is_empty() {
+                return None;
+            }
+            e.rebase_hibernation_from_saved(saved, &r.world, &r.matter, &r.units);
+        }
+        if !wave_hibs.is_empty() {
+            r.battle.restore_wave_hibernations(
+                &wave_hibs,
+                &r.world,
+                &r.matter,
+                &r.units,
+            )?;
         }
         if r.battle_mode() && r.units.len() >= 16 {
             r.set_navigation_workers(default_navigation_workers(r.units.len()));
@@ -10065,6 +10376,14 @@ impl BlastRange {
         // its height. Publish those local support events independently.
         let mut support_changed=nav::vehicle::Changed::default();
         self.rubble.mark_support_changes(&rubble,&mut support_changed);
+        // Destroyed unit hulks and large detached chunks (`Structures`) contribute
+        // directly to `Probe` terrain heights cached in `Motion::terrain_columns`
+        // and `Hunt::columns`, while `RubblePrint` hashes only `rubble.0` columns.
+        // Propagate `Structures` page deltas into `changed` so live caches stay
+        // bit-identical with cold `restore()`.
+        self.rubble
+            .structures()
+            .changes(rubble.structures(), &mut changed);
         self.rubble_print_work = Default::default();
         // The print is a function of the map: an unchanged map has the
         // print it had and changes no page (ADR-465). Most steps leave
@@ -10705,6 +11024,7 @@ impl BlastRange {
         // final confirmed trunk cuts. Newly arrived waves join after stepping.
         let mut nuclear_fields: Vec<_> = self.battle.nuclear_domains().collect();
         self.relieve_autonomous_damage_pressure();
+        self.sync_ground_admission();
         self.reserve_pending_damage();
         self.reserve_thermal_fragments();
         let changed = self.refresh_rubble(&physics_detail, &mut detail);
@@ -10727,6 +11047,17 @@ impl BlastRange {
                     .min(self.shield_tuning.capacity);
             }
         }
+        // Refresh any 8x8 navigation floor tiles dirtied by out-of-band or
+        // upheaval edits so `prepared_floor_tile` stays bit-exact with `restore()`.
+        self.world
+            .refresh_dirty_floor_tiles(self.navigation.fell.materials);
+        // Graduate completed factory launches before capturing `positions` so
+        // newly-departed hulls immediately publish `has_goal = true` in the
+        // phase's obstacle snapshot.
+        self.finish_factory_launches();
+        let launch_owners: Vec<_> = (0..self.units.len())
+            .map(|id| self.factory_launch_owner(id))
+            .collect();
         // Commit motion in stable spatial order. Later actors see accepted
         // positions, so two approaching tanks cannot each consume the same
         // free gap. Physical contact must not depend on which unit was placed
@@ -10749,16 +11080,34 @@ impl BlastRange {
         // Bound concurrent starts as well as each search's work (ADR-312,
         // ADR-326). Hulls over this ceiling retain their orders and ask
         // again next tick, in the same stable spatial order as motion below.
-        self.finish_factory_launches();
-        let launch_owners: Vec<_> = (0..self.units.len()).map(|id| self.factory_launch_owner(id)).collect();
         let battle_mode = self.battle_mode();
         let physical_gun = self.physical_gun();
         let mut starts = self.navigation.searches_started_per_tick;
+        let can_plan_unit = |u: &RangeUnit| -> bool {
+            u.status.alive
+                && u.status.engine
+                && u.motion.can_drive(u.mobility)
+                && u.motion.enabled
+        };
+        let can_plan: Vec<bool> = self.units.iter().map(can_plan_unit).collect();
+        let gun_can_plan = physical_gun && can_plan_unit(&self.gun);
         self.gun.motion.clear_contact();
+        if physical_gun {
+            if !self.gun.status.alive {
+                self.gun.motion.clear_dead_navigation();
+            } else if !gun_can_plan && !changed.is_empty() {
+                self.gun.motion.note_parked_terrain_change(&changed);
+            }
+        }
         for id in 0..self.units.len() {
             let docking_pilot = self.crawler_docking_pilot(id);
             let u = &mut self.units[id];
             u.motion.clear_contact();
+            if !u.status.alive {
+                u.motion.clear_dead_navigation();
+            } else if !can_plan[id] && !changed.is_empty() {
+                u.motion.note_parked_terrain_change(&changed);
+            }
             u.motion.pilot = self.battle.actors.get(id).and_then(|a| match a.order {
                 battle::Order::Pilot { throttle, turn, .. }
                     if battle_mode && !u.kind.emplacement() =>
@@ -10880,6 +11229,7 @@ impl BlastRange {
         if self.units.len() >= 16 {
             if let Some(pool) = &self.navigation_pool {
                 let units = &self.units;
+                let can_plan_ref = &can_plan;
                 let traffic_ref = &traffic;
                 let index_ref = traffic_index.as_ref();
                 pool.install(|| {
@@ -10892,7 +11242,7 @@ impl BlastRange {
                             for (offset, slot) in out.iter_mut().enumerate() {
                                 let id = base + offset;
                                 let u = &units[id];
-                                if !u.motion.enabled || u.motion.destination.is_none() {
+                                if !can_plan_ref[id] || u.motion.destination.is_none() {
                                     continue;
                                 }
                                 *slot = if let Some(index) = index_ref {
@@ -10913,7 +11263,7 @@ impl BlastRange {
             } else {
                 let mut traffic_candidates = Vec::new();
                 for (id, u) in self.units.iter().enumerate() {
-                    if !u.motion.enabled || u.motion.destination.is_none() {
+                    if !can_plan[id] || u.motion.destination.is_none() {
                         continue;
                     }
                     traffic_hints[id] = if let Some(index) = &traffic_index {
@@ -10933,7 +11283,7 @@ impl BlastRange {
         } else {
             let mut traffic_candidates = Vec::new();
             for (id, u) in self.units.iter().enumerate() {
-                if !u.motion.enabled || u.motion.destination.is_none() {
+                if !can_plan[id] || u.motion.destination.is_none() {
                     continue;
                 }
                 traffic_hints[id] = if let Some(index) = &traffic_index {
@@ -10975,6 +11325,7 @@ impl BlastRange {
                 .map(|u| &u.motion)
                 .chain(physical_gun.then_some(&self.gun.motion))
                 .enumerate()
+                .filter(|&(id, _)| if id == gun_id { gun_can_plan } else { can_plan[id] })
                 .filter_map(|(id, m)| m.coarse_waited().map(|w| (std::cmp::Reverse(w), id)))
                 .collect();
             queue.sort_unstable();
@@ -11151,17 +11502,24 @@ impl BlastRange {
         // whole-map phase: a fine search it handed an order to walks in
         // this tick's shares (ADR-691). Slot-order ranks and tick-based
         // remainders survive saves without scheduler state.
-        let searching = |m: &motion::Motion| m.enabled && m.hunting();
-        let count = self.units.iter().filter(|u| searching(&u.motion)).count()
-            + usize::from(physical_gun && searching(&self.gun.motion));
+        let count = (0..self.units.len())
+            .filter(|&id| can_plan[id] && self.units[id].motion.hunting())
+            .count()
+            + usize::from(gun_can_plan && self.gun.motion.hunting());
         let mut rank = 0;
-        for m in self
+        for (slot_idx, m) in self
             .units
             .iter_mut()
             .map(|u| &mut u.motion)
             .chain(physical_gun.then_some(&mut self.gun.motion))
+            .enumerate()
         {
-            let work = if searching(m) {
+            let slot_can_plan = if slot_idx < can_plan.len() {
+                can_plan[slot_idx]
+            } else {
+                gun_can_plan
+            };
+            let work = if slot_can_plan && m.hunting() {
                 let work = motion::resume_share(
                     self.navigation.search_resume_budget,
                     self.navigation.search_resume_per_unit,
@@ -11186,7 +11544,7 @@ impl BlastRange {
         // that want a start, in slot order; no scheduler state is kept.
         let offered = start_offers(
             (0..self.units.len())
-                .filter(|&id| self.units[id].motion.wants_start(self.tick))
+                .filter(|&id| can_plan[id] && self.units[id].motion.wants_start(self.tick))
                 .collect(),
             starts,
             self.tick,
@@ -11195,8 +11553,7 @@ impl BlastRange {
         // consume a real route search's start or evict an in-flight search.
         let shortcut_offers = start_offers(
             (0..self.units.len())
-                .filter(|&id| self.units[id].status.alive && self.units[id].status.engine
-                    && self.units[id].motion.wants_visible_shortcut())
+                .filter(|&id| can_plan[id] && self.units[id].motion.wants_visible_shortcut())
                 .collect(),
             self.navigation.searches_started_per_tick,
             self.tick,
@@ -11213,7 +11570,7 @@ impl BlastRange {
         let force_full_hulls = false;
         let gun_obstacle = physical_gun.then(|| motion::Obstacle::of_unit(&self.gun));
         let mut live_hulls: Option<motion::LiveHulls> = (!force_full_hulls
-            && positions.len() >= 24
+            && positions.len() >= 4
             && (driven || self.units.iter().any(|u| u.motion.needs_obstacles(false))))
         .then(|| {
             motion::LiveHulls::new(
@@ -11224,18 +11581,18 @@ impl BlastRange {
         let mut local_hunts: Vec<Option<motion::PreparedLocalHunt>> =
             (0..self.units.len()).map(|_| None).collect();
         let mut prepared_ground: Vec<_> = (0..self.units.len()).map(|_| None).collect();
-        let mut prepared_steps: Vec<Option<motion::PreparedWalkerStep>> =
+        let mut prepared_steps: Vec<Option<motion::PreparedMotionStep>> =
             (0..self.units.len()).map(|_| None).collect();
         if count >= 2 || (driven && self.units.len() >= 4) {
             if let Some(pool) = &self.navigation_pool {
                 // Cost-sorted dynamic queue: heavy local route continuations and
                 // multi-legged walkers launch immediately at t=0 across all workers,
-                // while speculative unobstructed walker steps run in parallel.
+                // while speculative unobstructed vehicle & walker steps run in parallel.
                 let unit_count = self.units.len();
                 let mut job_order: Vec<usize> = (0..unit_count).collect();
                 job_order.sort_unstable_by_key(|&id| {
                     let u = &self.units[id];
-                    let tier = if driven && u.motion.needs_local_hunt() {
+                    let tier = if driven && can_plan[id] && u.motion.needs_local_hunt() {
                         0u8
                     } else if driven && !u.motion.rigs().is_empty() && u.motion.enabled {
                         1u8
@@ -11250,6 +11607,7 @@ impl BlastRange {
                 let rubble = &self.rubble;
                 let tick = self.tick;
                 let gravity = self.config.gravity;
+                let can_plan_ref = &can_plan;
                 let live_hulls_ref = live_hulls.as_ref();
                 let unit_slots: Vec<std::sync::Mutex<Option<&mut RangeUnit>>> = self
                     .units
@@ -11261,7 +11619,7 @@ impl BlastRange {
                         Option<(
                             Option<motion::PreparedLocalHunt>,
                             Option<motion::PreparedGround<'_>>,
-                            Option<motion::PreparedWalkerStep>,
+                            Option<motion::PreparedMotionStep>,
                         )>,
                     >,
                 > = (0..unit_count).map(|_| std::sync::Mutex::new(None)).collect();
@@ -11281,11 +11639,13 @@ impl BlastRange {
                                 .unwrap()
                                 .take()
                                 .expect("unique motion job slot");
-                            let local = if count >= 2
-                                || (count == 1
-                                    && driven
-                                    && !u.motion.rigs().is_empty()
-                                    && u.motion.needs_local_hunt())
+                            let local = if can_plan_ref[id]
+                                && (count >= 2
+                                    || (count == 1
+                                        && driven
+                                        && !u.motion.emplaced
+                                        && u.motion.enabled
+                                        && u.motion.needs_local_hunt()))
                             {
                                 task_detail(id, "route_begin");
                                 // Every speculative continuation is validated against the
@@ -11328,11 +11688,13 @@ impl BlastRange {
                                     task_detail(id, "ground_begin");
                                     let mut prepared =
                                         u.motion.prepare_ground(world, &u.body, rubble, &changed);
-                                    let spec = if u.motion.enabled
-                                        && !u.motion.rigs().is_empty()
+                                    let has_shortcut_offer =
+                                        shortcut_offers.binary_search(&id).is_ok();
+                                    let spec = if can_plan_ref[id]
+                                        && !u.motion.emplaced
+                                        && u.motion.enabled
                                         && !manual_flight
                                         && offered.binary_search(&id).is_err()
-                                        && shortcut_offers.binary_search(&id).is_err()
                                         && (!u.motion.hunting() || local.is_some())
                                         && u.motion.anchor_trace().is_none()
                                     {
@@ -11340,7 +11702,7 @@ impl BlastRange {
                                             prepared.as_ref().map(motion::PreparedGround::meta);
                                         let mut spec_motion = u.motion.clone();
                                         spec_motion.set_traffic_hint(traffic_hints[id]);
-                                        if parallel_feet {
+                                        if parallel_feet && u.status.alive {
                                             spec_motion.defer_feet();
                                         }
                                         spec_motion.cut_limit = cut_limit;
@@ -11356,10 +11718,15 @@ impl BlastRange {
                                         if spec_motion.has_unsmoothed_plan() {
                                             None
                                         } else {
+                                            let needs_full_shortcut_hulls = has_shortcut_offer
+                                                && spec_motion
+                                                    .can_attempt_visible_shortcut(&u.body);
                                             let mut has_other_units = false;
                                             let mut spec_neighbors =
                                                 motion::HullNeighbors::new(positions.len() + 1);
-                                            if spec_motion.needs_obstacles(driven) {
+                                            if spec_motion.needs_obstacles(driven)
+                                                || needs_full_shortcut_hulls
+                                            {
                                                 let excluded = 1
                                                     + usize::from(launch_owners[id].is_some_and(
                                                         |o| o < positions.len() && o != id,
@@ -11367,15 +11734,17 @@ impl BlastRange {
                                                 has_other_units = positions.len()
                                                     + usize::from(gun_obstacle.is_some())
                                                     > excluded;
-                                                let region =
-                                                    if force_full_hulls || positions.len() < 24 {
-                                                        None
-                                                    } else {
-                                                        spec_motion.step_neighbor_region(
-                                                            &positions[id],
-                                                            u.mobility,
-                                                        )
-                                                    };
+                                                let region = if force_full_hulls
+                                                    || positions.len() < 4
+                                                    || needs_full_shortcut_hulls
+                                                {
+                                                    None
+                                                } else {
+                                                    spec_motion.step_neighbor_region(
+                                                        &positions[id],
+                                                        u.mobility,
+                                                    )
+                                                };
                                                 spec_neighbors.gather_step(
                                                     &positions,
                                                     id,
@@ -11386,6 +11755,17 @@ impl BlastRange {
                                                 );
                                             }
                                             let mut stages = Vec::with_capacity(8);
+                                            if has_shortcut_offer {
+                                                if needs_full_shortcut_hulls {
+                                                    spec_motion.shorten_visible_route(
+                                                        world,
+                                                        &u.body,
+                                                        spec_neighbors.as_slice(),
+                                                        rubble,
+                                                    );
+                                                }
+                                                stages.push("visible_shortcut");
+                                            }
                                             spec_motion.step_observed_ground(
                                                 world,
                                                 &u.body,
@@ -11403,13 +11783,15 @@ impl BlastRange {
                                             );
                                             if !spec_motion.started_search()
                                                 && spec_motion.coarse_spent() == 0
+                                                && !(coarse_left > 0
+                                                    && spec_motion.coarse_touched())
                                             {
                                                 let blockers = spec_neighbors.as_slice().to_vec();
                                                 let blocker_targets: Vec<usize> =
                                                     (0..blockers.len())
                                                         .map(|i| spec_neighbors.target(i))
                                                         .collect();
-                                                Some(motion::PreparedWalkerStep {
+                                                Some(motion::PreparedMotionStep {
                                                     used_local_hunt,
                                                     has_other_units,
                                                     blockers,
@@ -11419,7 +11801,7 @@ impl BlastRange {
                                                     ground_meta,
                                                 })
                                             } else {
-                                                let mut failed = motion::PreparedWalkerStep {
+                                                let mut failed = motion::PreparedMotionStep {
                                                     used_local_hunt,
                                                     has_other_units,
                                                     blockers: Vec::new(),
@@ -11469,7 +11851,7 @@ impl BlastRange {
             unit_detail(id, "begin");
             let u = &mut self.units[id];
             u.motion.set_traffic_hint(traffic_hints[id]);
-            if parallel_feet {
+            if parallel_feet && u.status.alive {
                 u.motion.defer_feet();
             }
             u.motion.cut_limit = cut_limit;
@@ -11499,19 +11881,24 @@ impl BlastRange {
                         );
                     }
                 }
+                let has_shortcut_offer =
+                    driven && !(u.kind == RangeUnitKind::SkobaDrone && u.status.alive)
+                        && shortcut_offers.binary_search(&id).is_ok();
+                let needs_full_shortcut_hulls =
+                    has_shortcut_offer && u.motion.can_attempt_visible_shortcut(&u.body);
                 let mut has_other_units = false;
                 neighbors.clear();
                 if (u.kind != RangeUnitKind::SkobaDrone || !u.status.alive)
-                    && u.motion.needs_obstacles(driven) {
+                    && (u.motion.needs_obstacles(driven) || needs_full_shortcut_hulls) {
                     let excluded = 1 + usize::from(
                         launch_owners[id].is_some_and(|o| o < positions.len() && o != id),
                     );
                     has_other_units =
                         positions.len() + usize::from(gun_obstacle.is_some()) > excluded;
-                    let region = if force_full_hulls || positions.len() < 24 || shortcut_offers.binary_search(&id).is_ok() {
+                    let region = if force_full_hulls || positions.len() < 4 || needs_full_shortcut_hulls {
                         None
                     } else { u.motion.step_neighbor_region(&positions[id], u.mobility) };
-                    if region.is_some() && positions.len() >= 24 && live_hulls.is_none() {
+                    if region.is_some() && positions.len() >= 4 && live_hulls.is_none() {
                         live_hulls = Some(motion::LiveHulls::new(&positions,
                             self.navigation.global_cell_units.saturating_mul(4).max(1)));
                     }
@@ -11546,10 +11933,6 @@ impl BlastRange {
                         );
                     }
                 } else if driven {
-                    if shortcut_offers.binary_search(&id).is_ok() {
-                        u.motion.shorten_visible_route(&self.world, &u.body, others, &self.rubble);
-                        unit_detail(id, "visible_shortcut");
-                    }
                     if let Some(mut spec) = prepared_steps[id].take() {
                         let valid = (!spec.used_local_hunt || local_hunt_accepted)
                             && has_other_units == spec.has_other_units
@@ -11563,10 +11946,16 @@ impl BlastRange {
                             for stage in spec.stages {
                                 unit_detail(id, stage);
                             }
+                            unit_detail(id, "spec_step_accepted");
                             committed_targets = Some(spec.blocker_targets);
                         } else {
+                            unit_detail(id, "spec_step_rejected");
                             let recovered =
                                 u.motion.recover_spec_ground(&mut spec, &self.world, &self.rubble);
+                            if has_shortcut_offer {
+                                u.motion.shorten_visible_route(&self.world, &u.body, others, &self.rubble);
+                                unit_detail(id, "visible_shortcut");
+                            }
                             u.motion.step_observed_ground(
                                 &self.world,
                                 &u.body,
@@ -11584,6 +11973,10 @@ impl BlastRange {
                             );
                         }
                     } else {
+                        if has_shortcut_offer {
+                            u.motion.shorten_visible_route(&self.world, &u.body, others, &self.rubble);
+                            unit_detail(id, "visible_shortcut");
+                        }
                         u.motion.step_observed_ground(
                             &self.world,
                             &u.body,
@@ -11616,7 +12009,7 @@ impl BlastRange {
                 } else {
                     u.motion.drive.head
                 };
-                if !parallel_feet || manual_flight {
+                if !parallel_feet || manual_flight || !u.status.alive {
                     u.update_pose(head);
                 }
                 if let Some(bounds) = &mut flight_bounds {
@@ -11685,13 +12078,17 @@ impl BlastRange {
             self.navigation_pool.as_ref().unwrap().install(|| {
                 self.units.par_iter_mut().enumerate().for_each(|(id, u)| {
                     task_detail(id, "feet_begin");
-                    u.motion.finish_feet(world, rubble, &u.body);
-                    let head = if battle_mode {
-                        actors[id].turret.angle
-                    } else {
-                        u.motion.drive.head
-                    };
-                    u.update_pose(head);
+                    if u.status.alive {
+                        u.motion.finish_feet(world, rubble, &u.body);
+                        if !manual_flight {
+                            let head = if battle_mode {
+                                actors[id].turret.angle
+                            } else {
+                                u.motion.drive.head
+                            };
+                            u.update_pose(head);
+                        }
+                    }
                     task_detail(id, "feet_end");
                 });
             });
@@ -11800,7 +12197,14 @@ impl BlastRange {
                 .min(self.battle.tuning.autonomous_felling_cells_ceiling as usize);
             felling.cells_per_tick = felling.cells_per_tick.max(backlog as u32);
         }
-        self.matter.felling_phase(&mut self.world, cuts, &felling);
+        let extra_dust: &[u16] =
+            if battle_mode && self.battle.autonomous && self.battle.phase != battle::Phase::Setup {
+                &self.battle.tuning.canopy_pulverize_materials
+            } else {
+                &[]
+            };
+        self.matter
+            .felling_phase_with_dust(&mut self.world, cuts, &felling, extra_dust);
         self.battle.backlog_ages[2] = if self.matter.felling_pending() > 0 {
             self.battle.backlog_ages[2].saturating_add(1)
         } else {
@@ -12025,8 +12429,7 @@ impl BlastRange {
             completed("capture");
             self.reserve_pending_damage();
             self.reserve_thermal_fragments();
-            self.matter.hull_reserve = self.battle.tuning.hull_piece_reserve;
-            self.matter.ground_waits = self.battle.tuning.ground_waits_for_pool;
+            self.sync_ground_admission();
             if let Some(e) = self.explosion.as_mut().filter(|e| !e.capturing()) {
                 let before: Vec<_> = self
                     .units
@@ -12037,14 +12440,28 @@ impl BlastRange {
                 // pipeline as combat: a wide cell never buys unlimited voxel work.
                 let observe = |event| physics_detail(6, event);
                 let budget = self.config.wave_work_per_tick;
-                e.advance_frontier_observed(budget, &self.world, &self.units, &observe);
-                e.read_contacts_observed(
-                    &self.world,
-                    budget,
-                    &self.units,
-                    Some((&self.matter, &self.config, self.matter.remaining_mj)),
-                    &observe,
-                );
+                let can_skip = self.config.material_energy_j > 0 && {
+                    let cur_room = self.matter.peek_claim_room();
+                    e.can_skip_hibernated(
+                        &self.world,
+                        &self.matter,
+                        &self.units,
+                        &self.config,
+                        self.matter.remaining_mj,
+                        cur_room,
+                        budget,
+                    )
+                };
+                if !can_skip {
+                    e.advance_frontier_observed(budget, &self.world, &self.units, &observe);
+                    e.read_contacts_observed(
+                        &self.world,
+                        budget,
+                        &self.units,
+                        Some((&self.matter, &self.config, self.matter.remaining_mj)),
+                        &observe,
+                    );
+                }
                 e.step_with_room_observed::<true>(
                     &mut self.world,
                     budget,
@@ -12286,6 +12703,7 @@ impl BlastRange {
         let fresh_edits = fresh.len();
         detail("collapse_admit_fresh");
         let mut crumbs: Vec<([u32; 3], u16)> = Vec::new();
+        let mut pulv_crumbs: Vec<([u32; 3], u16)> = Vec::new();
         // Regional readiness (analysis 240, C1). The layer used to wait for
         // every wave and claim on the map, and under steady fire it never ran
         // again (3436 blocked ticks in a 3600-tick battle, analysis 237).
@@ -12418,7 +12836,7 @@ impl BlastRange {
             // their transfers draining ahead of the claims that hold the
             // pool (ADR-431), so it never freed.
             let mut crumb_room = if battle_mode || self.config.material_energy_j > 0 {
-                self.matter.debris.fragment_room(&self.matter.tuning) as usize
+                self.matter.ground_crumb_room() as usize
             } else {
                 usize::MAX
             };
@@ -12432,6 +12850,7 @@ impl BlastRange {
                 self.collapsed_cells += b.voxels.len() as u64;
                 let mut keep: Vec<([u32; 3], u16)> = Vec::new();
                 let mut shed: Vec<([u32; 3], u16)> = Vec::new();
+                let mut pulv: Vec<([u32; 3], u16)> = Vec::new();
                 for v in &b.voxels {
                     let p = [
                         (b.ox + i64::from(v.x)) as u32,
@@ -12440,11 +12859,13 @@ impl BlastRange {
                     ];
                     if mats.get(v.mat).is_some_and(|d| !d.loose) {
                         keep.push((p, v.mat));
+                    } else if self.matter.canopy_pulverize(v.mat) {
+                        pulv.push((p, v.mat));
                     } else {
                         shed.push((p, v.mat));
                     }
                 }
-                if shed.is_empty() {
+                if shed.is_empty() && pulv.is_empty() {
                     whole.push(b);
                     continue;
                 }
@@ -12471,6 +12892,7 @@ impl BlastRange {
                 }
                 crumb_room -= crumbling;
                 crumbs.append(&mut shed);
+                pulv_crumbs.append(&mut pulv);
                 match rest {
                     Some(mut rest) => {
                         rest.id = b.id;
@@ -12527,6 +12949,26 @@ impl BlastRange {
             }
         }
         completed("collapse_plate");
+        if self.matter.canopy_pulverize_mask != 0 && !crumbs.is_empty() {
+            let mut keep_crumbs = Vec::with_capacity(crumbs.len());
+            for item in crumbs {
+                if self.matter.canopy_pulverize(item.1) {
+                    pulv_crumbs.push(item);
+                } else {
+                    keep_crumbs.push(item);
+                }
+            }
+            crumbs = keep_crumbs;
+        }
+        if !pulv_crumbs.is_empty() {
+            self.matter.pulverize_cells(&pulv_crumbs);
+            self.removed += pulv_crumbs.len();
+            for &(_, mat) in &pulv_crumbs {
+                if let Some(n) = self.removed_materials.get_mut(usize::from(mat)) {
+                    *n += 1;
+                }
+            }
+        }
         if !crumbs.is_empty() {
             // Crumbled cells — the layer's loose ones and the supports a
             // tearing plate crushed (ADR-439) — are removed matter now
@@ -12806,69 +13248,47 @@ impl BlastRange {
             },
         );
         // Merge settled full-voxel molten droplets into cellular world melt
-        // while conserving exact matter in `Ledger`, rejecting live unit/body
-        // volumes, and notifying all terrain/water/granular observers.
-        if self.matter.debris.has_molten() {
-            let mut melt_boxes: Vec<water::Obstacle> = self
-                .bodies
-                .list
-                .iter()
-                .filter(|b| !b.voxels.is_empty())
-                .map(|b| water::Obstacle {
-                    min: [b.ox, b.oy, b.oz],
-                    max: [
-                        b.ox + i64::from(b.sx),
-                        b.oy + i64::from(b.height()),
-                        b.oz + i64::from(b.sz),
-                    ],
-                })
-                .collect();
-            melt_boxes.extend(
-                self.units
-                    .iter()
-                    .chain(physical_gun.then_some(&self.gun))
-                    .filter(|u| u.status.alive)
-                    .map(|u| {
-                        let (lo, hi) = u.bounds();
-                        water::Obstacle {
-                            min: lo.map(i64::from),
-                            max: hi.map(|v| i64::from(v) + 1),
-                        }
-                    }),
-            );
-            let melt_obstacles = obstacles::Index::new(melt_boxes);
+        // while conserving exact matter in `Ledger`, rejecting live/dead units,
+        // tilted `Bodies`, wave domains, pending fills, and active reclaim pieces.
+        if self.matter.debris.has_molten() && self.heat_tuning.melt_moves_per_tick > 0 {
+            let (melt_obstacles, pending_fills, reclaim_busy) = self.world_deposit_blockers();
+            let melt_begin = self.world.edits().len();
             let merged_melt = self.matter.debris.drain_settled_world_melt(
-                &self.world,
+                &mut self.world,
                 &mut self.matter.economy,
+                &self.matter.tuning,
                 &self.heat_tuning,
-                |p| self.water.amount(p) > 0 || melt_obstacles.contains(p),
+                &reclaim_busy,
+                |p| {
+                    self.water.amount(p) > 0
+                        || pending_fills.contains(&p)
+                        || melt_obstacles.contains(p)
+                },
             );
-            if !merged_melt.is_empty() {
-                let melt_begin = self.world.edits().len();
-                for &(p, mat, _) in &merged_melt {
-                    self.world
-                        .queue_transfer(voxel::Edit::put(p[0], p[1], p[2], mat));
-                }
-                self.world.flush_transfers();
-                let melt_edits = &self.world.edits()[melt_begin..];
-                self.matter.debris.index.notify_world_edits(melt_edits);
+            let melt_edits = &self.world.edits()[melt_begin..];
+            if !melt_edits.is_empty() {
                 self.world_changed
                     .columns(melt_edits.iter().map(|e| [e.x as i32, e.z as i32]));
                 self.collapse_backlog.extend(melt_edits);
                 self.water.observe(melt_edits, self.size);
                 self.granular.observe(melt_edits, self.size);
-                for (p, _, energy) in merged_melt {
-                    // Clear any stale `HeatCell` (e.g. unvisited `burn > 0`
-                    // from a previously dug burning voxel) before placing melt.
-                    self.heat.forget(p);
-                    self.heat.add(&self.world, p, energy);
-                    self.heat.mark_molten(p);
+            }
+            for (p, _, energy) in merged_melt {
+                // Clear any stale `HeatCell` or `surface_work` entry on the
+                // confirmed deposit cell before recording fresh molten heat.
+                self.heat.forget(p);
+                if !self.surface_work.is_empty() {
+                    self.surface_work
+                        .remove(&[p[0] as i32, p[1] as i32, p[2] as i32]);
                 }
+                self.heat.add(&self.world, p, energy);
+                self.heat.mark_molten(p);
             }
         }
         if battle_mode && self.battle.tuning.rebake_cells_per_tick > 0 {
-            self.rebake_settled_natural_debris(
+            self.rebake_settled_natural_debris_hysteresis(
                 self.battle.tuning.rebake_resting_threshold as usize,
+                self.battle.tuning.rebake_batch_hysteresis as usize,
                 self.battle.tuning.rebake_cells_per_tick,
             );
         }
@@ -12886,7 +13306,7 @@ impl BlastRange {
         // the collapse layer's — are counted where they crumble (ADR-300)
         // or not at all when the body bakes back.
         // Each cell's last say decides: a dig marks it removed with what it
-        // held, a fill clears the mark (zero), and a dig that removed
+        // held, a confirmed fill clears the mark (zero), and a dig that removed
         // nobody's matter says nothing. In drain order, the last
         // entry of each cell is that say.
         let mut says: Vec<([u32; 3], u16)> = Vec::new();
@@ -12899,7 +13319,7 @@ impl BlastRange {
                 {
                     says.push((p, previous));
                 }
-            } else {
+            } else if previous != e.mat && e.expected_material().is_none_or(|x| x == previous) {
                 says.push((p, 0));
             }
         }
@@ -12925,22 +13345,20 @@ impl BlastRange {
         self.production_phase();
         self.debris_env_tracker.last_world_sig = Some(DebrisEnvTracker::world_sig(&self.world));
         self.tick += 1;
+        self.world
+            .refresh_dirty_floor_tiles(self.navigation.fell.materials);
         completed("accounting");
     }
 
-    pub(crate) fn rebake_settled_natural_debris(
-        &mut self,
-        resting_threshold: usize,
-        cell_budget: usize,
-    ) -> usize {
-        if cell_budget == 0
-            || self.battle.tuning.rebake_materials.is_empty()
-            || self.matter.debris.fragments.len() <= resting_threshold
-        {
-            return 0;
-        }
+    fn world_deposit_blockers(
+        &self,
+    ) -> (
+        obstacles::Index,
+        std::collections::BTreeSet<[u32; 3]>,
+        std::collections::BTreeSet<u64>,
+    ) {
         let physical_gun = self.physical_gun();
-        let mut rebake_boxes: Vec<water::Obstacle> = self
+        let mut boxes: Vec<water::Obstacle> = self
             .bodies
             .list
             .iter()
@@ -12975,7 +13393,7 @@ impl BlastRange {
             .collect();
         let mut pending_fills = std::collections::BTreeSet::new();
         self.world.collect_pending_fills(&mut pending_fills);
-        rebake_boxes.extend(
+        boxes.extend(
             self.units
                 .iter()
                 .chain(physical_gun.then_some(&self.gun))
@@ -12987,7 +13405,7 @@ impl BlastRange {
                     }
                 }),
         );
-        rebake_boxes.extend(
+        boxes.extend(
             self.explosion
                 .as_ref()
                 .filter(|e| e.working())
@@ -12999,40 +13417,92 @@ impl BlastRange {
                     max: hi.map(i64::from),
                 }),
         );
-        let obstacles = obstacles::Index::new(rebake_boxes);
         let mut reclaim_busy = std::collections::BTreeSet::new();
         if let Some(reclaim) = self.mining.as_ref().and_then(|m| m.reclaim()) {
             reclaim.collect_active_pieces(&mut reclaim_busy);
         }
+        if let Some(layout) = self.layout.as_ref().filter(|l| l.laboratory) {
+            for d in &layout.lab_devices {
+                if let Some(id) = d.collector.as_ref().and_then(|c| c.target) {
+                    reclaim_busy.insert(id);
+                }
+            }
+        }
+        (obstacles::Index::new(boxes), pending_fills, reclaim_busy)
+    }
+
+    #[inline]
+    pub(crate) fn sync_ground_admission(&mut self) {
+        self.matter.sync_ground_admission(
+            self.battle.tuning.hull_piece_reserve,
+            self.battle.tuning.ground_waits_for_pool,
+        );
+        if self.battle_mode()
+            && self.battle.autonomous
+            && self.battle.phase != battle::Phase::Setup
+        {
+            self.matter
+                .set_canopy_pulverize_materials(&self.battle.tuning.canopy_pulverize_materials);
+        } else {
+            self.matter.set_canopy_pulverize_materials(&[]);
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn rebake_settled_natural_debris(
+        &mut self,
+        resting_threshold: usize,
+        cell_budget: usize,
+    ) -> usize {
+        self.rebake_settled_natural_debris_hysteresis(resting_threshold, 0, cell_budget)
+    }
+
+    pub(crate) fn rebake_settled_natural_debris_hysteresis(
+        &mut self,
+        resting_threshold: usize,
+        batch_hysteresis: usize,
+        cell_budget: usize,
+    ) -> usize {
+        if self.matter.debris.fragments.is_empty() {
+            self.matter.debris.rebake_cursor_id = None;
+            return 0;
+        }
+        let min_parked = resting_threshold.saturating_add(batch_hysteresis.max(1));
+        if cell_budget == 0
+            || self.battle.tuning.rebake_materials.is_empty()
+            || self.matter.debris.fragments.len() < min_parked
+        {
+            return 0;
+        }
+        let pools = self.matter.debris.fragment_pools(&self.matter.tuning);
+        if pools.parked < min_parked {
+            return 0;
+        }
+        let (obstacles, pending_fills, reclaim_busy) = self.world_deposit_blockers();
         let allowed = &self.battle.tuning.rebake_materials;
+        let rebake_begin = self.world.edits().len();
         let edits = self.matter.debris.drain_settled_natural_rebake(
-            &self.world,
+            &mut self.world,
             &mut self.matter.economy,
             &self.matter.tuning,
             resting_threshold,
+            batch_hysteresis,
             cell_budget,
             allowed,
             &reclaim_busy,
-            self.tick,
             |p| self.water.amount(p) > 0 || pending_fills.contains(&p) || obstacles.contains(p),
         );
         if edits.is_empty() {
             return 0;
         }
-        let rebake_begin = self.world.edits().len();
-        for &(p, mat) in &edits {
-            self.world
-                .queue_transfer(voxel::Edit::put(p[0], p[1], p[2], mat));
-        }
-        self.world.flush_transfers();
         let rebake_edits = &self.world.edits()[rebake_begin..];
-        self.matter.debris.index.notify_world_edits(rebake_edits);
-        self.rubble_fresh = false;
-        self.world_changed
-            .columns(rebake_edits.iter().map(|e| [e.x as i32, e.z as i32]));
-        self.collapse_backlog.extend(rebake_edits);
-        self.water.observe(rebake_edits, self.size);
-        self.granular.observe(rebake_edits, self.size);
+        if !rebake_edits.is_empty() {
+            self.world_changed
+                .columns(rebake_edits.iter().map(|e| [e.x as i32, e.z as i32]));
+            self.collapse_backlog.extend(rebake_edits);
+            self.water.observe(rebake_edits, self.size);
+            self.granular.observe(rebake_edits, self.size);
+        }
         for &(p, _) in &edits {
             self.heat.forget(p);
             if !self.surface_work.is_empty() {
@@ -13052,6 +13522,7 @@ struct UnitHullSig {
     half: [Fx; 2],
     height: Fx,
     revision: u64,
+    geom_fp: u64,
     pose_hash: u64,
     turret_delta: i32,
     turret_pitch: i32,
@@ -13122,6 +13593,7 @@ impl DebrisEnvTracker {
                 half: hull.half,
                 height: hull.height,
                 revision: u.revision,
+                geom_fp: u.cache_geometry_fingerprint(),
                 pose_hash: h,
                 turret_delta: u.turret_delta,
                 turret_pitch: u.turret_pitch,
@@ -13499,6 +13971,8 @@ impl Explosion {
             solid_next: 0,
             solid_mats: Vec::new(),
             body_maps: Vec::new(),
+            hibernation: None,
+            step_mutated: false,
             #[cfg(test)]
             read_work: ContactReadWork::default(),
         })
@@ -20267,5 +20741,1754 @@ mod tests {
             "expected parallel local_hunt_accepted events on hunting walkers"
         );
         assert_eq!(s1.snapshot(), s8.snapshot());
+    }
+
+    #[test]
+    fn c2_p0a_pulverize_if_credits_pulverised_sink_and_says_ignores_failed_cas() {
+        let mut r = BlastRange::new(config());
+        let p_pulv = [40u32, 8u32, 40u32];
+        let p_dig_keep = [42u32, 8u32, 40u32];
+        let m_pulv = r.world.material(p_pulv[0], p_pulv[1], p_pulv[2]);
+        let m_dig = r.world.material(p_dig_keep[0], p_dig_keep[1], p_dig_keep[2]);
+        assert!(m_pulv != 0 && m_dig != 0);
+
+        let pulv_before = r.matter.economy.sunk(crate::matter::Sink::Pulverised);
+        let annih_before = r.matter.economy.sunk(crate::matter::Sink::Annihilation);
+        let removed_before = r.removed;
+
+        // 1) Queue `Edit::pulverize_if`: must credit `Sink::Pulverised`, NOT `Sink::Annihilation`.
+        r.world.queue_edit(voxel::Edit::pulverize_if(
+            p_pulv[0], p_pulv[1], p_pulv[2], m_pulv,
+        ));
+        // 2) Queue an `Edit::pulverize_if` with a mismatched expected material -> CAS no-op!
+        r.world.queue_edit(voxel::Edit::pulverize_if(
+            44,
+            8,
+            40,
+            m_pulv.wrapping_add(1).max(1),
+        ));
+        // 3) Queue a real dig on `p_dig_keep`, followed in the same tick by a FAILED
+        //    `Edit::replace_if` expecting solid `m_dig` after it already became `AIR`!
+        //    `says` must NOT clear `p_dig_keep`'s removal mark on the failed `replace_if`!
+        r.world.queue_edit(voxel::Edit::pulverize_if(
+            p_dig_keep[0],
+            p_dig_keep[1],
+            p_dig_keep[2],
+            m_dig,
+        ));
+        r.world.queue_edit(voxel::Edit::replace_if(
+            p_dig_keep[0],
+            p_dig_keep[1],
+            p_dig_keep[2],
+            m_dig,
+            6,
+        ));
+
+        r.step();
+
+        let expected_pulv =
+            r.matter.economy.per_voxel(m_pulv) + r.matter.economy.per_voxel(m_dig);
+        assert_eq!(
+            r.matter.economy.sunk(crate::matter::Sink::Pulverised) - pulv_before,
+            expected_pulv,
+            "pulverize_if must route strictly to Sink::Pulverised"
+        );
+        assert_eq!(
+            r.matter.economy.sunk(crate::matter::Sink::Annihilation),
+            annih_before,
+            "pulverize_if must not leak into Sink::Annihilation"
+        );
+        assert_eq!(
+            r.removed - removed_before,
+            2,
+            "failed CAS replace_if must not wipe an earlier dig's removal mark in says"
+        );
+        assert!(r.matter.economy.balanced());
+    }
+
+    #[test]
+    fn c2_p0a_dead_unit_drops_navigation_and_leg_loss_invalidates_stale_hunt_shape() {
+        let mut layout =
+            modding::range::RangeLayout::from_ron(include_str!("../../../data/range-motion-yard.ron"))
+                .unwrap();
+        layout.course = None;
+        layout.blocks = vec![modding::range::RangeBlock {
+            min: [260, 0, 120],
+            max: [276, 64, 340],
+            material: 3,
+        }];
+        layout.units = vec![modding::range::RangeUnitDef {
+            kind: RangeUnitKind::Strider,
+            at: [180, 16, 220],
+            allied: true,
+            weapon: None,
+        }];
+        let mut r = BlastRange::with_layout(config(), layout).unwrap();
+        r.set_navigation_workers(2);
+        r.start_free_control().unwrap();
+        let walker_id = 0usize;
+        r.units[walker_id].motion.set_search(4096, 120);
+        r.navigation.search_nodes_per_tick = 16;
+        r.navigation.search_start_budget = 16;
+        r.navigation.search_resume_budget = 16;
+        r.navigation.search_resume_per_unit = 16;
+        r.units[walker_id].motion.enabled = true;
+        r.units[walker_id]
+            .motion
+            .queue_move(&r.world, [420, 220]);
+        r.step();
+        assert!(
+            r.units[walker_id].motion.searching(),
+            "expected multi-tick Hunt frontier across steel wall before leg buckle"
+        );
+
+        // Check `UnitBody::edit_rev`, canonical `geometry_fingerprint` (history-free),
+        // and `cache_geometry_fingerprint` (sensitive to finish/role edits too).
+        let rev0 = r.units[walker_id].body.edit_rev();
+        let fp0 = r.units[walker_id].geometry_fingerprint();
+        let cfp0 = r.units[walker_id].cache_geometry_fingerprint();
+        r.units[walker_id].body.set(0, 0, 0, voxel::Part::Armour);
+        assert!(r.units[walker_id].body.edit_rev() > rev0);
+        assert_ne!(r.units[walker_id].geometry_fingerprint(), fp0);
+        assert_ne!(r.units[walker_id].cache_geometry_fingerprint(), cfp0);
+        assert!(r.units[walker_id].body.remove(0, 0, 0));
+        assert_eq!(
+            r.units[walker_id].geometry_fingerprint(),
+            fp0,
+            "canonical geometry_fingerprint must return to exact digest when voxel is removed again"
+        );
+        assert_ne!(
+            r.units[walker_id].cache_geometry_fingerprint(),
+            cfp0,
+            "transient cache_geometry_fingerprint must still advance across add+remove"
+        );
+
+        // Buckle a leg so `Shape::passability_key` (`min_up`) changes while a search is live:
+        let shape_before = r.units[walker_id]
+            .motion
+            .probe_shape(&r.units[walker_id].body)
+            .passability_key();
+        r.units[walker_id].motion.legs_buckled[0] = true;
+        let shape_after = r.units[walker_id]
+            .motion
+            .probe_shape(&r.units[walker_id].body)
+            .passability_key();
+        assert_ne!(
+            shape_before, shape_after,
+            "buckled leg must change Shape::passability_key"
+        );
+        // Disable new starts for one tick so we directly observe the stale `Hunt` being dropped!
+        r.navigation.searches_started_per_tick = 0;
+        r.step();
+        assert!(
+            !r.units[walker_id].motion.searching(),
+            "stale Hunt with outdated Shape::passability_key must restart rather than continue"
+        );
+
+        // Now kill `walker_id` by clearing its core cells and calling `refresh_damage`:
+        let dims = [
+            usize::from(r.units[walker_id].body.vol.nx),
+            usize::from(r.units[walker_id].body.vol.ny),
+            usize::from(r.units[walker_id].body.vol.nz),
+        ];
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    if r.units[walker_id].body.part_at(x, y, z) == voxel::Part::Core {
+                        r.units[walker_id].body.remove(x, y, z);
+                    }
+                }
+            }
+        }
+        r.units[walker_id].refresh_damage(walker_id);
+        assert!(!r.units[walker_id].status.alive);
+        assert!(!r.units[walker_id].motion.searching());
+        assert!(r.units[walker_id].motion.destination.is_none());
+        assert!(r.units[walker_id].motion.path.is_empty());
+
+        // Even if a legacy state injected a destination onto a dead unit, `step()` must clear it
+        // without spending search work!
+        r.units[walker_id].motion.destination = Some([300, 300]);
+        let coarse_before = r.coarse_work;
+        r.step();
+        assert!(r.units[walker_id].motion.destination.is_none());
+        assert!(!r.units[walker_id].motion.searching());
+        assert_eq!(r.coarse_work, coarse_before);
+    }
+
+    #[test]
+    fn c2_p1_wave_hibernation_matches_unhibernated_oracle_and_rebases_on_restore() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        layout.size = [640, 192, 640];
+        layout.blocks.clear();
+        layout.shields.clear();
+        layout.course = None;
+        layout.clear_min = [64, 64];
+        layout.clear_max = [600, 600];
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [180, 16, 220],
+                allied: true,
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Strider,
+                at: [500, 16, 500],
+                allied: false,
+                weapon: None,
+            },
+        ];
+        let mut c = config();
+        c.half_cells = 8;
+        c.cell_units = 2;
+        c.unit_ablation_resistance = layout.unit_resistance;
+        c.unit_role_resistance_milli = [1000; 5];
+        let mut hibernated = BlastRange::with_layout(c.clone(), layout.clone()).unwrap();
+        hibernated.battle.autonomous = false;
+        std::sync::Arc::make_mut(&mut hibernated.battle.tuning).ground_waits_for_pool = true;
+        hibernated.matter.tuning.max_flying = 0;
+        hibernated.matter.tuning.max_fragments = 0;
+        hibernated.sync_ground_admission();
+        hibernated.matter.begin(100_000_000, 4);
+        let center = [180, 16, 220];
+        let mut exp = Explosion::with_damage(
+            &hibernated.world,
+            center,
+            &hibernated.config,
+            &hibernated.units,
+            &hibernated.surface_work,
+        );
+        exp.advance_frontier(usize::MAX, &hibernated.world, &hibernated.units);
+        assert!(exp.wave.finished());
+        hibernated.explosion = Some(exp);
+
+        let mut oracle = BlastRange::restore(c.clone(), &hibernated.snapshot()).unwrap();
+        std::sync::Arc::make_mut(&mut oracle.battle.tuning).ground_waits_for_pool = true;
+        oracle.sync_ground_admission();
+
+        let step_oracle_unhibernated = |ora: &mut BlastRange| {
+            if let Some(e) = ora.explosion.as_mut() {
+                e.hibernation = None;
+            }
+            ora.step();
+        };
+
+        // Step until hibernation activates on `hibernated` and verify parity on every tick.
+        let mut entered_hibernation = false;
+        for tick in 0..8 {
+            hibernated.step();
+            step_oracle_unhibernated(&mut oracle);
+            assert_eq!(
+                hibernated.matter.admission, oracle.matter.admission,
+                "admission diverged at warmup tick {tick}"
+            );
+            assert_eq!(
+                hibernated.state_hash(),
+                oracle.state_hash(),
+                "state_hash diverged at warmup tick {tick}"
+            );
+            if hibernated
+                .explosion
+                .as_ref()
+                .is_some_and(|e| e.hibernation.is_some())
+            {
+                entered_hibernation = true;
+            }
+        }
+        assert!(
+            entered_hibernation,
+            "deferred explosion wave must enter domain-local hibernation once cursors stabilize"
+        );
+        assert!(
+            hibernated.explosion.as_ref().unwrap().pending.len() >= 2,
+            "expected multi-cell deferred contact ring"
+        );
+
+        // Out-of-domain terrain edits must NOT wake the hibernated wave and must stay 100% oracle-exact.
+        let far_mat = hibernated.world.material(540, 10, 540);
+        assert_ne!(far_mat, 0);
+        hibernated
+            .world
+            .queue_edit(voxel::Edit::pulverize_if(540, 10, 540, far_mat));
+        oracle
+            .world
+            .queue_edit(voxel::Edit::pulverize_if(540, 10, 540, far_mat));
+        for tick in 0..4 {
+            let hib_before = hibernated
+                .explosion
+                .as_ref()
+                .unwrap()
+                .hibernation
+                .is_some();
+            assert!(hib_before);
+            hibernated.step();
+            step_oracle_unhibernated(&mut oracle);
+            assert!(
+                hibernated
+                    .explosion
+                    .as_ref()
+                    .unwrap()
+                    .hibernation
+                    .is_some(),
+                "out-of-domain terrain edit must not invalidate domain-local wave hibernation"
+            );
+            assert_eq!(
+                hibernated.matter.admission, oracle.matter.admission,
+                "admission diverged after out-of-domain edit at tick {tick}"
+            );
+            assert_eq!(
+                hibernated.snapshot(),
+                oracle.snapshot(),
+                "snapshot diverged after out-of-domain edit at tick {tick}"
+            );
+        }
+
+        // Mid-hibernation snapshot/restore must quietly rebase derived domain digests without waking!
+        let snap = hibernated.snapshot();
+        assert_eq!(
+            u32::from_le_bytes(snap[8..12].try_into().unwrap()),
+            92,
+            "hibernated wave must emit envelope 92"
+        );
+        let mut restored = BlastRange::restore(c.clone(), &snap).unwrap();
+        std::sync::Arc::make_mut(&mut restored.battle.tuning).ground_waits_for_pool = true;
+        restored.sync_ground_admission();
+        assert_eq!(restored.state_hash(), hibernated.state_hash());
+        // `AdmissionProfile` is transient (zeroed on `restore`); zero `hibernated` and `oracle`
+        // at the same point so we verify exact per-tick admission deltas after `restore()`!
+        hibernated.matter.admission = Default::default();
+        oracle.matter.admission = Default::default();
+        for tick in 0..4 {
+            restored.step();
+            hibernated.step();
+            step_oracle_unhibernated(&mut oracle);
+            assert_eq!(
+                restored.matter.admission, oracle.matter.admission,
+                "restored admission diverged at tick {tick}"
+            );
+            assert_eq!(
+                restored.state_hash(),
+                oracle.state_hash(),
+                "restored state_hash diverged at tick {tick}"
+            );
+        }
+
+        // Opening fragment pool room must immediately wake hibernation and match the unhibernated oracle!
+        for sim in [&mut restored, &mut hibernated, &mut oracle] {
+            sim.matter.tuning.max_flying = 512;
+            sim.matter.tuning.max_fragments = 512;
+            sim.sync_ground_admission();
+        }
+        for tick in 0..6 {
+            restored.step();
+            hibernated.step();
+            step_oracle_unhibernated(&mut oracle);
+            assert_eq!(
+                restored.matter.admission, oracle.matter.admission,
+                "wake admission diverged at tick {tick}"
+            );
+            assert_eq!(
+                restored.state_hash(),
+                oracle.state_hash(),
+                "wake state_hash diverged at tick {tick}"
+            );
+            assert_eq!(hibernated.state_hash(), oracle.state_hash());
+        }
+    }
+
+    #[test]
+    fn c2_p1_non_pulverizing_hull_reserve_protects_hull_slots_across_felling_crumbs_and_melt() {
+        struct Canopy;
+        impl voxel::Generator for Canopy {
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                if y < 8 {
+                    1
+                } else if y == 9 && (8..60).contains(&x) && (8..60).contains(&z) {
+                    5 // Trunk wood (yielding physical debris, non-dust)
+                } else {
+                    0
+                }
+            }
+        }
+        for optimized in [true, false] {
+            let mut r = BlastRange::new(config());
+            r.world = World::new(64, 32, 64, 4096, Box::new(Canopy));
+            r.size = [64, 32, 64];
+            {
+                let bt = std::sync::Arc::make_mut(&mut r.battle.tuning);
+                bt.hull_piece_reserve = 4;
+                bt.ground_waits_for_pool = false;
+            }
+            r.matter.tuning.max_flying = 16;
+            r.matter.tuning.max_fragments = 16;
+            r.sync_ground_admission();
+            assert_eq!(r.matter.hull_reserve, 4);
+            assert!(!r.matter.ground_waits);
+            assert_eq!(r.matter.ground_crumb_room(), 12);
+
+            let mut fell = r.navigation.fell.clone();
+            fell.dust_materials = [0];
+            fell.radius = 0;
+            fell.cells_per_tick = 64;
+            // 16 targets separated by 8 voxels so each target occupies its own distinct `4^3` claim box!
+            let targets: Vec<[u32; 3]> = (0..16u32)
+                .map(|i| [10 + (i % 4) * 12, 9, 10 + (i / 4) * 12])
+                .collect();
+            let _ = r
+                .matter
+                .fell_in(&mut r.world, &targets, [24, 9, 24], &fell, optimized);
+            r.matter.step_felling_in(&mut r.world, &fell, optimized);
+            let reserved_after_fell = r.matter.debris.reserved_claims();
+            assert_eq!(
+                reserved_after_fell, 12,
+                "felling (optimized={optimized}) must stop at 12 slots and leave 4 hull_reserve slots free"
+            );
+
+            // Terrain melt must also respect the 4-slot hull reserve (0 additional claims).
+            assert!(
+                !r.matter.melt(&mut r.world, [4, 7, 4]),
+                "terrain melt must not consume protected hull_reserve slots"
+            );
+
+            // Collapse crumbs must also respect `ground_crumb_room() == 0` while 12 non-hull claims are active.
+            let collapse_cells: Vec<([u32; 3], u16)> =
+                (0..4u32).map(|i| ([6 + i * 12, 7, 4], 1u16)).collect();
+            let (_pieces, sunk_or_pulv) = r.matter.collapse(&mut r.world, &collapse_cells);
+            let pools = r.matter.debris.fragment_pools(&r.matter.tuning);
+            assert!(
+                pools.flying + r.matter.debris.reserved_claims() <= 12,
+                "collapse crumbs must leave all 4 hull_reserve slots untouched (sunk={sunk_or_pulv})"
+            );
+            assert!(r.matter.economy.balanced());
+        }
+    }
+
+    #[test]
+    fn c2_p1_suspect_buckets_match_dense_oracle_across_arbitrary_periods_and_parked_zero_working_room(
+    ) {
+        struct FlatYard;
+        impl voxel::Generator for FlatYard {
+            fn material(&self, _x: u32, y: u32, _z: u32) -> u16 {
+                if y < 8 { 1 } else { 0 }
+            }
+        }
+        let mut world = World::new(192, 32, 192, 4096, Box::new(FlatYard));
+        let mut matter = matter::Matter::new(&[]);
+        let mut tuning = matter.tuning.clone();
+        tuning.max_flying = 64;
+        tuning.max_fragments = 64;
+        tuning.max_resting_fragments = 128;
+
+        // Spawn 24 single-voxel rock shards on the top layer `y = 7` and let them settle onto `y = 6`.
+        let spawn_cells: Vec<([u32; 3], u16)> = (0..24u32)
+            .map(|i| {
+                let x = 32 + (i % 6) * 12;
+                let z = 32 + (i / 6) * 12;
+                ([x, 7, z], 1u16)
+            })
+            .collect();
+        for &(p, _) in &spawn_cells {
+            assert_ne!(world.material(p[0], p[1], p[2]), 0);
+        }
+        matter.debris.pieces_from_cells_capped(
+            &mut world,
+            &spawn_cells,
+            &mut matter.economy,
+            &tuning,
+            1,
+            64,
+        );
+        world.flush();
+        let gravity = Fx::from_ratio(1, 20);
+        for tick in 0..160u64 {
+            matter.debris.step_fragments(
+                &world,
+                &mut matter.economy,
+                &tuning,
+                gravity,
+                tick,
+                crate::burst::Surroundings::NONE,
+            );
+        }
+        assert_eq!(matter.debris.fragments.len(), 24);
+        assert!(
+            matter.debris.fragments.iter().all(|f| f.resting),
+            "all 24 shards must be resting before suspect period sweep"
+        );
+
+        // Dig under several shards and sweep arbitrary periods + u64::MAX wraparound,
+        // comparing warm `SuspectBuckets` against a cold reloaded `Bursts` on every tick!
+        for i in [0usize, 3, 7, 11, 15, 19, 23] {
+            let pos = matter.debris.fragments[i].position;
+            let px = pos.x.to_int_trunc() as u32;
+            let py = pos.y.to_int_trunc().saturating_sub(1) as u32;
+            let pz = pos.z.to_int_trunc() as u32;
+            for dx in -1i32..=1 {
+                for dz in -1i32..=1 {
+                    for dy in 0..=2 {
+                        let x = (px as i32 + dx) as u32;
+                        let z = (pz as i32 + dz) as u32;
+                        let y = py.saturating_sub(dy);
+                        if y >= 1 {
+                            let m = world.material(x, y, z);
+                            if m != 0 {
+                                world.queue_edit(voxel::Edit::pulverize_if(x, y, z, m));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        world.flush();
+
+        let schedule: &[(u32, u64)] = &[
+            (16, 100),
+            (16, 101),
+            (7, 102),
+            (7, 103),
+            (7, 104),
+            (3, 105),
+            (127, 106),
+            (128, 107),
+            (u32::MAX, 108),
+            (7, u64::MAX - 2),
+            (7, u64::MAX - 1),
+            (7, u64::MAX),
+            (7, 0),
+            (2, 1),
+            (1, 2),
+            (0, 3),
+        ];
+        for &(period, tick) in schedule {
+            tuning.rest_check_ticks = period;
+            let mut blob = fx::blob::Blob::new();
+            matter.debris.save(&mut blob);
+            let mut scan = fx::blob::Scan::new(&blob.v);
+            let mut cold = crate::burst::Bursts::load(&mut scan, Some(&world), &tuning)
+                .expect("cold reload of Bursts must succeed");
+            let mut cold_econ = matter.economy.clone();
+
+            matter.debris.step_fragments(
+                &world,
+                &mut matter.economy,
+                &tuning,
+                gravity,
+                tick,
+                crate::burst::Surroundings::NONE,
+            );
+            cold.step_fragments(
+                &world,
+                &mut cold_econ,
+                &tuning,
+                gravity,
+                tick,
+                crate::burst::Surroundings::NONE,
+            );
+            assert_eq!(
+                matter.debris.hash(),
+                cold.hash(),
+                "SuspectBuckets diverged from cold dense oracle at period={period} tick={tick}"
+            );
+        }
+
+        // Let everything settle again, then saturate `max_fragments` so `init_working_room == 0`
+        // (`parked_end > 0`), dig under a parked shard, and verify parked shards stay asleep!
+        tuning.rest_check_ticks = 1;
+        for tick in 200..360u64 {
+            matter.debris.step_fragments(
+                &world,
+                &mut matter.economy,
+                &tuning,
+                gravity,
+                tick,
+                crate::burst::Surroundings::NONE,
+            );
+        }
+        assert!(matter.debris.fragments.len() >= 10);
+        assert!(matter.debris.fragments.iter().all(|f| f.resting));
+        let total_resting = matter.debris.fragments.len() as u32;
+        tuning.max_resting_fragments = total_resting - 4; // First `len - 4` shards are `parked`; last `4` overflow into `working`!
+        tuning.max_fragments = 4; // `working == 4 == max_fragments => init_working_room == 0`!
+        let parked_pos = matter.debris.fragments[0].position;
+        let px = parked_pos.x.to_int_trunc() as u32;
+        let py = parked_pos.y.to_int_trunc().saturating_sub(1) as u32;
+        let pz = parked_pos.z.to_int_trunc() as u32;
+        for dx in -1i32..=1 {
+            for dz in -1i32..=1 {
+                for dy in 0..=2 {
+                    let x = (px as i32 + dx) as u32;
+                    let z = (pz as i32 + dz) as u32;
+                    let y = py.saturating_sub(dy);
+                    if y >= 1 {
+                        let m = world.material(x, y, z);
+                        if m != 0 {
+                            world.queue_edit(voxel::Edit::pulverize_if(x, y, z, m));
+                        }
+                    }
+                }
+            }
+        }
+        world.flush();
+
+        let mut blob = fx::blob::Blob::new();
+        matter.debris.save(&mut blob);
+        let mut scan = fx::blob::Scan::new(&blob.v);
+        let mut cold = crate::burst::Bursts::load(&mut scan, Some(&world), &tuning).unwrap();
+        let mut cold_econ = matter.economy.clone();
+        let w_idx = matter.debris.fragments.len() - 2; // Open-floor working shard (`w_idx >= parked_end`)!
+        let w_pos = matter.debris.fragments[w_idx].position;
+        let wakeups_before = matter.debris.wakeups;
+        let moving_hull = [crate::burst::Hull {
+            pos: [
+                w_pos.x.sub(Fx::from_int(1)),
+                w_pos.y.sub(Fx::from_int(1)),
+                w_pos.z,
+            ],
+            head: 0,
+            half: [Fx::from_int(3), Fx::from_int(3)],
+            height: Fx::from_int(6),
+            vel: [Fx::from_int(4), Fx::ZERO, Fx::ZERO],
+            step: Fx::ZERO,
+            solid: None,
+        }];
+        let around = crate::burst::Surroundings {
+            hulls: &moving_hull,
+            yielding: &[],
+        };
+        matter.debris.step_fragments(
+            &world,
+            &mut matter.economy,
+            &tuning,
+            gravity,
+            300,
+            around,
+        );
+        cold.step_fragments(
+            &world,
+            &mut cold_econ,
+            &tuning,
+            gravity,
+            300,
+            around,
+        );
+        assert!(
+            matter.debris.fragments[0].resting,
+            "parked shard must remain asleep while init_working_room == 0"
+        );
+        assert!(
+            matter.debris.wakeups > wakeups_before
+                && matter.debris.fragments[w_idx].position != w_pos,
+            "moving hull push must still wake and displace non-parked working shard under init_working_room == 0"
+        );
+        assert_eq!(matter.debris.hash(), cold.hash());
+    }
+
+    #[test]
+    fn c2_p1_rebake_round_robin_hysteresis_and_incremental_rubble_match_cold_oracle_under_stacked_shard(
+    ) {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        layout.size = [640, 192, 640];
+        layout.blocks.clear();
+        layout.shields.clear();
+        layout.course = None;
+        layout.clear_min = [64, 64];
+        layout.clear_max = [600, 600];
+        layout.units = vec![modding::range::RangeUnitDef {
+            kind: RangeUnitKind::Tank,
+            at: [340, 16, 340],
+            allied: true,
+            weapon: None,
+        }];
+        let mut c = config();
+        c.unit_ablation_resistance = layout.unit_resistance;
+        let mut r = BlastRange::with_layout(c.clone(), layout).unwrap();
+        r.battle.autonomous = false;
+        r.matter.tuning.max_fragments = 2;
+        r.matter.tuning.max_flying = 64;
+        r.matter.tuning.max_resting_fragments = 64;
+        {
+            let bt = std::sync::Arc::make_mut(&mut r.battle.tuning);
+            bt.rebake_resting_threshold = 4;
+            bt.rebake_batch_hysteresis = 3;
+            bt.rebake_cells_per_tick = 2;
+        }
+
+        let push_resting = |r: &mut BlastRange,
+                            x: u32,
+                            y: u32,
+                            z: u32,
+                            mat: u16,
+                            paint: Option<[u8; 3]>|
+         -> u64 {
+            let held = r
+                .matter
+                .economy
+                .ledger
+                .create(crate::matter::Kind::Debris, 0, u64::MAX);
+            let amount = r.matter.economy.per_voxel(mat);
+            r.matter.economy.ledger.reveal(r.matter.economy.ground, amount);
+            r.matter
+                .economy
+                .ledger
+                .transfer(r.matter.economy.ground, held, amount);
+            r.matter.debris.next_id += 1;
+            let id = r.matter.debris.next_id;
+            r.matter.economy.wrecks.push(crate::economy::Wreck {
+                held,
+                x: x as i32,
+                y: y as i32,
+                z: z as i32,
+            });
+            r.matter.debris.fragments.push(crate::burst::Fragment {
+                id,
+                position: phys::V3::new(
+                    Fx::from_int(x as i32).add(Fx::from_ratio(1, 2)),
+                    Fx::from_int(y as i32).add(Fx::from_ratio(1, 2)),
+                    Fx::from_int(z as i32).add(Fx::from_ratio(1, 2)),
+                ),
+                velocity: phys::V3::ZERO,
+                material: mat,
+                paint,
+                mm: voxel::unit::WORLD_MM,
+                basis: crate::burst::IDENTITY,
+                mass_g: 1200,
+                count: 1,
+                shape: 1,
+                side: 1,
+                chunk: None,
+                held,
+                resting: true,
+            });
+            id
+        };
+
+        // 1) Ineligible painted shard at the lowest ID (`id = 1`) so round-robin must advance past it!
+        let top0 = r.world.column_ceiling(100, 110);
+        let low_hull_id = push_resting(&mut r, 100, top0, 110, 3, Some([1, 0, 0]));
+
+        // 2) 8 natural rock shards (`id = 2..=9`) resting directly on solid ground across separated columns.
+        for i in 0..8u32 {
+            let x = 112 + i * 10;
+            let top_y = r.world.column_ceiling(x, 110);
+            push_resting(&mut r, x, top_y, 110, 1, None);
+        }
+
+        // 3) Painted steel shard (`id = 10`) stacked directly on top of the 2nd rock shard (`x = 122`)!
+        //    Since `max_fragments == 2`, the last 2 shards (`id = 9, 10`) are in `working`,
+        //    leaving `10 - 2 = 8` shards in `parked` (`>= 4 + 3 = 7`)!
+        let stack_top_y = r.world.column_ceiling(122, 110) + 1;
+        let _ = push_resting(&mut r, 122, stack_top_y, 110, 3, Some([1, 0, 0]));
+
+        assert_eq!(r.matter.debris.fragments.len(), 10);
+        assert!(r.matter.economy.balanced());
+        r.refresh_rubble(&|_, _| {}, &mut |_| {});
+        assert!(r.rubble_fresh);
+
+        // All 10 shards are resting (`chunk.is_none()` => `parkable() == true`, `parked == 10`).
+        // With `resting_threshold = 6, batch_hysteresis = 3` (`min_parked = 9 <= 10`), batch hysteresis admits rebake (`2` cells/tick).
+        let baked_1 = r.rebake_settled_natural_debris_hysteresis(6, 3, 2);
+        assert_eq!(baked_1, 2);
+        let cursor_1 = r.matter.debris.rebake_cursor_id;
+        assert!(
+            cursor_1.is_some_and(|c| c > low_hull_id),
+            "rebake_cursor_id must advance past the ineligible low-ID hull shard"
+        );
+        r.world.flush();
+
+        // Snapshot/restore mid-rebake must round-trip `rebake_cursor_id` via envelope `92`!
+        let snap = r.snapshot();
+        assert_eq!(u32::from_le_bytes(snap[8..12].try_into().unwrap()), 92);
+        let mut r_restored = BlastRange::restore(c, &snap).unwrap();
+        assert_eq!(r_restored.matter.debris.rebake_cursor_id, cursor_1);
+        assert_eq!(r_restored.state_hash(), r.state_hash());
+
+        // Now `parked == 8 < 6 + 3 = 9`: hysteresis (`batch_hysteresis = 3`) must skip rebake,
+        // while `batch_hysteresis = 1` (`min_parked = 7 <= 8`) continues draining down to `resting_threshold = 6`!
+        assert_eq!(r.rebake_settled_natural_debris_hysteresis(6, 3, 2), 0);
+        assert_eq!(r_restored.rebake_settled_natural_debris_hysteresis(6, 3, 2), 0);
+
+        let baked_2 = r.rebake_settled_natural_debris_hysteresis(6, 1, 2);
+        let baked_2_restored = r_restored.rebake_settled_natural_debris_hysteresis(6, 1, 2);
+        assert_eq!(baked_2, 2);
+        assert_eq!(baked_2_restored, 2);
+        assert!(
+            r.matter.debris.rebake_cursor_id.unwrap() > cursor_1.unwrap(),
+            "second round-robin pass must advance strictly past cursor_1 without rescanning from index 0"
+        );
+        r.world.flush();
+        r_restored.world.flush();
+        assert_eq!(r_restored.state_hash(), r.state_hash());
+
+        // Crucial check (`ADR-918` / `C2-P1.3`): without forcing `rubble_fresh = false`,
+        // incremental `refresh_rubble()` must match a cold `current_rubble()` rebuild!
+        r.refresh_rubble(&|_, _| {}, &mut |_| {});
+        let cold_rubble = r.current_rubble();
+        let mut inc_probe = nav::vehicle::Probe::new(&r.world).with_rubble(&r.rubble);
+        let mut cold_probe = nav::vehicle::Probe::new(&r.world).with_rubble(&cold_rubble);
+        for z in 104..120 {
+            for x in 104..196 {
+                assert_eq!(
+                    inc_probe.floor(x, z),
+                    cold_probe.floor(x, z),
+                    "incremental Rubble floor diverged from cold oracle at ({x}, {z})"
+                );
+            }
+        }
+        assert!(r.matter.economy.balanced());
+    }
+
+    #[test]
+    fn c2_p1_felling_cursor_single_wrap_matches_reference_oracle_and_saves_envelope_92() {
+        struct DenseForest;
+        impl voxel::Generator for DenseForest {
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                if y < 6 {
+                    1
+                } else if y < 14 && (8..40).contains(&x) && (8..40).contains(&z) {
+                    if (x + z) % 3 == 0 {
+                        4 // Dust canopy
+                    } else {
+                        5 // Physical trunk
+                    }
+                } else {
+                    0
+                }
+            }
+        }
+        let mut w_opt = World::new(48, 24, 48, 4096, Box::new(DenseForest));
+        let mut w_ref = World::new(48, 24, 48, 4096, Box::new(DenseForest));
+        let mut m_opt = matter::Matter::new(&[]);
+        let mut m_ref = matter::Matter::new(&[]);
+        m_ref.set_reference_felling_for_test();
+        for m in [&mut m_opt, &mut m_ref] {
+            m.tuning.max_flying = 6;
+            m.tuning.max_fragments = 64;
+            m.hull_reserve = 2;
+            m.ground_waits = false;
+        }
+        let mut fell =
+            modding::navigation::Navigation::from_ron(include_str!("../../../data/range-navigation.ron"))
+                .unwrap()
+                .fell;
+        fell.dust_materials = [4];
+        fell.cells_per_tick = 5;
+        fell.radius = 6;
+
+        let cuts_a = [[12, 7, 12], [20, 7, 20], [32, 7, 32]];
+        let _ = m_opt.fell_in(&mut w_opt, &cuts_a, [20, 7, 20], &fell, true);
+        let _ = m_ref.fell_in(&mut w_ref, &cuts_a, [20, 7, 20], &fell, false);
+
+        for tick in 0..14u64 {
+            if tick == 4 {
+                // Inject lower-key cuts behind the advancing cursor to force single-wrap `..=initial_cursor`!
+                let cuts_low = [[9, 7, 9], [10, 7, 10]];
+                let _ = m_opt.fell_in(&mut w_opt, &cuts_low, [10, 7, 10], &fell, true);
+                let _ = m_ref.fell_in(&mut w_ref, &cuts_low, [10, 7, 10], &fell, false);
+            }
+            m_opt.step_felling_in(&mut w_opt, &fell, true);
+            m_ref.step_felling_in(&mut w_ref, &fell, false);
+            w_opt.flush();
+            w_ref.flush();
+            m_opt.flush(&w_opt, true, 98, 1, &[], &fell.materials);
+            m_ref.flush(&w_ref, true, 98, 1, &[], &fell.materials);
+            let gravity = Fx::from_ratio(1, 20);
+            m_opt.debris.step_fragments(
+                &w_opt,
+                &mut m_opt.economy,
+                &m_opt.tuning,
+                gravity,
+                tick,
+                crate::burst::Surroundings::NONE,
+            );
+            m_ref.debris.step_fragments(
+                &w_ref,
+                &mut m_ref.economy,
+                &m_ref.tuning,
+                gravity,
+                tick,
+                crate::burst::Surroundings::NONE,
+            );
+            assert_eq!(
+                m_opt.felling_cursor, m_ref.felling_cursor,
+                "felling_cursor diverged between packed Front and reference BTreeSet at tick {tick}"
+            );
+            assert_eq!(
+                m_opt.admission.felling, m_ref.admission.felling,
+                "felling admission diverged at tick {tick}"
+            );
+            assert_eq!(
+                m_opt.debris.hash(),
+                m_ref.debris.hash(),
+                "debris hash diverged at tick {tick}"
+            );
+        }
+
+        // Also verify `BlastRange` envelope `92` round-trip of `felling_cursor`!
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        layout.size = [640, 192, 640];
+        layout.course = None;
+        layout.shields.clear();
+        layout.clear_min = [64, 64];
+        layout.clear_max = [600, 600];
+        layout.units = vec![modding::range::RangeUnitDef {
+            kind: RangeUnitKind::Tank,
+            at: [340, 16, 340],
+            allied: true,
+            weapon: None,
+        }];
+        layout.blocks = vec![modding::range::RangeBlock {
+            min: [180, 16, 180],
+            max: [212, 26, 212],
+            material: 5,
+        }];
+        let mut c = config();
+        c.unit_ablation_resistance = layout.unit_resistance;
+        let mut r = BlastRange::with_layout(c.clone(), layout).unwrap();
+        r.battle.autonomous = false;
+        r.matter.tuning.max_flying = 0;
+        r.navigation.fell.cells_per_tick = 3;
+        let cuts: Vec<[u32; 3]> = (0..6u32).map(|i| [182 + i * 4, 17, 186]).collect();
+        let _ = r
+            .matter
+            .fell(&mut r.world, &cuts, [194, 17, 186], &r.navigation.fell);
+        r.matter.step_felling(&mut r.world, &r.navigation.fell);
+        assert!(r.matter.felling_cursor.is_some());
+        let saved_cursor = r.matter.felling_cursor;
+        let snap = r.snapshot();
+        assert_eq!(u32::from_le_bytes(snap[8..12].try_into().unwrap()), 92);
+        let mut r2 = BlastRange::restore(c, &snap).unwrap();
+        r2.navigation.fell.cells_per_tick = 3;
+        assert_eq!(r2.matter.felling_cursor, saved_cursor);
+        assert_eq!(r2.state_hash(), r.state_hash());
+        r.step();
+        r2.step();
+        assert_eq!(r2.state_hash(), r.state_hash());
+    }
+
+    #[test]
+    fn c2_p1_review_regressions_post_wave_flush_omits_stale_envelope_92_and_bridge_preserves_reserve_and_share(
+    ) {
+        // 1. Post-wave `world.flush()` invalidates a dig-blocked hibernation record before
+        // `snapshot_into()`, so `restore()` wakes on the next tick identically to the live run.
+        let mut c = config();
+        c.material_energy_j = 500_000;
+        let mut live = BlastRange::new(c.clone());
+        let (tx, tz) = (180i32, 220i32);
+        let top_y = (1..live.world.ny)
+            .rev()
+            .find(|&y| live.world.material(tx as u32, y, tz as u32) != 0)
+            .expect("solid ground under crater column");
+        let at = [tx, top_y as i32 + 1, tz];
+        // Queue a conditional dig with wrong expected material inside the blast crater so the
+        // wave parks on `has_pending_dig` while `world.flush()` drops that failed conditional dig!
+        let block_cell = [tx as u32, top_y, tz as u32];
+        let real_mat = live.world.material(block_cell[0], block_cell[1], block_cell[2]);
+        assert_ne!(real_mat, 0);
+        live.matter.begin(100_000_000, 4);
+        let mut e = Explosion::with_damage(&live.world, at, &c, &live.units, &live.surface_work);
+        e.advance_frontier(usize::MAX, &live.world, &live.units);
+        assert!(e.wave.finished() && !e.pending.is_empty());
+        live.world.queue_edit(voxel::world::Edit::dig_if(
+            block_cell[0],
+            block_cell[1],
+            block_cell[2],
+            if real_mat == 2 { 3 } else { 2 },
+        ));
+        // Drain all non-blocked contacts first so only `block_cell` remains parked.
+        for _ in 0..8 {
+            if e.pending.is_empty() {
+                break;
+            }
+            e.read_contacts_observed(
+                &live.world,
+                usize::MAX,
+                &live.units,
+                Some((&live.matter, &c, live.matter.remaining_mj)),
+                &|_| {},
+            );
+            e.step_with_room_observed::<true>(
+                &mut live.world,
+                usize::MAX,
+                &mut live.units,
+                &mut live.surface_work,
+                &mut live.surface_changed,
+                &c,
+                Some(&mut live.matter),
+                None,
+                &|_| {},
+            );
+        }
+        assert!(
+            e.hibernation.is_some(),
+            "wave parked on pending dig must enter hibernation"
+        );
+        live.explosion = Some(e);
+        // Now flush the world (as `heat_flush` does later in the same tick): the mismatched
+        // `dig_if` is dropped from `PendingDigs`, leaving `real_mat` claimable on the next tick!
+        live.world.flush();
+        let snap = live.snapshot();
+        assert_ne!(
+            u32::from_le_bytes(snap[8..12].try_into().unwrap()),
+            92,
+            "snapshot after post-wave domain flush must omit invalidated hibernation envelope 92"
+        );
+        let mut restored = BlastRange::restore(c, &snap).unwrap();
+        assert_eq!(restored.state_hash(), live.state_hash());
+        live.step();
+        restored.step();
+        assert_eq!(
+            restored.state_hash(),
+            live.state_hash(),
+            "restored run must wake and claim the freed contact identically to the live run"
+        );
+
+        // 2. Claim bridge under reserve deficit (`raw_room = 3 < hull_reserve = 4`) must NOT
+        // credit allowance to `1` or spend a protected hull slot, and `damage_waiting` share
+        // must match bit-for-bit between `optimized = true` and `optimized = false`!
+        struct GroveRow;
+        impl voxel::Generator for GroveRow {
+            fn material(&self, _x: u32, y: u32, _z: u32) -> u16 {
+                if y < 8 {
+                    1
+                } else if y == 8 {
+                    5
+                } else {
+                    0
+                }
+            }
+        }
+        for (damage_waiting, max_cap, expected_extra) in [(false, 5u32, 0usize), (true, 10u32, 2usize)] {
+            let mut results = Vec::new();
+            for optimized in [true, false] {
+                let mut w = World::new(64, 16, 64, 4096, Box::new(GroveRow));
+                let mut m = matter::Matter::new(&[]);
+                m.tuning.max_flying = max_cap;
+                m.tuning.max_fragments = max_cap;
+                m.tuning.small_piece_pct = 0;
+                m.sync_ground_admission(4, false);
+                m.reserve_damage(damage_waiting, 0);
+                m.fragment_size(4);
+                let mut fell = modding::navigation::Navigation::from_ron(include_str!(
+                    "../../../data/range-navigation.ron"
+                ))
+                .unwrap()
+                .fell;
+                fell.dust_materials = [0];
+
+                // Pre-claim two disconnected voxels inside the same 4x4x4 ClaimGroup box (`reserved = 2`).
+                // When `max_cap = 5`, remaining raw room is `5 - 2 = 3 < hull_reserve (4)` (`-1` deficit!).
+                // When `max_cap = 10` (`damage_waiting = true`), raw room is `10 - 2 = 8`, `8 - 4 = 4` above
+                // reserve, and even-tick 50% share allows `2` net new disconnected components (not `4`!).
+                let mut init_room = 2u32;
+                assert!(m.debris.claim_voxel_with_room(
+                    &mut w,
+                    [8, 8, 8],
+                    5,
+                    [8, 8, 8],
+                    0,
+                    4,
+                    &m.tuning,
+                    &mut init_room,
+                ));
+                assert!(m.debris.claim_voxel_with_room(
+                    &mut w,
+                    [10, 8, 8],
+                    5,
+                    [8, 8, 8],
+                    0,
+                    4,
+                    &m.tuning,
+                    &mut init_room,
+                ));
+                assert_eq!(m.debris.reserved_claims(), 2);
+
+                // In the deficit case (`max_cap == 5`), test bridging `[9, 8, 8]` (`delta = -1`, bringing
+                // `reserved` from `2 -> 1` so raw room is `5 - 1 = 4 == hull_reserve`), followed by 4
+                // disconnected cells far away: `[9, 8, 8]` bridges (when called via `step_felling_in`),
+                // while all 4 disconnected cells MUST be refused (`0` hull_reserve slots stolen!).
+                let candidates: Vec<[u32; 3]> = if !damage_waiting {
+                    vec![[9, 8, 8], [20, 8, 20], [28, 8, 28], [36, 8, 36], [44, 8, 44]]
+                } else {
+                    vec![[20, 8, 20], [28, 8, 28], [36, 8, 36], [44, 8, 44]]
+                };
+                if !damage_waiting {
+                    let cut = m.fell_in(&mut w, &candidates, [8, 8, 8], &fell, optimized);
+                    assert_eq!(
+                        cut, 1,
+                        "only the bridge voxel must be cut under deficit (optimized={optimized})"
+                    );
+                    m.step_felling_in(&mut w, &fell, optimized);
+                    assert!(
+                        m.debris.claimed([9, 8, 8]),
+                        "bridge voxel must be admitted without spending hull_reserve (optimized={optimized})"
+                    );
+                    assert_eq!(
+                        m.debris.reserved_claims(),
+                        1,
+                        "hull_reserve (4 of 5 slots) must remain 100% protected after bridge (optimized={optimized})"
+                    );
+                } else {
+                    let cut = m.fell_in(&mut w, &candidates, [20, 8, 20], &fell, optimized);
+                    assert_eq!(
+                        cut, expected_extra,
+                        "felling must respect 50% damage_waiting share identically on optimized={optimized}"
+                    );
+                }
+                let mut blob = fx::blob::Blob::new();
+                w.save(&mut blob);
+                m.save(&mut blob);
+                results.push(blob.v);
+            }
+            assert_eq!(
+                results[0], results[1],
+                "optimized and scalar felling diverged for damage_waiting={damage_waiting}"
+            );
+        }
+    }
+
+    #[test]
+    fn c2_p1_canopy_pulverize_materials_routes_battle_foliage_to_pulverised_sink_preserving_trunks_and_free_control(
+    ) {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        layout.size = [640, 192, 640];
+        layout.course = None;
+        layout.shields.clear();
+        layout.clear_min = [64, 64];
+        layout.clear_max = [600, 600];
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [180, 16, 200],
+                allied: true,
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [520, 16, 200],
+                allied: false,
+                weapon: None,
+            },
+        ];
+        // Build two trees: Tree A on the tank's drive corridor (felling), and Tree B hit at its
+        // trunk base by a blast wave (wave + structural collapse crumble with trunk keep + canopy shed).
+        layout.blocks = vec![
+            modding::range::RangeBlock {
+                min: [230, 16, 199],
+                max: [232, 32, 201],
+                material: 5,
+            },
+            modding::range::RangeBlock {
+                min: [227, 22, 196],
+                max: [235, 34, 204],
+                material: 4,
+            },
+            modding::range::RangeBlock {
+                min: [340, 16, 340],
+                max: [342, 32, 342],
+                material: 5,
+            },
+            modding::range::RangeBlock {
+                min: [336, 26, 336],
+                max: [346, 36, 346],
+                material: 4,
+            },
+        ];
+        let mut c = config();
+        c.unit_ablation_resistance = layout.unit_resistance;
+
+        // 1. Free-control (`Phase::Setup`) preserves stock physical `Mat 4` foliage pieces.
+        let mut free_sim = BlastRange::with_layout(c.clone(), layout.clone()).unwrap();
+        free_sim.start_free_control().unwrap();
+        assert_eq!(free_sim.matter.canopy_pulverize_mask, 0);
+        assert!(free_sim.battle_order(0, battle::Order::Move, Some([280, 200])));
+        for _ in 0..80 {
+            free_sim.step();
+        }
+        assert!(free_sim.matter.economy.ledger.balanced());
+        assert!(
+            free_sim.matter.debris.fragments.iter().any(|f| f.material == 4),
+            "free-control range must retain physical Mat 4 foliage debris"
+        );
+
+        // 2. Autonomous active battle (`set_ai_vs_ai(true)` + `start_battle()`, `Phase::Fighting`)
+        // pulverizes ALL `Mat 4` canopy foliage across hull felling, direct wave hits, and collapse
+        // crumble (`crumb_room == 0` too!) into `Sink::Pulverised`, while keeping `Mat 5` trunks
+        // physical and `Ledger` balanced.
+        let mut battle_sim = BlastRange::with_layout(c.clone(), layout).unwrap();
+        assert!(battle_sim.set_ai_vs_ai(true));
+        battle_sim.start_battle().unwrap();
+        assert!(battle_sim.battle.autonomous);
+        assert_eq!(battle_sim.matter.canopy_pulverize_mask, 1u32 << 4);
+        // Also detonate a battle shell at Tree B's trunk base `[341, 17, 341]` so both the live
+        // battle wave AND structural collapse crumble (`Mat 5` trunk + `Mat 4` canopy) run!
+        let old_rem = battle_sim.matter.remaining_mj;
+        battle_sim.matter.begin_mj(
+            u64::from(battle_sim.battle.shell_config.material_energy_j) * 1000,
+            battle_sim.battle.shell_config.fragment_box,
+        );
+        battle_sim.matter.remaining_mj = old_rem;
+        battle_sim
+            .battle
+            .push_test_wave(&battle_sim.units, [341, 17, 341]);
+
+        let mut mid_restored: Option<BlastRange> = None;
+        for tick in 0..90 {
+            battle_sim.step();
+            if let Some(copy) = mid_restored.as_mut() {
+                copy.step();
+                assert_eq!(
+                    battle_sim.state_hash(),
+                    copy.state_hash(),
+                    "save/load parity under canopy pulverization diverged at tick {tick}"
+                );
+            } else if tick == 20 {
+                let snap = battle_sim.snapshot();
+                let mut last_stage = ("", 0usize, None);
+                let restored = BlastRange::restore_observed(c.clone(), &snap, |st, off, u| {
+                    last_stage = (st, off, u);
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "restore failed at stage={:?} snap_len={} bodies={} frags={}",
+                        last_stage,
+                        snap.len(),
+                        battle_sim.bodies.list.len(),
+                        battle_sim.matter.debris.fragments.len()
+                    )
+                });
+                mid_restored = Some(restored);
+            }
+            assert!(battle_sim.matter.economy.ledger.balanced());
+            assert!(
+                !battle_sim.matter.debris.fragments.iter().any(|f| f.material == 4),
+                "active combat must not spawn physical Mat 4 foliage fragments (tick {tick})"
+            );
+            assert!(
+                !battle_sim
+                    .bodies
+                    .list
+                    .iter()
+                    .any(|b| b.voxels.iter().any(|v| v.mat == 4)),
+                "detached tree bodies in active combat must shed Mat 4 canopy leaves immediately (tick {tick})"
+            );
+        }
+        assert!(battle_sim.removed_materials[4] > 0);
+        assert!(battle_sim.removed_materials[5] > 0);
+        assert!(
+            battle_sim.matter.economy.sunk(crate::matter::Sink::Pulverised)
+                >= battle_sim.removed_materials[4] as u64 * battle_sim.matter.economy.per_voxel(4),
+            "all removed Mat 4 foliage must be accounted in Sink::Pulverised"
+        );
+        assert!(
+            battle_sim.matter.debris.fragments.iter().any(|f| f.material == 5),
+            "Mat 5 wooden trunks must remain physical debris"
+        );
+    }
+
+    #[test]
+    fn c2_p2_1_probe_floor_tiles_isolated_from_prepared_floor_tiles() {
+        let mut world = World::new(
+            64,
+            64,
+            64,
+            4096,
+            Box::new(RangeTerrain::new(false, None)),
+        );
+        // Seed yielding canopy/trunk blocks (`Mat 4` and `Mat 5`) on tile (2, 2) without calling
+        // `prepare_navigation`, so `World::floor_tiles` starts 100% cold (`None`).
+        world.queue_edit(voxel::Edit::put(18, 22, 19, 5));
+        world.queue_edit(voxel::Edit::put(18, 23, 19, 4));
+        world.queue_edit(voxel::Edit::put(18, 25, 19, 4));
+        world.queue_edit(voxel::Edit::put(20, 22, 21, 3));
+        world.flush();
+
+        assert_eq!(world.prepared_floor_tile(2, 2, [4, 5]), None);
+        assert_eq!(world.prepared_floor_tile_detail(2, 2, [4, 5]), None);
+
+        let oracle = |w: &World, x: u32, z: u32, yielding: [voxel::store::Mat; 2]| {
+            let mut floor = 0u16;
+            let mut span = [u16::MAX, 0u16];
+            for y in (0..w.column_ceiling(x, z)).rev() {
+                if !w.solid(x, y, z) {
+                    continue;
+                }
+                let m = w.material(x, y, z);
+                if m != 0 && yielding.contains(&m) {
+                    span = [span[0].min(y as u16), span[1].max(y as u16)];
+                    continue;
+                }
+                floor = y as u16 + 1;
+                break;
+            }
+            (floor, span)
+        };
+
+        for z in 0..64u32 {
+            for x in 0..64u32 {
+                assert_eq!(
+                    world.probe_floor_column(x, z, [4, 5]),
+                    Some(oracle(&world, x, z, [4, 5])),
+                    "mismatch for [4, 5] at ({x}, {z})"
+                );
+                // Alternate profile on an already-cached `[4, 5]` tile must stay exact
+                // without evicting the resident `[4, 5]` tile or touching `floor_tiles`.
+                assert_eq!(
+                    world.probe_floor_column(x, z, [7, 8]),
+                    Some(oracle(&world, x, z, [7, 8])),
+                    "mismatch for [7, 8] at ({x}, {z})"
+                );
+            }
+        }
+        // `World::floor_tiles` MUST still be 100% cold!
+        for tz in 0..8u32 {
+            for tx in 0..8u32 {
+                assert_eq!(
+                    world.prepared_floor_tile_detail(tx, tz, [4, 5]),
+                    None,
+                    "probe_floor_column leaked into World::floor_tiles at tile ({tx}, {tz})"
+                );
+            }
+        }
+        let tile = world.probe_floor_tile(2, 2, [4, 5]).unwrap();
+        let col_tree = ((19 & 7) * 8 + (18 & 7)) as usize;
+        let col_rock = ((21 & 7) * 8 + (20 & 7)) as usize;
+        assert_ne!(tile.yielding_mask & (1u64 << col_tree), 0);
+        assert_eq!(tile.yielding_mask & (1u64 << col_rock), 0);
+
+        // Mutate `(18, 24, 19)` into solid rock (`Mat 3`): `forget_floor_tile` must
+        // invalidate `probe_floor_tiles` on tile `(2, 2)` immediately in the same tick.
+        world.queue_edit(voxel::Edit::put(18, 24, 19, 3));
+        world.flush();
+        assert_eq!(
+            world.probe_floor_column(18, 19, [4, 5]),
+            Some((25, [25, 25]))
+        );
+        assert_eq!(world.prepared_floor_tile_detail(2, 2, [4, 5]), None);
+    }
+
+    #[test]
+    fn c2_p2_2_unified_prepared_motion_step_accepts_tracked_and_walker_units_bit_exact() {
+        let make_scene = |workers: usize| {
+            let c = config();
+            let mut layout =
+                RangeLayout::from_ron(include_str!("../../../data/range-motion-yard.ron")).unwrap();
+            layout.battle = true;
+            layout.size = [1024, 256, 1024];
+            layout.target = [512, 16, 512];
+            layout.blocks.clear();
+            layout.shields.clear();
+            layout.clear_min = [0, 0];
+            layout.clear_max = [1024, 1024];
+            let course = layout.course.as_mut().unwrap();
+            course.min = [40, 40];
+            course.max = [984, 984];
+            course.ramps.clear();
+            course.patrols.clear();
+            layout.units = vec![
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Tank,
+                    at: [160, 16, 160],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Artillery,
+                    at: [160, 16, 320],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Crawler,
+                    at: [160, 16, 480],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Commander,
+                    at: [240, 16, 660],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Spider,
+                    at: [240, 16, 840],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Strider,
+                    at: [760, 16, 520],
+                    allied: true,
+                    weapon: None,
+                },
+            ];
+            let mut r = BlastRange::with_layout(c, layout).unwrap();
+            r.set_navigation_workers(workers);
+            r.start_free_control().unwrap();
+            // Exercise both `queue_move` (planning + execution) and long multi-waypoint paths
+            // (`wants_visible_shortcut() == true` while `can_attempt_visible_shortcut() == false`).
+            let goals = [
+                ([780, 160], Some(vec![[420, 160], [600, 160], [780, 160]])),
+                ([620, 320], None),
+                ([780, 480], Some(vec![[420, 480], [600, 480], [780, 480]])),
+                ([820, 660], Some(vec![[460, 660], [640, 660], [820, 660]])),
+                ([760, 840], None),
+                ([260, 520], Some(vec![[560, 520], [400, 520], [260, 520]])),
+            ];
+            for (id, (goal, preset_path)) in goals.into_iter().enumerate() {
+                let m = &mut r.units[id].motion;
+                m.enabled = true;
+                if let Some(path) = preset_path {
+                    m.destination = Some(goal);
+                    m.path = path;
+                    m.cursor = 0;
+                } else {
+                    m.queue_move(&r.world, goal);
+                }
+            }
+            r
+        };
+
+        let mut s1 = make_scene(1);
+        let mut s_full = make_scene(1);
+        s_full.full_hull_lists = true;
+        let mut s2 = make_scene(2);
+        let mut s4 = make_scene(4);
+        let mut s8 = make_scene(8);
+        let mut tracked_accepts_2 = 0usize;
+        let mut walker_accepts_2 = 0usize;
+        let mut tracked_accepts_4 = 0usize;
+        let mut walker_accepts_4 = 0usize;
+        let mut tracked_accepts_8 = 0usize;
+        let mut walker_accepts_8 = 0usize;
+        let mut mid_snap: Option<Vec<u8>> = None;
+
+        for tick in 0..40 {
+            s1.step();
+            s_full.step();
+            s2.step_observed_detail(
+                |_| {},
+                |_| {},
+                |id, stage| {
+                    if stage == "spec_step_accepted" {
+                        if id < 3 {
+                            tracked_accepts_2 += 1;
+                        } else {
+                            walker_accepts_2 += 1;
+                        }
+                    }
+                },
+            );
+            s4.step_observed_detail(
+                |_| {},
+                |_| {},
+                |id, stage| {
+                    if stage == "spec_step_accepted" {
+                        if id < 3 {
+                            tracked_accepts_4 += 1;
+                        } else {
+                            walker_accepts_4 += 1;
+                        }
+                    }
+                },
+            );
+            s8.step_observed_detail(
+                |_| {},
+                |_| {},
+                |id, stage| {
+                    if stage == "spec_step_accepted" {
+                        if id < 3 {
+                            tracked_accepts_8 += 1;
+                        } else {
+                            walker_accepts_8 += 1;
+                        }
+                    }
+                },
+            );
+            let h1 = s1.state_hash();
+            assert_eq!(h1, s_full.state_hash(), "LiveHulls(>=4) vs full_hull_lists diverged at tick {tick}");
+            assert_eq!(h1, s2.state_hash(), "1 vs 2 worker hash diverged at tick {tick}");
+            assert_eq!(h1, s4.state_hash(), "1 vs 4 worker hash diverged at tick {tick}");
+            assert_eq!(h1, s8.state_hash(), "1 vs 8 worker hash diverged at tick {tick}");
+            if tick == 19 {
+                mid_snap = Some(s8.snapshot());
+            }
+        }
+        let mut restored = BlastRange::restore(s1.config.clone(), mid_snap.as_ref().unwrap()).unwrap();
+        restored.set_navigation_workers(8);
+        for _ in 20..40 {
+            restored.step();
+        }
+        assert_eq!(restored.state_hash(), s1.state_hash());
+        assert!(
+            tracked_accepts_2 > 0 && tracked_accepts_4 > 0 && tracked_accepts_8 > 0,
+            "expected speculative PreparedMotionStep acceptances on tracked vehicles: 2w={tracked_accepts_2}, 4w={tracked_accepts_4}, 8w={tracked_accepts_8}"
+        );
+        assert!(
+            walker_accepts_2 > 0 && walker_accepts_4 > 0 && walker_accepts_8 > 0,
+            "expected speculative PreparedMotionStep acceptances on walkers: 2w={walker_accepts_2}, 4w={walker_accepts_4}, 8w={walker_accepts_8}"
+        );
+        assert_eq!(tracked_accepts_2, tracked_accepts_4);
+        assert_eq!(tracked_accepts_2, tracked_accepts_8);
+        assert_eq!(walker_accepts_2, walker_accepts_4);
+        assert_eq!(walker_accepts_2, walker_accepts_8);
+        assert_eq!(s1.snapshot(), s8.snapshot());
+
+        // Penultimate-waypoint goal-ring blocker parity (`cursor + 2 == path.len()` with a static
+        // blocker parked on `destination` inside the `4 * cell_units` ring):
+        let make_goal_ring_scene = |workers: usize, force_full: bool| {
+            let mut r = make_scene(workers);
+            r.full_hull_lists = force_full;
+            // Unit 0 at x=300, z=160 with penultimate waypoint 299, final waypoint 303, destination 367:
+            r.units[0].motion.pos[0] = Fx::from_int(300);
+            r.units[0].motion.pos[2] = Fx::from_int(160);
+            r.units[0].motion.drive.head = 0;
+            r.units[0].motion.drive.vel = Fx::from_int(24);
+            r.units[0].motion.path = vec![[299, 160], [303, 160]];
+            r.units[0].motion.cursor = 0;
+            r.units[0].motion.destination = Some([367, 160]);
+            r.units[0].motion.partial_path = false;
+            r.units[0].motion.route.clear();
+            // Unit 1 is a parked static blocker right at [367, 160]:
+            r.units[1].motion.pos[0] = Fx::from_int(367);
+            r.units[1].motion.pos[2] = Fx::from_int(160);
+            r.units[1].motion.destination = None;
+            r.units[1].motion.path.clear();
+            r.units[1].motion.cursor = 0;
+            for other in 2..r.units.len() {
+                r.units[other].motion.destination = None;
+                r.units[other].motion.path.clear();
+                r.units[other].motion.cursor = 0;
+            }
+            for u in &mut r.units {
+                let h = u.motion.drive.head;
+                u.update_pose(h);
+            }
+            r
+        };
+        let mut gr1 = make_goal_ring_scene(1, true);
+        let mut gr4 = make_goal_ring_scene(4, false);
+        let mut gr8 = make_goal_ring_scene(8, false);
+        for t in 0..6 {
+            gr1.step();
+            gr4.step();
+            gr8.step();
+            assert_eq!(gr1.state_hash(), gr4.state_hash(), "goal-ring 1w vs 4w diverged at tick {t}");
+            assert_eq!(gr1.state_hash(), gr8.state_hash(), "goal-ring 1w vs 8w diverged at tick {t}");
+            assert_eq!(gr1.snapshot(), gr8.snapshot(), "goal-ring snapshot diverged at tick {t}");
+        }
+    }
+
+    #[test]
+    fn c2_p2_3_ballistic_prepass_undamaged_targets_and_laser_halo_occupied_slice_oracle() {
+        // Part A: 2+ ballistic artillery actors aiming at 100% undamaged enemies and Ground
+        // points must execute identically across 1 and 8 workers even with < 16 total units
+        // and zero damaged voxels on either side.
+        let make_artillery_battle = |workers: usize| {
+            let c = config();
+            let mut layout =
+                RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+            layout.battle = true;
+            layout.size = [640, 192, 640];
+            layout.blocks.clear();
+            layout.shields.clear();
+            layout.course = None;
+            layout.clear_min = [64, 64];
+            layout.clear_max = [600, 600];
+            layout.units = vec![
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Artillery,
+                    at: [240, 16, 260],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::ArtilleryT2,
+                    at: [240, 16, 320],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::ArtilleryTurretT3,
+                    at: [240, 16, 380],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Tank,
+                    at: [520, 16, 300],
+                    allied: false,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Commander,
+                    at: [540, 16, 360],
+                    allied: false,
+                    weapon: None,
+                },
+            ];
+            let mut r = BlastRange::with_layout(c, layout).unwrap();
+            r.set_navigation_workers(workers);
+            r.start_battle().unwrap();
+            assert!(r.units.iter().all(|u| u.removed.is_empty()));
+            assert!(r.battle_order(2, battle::Order::Ground([510, 18, 340]), None));
+            r
+        };
+        let mut b1 = make_artillery_battle(1);
+        let mut b8 = make_artillery_battle(8);
+        for tick in 0..24 {
+            b1.step();
+            b8.step();
+            assert_eq!(
+                b1.state_hash(),
+                b8.state_hash(),
+                "ballistic OrdersPrepass diverged at tick {tick}"
+            );
+        }
+
+        // Part B: Laser halo with `HitFrames::new_occupied` + per-slice `slice_units` prefilter
+        // must match the `parallel = false` (`frames = None`) direct-hit oracle bit-for-bit.
+        let laser_cfg = ExplosionConfig::from_ron(include_str!("../../../data/laser.ron")).unwrap();
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        layout.size = [640, 192, 640];
+        layout.blocks.clear();
+        layout.course = None;
+        layout.shields.clear();
+        layout.clear_min = [64, 64];
+        layout.clear_max = [600, 600];
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [250, 16, 336],
+                allied: true,
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Spider,
+                at: [430, 16, 338],
+                allied: false,
+                weapon: None,
+            },
+        ];
+        let seed = BlastRange::with_layout(laser_cfg, layout).unwrap();
+        let snap = seed.snapshot();
+        let carve_unit_0 = |r: &mut BlastRange| {
+            // Carve voxels off unit 0 so `HitFrames::new_occupied` produces a strictly tighter box
+            // than `u.bounds()`, and span a long beam across empty slices + both units.
+            for x in 0..8usize {
+                for z in 0..usize::from(r.units[0].body.vol.nz) {
+                    for y in 0..usize::from(r.units[0].body.vol.ny) {
+                        if r.units[0].body.part_at(x, y, z) != voxel::Part::Core
+                            && r.units[0].body.remove(x, y, z)
+                        {
+                            r.units[0].removed.push([x as u8, y as u8, z as u8]);
+                        }
+                    }
+                }
+            }
+            r.units[0].geom_rev += 1;
+            r.units[0].revision += 1;
+        };
+        let centre = |p: [i32; 3]| p.map(|v| Fx::from_int(v).add(Fx::from_ratio(1, 2)));
+        let beams = [
+            ([190, 22, 336], [470, 24, 338]),
+            ([336, 22, 190], [338, 24, 470]),
+            ([250, 12, 336], [252, 90, 336]),
+        ];
+        let pool8 = rayon::ThreadPoolBuilder::new().num_threads(8).build().unwrap();
+        for (bi, (from, to)) in beams.into_iter().enumerate() {
+            let mut oracle = BlastRange::restore(seed.config.clone(), &snap).unwrap();
+            let mut fast = BlastRange::restore(seed.config.clone(), &snap).unwrap();
+            carve_unit_0(&mut oracle);
+            carve_unit_0(&mut fast);
+            let tuning = oracle.streams.tuning.laser.clone();
+            oracle.laser_halo_serial_oracle(centre(from), centre(to), None, &tuning, None);
+            // Exercise `laser_halo_with_boxes` under 8-worker pool against `frames = None` oracle:
+            pool8.install(|| {
+                let boxes: Vec<_> = fast.units.iter().map(|u| u.bounds()).collect();
+                fast.laser_halo_with_boxes(
+                    centre(from),
+                    centre(to),
+                    None,
+                    &tuning,
+                    None,
+                    (&boxes, &|_, _| {}),
+                );
+            });
+            assert_eq!(
+                fast.state_hash(),
+                oracle.state_hash(),
+                "laser halo occupied+slice prefilter diverged on beam {bi}"
+            );
+        }
+
+        // Part C: Close-aim `Walker04` forearm (non-unit analytic pitch basis) must enclose
+        // 100% of `u.hit(p)` voxels inside `HitFrames::new_occupied` + `occupied_bounds`,
+        // and `UnitBody::edit_rev()` must distinguish distinct `Part::Core` placements.
+        let mut w04 = RangeUnit::of_kind(RangeUnitKind::Walker04, [320, 48, 320]);
+        w04.update_pose(0);
+        let shoulder_base = w04.seg_frames[0].base;
+        let close_aim = [
+            shoulder_base.x.to_int_trunc() + 1,
+            shoulder_base.y.to_int_trunc() - 2,
+            shoulder_base.z.to_int_trunc(),
+        ];
+        w04.arm_targets = Some([close_aim; 4]);
+        w04.update_pose(0);
+        let full_box = w04.bounds();
+        let hf_occ = HitFrames::new_occupied(
+            &w04,
+            w04.pose,
+            &w04.seg_frames,
+            w04.turret_delta,
+            w04.turret_pitch,
+        );
+        let occ_box = hf_occ.occupied_bounds(&w04);
+        let mut hit_count = 0usize;
+        for z in full_box.0[2]..=full_box.1[2] {
+            for y in full_box.0[1]..=full_box.1[1] {
+                for x in full_box.0[0]..=full_box.1[0] {
+                    let p = [x, y, z];
+                    let direct = w04.hit(p);
+                    if direct.is_some() {
+                        hit_count += 1;
+                        assert!(
+                            (0..3).all(|a| p[a] >= occ_box.0[a] && p[a] <= occ_box.1[a]),
+                            "occupied_bounds {occ_box:?} excluded direct hit cell {p:?} ({direct:?})"
+                        );
+                    }
+                    assert_eq!(
+                        hf_occ.hit(&w04, p),
+                        direct,
+                        "HitFrames::new_occupied diverged from RangeUnit::hit at {p:?}"
+                    );
+                }
+            }
+        }
+        assert!(hit_count > 0);
+
+        let mut body_a = voxel::UnitBody::new(4, 2, 2, 1);
+        let mut body_b = voxel::UnitBody::new(4, 2, 2, 1);
+        for x in 0..4 {
+            let role_a = if matches!(x, 1 | 2) { voxel::Part::Core } else { voxel::Part::Armour };
+            let role_b = if x >= 1 { voxel::Part::Core } else { voxel::Part::Armour };
+            body_a.set(x, 0, 0, role_a);
+            body_b.set(x, 0, 0, role_b);
+        }
+        assert!(body_a.seat_core());
+        assert!(body_b.seat_core());
+        assert_eq!(body_a.core, body_b.core);
+        assert_ne!(body_a.edit_rev(), body_b.edit_rev());
     }
 }

@@ -535,6 +535,118 @@ fn commander_repairs_with_real_matter_and_preserves_active_order_on_restore() {
 }
 
 #[test]
+fn c2_p0a_commander_leg_repair_clears_legs_buckled_and_restores() {
+    let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+    layout.battle = true;
+    layout.idle_enemies = true;
+    layout.size = [1600, 256, 1600];
+    layout.blocks = vec![
+        RangeBlock { min: [0, 0, 0], max: [1600, 256, 1600], material: 0 },
+        RangeBlock { min: [0, 0, 0], max: [1600, 16, 1600], material: 1 },
+    ];
+    layout.shields.clear();
+    layout.course = None;
+    layout.clear_min = [64, 64];
+    layout.clear_max = [1536, 1536];
+    layout.units = vec![
+        RangeUnitDef { allied: true, kind: RangeUnitKind::Commander, at: [600, 16, 700], weapon: None },
+        RangeUnitDef { allied: true, kind: RangeUnitKind::Strider, at: [820, 16, 700], weapon: None },
+        RangeUnitDef { allied: false, kind: RangeUnitKind::Tank, at: [1300, 16, 1300], weapon: None },
+    ];
+    layout.economy = Some(legacy_economy());
+    let mut r = BlastRange::with_layout(
+        ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap(),
+        layout,
+    )
+    .unwrap();
+    r.start_battle().unwrap();
+    let commander = r.units.iter().position(|u| u.kind == RangeUnitKind::Commander).unwrap();
+    let target = r
+        .units
+        .iter()
+        .enumerate()
+        .find(|(id, u)| u.kind == RangeUnitKind::Strider && r.allied(*id))
+        .unwrap()
+        .0;
+    let leg0 = r.units[target].body.legs[0];
+    let body_c = r.matter.body_container(target);
+    let ground = r.matter.economy.ground;
+    let mut removed_matter = 0u64;
+    // Peel outer cells across `[thigh, shin]` while keeping every remaining cell attached
+    // to the weld pivot (`segment_loose_mask == 0`) and unsevered along `x`.
+    'links: for &seg_id in &[usize::from(leg0.thigh), usize::from(leg0.shin)] {
+        let quantum = r.matter.body_quantum(target, seg_id + 1);
+        let dims = [
+            usize::from(r.units[target].body.segments[seg_id].body.vol.nx),
+            usize::from(r.units[target].body.segments[seg_id].body.vol.ny),
+            usize::from(r.units[target].body.segments[seg_id].body.vol.nz),
+        ];
+        loop {
+            let mut peeled_this_pass = false;
+            for z in 0..dims[2] {
+                for y in 0..dims[1] {
+                    for x in 0..dims[0] {
+                        if r.units[target].integrity_model.buckled(&r.units[target].body)[0] {
+                            break 'links;
+                        }
+                        if !r.units[target].body.segments[seg_id].body.vol.get(x, y, z) {
+                            continue;
+                        }
+                        let part = r.units[target].body.segments[seg_id].body.part_at(x, y, z);
+                        assert!(r.units[target].body.segments[seg_id].body.remove(x, y, z));
+                        if r.units[target].integrity_model.severed_legs(&r.units[target].body)[0]
+                            || r.units[target].segment_loose_mask(seg_id).solid_count() > 0
+                        {
+                            r.units[target].body.segments[seg_id].body.set(x, y, z, part);
+                            continue;
+                        }
+                        assert_eq!(r.matter.economy.ledger.transfer(body_c, ground, quantum), quantum);
+                        r.units[target]
+                            .seg_removed
+                            .push((seg_id as u8, [x as u8, y as u8, z as u8]));
+                        removed_matter += quantum;
+                        peeled_this_pass = true;
+                    }
+                }
+            }
+            if !peeled_this_pass {
+                break;
+            }
+        }
+    }
+    r.units[target].refresh_damage(target);
+    assert!(
+        r.units[target].motion.legs_buckled[0],
+        "expected link damage above buckle share to fold leg 0"
+    );
+    assert!(!r.units[target].seg_gone[usize::from(leg0.thigh)]);
+    assert!(r.units[target].seg_sections.iter().all(Option::is_none));
+
+    let tank = r.mining().unwrap().tank(commander).unwrap();
+    let fund = removed_matter * 2;
+    assert_eq!(r.matter.economy.ledger.reveal(ground, fund), fund);
+    assert_eq!(r.matter.economy.ledger.transfer(ground, tank, fund), fund);
+    assert!(r.battle_order(commander, battle::Order::Repair(target), None));
+    let at = r.units[target].motion.pos.map(Fx::to_int_trunc);
+    aim_tool(&mut r, commander, at);
+    for _ in 0..32 {
+        r.construction_phase();
+        if !r.units[target].motion.legs_buckled[0] && r.units[target].seg_removed.is_empty() {
+            break;
+        }
+    }
+    assert!(r.units[target].seg_removed.is_empty());
+    assert!(
+        !r.units[target].motion.legs_buckled[0],
+        "Commander repair must clear legs_buckled once repaired leg structure unbuckles"
+    );
+    assert!(r.matter.economy.ledger.balanced());
+    let mut section = ("", 0, None);
+    BlastRange::restore_observed(r.config, &r.snapshot(), |a, b, c| section = (a, b, c))
+        .unwrap_or_else(|| panic!("repaired walker snapshot must restore cleanly: {section:?}"));
+}
+
+#[test]
 fn construction_power_preserves_fractional_work_and_finishes_single_cells() {
     let density = 785;
     let total: u64 = (0..100).map(|tick| powered_work(density, 600, 1000, density, tick)).sum();

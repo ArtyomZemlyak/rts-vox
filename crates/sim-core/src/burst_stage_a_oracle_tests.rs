@@ -1122,8 +1122,23 @@ fn oracle_step_a3_settled_grid_support_verified_cascades_hulls_molten_and_worker
             });
 
             if tick == 30 {
-                let da = a.drain_settled_world_melt(&wa, &mut ea, &heat_tuning, |_| false);
-                let db = b.drain_settled_world_melt(&wb, &mut eb, &heat_tuning, |_| false);
+                let empty_busy = std::collections::BTreeSet::new();
+                let da = a.drain_settled_world_melt(
+                    &mut wa,
+                    &mut ea,
+                    &t_step,
+                    &heat_tuning,
+                    &empty_busy,
+                    |_| false,
+                );
+                let db = b.drain_settled_world_melt(
+                    &mut wb,
+                    &mut eb,
+                    &t_step,
+                    &heat_tuning,
+                    &empty_busy,
+                    |_| false,
+                );
                 assert_eq!(da, db, "drain_settled_world_melt mismatch");
             }
 

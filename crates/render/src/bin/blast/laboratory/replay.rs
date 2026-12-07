@@ -716,7 +716,7 @@ impl Replay {
     }
     /// Play the existing tape on a matching loaded world, using the normal
     /// before_tick/after_tick command and final-hash checks.
-    pub(super) fn play_loaded(&mut self, path: &std::path::Path, sim: &BlastRange) -> Result<(), String> {
+    pub(super) fn play_loaded(&mut self, path: &std::path::Path, sim: &mut BlastRange) -> Result<(), String> {
         self.open_file(path)?;
         let tape = self.tape.as_ref().ok_or("Нет записи")?;
         let initial = BlastRange::restore(tape.config, &tape.snapshot).ok_or("Не удалось восстановить снимок записи")?;
@@ -724,6 +724,17 @@ impl Replay {
             return Err("Загруженный мир не совпадает с началом записи".into());
         }
         self.position = Some(sim.tick);
+        if sim.tick == tape.end {
+            self.play_next = tape.records.partition_point(|r| r.assigned_tick < sim.tick);
+            self.before_tick(sim)?;
+            self.playing = false;
+            self.live = None;
+            if sim.state_hash() != self.tape.as_ref().unwrap().end_hash {
+                return Err("Состояние последнего тика не совпало с записью".into());
+            }
+            println!("REPLAY_COMPLETE tick={} state_hash={}", sim.tick, sim.state_hash());
+            return Ok(());
+        }
         self.play(sim)
     }
     pub fn text(&self, tick: u32) -> String {
@@ -1181,11 +1192,11 @@ mod tests {
         let aligned = finish(&mut shorter);
         assert_eq!((aligned.tick, aligned.state_hash()), (8, original.state_hash()));
         replay.open_prepared(PreparedFile::load(&path, Some(published), Some(digest)).unwrap()).unwrap();
-        assert!(replay.play_loaded(&path, &original).is_err(), "a different tick/world must be rejected");
+        assert!(replay.play_loaded(&path, &mut original).is_err(), "a different tick/world must be rejected");
         let mut loaded = BlastRange::restore(original.config, &initial).unwrap();
         loaded.set_navigation_workers(2);
         loaded.set_physics_workers(2);
-        replay.play_loaded(&path, &loaded).unwrap();
+        replay.play_loaded(&path, &mut loaded).unwrap();
         while replay.playing {
             replay.before_tick(&mut loaded).unwrap();
             loaded.step();
@@ -1196,7 +1207,7 @@ mod tests {
         let mut broken = bytes;
         broken[20] ^= 1;
         std::fs::write(&path, broken).unwrap();
-        assert!(replay.play_loaded(&path, &loaded).is_err(), "checksum is mandatory");
+        assert!(replay.play_loaded(&path, &mut loaded).is_err(), "checksum is mandatory");
         std::fs::remove_file(path).unwrap();
     }
     #[test]

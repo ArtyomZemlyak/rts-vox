@@ -659,6 +659,9 @@ impl BlastRange {
     }
     pub(crate) fn finish_factory_launches(&mut self) {
         let done: Vec<_> = (0..self.units.len()).filter_map(|id| {
+            if !self.units[id].status.alive {
+                return None;
+            }
             let factory = self.factory_launch_owner(id)?;
             let (a, b) = self.units[id].bounds();
             let (c, d) = self.units[factory].bounds();

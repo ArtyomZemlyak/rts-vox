@@ -181,6 +181,7 @@ pub struct UnitBody {
     weapon_paths: std::sync::Arc<Vec<WeaponPath>>,
     /// Independent load-bearing tracks or leg roots, authored in body space.
     load_paths: std::sync::Arc<Vec<WeaponPath>>,
+    edit_rev: u64,
 }
 
 /// Half-open local box along a barrel axis. This is authored geometry, not HP.
@@ -367,7 +368,26 @@ impl UnitBody {
             turret_y: 0,
             weapon_paths: std::sync::Arc::new(Vec::new()),
             load_paths: std::sync::Arc::new(Vec::new()),
+            edit_rev: 0,
         }
+    }
+
+    /// Monotonic, content-mixed revision of mutations applied to this `UnitBody` or its `UnitVol`.
+    #[inline]
+    pub fn edit_rev(&self) -> u64 {
+        self.edit_rev.wrapping_add(self.vol.edit_rev())
+    }
+
+    #[inline]
+    fn mix_edit(&mut self, tag: u64, payload: u64) {
+        let mut z = self
+            .edit_rev
+            .wrapping_add(tag.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            .wrapping_add(payload.wrapping_mul(0xbf58_476d_1ce4_e5b9))
+            .wrapping_add(1);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        self.edit_rev = (z ^ (z >> 31)).max(1);
     }
 
     pub fn weapon_paths(&self) -> &[WeaponPath] {
@@ -383,7 +403,15 @@ impl UnitBody {
         assert!(self.load_paths.len() < MAX_WEAPON_PATHS);
         assert!(path.axis < 3);
         assert!((0..3).all(|a| path.min[a] < path.max[a] && path.max[a] <= size[a]));
+        let packed = u64::from(path.min[0])
+            | (u64::from(path.min[1]) << 8)
+            | (u64::from(path.min[2]) << 16)
+            | (u64::from(path.max[0]) << 24)
+            | (u64::from(path.max[1]) << 32)
+            | (u64::from(path.max[2]) << 40)
+            | (u64::from(path.axis) << 48);
         std::sync::Arc::make_mut(&mut self.load_paths).push(path);
+        self.mix_edit(1, packed);
     }
 
     pub fn push_weapon_path(&mut self, path: WeaponPath) {
@@ -391,7 +419,15 @@ impl UnitBody {
         assert!(self.weapon_paths.len() < MAX_WEAPON_PATHS);
         assert!(path.axis < 3);
         assert!((0..3).all(|a| path.min[a] < path.max[a] && path.max[a] <= size[a]));
+        let packed = u64::from(path.min[0])
+            | (u64::from(path.min[1]) << 8)
+            | (u64::from(path.min[2]) << 16)
+            | (u64::from(path.max[0]) << 24)
+            | (u64::from(path.max[1]) << 32)
+            | (u64::from(path.max[2]) << 40)
+            | (u64::from(path.axis) << 48);
         std::sync::Arc::make_mut(&mut self.weapon_paths).push(path);
+        self.mix_edit(2, packed);
     }
 
     /// Whether this individual barrel still joins its breech to its muzzle.
@@ -432,7 +468,9 @@ impl UnitBody {
             assert!((s as usize) < n, "нога ссылается на сегмент {s}, а их {n}");
         }
         assert!(leg.support < 4, "опора {} — их четыре", leg.support);
+        let support = u64::from(leg.support);
         self.legs.push(leg);
+        self.mix_edit(3, support | ((self.legs.len() as u64) << 8));
     }
 
     /// Назначить вокселю отделку. Ничего не делает у пустого воксела:
@@ -444,6 +482,7 @@ impl UnitBody {
         }
         let i = self.idx(x, y, z);
         std::sync::Arc::make_mut(&mut self.finish)[i] = code;
+        self.mix_edit(4, ((i as u64) << 8) | u64::from(code));
     }
 
     /// Отделка воксела кодом; ноль — по роли.
@@ -465,7 +504,9 @@ impl UnitBody {
             attach.parent,
             self.segments.len()
         );
+        let seg_rev = body.edit_rev() ^ (u64::from(attach.parent) << 48);
         self.segments.push(Segment { attach, body });
+        self.mix_edit(5, seg_rev);
     }
 
     /// Габарит тела в миллиметрах: `(длина, высота, ширина)`.
@@ -699,6 +740,10 @@ impl UnitBody {
             }
         }
         self.core = (lo.0 as u8, lo.1 as u8, lo.2 as u8);
+        self.mix_edit(
+            6,
+            (lo.0 as u64) | ((lo.1 as u64) << 16) | ((lo.2 as u64) << 32),
+        );
         true
     }
 
@@ -735,6 +780,7 @@ impl UnitBody {
         if let Some(k) = subsystem_slot(p) {
             self.masks[k * self.mstride + w] |= bit;
         }
+        self.mix_edit(7, ((i as u64) << 8) | u64::from(p as u8));
     }
 
     pub fn part_at(&self, x: usize, y: usize, z: usize) -> Part {
@@ -757,6 +803,8 @@ impl UnitBody {
             let c = self.col(y, z);
             self.masks[k * self.mstride + c + (x >> 6)] &= !(1u64 << (x & 63));
         }
+        let i = self.idx(x, y, z);
+        self.mix_edit(8, i as u64);
         true
     }
 

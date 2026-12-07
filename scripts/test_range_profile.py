@@ -1219,6 +1219,29 @@ class ReportTests(unittest.TestCase):
         self.assertFalse(report["valid_for_comparison"])
         self.assertIn("core_tick_clock_missing", report["reasons"])
 
+    def test_async_worker_tick_spanning_multiple_frames_maps_via_applied_frame_row(self):
+        frames = [
+            dict(self.frames[0], tick="0", simulation_ticks="0", simulation_core_ms="0",
+                 frame_start_ns="1000", frame_end_ns="1500", frame_gap_ns="0", observed_frame_ms=""),
+            dict(self.frames[0], tick="1", simulation_ticks="1", simulation_core_ms="0.0001",
+                 frame_start_ns="1600", frame_end_ns="3000", frame_gap_ns="100", observed_frame_ms="0.0006"),
+        ]
+        # Worker tick began during frame 0 (ns=1450) and finished at ns=1550 (past frame 0's end=1500),
+        # then was applied on frame row 1 at apply_ns=1700.
+        rows = []
+        for r in trace():
+            row = dict(r, profile_offset_ns=str(1450 + int(r["offset_ns"])),
+                       applied_frame_row="", apply_ns="")
+            if row["lane"] == "tick":
+                row["applied_frame_row"] = "1"
+                row["apply_ns"] = "1700"
+            rows.append(row)
+        self.write(frames=frames, rows=rows)
+        report = profile.analyze(self.path)
+        self.assertEqual(report["trace_alignment"]["unmapped_ticks"], 0)
+        self.assertEqual(report["trace_alignment"]["identity_mismatches"], 0)
+        self.assertEqual(report["slow_ticks"][0]["frame_row"], 1)
+
     def test_plain_report_exposes_frame_stall_and_worker_details(self):
         self.write()
         report = profile.analyze(self.path)

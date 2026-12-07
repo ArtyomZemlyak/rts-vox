@@ -62,6 +62,14 @@ pub use locomotion::{
 };
 pub fn tick_live(lab: &mut Laboratory, scene: &mut Scene) -> bool {
     if !lab.active() {
+        if lab.replay.playing {
+            if let Err(e) = lab.replay.before_tick(&mut scene.sim) {
+                scene.paused = true;
+                eprintln!("REPLAY_ERROR tick={}: {e}", scene.sim.tick);
+                lab.report_playback_failure(e);
+                return false;
+            }
+        }
         return true;
     }
     training::battle_review::update_trace(lab, scene);
@@ -384,6 +392,7 @@ struct Suspended {
     overrides: knobs::Overrides,
     pilot: pilot::Pilot,
     projection: Option<Projection>,
+    worker_state: Option<super::sim_worker::CheckedOutWorkerState>,
 }
 #[derive(Clone)]
 struct ResultRow {
@@ -549,7 +558,7 @@ impl Laboratory {
             ticks: self.replay.bounds()?,
         })
     }
-    pub fn play_loaded_recording(&mut self, path: &str, sim: &BlastRange) -> Result<(), String> {
+    pub fn play_loaded_recording(&mut self, path: &str, sim: &mut BlastRange) -> Result<(), String> {
         self.replay.play_loaded(std::path::Path::new(path), sim)
     }
     fn training_capture_play(&self) -> bool {
@@ -1079,7 +1088,7 @@ pub fn actions(
     (
         mut overrides,
         mut pilot,
-        mut profile,
+        profile,
         mut streaming,
         mut visual,
         mut effects,
@@ -1369,9 +1378,10 @@ pub fn actions(
                         Projection::Orthographic(OrthographicProjection::default_3d()),
                     )
                 });
-                if let Some(w) = sim_worker.as_deref_mut() {
-                    w.enter_exclusive_presenting(&mut scene, Some(&mut gas), Some(&mut profile));
-                }
+                let worker_state = sim_worker.as_deref_mut().and_then(|w| {
+                    w.enter_exclusive_presenting(&mut scene, Some(&mut gas), None);
+                    w.take_checked_out_state()
+                });
                 lab.saved = Some(Box::new(Suspended {
                     scene: std::mem::replace(&mut *scene, replacement),
                     workshop: std::mem::replace(&mut *edit, workshop),
@@ -1382,6 +1392,7 @@ pub fn actions(
                     ),
                     pilot: std::mem::replace(&mut *pilot, pilot::Pilot::default()),
                     projection,
+                    worker_state,
                 }));
                 for mut c in &mut cursors {
                     c.visible = true;
@@ -2090,6 +2101,12 @@ pub fn actions(
             saved.scene.generation = generation;
             saved.scene.skip_delta = true;
             saved.scene.acc = 0.0;
+            if let Some(mut ws) = saved.worker_state {
+                ws.rebind_epoch(generation.saturating_add(1));
+                if let Some(w) = sim_worker.as_deref_mut() {
+                    w.restore_checked_out_state(ws);
+                }
+            }
             *scene = saved.scene;
             *edit = saved.workshop;
             *panel = saved.panel;

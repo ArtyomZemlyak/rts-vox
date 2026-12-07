@@ -291,6 +291,22 @@ impl Ledger {
         true
     }
 
+    /// Preflight check that `transfer(_, ground_id, n)` followed by
+    /// `unreveal_ground(ground_id, n)` will succeed without overflow or failure.
+    #[inline]
+    pub fn can_deposit_ground(&self, ground_id: ContainerId, n: Amount) -> bool {
+        if n == 0 {
+            return true;
+        }
+        let Some(c) = self.containers.get(ground_id as usize) else {
+            return false;
+        };
+        c.alive
+            && c.kind == Kind::Ground
+            && c.cap.saturating_sub(c.held) >= n
+            && self.initial >= n
+    }
+
     /// Explicit production source (e.g. a commander's fabricator). Unlike
     /// terrain revelation this is newly generated matter, capped by the
     /// destination, and included in the ledger's total input for saves.

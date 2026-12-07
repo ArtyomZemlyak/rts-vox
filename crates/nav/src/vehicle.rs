@@ -71,6 +71,27 @@ impl Shape {
             && self.half[0]>self.support[0].saturating_mul(3)
             && self.half[1]>self.support[1].saturating_mul(3)
     }
+    /// Normalized terrain-passability signature shared across live `Shape`,
+    /// serialized `Hunt`, and serialized `coarse::Search` (excluding planner
+    /// lookahead `reach`).
+    #[inline]
+    pub fn passability_key(
+        self,
+    ) -> (bool, i32, [i32; 2], [i32; 2], Fx, i32, Fx, i32, i32, Fx, Fx) {
+        (
+            self.continuous,
+            self.detail,
+            self.half,
+            self.support,
+            self.clearance,
+            self.step,
+            self.min_up,
+            self.height,
+            self.span,
+            self.grade_slack,
+            self.ramp,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1050,95 +1071,22 @@ impl<'a> Probe<'a> {
         self.yielding.as_slice() == materials
     }
     fn scan(&self, x: i32, z: i32) -> (u16, [u16; 2]) {
+        // Shared, thread-safe 8x8 `ProbeFloorTile` cache isolated from
+        // `World::floor_tiles`: warms per-column floors and yielding spans once
+        // across all units and workers without altering cold `prepared_*` paths.
+        if let [a, b] = self.yielding.as_slice() {
+            if let Some((mut floor, span)) =
+                self.world.probe_floor_column(x as u32, z as u32, [*a, *b])
+            {
+                if let Some(top) = self.rubble.and_then(|r| r.get(&[x, z])) {
+                    floor = floor.max(*top);
+                }
+                return (floor, span);
+            }
+        }
         let mut floor = 0;
         let mut span = [u16::MAX, 0];
         let ceiling = self.world.column_ceiling(x as u32, z as u32);
-        // The resident 8x8 navigation tile proves a column bare whenever the
-        // whole tile is bare or this column's ceiling matches the tile's lowest
-        // floor, including on sloped hills where bounds[0] < bounds[1].
-        if let [a, b] = self.yielding.as_slice() {
-            if let Some((bounds, bare)) =
-                self.world
-                    .prepared_floor_tile_detail(x as u32 / 8, z as u32 / 8, [*a, *b])
-            {
-                if bare || u32::from(bounds[0]) == ceiling {
-                    floor = ceiling as u16;
-                    if let Some(top) = self.rubble.and_then(|r| r.get(&[x, z])) {
-                        floor = floor.max(*top);
-                    }
-                    return (floor, span);
-                }
-                if u32::from(bounds[0]) < ceiling {
-                    // Evaluate the column once above the tile's lowest floor
-                    // instead of regenerating procedural hills/trees per voxel.
-                    let low = u32::from(bounds[0].saturating_sub(1));
-                    let len = (ceiling - low) as usize;
-                    let mut stack = [AIR; 256];
-                    let mut heap = Vec::new();
-                    let materials = if len <= stack.len() {
-                        &mut stack[..len]
-                    } else {
-                        heap.resize(len, AIR);
-                        heap.as_mut_slice()
-                    };
-                    self.world.column(x as u32, z as u32, low, materials);
-                    for (dy, &m) in materials.iter().enumerate().rev() {
-                        if m == AIR {
-                            continue;
-                        }
-                        let y = low as u16 + dy as u16;
-                        if self.yields(m) {
-                            span = [span[0].min(y), span[1].max(y)];
-                        } else {
-                            floor = y + 1;
-                            break;
-                        }
-                    }
-                    if let Some(top) = self.rubble.and_then(|r| r.get(&[x, z])) {
-                        floor = floor.max(*top);
-                    }
-                    return (floor, span);
-                }
-            } else if ceiling > 0 && self.world.batches_material_columns() {
-                let top_y = ceiling - 1;
-                if self.world.solid(x as u32, top_y, z as u32) {
-                    let top_m = self.world.material(x as u32, top_y, z as u32);
-                    if !self.yields(top_m) {
-                        floor = ceiling as u16;
-                    } else {
-                        span = [top_y as u16, top_y as u16];
-                        if top_y > 0 {
-                            let len = top_y as usize;
-                            let mut stack = [AIR; 256];
-                            let mut heap = Vec::new();
-                            let materials = if len <= stack.len() {
-                                &mut stack[..len]
-                            } else {
-                                heap.resize(len, AIR);
-                                heap.as_mut_slice()
-                            };
-                            self.world.column(x as u32, z as u32, 0, materials);
-                            for (dy, &m) in materials.iter().enumerate().rev() {
-                                if m == AIR || !self.world.solid(x as u32, dy as u32, z as u32) {
-                                    continue;
-                                }
-                                let y = dy as u16;
-                                if self.yields(m) {
-                                    span = [span[0].min(y), span[1].max(y)];
-                                } else {
-                                    floor = y + 1;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if let Some(top) = self.rubble.and_then(|r| r.get(&[x, z])) {
-                        floor = floor.max(*top);
-                    }
-                    return (floor, span);
-                }
-            }
-        }
         // The walk starts at the column's own ceiling, not at the sky
         // (ADR-313): above it there is nothing, and on the range that was
         // a hundred and seventy-four empty cells every time.
@@ -1532,6 +1480,17 @@ impl<'a> Probe<'a> {
         };
         let top = (floor as i32 + height).min(self.world.ny as i32);
         if low == u16::MAX || i32::from(low) >= top {
+            return false;
+        }
+        if low == high {
+            let p = [x as u32, u32::from(low), z as u32];
+            if limit != usize::MAX && !self.world.on_frame(p[0], p[1], p[2]) {
+                if *claimable == limit {
+                    return true;
+                }
+                *claimable += 1;
+            }
+            out.push(p);
             return false;
         }
         let end = (i32::from(high) + 1).min(top);
@@ -3706,6 +3665,14 @@ impl Hunt {
             }
         }
         b.i32(self.head);
+    }
+    #[inline]
+    pub fn shape(&self) -> Shape {
+        self.shape
+    }
+    #[inline]
+    pub fn set_grade_slack(&mut self, grade_slack: Fx) {
+        self.shape.grade_slack = grade_slack;
     }
     /// A search read back. `None` when the bytes do not describe one.
     pub fn load(s: &mut fx::blob::Scan, yielding: &[Mat]) -> Option<Hunt> {

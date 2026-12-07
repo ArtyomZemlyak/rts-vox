@@ -9,7 +9,10 @@ use super::{profile, BlastRange, ExplosionConfig, RangeLayout, Scene};
 use bevy::prelude::Resource;
 use sim_core::blast::{
     battle::commands::{
-        runtime::{CommandId, CommandRuntime, Envelope, Limits, ResetError},
+        runtime::{
+            AdmissionError, CheckedOutIngress, CommandId, CommandRuntime, Envelope, Limits,
+            ResetError,
+        },
         Command,
     },
     placement::Validator,
@@ -38,6 +41,25 @@ pub(crate) struct CompletedWorkerStep {
     pub frame: Box<PublishedSimFrame>,
     pub step_duration: Duration,
     pub core_tick: Option<profile::CoreTick>,
+    pub advanced: bool,
+}
+
+pub(crate) struct CheckedOutWorkerState {
+    ingress: CheckedOutIngress,
+    next_seq: u64,
+    pending_commands: VecDeque<Command>,
+}
+
+impl CheckedOutWorkerState {
+    pub(crate) fn rebind_epoch(&mut self, next_epoch: u64) {
+        self.ingress.rebind_epoch(next_epoch);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubmitStatus {
+    AllAccepted,
+    DeferredFull,
 }
 
 enum WorkerReq {
@@ -64,15 +86,16 @@ enum WorkerReq {
     },
     CheckoutExclusive {
         commands: Vec<Command>,
-        reply: SyncSender<BlastRange>,
+        reply: SyncSender<(BlastRange, Option<CheckedOutWorkerState>)>,
     },
     CheckinExclusive {
         sim_state: Box<BlastRange>,
         epoch: u64,
+        state: Option<CheckedOutWorkerState>,
         reply: SyncSender<()>,
     },
     QueryStateHash {
-        reply: SyncSender<u64>,
+        reply: SyncSender<(u64, u32, u64)>,
     },
     Shutdown,
 }
@@ -82,6 +105,7 @@ enum WorkerSlot {
         runtime: CommandRuntime,
         next_seq: u64,
         unacked: Vec<CommandId>,
+        pending_commands: VecDeque<Command>,
     },
     Terminal {
         sim_state: Box<BlastRange>,
@@ -101,6 +125,7 @@ impl WorkerSlot {
                 runtime,
                 next_seq: 0,
                 unacked: Vec::with_capacity(64),
+                pending_commands: VecDeque::new(),
             },
             Err(_) => {
                 unreachable!("non-terminal world rejected by CommandRuntime::new")
@@ -134,12 +159,14 @@ impl WorkerSlot {
         runtime: &mut CommandRuntime,
         next_seq: &mut u64,
         unacked: &mut Vec<CommandId>,
+        pending_commands: &mut VecDeque<Command>,
         commands: Vec<Command>,
-    ) {
+    ) -> SubmitStatus {
+        pending_commands.extend(commands);
         Self::ack_completed(runtime, unacked);
         let epoch = runtime.epoch();
         let requested_tick = runtime.world().tick;
-        for command in commands {
+        while let Some(&command) = pending_commands.front() {
             let seq = *next_seq;
             match runtime.submit(Envelope {
                 epoch,
@@ -149,12 +176,64 @@ impl WorkerSlot {
                 command,
             }) {
                 Ok(receipt) => {
+                    let _ = pending_commands.pop_front();
                     *next_seq = seq.saturating_add(1);
                     unacked.push(receipt.id);
                 }
-                Err(_) => break,
+                Err(AdmissionError::Sequence { expected }) => {
+                    *next_seq = expected;
+                    match runtime.submit(Envelope {
+                        epoch,
+                        producer: 0,
+                        sequence: expected,
+                        requested_tick,
+                        command,
+                    }) {
+                        Ok(receipt) => {
+                            let _ = pending_commands.pop_front();
+                            *next_seq = expected.saturating_add(1);
+                            unacked.push(receipt.id);
+                        }
+                        Err(AdmissionError::Full) => return SubmitStatus::DeferredFull,
+                        Err(_) => {
+                            let _ = pending_commands.pop_front();
+                        }
+                    }
+                }
+                Err(AdmissionError::Full) => {
+                    Self::ack_completed(runtime, unacked);
+                    match runtime.submit(Envelope {
+                        epoch,
+                        producer: 0,
+                        sequence: *next_seq,
+                        requested_tick,
+                        command,
+                    }) {
+                        Ok(receipt) => {
+                            let _ = pending_commands.pop_front();
+                            *next_seq = next_seq.saturating_add(1);
+                            unacked.push(receipt.id);
+                        }
+                        Err(AdmissionError::Full) => return SubmitStatus::DeferredFull,
+                        Err(_) => {
+                            let _ = pending_commands.pop_front();
+                        }
+                    }
+                }
+                Err(
+                    AdmissionError::Epoch
+                    | AdmissionError::Producer
+                    | AdmissionError::PastTick
+                    | AdmissionError::Exhausted
+                    | AdmissionError::Plan(_),
+                ) => {
+                    // Retire terminal admission errors immediately so they never
+                    // block subsequent commands or spin in an infinite retry loop.
+                    let _ = pending_commands.pop_front();
+                }
             }
         }
+        SubmitStatus::AllAccepted
     }
 }
 
@@ -183,15 +262,27 @@ fn worker_loop(
                     runtime,
                     next_seq,
                     unacked,
+                    pending_commands,
                 } => {
                     if runtime.epoch() != epoch {
                         continue;
                     }
-                    if !commands.is_empty() {
-                        WorkerSlot::submit_batch(runtime, next_seq, unacked, commands);
-                    }
+                    let status = if !commands.is_empty() || !pending_commands.is_empty() {
+                        WorkerSlot::submit_batch(
+                            runtime,
+                            next_seq,
+                            unacked,
+                            pending_commands,
+                            commands,
+                        )
+                    } else {
+                        SubmitStatus::AllAccepted
+                    };
+                    let can_advance = (status == SubmitStatus::AllAccepted
+                        || runtime.current_tick_saturated())
+                        && runtime.world().tick < u32::MAX;
                     let started = Instant::now();
-                    let core_tick = if runtime.world().tick < u32::MAX {
+                    let core_tick = if can_advance {
                         match trace {
                             profile::StepTraceMode::Core {
                                 generation,
@@ -218,15 +309,29 @@ fn worker_loop(
                         None
                     };
                     WorkerSlot::ack_completed(runtime, unacked);
+                    if can_advance && !pending_commands.is_empty() {
+                        let _ = WorkerSlot::submit_batch(
+                            runtime,
+                            next_seq,
+                            unacked,
+                            pending_commands,
+                            Vec::new(),
+                        );
+                    }
                     let mut frame = acquire_frame(&recycle_rx);
                     runtime.world().export_published_frame_for_epoch(epoch, &mut frame);
-                    let step_duration = started.elapsed();
+                    let step_duration = if can_advance {
+                        started.elapsed()
+                    } else {
+                        Duration::ZERO
+                    };
                     if step_tx
                         .send(CompletedWorkerStep {
                             epoch,
                             frame,
                             step_duration,
                             core_tick,
+                            advanced: can_advance,
                         })
                         .is_err()
                     {
@@ -244,18 +349,41 @@ fn worker_loop(
                         let _ = sim_state.execute_command(cmd);
                     }
                     let started = Instant::now();
-                    if sim_state.tick < u32::MAX {
-                        sim_state.step();
-                    }
+                    let advanced = sim_state.tick < u32::MAX;
+                    let core_tick = if advanced {
+                        match trace {
+                            profile::StepTraceMode::Core {
+                                generation,
+                                epoch: prof_epoch,
+                            } => Some(profile::CoreTick::record(sim_state, generation, prof_epoch)),
+                            profile::StepTraceMode::Phases {
+                                generation,
+                                epoch: prof_epoch,
+                            } => Some(profile::CoreTick::record_phases(
+                                sim_state, generation, prof_epoch,
+                            )),
+                            profile::StepTraceMode::None => {
+                                sim_state.step();
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     let mut frame = acquire_frame(&recycle_rx);
                     sim_state.export_published_frame_for_epoch(epoch, &mut frame);
-                    let step_duration = started.elapsed();
+                    let step_duration = if advanced {
+                        started.elapsed()
+                    } else {
+                        Duration::ZERO
+                    };
                     if step_tx
                         .send(CompletedWorkerStep {
                             epoch,
                             frame,
                             step_duration,
-                            core_tick: None,
+                            core_tick,
+                            advanced,
                         })
                         .is_err()
                     {
@@ -275,18 +403,48 @@ fn worker_loop(
                         runtime,
                         next_seq,
                         unacked,
+                        pending_commands,
                     } if runtime.epoch() == epoch => {
                         WorkerSlot::ack_completed(runtime, unacked);
-                        if !commands.is_empty() {
-                            if runtime.retained() == 0 {
-                                for cmd in commands {
-                                    let _ = runtime.execute_paused_command(cmd);
+                        if !commands.is_empty() || !pending_commands.is_empty() {
+                            if runtime.retained() == 0 && pending_commands.is_empty() {
+                                let mut remaining = Vec::new();
+                                let mut executed_any = false;
+                                let mut iter = commands.into_iter();
+                                while let Some(cmd) = iter.next() {
+                                    match runtime.execute_paused_command(cmd) {
+                                        Ok(_) => executed_any = true,
+                                        Err(_) => {
+                                            remaining.push(cmd);
+                                            remaining.extend(iter);
+                                            break;
+                                        }
+                                    }
                                 }
-                                let mut frame = acquire_frame(&recycle_rx);
-                                runtime.world().export_published_frame_for_epoch(epoch, &mut frame);
-                                out = Some(frame);
+                                if !remaining.is_empty() {
+                                    let _ = WorkerSlot::submit_batch(
+                                        runtime,
+                                        next_seq,
+                                        unacked,
+                                        pending_commands,
+                                        remaining,
+                                    );
+                                }
+                                if executed_any {
+                                    let mut frame = acquire_frame(&recycle_rx);
+                                    runtime
+                                        .world()
+                                        .export_published_frame_for_epoch(epoch, &mut frame);
+                                    out = Some(frame);
+                                }
                             } else {
-                                WorkerSlot::submit_batch(runtime, next_seq, unacked, commands);
+                                let _ = WorkerSlot::submit_batch(
+                                    runtime,
+                                    next_seq,
+                                    unacked,
+                                    pending_commands,
+                                    commands,
+                                );
                             }
                         }
                     }
@@ -342,6 +500,7 @@ fn worker_loop(
                         mut runtime,
                         next_seq,
                         unacked,
+                        pending_commands,
                     } => match runtime.reset_world(expected_epoch, config, layout, &validator) {
                         Ok(retired) => {
                             let next_epoch = retired.next_epoch;
@@ -353,6 +512,7 @@ fn worker_loop(
                                 runtime,
                                 next_seq: 0,
                                 unacked: Vec::with_capacity(64),
+                                pending_commands: VecDeque::new(),
                             };
                             let _ = reply.send(Ok((next_epoch, frame)));
                         }
@@ -365,6 +525,7 @@ fn worker_loop(
                                 runtime,
                                 next_seq,
                                 unacked,
+                                pending_commands,
                             };
                             let _ = reply.send(Err(msg));
                         }
@@ -416,23 +577,34 @@ fn worker_loop(
             }
             WorkerReq::CheckoutExclusive { commands, reply } => {
                 let prev = std::mem::replace(&mut slot, WorkerSlot::CheckedOut { epoch: 0 });
-                let (live_range, epoch) = match prev {
+                let (live_range, epoch, saved_state) = match prev {
                     WorkerSlot::Active {
                         mut runtime,
                         mut next_seq,
                         mut unacked,
+                        mut pending_commands,
                     } => {
                         let epoch = runtime.epoch();
                         WorkerSlot::ack_completed(&mut runtime, &mut unacked);
-                        if !commands.is_empty() {
-                            WorkerSlot::submit_batch(
+                        if !commands.is_empty() || !pending_commands.is_empty() {
+                            let _ = WorkerSlot::submit_batch(
                                 &mut runtime,
                                 &mut next_seq,
                                 &mut unacked,
+                                &mut pending_commands,
                                 commands,
                             );
                         }
-                        (runtime.into_world_draining_commands(), epoch)
+                        let (world, ingress) = runtime.into_exclusive();
+                        (
+                            world,
+                            epoch,
+                            Some(CheckedOutWorkerState {
+                                ingress,
+                                next_seq,
+                                pending_commands,
+                            }),
+                        )
                     }
                     WorkerSlot::Terminal {
                         mut sim_state,
@@ -441,30 +613,65 @@ fn worker_loop(
                         for cmd in commands {
                             let _ = sim_state.execute_command(cmd);
                         }
-                        (*sim_state, epoch)
+                        (*sim_state, epoch, None)
                     }
                     WorkerSlot::CheckedOut { .. } => {
                         panic!("SimWorker already checked out");
                     }
                 };
                 slot = WorkerSlot::CheckedOut { epoch };
-                let _ = reply.send(live_range);
+                let _ = reply.send((live_range, saved_state));
             }
             WorkerReq::CheckinExclusive {
-                sim_state,
+                mut sim_state,
                 epoch,
+                state,
                 reply,
             } => {
-                slot = WorkerSlot::from_range_any_phase(*sim_state, epoch);
+                sim_state.set_replica_mode(false);
+                sim_state.enable_client_outbox(false);
+                slot = if let Some(saved) = state.filter(|s| s.ingress.epoch() == epoch) {
+                    if let Some((mut runtime, mut unacked)) =
+                        CommandRuntime::from_exclusive(*sim_state, epoch, saved.ingress)
+                    {
+                        let mut next_seq = saved.next_seq;
+                        let mut pending_commands = saved.pending_commands;
+                        if !pending_commands.is_empty() {
+                            let _ = WorkerSlot::submit_batch(
+                                &mut runtime,
+                                &mut next_seq,
+                                &mut unacked,
+                                &mut pending_commands,
+                                Vec::new(),
+                            );
+                        }
+                        WorkerSlot::Active {
+                            runtime,
+                            next_seq,
+                            unacked,
+                            pending_commands,
+                        }
+                    } else {
+                        panic!("checkin exclusive expected non-terminal compatible range");
+                    }
+                } else {
+                    WorkerSlot::from_range_any_phase(*sim_state, epoch)
+                };
                 let _ = reply.send(());
             }
             WorkerReq::QueryStateHash { reply } => {
-                let hash = match &slot {
-                    WorkerSlot::Active { runtime, .. } => runtime.world().state_hash(),
-                    WorkerSlot::Terminal { sim_state, .. } => sim_state.state_hash(),
-                    WorkerSlot::CheckedOut { .. } => 0,
+                let info = match &slot {
+                    WorkerSlot::Active { runtime, .. } => (
+                        runtime.epoch(),
+                        runtime.world().tick,
+                        runtime.world().state_hash(),
+                    ),
+                    WorkerSlot::Terminal { sim_state, epoch } => {
+                        (*epoch, sim_state.tick, sim_state.state_hash())
+                    }
+                    WorkerSlot::CheckedOut { epoch } => (*epoch, 0, 0),
                 };
-                let _ = reply.send(hash);
+                let _ = reply.send(info);
             }
         }
     }
@@ -480,6 +687,7 @@ pub(crate) struct SimWorkerClient {
     in_flight_count: usize,
     ready_steps: VecDeque<CompletedWorkerStep>,
     exclusive: bool,
+    checked_out_state: Option<CheckedOutWorkerState>,
 }
 
 impl SimWorkerClient {
@@ -506,6 +714,7 @@ impl SimWorkerClient {
             in_flight_count: 0,
             ready_steps: VecDeque::with_capacity(4),
             exclusive: false,
+            checked_out_state: None,
         }
     }
 
@@ -518,27 +727,21 @@ impl SimWorkerClient {
         let _ = self.recycle_tx.try_send(frame);
     }
 
-    fn drain_inflight_discarding(&mut self) {
-        while let Some(done) = self.ready_steps.pop_front() {
-            self.recycle_frame(done.frame);
-        }
-        while self.in_flight_count > 0 {
-            if let Ok(done) = self.step_rx.get_mut().expect("step_rx lock").recv() {
-                self.recycle_frame(done.frame);
-            }
-            self.in_flight_count -= 1;
-        }
-        while let Ok(done) = self.step_rx.get_mut().expect("step_rx lock").try_recv() {
-            self.recycle_frame(done.frame);
-        }
+    pub(crate) fn take_checked_out_state(&mut self) -> Option<CheckedOutWorkerState> {
+        self.checked_out_state.take()
     }
 
-    fn drain_inflight_applying(
+    pub(crate) fn restore_checked_out_state(&mut self, state: CheckedOutWorkerState) {
+        self.checked_out_state = Some(state);
+    }
+
+    pub(crate) fn drain_inflight_applying(
         &mut self,
         replica: &mut BlastRange,
         mut gas: Option<&mut render::gas::GasInput>,
         mut prof: Option<&mut profile::Profile>,
-    ) {
+    ) -> u32 {
+        let mut advanced_steps = 0u32;
         self.pump_rx();
         while let Some(mut done) = self.ready_steps.pop_front() {
             if done.epoch == self.epoch {
@@ -547,8 +750,11 @@ impl SimWorkerClient {
                 if let Some(g) = gas.as_deref_mut() {
                     super::apply_terrain(replica, g, &unit_start);
                 }
-                if let Some(p) = prof.as_deref_mut() {
-                    p.record_worker_step(done.step_duration, done.core_tick);
+                if done.advanced {
+                    advanced_steps += 1;
+                    if let Some(p) = prof.as_deref_mut() {
+                        p.record_worker_step(done.step_duration, done.core_tick);
+                    }
                 }
             }
             self.recycle_frame(done.frame);
@@ -562,14 +768,52 @@ impl SimWorkerClient {
                     if let Some(g) = gas.as_deref_mut() {
                         super::apply_terrain(replica, g, &unit_start);
                     }
-                    if let Some(p) = prof.as_deref_mut() {
-                        p.record_worker_step(done.step_duration, done.core_tick);
+                    if done.advanced {
+                        advanced_steps += 1;
+                        if let Some(p) = prof.as_deref_mut() {
+                            p.record_worker_step(done.step_duration, done.core_tick);
+                        }
                     }
                 }
                 self.recycle_frame(done.frame);
             }
             self.in_flight_count -= 1;
         }
+        advanced_steps
+    }
+
+    pub(crate) fn before_exclusive_step(&mut self, sim: &mut BlastRange, generation: u64) {
+        let expected_epoch = generation.saturating_add(1);
+        let Some(state) = self.checked_out_state.as_mut() else {
+            return;
+        };
+        if state.ingress.epoch() != expected_epoch {
+            self.checked_out_state = None;
+            return;
+        }
+        state.ingress.before_step_with_pending(
+            sim,
+            expected_epoch,
+            &mut state.next_seq,
+            &mut state.pending_commands,
+        );
+    }
+
+    pub(crate) fn after_exclusive_step(&mut self, sim: &mut BlastRange, generation: u64) {
+        let expected_epoch = generation.saturating_add(1);
+        let Some(state) = self.checked_out_state.as_mut() else {
+            return;
+        };
+        if state.ingress.epoch() != expected_epoch {
+            self.checked_out_state = None;
+            return;
+        }
+        state.ingress.after_step_with_pending(
+            sim,
+            expected_epoch,
+            &mut state.next_seq,
+            &mut state.pending_commands,
+        );
     }
 
     #[cfg(test)]
@@ -597,11 +841,12 @@ impl SimWorkerClient {
                 reply: reply_tx,
             })
             .expect("checkout exclusive send");
-        let mut live_range = reply_rx.recv().expect("checkout exclusive recv");
+        let (mut live_range, checked_out_state) = reply_rx.recv().expect("checkout exclusive recv");
         live_range.set_replica_mode(false);
         live_range.enable_client_outbox(false);
         scene.replace_sim(live_range);
         scene.acc = 0.0;
+        self.checked_out_state = checked_out_state;
         self.exclusive = true;
     }
 
@@ -609,25 +854,49 @@ impl SimWorkerClient {
         if self.exclusive {
             return sim.state_hash();
         }
-        self.drain_inflight_discarding();
+        self.pump_rx();
+        assert!(
+            self.in_flight_count == 0 && self.ready_steps.is_empty(),
+            "authoritative_state_hash requires drained lookahead before querying worker"
+        );
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.req_tx
             .as_ref()
             .expect("sim worker alive")
             .send(WorkerReq::QueryStateHash { reply: reply_tx })
             .expect("query state hash send");
-        reply_rx.recv().expect("query state hash recv")
+        let (worker_epoch, worker_tick, hash) = reply_rx.recv().expect("query state hash recv");
+        assert_eq!(
+            (worker_epoch, worker_tick),
+            (self.epoch, sim.tick),
+            "worker state hash identity ({worker_epoch}, {worker_tick}) != client ({}, {})",
+            self.epoch,
+            sim.tick
+        );
+        hash
     }
 
     pub(crate) fn leave_exclusive(&mut self, scene: &mut Scene) {
         if !self.exclusive {
             return;
         }
+        let epoch = scene.generation.saturating_add(1);
+        let state = self
+            .checked_out_state
+            .take()
+            .filter(|s| {
+                s.ingress.epoch() == epoch
+                    && (!scene.sim.battle_mode()
+                        || matches!(
+                            scene.sim.battle.phase,
+                            sim_core::blast::battle::Phase::Setup
+                                | sim_core::blast::battle::Phase::Fighting
+                        ))
+            });
         let forked = scene
             .sim
             .fork_for_worker()
             .expect("fork range on leaving exclusive mode");
-        let epoch = scene.generation.saturating_add(1);
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.req_tx
             .as_ref()
@@ -635,6 +904,7 @@ impl SimWorkerClient {
             .send(WorkerReq::CheckinExclusive {
                 sim_state: Box::new(forked),
                 epoch,
+                state,
                 reply: reply_tx,
             })
             .expect("checkin exclusive send");
@@ -665,17 +935,34 @@ impl SimWorkerClient {
         );
     }
 
-    pub(crate) fn reset_world(
+    #[cfg(test)]
+    pub(crate) fn reset_world_for_test(
         &mut self,
         replica: &mut BlastRange,
         config: ExplosionConfig,
         layout: Option<RangeLayout>,
         validator: &Validator,
     ) -> Result<(), String> {
+        self.reset_world(replica, config, layout, validator, None, None)
+    }
+
+    pub(crate) fn reset_world(
+        &mut self,
+        replica: &mut BlastRange,
+        config: ExplosionConfig,
+        layout: Option<RangeLayout>,
+        validator: &Validator,
+        gas: Option<&mut render::gas::GasInput>,
+        prof: Option<&mut profile::Profile>,
+    ) -> Result<(), String> {
         if self.exclusive {
-            return replica.reset_world(config, layout, validator);
+            let res = replica.reset_world(config, layout, validator);
+            if res.is_ok() {
+                self.checked_out_state = None;
+            }
+            return res;
         }
-        self.drain_inflight_discarding();
+        self.drain_inflight_applying(replica, gas, prof);
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.req_tx
             .as_ref()
@@ -694,6 +981,7 @@ impl SimWorkerClient {
         replica.set_replica_mode(true);
         replica.enable_client_outbox(true);
         let _ = replica.take_client_outbox();
+        self.checked_out_state = None;
         self.epoch = next_epoch;
         replica.apply_published_frame(&mut frame);
         self.recycle_frame(frame);
@@ -932,7 +1220,7 @@ mod tests {
         let cfg = replica.config;
         let layout = replica.layout.clone();
         client
-            .reset_world(&mut replica, cfg, layout.clone(), &validator)
+            .reset_world_for_test(&mut replica, cfg, layout.clone(), &validator)
             .unwrap();
         direct.reset_world(cfg, layout, &validator).unwrap();
         assert_eq!(replica.tick, 0);
@@ -1030,5 +1318,115 @@ mod tests {
             client.authoritative_state_hash(&replica),
             direct.state_hash()
         );
+    }
+
+    #[test]
+    fn checkout_preserves_scheduled_ingress_and_rejected_reset_applies_inflight_frame() {
+        let mut direct = small_arena();
+        let _ = direct.execute_battle_lifecycle(BattleLifecycle::Autonomy { enabled: true });
+        direct.start_battle().unwrap();
+
+        let initial_replica = direct.fork_for_worker().unwrap();
+        let worker_copy = direct.fork_for_worker().unwrap();
+        let workshop = super::super::Workshop::new(initial_replica.layout.clone(), false);
+        let mut app = super::super::panel::hud::tests::app_with_scene(initial_replica, workshop);
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.set_replica_mode(true);
+            scene.sim.enable_client_outbox(true);
+        }
+        let mut client = SimWorkerClient::spawn(worker_copy, 0);
+
+        // Queue a Move order into the client outbox, enter exclusive mode without stepping,
+        // and immediately check back in: the scheduled command and sequence watermark must
+        // survive checkout -> checkin and execute on the next worker step!
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            assert!(scene.sim.battle_order(0, Order::Move, Some([305, 315])));
+            client.enter_exclusive(&mut scene);
+            assert!(client.is_exclusive());
+            // Not prematurely executed before stepping!
+            assert_ne!(scene.sim.battle.actors[0].order, Order::Move);
+            client.leave_exclusive(&mut scene);
+            assert!(!client.is_exclusive());
+            let mut done = client.step_blocking(&mut scene.sim, profile::StepTraceMode::None);
+            assert!(done.advanced);
+            scene.sim.apply_published_frame(&mut done.frame);
+            client.recycle_frame(done.frame);
+        }
+        assert!(direct.battle_order(0, Order::Move, Some([305, 315])));
+        direct.step();
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            assert_eq!(scene.sim.tick, 1);
+            assert_eq!(scene.sim.battle.actors[0].order, Order::Move);
+            assert_eq!(
+                client.authoritative_state_hash(&scene.sim),
+                direct.state_hash()
+            );
+
+            // Launch lookahead (1 -> 2), then trigger a rejected reset_world (invalid layout size):
+            // replica must have drained & applied the in-flight step so tick == 2 and state_hash agrees!
+            client.ensure_lookahead(&mut scene.sim, profile::StepTraceMode::None);
+            let mut bad_layout = scene.sim.layout.clone().unwrap();
+            bad_layout.size = [0, 0, 0];
+            let validator = Validator::default();
+            let cfg = scene.sim.config;
+            assert!(client
+                .reset_world_for_test(&mut scene.sim, cfg, Some(bad_layout), &validator)
+                .is_err());
+            direct.step();
+            assert_eq!(scene.sim.tick, 2);
+            assert_eq!(
+                client.authoritative_state_hash(&scene.sim),
+                direct.state_hash()
+            );
+
+            // Stress 8,193 commands across Checkout -> 1 exclusive step -> Checkin -> worker steps:
+            // verifies (a) deferred command #8,193 never overtakes the 4,096 commands at T+1, and
+            // (b) Checkin restores `unacked` receipt IDs so all 8,192 slots retire without stalling!
+            for i in 0..8_193usize {
+                let dest = if i == 8_192 {
+                    [318, 328]
+                } else if i >= 4_096 {
+                    [312, 322]
+                } else {
+                    [306, 316]
+                };
+                assert!(scene.sim.battle_order(0, Order::Move, Some(dest)));
+            }
+            client.enter_exclusive(&mut scene);
+            let gen = scene.generation;
+            client.before_exclusive_step(&mut scene.sim, gen);
+            // Only the first 4,096 commands (dest [306, 316]) may execute at tick 2;
+            // command #8,193 ([318, 328]) must NOT overtake the T+1 batch!
+            assert_eq!(scene.sim.units[0].motion.destination, Some([306, 316]));
+            scene.sim.step();
+            client.after_exclusive_step(&mut scene.sim, gen);
+            client.leave_exclusive(&mut scene);
+
+            // Step tick 3 (executes T+1 batch -> [312, 322]) and tick 4 (executes #8,193 -> [318, 328])
+            // AND queue another 8,192 commands afterwards to prove zero receipt leaks!
+            let mut d3 = client.step_blocking(&mut scene.sim, profile::StepTraceMode::None);
+            assert!(d3.advanced);
+            scene.sim.apply_published_frame(&mut d3.frame);
+            client.recycle_frame(d3.frame);
+            assert_eq!(scene.sim.units[0].motion.destination, Some([312, 322]));
+
+            let mut d4 = client.step_blocking(&mut scene.sim, profile::StepTraceMode::None);
+            assert!(d4.advanced);
+            scene.sim.apply_published_frame(&mut d4.frame);
+            client.recycle_frame(d4.frame);
+            assert_eq!(scene.sim.units[0].motion.destination, Some([318, 328]));
+
+            for _ in 0..4_096 {
+                assert!(scene.sim.battle_order(0, Order::Hold, None));
+            }
+            let mut d5 = client.step_blocking(&mut scene.sim, profile::StepTraceMode::None);
+            assert!(d5.advanced, "worker must not stall on leaked checkin receipts");
+            scene.sim.apply_published_frame(&mut d5.frame);
+            client.recycle_frame(d5.frame);
+            assert_eq!(scene.sim.battle.actors[0].order, Order::Hold);
+        }
     }
 }

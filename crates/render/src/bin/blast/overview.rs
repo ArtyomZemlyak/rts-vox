@@ -27,8 +27,13 @@ fn bounded_workers() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4))
 }
 
+struct OverviewSource {
+    columns: Columns,
+    palette: super::SurfacePalette,
+}
+
 fn build_rows(
-    source: &Columns,
+    source: &OverviewSource,
     size: [u32; 3],
     nx: u32,
     step: u32,
@@ -52,15 +57,20 @@ fn build_rows(
                 return;
             }
             let wx = (x as u32 * step + step / 2).min(size[0] - 1);
-            source.column(wx, z, &mut column);
-            let encoded: [u32; distant::MAX_COLUMN_WORDS] = distant::encode(&column);
+            source.columns.column(wx, z, &mut column);
+            for (y, m) in column.iter_mut().enumerate() {
+                if *m != 0 {
+                    *m = source.palette.map([wx as i32, y as i32, z as i32], *m);
+                }
+            }
+            let encoded: [u32; distant::MAX_COLUMN_WORDS] = distant::encode_presentation(&column);
             dst.copy_from_slice(&encoded[..stride]);
         }
     }
 }
 
 fn build_parallel(
-    source: &Columns,
+    source: &OverviewSource,
     size: [u32; 3],
     workers: usize,
     cancel: &AtomicBool,
@@ -108,7 +118,7 @@ fn build_parallel(
     words
 }
 
-fn build(source: Columns, size: [u32; 3], cancel: &AtomicBool) -> Vec<u32> {
+fn build(source: OverviewSource, size: [u32; 3], cancel: &AtomicBool) -> Vec<u32> {
     build_parallel(&source, size, bounded_workers(), cancel)
 }
 
@@ -140,7 +150,10 @@ pub fn sync(scene: Res<Scene>, mut far: ResMut<Distant>, mut gas: ResMut<GasInpu
             size[2] as f32,
             render::gas::TERRAIN_WORDS as f32,
         );
-        let source = Columns::capture(&scene.sim.world);
+        let source = OverviewSource {
+            columns: Columns::capture(&scene.sim.world),
+            palette: super::SurfacePalette::capture(&scene.sim),
+        };
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
@@ -196,7 +209,7 @@ pub fn sync(scene: Res<Scene>, mut far: ResMut<Distant>, mut gas: ResMut<GasInpu
             *m = surface_material(&scene.sim, [x as i32, y as i32, z as i32], *m) as u16;
         }
         let i = (q[0] + nx * q[1]) as usize * stride;
-        let next = distant::encode(&column);
+        let next = distant::encode_presentation(&column);
         if far.words[i..i + stride] != next[..stride] {
             far.words[i..i + stride].copy_from_slice(&next[..stride]);
             if i < far.upload {
@@ -311,7 +324,14 @@ mod tests {
         let mut world = World::new(64, 64, 64, 10000, Box::new(Authored));
         world.queue_edit(Edit::dig(22, 22, 22));
         world.flush();
-        let words = build(Columns::capture(&world), size, &AtomicBool::new(false));
+        let words = build(
+            OverviewSource {
+                columns: Columns::capture(&world),
+                palette: super::super::SurfacePalette::default(),
+            },
+            size,
+            &AtomicBool::new(false),
+        );
         let [nx, nz, step] = distant::grid(size);
         let stride = distant::column_words(size[1]);
         for z in 0..nz {
@@ -351,7 +371,14 @@ mod tests {
             let mut world = World::new(64, height, 64, 10000, Box::new(Deep(level)));
             world.queue_edit(Edit::dig(22, level + 9, 22));
             world.flush();
-            let words = build(Columns::capture(&world), size, &AtomicBool::new(false));
+            let words = build(
+            OverviewSource {
+                columns: Columns::capture(&world),
+                palette: super::super::SurfacePalette::default(),
+            },
+            size,
+            &AtomicBool::new(false),
+        );
             let [nx, nz, step] = distant::grid(size);
             let stride = distant::column_words(height);
             for z in 0..nz {
@@ -427,7 +454,10 @@ mod tests {
             world.queue_edit(Edit::put(42, base + 30, 54, 3));
             world.queue_edit(Edit::dig(86, base + 1, 90));
             world.flush();
-            let cols = Columns::capture(&world);
+            let cols = OverviewSource {
+                columns: Columns::capture(&world),
+                palette: super::super::SurfacePalette::default(),
+            };
             let cancel = AtomicBool::new(false);
             let w1 = build_parallel(&cols, size, 1, &cancel);
             let w2 = build_parallel(&cols, size, 2, &cancel);
@@ -469,7 +499,10 @@ mod tests {
                 cancel: Arc::new(AtomicBool::new(false)),
             }),
         );
-        let cols = Columns::capture(&world);
+        let cols = OverviewSource {
+            columns: Columns::capture(&world),
+            palette: super::super::SurfacePalette::default(),
+        };
         for workers in [1, 2, 4] {
             assert!(build_parallel(&cols, size, workers, &preset).is_empty());
         }
@@ -486,8 +519,79 @@ mod tests {
                 cancel: Arc::clone(&mid_cancel),
             }),
         );
-        let mid_cols = Columns::capture(&mid_world);
+        let mid_cols = OverviewSource {
+            columns: Columns::capture(&mid_world),
+            palette: super::super::SurfacePalette::default(),
+        };
         assert!(build_parallel(&mid_cols, size, 4, &mid_cancel).is_empty());
+    }
+
+    #[test]
+    fn full_build_and_sparse_sync_preserve_worn_steel_concrete_and_sand_presentation() {
+        use voxel::world::Edit;
+        let mut sim = BlastRange::new(super::super::weapon_config(
+            false,
+            false,
+            1000,
+            modding::explosion::Delivery::Blast,
+        ));
+        // Place sand (10), vitrified (12), scorched (16), worn steel (3), and worn concrete (2)
+        // at column sample centres `(x * step + step / 2, z * step + step / 2)`.
+        let size = sim.size();
+        let [nx, _, step] = distant::grid(size);
+        let stride = distant::column_words(size[1]);
+        let col0 = [step / 2, step / 2];
+        let col1 = [step + step / 2, step / 2];
+        let col2 = [2 * step + step / 2, step / 2];
+        sim.world.queue_edit(Edit::put(col0[0], 30, col0[1], 10));
+        sim.world.queue_edit(Edit::put(col0[0], 35, col0[1], 12));
+        sim.world.queue_edit(Edit::put(col0[0], 40, col0[1], 16));
+        sim.world.queue_edit(Edit::put(col1[0], 30, col1[1], 3));
+        sim.world.queue_edit(Edit::put(col2[0], 30, col2[1], 2));
+        sim.world.flush();
+        sim.surface_work.insert(
+            [col1[0] as i32, 30, col1[1] as i32],
+            sim_core::blast::material_work(3, &sim.config),
+        );
+        sim.surface_work.insert(
+            [col2[0] as i32, 30, col2[1] as i32],
+            sim_core::blast::material_work(2, &sim.config),
+        );
+
+        let full_words = build_parallel(
+            &OverviewSource {
+                columns: Columns::capture(&sim.world),
+                palette: super::super::SurfacePalette::capture(&sim),
+            },
+            size,
+            2,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(material(&full_words[0..stride], size[1], 30), 8, "sand 10 -> ochre 8");
+        assert_eq!(material(&full_words[0..stride], size[1], 35), 11, "vitrified 12 -> 11");
+        assert_eq!(material(&full_words[0..stride], size[1], 40), 13, "scorched 16 -> 13");
+        assert_eq!(
+            material(&full_words[stride..2 * stride], size[1], 30),
+            10,
+            "heavily worn steel must keep presentation 10 instead of remapping to sand 8"
+        );
+        assert_eq!(
+            material(&full_words[2 * stride..3 * stride], size[1], 30),
+            12,
+            "worn concrete must keep presentation 12 instead of remapping to 11"
+        );
+
+        // Verify sparse `sync` column encoding produces the exact same encoded words!
+        for (qx, wx, wz) in [(0u32, col0[0], col0[1]), (1, col1[0], col1[1]), (2, col2[0], col2[1])] {
+            let mut column = vec![0u16; size[1] as usize];
+            sim.world.column(wx, wz, 0, &mut column);
+            for (y, m) in column.iter_mut().enumerate() {
+                *m = super::super::surface_material(&sim, [wx as i32, y as i32, wz as i32], *m) as u16;
+            }
+            let sparse = distant::encode_presentation(&column);
+            let off = (qx + nx * 0) as usize * stride;
+            assert_eq!(&full_words[off..off + stride], &sparse[..stride]);
+        }
     }
 
     #[test]
@@ -517,7 +621,10 @@ mod tests {
         let mut world = World::new(size[0], size[1], size[2], 16384, Box::new(ForestKm));
         world.queue_edit(Edit::dig(512, 36, 512));
         world.flush();
-        let cols = Columns::capture(&world);
+        let cols = OverviewSource {
+            columns: Columns::capture(&world),
+            palette: super::super::SurfacePalette::default(),
+        };
         let cancel = AtomicBool::new(false);
 
         // Warm up generator-backed chunks once so 1 vs 2 vs 4 workers compare pure column encoding.

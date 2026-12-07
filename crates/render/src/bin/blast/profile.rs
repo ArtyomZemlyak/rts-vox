@@ -275,11 +275,12 @@ impl Profile {
         core_tick: Option<CoreTick>,
     ) {
         self.record_tick(duration);
-        if let Some(tick) = core_tick {
-            if self.core && self.start.is_some() && !self.finished {
-                self.core_rows.push(tick);
-            } else if self.start.is_some() && !self.finished {
-                if let Some(trigger) = &mut self.trigger {
+        if let Some(mut tick) = core_tick {
+            if self.start.is_some() && !self.finished {
+                tick.stamp_applied(self.rows.len(), self.epoch.unwrap().elapsed().as_nanos());
+                if self.core {
+                    self.core_rows.push(tick);
+                } else if let Some(trigger) = &mut self.trigger {
                     trigger.push(tick);
                 }
             }
@@ -287,10 +288,14 @@ impl Profile {
     }
     pub fn step(&mut self, sim: &mut BlastRange, generation: u64) {
         if self.core && self.start.is_some() && !self.finished {
-            self.core_rows
-                .push(core::Tick::record(sim, generation, self.epoch.unwrap()));
+            let epoch = self.epoch.unwrap();
+            let mut tick = core::Tick::record(sim, generation, epoch);
+            tick.stamp_applied(self.rows.len(), epoch.elapsed().as_nanos());
+            self.core_rows.push(tick);
         } else if self.start.is_some() && !self.finished && self.trigger.is_some() {
-            let tick = core::Tick::record_phases(sim, generation, self.epoch.unwrap());
+            let epoch = self.epoch.unwrap();
+            let mut tick = core::Tick::record_phases(sim, generation, epoch);
+            tick.stamp_applied(self.rows.len(), epoch.elapsed().as_nanos());
             self.trigger.as_mut().unwrap().push(tick);
         } else {
             sim.step();
@@ -324,6 +329,11 @@ impl Profile {
     }
     pub fn running(&self) -> bool {
         self.output.is_none() || self.start.is_some()
+    }
+    pub fn nearing_cutoff(&self, now_secs: f64) -> bool {
+        self.output.is_some()
+            && !self.finished
+            && self.start.is_some_and(|s| now_secs - s + 0.06 >= self.seconds)
     }
     pub fn measure_camera(&mut self, phase: usize, duration: std::time::Duration) {
         if self.start.is_some() && self.camera_tour {
@@ -368,9 +378,10 @@ impl Profile {
 }
 pub fn begin(
     time: Res<Time<Real>>,
-    scene: Res<Scene>,
+    mut scene: ResMut<Scene>,
     mut gas: ResMut<GasInput>,
     mut p: ResMut<Profile>,
+    mut sim_worker: Option<ResMut<super::sim_worker::SimWorkerClient>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
 ) {
     if p.output.is_none()
@@ -387,6 +398,11 @@ pub fn begin(
         return;
     }
     if p.start.is_none() {
+        if let Some(w) = sim_worker.as_deref_mut() {
+            if !w.is_exclusive() {
+                w.drain_inflight_applying(&mut scene.sim, Some(&mut gas), None);
+            }
+        }
         p.epoch = Some(Instant::now());
         println!(
             "PROFILE schema=3 frame_ms_scope=bevy_time_delta_render_pipeline_lag observed_frame_ms_scope=previous_profile_begin_to_current_profile_begin cpu_time_scope=thread_kernel_plus_user"
@@ -499,8 +515,8 @@ pub struct Output<'w> {
 pub fn end(
     time: Res<Time<Real>>,
     runtime_log: Res<RuntimeLog>,
-    scene: Res<Scene>,
-    gas: Res<GasInput>,
+    mut scene: ResMut<Scene>,
+    mut gas: ResMut<GasInput>,
     art: Res<WitnessArt>,
     diagnostics: Option<Res<bevy::diagnostic::DiagnosticsStore>>,
     mut p: ResMut<Profile>,
@@ -519,7 +535,7 @@ pub fn end(
     };
     if p.finished {
         return;
-    }
+    };
     p.stamp();
     if p.gpu {
         if let Some(diagnostics) = diagnostics {
@@ -529,6 +545,19 @@ pub fn end(
         }
     }
     let elapsed = time.elapsed_secs_f64() - start;
+    if elapsed >= p.seconds {
+        if let Some(w) = sim_worker.as_deref_mut() {
+            if !w.is_exclusive() {
+                let drained =
+                    w.drain_inflight_applying(&mut scene.sim, Some(&mut gas), Some(&mut p));
+                if drained > 0 && scene.realtime {
+                    scene.acc = (scene.acc
+                        - drained as f32 / sim_core::TICKS_PER_SECOND as f32)
+                        .max(0.0);
+                }
+            }
+        }
+    }
     let phases = [
         time.delta_secs_f64() * 1000.0,
         p.phases[0],

@@ -994,6 +994,7 @@ impl RangeUnit {
         body.ablation_milli = self.body.ablation_milli;
         body.fracture_milli = self.body.fracture_milli;
         self.body = body;
+        self.geom_rev = self.geom_rev.wrapping_add(1);
         self.skoba_form = form;
     }
 }
@@ -1398,6 +1399,25 @@ impl BlastRange {
         u.detached = u.detached.min(u.removed.len());
         u.seg_detached = u.seg_detached.min(u.seg_removed.len());
         u.refresh_damage(target);
+        if u.status.alive {
+            let buckled = u.integrity_model.buckled(&u.body);
+            let mut unbuckled_any = false;
+            for (li, leg) in u.body.legs.iter().enumerate() {
+                if !u.seg_gone[leg.thigh as usize] {
+                    if let (Some(flag), Some(&want)) =
+                        (u.motion.legs_buckled.get_mut(li), buckled.get(li))
+                    {
+                        if *flag && !want {
+                            *flag = false;
+                            unbuckled_any = true;
+                        }
+                    }
+                }
+            }
+            if unbuckled_any {
+                u.motion.invalidate_support_fresh();
+            }
+        }
         u.revision += 1;
         if let Some(c) = self.mining.as_mut().and_then(|m| m.construction.as_mut()) {
             c.print_traces.push(PrintTrace { actor: commander, impact: [impact.x, impact.y, impact.z] });
