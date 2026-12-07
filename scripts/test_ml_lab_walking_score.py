@@ -7,6 +7,7 @@ import unittest
 
 from ml_lab_looplab_walking import build_task
 from ml_lab_walking_score import ACTIONS, FEATURES, SUBJECT, SURFACES, load_policy, summarize, trials
+from walking_start_route import FEATURES as START_FEATURES, KIND as START_ROUTE_KIND, features
 
 
 class WalkingLoopLabTests(unittest.TestCase):
@@ -36,6 +37,29 @@ class WalkingLoopLabTests(unittest.TestCase):
         self.assertGreater(lower["overall_delta"], 0)
         self.assertLess(lower["metric"], summarize(balanced)["metric"])
         self.assertEqual(lower["by_family"][SURFACES[0]]["regressions"], 1)
+
+    def test_start_route_export_has_its_own_policy_and_prepared_trials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            worker = root / "worker"
+            worker.write_bytes(b"native-worker")
+            args = SimpleNamespace(python=Path(sys.executable), worker=worker, host_dir=root / "host",
+                                   episodes=8, workers=1, train_seed=123000,
+                                   validation_seed=124000, validation_pairs=1,
+                                   holdout_seed=125000, holdout_pairs=8, method=START_ROUTE_KIND)
+            task = build_task(args)
+            self.assertEqual(task["editables"][0]["surface"], ["scripts/walking_start_route.py"])
+            self.assertNotIn(str(args.holdout_seed), json.dumps(task))
+            self.assertEqual(len(trials(args.holdout_seed, 8, START_ROUTE_KIND)), 128)
+            self.assertEqual(sum(row[3] for row in trials(args.holdout_seed, 8, START_ROUTE_KIND)), 16)
+            self.assertEqual(len(features("split-stair", 5, False, 416, 58)), START_FEATURES)
+            subject = root / SUBJECT
+            subject.parent.mkdir()
+            subject.write_text(json.dumps(dict(version=3, kind=START_ROUTE_KIND, weights=[0] * START_FEATURES)),
+                               encoding="utf-8")
+            load_policy(root, subject, START_ROUTE_KIND)
+            with self.assertRaisesRegex(ValueError, "paired-recovery"):
+                load_policy(root, subject)
 
     def test_scorer_requires_bounded_coefficients_from_the_node_subject(self):
         with tempfile.TemporaryDirectory() as directory:

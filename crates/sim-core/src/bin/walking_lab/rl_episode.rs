@@ -71,7 +71,7 @@ impl Episode {
         })
     }
 
-    fn enable_wide_start(&mut self) -> Result<(), &'static str> {
+    fn opening_route(&self) -> Result<WideStart, &'static str> {
         if self.previous_action.is_some() || self.wide_start.is_some() || self.terminated || self.truncated {
             return Err("wide start must be selected once before stepping");
         }
@@ -86,10 +86,45 @@ impl Episode {
         {
             return Err("wide start is outside this course");
         }
-        let start = WideStart { waypoint, spawn_z, away };
+        Ok(WideStart { waypoint, spawn_z, away })
+    }
+
+    fn enable_wide_start(&mut self) -> Result<(), &'static str> {
+        let start = self.opening_route()?;
         self.wide_start = Some(start);
         self.wide_in_progress = Some(start);
         Ok(())
+    }
+
+    fn start_route_context(&self, out: &mut impl Write) -> io::Result<()> {
+        let opening = self.opening_route().map_err(io::Error::other)?;
+        let spawn_x = self.sim.units[0].motion.pos[0].to_int_trunc();
+        writeln!(out, "{{\"forward\":{},\"lateral\":{}}}",
+            self.goal[0] - spawn_x, opening.away * (self.goal[1] - opening.spawn_z))
+    }
+
+    fn compare_start_routes(&self, out: &mut impl Write) -> io::Result<()> {
+        let opening = self.opening_route().map_err(io::Error::other)?;
+        let branches = [None, Some(opening)].into_par_iter().enumerate().map(|(action, wide_start)| {
+            let mut branch = Self::new(Arc::clone(&self.fixture), self.offset, false).map_err(io::Error::other)?;
+            branch.sim.set_physics_workers(1);
+            branch.sim.set_navigation_workers(1);
+            branch.wide_start = wide_start;
+            branch.wide_in_progress = wide_start;
+            let mut reward = 0.0;
+            while !branch.terminated && !branch.truncated {
+                reward += branch.step_capped(0, u32::MAX).map_err(io::Error::other)?;
+            }
+            let walker = &branch.sim.units[0];
+            Ok(Preview {
+                action, elapsed: branch.sim.tick - branch.started, remaining: branch.distance, reward,
+                arrived: walker.status.alive && evaluate_unit_arrival(&walker.motion, self.goal).arrived(),
+                done: true, hash: branch.sim.state_hash(),
+            })
+        }).collect::<io::Result<Vec<_>>>()?;
+        write!(out, "{{\"branches\":")?;
+        write_previews(out, branches)?;
+        writeln!(out, "}}")
     }
 
     fn finish_wide_start_if_clear(&mut self) {
@@ -416,7 +451,7 @@ pub(super) fn serve() -> io::Result<()> {
             Some("HELLO") if args.next().is_none() => {
                 writeln!(out, concat!(
                     "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"lookahead_series\":true,\"truncate\":true,\"reflected_courses\":true,\"resolved_lost_leg\":true,\"terrain_profile\":true,\"missing_leg_without_debris\":true,\"start_wide\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
-                    "\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
+                    "\"start_route_pair\":true,\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
                     "\"turn_left\",\"turn_right\",\"detour_left\",\"detour_right\"],",
                     "\"observation_fields\":[\"heading_error\",\"progress\",\"distance\",\"floor_left\",",
                     "\"floor_forward\",\"floor_right\",\"previous_action\"],\"seeded_surfaces\":{:?}}}"
@@ -440,6 +475,14 @@ pub(super) fn serve() -> io::Result<()> {
                 episode.enable_wide_start().map_err(io::Error::other)?;
                 writeln!(out, "{{\"wide_start\":true}}")
             })(),
+            Some(request @ ("START_ROUTE_CONTEXT" | "COMPARE_START_ROUTES")) if args.next().is_none() => {
+                episode.as_ref().ok_or_else(|| io::Error::other("reset before comparing start routes"))
+                    .and_then(|episode| if request == "START_ROUTE_CONTEXT" {
+                        episode.start_route_context(&mut out)
+                    } else {
+                        episode.compare_start_routes(&mut out)
+                    })
+            }
             Some("TRUNCATE") if args.next().is_none() => (|| {
                 let episode = episode.as_mut().ok_or_else(|| io::Error::other("reset before truncating"))?;
                 episode.truncate();
@@ -578,6 +621,14 @@ mod tests {
         episode.sim.set_physics_workers(1);
         episode.sim.set_navigation_workers(1);
         let start = episode.started;
+        let origin = episode.sim.state_hash();
+        let mut context = Vec::new();
+        episode.start_route_context(&mut context).unwrap();
+        assert_eq!(context, b"{\"forward\":416,\"lateral\":58}\n");
+        let mut comparison = Vec::new();
+        episode.compare_start_routes(&mut comparison).unwrap();
+        assert_eq!(episode.sim.state_hash(), origin);
+        assert_eq!(episode.sim.tick, start);
         episode.enable_wide_start().unwrap();
         assert!(episode.enable_wide_start().is_err());
         episode.step(0).unwrap();
@@ -589,6 +640,7 @@ mod tests {
         let tape = episode.tape.as_ref().unwrap();
         assert!(forecast.arrived && episode.terminated);
         assert_eq!(tape.end_hash, forecast.hash);
+        assert!(std::str::from_utf8(&comparison).unwrap().contains(&format!("\"hash\":{}", tape.end_hash)));
         assert_eq!(tape.end - start, 371);
         assert_eq!(tape.records.len(), 2);
         let Command::Order { destination, .. } = tape.records[1].command else { panic!("expected the final move") };

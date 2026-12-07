@@ -16,7 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ml_lab_host_score import digest, publish_replay_artifacts, validation_progress
 from train_walking_rl import Worker, episode, label
+from walking_courses import START_CHECK
 from walking_paired_recovery import FEATURES, PairedRecovery
+from walking_start_route import KIND as START_ROUTE_KIND, StartRoute, valid_weights
 
 SUBJECT = "ml-run/policy.json"
 SURFACES = ("forest", "hills", "forest-hills", "stairs", "boulders", "canyon", "split-stair", "side-slope")
@@ -25,15 +27,22 @@ ACTIONS = 8
 POLICY_BYTES = 16_384
 
 
-def trials(seed, pairs):
-    if type(seed) is not int or not 1 <= pairs <= len(RECIPES) or not 0 <= seed <= 2**64 - len(SURFACES) * pairs:
+def trials(seed, pairs, method="paired"):
+    recipes = START_CHECK if method == START_ROUTE_KIND else RECIPES
+    if (method not in ("paired", START_ROUTE_KIND) or type(seed) is not int or type(pairs) is not int
+            or not 1 <= pairs <= len(recipes) or not 0 <= seed <= 2**64 - len(SURFACES) * pairs):
         raise ValueError("Invalid walking evaluation seed or pair count")
+    if method == START_ROUTE_KIND:
+        cases = [((surface, "spider", leg, offset), prepared)
+                 for surface in SURFACES for leg, offset, prepared in recipes[:pairs]]
+        return [(case, reflected, seed + index, prepared)
+                for index, (case, prepared) in enumerate(cases) for reflected in (False, True)]
     cases = [(surface, *recipe) for surface in SURFACES for recipe in RECIPES[:pairs]]
     return [(case, reflected, seed + index)
             for index, case in enumerate(cases) for reflected in (False, True)]
 
 
-def load_policy(workspace, subject):
+def load_policy(workspace, subject, method="paired"):
     expected = workspace / SUBJECT
     if subject.resolve(strict=True) != expected or subject.is_symlink() or not expected.is_file():
         raise ValueError(f"The scorer requires {SUBJECT} from this node")
@@ -42,9 +51,14 @@ def load_policy(workspace, subject):
     if len(data) > POLICY_BYTES:
         raise ValueError("Walking policy exceeds the scorer limit")
     policy = json.loads(data)
-    if not isinstance(policy, dict) or policy.get("version") != 3 or policy.get("kind") != "paired-recovery":
-        raise ValueError("Expected the version 3 paired walking policy")
+    expected_kind = START_ROUTE_KIND if method == START_ROUTE_KIND else "paired-recovery"
+    if not isinstance(policy, dict) or policy.get("version") != 3 or policy.get("kind") != expected_kind:
+        raise ValueError(f"Expected the version 3 {expected_kind} walking policy")
     weights = policy.get("weights")
+    if method == START_ROUTE_KIND:
+        if not valid_weights(weights):
+            raise ValueError("Invalid starting-route policy coefficients")
+        return data, policy
     if (not isinstance(weights, list) or len(weights) != FEATURES
             or any(not isinstance(row, list) or len(row) != ACTIONS for row in weights)
             or any(type(value) not in (int, float) or not math.isfinite(value) or abs(value) > 1e6
@@ -74,19 +88,23 @@ def summarize(results):
 
 
 def evaluate(native, policy, selected, staging, update):
-    candidates = PairedRecovery(random.Random(0), ACTIONS, policy)
+    starting = policy["kind"] == START_ROUTE_KIND
+    candidates = StartRoute(policy) if starting else PairedRecovery(random.Random(0), ACTIONS, policy)
+    candidate_title = "Модель выбора маршрута" if starting else "Модель с подкреплением"
     results, entries = [], []
-    for index, (case, reflected, seed, record) in selected:
+    for index, (case, reflected, seed, *variant, record) in selected:
+        prepared = variant[0] if variant else False
         outcomes = dict(family=case[0])
         for role, player, name in (("rules", None, "Обычные правила"),
-                                   ("candidate", candidates, "Модель с подкреплением")):
+                                   ("candidate", candidates, candidate_title)):
             tape = staging / f"{index}-{role}.rtsr" if record else None
             decisions = [] if record else None
             outcome = episode(native, case, staging / "heartbeat", tape, player,
-                              decisions=decisions, mirrored=reflected, course_seed=seed)
+                              decisions=decisions, mirrored=reflected, course_seed=seed, prepared_leg_loss=prepared)
             outcomes[role] = outcome["arrived"]
             if record:
-                caption = label(outcome.get("physical_case", case), mirrored=reflected, course_seed=seed)
+                caption = label(outcome.get("physical_case", case), mirrored=reflected, course_seed=seed,
+                                prepared_leg_loss=prepared)
                 with tape.open("rb") as stream:
                     stream.seek(16)
                     end, terminal = struct.unpack("<IQ", stream.read(12))
@@ -105,7 +123,8 @@ def evaluate(native, policy, selected, staging, update):
 
 
 def score(config, subject, workspace):
-    payload, policy = load_policy(workspace, subject)
+    method = config.get("method", "paired")
+    payload, policy = load_policy(workspace, subject, method)
     worker = Path(config["worker"]).resolve(strict=True)
     if digest(worker) != config["worker_sha256"]:
         raise ValueError("The fixed walking worker changed")
@@ -114,7 +133,7 @@ def score(config, subject, workspace):
     if phase not in ("validation", "holdout") or type(workers) is not int or not 1 <= workers <= 4:
         raise ValueError("Invalid walking scorer configuration")
     validation = phase == "validation"
-    plan = trials(config["seed"], config["pairs"])
+    plan = trials(config["seed"], config["pairs"], method)
     selected = [(index, (*row, validation and index % (2 * config["pairs"]) == 0))
                 for index, row in enumerate(plan)]
     update = validation_progress(workspace, len(plan)) if validation else None
@@ -128,7 +147,9 @@ def score(config, subject, workspace):
             with Worker(worker, 1) as native:
                 protocol = native.call("HELLO")
                 if (protocol.get("version") != 3 or protocol.get("actions") != ACTIONS
-                        or set(protocol.get("seeded_surfaces", [])) != set(SURFACES)):
+                        or set(protocol.get("seeded_surfaces", [])) != set(SURFACES)
+                        or method == START_ROUTE_KIND
+                        and not (protocol.get("start_route_pair") and protocol.get("missing_leg_without_debris"))):
                     raise ValueError("The fixed walking worker does not support the benchmark")
                 return evaluate(native, policy, selected[index::workers], scratch, update)
 
