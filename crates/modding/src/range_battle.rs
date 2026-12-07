@@ -159,9 +159,11 @@ pub struct Tuning {
     #[serde(default = "default_autonomous_pool_caps")]
     pub autonomous_pool_caps: [u32; 4],
     /// Settled natural-mineral debris re-baking back into `World` terrain
-    /// once resting pieces exceed `rebake_resting_threshold` (ADR-914).
+    /// once resting pieces exceed `rebake_resting_threshold` (ADR-914, ADR-918).
     #[serde(default = "default_rebake_resting_threshold")]
     pub rebake_resting_threshold: u32,
+    #[serde(default = "default_rebake_batch_hysteresis")]
+    pub rebake_batch_hysteresis: u32,
     #[serde(default = "default_rebake_cells_per_tick")]
     pub rebake_cells_per_tick: usize,
     #[serde(default = "default_rebake_materials")]
@@ -224,6 +226,9 @@ fn default_autonomous_pool_caps() -> [u32; 4] {
 }
 fn default_rebake_resting_threshold() -> u32 {
     16384
+}
+fn default_rebake_batch_hysteresis() -> u32 {
+    2048
 }
 fn default_rebake_cells_per_tick() -> usize {
     2048
@@ -301,6 +306,7 @@ impl Tuning {
                 .checked_add(t.autonomous_pool_caps[2])
                 .is_none()
             || t.rebake_resting_threshold > (1 << 24)
+            || t.rebake_batch_hysteresis > (1 << 24)
             || t.rebake_cells_per_tick > 65536
             || t.rebake_materials.len() > 64
             || t.rebake_materials

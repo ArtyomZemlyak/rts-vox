@@ -148,7 +148,15 @@ use sim_core::blast::BlastRange;
 // `Structures::changes` into `changed`, `Motion::sync_emergency_swing`, unconditional envelope 90
 // when `Structures` is non-empty). All 600 intermediate states agree on workers 1/2/4/8 and across
 // 300+300 mid-battle snapshot roundtrip; combat-load assertions stay.
-const GOLDEN_600: u64 = 0x869b_50fd_f896_154a;
+// ADR-918: parked-ground wave hibernation (`WaveHibernation` / envelope `92`, skipping Rayon
+// frontier + contact scans and serial `step_with_room_observed` when all pending wave cells are
+// parked at `claim_room == 0` under unchanged domain `World`/claim digests and unit bounds),
+// residue-bucketed `SuspectBuckets` (`id % period`, `O(due)`) + sleeping parked-history gating in
+// `prepare_debris_phase`, persistent round-robin `rebake_cursor_id` with `rebake_batch_hysteresis`
+// (`2048`) and preserved `rubble_fresh`, persistent single-wrap `felling_cursor` with universal
+// `non_pulverizing_hull_reserve` across felling/collapse/melt, and `Foot::recover_to` swing
+// readiness reset (`0x01e6_f434_77bf_c530`, bit-exact on workers 1/2/4/8 and 300+300 save/load).
+const GOLDEN_600: u64 = 0x01e6_f434_77bf_c530;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

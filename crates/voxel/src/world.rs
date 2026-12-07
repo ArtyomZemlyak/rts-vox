@@ -196,6 +196,7 @@ pub trait Generator: Send + Sync {
 struct PendingDigs {
     chunks: Vec<Option<Box<[u32]>>>,
     totals: Vec<u32>,
+    epochs: Vec<u64>,
 }
 
 #[cfg(test)]
@@ -206,6 +207,7 @@ impl PendingDigs {
         Self {
             chunks: vec![None; chunks],
             totals: vec![0; chunks],
+            epochs: vec![1; chunks],
         }
     }
     fn add(&mut self, (chunk, voxel): (usize, usize)) {
@@ -213,6 +215,7 @@ impl PendingDigs {
             self.chunks[chunk].get_or_insert_with(|| vec![0; CS * CS * CS].into_boxed_slice());
         table[voxel] += 1;
         self.totals[chunk] += 1;
+        self.epochs[chunk] = self.epochs[chunk].wrapping_add(1);
     }
     fn remove(&mut self, (chunk, voxel): (usize, usize)) {
         let table = self.chunks[chunk].as_mut().expect("queued dig indexed");
@@ -222,15 +225,22 @@ impl PendingDigs {
         if self.totals[chunk] == 0 {
             self.chunks[chunk] = None;
         }
+        self.epochs[chunk] = self.epochs[chunk].wrapping_add(1);
     }
     fn contains(&self, (chunk, voxel): (usize, usize)) -> bool {
         self.chunks[chunk].as_ref().is_some_and(|t| t[voxel] > 0)
     }
     fn clear(&mut self) {
-        for (table, total) in self.chunks.iter_mut().zip(&mut self.totals) {
+        for ((table, total), epoch) in self
+            .chunks
+            .iter_mut()
+            .zip(&mut self.totals)
+            .zip(&mut self.epochs)
+        {
             if *total > 0 {
                 *table = None;
                 *total = 0;
+                *epoch = epoch.wrapping_add(1);
             }
         }
     }
@@ -2053,6 +2063,53 @@ impl World {
     #[inline]
     pub fn chunk_epoch(&self, ci: usize) -> u64 {
         self.chunk_epoch[ci]
+    }
+
+    /// Derived per-chunk monotonic counter incremented whenever `pending_digs` in `ci` change.
+    #[inline]
+    pub fn pending_dig_chunk_epoch(&self, ci: usize) -> u64 {
+        self.pending_digs.epochs[ci]
+    }
+
+    /// Deterministic domain-local digest over committed `chunk_epoch` and queued `pending_digs`
+    /// epochs for all `32³` chunks overlapping the half-open box `[lo, hi)`.
+    /// Derived only; never saved or hashed in authoritative state.
+    pub fn domain_state_digest(&self, lo: [i32; 3], hi: [i32; 3]) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x1000_0000_01b3);
+        };
+        mix(u64::from(self.nx));
+        mix(u64::from(self.ny));
+        mix(u64::from(self.nz));
+        if self.nx == 0 || self.ny == 0 || self.nz == 0 {
+            return h;
+        }
+        let dims = [self.nx as i32, self.ny as i32, self.nz as i32];
+        let mut c0 = [0u32; 3];
+        let mut c1 = [0u32; 3];
+        let cs = CS as u32;
+        for a in 0..3 {
+            let start = lo[a].max(0);
+            let end = hi[a].min(dims[a]);
+            if start >= end {
+                return h;
+            }
+            c0[a] = (start as u32) / cs;
+            c1[a] = ((end - 1) as u32) / cs;
+        }
+        for cz in c0[2]..=c1[2] {
+            for cy in c0[1]..=c1[1] {
+                for cx in c0[0]..=c1[0] {
+                    if let Some(ci) = self.chunk_of(cx * cs, cy * cs, cz * cs) {
+                        mix(self.chunk_epoch[ci]);
+                        mix(self.pending_digs.epochs[ci]);
+                    }
+                }
+            }
+        }
+        h
     }
 
     /// Байты слоя изменений. Нетронутые чанки не стоят ничего.

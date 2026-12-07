@@ -195,6 +195,9 @@ impl Bursts {
                 self.fragments.truncate(write);
             }
         }
+        if self.fragments.is_empty() {
+            self.rebake_cursor_id = None;
+        }
         #[cfg(debug_assertions)]
         {
             for &mid in self.molten.cells.keys() {
@@ -331,6 +334,8 @@ impl Bursts {
                 t,
                 false,
                 false,
+                false,
+                0,
                 &|_, _| {},
             );
         }

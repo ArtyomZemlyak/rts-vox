@@ -5476,6 +5476,8 @@ impl BlastRange {
                 wave_held[1] += usize::from(pops[i] == 0 || budgets[i] == 0);
             }
         }
+        self.matter
+            .sync_ground_admission(tuning.hull_piece_reserve, tuning.ground_waits_for_pool);
         // Each frontier reads its own captured grid alone: the waves advance
         // theirs in parallel, every one by its own budget, and the contacts
         // below meet the same hits in the same order as when each wave
@@ -5483,12 +5485,37 @@ impl BlastRange {
         // the matter under the cells its contacts visit, in the same task:
         // the world's voxels do not change while the waves step (ADR-681),
         // and a wave with a short frontier reads while another advances.
-        {
+        // Waves proven hibernated in their local domain skip Rayon work completely.
+        let skip_parallel: Vec<bool> = {
+            let phase_room = self.matter.peek_claim_room();
             let (world, matter, units) = (&self.world, &self.matter, &self.units);
+            let skip_parallel: Vec<bool> = waves
+                .iter()
+                .zip(budgets.iter())
+                .map(|(w, &budget)| {
+                    !w.wave.capturing()
+                        && w.wave.can_skip_hibernated(
+                            world,
+                            matter,
+                            units,
+                            config_of(w.weapon),
+                            w.energy,
+                            phase_room,
+                            budget,
+                        )
+                })
+                .collect();
             waves
                 .par_iter_mut()
-                .zip(pops.par_iter().zip(budgets.par_iter()))
-                .for_each(|(w, (&pop, &budget))| {
+                .zip(
+                    pops.par_iter()
+                        .zip(budgets.par_iter())
+                        .zip(skip_parallel.par_iter()),
+                )
+                .for_each(|(w, ((&pop, &budget), &skip))| {
+                    if skip {
+                        return;
+                    }
                     let observe = |event| physics(6, event);
                     w.wave
                         .advance_frontier_observed(pop, world, units, &observe);
@@ -5496,14 +5523,13 @@ impl BlastRange {
                     w.wave
                         .read_contacts_observed(world, budget, units, spent, &observe)
                 });
-        }
+            skip_parallel
+        };
         completed("battle_frontier");
         // No physics or claim confirmation runs between these atomic batches.
         // Component commits consume exactly their reservations; terrain claims
         // hold one slot per connected component of their group (ADR-659).
         // Recount at the next phase/tick.
-        self.matter.hull_reserve = tuning.hull_piece_reserve;
-        self.matter.ground_waits = tuning.ground_waits_for_pool;
         let mut room = None;
         for &i in &order {
             let w = &mut waves[i];
@@ -5523,6 +5549,29 @@ impl BlastRange {
                     .collect::<Vec<_>>()
             });
             let room = room.get_or_insert_with(|| self.matter.claim_room());
+            if skip_parallel[i]
+                && !w.wave.can_skip_hibernated(
+                    &self.world,
+                    &self.matter,
+                    &self.units,
+                    config,
+                    w.energy,
+                    *room,
+                    budgets[i],
+                )
+            {
+                let observe = |event| physics(6, event);
+                w.wave
+                    .advance_frontier_observed(pops[i], &self.world, &self.units, &observe);
+                let spent = Some((&self.matter, config, w.energy));
+                w.wave.read_contacts_observed(
+                    &self.world,
+                    budgets[i],
+                    &self.units,
+                    spent,
+                    &observe,
+                );
+            }
             physics(6, "physics_wave_apply_begin");
             w.wave.step_with_room_observed::<true>(
                 &mut self.world,
@@ -5573,6 +5622,58 @@ impl BlastRange {
         wave_ages.truncate(write);
         backlog_ages[0] = max_wave_age;
         backlog_ages[1] = self.kinetic.max_age_ticks;
+    }
+}
+
+impl Battle {
+    #[inline]
+    pub(crate) fn wave_config(&self, weapon: Weapon) -> &ExplosionConfig {
+        match weapon {
+            Weapon::Energy => &self.energy_config,
+            Weapon::Annihilation => &self.anni_config,
+            Weapon::Canister => &self.canister_config,
+            Weapon::Siege => &self.siege_config,
+            Weapon::Nuclear => &self.nuclear_config,
+            _ => &self.shell_config,
+        }
+    }
+
+    pub(super) fn collect_wave_hibernations(
+        &self,
+        world: &World,
+        matter: &matter::Matter,
+        units: &[RangeUnit],
+    ) -> Vec<(u32, super::wave_hibernation::WaveHibernationSaved)> {
+        self.waves
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, w)| {
+                let cfg = self.wave_config(w.weapon);
+                w.wave
+                    .clean_hibernation_for_snapshot(world, matter, units, cfg, w.energy)
+                    .map(|saved| (idx as u32, saved))
+            })
+            .collect()
+    }
+
+    pub(super) fn restore_wave_hibernations(
+        &mut self,
+        entries: &[(usize, super::wave_hibernation::WaveHibernationSaved)],
+        world: &World,
+        matter: &matter::Matter,
+        units: &[RangeUnit],
+    ) -> Option<()> {
+        for &(idx, saved) in entries {
+            if idx >= self.waves.len() {
+                return None;
+            }
+            let wave = &mut self.waves[idx].wave;
+            if wave.capturing() || !wave.wave.finished() || wave.pending.is_empty() {
+                return None;
+            }
+            wave.rebase_hibernation_from_saved(saved, world, matter, units);
+        }
+        Some(())
     }
 }
 

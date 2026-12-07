@@ -38,8 +38,9 @@
     autonomous_felling_cells_ceiling: 8192,
     autonomous_drain_ceiling: 131072,
     autonomous_pool_caps: (8192, 49152, 163840, 8192),
-    // Settled natural-mineral debris re-baking into World terrain (ADR-914).
+    // Settled natural-mineral debris re-baking into World terrain (ADR-914, ADR-918).
     rebake_resting_threshold: 16384,
+    rebake_batch_hysteresis: 2048,
     rebake_cells_per_tick: 2048,
     rebake_materials: [1, 6, 7, 8, 10, 12],
     // Untouched chunks the tick's edit drain changes, built ahead in

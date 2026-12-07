@@ -14,9 +14,9 @@ pub(super) const PACKED_SLOT_MASK: u32 = 0x03ff_ffff;
 const FLAG_ALIVE: u8 = 1 << 0;
 const FLAG_PUBLISHED: u8 = 1 << 1;
 const FLAG_VERIFIED: u8 = 1 << 2;
-const FLAG_IN_SUSPECT: u8 = 1 << 3;
 const FLAG_PARKABLE: u8 = 1 << 4;
 const FLAG_HAS_SHAPE: u8 = 1 << 5;
+const MAX_SUSPECT_BUCKETS: u32 = 512;
 
 #[inline]
 pub(super) fn pack_parkable_slot(f: &Fragment, slot: u32) -> u32 {
@@ -115,6 +115,7 @@ pub(super) struct SettledEntry {
     pub position: V3,
     pub id: u64,
     pub gen: u64,
+    pub suspect_gen: u64,
     pub reach: Fx,
     pub pile_key: Option<RestingPile>,
     pub c0: [i32; 3],
@@ -124,6 +125,164 @@ pub(super) struct SettledEntry {
     pub shape_idx: u32,
     pub material: Mat,
     pub flags: u8,
+}
+
+/// Period-bucketed `(slot, gen)` suspect index supporting arbitrary `rest_check_ticks`
+/// (`0, 1, 2, 3, 7, 8, 16, 127, 128, u32::MAX`), including `u64` wraparound (`id + tick >= 2^64`)
+/// and zero-allocation flat fallback when `period > MAX_SUSPECT_BUCKETS`.
+#[derive(Default)]
+pub(super) struct SuspectBuckets {
+    /// `0` means unbucketed (`overflow` holds all entries); `1..=MAX_SUSPECT_BUCKETS` means bucketed by `id % period`.
+    bucket_period: u32,
+    buckets: Vec<Vec<(u32, u64)>>,
+    overflow: Vec<(u32, u64)>,
+    total_pushed: usize,
+}
+
+impl SuspectBuckets {
+    pub(super) fn clear(&mut self) {
+        for b in &mut self.buckets {
+            b.clear();
+        }
+        self.overflow.clear();
+        self.total_pushed = 0;
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, slot: u32, gen: u64, id: u64) {
+        let p = self.bucket_period;
+        if p > 0 {
+            let b = if p.is_power_of_two() {
+                (id & u64::from(p - 1)) as usize
+            } else {
+                (id % u64::from(p)) as usize
+            };
+            self.buckets[b].push((slot, gen));
+        } else {
+            self.overflow.push((slot, gen));
+        }
+        self.total_pushed += 1;
+    }
+
+    fn rebuild_current(&mut self, entries: &mut [SettledEntry]) {
+        self.clear();
+        let target = self.bucket_period;
+        if target > 0 && self.buckets.len() < target as usize {
+            self.buckets.resize_with(target as usize, Vec::new);
+        }
+        for (slot, e) in entries.iter_mut().enumerate() {
+            if e.is_alive() && !e.is_verified() {
+                e.suspect_gen = e.gen;
+                self.push(slot as u32, e.gen, e.id);
+            } else {
+                e.suspect_gen = 0;
+            }
+        }
+    }
+
+    pub(super) fn maybe_compact(&mut self, entries: &mut [SettledEntry]) {
+        let cap = entries.len().saturating_mul(2).saturating_add(1024);
+        if self.total_pushed > cap {
+            self.rebuild_current(entries);
+        }
+    }
+
+    fn ensure_period(&mut self, period: u32, entries: &mut [SettledEntry]) {
+        let target = if period <= MAX_SUSPECT_BUCKETS {
+            period
+        } else {
+            0
+        };
+        if self.bucket_period == target {
+            // Even when `target == 0` at initial startup, keep flat `overflow` until `target > 0`.
+            self.maybe_compact(entries);
+            return;
+        }
+        self.bucket_period = target;
+        self.rebuild_current(entries);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn collect_due(
+        &mut self,
+        period: u32,
+        tick: u64,
+        t: &Blast,
+        damage_waiting: bool,
+        can_wake_parked: bool,
+        parked_end: usize,
+        fragments: &[Fragment],
+        entries: &mut [SettledEntry],
+        candidates: &mut Vec<u32>,
+    ) -> usize {
+        self.ensure_period(period, entries);
+        let mut due_count = 0usize;
+        let total_pushed = &mut self.total_pushed;
+        let mut scan_vec = |vec: &mut Vec<(u32, u64)>| {
+            let before = vec.len();
+            let mut write = 0usize;
+            for read in 0..before {
+                let (slot, saved_gen) = vec[read];
+                let e = &mut entries[slot as usize];
+                if !e.is_alive() || e.gen != saved_gen {
+                    continue;
+                }
+                if e.is_verified() {
+                    e.suspect_gen = 0;
+                    continue;
+                }
+                vec[write] = (slot, saved_gen);
+                write += 1;
+                if support_due(e.id, tick, t, damage_waiting) {
+                    let idx = e.frag_idx as usize;
+                    let parked_asleep =
+                        !can_wake_parked && idx < parked_end && fragments[idx].parkable();
+                    if !parked_asleep {
+                        due_count += 1;
+                        candidates.push(e.frag_idx);
+                    }
+                }
+            }
+            vec.truncate(write);
+            *total_pushed = total_pushed.saturating_sub(before - write);
+        };
+
+        if self.bucket_period == 0 {
+            scan_vec(&mut self.overflow);
+            return due_count;
+        }
+
+        let p64 = u64::from(self.bucket_period);
+        let tr = if p64.is_power_of_two() {
+            tick & (p64 - 1)
+        } else {
+            tick % p64
+        };
+        let mut sel = [0usize; 4];
+        let mut sel_len = 0usize;
+        let mut add_bucket = |b: u64| {
+            let bi = b as usize;
+            if !sel[..sel_len].contains(&bi) {
+                sel[sel_len] = bi;
+                sel_len += 1;
+            }
+        };
+        add_bucket((p64 - tr) % p64);
+        if damage_waiting && tick > 0 && p64 > 1 {
+            add_bucket((p64 + 1 - tr) % p64);
+        }
+        if tick > 0 && !p64.is_power_of_two() {
+            let r64 = ((u64::MAX % p64) + 1) % p64;
+            add_bucket((r64 + p64 - tr) % p64);
+            if damage_waiting && p64 > 1 {
+                add_bucket((r64 + 1 + p64 - tr) % p64);
+            }
+        }
+        for &bi in &sel[..sel_len] {
+            scan_vec(&mut self.buckets[bi]);
+        }
+        due_count
+    }
 }
 
 impl SettledEntry {
@@ -449,7 +608,7 @@ pub(crate) struct SettledIndexState {
     free_u32_vecs: Vec<Vec<u32>>,
     free_col_vecs: Vec<Vec<ColEntry>>,
     pub(super) max_piece_reach: Fx,
-    pub(super) suspect: Vec<u32>,
+    pub(super) suspect: SuspectBuckets,
     pub(super) frag_meta: Vec<FragSyncMeta>,
     small_snapshots: Vec<SmallPoolSnapshot>,
     pub(super) frag_parkable_packed: Vec<u32>,
@@ -655,9 +814,9 @@ impl SettledIndexState {
             let e = &mut self.entries[slot];
             if e.is_alive() {
                 e.flags &= !FLAG_VERIFIED;
-                if e.flags & FLAG_IN_SUSPECT == 0 {
-                    e.flags |= FLAG_IN_SUSPECT;
-                    self.suspect.push(slot as u32);
+                if e.suspect_gen != e.gen {
+                    e.suspect_gen = e.gen;
+                    self.suspect.push(slot as u32, e.gen, e.id);
                 }
             }
         }
@@ -691,9 +850,9 @@ impl SettledIndexState {
             let e = &mut entries[slot as usize];
             if e.is_alive() && (0..3).all(|a| lo[a] <= e.hi[a] && e.lo[a] <= hi[a]) {
                 e.flags &= !FLAG_VERIFIED;
-                if e.flags & FLAG_IN_SUSPECT == 0 {
-                    e.flags |= FLAG_IN_SUSPECT;
-                    suspect.push(slot);
+                if e.suspect_gen != e.gen {
+                    e.suspect_gen = e.gen;
+                    suspect.push(slot, e.gen, e.id);
                 }
             }
         });
@@ -762,13 +921,13 @@ impl SettledIndexState {
                 for_each_slot_in_box(xz_tiles, col_spans, *oob_cols, c0, c1, |slot| {
                     let entry = &mut entries[slot as usize];
                     if entry.is_alive()
-                        && (entry.flags & FLAG_VERIFIED != 0 || entry.flags & FLAG_IN_SUSPECT == 0)
+                        && (entry.flags & FLAG_VERIFIED != 0 || entry.suspect_gen != entry.gen)
                         && (0..3).all(|a| lo[a] <= entry.hi[a] && entry.lo[a] <= hi[a])
                     {
                         entry.flags &= !FLAG_VERIFIED;
-                        if entry.flags & FLAG_IN_SUSPECT == 0 {
-                            entry.flags |= FLAG_IN_SUSPECT;
-                            suspect.push(slot);
+                        if entry.suspect_gen != entry.gen {
+                            entry.suspect_gen = entry.gen;
+                            suspect.push(slot, entry.gen, entry.id);
                         }
                     }
                 });
@@ -968,7 +1127,7 @@ impl SettledIndexState {
 
     #[inline]
     fn alloc_gen(&mut self) -> u64 {
-        self.next_entry_gen += 1;
+        self.next_entry_gen = self.next_entry_gen.wrapping_add(1).max(1);
         self.next_entry_gen
     }
 
@@ -1073,7 +1232,7 @@ impl SettledIndexState {
         } else {
             u32::MAX
         };
-        let mut flags = FLAG_ALIVE | FLAG_IN_SUSPECT;
+        let mut flags = FLAG_ALIVE;
         if publish_now {
             flags |= FLAG_PUBLISHED;
         }
@@ -1090,6 +1249,7 @@ impl SettledIndexState {
             position: f.position,
             id: f.id,
             gen,
+            suspect_gen: gen,
             reach,
             pile_key,
             c0,
@@ -1108,7 +1268,7 @@ impl SettledIndexState {
             self.entries.push(entry);
             s
         };
-        self.suspect.push(slot);
+        self.suspect.push(slot, gen, f.id);
         self.push_slot_event(slot);
         self.unclamped_slots.push(slot);
         if publish_now {
@@ -1134,6 +1294,7 @@ impl SettledIndexState {
         self.free_shape(shape_idx);
         self.entries[slot as usize].flags = 0;
         self.entries[slot as usize].gen = 0;
+        self.entries[slot as usize].suspect_gen = 0;
         self.entries[slot as usize].pile_key = None;
         self.free_entries.push(slot);
         self.push_slot_event(slot);
@@ -1194,10 +1355,8 @@ impl SettledIndexState {
             if f.chunk.is_none() && f.shape != 0 {
                 e.flags |= FLAG_HAS_SHAPE;
             }
-            if e.flags & FLAG_IN_SUSPECT == 0 {
-                e.flags |= FLAG_IN_SUSPECT;
-                self.suspect.push(slot);
-            }
+            e.suspect_gen = gen;
+            self.suspect.push(slot, gen, f.id);
         }
         self.push_slot_event(slot);
         self.unclamped_slots.push(slot);
@@ -2276,6 +2435,8 @@ impl SettledIndexState {
         t: &Blast,
         damage_waiting: bool,
         can_wake_resting: bool,
+        can_wake_parked: bool,
+        parked_end: usize,
         task: &(impl Fn(usize, &'static str) + Sync),
     ) -> (Vec<u32>, usize) {
         // 1. Compute `carried` mask for `hulls`, and dirty both previous and current
@@ -2397,28 +2558,24 @@ impl SettledIndexState {
         let _cand_task =
             PhysicsTask::new(task, "physics_candidates_begin", "physics_candidates_end");
         if !can_wake_resting {
+            self.suspect.maybe_compact(&mut self.entries);
             let len = self.active_flying.len();
             return (self.active_flying.clone(), len);
         }
 
         let mut candidates = self.active_flying.clone();
-        let mut due_suspect_count = 0usize;
-        let mut write = 0usize;
-        for read in 0..self.suspect.len() {
-            let slot = self.suspect[read];
-            let e = &mut self.entries[slot as usize];
-            if !e.is_alive() || e.is_verified() {
-                e.flags &= !FLAG_IN_SUSPECT;
-                continue;
-            }
-            self.suspect[write] = slot;
-            write += 1;
-            if support_due(e.id, tick, t, damage_waiting) {
-                due_suspect_count += 1;
-                candidates.push(e.frag_idx);
-            }
-        }
-        self.suspect.truncate(write);
+        let period = t.rest_check_ticks.max(1);
+        let due_suspect_count = self.suspect.collect_due(
+            period,
+            tick,
+            t,
+            damage_waiting,
+            can_wake_parked,
+            parked_end,
+            fragments,
+            &mut self.entries,
+            &mut candidates,
+        );
 
         if t.push_pct > 0 && !self.col_spans.is_empty() {
             let Self {
@@ -2437,7 +2594,12 @@ impl SettledIndexState {
                 for_each_slot_in_box(xz_tiles, col_spans, *oob_cols, c0, c1, |slot| {
                     let e = &entries[slot as usize];
                     if e.is_published() && (0..3).all(|a| lo[a] <= e.hi[a] && e.lo[a] <= hi[a]) {
-                        candidates.push(e.frag_idx);
+                        let idx = e.frag_idx as usize;
+                        let parked_asleep =
+                            !can_wake_parked && idx < parked_end && fragments[idx].parkable();
+                        if !parked_asleep {
+                            candidates.push(e.frag_idx);
+                        }
                     }
                 });
             }

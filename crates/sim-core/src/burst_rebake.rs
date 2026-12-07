@@ -26,20 +26,25 @@ impl Bursts {
         e: &mut Economy,
         blast_tuning: &Blast,
         resting_threshold: usize,
+        batch_hysteresis: usize,
         cell_budget: usize,
         allowed_materials: &[u16],
         reclaim_busy: &BTreeSet<u64>,
-        tick: u32,
         blocked: impl Fn([u32; 3]) -> bool,
     ) -> Vec<([u32; 3], u16)> {
+        if self.fragments.is_empty() {
+            self.rebake_cursor_id = None;
+            return Vec::new();
+        }
+        let min_parked = resting_threshold.saturating_add(batch_hysteresis.max(1));
         if cell_budget == 0
             || allowed_materials.is_empty()
-            || self.fragments.len() <= resting_threshold
+            || self.fragments.len() < min_parked
         {
             return Vec::new();
         }
         let pools = self.fragment_pools(blast_tuning);
-        if pools.parked <= resting_threshold {
+        if pools.parked < min_parked {
             return Vec::new();
         }
         let max_pieces = pools.parked - resting_threshold;
@@ -77,7 +82,24 @@ impl Bursts {
         }
         let n = self.fragments.len();
         let inspect_cap = cell_budget.saturating_mul(8).max(512).min(n);
-        let start = ((u64::from(tick).wrapping_mul(257)) % (n as u64)) as usize;
+        let unsorted_order: Option<Vec<usize>> =
+            if !self.fragments.windows(2).all(|w| w[0].id < w[1].id) {
+                let mut order: Vec<usize> = (0..n).collect();
+                order.sort_by_key(|&idx| (self.fragments[idx].id, idx));
+                Some(order)
+            } else {
+                None
+            };
+        let start = match (&unsorted_order, self.rebake_cursor_id) {
+            (_, None) => 0,
+            (Some(order), Some(cursor)) => {
+                order.partition_point(|&idx| self.fragments[idx].id <= cursor) % n
+            }
+            (None, Some(cursor)) => {
+                self.fragments.partition_point(|f| f.id <= cursor) % n
+            }
+        };
+        let mut next_cursor: Option<u64> = None;
         let mut staged_targets: BTreeSet<[u32; 3]> = BTreeSet::new();
         let mut selected: Vec<RebakeCandidate> = Vec::new();
         let mut staged_ground_total = 0u64;
@@ -88,8 +110,10 @@ impl Bursts {
             if used_cells >= cell_budget || selected.len() >= max_pieces {
                 break;
             }
-            let frag_idx = (start + step) % n;
+            let pos = (start + step) % n;
+            let frag_idx = unsorted_order.as_ref().map_or(pos, |order| order[pos]);
             let f = &self.fragments[frag_idx];
+            next_cursor = Some(f.id);
             if !f.resting
                 || f.velocity != V3::ZERO
                 || f.paint.is_some()
@@ -218,6 +242,11 @@ impl Bursts {
         }
 
         if selected.is_empty() {
+            self.rebake_cursor_id = if self.fragments.is_empty() {
+                None
+            } else {
+                next_cursor.or(self.rebake_cursor_id)
+            };
             return Vec::new();
         }
 
@@ -279,6 +308,11 @@ impl Bursts {
         if !taken.is_empty() {
             self.retire_reclaimed(e, &taken);
         }
+        self.rebake_cursor_id = if self.fragments.is_empty() {
+            None
+        } else {
+            next_cursor.or(self.rebake_cursor_id)
+        };
         let _ = VecDeque::<u8>::new;
         edits
     }
@@ -362,10 +396,10 @@ mod tests {
                 &mut e,
                 &t,
                 0,
+                0,
                 16,
                 &[1, 6, 7, 8, 10, 12],
                 &BTreeSet::new(),
-                cycle as u32,
                 |_| false,
             );
             assert_eq!(edits, vec![(cell, 1)]);
@@ -448,10 +482,10 @@ mod tests {
             &mut e,
             &t,
             0,
+            0,
             64,
             &[1, 6, 7, 8, 10, 12],
             &busy,
-            0,
             |_| false,
         );
         assert!(edits.is_empty());
@@ -541,10 +575,10 @@ mod tests {
             &mut e,
             &t,
             0,
+            0,
             64,
             &[1, 6, 7, 8, 10, 12],
             &BTreeSet::new(),
-            0,
             |_| false,
         );
         assert!(
