@@ -2438,6 +2438,18 @@ fn unseen_case_name(arena: &str, side: &str) -> String {
     }
 }
 
+fn unseen_pair_caption(generation: &Generation, complete: usize) -> String {
+    // Older PPO journals put the number of fights in generation.expected.
+    let expected = generation.planned_matches
+        .filter(|&fights| fights > 0 && fights % 2 == 0)
+        .map_or(generation.expected, |fights| fights / 2);
+    if expected > 0 && expected >= complete {
+        format!("Одинаковые условия · {complete} из {expected} пар")
+    } else {
+        format!("Проверено пар · {complete}")
+    }
+}
+
 fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
     let Some(generation) = t.selected.generations.get(&("seeded_verify".into(), 0)) else {
         let status = if t.selected.status.is_none() {
@@ -2466,7 +2478,7 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
             }
         }
     }
-    heading(p, t, format!("Одинаковые условия · {complete} из {} пар", generation.expected));
+    heading(p, t, unseen_pair_caption(generation, complete));
     let description = if contact {
         "Две записи одного боя сразу после решения. Соперник и момент сравнения совпадают."
     } else {
@@ -4044,7 +4056,7 @@ fn plot_target(p: &mut ChildSpawnerCommands, plot: Plot) {
 
 #[cfg(test)]
 mod tests {
-    use super::{unseen_case_name, unseen_pairs, Plot, PlotTarget, Run};
+    use super::{unseen_case_name, unseen_pair_caption, unseen_pairs, Plot, PlotTarget, Run};
 
     #[test]
     fn unseen_comparison_pairs_the_selected_reference_and_same_side() {
@@ -4065,6 +4077,26 @@ mod tests {
         assert_eq!(stock[&("a", "Allied")].results[0].unwrap().outcome, -1);
         assert_ne!(unseen_case_name("generated_tanks10_73161_00", "Allied"),
                    unseen_case_name("generated_tanks10_73161_01", "Allied"));
+    }
+
+    #[test]
+    fn unseen_comparison_counts_pairs_when_a_legacy_ppo_plan_counts_fights() {
+        let mut run = Run::default();
+        for line in [
+            r#"{"type":"generation","stage":"seeded_verify","step":0,"count":96,"objective":"score"}"#,
+            r#"{"type":"match_plan","stage":"seeded_verify","step":0,"count":96}"#,
+        ] {
+            run.add(serde_json::from_str(line).unwrap());
+        }
+        let generation = run.generations.get_mut(&("seeded_verify".into(), 0)).unwrap();
+        assert_eq!(unseen_pair_caption(generation, 1), "Одинаковые условия · 1 из 48 пар");
+        assert_eq!(unseen_pair_caption(generation, 48), "Одинаковые условия · 48 из 48 пар");
+        generation.expected = 48;
+        assert_eq!(unseen_pair_caption(generation, 48), "Одинаковые условия · 48 из 48 пар");
+        generation.planned_matches = None;
+        assert_eq!(unseen_pair_caption(generation, 48), "Одинаковые условия · 48 из 48 пар");
+        generation.expected = 0;
+        assert_eq!(unseen_pair_caption(generation, 48), "Проверено пар · 48");
     }
 
     #[test]

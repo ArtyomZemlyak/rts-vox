@@ -299,7 +299,7 @@ def verify(executor, envs, policy, cases, directory):
               for case, side, candidate in product(cases, SIDES, ("rules", "candidate"))]
     lab.stage(VERIFY, "Обычные правила и обученная политика на одних новых аренах",
               len(trials), directory=directory, preview="reports")
-    lab.emit("generation", stage=VERIFY, step=0, count=len(trials), objective="score", directory=directory)
+    lab.emit("generation", stage=VERIFY, step=0, count=len(trials) // 2, objective="score", directory=directory)
     lab.emit("match_plan", stage=VERIFY, step=0, count=len(trials), directory=directory)
     rows = []
     for cohort in chunks(trials, len(envs)):
