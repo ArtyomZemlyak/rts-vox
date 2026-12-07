@@ -52,7 +52,7 @@ def run_arena(args, directory, arena, ordinal, pack, weights):
     label = f"{ARENA_TITLES[family]} · {DEPLOYMENTS[deployment]} · {SIDES[args.side]}"
     command = [args.worker, "--probe-adaptive-contact", pack, table, str(seed), "1", deployment,
                "--family", family, "--mixed-armies", "--after-first-shot", "--expanded-menu",
-               "--forecast-ticks=160", "--forecast-limit=2", f"--forecast-learned-gain={weights}",
+               f"--forecast-ticks={args.forecast_ticks}", "--forecast-limit=2", f"--forecast-learned-gain={weights}",
                f"--forecast-watch={tape}", f"--forecast-watch-side={args.side}", "--forecast-stats"]
     last = None
     sealed = None
@@ -135,10 +135,12 @@ def run(args):
                         seed=int(args.arena[0][0]), threads=1, python=platform.python_version(),
                         started_at=datetime.now(timezone.utc).isoformat(),
                         worker_sha256=sha256(args.worker), base_sha256=sha256(pack),
-                        parameters=dict(algorithm="learned-contact-forecast", forecast_sha256=sha256(weights)))
+                        parameters=dict(algorithm="learned-contact-forecast", forecast_ticks=args.forecast_ticks,
+                                        forecast_sha256=sha256(weights)))
         (directory / "run.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         count = len(args.arena) * len(SIDES)
-        lab.stage(STAGE, "Проверка приказов модели на новых аренах", count * 2, directory=directory, preview="live")
+        lab.stage(STAGE, f"Проверка приказов модели · прогноз {args.forecast_ticks} тиков",
+                  count * 2, directory=directory, preview="live")
         lab.emit("generation", stage=STAGE, step=0, count=count, directory=directory, objective="score")
         lab.emit("match_plan", stage=STAGE, step=0, count=count * 2, directory=directory)
         results = []
@@ -167,6 +169,7 @@ def main():
     parser.add_argument("--worker", type=Path, required=True)
     parser.add_argument("--pack", type=Path, required=True)
     parser.add_argument("--weights", type=Path, required=True)
+    parser.add_argument("--forecast-ticks", type=int, choices=(160, 240, 320), default=160)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--arena", nargs=3, metavar=("SEED", "FAMILY", "START"), required=True, action="append")
     parser.add_argument("--side", choices=SIDES, default="Allied")
