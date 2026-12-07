@@ -138,13 +138,17 @@ impl Contact<'_> {
 }
 
 pub(super) fn context(world: &BlastRange, state: &RecordedDecision) -> ByAction {
+    for_plans(world, state, state.contact_options())
+}
+
+pub(super) fn for_plans(world: &BlastRange, state: &RecordedDecision, plans: Vec<Plan>) -> ByAction {
     let observation = world.enemy_ai_observation().expect("context observation");
     let (own, opponents) = observation.units.iter().filter(|unit| unit.alive && unit.armed)
         .partition(|unit| unit.allied == state.allied);
     let contact = Contact { world, units: &observation.units, own, opponents,
                             interval: world.enemy_ai_tuning().decision_ticks };
     let context = contact.state();
-    state.contact_options().into_iter().map(|plan| {
+    plans.into_iter().map(|plan| {
         let (target, route) = state.options(plan);
         let aim = target.map_or([0; 7], |target| contact.target(target));
         let movement = route.map_or([0; 8], |route| contact.route(route));

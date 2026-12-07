@@ -78,11 +78,12 @@ enum DecisionMode {
     Contact,
     ExpandedContact,
     PairedMoveLabels,
+    TargetMoveLabels(usize),
 }
 
 impl DecisionMode {
     fn expanded(self) -> bool {
-        matches!(self, Self::ExpandedContact | Self::PairedMoveLabels)
+        matches!(self, Self::ExpandedContact | Self::PairedMoveLabels | Self::TargetMoveLabels(_))
     }
 }
 
@@ -413,6 +414,26 @@ impl RecordedDecision {
             }).map(|&target| Plan::Together(target, route))
         });
         choices.extend(expanded_pair);
+        choices
+    }
+
+    fn label_options(&self, mode: DecisionMode) -> Vec<Plan> {
+        let mut choices = self.contact_options();
+        let DecisionMode::TargetMoveLabels(extra) = mode else { return choices; };
+        let targets: BTreeSet<_> = choices.iter().filter_map(|&plan| match plan {
+            Plan::Retarget(index) => Some(index),
+            _ => None,
+        }).collect();
+        let routes: BTreeSet<_> = choices.iter().filter_map(|&plan| match plan {
+            Plan::Move(index) => Some(index),
+            _ => None,
+        }).collect();
+        let additions: Vec<_> = self.pairs().into_iter()
+            .filter(|(target, route)| targets.contains(target) && routes.contains(route))
+            .map(|(target, route)| Plan::Together(target, route))
+            .filter(|plan| !choices.contains(plan))
+            .take(extra).collect();
+        choices.extend(additions);
         choices
     }
 
@@ -1104,7 +1125,7 @@ fn contact_trials(
     };
     let tick = recorded.as_ref().map_or(-1, |state| i64::from(state.frame.tick()));
     let contexts = recorded.as_ref().filter(|_| include_context)
-        .map_or_else(BTreeMap::new, |state| context::context(&original, state));
+        .map_or_else(BTreeMap::new, |state| context::for_plans(&original, state, state.label_options(mode)));
     let inputs = |key| contexts.get(&key).unwrap_or(&[0; context::COUNT]);
     let standard_keys: BTreeSet<_> = recorded.as_ref().filter(|_| mode.expanded())
         .into_iter().flat_map(|state| state.standard_contact_options().into_iter().map(contact_key)).collect();
@@ -1222,7 +1243,7 @@ fn contact_trials(
     }
     if let Some((dir, &key)) = replay_dir.zip(label_orders.and_then(|orders| orders.first())) {
         let state = recorded.as_ref().expect("observed first-shot replay decision");
-        let plan = state.contact_options().into_iter().find(|&plan| contact_key(plan) == key)
+        let plan = state.label_options(mode).into_iter().find(|&plan| contact_key(plan) == key)
             .expect("contact replay action available at the observed decision");
         let branch = apply_contact_plan(origin(), state, plan).expect("accept contact replay action");
         // Both tapes start after the same tactical tick. Only the branch applies the replacement.
@@ -1251,7 +1272,7 @@ fn contact_trials(
         }
         let requested = |plan| label_orders.is_none_or(|orders| orders.contains(&contact_key(plan)));
         let mut accepted_moves = Vec::new();
-        for plan in state.contact_options() {
+        for plan in state.label_options(mode) {
             let pair_parent = match plan {
                 Plan::Move(id) => label_orders.is_some_and(|orders| orders.iter()
                     .any(|&[kind, first, second]| kind == 4 && (first == id || second == id))),
@@ -1342,7 +1363,14 @@ pub(super) fn probe_adaptive(args: &[String]) {
         assert!(slate_repairs.insert(index, weights).is_none(), "duplicate slate repair policy");
     }
     let pair_specs: Vec<_> = flags.clone().filter_map(|arg| arg.strip_prefix("--forecast-paired-slot=")).collect();
-    let mode = if flags.clone().any(|arg| arg == "--label-paired-moves") {
+    let target_move_limit = flags.clone().find_map(|arg| arg.strip_prefix("--label-target-move-pairs="))
+        .map(|value| value.parse::<usize>().ok().filter(|&count| count > 0)
+            .expect("positive number of extra target and move orders"));
+    let paired_move_labels = flags.clone().any(|arg| arg == "--label-paired-moves");
+    assert!(!(paired_move_labels && target_move_limit.is_some()), "select one expanded labelling mode");
+    let mode = if let Some(extra) = target_move_limit {
+        DecisionMode::TargetMoveLabels(extra)
+    } else if paired_move_labels {
         DecisionMode::PairedMoveLabels
     } else if fixed_swap || slate_prior.is_some() || !pair_specs.is_empty()
         || flags.clone().any(|arg| arg == "--expanded-menu") {
@@ -1441,9 +1469,10 @@ pub(super) fn probe_adaptive(args: &[String]) {
     }).collect();
     let batch_slots = forecast_batch.then_some(pair_slots.as_slice());
     let pair_slot = if forecast_batch { None } else { pair_slots.first().copied().flatten() };
-    assert!(mode != DecisionMode::PairedMoveLabels || (policies.is_empty() && late_weights.is_none() && forecast_ticks.is_none()),
-            "paired moves are available for unweighted labels only");
-    assert!(label_orders.is_none() || (mode == DecisionMode::PairedMoveLabels && followup_delay.is_none())
+    let expanded_labels = matches!(mode, DecisionMode::PairedMoveLabels | DecisionMode::TargetMoveLabels(_));
+    assert!(!expanded_labels || (policies.is_empty() && late_weights.is_none() && forecast_ticks.is_none()),
+            "extra paired orders are available for unweighted labels only");
+    assert!(label_orders.is_none() || (expanded_labels && followup_delay.is_none())
             || followup_first.is_some() || replay_dir.is_some(),
             "selected contact labels need paired-move labels, recorded first orders or a contact replay");
     let include_context = fixed_swap || slate_prior.is_some() || late_weights.is_some()
@@ -1547,7 +1576,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(!forecast_stats || forecast.is_some(), "forecast statistics need --forecast-ticks");
     assert!(forecast.is_none() || (preview_ticks.is_none() && checkpoints.is_empty()),
             "choose either a forecast policy or an unweighted preview table");
-    assert!(!pair_geometry_only || (mode != DecisionMode::PairedMoveLabels && forecast.is_none()
+    assert!(!pair_geometry_only || (!expanded_labels && forecast.is_none()
         && policies.is_empty() && late_weights.is_none() && preview_ticks.is_none() && checkpoints.is_empty()),
         "pair geometry exports the observation without forecast or outcome labels");
     for weights in &policies {
@@ -1595,6 +1624,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-slate-fill-pair=")
             && !arg.starts_with("--forecast-slate-repair=")
             && !arg.starts_with("--label-contact-orders=")
+            && !arg.starts_with("--label-target-move-pairs=")
             && !arg.starts_with("--followup-after-order=")
             && !arg.starts_with("--followup-first-orders=")
             && !arg.starts_with("--followup-replay-dir=")
@@ -1861,6 +1891,21 @@ mod tests {
         let mut weights = [0; FEATURE_COUNT];
         weights[FEATURE_COUNT - 3] = 2000;
         for allied in [true, false] {
+            let origin = || restore_match(&arena, Arc::clone(&model), Arc::clone(&rules), allied);
+            let state = RecordedDecision::record(origin(), &model, 0, 80, allied,
+                                                 DecisionMode::TargetMoveLabels(1)).0.unwrap();
+            let old = state.contact_options();
+            let expanded = state.label_options(DecisionMode::TargetMoveLabels(1));
+            assert!(expanded.starts_with(&old));
+            assert_eq!(expanded.len(), old.len() + 1);
+            let &Plan::Together(target, route) = expanded.last().unwrap() else { panic!("extra joint order"); };
+            assert!(old.contains(&Plan::Retarget(target)) && old.contains(&Plan::Move(route)));
+            assert_ne!(state.targets[target].action.actor, state.moves[route].actor);
+            let applied = apply_contact_plan(origin(), &state, Plan::Together(target, route)).unwrap();
+            assert!(state.targets[target].action.accepted(&applied));
+            assert!(Replacement::from(&state.moves[route]).accepted(&applied));
+            let inputs = context::for_plans(&origin(), &state, expanded);
+            assert!(inputs.contains_key(&[2, target, route]));
             let (_, selected) =
                 benchmark_match(&arena, &model, &rules, &weights, &[0], allied, false);
             assert!(matches!(selected, Some((0, Plan::Together(..)))));
