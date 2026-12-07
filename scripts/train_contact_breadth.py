@@ -131,7 +131,8 @@ def collect(args, directory, pack, gain, weights, split, seeds):
                     case = matched[role]
                     lab.emit("match", directory=directory, stage=stage, step=0, id=name, arena=case["arena"],
                              side=matched["side"], opponent="Rules", split="HOLDOUT_UNSEEN",
-                             outcome=case["outcome"], score=case["score"])
+                             outcome=case["outcome"], score=case["score"],
+                             forecast=dict(ticks=case["ticks"], branches=case["branches"]))
             model = summarize(records, "model")
             base = summarize(records, "two")
             lab.metrics(stage, len(records), directory=directory, baseline=base["point_rate"],

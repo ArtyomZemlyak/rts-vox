@@ -203,6 +203,7 @@ pub(super) struct BattleSample {
     pub reinforcement: bool,
     pub walking_goal: Option<[i32; 2]>,
     pub candidate_side: Option<usize>,
+    pub forecast_mode: Option<&'static str>,
     pub rules_control: bool,
     pub probe: Option<TacticProbe>,
     opening_choice: Option<data::OpeningChoice>,
@@ -738,6 +739,11 @@ impl Training {
             manifest.parameters.algorithm.as_deref() == Some("supervised-contact-gain"))
     }
 
+    fn forecast_breadth_training(&self) -> bool {
+        self.manifest_for(&self.selected).is_some_and(|manifest|
+            manifest.parameters.algorithm.as_deref() == Some("learned-contact-breadth"))
+    }
+
     fn active_contact_check(&self) -> bool {
         self.contact_check()
             && self.selected.status.is_none()
@@ -824,6 +830,15 @@ impl Training {
         let score = metadata.filter(|m| m.split.as_deref() != Some("MOBILITY_CHECK")).and_then(|m| m.score);
         let walking_attempt = matches!(kind, "walking-attempt" | "walking-check");
         let opening_check = artifact.2 == "seeded_verify" && self.unseen_reference().0 == "rules";
+        let forecast_metadata = metadata.filter(|_| artifact.2 == "seeded_verify" && self.forecast_breadth_training());
+        let forecast_mode = forecast_metadata.and_then(|m| {
+            let role = m.candidate.as_deref()?;
+            view::FORECAST_MODES.iter().find_map(|&(id, name)| (id == role).then_some(name))
+        });
+        let label = forecast_metadata.and_then(|m| {
+            let arena = view::unseen_case_name(m.arena.as_deref()?, m.side.as_deref()?);
+            Some(format!("{arena} · {}", forecast_mode?))
+        });
         let probe = self.probe_metadata(index).and_then(|metadata| Some(TacticProbe {
             arena: metadata.arena.clone()?,
             side: battle_side(metadata.side.as_deref()?)?,
@@ -841,13 +856,14 @@ impl Training {
             reinforcement: opening_check || (artifact.2 == "seeded_verify" && self.contact_check()) || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             walking_goal: metadata.and_then(|m| m.walking_goal),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
+            forecast_mode,
             rules_control: (opening_check || probe.is_some())
                 && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
             probe,
             opening_choice: metadata.and_then(|m| m.opening_choice.clone()),
             tactical_decisions: metadata.and_then(|m| m.tactical_decisions.clone()).unwrap_or_default(),
             tactic_titles: self.selected.manifest.as_ref().map(|m| m.parameters.tactics.clone()).unwrap_or_default(),
-            label: view::attempt_label(&artifact.1, score, walking_attempt),
+            label: view::attempt_label(label.as_deref().unwrap_or(&artifact.1), score, walking_attempt),
             context: view::attempt_context(&artifact.2, artifact.3,
                 metadata.and_then(|m| m.split.as_deref()), score, walking_attempt,
                 metadata.and_then(|m| m.variant)),
@@ -874,6 +890,7 @@ impl Training {
                 let (side, _) = progress.label.split_once(" · ")?;
                 battle_side(side)
             }),
+            forecast_mode: None,
             rules_control: false,
             probe: None,
             opening_choice: progress.opening_choice.clone(),
@@ -944,6 +961,7 @@ impl Training {
             reinforcement: false,
             walking_goal: None,
             candidate_side: artifact.side.as_deref().and_then(battle_side),
+            forecast_mode: None,
             rules_control: artifact.comparison.as_ref().is_some_and(|pair| pair.role == campaign::ReplayRole::Rules),
             probe: None,
             opening_choice: None,
@@ -5845,6 +5863,7 @@ mod tests {
             reinforcement: false,
             walking_goal: None,
             candidate_side: None,
+            forecast_mode: None,
             rules_control: false,
             probe: None,
             opening_choice: None,
@@ -6786,6 +6805,7 @@ mod tests {
                     reinforcement: false,
                     walking_goal: None,
                     candidate_side: None,
+                    forecast_mode: None,
                     rules_control: false,
                     probe: None,
                     opening_choice: None,

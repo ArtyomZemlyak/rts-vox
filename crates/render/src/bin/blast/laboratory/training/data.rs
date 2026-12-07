@@ -269,6 +269,8 @@ pub(super) enum Event {
         split: String,
         #[serde(default)]
         details: Option<MatchDetail>,
+        #[serde(default)]
+        forecast: Option<ForecastWork>,
     },
     Evaluation {
         stage: String,
@@ -543,6 +545,13 @@ pub(super) struct Match {
     pub score: f64,
     pub split: String,
     pub details: Option<MatchDetail>,
+    pub forecast: Option<ForecastWork>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+pub(super) struct ForecastWork {
+    pub ticks: u32,
+    pub branches: u8,
 }
 
 #[derive(Deserialize)]
@@ -773,6 +782,7 @@ impl Run {
                 score,
                 split,
                 details,
+                forecast,
             } => {
                 self.generations
                     .entry((stage, step))
@@ -787,6 +797,7 @@ impl Run {
                         score,
                         split,
                         details,
+                        forecast: forecast.filter(|work| work.branches <= 4),
                     });
             }
             Event::Evaluation {

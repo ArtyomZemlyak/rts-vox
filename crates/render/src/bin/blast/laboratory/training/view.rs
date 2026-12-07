@@ -629,7 +629,11 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
         if t.selected.status.as_ref().is_some_and(|(status, _)| status == "complete")
             && matches!(preview, Some(StagePreview::Reports))
         {
-            return "Итоги проверки — в «Метрики → Файлы».".into();
+            return if t.forecast_breadth_training() {
+                "Сравнение прогнозов — в «Метрики → Новые арены»."
+            } else {
+                "Итоги проверки — в «Метрики → Файлы»."
+            }.into();
         }
         if t.battle_samples(false).next().is_some() {
             return match preview {
@@ -653,6 +657,8 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
             "В эфир выходят отдельные попытки поколения.",
         Some(StagePreview::Recordings) => "Готовые попытки появятся в «Записи 3D».",
         Some(StagePreview::Leaders) => "По итогам отбора в «Записи 3D» появятся попытки лидеров.",
+        Some(StagePreview::Reports) if t.forecast_breadth_training() =>
+            "Результаты проверки появляются в «Метрики → Новые арены».",
         Some(StagePreview::Reports) => "Проверка без записи 3D. Итоги появятся в «Файлах».",
         Some(StagePreview::CourseChecks) => "Записи появятся в «Трассах» по мере проверки.",
         Some(StagePreview::FinalCourseChecks) => "Записи появятся в «Трассах» после проверки.",
@@ -2724,26 +2730,34 @@ fn reflection_results(p: &mut ChildSpawnerCommands, t: &Training) {
     }
 }
 
-#[derive(Default)]
-struct UnseenPair<'a> {
-    results: [Option<&'a Match>; 2],
-    counts: [usize; 2],
+struct UnseenResults<'a, const N: usize> {
+    results: [Option<&'a Match>; N],
+    counts: [usize; N],
 }
 
-fn unseen_pairs<'a>(generation: &'a Generation, reference: &str) -> BTreeMap<(&'a str, &'a str), UnseenPair<'a>> {
-    let mut pairs = BTreeMap::<_, UnseenPair<'_>>::new();
+type UnseenCases<'a, const N: usize> = BTreeMap<(&'a str, &'a str), UnseenResults<'a, N>>;
+
+fn unseen_cases<'a, const N: usize>(generation: &'a Generation, roles: [&str; N]) -> UnseenCases<'a, N> {
+    let mut cases = UnseenCases::new();
     for record in generation.matches.iter().filter(|record| record.split == "HOLDOUT_UNSEEN" && record.opponent == "Rules") {
-        let Some(column) = [reference, "candidate"].iter().position(|role| *role == record.id) else { continue };
-        let pair = pairs.entry((record.arena.as_str(), record.side.as_str())).or_default();
-        pair.counts[column] += 1;
-        pair.results[column] = (pair.counts[column] == 1 && record.score.is_finite()
+        let Some(column) = roles.iter().position(|role| *role == record.id) else { continue };
+        let case = cases.entry((record.arena.as_str(), record.side.as_str())).or_insert_with(|| UnseenResults {
+            results: [None; N],
+            counts: [0; N],
+        });
+        case.counts[column] += 1;
+        case.results[column] = (case.counts[column] == 1 && record.score.is_finite()
             && (-1..=1).contains(&record.outcome)
             && !record.details.as_ref().is_some_and(|detail| detail.failed)).then_some(record);
     }
-    pairs
+    cases
 }
 
-fn unseen_case_name(arena: &str, side: &str) -> String {
+fn unseen_pairs<'a>(generation: &'a Generation, reference: &str) -> UnseenCases<'a, 2> {
+    unseen_cases(generation, [reference, "candidate"])
+}
+
+pub(super) fn unseen_case_name(arena: &str, side: &str) -> String {
     let mut parts = arena.rsplitn(3, '_');
     let setup = parts.next().and_then(|part| part.parse::<u16>().ok());
     let seed = parts.next().and_then(|part| part.parse::<u64>().ok());
@@ -2776,6 +2790,10 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
         text(p, t, status, 14., theme::MUTED);
         return;
     };
+    if t.forecast_breadth_training() {
+        unseen_forecasts(p, t, generation);
+        return;
+    }
     let reference = t.unseen_reference();
     let contact = t.contact_check();
     let roles = [reference, ("candidate", if contact { "С заменой приказа" } else { "Обученная модель" })];
@@ -2858,6 +2876,102 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
         });
     }
     paging(p, t, pairs.len(), rows);
+}
+
+pub(super) const FORECAST_MODES: [(&str, &str); 4] = [
+    ("stock", "До двух"),
+    ("wide", "До четырёх"),
+    ("confidence", "По уверенности"),
+    ("candidate", "Модель"),
+];
+
+#[derive(Clone, Copy)]
+struct ForecastTotal {
+    half_points: usize,
+    ticks: Option<u64>,
+}
+
+fn forecast_totals(cases: &UnseenCases<'_, 4>) -> (usize, [ForecastTotal; 4]) {
+    let mut totals = [ForecastTotal { half_points: 0, ticks: Some(0) }; 4];
+    let mut complete = 0;
+    for case in cases.values() {
+        let [Some(a), Some(b), Some(c), Some(d)] = case.results else { continue };
+        complete += 1;
+        for (total, record) in totals.iter_mut().zip([a, b, c, d]) {
+            total.half_points += (record.outcome + 1) as usize;
+            total.ticks = total.ticks.zip(record.forecast)
+                .map(|(ticks, forecast)| ticks + u64::from(forecast.ticks));
+        }
+    }
+    (complete, totals)
+}
+
+fn unseen_forecasts(p: &mut ChildSpawnerCommands, t: &Training, generation: &Generation) {
+    let cases = unseen_cases(generation, FORECAST_MODES.map(|(role, _)| role));
+    let (complete, totals) = forecast_totals(&cases);
+    heading(p, t, "Режимы прогноза в одинаковых боях");
+    if complete == 0 {
+        let status = if t.selected.status.is_none() {
+            "Сравнение появится, когда все четыре режима завершат первый бой."
+        } else {
+            "В журнале нет боя с результатами всех четырёх режимов."
+        };
+        text(p, t, status, 13., theme::MUTED);
+    } else {
+        text(p, t, format!("{complete} сценариев с четырьмя результатами · победа 1, ничья ½"),
+            13., theme::MUTED);
+        p.spawn((box_node(2., 6.), BackgroundColor(BACKGROUND))).with_children(|p| {
+            for (index, ((_, label), total)) in FORECAST_MODES.into_iter().zip(totals).enumerate() {
+                let points = if total.half_points % 2 == 0 {
+                    (total.half_points / 2).to_string()
+                } else {
+                    format!("{},5", total.half_points / 2)
+                };
+                let ticks = total.ticks.map_or_else(|| "—".into(), |ticks| ticks.to_string());
+                let color = if index == 3 { theme::CYAN } else { theme::TEXT };
+                p.spawn(row()).with_children(|p| {
+                    for (width, caption) in [(150., label.to_owned()), (96., format!("{points} очк.")),
+                                             (130., format!("{ticks} тиков прогноза"))] {
+                        p.spawn(Node { width: px(width), ..default() })
+                            .with_children(|p| text(p, t, caption, 13., color));
+                    }
+                });
+            }
+        });
+    }
+    let rows = 3;
+    let offset = t.page.min(cases.len().saturating_sub(1) / rows) * rows;
+    for ((arena, side), case) in cases.iter().skip(offset).take(rows) {
+        p.spawn((box_node(3., 6.), BackgroundColor(BACKGROUND))).with_children(|p| {
+            text(p, t, unseen_case_name(arena, side), 14., theme::TEXT);
+            p.spawn(Node { flex_wrap: FlexWrap::NoWrap, align_items: AlignItems::Start, ..row() }).with_children(|p| {
+                for (index, (role, title)) in FORECAST_MODES.into_iter().enumerate() {
+                    p.spawn(Node { flex_basis: px(0.), flex_grow: 1., ..column(2.) })
+                        .with_children(|p| {
+                            text(p, t, title, 13., if role == "candidate" { theme::CYAN } else { theme::MUTED });
+                            let Some(record) = case.results[index] else {
+                                let status = if t.selected.status.is_none() && case.counts[index] == 0 {
+                                    "Жду результат"
+                                } else {
+                                    "Нет замера"
+                                };
+                                text(p, t, status, 13., theme::MUTED);
+                                return;
+                            };
+                            let (outcome, color) = match_outcome(record);
+                            text(p, t, outcome, 13., color);
+                            if let Some(work) = record.forecast {
+                                text(p, t, format!("Веток {} · тиков {}", work.branches, work.ticks), 12., theme::MUTED);
+                            }
+                            if let Some(index) = t.unseen_replay(role, arena, side) {
+                                button(p, t, "Запись 3D", Action::BattleSample(index), false, t.replay_load.is_none());
+                            }
+                        });
+                }
+            });
+        });
+    }
+    paging(p, t, cases.len(), rows);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -4430,8 +4544,10 @@ fn plot_target(p: &mut ChildSpawnerCommands, plot: Plot) {
 
 #[cfg(test)]
 mod tests {
-    use super::{candidate_recordings, card_metric, chart_metric_name, latest_metric, metric_names, plot_recordings, reflection_cases, reflection_totals, stage_progress, training_stage_name,
-        unseen_case_name, unseen_pair_caption, unseen_pairs, Action, ChartUnit, Plot, PlotTarget, Run, TextFont, Training};
+    use super::{candidate_recordings, card_metric, chart_metric_name, forecast_totals, latest_metric,
+        metric_names, plot_recordings, reflection_cases, reflection_totals, stage_progress,
+        training_stage_name, unseen_case_name, unseen_cases, unseen_pair_caption, unseen_pairs,
+        Action, ChartUnit, Plot, PlotTarget, Run, TextFont, Training, FORECAST_MODES};
 
     #[test]
     fn walking_comparison_counts_only_registered_courses_once() {
@@ -4558,6 +4674,32 @@ mod tests {
         assert_eq!(stock[&("a", "Allied")].results[0].unwrap().outcome, -1);
         assert_ne!(unseen_case_name("generated_tanks10_73161_00", "Allied"),
                    unseen_case_name("generated_tanks10_73161_01", "Allied"));
+    }
+
+    #[test]
+    fn unseen_forecast_totals_count_only_cases_with_four_valid_results() {
+        let mut run = Run::default();
+        for (arena, number_of_modes) in [("complete", 4), ("partial", 3), ("duplicate", 5)] {
+            for index in 0..number_of_modes {
+                let role = FORECAST_MODES[index % 4].0;
+                let (outcome, forecast) = match role {
+                    "stock" => (-1, r#","forecast":{"ticks":718,"branches":2}"#),
+                    "wide" => (0, r#","forecast":{"ticks":1196,"branches":4}"#),
+                    "confidence" => (1, r#","forecast":{"ticks":1200,"branches":5}"#),
+                    _ => (1, ""),
+                };
+                let line = format!(
+                    r#"{{"type":"match","stage":"seeded_verify","step":0,"split":"HOLDOUT_UNSEEN","arena":"{arena}","side":"Allied","id":"{role}","opponent":"Rules","outcome":{outcome},"score":0{forecast}}}"#
+                );
+                run.add(serde_json::from_str(&line).unwrap());
+            }
+        }
+        let generation = &run.generations[&("seeded_verify".into(), 0)];
+        let cases = unseen_cases(generation, FORECAST_MODES.map(|(role, _)| role));
+        let (complete, totals) = forecast_totals(&cases);
+        assert_eq!(complete, 1);
+        assert_eq!(totals.map(|total| total.half_points), [0, 1, 2, 2]);
+        assert_eq!(totals.map(|total| total.ticks), [Some(718), Some(1196), None, None]);
     }
 
     #[test]
