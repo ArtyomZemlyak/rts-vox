@@ -7,6 +7,8 @@ mod context;
 mod forecast;
 #[path = "joint_contact_followup.rs"]
 mod followup;
+#[path = "joint_contact_watch.rs"]
+mod watch;
 #[path = "meta_contact_trials.rs"]
 mod meta_contact_trials;
 pub(super) use meta_contact_trials::write_meta_contact_trials;
@@ -1081,6 +1083,7 @@ fn contact_trials(
     checkpoints: &[u32],
     forecast: Option<forecast::Settings<'_>>,
     forecast_stats: bool,
+    forecast_watch: Option<watch::Options<'_>>,
     batch_slots: Option<&[Option<forecast::PairSlot<'_>>]>,
     include_context: bool,
     telemetry: PreviewTelemetry,
@@ -1122,6 +1125,30 @@ fn contact_trials(
         text.push('\n');
     };
     if let Some(settings) = forecast {
+        if let Some(options) = forecast_watch {
+            let mut capture = watch::Capture::new(options, allied);
+            let (choice, work) = recorded.as_ref().map_or_else(Default::default, |state| {
+                forecast::select_watched_gain(&mut original, &origin, state, settings, &contexts, &mut capture)
+            });
+            let (key, features, outcome, control) = if let Some((plan, world)) = choice {
+                let key = contact_key(plan);
+                let state = recorded.as_ref().expect("selected contact");
+                let features = state.features(plan, state.frame.tick());
+                let outcome = capture.finish_candidate(world, end, allied, side, key);
+                let control = capture.finish_control(original, end, allied);
+                (key, features, outcome, control)
+            } else {
+                let key = [3, 0, 0];
+                let outcome = capture.finish_candidate(original, end, allied, side, key);
+                (key, [0; FEATURE_COUNT], outcome, outcome)
+            };
+            let mut measures = format!("\t{}\t{:.6}", control.win, control.score);
+            if forecast_stats {
+                measures.push_str(&work.measurements(settings, false));
+            }
+            write_row(0, key, features, outcome, &measures);
+            return text;
+        }
         if let Some(slots) = batch_slots {
             let show_paired_slot = slots.iter().any(Option::is_some);
             let results = match recorded.as_ref() {
@@ -1337,6 +1364,10 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|path| parse_vec(fs::read_to_string(path).expect("read forecast calibration weights").trim()));
     let learned_gain = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-learned-gain="))
         .map(|path| parse_vec(fs::read_to_string(path).expect("read learned forecast gain weights").trim()));
+    let watch_path = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-watch=")).map(Path::new);
+    let watch_side = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-watch-side="));
+    assert!(watch_side.is_none() || watch_path.is_some(), "forecast watch side needs a tape path");
+    let forecast_watch = watch_path.map(|path| watch::Options::new(path, watch_side));
     let extension = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ambiguous-extension="))
         .map(|value| value.parse::<u32>().expect("unsigned extended forecast horizon"));
     let near_tie: Vec<usize> = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-near-tie="))
@@ -1499,6 +1530,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-stop-min-finalists=") && !arg.starts_with("--forecast-diversity=")
             && !arg.starts_with("--forecast-calibration=")
             && !arg.starts_with("--forecast-learned-gain=")
+            && !arg.starts_with("--forecast-watch=")
+            && !arg.starts_with("--forecast-watch-side=")
             && !arg.starts_with("--forecast-ambiguous-extension=")
             && !arg.starts_with("--forecast-near-tie=")
             && !arg.starts_with("--forecast-long-confirm=")
@@ -1523,6 +1556,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let opponent = if self_play { Arc::clone(&model) } else { Arc::new(Tuning::disabled_zero()) };
     let arenas = procedural_arenas_with_rosters(seed, variants, Split::Train, deployment, family, mixed);
     assert!(!arenas.is_empty(), "unknown adaptive contact family");
+    assert!(forecast_watch.is_none() || (learned_gain.is_some() && arenas.len() == 1
+            && followup_delay.is_none() && replay_dir.is_none()),
+            "forecast watch needs one arena and the learned-gain forecast");
     if let Some(dir) = replay_dir {
         assert!(arenas.len() == 1 && after_shot && !dir.as_os_str().is_empty()
             && followup_delay.is_none() && !pair_geometry_only && late_weights.is_none()
@@ -1584,7 +1620,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             return staged_contact_trials(arena, &model, &opponent, allied, &policies[0], late, mode);
         }
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
-                       &policies, preview_ticks, &checkpoints, forecast, forecast_stats, batch_slots,
+                       &policies, preview_ticks, &checkpoints, forecast, forecast_stats, forecast_watch, batch_slots,
                        include_context, telemetry, mode,
                        label_orders.as_ref().map(|orders| &orders[usize::from(!allied)]), replay_dir)
     }).collect();
@@ -1607,6 +1643,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     }
     if telemetry.maneuver {
         text.push_str("\tmaneuver");
+    }
+    if forecast_watch.is_some() {
+        text.push_str("\tcontrol_win\tcontrol_score");
     }
     if forecast_stats {
         text.push_str("\tforecast_work");

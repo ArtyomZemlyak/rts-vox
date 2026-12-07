@@ -354,6 +354,19 @@ fn learned_gain_score(trial: [MatchOutcome; 3], control: [MatchOutcome; 3], weig
         .zip(weights).map(|(input, &weight)| input * i64::from(weight)).sum()
 }
 
+pub(super) fn select_watched_gain(
+    original: &mut BlastRange,
+    origin: &impl Fn() -> BlastRange,
+    state: &RecordedDecision,
+    settings: Settings<'_>,
+    contexts: &context::ByAction,
+    capture: &mut watch::Capture<'_>,
+) -> (Option<(Plan, BlastRange)>, Work) {
+    let weights = settings.learned_gain.expect("learned watch forecast");
+    select_by_learned_gain(original, origin, state, settings, contexts, &state.contact_options(),
+                           weights, Some(capture))
+}
+
 fn select_by_learned_gain(
     original: &mut BlastRange,
     origin: &impl Fn() -> BlastRange,
@@ -362,9 +375,16 @@ fn select_by_learned_gain(
     contexts: &context::ByAction,
     plans: &[Plan],
     weights: &[i32],
+    mut capture: Option<&mut watch::Capture<'_>>,
 ) -> (Option<(Plan, BlastRange)>, Work) {
     let end = state.frame.tick().saturating_add(settings.horizon).min(state.end);
     let start = original.tick;
+    if let Some(replays) = capture.as_deref_mut() {
+        replays.start_control(original);
+    }
+    if plans.is_empty() {
+        return (None, Work { baseline_ticks: original.tick - start, ..Work::default() });
+    }
     let control = forecast_points(original, state, end);
     let mut work = Work { baseline_ticks: original.tick - start, ..Work::default() };
     let cutoff = i64::from(weights[0]) * GAIN_SCALE;
@@ -372,6 +392,7 @@ fn select_by_learned_gain(
     visit_ranked(plans, state, settings, contexts, |plan| {
         let Some(mut world) = apply_contact_plan(origin(), state, plan) else { return Visit::Reject; };
         let start = world.tick;
+        let tape = capture.as_deref().and_then(|replays| replays.snapshot(&world));
         let points = forecast_points(&mut world, state, end);
         let score = learned_gain_score(points, control, &weights[1..]);
         work.final_ticks += world.tick - start;
@@ -379,6 +400,9 @@ fn select_by_learned_gain(
         let key = (score, Reverse(contact_key(plan)));
         if score > cutoff && best.as_ref().is_none_or(|(previous, _, _)| key > *previous) {
             best = Some((key, plan, world));
+            if let Some(replays) = capture.as_deref_mut() {
+                replays.selected = tape;
+            }
         }
         Visit::Accept
     });
@@ -951,7 +975,7 @@ pub(super) fn select(
         return (None, work);
     }
     if let Some(weights) = settings.learned_gain {
-        return select_by_learned_gain(original, origin, state, settings, contexts, &plans, weights);
+        return select_by_learned_gain(original, origin, state, settings, contexts, &plans, weights, None);
     }
     let geometry = if settings.pair_slot.is_some_and(PairSlot::uses_geometry) {
         observe_pair_geometry(original, state, &plans)
