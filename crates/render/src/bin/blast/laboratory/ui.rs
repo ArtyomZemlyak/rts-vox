@@ -1158,6 +1158,21 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                 flex_wrap: FlexWrap::Wrap,
                 ..default()
             })).with_children(|p| {
+                p.spawn((
+                    Label(62),
+                    Text::default(),
+                    font(&f, 14.),
+                    TextColor(theme::TEXT),
+                    TextLayout::no_wrap(),
+                    Node {
+                        width: px(340),
+                        height: px(19),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                    crate::ui_layout::FixedContentBox,
+                    Pickable::IGNORE,
+                ));
                 p.spawn((Label(60), Text::default(), font(&f, 14.), TextColor(panel::theme::CYAN), Pickable::IGNORE));
                 label(p, &font(&f, 13.), "", Some(61));
             });
@@ -2060,7 +2075,7 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         ),
         46 => training::clean_watch_label(&sample.label),
         49 if !state.metric.is_empty() => format!("Прогон · {}", state.metric),
-        60 if sample.walking && sample.reinforcement && state.error.is_empty() => {
+        60 if sample.walking && state.error.is_empty() => {
             let elapsed = lab.replay.position.zip(lab.replay.bounds())
                 .and_then(|(tick, (start, _))| tick.checked_sub(start));
             let reason = elapsed.and_then(|tick| state.walking_reason(tick));

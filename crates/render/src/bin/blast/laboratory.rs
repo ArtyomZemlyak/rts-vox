@@ -3382,7 +3382,7 @@ pub fn refresh_attempt_ticks(
     let probe = lab.training_sample.as_ref().is_some_and(|sample| sample.probe.is_some());
     let choices = training::battle_review::tactic_choices(&lab);
     let supports = lab.training_watch.has_supports && lab.training_watch.show_supports;
-    let walking = lab.training_sample.as_ref().is_some_and(|sample| sample.walking && sample.reinforcement);
+    let walking = lab.training_sample.as_ref().is_some_and(|sample| sample.walking);
     for (readout, mut node) in &mut readouts {
         let show = match readout {
             ui::WatchReadout::TacticChoices => choices.is_some(),
@@ -3544,7 +3544,7 @@ pub fn refresh(
     let candidate_side = lab.training_sample.as_ref().and_then(|sample| sample.candidate_side);
     let choices = training::battle_review::tactic_choices(&lab);
     for (Label(kind), mut text) in &mut labels {
-        let visible = if matches!(*kind, 46..=52 | 56..=61 | 70..=76) { watching } else { standard_controls };
+        let visible = if matches!(*kind, 46..=52 | 56..=62 | 70..=76) { watching } else { standard_controls };
         if !visible {
             continue;
         }
@@ -3652,6 +3652,12 @@ pub fn refresh(
                 lab.training_watch.step_review.text(&scene.sim, start, lab.training_watch.support_leg)
             }
             61 => String::new(),
+            62 if lab.training_sample.as_ref().is_some_and(|sample| sample.walking)
+                && lab.replay.position == Some(scene.sim.tick) =>
+            {
+                lab.training_watch.step_review.motion_text(&scene.sim, lab.training_watch.show_supports)
+            }
+            62 => String::new(),
             46..=49 | 60 => ui::watch_text(&lab, *kind),
             50..=51 => battle_readout.as_ref().map_or_else(String::new, |readout| {
                 let side = usize::from(*kind - 50);

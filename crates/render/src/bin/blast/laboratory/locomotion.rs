@@ -1,10 +1,11 @@
 //! Interactive locomotion proving ground: live ML/algorithm controls, time dilation,
 //! anti-hesitation stopwatch, ML decision feed, and 3D skeleton/support/sensor X-ray.
 use super::*;
+use fx::Fx;
 use modding::range::RangeUnitKind;
 use modding::walking_ml::LocomotionMode;
 use sim_core::blast::RangeUnit;
-use sim_core::gait::{AnchorEvent, AnchorReason, FootholdComparison, FootholdTrace, Readiness};
+use sim_core::gait::{AnchorEvent, AnchorReason, AnchorTrace, FootholdComparison, FootholdTrace, Readiness};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -513,6 +514,18 @@ pub(super) struct StepReview {
     leg_events: Vec<Option<(u32, AnchorEvent)>>,
     foothold_found: Option<(u32, FootholdTrace)>,
     foothold_missing: Option<(u32, FootholdTrace)>,
+    motion_refusal: Option<(u32, MotionRefusal)>,
+}
+
+#[derive(Clone, Copy)]
+enum MotionRefusal {
+    Obstacle,
+    Support,
+}
+
+fn obstacle_contact(trace: &AnchorTrace) -> bool {
+    trace.transition.as_ref().and_then(|proof| proof.first_refusal)
+        .is_some_and(|reason| reason.as_str() == "obstacle")
 }
 
 pub(super) fn training_walker(sim: &BlastRange) -> Option<usize> {
@@ -595,6 +608,14 @@ impl StepReview {
         self.select(training_walker(sim));
         let Some(motion) = self.actor.map(|i| &sim.units[i].motion) else { return };
         let Some(trace) = motion.anchor_trace() else { return };
+        let refusal = if obstacle_contact(trace) {
+            Some(MotionRefusal::Obstacle)
+        } else if trace.window_unready > 0 {
+            Some(MotionRefusal::Support)
+        } else {
+            None
+        };
+        self.motion_refusal = refusal.map(|reason| (sim.tick, reason));
         self.leg_events.resize(motion.rigs().len(), None);
         for event in trace.events() {
             self.record_event(sim.tick, *event);
@@ -628,6 +649,37 @@ impl StepReview {
 
     fn foothold_at(&self, tick: u32) -> Option<(u32, FootholdTrace)> {
         recent(self.foothold_found, tick).or_else(|| recent(self.foothold_missing, tick))
+    }
+
+    pub(super) fn motion_text(&self, sim: &BlastRange, supports: bool) -> String {
+        let Some(actor) = training_walker(sim) else { return String::new() };
+        let motion = &sim.units[actor].motion;
+        // When seeking, use the admission result from the frame being shown.
+        // The fallbacks also work when the support trace is turned off.
+        let refusal = self.motion_refusal.filter(|(tick, _)| {
+            supports && self.actor == Some(actor) && *tick == sim.tick
+        }).map(|(_, reason)| reason);
+        let velocity = motion.drive.vel;
+        let status = if velocity < Fx::ZERO && motion.recovery_state()[1] > 0 {
+            "Отступает, чтобы освободить путь"
+        } else if velocity < Fx::ZERO {
+            "Движется назад"
+        } else if motion.blocked && matches!(refusal, Some(MotionRefusal::Obstacle)) {
+            "Путь перекрыло препятствие"
+        } else if motion.blocked {
+            "Путь перекрыт"
+        } else if velocity > Fx::ZERO {
+            "Движется"
+        } else if motion.drive.yaw_rate != 0 {
+            "Поворачивается"
+        } else if matches!(refusal, Some(MotionRefusal::Support)) {
+            "Проверяет опоры"
+        } else if motion.searching() {
+            "Ищет проход"
+        } else {
+            "Стоит"
+        };
+        format!("Движение · {status}")
     }
 
     pub(super) fn text(&self, sim: &BlastRange, start: u32, leg: Option<usize>) -> String {
@@ -952,11 +1004,7 @@ pub fn after_tick(lab: &mut Laboratory, sim: &BlastRange, step_us: u128) {
             }
             tr.prev_recovering = rec || esc_left > 0;
 
-            let hit_obstacle = m
-                .anchor_trace()
-                .and_then(|t| t.transition.as_ref())
-                .and_then(|p| p.first_refusal)
-                .is_some_and(|r| r.as_str() == "obstacle");
+            let hit_obstacle = m.anchor_trace().is_some_and(obstacle_contact);
             if m.shove != sim_core::damage::V3::ZERO || hit_obstacle {
                 tr.hull_contacts += 1;
             }
