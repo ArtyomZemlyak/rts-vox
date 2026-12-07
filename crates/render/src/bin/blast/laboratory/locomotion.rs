@@ -510,6 +510,7 @@ pub(super) const STEP_REVIEW_TICKS: u32 = 30;
 pub(super) struct StepReview {
     actor: Option<usize>,
     events: [Option<(u32, AnchorEvent)>; 4],
+    leg_events: Vec<Option<(u32, AnchorEvent)>>,
     foothold_found: Option<(u32, FootholdTrace)>,
     foothold_missing: Option<(u32, FootholdTrace)>,
 }
@@ -546,6 +547,8 @@ fn step_reason(reason: AnchorReason) -> Option<(usize, &'static str)> {
         SupportRejected => (4, "Опора не держит ногу"),
         SupportAlternative => (3, "Пробует соседнюю опору"),
         SupportRecovery => (3, "Восстанавливает опору"),
+        SupportReady => (1, "Опора подтверждена"),
+        SupportChanged => (1, "Опора сменилась"),
         GoalEnvelope => (2, "Сдвигает цель в пределы досягаемости"),
         LiftUrgent => (2, "Переставляет ногу раньше обычной фазы шага"),
         LiftPhase => (1, "Начинает перенос по фазе шага"),
@@ -590,11 +593,11 @@ impl StepReview {
 
     pub(super) fn observe(&mut self, sim: &BlastRange) {
         self.select(training_walker(sim));
-        let Some(trace) = self.actor.and_then(|i| sim.units[i].motion.anchor_trace()) else { return };
+        let Some(motion) = self.actor.map(|i| &sim.units[i].motion) else { return };
+        let Some(trace) = motion.anchor_trace() else { return };
+        self.leg_events.resize(motion.rigs().len(), None);
         for event in trace.events() {
-            if let Some((rank, _)) = step_reason(event.reason) {
-                self.events[rank - 1] = Some((sim.tick, *event));
-            }
+            self.record_event(sim.tick, *event);
         }
         let foothold = trace.ml.foothold;
         if foothold.chosen.is_some() {
@@ -604,27 +607,68 @@ impl StepReview {
         }
     }
 
-    fn event_at(&self, tick: u32) -> Option<(u32, AnchorEvent)> {
-        self.events.iter().rev().find_map(|&event| recent(event, tick))
+    fn record_event(&mut self, tick: u32, event: AnchorEvent) {
+        let Some((rank, _)) = step_reason(event.reason) else { return };
+        self.events[rank - 1] = Some((tick, event));
+        if let Some(last) = self.leg_events.get_mut(event.leg) {
+            if last.is_none_or(|(at, previous)| at != tick
+                || step_reason(previous.reason).is_none_or(|(previous, _)| rank >= previous))
+            {
+                *last = Some((tick, event));
+            }
+        }
+    }
+
+    pub(super) fn event_at_for(&self, tick: u32, leg: Option<usize>) -> Option<(u32, AnchorEvent)> {
+        match leg {
+            Some(leg) => recent(*self.leg_events.get(leg)?, tick),
+            None => self.events.iter().rev().find_map(|&event| recent(event, tick)),
+        }
     }
 
     fn foothold_at(&self, tick: u32) -> Option<(u32, FootholdTrace)> {
         recent(self.foothold_found, tick).or_else(|| recent(self.foothold_missing, tick))
     }
 
-    pub(super) fn text(&self, sim: &BlastRange, start: u32) -> String {
+    pub(super) fn text(&self, sim: &BlastRange, start: u32, leg: Option<usize>) -> String {
         let actor = training_walker(sim);
         let Some(walker) = actor.and_then(|i| sim.units.get(i)) else { return String::new() };
         let mut text = String::new();
+        let leg = leg.filter(|&leg| leg < walker.motion.rigs().len());
+        if let Some(leg) = leg {
+            let motion = &walker.motion;
+            let foot = &motion.feet[leg];
+            let phase = if motion.legs_lost[leg] {
+                "Нога потеряна".into()
+            } else if motion.legs_buckled[leg] {
+                "Нога подломилась".into()
+            } else if let Some((_, _, progress, _)) = foot.swing_state() {
+                format!("Перенос {:.0}%", fx_f64(progress) * 100.)
+            } else if foot.ready() {
+                "На опоре".into()
+            } else if foot.planted() && foot.support.readiness == Readiness::Pending {
+                "Проверка опоры".into()
+            } else {
+                "Ищет опору".into()
+            };
+            text = format!("Нога {} из {} · {phase}", leg + 1, motion.rigs().len());
+        }
         if self.actor == actor {
-            if let Some((tick, event)) = self.event_at(sim.tick) {
+            if let Some((tick, event)) = self.event_at_for(sim.tick, leg) {
                 if let Some((_, reason)) = step_reason(event.reason) {
                     let marker = if rejected_goal(event.reason) { " (красный крест)" } else { "" };
-                    text = format!("Нога {} · {reason}{marker} · Кадр {}", event.leg + 1, tick.saturating_sub(start));
+                    let frame = tick.saturating_sub(start);
+                    if leg.is_some() {
+                        text.push_str(&format!("   |   {reason}{marker} · Кадр {frame}"));
+                    } else {
+                        text = format!("Нога {} · {reason}{marker} · Кадр {frame}", event.leg + 1);
+                    }
                 }
             }
-            if let Some((tick, foothold)) = self.foothold_at(sim.tick) {
+            let foothold = if leg.is_none() { self.foothold_at(sim.tick) } else { None };
+            if let Some((tick, foothold)) = foothold {
                 if !text.is_empty() { text.push_str("   |   "); }
+                text.push_str("Поиск по шагоходу · ");
                 text.push_str(foothold_review_text(foothold));
                 text.push_str(&format!(" · Кадр {}", tick.saturating_sub(start)));
                 if foothold.sole_too_wide {
@@ -2048,6 +2092,7 @@ pub fn update_camera(mut lab: ResMut<Laboratory>, scene: Res<Scene>, time: Res<T
             return;
         }
         let walker = training_walker(&scene.sim).map(|i| &scene.sim.units[i]);
+        watch.set_support_leg_count(walker.map_or(0, |walker| walker.motion.rigs().len()));
         if let Some(walker) = walker {
             if watch.support_camera_locked && watch.support_camera.is_some() {
                 return;
@@ -2108,8 +2153,9 @@ pub fn draw_gizmos(
             }
         }
         let is_primary = focused == Some(idx);
+        let pinned = if replay && is_primary { lab.training_watch.support_leg } else { None };
         let viewed_event = if replay && lab.training_watch.step_review.actor == Some(idx) {
-            lab.training_watch.step_review.event_at(scene.sim.tick).map(|(_, event)| event)
+            lab.training_watch.step_review.event_at_for(scene.sim.tick, pinned).map(|(_, event)| event)
         } else {
             None
         };
@@ -2199,6 +2245,7 @@ pub fn draw_gizmos(
                 let knee = v3_vec3(knee_w);
                 let ankle = v3_vec3(ankle_w);
                 let pole = v3_vec3(pole_w);
+                let subdued = pinned.is_some_and(|selected| selected != li);
 
                 let leg_col = if lost {
                     Color::srgba(0.45, 0.45, 0.50, 0.5)
@@ -2217,22 +2264,28 @@ pub fn draw_gizmos(
                     }
                 };
 
-                gizmos.line(pelvis, hip, Color::srgba(0.82, 0.88, 0.96, 0.65));
+                let leg_col = if subdued { leg_col.with_alpha(0.27) } else { leg_col };
+                let outline_alpha = if subdued { 0.18 } else { 0.65 };
+                gizmos.line(pelvis, hip, Color::srgba(0.82, 0.88, 0.96, outline_alpha));
                 gizmos.line(hip, knee, leg_col);
                 gizmos.line(knee, ankle, leg_col);
                 // Knee pole indicator
-                if !lost {
+                if !lost && !subdued {
                     gizmos.line(knee, knee.lerp(pole, 0.35), Color::srgba(1.0, 0.9, 0.3, 0.45));
                 }
                 gizmos.sphere(Isometry3d::from_translation(hip), 0.65, leg_col);
-                gizmos.sphere(Isometry3d::from_translation(knee), 0.85, Color::srgb(1.0, 0.92, 0.35));
+                gizmos.sphere(Isometry3d::from_translation(knee), 0.85,
+                    Color::srgba(1.0, 0.92, 0.35, if subdued { 0.30 } else { 1.0 }));
                 gizmos.sphere(Isometry3d::from_translation(ankle), 0.75, leg_col);
-                if viewed_event.is_some_and(|event| event.leg == li) {
-                    gizmos.sphere(Isometry3d::from_translation(ankle), 1.22, Color::WHITE);
+                if !lost && f.contact.is_some()
+                    && (pinned == Some(li) || viewed_event.is_some_and(|event| event.leg == li))
+                {
+                    let marker_radius = if pinned == Some(li) { 2.2 } else { 1.22 };
+                    gizmos.sphere(Isometry3d::from_translation(ankle), marker_radius, Color::WHITE);
                 }
 
                 // Sole probes on ground
-                if !lost && !buckled {
+                if !lost && !buckled && !subdued {
                     for sp in rig.sole_world_probes(&c) {
                         let p = v3_vec3(sp) + Vec3::Y * 0.12;
                         gizmos.cross(p, 0.42, leg_col);
@@ -2240,7 +2293,7 @@ pub fn draw_gizmos(
                 }
 
                 // Swing trajectory arc (`from -> goal` with clearance apex)
-                if !lost && !buckled {
+                if !lost && !buckled && !subdued {
                     if let Some((from_c, goal_c, _prog, clr)) = f.swing_state() {
                         let p0 = v3_vec3(from_c.pos);
                         let p1 = v3_vec3(goal_c.pos);
@@ -2256,7 +2309,7 @@ pub fn draw_gizmos(
                         }
                         gizmos.sphere(
                             Isometry3d::from_translation(p1 + Vec3::Y * 0.2),
-                            0.7,
+                            if pinned == Some(li) { 1.15 } else { 0.7 },
                             Color::srgb(1.0, 0.55, 0.15),
                         );
                     }
@@ -2267,9 +2320,9 @@ pub fn draw_gizmos(
             if is_primary {
                 if let Some(event) = viewed_event.filter(|event| rejected_goal(event.reason)) {
                     let point = v3_vec3(event.proposed.pos) + Vec3::Y * 0.45;
-                    gizmos.cross(point, 1.2, Color::srgb(1.0, 0.30, 0.23));
+                    gizmos.cross(point, if pinned.is_some() { 2.1 } else { 1.2 }, Color::srgb(1.0, 0.30, 0.23));
                 }
-                let foothold = if replay && lab.training_watch.step_review.actor == Some(idx) {
+                let foothold = if replay && pinned.is_none() && lab.training_watch.step_review.actor == Some(idx) {
                     lab.training_watch.step_review.foothold_at(scene.sim.tick).map(|(_, foothold)| foothold)
                 } else if replay {
                     None
@@ -2418,6 +2471,24 @@ pub fn draw_gizmos(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focused_support_event_belongs_to_the_selected_leg() {
+        let mut review = StepReview { leg_events: vec![None; 2], ..default() };
+        let event = |leg, reason| AnchorEvent {
+            leg, reason, before: None, proposed: default(), after: None,
+            planted_before: false, planted_after: false,
+        };
+        review.record_event(10, event(1, AnchorReason::LandingRejected));
+        review.record_event(10, event(1, AnchorReason::LiftPhase));
+        review.record_event(11, event(0, AnchorReason::SupportReady));
+        let selected = review.event_at_for(12, Some(0)).unwrap();
+        assert_eq!((selected.0, selected.1.leg, selected.1.reason), (11, 0, AnchorReason::SupportReady));
+        assert_eq!(review.event_at_for(12, Some(1)).unwrap().1.reason, AnchorReason::LandingRejected);
+        assert_eq!(review.event_at_for(12, None).unwrap().1.leg, 1);
+        assert!(review.event_at_for(12, Some(2)).is_none());
+        assert!(review.event_at_for(41, Some(1)).is_none());
+    }
 
     #[test]
     fn support_camera_tracks_the_walker_without_chasing_a_step_or_turn() {

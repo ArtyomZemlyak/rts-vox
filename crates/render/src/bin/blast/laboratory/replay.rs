@@ -921,13 +921,18 @@ mod tests {
             play_review.observe(&sim);
             let mut last_tick = StepReview::default();
             last_tick.observe(&sim);
-            let text = play_review.text(&sim, start);
-            if text.contains("Нога") && !last_tick.text(&sim, start).contains("Нога") {
-                expected = Some((sim.tick, sim.state_hash(), text));
+            let text = play_review.text(&sim, start, None);
+            if text.contains("Нога") && !last_tick.text(&sim, start, None).contains("Нога") {
+                let (_, event) = play_review.event_at_for(sim.tick, None).unwrap();
+                let leg = Some(event.leg);
+                let focused = play_review.text(&sim, start, leg);
+                assert!(focused.starts_with(&format!("Нога {} из", event.leg + 1)));
+                assert!(!focused.contains("Поиск по шагоходу"));
+                expected = Some((sim.tick, sim.state_hash(), text, leg, focused));
                 break;
             }
         }
-        let (tick, hash, text) = expected.expect("walking course should have a quiet frame after a decision");
+        let (tick, hash, text, leg, focused) = expected.expect("walking course should have a quiet frame after a decision");
         sim.step();
         replay.stop(&mut sim).unwrap();
 
@@ -940,7 +945,9 @@ mod tests {
         replay.seek_with_support_trace(tick, true).unwrap();
         let traced = finish(&mut replay);
         assert_eq!(traced.state_hash(), hash);
-        assert_eq!(replay.step_review.take().unwrap().text(&traced, start), text);
+        let review = replay.step_review.take().unwrap();
+        assert_eq!(review.text(&traced, start, None), text);
+        assert_eq!(review.text(&traced, start, leg), focused);
     }
 
     #[test]

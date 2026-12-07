@@ -1208,6 +1208,12 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                         ("Закрепить камеру", LabAction::Watch(SupportCamera)),
                         ("‹ Кадр", LabAction::Watch(SupportFrame(false))),
                         ("Кадр ›", LabAction::Watch(SupportFrame(true))),
+                        ("К событию", LabAction::Watch(SupportEvent)),
+                    ],
+                    &[
+                        ("‹ Нога", LabAction::Watch(SupportLeg(false))),
+                        ("Все ноги", LabAction::Watch(SupportAllLegs)),
+                        ("Нога ›", LabAction::Watch(SupportLeg(true))),
                     ],
                     &[
                         ("‹ Пред. решение", LabAction::Watch(Decision(false))),
@@ -1239,7 +1245,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                                 BorderColor::all(theme::FRAME),
                             ));
                             if let LabAction::Watch(optional @ (Cadence(_) | Supports | SupportCamera | SupportFrame(_)
-                                | Decisions | Follow | Decision(_) | Pair)) = action {
+                                | SupportEvent | SupportLeg(_) | SupportAllLegs | Decisions | Follow | Decision(_) | Pair)) = action {
                                 button.insert(OptionalWatchAction(optional));
                             }
                             button.with_children(|p| {
@@ -1386,6 +1392,7 @@ pub fn selected(lab: &Laboratory, a: LabAction) -> bool {
         }
         LabAction::Watch(training::WatchAction::Supports) => return lab.training_watch.show_supports,
         LabAction::Watch(training::WatchAction::SupportCamera) => return lab.training_watch.support_camera_locked,
+        LabAction::Watch(training::WatchAction::SupportAllLegs) => return lab.training_watch.support_leg.is_none(),
         LabAction::Watch(training::WatchAction::Decisions) => return lab.training_watch.show_decisions,
         _ => {}
     }
@@ -2597,6 +2604,9 @@ pub fn enabled(lab: &Laboratory, a: LabAction) -> bool {
     }
     if let LabAction::Watch(training::WatchAction::SupportFrame(forward)) = a {
         return training::support_frame_target(lab, forward).is_some();
+    }
+    if a == LabAction::Watch(training::WatchAction::SupportEvent) {
+        return training::support_event_target(lab).is_some();
     }
     if let LabAction::Watch(action) = a {
         return lab.training_sample.is_some() && lab.training_watch.allows(action);

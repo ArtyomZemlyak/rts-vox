@@ -589,6 +589,11 @@ impl Laboratory {
         let support_camera_locked = show_supports && keep_camera && replay.comparison_pause
             && self.training_watch.support_camera_locked;
         let support_camera = if support_camera_locked { self.training_watch.support_camera } else { None };
+        let support_leg = if show_supports && keep_camera && replay.comparison_pause {
+            self.training_watch.support_leg
+        } else {
+            None
+        };
         if sample.is_some() {
             orbit::leave(self);
             first_person::release(self);
@@ -604,6 +609,7 @@ impl Laboratory {
         self.training_watch.show_supports = show_supports;
         self.training_watch.support_camera_locked = support_camera_locked;
         self.training_watch.support_camera = support_camera;
+        self.training_watch.support_leg = support_leg;
         self.training_watch.show_metrics = show_metrics;
         self.training_watch.show_decisions = show_decisions;
         self.training_watch.review_actor = review_actor;
@@ -1784,7 +1790,8 @@ pub fn actions(
     let mut replay_restored = false;
     let supersedes_seek = |action| matches!(action,
         LabAction::ReplaySeek(_) | LabAction::ReplayJump(_) | LabAction::ReplayLeave | LabAction::Back
-        | LabAction::Watch(training::WatchAction::Decision(_) | training::WatchAction::SupportFrame(_)));
+        | LabAction::Watch(training::WatchAction::Decision(_) | training::WatchAction::SupportFrame(_)
+            | training::WatchAction::SupportEvent));
     let replay_action = lab_navigation.is_some_and(supersedes_seek)
         || lab.constructor.pending.iter().copied().any(supersedes_seek)
         || inputs.iter().any(|(action, interaction)| {
@@ -1824,11 +1831,21 @@ pub fn actions(
                 let capture_decision = lab.training_capture.then(training::capture_decision).flatten();
                 if let Some(keep_camera) = lab.training_replay_pending.take() {
                     lab.training_watch.has_supports = scene.sim.units.iter().any(|unit| !unit.motion.rigs().is_empty());
+                    let legs = locomotion::training_walker(&scene.sim)
+                        .map_or(0, |actor| scene.sim.units[actor].motion.rigs().len());
+                    lab.training_watch.set_support_leg_count(legs);
                     lab.training_watch.has_battle = scene.sim.battle_mode()
                         && lab.training_sample.as_ref().is_some_and(|sample| !sample.walking);
                     if lab.training_capture {
                         if lab.training_watch.has_supports && std::env::var_os("RTS_ML_CAPTURE_WATCH_SUPPORTS").is_some() {
                             lab.training_watch.show_supports = true;
+                        }
+                        if !keep_camera {
+                            if let Some(leg) = std::env::var("RTS_ML_CAPTURE_SUPPORT_LEG").ok()
+                                .and_then(|value| value.parse::<usize>().ok()).and_then(|leg| leg.checked_sub(1))
+                            {
+                                lab.training_watch.focus_support_leg(leg);
+                            }
                         }
                         if lab.training_watch.has_battle && std::env::var_os("RTS_ML_CAPTURE_WATCH_DECISIONS").is_some() {
                             lab.training_watch.show_decisions = true;
@@ -1855,8 +1872,12 @@ pub fn actions(
                     if let Some(from) = capture_decision {
                         lab.replay.comparison_pause = false;
                         let forward = from >= 0;
-                        let (action, tick) = if std::env::var_os("RTS_ML_CAPTURE_WATCH_FRAME").is_some() {
-                            lab.training_watch.command = Some(training::WatchAction::SupportCamera);
+                        let (action, tick) = if std::env::var_os("RTS_ML_CAPTURE_SUPPORT_EVENT").is_some() {
+                            (training::WatchAction::SupportEvent, training::support_event_target(&lab))
+                        } else if std::env::var_os("RTS_ML_CAPTURE_WATCH_FRAME").is_some() {
+                            if !lab.training_watch.support_camera_locked {
+                                lab.training_watch.command = Some(training::WatchAction::SupportCamera);
+                            }
                             (training::WatchAction::SupportFrame(forward), training::support_frame_target(&lab, forward))
                         } else {
                             (training::WatchAction::Decision(forward), training::decision_target(&lab, forward))
@@ -2027,6 +2048,10 @@ pub fn actions(
             }
             LabAction::Watch(training::WatchAction::SupportFrame(forward)) => {
                 let Some(tick) = training::support_frame_target(&lab, forward) else { continue };
+                LabAction::ReplaySeek(tick)
+            }
+            LabAction::Watch(training::WatchAction::SupportEvent) => {
+                let Some(tick) = training::support_event_target(&lab) else { continue };
                 LabAction::ReplaySeek(tick)
             }
             LabAction::Watch(command) => {
@@ -3327,7 +3352,7 @@ pub fn refresh_attempt_ticks(
         let reinforcement = lab.training_sample.as_ref().is_some_and(|sample| sample.reinforcement);
         let show = if matches!(chip.0, WatchAction::Decision(_)) {
             training::decision_controls(&lab)
-        } else if matches!(chip.0, WatchAction::SupportFrame(_)) {
+        } else if matches!(chip.0, WatchAction::SupportFrame(_) | WatchAction::SupportEvent) {
             lab.training_watch.has_supports && lab.training_watch.show_supports && !lab.replay.live_unsealed()
         } else if probe && matches!(chip.0, WatchAction::Follow | WatchAction::Cadence(_)) {
             false
@@ -3572,7 +3597,7 @@ pub fn refresh(
             49 if lab.watching_training_replay() && lab.training_watch.show_supports => {
                 let legend = ui::watch_text(&lab, 49);
                 let start = lab.replay.bounds().map_or(0, |(start, _)| start);
-                let decision = lab.training_watch.step_review.text(&scene.sim, start);
+                let decision = lab.training_watch.step_review.text(&scene.sim, start, lab.training_watch.support_leg);
                 if decision.is_empty() { legend } else { format!("{legend}\n{decision}") }
             }
             46..=49 => ui::watch_text(&lab, *kind),

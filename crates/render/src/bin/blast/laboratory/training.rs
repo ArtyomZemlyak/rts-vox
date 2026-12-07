@@ -292,6 +292,9 @@ pub enum WatchAction {
     Metrics,
     Supports,
     SupportCamera,
+    SupportLeg(bool),
+    SupportAllLegs,
+    SupportEvent,
     SupportFrame(bool),
     Decisions,
     Decision(bool),
@@ -328,6 +331,8 @@ pub(super) struct WatchControls {
     pub review_actor: Option<usize>,
     pub review_trace: Option<u64>,
     pub step_review: super::locomotion::StepReview,
+    pub support_leg: Option<usize>,
+    pub support_leg_count: usize,
     pub support_camera: Option<(Transform, f32)>,
     pub support_camera_locked: bool,
     pub show_metrics: bool,
@@ -356,6 +361,18 @@ pub(super) struct WatchControls {
 }
 
 impl WatchControls {
+    pub(super) fn set_support_leg_count(&mut self, count: usize) {
+        self.support_leg_count = count;
+        self.support_leg = self.support_leg.filter(|&leg| leg < count);
+    }
+
+    pub(super) fn focus_support_leg(&mut self, leg: usize) {
+        if leg < self.support_leg_count {
+            self.support_leg = Some(leg);
+            self.support_camera_locked = true;
+        }
+    }
+
     pub(super) fn walking_reason(&self, elapsed: u32) -> Option<&'static str> {
         use data::WalkingReason;
         let next = self.walking_decisions.partition_point(|(tick, _)| *tick < elapsed);
@@ -390,7 +407,10 @@ impl WatchControls {
             WatchAction::Metrics => true,
             WatchAction::Supports => self.has_supports,
             WatchAction::SupportCamera => self.has_supports && self.show_supports,
-            WatchAction::SupportFrame(_) => can_navigate && self.has_supports && self.show_supports,
+            WatchAction::SupportLeg(_) | WatchAction::SupportAllLegs =>
+                self.show_supports && self.support_leg_count > 0,
+            WatchAction::SupportFrame(_) | WatchAction::SupportEvent =>
+                can_navigate && self.has_supports && self.show_supports,
             WatchAction::Decisions => self.has_battle,
             WatchAction::Decision(_) => can_navigate,
             WatchAction::Pair => can_navigate && self.has_pair,
@@ -419,6 +439,19 @@ pub(super) fn support_frame_target(lab: &Laboratory, forward: bool) -> Option<u3
     let current = lab.replay.position?;
     let tick = if forward { current.checked_add(1)? } else { current.checked_sub(1)? };
     (start..=end).contains(&tick).then_some(tick)
+}
+
+pub(super) fn support_event_target(lab: &Laboratory) -> Option<u32> {
+    let watch = &lab.training_watch;
+    if lab.training_sample.is_none() || lab.replay.live_unsealed() || lab.replay.target.is_some()
+        || watch.failed_playback || !watch.allows(WatchAction::SupportEvent)
+    {
+        return None;
+    }
+    let (start, _) = lab.replay.bounds()?;
+    let current = lab.replay.position?;
+    let (tick, _) = watch.step_review.event_at_for(current, watch.support_leg)?;
+    (start..current).contains(&tick).then_some(tick)
 }
 
 pub(super) fn decision_controls(lab: &Laboratory) -> bool {
@@ -4228,10 +4261,24 @@ impl Training {
                     status.show_supports = !status.show_supports;
                     if !status.show_supports {
                         status.support_camera_locked = false;
+                        status.support_leg = None;
                     }
                 }
                 WatchAction::SupportCamera if status.allows(command) => {
                     status.support_camera_locked = !status.support_camera_locked;
+                }
+                WatchAction::SupportLeg(forward) if status.allows(command) => {
+                    let last = status.support_leg_count - 1;
+                    let next = match (forward, status.support_leg) {
+                        (true, Some(leg)) if leg < last => leg + 1,
+                        (false, Some(leg)) if leg > 0 => leg - 1,
+                        (true, _) => 0,
+                        (false, _) => last,
+                    };
+                    status.focus_support_leg(next);
+                }
+                WatchAction::SupportAllLegs if status.allows(command) => {
+                    status.support_leg = None;
                 }
                 WatchAction::Decisions if status.has_battle => {
                     status.show_decisions = !status.show_decisions;
