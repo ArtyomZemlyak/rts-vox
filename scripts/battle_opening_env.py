@@ -37,12 +37,13 @@ class BattleOpeningEnv(ParallelEnv):
     mixed_armies = False
 
     def __init__(self, worker, packs, *, cases=None, threads=1, run_dir=None, record_every=6,
-                 announce_stage=True):
+                 announce_stage=True, continuous_live=False):
         self.threads = operator.index(threads)
         if not 1 <= self.threads <= 6:
             raise ValueError("Worker threads must be between 1 and 6")
         self.record_every = operator.index(record_every)
         self.announce_stage = announce_stage
+        self.continuous_live = continuous_live
         if self.record_every < 1:
             raise ValueError("record_every must be positive")
         self._worker_path = Path(worker).resolve(strict=True)
@@ -78,6 +79,7 @@ class BattleOpeningEnv(ParallelEnv):
         self._failure = None
         self._number = 0
         self._episode = None
+        self._recent_broadcasts = []
         self._trial_next_report = None
         mode = (["--serve-battle-opening"] if self.decision_ticks is None
                 else ["--serve-battle-tactics", str(self.decision_ticks)])
@@ -200,7 +202,7 @@ class BattleOpeningEnv(ParallelEnv):
                 self._begin_episode(blue, red)
             else:
                 self._worker.call(f"DECIDE {blue} {red}")
-            tape, label = self._episode
+            tape, label, archive = self._episode
             if tape is not None and self._candidate_side is not None and sampled_probability_bps is not None:
                 self._tactical_decisions.append((self._decision_tick, int(actions[self._candidate_side]),
                                                  sampled_probability_bps))
@@ -210,7 +212,8 @@ class BattleOpeningEnv(ParallelEnv):
                 observations, infos = self._observe(self._worker.call("OBSERVE"))
                 return (observations, dict.fromkeys(SIDES, 0), dict.fromkeys(SIDES, False),
                         dict.fromkeys(SIDES, False), infos)
-            self._report_result(result, tape, label, blue if self._candidate_side == "red" else red)
+            self._report_result(result, tape if archive else None, label,
+                                blue if self._candidate_side == "red" else red)
             self._episode = None
         except BaseException as error:
             self._failure = (("cancelled", "Внешний тренер остановлен") if isinstance(error, KeyboardInterrupt)
@@ -229,7 +232,7 @@ class BattleOpeningEnv(ParallelEnv):
             damage=result["damage"][index], enemy_damage=result["damage"][1-index],
             end="disarmed" if result["disarmed"] else "limit",
         ) for index, (side, sign) in enumerate(zip(SIDES, (1, -1), strict=True))}
-        if tape is not None:
+        if tape is not None and archive:
             for info in infos.values():
                 info["tape"] = str(tape)
         return ({side: value.copy() for side, value in self._observations.items()}, rewards,
@@ -237,8 +240,16 @@ class BattleOpeningEnv(ParallelEnv):
 
     def _begin_episode(self, blue, red):
         self._number += 1
-        record = self.run_dir is not None and (self._number == 1 or self._number % self.record_every == 0)
-        tape = self.run_dir / "battle-attempts" / f"attempt-{self._number:08}.rtsr" if record else None
+        archive = self.run_dir is not None and (self._number == 1 or self._number % self.record_every == 0)
+        tape = None
+        if archive:
+            tape = self.run_dir / "battle-attempts" / f"attempt-{self._number:08}.rtsr"
+        elif self.run_dir is not None and self.continuous_live:
+            self._retire_broadcasts()
+            if len(self._recent_broadcasts) < 3:
+                live_dir = self.run_dir / "battle-live"
+                live_dir.mkdir(exist_ok=True)
+                tape = live_dir / f"attempt-{self._number:08}.rtsr"
         if self.decision_ticks is None:
             label = f"Синие: {self.tactic_names[blue]} · Красные: {self.tactic_names[red]}"
         else:
@@ -249,9 +260,11 @@ class BattleOpeningEnv(ParallelEnv):
         if self.run_dir is not None and self._round is None:
             lab.emit("match_plan", directory=self.run_dir, stage=STAGE, step=self._number, count=1)
         reply = self._worker.call(f"START {blue} {red}" + (f" {tape}" if tape is not None else ""))
-        self._episode = tape, label
+        self._episode = tape, label, archive
         self._trial_next_report = None
         if tape is not None:
+            if not archive:
+                self._recent_broadcasts.append(tape)
             self._publish_live(reply, tape, label)
         elif self.run_dir is not None and self._live_stats:
             self._inspect_trial(label)
@@ -272,6 +285,17 @@ class BattleOpeningEnv(ParallelEnv):
                     self._inspect_trial(label)
             if reply["done"] or reply.get("ready"):
                 return reply
+
+    def _retire_broadcasts(self):
+        # Keep the previous broadcast available while the viewer loads the next.
+        previous = self._recent_broadcasts[-1:]
+        for tape in self._recent_broadcasts[:-1]:
+            try:
+                tape.unlink(missing_ok=True)
+                tape.with_suffix(".live.rtsr").unlink(missing_ok=True)
+            except PermissionError:
+                previous.insert(0, tape)
+        self._recent_broadcasts = previous
 
     def _report_result(self, reply, tape, label, opposing_tactic):
         ordinal = self._number
@@ -296,7 +320,7 @@ class BattleOpeningEnv(ParallelEnv):
 
     def _abort_episode(self):
         if self._episode is not None:
-            tape, label = self._episode
+            tape, label, _ = self._episode
             reply = self._worker.call("ABORT")
             if tape is not None:
                 self._publish_live(reply, tape, label)
@@ -333,7 +357,7 @@ class BattleOpeningEnv(ParallelEnv):
             "threads": self.threads, "python": platform.python_version(),
             "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "worker_sha256": sha256(self._worker_path), "packages": {"pettingzoo": pettingzoo.__version__},
-            "parameters": {"watch_every": self.record_every,
+            "parameters": {"watch_every": self.record_every, "continuous_live": self.continuous_live,
                            "tactics": [{"title": name, **metadata} for name, metadata in
                                        zip(self.tactic_names[1:], self._pack_metadata, strict=True)]},
         }

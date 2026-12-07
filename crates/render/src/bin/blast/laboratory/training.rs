@@ -928,13 +928,23 @@ impl Training {
     }
 
     fn current_live_sample(&self) -> Option<BattleSample> {
+        self.latest_broadcast(false)
+    }
+
+    fn rolling_battle_live(&self) -> bool {
+        self.selected.active_stage == "rl_battle"
+            && self.manifest_for(&self.selected).is_some_and(|manifest|
+                manifest.parameters.continuous_live == Some(true))
+    }
+
+    fn latest_broadcast(&self, allow_finished: bool) -> Option<BattleSample> {
         if self.selected.status.is_some() || self.selected.activity == data::Activity::Stale
             || self.watched_attempt_stopped()
         {
             return None;
         }
         let (&ordinal, progress) = self.selected.live_attempts.last_key_value()?;
-        if progress.end_hash.is_some()
+        if !allow_finished && progress.end_hash.is_some()
             || !self.selected.active_stage.is_empty() && progress.stage != self.selected.active_stage
         {
             return None;
@@ -944,7 +954,7 @@ impl Training {
     }
 
     fn live_entry(&self) -> Option<BattleSample> {
-        self.current_live_sample().or_else(|| {
+        self.latest_broadcast(self.rolling_battle_live()).or_else(|| {
             if self.contact_broadcast() {
                 let index = self.cadence_indexes(WatchCadence::All).rev()
                     .find(|&index| !self.bad_first_attempts.contains(&self.selected.artifacts[index].0))?;
@@ -3989,18 +3999,20 @@ impl Training {
                     sample
                 })
                 .map(Some)?,
-            ReplaySource::Battle(recording) if recording.live.is_some_and(|ordinal| {
-                self.live_sample(ordinal, recording.follow).as_ref() == Some(&recording)
-            }) => Some(recording),
-            ReplaySource::Battle(recording)
-                if self
-                    .battle_sample(recording.index, recording.follow)
-                    .as_ref()
-                    == Some(&recording) =>
-            {
-                Some(recording)
+            ReplaySource::Battle(recording) => {
+                let current = if let Some(ordinal) = recording.live {
+                    self.live_sample(ordinal, recording.follow)
+                        .filter(|latest| latest.path == recording.path && latest.same_run(&recording)
+                            && latest.attempt == recording.attempt)
+                } else {
+                    self.battle_sample(recording.index, recording.follow)
+                        .filter(|latest| *latest == recording)
+                };
+                let Some(sample) = current else {
+                    return Some(Err("Запись боя больше не доступна".into()));
+                };
+                Some(sample)
             }
-            _ => return Some(Err("Запись боя больше не доступна".into())),
         };
         Some(result.and_then(|mut replay| {
             if let Some(progress) = sample.as_ref().and_then(|sample| sample.live)
@@ -4222,7 +4234,7 @@ impl Training {
         }
     }
 
-    fn advance_battle_watch(&mut self, lab: &mut Laboratory) {
+    fn advance_battle_watch(&mut self, lab: &mut Laboratory, scene_paused: bool) {
         let Some(sample) = lab.training_sample.as_mut() else {
             return;
         };
@@ -4297,6 +4309,7 @@ impl Training {
         let latest = self.watch_node.or_else(|| self.watched_campaign_details()?.latest_attempt);
         let newer_attempt = sample.attempt.zip(latest).is_some_and(|(sample, latest)| latest > sample);
         let same_run = sample.run == self.selected.path && sample.attempt == self.watch_node;
+        let rolling_live = self.rolling_battle_live();
         let handoff = !archived
             && sample.follow
             && !same_run
@@ -4452,19 +4465,23 @@ impl Training {
                     status.error.clear();
                     status.failures = 0;
                     if sample.follow && !archived {
-                        let cadence = status.cadence.unwrap_or(WatchCadence::All);
-                        if let Some(latest) = self
-                            .cadence_indexes(cadence)
-                            .last()
-                            .filter(|&index| !same_run || index > sample.index)
-                        {
-                            manual = self.sample_source(sample, latest);
-                        } else if lab
-                            .replay
-                            .bounds()
-                            .is_some_and(|(_, end)| lab.replay.position == Some(end))
-                        {
-                            lab.training_sample_done = Some(Instant::now());
+                        let current = sample.live.or_else(|| attempt_ordinal(&sample.path));
+                        if rolling_live {
+                            manual = self.latest_broadcast(true)
+                                .filter(|next| !same_run || next.live > current)
+                                .map(ReplaySource::Battle);
+                        }
+                        if manual.is_none() {
+                            let cadence = status.cadence.unwrap_or(WatchCadence::All);
+                            let newest = self.cadence_indexes(cadence).last()
+                                .filter(|&index| !same_run || index > sample.index);
+                            if let Some(latest) = newest {
+                                manual = self.sample_source(sample, latest);
+                            } else if lab.replay.bounds()
+                                .is_some_and(|(_, end)| lab.replay.position == Some(end))
+                            {
+                                lab.training_sample_done = Some(Instant::now());
+                            }
                         }
                     }
                 }
@@ -4553,11 +4570,14 @@ impl Training {
         } else {
             None
         };
-        let next_live = if done && sample.follow && same_run && !sample.live()
+        let follow_current = rolling_live && !status.scrubbing && lab.replay.target.is_none()
+            && (!scene_paused || lab.replay.live_waiting());
+        let next_live = if (done || follow_current) && sample.follow && same_run
+            && (!sample.live() || rolling_live)
             && matches!(lab.training_watch.cadence, Some(WatchCadence::All | WatchCadence::Every(_)))
         {
-            self.current_live_sample()
-                .filter(|next| next.live > attempt_ordinal(&sample.path))
+            let current = sample.live.or_else(|| attempt_ordinal(&sample.path));
+            self.latest_broadcast(rolling_live).filter(|next| next.live > current)
         } else {
             None
         };
@@ -4570,6 +4590,8 @@ impl Training {
                 load.origin,
                 ReplayLoadOrigin::Autoplay | ReplayLoadOrigin::Prefetch
             );
+            let rolling_load = rolling_live && matches!(&load.recording,
+                Some(ReplaySource::Battle(recording)) if recording.live());
             let loading_index = match &load.recording {
                 Some(ReplaySource::Battle(recording)) if recording.run == self.selected.path
                     && recording.attempt == self.watch_node =>
@@ -4594,7 +4616,7 @@ impl Training {
             if manual.is_some()
                 || !associated
                 || loading_check.is_some() && !sample.follow
-                || automatic && (!sample.follow || done && !current_target)
+                || automatic && (!sample.follow || (done || rolling_load) && !current_target)
             {
                 self.cancel_replay_load();
             } else if load.origin == ReplayLoadOrigin::Prefetch && !done {
@@ -5129,7 +5151,7 @@ pub fn update(
                 training.capture_comparison_switch(&mut lab);
             }
             training.drive_first_replay(&mut lab, &mut scene);
-            training.advance_battle_watch(&mut lab);
+            training.advance_battle_watch(&mut lab, scene.paused);
         }
         if let Some(follow) = lab.training_battle_follow.take() {
             let (keep, next) = training.battle_follow_step(follow);
@@ -5337,7 +5359,7 @@ pub fn update(
         return;
     }
     dirty |= lab.training_watch.command == Some(WatchAction::Metrics);
-    training.advance_battle_watch(&mut lab);
+    training.advance_battle_watch(&mut lab, scene.paused);
     if !lab.training_open {
         node.display = Display::None;
         rendered.visible = false;
@@ -6765,7 +6787,7 @@ mod tests {
         lab.training_sample = Some(first.clone());
         lab.training_sample_done = Some(Instant::now() - Duration::from_secs(2));
         lab.training_watch.scrubbing = true;
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(training.replay_load.is_none());
         lab.report_replay_error("Состояние последнего тика не совпало с записью".into());
         assert_eq!(super::super::ui::watch_text(&lab, 47), lab.notice);
@@ -7718,7 +7740,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         assert_eq!(ui::watch_team_text(&teams[1], 1, role, "правила"), "Красные · правила · 1/2 в строю · 1 с орудием · урон 50%");
         lab.training_watch.has_battle = true;
         lab.training_watch.command = Some(WatchAction::Decisions);
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(lab.training_watch.show_decisions);
         sim.battle.actors[1].order = sim_core::blast::battle::Order::Attack(0);
         sim.battle.actors[1].target = Some(0);
@@ -7772,7 +7794,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         assert_eq!(recorded.label, "Овраг");
         assert!(recorded.context.ends_with("Балл трассы 19.500"));
 
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(lab.training_sample.as_ref().unwrap().live());
         let attempt_text = super::super::ui::watch_text(&lab, 47);
         assert!(attempt_text.starts_with(
@@ -7958,18 +7980,55 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         assert!(!training.campaign_visible());
         assert_eq!(training.chart_step, Some(1));
         lab.training_sample_done = Some(Instant::now() - Duration::from_secs(2));
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         let load = training.replay_load.as_mut().unwrap();
         assert!(load.origin == ReplayLoadOrigin::Autoplay);
         let (sender, receiver) = mpsc::channel();
         sender.send(Ok(Replay::default())).unwrap();
         *load.receiver.get_mut().unwrap() = receiver;
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert_eq!(lab.training_sample.as_ref().and_then(|sample| sample.live), Some(6));
         training.selected.add(serde_json::from_str(
             r#"{"type":"stage","stage":"seeded_verify","label":"Проверка","total":4}"#,
         ).unwrap());
         assert!(training.live_entry().is_none());
+    }
+
+    #[test]
+    fn rolling_battle_live_follows_the_latest_bout_and_respects_pause() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("rolling-battle-run".into());
+        training.selected.activity = data::Activity::Recent;
+        training.selected.manifest = Some(serde_json::from_str(concat!(
+            r#"{"schema":1,"trainer":"battle","profile":"self-play","started_at":"","seed":1,"threads":2,"python":"test","#,
+            r#""parameters":{"algorithm":"PPO","decision_ticks":80,"continuous_live":true}}"#,
+        )).unwrap());
+        for line in [
+            r#"{"type":"stage","stage":"rl_battle","label":"Тактика","total":8}"#,
+            r#"{"type":"live_battle","ordinal":1,"tape":"battle-attempts/attempt-00000001.live.rtsr","label":"Танки","tick":320,"stage":"rl_battle","step":1}"#,
+            r#"{"type":"live_battle","ordinal":2,"tape":"battle-live/attempt-00000002.live.rtsr","label":"Переправа","tick":80,"stage":"rl_battle","step":1}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let mut lab = Laboratory::new(false);
+        lab.training_sample = training.live_sample(1, true);
+        lab.replay.playing = true;
+        training.advance_battle_watch(&mut lab, true);
+        assert!(training.replay_load.is_none());
+        training.advance_battle_watch(&mut lab, false);
+        let load = training.replay_load.as_mut().unwrap();
+        assert!(load.origin == ReplayLoadOrigin::Autoplay);
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(Replay::default())).unwrap();
+        *load.receiver.get_mut().unwrap() = receiver;
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"live_battle","ordinal":2,"tape":"battle-live/attempt-00000002.live.rtsr","label":"Переправа","tick":160,"stage":"rl_battle","step":1,"end_hash":42,"tactical_decisions":[[0,0,5000]]}"#,
+        ).unwrap());
+        assert!(training.current_live_sample().is_none());
+        training.advance_battle_watch(&mut lab, false);
+        let opened = lab.training_sample.unwrap();
+        assert_eq!(opened.live, Some(2));
+        assert_eq!(opened.tactical_decisions.len(), 1);
     }
 
     #[test]
@@ -7984,7 +8043,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         }
         let mut lab = Laboratory::new(false);
         lab.training_sample = training.live_sample(1, false);
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(lab.training_watch.walking_reason(0).is_none());
         assert_eq!(lab.training_watch.walking_reason(24), Some("Продвигается к цели"));
         assert_eq!(lab.training_watch.walking_reason(25), Some("Учебная проба действия"));
@@ -7993,7 +8052,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         ).unwrap());
         let recorded = training.battle_sample(0, false).unwrap();
         lab.open_training_replay(Replay::default(), Some(recorded)).unwrap();
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert_eq!(lab.training_watch.walking_reason(13), Some("Ведут обычные правила"));
     }
 
@@ -8071,27 +8130,27 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         lab.training_watch.has_supports = true;
 
         lab.training_watch.command = Some(WatchAction::Metrics);
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(lab.training_open && training.details_visible());
         assert!(training.tab == Tab::Curves);
         assert!(lab.training_watch.metric.contains("0.720"));
         assert!(lab.training_watch.live_run);
 
         lab.training_watch.command = Some(WatchAction::Supports);
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(lab.training_watch.show_supports);
         lab.training_watch.command = Some(WatchAction::SupportCamera);
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(lab.training_watch.support_camera_locked);
         lab.training_watch.command = Some(WatchAction::Supports);
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(!lab.training_watch.support_camera_locked);
         lab.training_watch.command = Some(WatchAction::Supports);
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert_eq!(lab.training_sample, Some(sample));
 
         lab.training_watch.command = Some(WatchAction::Metrics);
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(lab.training_open && !training.details_visible());
         assert!(lab.training_watch.show_supports);
     }
@@ -8137,11 +8196,11 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             Some((30, 3))
         );
         lab.training_sample_done = Some(Instant::now() - Duration::from_secs(2));
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         let deadline = Instant::now() + Duration::from_secs(3);
         while lab.training_watch.failures == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
-            training.advance_battle_watch(&mut lab);
+            training.advance_battle_watch(&mut lab, false);
         }
         assert_eq!(lab.training_watch.failures, 1);
         assert!(lab.training_watch.skipped_bad.contains(&30));
@@ -8150,7 +8209,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             training.live_target(Some(0), &lab.training_watch),
             Some((29, 2))
         );
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         let (sender, receiver) = mpsc::channel();
         sender.send(Ok(Replay::default())).unwrap();
         *training
@@ -8160,7 +8219,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             .receiver
             .get_mut()
             .unwrap() = receiver;
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert_eq!(lab.training_sample.as_ref().unwrap().index, 29);
         assert_eq!(lab.training_watch.skipped, 2);
     }
@@ -8206,7 +8265,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             let deadline = Instant::now() + Duration::from_secs(5);
             while lab.training_sample.as_ref().unwrap().index != index {
                 assert!(Instant::now() < deadline, "next replay was not opened: {}", lab.training_watch.error);
-                training.advance_battle_watch(lab);
+                training.advance_battle_watch(lab, false);
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
@@ -8222,7 +8281,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             }
             scene.sim = lab.replay.advance().unwrap().unwrap().0;
             lab.replay.play(&scene.sim).unwrap();
-            training.advance_battle_watch(&mut lab);
+            training.advance_battle_watch(&mut lab, false);
             scene.sim.step();
             assert!(finish_replay_tick(&mut lab, &mut scene));
             assert!(lab.training_watch.error.starts_with("Состояние последнего тика не совпало с записью"));
@@ -8233,7 +8292,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         }
 
         publish(&mut training, 3, &good);
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(training.replay_load.is_none());
         assert!(lab.training_watch.error.contains(WATCH_FAILURE_LIMIT));
         lab.training_watch.command = Some(WatchAction::Follow);
@@ -8296,7 +8355,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         lab.training_sample = training.battle_sample(0, true);
         assert!(lab.training_sample.is_some());
         lab.training_sample_done = Some(Instant::now());
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(training.replay_load.is_none());
 
         lab.training_sample_done = Some(Instant::now() - Duration::from_secs(2));
@@ -8308,13 +8367,13 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             sender.send(result).unwrap();
             *load.receiver.get_mut().unwrap() = receiver;
         };
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         reply(&mut training, Path::new("bad.rtsr"), Err("broken tape".into()));
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(lab.training_sample.as_ref().unwrap().follow);
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         reply(&mut training, Path::new("good.rtsr"), Ok(Replay::default()));
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         let sample = lab.training_sample.as_ref().unwrap();
         assert!(sample.archived() && sample.follow);
         assert_eq!(sample.campaign.as_ref().unwrap().node, 0);
@@ -8322,9 +8381,9 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         lab.report_playback_failure("Состояние последнего тика не совпало с записью".into());
         assert!(lab.training_sample.as_ref().unwrap().follow);
         assert_eq!(lab.training_watch.failures, 2);
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         reply(&mut training, Path::new("backup.rtsr"), Ok(Replay::default()));
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         let next = lab.training_sample.as_ref().unwrap();
         assert_eq!(next.campaign.as_ref().unwrap().relative_path(), Path::new("backup.rtsr"));
         fs::remove_dir_all(directory).unwrap();
@@ -8378,13 +8437,13 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         assert_eq!(training.selected.path, current);
         assert!(training.selected.artifacts.is_empty());
         training.selected.add(event());
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(training.replay_load.is_none());
         assert_eq!(lab.training_sample.as_ref().unwrap().attempt.unwrap().attempt, 0);
         assert_eq!(lab.training_watch.failures, 1);
         lab.replay.playing = false;
         lab.training_sample_done = Some(Instant::now() - Duration::from_secs(2));
-        training.advance_battle_watch(&mut lab);
+        training.advance_battle_watch(&mut lab, false);
         assert!(lab.training_watch.skipped_bad.is_empty());
         let load = training.replay_load.take().unwrap();
         assert!(matches!(load.recording, Some(ReplaySource::Battle(sample))

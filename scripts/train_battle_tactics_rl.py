@@ -342,7 +342,7 @@ def run(args):
     directory = args.run_dir.resolve()
     common = dict(decision_ticks=args.decision_ticks, observation="roster", mixed_armies=True)
     reporter = BattleTacticsEnv(args.worker, args.packs, run_dir=directory,
-                                record_every=args.watch_every, announce_stage=False, **common)
+                               record_every=args.watch_every, announce_stage=False, continuous_live=True, **common)
     envs = [reporter]
     status, message = "complete", "Самоигра и проверка завершены"
     try:
@@ -490,7 +490,7 @@ def main():
     parser.add_argument("--paired-warmup-data", type=Path, help="Use prepared warm-up data from the same training layouts")
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--decision-ticks", type=int, default=80)
-    parser.add_argument("--watch-every", type=int, default=6)
+    parser.add_argument("--watch-every", type=int, default=6, help="Keep every Nth broadcast in the replay archive")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--evaluate", type=Path, help="Check a frozen policy on new arenas")
     parser.add_argument("--train-only", action="store_true", help="Export the policy for a separate scorer")
