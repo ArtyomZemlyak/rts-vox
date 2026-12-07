@@ -567,6 +567,9 @@ def main() -> None:
     print("\n=== Step 2/4: PyTorch Advantage-Weighted QAT (STE + AdamW + CosineAnnealingLR) ===", flush=True)
     env, _ = watch_environment(args.report_dir / "attempts", args.watch_every, Path.cwd())
     env["RTS_ML_WALK_LIVE"] = "1" if lab.run_directory() is not None and args.watch_every else "0"
+    preview = "live" if env["RTS_ML_WALK_LIVE"] == "1" else (
+        "leaders" if env.get("RTS_ML_RECORD_LEADERS") == "1" else "disabled"
+    )
     server = RustSimServer(args.rust_bin, args.threads, env=env, engine_courses=args.engine_courses)
     init_genome: list[int] | None = None
     init_scalars = [580, 140, 58, 64, 13, 126, 674]
@@ -652,7 +655,7 @@ def main() -> None:
 
     print("\n=== Step 3/4: Closed-Loop Fine-Tuning via Nikolaus Hansen's `pycma` (sep-CMA-ES) ===", flush=True)
     history_path = args.report_dir / "training-history.csv"
-    lab.stage("arena", "Оценка контроллера до обучения, после QAT и после отбора", 3)
+    lab.stage("arena", "Оценка контроллера до обучения, после QAT и после отбора", 3, preview=preview)
     try:
         base_all, base_intact, base_damaged, base_holdout = server.baseline()
         qat_intact = server.eval_batch("INTACT", [qat_genome])[0]
@@ -777,7 +780,7 @@ def main() -> None:
                     "pycma_damaged": "CMA-ES: восстановление после потери опоры",
                     "pycma_joint": "CMA-ES: совместная настройка четырёх выходных голов",
                 }
-                lab.stage(stage_name, stage_title[stage_name], n_gens)
+                lab.stage(stage_name, stage_title[stage_name], n_gens, preview=preview)
                 sub_x0 = x_cur[active_indices].copy()
                 sub_lo = lo[active_indices]
                 sub_hi = hi[active_indices]
@@ -960,7 +963,8 @@ def main() -> None:
 
     print("\n=== Step 4/4: Detailed Per-Scenario A/B Verification ===", flush=True)
     lab.stage("verify", "Сравнение на игровых трассах" if args.engine_courses
-              else "Сравнение на отдельных сценариях, включая шестиногий ходок")
+              else "Сравнение на отдельных сценариях, включая шестиногий ходок",
+              preview="final_course_checks" if args.engine_courses else "reports")
     report = args.report_dir / "benchmark-comparison.csv"
     command = [str(args.rust_bin), "--benchmark", str(args.out_ron), "--csv", str(report),
                "--threads", str(args.threads), *(["--engine-courses"] if args.engine_courses else [])]

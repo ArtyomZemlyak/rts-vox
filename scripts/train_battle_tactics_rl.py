@@ -298,7 +298,7 @@ def verify(executor, envs, policy, cases, directory):
     trials = [Trial(case, side, candidate=candidate)
               for case, side, candidate in product(cases, SIDES, ("rules", "candidate"))]
     lab.stage(VERIFY, "Обычные правила и обученная политика на одних новых аренах",
-              len(trials), directory=directory)
+              len(trials), directory=directory, preview="reports")
     lab.emit("generation", stage=VERIFY, step=0, count=len(trials), objective="score", directory=directory)
     lab.emit("match_plan", stage=VERIFY, step=0, count=len(trials), directory=directory)
     rows = []
@@ -342,12 +342,13 @@ def run(args):
     directory = args.run_dir.resolve()
     common = dict(decision_ticks=args.decision_ticks, observation="roster", mixed_armies=True)
     reporter = BattleTacticsEnv(args.worker, args.packs, run_dir=directory,
-                                record_every=args.watch_every, **common)
+                                record_every=args.watch_every, announce_stage=False, **common)
     envs = [reporter]
     status, message = "complete", "Самоигра и проверка завершены"
     try:
         first = next(arena_cases(reporter.families, args.seed, 0, 1))
         reporter.reset(seed=args.seed, options={"case": first})
+        lab.stage("prepare", "Подготовка модели и учебных арен", directory=directory)
         settings = policy_settings(reporter, args.worker, args.packs)
         policy = ActorCritic(settings["features"], settings["actions"]).to(args.device)
         layouts_per_seed = len(reporter.families) * len(DEPLOYMENTS)
@@ -407,7 +408,8 @@ def run(args):
                     warmup_checkpoint = directory / "policy-warmup.pt"
                     save_checkpoint(warmup_checkpoint, policy, settings, 0, trained_seed, train_seed_count)
                     artifact(warmup_checkpoint, "Политика после пробных боёв", "prepare", len(cases), directory)
-                lab.stage(STAGE, "Политика учится менять тактику по ходу боя", args.rounds, directory=directory)
+                lab.stage(STAGE, "Политика учится менять тактику по ходу боя", args.rounds,
+                          directory=directory, preview="live")
                 frozen = ActorCritic(settings["features"], settings["actions"]).to(args.device)
                 frozen.load_state_dict(policy.state_dict())
                 optimizer = torch.optim.Adam(policy.parameters(), lr=3e-4)

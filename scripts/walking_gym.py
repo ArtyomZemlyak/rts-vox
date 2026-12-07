@@ -153,7 +153,7 @@ class WalkingEnv(gym.Env):
         staging = path.with_suffix(".tmp")
         staging.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         staging.replace(path)
-        lab.stage(STAGE, "Обучение внешним агентом", directory=self.run_dir)
+        lab.stage(STAGE, "Обучение внешним агентом", directory=self.run_dir, preview="live")
         self._heartbeat = lab.WorkerHeartbeat(self.run_dir, self._worker.proc)
 
     def _publish_live(self, reply):

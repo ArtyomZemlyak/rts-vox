@@ -224,6 +224,7 @@ pub(super) enum Event {
         label: String,
         total: u32,
         time: Option<f64>,
+        preview: Option<StagePreview>,
     },
     Metric {
         stage: String,
@@ -343,9 +344,25 @@ pub(super) struct Stage {
     pub label: String,
     pub total: u32,
     pub progress: u32,
+    pub preview: Option<StagePreview>,
     started_at: Option<f64>,
     observed_at: Option<f64>,
     pub series: BTreeMap<String, Vec<(u32, f64)>>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum StagePreview {
+    Live,
+    Recordings,
+    Leaders,
+    Reports,
+    CourseChecks,
+    FinalCourseChecks,
+    ArenaChecks,
+    Disabled,
+    #[serde(other)]
+    Unknown,
 }
 
 impl Stage {
@@ -620,6 +637,7 @@ impl Run {
                     id,
                     total: 0,
                     progress: 0,
+                    preview: None,
                     started_at: None,
                     observed_at: None,
                     series: BTreeMap::new(),
@@ -636,12 +654,14 @@ impl Run {
                 label,
                 total,
                 time,
+                preview,
             } => {
                 self.active_stage.clone_from(&stage);
                 let entry = self.stage(stage);
                 entry.label = label;
                 entry.total = total;
                 entry.started_at = time;
+                entry.preview = preview;
             }
             Event::Metric {
                 stage,

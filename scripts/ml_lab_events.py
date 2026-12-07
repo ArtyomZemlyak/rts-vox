@@ -61,8 +61,9 @@ def terminal(status, message, *, directory=None):
     emit("status", directory=directory, status=status, message=message)
 
 
-def stage(id, label, total=0, *, directory=None):
-    emit("stage", directory=directory, stage=id, label=label, total=total)
+def stage(id, label, total=0, *, directory=None, preview=None):
+    options = {} if preview is None else {"preview": preview}
+    emit("stage", directory=directory, stage=id, label=label, total=total, **options)
 
 
 def metrics(stage, step, *, directory=None, **values):

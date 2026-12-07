@@ -35,11 +35,13 @@ class BattleOpeningEnv(ParallelEnv):
     observation_format = "summary"
     mixed_armies = False
 
-    def __init__(self, worker, packs, *, cases=None, threads=1, run_dir=None, record_every=6):
+    def __init__(self, worker, packs, *, cases=None, threads=1, run_dir=None, record_every=6,
+                 announce_stage=True):
         self.threads = operator.index(threads)
         if not 1 <= self.threads <= 6:
             raise ValueError("Worker threads must be between 1 and 6")
         self.record_every = operator.index(record_every)
+        self.announce_stage = announce_stage
         if self.record_every < 1:
             raise ValueError("record_every must be positive")
         self._worker_path = Path(worker).resolve(strict=True)
@@ -320,7 +322,8 @@ class BattleOpeningEnv(ParallelEnv):
         staging.replace(path)
         label = ("Выбор стартовой тактики внешними агентами" if self.decision_ticks is None
                  else "Внешние агенты выбирают тактику по ходу каждого боя")
-        lab.stage(STAGE, label, directory=self.run_dir)
+        if self.announce_stage:
+            lab.stage(STAGE, label, directory=self.run_dir, preview="live")
         self._heartbeat = lab.WorkerHeartbeat(self.run_dir, self._worker.proc)
 
     def close(self, *, status=None, message=None):

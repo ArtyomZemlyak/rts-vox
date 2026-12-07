@@ -247,7 +247,8 @@ def verify_opening(args):
     rules.write_text(",".join(["0"] * ((len(args.packs) + 1) * (INPUTS + 1))), encoding="utf-8")
     families = ("tanks10",) if args.tanks10 else PROCEDURAL_FAMILIES
     pair_count = len(args.verify_seed) * len(families) * args.variants * 4
-    lab.stage(stage, "Обученная модель и обычные правила на новых аренах", len(args.verify_seed) * 2)
+    lab.stage(stage, "Обученная модель и обычные правила на новых аренах", len(args.verify_seed) * 2,
+              preview="arena_checks")
     lab.begin_generation(stage, 0, pair_count, "score")
     lab.emit("match_plan", stage=stage, step=0, count=pair_count * 2)
     environment = {**os.environ, "RTS_ML_THREADS": str(args.threads)}
@@ -381,7 +382,7 @@ def main():
             }) + "\n", encoding="utf-8")
             staging.replace(args.watch_dir / "run.json")
         (args.watch_dir / "runner.heartbeat").touch()
-        lab.stage("rl_battle", "Самоигра с подкреплением", args.iterations)
+        lab.stage("rl_battle", "Самоигра с подкреплением", args.iterations, preview="live")
     try:
         train(args)
         if args.verify_seed:

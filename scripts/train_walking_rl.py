@@ -234,7 +234,8 @@ def main():
             policy.write_text(json.dumps(model, indent=2) + "\n", encoding="utf-8")
             lab.artifact(policy, "Модель восстановления" if paired else "Таблица действий",
                          "rl_walk", 0 if args.policy else args.episodes, "checkpoint")
-            lab.stage("rl_verify", "Те же маршруты для модели и обычных правил", len(heldout))
+            lab.stage("rl_verify", "Те же маршруты для модели и обычных правил", len(heldout),
+                      preview="course_checks")
             for index, case in enumerate(heldout):
                 for role, policy_runner, title in (("rules", None, "Обычные правила"),
                                                     ("candidate", learner, "Модель с подкреплением")):
@@ -320,7 +321,7 @@ def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_
     paired = isinstance(learner, PairedRecovery)
     description = ("Сравнение вариантов шага на сложных трассах" if paired else
                    "Целые и повреждённые шагоходы на разных трассах" if case_order is not None else "Обучение с подкреплением")
-    lab.stage("rl_walk", description, count)
+    lab.stage("rl_walk", description, count, preview="live" if live_commands else "recordings")
     wins = 0
     for index in range(1, count + 1):
         if case_order is None:

@@ -510,7 +510,8 @@ def verify_seeded_battles(worker, repo, model, arena_seed, family):
     seed = arena_seed ^ 0x9E3779B97F4A7C15
     families = (family,) if family else PROCEDURAL_FAMILIES
     output = model.parent / "unseen-arenas"
-    lab.stage(stage, "Текущая и обученная модели против одних правил на новых аренах", 4)
+    lab.stage(stage, "Текущая и обученная модели против одних правил на новых аренах", 4,
+              preview="arena_checks")
     lab.begin_generation(stage, 0, len(families) * 4, "score")
     lab.emit("match_plan", stage=stage, step=0, count=len(families) * 8)
     with tempfile.TemporaryDirectory(prefix=".battle-unseen-", dir=model.parent) as temporary:
@@ -826,15 +827,16 @@ def main() -> None:
         raise RuntimeError("Paired-arena selection requires a worker providing match traces")
     opponents = ["Rules"]
     first_matches = {}
+    live_battle = trace and attempts is not None and "live_battle=1" in ready.split()
+    report_batch = trace and lab.run_directory() is not None and "batch_report=1" in ready.split()
+    live = live_battle or (report_batch and attempts is not None)
+    evaluation_preview = "live" if live else "recordings" if attempts is not None else None
 
     def eval_batch(vecs: list[np.ndarray], generation=0, candidate=None, phase="league") -> list[tuple[float, float, float]]:
         candidates = [wire_weights(vec) for vec in vecs]
         payload = ";".join(candidates)
-        live = trace and attempts is not None and "live_battle=1" in ready.split()
-        report_batch = trace and lab.run_directory() is not None and "batch_report=1" in ready.split()
-        command = ("EVAL_BATCH_REPORT" if report_batch else "EVAL_BATCH_LIVE" if live
+        command = ("EVAL_BATCH_REPORT" if report_batch else "EVAL_BATCH_LIVE" if live_battle
                    else "EVAL_BATCH_TRACE" if trace else "EVAL_BATCH")
-        live = live or (report_batch and attempts is not None)
         proc.stdin.write(f"{command} {payload}\n")
         proc.stdin.flush()
         resp = proc.stdout.readline().strip()
@@ -923,7 +925,8 @@ def main() -> None:
             capture_duel(weights, stage, step, label, measured=(opponent, arena, outcome, score))
 
     initial_name = "Чекпоинт" if args.start_ron is not None else "QAT"
-    lab.stage("arena", "Начальная проверка против Rules")
+    lab.stage("arena", "Начальная проверка против Rules",
+              preview=evaluation_preview or ("recordings" if enabled else "disabled"))
     init_sc, init_wr, init_league = eval_batch([x0_int.astype(np.float64)], candidate=initial_name, phase="arena")[0]
     capture_league(x0_int, 0, "arena", 0, initial_name)
     lab.metrics("arena", 0, score=init_league, selection_score=init_sc, win_rate=100 * init_wr)
@@ -954,7 +957,8 @@ def main() -> None:
         },
     )
 
-    lab.stage("league", "Лига CMA-ES: варианты весов и тактики играют на одинаковых аренах", args.gens)
+    lab.stage("league", "Лига CMA-ES: варианты весов и тактики играют на одинаковых аренах", args.gens,
+              preview=evaluation_preview or ("leaders" if enabled else "disabled"))
     save_checkpoint(best_vec, 0)
 
     t0 = time.perf_counter()
@@ -1019,7 +1023,8 @@ def main() -> None:
         raise RuntimeError("Battle evaluator failed")
     if lab.run_directory() is not None:
         lab.artifact(out_path, "Итоговые веса", kind="checkpoint")
-        lab.stage("verify", "Отдельная проверка против правил, включая незнакомые арены", 2)
+        lab.stage("verify", "Отдельная проверка против правил, включая незнакомые арены", 2,
+                  preview="reports")
         report = out_path.with_name("benchmark-comparison.csv")
         with tempfile.TemporaryDirectory(prefix=".battle-report-", dir=report.parent) as temporary:
             staged_report = Path(temporary) / report.name

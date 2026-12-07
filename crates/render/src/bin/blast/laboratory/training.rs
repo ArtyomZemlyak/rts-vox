@@ -4666,7 +4666,8 @@ pub fn sync_run_progress(
             }));
             ink.set_if_neq(color);
         }
-        Some(view::live_hint(&training, broadcasting, sample.is_some()))
+        let hint = view::live_hint(&training, broadcasting, sample.is_some());
+        (!hint.is_empty()).then_some(hint)
     } else {
         None
     };
@@ -5776,6 +5777,38 @@ mod tests {
         assert!(training.details_open && training.tab == Tab::Attempts);
         assert!(training.pending_replay.is_none());
         assert!(app.world().resource::<Laboratory>().training_sample.is_none());
+    }
+
+    #[test]
+    fn stage_output_hints_distinguish_live_attempts_leaders_and_report_only_checks() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("output-timing".into());
+        training.selected.manifest = Some(serde_json::from_str(
+            r#"{"schema":1,"trainer":"battle","profile":"self-play","started_at":"","seed":1,"threads":2,"python":"test","parameters":{"algorithm":"PPO","decision_ticks":80,"watch_every":6}}"#,
+        ).unwrap());
+        for (stage, preview, expected) in [
+            ("prepare", None, "На этапе подготовки 3D пока недоступно."),
+            ("league", Some("leaders"), "По итогам отбора в «Записи 3D» появятся попытки лидеров."),
+            ("league", Some("live"), "В эфир выходят отдельные попытки поколения."),
+            ("seeded_verify", Some("reports"), "Проверка без записи 3D. Итоги появятся в «Файлах»."),
+            ("seeded_verify", Some("arena_checks"), "Записи появятся в «Новых аренах» по мере проверки."),
+            ("seeded_verify", Some("future_version"), "Проверка без записи 3D. Итоги появятся в «Файлах»."),
+        ] {
+            training.selected.add(serde_json::from_value(serde_json::json!({
+                "type":"stage", "stage":stage, "label":"Готовится", "total":2, "preview":preview
+            })).unwrap());
+            assert_eq!(view::live_hint(&training, None, false), expected);
+        }
+        let earlier = training.selected.stages.iter().position(|stage| stage.id == "league").unwrap();
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"metric","stage":"league","step":1,"values":{"champion":1.0}}"#,
+        ).unwrap());
+        let current = view::plot_stage(&training).unwrap();
+        assert_eq!(training.selected.stages[current].id, "seeded_verify");
+        assert_eq!(view::card_metric(&training).as_deref(), Some("Сводка появится после всех проверочных боёв."));
+        training.stage = Some(earlier);
+        assert_eq!(view::plot_stage(&training), Some(earlier));
+        assert_eq!(view::live_hint(&training, Some(1), true), "В эфире · бой 1");
     }
 
     #[test]

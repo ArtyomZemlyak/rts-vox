@@ -351,7 +351,10 @@ def main(argv: list[str] | None = None) -> int:
     # Spawn persistent Rust evaluator
     out_path = repo / args.out_ron
     env, attempt_directory = watch_environment(out_path.parent / "attempts", args.watch_every, repo)
-    lab.stage("arena", "Rust проверяет базовый контроллер и NavHead после обучения", 2)
+    preview = "recordings" if args.watch_every else (
+        "leaders" if env.get("RTS_ML_RECORD_LEADERS") == "1" else "disabled"
+    )
+    lab.stage("arena", "Rust проверяет базовый контроллер и NavHead после обучения", 2, preview=preview)
     proc = subprocess.Popen(
         [str(worker_exe), "--serve", str(base_path)],
         cwd=str(repo),
@@ -446,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
         save(warmstart, best_vec)
         lab.artifact(warmstart, "Лучший контроллер после QAT", "arena", 2, "checkpoint")
 
-    lab.stage("nav_cma", "CMA-ES: варианты маршрутов проходят симуляцию", args.gens)
+    lab.stage("nav_cma", "CMA-ES: варианты маршрутов проходят симуляцию", args.gens, preview=preview)
     t0 = time.perf_counter()
     for gen in range(1, args.gens + 1):
         xs_norm = es.ask()
@@ -481,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
     save(out_path, best_vec)
     lab.artifact(out_path, "Итоговые веса", "nav_cma", args.gens, "checkpoint")
 
-    lab.stage("verify", "Проверка прибытия на знакомых и незнакомых картах")
+    lab.stage("verify", "Проверка прибытия на знакомых и незнакомых картах", preview="reports")
     proc.stdin.write(f"GATE {payload}\n")
     proc.stdin.flush()
     gate_reply = proc.stdout.readline().strip()

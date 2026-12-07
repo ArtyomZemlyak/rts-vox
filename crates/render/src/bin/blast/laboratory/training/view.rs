@@ -1,5 +1,5 @@
 use super::comparison::{self, Metric as CompareMetric, Observation};
-use super::data::{Activity, CourseSeries, Entry, Generation, Group, Match, Run, Stage};
+use super::data::{Activity, CourseSeries, Entry, Generation, Group, Match, Run, Stage, StagePreview};
 use super::spatial::{self, Control as Motion};
 use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training, CONTACT_CHECK_PROFILE, OPENING_CHECK_PROFILE};
 use crate::panel;
@@ -556,6 +556,32 @@ fn run_label(p: &mut ChildSpawnerCommands, t: &Training, label: RunLabel, color:
     ));
 }
 
+fn stage_preview(t: &Training, id: &str) -> Option<StagePreview> {
+    use StagePreview::*;
+    if let Some(preview) = t.selected.stages.iter().find(|stage| stage.id == id)
+        .and_then(|stage| stage.preview).filter(|preview| !matches!(preview, Unknown))
+    {
+        return Some(preview);
+    }
+    let trainer = t.trainer_for(&t.selected);
+    let parameters = t.manifest_for(&t.selected).map(|manifest| &manifest.parameters);
+    let no_stream = parameters.is_some_and(|parameters| parameters.watch_every == Some(0));
+    match id {
+        "rl_verify" => Some(CourseChecks),
+        "seeded_verify" if parameters.is_some_and(|p| p.algorithm.as_deref() == Some("PPO") && p.decision_ticks.is_some()) => Some(Reports),
+        "seeded_verify" => Some(ArenaChecks),
+        "verify" if trainer == Some("walking") && parameters.is_some_and(|p| p.engine_courses == Some(true)) => Some(FinalCourseChecks),
+        "verify" => Some(Reports),
+        "arena" | "nav_cma" if trainer == Some("navigation") => Some(if no_stream { Leaders } else { Recordings }),
+        "arena" | "pycma_intact" | "pycma_damaged" | "pycma_joint" if trainer == Some("walking") && no_stream => Some(Leaders),
+        "rl_walk" if parameters.is_some_and(|p| p.rl_live_commands == Some(false)) => Some(Recordings),
+        "arena" | "league" | "rl_battle" | "rl_walk" | "pycma_intact" | "pycma_damaged" | "pycma_joint" => {
+            Some(if no_stream { Disabled } else { Live })
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: bool) -> String {
     if let Some(ordinal) = broadcasting {
         let label = if t.trainer_for(&t.selected) == Some("battle") { "бой" } else { "попытка" };
@@ -565,23 +591,35 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
         return "Между эфирами доступна последняя запись.".into();
     }
     if t.selected.status.is_some() || t.watched_attempt_stopped() {
-        return "Прямой эфир завершён.".into();
+        if t.battle_samples(false).next().is_some() {
+            return "Готовые попытки доступны в «Записи 3D».".into();
+        }
+        return if t.selected.live_attempts.is_empty() { String::new() } else { "Прямой эфир завершён.".into() };
     }
-    let parameters = t.manifest_for(&t.selected).map(|manifest| &manifest.parameters);
     if t.selected.activity == Activity::Stale {
         return "Нет новых данных от тренера.".into();
     }
-    match t.selected.active_stage.as_str() {
-        "verify" if parameters.is_some_and(|parameters| parameters.engine_courses == Some(true)) =>
-            "Итоговые записи появятся в «Трассах» после проверки.",
-        "rl_verify" => "Проверочные проходы появятся в «Трассах».",
-        "seeded_verify" => "Записи появятся в «Новых аренах» по мере проверки.",
-        _ if parameters.is_some_and(|parameters| parameters.watch_every == Some(0)) =>
-            "В этом прогоне трансляция отключена.",
-        "rl_walk" if parameters.is_some_and(|p| p.rl_live_commands == Some(true)) =>
-            "В эфир выходят первая и каждая шестая попытка.",
-        "rl_walk" => "Готовые проходы доступны в меню «Записи 3D».",
-        "oracle" | "qat" | "target_pairs" | "maneuver_trials" => "3D появится на этапе проверки в симуляции.",
+    let id = t.selected.active_stage.as_str();
+    let preview = match stage_preview(t, id) {
+        Some(StagePreview::Live) if matches!(id, "league" | "pycma_intact" | "pycma_damaged" | "pycma_joint") =>
+            "В эфир выходят отдельные попытки поколения.",
+        Some(StagePreview::Recordings) => "Готовые попытки появятся в «Записи 3D».",
+        Some(StagePreview::Leaders) => "По итогам отбора в «Записи 3D» появятся попытки лидеров.",
+        Some(StagePreview::Reports) => "Проверка без записи 3D. Итоги появятся в «Файлах».",
+        Some(StagePreview::CourseChecks) => "Записи появятся в «Трассах» по мере проверки.",
+        Some(StagePreview::FinalCourseChecks) => "Записи появятся в «Трассах» после проверки.",
+        Some(StagePreview::ArenaChecks) => "Записи появятся в «Новых аренах» по мере проверки.",
+        Some(StagePreview::Disabled) => "Эфир для этого этапа отключён.",
+        _ => "",
+    };
+    if !preview.is_empty() {
+        return preview.into();
+    }
+    match id {
+        "prepare" => "На этапе подготовки 3D пока недоступно.",
+        "oracle" => "Собираются примеры. Эфира на этом этапе нет.",
+        "qat" | "target_pairs" | "maneuver_trials" => "Модель учится на примерах. Эфира на этом этапе нет.",
+        "checkpoint" => "Сохраняются веса модели.",
         "" => "3D появится после запуска симуляции.",
         _ if t.selected.live_attempts.is_empty() => "Жду первую 3D-попытку от тренера.",
         _ => "Жду следующую 3D-попытку от тренера.",
@@ -934,6 +972,10 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
     Some(match run.active_stage.as_str() {
         "prepare" | "oracle" => return None,
         "arena" | "verify" if walking => "Балл появится после оценки трассы.",
+        "nav_cma" | "pycma_intact" | "pycma_damaged" | "pycma_joint" =>
+            "График обновится после оценки первого поколения.",
+        "seeded_verify" if matches!(stage_preview(t, &stage.id), Some(StagePreview::Reports)) =>
+            "Сводка появится после всех проверочных боёв.",
         "arena" | "league" | "seeded_verify" | "rl_battle" => "Балл появится после первого боя.",
         "qat" | "target_pairs" | "maneuver_trials" => "Ошибка обучения появится после первой эпохи.",
         "rl_walk" => "График обновится после первого прохода.",
@@ -3719,8 +3761,7 @@ pub(super) fn plot_stage(t: &Training) -> Option<usize> {
         .iter()
         .position(|stage| stage.id == t.selected.active_stage);
     t.stage
-        .or_else(|| active.filter(|&i| t.selected.status.is_none()
-            && (!stages[i].series.is_empty() || matches!(stages[i].id.as_str(), "rl_walk" | "rl_verify" | "rl_battle"))))
+        .or_else(|| active.filter(|_| t.selected.status.is_none()))
         .or_else(|| {
             stages
                 .iter()
@@ -3781,6 +3822,31 @@ pub(super) fn battle_live_metric(run: &Run) -> Option<String> {
     ))
 }
 
+fn graph_wait_hint(t: &Training, stage: &Stage) -> &'static str {
+    if t.selected.status.is_some() || t.selected.active_stage != stage.id {
+        return "Для этого этапа нет данных графика.";
+    }
+    match stage.id.as_str() {
+        "prepare" => "Ход подготовки виден над графиком.",
+        "oracle" => "Число примеров появится после их сбора.",
+        "qat" | "target_pairs" | "maneuver_trials" => "Ошибка обучения появится после первой эпохи.",
+        "league" | "nav_cma" | "pycma_intact" | "pycma_damaged" | "pycma_joint" =>
+            "График обновится после оценки первого поколения.",
+        "rl_verify" => "График появится после первых попыток модели и правил на одной трассе.",
+        "rl_walk" => "График обновится после первого прохода.",
+        "rl_battle" if t.manifest_for(&t.selected).is_some_and(|run| {
+            !run.parameters.tactics.is_empty() && run.parameters.algorithm.as_deref() != Some("PPO")
+        }) => "График результатов пополняется после каждого боя.",
+        "rl_battle" => "График результатов пополняется после каждого раунда.",
+        "seeded_verify" if matches!(stage_preview(t, &stage.id), Some(StagePreview::Reports)) =>
+            "Сводные баллы и отчёт появятся после всех проверочных боёв.",
+        "seeded_verify" => "Результаты появятся в «Новых аренах».",
+        "verify" if matches!(stage_preview(t, &stage.id), Some(StagePreview::FinalCourseChecks)) =>
+            "Сравнение появится в «Трассах» после проверки.",
+        _ => "Здесь появятся значения, как только тренер закончит первый замер.",
+    }
+}
+
 fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     let stages = &t.selected.stages;
     let focus = plot_stage(t);
@@ -3814,31 +3880,7 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     }
     let names = metric_names(stage);
     if names.is_empty() {
-        text(
-            p,
-            t,
-            if matches!(stage.id.as_str(), "arena" | "league")
-                && t.trainer_for(&t.selected) == Some("battle")
-            {
-                "График обновится после оценки. Баллы отдельных боёв видны под записью."
-            } else if stage.id == "rl_verify" {
-                "График появится после первых попыток модели и правил на одной трассе."
-            } else if stage.id == "rl_walk" {
-                "График обновится после первого прохода."
-            } else if stage.id == "rl_battle" {
-                if t.manifest_for(&t.selected).is_some_and(|run| {
-                    !run.parameters.tactics.is_empty() && run.parameters.algorithm.as_deref() != Some("PPO")
-                }) {
-                    "График результатов пополняется после каждого боя."
-                } else {
-                    "График результатов пополняется после каждого раунда."
-                }
-            } else {
-                "Здесь появятся значения, как только тренер закончит первый замер."
-            },
-            14.,
-            theme::MUTED,
-        );
+        text(p, t, graph_wait_hint(t, stage), 14., theme::MUTED);
         return;
     }
     let index = selected_metric(t, &names);
