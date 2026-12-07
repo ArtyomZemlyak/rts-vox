@@ -562,6 +562,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             run_label(p, t, RunLabel::Live, theme::MUTED);
         });
         run_label(p, t, RunLabel::WalkingLive, theme::CYAN);
+        run_label(p, t, RunLabel::BattleLive, theme::CYAN);
     }
 }
 
@@ -1056,7 +1057,11 @@ pub(super) fn evaluation_progress(run: &Run) -> Option<String> {
     let (step, generation) = run.active_generation()?;
     let count = generation.matches.len();
     let progress = if let Some(total) = generation.planned_matches.filter(|&total| count < total) {
-        format!("Бои {count} из {total}")
+        if run.active_stage == "rl_battle" && ppo_run(run) {
+            format!("Завершено боёв {count} из {total}")
+        } else {
+            format!("Бои {count} из {total}")
+        }
     } else if matches!(run.active_stage.as_str(), "pycma_intact" | "pycma_damaged" | "pycma_joint" | "nav_cma")
         && generation.candidates.len() < generation.expected
     {
@@ -1080,6 +1085,12 @@ pub(super) fn latest_metric(run: &Run) -> String {
         }
     }
     if let Some(progress) = evaluation_progress(run) {
+        if run.active_stage == "rl_battle" && ppo_run(run) {
+            return match ppo_result(run) {
+                Some(result) => format!("{progress} · {result}"),
+                None => progress,
+            };
+        }
         let last = run.active_generation().and_then(|(_, generation)| generation.matches.last())
             .filter(|result| !result.details.as_ref().is_some_and(|detail| detail.failed));
         return match last {
@@ -1151,6 +1162,9 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
     }
     if run.status.is_some() || run.active_stage.is_empty() {
         return None;
+    }
+    if run.active_stage == "rl_battle" && ppo_run(run) {
+        return ppo_result(run);
     }
     if t.forecast_breadth_training() && run.active_stage == "seeded_verify" {
         let stage = run.stages.iter().find(|stage| stage.id == "seeded_verify")?;
@@ -4435,13 +4449,56 @@ pub(super) fn walking_live_metric(run: &Run) -> Option<String> {
 }
 
 pub(super) fn battle_live_metric(run: &Run) -> Option<String> {
-    let (ordinal, attempt) = run.active_battle_attempt()?;
-    let stats = attempt.battle_progress?;
-    Some(format!(
-        "Тренер · бой {ordinal} · тик {}\nСиние   {} в строю · {} с орудием · урон {:.0}%\nКрасные   {} в строю · {} с орудием · урон {:.0}%",
-        attempt.tick, stats.alive[0], stats.armed[0], stats.damage[0] * 100.0,
+    let attempt = run.active_battle_attempt()?;
+    let ppo = ppo_run(run) && run.active_stage == "rl_battle";
+    let suffix = if attempt.broadcast { "" } else { " · без эфира" };
+    let stats = attempt.progress;
+    let heading = if ppo {
+        format!("Раунд {} · бой {}{suffix} · тик {}", attempt.step, attempt.ordinal, attempt.tick)
+    } else {
+        format!("Тренер · бой {}{suffix} · тик {}", attempt.ordinal, attempt.tick)
+    };
+    let mut reading = heading;
+    if ppo || !attempt.broadcast {
+        reading.push_str(&format!("\n{}", attempt.label));
+        if let Some(opponent) = attempt.opponent {
+            reading.push_str(&format!("\nСоперник · {opponent}"));
+        }
+    }
+    reading.push_str(&format!(
+        "\nСиние   {} в строю · {} с орудием · урон {:.0}%\nКрасные   {} в строю · {} с орудием · урон {:.0}%",
+        stats.alive[0], stats.armed[0], stats.damage[0] * 100.0,
         stats.alive[1], stats.armed[1], stats.damage[1] * 100.0,
-    ))
+    ));
+    if ppo {
+        reading.push_str("\nНаграда в конце боя · +1 победа · 0 ничья · −1 поражение");
+    }
+    Some(reading)
+}
+
+fn ppo_run(run: &Run) -> bool {
+    run.manifest.as_ref().is_some_and(|manifest| manifest.parameters.algorithm.as_deref() == Some("PPO"))
+}
+
+fn ppo_result(run: &Run) -> Option<String> {
+    let round = run.stages.iter().find(|stage| stage.id == "rl_battle")
+        .and_then(|stage| stage.series.get("battle_reward")).and_then(|points| points.last());
+    if let Some((step, generation)) = run.active_generation()
+        .filter(|(step, _)| round.is_none_or(|(finished, _)| step > finished))
+    {
+        if let Some(result) = generation.matches.iter().rev()
+            .find(|result| !result.details.as_ref().is_some_and(|details| details.failed))
+        {
+            let outcome = match result.outcome {
+                1 => "победа",
+                0 => "ничья",
+                -1 => "поражение",
+                _ => return None,
+            };
+            return Some(format!("Последний бой раунда {step} · {outcome} · награда {:+}", result.outcome));
+        }
+    }
+    round.map(|&(step, value)| format!("Итог раунда {step} · средняя награда {value:+.2}"))
 }
 
 fn graph_wait_hint(t: &Training, stage: &Stage) -> &'static str {
@@ -4495,9 +4552,6 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     };
     if !short {
         text(p, t, &stage.label, 14., theme::TEXT);
-    }
-    if t.trainer_for(&t.selected) == Some("battle") {
-        run_label(p, t, RunLabel::BattleLive, theme::TEXT);
     }
     let names = metric_names(stage);
     if names.is_empty() {

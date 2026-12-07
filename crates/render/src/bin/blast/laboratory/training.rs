@@ -3458,12 +3458,12 @@ fn apply(run: &mut Run, delta: Delta, with_log: bool) -> bool {
     }
     // The watch and its live text read these updates in place. A graph only changes
     // when the trainer appends a completed measurement.
-    let walking_live_only = !delta.events.is_empty() && delta.events.iter().all(|event| {
-        matches!(event, data::Event::WalkingTrial { .. })
+    let telemetry_only = !delta.events.is_empty() && delta.events.iter().all(|event| {
+        matches!(event, data::Event::WalkingTrial { .. } | data::Event::BattleTrial { .. })
             || matches!(event, data::Event::LiveAttempt { stage, .. } if stage == "rl_walk")
     });
     let changed = delta.restarted
-        || run.cursor != delta.cursor && !walking_live_only
+        || run.cursor != delta.cursor && !telemetry_only
         || run.caught_up != delta.caught_up
         || run.activity != delta.activity
         || delta
@@ -7540,6 +7540,40 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let index = training.unseen_replay("stock", "a", "Allied").unwrap();
         let replay = training.battle_sample(index, false).unwrap();
         assert!(replay.verification && !replay.rules_control && !replay.live());
+    }
+
+    #[test]
+    fn unrecorded_battle_updates_the_ppo_card_without_offering_a_tape() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("unrecorded-ppo".into());
+        training.selected.activity = data::Activity::Recent;
+        training.selected.manifest = serde_json::from_str(
+            r#"{"schema":1,"trainer":"battle","profile":"self-play","started_at":"","seed":3,"threads":1,"python":"test","parameters":{"algorithm":"PPO"}}"#,
+        ).unwrap();
+        for line in [
+            r#"{"type":"stage","stage":"rl_battle","label":"Самоигра","total":2,"preview":"live"}"#,
+            r#"{"type":"battle_trial","ordinal":2,"step":1,"label":"Танки 10×10 · Модель за красных","tick":80,"opponent":"Обычные правила","battle_progress":{"alive":[9,10],"armed":[8,10],"damage":[0.2,0.1]},"finished":false}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let live = view::battle_live_metric(&training.selected).unwrap();
+        assert!(live.starts_with("Раунд 1 · бой 2 · без эфира · тик 80\nТанки 10×10 · Модель за красных\nСоперник · Обычные правила"));
+        assert!(live.contains("Награда в конце боя · +1 победа · 0 ничья · −1 поражение"));
+        assert!(training.selected.live_attempts.is_empty());
+        assert!(training.live_entry().is_none());
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"match","stage":"rl_battle","step":1,"id":"battle-1","arena":"tanks10","side":"Allied","opponent":"Rules","outcome":-1,"score":-284}"#,
+        ).unwrap());
+        assert_eq!(view::card_metric(&training).as_deref(), Some("Последний бой раунда 1 · поражение · награда -1"));
+        for line in [
+            r#"{"type":"battle_trial","ordinal":2,"step":1,"label":"Танки","tick":360,"finished":true}"#,
+            r#"{"type":"battle_trial","ordinal":2,"step":1,"label":"Запоздалый кадр","tick":380,"battle_progress":{"alive":[1,1],"armed":[1,1],"damage":[0.2,0.1]},"finished":false}"#,
+            r#"{"type":"metric","stage":"rl_battle","step":1,"values":{"battle_reward":0.5}}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        assert!(view::battle_live_metric(&training.selected).is_none());
+        assert_eq!(view::card_metric(&training).as_deref(), Some("Итог раунда 1 · средняя награда +0.50"));
     }
 
     #[test]

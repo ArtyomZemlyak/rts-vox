@@ -23,6 +23,7 @@ from train_battle_meta_rl import sha256, tactic_titles
 
 
 SIDES = ("blue", "red")
+TRIAL_REPORT_TICKS = 80
 STAGE = "rl_battle"
 
 
@@ -77,6 +78,7 @@ class BattleOpeningEnv(ParallelEnv):
         self._failure = None
         self._number = 0
         self._episode = None
+        self._trial_next_report = None
         mode = (["--serve-battle-opening"] if self.decision_ticks is None
                 else ["--serve-battle-tactics", str(self.decision_ticks)])
         if self.observation_format == "roster":
@@ -87,6 +89,7 @@ class BattleOpeningEnv(ParallelEnv):
         )
         try:
             protocol = self._worker.call("HELLO")
+            self._live_stats = protocol.get("live_stats") is True
             version = 1 if self.decision_ticks is None else (3 if self.observation_format == "roster" else 2)
             if protocol["version"] != version or protocol["actions"] != len(self.tactic_names):
                 raise RuntimeError("Unsupported battle protocol")
@@ -247,15 +250,26 @@ class BattleOpeningEnv(ParallelEnv):
             lab.emit("match_plan", directory=self.run_dir, stage=STAGE, step=self._number, count=1)
         reply = self._worker.call(f"START {blue} {red}" + (f" {tape}" if tape is not None else ""))
         self._episode = tape, label
+        self._trial_next_report = None
         if tape is not None:
             self._publish_live(reply, tape, label)
+        elif self.run_dir is not None and self._live_stats:
+            self._inspect_trial(label)
 
     def _advance(self, tape, label):
-        budget = 24 if tape is not None else self._arena["horizon"]
+        budget = 24 if tape is not None else (
+            TRIAL_REPORT_TICKS if self._trial_next_report is not None else self._arena["horizon"]
+        )
         while True:
             reply = self._worker.call(f"ADVANCE {budget}")
             if tape is not None:
                 self._publish_live(reply, tape, label)
+            elif self._trial_next_report is not None:
+                if reply["done"]:
+                    self._publish_trial(reply["tick"], label, finished=True)
+                    self._trial_next_report = None
+                elif reply["tick"] >= self._trial_next_report:
+                    self._inspect_trial(label)
             if reply["done"] or reply.get("ready"):
                 return reply
 
@@ -286,7 +300,19 @@ class BattleOpeningEnv(ParallelEnv):
             reply = self._worker.call("ABORT")
             if tape is not None:
                 self._publish_live(reply, tape, label)
+            elif self._trial_next_report is not None:
+                self._publish_trial(reply["tick"], label, finished=True)
+                self._trial_next_report = None
             self._episode = None
+
+    def _inspect_trial(self, label):
+        state = self._worker.call("STATS")
+        self._publish_trial(state["tick"], label, progress=state["battle_progress"])
+        self._trial_next_report = state["tick"] + TRIAL_REPORT_TICKS
+
+    def _publish_trial(self, tick, label, *, progress=None, finished=False):
+        lab.emit("battle_trial", directory=self.run_dir, ordinal=self._number, step=self._round or self._number,
+                 label=label, tick=tick, battle_progress=progress, finished=finished, opponent=self._opponent)
 
     def _publish_live(self, reply, tape, label):
         live = tape.with_suffix(".live.rtsr").relative_to(self.run_dir).as_posix()
@@ -299,7 +325,7 @@ class BattleOpeningEnv(ParallelEnv):
         side = {"blue": "Allied", "red": "Enemy"}.get(self._candidate_side)
         lab.emit("live_battle", directory=self.run_dir, stage=STAGE, step=self._round or self._number, ordinal=self._number,
                  tape=live, label=label, tick=reply["tick"], end_hash=reply.get("end_hash"),
-                 battle_progress=progress, side=side, **tactics)
+                 battle_progress=progress, side=side, opponent=self._opponent, **tactics)
 
     def _start_run(self):
         manifest = {

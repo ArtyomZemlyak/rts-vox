@@ -165,6 +165,14 @@ impl Battle {
             && matches!(self.phase, Phase::Running(_))
     }
 
+    fn stats(&self, out: &mut impl Write) -> io::Result<()> {
+        if !matches!(self.phase, Phase::Running(_)) {
+            return Err(io::Error::other("there is no running battle to inspect"));
+        }
+        let progress = assess_match(&self.range, true).battle_progress();
+        writeln!(out, "{{\"tick\":{},\"battle_progress\":{progress}}}", self.range.tick)
+    }
+
     fn decide(&mut self, out: &mut impl Write, packs: &[Arc<Tuning>], input: &str) -> io::Result<()> {
         if !self.at_decision() {
             return Err(io::Error::other("the next decision window is not ready"));
@@ -278,12 +286,12 @@ pub(super) fn serve(paths: &[String], decision_ticks: Option<u32>) -> io::Result
             "HELLO" if args.is_empty() && roster => {
                 use roster_observation::{FEATURE_COUNT, GLOBAL_FIELDS, SCALE, TEAM_SLOTS, UNIT_FIELDS};
                 writeln!(out, concat!(
-                    "{{\"version\":3,\"actions\":{},\"features\":{},\"families\":{:?},",
+                    "{{\"version\":3,\"actions\":{},\"features\":{},\"families\":{:?},\"live_stats\":true,",
                     "\"layout\":{{\"scale\":{},\"team_slots\":{},\"global_fields\":{:?},\"unit_fields\":{:?}}}}}"
                 ), packs.len(), FEATURE_COUNT, FAMILIES, SCALE, TEAM_SLOTS, GLOBAL_FIELDS, UNIT_FIELDS)
             }
             "HELLO" if args.is_empty() => writeln!(out,
-                "{{\"version\":{},\"actions\":{},\"features\":{},\"families\":{FAMILIES:?}}}",
+                "{{\"version\":{},\"actions\":{},\"features\":{},\"families\":{FAMILIES:?},\"live_stats\":true}}",
                 if decision_ticks.is_some() { 2 } else { 1 }, packs.len(), META_OPENING_INPUTS),
             "RESET" => (|| {
                 if battle.as_ref().is_some_and(|battle| matches!(battle.phase, Phase::Running(_))) {
@@ -312,6 +320,9 @@ pub(super) fn serve(paths: &[String], decision_ticks: Option<u32>) -> io::Result
                 .filter(|battle| battle.at_decision())
                 .ok_or_else(|| io::Error::other("the next decision window is not ready"))
                 .and_then(|battle| battle.observations(&mut out, roster)),
+            "STATS" if args.is_empty() => battle.as_ref()
+                .ok_or_else(|| io::Error::other("reset before inspecting the battle"))
+                .and_then(|battle| battle.stats(&mut out)),
             "ABORT" if decision_ticks.is_some() && args.is_empty() => battle.as_mut()
                 .ok_or_else(|| io::Error::other("there is no battle to abort"))
                 .and_then(|battle| battle.abort(&mut out)),
@@ -335,6 +346,26 @@ pub(super) fn serve(paths: &[String], decision_ticks: Option<u32>) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battle_stats_read_an_unrecorded_tactics_bout_without_changing_it() {
+        let arena = Case::parse("73161 tanks10 close 0").unwrap().build();
+        let rules = Arc::new(Tuning::disabled_zero());
+        let mut battle = Battle::new(&arena, &rules, Some(80));
+        let mut output = Vec::new();
+        assert!(battle.stats(&mut output).is_err());
+        battle.begin(&mut output, &[rules], "0 0").unwrap();
+        let mut reading = Vec::new();
+        battle.stats(&mut reading).unwrap();
+        assert!(std::str::from_utf8(&reading).unwrap().contains("\"alive\":[10,10]"));
+        battle.advance(&mut output, 80).unwrap();
+        let state = battle.range.state_hash();
+        reading.clear();
+        battle.stats(&mut reading).unwrap();
+        assert!(std::str::from_utf8(&reading).unwrap()
+            .starts_with(&format!("{{\"tick\":{},", battle.range.tick)));
+        assert_eq!(battle.range.state_hash(), state);
+    }
 
     #[test]
     fn roster_observations_keep_casualties_slots_and_perspectives_distinct() {

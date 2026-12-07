@@ -327,11 +327,16 @@ pub(super) enum Event {
         step: u32,
         split: Option<String>,
         side: Option<String>,
+        opponent: Option<String>,
         variant: Option<[usize; 2]>,
     },
     WalkingTrial {
         #[serde(flatten)]
         reading: WalkingTrial,
+    },
+    BattleTrial {
+        #[serde(flatten)]
+        reading: BattleTrial,
     },
     League {
         stage: String,
@@ -585,6 +590,7 @@ pub(super) struct Run {
     pub attempts: BTreeMap<PathBuf, AttemptMetadata>,
     pub live_attempts: BTreeMap<usize, LiveAttempt>,
     pub walking_trial: Option<WalkingTrial>,
+    pub battle_trial: Option<BattleTrial>,
     pub checkpoints: BTreeMap<PathBuf, PathBuf>,
     pub attempt_floor: Option<usize>,
     pub leagues: Vec<(String, u32, Vec<String>)>,
@@ -612,6 +618,7 @@ pub(super) struct LiveAttempt {
     pub step: u32,
     pub split: Option<String>,
     pub side: Option<String>,
+    pub opponent: Option<String>,
     pub variant: Option<[usize; 2]>,
 }
 
@@ -650,6 +657,27 @@ pub(super) struct BattleProgress {
     pub damage: [f64; 2],
 }
 
+#[derive(Deserialize)]
+pub(super) struct BattleTrial {
+    ordinal: usize,
+    step: u32,
+    label: String,
+    tick: u32,
+    opponent: Option<String>,
+    battle_progress: Option<BattleProgress>,
+    finished: bool,
+}
+
+pub(super) struct BattleReading<'a> {
+    pub ordinal: usize,
+    pub step: u32,
+    pub label: &'a str,
+    pub tick: u32,
+    pub opponent: Option<&'a str>,
+    pub progress: BattleProgress,
+    pub broadcast: bool,
+}
+
 impl BattleProgress {
     fn valid(self) -> bool {
         self.armed.iter().zip(self.alive).all(|(&armed, alive)| armed <= alive)
@@ -679,13 +707,27 @@ impl Run {
         })
     }
 
-    pub fn active_battle_attempt(&self) -> Option<(usize, &LiveAttempt)> {
+    pub fn active_battle_attempt(&self) -> Option<BattleReading<'_>> {
         if self.status.is_some() || self.activity == Activity::Stale {
             return None;
         }
-        let (&ordinal, attempt) = self.live_attempts.last_key_value()?;
-        (attempt.stage == self.active_stage && attempt.end_hash.is_none()
-            && attempt.battle_progress.is_some()).then_some((ordinal, attempt))
+        let broadcast = self.live_attempts.last_key_value().filter(|(_, attempt)| attempt.stage == self.active_stage);
+        if self.active_stage == "rl_battle" {
+            if let Some(trial) = self.battle_trial.as_ref().filter(|trial| {
+                broadcast.is_none_or(|(&ordinal, _)| trial.ordinal > ordinal)
+            }) {
+                return Some(BattleReading {
+                    ordinal: trial.ordinal, step: trial.step, label: &trial.label, tick: trial.tick,
+                    opponent: trial.opponent.as_deref(),
+                    progress: trial.battle_progress.filter(|_| !trial.finished)?, broadcast: false,
+                });
+            }
+        }
+        let (&ordinal, attempt) = broadcast.filter(|(_, attempt)| attempt.end_hash.is_none())?;
+        Some(BattleReading {
+            ordinal, step: attempt.step, label: &attempt.label, tick: attempt.tick,
+            opponent: attempt.opponent.as_deref(), progress: attempt.battle_progress?, broadcast: true,
+        })
     }
 
     pub fn active_generation(&self) -> Option<(u32, &Generation)> {
@@ -926,10 +968,21 @@ impl Run {
                     self.walking_trial = Some(reading);
                 }
             }
+            Event::BattleTrial { reading } => {
+                if self.active_stage == "rl_battle" && reading.ordinal > 0
+                    && (reading.finished || reading.battle_progress.is_some_and(BattleProgress::valid))
+                    && self.battle_trial.as_ref().is_none_or(|previous| {
+                        reading.ordinal > previous.ordinal || reading.ordinal == previous.ordinal
+                            && !previous.finished && reading.tick >= previous.tick
+                    })
+                {
+                    self.battle_trial = Some(reading);
+                }
+            }
             Event::LiveAttempt {
                 ordinal, tape, label, tick, end_hash, commands, tactic_switches, reward, walking_decisions,
                 walking_goal, walking_progress, battle_progress, opening_choice, tactical_decisions,
-                stage, step, split, side, variant,
+                stage, step, split, side, opponent, variant,
             } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
@@ -981,10 +1034,12 @@ impl Run {
                             && choices.starts_with(previous_choices)
                             && choices.last().is_none_or(|choice| choice.0 < tick)
                     }).unwrap_or_else(|| previous_choices.to_vec());
+                    let opponent = previous_attempt.and_then(|update| update.opponent.clone())
+                        .or_else(|| opponent.filter(|_| stage == "rl_battle"));
                     self.live_attempts.insert(ordinal, LiveAttempt {
                         path, label, tick, end_hash, commands, tactic_switches, reward, walking_decisions,
                         walking_goal, walking_progress, battle_progress, opening_choice, tactical_decisions,
-                        stage, step, split, side, variant,
+                        stage, step, split, side, opponent, variant,
                     });
                     if self.live_attempts.len() > 64 {
                         self.live_attempts.pop_first();
