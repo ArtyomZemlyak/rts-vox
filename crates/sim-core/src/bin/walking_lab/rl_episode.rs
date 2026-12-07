@@ -12,6 +12,15 @@ const PILOT_ACTIONS: [[i8; 2]; 5] = [[1, -1], [1, 1], [-1, 0], [0, -1], [0, 1]];
 const FIRST_DETOUR: usize = PILOT_ACTIONS.len() + 1;
 const ACTIONS: usize = FIRST_DETOUR + 2;
 
+/// An opening waypoint that stays active until the walker clears the space
+/// beside the missing leg. Returns to the original goal on an exact sim tick.
+#[derive(Clone, Copy)]
+struct WideStart {
+    waypoint: [i32; 2],
+    spawn_z: i32,
+    away: i32,
+}
+
 struct Episode {
     fixture: Arc<SurfaceWatch>,
     course_seed: Option<u64>,
@@ -24,6 +33,8 @@ struct Episode {
     distance: f64,
     last_progress: f64,
     previous_action: Option<usize>,
+    wide_start: Option<WideStart>,
+    wide_in_progress: Option<WideStart>,
     terminated: bool,
     truncated: bool,
     tape: Option<Tape>,
@@ -55,8 +66,40 @@ impl Episode {
         let timeout = fixture.ticks;
         Ok(Self {
             fixture, course_seed: None, offset, actions: Vec::new(), sim, goal, timeout, started, distance, last_progress: 0.0,
-            previous_action: None, terminated: false, truncated: false, tape, streaming: false,
+            previous_action: None, wide_start: None, wide_in_progress: None,
+            terminated: false, truncated: false, tape, streaming: false,
         })
+    }
+
+    fn enable_wide_start(&mut self) -> Result<(), &'static str> {
+        if self.previous_action.is_some() || self.wide_start.is_some() || self.terminated || self.truncated {
+            return Err("wide start must be selected once before stepping");
+        }
+        let motion = &self.sim.units[0].motion;
+        let missing = motion.legs_lost.iter().position(|&leg| leg)
+            .and_then(|leg| motion.rigs().get(leg)).ok_or("wide start requires a missing leg")?;
+        let away = -(missing.hip.z.raw().signum() as i32);
+        let spawn_z = motion.pos[2].to_int_trunc();
+        let waypoint = [motion.pos[0].to_int_trunc() + 82, spawn_z + away * 100];
+        if away == 0 || self.goal[0] <= waypoint[0] || waypoint[1] < 1
+            || waypoint[1] >= self.sim.world.nz as i32 - 1
+        {
+            return Err("wide start is outside this course");
+        }
+        let start = WideStart { waypoint, spawn_z, away };
+        self.wide_start = Some(start);
+        self.wide_in_progress = Some(start);
+        Ok(())
+    }
+
+    fn finish_wide_start_if_clear(&mut self) {
+        let Some(start) = self.wide_in_progress else { return };
+        let motion = &self.sim.units[0].motion;
+        let lateral = start.away * (motion.pos[2].to_int_trunc() - start.spawn_z);
+        if lateral >= 58 || motion.destination.is_none() {
+            self.wide_in_progress = None;
+            self.sim.execute_command(Command::Order { actor: 0, order: Order::Move, destination: Some(self.goal) });
+        }
     }
 
     fn distance(sim: &BlastRange, [x, z]: [i32; 2]) -> f64 {
@@ -125,8 +168,12 @@ impl Episode {
         if action >= ACTIONS {
             return Err("unknown action");
         }
+        if action != 0 {
+            self.wide_in_progress = None;
+        }
         let (order, destination) = if action == 0 {
-            (Order::Move, Some(self.goal))
+            let destination = self.wide_in_progress.map_or(self.goal, |start| start.waypoint);
+            (Order::Move, Some(destination))
         } else if action >= FIRST_DETOUR {
             let side = if action == FIRST_DETOUR { -1 } else { 1 };
             (Order::Move, Some(self.detour(side)))
@@ -143,6 +190,7 @@ impl Episode {
         let action_tick = self.sim.tick;
         let mut arrived = false;
         for _ in 0..duration.min(limit) {
+            self.finish_wide_start_if_clear();
             self.sim.step();
             let walker = &self.sim.units[0];
             arrived = walker.status.alive && evaluate_unit_arrival(&walker.motion, self.goal).arrived();
@@ -211,6 +259,8 @@ impl Episode {
             let mut branch = Self::new(Arc::clone(&self.fixture), self.offset, false).map_err(io::Error::other)?;
             branch.sim.set_physics_workers(1);
             branch.sim.set_navigation_workers(1);
+            branch.wide_start = self.wide_start;
+            branch.wide_in_progress = self.wide_start;
             // Replaying the prefix preserves live support state, including damaged rigs.
             for &previous in &self.actions {
                 branch.step_capped(previous, u32::MAX).map_err(io::Error::other)?;
@@ -365,7 +415,7 @@ pub(super) fn serve() -> io::Result<()> {
         let result = match args.next() {
             Some("HELLO") if args.next().is_none() => {
                 writeln!(out, concat!(
-                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"lookahead_series\":true,\"truncate\":true,\"reflected_courses\":true,\"resolved_lost_leg\":true,\"terrain_profile\":true,\"missing_leg_without_debris\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
+                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"lookahead_series\":true,\"truncate\":true,\"reflected_courses\":true,\"resolved_lost_leg\":true,\"terrain_profile\":true,\"missing_leg_without_debris\":true,\"start_wide\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
                     "\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
                     "\"turn_left\",\"turn_right\",\"detour_left\",\"detour_right\"],",
                     "\"observation_fields\":[\"heading_error\",\"progress\",\"distance\",\"floor_left\",",
@@ -384,6 +434,11 @@ pub(super) fn serve() -> io::Result<()> {
                 let episode = episode.as_mut().ok_or_else(|| io::Error::other("reset before stepping"))?;
                 let reward = episode.step(action).map_err(io::Error::other)?;
                 episode.reply(&mut out, reward)
+            })(),
+            Some("START_WIDE") if args.next().is_none() => (|| {
+                let episode = episode.as_mut().ok_or_else(|| io::Error::other("reset before selecting a wide start"))?;
+                episode.enable_wide_start().map_err(io::Error::other)?;
+                writeln!(out, "{{\"wide_start\":true}}")
             })(),
             Some("TRUNCATE") if args.next().is_none() => (|| {
                 let episode = episode.as_mut().ok_or_else(|| io::Error::other("reset before truncating"))?;
@@ -512,6 +567,34 @@ fn reflected_leg(sim: &BlastRange, leg: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use sim_core::range_replay::decode_live_commands;
+
+    #[test]
+    fn wide_start_returns_to_the_goal_with_an_exact_replay() {
+        let mut fixtures = std::collections::BTreeMap::new();
+        let mut episode = None;
+        reset_with_seed(&mut fixtures, &mut episode,
+            "split-stair spider 5 -58 1".split_whitespace(), &mut Vec::new(), Some(9519039671)).unwrap();
+        let mut episode = episode.unwrap();
+        episode.sim.set_physics_workers(1);
+        episode.sim.set_navigation_workers(1);
+        let start = episode.started;
+        episode.enable_wide_start().unwrap();
+        assert!(episode.enable_wide_start().is_err());
+        episode.step(0).unwrap();
+        assert_eq!(episode.sim.tick, start + TICKS_PER_ACTION);
+        let forecast = episode.preview(MAX_LOOKAHEAD_TICKS, &[0]).unwrap()[0];
+        while !episode.terminated && !episode.truncated {
+            episode.step(0).unwrap();
+        }
+        let tape = episode.tape.as_ref().unwrap();
+        assert!(forecast.arrived && episode.terminated);
+        assert_eq!(tape.end_hash, forecast.hash);
+        assert_eq!(tape.end - start, 371);
+        assert_eq!(tape.records.len(), 2);
+        let Command::Order { destination, .. } = tape.records[1].command else { panic!("expected the final move") };
+        assert_eq!(destination, Some(episode.goal));
+        verify_tape(tape).unwrap();
+    }
 
     #[test]
     fn prepared_leg_loss_is_distinct_from_detaching_on_the_course() {
