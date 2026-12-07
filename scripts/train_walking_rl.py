@@ -80,9 +80,11 @@ class Learner:
 
 def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, training=False,
             live_step=None, decisions=None, *, mirrored=False, course_seed=None, telemetry_step=None,
-            keep_recording=True):
+            keep_recording=True, prepared_leg_loss=False):
     surface, walker, leg, offset = case
-    suffix = " mirror" if mirrored else ""
+    suffix = " no-debris" if prepared_leg_loss and leg != "-" else ""
+    if mirrored:
+        suffix += " mirror"
     reset = "RESET" if course_seed is None else f"RESET_VARIANT {course_seed}"
     reply = worker.call(f"{reset} {surface} {walker} {leg} {offset} {int(path is not None)}{suffix}")
     if course_seed is not None and reply.get("course_seed") != course_seed:
@@ -103,13 +105,15 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
     if live_step is not None:
         live_path = path.with_suffix(".live.rtsr")
         live = dict(ordinal=live_step, stage="rl_walk", step=live_step,
-                    label=label(physical_case, mirrored=mirrored, course_seed=course_seed),
+                    label=label(physical_case, mirrored=mirrored, course_seed=course_seed,
+                                prepared_leg_loss=prepared_leg_loss),
                     tape=live_path.relative_to(lab.run_directory()).as_posix())
         initial = worker.call(f"SNAPSHOT {live_path}")
         lab.emit("live_attempt", **live, **initial, **lab.walking_update(reply), reward=0.0,
                  walking_decisions=decisions)
     elif telemetry_step is not None:
-        telemetry = label(physical_case, mirrored=mirrored, course_seed=course_seed)
+        telemetry = label(physical_case, mirrored=mirrored, course_seed=course_seed,
+                          prepared_leg_loss=prepared_leg_loss)
         lab.walking_trial(telemetry_step, telemetry, reply, total)
     while not (reply["terminated"] or reply["truncated"]):
         if decisions is not None and learner is not None:
@@ -182,6 +186,8 @@ def main():
     parser.add_argument("--method", choices=("auto", "table", "paired"), default="table")
     parser.add_argument("--mirror-courses", action="store_true", help="Pair original and reflected courses during training and evaluation")
     parser.add_argument("--seeded-courses", action="store_true", help="Learn and evaluate on disjoint terrain variants, each mirrored")
+    parser.add_argument("--prepared-leg-loss", action="store_true",
+                        help="Start damaged walkers without the missing leg or its debris")
     parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--looplab-fit", action="store_true", help="Publish a seeded training run for this LoopLab node attempt")
     args = parser.parse_args()
@@ -238,6 +244,10 @@ def main():
             protocol = worker.call("HELLO")
             if protocol["version"] != 3:
                 raise RuntimeError("Unsupported walking RL protocol")
+            if args.prepared_leg_loss:
+                if not protocol.get("missing_leg_without_debris"):
+                    raise RuntimeError("Воркер не поддерживает старт без ноги и её обломков")
+                manifest["parameters"]["prepared_leg_loss"] = True
             live_commands = bool(protocol.get("live_commands")) and args.policy is None
             if args.managed and not live_commands:
                 raise RuntimeError("Воркер не поддерживает эфир обучения. Обновите train_walking_ml.")
@@ -299,7 +309,7 @@ def main():
                     lab.artifact(plan, "Исходные и зеркальные трассы", "prepare")
                     order = iter(order)
                 train(worker, learner, fit, attempts, heartbeat, args.episodes, live_commands, order,
-                      mirrored, seeded_courses=args.seeded_courses)
+                      mirrored, seeded_courses=args.seeded_courses, prepared_leg_loss=args.prepared_leg_loss)
             if paired:
                 model = learner.policy(protocol["version"])
                 if args.policy is None:
@@ -324,9 +334,11 @@ def main():
                     record = checks / f"{index}-{role}.rtsr"
                     decisions = []
                     result = episode(worker, case, heartbeat, record, policy_runner, decisions=decisions,
-                                     mirrored=reflected, course_seed=course_seed)
+                                     mirrored=reflected, course_seed=course_seed,
+                                     prepared_leg_loss=args.prepared_leg_loss)
                     totals[role].append({"case": case, **result})
-                    caption = label(result.get("physical_case", case), mirrored=reflected, course_seed=course_seed)
+                    caption = label(result.get("physical_case", case), mirrored=reflected, course_seed=course_seed,
+                                    prepared_leg_loss=args.prepared_leg_loss)
                     lab.attempt(record, f"{title} · {caption}", "rl_verify", 0, "walking-check",
                                 candidate=role, course=index, split="HOLDOUT", score=result["reward"],
                                 outcome=int(result["arrived"]), walking_decisions=decisions,
@@ -378,7 +390,7 @@ def main():
         lab.terminal("complete", "Проверка закончена")
 
 
-def label(case, compact=False, *, mirrored=False, course_seed=None):
+def label(case, compact=False, *, mirrored=False, course_seed=None, prepared_leg_loss=False):
     surface, walker, leg, offset = case
     terrain = {"stairs": "Лестница", "canyon": "Овраг", "side-slope": "Косогор",
                "boulders": "Валуны", "forest-hills": "Лесные холмы",
@@ -393,6 +405,8 @@ def label(case, compact=False, *, mirrored=False, course_seed=None):
     if compact:
         return f"{surface_title} · {walker_title} · {offset:+}{suffix}"
     condition = "без повреждений" if leg == "-" else f"потеря ноги {leg + 1}"
+    if prepared_leg_loss and leg != "-":
+        condition = f"без ноги {leg + 1}, без обломков"
     return f"{surface_title} · {walker_title} · {condition} · цель {offset:+}{suffix}"
 
 
@@ -418,7 +432,7 @@ def varied_cases(seed, count):
 
 
 def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_order=None, mirror_curriculum=False,
-          *, seeded_courses=False):
+          *, seeded_courses=False, prepared_leg_loss=False):
     paired = isinstance(learner, PairedRecovery)
     description = ("Сравнение вариантов шага на сложных трассах" if paired else
                    "Целые и повреждённые шагоходы на разных трассах" if case_order is not None else "Обучение с подкреплением")
@@ -450,7 +464,8 @@ def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_
         decisions = [] if tape is not None else None
         result = episode(worker, case, heartbeat, tape, learner, epsilon, training=True,
                          live_step=live_step, decisions=decisions, mirrored=reflected, course_seed=course_seed,
-                         telemetry_step=index, keep_recording=record is not None)
+                         telemetry_step=index, keep_recording=record is not None,
+                         prepared_leg_loss=prepared_leg_loss)
         wins += result["arrived"]
         metrics = dict(reward=result["reward"], finish_rate=100 * wins / index)
         if paired:
@@ -458,7 +473,8 @@ def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_
         lab.metrics("rl_walk", index, **metrics)
         if record is not None:
             outcome = "Финиш" if result["arrived"] else "Без финиша"
-            caption = label(result.get("physical_case", case), mirrored=reflected, course_seed=course_seed)
+            caption = label(result.get("physical_case", case), mirrored=reflected, course_seed=course_seed,
+                            prepared_leg_loss=prepared_leg_loss)
             lab.attempt(record, f"{caption} · {outcome}", "rl_walk", index, "walking-attempt",
                         ordinal=index, score=result["reward"], outcome=int(result["arrived"]),
                         walking_decisions=decisions, walking_goal=result["goal"])

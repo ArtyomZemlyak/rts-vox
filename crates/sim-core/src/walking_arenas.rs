@@ -1691,6 +1691,45 @@ pub fn remove_fixture_leg(r: &mut BlastRange, unit: usize, leg: usize) -> bool {
     actor.motion.legs_lost[leg] && actor.status.alive
 }
 
+/// Starts a walking fixture with a leg already absent. Use the same damage
+/// state as a detachment, but account for the absent cells before the first tick
+/// so the gait test does not also introduce a chunk obstacle.
+pub fn remove_fixture_leg_without_debris(r: &mut BlastRange, unit: usize, leg: usize) -> bool {
+    let Some(actor) = r.units.get(unit) else { return false };
+    let pending = actor.seg_shed.len();
+    if !remove_fixture_leg(r, unit, leg) {
+        return false;
+    }
+
+    let actor = &mut r.units[unit];
+    let root_before = actor.removed.len();
+    let segment_before = actor.seg_removed.len();
+    for seg in actor.seg_shed.drain(pending..) {
+        let index = usize::from(seg);
+        actor.seg_sections[index] = None;
+        let body = &mut actor.body.segments[index].body;
+        for z in 0..usize::from(body.vol.nz) {
+            for y in 0..usize::from(body.vol.ny) {
+                for x in 0..usize::from(body.vol.nx) {
+                    if body.remove(x, y, z) {
+                        let key = (seg, [x as u8, y as u8, z as u8]);
+                        actor.seg_removed.push(key);
+                        actor.seg_dents.remove(&key);
+                    }
+                }
+            }
+        }
+    }
+    let removed = actor.seg_removed.len() - segment_before;
+    if removed > 0 {
+        actor.geom_rev = actor.geom_rev.wrapping_add(1);
+        actor.revision += removed as u64;
+        r.matter.annihilate_removed(unit, actor, root_before, segment_before);
+        actor.refresh_damage(unit);
+    }
+    true
+}
+
 /// Builds and settles a 4-walker platoon (`crossing == false`) or 2v2 head-on
 /// corridor crossing (`crossing == true`) on `surface` without issuing `Order::Move`
 /// yet, returning `(range, per_unit_goals)`.

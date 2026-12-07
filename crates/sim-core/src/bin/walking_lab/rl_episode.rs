@@ -353,7 +353,7 @@ fn preview_request(episode: &Episode, mut args: std::str::SplitWhitespace<'_>, o
     }
 }
 
-type FixtureKey = (String, String, Option<usize>, bool, Option<u64>);
+type FixtureKey = (String, String, Option<usize>, bool, Option<u64>, bool);
 
 pub(super) fn serve() -> io::Result<()> {
     let mut fixtures = std::collections::BTreeMap::<FixtureKey, Arc<SurfaceWatch>>::new();
@@ -365,7 +365,7 @@ pub(super) fn serve() -> io::Result<()> {
         let result = match args.next() {
             Some("HELLO") if args.next().is_none() => {
                 writeln!(out, concat!(
-                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"lookahead_series\":true,\"truncate\":true,\"reflected_courses\":true,\"resolved_lost_leg\":true,\"terrain_profile\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
+                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"lookahead_series\":true,\"truncate\":true,\"reflected_courses\":true,\"resolved_lost_leg\":true,\"terrain_profile\":true,\"missing_leg_without_debris\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
                     "\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
                     "\"turn_left\",\"turn_right\",\"detour_left\",\"detour_right\"],",
                     "\"observation_fields\":[\"heading_error\",\"progress\",\"distance\",\"floor_left\",",
@@ -442,18 +442,26 @@ fn reset_with_seed(
         [plain @ .., "mirror"] => (plain, true),
         plain => (plain, false),
     };
+    let (fields, without_debris) = match fields {
+        [plain @ .., "no-debris"] => (plain, true),
+        plain => (plain, false),
+    };
     let &[surface, walker, leg, offset, record] = fields else {
-        return Err(err("RESET requires terrain, walker, lost leg or -, offset, recording 0 or 1, and optional mirror"));
+        return Err(err("RESET requires terrain, walker, lost leg or -, offset, recording 0 or 1, and optional no-debris and mirror"));
     };
     let surface = EngineSurface::from_token(surface).ok_or_else(|| err("unknown terrain"))?;
     let walker = parse_walker_token(walker).ok_or_else(|| err("unknown walker"))?;
     let leg = if leg == "-" { None } else {
         Some(leg.parse::<usize>().map_err(|_| err("invalid lost leg"))?)
     };
+    if without_debris && leg.is_none() {
+        return Err(err("no-debris requires a lost leg"));
+    }
     let offset = offset.parse::<i32>().map_err(|_| err("invalid offset"))?;
     let offset = if reflected { offset.checked_neg().ok_or_else(|| err("invalid reflected offset"))? } else { offset };
     let record = match record { "0" => false, "1" => true, _ => return Err(err("recording must be 0 or 1")) };
-    let key = (surface.slug().to_owned(), sim_core::blast::walking_arenas::walker_slug(walker).to_owned(), leg, reflected, variant);
+    let key = (surface.slug().to_owned(), sim_core::blast::walking_arenas::walker_slug(walker).to_owned(),
+        leg, reflected, variant, without_debris);
     if !fixtures.contains_key(&key) {
         let (mut sim, goal) = if let Some(seed) = variant {
             sim_core::blast::walking_arenas::setup_seeded_surface_case_unissued(surface, walker, seed, reflected)
@@ -470,7 +478,12 @@ fn reset_with_seed(
             } else {
                 leg
             };
-            if !remove_fixture_leg(&mut sim, 0, leg) {
+            let removed = if without_debris {
+                sim_core::blast::walking_arenas::remove_fixture_leg_without_debris(&mut sim, 0, leg)
+            } else {
+                remove_fixture_leg(&mut sim, 0, leg)
+            };
+            if !removed {
                 return Err(err("walker has no such removable leg"));
             }
         }
@@ -499,6 +512,42 @@ fn reflected_leg(sim: &BlastRange, leg: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use sim_core::range_replay::decode_live_commands;
+
+    #[test]
+    fn prepared_leg_loss_is_distinct_from_detaching_on_the_course() {
+        let mut fixtures = std::collections::BTreeMap::new();
+        let mut episode = None;
+        let mut load = |args: &str| {
+            reset_with_seed(&mut fixtures, &mut episode, args.split_whitespace(),
+                &mut Vec::new(), Some(8425077600)).unwrap();
+            episode.take().unwrap()
+        };
+        let mut detached = load("forest-hills spider 5 -58 1 mirror");
+        let mut prepared = load("forest-hills spider 5 -58 1 no-debris mirror");
+        let prepared_again = load("forest-hills spider 5 -58 1 no-debris mirror");
+        assert_eq!(fixtures.len(), 2);
+        assert_eq!(detached.goal, prepared.goal);
+        assert_eq!(detached.sim.units[0].motion.pos, prepared.sim.units[0].motion.pos);
+        assert_eq!(detached.sim.units[0].motion.legs_lost, prepared.sim.units[0].motion.legs_lost);
+        assert_eq!(prepared.sim.state_hash(), prepared_again.sim.state_hash());
+        assert!(!detached.sim.units[0].segment_shed_pending().is_empty());
+        assert!(prepared.sim.units[0].segment_shed_pending().is_empty());
+        for _ in 0..3 {
+            detached.step(0).unwrap();
+            prepared.step(0).unwrap();
+        }
+        let has_chunks = |episode: &Episode| {
+            let mut chunks = false;
+            episode.sim.matter.debris.for_each_chunk_fragment(|_, _| chunks = true);
+            chunks
+        };
+        assert!(has_chunks(&detached));
+        assert!(!has_chunks(&prepared));
+        prepared.truncate();
+        let tape = prepared.tape.as_ref().unwrap();
+        assert_eq!(tape.end_hash, prepared.sim.state_hash());
+        verify_tape(tape).unwrap();
+    }
 
     #[test]
     fn reflected_reset_pairs_the_terrain_goal_and_lost_leg() {
