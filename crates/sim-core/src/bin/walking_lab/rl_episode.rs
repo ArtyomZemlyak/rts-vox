@@ -7,6 +7,7 @@ use sim_core::range_replay::{encode_live_commands, MAX_LIVE_COMMAND_BYTES};
 const TICKS_PER_ACTION: u32 = 12;
 const TICKS_PER_DETOUR: u32 = 36;
 const MAX_LOOKAHEAD_TICKS: u32 = 720;
+const PROFILE_DISTANCES: [i32; 8] = [8, 16, 24, 32, 48, 64, 80, 96];
 const PILOT_ACTIONS: [[i8; 2]; 5] = [[1, -1], [1, 1], [-1, 0], [0, -1], [0, 1]];
 const FIRST_DETOUR: usize = PILOT_ACTIONS.len() + 1;
 const ACTIONS: usize = FIRST_DETOUR + 2;
@@ -79,6 +80,35 @@ impl Episode {
             tx.to_int_trunc().clamp(1, self.sim.world.nx as i32 - 2),
             tz.to_int_trunc().clamp(1, self.sim.world.nz as i32 - 2),
         ]
+    }
+
+    fn terrain_profile(&self, out: &mut impl Write) -> io::Result<()> {
+        let motion = &self.sim.units[0].motion;
+        let [x, _, z] = motion.pos;
+        let [dx, dz] = [Fx::from_int(self.goal[0]).sub(x), Fx::from_int(self.goal[1]).sub(z)];
+        let across = self.goal_angle() + angle::QUARTER;
+        let world = &self.sim.world;
+        let base = floor(world, x.to_int_trunc(), z.to_int_trunc());
+        let ground = [-36, 0, 36].map(|lane| {
+            let width = Fx::from_int(lane);
+            let side_x = angle::cos(across).mul(width);
+            let side_z = angle::sin(across).mul(width);
+            PROFILE_DISTANCES.map(|percent| {
+                let fraction = Fx::from_ratio(percent, 100);
+                let sample_x = x.add(dx.mul(fraction)).add(side_x).to_int_trunc().clamp(0, world.nx as i32 - 1);
+                let sample_z = z.add(dz.mul(fraction)).add(side_z).to_int_trunc().clamp(0, world.nz as i32 - 1);
+                floor(world, sample_x, sample_z) - base
+            })
+        });
+        write!(out, "{{\"ground\":{ground:?},\"missing_hip\":")?;
+        if let Some(hip) = motion.legs_lost.iter().position(|&lost| lost)
+            .and_then(|leg| motion.rigs().get(leg)).map(|rig| rig.hip)
+        {
+            write!(out, "[{},{}]", hip.x.to_int_trunc(), hip.z.to_int_trunc())?;
+        } else {
+            write!(out, "null")?;
+        }
+        writeln!(out, "}}")
     }
 
     fn step(&mut self, action: usize) -> Result<f64, &'static str> {
@@ -293,7 +323,7 @@ pub(super) fn serve() -> io::Result<()> {
         let result = match args.next() {
             Some("HELLO") if args.next().is_none() => {
                 writeln!(out, concat!(
-                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"truncate\":true,\"reflected_courses\":true,\"resolved_lost_leg\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
+                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"truncate\":true,\"reflected_courses\":true,\"resolved_lost_leg\":true,\"terrain_profile\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
                     "\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
                     "\"turn_left\",\"turn_right\",\"detour_left\",\"detour_right\"],",
                     "\"observation_fields\":[\"heading_error\",\"progress\",\"distance\",\"floor_left\",",
@@ -316,6 +346,9 @@ pub(super) fn serve() -> io::Result<()> {
             Some("LOOKAHEAD") => episode.as_ref()
                 .ok_or_else(|| io::Error::other("reset before previewing"))
                 .and_then(|episode| preview_request(episode, args, &mut out)),
+            Some("TERRAIN") if args.next().is_none() => episode.as_ref()
+                .ok_or_else(|| io::Error::other("reset before reading the terrain"))
+                .and_then(|episode| episode.terrain_profile(&mut out)),
             Some("SNAPSHOT") => (|| {
                 let path = line.trim().strip_prefix("SNAPSHOT ").filter(|p| !p.is_empty())
                     .ok_or_else(|| io::Error::other("SNAPSHOT requires a path"))?;
@@ -435,6 +468,30 @@ mod tests {
             }
         }
         assert!(reset(&mut fixtures, &mut episode, "rubble spider 7 96 0 mirror".split_whitespace(), &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn terrain_profile_is_read_only_and_reflects_the_damaged_side() {
+        let mut fixtures = std::collections::BTreeMap::new();
+        let mut episode = None;
+        let mut hips = Vec::new();
+        for request in ["boulders spider 7 96 0", "boulders spider 7 96 0 mirror"] {
+            reset(&mut fixtures, &mut episode, request.split_whitespace(), &mut Vec::new()).unwrap();
+            let episode = episode.take().unwrap();
+            let before = episode.sim.state_hash();
+            let mut profile = Vec::new();
+            episode.terrain_profile(&mut profile).unwrap();
+            assert_eq!(episode.sim.state_hash(), before);
+            let motion = &episode.sim.units[0].motion;
+            let leg = motion.legs_lost.iter().position(|&lost| lost).unwrap();
+            let hip = motion.rigs()[leg].hip;
+            let reply = std::str::from_utf8(&profile).unwrap();
+            assert!(reply.starts_with("{\"ground\":[["));
+            assert!(reply.ends_with(&format!("\"missing_hip\":[{},{}]}}\n", hip.x.to_int_trunc(), hip.z.to_int_trunc())));
+            hips.push(hip);
+        }
+        assert_eq!(hips[0].x, hips[1].x);
+        assert_eq!(hips[0].z, Fx::ZERO.sub(hips[1].z));
     }
 
     #[test]
