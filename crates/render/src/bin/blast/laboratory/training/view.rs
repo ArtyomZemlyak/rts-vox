@@ -516,7 +516,8 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
                 button(p, t, "Записи 3D", Action::Recordings, false, true);
             }
             if show_live {
-                button(p, t, "Смотреть вживую", Action::BattleLive, false, t.live_entry().is_some());
+                button(p, t, "Смотреть вживую", Action::BattleLive, false,
+                    t.live_entry().is_some() || t.contact_can_follow());
             }
             if matches!(trainer, Some("walking" | "navigation")) {
                 button(p, t, "Сравнить опоры", Action::SpatialOpen(None), false, true);
@@ -558,7 +559,7 @@ fn run_label(p: &mut ChildSpawnerCommands, t: &Training, label: RunLabel, color:
     ));
 }
 
-fn stage_preview(t: &Training, id: &str) -> Option<StagePreview> {
+pub(super) fn stage_preview(t: &Training, id: &str) -> Option<StagePreview> {
     use StagePreview::*;
     if let Some(preview) = t.selected.stages.iter().find(|stage| stage.id == id)
         .and_then(|stage| stage.preview).filter(|preview| !matches!(preview, Unknown))
@@ -585,11 +586,17 @@ fn stage_preview(t: &Training, id: &str) -> Option<StagePreview> {
 }
 
 pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: bool) -> String {
+    if t.contact_check() && t.auto_watch {
+        return "Откроем бой, как только появятся кадры.".into();
+    }
     if let Some(ordinal) = broadcasting {
         let label = if t.trainer_for(&t.selected) == Some("battle") { "бой" } else { "попытка" };
         return format!("В эфире · {label} {ordinal}");
     }
     if playable {
+        if t.contact_check() && !t.contact_can_follow() {
+            return "Доступна запись последнего боя.".into();
+        }
         return "Между эфирами доступна последняя запись.".into();
     }
     if t.selected.status.is_some() || t.watched_attempt_stopped() {

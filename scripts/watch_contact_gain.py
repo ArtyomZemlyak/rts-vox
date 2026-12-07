@@ -72,8 +72,7 @@ def run_arena(args, directory, arena, ordinal, pack, weights):
                         or sealed or not live.is_file()
                         or last and (frontier < last[0] or action != last[1])):
                     raise RuntimeError("Unexpected learned forecast broadcast")
-                choice = dict(tactic=CHOICES[action[0]], reason="control" if action[0] == 3 else "model",
-                              opponent="Обычные правила")
+                choice = dict(tactic=CHOICES[action[0]], reason="model", opponent="Обычные правила")
                 last = frontier, action, choice
                 if terminal is not None:
                     check_tape(tape, frontier, terminal)

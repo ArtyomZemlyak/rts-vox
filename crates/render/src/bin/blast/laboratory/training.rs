@@ -693,6 +693,14 @@ impl Training {
         self.manifest_for(&self.selected).is_some_and(|manifest| manifest.profile == CONTACT_CHECK_PROFILE)
     }
 
+    fn contact_can_follow(&self) -> bool {
+        self.contact_check()
+            && self.selected.status.is_none()
+            && self.selected.activity == data::Activity::Recent
+            && !self.watched_attempt_stopped()
+            && matches!(view::stage_preview(self, &self.selected.active_stage), Some(data::StagePreview::Live))
+    }
+
     fn unseen_replay(&self, role: &str, arena: &str, side: &str) -> Option<usize> {
         self.battle_samples(false).find(|&index| {
             let artifact = &self.selected.artifacts[index];
@@ -828,6 +836,11 @@ impl Training {
 
     fn live_entry(&self) -> Option<BattleSample> {
         self.current_live_sample().or_else(|| {
+            if self.contact_check() {
+                let index = self.cadence_indexes(WatchCadence::All).rev()
+                    .find(|&index| !self.bad_first_attempts.contains(&self.selected.artifacts[index].0))?;
+                return self.battle_sample(index, self.contact_can_follow());
+            }
             if self.selected.status.is_some() || self.selected.activity != data::Activity::Recent
                 || !matches!(self.selected.active_stage.as_str(), "rl_walk" | "rl_battle")
                 || self.watched_attempt_stopped()
@@ -2303,6 +2316,17 @@ impl Training {
                 self.choose_battle_sample(index, true)?;
             }
             Action::BattleLive => {
+                if self.contact_check() && self.auto_watch {
+                    self.auto_watch = false;
+                    self.pending_replay = None;
+                    self.cancel_replay_load();
+                    return Ok(());
+                }
+                if self.contact_can_follow() && self.live_entry().is_none() {
+                    self.auto_watch = true;
+                    self.bad_first_attempts.clear();
+                    return Ok(());
+                }
                 let sample = self.live_entry().ok_or("Сейчас нет трансляции")?;
                 self.auto_watch = false;
                 self.cancel_replay_load();
@@ -2929,6 +2953,17 @@ impl Training {
         if let Some(sample) = self.current_live_sample() {
             self.pending_replay = Some(ReplaySource::Battle(sample));
             return Ok(true);
+        }
+        if self.contact_check() {
+            if let Some(sample) = self.live_entry() {
+                self.pending_replay = Some(ReplaySource::Battle(sample));
+                return Ok(true);
+            }
+            if !self.contact_can_follow() && self.selected.caught_up {
+                self.auto_watch = false;
+                return Ok(true);
+            }
+            return Ok(false);
         }
         let effective_watch_every = self
             .manifest_for(&self.selected)
@@ -3811,7 +3846,8 @@ impl Training {
         })
     }
 
-    fn cadence_indexes(&self, cadence: WatchCadence) -> impl Iterator<Item = usize> + '_ {
+    fn cadence_indexes(&self, cadence: WatchCadence) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        let contact = self.contact_check();
         self.selected
             .artifacts
             .iter()
@@ -3819,6 +3855,11 @@ impl Training {
             .filter_map(move |(index, artifact)| {
                 let kind = artifact.4.as_str();
                 let metadata = self.selected.attempts.get(&artifact.0);
+                if contact && !(artifact.2 == "seeded_verify"
+                    && metadata.is_some_and(|attempt| attempt.candidate.as_deref() == Some("candidate")))
+                {
+                    return None;
+                }
                 let matches = match cadence {
                     WatchCadence::All => is_attempt_kind(kind) || kind == "battle-preview",
                     WatchCadence::Every(every) => {
@@ -4670,9 +4711,11 @@ pub fn sync_run_progress(
     let live = if let Ok((entity, disabled, mut colors, mut border, mut fill)) = live_button.single_mut() {
         let sample = training.live_entry();
         let broadcasting = sample.as_ref().and_then(|sample| sample.live);
+        let queued = training.contact_check() && training.auto_watch;
+        let can_open = sample.is_some() || training.contact_can_follow() || queued;
         let watching = live_view.is_some() && sample.as_ref()
             .and_then(|sample| sample.live.or_else(|| attempt_ordinal(&sample.path))) == live_view;
-        let enabled = sample.is_some() && !watching;
+        let enabled = can_open && !watching;
         if enabled == disabled {
             if enabled {
                 commands.entity(entity).remove::<bevy::ui::InteractionDisabled>();
@@ -4680,18 +4723,27 @@ pub fn sync_run_progress(
                 commands.entity(entity).insert(bevy::ui::InteractionDisabled);
             }
         }
-        let (style, outline, color) = view::live_button_style(sample.is_some());
+        let (style, outline, color) = view::live_button_style(can_open);
         if colors.normal != style.normal {
             *fill = BackgroundColor(style.normal);
             *colors = style;
             *border = outline;
         }
         if let Ok((mut caption, mut ink)) = live_caption.single_mut() {
-            caption.set_if_neq(Text::new(match (watching, broadcasting.is_some(), sample.is_some()) {
-                (true, _, _) => "Сейчас в 3D",
-                (false, false, true) => "Следить за 3D",
-                _ => "Смотреть вживую",
-            }));
+            let label = if queued {
+                "Отменить ожидание"
+            } else if watching {
+                "Сейчас в 3D"
+            } else if broadcasting.is_some() {
+                "Смотреть вживую"
+            } else if sample.as_ref().is_some_and(|sample| !sample.follow) {
+                "Последний бой"
+            } else if can_open {
+                "Следить за 3D"
+            } else {
+                "Смотреть вживую"
+            };
+            caption.set_if_neq(Text::new(label));
             ink.set_if_neq(color);
         }
         let hint = view::live_hint(&training, broadcasting, sample.is_some());
@@ -7263,6 +7315,44 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             r#"{"type":"live_attempt","ordinal":6,"tape":"attempts/attempt-00000006.live.rtsr","label":"Валуны","tick":8,"stage":"rl_walk","step":6,"commands":[]}"#,
         ).unwrap());
         assert_eq!(training.live_entry().unwrap().live, Some(6));
+    }
+
+    #[test]
+    fn contact_check_can_wait_for_first_battle_and_open_a_sealed_result() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("contact-stream".into());
+        training.selected.activity = data::Activity::Recent;
+        training.selected.manifest = Some(serde_json::from_str(
+            r#"{"schema":1,"trainer":"battle","profile":"contact-check","started_at":"","seed":1,"threads":1,"python":"test"}"#,
+        ).unwrap());
+        let push = |training: &mut Training, line: &str| training.selected.add(serde_json::from_str(line).unwrap());
+        push(&mut training, r#"{"type":"stage","stage":"seeded_verify","label":"Проверка","total":4,"preview":"live"}"#);
+        assert!(training.contact_can_follow());
+        assert!(training.live_entry().is_none());
+        training.action(Action::BattleLive).unwrap();
+        assert!(training.auto_watch && !training.open_first_attempt().unwrap());
+        assert_eq!(view::live_hint(&training, None, false), "Откроем бой, как только появятся кадры.");
+        training.action(Action::BattleLive).unwrap();
+        assert!(!training.auto_watch);
+        training.action(Action::BattleLive).unwrap();
+
+        push(&mut training, r#"{"type":"live_battle","ordinal":1,"label":"Перекрёсток","tick":180,"end_hash":42,"stage":"seeded_verify","step":0}"#);
+        push(&mut training, r#"{"type":"attempt","tape":"battle-attempts/attempt-00000001.control.rtsr","label":"Исходный приказ","stage":"seeded_verify","generation":0,"kind":"battle-attempt","candidate":"stock","sha256":"old"}"#);
+        assert!(!training.open_first_attempt().unwrap());
+        push(&mut training, r#"{"type":"attempt","tape":"battle-attempts/attempt-00000001.rtsr","label":"Модель","stage":"seeded_verify","generation":0,"kind":"battle-attempt","ordinal":1,"candidate":"candidate","sha256":"new"}"#);
+        let recording = training.live_entry().unwrap();
+        assert!(!recording.live() && recording.follow);
+        assert!(training.open_first_attempt().unwrap());
+        assert!(matches!(training.pending_replay.take(), Some(ReplaySource::Battle(sample)) if sample == recording));
+        training.auto_watch = false;
+
+        push(&mut training, r#"{"type":"live_battle","ordinal":2,"label":"Гребень","tick":80,"stage":"seeded_verify","step":0}"#);
+        assert_eq!(training.live_entry().unwrap().live, Some(2));
+        push(&mut training, r#"{"type":"status","status":"complete","message":"Готово"}"#);
+        assert!(!training.contact_can_follow());
+        let last = training.live_entry().unwrap();
+        assert!(!last.follow && last.path == recording.path);
+        assert_eq!(view::live_hint(&training, None, true), "Доступна запись последнего боя.");
     }
 
     #[test]
