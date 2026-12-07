@@ -133,10 +133,31 @@ def run_arena(args, directory, arena, ordinal, pack, weights):
     return results
 
 
+def verify_arenas(args, directory, pack, weights):
+    (directory / "battle-attempts").mkdir()
+    forecast_label = (f"прогноз {args.forecast_ticks} тиков" if not args.extend_forecast
+                      else "прогноз 160–240 тиков по обстановке")
+    count = len(args.arena) * len(SIDES)
+    lab.stage(STAGE, f"Проверка приказов модели · {forecast_label}",
+              count * 2, directory=directory, preview="live")
+    lab.emit("generation", stage=STAGE, step=0, count=count, directory=directory, objective="score")
+    lab.emit("match_plan", stage=STAGE, step=0, count=count * 2, directory=directory)
+    results = []
+    for ordinal, arena in enumerate(args.arena, 1):
+        if (directory / "stop.request").exists():
+            raise KeyboardInterrupt
+        results.extend(run_arena(args, directory, arena, ordinal, pack, weights))
+        total = len(results)
+        lab.metrics(STAGE, total * 2, directory=directory,
+                    baseline=sum(row["baseline_score"] for row in results) / total,
+                    final_score=sum(row["score"] for row in results) / total,
+                    holdout_win_rate=sum((row["outcome"] + 1) / 2 for row in results) / total)
+    return results
+
+
 def run(args):
     directory = args.run_dir.resolve()
     directory.mkdir(parents=True)
-    (directory / "battle-attempts").mkdir()
     try:
         pack = directory / "base.ron"
         weights = directory / "forecast-gain.txt"
@@ -144,31 +165,15 @@ def run(args):
         shutil.copyfile(args.weights, weights)
         parameters = dict(algorithm="learned-contact-forecast", forecast_ticks=args.forecast_ticks,
                           forecast_sha256=sha256(weights))
-        forecast_label = f"прогноз {args.forecast_ticks} тиков"
         if args.extend_forecast:
             parameters["forecast_extension"] = 240
-            forecast_label = "прогноз 160–240 тиков по обстановке"
         manifest = dict(schema=1, id=directory.name, trainer="battle", profile="contact-check",
                         seed=int(args.arena[0][0]), threads=1, python=platform.python_version(),
                         started_at=datetime.now(timezone.utc).isoformat(),
                         worker_sha256=sha256(args.worker), base_sha256=sha256(pack),
                         parameters=parameters)
         (directory / "run.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        count = len(args.arena) * len(SIDES)
-        lab.stage(STAGE, f"Проверка приказов модели · {forecast_label}",
-                  count * 2, directory=directory, preview="live")
-        lab.emit("generation", stage=STAGE, step=0, count=count, directory=directory, objective="score")
-        lab.emit("match_plan", stage=STAGE, step=0, count=count * 2, directory=directory)
-        results = []
-        for ordinal, arena in enumerate(args.arena, 1):
-            if (directory / "stop.request").exists():
-                raise KeyboardInterrupt
-            results.extend(run_arena(args, directory, arena, ordinal, pack, weights))
-            total = len(results)
-            lab.metrics(STAGE, total * 2, directory=directory,
-                        baseline=sum(row["baseline_score"] for row in results) / total,
-                        final_score=sum(row["score"] for row in results) / total,
-                        holdout_win_rate=sum((row["outcome"] + 1) / 2 for row in results) / total)
+        verify_arenas(args, directory, pack, weights)
         lab.terminal("complete", "Проверка приказов завершена", directory=directory)
     except KeyboardInterrupt:
         lab.terminal("cancelled", "Проверка приказов остановлена", directory=directory)

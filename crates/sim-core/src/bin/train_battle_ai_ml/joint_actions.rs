@@ -1080,6 +1080,7 @@ fn contact_trials(
     contact_delay: u32,
     policies: &[Vec<i32>],
     preview_ticks: Option<u32>,
+    preview_limit: Option<usize>,
     checkpoints: &[u32],
     forecast: Option<forecast::Settings<'_>>,
     forecast_stats: bool,
@@ -1225,6 +1226,16 @@ fn contact_trials(
     let (outcome, trajectory) = contact_checkpoints(original, start, end, allied, checkpoints, telemetry);
     write_row(0, [3, 0, 0], [0; FEATURE_COUNT], outcome, &trajectory);
     if let Some(state) = recorded {
+        if let Some(limit) = preview_limit {
+            let branches = forecast::fixed_contact_order(&state, &contexts).into_iter()
+                .filter_map(|plan| apply_contact_plan(origin(), &state, plan).map(|world| (plan, world)))
+                .take(limit);
+            for (plan, world) in branches {
+                let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, telemetry);
+                write_row(0, contact_key(plan), state.features(plan, start), outcome, &trajectory);
+            }
+            return text;
+        }
         let requested = |plan| label_orders.is_none_or(|orders| orders.contains(&contact_key(plan)));
         let mut accepted_moves = Vec::new();
         for plan in state.contact_options() {
@@ -1334,6 +1345,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|path| parse_vec(fs::read_to_string(path).expect("read late contact weights").trim()));
     let preview_ticks = flags.clone().find_map(|arg| arg.strip_prefix("--preview-ticks="))
         .map(|value| value.parse::<u32>().expect("unsigned contact preview tick count"));
+    let preview_limit = flags.clone().find_map(|arg| arg.strip_prefix("--preview-limit="))
+        .map(|value| value.parse::<usize>().expect("unsigned contact preview candidate count"));
     let checkpoints: Vec<u32> = flags.clone().find_map(|arg| arg.strip_prefix("--preview-checkpoints="))
         .map_or_else(Vec::new, |value| value.split(',').map(|tick| tick.parse().expect("unsigned contact preview checkpoint")).collect());
     let telemetry = PreviewTelemetry {
@@ -1415,6 +1428,10 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(checkpoints.is_empty() || (policies.is_empty() && preview_ticks.is_none()
             && checkpoints[0] > 0 && checkpoints.windows(2).all(|pair| pair[0] < pair[1])),
             "contact checkpoints need increasing positive offsets and an unweighted action table");
+    assert!(preview_limit.is_none_or(|limit| limit > 0 && !checkpoints.is_empty()
+            && after_shot && mode == DecisionMode::ExpandedContact && label_orders.is_none()
+            && followup_delay.is_none()),
+            "preview limits need first-shot checkpoints and the expanded menu without explicit orders");
     assert!(!telemetry.exchange || !checkpoints.is_empty(), "exchange observations need --preview-checkpoints");
     assert!(!telemetry.maneuver || (!checkpoints.is_empty() && followup_delay.is_none()),
             "maneuver observations need --preview-checkpoints without follow-up options");
@@ -1526,6 +1543,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             | "--followup-actors")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--preview-checkpoints=")
+            && !arg.starts_with("--preview-limit=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
             && !arg.starts_with("--forecast-limit=") && !arg.starts_with("--forecast-screen-ticks=")
             && !arg.starts_with("--forecast-screen-weights=")
@@ -1623,7 +1641,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             return staged_contact_trials(arena, &model, &opponent, allied, &policies[0], late, mode);
         }
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
-                       &policies, preview_ticks, &checkpoints, forecast, forecast_stats, forecast_watch, batch_slots,
+                       &policies, preview_ticks, preview_limit, &checkpoints, forecast, forecast_stats, forecast_watch, batch_slots,
                        include_context, telemetry, mode,
                        label_orders.as_ref().map(|orders| &orders[usize::from(!allied)]), replay_dir)
     }).collect();

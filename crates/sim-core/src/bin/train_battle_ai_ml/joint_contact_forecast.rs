@@ -592,6 +592,10 @@ fn finalize_confirmation(root: LatePreview, branch: LatePreview, work: &mut Work
     keeps_confirmed_choice(root, branch)
 }
 
+pub(super) fn fixed_contact_order(state: &RecordedDecision, contexts: &context::ByAction) -> Vec<Plan> {
+    rank_plans(&state.contact_options(), state, Ranker::Fixed, contexts)
+}
+
 fn rank_plans(plans: &[Plan], state: &RecordedDecision, ranker: Ranker<'_>, contexts: &context::ByAction) -> Vec<Plan> {
     let tick = state.frame.tick();
     let mut ranked: Vec<_> = plans.iter().map(|&plan| {
