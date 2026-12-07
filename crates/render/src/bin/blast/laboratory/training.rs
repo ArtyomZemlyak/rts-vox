@@ -304,6 +304,7 @@ pub enum WatchAction {
     SupportFrame(bool),
     Decisions,
     Decision(bool),
+    TacticChoice(usize),
     Pair,
 }
 
@@ -418,7 +419,7 @@ impl WatchControls {
             WatchAction::SupportFrame(_) | WatchAction::SupportEvent =>
                 can_navigate && self.has_supports && self.show_supports,
             WatchAction::Decisions => self.has_battle,
-            WatchAction::Decision(_) => can_navigate,
+            WatchAction::Decision(_) | WatchAction::TacticChoice(_) => can_navigate,
             WatchAction::Pair => can_navigate && self.has_pair,
             WatchAction::Cadence(WatchCadence::League) => self.has_league,
             WatchAction::Cadence(WatchCadence::Checks) => self.has_checks,
@@ -514,6 +515,15 @@ pub(super) fn decision_target(lab: &Laboratory, forward: bool) -> Option<u32> {
         switches.get(if forward { i } else { i - 1 })?[0]
     };
     (tape.start <= tick && tick < tape.end).then(|| tick + 1)
+}
+
+pub(super) fn tactic_choice_target(lab: &Laboratory, slot: usize) -> Option<u32> {
+    if lab.replay.live_unsealed() || lab.replay.target.is_some()
+        || !lab.training_watch.allows(WatchAction::TacticChoice(slot))
+    {
+        return None;
+    }
+    battle_review::tactic_choices(lab)?.slot(slot).map(|(_, tick)| tick)
 }
 
 #[derive(Clone)]
@@ -5841,15 +5851,40 @@ mod tests {
         assert_eq!(decision_target(&lab, false), Some(55));
         assert_eq!(decision_target(&lab, true), None);
         // PPO can select the same tactic twice without adding a switch to the tape.
-        lab.training_sample.as_mut().unwrap().tactical_decisions = vec![
+        let sample = lab.training_sample.as_mut().unwrap();
+        sample.candidate_side = Some(0);
+        sample.tactical_decisions = vec![
             (40, 0, 6400), (54, 1, 3600), (60, 1, 4100), (65, 1, 5100),
         ];
         assert_eq!(decision_target(&lab, false), Some(61));
         lab.replay.position = Some(55);
         assert_eq!(decision_target(&lab, true), Some(61));
+        let choices = battle_review::tactic_choices(&lab).unwrap();
+        assert_eq!(choices.current_slot(), Some(1));
+        assert_eq!(choices.title(false), "Решения PPO · всего 4");
+        assert_eq!(choices.label(2).as_deref(), Some("№3 · тик 21"));
+        assert_eq!(tactic_choice_target(&lab, 2), Some(61));
+        assert_eq!(tactic_choice_target(&lab, 4), None);
+
+        lab.training_sample.as_mut().unwrap().tactical_decisions = (40..53)
+            .map(|tick| (tick, 0, 6400)).chain([(90, 0, 6400)]).collect();
+        lab.replay.position = Some(47);
+        assert_eq!(battle_review::tactic_choices(&lab).unwrap().current_slot(), Some(6));
+        lab.replay.position = Some(48);
+        let choices = battle_review::tactic_choices(&lab).unwrap();
+        assert_eq!(choices.current_slot(), Some(0));
+        assert_eq!(choices.label(0).as_deref(), Some("№8 · тик 8"));
+        assert_eq!(tactic_choice_target(&lab, 0), Some(48));
+        assert_eq!(tactic_choice_target(&lab, 5), Some(53));
+        assert_eq!(tactic_choice_target(&lab, 6), None);
+        lab.replay.target = Some(49);
+        assert_eq!(tactic_choice_target(&lab, 0), None);
+        lab.replay.target = None;
         lab.replay.begin_live();
         assert!(!decision_controls(&lab));
         assert_eq!(decision_target(&lab, false), None);
+        assert_eq!(battle_review::tactic_choices(&lab).unwrap().label(0).as_deref(), Some("№8 · тик 8"));
+        assert_eq!(tactic_choice_target(&lab, 0), None);
         assert_eq!(support_frame_target(&lab, false), None);
     }
 

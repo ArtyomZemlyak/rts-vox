@@ -1792,7 +1792,8 @@ pub fn actions(
     let mut replay_restored = false;
     let supersedes_seek = |action| matches!(action,
         LabAction::ReplaySeek(_) | LabAction::ReplayJump(_) | LabAction::ReplayLeave | LabAction::Back
-        | LabAction::Watch(training::WatchAction::Decision(_) | training::WatchAction::SupportFrame(_)
+        | LabAction::Watch(training::WatchAction::Decision(_) | training::WatchAction::TacticChoice(_)
+            | training::WatchAction::SupportFrame(_)
             | training::WatchAction::SupportEvent));
     let replay_action = lab_navigation.is_some_and(supersedes_seek)
         || lab.constructor.pending.iter().copied().any(supersedes_seek)
@@ -1881,6 +1882,10 @@ pub fn actions(
                                 lab.training_watch.command = Some(training::WatchAction::SupportCamera);
                             }
                             (training::WatchAction::SupportFrame(forward), training::support_frame_target(&lab, forward))
+                        } else if let Some(slot) = std::env::var("RTS_ML_CAPTURE_TACTIC_CHOICE")
+                            .ok().and_then(|value| value.parse().ok())
+                        {
+                            (training::WatchAction::TacticChoice(slot), training::tactic_choice_target(&lab, slot))
                         } else {
                             (training::WatchAction::Decision(forward), training::decision_target(&lab, forward))
                         };
@@ -2046,6 +2051,10 @@ pub fn actions(
         let action = match action {
             LabAction::Watch(training::WatchAction::Decision(forward)) => {
                 let Some(tick) = training::decision_target(&lab, forward) else { continue };
+                LabAction::ReplaySeek(tick)
+            }
+            LabAction::Watch(training::WatchAction::TacticChoice(slot)) => {
+                let Some(tick) = training::tactic_choice_target(&lab, slot) else { continue };
                 LabAction::ReplaySeek(tick)
             }
             LabAction::Watch(training::WatchAction::SupportFrame(forward)) => {
@@ -3325,8 +3334,11 @@ fn load_scene(lab: &mut Laboratory) -> Result<(), String> {
 #[allow(clippy::type_complexity)]
 pub fn refresh_attempt_ticks(
     lab: Res<Laboratory>,
-    mut ticks: Query<(&ui::AttemptTick, &mut BackgroundColor, &mut Node), Without<ui::OptionalWatchAction>>,
-    mut chips: Query<(&ui::OptionalWatchAction, &mut Node), Without<ui::AttemptTick>>,
+    mut ticks: Query<(&ui::AttemptTick, &mut BackgroundColor, &mut Node),
+        (Without<ui::OptionalWatchAction>, Without<ui::TacticChoiceRow>)>,
+    mut chips: Query<(&ui::OptionalWatchAction, &mut Node),
+        (Without<ui::AttemptTick>, Without<ui::TacticChoiceRow>)>,
+    mut choice_rows: Query<&mut Node, With<ui::TacticChoiceRow>>,
 ) {
     let comparing_battle = lab.training_sample.as_ref().is_some_and(|sample| {
         sample.verification && sample.reinforcement && !sample.walking
@@ -3346,13 +3358,22 @@ pub fn refresh_attempt_ticks(
         ));
     }
     let probe = lab.training_sample.as_ref().is_some_and(|sample| sample.probe.is_some());
+    let choices = training::battle_review::tactic_choices(&lab);
+    for mut node in &mut choice_rows {
+        let display = if choices.is_some() { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    }
     for (chip, mut node) in &mut chips {
         use training::{WatchAction, WatchCadence};
         let population_filter = matches!(chip.0, WatchAction::Cadence(
             WatchCadence::All | WatchCadence::Every(_) | WatchCadence::Leaders
         ));
         let reinforcement = lab.training_sample.as_ref().is_some_and(|sample| sample.reinforcement);
-        let show = if matches!(chip.0, WatchAction::Decision(_)) {
+        let show = if let WatchAction::TacticChoice(slot) = chip.0 {
+            choices.as_ref().is_some_and(|choices| choices.slot(slot).is_some())
+        } else if matches!(chip.0, WatchAction::Decision(_)) {
             training::decision_controls(&lab)
         } else if matches!(chip.0, WatchAction::SupportFrame(_) | WatchAction::SupportEvent) {
             lab.training_watch.has_supports && lab.training_watch.show_supports && !lab.replay.live_unsealed()
@@ -3492,8 +3513,9 @@ pub fn refresh(
         *battle_readout = None;
     }
     let candidate_side = lab.training_sample.as_ref().and_then(|sample| sample.candidate_side);
+    let choices = training::battle_review::tactic_choices(&lab);
     for (Label(kind), mut text) in &mut labels {
-        let visible = if matches!(*kind, 46..=52 | 56..=58) { watching } else { standard_controls };
+        let visible = if matches!(*kind, 46..=52 | 56..=59 | 70..=76) { watching } else { standard_controls };
         if !visible {
             continue;
         }
@@ -3629,6 +3651,10 @@ pub fn refresh(
             } else {
                 "Закрепить камеру".into()
             },
+            59 => choices.as_ref().map(|choices| choices.title(lab.replay.live_unsealed()))
+                .unwrap_or_default(),
+            70..=76 => choices.as_ref().and_then(|choices| choices.label(usize::from(*kind - 70)))
+                .unwrap_or_default(),
             13 if locomotion::tracing_needed(&lab) && scene.sim.tick > 0 => {
                 locomotion::hud_banner_text(&lab, &scene.sim)
             }

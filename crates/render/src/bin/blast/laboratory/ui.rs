@@ -79,6 +79,9 @@ pub(crate) struct WatchButton;
 pub(crate) struct AttemptTick(pub usize);
 
 #[derive(Component)]
+pub(crate) struct TacticChoiceRow;
+
+#[derive(Component)]
 pub(crate) struct OptionalWatchAction(pub training::WatchAction);
 #[derive(Component)]
 pub(crate) struct CompactStrip;
@@ -1144,6 +1147,36 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     label(p, &font(&f, 13.), "", Some(49));
                     label(p, &font(&f, 13.), "", Some(52));
                 });
+            p.spawn((TacticChoiceRow, Node {
+                display: Display::None,
+                align_items: AlignItems::Center,
+                column_gap: px(5),
+                row_gap: px(4),
+                flex_wrap: FlexWrap::Wrap,
+                ..default()
+            })).with_children(|p| {
+                p.spawn((Label(59), Text::default(), font(&f, 14.), TextColor(theme::MUTED),
+                    Pickable::IGNORE));
+                for slot in 0..training::battle_review::TACTIC_CHOICE_SLOTS {
+                    let action = TacticChoice(slot);
+                    p.spawn((
+                        Button, WatchButton, OptionalWatchAction(action), LabAction::Watch(action),
+                        Node {
+                            display: Display::None,
+                            min_height: px(27),
+                            min_width: px(112),
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            padding: UiRect::axes(px(8), px(2)),
+                            border: UiRect::bottom(px(1)),
+                            ..default()
+                        },
+                        BackgroundColor(theme::BUTTON),
+                        BorderColor::all(theme::FRAME),
+                    )).with_child((Label(70 + slot as u8), Text::default(), font(&f, 14.),
+                        TextColor(theme::TEXT), Pickable::IGNORE));
+                }
+            });
             p.spawn(Node {
                 height: px(12),
                 column_gap: px(2),
@@ -1394,6 +1427,9 @@ pub fn selected(lab: &Laboratory, a: LabAction) -> bool {
         LabAction::Watch(training::WatchAction::SupportCamera) => return lab.training_watch.support_camera_locked,
         LabAction::Watch(training::WatchAction::SupportAllLegs) => return lab.training_watch.support_leg.is_none(),
         LabAction::Watch(training::WatchAction::Decisions) => return lab.training_watch.show_decisions,
+        LabAction::Watch(training::WatchAction::TacticChoice(slot)) =>
+            return training::battle_review::tactic_choices(lab)
+                .is_some_and(|choices| choices.current_slot() == Some(slot)),
         _ => {}
     }
     if let LabAction::Watch(training::WatchAction::Cadence(cadence)) = a {
@@ -2604,6 +2640,9 @@ pub fn enabled(lab: &Laboratory, a: LabAction) -> bool {
     if a == LabAction::Training { return true; }
     if let LabAction::Watch(training::WatchAction::Decision(forward)) = a {
         return training::decision_target(lab, forward).is_some();
+    }
+    if let LabAction::Watch(training::WatchAction::TacticChoice(slot)) = a {
+        return training::tactic_choice_target(lab, slot).is_some();
     }
     if let LabAction::Watch(training::WatchAction::SupportFrame(forward)) = a {
         return training::support_frame_target(lab, forward).is_some();

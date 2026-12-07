@@ -1,10 +1,66 @@
-use super::data::OpeningReason;
+use super::data::{OpeningReason, TacticalDecision};
 use super::super::{battle_ai, Laboratory, Scene};
 use sim_core::{
     battle_ai_ml::trace::{ActorTrace, Reason},
     blast::{ai::AiOrder, battle::Order, BlastRange},
 };
 use std::borrow::Cow;
+
+pub(in super::super) const TACTIC_CHOICE_SLOTS: usize = 7;
+
+pub(in super::super) struct TacticChoices<'a> {
+    choices: &'a [TacticalDecision],
+    start: u32,
+    current: Option<usize>,
+    first: usize,
+}
+
+impl TacticChoices<'_> {
+    pub fn current_slot(&self) -> Option<usize> {
+        self.current.map(|current| current - self.first)
+    }
+
+    pub fn slot(&self, slot: usize) -> Option<(usize, u32)> {
+        if slot >= TACTIC_CHOICE_SLOTS {
+            return None;
+        }
+        let index = self.first + slot;
+        let &(tick, _, _) = self.choices.get(index)?;
+        Some((index + 1, tick + 1))
+    }
+
+    pub fn label(&self, slot: usize) -> Option<String> {
+        let (number, tick) = self.slot(slot)?;
+        Some(format!("№{number} · тик {}", tick - self.start))
+    }
+
+    pub fn title(&self, live: bool) -> String {
+        if live {
+            "Решения PPO · переходы после записи".into()
+        } else {
+            format!("Решения PPO · всего {}", self.choices.len())
+        }
+    }
+}
+
+pub(in super::super) fn tactic_choices(lab: &Laboratory) -> Option<TacticChoices<'_>> {
+    let sample = lab.training_sample.as_ref()?;
+    if sample.walking || sample.candidate_side.is_none() || !lab.training_watch.show_decisions
+        || lab.training_watch.failed_playback || lab.training_replay_pending.is_some()
+    {
+        return None;
+    }
+    let (start, end) = lab.replay.bounds()?;
+    let at = lab.replay.position?;
+    lab.replay.tape.as_ref()?.tactics.as_ref()?;
+    let choices = &sample.tactical_decisions;
+    let first = choices.partition_point(|choice| choice.0 < start);
+    let last = choices.partition_point(|choice| choice.0 < end);
+    let choices = choices.get(first..last).filter(|choices| !choices.is_empty())?;
+    let current = choices.partition_point(|choice| choice.0 < at).checked_sub(1);
+    let first = current.unwrap_or(0) / TACTIC_CHOICE_SLOTS * TACTIC_CHOICE_SLOTS;
+    Some(TacticChoices { choices, start, current, first })
+}
 
 pub(in super::super) fn installed(lab: &Laboratory, sim: &BlastRange) -> bool {
     lab.training_sample.as_ref().is_some_and(|sample| !sample.walking)
@@ -124,7 +180,7 @@ pub(in super::super) fn caption(lab: &Laboratory, sim: &BlastRange) -> String {
         Order::Repair(_) => "Ремонт".into(),
         Order::Support(_) => "Поддержка".into(),
     };
-    caption.push_str(&format!("{side} · {name} · {order}"));
+    caption.push_str(&format!("Приказ машины · {side} · {name} · {order}"));
     if let Some([x, z]) = selected.destination {
         caption.push_str(&format!(" · К точке {x}, {z}"));
     }
@@ -161,19 +217,19 @@ pub(in super::super) fn tactic_caption(lab: &Laboratory, sim: &BlastRange) -> Op
     };
     let active_choices = tactics.choices_at(sim.tick);
     let [blue, red] = active_choices;
-    let mut caption = format!("Тактика · Синие — {} · Красные — {}", title(blue), title(red));
+    let mut caption = format!("Тактика команд · Синие — {} · Красные — {}", title(blue), title(red));
     if lab.training_watch.show_decisions {
-        let choices = &sample.tactical_decisions;
-        let chosen = choices.partition_point(|choice| choice.0 < sim.tick);
-        if let Some((side, &(tick, action, probability))) = sample.candidate_side.zip(
-            chosen.checked_sub(1).and_then(|index| choices.get(index))
-        ).filter(|&(side, &(tick, action, _))| {
-            tick >= tape.start && active_choices.get(side) == Some(&action)
-        }) {
+        let choice = tactic_choices(lab).and_then(|choices| {
+            let index = choices.current?;
+            Some((index, *choices.choices.get(index)?))
+        });
+        if let Some((side, (index, (tick, action, probability)))) = sample.candidate_side.zip(choice)
+            .filter(|(side, (_, (_, action, _)))| active_choices.get(*side) == Some(action))
+        {
             let team = if side == 0 { "Синие" } else { "Красные" };
             let tick = tick - tape.start + 1;
-            caption.push_str(&format!("\nPPO · {team} выбрали «{}» · Вероятность {:.1}% · Тик {tick}",
-                                      title(action), f64::from(probability) / 100.0));
+            caption.push_str(&format!("\nВыбор PPO №{} · {team} · «{}» · Шанс выбора {:.1}% · Тик {tick}",
+                                      index + 1, title(action), f64::from(probability) / 100.0));
             return Some(caption);
         }
         let next = tactics.switches().partition_point(|switch| switch[0] < sim.tick);
