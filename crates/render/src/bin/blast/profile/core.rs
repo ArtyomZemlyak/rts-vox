@@ -182,11 +182,17 @@ pub(crate) struct Tick {
     generation: u64,
     tick: u32,
     start_ns: u128,
+    applied_frame_row: Option<usize>,
+    apply_ns: Option<u128>,
     marks: Vec<Mark>,
     physics: Vec<physics::Total>,
 }
 impl Tick {
-    pub(super) fn record_phases(
+    pub(super) fn stamp_applied(&mut self, frame_row: usize, apply_ns: u128) {
+        self.applied_frame_row = Some(frame_row);
+        self.apply_ns = Some(apply_ns);
+    }
+    pub(crate) fn record_phases(
         sim: &mut BlastRange,
         generation: u64,
         profile_epoch: Instant,
@@ -221,6 +227,8 @@ impl Tick {
             generation,
             tick: sim.tick,
             start_ns,
+            applied_frame_row: None,
+            apply_ns: None,
             marks,
             physics: Vec::new(),
         }
@@ -258,6 +266,8 @@ impl Tick {
             generation,
             tick: runtime.world().tick,
             start_ns,
+            applied_frame_row: None,
+            apply_ns: None,
             marks,
             physics: Vec::new(),
         })
@@ -277,7 +287,7 @@ impl Tick {
             .ns;
         end - begin
     }
-    pub(super) fn record(sim: &mut BlastRange, generation: u64, profile_epoch: Instant) -> Self {
+    pub(crate) fn record(sim: &mut BlastRange, generation: u64, profile_epoch: Instant) -> Self {
         // Allocate only in the diagnostic mode, before starting the tick clock.
         // No common worker lock: each known OS thread owns its event buffer.
         let workers = WorkerMarks::new();
@@ -324,6 +334,8 @@ impl Tick {
             generation,
             tick: sim.tick,
             start_ns,
+            applied_frame_row: None,
+            apply_ns: None,
             marks,
             physics,
         }
@@ -376,6 +388,8 @@ impl Tick {
             generation,
             tick: runtime.world().tick,
             start_ns,
+            applied_frame_row: None,
+            apply_ns: None,
             marks,
             physics,
         })
@@ -390,7 +404,7 @@ fn save_marks(output: &str, rows: &[Tick], extension: &str) -> std::io::Result<(
     let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
     writeln!(
         out,
-        "generation,tick,lane,event,unit,offset_ns,os_thread,cpu_cycles,thread_cpu_ns,profile_offset_ns"
+        "generation,tick,lane,event,unit,offset_ns,os_thread,cpu_cycles,thread_cpu_ns,profile_offset_ns,applied_frame_row,apply_ns"
     )?;
     for row in rows {
         for mark in &row.marks {
@@ -415,7 +429,19 @@ fn save_marks(output: &str, rows: &[Tick], extension: &str) -> std::io::Result<(
             if let Some(cpu_ns) = mark.cpu.and_then(|c| c.time_ns) {
                 write!(out, "{cpu_ns}")?;
             }
-            writeln!(out, ",{}", row.start_ns + mark.ns)?;
+            write!(out, ",{},", row.start_ns + mark.ns)?;
+            if mark.lane == "tick" {
+                if let Some(r) = row.applied_frame_row {
+                    write!(out, "{r}")?;
+                }
+                write!(out, ",")?;
+                if let Some(ns) = row.apply_ns {
+                    write!(out, "{ns}")?;
+                }
+                writeln!(out)?;
+            } else {
+                writeln!(out, ",")?;
+            }
         }
     }
     out.flush()
@@ -706,6 +732,8 @@ mod tests {
             generation,
             tick,
             start_ns: u128::from(tick) * 100_000_000,
+            applied_frame_row: None,
+            apply_ns: None,
             marks: vec![
                 Mark {
                     lane: "tick",

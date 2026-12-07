@@ -86,6 +86,17 @@ pub fn grid(size: [u32; 3]) -> [u32; 3] {
 }
 
 pub fn encode(column: &[u16]) -> [u32; MAX_COLUMN_WORDS] {
+    encode_inner(column, true)
+}
+
+/// Encode a column whose non-zero entries are already presentation palette IDs
+/// (`1..=14`), preserving worn steel (`9`, `10`) and worn concrete/rock (`12`)
+/// without re-applying the raw-material `10 -> 8` / `12 -> 11` remaps.
+pub fn encode_presentation(column: &[u16]) -> [u32; MAX_COLUMN_WORDS] {
+    encode_inner(column, false)
+}
+
+fn encode_inner(column: &[u16], remap_raw: bool) -> [u32; MAX_COLUMN_WORDS] {
     assert!(column.len() <= u16::MAX as usize);
     // [bottom, exclusive top, body material, cap material, cap bottom].
     let mut runs: Vec<[u32; 5]> = Vec::new();
@@ -94,10 +105,12 @@ pub fn encode(column: &[u16]) -> [u32; MAX_COLUMN_WORDS] {
             continue;
         }
         let y = y as u32;
-        let mat = if mat == 10 {
+        let mat = if remap_raw && mat == 10 {
             8
-        } else if mat == 12 {
+        } else if remap_raw && mat == 12 {
             11
+        } else if remap_raw && mat == 16 {
+            13
         } else {
             u32::from(mat).min(14)
         };

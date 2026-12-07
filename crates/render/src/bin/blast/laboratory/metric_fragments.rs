@@ -81,6 +81,7 @@ pub(super) mod tests {
             overrides: knobs::Overrides::new(false, true),
             pilot: pilot::Pilot::default(),
             projection: None,
+            worker_state: None,
         }));
         lab.tools.metric = mode;
         app.insert_resource(lab);

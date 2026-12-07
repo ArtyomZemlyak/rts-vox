@@ -158,6 +158,208 @@ pub struct Checkpoint {
     snapshot_limits: SnapshotLimits,
 }
 
+/// Retained scheduler state across an exclusive client checkout/checkin cycle
+/// (`SimWorker`), preserving due/future `(assigned_tick, ordinal)` commands,
+/// producer sequence watermarks, and pending external AI plans without mutating
+/// the physical world prematurely at checkout time.
+#[derive(Clone)]
+pub struct CheckedOutIngress {
+    inbox: Inbox,
+}
+
+impl CheckedOutIngress {
+    pub fn epoch(&self) -> u64 {
+        self.inbox.epoch
+    }
+
+    pub fn rebind_epoch(&mut self, next_epoch: u64) {
+        self.inbox.epoch = next_epoch;
+        for entry in &mut self.inbox.entries {
+            entry.id.epoch = next_epoch;
+            entry.envelope.epoch = next_epoch;
+        }
+        for plan in &mut self.inbox.plans {
+            plan.id.epoch = next_epoch;
+            plan.envelope.epoch = next_epoch;
+        }
+    }
+
+    pub fn admit_deferred(
+        &mut self,
+        current_tick: u32,
+        next_seq: &mut u64,
+        pending: &mut std::collections::VecDeque<Command>,
+    ) {
+        while let Some(&command) = pending.front() {
+            if self.inbox.entries.len() + self.inbox.plans.len() >= self.inbox.limits.retained {
+                break;
+            }
+            let expected = self.inbox.next[0];
+            if *next_seq < expected {
+                *next_seq = expected;
+            }
+            let Some(next_sequence) = expected.checked_add(1) else {
+                let _ = pending.pop_front();
+                break;
+            };
+            let Some(next_id) = self.inbox.next_id.checked_add(1) else {
+                let _ = pending.pop_front();
+                break;
+            };
+            let mut assigned_tick = current_tick;
+            let mut reserved = 0;
+            let mut exhausted = false;
+            for entry in &self.inbox.entries {
+                if entry.outcome.is_some() || entry.assigned_tick < assigned_tick {
+                    continue;
+                }
+                if entry.assigned_tick > assigned_tick {
+                    break;
+                }
+                reserved += 1;
+                if reserved == self.inbox.limits.per_tick {
+                    match assigned_tick.checked_add(1) {
+                        Some(t) => {
+                            assigned_tick = t;
+                            reserved = 0;
+                        }
+                        None => {
+                            exhausted = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if exhausted || assigned_tick == u32::MAX {
+                let _ = pending.pop_front();
+                break;
+            }
+            let _ = pending.pop_front();
+            let envelope = Envelope {
+                epoch: self.inbox.epoch,
+                producer: 0,
+                sequence: expected,
+                requested_tick: current_tick,
+                command,
+            };
+            let receipt = Receipt {
+                id: CommandId {
+                    epoch: self.inbox.epoch,
+                    ordinal: self.inbox.next_id,
+                },
+                envelope,
+                assigned_tick,
+                outcome: None,
+            };
+            let at = self.inbox.entries.partition_point(|entry| {
+                (entry.assigned_tick, entry.id.ordinal) < (assigned_tick, receipt.id.ordinal)
+            });
+            self.inbox.entries.insert(at, receipt);
+            self.inbox.next[0] = next_sequence;
+            self.inbox.next_id = next_id;
+            *next_seq = next_sequence;
+        }
+    }
+
+    pub fn before_step_with_pending(
+        &mut self,
+        world: &mut BlastRange,
+        expected_epoch: u64,
+        next_seq: &mut u64,
+        pending: &mut std::collections::VecDeque<Command>,
+    ) {
+        if self.inbox.epoch == expected_epoch && !pending.is_empty() {
+            self.admit_deferred(world.tick, next_seq, pending);
+        }
+        self.before_step(world, expected_epoch);
+    }
+
+    pub fn after_step_with_pending(
+        &mut self,
+        world: &mut BlastRange,
+        expected_epoch: u64,
+        next_seq: &mut u64,
+        pending: &mut std::collections::VecDeque<Command>,
+    ) {
+        self.after_step(world, expected_epoch);
+        if self.inbox.epoch == expected_epoch && !pending.is_empty() {
+            self.admit_deferred(world.tick, next_seq, pending);
+        }
+    }
+
+    pub fn before_step(&mut self, world: &mut BlastRange, expected_epoch: u64) {
+        if self.inbox.epoch != expected_epoch {
+            self.inbox.entries.clear();
+            self.inbox.plans.clear();
+            return;
+        }
+        if world.battle.plan_execution.is_none() {
+            if let Some(receipt) = self
+                .inbox
+                .plans
+                .iter()
+                .find(|receipt| receipt.state == PlanState::Delivered)
+            {
+                if world.battle.ai.pending.as_ref() == Some(&receipt.envelope.decisions) {
+                    world.battle.plan_execution =
+                        PlanExecution::new(receipt.envelope.decisions.len()).ok();
+                } else {
+                    self.inbox.plans.clear();
+                }
+            }
+        }
+        for entry in &mut self.inbox.entries {
+            if entry.outcome.is_none() && entry.assigned_tick <= world.tick {
+                let outcome = world.execute_command(entry.envelope.command);
+                entry.outcome = Some(outcome);
+                if matches!(entry.envelope.command, Command::ConfigureEnemyAi { .. })
+                    && outcome == Outcome::Applied
+                    && world.battle.plan_execution.take().is_some()
+                {
+                    if let Some(plan) = self
+                        .inbox
+                        .plans
+                        .iter_mut()
+                        .rev()
+                        .find(|receipt| receipt.state == PlanState::Delivered)
+                    {
+                        plan.state = PlanState::Reconfigured { tick: world.tick };
+                    }
+                }
+            }
+        }
+        self.inbox.entries.retain(|entry| entry.outcome.is_none());
+        self.inbox
+            .plans
+            .retain(|receipt| receipt.state == PlanState::Delivered);
+    }
+
+    pub fn after_step(&mut self, world: &mut BlastRange, expected_epoch: u64) {
+        if self.inbox.epoch != expected_epoch {
+            self.inbox.entries.clear();
+            self.inbox.plans.clear();
+            return;
+        }
+        if world
+            .battle
+            .plan_execution
+            .as_ref()
+            .is_some_and(|execution| execution.tick.is_some())
+        {
+            let _ = world.battle.plan_execution.take();
+            self.inbox
+                .plans
+                .retain(|receipt| receipt.state != PlanState::Delivered);
+        } else if world.battle.phase != Phase::Fighting
+            && world.battle.plan_execution.take().is_some()
+        {
+            self.inbox
+                .plans
+                .retain(|receipt| receipt.state != PlanState::Delivered);
+        }
+    }
+}
+
 pub struct CommandRuntime {
     world: BlastRange,
     inbox: Inbox,
@@ -196,6 +398,19 @@ impl CommandRuntime {
 
     pub fn retained(&self) -> usize {
         self.inbox.entries.len() + self.inbox.plans.len()
+    }
+    /// Returns true when the current world tick already holds `Limits::per_tick`
+    /// unexecuted commands, so any newly submitted command would canonically
+    /// schedule at `>= world.tick + 1`.
+    pub fn current_tick_saturated(&self) -> bool {
+        let tick = self.world.tick;
+        let due = self
+            .inbox
+            .entries
+            .iter()
+            .filter(|entry| entry.outcome.is_none() && entry.assigned_tick == tick)
+            .count();
+        due >= self.inbox.limits.per_tick
     }
     pub fn receipt(&self, id: CommandId) -> Option<Receipt> {
         self.inbox
@@ -380,6 +595,64 @@ impl CommandRuntime {
             }
         }
         self.world
+    }
+
+    /// Detach the authoritative world and preserved scheduler ingress for an
+    /// exclusive client checkout without prematurely executing current-tick or
+    /// future-tick scheduled commands.
+    pub fn into_exclusive(mut self) -> (BlastRange, CheckedOutIngress) {
+        self.inbox.entries.retain(|entry| entry.outcome.is_none());
+        self.inbox
+            .plans
+            .retain(|receipt| receipt.state == PlanState::Delivered);
+        let _ = self.world.battle.plan_execution.take();
+        (self.world, CheckedOutIngress { inbox: self.inbox })
+    }
+
+    /// Reconstruct a `CommandRuntime` on exclusive checkin, preserving valid
+    /// producer sequence watermarks, due/future commands, pending AI plans,
+    /// and returning the retained receipt IDs so worker acknowledgements
+    /// retire every restored entry cleanly.
+    pub fn from_exclusive(
+        mut world: BlastRange,
+        epoch: u64,
+        mut checked_out: CheckedOutIngress,
+    ) -> Option<(Self, Vec<CommandId>)> {
+        if world.is_replica()
+            || (world.battle_mode()
+                && !matches!(world.battle.phase, Phase::Setup | Phase::Fighting))
+        {
+            return None;
+        }
+        if checked_out.inbox.epoch != epoch {
+            return Self::new(world, epoch, checked_out.inbox.limits)
+                .ok()
+                .map(|rt| (rt, Vec::new()));
+        }
+        for entry in &mut checked_out.inbox.entries {
+            if entry.outcome.is_none() && entry.assigned_tick < world.tick {
+                let _ = world.execute_command(entry.envelope.command);
+                entry.outcome = Some(Outcome::Rejected);
+            }
+        }
+        checked_out
+            .inbox
+            .entries
+            .retain(|entry| entry.outcome.is_none());
+        checked_out.inbox.plans.retain(|receipt| {
+            receipt.state == PlanState::Delivered
+                && world.battle_mode()
+                && matches!(world.battle.phase, Phase::Setup | Phase::Fighting)
+                && world.battle.ai.pending.as_ref() == Some(&receipt.envelope.decisions)
+        });
+        let unacked: Vec<CommandId> = checked_out
+            .inbox
+            .entries
+            .iter()
+            .map(|entry| entry.id)
+            .chain(checked_out.inbox.plans.iter().map(|plan| plan.id))
+            .collect();
+        Self::restore_inbox(world, checked_out.inbox).map(|rt| (rt, unacked))
     }
     fn drain_due_commands(&mut self) -> usize {
         let mut executed = 0;

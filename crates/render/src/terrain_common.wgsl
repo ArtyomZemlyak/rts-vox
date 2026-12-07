@@ -128,17 +128,27 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
     let aa=(p.terrain_origin.xyz-ro)*inv;
     let bb=(p.terrain_origin.xyz+p.terrain.xyz-ro)*inv;
     let a=min(aa,bb);let b=max(aa,bb);
-    var t=max(0.0,max(a.x,max(a.y,a.z)));var end=min(limit,min(b.x,min(b.y,b.z)));
-    var normal=vec3(0.0,1.0,0.0);
+    var end=min(limit,min(b.x,min(b.y,b.z)));
+    var entry_y=a.y;
     let top=p.terrain_origin.w;
     if (rd.y>0.0) {
         end=min(end,(top-ro.y)*inv.y);
-    } else if (ro.y+rd.y*t>top) {
-        t=max(t,(top-ro.y)*inv.y);
+    } else if (ro.y+rd.y*max(0.0,max(a.x,max(a.y,a.z)))>top) {
+        entry_y=max(entry_y,(top-ro.y)*inv.y);
+    }
+    let raw_entry=max(a.x,max(entry_y,a.z));
+    let started_inside=raw_entry<=0.0;
+    var t=max(0.0,raw_entry);
+    var normal=vec3(0.0,1.0,0.0);
+    if !started_inside {
+        if a.x>=entry_y && a.x>=a.z {normal=vec3(-sign(rd.x),0.0,0.0);}
+        else if entry_y>=a.z {normal=vec3(0.0,-sign(rd.y),0.0);}
+        else {normal=vec3(0.0,0.0,-sign(rd.z));}
     }
     for(var j=0;j<1050;j++) {
-        if t>=end {break;}
-        let pos=ro+rd*(t+0.001);let q=vec3<i32>(floor(pos));
+        let rem=end-t;
+        if rem<=1e-4 {break;}
+        let pos=ro+rd*(t+min(0.001,0.5*rem));let q=vec3<i32>(floor(pos));
         let skip=brick_step(q);
         var low=skip.low;var high=skip.high;
         if !skip.empty {
@@ -146,13 +156,8 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
             let m=packed.y;
             // 15 is the render-only occupancy of a PBR unit, used just for shadows.
             if m>0u && (m!=15u || actors) {
-                if j==0 && t<0.001 && !shadow {normal=-rd;}
-                var inset=0.0;
-                if m>=9u && m<=10u && !shadow {
-                    let grain=fract(sin(dot(vec3<f32>(q),vec3(17.1,7.7,23.3)))*437.1);
-                    inset=(0.06+0.065*f32(m-8u))*(0.65+abs(grain)*0.35);
-                }
-                return TerrainHit(t+inset,normal,m);
+                if j==0 && started_inside && !shadow {normal=-rd;}
+                return TerrainHit(t,normal,m);
             }
             if packed.x==0u && (u32(p.terrain.x)&7u)==0u {
                 low.x=floor(low.x/8.0)*8.0;high.x=low.x+8.0;
@@ -217,8 +222,9 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
     let l1_base=DISTANT_MIP_BASE+l0_dims.x*l0_dims.y;
     let has_mip=cols.x>0u && cols.y>0u && arrayLength(&bricks)>=l1_base+l1_dims.x*l1_dims.y;
     for(var j=0;j<2048;j++) {
-        if t>=end {break;}
-        let pos=ro+rd*(t+0.004);
+        let col_rem=end-t;
+        if col_rem<=1e-4 {break;}
+        let pos=ro+rd*(t+min(0.004,0.5*col_rem));
         if local_contains(pos) {
             let face=select(p.terrain_origin.xyz,p.terrain_origin.xyz+p.terrain.xyz,rd>vec3(0.0));
             let exits=select((face-ro)*inv,vec3(1e30),rd==vec3(0.0));
@@ -250,13 +256,23 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
         for(var k=0u;k<4u;k++) {
             let word=distant_word(vec2<u32>(q),k);
             if word.x==0u {continue;}
-            let ys=(vec2(f32(word.x&65535u),f32(word.x>>16u))-vec2(ro.y))*inv.y;
+            let y_lo=f32(word.x&65535u);
+            let y_hi=f32(word.x>>16u);
+            let ys=(vec2(y_lo,y_hi)-vec2(ro.y))*inv.y;
             let begin=max(near.x,max(near.y,min(ys.x,ys.y)));
             let finish=min(column_end,max(ys.x,ys.y));
             let hit=max(t,begin);
-            if hit>=min(end,best.t) || hit>finish {continue;}
-            let point=ro+rd*(hit+0.005);
+            let seg_end=min(min(end,best.t),finish);
+            if hit>=seg_end {continue;}
+            let span_rem=seg_end-hit;
+            let hit_upper=select(seg_end,bitcast<f32>(bitcast<u32>(seg_end)-1u),seg_end>0.0);
+            let sample_hit=min(hit+min(0.005,0.5*span_rem),hit_upper);
+            var point=ro+rd*sample_hit;
             if local_contains(point) {continue;}
+            if y_hi>0.0 {
+                let top_inside=bitcast<f32>(bitcast<u32>(y_hi)-1u);
+                point.y=clamp(point.y,y_lo,top_inside);
+            }
             var normal=vec3(0.0,-sign(rd.y),0.0);
             if near.x>=near.y && near.x>=min(ys.x,ys.y) {normal=vec3(-sign(rd.x),0.0,0.0);}
             else if near.y>=min(ys.x,ys.y) {normal=vec3(0.0,0.0,-sign(rd.z));}

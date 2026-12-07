@@ -299,7 +299,7 @@ impl Scene {
         layout: Option<RangeLayout>,
         validator: &sim_core::blast::placement::Validator,
     ) -> Result<(), String> {
-        self.reset_world_with_worker(config, layout, validator, None)
+        self.reset_world_with_worker(config, layout, validator, None, None, None)
     }
 
     fn reset_world_with_worker(
@@ -308,13 +308,15 @@ impl Scene {
         layout: Option<RangeLayout>,
         validator: &sim_core::blast::placement::Validator,
         worker: Option<&mut sim_worker::SimWorkerClient>,
+        gas: Option<&mut render::gas::GasInput>,
+        prof: Option<&mut profile::Profile>,
     ) -> Result<(), String> {
         let generation = self
             .generation
             .checked_add(1)
             .ok_or_else(|| "Scene generation exhausted".to_string())?;
         if let Some(w) = worker {
-            w.reset_world(&mut self.sim, config, layout, validator)?;
+            w.reset_world(&mut self.sim, config, layout, validator, gas, prof)?;
         } else {
             self.sim.reset_world(config, layout, validator)?;
         }
@@ -1094,7 +1096,10 @@ fn main() {
     let mut lab = laboratory::Laboratory::new(start_laboratory);
     if let Some(path) = play_recording {
         assert!(load_file.is_some() && !start_laboratory, "--play-recording needs --load outside the laboratory");
-        lab.play_loaded_recording(&path, &sim).expect("--play-recording matching tape");
+        lab.play_loaded_recording(&path, &mut sim).expect("--play-recording matching tape");
+        if !laboratory::replay_playing(&lab) {
+            pause_at_start = true;
+        }
     }
     // Один ярус приоритета на оба написания камеры: `--close` — то же, что
     // `--view exposed`, и оба сильнее камеры режима. Порядок ключей в строке
@@ -1480,6 +1485,50 @@ fn main() {
     laboratory::training_spatial_register(&mut app);
     app.run();
 }
+#[derive(Default)]
+pub(crate) struct SurfacePalette {
+    work: std::collections::BTreeMap<[i32; 3], u32>,
+    costs: [u32; 7],
+}
+
+impl SurfacePalette {
+    pub(crate) fn capture(sim: &BlastRange) -> Self {
+        Self {
+            work: sim.surface_work.clone(),
+            costs: [
+                1,
+                1,
+                sim_core::blast::material_work(2, &sim.config).max(1),
+                sim_core::blast::material_work(3, &sim.config).max(1),
+                1,
+                1,
+                sim_core::blast::material_work(6, &sim.config).max(1),
+            ],
+        }
+    }
+
+    #[inline]
+    pub(crate) fn map(&self, p: [i32; 3], m: u16) -> u16 {
+        if m == 10 {
+            return 8;
+        }
+        if m == 12 {
+            return 11;
+        }
+        if m == 16 {
+            return 13;
+        }
+        if !matches!(m, 2 | 3 | 6) || self.work.is_empty() {
+            return m;
+        }
+        let work = self.work.get(&p).copied().unwrap_or(0);
+        if work == 0 {
+            return m;
+        }
+        surface_tint(m, work, self.costs[m as usize]) as u16
+    }
+}
+
 fn surface_material(sim: &BlastRange, p: [i32; 3], m: u16) -> u32 {
     // Only these materials have a damaged presentation palette. Air, soil,
     // vegetation and other materials cannot be tinted by SurfaceWork.
@@ -2079,7 +2128,9 @@ fn advance(
     mut exit: MessageWriter<AppExit>,
 ) {
     gas.begin_frame();
-    let exclusive_needed = laboratory.as_ref().is_some_and(|l| l.active())
+    let exclusive_needed = laboratory
+        .as_ref()
+        .is_some_and(|l| l.active() || laboratory::replay_playing(l))
         || pilot.active()
         || panel.needs_exclusive_sim();
     if let Some(w) = sim_worker.as_deref_mut() {
@@ -2189,6 +2240,15 @@ fn advance(
             uncovered = false;
             kind = None;
         }
+        // Drain any in-flight worker steps BEFORE testing `keep_terrain` so
+        // craters or wear applied by lookahead frames cannot leak into the new
+        // world, and omit `profile` so discarded pre-reset ticks never stamp
+        // onto the post-reset generation's frame row.
+        if let Some(w) = sim_worker.as_deref_mut() {
+            if !w.is_exclusive() {
+                w.drain_inflight_applying(&mut scene.sim, Some(&mut gas), None);
+            }
+        }
         let mut keep_terrain = false;
         let next = if let Some((config, layout)) = authored.filter(|_| !changed) {
             keep_terrain = !streaming.loading()
@@ -2200,6 +2260,8 @@ fn advance(
                 Some(layout),
                 &workshop.validator,
                 sim_worker.as_deref_mut(),
+                Some(&mut gas),
+                None,
             )
         } else if let Some(mut layout) = reloaded.clone() {
             if uncovered {
@@ -2220,6 +2282,8 @@ fn advance(
                 Some(layout),
                 &workshop.validator,
                 sim_worker.as_deref_mut(),
+                Some(&mut gas),
+                None,
             )
         } else {
             scene.reset_world_with_worker(
@@ -2227,6 +2291,8 @@ fn advance(
                 None,
                 &workshop.validator,
                 sim_worker.as_deref_mut(),
+                Some(&mut gas),
+                None,
             )
         };
         let Ok(()) = next else {
@@ -2360,7 +2426,7 @@ fn advance(
         // rather than replaying the backlog as a later fast-forward.
         scene.acc = scene.acc.min(max_debt);
         scene.live_elapsed += time.delta_secs();
-        if worker_active {
+        if worker_active && !profile.nearing_cutoff(time.elapsed_secs_f64()) {
             let trace = profile.step_trace_mode(scene.generation);
             let max_buf = if scene.acc * sim_core::TICKS_PER_SECOND as f32 >= 0.80 {
                 2
@@ -2399,8 +2465,8 @@ fn advance(
             budget_limited = steps - batch_step;
             break;
         }
-        let worker_done = if worker_active {
-            if scene.realtime && !single_step {
+        let mut worker_done = if worker_active {
+            if scene.realtime && !single_step && !profile.nearing_cutoff(time.elapsed_secs_f64()) {
                 let Some(done) = sim_worker.as_mut().unwrap().take_ready_realtime() else {
                     break;
                 };
@@ -2417,6 +2483,21 @@ fn advance(
         } else {
             None
         };
+        if let Some(mut done) = worker_done.take() {
+            if !done.advanced {
+                let unit_start: Vec<_> = scene.sim.units.iter().map(|u| u.removed.len()).collect();
+                scene.sim.apply_published_frame(&mut done.frame);
+                apply_terrain(&scene.sim, &mut gas, &unit_start);
+                let w = sim_worker.as_mut().unwrap();
+                w.recycle_frame(done.frame);
+                if scene.realtime && !single_step && !profile.nearing_cutoff(time.elapsed_secs_f64()) {
+                    let trace = profile.step_trace_mode(scene.generation);
+                    w.ensure_lookahead_bounded(&mut scene.sim, trace, 1);
+                }
+                break;
+            }
+            worker_done = Some(done);
+        }
         if scene.realtime {
             scene.acc = (scene.acc - 1.0 / sim_core::TICKS_PER_SECOND as f32).max(0.0);
         }
@@ -2462,7 +2543,7 @@ fn advance(
             profile.record_worker_step(done.step_duration, done.core_tick);
             let w = sim_worker.as_mut().unwrap();
             w.recycle_frame(done.frame);
-            if scene.realtime && !single_step {
+            if scene.realtime && !single_step && !profile.nearing_cutoff(time.elapsed_secs_f64()) {
                 let trace = profile.step_trace_mode(generation);
                 let max_buf = if scene.acc * sim_core::TICKS_PER_SECOND as f32 >= 0.80 {
                     2
@@ -2473,7 +2554,13 @@ fn advance(
             }
             Some(step_us)
         } else {
+            if let Some(w) = sim_worker.as_deref_mut() {
+                w.before_exclusive_step(&mut scene.sim, generation);
+            }
             profile.step(&mut scene.sim, generation);
+            if let Some(w) = sim_worker.as_deref_mut() {
+                w.after_exclusive_step(&mut scene.sim, generation);
+            }
             profile.record_tick(started.elapsed());
             None
         };
