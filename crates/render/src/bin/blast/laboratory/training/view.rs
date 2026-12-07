@@ -521,7 +521,9 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             if matches!(trainer, Some("walking" | "navigation")) {
                 button(p, t, "Сравнить опоры", Action::SpatialOpen(None), false, true);
             }
-            if t.looplab_url.is_some() {
+            if t.watching_selected_campaign() {
+                button(p, t, "Кампания", Action::Tab(Tab::Campaign), false, true);
+            } else if t.looplab_url.is_some() {
                 button(p, t, "LoopLab ↗", Action::LoopLabOpen, false, true);
             }
         });
@@ -1230,10 +1232,12 @@ enum DetailsKind {
 impl DetailsKind {
     fn visible(t: &Training) -> Option<Self> {
         if t.details_visible() {
-            Some(if t.selected.path.as_os_str().is_empty() {
-                Self::EmptyRun
-            } else {
+            Some(if !t.selected.path.as_os_str().is_empty() {
                 Self::Run
+            } else if t.watching_selected_campaign() && t.campaign_visible() {
+                Self::Campaign
+            } else {
+                Self::EmptyRun
             })
         } else if t.campaign_visible() {
             Some(Self::Campaign)
@@ -1244,7 +1248,7 @@ impl DetailsKind {
 
     fn draw(self, p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         match self {
-            Self::Campaign => campaign_details(p, t),
+            Self::Campaign => campaign_details(p, t, false),
             Self::EmptyRun => empty_workspace(p, t),
             Self::Run => workspace_tab_content(p, t, short),
         }
@@ -1427,7 +1431,7 @@ fn campaign_list(p: &mut ChildSpawnerCommands, t: &Training) {
     });
 }
 
-fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
+fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training, in_run: bool) {
     if let Some(error) = &t.campaigns_error {
         text(
             p,
@@ -1455,7 +1459,7 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
     heading(p, t, report_title.map_or_else(|| campaign_title(item), str::to_owned));
     let url = t.campaign_url(&item.id).is_some();
     p.spawn(row()).with_children(|p| {
-        button(p, t, "Папка", Action::CampaignFolder, false, true);
+        button(p, t, "Папка кампании", Action::CampaignFolder, false, true);
         button(
             p,
             t,
@@ -1474,9 +1478,11 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
             theme::MUTED,
         );
     }
-    let recent: Vec<_> = t.battle_samples(false).collect();
-    if t.watch_node.is_some() && !recent.is_empty() {
-        heading(p, t, "Попытки обучения");
+    if !in_run && t.watch_node.is_some() {
+        let recent: Vec<_> = t.battle_samples(false).collect();
+        if !recent.is_empty() {
+            heading(p, t, "Попытки обучения");
+        }
         for &index in recent.iter().rev().take(3) {
             button(
                 p,
@@ -1498,6 +1504,21 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
     }
     if let Some(status) = details.last_event {
         text(p, t, status, 14., theme::LAVENDER);
+    }
+    if let Some(report) = &details.report {
+        heading(p, t, "Результат");
+        let verdict = if report.verdict.is_empty() {
+            &report.summary
+        } else {
+            &report.verdict
+        };
+        if !verdict.is_empty() {
+            text(p, t, verdict.as_str(), 14., theme::TEXT);
+        }
+    } else if details.finished {
+        text(p, t, "Кампания завершилась без опубликованного отчёта.", 14., theme::MUTED);
+    } else {
+        text(p, t, "Здесь появится отчёт кампании.", 14., theme::MUTED);
     }
     if !details.replays.is_empty() {
         heading(p, t, "Бои проверки");
@@ -1575,25 +1596,6 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
                 );
             }
         });
-    }
-    if let Some(report) = &details.report {
-        heading(p, t, "Результат");
-        let verdict = if report.verdict.is_empty() {
-            &report.summary
-        } else {
-            &report.verdict
-        };
-        if !verdict.is_empty() {
-            text(p, t, verdict.as_str(), 14., theme::TEXT);
-        }
-    } else {
-        text(
-            p,
-            t,
-            "В последних событиях нет опубликованного отчёта.",
-            14.,
-            theme::MUTED,
-        );
     }
 }
 
@@ -2317,7 +2319,8 @@ fn workspace_overview(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             );
         }
         spacer(p);
-        button(p, t, "Папка", Action::Folder, false, true);
+        let folder = if t.watching_selected_campaign() { "Папка прогона" } else { "Папка" };
+        button(p, t, folder, Action::Folder, false, true);
     });
     timeline(p, t, short);
     if let Some(error) = &t.selected.error {
@@ -2369,6 +2372,9 @@ fn workspace_tabs(p: &mut ChildSpawnerCommands, t: &Training) {
             button(p, t, "Новые арены", Action::Tab(Tab::Unseen), t.tab == Tab::Unseen, true);
         }
         button(p, t, "Файлы", Action::Tab(Tab::Reports), t.tab == Tab::Reports, true);
+        if t.watching_selected_campaign() {
+            button(p, t, "Кампания", Action::Tab(Tab::Campaign), t.tab == Tab::Campaign, true);
+        }
     });
     if attempts_open {
         p.spawn(row()).with_children(|p| {
@@ -2398,6 +2404,7 @@ fn workspace_tab_content(p: &mut ChildSpawnerCommands, t: &Training, short: bool
         Tab::Comparison => compare(p, t, short),
         Tab::Attempts => attempts(p, t),
         Tab::Reports => reports(p, t, short),
+        Tab::Campaign => campaign_details(p, t, true),
     }
 }
 

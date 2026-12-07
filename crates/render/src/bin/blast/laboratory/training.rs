@@ -143,6 +143,7 @@ pub(crate) enum Tab {
     Attempts,
     Comparison,
     Reports,
+    Campaign,
 }
 
 #[derive(Component)]
@@ -163,6 +164,7 @@ pub(crate) struct RenderedSheet {
 struct RunCardState {
     path: PathBuf,
     has_manifest: bool,
+    watched_campaign: bool,
     activity: data::Activity,
     caught_up: bool,
     terminal: Option<String>,
@@ -1070,6 +1072,10 @@ impl Training {
             .find(|campaign| Some(&campaign.id) == self.campaign_id.as_ref())
     }
 
+    fn watching_selected_campaign(&self) -> bool {
+        self.watch_campaign.is_some() && self.watch_campaign == self.campaign_id
+    }
+
     fn campaign_url(&self, id: &str) -> Option<String> {
         let base = self.looplab_base_url();
         base.as_deref()
@@ -1086,7 +1092,9 @@ impl Training {
 
     fn reset_view(&mut self, path: PathBuf) {
         self.selected = Run { path, ..default() };
-        if matches!(self.tab, Tab::Courses | Tab::Unseen) {
+        if matches!(self.tab, Tab::Courses | Tab::Unseen)
+            || self.tab == Tab::Campaign && !self.watching_selected_campaign()
+        {
             self.tab = Tab::Curves;
         }
         self.confirm_stop = None;
@@ -1264,6 +1272,9 @@ impl Training {
         self.confirm_stop = None;
         self.watch_campaign = None;
         self.watch_node = None;
+        if self.tab == Tab::Campaign {
+            self.select_tab(Tab::Curves);
+        }
         self.auto_watch = false;
         self.notice = "Запускаю обучение в LoopLab…".into();
         Ok(())
@@ -2400,6 +2411,9 @@ impl Training {
                     self.watch_campaign = self.campaign_id.clone();
                     self.watch_node = None;
                     self.auto_watch = false;
+                    if self.tab == Tab::Campaign {
+                        self.select_tab(Tab::Curves);
+                    }
                     self.details_open = false;
                     self.reset_view(PathBuf::new());
                     self.campaign_replay_page = 0;
@@ -2462,6 +2476,9 @@ impl Training {
                 self.auto_watch = false;
                 self.watch_campaign = None;
                 self.watch_node = None;
+                if self.tab == Tab::Campaign {
+                    self.select_tab(Tab::Curves);
+                }
                 if let Some(entry) = self.history.get(i) {
                     let probe = entry.manifest.profile == TACTIC_PROBE_PROFILE;
                     self.browse(entry.path.clone());
@@ -2599,7 +2616,15 @@ impl Training {
                 }
             }
             Action::CloseCompareMatch => self.comparison.source = None,
-            Action::Tab(tab) => self.select_tab(tab),
+            Action::Tab(tab) => {
+                if tab == Tab::Campaign {
+                    if !self.watching_selected_campaign() {
+                        return Ok(());
+                    }
+                    self.details_open = true;
+                }
+                self.select_tab(tab);
+            }
             Action::Course(course) => {
                 self.course = Some(course);
                 self.course_point = None;
@@ -2865,13 +2890,16 @@ impl Training {
     }
 
     fn campaign_visible(&self) -> bool {
-        self.runs_visible() && self.run_filter != RunFilter::Local && self.selected_campaign().is_some()
+        self.selected_campaign().is_some()
+            && (self.runs_visible() && self.run_filter != RunFilter::Local
+                || self.details_visible() && self.tab == Tab::Campaign && self.watching_selected_campaign())
     }
 
     fn summary_signature(&self) -> RunCardState {
         RunCardState {
             path: self.selected.path.clone(),
             has_manifest: self.manifest_for(&self.selected).is_some(),
+            watched_campaign: self.watching_selected_campaign(),
             activity: self.selected.activity,
             caught_up: self.selected.caught_up,
             terminal: self.selected.status.as_ref().map(|(status, _)| status.clone()),
@@ -3450,7 +3478,7 @@ fn open_run_file(run: &Path, file: &Path) -> Result<(), String> {
 
 impl Training {
     fn watched_campaign_details(&self) -> Option<&campaign::Details> {
-        if self.watch_campaign.is_none() || self.watch_campaign != self.campaign_id {
+        if !self.watching_selected_campaign() {
             return None;
         }
         self.campaign_details.as_ref()
@@ -4895,7 +4923,14 @@ pub fn update(
             Ok("ml-training-looplab" | "ml-training-looplab-replay") => {
                 training.campaigns_open = true;
                 training.campaign_id = std::env::var("RTS_ML_CAPTURE_CAMPAIGN").ok();
-                Tab::Curves
+                if std::env::var_os("RTS_ML_CAPTURE_CAMPAIGN_TAB").is_some() {
+                    training.watch_campaign = training.campaign_id.clone();
+                    training.campaigns_open = false;
+                    training.details_open = true;
+                    Tab::Campaign
+                } else {
+                    Tab::Curves
+                }
             }
             Ok("ml-training-settings") => {
                 if let Some(index) = std::env::var("RTS_ML_CAPTURE_TRAINER")
@@ -4951,6 +4986,7 @@ pub fn update(
     }
     for (action, interaction) in &buttons {
         if *interaction == Interaction::Pressed {
+            let details_were_open = training.details_visible();
             if let Err(error) = training.action(*action) {
                 if training
                     .number_error
@@ -4968,6 +5004,7 @@ pub fn update(
                 | Action::AllMatches | Action::Opponent(_) | Action::MatchDetail(_))
             {
                 detail_input = true;
+                dirty |= !details_were_open && matches!(action, Action::Tab(Tab::Campaign));
             } else {
                 dirty |= !matches!(action, Action::EditNumber(_));
             }
@@ -5110,7 +5147,7 @@ pub fn update(
                 training.auto_watch = !fixture_stop;
             }
             dirty = true;
-        } else if training.campaigns_open {
+        } else if training.campaigns_open || training.tab == Tab::Campaign {
             let capture_page = std::env::var("RTS_ML_CAPTURE_REPLAY_PAGE")
                 .ok()
                 .and_then(|value| value.parse::<usize>().ok())
@@ -7268,7 +7305,18 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         ).unwrap());
         assert_eq!(training.live_entry().unwrap().live, Some(6));
         let mut lab = Laboratory::new(false);
-        lab.training_sample = Some(recorded);
+        lab.training_sample = Some(recorded.clone());
+        training.history_open = false;
+        training.campaigns_open = false;
+        training.chart_step = Some(1);
+        training.action(Action::Tab(Tab::Campaign)).unwrap();
+        assert!(training.tab == Tab::Campaign && training.details_visible() && training.campaign_visible());
+        assert!(!training.runs_visible());
+        assert!(lab.training_sample.as_ref() == Some(&recorded));
+        assert!(training.pending_replay.is_none());
+        training.action(Action::Tab(Tab::Curves)).unwrap();
+        assert!(!training.campaign_visible());
+        assert_eq!(training.chart_step, Some(1));
         lab.training_sample_done = Some(Instant::now() - Duration::from_secs(2));
         training.advance_battle_watch(&mut lab);
         let load = training.replay_load.as_mut().unwrap();
