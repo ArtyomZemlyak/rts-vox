@@ -95,6 +95,8 @@ pub(crate) enum Action {
     Metric(usize),
     FollowPlot,
     StepPlot(i8),
+    PlotPoint(usize, u32),
+    PlayPlotRecording(usize, u32, usize),
     InspectGeneration(Tab, usize, u32),
     ShowChart,
     Generation(usize),
@@ -2389,10 +2391,14 @@ impl Training {
                 self.details_open = true;
                 self.select_tab(Tab::Attempts);
             }
-            Action::BattleSample(index) => {
+            Action::BattleSample(index) | Action::PlayPlotRecording(_, _, index) => {
                 self.auto_watch = false;
                 self.cancel_replay_load();
                 self.choose_battle_sample(index, false)?;
+                if let Action::PlayPlotRecording(stage, step, _) = action {
+                    self.stage = Some(stage);
+                    self.chart_step = Some(step);
+                }
             }
             Action::SpatialFollow(follow) => {
                 self.set_motion_follow(follow && self.can_follow_motion());
@@ -2725,6 +2731,10 @@ impl Training {
                 }
             }
             Action::FollowPlot => self.chart_step = None,
+            Action::PlotPoint(stage, step) => {
+                self.stage = Some(stage);
+                self.chart_step = Some(step);
+            }
             Action::StepPlot(direction) => {
                 if let Some((stage, step)) = view::adjacent_plot_step(self, direction) {
                     self.stage = Some(stage);
@@ -5138,7 +5148,7 @@ pub fn update(
                 dirty |= !matches!(action, Action::EditNumber(_));
             } else if matches!(action, Action::Recordings | Action::Tab(_) | Action::Stage(_) | Action::Metric(_)
                 | Action::Course(_) | Action::CourseRecordings(_) | Action::CoursePoint(_)
-                | Action::FollowPlot | Action::StepPlot(_) | Action::ShowChart
+                | Action::FollowPlot | Action::StepPlot(_) | Action::PlotPoint(..) | Action::ShowChart
                 | Action::InspectGeneration(..) | Action::Generation(_) | Action::Latest
                 | Action::Page(_) | Action::Candidate(_) | Action::BackToCandidates
                 | Action::AllMatches | Action::Opponent(_) | Action::MatchDetail(_))
@@ -5251,6 +5261,18 @@ pub fn update(
                 }
                 training.details_open = true;
                 training.fixture_focus = true;
+                if let Some(step) = std::env::var("RTS_ML_CAPTURE_PLOT_POINT")
+                    .ok().and_then(|value| value.parse::<u32>().ok())
+                {
+                    let play = std::env::var_os("RTS_ML_CAPTURE_PLOT_RECORDING").is_some();
+                    match view::capture_plot_point(training, step, play).map(|action| training.action(action)) {
+                        Some(Ok(())) => println!("TRAINING_PLOT_CAPTURE step={step} play={play}"),
+                        _ => {
+                            eprintln!("TRAINING_PLOT_CAPTURE_ERROR step={step} play={play}");
+                            lab.training_capture_ready = true;
+                        }
+                    }
+                }
                 dirty = true;
             }
         } else if training.reinforcement() && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-settings")

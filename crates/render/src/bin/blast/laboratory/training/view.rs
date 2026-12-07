@@ -101,28 +101,29 @@ fn button(
     let choice = matches!(action, Action::Trainer(_) | Action::Reinforcement(_) | Action::Full(_) | Action::UseLoopLab(_)
         | Action::RunFilter(_) | Action::Tab(_) | Action::Course(_) | Action::CourseRecordings(_));
     let playback = matches!(action, Action::BattleLive | Action::BattleWatch(_)
-        | Action::BattleSample(_) | Action::CampaignReplay(_));
+        | Action::BattleSample(_) | Action::CampaignReplay(_) | Action::PlayPlotRecording(..));
     let live = matches!(action, Action::BattleLive);
+    let chart_play = matches!(action, Action::PlayPlotRecording(..)) && enabled;
     let destructive = matches!(action, Action::Stop | Action::ConfirmStop(true));
     let ink = if !enabled {
         theme::MUTED
     } else if destructive {
         theme::DANGER_TEXT
-    } else if selected {
+    } else if selected || chart_play {
         theme::CYAN
     } else {
         theme::TEXT
     };
     let color = if destructive {
         theme::DANGER.with_alpha(0.13)
-    } else if selected {
+    } else if selected || chart_play {
         SELECTED
     } else if choice || matches!(action, Action::Close) {
         Color::NONE
     } else {
         CONTROL
     };
-    let border = if destructive { theme::DANGER } else if selected { theme::CYAN } else { theme::FRAME };
+    let border = if destructive { theme::DANGER } else if selected || chart_play { theme::CYAN } else { theme::FRAME };
     let (style, border, ink) = if live {
         live_button_style(enabled)
     } else {
@@ -143,7 +144,11 @@ fn button(
             column_gap: px(3),
             padding: UiRect::axes(px(8), px(3)),
             align_items: AlignItems::Center,
-            border: if disclosure || destructive || live { UiRect::all(px(1)) } else { UiRect::bottom(px(1)) },
+            border: if disclosure || destructive || live || matches!(action, Action::PlayPlotRecording(..)) {
+                UiRect::all(px(1))
+            } else {
+                UiRect::bottom(px(1))
+            },
             ..default()
         },
         BackgroundColor(fill),
@@ -819,6 +824,8 @@ pub(super) fn attempt_context(
         context.push_str(&format!(" · поколение {step}"));
     } else if step > 0 && stage == "rl_battle" {
         context.push_str(&format!(" · раунд {step}"));
+    } else if step > 0 && stage == "rl_walk" {
+        context.push_str(&format!(" · попытка {step}"));
     }
     if let Some([index, total]) = variant.filter(|[index, total]| *index > 0 && index <= total) {
         context.push_str(&format!(" · вариант {index} из {total}"));
@@ -4199,8 +4206,8 @@ fn plot_target(p: &mut ChildSpawnerCommands, plot: Plot) {
 
 #[cfg(test)]
 mod tests {
-    use super::{card_metric, chart_metric_name, metric_names, stage_progress, training_stage_name,
-        unseen_case_name, unseen_pair_caption, unseen_pairs, ChartUnit, Plot, PlotTarget, Run, TextFont, Training};
+    use super::{card_metric, chart_metric_name, metric_names, plot_recordings, stage_progress, training_stage_name,
+        unseen_case_name, unseen_pair_caption, unseen_pairs, Action, ChartUnit, Plot, PlotTarget, Run, TextFont, Training};
 
     #[test]
     fn collection_counts_and_verification_percentages_keep_their_units() {
@@ -4294,6 +4301,32 @@ mod tests {
     }
 
     #[test]
+    fn battle_chart_links_retained_fights_by_round_and_pins_the_point_when_opening() {
+        let mut t = Training::new(TextFont::default());
+        for line in [
+            r#"{"type":"artifact","kind":"battle-attempt","path":"attempt-00000001.rtsr","label":"First","stage":"rl_battle","step":1}"#,
+            r#"{"type":"artifact","kind":"battle-attempt","path":"attempt-00000003.rtsr","label":"Pruned","stage":"rl_battle","step":2}"#,
+            r#"{"type":"artifact","kind":"battle-attempt","path":"attempt-00000006.rtsr","label":"Older fight","stage":"rl_battle","step":4}"#,
+            r#"{"type":"artifact","kind":"battle-attempt","path":"attempt-00000007.rtsr","label":"Latest fight","stage":"rl_battle","step":4}"#,
+            r#"{"type":"artifact","kind":"battle-attempt","path":"attempt-00000010.rtsr","label":"Wrong stage","stage":"seeded_verify","step":4}"#,
+            r#"{"type":"artifact","kind":"battle-attempt","path":"attempt-00000012.rtsr","label":"No measurement","stage":"rl_battle","step":5}"#,
+        ] {
+            t.selected.add(serde_json::from_str(line).unwrap());
+        }
+        t.selected.attempt_floor = Some(5);
+        let points = [(1, 0.), (2, 0.), (3, 0.), (4, 0.)];
+        let recordings = plot_recordings(&t, "rl_battle", &points).unwrap();
+        assert_eq!(recordings.into_iter().collect::<Vec<_>>(), vec![(1, 0), (4, 3)]);
+        t.action(Action::PlotPoint(0, 1)).unwrap();
+        assert!(t.pending_replay.is_none());
+        assert_eq!(t.chart_step, Some(1));
+        t.action(Action::PlayPlotRecording(0, 4, 3)).unwrap();
+        assert_eq!((t.stage, t.chart_step), (Some(0), Some(4)));
+        assert!(matches!(t.pending_replay, Some(super::super::ReplaySource::Battle(sample))
+            if sample.path == std::path::Path::new("attempt-00000007.rtsr") && !sample.follow));
+    }
+
+    #[test]
     fn course_plot_selects_actual_points_with_the_separate_final_column() {
         let plot = Plot {
             target: PlotTarget::Course(7),
@@ -4364,6 +4397,74 @@ fn metrics_line(values: &super::data::Values) -> String {
         .join("  ·  ")
 }
 
+fn plot_recordings(
+    t: &Training,
+    stage: &str,
+    points: &[(u32, f64)],
+) -> Option<BTreeMap<u32, usize>> {
+    let kind = match stage {
+        "rl_walk" => "walking-attempt",
+        "rl_battle" => "battle-attempt",
+        _ => return None,
+    };
+    let steps: BTreeSet<_> = points.iter().map(|point| point.0).collect();
+    let mut recordings = BTreeMap::new();
+    for index in t.battle_samples(false) {
+        let artifact = &t.selected.artifacts[index];
+        if artifact.2 == stage && artifact.4 == kind && steps.contains(&artifact.3) {
+            recordings.insert(artifact.3, index);
+        }
+    }
+    Some(recordings)
+}
+
+pub(super) fn capture_plot_point(t: &Training, step: u32, play: bool) -> Option<Action> {
+    let stage_index = plot_stage(t)?;
+    let stage = &t.selected.stages[stage_index];
+    let names = metric_names(stage);
+    let primary = stage.series.get(*names.get(selected_metric(t, &names))?)?;
+    if play {
+        let index = *plot_recordings(t, &stage.id, primary)?.get(&step)?;
+        Some(Action::PlayPlotRecording(stage_index, step, index))
+    } else {
+        primary.iter().any(|point| point.0 == step).then_some(Action::PlotPoint(stage_index, step))
+    }
+}
+
+fn plot_recording_controls(
+    p: &mut ChildSpawnerCommands,
+    t: &Training,
+    stage_index: usize,
+    selected_step: u32,
+    recordings: &BTreeMap<u32, usize>,
+    battle: bool,
+) {
+    use std::ops::Bound::{Excluded, Unbounded};
+
+    let previous = recordings.range(..selected_step).next_back().map(|(&step, _)| step);
+    let next = recordings.range((Excluded(selected_step), Unbounded)).next().map(|(&step, _)| step);
+    let index = recordings.get(&selected_step).copied();
+    p.spawn(row()).with_children(|p| {
+        button(p, t, "‹ К записи", Action::PlotPoint(stage_index, previous.unwrap_or(selected_step)),
+            false, previous.is_some());
+        button(p, t, "Смотреть 3D", Action::PlayPlotRecording(stage_index, selected_step, index.unwrap_or_default()),
+            false, index.is_some());
+        button(p, t, "К записи ›", Action::PlotPoint(stage_index, next.unwrap_or(selected_step)),
+            false, next.is_some());
+        let caption = match index {
+            None => "У этой точки нет записи".into(),
+            Some(index) if battle => {
+                let path = &t.selected.artifacts[index].0;
+                let ordinal = t.selected.attempts.get(path).and_then(|attempt| attempt.ordinal)
+                    .or_else(|| super::attempt_ordinal(path));
+                ordinal.map_or_else(|| "Один бой из раунда".into(), |ordinal| format!("Бой №{ordinal}"))
+            }
+            Some(_) => "Запись этой попытки".into(),
+        };
+        text(p, t, caption, 12., theme::MUTED);
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn chart(
     p: &mut ChildSpawnerCommands,
@@ -4418,6 +4519,7 @@ fn chart(
         .max()
         .unwrap_or_default();
     let selected_step = t.chart_step.unwrap_or(latest_step);
+    let recordings = plot_recordings(t, &stage.id, primary);
     let names = if paired_finish_rates {
         ["Модель", "Обычные правила"]
     } else if reference.is_some() {
@@ -4751,13 +4853,8 @@ fn chart(
                 });
             }
         }
-    } else if stage.id == "rl_walk" {
-        if let Some(index) = t.battle_samples(false).rev().find(|&index| {
-            let artifact = &t.selected.artifacts[index];
-            artifact.2 == stage.id && artifact.3 == selected_step && artifact.4 == "walking-attempt"
-        }) {
-            button(p, t, "Запись этой попытки", Action::BattleSample(index), false, true);
-        }
+    } else if let Some(recordings) = recordings.as_ref() {
+        plot_recording_controls(p, t, stage_index, selected_step, recordings, stage.id == "rl_battle");
     }
 }
 
