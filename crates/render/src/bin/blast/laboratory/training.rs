@@ -637,6 +637,7 @@ pub struct Training {
     stop_request: Option<PendingLoopLab>,
     stop_receipt: Option<(String, campaign::NodeAttempt)>,
     auto_watch: bool,
+    awaiting_broadcast: bool,
     bad_first_attempts: std::collections::BTreeSet<PathBuf>,
     bad_first_checks: Vec<campaign::ReplayArtifact>,
     watch_campaign: Option<String>,
@@ -749,6 +750,21 @@ impl Training {
         self.contact_can_follow() || (self.active_contact_check() && self.contact_gain_training()
             && matches!(self.selected.active_stage.as_str(), "" | "oracle" | "target_pairs")
             && self.manifest_for(&self.selected).is_some_and(|manifest| !manifest.parameters.watch_seeds.is_empty()))
+    }
+
+    fn stage_broadcasts(&self) -> bool {
+        !self.selected.path.as_os_str().is_empty()
+            && self.selected.status.is_none()
+            && !self.watched_attempt_stopped()
+            && matches!(view::stage_preview(self, &self.selected.active_stage), Some(data::StagePreview::Live))
+    }
+
+    fn can_await_broadcast(&self) -> bool {
+        self.stage_broadcasts() && self.selected.activity == data::Activity::Recent
+    }
+
+    fn waiting_for_live(&self) -> bool {
+        self.awaiting_broadcast || self.contact_check() && self.auto_watch
     }
 
     fn unseen_replay(&self, role: &str, arena: &str, side: &str) -> Option<usize> {
@@ -1090,6 +1106,7 @@ impl Training {
             stop_request: None,
             stop_receipt: None,
             auto_watch: false,
+            awaiting_broadcast: false,
             bad_first_attempts: Default::default(),
             bad_first_checks: Vec::new(),
             watch_campaign: None,
@@ -1161,6 +1178,7 @@ impl Training {
             self.tab = Tab::Curves;
         }
         self.confirm_stop = None;
+        self.awaiting_broadcast = false;
         self.bad_first_attempts.clear();
         self.bad_first_checks.clear();
         self.reset_motion_selection();
@@ -2358,6 +2376,7 @@ impl Training {
             }
             Action::BattleWatch(league) => {
                 self.auto_watch = false;
+                self.awaiting_broadcast = false;
                 self.cancel_replay_load();
                 let index = self
                     .battle_samples(league)
@@ -2366,23 +2385,37 @@ impl Training {
                 self.choose_battle_sample(index, true)?;
             }
             Action::BattleLive => {
+                if self.awaiting_broadcast {
+                    self.awaiting_broadcast = false;
+                    return Ok(());
+                }
                 if self.contact_check() && self.auto_watch {
                     self.auto_watch = false;
                     self.pending_replay = None;
                     self.cancel_replay_load();
                     return Ok(());
                 }
-                if self.contact_can_queue() && self.live_entry().is_none() {
-                    self.auto_watch = true;
-                    self.bad_first_attempts.clear();
-                    return Ok(());
+                let sample = self.live_entry();
+                if sample.is_none() {
+                    if self.contact_can_queue() {
+                        self.auto_watch = true;
+                        self.bad_first_attempts.clear();
+                        return Ok(());
+                    }
+                    if self.can_await_broadcast() {
+                        self.awaiting_broadcast = true;
+                        self.auto_watch = false;
+                        self.bad_first_attempts.clear();
+                        return Ok(());
+                    }
                 }
-                let sample = self.live_entry().ok_or("Сейчас нет трансляции")?;
+                let sample = sample.ok_or("Сейчас нет трансляции")?;
                 self.auto_watch = false;
                 self.cancel_replay_load();
                 self.pending_replay = Some(ReplaySource::Battle(sample));
             }
             Action::Recordings => {
+                self.awaiting_broadcast = false;
                 if self.auto_watch {
                     self.auto_watch = false;
                     self.pending_replay = None;
@@ -2393,6 +2426,7 @@ impl Training {
             }
             Action::BattleSample(index) | Action::PlayPlotRecording(_, _, index) => {
                 self.auto_watch = false;
+                self.awaiting_broadcast = false;
                 self.cancel_replay_load();
                 self.choose_battle_sample(index, false)?;
                 if let Action::PlayPlotRecording(stage, step, _) = action {
@@ -3004,11 +3038,23 @@ impl Training {
     }
 
     fn open_first_attempt(&mut self) -> Result<bool, String> {
-        if !self.auto_watch
+        if !(self.auto_watch || self.awaiting_broadcast)
             || self.looplab.is_some()
             || self.replay_load.is_some()
             || self.pending_replay.is_some()
         {
+            return Ok(false);
+        }
+        if self.awaiting_broadcast {
+            if self.selected.caught_up && !self.stage_broadcasts() {
+                self.awaiting_broadcast = false;
+                return Ok(true);
+            }
+            if let Some(sample) = self.live_entry() {
+                self.awaiting_broadcast = false;
+                self.pending_replay = Some(ReplaySource::Battle(sample));
+                return Ok(true);
+            }
             return Ok(false);
         }
         if let Some(sample) = self.current_live_sample() {
@@ -3679,7 +3725,14 @@ impl Training {
                     Ok(()) => {
                         if keep_sheet {
                             lab.training_open = true;
-                            lab.training_watch.show_metrics = true;
+                            if !self.details_visible()
+                                && matches!(&first, Some(ReplaySource::Battle(sample)) if sample.follow)
+                            {
+                                self.select_tab(Tab::Curves);
+                                self.details_open = true;
+                            }
+                            lab.training_watch.show_metrics = self.details_visible()
+                                || lab.training_sample.as_ref().is_some_and(BattleSample::archived);
                         }
                         if self.tab == Tab::Courses {
                             let displayed_course = self.course.or_else(|| {
@@ -4184,6 +4237,9 @@ impl Training {
             status.skipped_bad.clear();
         }
         status.archived = archived;
+        if !archived {
+            status.show_metrics = lab.training_open && self.details_visible();
+        }
         let counterpart = if associated {
             sample.campaign.as_ref().map_or_else(
                 || self.probe_counterpart(sample),
@@ -4259,11 +4315,18 @@ impl Training {
             match command {
                 WatchAction::Metrics => {
                     status.show_metrics = !(status.show_metrics && lab.training_open);
-                    lab.training_open = status.show_metrics;
-                    if archived && status.show_metrics {
-                        self.settings = false;
-                        self.campaigns_open = true;
-                        self.run_filter = RunFilter::LoopLab;
+                    if archived {
+                        lab.training_open = status.show_metrics;
+                        if status.show_metrics {
+                            self.settings = false;
+                            self.campaigns_open = true;
+                            self.run_filter = RunFilter::LoopLab;
+                        }
+                    } else {
+                        if status.show_metrics && !self.details_visible() {
+                            self.select_tab(Tab::Curves);
+                        }
+                        lab.training_open = true;
                     }
                     self.details_open = !archived && status.show_metrics;
                 }
@@ -4727,6 +4790,7 @@ pub(crate) struct ProgressRefresh {
     entity: Entity,
     cursor: data::JournalCursor,
     live_view: Option<usize>,
+    waiting_for_live: bool,
     scoring: Option<campaign::Scoring>,
     updated: Instant,
 }
@@ -4751,6 +4815,7 @@ pub fn sync_run_progress(
     };
     let cursor = training.selected.cursor;
     let scoring = training.external_scoring();
+    let waiting_for_live = training.waiting_for_live();
     let live_view = lab.training_sample.as_ref().filter(|sample|
         sample.run == training.selected.path && sample.attempt == training.watch_node
             && !lab.training_watch.failed_playback && lab.training_watch.error.is_empty()
@@ -4758,12 +4823,13 @@ pub fn sync_run_progress(
         (sample.reinforcement && sample.follow).then(|| attempt_ordinal(&sample.path)).flatten()
     }));
     if refreshed.as_ref().is_some_and(|last| {
-        last.entity == entity && last.cursor == cursor && last.live_view == live_view && last.scoring == scoring
+        last.entity == entity && last.cursor == cursor && last.live_view == live_view
+            && last.waiting_for_live == waiting_for_live && last.scoring == scoring
             && last.updated.elapsed() < Duration::from_millis(200)
     }) {
         return;
     }
-    *refreshed = Some(ProgressRefresh { entity, cursor, live_view, scoring, updated: Instant::now() });
+    *refreshed = Some(ProgressRefresh { entity, cursor, live_view, waiting_for_live, scoring, updated: Instant::now() });
     let stage = training.active_stage();
     let training_fraction = stage
         .filter(|stage| stage.total > 0)
@@ -4800,11 +4866,12 @@ pub fn sync_run_progress(
     let live = if let Ok((entity, disabled, mut colors, mut border, mut fill)) = live_button.single_mut() {
         let sample = training.live_entry();
         let broadcasting = sample.as_ref().and_then(|sample| sample.live);
-        let queued = training.contact_check() && training.auto_watch;
-        let can_open = sample.is_some() || training.contact_can_queue() || queued;
+        let queued = waiting_for_live;
+        let can_wait = training.can_await_broadcast();
+        let can_open = sample.is_some() || training.contact_can_queue() || can_wait || queued;
         let watching = live_view.is_some() && sample.as_ref()
             .and_then(|sample| sample.live.or_else(|| attempt_ordinal(&sample.path))) == live_view;
-        let enabled = can_open && !watching;
+        let enabled = queued || can_open && !watching;
         if enabled == disabled {
             if enabled {
                 commands.entity(entity).remove::<bevy::ui::InteractionDisabled>();
@@ -4821,20 +4888,24 @@ pub fn sync_run_progress(
         if let Ok((mut caption, mut ink)) = live_caption.single_mut() {
             let label = if queued {
                 "Отменить ожидание"
+            } else if watching && broadcasting.is_some() {
+                "Эфир открыт"
             } else if watching {
-                "Сейчас в 3D"
+                "Открыта запись"
             } else if broadcasting.is_some() {
                 "Смотреть вживую"
             } else if sample.as_ref().is_some_and(|sample| !sample.follow) {
                 "Последний бой"
             } else if training.contact_can_queue() && !training.contact_can_follow() {
                 "Смотреть проверку"
-            } else if can_open {
+            } else if sample.is_some() {
                 "Следить за 3D"
-            } else if scoring.is_some() {
+            } else if can_wait {
+                "Ждать эфир"
+            } else if scoring.is_some() || training.selected.status.is_some() {
                 "Эфир завершён"
             } else {
-                "Смотреть вживую"
+                "Эфир недоступен"
             };
             caption.set_if_neq(Text::new(label));
             ink.set_if_neq(color);
@@ -4955,6 +5026,7 @@ pub fn update(
     let mut detail_input = false;
     let lab_visible = lab.active() && !menu.is_some_and(|menu| menu.shown());
     if !lab_visible {
+        training.awaiting_broadcast = false;
         training.cancel_replay_load();
     }
     if !lab_visible || !lab.training_open {
@@ -5156,7 +5228,7 @@ pub fn update(
                 detail_input = true;
                 dirty |= !details_were_open && matches!(action, Action::Tab(Tab::Campaign));
             } else {
-                dirty |= !matches!(action, Action::EditNumber(_));
+                dirty |= !matches!(action, Action::EditNumber(_) | Action::BattleLive);
             }
         }
     }
@@ -5356,7 +5428,7 @@ pub fn update(
                 Action::BattleWatch(league)
             };
             if training.action(action).is_ok() {
-                if training.auto_watch && training.contact_gain_training() {
+                if training.waiting_for_live() {
                     println!("TRAINING_WATCH_QUEUED stage={}", training.selected.active_stage);
                 }
                 training.fixture_focus = true;
@@ -5906,7 +5978,7 @@ mod tests {
         let world = app.world_mut();
         let live = world.query::<(&view::RunLabel, &Text)>().iter(world)
             .find_map(|(label, text)| matches!(label, view::RunLabel::WalkingLive).then_some(text)).unwrap();
-        assert_eq!(live.0, "Тик 12 · До цели 412 вокс. · Награда +0.060");
+        assert_eq!(live.0, "Тренер · попытка 6 · тик 12 · до цели 412 вокс. · Награда +0.060");
 
         let (reports, settings) = {
             let world = app.world_mut();
@@ -6000,7 +6072,14 @@ mod tests {
         let caption = world.query_filtered::<Entity, With<view::LiveCaption>>().single(world).unwrap();
         let metric = world.query::<(Entity, &view::RunLabel)>().iter(world)
             .find_map(|(entity, label)| matches!(label, view::RunLabel::Metric).then_some(entity)).unwrap();
-        assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
+        assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_none());
+        assert_eq!(world.get::<Text>(caption).unwrap().0, "Ждать эфир");
+        world.resource_mut::<Training>().action(Action::BattleLive).unwrap();
+        world.run_system_once(sync_run_progress).unwrap();
+        assert_eq!(world.get::<Text>(caption).unwrap().0, "Отменить ожидание");
+        world.resource_mut::<Training>().action(Action::BattleLive).unwrap();
+        world.run_system_once(sync_run_progress).unwrap();
+        assert_eq!(world.get::<Text>(caption).unwrap().0, "Ждать эфир");
         assert_eq!(world.get::<Text>(metric).unwrap().0, "Балл появится после первого боя.");
         {
             let mut training = world.resource_mut::<Training>();
@@ -6016,13 +6095,20 @@ mod tests {
         world.resource_mut::<Laboratory>().training_sample = Some(sample);
         world.run_system_once(sync_run_progress).unwrap();
         assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
-        assert_eq!(world.get::<Text>(caption).unwrap().0, "Сейчас в 3D");
+        assert_eq!(world.get::<Text>(caption).unwrap().0, "Эфир открыт");
         world.resource_mut::<Laboratory>().training_sample = None;
         world.resource_mut::<Training>().selected.add(serde_json::from_str(
             r#"{"type":"live_battle","ordinal":6,"label":"Allied · a","tick":64,"end_hash":42,"stage":"league","step":1}"#,
         ).unwrap());
         world.run_system_once(sync_run_progress).unwrap();
+        assert_eq!(world.get::<Text>(caption).unwrap().0, "Ждать эфир");
+        assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_none());
+        world.resource_mut::<Training>().selected.add(serde_json::from_str(
+            r#"{"type":"status","status":"complete","message":"Готово"}"#,
+        ).unwrap());
+        world.run_system_once(sync_run_progress).unwrap();
         assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
+        assert_eq!(world.get::<Text>(caption).unwrap().0, "Эфир завершён");
         let recordings = world.query::<(Entity, &Action)>().iter(world)
             .find_map(|(entity, action)| matches!(action, Action::Recordings).then_some(entity)).unwrap();
         *world.get_mut::<Interaction>(recordings).unwrap() = Interaction::Pressed;
@@ -6032,6 +6118,35 @@ mod tests {
         assert!(training.details_open && training.tab == Tab::Attempts);
         assert!(training.pending_replay.is_none());
         assert!(app.world().resource::<Laboratory>().training_sample.is_none());
+    }
+
+    #[test]
+    fn manual_broadcast_wait_ignores_earlier_stage_archives_and_expires_when_broadcasts_end() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("queued-rl-broadcast".into());
+        training.selected.caught_up = true;
+        training.selected.activity = data::Activity::Recent;
+        let add = |t: &mut Training, event: &str| t.selected.add(serde_json::from_str(event).unwrap());
+        add(&mut training, r#"{"type":"stage","stage":"rl_battle","label":"Самоигра","total":3,"preview":"live"}"#);
+        add(&mut training, r#"{"type":"artifact","path":"old.rtsr","label":"Прошлый этап","stage":"league","step":4,"kind":"battle-attempt"}"#);
+        training.action(Action::BattleLive).unwrap();
+        assert!(training.awaiting_broadcast);
+        assert!(!training.open_first_attempt().unwrap());
+        assert!(training.pending_replay.is_none());
+
+        add(&mut training, r#"{"type":"live_battle","ordinal":6,"label":"Танки 10×10","tick":48,"stage":"rl_battle","step":1}"#);
+        assert!(training.open_first_attempt().unwrap());
+        assert!(!training.awaiting_broadcast);
+        assert!(matches!(training.pending_replay.take(), Some(ReplaySource::Battle(sample)) if sample.live == Some(6) && sample.follow));
+
+        add(&mut training, r#"{"type":"live_battle","ordinal":6,"label":"Танки 10×10","tick":64,"end_hash":42,"stage":"rl_battle","step":1}"#);
+        training.action(Action::BattleLive).unwrap();
+        assert!(training.awaiting_broadcast);
+        add(&mut training, r#"{"type":"stage","stage":"seeded_verify","label":"Проверка","total":3,"preview":"reports"}"#);
+        assert!(training.open_first_attempt().unwrap());
+        assert!(!training.awaiting_broadcast);
+        assert!(training.pending_replay.is_none());
+        assert!(training.action(Action::BattleLive).is_err());
     }
 
     #[test]
@@ -7457,7 +7572,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         assert_eq!(live.walking_goal, Some([544, 336]));
         assert_eq!(view::live_hint(&training, live.live, true), "В эфире · попытка 1");
         assert_eq!(view::walking_live_metric(&training.selected).as_deref(),
-            Some("Тик 12 · До цели 392 вокс. · Награда +0.040"));
+            Some("Тренер · попытка 1 · тик 12 · до цели 392 вокс. · Награда +0.040"));
         training.selected.activity = data::Activity::Stale;
         assert!(view::walking_live_metric(&training.selected).is_none());
         training.selected.activity = data::Activity::Recent;
@@ -7738,7 +7853,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
 
         lab.training_watch.command = Some(WatchAction::Metrics);
         training.advance_battle_watch(&mut lab);
-        assert!(!lab.training_open && !training.details_visible());
+        assert!(lab.training_open && !training.details_visible());
         assert!(lab.training_watch.show_supports);
     }
 

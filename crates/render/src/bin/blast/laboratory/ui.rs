@@ -1989,7 +1989,10 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         };
     }
     match label {
-        46 if sample.live() => format!("Трансляция · {}", training::clean_watch_label(&sample.label)),
+        46 if sample.live() => {
+            let source = if lab.replay.live_unsealed() { "Прямой эфир" } else { "Запись эфира" };
+            format!("{source} · {}", training::clean_watch_label(&sample.label))
+        }
         46 if sample.probe.is_some() => format!("{} · {}", if sample.rules_control { "Правила" } else { "Пробный бой" },
                                                training::clean_watch_label(&sample.label)),
         46 if sample.walking && sample.verification => format!("Проверочный проход · {}", training::clean_watch_label(&sample.label)),

@@ -515,7 +515,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             text(p, t, format!("Узел LoopLab №{} · попытка {}", node.node, node.attempt.saturating_add(1)), 14., theme::MUTED);
         }
     });
-    let show_live = !probe && matches!(trainer, Some("walking" | "navigation" | "battle"));
+    let show_live = !probe;
     if !probe || t.looplab_url.is_some() {
         p.spawn(row()).with_children(|p| {
             if !probe {
@@ -523,7 +523,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             }
             if show_live {
                 button(p, t, "Смотреть вживую", Action::BattleLive, false,
-                    t.live_entry().is_some() || t.contact_can_queue());
+                    t.live_entry().is_some() || t.contact_can_queue() || t.can_await_broadcast() || t.waiting_for_live());
             }
             if matches!(trainer, Some("walking" | "navigation")) {
                 button(p, t, "Сравнить опоры", Action::SpatialOpen(None), false, true);
@@ -592,6 +592,9 @@ pub(super) fn stage_preview(t: &Training, id: &str) -> Option<StagePreview> {
 }
 
 pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: bool) -> String {
+    if t.awaiting_broadcast {
+        return "Откроем 3D, как только появятся кадры.".into();
+    }
     if t.contact_check() && t.auto_watch {
         if t.contact_gain_training() && t.selected.active_stage != "seeded_verify" {
             return "Проверочный бой откроется после подбора весов.".into();
@@ -3975,9 +3978,9 @@ fn selected_metric(t: &Training, names: &[&String]) -> usize {
 }
 
 pub(super) fn walking_live_metric(run: &Run) -> Option<String> {
-    let (_, attempt) = run.active_walking_attempt()?;
+    let (ordinal, attempt) = run.active_walking_attempt()?;
     let progress = attempt.walking_progress?;
-    let mut line = format!("Тик {} · До цели {:.0} вокс.", progress.elapsed, progress.remaining);
+    let mut line = format!("Тренер · попытка {ordinal} · тик {} · до цели {:.0} вокс.", progress.elapsed, progress.remaining);
     if let Some(reward) = attempt.reward.filter(|reward| reward.is_finite()) {
         line.push_str(&format!(" · Награда {reward:+.3}"));
     }
