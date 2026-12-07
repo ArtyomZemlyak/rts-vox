@@ -820,6 +820,33 @@ impl Generator for SurfaceArena {
     }
 }
 
+struct ReflectedSurface {
+    arena: SurfaceArena,
+    depth: u32,
+}
+
+impl Generator for ReflectedSurface {
+    fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+        self.arena.material(x, y, self.depth - 1 - z)
+    }
+
+    fn soil_height(&self, x: u32, z: u32) -> Option<u32> {
+        self.arena.soil_height(x, self.depth - 1 - z)
+    }
+
+    fn batches_columns(&self) -> bool {
+        self.arena.batches_columns()
+    }
+
+    fn uniform_box(&self, [lx, ly, lz]: [u32; 3], [hx, hy, hz]: [u32; 3]) -> Option<u16> {
+        self.arena.uniform_box([lx, ly, self.depth - hz], [hx, hy, self.depth - lz])
+    }
+
+    fn column(&self, x: u32, z: u32, y0: u32, out: &mut [u16]) {
+        self.arena.column(x, self.depth - 1 - z, y0, out);
+    }
+}
+
 fn compact_layout(
     size: [u32; 3],
     units: Vec<RangeUnitDef>,
@@ -1226,6 +1253,21 @@ fn build_surface_arena_roster(
     avoid: Vec<[i32; 2]>,
     start_combat: bool,
 ) -> BlastRange {
+    let mut r = build_surface_base(surface, unit_spawns, extra_blocks, avoid, start_combat, false);
+
+    finish_surface_setup(&mut r, surface);
+    r
+}
+
+fn build_surface_base(
+    surface: EngineSurface,
+    unit_spawns: &[(RangeUnitKind, [i32; 2], bool)],
+    extra_blocks: Vec<RangeBlock>,
+    avoid: Vec<[i32; 2]>,
+    start_combat: bool,
+    reflected: bool,
+) -> BlastRange {
+    let [nx, nz] = surface.arena_xz();
     let arena = SurfaceArena { surface, avoid };
     let mut config = crater_config();
     let mut units = Vec::with_capacity(unit_spawns.len());
@@ -1233,7 +1275,7 @@ fn build_surface_arena_roster(
         let spawn_y = arena.ground_height(sp[0], sp[1]);
         units.push(RangeUnitDef {
             kind,
-            at: [sp[0], spawn_y, sp[1]],
+            at: [sp[0], spawn_y, if reflected { nz as i32 - 1 - sp[1] } else { sp[1] }],
             allied,
             weapon: None,
         });
@@ -1270,15 +1312,24 @@ fn build_surface_arena_roster(
     } else {
         192
     };
-    let [nx, nz] = surface.arena_xz();
+    if reflected {
+        for block in &mut blocks {
+            [block.min[2], block.max[2]] = [nz as i32 - block.max[2], nz as i32 - block.min[2]];
+        }
+    }
     let layout = compact_layout([nx, ny, nz], units, blocks);
     config.unit_ablation_resistance = layout.unit_resistance;
+    let generator: Box<dyn Generator> = if reflected {
+        Box::new(ReflectedSurface { arena, depth: nz })
+    } else {
+        Box::new(arena)
+    };
     let world = World::new(
         layout.size[0],
         layout.size[1],
         layout.size[2],
         config.edits_per_tick,
-        Box::new(arena),
+        generator,
     );
     let mut r = BlastRange::build_in_world(config, Some(layout), true, true, world);
     assert!(r.set_navigation_workers(1));
@@ -1289,7 +1340,10 @@ fn build_surface_arena_roster(
     } else {
         r.start_free_control().expect("free control");
     }
+    r
+}
 
+fn finish_surface_setup(r: &mut BlastRange, surface: EngineSurface) {
     match surface {
         EngineSurface::SoilGrass | EngineSurface::MetronomeFlat => {
             let (wx, wz) = ((200 + PAD) as u32, (200 + PAD) as u32);
@@ -1343,11 +1397,11 @@ fn build_surface_arena_roster(
                 for z in [224, 244, 264, 280] {
                     let tag = ((x - 164) / 24 + z / 20) as usize;
                     if tag % 3 == 0 {
-                        drop_concrete_heap(&mut r, [x + PAD, FLOOR, z + PAD], 150, 24);
+                        drop_concrete_heap(r, [x + PAD, FLOOR, z + PAD], 150, 24);
                     } else {
                         let mat = if tag % 3 == 1 { 6 } else { 3 };
                         let mm = if tag % 2 == 0 { 200 } else { 120 };
-                        drop_varied_heap(&mut r, [x + PAD, FLOOR, z + PAD], mat, mm, 20, 0);
+                        drop_varied_heap(r, [x + PAD, FLOOR, z + PAD], mat, mm, 20, 0);
                     }
                 }
             }
@@ -1384,7 +1438,7 @@ fn build_surface_arena_roster(
                 let x = 240 + (i % 12) * 12;
                 let z = if i < 12 { 205 } else { 291 };
                 let liq = [13u16, 14, 16][i as usize % 3];
-                spawn_molten_slag_drop(&mut r, [x + PAD, FLOOR + 5, z + PAD], liq, 3200);
+                spawn_molten_slag_drop(r, [x + PAD, FLOOR + 5, z + PAD], liq, 3200);
             }
             assert!(r.heat.has_molten(), "missing world molten slag cells");
             assert!(
@@ -1459,7 +1513,7 @@ fn build_surface_arena_roster(
             [310 + PAD, FLOOR, 268 + PAD],
             [390 + PAD, FLOOR, 248 + PAD],
         ] {
-            detonate_at(&mut r, p);
+            detonate_at(r, p);
             while !r.shot_ready() {
                 r.step();
             }
@@ -1476,7 +1530,6 @@ fn build_surface_arena_roster(
         );
     }
 
-    r
 }
 
 /// Builds and settles the 12-surface arena without issuing `Order::Move` yet,
@@ -1488,6 +1541,27 @@ pub fn setup_surface_case_unissued(
     let (spawn, goal) = surface.endpoints();
     let r = build_surface_arena(surface, &[(kind, spawn)], vec![spawn, goal]);
     (r, goal)
+}
+
+/// Reflects the arena's voxel columns, layout blocks, spawn and goal across Z.
+/// Surfaces that add physical fragments, heat or charges after construction
+/// require mirrored dynamic state and are kept out of this paired fixture.
+pub fn setup_reflected_surface_case_unissued(
+    surface: EngineSurface,
+    kind: RangeUnitKind,
+) -> Option<(BlastRange, [i32; 2])> {
+    if matches!(surface, EngineSurface::DebrisRubbleHeaps | EngineSurface::CratersDynamic
+        | EngineSurface::SandDunesFlow | EngineSurface::MoltenScorched)
+    {
+        return None;
+    }
+    let (spawn, mut goal) = surface.endpoints();
+    let mut r = build_surface_base(surface, &[(kind, spawn, true)], Vec::new(), vec![spawn, goal], false, true);
+    for _ in 0..8 {
+        r.step();
+    }
+    goal[1] = r.world.nz as i32 - 1 - goal[1];
+    Some((r, goal))
 }
 
 /// Removes a thigh's attachment in a walking fixture before the first order.
