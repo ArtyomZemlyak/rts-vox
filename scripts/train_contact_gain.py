@@ -106,11 +106,30 @@ def read_encounters(path, seed, family, start):
     return result
 
 
-def collect(args, directory, pack):
+def previous_labels(source, pack):
+    manifest = json.loads((source / "run.json").read_text(encoding="utf-8"))
+    if (manifest["parameters"].get("algorithm") != "supervised-contact-gain"
+            or manifest["base_sha256"] != sha256(pack)):
+        raise ValueError("Reused labels need a contact training run with the same base pack")
+    samples = {}
+    for row in json.loads((source / "labels.json").read_text(encoding="utf-8")):
+        seed, family, start = case = row["seed"], row["family"], row["start"]
+        if (case in samples or type(seed) is not int or seed not in manifest["parameters"]["fit_seeds"]
+                or family not in FAMILIES or start not in STARTS
+                or row["table"] != f"{seed}-{family}-{start}.tsv"):
+            raise ValueError("Invalid case in reused contact labels")
+        samples[case] = source / "labels" / row["table"], row["sha256"]
+    return samples
+
+
+def collect(args, directory, pack, cases, reused):
     data = directory / "labels"
     data.mkdir()
-    cases = list(product(sorted(args.fit_seed), FAMILIES, STARTS))
-    lab.stage("oracle", "Сбор примеров из боёв · два приказа и продолжение", len(cases), directory=directory)
+    all_cases = sorted((*cases, *reused))
+    label = "Сбор примеров из боёв · два приказа и продолжение"
+    if reused:
+        label = f"Сбор примеров из боёв · {len(reused)} арен из прошлого прогона"
+    lab.stage("oracle", label, len(all_cases), directory=directory)
 
     def run_case(case):
         if (directory / "stop.request").exists():
@@ -132,6 +151,18 @@ def collect(args, directory, pack):
 
     collected = {}
     samples = 0
+    for case, (source, checksum) in reused.items():
+        if (directory / "stop.request").exists():
+            raise KeyboardInterrupt
+        path = data / source.name
+        shutil.copyfile(source, path)
+        if sha256(path) != checksum:
+            raise ValueError(f"Digest mismatch in reused contact labels: {source}")
+        encounters = read_encounters(path, *case)
+        collected[case] = path, encounters
+        samples += sum(len(encounter.alternatives) for encounter in encounters)
+    if reused:
+        lab.metrics("oracle", len(collected), directory=directory, samples=samples)
     pool = ThreadPoolExecutor(max_workers=2)
     try:
         for future in as_completed(pool.submit(run_case, case) for case in cases):
@@ -144,9 +175,9 @@ def collect(args, directory, pack):
     save_json(directory / "labels.json", [
         dict(seed=seed, family=family, start=start, table=collected[seed, family, start][0].name,
              sha256=sha256(collected[seed, family, start][0]))
-        for seed, family, start in cases
+        for seed, family, start in all_cases
     ])
-    return [encounter for case in cases for encounter in collected[case][1]]
+    return [encounter for case in all_cases for encounter in collected[case][1]]
 
 
 def training_matrix(encounters):
@@ -240,7 +271,7 @@ def fit(args, directory, encounters, prior_coefficients):
     full = training_matrix(encounters)
     solve, timing = fit_backend(full, prior, args.benchmark_cuda)
     folds = []
-    for seed in sorted(args.fit_seed):
+    for seed in sorted({encounter.seed for encounter in encounters}):
         validation = [encounter for encounter in encounters if encounter.seed == seed]
         folds.append((training_matrix([encounter for encounter in encounters if encounter.seed != seed]),
                       training_matrix(validation), validation,
@@ -301,7 +332,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("worker", "pack", "prior", "run-dir"):
         parser.add_argument(f"--{option}", type=Path, required=True)
-    parser.add_argument("--fit-seed", type=seed_value, action="append", required=True)
+    parser.add_argument("--fit-seed", type=seed_value, action="append", default=[])
+    parser.add_argument("--fit-family", choices=FAMILIES, action="append")
+    parser.add_argument("--reuse-labels", type=Path)
     parser.add_argument("--watch-seed", type=seed_value, action="append", default=[])
     parser.add_argument("--benchmark-cuda", action="store_true")
     args = parser.parse_args()
@@ -310,9 +343,19 @@ def main():
         if not path.is_file():
             parser.error(f"File does not exist: {path}")
         setattr(args, key, path)
-    if len(args.fit_seed) < 3 or len(set(args.fit_seed)) != len(args.fit_seed):
+    if len(set(args.fit_seed)) != len(args.fit_seed):
+        parser.error("Fit seeds must be distinct")
+    families = args.fit_family or FAMILIES
+    if len(set(families)) != len(families):
+        parser.error("Fit families must be distinct")
+    cases = list(product(sorted(args.fit_seed), families, STARTS))
+    reused = previous_labels(args.reuse_labels.resolve(), args.pack) if args.reuse_labels else {}
+    if set(cases) & reused.keys():
+        parser.error("New and reused label cases must not overlap")
+    fit_seeds = sorted({seed for seed, _, _ in (*cases, *reused)})
+    if len(fit_seeds) < 3:
         parser.error("Use at least three distinct seeds to fit and cross-check by seed")
-    if len(set(args.watch_seed)) != len(args.watch_seed) or set(args.watch_seed) & set(args.fit_seed):
+    if len(set(args.watch_seed)) != len(args.watch_seed) or set(args.watch_seed) & set(fit_seeds):
         parser.error("Watch seeds must be distinct and separate from the training seeds")
     prior = tuple(map(int, args.prior.read_text(encoding="ascii").strip().split(",")))
     if len(prior) != COEFFICIENTS + 1 or prior[0] < 0 or any(abs(weight) > SCALE for weight in prior):
@@ -325,13 +368,13 @@ def main():
         shutil.copyfile(args.prior, prior_path)
         save_json(directory / "run.json", dict(
             schema=1, id=directory.name, trainer="battle", profile="contact-check",
-            seed=min(args.fit_seed), threads=2, python=platform.python_version(),
+            seed=fit_seeds[0], threads=2, python=platform.python_version(),
             started_at=datetime.now(timezone.utc).isoformat(),
             worker_sha256=sha256(args.worker), base_sha256=sha256(pack),
-            parameters=dict(algorithm="supervised-contact-gain", fit_seeds=sorted(args.fit_seed),
+            parameters=dict(algorithm="supervised-contact-gain", fit_seeds=fit_seeds,
                             watch_seeds=sorted(args.watch_seed), prior_sha256=sha256(prior_path),
-                            forecast_ticks=160, forecast_extension=240)))
-        encounters = collect(args, directory, pack)
+                            forecast_ticks=160, forecast_extension=240, reused_arenas=len(reused))))
+        encounters = collect(args, directory, pack, cases, reused)
         weights = fit(args, directory, encounters, prior)
         if args.watch_seed:
             args.forecast_ticks, args.extend_forecast, args.side = 160, True, "Allied"

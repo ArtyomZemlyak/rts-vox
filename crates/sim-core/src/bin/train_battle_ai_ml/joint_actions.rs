@@ -1463,7 +1463,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     }
     assert!(learned_gain.is_none() || (after_shot && mode == DecisionMode::ExpandedContact
             && matches!(forecast_ticks, Some(160 | 240 | 320)) && forecast_limit.is_some()
-            && policies.is_empty() && screen.is_none() && calibration.is_none()
+            && policies.len() <= 1 && screen.is_none() && calibration.is_none()
+            && policies.first().is_none_or(|weights| weights.iter().any(|&value| value != 0))
             && early_stop.is_none() && diversity.is_none()
             && !forecast_batch && pair_slots.is_empty() && !fixed_swap && slate_prior.is_none()
             && near_tie.is_empty() && long_confirms.is_empty()),

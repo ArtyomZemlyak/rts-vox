@@ -895,6 +895,11 @@ with gym.make(ENV_ID, worker="target/release/train_walking_ml.exe",
 выбирается приказ с меньшим ключом. При отсутствии оценки выше порога
 действует штатное продолжение.
 
+Файл `--weights=shortlist.txt` вместе с `--forecast-learned-gain`
+задаёт порядок отбора допустимых приказов. `--forecast-limit=2` сохраняет
+тот же бюджет из двух альтернатив. Веса прогноза оценивают выбранные
+ветки вместе со штатным продолжением.
+
 `python scripts/export_contact_gain.py frozen-selector.json gain.txt` переводит
 замороженные поля `cutoff` и `forecast` в 19 целых чисел с масштабом 1 000 000.
 После порога идут три блока по шесть коэффициентов, в порядке 40, 80 и 160
@@ -912,6 +917,9 @@ with gym.make(ENV_ID, worker="target/release/train_walking_ml.exe",
 используется 160 тиков. Выбранный горизонт сохраняется в `run.json`.
 С `--extend-forecast` стенд может продолжить прогноз с 160 до 240 тиков.
 В подписи 3D-попытки указывается использованный горизонт.
+`--shortlist shortlist.txt` передаёт отдельные веса для отбора приказов
+до расчёта прогноза. Файл копируется в папку прогона и его контрольная
+сумма сохраняется в `run.json`.
 
 ```powershell
 python scripts/watch_contact_gain.py --worker out/train_battle_ai_ml.exe `
@@ -937,6 +945,10 @@ python scripts/watch_contact_gain.py --worker out/train_battle_ai_ml.exe `
 и живые 3D-попытки, если переданы отдельные `--watch-seed`.
 `--benchmark-cuda` сравнивает CPU и CUDA с учётом передачи данных и
 проверяет совпадение экспортируемых коэффициентов перед выбором устройства.
+`--reuse-labels <папка прогона>` использует собранные примеры с тем же
+базовым паком и сверяет контрольные суммы таблиц. `--fit-family tanks10`
+добавляет бои 10×10 для новых `--fit-seed`. В отчёте сохраняются все
+наборы обучения, в том числе из предыдущего прогона.
 
 ```powershell
 python scripts/train_contact_gain.py --worker out/train_battle_ai_ml.exe `

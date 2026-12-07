@@ -40,7 +40,7 @@ def check_tape(path, tick, terminal_hash):
     return start
 
 
-def run_arena(args, directory, arena, ordinal, pack, weights):
+def run_arena(args, directory, arena, ordinal, pack, weights, shortlist=None):
     seed, family, deployment = arena
     prefix = "generated" if deployment == "close" else "approach"
     name = f"{prefix}_{family}_{seed}_00"
@@ -56,6 +56,8 @@ def run_arena(args, directory, arena, ordinal, pack, weights):
                f"--forecast-watch={tape}", f"--forecast-watch-side={args.side}", "--forecast-stats"]
     if args.extend_forecast:
         command.append("--forecast-ambiguous-extension=240")
+    if shortlist is not None:
+        command.append(f"--weights={shortlist}")
     horizon = None
     last = None
     sealed = None
@@ -133,10 +135,12 @@ def run_arena(args, directory, arena, ordinal, pack, weights):
     return results
 
 
-def verify_arenas(args, directory, pack, weights):
+def verify_arenas(args, directory, pack, weights, shortlist=None):
     (directory / "battle-attempts").mkdir()
     forecast_label = (f"прогноз {args.forecast_ticks} тиков" if not args.extend_forecast
                       else "прогноз 160–240 тиков по обстановке")
+    if shortlist is not None:
+        forecast_label += " · отбор приказов моделью"
     count = len(args.arena) * len(SIDES)
     lab.stage(STAGE, f"Проверка приказов модели · {forecast_label}",
               count * 2, directory=directory, preview="live")
@@ -146,7 +150,7 @@ def verify_arenas(args, directory, pack, weights):
     for ordinal, arena in enumerate(args.arena, 1):
         if (directory / "stop.request").exists():
             raise KeyboardInterrupt
-        results.extend(run_arena(args, directory, arena, ordinal, pack, weights))
+        results.extend(run_arena(args, directory, arena, ordinal, pack, weights, shortlist))
         total = len(results)
         lab.metrics(STAGE, total * 2, directory=directory,
                     baseline=sum(row["baseline_score"] for row in results) / total,
@@ -167,13 +171,18 @@ def run(args):
                           forecast_sha256=sha256(weights))
         if args.extend_forecast:
             parameters["forecast_extension"] = 240
+        shortlist = None
+        if args.shortlist is not None:
+            shortlist = directory / "shortlist.txt"
+            shutil.copyfile(args.shortlist, shortlist)
+            parameters["shortlist_sha256"] = sha256(shortlist)
         manifest = dict(schema=1, id=directory.name, trainer="battle", profile="contact-check",
                         seed=int(args.arena[0][0]), threads=1, python=platform.python_version(),
                         started_at=datetime.now(timezone.utc).isoformat(),
                         worker_sha256=sha256(args.worker), base_sha256=sha256(pack),
                         parameters=parameters)
         (directory / "run.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        verify_arenas(args, directory, pack, weights)
+        verify_arenas(args, directory, pack, weights, shortlist)
         lab.terminal("complete", "Проверка приказов завершена", directory=directory)
     except KeyboardInterrupt:
         lab.terminal("cancelled", "Проверка приказов остановлена", directory=directory)
@@ -190,6 +199,7 @@ def main():
     parser.add_argument("--worker", type=Path, required=True)
     parser.add_argument("--pack", type=Path, required=True)
     parser.add_argument("--weights", type=Path, required=True)
+    parser.add_argument("--shortlist", type=Path, help="Weights used to rank proposals before the forecast")
     parser.add_argument("--forecast-ticks", type=int, choices=(160, 240, 320), default=160)
     parser.add_argument("--extend-forecast", action="store_true", help="Extend 160-tick forecasts for close calls or large battles")
     parser.add_argument("--run-dir", type=Path, required=True)
@@ -199,7 +209,9 @@ def main():
     if args.extend_forecast and args.forecast_ticks != 160:
         parser.error("--extend-forecast requires --forecast-ticks 160")
     args.worker = args.worker.resolve()
-    for path in (args.worker, args.pack, args.weights):
+    for path in (args.worker, args.pack, args.weights, args.shortlist):
+        if path is None:
+            continue
         if not path.is_file():
             parser.error(f"File does not exist: {path}")
     arenas = set()
