@@ -180,19 +180,32 @@ impl Episode {
     }
 
     fn preview(&self, ticks: u32, actions: &[usize]) -> io::Result<Vec<Preview>> {
+        Ok(self.preview_series(&[ticks], actions)?.into_iter().map(|branch| branch[0]).collect())
+    }
+
+    fn preview_series(&self, checkpoints: &[u32], actions: &[usize]) -> io::Result<Vec<Vec<Preview>>> {
         if self.terminated || self.truncated {
             return Err(io::Error::other("reset a finished episode before previewing"));
         }
-        if !(1..=MAX_LOOKAHEAD_TICKS).contains(&ticks) || actions.is_empty() || actions.len() > ACTIONS
+        if checkpoints.is_empty() || checkpoints.iter().any(|ticks| !(1..=MAX_LOOKAHEAD_TICKS).contains(ticks))
+            || actions.is_empty() || actions.len() > ACTIONS
             || actions.iter().any(|&action| action >= ACTIONS)
         {
             return Err(io::Error::other("LOOKAHEAD requires 1–720 ticks and valid actions"));
+        }
+        // A shorter or unaligned checkpoint could split an action that an
+        // independent longer preview would have executed in one command.
+        if checkpoints.len() > 1
+            && (checkpoints[0] < TICKS_PER_DETOUR
+                || checkpoints.iter().any(|ticks| !ticks.is_multiple_of(TICKS_PER_ACTION))
+                || checkpoints.windows(2).any(|pair| pair[0] >= pair[1]))
+        {
+            return Err(io::Error::other("LOOKAHEAD_SERIES needs increasing multiples of 12 starting at 36 or later"));
         }
         if actions.iter().enumerate().any(|(i, action)| actions[..i].contains(action)) {
             return Err(io::Error::other("LOOKAHEAD actions must be distinct"));
         }
         let origin = self.sim.state_hash();
-        let end = self.sim.tick.saturating_add(ticks);
         actions.par_iter().map(|&action| {
             let mut branch = Self::new(Arc::clone(&self.fixture), self.offset, false).map_err(io::Error::other)?;
             branch.sim.set_physics_workers(1);
@@ -204,20 +217,23 @@ impl Episode {
             if branch.sim.state_hash() != origin {
                 return Err(io::Error::other("preview prefix diverges from the current state"));
             }
-            let mut reward = branch.step_capped(action, ticks).map_err(io::Error::other)?;
-            while branch.sim.tick < end && !(branch.terminated || branch.truncated) {
-                reward += branch.step_capped(0, end - branch.sim.tick).map_err(io::Error::other)?;
-            }
-            let walker = &branch.sim.units[0];
-            Ok(Preview {
-                action,
-                elapsed: branch.sim.tick - self.sim.tick,
-                remaining: branch.distance,
-                reward,
-                arrived: walker.status.alive && evaluate_unit_arrival(&walker.motion, self.goal).arrived(),
-                done: branch.terminated || branch.truncated,
-                hash: branch.sim.state_hash(),
-            })
+            let mut reward = branch.step_capped(action, checkpoints[0]).map_err(io::Error::other)?;
+            checkpoints.iter().map(|&ticks| {
+                let end = self.sim.tick.saturating_add(ticks);
+                while branch.sim.tick < end && !(branch.terminated || branch.truncated) {
+                    reward += branch.step_capped(0, end - branch.sim.tick).map_err(io::Error::other)?;
+                }
+                let walker = &branch.sim.units[0];
+                Ok(Preview {
+                    action,
+                    elapsed: branch.sim.tick - self.sim.tick,
+                    remaining: branch.distance,
+                    reward,
+                    arrived: walker.status.alive && evaluate_unit_arrival(&walker.motion, self.goal).arrived(),
+                    done: branch.terminated || branch.truncated,
+                    hash: branch.sim.state_hash(),
+                })
+            }).collect()
         }).collect()
     }
 
@@ -283,6 +299,7 @@ impl Episode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Preview {
     action: usize,
     elapsed: u32,
@@ -293,14 +310,9 @@ struct Preview {
     hash: u64,
 }
 
-fn preview_request(episode: &Episode, mut args: std::str::SplitWhitespace<'_>, out: &mut impl Write) -> io::Result<()> {
-    let ticks = args.next().and_then(|value| value.parse::<u32>().ok())
-        .ok_or_else(|| io::Error::other("LOOKAHEAD requires a tick budget"))?;
-    let actions = args.map(str::parse::<usize>).collect::<Result<Vec<_>, _>>()
-        .map_err(|_| io::Error::other("LOOKAHEAD actions must be integers"))?;
-    let branches = episode.preview(ticks, &actions)?;
-    write!(out, "{{\"origin_tick\":{},\"origin_hash\":{},\"branches\":[", episode.sim.tick, episode.sim.state_hash())?;
-    for (index, branch) in branches.iter().enumerate() {
+fn write_previews(out: &mut impl Write, branches: impl IntoIterator<Item = Preview>) -> io::Result<()> {
+    write!(out, "[")?;
+    for (index, branch) in branches.into_iter().enumerate() {
         if index != 0 {
             write!(out, ",")?;
         }
@@ -308,7 +320,33 @@ fn preview_request(episode: &Episode, mut args: std::str::SplitWhitespace<'_>, o
                             "\"arrived\":{},\"done\":{},\"hash\":{}}}"),
                branch.action, branch.elapsed, branch.remaining, branch.reward, branch.arrived, branch.done, branch.hash)?;
     }
-    writeln!(out, "]}}")
+    write!(out, "]")
+}
+
+fn preview_request(episode: &Episode, mut args: std::str::SplitWhitespace<'_>, out: &mut impl Write, series: bool) -> io::Result<()> {
+    let budget = args.next().ok_or_else(|| io::Error::other("LOOKAHEAD requires a tick budget"))?;
+    let actions = args.map(str::parse::<usize>).collect::<Result<Vec<_>, _>>()
+        .map_err(|_| io::Error::other("LOOKAHEAD actions must be integers"))?;
+    let tick_error = |_| io::Error::other("LOOKAHEAD budgets must be integers");
+    if series {
+        let horizons = budget.split(',').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>().map_err(tick_error)?;
+        let profiles = episode.preview_series(&horizons, &actions)?;
+        write!(out, "{{\"origin_tick\":{},\"origin_hash\":{},\"checkpoints\":[", episode.sim.tick, episode.sim.state_hash())?;
+        for (index, ticks) in horizons.into_iter().enumerate() {
+            if index != 0 {
+                write!(out, ",")?;
+            }
+            write!(out, "{{\"ticks\":{ticks},\"branches\":")?;
+            write_previews(out, profiles.iter().map(|branch| branch[index]))?;
+            write!(out, "}}")?;
+        }
+        writeln!(out, "]}}")
+    } else {
+        let branches = episode.preview(budget.parse().map_err(tick_error)?, &actions)?;
+        write!(out, "{{\"origin_tick\":{},\"origin_hash\":{},\"branches\":", episode.sim.tick, episode.sim.state_hash())?;
+        write_previews(out, branches)?;
+        writeln!(out, "}}")
+    }
 }
 
 type FixtureKey = (String, String, Option<usize>, bool);
@@ -323,7 +361,7 @@ pub(super) fn serve() -> io::Result<()> {
         let result = match args.next() {
             Some("HELLO") if args.next().is_none() => {
                 writeln!(out, concat!(
-                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"truncate\":true,\"reflected_courses\":true,\"resolved_lost_leg\":true,\"terrain_profile\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
+                    "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"lookahead_series\":true,\"truncate\":true,\"reflected_courses\":true,\"resolved_lost_leg\":true,\"terrain_profile\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
                     "\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
                     "\"turn_left\",\"turn_right\",\"detour_left\",\"detour_right\"],",
                     "\"observation_fields\":[\"heading_error\",\"progress\",\"distance\",\"floor_left\",",
@@ -343,9 +381,9 @@ pub(super) fn serve() -> io::Result<()> {
                 episode.truncate();
                 episode.reply(&mut out, 0.0)
             })(),
-            Some("LOOKAHEAD") => episode.as_ref()
+            Some(request @ ("LOOKAHEAD" | "LOOKAHEAD_SERIES")) => episode.as_ref()
                 .ok_or_else(|| io::Error::other("reset before previewing"))
-                .and_then(|episode| preview_request(episode, args, &mut out)),
+                .and_then(|episode| preview_request(episode, args, &mut out, request == "LOOKAHEAD_SERIES")),
             Some("TERRAIN") if args.next().is_none() => episode.as_ref()
                 .ok_or_else(|| io::Error::other("reset before reading the terrain"))
                 .and_then(|episode| episode.terrain_profile(&mut out)),
@@ -518,6 +556,31 @@ mod tests {
         assert_eq!(branch.hash, episode.sim.state_hash());
         assert_eq!(branch.remaining, episode.distance);
         assert_eq!(branch.reward, reward);
+    }
+
+    #[test]
+    fn preview_series_matches_separate_previews_after_a_replayed_prefix() {
+        let fixture = Arc::new(SurfaceWatch::with_walker(
+            EngineSurface::ConcreteSteelStairs, RangeUnitKind::Spider, Some(5),
+        ));
+        let mut episode = Episode::new(fixture, -58, true).unwrap();
+        episode.step(FIRST_DETOUR).unwrap();
+        episode.step(0).unwrap();
+        let before = episode.sim.state_hash();
+        let commands = episode.sim.captured_commands().unwrap().to_vec();
+        let actions = [0, FIRST_DETOUR, FIRST_DETOUR + 1];
+        let checkpoints = [36, 96, 720];
+        let series = episode.preview_series(&checkpoints, &actions).unwrap();
+        for (index, ticks) in checkpoints.into_iter().enumerate() {
+            let separate = episode.preview(ticks, &actions).unwrap();
+            assert_eq!(series.iter().map(|branch| branch[index]).collect::<Vec<_>>(), separate);
+        }
+        assert_eq!(episode.sim.state_hash(), before);
+        assert_eq!(episode.sim.captured_commands().unwrap(), commands);
+        assert!(episode.preview_series(&[12, 96], &actions).is_err());
+        assert!(episode.preview_series(&[36, 95], &actions).is_err());
+        assert!(episode.preview_series(&[96, 36], &actions).is_err());
+        assert!(episode.preview_series(&[36, 36], &actions).is_err());
     }
 
     #[test]
