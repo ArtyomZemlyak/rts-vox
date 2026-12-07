@@ -4,6 +4,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
+from contextlib import suppress
 import hashlib
 import json
 from math import comb
@@ -12,7 +13,8 @@ from pathlib import Path
 import shutil
 import struct
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from threading import Lock
 
 # The host launches with -I. Import siblings from the fixed scorer snapshot.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -69,7 +71,45 @@ def match(simulator, case, scale, policy, side, tape=None):
             observation = simulator.call("OBSERVE")["observations"]
 
 
-def score_group(worker, packs, interval, scale, policy, cases, recordings):
+def validation_progress(workspace, total):
+    """Publish counts for the active LoopLab validation, without touching its metrics."""
+    try:
+        receipt = workspace / ".looplab-metrics-attempt.json"
+        with receipt.open("rb") as stream:
+            identity = json.loads(stream.read(4096))
+        attempt = identity["attempt"]
+        if type(attempt) is not int or attempt < 0:
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+    done = 0
+    guard = Lock()
+
+    def publish(completed):
+        nonlocal done
+        with guard:
+            done += completed
+            pending = None
+            try:
+                with NamedTemporaryFile(mode="w", encoding="utf-8", dir=workspace,
+                                        prefix=".score-progress-", delete=False) as stream:
+                    pending = Path(stream.name)
+                    json.dump(dict(attempt=attempt, done=done, total=total), stream)
+                    stream.write("\n")
+                pending.replace(workspace / "looplab-score-progress.json")
+            except OSError as error:
+                print(f"Could not publish evaluation progress: {error}", file=sys.stderr, flush=True)
+            finally:
+                if pending is not None:
+                    with suppress(OSError):
+                        pending.unlink(missing_ok=True)
+
+    publish(0)
+    return publish
+
+
+def score_group(worker, packs, interval, scale, policy, cases, recordings, progress):
     rows = []
     with open_worker(worker, packs, interval) as simulator:
         for case in cases:
@@ -86,6 +126,8 @@ def score_group(worker, packs, interval, scale, policy, cases, recordings):
                 if candidate["arena"] != baseline["arena"]:
                     raise RuntimeError("The policy and rules used different arenas")
                 rows.append(dict(case=case, side=name, candidate=candidate, rules=baseline))
+                if progress is not None:
+                    progress(1)
             print(f"Scored {control['arena']} on both sides", file=sys.stderr, flush=True)
     return rows
 
@@ -178,13 +220,14 @@ def score(config, subject, workspace):
             staging = Path(directory).resolve()
             return score_cases(worker, packs, interval, settings, policy, cases, groups,
                                digest(subject), workspace=workspace, staging=staging,
-                               titles=config["tactic_titles"], score_by=score_by)
+                               titles=config["tactic_titles"], score_by=score_by,
+                               progress=validation_progress(workspace, 2 * len(cases)))
     return score_cases(worker, packs, interval, settings, policy, cases, groups, digest(subject),
                        score_by=score_by, sampled_holdout=sampled is not None)
 
 
 def score_cases(worker, packs, interval, settings, policy, cases, groups, policy_hash, *,
-                workspace=None, staging=None, titles=(), score_by="mean", sampled_holdout=False):
+                workspace=None, staging=None, titles=(), score_by="mean", sampled_holdout=False, progress=None):
     recordings = {}
     if staging is not None:
         selected = [cases[0]]
@@ -200,7 +243,9 @@ def score_cases(worker, packs, interval, settings, policy, cases, groups, policy
             ]
     with ThreadPoolExecutor(max_workers=len(groups)) as executor:
         results = list(executor.map(
-            lambda group: score_group(worker, packs, interval, settings["layout"]["scale"], policy, group, recordings),
+            lambda group: score_group(
+                worker, packs, interval, settings["layout"]["scale"], policy, group, recordings, progress,
+            ),
             groups,
         ))
     by_case = {(tuple(row["case"]), row["side"]): row for group in results for row in group}

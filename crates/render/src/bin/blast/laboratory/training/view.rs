@@ -1,3 +1,4 @@
+use super::campaign::Scoring;
 use super::comparison::{self, Metric as CompareMetric, Observation};
 use super::data::{Activity, CourseSeries, Entry, Generation, Group, Match, Run, Stage, StagePreview};
 use super::spatial::{self, Control as Motion};
@@ -265,6 +266,7 @@ pub(crate) struct DrawerHeight(pub f32);
 
 #[derive(Component)]
 pub(crate) enum RunLabel {
+    Status,
     Progress,
     Metric,
     Live,
@@ -503,8 +505,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
         } else if let Some(trainer) = trainer {
             text(p, t, trainer_name(t, trainer), 16., theme::TEXT);
         }
-        let (state, color) = status(t);
-        text(p, t, state, 14., color);
+        run_label(p, t, RunLabel::Status, theme::MUTED);
         if let Some(node) = t.watch_node {
             text(p, t, format!("Узел LoopLab №{} · попытка {}", node.node, node.attempt.saturating_add(1)), 14., theme::MUTED);
         }
@@ -601,6 +602,9 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
             return "Доступна запись последнего боя.".into();
         }
         return "Между эфирами доступна последняя запись.".into();
+    }
+    if matches!(t.external_scoring(), Some(Scoring::Checking(Some(_)))) {
+        return "Проверочные записи появятся в «Кампании».".into();
     }
     if t.selected.status.is_some() || t.watched_attempt_stopped() {
         if t.battle_samples(false).next().is_some() {
@@ -1044,6 +1048,17 @@ pub(super) fn latest_metric(run: &Run) -> String {
 }
 
 pub(super) fn card_metric(t: &Training) -> Option<String> {
+    if let Some(scoring) = t.external_scoring() {
+        return match scoring {
+            Scoring::Checking(_) | Scoring::Publishing => Some("Итог появится после проверки.".into()),
+            Scoring::Evaluated(Some(points)) => Some(format!(
+                "Матчевые очки · модель {:.1}% · правила {:.1}%",
+                f64::from(points.candidate_bps) / 100.,
+                f64::from(points.rules_bps) / 100.,
+            )),
+            Scoring::Evaluated(None) | Scoring::Failed => None,
+        };
+    }
     let run = &t.selected;
     if run.active_stage == "rl_verify" {
         return run.stages.iter().find(|stage| stage.id == "rl_verify")
@@ -1136,9 +1151,27 @@ pub(crate) fn clean_watch_label(label: &str) -> String {
         .join(" · ")
 }
 
-fn status(t: &Training) -> (&str, Color) {
+pub(super) fn scoring_progress(scoring: Scoring) -> String {
+    match scoring {
+        Scoring::Checking(Some(pairs)) => format!("Новые арены · проверено пар {} из {}", pairs.done, pairs.total),
+        Scoring::Checking(None) => "LoopLab оценивает кандидата".into(),
+        Scoring::Publishing => "LoopLab готовит итог проверки".into(),
+        Scoring::Evaluated(Some(points)) => format!("Новые арены · проверено пар {}", points.pairs),
+        Scoring::Evaluated(None) => "Итог проверки доступен в LoopLab".into(),
+        Scoring::Failed => "Подробности проверки в LoopLab".into(),
+    }
+}
+
+pub(super) fn status(t: &Training) -> (&str, Color) {
     if t.watched_attempt_stopped() {
         return ("Остановлен", theme::AMBER);
+    }
+    if let Some(scoring) = t.external_scoring() {
+        return match scoring {
+            Scoring::Checking(_) | Scoring::Publishing => ("Проверка модели", theme::CYAN),
+            Scoring::Evaluated(_) => ("Модель проверена", GREEN),
+            Scoring::Failed => ("Ошибка проверки", theme::DANGER_TEXT),
+        };
     }
     let local = t
         .child

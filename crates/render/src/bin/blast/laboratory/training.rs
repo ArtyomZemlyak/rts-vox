@@ -2943,7 +2943,10 @@ impl Training {
             caught_up: self.selected.caught_up,
             terminal: self.selected.status.as_ref().map(|(status, _)| status.clone()),
             attempt: self.watch_node,
-            active_attempt: self.campaign_details.as_ref().and_then(|details| details.active_attempt),
+            active_attempt: match self.stop_target() {
+                Some(StopTarget::LoopLab { attempt, .. }) => Some(attempt),
+                _ => None,
+            },
             stopped: self.watched_attempt_stopped(),
             notice: self.notice.clone(),
         }
@@ -3532,6 +3535,11 @@ impl Training {
             return None;
         }
         self.campaign_details.as_ref()
+    }
+
+    fn external_scoring(&self) -> Option<campaign::Scoring> {
+        let attempt = self.watch_node?;
+        self.watched_campaign_details()?.scoring.get(&attempt).copied()
     }
 
     fn visible_replay_page(&self) -> Option<&campaign::Details> {
@@ -4662,6 +4670,7 @@ pub(crate) struct ProgressRefresh {
     entity: Entity,
     cursor: data::JournalCursor,
     live_view: Option<usize>,
+    scoring: Option<campaign::Scoring>,
     updated: Instant,
 }
 
@@ -4669,14 +4678,14 @@ pub fn sync_run_progress(
     mut commands: Commands,
     training: Option<Res<Training>>,
     lab: Res<Laboratory>,
-    mut labels: Query<(Entity, &view::RunLabel, &mut Text, &mut Node)>,
+    mut labels: Query<(Entity, &view::RunLabel, &mut Text, &mut Node, &mut TextColor)>,
     mut bars: Query<(&view::ProgressBar, &mut Node), Without<view::RunLabel>>,
     mut live_button: Query<(Entity, Has<bevy::ui::InteractionDisabled>, &mut view::ButtonColors,
         &mut BorderColor, &mut BackgroundColor), With<view::LiveButton>>,
     mut live_caption: Query<(&mut Text, &mut TextColor), (With<view::LiveCaption>, Without<view::RunLabel>)>,
     mut refreshed: Local<Option<ProgressRefresh>>,
 ) {
-    let (Some(training), Some(entity)) = (training, labels.iter().find_map(|(entity, label, _, _)| {
+    let (Some(training), Some(entity)) = (training, labels.iter().find_map(|(entity, label, _, _, _)| {
         matches!(label, view::RunLabel::Progress | view::RunLabel::WalkingLive | view::RunLabel::BattleLive)
             .then_some(entity)
     })) else {
@@ -4684,6 +4693,7 @@ pub fn sync_run_progress(
         return;
     };
     let cursor = training.selected.cursor;
+    let scoring = training.external_scoring();
     let live_view = lab.training_sample.as_ref().filter(|sample|
         sample.run == training.selected.path && sample.attempt == training.watch_node
             && !lab.training_watch.failed_playback && lab.training_watch.error.is_empty()
@@ -4691,17 +4701,23 @@ pub fn sync_run_progress(
         (sample.reinforcement && sample.follow).then(|| attempt_ordinal(&sample.path)).flatten()
     }));
     if refreshed.as_ref().is_some_and(|last| {
-        last.entity == entity && last.cursor == cursor && last.live_view == live_view
+        last.entity == entity && last.cursor == cursor && last.live_view == live_view && last.scoring == scoring
             && last.updated.elapsed() < Duration::from_millis(200)
     }) {
         return;
     }
-    *refreshed = Some(ProgressRefresh { entity, cursor, live_view, updated: Instant::now() });
+    *refreshed = Some(ProgressRefresh { entity, cursor, live_view, scoring, updated: Instant::now() });
     let stage = training.active_stage();
-    let fraction = stage
+    let training_fraction = stage
         .filter(|stage| stage.total > 0)
         .map(|stage| 100. * stage.progress.min(stage.total) as f32 / stage.total as f32);
-    let progress = stage.map(|stage| {
+    let fraction = match scoring {
+        Some(campaign::Scoring::Checking(Some(pairs))) => Some(100. * pairs.done as f32 / pairs.total as f32),
+        Some(campaign::Scoring::Evaluated(Some(_))) => Some(100.),
+        Some(_) => None,
+        None => training_fraction,
+    };
+    let progress = scoring.map(view::scoring_progress).or_else(|| stage.map(|stage| {
         let mut status = view::active_stage_title(&training, &stage.id);
         if let Some(evaluation) = view::evaluation_progress(&training.selected) {
             status.push_str(&format!(" · {evaluation}"));
@@ -4723,7 +4739,7 @@ pub fn sync_run_progress(
             }
         }
         status
-    });
+    }));
     let live = if let Ok((entity, disabled, mut colors, mut border, mut fill)) = live_button.single_mut() {
         let sample = training.live_entry();
         let broadcasting = sample.as_ref().and_then(|sample| sample.live);
@@ -4758,6 +4774,8 @@ pub fn sync_run_progress(
                 "Смотреть проверку"
             } else if can_open {
                 "Следить за 3D"
+            } else if scoring.is_some() {
+                "Эфир завершён"
             } else {
                 "Смотреть вживую"
             };
@@ -4770,10 +4788,15 @@ pub fn sync_run_progress(
         None
     };
     let metric = view::card_metric(&training);
+    let (state, state_color) = view::status(&training);
     let walking_live = view::walking_live_metric(&training.selected);
     let battle_live = view::battle_live_metric(&training.selected);
-    for (_, kind, mut text, mut node) in &mut labels {
+    for (_, kind, mut text, mut node, mut ink) in &mut labels {
         let value = match kind {
+            view::RunLabel::Status => {
+                ink.set_if_neq(TextColor(state_color));
+                Some(state)
+            }
             view::RunLabel::Progress => progress.as_deref(),
             view::RunLabel::Metric => metric.as_deref(),
             view::RunLabel::Live => live.as_deref(),
@@ -5452,6 +5475,21 @@ pub fn update(
     } else {
         *ready_frames = ready_frames.saturating_add(1);
     }
+    if lab.training_capture && !lab.training_capture_ready && *ready_frames >= 3
+        && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok(CAPTURE_LOOPLAB_FOLLOW)
+    {
+        let score = training.external_scoring();
+        let ready = match std::env::var("RTS_ML_CAPTURE_SCORE").as_deref() {
+            Ok("active") => matches!(score, Some(campaign::Scoring::Checking(Some(pairs)))
+                if pairs.done > 0 && pairs.done < pairs.total),
+            Ok("complete") => matches!(score, Some(campaign::Scoring::Evaluated(Some(_)))),
+            _ => false,
+        };
+        if ready {
+            println!("TRAINING_SCORE_CAPTURE {score:?}");
+            lab.training_capture_ready = true;
+        }
+    }
     if lab.training_capture
         && std::env::var_os("RTS_ML_CAPTURE_WATCH_TICK").is_none()
         && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() != Ok(CAPTURE_LOOPLAB_LIVE)
@@ -5675,6 +5713,38 @@ mod tests {
         app.update();
         assert_eq!(app.world().get::<Node>(left).unwrap().max_height, Val::Vh(85.));
         assert_eq!(app.world().get::<Node>(right).unwrap().max_height, Val::Vh(71.));
+    }
+
+    #[test]
+    fn looplab_pair_count_refreshes_with_the_same_card_and_training_cursor() {
+        use super::super::integration_tests::{app, enter};
+
+        let mut app = app();
+        enter(&mut app);
+        let mut training = Training::new(TextFont::default());
+        let id = String::from("campaign");
+        let attempt = campaign::NodeAttempt { node: 1, attempt: 0 };
+        training.watch_campaign = Some(id.clone());
+        training.campaign_id = Some(id);
+        training.watch_node = Some(attempt);
+        training.selected.status = Some(("complete".into(), String::new()));
+        training.campaign_details = Some(campaign::Details {
+            scoring: [(attempt, campaign::Scoring::Checking(Some(campaign::PairProgress {
+                done: 0, total: 72,
+            })))].into(),
+            ..default()
+        });
+        app.insert_resource(training).add_systems(Update, sync_run_progress);
+        let label = app.world_mut().spawn((
+            view::RunLabel::Progress, Text::default(), Node::default(), TextColor::default(),
+        )).id();
+        app.update();
+        assert_eq!(app.world().get::<Text>(label).unwrap().0, "Новые арены · проверено пар 0 из 72");
+        app.world_mut().resource_mut::<Training>().campaign_details.as_mut().unwrap().scoring.insert(
+            attempt, campaign::Scoring::Checking(Some(campaign::PairProgress { done: 4, total: 72 })),
+        );
+        app.update();
+        assert_eq!(app.world().get::<Text>(label).unwrap().0, "Новые арены · проверено пар 4 из 72");
     }
 
     #[test]

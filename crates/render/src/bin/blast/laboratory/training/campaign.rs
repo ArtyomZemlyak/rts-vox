@@ -26,6 +26,7 @@ pub(super) struct Details {
     pub last_abort: Option<NodeAttempt>,
     pub latest_attempt: Option<NodeAttempt>,
     pub last_event: Option<&'static str>,
+    pub scoring: BTreeMap<NodeAttempt, Scoring>,
     pub report: Option<Report>,
     pub replays: Vec<ReplayArtifact>,
     pub replay_page: usize,
@@ -37,6 +38,43 @@ pub(super) struct NodeAttempt {
     pub node: u64,
     #[serde(default)]
     pub attempt: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scoring {
+    Checking(Option<PairProgress>),
+    Publishing,
+    Evaluated(Option<BattlePoints>),
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub(super) struct PairProgress {
+    pub done: u32,
+    pub total: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct BattlePoints {
+    pub candidate_bps: u16,
+    pub rules_bps: u16,
+    pub pairs: u32,
+}
+
+#[derive(Deserialize)]
+struct ScoreProgress {
+    attempt: u64,
+    #[serde(flatten)]
+    pairs: PairProgress,
+}
+
+fn score_progress(root: &Path, id: NodeAttempt) -> Option<PairProgress> {
+    let path = PathBuf::from(format!("nodes/node_{}/looplab-score-progress.json", id.node));
+    let receipt: ScoreProgress = serde_json::from_reader(
+        regular_file(&artifact_file(root, &path)?).ok()?.take(4096),
+    ).ok()?;
+    (receipt.attempt == id.attempt && receipt.pairs.total > 0 && receipt.pairs.done <= receipt.pairs.total)
+        .then_some(receipt.pairs)
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -416,6 +454,29 @@ struct EventData {
     attempt: Option<u64>,
     metric: Option<f64>,
     stdout_tail: Option<String>,
+    extra_metrics: Option<serde_json::Value>,
+    stage: Option<String>,
+    phase: Option<String>,
+    role: Option<String>,
+    status: Option<String>,
+    outcome: Option<String>,
+}
+
+impl EventData {
+    fn battle_points(&self) -> Option<BattlePoints> {
+        let metrics = self.extra_metrics.as_ref()?;
+        let bps = |key| {
+            let value = metrics.get(key)?.as_f64()?;
+            (0. ..=1.).contains(&value).then_some((value * 10_000.).round() as u16)
+        };
+        let count = metrics.get("paired_fights")?.as_f64()?;
+        (count >= 1. && count <= f64::from(u32::MAX) && count.fract() == 0.).then_some(())?;
+        Some(BattlePoints {
+            candidate_bps: bps("candidate_match_points")?,
+            rules_bps: bps("rules_match_points")?,
+            pairs: count as u32,
+        })
+    }
 }
 
 struct Evaluated {
@@ -433,6 +494,7 @@ struct Node {
     aborted: bool,
     tombstoned: bool,
     evaluated: Option<Evaluated>,
+    scoring: Option<Scoring>,
 }
 
 #[derive(Default)]
@@ -483,6 +545,22 @@ impl History {
                     }
                 }
             }
+            "phase_progress" if data.stage.as_deref() == Some("eval")
+                && data.phase.as_deref() == Some("stage") && data.role.as_deref() == Some("score") =>
+            {
+                let Some(node) = data.node_id.and_then(|id| self.nodes.get_mut(&id)) else { return };
+                if self.finished || data.generation.or(data.attempt) != Some(node.attempt)
+                    || !node.evaluating || node.terminal || node.aborted || node.tombstoned
+                {
+                    return;
+                }
+                match (data.status.as_deref(), data.outcome.as_deref()) {
+                    (Some("started"), _) => node.scoring = Some(Scoring::Checking(None)),
+                    (Some("finished"), Some("ok")) => node.scoring = Some(Scoring::Publishing),
+                    (Some("finished"), _) => node.scoring = Some(Scoring::Failed),
+                    _ => {}
+                }
+            }
             "node_created" | "node_reset" | "node_abort" | "node_evaluated" | "node_failed"
             | "node_eval_started" | "eval_attempt_withheld" => {
                 let Some(id) = data.node_id else { return };
@@ -501,6 +579,7 @@ impl History {
                     "node_abort" if stamped.is_none_or(|attempt| attempt == node.attempt) => {
                         node.aborted = true;
                         node.evaluated = None;
+                        node.scoring = None;
                         if !self.finished {
                             self.last_event = Some("Попытка остановлена");
                         }
@@ -510,6 +589,9 @@ impl History {
                             && !node.terminal && !node.aborted && !node.tombstoned =>
                     {
                         node.evaluating = kind == "node_eval_started";
+                        if !node.evaluating {
+                            node.scoring = None;
+                        }
                     }
                     "node_evaluated" | "node_failed"
                         if stamped.unwrap_or(0) == node.attempt
@@ -519,8 +601,15 @@ impl History {
                     {
                         node.terminal = true;
                         if event.kind == "node_failed" {
+                            if node.scoring.is_some() {
+                                node.scoring = Some(Scoring::Failed);
+                            }
                             self.last_event = Some("Ошибка оценки кандидата");
                         } else if data.metric.is_some_and(f64::is_finite) {
+                            let points = data.battle_points();
+                            if node.scoring.is_some() || points.is_some() {
+                                node.scoring = Some(Scoring::Evaluated(points));
+                            }
                             self.last_event = Some("Есть оценённый кандидат");
                             let receipt = data.stdout_tail.as_deref().and_then(|stdout| {
                                 serde_json::from_str::<serde_json::Value>(stdout.lines().last()?)
@@ -617,6 +706,19 @@ impl History {
                 (!node.tombstoned).then_some(NodeAttempt { node: id, attempt: node.attempt })
             }),
             last_event: self.last_event,
+            scoring: self.nodes.iter().filter_map(|(&node_id, node)| {
+                if node.aborted || node.tombstoned {
+                    return None;
+                }
+                let id = NodeAttempt { node: node_id, attempt: node.attempt };
+                let state = match node.scoring? {
+                    Scoring::Checking(_) if !self.finished =>
+                        Scoring::Checking(score_progress(&campaign.path, id)),
+                    Scoring::Checking(_) | Scoring::Publishing if self.finished => return None,
+                    state => state,
+                };
+                Some((id, state))
+            }).collect(),
             report: self.report.clone(),
             ..Details::default()
         };
@@ -649,6 +751,40 @@ pub(super) fn url(base: &str, id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn score_progress_requires_a_running_attempt_and_uses_the_looplab_result() {
+        let root = std::env::temp_dir().join(format!("rts-score-progress-{}", std::process::id()));
+        let node = root.join("nodes/node_2");
+        fs::create_dir_all(&node).unwrap();
+        let path = root.join("events.jsonl");
+        let journal = concat!(
+            "{\"type\":\"node_eval_started\",\"data\":{\"node_id\":2,\"generation\":0}}\n",
+            "{\"type\":\"phase_progress\",\"data\":{\"node_id\":2,\"generation\":0,\"stage\":\"eval\",\"phase\":\"stage\",\"role\":\"score\",\"status\":\"started\"}}\n",
+        );
+        fs::write(&path, journal).unwrap();
+        let progress = node.join("looplab-score-progress.json");
+        fs::write(&progress, r#"{"attempt":1,"done":21,"total":24}"#).unwrap();
+        let campaign = Campaign { id: "check".into(), path: root.clone(), goal: String::new(), status: "" };
+        let attempt = NodeAttempt { node: 2, attempt: 0 };
+        let mut history = History::default();
+        assert_eq!(history.scan(&campaign, 0).scoring[&attempt], Scoring::Checking(None));
+        fs::write(&progress, r#"{"attempt":0,"done":10,"total":24}"#).unwrap();
+        assert_eq!(history.scan(&campaign, 0).scoring[&attempt],
+            Scoring::Checking(Some(PairProgress { done: 10, total: 24 })));
+        use std::io::Write;
+        let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(writer, "{}", r#"{"type":"phase_progress","data":{"node_id":2,"generation":0,"stage":"eval","phase":"stage","role":"score","status":"finished","outcome":"ok"}}"#).unwrap();
+        assert_eq!(history.scan(&campaign, 0).scoring[&attempt], Scoring::Publishing);
+        writeln!(writer, "{}", r#"{"type":"node_evaluated","data":{"node_id":2,"generation":0,"metric":0.125,"extra_metrics":{"candidate_match_points":0.625,"rules_match_points":0.5,"paired_fights":24}}}"#).unwrap();
+        assert_eq!(history.scan(&campaign, 0).scoring[&attempt],
+            Scoring::Evaluated(Some(BattlePoints { candidate_bps: 6250, rules_bps: 5000, pairs: 24 })));
+        writeln!(writer, "{}", r#"{"type":"node_reset","data":{"node_id":2,"generation":0}}"#).unwrap();
+        writeln!(writer, "{}", r#"{"type":"phase_progress","data":{"node_id":2,"generation":0,"stage":"eval","phase":"stage","role":"score","status":"started"}}"#).unwrap();
+        assert!(history.scan(&campaign, 0).scoring.is_empty());
+        drop(writer);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn campaign_discovery_and_reports_work_without_an_ml_run() {

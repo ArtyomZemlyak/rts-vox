@@ -1,9 +1,10 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from ml_lab_looplab_tactics import sampled_seeds
-from ml_lab_tactics_score import family_summary, score
+from ml_lab_tactics_score import family_summary, score, validation_progress
 
 
 def pair(family, seed, candidate, rules=0.5):
@@ -15,6 +16,19 @@ def pair(family, seed, candidate, rules=0.5):
 
 
 class TacticalScoringTests(unittest.TestCase):
+    def test_validation_counts_identify_the_attempt_without_publishing_a_score(self):
+        with TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            progress = workspace / "looplab-score-progress.json"
+            self.assertIsNone(validation_progress(workspace, 24))
+            self.assertFalse(progress.exists())
+            (workspace / ".looplab-metrics-attempt.json").write_text('{"attempt":3}', encoding="utf-8")
+            publish = validation_progress(workspace, 24)
+            self.assertEqual(json.loads(progress.read_text(encoding="utf-8")), dict(attempt=3, done=0, total=24))
+            publish(1)
+            publish(1)
+            self.assertEqual(json.loads(progress.read_text(encoding="utf-8")), dict(attempt=3, done=2, total=24))
+
     def test_worst_family_preserves_a_regression_hidden_by_the_mean(self):
         pairs = [pair("open", seed, 1) for seed in range(3)] + [pair("tanks10", 0, 0)]
         mean = family_summary(pairs, "mean", False)
