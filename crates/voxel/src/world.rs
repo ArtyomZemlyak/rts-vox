@@ -274,6 +274,19 @@ pub struct FlushStats {
 /// Lazily computed summary of one navigation floor tile.
 type FloorTile = ([Mat; 2], [u16; 2], Option<u16>, bool);
 
+/// Isolated 8x8 per-column floor and yielding-span summary for fine `Probe`
+/// queries. Stored separately from `World::floor_tiles` so on-demand warming
+/// never alters cold vs warm `prepared_floor_tile*` / `prepared_level_area`
+/// paths across worker counts or `save/load`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProbeFloorTile {
+    pub key: [Mat; 2],
+    pub bounds: [u16; 2],
+    pub yielding_mask: u64,
+    pub heights: [u16; 64],
+    pub spans: [[u16; 2]; 64],
+}
+
 pub struct World {
     pub nx: u32,
     pub ny: u32,
@@ -322,6 +335,9 @@ pub struct World {
     ceiling: Vec<u16>,
     /// Derived 8x8-column terrain tiles; a write invalidates its tile immediately.
     floor_tiles: Vec<std::sync::OnceLock<FloorTile>>,
+    /// Isolated on-demand 8x8 per-column floor/yielding cache for `Probe`.
+    /// Never writes to `floor_tiles` or `floor_prepared`.
+    probe_floor_tiles: Vec<std::sync::OnceLock<Box<ProbeFloorTile>>>,
     /// Shared capability requirements, derived from 4x4 floor tiles.
     floor_blocks: Vec<std::sync::OnceLock<navigation_floor::Block>>,
     /// Set once `prepare_navigation` populated `floor_tiles` for the scene.
@@ -536,6 +552,9 @@ impl World {
             .checked_add(chunks.checked_mul(chunk_bytes as u64)?)?
             .checked_add(floor_tiles.checked_mul(size_of::<OnceLock<FloorTile>>() as u64)?)?
             .checked_add(
+                floor_tiles.checked_mul(size_of::<OnceLock<Box<ProbeFloorTile>>>() as u64)?,
+            )?
+            .checked_add(
                 floor_blocks.checked_mul(size_of::<OnceLock<navigation_floor::Block>>() as u64)?,
             )
     }
@@ -631,6 +650,9 @@ impl World {
             bits,
             ceiling,
             floor_tiles: (0..nx.div_ceil(8) as usize * nz.div_ceil(8) as usize)
+                .map(|_| std::sync::OnceLock::new())
+                .collect(),
+            probe_floor_tiles: (0..nx.div_ceil(8) as usize * nz.div_ceil(8) as usize)
                 .map(|_| std::sync::OnceLock::new())
                 .collect(),
             floor_blocks: (0..nx.div_ceil(32) as usize * nz.div_ceil(32) as usize)
@@ -940,8 +962,252 @@ impl World {
         }
         Some(high)
     }
+    /// Isolated 8x8 per-column floor and yielding-span tile for `Probe`.
+    /// Never populates or mutates `floor_tiles` / `floor_prepared`, so cold
+    /// `prepared_floor_tile*` branches remain invariant across workers and
+    /// `save/load`.
+    #[inline]
+    pub fn probe_floor_tile(
+        &self,
+        tx: u32,
+        tz: u32,
+        yielding: [Mat; 2],
+    ) -> Option<&ProbeFloorTile> {
+        if tx >= self.nx.div_ceil(8) || tz >= self.nz.div_ceil(8) {
+            return None;
+        }
+        let i = tx as usize + self.nx.div_ceil(8) as usize * tz as usize;
+        let tile = self.probe_floor_tiles[i]
+            .get_or_init(|| Box::new(self.compute_probe_floor_tile(tx, tz, yielding)));
+        (tile.key == yielding).then_some(tile.as_ref())
+    }
+
+    /// Thread-safe, isolated per-column `(floor, yielding_span)` lookup for
+    /// `Probe`. Returns `None` outside the world; falls back to a stateless
+    /// column evaluation when the resident `ProbeFloorTile` carries another
+    /// material profile, without evicting it or touching `floor_tiles`.
+    #[inline]
+    pub fn probe_floor_column(
+        &self,
+        x: u32,
+        z: u32,
+        yielding: [Mat; 2],
+    ) -> Option<(u16, [u16; 2])> {
+        if x >= self.nx || z >= self.nz {
+            return None;
+        }
+        let tx = x / 8;
+        let tz = z / 8;
+        let i = tx as usize + self.nx.div_ceil(8) as usize * tz as usize;
+        let col = ((z & 7) * 8 + (x & 7)) as usize;
+        let tile = self.probe_floor_tiles[i]
+            .get_or_init(|| Box::new(self.compute_probe_floor_tile(tx, tz, yielding)));
+        if tile.key == yielding {
+            let span = if (tile.yielding_mask & (1u64 << col)) == 0 {
+                [u16::MAX, 0]
+            } else {
+                tile.spans[col]
+            };
+            Some((tile.heights[col], span))
+        } else {
+            Some(self.compute_probe_floor_column(x, z, yielding))
+        }
+    }
+
+    fn compute_probe_floor_column(&self, x: u32, z: u32, yielding: [Mat; 2]) -> (u16, [u16; 2]) {
+        let ceiling = self.column_ceiling(x, z);
+        if ceiling == 0 {
+            return (0, [u16::MAX, 0]);
+        }
+        let prepared = self.prepared_floor_tile_detail(x / 8, z / 8, yielding);
+        if let Some((bounds, bare)) = prepared {
+            if bare || u32::from(bounds[0]) == ceiling {
+                return (ceiling as u16, [u16::MAX, 0]);
+            }
+        }
+        let top_y = ceiling - 1;
+        if self.solid(x, top_y, z) {
+            let top_m = self.material(x, top_y, z);
+            if top_m != AIR && !yielding.contains(&top_m) {
+                return (ceiling as u16, [u16::MAX, 0]);
+            }
+        }
+        let low = prepared.map_or(0, |(b, _)| u32::from(b[0].saturating_sub(1)));
+        let mut floor = 0u16;
+        let mut span = [u16::MAX, 0u16];
+        if prepared.is_some() || self.batches_material_columns() {
+            if low < ceiling {
+                let len = (ceiling - low) as usize;
+                let mut stack = [AIR; 256];
+                let mut heap = Vec::new();
+                let materials = if len <= stack.len() {
+                    &mut stack[..len]
+                } else {
+                    heap.resize(len, AIR);
+                    heap.as_mut_slice()
+                };
+                self.column(x, z, low, materials);
+                for (dy, &m) in materials.iter().enumerate().rev() {
+                    let y32 = low + dy as u32;
+                    if m == AIR || !self.solid(x, y32, z) {
+                        continue;
+                    }
+                    let y = y32 as u16;
+                    if yielding.contains(&m) {
+                        span = [span[0].min(y), span[1].max(y)];
+                    } else {
+                        floor = y + 1;
+                        break;
+                    }
+                }
+            }
+        } else {
+            let mut cursor = Self::mat_cursor();
+            for y in (0..ceiling).rev() {
+                if !self.solid(x, y, z) {
+                    continue;
+                }
+                let m = self.material_cached(&mut cursor, x, y, z);
+                if m == AIR {
+                    continue;
+                }
+                if yielding.contains(&m) {
+                    span = [span[0].min(y as u16), span[1].max(y as u16)];
+                } else {
+                    floor = y as u16 + 1;
+                    break;
+                }
+            }
+        }
+        (floor, span)
+    }
+
+    fn compute_probe_floor_tile(&self, tx: u32, tz: u32, yielding: [Mat; 2]) -> ProbeFloorTile {
+        let prepared = self.prepared_floor_tile_detail(tx, tz, yielding);
+        let mut heights = [0u16; 64];
+        let mut spans = [[u16::MAX, 0u16]; 64];
+        let mut yielding_mask = 0u64;
+        let mut has_bounds = false;
+        let mut bounds = [u16::MAX, 0u16];
+        let x0 = tx * 8;
+        let x1 = ((tx + 1) * 8).min(self.nx);
+        let z0 = tz * 8;
+        let z1 = ((tz + 1) * 8).min(self.nz);
+        if let Some((prep_bounds, true)) = prepared {
+            for z in z0..z1 {
+                let row = ((z - z0) * 8) as usize;
+                for x in x0..x1 {
+                    heights[row + (x - x0) as usize] = self.column_ceiling(x, z) as u16;
+                }
+            }
+            return ProbeFloorTile {
+                key: yielding,
+                bounds: prep_bounds,
+                yielding_mask: 0,
+                heights,
+                spans,
+            };
+        }
+        let low = prepared.map_or(0, |(b, _)| u32::from(b[0].saturating_sub(1)));
+        let batch_cols = prepared.is_some() || self.batches_material_columns();
+        let mut cursor = Self::mat_cursor();
+        let mut stack = [AIR; 256];
+        let mut heap = Vec::new();
+        for z in z0..z1 {
+            let row = ((z - z0) * 8) as usize;
+            for x in x0..x1 {
+                let col = row + (x - x0) as usize;
+                let ceiling = self.column_ceiling(x, z);
+                if ceiling == 0 {
+                    has_bounds = true;
+                    bounds[0] = 0;
+                    continue;
+                }
+                if prepared.is_some_and(|(b, _)| u32::from(b[0]) == ceiling) {
+                    let h = ceiling as u16;
+                    heights[col] = h;
+                    has_bounds = true;
+                    bounds = [bounds[0].min(h), bounds[1].max(h)];
+                    continue;
+                }
+                let top_y = ceiling - 1;
+                if self.solid(x, top_y, z) {
+                    let top_m = self.material_cached(&mut cursor, x, top_y, z);
+                    if top_m != AIR && !yielding.contains(&top_m) {
+                        let h = ceiling as u16;
+                        heights[col] = h;
+                        has_bounds = true;
+                        bounds = [bounds[0].min(h), bounds[1].max(h)];
+                        continue;
+                    }
+                }
+                let mut floor = 0u16;
+                let mut span = [u16::MAX, 0u16];
+                if batch_cols {
+                    if low < ceiling {
+                        let len = (ceiling - low) as usize;
+                        let materials = if len <= stack.len() {
+                            &mut stack[..len]
+                        } else {
+                            heap.resize(len, AIR);
+                            heap.as_mut_slice()
+                        };
+                        self.column(x, z, low, materials);
+                        for (dy, &m) in materials.iter().enumerate().rev() {
+                            let y32 = low + dy as u32;
+                            if m == AIR || !self.solid(x, y32, z) {
+                                continue;
+                            }
+                            let y = y32 as u16;
+                            if yielding.contains(&m) {
+                                span = [span[0].min(y), span[1].max(y)];
+                            } else {
+                                floor = y + 1;
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    for y in (0..ceiling).rev() {
+                        if !self.solid(x, y, z) {
+                            continue;
+                        }
+                        let m = self.material_cached(&mut cursor, x, y, z);
+                        if m == AIR {
+                            continue;
+                        }
+                        if yielding.contains(&m) {
+                            span = [span[0].min(y as u16), span[1].max(y as u16)];
+                        } else {
+                            floor = y as u16 + 1;
+                            break;
+                        }
+                    }
+                }
+                heights[col] = floor;
+                spans[col] = span;
+                if span[0] != u16::MAX {
+                    yielding_mask |= 1u64 << col;
+                }
+                has_bounds = true;
+                bounds = [bounds[0].min(floor), bounds[1].max(floor)];
+            }
+        }
+        if !has_bounds {
+            bounds = [0, 0];
+        }
+        ProbeFloorTile {
+            key: yielding,
+            bounds,
+            yielding_mask,
+            heights,
+            spans,
+        }
+    }
+
     fn forget_floor_tile(&mut self, x: u32, z: u32) {
         let i = (x / 8) as usize + self.nx.div_ceil(8) as usize * (z / 8) as usize;
+        let _ = self.probe_floor_tiles[i].take();
         let had = self.floor_tiles[i].take().is_some();
         if had || self.floor_prepared.get().is_some() {
             self.dirty_floor_tiles.push(i as u32);
@@ -2191,6 +2457,9 @@ impl World {
         self.materialized = s.u64();
         // The wire stores final chunk contents, not the edit history.
         self.reset_dirty = None;
+        for slot in &mut self.probe_floor_tiles {
+            let _ = slot.take();
+        }
         let n = s.list(4);
         let mut touched_columns = Vec::with_capacity(n);
         for _ in 0..n {

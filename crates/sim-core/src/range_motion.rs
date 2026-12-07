@@ -240,9 +240,10 @@ pub(super) enum PreparedCoarse {
     },
 }
 
-/// Speculative full motor step for an unobstructed walker against a local
-/// obstacle snapshot. Validated against live obstacles in `motion_order`.
-pub(super) struct PreparedWalkerStep {
+/// Speculative full motor step for an unobstructed mobile unit (walker or
+/// tracked/wheeled vehicle) against a local obstacle snapshot. Validated
+/// against live obstacles and blocker targets in `motion_order`.
+pub(super) struct PreparedMotionStep {
     pub(super) used_local_hunt: bool,
     pub(super) has_other_units: bool,
     pub(super) blockers: Vec<Obstacle>,
@@ -251,6 +252,7 @@ pub(super) struct PreparedWalkerStep {
     pub(super) stages: Vec<&'static str>,
     pub(super) ground_meta: Option<([Fx; 2], i32, nav::vehicle::Shape, nav::vehicle::Pose)>,
 }
+pub(super) type PreparedWalkerStep = PreparedMotionStep;
 
 /// At most four nominal support points, in their original reduction order.
 struct SupportSet {
@@ -279,7 +281,7 @@ enum CoarseAdvance {
 }
 #[derive(Clone)]
 enum HuntAdvance {
-    Pending(Box<nav::vehicle::Hunt>, bool),
+    Pending(std::sync::Arc<nav::vehicle::Hunt>, bool),
     Restart,
     Planned(nav::vehicle::Route, [Fx; 2]),
 }
@@ -1266,12 +1268,13 @@ pub struct Motion {
     pub last_window_reason: Option<TransitionReason>,
     /// A route search still walking its frontier (ADR-306). An existing
     /// route remains usable while its replacement is pending; every step
-    /// still checks the current terrain and hulls.
-    hunt: Option<Box<nav::vehicle::Hunt>>,
+    /// still checks the current terrain and hulls. CoW `Arc` makes
+    /// speculative `Motion::clone()` `O(1)`.
+    hunt: Option<std::sync::Arc<nav::vehicle::Hunt>>,
     /// A whole-map search still walking under the range's shared work
     /// allowance (ADR-680). Like `hunt`, it keeps the current route usable
     /// while it runs. Saved by the range in its own snapshot section.
-    coarse: Option<Box<CoarsePending>>,
+    coarse: Option<std::sync::Arc<CoarsePending>>,
     /// Coarse work this hull may spend in the current call; `None` runs a
     /// coarse search to its end at once (a hull stepped outside a range).
     /// Scratch set by the range before each call; never saved.
@@ -2767,18 +2770,40 @@ impl Motion {
         // A rounded preview reaches at most preview to the corner, then at
         // most preview along its next leg. Coast reaches only one preview.
         // Cover that whole square, every body yaw and the margin used by it.
-        let goal_ring_pad = if self.rigs.is_empty()
+        // A single step can also sweep past the penultimate waypoint (`cursor + 2 >= path.len()`),
+        // reach the final waypoint `g`, and inspect `destination` inside the goal ring.
+        let goal_ring_reach = if self.rigs.is_empty()
             && !self.partial_path
             && self.route.is_empty()
             && self.cursor < self.path.len()
-            && self.cursor + 1 == self.path.len()
-            && self.destination.is_some_and(|d| {
-                let g = self.path[self.cursor];
-                let ring = 4 * self.navigation.cell_units;
-                d != g && (0..2).all(|a| (d[a] - g[a]).abs() <= ring)
-            })
+            && self.cursor + 2 >= self.path.len()
         {
-            Fx::from_int(6 * self.navigation.cell_units)
+            if let Some(d) = self.destination {
+                let g = self.path[self.path.len() - 1];
+                let ring = 4 * self.navigation.cell_units;
+                let g_dist_inf = Fx::from_int(g[0])
+                    .sub(self.pos[0])
+                    .abs()
+                    .max(Fx::from_int(g[1]).sub(self.pos[2]).abs());
+                let g_gate = travel.add(Fx::from_int(
+                    self.arrival.max(0) + self.navigation.cell_units.max(0) + 4,
+                ));
+                if d != g && g_dist_inf <= g_gate && (0..2).all(|a| (d[a] - g[a]).abs() <= ring) {
+                    let d_reach = Fx::from_int(d[0])
+                        .sub(self.pos[0])
+                        .abs()
+                        .max(Fx::from_int(d[1]).sub(self.pos[2]).abs());
+                    d_reach
+                        .add(travel)
+                        .add(own.half[0])
+                        .add(own.half[1])
+                        .add(Fx::from_int(self.navigation.plan_margin.max(0) + 4))
+                } else {
+                    Fx::ZERO
+                }
+            } else {
+                Fx::ZERO
+            }
         } else {
             Fx::ZERO
         };
@@ -2792,10 +2817,9 @@ impl Motion {
         let preview = Fx::from_int(self.navigation.corner_lookahead_units.max(0))
             .mul(Fx::from_int(2))
             .max(Fx::from_int(min_preview))
-            .add(goal_ring_pad)
             .add(own.half[0]).add(own.half[1])
             .add(Fx::from_int(self.navigation.plan_margin + 2));
-        Some(([self.pos[0], self.pos[2]], collision.max(preview)))
+        Some(([self.pos[0], self.pos[2]], collision.max(preview).max(goal_ring_reach)))
     }
     /// Installed propulsion can try to recover a stance. Buckled legs do not
     /// permanently remove this ability; lost legs and severed machinery do.
@@ -3306,7 +3330,7 @@ impl Motion {
                 self.terrain_detail,
                 self.rigs.is_empty(),
             )
-            .map(Box::new);
+            .map(std::sync::Arc::new);
         }
         if self.coarse.is_some() {
             let mut b = Blob::new();
@@ -6422,7 +6446,7 @@ impl Motion {
                         self.coarse_budget = Some(4_096);
                         self.coarse_spent = 0;
                     }
-                    let pending = Box::new(CoarsePending { search, waited: 0 });
+                    let pending = std::sync::Arc::new(CoarsePending { search, waited: 0 });
                     let advance = self.walk_coarse(pending, shape, w, rubble);
                     if saved_budget == Some(0) {
                         self.coarse_budget = saved_budget;
@@ -6467,6 +6491,7 @@ impl Motion {
             && self.destination.is_some()
             && wants_coarse_dist
         {
+            self.coarse_touched = true;
             // The whole-map search walks under the range's shared work
             // allowance (ADR-680). An answer within this call's share is
             // taken at once; otherwise the order stands, the current route
@@ -6478,7 +6503,7 @@ impl Motion {
                 to,
                 self.coarse_config(),
             ) {
-                let pending = Box::new(CoarsePending { search, waited: 0 });
+                let pending = std::sync::Arc::new(CoarsePending { search, waited: 0 });
                 match self.walk_coarse(pending, shape, w, rubble) {
                     CoarseAdvance::Pending => {
                         completed("plan_coarse");
@@ -6569,7 +6594,7 @@ impl Motion {
     /// Walk a whole-map search with what is left of this call's allowance.
     fn walk_coarse(
         &mut self,
-        mut pending: Box<CoarsePending>,
+        mut pending_arc: std::sync::Arc<CoarsePending>,
         shape: nav::vehicle::Shape,
         w: &World,
         rubble: &nav::vehicle::Rubble,
@@ -6578,9 +6603,10 @@ impl Motion {
         let budget = self.coarse_budget.unwrap_or(u64::MAX);
         let left = budget.saturating_sub(self.coarse_spent);
         if left == 0 {
-            self.coarse = Some(pending);
+            self.coarse = Some(pending_arc);
             return CoarseAdvance::Pending;
         }
+        let pending = std::sync::Arc::make_mut(&mut pending_arc);
         if !self.rigs.is_empty()
             && pending.search.spent() == 0
             && left >= pending.search.max_test()
@@ -6678,7 +6704,7 @@ impl Motion {
                         self.take_prefix(prefix, pending.search.origin());
                     }
                 }
-                self.coarse = Some(pending);
+                self.coarse = Some(pending_arc);
                 CoarseAdvance::Pending
             }
             Some(Ok(mut plan)) => {
@@ -6862,7 +6888,7 @@ impl Motion {
                         alt,
                         cfg,
                     ) {
-                        let alt_pending = Box::new(CoarsePending {
+                        let alt_pending = std::sync::Arc::new(CoarsePending {
                             search: alt_search,
                             waited: pending.waited,
                         });
@@ -6960,7 +6986,7 @@ impl Motion {
                     self.smooth_accepted_path(w, b, others, rubble);
                 }
                 nav::vehicle::Hunting::Open(hunt) => {
-                    self.hunt = Some(hunt);
+                    self.hunt = Some(std::sync::Arc::new(*hunt));
                     self.blocked = false;
                     // A pending query is not proof that invalidated ground
                     // is safe again. A checked plan/prefix releases the hold.
@@ -7094,7 +7120,7 @@ impl Motion {
             nav::vehicle::Hunting::Open(hunt) => {
                 // Starting consumed this tick's bounded share. Goal probes,
                 // the direct sweep and frontier resume on the next tick.
-                self.hunt = Some(hunt);
+                self.hunt = Some(std::sync::Arc::new(*hunt));
                 self.blocked = false;
                 self.dry = false;
             }
@@ -7704,7 +7730,7 @@ impl Motion {
         let Some(mut pending) = self.coarse.take() else {
             return 0;
         };
-        pending.search.note(changed);
+        std::sync::Arc::make_mut(&mut pending).search.note(changed);
         // As for the fine search (ADR-462): the search holds while the hull
         // drives on or brakes within `retarget_units` of where it began. An
         // escape, or a hull carried farther, drops it; the order stands and
@@ -7737,6 +7763,7 @@ impl Motion {
             }
             CoarseAdvance::Pending if first => {
                 if let Some(c) = &mut self.coarse {
+                    let c = std::sync::Arc::make_mut(c);
                     c.waited = c.waited.saturating_add(1);
                 }
             }
@@ -7776,7 +7803,7 @@ impl Motion {
         let Some(mut pending) = self.coarse.take() else {
             return PreparedCoarse::Done { spent: 0 };
         };
-        pending.search.note(changed);
+        std::sync::Arc::make_mut(&mut pending).search.note(changed);
         let shape = self.shape(b);
         let from = pending.search.origin();
         let (dx, dz) = (self.pos[0].sub(from[0]), self.pos[2].sub(from[1]));
@@ -7805,6 +7832,7 @@ impl Motion {
             }
             CoarseAdvance::Pending => {
                 if let Some(c) = &mut self.coarse {
+                    let c = std::sync::Arc::make_mut(c);
                     c.waited = if c.waited == u32::MAX {
                         u32::MAX
                     } else {
@@ -8496,7 +8524,7 @@ impl Motion {
         if !self.enabled || self.destination != Some(search.goal()) {
             return false;
         }
-        self.coarse = Some(Box::new(CoarsePending { search, waited }));
+        self.coarse = Some(std::sync::Arc::new(CoarsePending { search, waited }));
         true
     }
     /// A refused route owns the hull until its bounded escape sequence ends.
@@ -8579,7 +8607,7 @@ impl Motion {
     #[allow(clippy::too_many_arguments)]
     fn advance_hunt_mode<const LOCAL: bool>(
         &self,
-        mut hunt: Box<nav::vehicle::Hunt>,
+        mut hunt_arc: std::sync::Arc<nav::vehicle::Hunt>,
         w: &World,
         b: &UnitBody,
         blockers: &[Obstacle],
@@ -8590,7 +8618,7 @@ impl Motion {
         sweep_detail: impl Fn(usize, bool) + Sync,
     ) -> HuntAdvance {
         let shape_now = self.shape(b);
-        if hunt.shape().passability_key() != shape_now.passability_key() {
+        if hunt_arc.shape().passability_key() != shape_now.passability_key() {
             return HuntAdvance::Restart;
         }
         let allow_prefix = self.omnidirectional_walk() || self.escape == 0;
@@ -8600,11 +8628,11 @@ impl Motion {
         if slice == 0 {
             // Changes must still invalidate cached terrain during a skipped slice.
             detail("route_forget_begin");
-            hunt.forget(changed);
+            std::sync::Arc::make_mut(&mut hunt_arc).forget(changed);
             detail("route_forget_end");
-            return HuntAdvance::Pending(hunt, allow_prefix);
+            return HuntAdvance::Pending(hunt_arc, allow_prefix);
         }
-        if !hunt.starts_at([self.pos[0], self.pos[2]], self.drive.head) {
+        if !hunt_arc.starts_at([self.pos[0], self.pos[2]], self.drive.head) {
             // A hull driving on its route or braking while the new search
             // runs moves by design: the search holds while the hull is
             // within `retarget_units` of where it began, and the new route
@@ -8615,7 +8643,7 @@ impl Motion {
             // escape manoeuvre, or a hull carried further, still starts
             // over: retain the order and restart through the normal shared
             // allowance after the escape.
-            let from = hunt.origin();
+            let from = hunt_arc.origin();
             let (dx, dz) = (self.pos[0].sub(from[0]), self.pos[2].sub(from[1]));
             let reach = Fx::from_int(self.navigation.retarget_units);
             let cell_r = Fx::from_int(self.navigation.cell_units);
@@ -8631,6 +8659,7 @@ impl Motion {
             }
         }
         detail("route_forget_begin");
+        let hunt = std::sync::Arc::make_mut(&mut hunt_arc);
         hunt.forget(changed);
         detail("route_forget_end");
         let half = shape_now.half.map(Fx::from_int);
@@ -8744,10 +8773,12 @@ impl Motion {
         detail("route_query_end");
         match plan {
             Some(mut plan) => {
-                self.mark_entry(hunt.goal(), &mut plan);
-                HuntAdvance::Planned(plan, hunt.origin())
+                let goal = hunt.goal();
+                let origin = hunt.origin();
+                self.mark_entry(goal, &mut plan);
+                HuntAdvance::Planned(plan, origin)
             }
-            None => HuntAdvance::Pending(hunt, allow_prefix),
+            None => HuntAdvance::Pending(hunt_arc, allow_prefix),
         }
     }
     /// A route to a lattice entry (ADR-691) is a prefix of the order: the
@@ -8842,7 +8873,7 @@ impl Motion {
         // Only the budgeted continuation's callback reads are retained. The
         // recorder is local to this worker; serial searches do not allocate it.
         detail("local_clone_begin");
-        let candidate = hunt.clone();
+        let candidate = std::sync::Arc::clone(hunt);
         detail("local_clone_end");
         detail("local_advance_begin");
         let result = self.advance_hunt_mode::<true>(
@@ -9732,10 +9763,10 @@ impl Motion {
             return;
         }
         if let Some(hunt) = &mut self.hunt {
-            hunt.forget(changed);
+            std::sync::Arc::make_mut(hunt).forget(changed);
         }
         if let Some(pending) = &mut self.coarse {
-            pending.search.note(changed);
+            std::sync::Arc::make_mut(pending).search.note(changed);
         }
     }
     /// The footprint the range probes with, for diagnostics and tests.
@@ -13459,7 +13490,7 @@ impl Motion {
                         self.navigation.grade_exit_slack_mm,
                         voxel::unit::WORLD_MM as i32,
                     ));
-                    Some(Box::new(hunt))
+                    Some(std::sync::Arc::new(hunt))
                 }
                 None => return false,
             }

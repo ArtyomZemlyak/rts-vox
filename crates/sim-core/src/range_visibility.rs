@@ -10,27 +10,45 @@ impl Motion {
             && (self.partial_path || self.cursor + 1 < self.path.len())
     }
 
+    /// Pure self+body precheck for [`Self::shorten_visible_route`] that never
+    /// reads `others`, `world`, or `rubble`. When `false`, `shorten_visible_route`
+    /// is guaranteed to return `false` before inspecting `others`, keeping the
+    /// unit's `step_neighbor_region` local and parallel in `PreparedMotionStep`.
+    pub(in crate::blast) fn can_attempt_visible_shortcut(&self, body: &UnitBody) -> bool {
+        if !self.wants_visible_shortcut() {
+            return false;
+        }
+        let goal = self.destination.unwrap();
+        let from = [self.pos[0], self.pos[2]];
+        let end = goal.map(Fx::from_int);
+        let shape = self.shape(body);
+        let range = self.navigation.global_min_distance.max(
+            4 * (shape.half[0].max(shape.half[1]) + self.navigation.cell_units),
+        );
+        if (0..2).any(|a| end[a].sub(from[a]).abs() > Fx::from_int(range)) {
+            return false;
+        }
+        let way = angle::atan2(end[1].sub(from[1]).raw(), end[0].sub(from[0]).raw());
+        if !self.omnidirectional_walk()
+            && angle::cos(angle::diff(way, self.drive.head))
+                < angle::cos(self.navigation.recovery_turn_deg * angle::FULL / 360)
+        {
+            return false;
+        }
+        true
+    }
+
     /// One bounded candidate: the current order, never a later queued order.
     /// Failure retains the usable route. The phase admits only a shared quota
     /// of these proofs, independently of its search-start quota.
     pub(in crate::blast) fn shorten_visible_route(&mut self, world: &World, body: &UnitBody,
         others: &[Obstacle], rubble: &nav::vehicle::Rubble) -> bool {
-        if !self.wants_visible_shortcut() { return false; }
+        if !self.can_attempt_visible_shortcut(body) { return false; }
         let goal = self.destination.unwrap();
         let from = [self.pos[0], self.pos[2]];
         let end = goal.map(Fx::from_int);
         let shape = self.shape(body);
-        // Same local scale as nearby hull planning. A cross-map command never
-        // turns this optional repair into an unmetered global visibility scan.
-        let range = self.navigation.global_min_distance.max(
-            4 * (shape.half[0].max(shape.half[1]) + self.navigation.cell_units));
-        if (0..2).any(|a| end[a].sub(from[a]).abs() > Fx::from_int(range)) { return false; }
         let way = angle::atan2(end[1].sub(from[1]).raw(), end[0].sub(from[0]).raw());
-        if !self.omnidirectional_walk()
-            && angle::cos(angle::diff(way, self.drive.head))
-                < angle::cos(self.navigation.recovery_turn_deg * angle::FULL / 360) {
-            return false;
-        }
         let own = Obstacle::of(self, body);
         let radius = own.half[0].mul(own.half[0]).add(own.half[1].mul(own.half[1])).sqrt()
             .add(Fx::from_int(self.navigation.plan_margin));

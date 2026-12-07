@@ -349,8 +349,59 @@ fn frame_world_bounds_span(
     }
     (lo, hi)
 }
+/// Encloses every world voxel `p` whose centre `Frame::local(p + 0.5)` (`LocalMap::local_in`)
+/// maps into `[min, max)`, even when an analytic segment basis (e.g. close-aim `Walker04`
+/// forearm) has orthogonal axes with `||axis||^2 != 1`.
+fn frame_local_preimage_bounds_span(
+    frame: &crate::damage::Frame,
+    min: [u8; 3],
+    max: [u8; 3],
+) -> ([i32; 3], [i32; 3]) {
+    let (mut lo, mut hi) = frame_world_bounds_span(frame, min, max);
+    if lo[0] > hi[0] || frame.scale <= Fx::ZERO {
+        return (lo, hi);
+    }
+    let n2 = [
+        frame.x.dot(frame.x),
+        frame.y.dot(frame.y),
+        frame.z.dot(frame.z),
+    ];
+    let eps = Fx::from_ratio(1, 256);
+    if n2
+        .iter()
+        .all(|&len2| len2 > Fx::ZERO && len2.sub(Fx::ONE).abs() <= eps)
+    {
+        return (lo, hi);
+    }
+    if n2.iter().any(|&len2| len2 <= Fx::from_ratio(1, 1024)) {
+        return (lo, hi);
+    }
+    for k in 0..8 {
+        let local = std::array::from_fn::<_, 3, _>(|a| {
+            Fx::from_int(if k & (1 << a) == 0 {
+                min[a] as i32
+            } else {
+                max[a] as i32
+            })
+        });
+        let v = std::array::from_fn::<_, 3, _>(|a| {
+            local[a].sub(frame.centre[a]).div(frame.scale).div(n2[a])
+        });
+        let p = frame
+            .base
+            .add(frame.x.scale(v[0]))
+            .add(frame.y.scale(v[1]))
+            .add(frame.z.scale(v[2]));
+        for (a, coord) in [p.x, p.y, p.z].into_iter().enumerate() {
+            let cell = (coord.raw() >> 32) as i32;
+            lo[a] = lo[a].min(cell - 1);
+            hi[a] = hi[a].max(cell + 2);
+        }
+    }
+    (lo, hi)
+}
 fn frame_world_bounds(frame: &crate::damage::Frame, dims: [u8; 3]) -> ([i32; 3], [i32; 3]) {
-    frame_world_bounds_span(frame, [0; 3], dims)
+    frame_local_preimage_bounds_span(frame, [0; 3], dims)
 }
 fn vol_occupied_span(
     vol: &voxel::topo::unit::UnitVol,
@@ -949,7 +1000,9 @@ impl HitFrames {
             .map(|(s, frame)| {
                 if tight_occupied {
                     vol_occupied_span(&s.body.vol, 0..usize::from(s.body.vol.ny))
-                        .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(frame, lo, hi))
+                        .map_or(EMPTY_HIT_BOX, |(lo, hi)| {
+                            frame_local_preimage_bounds_span(frame, lo, hi)
+                        })
                 } else {
                     frame_world_bounds(frame, [s.body.vol.nx, s.body.vol.ny, s.body.vol.nz])
                 }
@@ -961,13 +1014,19 @@ impl HitFrames {
             let ny = usize::from(u.body.vol.ny);
             if shared_root {
                 vol_occupied_span(&u.body.vol, 0..ny)
-                    .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&root, lo, hi))
+                    .map_or(EMPTY_HIT_BOX, |(lo, hi)| {
+                        frame_local_preimage_bounds_span(&root, lo, hi)
+                    })
             } else {
                 let split = usize::from(u.body.turret_y).min(ny);
-                let lower = vol_occupied_span(&u.body.vol, 0..split)
-                    .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&root, lo, hi));
-                let upper = vol_occupied_span(&u.body.vol, split..ny)
-                    .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&turret, lo, hi));
+                let lower = vol_occupied_span(&u.body.vol, 0..split).map_or(
+                    EMPTY_HIT_BOX,
+                    |(lo, hi)| frame_local_preimage_bounds_span(&root, lo, hi),
+                );
+                let upper = vol_occupied_span(&u.body.vol, split..ny).map_or(
+                    EMPTY_HIT_BOX,
+                    |(lo, hi)| frame_local_preimage_bounds_span(&turret, lo, hi),
+                );
                 union_hit_boxes(lower, upper)
             }
         } else {
@@ -991,6 +1050,15 @@ impl HitFrames {
                 .collect(),
             boxes,
         }
+    }
+    fn occupied_bounds(&self, u: &RangeUnit) -> ([i32; 3], [i32; 3]) {
+        let mut combined = self.root_box;
+        for (i, &seg_box) in self.boxes.iter().take(u.body.segments.len()).enumerate() {
+            if !u.seg_gone.get(i).copied().unwrap_or(false) {
+                combined = union_hit_boxes(combined, seg_box);
+            }
+        }
+        combined
     }
     fn overlaps_box(&self, u: &RangeUnit, lo: [i32; 3], hi: [i32; 3]) -> bool {
         if self.root_box.0[0] <= self.root_box.1[0]
@@ -11502,7 +11570,7 @@ impl BlastRange {
         let force_full_hulls = false;
         let gun_obstacle = physical_gun.then(|| motion::Obstacle::of_unit(&self.gun));
         let mut live_hulls: Option<motion::LiveHulls> = (!force_full_hulls
-            && positions.len() >= 24
+            && positions.len() >= 4
             && (driven || self.units.iter().any(|u| u.motion.needs_obstacles(false))))
         .then(|| {
             motion::LiveHulls::new(
@@ -11513,13 +11581,13 @@ impl BlastRange {
         let mut local_hunts: Vec<Option<motion::PreparedLocalHunt>> =
             (0..self.units.len()).map(|_| None).collect();
         let mut prepared_ground: Vec<_> = (0..self.units.len()).map(|_| None).collect();
-        let mut prepared_steps: Vec<Option<motion::PreparedWalkerStep>> =
+        let mut prepared_steps: Vec<Option<motion::PreparedMotionStep>> =
             (0..self.units.len()).map(|_| None).collect();
         if count >= 2 || (driven && self.units.len() >= 4) {
             if let Some(pool) = &self.navigation_pool {
                 // Cost-sorted dynamic queue: heavy local route continuations and
                 // multi-legged walkers launch immediately at t=0 across all workers,
-                // while speculative unobstructed walker steps run in parallel.
+                // while speculative unobstructed vehicle & walker steps run in parallel.
                 let unit_count = self.units.len();
                 let mut job_order: Vec<usize> = (0..unit_count).collect();
                 job_order.sort_unstable_by_key(|&id| {
@@ -11551,7 +11619,7 @@ impl BlastRange {
                         Option<(
                             Option<motion::PreparedLocalHunt>,
                             Option<motion::PreparedGround<'_>>,
-                            Option<motion::PreparedWalkerStep>,
+                            Option<motion::PreparedMotionStep>,
                         )>,
                     >,
                 > = (0..unit_count).map(|_| std::sync::Mutex::new(None)).collect();
@@ -11575,7 +11643,8 @@ impl BlastRange {
                                 && (count >= 2
                                     || (count == 1
                                         && driven
-                                        && !u.motion.rigs().is_empty()
+                                        && !u.motion.emplaced
+                                        && u.motion.enabled
                                         && u.motion.needs_local_hunt()))
                             {
                                 task_detail(id, "route_begin");
@@ -11619,11 +11688,13 @@ impl BlastRange {
                                     task_detail(id, "ground_begin");
                                     let mut prepared =
                                         u.motion.prepare_ground(world, &u.body, rubble, &changed);
+                                    let has_shortcut_offer =
+                                        shortcut_offers.binary_search(&id).is_ok();
                                     let spec = if can_plan_ref[id]
-                                        && !u.motion.rigs().is_empty()
+                                        && !u.motion.emplaced
+                                        && u.motion.enabled
                                         && !manual_flight
                                         && offered.binary_search(&id).is_err()
-                                        && shortcut_offers.binary_search(&id).is_err()
                                         && (!u.motion.hunting() || local.is_some())
                                         && u.motion.anchor_trace().is_none()
                                     {
@@ -11631,7 +11702,7 @@ impl BlastRange {
                                             prepared.as_ref().map(motion::PreparedGround::meta);
                                         let mut spec_motion = u.motion.clone();
                                         spec_motion.set_traffic_hint(traffic_hints[id]);
-                                        if parallel_feet {
+                                        if parallel_feet && u.status.alive {
                                             spec_motion.defer_feet();
                                         }
                                         spec_motion.cut_limit = cut_limit;
@@ -11647,10 +11718,15 @@ impl BlastRange {
                                         if spec_motion.has_unsmoothed_plan() {
                                             None
                                         } else {
+                                            let needs_full_shortcut_hulls = has_shortcut_offer
+                                                && spec_motion
+                                                    .can_attempt_visible_shortcut(&u.body);
                                             let mut has_other_units = false;
                                             let mut spec_neighbors =
                                                 motion::HullNeighbors::new(positions.len() + 1);
-                                            if spec_motion.needs_obstacles(driven) {
+                                            if spec_motion.needs_obstacles(driven)
+                                                || needs_full_shortcut_hulls
+                                            {
                                                 let excluded = 1
                                                     + usize::from(launch_owners[id].is_some_and(
                                                         |o| o < positions.len() && o != id,
@@ -11658,15 +11734,17 @@ impl BlastRange {
                                                 has_other_units = positions.len()
                                                     + usize::from(gun_obstacle.is_some())
                                                     > excluded;
-                                                let region =
-                                                    if force_full_hulls || positions.len() < 24 {
-                                                        None
-                                                    } else {
-                                                        spec_motion.step_neighbor_region(
-                                                            &positions[id],
-                                                            u.mobility,
-                                                        )
-                                                    };
+                                                let region = if force_full_hulls
+                                                    || positions.len() < 4
+                                                    || needs_full_shortcut_hulls
+                                                {
+                                                    None
+                                                } else {
+                                                    spec_motion.step_neighbor_region(
+                                                        &positions[id],
+                                                        u.mobility,
+                                                    )
+                                                };
                                                 spec_neighbors.gather_step(
                                                     &positions,
                                                     id,
@@ -11677,6 +11755,17 @@ impl BlastRange {
                                                 );
                                             }
                                             let mut stages = Vec::with_capacity(8);
+                                            if has_shortcut_offer {
+                                                if needs_full_shortcut_hulls {
+                                                    spec_motion.shorten_visible_route(
+                                                        world,
+                                                        &u.body,
+                                                        spec_neighbors.as_slice(),
+                                                        rubble,
+                                                    );
+                                                }
+                                                stages.push("visible_shortcut");
+                                            }
                                             spec_motion.step_observed_ground(
                                                 world,
                                                 &u.body,
@@ -11702,7 +11791,7 @@ impl BlastRange {
                                                     (0..blockers.len())
                                                         .map(|i| spec_neighbors.target(i))
                                                         .collect();
-                                                Some(motion::PreparedWalkerStep {
+                                                Some(motion::PreparedMotionStep {
                                                     used_local_hunt,
                                                     has_other_units,
                                                     blockers,
@@ -11712,7 +11801,7 @@ impl BlastRange {
                                                     ground_meta,
                                                 })
                                             } else {
-                                                let mut failed = motion::PreparedWalkerStep {
+                                                let mut failed = motion::PreparedMotionStep {
                                                     used_local_hunt,
                                                     has_other_units,
                                                     blockers: Vec::new(),
@@ -11762,7 +11851,7 @@ impl BlastRange {
             unit_detail(id, "begin");
             let u = &mut self.units[id];
             u.motion.set_traffic_hint(traffic_hints[id]);
-            if parallel_feet {
+            if parallel_feet && u.status.alive {
                 u.motion.defer_feet();
             }
             u.motion.cut_limit = cut_limit;
@@ -11792,19 +11881,24 @@ impl BlastRange {
                         );
                     }
                 }
+                let has_shortcut_offer =
+                    driven && !(u.kind == RangeUnitKind::SkobaDrone && u.status.alive)
+                        && shortcut_offers.binary_search(&id).is_ok();
+                let needs_full_shortcut_hulls =
+                    has_shortcut_offer && u.motion.can_attempt_visible_shortcut(&u.body);
                 let mut has_other_units = false;
                 neighbors.clear();
                 if (u.kind != RangeUnitKind::SkobaDrone || !u.status.alive)
-                    && u.motion.needs_obstacles(driven) {
+                    && (u.motion.needs_obstacles(driven) || needs_full_shortcut_hulls) {
                     let excluded = 1 + usize::from(
                         launch_owners[id].is_some_and(|o| o < positions.len() && o != id),
                     );
                     has_other_units =
                         positions.len() + usize::from(gun_obstacle.is_some()) > excluded;
-                    let region = if force_full_hulls || positions.len() < 24 || shortcut_offers.binary_search(&id).is_ok() {
+                    let region = if force_full_hulls || positions.len() < 4 || needs_full_shortcut_hulls {
                         None
                     } else { u.motion.step_neighbor_region(&positions[id], u.mobility) };
-                    if region.is_some() && positions.len() >= 24 && live_hulls.is_none() {
+                    if region.is_some() && positions.len() >= 4 && live_hulls.is_none() {
                         live_hulls = Some(motion::LiveHulls::new(&positions,
                             self.navigation.global_cell_units.saturating_mul(4).max(1)));
                     }
@@ -11839,10 +11933,6 @@ impl BlastRange {
                         );
                     }
                 } else if driven {
-                    if shortcut_offers.binary_search(&id).is_ok() {
-                        u.motion.shorten_visible_route(&self.world, &u.body, others, &self.rubble);
-                        unit_detail(id, "visible_shortcut");
-                    }
                     if let Some(mut spec) = prepared_steps[id].take() {
                         let valid = (!spec.used_local_hunt || local_hunt_accepted)
                             && has_other_units == spec.has_other_units
@@ -11856,10 +11946,16 @@ impl BlastRange {
                             for stage in spec.stages {
                                 unit_detail(id, stage);
                             }
+                            unit_detail(id, "spec_step_accepted");
                             committed_targets = Some(spec.blocker_targets);
                         } else {
+                            unit_detail(id, "spec_step_rejected");
                             let recovered =
                                 u.motion.recover_spec_ground(&mut spec, &self.world, &self.rubble);
+                            if has_shortcut_offer {
+                                u.motion.shorten_visible_route(&self.world, &u.body, others, &self.rubble);
+                                unit_detail(id, "visible_shortcut");
+                            }
                             u.motion.step_observed_ground(
                                 &self.world,
                                 &u.body,
@@ -11877,6 +11973,10 @@ impl BlastRange {
                             );
                         }
                     } else {
+                        if has_shortcut_offer {
+                            u.motion.shorten_visible_route(&self.world, &u.body, others, &self.rubble);
+                            unit_detail(id, "visible_shortcut");
+                        }
                         u.motion.step_observed_ground(
                             &self.world,
                             &u.body,
@@ -11909,7 +12009,7 @@ impl BlastRange {
                 } else {
                     u.motion.drive.head
                 };
-                if !parallel_feet || manual_flight {
+                if !parallel_feet || manual_flight || !u.status.alive {
                     u.update_pose(head);
                 }
                 if let Some(bounds) = &mut flight_bounds {
@@ -11978,13 +12078,17 @@ impl BlastRange {
             self.navigation_pool.as_ref().unwrap().install(|| {
                 self.units.par_iter_mut().enumerate().for_each(|(id, u)| {
                     task_detail(id, "feet_begin");
-                    u.motion.finish_feet(world, rubble, &u.body);
-                    let head = if battle_mode {
-                        actors[id].turret.angle
-                    } else {
-                        u.motion.drive.head
-                    };
-                    u.update_pose(head);
+                    if u.status.alive {
+                        u.motion.finish_feet(world, rubble, &u.body);
+                        if !manual_flight {
+                            let head = if battle_mode {
+                                actors[id].turret.angle
+                            } else {
+                                u.motion.drive.head
+                            };
+                            u.update_pose(head);
+                        }
+                    }
                     task_detail(id, "feet_end");
                 });
             });
@@ -21888,5 +21992,503 @@ mod tests {
             battle_sim.matter.debris.fragments.iter().any(|f| f.material == 5),
             "Mat 5 wooden trunks must remain physical debris"
         );
+    }
+
+    #[test]
+    fn c2_p2_1_probe_floor_tiles_isolated_from_prepared_floor_tiles() {
+        let mut world = World::new(
+            64,
+            64,
+            64,
+            4096,
+            Box::new(RangeTerrain::new(false, None)),
+        );
+        // Seed yielding canopy/trunk blocks (`Mat 4` and `Mat 5`) on tile (2, 2) without calling
+        // `prepare_navigation`, so `World::floor_tiles` starts 100% cold (`None`).
+        world.queue_edit(voxel::Edit::put(18, 22, 19, 5));
+        world.queue_edit(voxel::Edit::put(18, 23, 19, 4));
+        world.queue_edit(voxel::Edit::put(18, 25, 19, 4));
+        world.queue_edit(voxel::Edit::put(20, 22, 21, 3));
+        world.flush();
+
+        assert_eq!(world.prepared_floor_tile(2, 2, [4, 5]), None);
+        assert_eq!(world.prepared_floor_tile_detail(2, 2, [4, 5]), None);
+
+        let oracle = |w: &World, x: u32, z: u32, yielding: [voxel::store::Mat; 2]| {
+            let mut floor = 0u16;
+            let mut span = [u16::MAX, 0u16];
+            for y in (0..w.column_ceiling(x, z)).rev() {
+                if !w.solid(x, y, z) {
+                    continue;
+                }
+                let m = w.material(x, y, z);
+                if m != 0 && yielding.contains(&m) {
+                    span = [span[0].min(y as u16), span[1].max(y as u16)];
+                    continue;
+                }
+                floor = y as u16 + 1;
+                break;
+            }
+            (floor, span)
+        };
+
+        for z in 0..64u32 {
+            for x in 0..64u32 {
+                assert_eq!(
+                    world.probe_floor_column(x, z, [4, 5]),
+                    Some(oracle(&world, x, z, [4, 5])),
+                    "mismatch for [4, 5] at ({x}, {z})"
+                );
+                // Alternate profile on an already-cached `[4, 5]` tile must stay exact
+                // without evicting the resident `[4, 5]` tile or touching `floor_tiles`.
+                assert_eq!(
+                    world.probe_floor_column(x, z, [7, 8]),
+                    Some(oracle(&world, x, z, [7, 8])),
+                    "mismatch for [7, 8] at ({x}, {z})"
+                );
+            }
+        }
+        // `World::floor_tiles` MUST still be 100% cold!
+        for tz in 0..8u32 {
+            for tx in 0..8u32 {
+                assert_eq!(
+                    world.prepared_floor_tile_detail(tx, tz, [4, 5]),
+                    None,
+                    "probe_floor_column leaked into World::floor_tiles at tile ({tx}, {tz})"
+                );
+            }
+        }
+        let tile = world.probe_floor_tile(2, 2, [4, 5]).unwrap();
+        let col_tree = ((19 & 7) * 8 + (18 & 7)) as usize;
+        let col_rock = ((21 & 7) * 8 + (20 & 7)) as usize;
+        assert_ne!(tile.yielding_mask & (1u64 << col_tree), 0);
+        assert_eq!(tile.yielding_mask & (1u64 << col_rock), 0);
+
+        // Mutate `(18, 24, 19)` into solid rock (`Mat 3`): `forget_floor_tile` must
+        // invalidate `probe_floor_tiles` on tile `(2, 2)` immediately in the same tick.
+        world.queue_edit(voxel::Edit::put(18, 24, 19, 3));
+        world.flush();
+        assert_eq!(
+            world.probe_floor_column(18, 19, [4, 5]),
+            Some((25, [25, 25]))
+        );
+        assert_eq!(world.prepared_floor_tile_detail(2, 2, [4, 5]), None);
+    }
+
+    #[test]
+    fn c2_p2_2_unified_prepared_motion_step_accepts_tracked_and_walker_units_bit_exact() {
+        let make_scene = |workers: usize| {
+            let c = config();
+            let mut layout =
+                RangeLayout::from_ron(include_str!("../../../data/range-motion-yard.ron")).unwrap();
+            layout.battle = true;
+            layout.size = [1024, 256, 1024];
+            layout.target = [512, 16, 512];
+            layout.blocks.clear();
+            layout.shields.clear();
+            layout.clear_min = [0, 0];
+            layout.clear_max = [1024, 1024];
+            let course = layout.course.as_mut().unwrap();
+            course.min = [40, 40];
+            course.max = [984, 984];
+            course.ramps.clear();
+            course.patrols.clear();
+            layout.units = vec![
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Tank,
+                    at: [160, 16, 160],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Artillery,
+                    at: [160, 16, 320],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Crawler,
+                    at: [160, 16, 480],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Commander,
+                    at: [240, 16, 660],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Spider,
+                    at: [240, 16, 840],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Strider,
+                    at: [760, 16, 520],
+                    allied: true,
+                    weapon: None,
+                },
+            ];
+            let mut r = BlastRange::with_layout(c, layout).unwrap();
+            r.set_navigation_workers(workers);
+            r.start_free_control().unwrap();
+            // Exercise both `queue_move` (planning + execution) and long multi-waypoint paths
+            // (`wants_visible_shortcut() == true` while `can_attempt_visible_shortcut() == false`).
+            let goals = [
+                ([780, 160], Some(vec![[420, 160], [600, 160], [780, 160]])),
+                ([620, 320], None),
+                ([780, 480], Some(vec![[420, 480], [600, 480], [780, 480]])),
+                ([820, 660], Some(vec![[460, 660], [640, 660], [820, 660]])),
+                ([760, 840], None),
+                ([260, 520], Some(vec![[560, 520], [400, 520], [260, 520]])),
+            ];
+            for (id, (goal, preset_path)) in goals.into_iter().enumerate() {
+                let m = &mut r.units[id].motion;
+                m.enabled = true;
+                if let Some(path) = preset_path {
+                    m.destination = Some(goal);
+                    m.path = path;
+                    m.cursor = 0;
+                } else {
+                    m.queue_move(&r.world, goal);
+                }
+            }
+            r
+        };
+
+        let mut s1 = make_scene(1);
+        let mut s_full = make_scene(1);
+        s_full.full_hull_lists = true;
+        let mut s2 = make_scene(2);
+        let mut s4 = make_scene(4);
+        let mut s8 = make_scene(8);
+        let mut tracked_accepts_2 = 0usize;
+        let mut walker_accepts_2 = 0usize;
+        let mut tracked_accepts_4 = 0usize;
+        let mut walker_accepts_4 = 0usize;
+        let mut tracked_accepts_8 = 0usize;
+        let mut walker_accepts_8 = 0usize;
+        let mut mid_snap: Option<Vec<u8>> = None;
+
+        for tick in 0..40 {
+            s1.step();
+            s_full.step();
+            s2.step_observed_detail(
+                |_| {},
+                |_| {},
+                |id, stage| {
+                    if stage == "spec_step_accepted" {
+                        if id < 3 {
+                            tracked_accepts_2 += 1;
+                        } else {
+                            walker_accepts_2 += 1;
+                        }
+                    }
+                },
+            );
+            s4.step_observed_detail(
+                |_| {},
+                |_| {},
+                |id, stage| {
+                    if stage == "spec_step_accepted" {
+                        if id < 3 {
+                            tracked_accepts_4 += 1;
+                        } else {
+                            walker_accepts_4 += 1;
+                        }
+                    }
+                },
+            );
+            s8.step_observed_detail(
+                |_| {},
+                |_| {},
+                |id, stage| {
+                    if stage == "spec_step_accepted" {
+                        if id < 3 {
+                            tracked_accepts_8 += 1;
+                        } else {
+                            walker_accepts_8 += 1;
+                        }
+                    }
+                },
+            );
+            let h1 = s1.state_hash();
+            assert_eq!(h1, s_full.state_hash(), "LiveHulls(>=4) vs full_hull_lists diverged at tick {tick}");
+            assert_eq!(h1, s2.state_hash(), "1 vs 2 worker hash diverged at tick {tick}");
+            assert_eq!(h1, s4.state_hash(), "1 vs 4 worker hash diverged at tick {tick}");
+            assert_eq!(h1, s8.state_hash(), "1 vs 8 worker hash diverged at tick {tick}");
+            if tick == 19 {
+                mid_snap = Some(s8.snapshot());
+            }
+        }
+        let mut restored = BlastRange::restore(s1.config.clone(), mid_snap.as_ref().unwrap()).unwrap();
+        restored.set_navigation_workers(8);
+        for _ in 20..40 {
+            restored.step();
+        }
+        assert_eq!(restored.state_hash(), s1.state_hash());
+        assert!(
+            tracked_accepts_2 > 0 && tracked_accepts_4 > 0 && tracked_accepts_8 > 0,
+            "expected speculative PreparedMotionStep acceptances on tracked vehicles: 2w={tracked_accepts_2}, 4w={tracked_accepts_4}, 8w={tracked_accepts_8}"
+        );
+        assert!(
+            walker_accepts_2 > 0 && walker_accepts_4 > 0 && walker_accepts_8 > 0,
+            "expected speculative PreparedMotionStep acceptances on walkers: 2w={walker_accepts_2}, 4w={walker_accepts_4}, 8w={walker_accepts_8}"
+        );
+        assert_eq!(tracked_accepts_2, tracked_accepts_4);
+        assert_eq!(tracked_accepts_2, tracked_accepts_8);
+        assert_eq!(walker_accepts_2, walker_accepts_4);
+        assert_eq!(walker_accepts_2, walker_accepts_8);
+        assert_eq!(s1.snapshot(), s8.snapshot());
+
+        // Penultimate-waypoint goal-ring blocker parity (`cursor + 2 == path.len()` with a static
+        // blocker parked on `destination` inside the `4 * cell_units` ring):
+        let make_goal_ring_scene = |workers: usize, force_full: bool| {
+            let mut r = make_scene(workers);
+            r.full_hull_lists = force_full;
+            // Unit 0 at x=300, z=160 with penultimate waypoint 299, final waypoint 303, destination 367:
+            r.units[0].motion.pos[0] = Fx::from_int(300);
+            r.units[0].motion.pos[2] = Fx::from_int(160);
+            r.units[0].motion.drive.head = 0;
+            r.units[0].motion.drive.vel = Fx::from_int(24);
+            r.units[0].motion.path = vec![[299, 160], [303, 160]];
+            r.units[0].motion.cursor = 0;
+            r.units[0].motion.destination = Some([367, 160]);
+            r.units[0].motion.partial_path = false;
+            r.units[0].motion.route.clear();
+            // Unit 1 is a parked static blocker right at [367, 160]:
+            r.units[1].motion.pos[0] = Fx::from_int(367);
+            r.units[1].motion.pos[2] = Fx::from_int(160);
+            r.units[1].motion.destination = None;
+            r.units[1].motion.path.clear();
+            r.units[1].motion.cursor = 0;
+            for other in 2..r.units.len() {
+                r.units[other].motion.destination = None;
+                r.units[other].motion.path.clear();
+                r.units[other].motion.cursor = 0;
+            }
+            for u in &mut r.units {
+                let h = u.motion.drive.head;
+                u.update_pose(h);
+            }
+            r
+        };
+        let mut gr1 = make_goal_ring_scene(1, true);
+        let mut gr4 = make_goal_ring_scene(4, false);
+        let mut gr8 = make_goal_ring_scene(8, false);
+        for t in 0..6 {
+            gr1.step();
+            gr4.step();
+            gr8.step();
+            assert_eq!(gr1.state_hash(), gr4.state_hash(), "goal-ring 1w vs 4w diverged at tick {t}");
+            assert_eq!(gr1.state_hash(), gr8.state_hash(), "goal-ring 1w vs 8w diverged at tick {t}");
+            assert_eq!(gr1.snapshot(), gr8.snapshot(), "goal-ring snapshot diverged at tick {t}");
+        }
+    }
+
+    #[test]
+    fn c2_p2_3_ballistic_prepass_undamaged_targets_and_laser_halo_occupied_slice_oracle() {
+        // Part A: 2+ ballistic artillery actors aiming at 100% undamaged enemies and Ground
+        // points must execute identically across 1 and 8 workers even with < 16 total units
+        // and zero damaged voxels on either side.
+        let make_artillery_battle = |workers: usize| {
+            let c = config();
+            let mut layout =
+                RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+            layout.battle = true;
+            layout.size = [640, 192, 640];
+            layout.blocks.clear();
+            layout.shields.clear();
+            layout.course = None;
+            layout.clear_min = [64, 64];
+            layout.clear_max = [600, 600];
+            layout.units = vec![
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Artillery,
+                    at: [240, 16, 260],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::ArtilleryT2,
+                    at: [240, 16, 320],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::ArtilleryTurretT3,
+                    at: [240, 16, 380],
+                    allied: true,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Tank,
+                    at: [520, 16, 300],
+                    allied: false,
+                    weapon: None,
+                },
+                modding::range::RangeUnitDef {
+                    kind: RangeUnitKind::Commander,
+                    at: [540, 16, 360],
+                    allied: false,
+                    weapon: None,
+                },
+            ];
+            let mut r = BlastRange::with_layout(c, layout).unwrap();
+            r.set_navigation_workers(workers);
+            r.start_battle().unwrap();
+            assert!(r.units.iter().all(|u| u.removed.is_empty()));
+            assert!(r.battle_order(2, battle::Order::Ground([510, 18, 340]), None));
+            r
+        };
+        let mut b1 = make_artillery_battle(1);
+        let mut b8 = make_artillery_battle(8);
+        for tick in 0..24 {
+            b1.step();
+            b8.step();
+            assert_eq!(
+                b1.state_hash(),
+                b8.state_hash(),
+                "ballistic OrdersPrepass diverged at tick {tick}"
+            );
+        }
+
+        // Part B: Laser halo with `HitFrames::new_occupied` + per-slice `slice_units` prefilter
+        // must match the `parallel = false` (`frames = None`) direct-hit oracle bit-for-bit.
+        let laser_cfg = ExplosionConfig::from_ron(include_str!("../../../data/laser.ron")).unwrap();
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        layout.size = [640, 192, 640];
+        layout.blocks.clear();
+        layout.course = None;
+        layout.shields.clear();
+        layout.clear_min = [64, 64];
+        layout.clear_max = [600, 600];
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [250, 16, 336],
+                allied: true,
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Spider,
+                at: [430, 16, 338],
+                allied: false,
+                weapon: None,
+            },
+        ];
+        let seed = BlastRange::with_layout(laser_cfg, layout).unwrap();
+        let snap = seed.snapshot();
+        let carve_unit_0 = |r: &mut BlastRange| {
+            // Carve voxels off unit 0 so `HitFrames::new_occupied` produces a strictly tighter box
+            // than `u.bounds()`, and span a long beam across empty slices + both units.
+            for x in 0..8usize {
+                for z in 0..usize::from(r.units[0].body.vol.nz) {
+                    for y in 0..usize::from(r.units[0].body.vol.ny) {
+                        if r.units[0].body.part_at(x, y, z) != voxel::Part::Core
+                            && r.units[0].body.remove(x, y, z)
+                        {
+                            r.units[0].removed.push([x as u8, y as u8, z as u8]);
+                        }
+                    }
+                }
+            }
+            r.units[0].geom_rev += 1;
+            r.units[0].revision += 1;
+        };
+        let centre = |p: [i32; 3]| p.map(|v| Fx::from_int(v).add(Fx::from_ratio(1, 2)));
+        let beams = [
+            ([190, 22, 336], [470, 24, 338]),
+            ([336, 22, 190], [338, 24, 470]),
+            ([250, 12, 336], [252, 90, 336]),
+        ];
+        let pool8 = rayon::ThreadPoolBuilder::new().num_threads(8).build().unwrap();
+        for (bi, (from, to)) in beams.into_iter().enumerate() {
+            let mut oracle = BlastRange::restore(seed.config.clone(), &snap).unwrap();
+            let mut fast = BlastRange::restore(seed.config.clone(), &snap).unwrap();
+            carve_unit_0(&mut oracle);
+            carve_unit_0(&mut fast);
+            let tuning = oracle.streams.tuning.laser.clone();
+            oracle.laser_halo_serial_oracle(centre(from), centre(to), None, &tuning, None);
+            // Exercise `laser_halo_with_boxes` under 8-worker pool against `frames = None` oracle:
+            pool8.install(|| {
+                let boxes: Vec<_> = fast.units.iter().map(|u| u.bounds()).collect();
+                fast.laser_halo_with_boxes(
+                    centre(from),
+                    centre(to),
+                    None,
+                    &tuning,
+                    None,
+                    (&boxes, &|_, _| {}),
+                );
+            });
+            assert_eq!(
+                fast.state_hash(),
+                oracle.state_hash(),
+                "laser halo occupied+slice prefilter diverged on beam {bi}"
+            );
+        }
+
+        // Part C: Close-aim `Walker04` forearm (non-unit analytic pitch basis) must enclose
+        // 100% of `u.hit(p)` voxels inside `HitFrames::new_occupied` + `occupied_bounds`,
+        // and `UnitBody::edit_rev()` must distinguish distinct `Part::Core` placements.
+        let mut w04 = RangeUnit::of_kind(RangeUnitKind::Walker04, [320, 48, 320]);
+        w04.update_pose(0);
+        let shoulder_base = w04.seg_frames[0].base;
+        let close_aim = [
+            shoulder_base.x.to_int_trunc() + 1,
+            shoulder_base.y.to_int_trunc() - 2,
+            shoulder_base.z.to_int_trunc(),
+        ];
+        w04.arm_targets = Some([close_aim; 4]);
+        w04.update_pose(0);
+        let full_box = w04.bounds();
+        let hf_occ = HitFrames::new_occupied(
+            &w04,
+            w04.pose,
+            &w04.seg_frames,
+            w04.turret_delta,
+            w04.turret_pitch,
+        );
+        let occ_box = hf_occ.occupied_bounds(&w04);
+        let mut hit_count = 0usize;
+        for z in full_box.0[2]..=full_box.1[2] {
+            for y in full_box.0[1]..=full_box.1[1] {
+                for x in full_box.0[0]..=full_box.1[0] {
+                    let p = [x, y, z];
+                    let direct = w04.hit(p);
+                    if direct.is_some() {
+                        hit_count += 1;
+                        assert!(
+                            (0..3).all(|a| p[a] >= occ_box.0[a] && p[a] <= occ_box.1[a]),
+                            "occupied_bounds {occ_box:?} excluded direct hit cell {p:?} ({direct:?})"
+                        );
+                    }
+                    assert_eq!(
+                        hf_occ.hit(&w04, p),
+                        direct,
+                        "HitFrames::new_occupied diverged from RangeUnit::hit at {p:?}"
+                    );
+                }
+            }
+        }
+        assert!(hit_count > 0);
+
+        let mut body_a = voxel::UnitBody::new(4, 2, 2, 1);
+        let mut body_b = voxel::UnitBody::new(4, 2, 2, 1);
+        for x in 0..4 {
+            let role_a = if matches!(x, 1 | 2) { voxel::Part::Core } else { voxel::Part::Armour };
+            let role_b = if x >= 1 { voxel::Part::Core } else { voxel::Part::Armour };
+            body_a.set(x, 0, 0, role_a);
+            body_b.set(x, 0, 0, role_b);
+        }
+        assert!(body_a.seat_core());
+        assert!(body_b.seat_core());
+        assert_eq!(body_a.core, body_b.core);
+        assert_ne!(body_a.edit_rev(), body_b.edit_rev());
     }
 }

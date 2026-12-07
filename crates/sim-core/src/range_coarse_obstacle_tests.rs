@@ -96,7 +96,7 @@ fn fine_fallback_requests_obstacles_once_and_matches_the_direct_fine_search() {
                 .0
                 .unwrap()
                 .is_err());
-            actual.coarse = Some(Box::new(CoarsePending { search, waited: 0 }));
+            actual.coarse = Some(std::sync::Arc::new(CoarsePending { search, waited: 0 }));
         }
         actual.blocked_ticks = 1; // Fine fallback must actually use local blockers.
         let obstacle = Obstacle { height: Fx::ZERO,
