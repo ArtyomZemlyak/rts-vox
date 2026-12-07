@@ -16,7 +16,9 @@ import random
 
 import ml_lab_events as lab
 from rl_worker import SimulatorWorker
-from walking_paired_recovery import PairedRecovery, ROLLOUT_TICKS, orientations, training_cases, verification_cases
+from walking_paired_recovery import (
+    PairedRecovery, ROLLOUT_TICKS, orientations, seeded_course_plan, training_cases, verification_cases,
+)
 
 
 class Worker(SimulatorWorker):
@@ -78,10 +80,13 @@ class Learner:
 
 
 def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, training=False,
-            live_step=None, decisions=None, *, mirrored=False):
+            live_step=None, decisions=None, *, mirrored=False, course_seed=None):
     surface, walker, leg, offset = case
     suffix = " mirror" if mirrored else ""
-    reply = worker.call(f"RESET {surface} {walker} {leg} {offset} {int(path is not None)}{suffix}")
+    reset = "RESET" if course_seed is None else f"RESET_VARIANT {course_seed}"
+    reply = worker.call(f"{reset} {surface} {walker} {leg} {offset} {int(path is not None)}{suffix}")
+    if course_seed is not None and reply.get("course_seed") != course_seed:
+        raise RuntimeError("Воркер не подтвердил номер варианта карты")
     physical_case = case
     if mirrored:
         physical_leg = reply["lost_leg"]
@@ -89,13 +94,14 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
             raise RuntimeError("Воркер изменил число повреждённых ног на зеркальной трассе")
         physical_case = (surface, walker, "-" if physical_leg is None else physical_leg, -offset)
     if isinstance(learner, PairedRecovery):
-        learner.begin(worker, physical_case, training, mirrored=mirrored)
+        learner.begin(worker, physical_case, training, mirrored=mirrored, course_seed=course_seed)
     total, overrides = 0.0, 0
     heartbeat.touch()
     live = None
     if live_step is not None:
         live_path = path.with_suffix(".live.rtsr")
-        live = dict(ordinal=live_step, stage="rl_walk", step=live_step, label=label(physical_case, mirrored=mirrored),
+        live = dict(ordinal=live_step, stage="rl_walk", step=live_step,
+                    label=label(physical_case, mirrored=mirrored, course_seed=course_seed),
                     tape=live_path.relative_to(lab.run_directory()).as_posix())
         initial = worker.call(f"SNAPSHOT {live_path}")
         lab.emit("live_attempt", **live, **initial, **lab.walking_update(reply), reward=0.0,
@@ -126,6 +132,8 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
               "ticks": reply["ticks"], "overrides": overrides, "goal": reply.get("goal")}
     if mirrored:
         result["physical_case"] = physical_case
+    if course_seed is not None:
+        result["course_seed"] = course_seed
     return result
 
 
@@ -165,6 +173,7 @@ def main():
     parser.add_argument("--curriculum", choices=("fixed", "varied"), default="fixed")
     parser.add_argument("--method", choices=("auto", "table", "paired"), default="table")
     parser.add_argument("--mirror-courses", action="store_true", help="Pair original and reflected courses during training and evaluation")
+    parser.add_argument("--seeded-courses", action="store_true", help="Learn and evaluate on disjoint terrain variants, each mirrored")
     parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.episodes < 1 or not 1 <= args.threads <= 6 or not 0 <= args.seed < 2**64:
@@ -214,7 +223,7 @@ def main():
             learner = load_learner(args, protocol, rng)
             paired = isinstance(learner, PairedRecovery)
             can_mirror = paired and protocol.get("reflected_courses") and protocol.get("resolved_lost_leg")
-            mirror_requested = args.mirror_courses or (paired and learner.mirrored_courses)
+            mirror_requested = args.seeded_courses or args.mirror_courses or (paired and learner.mirrored_courses)
             if mirror_requested and not can_mirror:
                 raise RuntimeError("Зеркальные трассы требуют парного тренера и воркера с отражением повреждений")
             mirrored = bool(mirror_requested or (args.managed and can_mirror))
@@ -231,6 +240,18 @@ def main():
             if paired:
                 heldout = verification_cases(args.episodes)
             heldout = list(orientations(heldout, mirrored))
+            seeded_fit = None
+            if args.seeded_courses:
+                seeded_surfaces = protocol.get("seeded_surfaces")
+                if not seeded_surfaces:
+                    raise RuntimeError("Воркер не поддерживает варианты геометрии трасс")
+                seeded_fit, heldout = seeded_course_plan(args.seed, args.episodes if args.policy is None else 0,
+                                                        seeded_surfaces)
+                manifest["parameters"].update(curriculum="seeded", seeded_courses=True)
+                plan = run / "courses.json"
+                plan.write_text(json.dumps({"train": seeded_fit, "holdout": heldout}, indent=2) + "\n",
+                                encoding="utf-8")
+                lab.artifact(plan, "Варианты карт для обучения и проверки", "prepare")
             if args.managed:
                 # F9 reads the launch manifest while the worker starts. Publish detected capabilities separately.
                 learning = run / "learning.json"
@@ -243,18 +264,21 @@ def main():
             policy = run / "policy.json"
             if args.policy is None:
                 order = None
-                if paired:
+                if seeded_fit is not None:
+                    order = iter(seeded_fit)
+                elif paired:
                     count = args.episodes // 2 if mirrored else args.episodes
                     order = orientations(training_cases(args.seed, count), mirrored)
                 elif args.curriculum == "varied":
                     order = orientations(varied_cases(args.seed, args.episodes), False)
-                if mirrored:
+                if mirrored and seeded_fit is None:
                     order = list(order)
                     plan = run / "courses.json"
                     plan.write_text(json.dumps({"train": order, "holdout": heldout}, indent=2) + "\n", encoding="utf-8")
                     lab.artifact(plan, "Исходные и зеркальные трассы", "prepare")
                     order = iter(order)
-                train(worker, learner, fit, attempts, heartbeat, args.episodes, live_commands, order, mirrored)
+                train(worker, learner, fit, attempts, heartbeat, args.episodes, live_commands, order,
+                      mirrored, seeded_courses=args.seeded_courses)
             if paired:
                 model = learner.policy(protocol["version"])
                 if args.policy is None:
@@ -267,18 +291,21 @@ def main():
             policy.write_text(json.dumps(model, indent=2) + "\n", encoding="utf-8")
             lab.artifact(policy, "Модель восстановления" if paired else "Таблица действий",
                          "rl_walk", 0 if args.policy else args.episodes, "checkpoint")
-            verification_title = ("Проверка модели и правил на исходных и зеркальных трассах"
+            verification_title = ("Проверка модели и правил на новых вариантах карт" if args.seeded_courses else
+                                  "Проверка модели и правил на исходных и зеркальных трассах"
                                   if mirrored else "Те же маршруты для модели и обычных правил")
             lab.stage("rl_verify", verification_title, len(heldout),
                       preview="course_checks")
-            for index, (case, reflected) in enumerate(heldout):
+            for index, (case, reflected, *variant) in enumerate(heldout):
+                course_seed = variant[0] if variant else None
                 for role, policy_runner, title in (("rules", None, "Обычные правила"),
                                                     ("candidate", learner, "Модель с подкреплением")):
                     record = checks / f"{index}-{role}.rtsr"
                     decisions = []
-                    result = episode(worker, case, heartbeat, record, policy_runner, decisions=decisions, mirrored=reflected)
+                    result = episode(worker, case, heartbeat, record, policy_runner, decisions=decisions,
+                                     mirrored=reflected, course_seed=course_seed)
                     totals[role].append({"case": case, **result})
-                    caption = label(result.get("physical_case", case), mirrored=reflected)
+                    caption = label(result.get("physical_case", case), mirrored=reflected, course_seed=course_seed)
                     lab.attempt(record, f"{title} · {caption}", "rl_verify", 0, "walking-check",
                                 candidate=role, course=index, split="HOLDOUT", score=result["reward"],
                                 outcome=int(result["arrived"]), walking_decisions=decisions,
@@ -290,19 +317,26 @@ def main():
                 lab.emit("course_progress", step=step, is_final=step == 1,
                          weights="rules" if step == 0 else "sha256:" + hashlib.sha256(policy.read_bytes()).hexdigest(),
                          courses=[dict(id=index, label=label(row.get("physical_case", row["case"]), compact=True,
-                                                            mirrored="physical_case" in row), holdout=True, score=row["reward"])
+                                                            mirrored="physical_case" in row,
+                                                            course_seed=row.get("course_seed")), holdout=True, score=row["reward"])
                                   for index, row in enumerate(totals[role])])
             report = run / "evaluation.csv"
             with report.open("w", encoding="utf-8", newline="") as stream:
                 writer = csv.writer(stream)
                 columns = ("policy", "surface", "walker", "lost_leg", "offset", "arrived", "ticks", "reward", "overrides")
-                writer.writerow(columns + (("orientation", "physical_lost_leg", "physical_offset") if mirrored else ()))
+                if mirrored:
+                    columns += ("orientation", "physical_lost_leg", "physical_offset")
+                if args.seeded_courses:
+                    columns += ("course_seed",)
+                writer.writerow(columns)
                 for role, results in totals.items():
                     for row in results:
                         fields = [role, *row["case"], row["arrived"], row["ticks"], row["reward"], row["overrides"]]
                         if mirrored:
                             physical = row.get("physical_case", row["case"])
                             fields.extend(("reflected" if "physical_case" in row else "original", *physical[2:]))
+                        if args.seeded_courses:
+                            fields.append(row["course_seed"])
                         writer.writerow(fields)
             lab.artifact(report, "Парная проверка на новых трассах", "rl_verify")
         for role, results in totals.items():
@@ -323,7 +357,7 @@ def main():
         lab.terminal("complete", "Проверка закончена")
 
 
-def label(case, compact=False, *, mirrored=False):
+def label(case, compact=False, *, mirrored=False, course_seed=None):
     surface, walker, leg, offset = case
     terrain = {"stairs": "Лестница", "canyon": "Овраг", "side-slope": "Косогор",
                "boulders": "Валуны", "forest-hills": "Лесные холмы",
@@ -333,6 +367,8 @@ def label(case, compact=False, *, mirrored=False):
     surface_title = terrain.get(surface, surface)
     walker_title = unit.get(walker, walker)
     suffix = " · зеркало" if mirrored else ""
+    if course_seed is not None:
+        suffix += f" · карта {course_seed % 10000:04d}"
     if compact:
         return f"{surface_title} · {walker_title} · {offset:+}{suffix}"
     condition = "без повреждений" if leg == "-" else f"потеря ноги {leg + 1}"
@@ -360,28 +396,34 @@ def varied_cases(seed, count):
             yield surface, walker, leg, offset
 
 
-def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_order=None, mirror_curriculum=False):
+def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_order=None, mirror_curriculum=False,
+          *, seeded_courses=False):
     paired = isinstance(learner, PairedRecovery)
     description = ("Сравнение вариантов шага на сложных трассах" if paired else
                    "Целые и повреждённые шагоходы на разных трассах" if case_order is not None else "Обучение с подкреплением")
-    if mirror_curriculum:
+    if seeded_courses:
+        description = "Обучение на разных вариантах карт"
+    elif mirror_curriculum:
         description = "Обучение на исходных и зеркальных трассах"
     lab.stage("rl_walk", description, count, preview="live" if live_commands else "recordings")
     wins = 0
     for index in range(1, count + 1):
+        course_seed = None
         if case_order is None:
             if (index - 1) % len(fit) == 0:
                 learner.rng.shuffle(fit)
             case = fit[(index - 1) % len(fit)]
             reflected = False
         else:
-            case, reflected = next(case_order)
+            case, reflected, *variant = next(case_order)
+            if variant:
+                course_seed = variant[0]
         record = attempts / f"attempt-{index:08}.rtsr" if index == 1 or index % 6 == 0 or (mirror_curriculum and index == 2) else None
         epsilon = 0.7 - 0.6 * (index - 1) / max(count - 1, 1)
         live_step = index if record is not None and live_commands else None
         decisions = [] if record is not None else None
         result = episode(worker, case, heartbeat, record, learner, epsilon, training=True,
-                         live_step=live_step, decisions=decisions, mirrored=reflected)
+                         live_step=live_step, decisions=decisions, mirrored=reflected, course_seed=course_seed)
         wins += result["arrived"]
         metrics = dict(reward=result["reward"], finish_rate=100 * wins / index)
         if paired:
@@ -389,7 +431,7 @@ def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_
         lab.metrics("rl_walk", index, **metrics)
         if record is not None:
             outcome = "Финиш" if result["arrived"] else "Без финиша"
-            caption = label(result.get("physical_case", case), mirrored=reflected)
+            caption = label(result.get("physical_case", case), mirrored=reflected, course_seed=course_seed)
             lab.attempt(record, f"{caption} · {outcome}", "rl_walk", index, "walking-attempt",
                         ordinal=index, score=result["reward"], outcome=int(result["arrived"]),
                         walking_decisions=decisions, walking_goal=result["goal"])

@@ -97,6 +97,18 @@ impl EngineSurface {
         Self::SCanyonCauseway,
     ];
 
+    /// Arena families whose entire obstacle layout comes from the generator.
+    pub const SEEDED_SURFACES: [Self; 8] = [
+        Self::DenseForest,
+        Self::TerracedHills,
+        Self::ForestedHills,
+        Self::ConcreteSteelStairs,
+        Self::RockyBoulders,
+        Self::SCanyonCauseway,
+        Self::SplitStairRidge,
+        Self::CrossSideSlope,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::SoilGrass => "SoilGrass",
@@ -820,8 +832,75 @@ impl Generator for SurfaceArena {
     }
 }
 
-struct ReflectedSurface {
+/// Moves and stretches obstacle bands while leaving the start and goal flatlands
+/// in their original coordinates. The same transform is used for every read of a column.
+struct CourseWarp {
+    knots: [i32; 5],
+    shifts: [[i32; 2]; 5],
+}
+
+impl CourseWarp {
+    fn new(seed: u64, spawn: [i32; 2], goal: [i32; 2]) -> Self {
+        let start = spawn[0] + 72;
+        let end = goal[0] - 56;
+        let knots = [0, 1, 2, 3, 4].map(|i| start + (end - start) * i / 4);
+        let mut rng = fx::rng::Rng::new(seed, 0x5741_4c4b);
+        let mut shifts = [[0; 2]; 5];
+        for shift in &mut shifts[1..4] {
+            *shift = [rng.range(-20, 20), rng.range(-64, 64)];
+        }
+        Self { knots, shifts }
+    }
+
+    fn column(&self, x: u32, z: u32) -> [u32; 2] {
+        let x = x as i32;
+        let Some(segment) = self.knots.windows(2).position(|k| (k[0]..k[1]).contains(&x)) else {
+            return [x as u32, z];
+        };
+        let start = self.knots[segment];
+        let span = self.knots[segment + 1] - start;
+        let shift = |axis| {
+            let a = self.shifts[segment][axis];
+            let b = self.shifts[segment + 1][axis];
+            a + (b - a) * (x - start) / span
+        };
+        [(x + shift(0)) as u32, z.saturating_add_signed(shift(1))]
+    }
+}
+
+struct WarpedSurface {
     arena: SurfaceArena,
+    warp: CourseWarp,
+}
+
+impl Generator for WarpedSurface {
+    fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+        let [x, z] = self.warp.column(x, z);
+        self.arena.material(x, y, z)
+    }
+
+    fn soil_height(&self, x: u32, z: u32) -> Option<u32> {
+        let [x, z] = self.warp.column(x, z);
+        self.arena.soil_height(x, z)
+    }
+
+    fn batches_columns(&self) -> bool {
+        true
+    }
+
+    fn uniform_box(&self, [lx, ly, lz]: [u32; 3], [hx, hy, hz]: [u32; 3]) -> Option<u16> {
+        // SurfaceArena reports uniform bedrock and air by height alone.
+        self.arena.uniform_box([lx, ly, lz], [hx, hy, hz])
+    }
+
+    fn column(&self, x: u32, z: u32, y0: u32, out: &mut [u16]) {
+        let [x, z] = self.warp.column(x, z);
+        self.arena.column(x, z, y0, out);
+    }
+}
+
+struct ReflectedSurface {
+    arena: Box<dyn Generator>,
     depth: u32,
 }
 
@@ -1253,7 +1332,7 @@ fn build_surface_arena_roster(
     avoid: Vec<[i32; 2]>,
     start_combat: bool,
 ) -> BlastRange {
-    let mut r = build_surface_base(surface, unit_spawns, extra_blocks, avoid, start_combat, false);
+    let mut r = build_surface_base(surface, unit_spawns, extra_blocks, avoid, start_combat, false, None);
 
     finish_surface_setup(&mut r, surface);
     r
@@ -1266,6 +1345,7 @@ fn build_surface_base(
     avoid: Vec<[i32; 2]>,
     start_combat: bool,
     reflected: bool,
+    warp: Option<CourseWarp>,
 ) -> BlastRange {
     let [nx, nz] = surface.arena_xz();
     let arena = SurfaceArena { surface, avoid };
@@ -1319,10 +1399,14 @@ fn build_surface_base(
     }
     let layout = compact_layout([nx, ny, nz], units, blocks);
     config.unit_ablation_resistance = layout.unit_resistance;
-    let generator: Box<dyn Generator> = if reflected {
-        Box::new(ReflectedSurface { arena, depth: nz })
+    let generator: Box<dyn Generator> = match warp {
+        Some(warp) => Box::new(WarpedSurface { arena, warp }),
+        None => Box::new(arena),
+    };
+    let generator = if reflected {
+        Box::new(ReflectedSurface { arena: generator, depth: nz })
     } else {
-        Box::new(arena)
+        generator
     };
     let world = World::new(
         layout.size[0],
@@ -1556,12 +1640,36 @@ pub fn setup_reflected_surface_case_unissued(
         return None;
     }
     let (spawn, mut goal) = surface.endpoints();
-    let mut r = build_surface_base(surface, &[(kind, spawn, true)], Vec::new(), vec![spawn, goal], false, true);
+    let mut r = build_surface_base(surface, &[(kind, spawn, true)], Vec::new(), vec![spawn, goal], false, true, None);
     for _ in 0..8 {
         r.step();
     }
     goal[1] = r.world.nz as i32 - 1 - goal[1];
     Some((r, goal))
+}
+
+/// Builds an independently seeded version of the obstacle layout, optionally
+/// reflected after warping. Distinct seeds can be reserved for evaluation.
+pub fn setup_seeded_surface_case_unissued(
+    surface: EngineSurface,
+    kind: RangeUnitKind,
+    seed: u64,
+    reflected: bool,
+) -> Option<(BlastRange, [i32; 2])> {
+    if !EngineSurface::SEEDED_SURFACES.contains(&surface) {
+        return None;
+    }
+    let (spawn, mut goal) = surface.endpoints();
+    let warp = CourseWarp::new(seed, spawn, goal);
+    let mut range = build_surface_base(surface, &[(kind, spawn, true)], Vec::new(), vec![spawn, goal],
+        false, reflected, Some(warp));
+    for _ in 0..8 {
+        range.step();
+    }
+    if reflected {
+        goal[1] = range.world.nz as i32 - 1 - goal[1];
+    }
+    Some((range, goal))
 }
 
 /// Removes a thigh's attachment in a walking fixture before the first order.

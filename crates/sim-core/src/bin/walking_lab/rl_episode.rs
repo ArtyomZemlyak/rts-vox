@@ -14,6 +14,7 @@ const ACTIONS: usize = FIRST_DETOUR + 2;
 
 struct Episode {
     fixture: Arc<SurfaceWatch>,
+    course_seed: Option<u64>,
     offset: i32,
     actions: Vec<usize>,
     sim: BlastRange,
@@ -53,7 +54,7 @@ impl Episode {
         let distance = Self::distance(&sim, goal);
         let timeout = fixture.ticks;
         Ok(Self {
-            fixture, offset, actions: Vec::new(), sim, goal, timeout, started, distance, last_progress: 0.0,
+            fixture, course_seed: None, offset, actions: Vec::new(), sim, goal, timeout, started, distance, last_progress: 0.0,
             previous_action: None, terminated: false, truncated: false, tape, streaming: false,
         })
     }
@@ -260,6 +261,9 @@ impl Episode {
             self.goal[0], self.goal[1],
         )?;
         if self.sim.tick == self.started {
+            if let Some(seed) = self.course_seed {
+                write!(out, ",\"course_seed\":{seed}")?;
+            }
             let lost_leg = motion.legs_lost.iter().position(|&lost| lost);
             match lost_leg {
                 Some(leg) => write!(out, ",\"lost_leg\":{leg}")?,
@@ -349,7 +353,7 @@ fn preview_request(episode: &Episode, mut args: std::str::SplitWhitespace<'_>, o
     }
 }
 
-type FixtureKey = (String, String, Option<usize>, bool);
+type FixtureKey = (String, String, Option<usize>, bool, Option<u64>);
 
 pub(super) fn serve() -> io::Result<()> {
     let mut fixtures = std::collections::BTreeMap::<FixtureKey, Arc<SurfaceWatch>>::new();
@@ -365,10 +369,15 @@ pub(super) fn serve() -> io::Result<()> {
                     "\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
                     "\"turn_left\",\"turn_right\",\"detour_left\",\"detour_right\"],",
                     "\"observation_fields\":[\"heading_error\",\"progress\",\"distance\",\"floor_left\",",
-                    "\"floor_forward\",\"floor_right\",\"previous_action\"]}}"
-                ), ACTIONS, TICKS_PER_ACTION, TICKS_PER_DETOUR)
+                    "\"floor_forward\",\"floor_right\",\"previous_action\"],\"seeded_surfaces\":{:?}}}"
+                ), ACTIONS, TICKS_PER_ACTION, TICKS_PER_DETOUR, EngineSurface::SEEDED_SURFACES.map(EngineSurface::slug))
             }
             Some("RESET") => reset(&mut fixtures, &mut episode, args, &mut out),
+            Some("RESET_VARIANT") => (|| {
+                let seed = args.next().and_then(|value| value.parse::<u64>().ok())
+                    .ok_or_else(|| io::Error::other("RESET_VARIANT requires an unsigned 64-bit seed before the RESET arguments"))?;
+                reset_with_seed(&mut fixtures, &mut episode, args, &mut out, Some(seed))
+            })(),
             Some("STEP") => (|| {
                 let action = args.next().and_then(|value| value.parse::<usize>().ok())
                     .filter(|_| args.next().is_none()).ok_or_else(|| io::Error::other("STEP requires an action"))?;
@@ -417,6 +426,16 @@ fn reset(
     args: std::str::SplitWhitespace<'_>,
     out: &mut impl Write,
 ) -> io::Result<()> {
+    reset_with_seed(fixtures, episode, args, out, None)
+}
+
+fn reset_with_seed(
+    fixtures: &mut std::collections::BTreeMap<FixtureKey, Arc<SurfaceWatch>>,
+    episode: &mut Option<Episode>,
+    args: std::str::SplitWhitespace<'_>,
+    out: &mut impl Write,
+    variant: Option<u64>,
+) -> io::Result<()> {
     let err = |message| io::Error::other(message);
     let fields = args.collect::<Vec<_>>();
     let (fields, reflected) = match fields.as_slice() {
@@ -434,9 +453,12 @@ fn reset(
     let offset = offset.parse::<i32>().map_err(|_| err("invalid offset"))?;
     let offset = if reflected { offset.checked_neg().ok_or_else(|| err("invalid reflected offset"))? } else { offset };
     let record = match record { "0" => false, "1" => true, _ => return Err(err("recording must be 0 or 1")) };
-    let key = (surface.slug().to_owned(), sim_core::blast::walking_arenas::walker_slug(walker).to_owned(), leg, reflected);
+    let key = (surface.slug().to_owned(), sim_core::blast::walking_arenas::walker_slug(walker).to_owned(), leg, reflected, variant);
     if !fixtures.contains_key(&key) {
-        let (mut sim, goal) = if reflected {
+        let (mut sim, goal) = if let Some(seed) = variant {
+            sim_core::blast::walking_arenas::setup_seeded_surface_case_unissued(surface, walker, seed, reflected)
+                .ok_or_else(|| err("this terrain has no seeded obstacle variants"))?
+        } else if reflected {
             sim_core::blast::walking_arenas::setup_reflected_surface_case_unissued(surface, walker)
                 .ok_or_else(|| err("this terrain seeds dynamic effects and has no reflected fixture"))?
         } else {
@@ -460,7 +482,8 @@ fn reset(
             snapshot: sim.snapshot(), config: sim.config, goal, ticks: surface.default_ticks(),
         }));
     }
-    let next = Episode::new(Arc::clone(&fixtures[&key]), offset, record).map_err(io::Error::other)?;
+    let mut next = Episode::new(Arc::clone(&fixtures[&key]), offset, record).map_err(io::Error::other)?;
+    next.course_seed = variant;
     next.reply(out, 0.0)?;
     *episode = Some(next);
     Ok(())
@@ -506,6 +529,38 @@ mod tests {
             }
         }
         assert!(reset(&mut fixtures, &mut episode, "rubble spider 7 96 0 mirror".split_whitespace(), &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_seed_changes_the_terrain_and_its_mirror_reuses_the_same_columns() {
+        let mut fixtures = std::collections::BTreeMap::new();
+        let mut episode = None;
+        let mut read = |args: &str, seed| {
+            let mut reply = Vec::new();
+            reset_with_seed(&mut fixtures, &mut episode, args.split_whitespace(), &mut reply, Some(seed)).unwrap();
+            assert!(std::str::from_utf8(&reply).unwrap().contains(&format!("\"course_seed\":{seed}")));
+            episode.take().unwrap()
+        };
+        let first = read("stairs spider 7 28 0", 11);
+        let again = read("stairs spider 7 28 0", 11);
+        let other = read("stairs spider 7 28 0", 13);
+        let reflected = read("stairs spider 7 28 0 mirror", 11);
+        assert_eq!(fixtures.len(), 3);
+        assert_eq!(first.sim.state_hash(), again.sim.state_hash());
+        assert_eq!(first.goal, other.goal);
+        let reflection_end = first.sim.world.nz - 1;
+        assert_eq!(first.goal[1] + reflected.goal[1], reflection_end as i32);
+        let mut real_change = false;
+        for x in (350..560).step_by(7) {
+            for z in (330..470).step_by(7) {
+                for y in [28, 36, 44] {
+                    let a = first.sim.world.material(x, y, z);
+                    real_change |= a != other.sim.world.material(x, y, z);
+                    assert_eq!(a, reflected.sim.world.material(x, y, reflection_end - z));
+                }
+            }
+        }
+        assert!(real_change);
     }
 
     #[test]

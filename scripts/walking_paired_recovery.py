@@ -44,6 +44,21 @@ def verification_cases(episodes):
             for (walker, leg), offset in itertools.product(subjects, (-62, 62))]
 
 
+def seeded_course_plan(seed, episodes, surfaces):
+    """Reserve distinct geometry seeds before running either side of the split."""
+    fit = list(training_cases(seed, episodes // 2))
+    subjects = (("spider", 3), ("strider", 2))
+    checks = [(surface, walker, leg, offset) for surface in surfaces
+              for (walker, leg), offset in itertools.product(subjects, (-62, 62))]
+    if not {case[0] for case in fit}.issubset(surfaces):
+        raise RuntimeError("Воркер не поддерживает все типы трасс для обучения с вариантами карт")
+    def paired_variants(cases, partition):
+        return [(case, reflected, (seed + 2 * index + partition) % (1 << 64))
+                for index, case in enumerate(cases) for reflected in (False, True)]
+
+    return paired_variants(fit, 0), paired_variants(checks, 1)
+
+
 class PairedRecovery:
     def __init__(self, rng, actions, saved=None):
         import numpy as np
@@ -70,10 +85,11 @@ class PairedRecovery:
             self.trained_samples = samples
             self.mirrored_courses = mirrored
 
-    def begin(self, worker, case, training, *, mirrored=False):
+    def begin(self, worker, case, training, *, mirrored=False, course_seed=None):
         self.worker = worker
         self.case = case
         self.mirrored = mirrored
+        self.course_seed = course_seed
         self.training = training
         self.history = []
         self.considered = False
@@ -134,6 +150,8 @@ class PairedRecovery:
         sample = dict(case=self.case, tick=tick, chosen=action, **prediction)
         if self.mirrored:
             sample["mirrored"] = True
+        if self.course_seed is not None:
+            sample["course_seed"] = self.course_seed
         self.samples.append(sample)
 
     def policy(self, version):

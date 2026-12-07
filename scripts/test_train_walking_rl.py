@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import Mock, call
 
 from train_walking_rl import episode
-from walking_paired_recovery import PairedRecovery, orientations, training_cases, verification_cases
+from walking_paired_recovery import PairedRecovery, orientations, seeded_course_plan, training_cases, verification_cases
 
 
 class MirroredCoursesTests(unittest.TestCase):
@@ -30,9 +30,37 @@ class MirroredCoursesTests(unittest.TestCase):
         result = episode(worker, ("canyon", "spider", 7, -96), Mock(), learner=learner, mirrored=True)
 
         self.assertEqual(worker.call.call_args_list, [call("RESET canyon spider 7 -96 0 mirror"), call("STEP 7")])
-        learner.begin.assert_called_once_with(worker, ("canyon", "spider", 6, 96), False, mirrored=True)
+        learner.begin.assert_called_once_with(worker, ("canyon", "spider", 6, 96), False,
+                                             mirrored=True, course_seed=None)
         self.assertEqual(result["physical_case"], ("canyon", "spider", 6, 96))
         self.assertEqual(result["goal"], [480, 560])
+
+    def test_seeded_check_maps_are_reserved_independently_of_the_fit_budget(self):
+        surfaces = ("forest", "hills", "forest-hills", "stairs", "boulders", "canyon", "split-stair", "side-slope")
+        seed = (1 << 64) - 1
+        fit, checks = seeded_course_plan(seed, 24, surfaces)
+        self.assertEqual(len(fit), 24)
+        self.assertEqual(len(checks), 64)
+        self.assertEqual({case[0] for case, _, _ in checks}, set(surfaces))
+        self.assertEqual(seeded_course_plan(seed, 0, surfaces), ([], checks))
+        self.assertTrue({row[2] for row in fit}.isdisjoint(row[2] for row in checks))
+        for rows in (fit, checks):
+            self.assertEqual(len({row[2] for row in rows}), len(rows) // 2)
+            for original, reflected in zip(rows[::2], rows[1::2]):
+                self.assertEqual(reflected, (original[0], True, original[2]))
+                self.assertFalse(original[1])
+
+    def test_seeded_episode_requires_the_requested_geometry(self):
+        worker = Mock()
+        start = dict(terminated=False, truncated=False, course_seed=123)
+        finish = dict(terminated=True, truncated=False, ticks=24, reward=2., arrived=True, goal=[480, 560])
+        case = ("canyon", "spider", 7, -96)
+        worker.call.side_effect = [start, finish, {**start, "course_seed": 456}]
+        result = episode(worker, case, Mock(), course_seed=123)
+        self.assertEqual(worker.call.call_args_list, [call("RESET_VARIANT 123 canyon spider 7 -96 0"), call("STEP 0")])
+        self.assertEqual(result["course_seed"], 123)
+        with self.assertRaises(RuntimeError):
+            episode(worker, case, Mock(), course_seed=123)
 
 
 if __name__ == "__main__":
