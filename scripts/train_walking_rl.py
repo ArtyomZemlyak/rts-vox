@@ -16,9 +16,8 @@ import random
 
 import ml_lab_events as lab
 from rl_worker import SimulatorWorker
-from walking_paired_recovery import (
-    PairedRecovery, ROLLOUT_TICKS, orientations, seeded_course_plan, training_cases, verification_cases,
-)
+from walking_courses import orientations, seeded_course_plan, training_cases, verification_cases
+from walking_paired_recovery import PairedRecovery, ROLLOUT_TICKS
 
 
 class Worker(SimulatorWorker):
@@ -183,16 +182,29 @@ def main():
     parser.add_argument("--mirror-courses", action="store_true", help="Pair original and reflected courses during training and evaluation")
     parser.add_argument("--seeded-courses", action="store_true", help="Learn and evaluate on disjoint terrain variants, each mirrored")
     parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--looplab-fit", action="store_true", help="Publish a seeded training run for this LoopLab node attempt")
     args = parser.parse_args()
     if args.episodes < 1 or not 1 <= args.threads <= 6 or not 0 <= args.seed < 2**64:
         parser.error("episodes must be positive, threads 1–6, seed must be an unsigned 64-bit integer")
 
     run = args.run_dir.resolve()
+    looplab = None
+    if args.looplab_fit:
+        from ml_lab_looplab import fit_metadata, prepare_fit_directory
+
+        workspace = Path.cwd().resolve()
+        looplab = fit_metadata(workspace)
+        if (run != workspace / "ml-run" or "attempt" not in looplab or not args.seeded_courses
+                or args.method != "paired" or args.managed or args.policy is not None):
+            parser.error("--looplab-fit requires an active node attempt, seeded paired training and --run-dir ml-run")
+        prepare_fit_directory(run, looplab)
     if args.managed:
         if lab.run_directory() != run or not (run / "run.json").is_file() or args.policy is not None:
             parser.error("The managed walking run must be initialized by the laboratory")
     else:
         run.mkdir(parents=True)
+    if looplab is not None:
+        (run / "looplab.json").write_text(json.dumps(looplab, indent=2) + "\n", encoding="utf-8")
     os.environ["RTS_ML_RUN"] = str(run)
     attempts, checks = run / "attempts", run / "course-checks"
     attempts.mkdir()

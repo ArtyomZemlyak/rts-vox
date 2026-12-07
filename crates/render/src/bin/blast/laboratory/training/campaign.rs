@@ -1,5 +1,5 @@
 use super::super::replay_digest::{parse_hex, sha256};
-use super::data::{JournalCursor, read_journal};
+use super::data::{JournalCursor, WalkingDecision, read_journal, valid_walking_decisions};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -28,6 +28,7 @@ pub(super) struct Details {
     pub last_event: Option<&'static str>,
     pub scoring: BTreeMap<NodeAttempt, Scoring>,
     pub forecast_check: Option<ForecastCheck>,
+    pub walking_check: Option<WalkingCheck>,
     pub report: Option<Report>,
     pub replays: Vec<ReplayArtifact>,
     pub replay_page: usize,
@@ -138,6 +139,52 @@ fn forecast_check(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WalkingCheck {
+    pub attempt: NodeAttempt,
+    pub cases: u32,
+    pub model: u32,
+    pub rules: u32,
+}
+
+fn walking_check(receipt: &serde_json::Value, attempt: NodeAttempt, metric: f64) -> Option<WalkingCheck> {
+    #[derive(Deserialize)]
+    struct Family {
+        cases: u32,
+        model: u32,
+        rules: u32,
+        gains: u32,
+        regressions: u32,
+    }
+
+    #[derive(Deserialize)]
+    struct Receipt {
+        metric: f64,
+        cases: u32,
+        by_family: BTreeMap<String, Family>,
+    }
+
+    if receipt.get("score_by")?.as_str()? != "worst-terrain-finish-delta" {
+        return None;
+    }
+    let result: Receipt = serde_json::from_value(receipt.clone()).ok()?;
+    if (result.metric - metric).abs() > 1e-9 || result.cases == 0 || result.by_family.len() != 8
+        || result.by_family.values().map(|row| u64::from(row.cases)).sum::<u64>() != u64::from(result.cases)
+        || result.by_family.values().any(|row| row.cases == 0 || row.model > row.cases || row.rules > row.cases
+            || row.gains > row.model || row.regressions > row.rules
+            || row.gains > row.cases - row.rules || row.regressions > row.cases - row.model
+            || row.model - row.gains != row.rules - row.regressions)
+    {
+        return None;
+    }
+    Some(WalkingCheck {
+        attempt,
+        cases: result.cases,
+        model: result.by_family.values().map(|row| row.model).sum(),
+        rules: result.by_family.values().map(|row| row.rules).sum(),
+    })
+}
+
 #[derive(Deserialize)]
 struct ScoreProgress {
     attempt: u64,
@@ -172,6 +219,7 @@ pub(super) struct ReplayArtifact {
     pub wire_checksum: Option<u64>,
     pub sha256: Option<[u8; 32]>,
     pub comparison: Option<ReplayComparison>,
+    pub walking: Option<WalkingReplay>,
     publication_id: Option<String>,
     root: PathBuf,
     relative_path: PathBuf,
@@ -193,7 +241,22 @@ pub(super) struct ReplayComparison {
     pub tactics: Vec<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub(super) struct WalkingReplay {
+    course: u32,
+    pub role: ReplayRole,
+    #[serde(default)]
+    pub title: String,
+    pub goal: [i32; 2],
+    pub decisions: Vec<WalkingDecision>,
+}
+
 impl ReplayArtifact {
+    pub fn role(&self) -> Option<ReplayRole> {
+        self.walking.as_ref().map(|walking| walking.role)
+            .or_else(|| self.comparison.as_ref().map(|comparison| comparison.role))
+    }
+
     pub fn relative_path(&self) -> &Path {
         &self.relative_path
     }
@@ -206,8 +269,13 @@ impl ReplayArtifact {
     pub fn is_counterpart(&self, other: &Self) -> bool {
         if self.node != other.node || self.attempt != other.attempt || self.root != other.root
             || self.publication_id.is_none() || self.publication_id != other.publication_id
-            || self.side.is_none() || self.side != other.side
         {
+            return false;
+        }
+        if let Some((a, b)) = self.walking.as_ref().zip(other.walking.as_ref()) {
+            return a.course == b.course && a.goal == b.goal && a.role != b.role;
+        }
+        if self.side.is_none() || self.side != other.side {
             return false;
         }
         self.comparison.as_ref().zip(other.comparison.as_ref()).is_some_and(|(a, b)| {
@@ -341,6 +409,16 @@ fn node_replays(
             } else {
                 None
             };
+            let walking = if hashed_manifest && sealed && side.is_none() {
+                artifact.scope.as_ref().and_then(|scope| {
+                    let mut shot: WalkingReplay = serde_json::from_value(scope.get("walking")?.clone()).ok()?;
+                    shot.title = text(if shot.title.is_empty() { &artifact.label } else { &shot.title }, 102);
+                    (shot.goal.iter().all(|coordinate| *coordinate >= 0)
+                        && valid_walking_decisions(&shot.decisions)).then_some(shot)
+                })
+            } else {
+                None
+            };
             let score_label = artifact.metrics.as_ref()
                 .and_then(|metrics| metrics.get("score")?.as_f64())
                 .filter(|score| score.is_finite())
@@ -356,6 +434,7 @@ fn node_replays(
                 wire_checksum,
                 sha256,
                 comparison,
+                walking,
                 publication_id: publication_id.clone(),
             })
         })
@@ -562,6 +641,7 @@ struct Evaluated {
     publication_id: Option<String>,
     manifest_sha256: Option<[u8; 32]>,
     forecast_check: Option<ForecastCheck>,
+    walking_check: Option<WalkingCheck>,
 }
 
 #[derive(Default)]
@@ -715,8 +795,11 @@ impl History {
                             let forecast_check = receipt.as_ref().and_then(|receipt| {
                                 forecast_check(receipt, NodeAttempt { node: id, attempt: node.attempt }, metric)
                             });
+                            let walking_check = receipt.as_ref().and_then(|receipt| {
+                                walking_check(receipt, NodeAttempt { node: id, attempt: node.attempt }, metric)
+                            });
                             let points = data.battle_points();
-                            if node.scoring.is_some() || points.is_some() || forecast_check.is_some() {
+                            if node.scoring.is_some() || points.is_some() || forecast_check.is_some() || walking_check.is_some() {
                                 node.scoring = Some(Scoring::Evaluated(points));
                             }
                             node.evaluated = Some(Evaluated {
@@ -725,6 +808,7 @@ impl History {
                                 publication_id,
                                 manifest_sha256,
                                 forecast_check,
+                                walking_check,
                             });
                         }
                     }
@@ -789,6 +873,7 @@ impl History {
             }),
             last_event: self.last_event,
             forecast_check: evaluated.iter().find_map(|(_, entry)| entry.forecast_check.clone()),
+            walking_check: evaluated.iter().find_map(|(_, entry)| entry.walking_check.clone()),
             scoring: self.nodes.iter().filter_map(|(&node_id, node)| {
                 if node.aborted || node.tombstoned {
                     return None;
@@ -952,6 +1037,51 @@ mod tests {
         assert!(!state.finished);
         assert!(state.report.is_none());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn sealed_walking_checks_pair_only_the_same_course_and_validate_finishes() {
+        let run = std::env::temp_dir().join(format!("rts-looplab-walking-{}", std::process::id()));
+        let node = run.join("nodes/node_0");
+        let manifests = node.join("replays/manifests");
+        fs::create_dir_all(&manifests).unwrap();
+        fs::write(node.join("walk.rtsr"), b"fixture").unwrap();
+        let id = "0011223344556677889900aabbccddee";
+        let entry = |role, course| serde_json::json!({
+            "kind":"replay", "format":"rts-vox/rtslab01", "path":"walk.rtsr", "label":"Овраг",
+            "sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "wire_checksum":"0011223344556677",
+            "scope":{"walking":{"course":course,"role":role,"title":"Овраг · Паук","goal":[410,316],
+                                "decisions":[[0,"rules"],[12,"learned"]]}}
+        });
+        let manifest = serde_json::json!({"schema":1,"publication_id":id,"artifacts":[
+            entry("candidate",0), entry("rules",0), entry("rules",1)
+        ]}).to_string();
+        fs::write(manifests.join(format!("{id}.json")), &manifest).unwrap();
+        let mut evaluated = Evaluated {
+            attempt: 0, order: 0, publication_id: Some(id.into()), manifest_sha256: None,
+            forecast_check: None, walking_check: None,
+        };
+        assert!(node_replays(&run, 0, &evaluated).all(|recording| recording.walking.is_none()));
+        evaluated.manifest_sha256 = Some(sha256(manifest.as_bytes()));
+        let replays: Vec<_> = node_replays(&run, 0, &evaluated).collect();
+        assert!(replays[0].is_counterpart(&replays[1]));
+        assert!(!replays[0].is_counterpart(&replays[2]));
+        let walker = replays[0].walking.as_ref().unwrap();
+        assert_eq!(walker.title, "Овраг · Паук");
+        assert_eq!(walker.goal, [410,316]);
+        assert!(walker.decisions.len() == 2);
+
+        let families: BTreeMap<_, _> = (0..8).map(|family| (family.to_string(),
+            serde_json::json!({"cases":2,"model":2,"rules":1,"gains":1,"regressions":0}))).collect();
+        let mut receipt = serde_json::json!({"score_by":"worst-terrain-finish-delta","metric":0.5625,
+                                             "cases":16,"by_family":families});
+        let attempt = NodeAttempt { node: 0, attempt: 0 };
+        assert_eq!(walking_check(&receipt, attempt, 0.5625),
+            Some(WalkingCheck { attempt, cases: 16, model: 16, rules: 8 }));
+        receipt["by_family"]["0"]["regressions"] = 1.into();
+        assert!(walking_check(&receipt, attempt, 0.5625).is_none());
+        fs::remove_dir_all(&run).unwrap();
     }
 
     #[test]
@@ -1124,6 +1254,7 @@ mod tests {
         let mut receipt = Evaluated {
             attempt: 0, order: 0, publication_id: Some(publication_id.into()), manifest_sha256: None,
             forecast_check: None,
+            walking_check: None,
         };
         assert!(node_replays(&run, 0, &receipt).all(|recording| recording.comparison.is_none()));
         receipt.manifest_sha256 = Some(sha256(manifest.as_bytes()));

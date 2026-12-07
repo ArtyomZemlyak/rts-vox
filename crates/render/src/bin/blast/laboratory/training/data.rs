@@ -461,7 +461,7 @@ pub(super) enum WalkingReason {
     Unknown,
 }
 
-fn valid_walking_decisions(decisions: &[WalkingDecision]) -> bool {
+pub(super) fn valid_walking_decisions(decisions: &[WalkingDecision]) -> bool {
     decisions.len() <= 128 && decisions.first().is_none_or(|(tick, _)| *tick == 0)
         && decisions.windows(2).all(|pair| pair[0].0 < pair[1].0)
 }

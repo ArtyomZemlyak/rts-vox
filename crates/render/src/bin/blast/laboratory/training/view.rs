@@ -628,6 +628,9 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
     if t.external_forecast_check().is_some() {
         return "Итог внешней проверки — в «Кампании».".into();
     }
+    if t.external_walking_check().is_some() {
+        return "Проверочные проходы — в «Кампании».".into();
+    }
     if t.selected.status.is_some() || t.watched_attempt_stopped() {
         let preview = stage_preview(t, &t.selected.active_stage);
         if t.selected.status.as_ref().is_some_and(|(status, _)| status == "complete")
@@ -1134,7 +1137,8 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
                 f64::from(points.rules_bps) / 100.,
             )),
             Scoring::Evaluated(None) => t.external_forecast_check()
-                .map(|check| format!("Оценка LoopLab {}", check.score)),
+                .map(|check| format!("Оценка LoopLab {}", check.score))
+                .or_else(|| t.external_walking_check().map(walking_check_caption)),
             Scoring::Failed => None,
         };
     }
@@ -1247,15 +1251,22 @@ pub(crate) fn clean_watch_label(label: &str) -> String {
 
 pub(super) fn scoring_progress(t: &Training, scoring: Scoring) -> String {
     match scoring {
+        Scoring::Checking(Some(pairs)) if t.trainer_for(&t.selected) == Some("walking") =>
+            format!("Новые трассы · проверено пар {} из {}", pairs.done, pairs.total),
         Scoring::Checking(Some(pairs)) => format!("Новые арены · проверено пар {} из {}", pairs.done, pairs.total),
         Scoring::Checking(None) => "LoopLab оценивает кандидата".into(),
         Scoring::Publishing => "LoopLab готовит итог проверки".into(),
         Scoring::Evaluated(Some(points)) => format!("Новые арены · проверено пар {}", points.pairs),
         Scoring::Evaluated(None) => t.external_forecast_check()
             .map(|check| format!("Новые арены · проверено боёв {}", check.matches))
+            .or_else(|| t.external_walking_check().map(|check| format!("Новые трассы · проверено пар {}", check.cases)))
             .unwrap_or_else(|| "Итог проверки доступен в LoopLab".into()),
         Scoring::Failed => "Подробности проверки в LoopLab".into(),
     }
+}
+
+fn walking_check_caption(check: &super::campaign::WalkingCheck) -> String {
+    format!("Финиши · модель {}/{} · правила {}/{}", check.model, check.cases, check.rules, check.cases)
 }
 
 pub(super) fn status(t: &Training) -> (&str, Color) {
@@ -1763,16 +1774,24 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training, in_run: bool) {
         if !verdict.is_empty() {
             text(p, t, verdict.as_str(), 14., theme::TEXT);
         }
-    } else if details.finished && details.forecast_check.is_none() {
+    } else if details.finished && details.forecast_check.is_none() && details.walking_check.is_none() {
         text(p, t, "Кампания завершилась без опубликованного отчёта.", 14., theme::MUTED);
-    } else if details.forecast_check.is_none() {
+    } else if details.forecast_check.is_none() && details.walking_check.is_none() {
         text(p, t, "Здесь появится отчёт кампании.", 14., theme::MUTED);
     }
     if let Some(check) = &details.forecast_check {
         campaign_forecast_check(p, t, check);
     }
+    if let Some(check) = &details.walking_check {
+        heading(p, t, "Проверка на новых трассах");
+        text(p, t, walking_check_caption(check), 14., theme::TEXT);
+    }
     if !details.replays.is_empty() {
-        heading(p, t, "Бои проверки");
+        heading(p, t, if details.replays.iter().any(|replay| replay.walking.is_some()) {
+            "Записи проверки"
+        } else {
+            "Бои проверки"
+        });
         let ready = t.visible_replay_page().is_some();
         if details.replay_page > 0 || details.more_replays {
             p.spawn(row()).with_children(|p| {
@@ -1815,18 +1834,24 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training, in_run: bool) {
                 {
                     use super::campaign::ReplayRole;
                     rows.next();
-                    let pair = replay.comparison.as_ref().unwrap();
-                    let context = format!("№{} · {} · {}", replay.node, pair.title,
-                                          arena_name(replay.side.as_deref().unwrap_or_default()));
+                    let context = if let Some(walking) = &replay.walking {
+                        format!("№{} · {}", replay.node, walking.title)
+                    } else if let Some(pair) = &replay.comparison {
+                        format!("№{} · {} · {}", replay.node, pair.title,
+                                arena_name(replay.side.as_deref().unwrap_or_default()))
+                    } else {
+                        replay.label.clone()
+                    };
                     p.spawn(Node { width: percent(100), row_gap: px(3),
                                    flex_direction: FlexDirection::Column, ..default() })
                         .with_children(|p| {
                             text(p, t, &context, 13., theme::MUTED);
                             p.spawn(row()).with_children(|p| {
                                 for (index, entry) in [(i, replay), (other_index, other)] {
-                                    let name = match entry.comparison.as_ref().unwrap().role {
-                                        ReplayRole::Candidate => "Модель",
-                                        ReplayRole::Rules => "Правила",
+                                    let name = match entry.role() {
+                                        Some(ReplayRole::Candidate) => "Модель",
+                                        Some(ReplayRole::Rules) => "Правила",
+                                        None => entry.label.as_str(),
                                     };
                                     let label = entry.score_label.as_ref().map_or_else(
                                         || name.to_owned(), |score| format!("{name} · {score}"));

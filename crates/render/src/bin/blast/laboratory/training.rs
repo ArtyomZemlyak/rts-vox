@@ -963,12 +963,12 @@ impl Training {
             path: artifact.relative_path().into(),
             sha256: None,
             live: None,
-            walking: false,
-            reinforcement: false,
-            walking_goal: None,
+            walking: artifact.walking.is_some(),
+            reinforcement: artifact.walking.is_some(),
+            walking_goal: artifact.walking.as_ref().map(|walking| walking.goal),
             candidate_side: artifact.side.as_deref().and_then(battle_side),
             forecast_mode: None,
-            rules_control: artifact.comparison.as_ref().is_some_and(|pair| pair.role == campaign::ReplayRole::Rules),
+            rules_control: artifact.role() == Some(campaign::ReplayRole::Rules),
             probe: None,
             opening_choice: None,
             tactical_decisions: Vec::new(),
@@ -978,7 +978,7 @@ impl Training {
             label: artifact.label.clone(),
             context: artifact.score_label.as_ref().map_or_else(String::new, |score| format!("Итоговый балл {score}")),
             league: false,
-            verification: false,
+            verification: artifact.walking.is_some(),
             follow: false,
             campaign: Some(artifact.clone()),
         })
@@ -3688,6 +3688,11 @@ impl Training {
         (Some(check.attempt) == self.watch_node).then_some(check)
     }
 
+    fn external_walking_check(&self) -> Option<&campaign::WalkingCheck> {
+        let check = self.watched_campaign_details()?.walking_check.as_ref()?;
+        (Some(check.attempt) == self.watch_node).then_some(check)
+    }
+
     fn visible_replay_page(&self) -> Option<&campaign::Details> {
         self.campaign_details.as_ref()
             .filter(|details| !details.loading && details.replay_page == self.campaign_replay_page)
@@ -3893,7 +3898,12 @@ impl Training {
             return false;
         }
         if let Some(recording) = lab.training_sample.as_ref().and_then(|sample| sample.campaign.as_ref()) {
-            if recording.comparison.as_ref().is_some_and(|pair| pair.role == campaign::ReplayRole::Candidate)
+            let source = if std::env::var("RTS_ML_CAPTURE_COURSE_SWITCH_ROLE").as_deref() == Ok("candidate") {
+                campaign::ReplayRole::Rules
+            } else {
+                campaign::ReplayRole::Candidate
+            };
+            if recording.role() == Some(source)
                 && lab.training_watch.command.is_none() && lab.training_watch.allows(WatchAction::Pair)
             {
                 lab.training_watch.command = Some(WatchAction::Pair);
@@ -4244,10 +4254,15 @@ impl Training {
                 }
             }
         }
-        if sample.walking && sample.reinforcement && !sample.live() && sample.run == self.selected.path && sample.attempt == self.watch_node {
-            if let Some(decisions) = self.selected.attempts.get(&sample.path)
-                .and_then(|attempt| attempt.walking_decisions.as_ref())
-            {
+        if sample.walking && sample.reinforcement && !sample.live() {
+            let decisions = sample.campaign.as_ref().and_then(|recording| recording.walking.as_ref())
+                .map(|walking| &walking.decisions).or_else(|| {
+                    if sample.run != self.selected.path || sample.attempt != self.watch_node {
+                        return None;
+                    }
+                    self.selected.attempts.get(&sample.path)?.walking_decisions.as_ref()
+                });
+            if let Some(decisions) = decisions {
                 if status.walking_decisions != *decisions {
                     status.walking_decisions.clone_from(decisions);
                 }
@@ -4894,7 +4909,8 @@ pub fn sync_run_progress(
     let fraction = match scoring {
         Some(campaign::Scoring::Checking(Some(pairs))) => Some(100. * pairs.done as f32 / pairs.total as f32),
         Some(campaign::Scoring::Evaluated(Some(_))) => Some(100.),
-        Some(campaign::Scoring::Evaluated(None)) if training.external_forecast_check().is_some() => Some(100.),
+        Some(campaign::Scoring::Evaluated(None)) if training.external_forecast_check().is_some()
+            || training.external_walking_check().is_some() => Some(100.),
         Some(_) => None,
         None => training_fraction,
     };
