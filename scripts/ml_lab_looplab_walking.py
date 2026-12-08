@@ -10,7 +10,7 @@ import sys
 from ml_lab_looplab import EDITABLE_NAME, ROOT, SEED_EXCLUDE, digest, freeze_input, materialize_host, write_frozen
 from ml_lab_walking_score import SUBJECT, SURFACES, trials
 from walking_courses import START_CHECK, seeded_course_plan, start_route_plan
-from walking_start_route import KIND as START_ROUTE_KIND
+from walking_start_route import DEBRIS_KIND, METHODS as START_ROUTE_METHODS
 
 SCORER = "ml_lab_walking_score.py"
 SCORER_FILES = (
@@ -30,10 +30,12 @@ def build_task(args):
     if not 0 <= args.train_seed < 2**64:
         raise ValueError("Training seed must be an unsigned 64-bit integer")
     method = getattr(args, "method", "paired")
-    starting = method == START_ROUTE_KIND
-    plan = start_route_plan if starting else seeded_course_plan
+    starting = method in START_ROUTE_METHODS
     fit_surface = "scripts/walking_start_route.py" if starting else FIT_SURFACE
-    training, preview = plan(args.train_seed, args.episodes, SURFACES)
+    if starting:
+        training, preview = start_route_plan(args.train_seed, args.episodes, SURFACES, debris=method == DEBRIS_KIND)
+    else:
+        training, preview = seeded_course_plan(args.train_seed, args.episodes, SURFACES)
     validation = trials(args.validation_seed, args.validation_pairs, method)
     holdout = trials(args.holdout_seed, args.holdout_pairs, method)
     banks = [{row[2] for row in split} for split in (training, preview, validation, holdout)]
@@ -59,7 +61,8 @@ def build_task(args):
            "--worker", mounted, "--run-dir", "ml-run", "--method", method, "--seeded-courses",
            "--seed", str(args.train_seed), "--episodes", str(args.episodes), "--threads", str(args.workers)]
     return dict(
-        id="rts_vox_start_route" if starting else "rts_vox_seeded_walking", direction="max",
+        id=("rts_vox_start_route_debris" if method == DEBRIS_KIND else
+            "rts_vox_start_route" if starting else "rts_vox_seeded_walking"), direction="max",
         goal=(("Улучшить выбор маршрута на старте у повреждённого паука RTS Vox. " if starting else
                "Улучшить ходьбу повреждённых шагоходов на разных трассах RTS Vox. ")
               +
@@ -87,7 +90,7 @@ def main():
     for name in ("train-seed", "validation-seed", "holdout-seed"):
         parser.add_argument(f"--{name}", type=int, required=True)
     parser.add_argument("--episodes", type=int, default=24)
-    parser.add_argument("--method", choices=("paired", START_ROUTE_KIND), default="paired")
+    parser.add_argument("--method", choices=("paired", *START_ROUTE_METHODS), default="paired")
     parser.add_argument("--validation-pairs", type=int, choices=range(1, len(START_CHECK) + 1), default=2)
     parser.add_argument("--holdout-pairs", type=int, choices=range(1, len(START_CHECK) + 1), default=4)
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=2)

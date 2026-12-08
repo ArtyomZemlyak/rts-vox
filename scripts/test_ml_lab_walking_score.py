@@ -9,7 +9,7 @@ from unittest.mock import patch
 from ml_lab_looplab_walking import build_task
 from ml_lab_walking_score import ACTIONS, FEATURES, SUBJECT, SURFACES, load_policy, summarize, trials
 from train_walking_rl import VerificationBroadcast, episode
-from walking_start_route import FEATURES as START_FEATURES, KIND as START_ROUTE_KIND, features
+from walking_start_route import DEBRIS_KIND, FEATURES as START_FEATURES, KIND as START_ROUTE_KIND, StartRoute, features
 
 
 class WalkingLoopLabTests(unittest.TestCase):
@@ -95,6 +95,65 @@ class WalkingLoopLabTests(unittest.TestCase):
             load_policy(root, subject, START_ROUTE_KIND)
             with self.assertRaisesRegex(ValueError, "paired-recovery"):
                 load_policy(root, subject)
+
+    def test_debris_task_keeps_all_families_and_tests_both_missing_attachments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            worker = root / "worker"
+            worker.write_bytes(b"native-worker")
+            args = SimpleNamespace(python=Path(sys.executable), worker=worker, host_dir=root / "host",
+                                   episodes=24, workers=1, train_seed=123000,
+                                   validation_seed=124000, validation_pairs=2,
+                                   holdout_seed=125000, holdout_pairs=8, method=DEBRIS_KIND)
+            task = build_task(args)
+            self.assertEqual(task["id"], "rts_vox_start_route_debris")
+            self.assertIn(DEBRIS_KIND, task["cmd"]["stages"][0]["command"])
+            plan = trials(args.validation_seed, 2, DEBRIS_KIND)
+            self.assertEqual({row[0][0] for row in plan}, set(SURFACES))
+            self.assertEqual({row[0][2] for row in plan if row[0][0] == "boulders"}, {6, 7})
+            subject = root / SUBJECT
+            subject.parent.mkdir()
+            contents = dict(version=3, kind=DEBRIS_KIND, weights=[0] * START_FEATURES, back_short_sides=[-1])
+            subject.write_text(json.dumps(contents), encoding="utf-8")
+            self.assertEqual(load_policy(root, subject, DEBRIS_KIND)[1], contents)
+            contents["back_short_sides"] = [0]
+            subject.write_text(json.dumps(contents), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "coefficients"):
+                load_policy(root, subject, DEBRIS_KIND)
+
+    def test_short_retreat_is_learned_from_one_side_of_a_matched_course(self):
+        calls = []
+        side = -1
+        branches = [dict(action=action, arrived=action == 2, remaining=8 if action == 2 else 98,
+                         elapsed=420, hash=10 + action, done=True) for action in (0, 1, 2)]
+
+        def respond(request):
+            calls.append(request)
+            if request == "START_DEBRIS_CONTEXT":
+                return dict(forward=416, lateral=58, back_short_side=side)
+            if request == "COMPARE_DEBRIS_ROUTES":
+                return dict(branches=branches)
+            if request == "START_BACK_SHORT":
+                return dict(back_short=True)
+            self.fail(f"Unexpected request {request}")
+
+        learner = StartRoute(method=DEBRIS_KIND)
+        worker = SimpleNamespace(call=respond)
+        case = ("boulders", "spider", 6, 58)
+        learner.begin(worker, case, True)
+        self.assertEqual(learner.opening, 0)
+        self.assertEqual(learner.back_short_sides, set())
+        learner.update(None, 0, dict(terminated=False, truncated=True, arrived=False, ticks=420,
+                                     observation=[0, 0, 98], end_hash=10))
+        self.assertEqual(learner.policy(3)["back_short_sides"], [-1])
+        self.assertEqual(learner.comparisons, 3)
+        saved = StartRoute(learner.policy(3), DEBRIS_KIND)
+        saved.begin(worker, case, False)
+        self.assertEqual(saved.opening, 2)
+        side = 0
+        saved.begin(worker, case, False, prepared_leg_loss=True)
+        self.assertEqual(saved.opening, 0)
+        self.assertEqual(calls.count("START_BACK_SHORT"), 1)
 
     def test_scorer_requires_bounded_coefficients_from_the_node_subject(self):
         with tempfile.TemporaryDirectory() as directory:

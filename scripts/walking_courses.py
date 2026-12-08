@@ -13,6 +13,15 @@ START_FIT = ((5, -68, False), (5, -36, False), (5, 36, False), (5, 68, False),
              (5, -58, True), (5, 58, True))
 START_CHECK = ((5, -58, False), (5, -28, False), (5, 28, False), (5, 58, False),
                (2, -45, False), (2, 45, False), (7, -45, False), (5, 48, True))
+DEBRIS_FIT = ((6, -58, False), (7, 58, False), (6, 36, False), (7, -36, False),
+              (6, -36, False), (7, 36, False), (6, 58, False), (7, -58, False),
+              (6, -58, True), (7, 58, True))
+DEBRIS_CHECK = ((6, -64, False), (7, 64, False), (6, 32, False), (7, -32, False),
+                (6, -24, False), (7, 24, False), (5, -48, False), (6, 48, True))
+
+
+def start_check_recipes(surface, debris=False):
+    return DEBRIS_CHECK if debris and surface == "boulders" else START_CHECK
 
 
 def orientations(cases, mirrored):
@@ -62,7 +71,7 @@ def seeded_course_plan(seed, episodes, surfaces):
     return paired_variants(fit, 0), paired_variants(checks, 1)
 
 
-def start_route_plan(seed, episodes, surfaces):
+def start_route_plan(seed, episodes, surfaces, *, debris=False):
     """Train and preview on separate geometry, with both orientations of each case."""
     if not set(START_TERRAIN).issubset(surfaces):
         raise ValueError("The worker does not support the starting-route terrain set")
@@ -74,6 +83,10 @@ def start_route_plan(seed, episodes, surfaces):
                 for index, (surface, (leg, offset, prepared)) in enumerate(cases)
                 for reflected in (False, True)]
 
-    fit = itertools.islice(itertools.cycle(itertools.product(START_FIT, START_TERRAIN)), episodes // 2)
-    return (variants(((terrain, recipe) for recipe, terrain in fit), 0),
-            variants(itertools.product(START_TERRAIN, START_CHECK), 1))
+    terrains = START_TERRAIN
+    if debris:
+        terrains = ("boulders", *(terrain for terrain in terrains if terrain != "boulders"))
+    fit = [(terrain, DEBRIS_FIT[index] if debris and terrain == "boulders" else recipe)
+           for index, recipe in enumerate(START_FIT) for terrain in terrains]
+    checks = ((terrain, recipe) for terrain in START_TERRAIN for recipe in start_check_recipes(terrain, debris))
+    return (variants(itertools.islice(itertools.cycle(fit), episodes // 2), 0), variants(checks, 1))

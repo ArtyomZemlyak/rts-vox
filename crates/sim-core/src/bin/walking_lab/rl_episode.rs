@@ -15,10 +15,11 @@ const ACTIONS: usize = FIRST_DETOUR + 2;
 /// An opening waypoint that stays active until the walker clears the space
 /// beside the missing leg. Returns to the original goal on an exact sim tick.
 #[derive(Clone, Copy)]
-struct WideStart {
+struct StartDetour {
     waypoint: [i32; 2],
     spawn_z: i32,
     away: i32,
+    clearance: i32,
 }
 
 struct Episode {
@@ -33,8 +34,9 @@ struct Episode {
     distance: f64,
     last_progress: f64,
     previous_action: Option<usize>,
-    wide_start: Option<WideStart>,
-    wide_in_progress: Option<WideStart>,
+    start_detour: Option<StartDetour>,
+    detour_in_progress: Option<StartDetour>,
+    back_short_allowed: bool,
     terminated: bool,
     truncated: bool,
     tape: Option<Tape>,
@@ -66,51 +68,77 @@ impl Episode {
         let timeout = fixture.ticks;
         Ok(Self {
             fixture, course_seed: None, offset, actions: Vec::new(), sim, goal, timeout, started, distance, last_progress: 0.0,
-            previous_action: None, wide_start: None, wide_in_progress: None,
+            previous_action: None, start_detour: None, detour_in_progress: None, back_short_allowed: false,
             terminated: false, truncated: false, tape, streaming: false,
         })
     }
 
-    fn opening_route(&self) -> Result<WideStart, &'static str> {
-        if self.previous_action.is_some() || self.wide_start.is_some() || self.terminated || self.truncated {
-            return Err("wide start must be selected once before stepping");
+    fn opening_route(&self, forward: i32, across: i32, clearance: i32) -> Result<StartDetour, &'static str> {
+        if self.previous_action.is_some() || self.start_detour.is_some() || self.terminated || self.truncated {
+            return Err("a start detour must be selected once before stepping");
         }
         let motion = &self.sim.units[0].motion;
         let missing = motion.legs_lost.iter().position(|&leg| leg)
-            .and_then(|leg| motion.rigs().get(leg)).ok_or("wide start requires a missing leg")?;
+            .and_then(|leg| motion.rigs().get(leg)).ok_or("a start detour requires a missing leg")?;
         let away = -(missing.hip.z.raw().signum() as i32);
         let spawn_z = motion.pos[2].to_int_trunc();
-        let waypoint = [motion.pos[0].to_int_trunc() + 82, spawn_z + away * 100];
-        if away == 0 || self.goal[0] <= waypoint[0] || waypoint[1] < 1
+        let waypoint = [motion.pos[0].to_int_trunc() + forward, spawn_z + away * across];
+        if away == 0 || waypoint[0] < 1 || self.goal[0] <= waypoint[0] || waypoint[1] < 1
             || waypoint[1] >= self.sim.world.nz as i32 - 1
         {
-            return Err("wide start is outside this course");
+            return Err("the start detour is outside this course");
         }
-        Ok(WideStart { waypoint, spawn_z, away })
+        Ok(StartDetour { waypoint, spawn_z, away, clearance })
     }
 
     fn enable_wide_start(&mut self) -> Result<(), &'static str> {
-        let start = self.opening_route()?;
-        self.wide_start = Some(start);
-        self.wide_in_progress = Some(start);
+        let start = self.wide_opening()?;
+        self.start_detour = Some(start);
+        self.detour_in_progress = Some(start);
         Ok(())
     }
 
-    fn start_route_context(&self, out: &mut impl Write) -> io::Result<()> {
-        let opening = self.opening_route().map_err(io::Error::other)?;
-        let spawn_x = self.sim.units[0].motion.pos[0].to_int_trunc();
-        writeln!(out, "{{\"forward\":{},\"lateral\":{}}}",
-            self.goal[0] - spawn_x, opening.away * (self.goal[1] - opening.spawn_z))
+    fn enable_back_short(&mut self) -> Result<(), &'static str> {
+        let start = self.back_short_opening().ok_or("short retreat requires eligible detached debris at reset")?;
+        self.start_detour = Some(start);
+        self.detour_in_progress = Some(start);
+        Ok(())
     }
 
-    fn compare_start_routes(&self, out: &mut impl Write) -> io::Result<()> {
-        let opening = self.opening_route().map_err(io::Error::other)?;
-        let branches = [None, Some(opening)].into_par_iter().enumerate().map(|(action, wide_start)| {
+    fn wide_opening(&self) -> Result<StartDetour, &'static str> {
+        self.opening_route(82, 100, 58)
+    }
+
+    fn back_short_opening(&self) -> Option<StartDetour> {
+        if !self.back_short_allowed {
+            return None;
+        }
+        // The measured start for the boulder curriculum. Reacquire the goal after lateral clearance.
+        self.opening_route(-16, 72, 38).ok()
+    }
+
+    fn start_route_context(&self, out: &mut impl Write, debris: bool) -> io::Result<()> {
+        let opening = self.wide_opening().map_err(io::Error::other)?;
+        let spawn_x = self.sim.units[0].motion.pos[0].to_int_trunc();
+        write!(out, "{{\"forward\":{},\"lateral\":{}",
+            self.goal[0] - spawn_x, opening.away * (self.goal[1] - opening.spawn_z))?;
+        if debris {
+            let side = self.back_short_opening().map_or(0, |detour| -detour.away);
+            write!(out, ",\"back_short_side\":{side}")?;
+        }
+        writeln!(out, "}}")
+    }
+
+    fn compare_start_routes(&self, out: &mut impl Write, debris: bool) -> io::Result<()> {
+        let opening = self.wide_opening().map_err(io::Error::other)?;
+        let back_short = debris.then(|| self.back_short_opening()).flatten();
+        let branches = [None, Some(opening), back_short].into_par_iter()
+            .take(if back_short.is_some() { 3 } else { 2 }).enumerate().map(|(action, start_detour)| {
             let mut branch = Self::new(Arc::clone(&self.fixture), self.offset, false).map_err(io::Error::other)?;
             branch.sim.set_physics_workers(1);
             branch.sim.set_navigation_workers(1);
-            branch.wide_start = wide_start;
-            branch.wide_in_progress = wide_start;
+            branch.start_detour = start_detour;
+            branch.detour_in_progress = start_detour;
             let mut reward = 0.0;
             while !branch.terminated && !branch.truncated {
                 reward += branch.step_capped(0, u32::MAX).map_err(io::Error::other)?;
@@ -127,12 +155,12 @@ impl Episode {
         writeln!(out, "}}")
     }
 
-    fn finish_wide_start_if_clear(&mut self) {
-        let Some(start) = self.wide_in_progress else { return };
+    fn finish_start_detour_if_clear(&mut self) {
+        let Some(start) = self.detour_in_progress else { return };
         let motion = &self.sim.units[0].motion;
         let lateral = start.away * (motion.pos[2].to_int_trunc() - start.spawn_z);
-        if lateral >= 58 || motion.destination.is_none() {
-            self.wide_in_progress = None;
+        if lateral >= start.clearance || motion.destination.is_none() {
+            self.detour_in_progress = None;
             self.sim.execute_command(Command::Order { actor: 0, order: Order::Move, destination: Some(self.goal) });
         }
     }
@@ -204,10 +232,10 @@ impl Episode {
             return Err("unknown action");
         }
         if action != 0 {
-            self.wide_in_progress = None;
+            self.detour_in_progress = None;
         }
         let (order, destination) = if action == 0 {
-            let destination = self.wide_in_progress.map_or(self.goal, |start| start.waypoint);
+            let destination = self.detour_in_progress.map_or(self.goal, |start| start.waypoint);
             (Order::Move, Some(destination))
         } else if action >= FIRST_DETOUR {
             let side = if action == FIRST_DETOUR { -1 } else { 1 };
@@ -225,7 +253,7 @@ impl Episode {
         let action_tick = self.sim.tick;
         let mut arrived = false;
         for _ in 0..duration.min(limit) {
-            self.finish_wide_start_if_clear();
+            self.finish_start_detour_if_clear();
             self.sim.step();
             let walker = &self.sim.units[0];
             arrived = walker.status.alive && evaluate_unit_arrival(&walker.motion, self.goal).arrived();
@@ -294,8 +322,8 @@ impl Episode {
             let mut branch = Self::new(Arc::clone(&self.fixture), self.offset, false).map_err(io::Error::other)?;
             branch.sim.set_physics_workers(1);
             branch.sim.set_navigation_workers(1);
-            branch.wide_start = self.wide_start;
-            branch.wide_in_progress = self.wide_start;
+            branch.start_detour = self.start_detour;
+            branch.detour_in_progress = self.start_detour;
             // Replaying the prefix preserves live support state, including damaged rigs.
             for &previous in &self.actions {
                 branch.step_capped(previous, u32::MAX).map_err(io::Error::other)?;
@@ -451,7 +479,7 @@ pub(super) fn serve() -> io::Result<()> {
             Some("HELLO") if args.next().is_none() => {
                 writeln!(out, concat!(
                     "{{\"version\":3,\"live_commands\":true,\"lookahead\":true,\"lookahead_series\":true,\"truncate\":true,\"reflected_courses\":true,\"resolved_lost_leg\":true,\"terrain_profile\":true,\"missing_leg_without_debris\":true,\"start_wide\":true,\"actions\":{},\"ticks_per_action\":{},\"ticks_per_detour\":{},",
-                    "\"start_route_pair\":true,\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
+                    "\"start_route_pair\":true,\"debris_routes\":true,\"action_names\":[\"route\",\"forward_left\",\"forward_right\",\"reverse\",",
                     "\"turn_left\",\"turn_right\",\"detour_left\",\"detour_right\"],",
                     "\"observation_fields\":[\"heading_error\",\"progress\",\"distance\",\"floor_left\",",
                     "\"floor_forward\",\"floor_right\",\"previous_action\"],\"seeded_surfaces\":{:?}}}"
@@ -475,12 +503,18 @@ pub(super) fn serve() -> io::Result<()> {
                 episode.enable_wide_start().map_err(io::Error::other)?;
                 writeln!(out, "{{\"wide_start\":true}}")
             })(),
-            Some(request @ ("START_ROUTE_CONTEXT" | "COMPARE_START_ROUTES")) if args.next().is_none() => {
+            Some("START_BACK_SHORT") if args.next().is_none() => (|| {
+                let episode = episode.as_mut().ok_or_else(|| io::Error::other("reset before selecting a short retreat"))?;
+                episode.enable_back_short().map_err(io::Error::other)?;
+                writeln!(out, "{{\"back_short\":true}}")
+            })(),
+            Some(request @ ("START_ROUTE_CONTEXT" | "START_DEBRIS_CONTEXT" | "COMPARE_START_ROUTES" | "COMPARE_DEBRIS_ROUTES"))
+                if args.next().is_none() => {
                 episode.as_ref().ok_or_else(|| io::Error::other("reset before comparing start routes"))
-                    .and_then(|episode| if request == "START_ROUTE_CONTEXT" {
-                        episode.start_route_context(&mut out)
+                    .and_then(|episode| if request.ends_with("CONTEXT") {
+                        episode.start_route_context(&mut out, request == "START_DEBRIS_CONTEXT")
                     } else {
-                        episode.compare_start_routes(&mut out)
+                        episode.compare_start_routes(&mut out, request == "COMPARE_DEBRIS_ROUTES")
                     })
             }
             Some("TRUNCATE") if args.next().is_none() => (|| {
@@ -595,6 +629,9 @@ fn reset_with_seed(
     }
     let mut next = Episode::new(Arc::clone(&fixtures[&key]), offset, record).map_err(io::Error::other)?;
     next.course_seed = variant;
+    next.back_short_allowed = variant.is_some() && surface == EngineSurface::RockyBoulders
+        && key.1 == "spider" && !without_debris
+        && (leg == Some(6) || leg.is_some_and(|leg| reflected_leg(&next.sim, 6) == Some(leg)));
     next.reply(out, 0.0)?;
     *episode = Some(next);
     Ok(())
@@ -623,10 +660,10 @@ mod tests {
         let start = episode.started;
         let origin = episode.sim.state_hash();
         let mut context = Vec::new();
-        episode.start_route_context(&mut context).unwrap();
+        episode.start_route_context(&mut context, false).unwrap();
         assert_eq!(context, b"{\"forward\":416,\"lateral\":58}\n");
         let mut comparison = Vec::new();
-        episode.compare_start_routes(&mut comparison).unwrap();
+        episode.compare_start_routes(&mut comparison, false).unwrap();
         assert_eq!(episode.sim.state_hash(), origin);
         assert_eq!(episode.sim.tick, start);
         episode.enable_wide_start().unwrap();
@@ -645,6 +682,48 @@ mod tests {
         assert_eq!(tape.records.len(), 2);
         let Command::Order { destination, .. } = tape.records[1].command else { panic!("expected the final move") };
         assert_eq!(destination, Some(episode.goal));
+        verify_tape(tape).unwrap();
+    }
+
+    #[test]
+    fn debris_route_matches_the_measured_retreat_and_recording() {
+        let mut fixtures = std::collections::BTreeMap::new();
+        let mut episode = None;
+        let mut load = |args: &str| {
+            reset_with_seed(&mut fixtures, &mut episode, args.split_whitespace(),
+                &mut Vec::new(), Some(9530245300)).unwrap();
+            episode.take().unwrap()
+        };
+        let mut detached = load("boulders spider 6 -72 1");
+        let mut context = Vec::new();
+        detached.start_route_context(&mut context, true).unwrap();
+        assert!(std::str::from_utf8(&context).unwrap().contains("\"back_short_side\":-1"));
+        let mut mirrored = Vec::new();
+        load("boulders spider 6 -72 0 mirror").start_route_context(&mut mirrored, true).unwrap();
+        assert!(std::str::from_utf8(&mirrored).unwrap().contains("\"back_short_side\":1"));
+        assert!(load("boulders spider 6 -72 0 no-debris").enable_back_short().is_err());
+        assert!(load("boulders spider 5 -72 0").enable_back_short().is_err());
+        assert!(load("split-stair spider 6 -72 0").enable_back_short().is_err());
+
+        detached.sim.set_physics_workers(1);
+        detached.sim.set_navigation_workers(1);
+        let mut branches = Vec::new();
+        let before = detached.sim.state_hash();
+        detached.compare_start_routes(&mut branches, true).unwrap();
+        assert_eq!(detached.sim.state_hash(), before);
+        let branches = std::str::from_utf8(&branches).unwrap();
+        assert!(branches.contains("\"action\":2,\"elapsed\":419"));
+        let expected = 1_233_726_335_249_717_890;
+        assert!(branches.contains(&format!("\"hash\":{expected}")));
+        detached.enable_back_short().unwrap();
+        assert!(detached.enable_wide_start().is_err());
+        while !detached.terminated && !detached.truncated {
+            detached.step(0).unwrap();
+        }
+        assert!(detached.terminated);
+        let tape = detached.tape.as_ref().unwrap();
+        assert_eq!(tape.end_hash, expected);
+        assert_eq!(tape.records.len(), 2);
         verify_tape(tape).unwrap();
     }
 
