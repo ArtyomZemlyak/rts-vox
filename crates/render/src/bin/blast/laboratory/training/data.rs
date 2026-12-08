@@ -332,6 +332,7 @@ pub(super) enum Event {
         split: Option<String>,
         side: Option<String>,
         opponent: Option<String>,
+        candidate: Option<String>,
         variant: Option<[usize; 2]>,
     },
     WalkingTrial {
@@ -443,15 +444,15 @@ fn valid_opening_choice(choice: &OpeningChoice) -> bool {
     })
 }
 
-/// Simulation tick, selected tactic, and its probability in basis points.
-pub(in super::super) type TacticalDecision = (u32, u32, u16);
+/// Simulation tick, selected tactic, and sampling probability in basis points for training.
+pub(in super::super) type TacticalDecision = (u32, u32, Option<u16>);
 
 fn valid_tactical_decisions(decisions: &[TacticalDecision]) -> bool {
     use sim_core::range_replay::{MAX_TACTIC_PACKS, MAX_TACTIC_SWITCHES};
     decisions.len() <= MAX_TACTIC_SWITCHES
         && decisions.windows(2).all(|pair| pair[0].0 < pair[1].0)
         && decisions.iter().all(|&(_, action, probability)| {
-            (action as usize) < MAX_TACTIC_PACKS && probability <= 10_000
+            (action as usize) < MAX_TACTIC_PACKS && probability.is_none_or(|value| value <= 10_000)
         })
 }
 
@@ -624,6 +625,7 @@ pub(super) struct LiveAttempt {
     pub split: Option<String>,
     pub side: Option<String>,
     pub opponent: Option<String>,
+    pub candidate: Option<String>,
     pub variant: Option<[usize; 2]>,
 }
 
@@ -695,6 +697,12 @@ pub(super) fn walking_live_stage(stage: &str) -> bool {
 }
 
 impl Run {
+    pub fn live_battle_verification(&self) -> bool {
+        self.stages.iter().any(|stage| {
+            stage.id == "seeded_verify" && matches!(stage.preview, Some(StagePreview::Live)) && stage.continuous_live
+        })
+    }
+
     pub fn active_walking_attempt(&self) -> Option<WalkingReading<'_>> {
         if !walking_live_stage(&self.active_stage) || self.status.is_some() || self.activity == Activity::Stale {
             return None;
@@ -960,8 +968,11 @@ impl Run {
                     metadata.opening_choice = metadata.opening_choice.filter(|choice| {
                         matches!(stage.as_str(), "rl_battle" | "seeded_verify") && valid_opening_choice(choice)
                     });
+                    let tactical_verification = stage == "seeded_verify" && self.live_battle_verification()
+                        && metadata.candidate.as_deref() == Some("candidate");
                     metadata.tactical_decisions = metadata.tactical_decisions.filter(|choices| {
-                        stage == "rl_battle" && valid_tactical_decisions(choices)
+                        (stage == "rl_battle" || tactical_verification) && valid_tactical_decisions(choices)
+                            && choices.iter().all(|choice| choice.2.is_some() != tactical_verification)
                     });
                     self.artifacts.push((tape.clone(), label, stage, generation, kind));
                     self.attempts.insert(tape, metadata);
@@ -996,22 +1007,31 @@ impl Run {
             Event::LiveAttempt {
                 ordinal, tape, label, tick, end_hash, commands, tactic_switches, reward, walking_decisions,
                 walking_goal, walking_progress, battle_progress, opening_choice, tactical_decisions,
-                stage, step, split, side, opponent, variant,
+                stage, step, split, side, opponent, candidate, variant,
             } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
                 let walking = walking_live_stage(&stage);
+                let tactical_verification = stage == "seeded_verify" && self.live_battle_verification();
+                let tactical = stage == "rl_battle" || tactical_verification;
+                let verifying = self.active_stage == "seeded_verify" && self.live_battle_verification();
                 if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
                     && path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+                    && (!(tactical_verification || verifying) || self.active_stage == stage)
+                    && (!tactical_verification || step > 0
+                        && matches!(candidate.as_deref(), Some("rules" | "candidate"))
+                        && matches!(side.as_deref(), Some("Allied" | "Enemy")))
                     && commands.as_ref().is_none_or(|bytes| {
                         walking && bytes.len() <= sim_core::range_replay::MAX_LIVE_COMMAND_BYTES
                     })
                     && tactic_switches.as_ref().is_none_or(|switches| {
-                        stage == "rl_battle" && switches.len() <= sim_core::range_replay::MAX_TACTIC_SWITCHES
+                        tactical && switches.len() <= sim_core::range_replay::MAX_TACTIC_SWITCHES
                             && switches.last().is_none_or(|last| last[0] < tick)
                     })
                     && self.live_attempts.get(&ordinal).is_none_or(|previous| {
                         previous.stage == stage && previous.path == path && previous.end_hash.is_none() && tick >= previous.tick
+                            && (!tactical_verification || previous.step == step && previous.label == label
+                                && previous.side == side && previous.candidate == candidate)
                             && match (&previous.commands, &commands) {
                                 (None, None) => true,
                                 (Some(old), Some(new)) => new.starts_with(old),
@@ -1045,7 +1065,9 @@ impl Run {
                     let previous_choices = previous_attempt.map(|update| update.tactical_decisions.as_slice())
                         .unwrap_or_default();
                     let tactical_decisions = tactical_decisions.filter(|choices| {
-                        stage == "rl_battle" && valid_tactical_decisions(choices)
+                        tactical && valid_tactical_decisions(choices)
+                            && (!tactical_verification || candidate.as_deref() == Some("candidate"))
+                            && choices.iter().all(|choice| choice.2.is_some() != tactical_verification)
                             && choices.starts_with(previous_choices)
                             && choices.last().is_none_or(|choice| choice.0 < tick)
                     }).unwrap_or_else(|| previous_choices.to_vec());
@@ -1054,7 +1076,7 @@ impl Run {
                     self.live_attempts.insert(ordinal, LiveAttempt {
                         path, label, tick, end_hash, commands, tactic_switches, reward, walking_decisions,
                         walking_goal, walking_progress, battle_progress, opening_choice, tactical_decisions,
-                        stage, step, split, side, opponent, variant,
+                        stage, step, split, side, opponent, candidate, variant,
                     });
                     if self.live_attempts.len() > 64 {
                         self.live_attempts.pop_first();

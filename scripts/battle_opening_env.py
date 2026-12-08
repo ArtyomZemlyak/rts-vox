@@ -25,6 +25,7 @@ from train_battle_meta_rl import sha256, tactic_titles
 SIDES = ("blue", "red")
 TRIAL_REPORT_TICKS = 80
 STAGE = "rl_battle"
+VERIFY_STAGE = "seeded_verify"
 
 
 class BattleOpeningEnv(ParallelEnv):
@@ -78,6 +79,8 @@ class BattleOpeningEnv(ParallelEnv):
         self._heartbeat = None
         self._failure = None
         self._number = 0
+        self._verification = None
+        self._verification_broadcasts = 0
         self._episode = None
         self._live_replays = (lab.LiveReplayBuffer(self.run_dir / "battle-live")
                               if self.run_dir is not None and self.continuous_live else None)
@@ -153,6 +156,15 @@ class BattleOpeningEnv(ParallelEnv):
             round_number = operator.index(round_number)
             if not 1 <= round_number <= np.iinfo(np.uint32).max:
                 raise ValueError("The training round must be a positive uint32")
+        verification = options.get("verification")
+        if verification is not None:
+            pair, role = verification
+            pair = operator.index(pair)
+            if not (self.continuous_live and self.run_dir is not None and self.decision_ticks is not None
+                    and round_number is None and side in SIDES and 1 <= pair <= np.iinfo(np.uint32).max
+                    and role in ("rules", "candidate")):
+                raise ValueError("A live verification needs a paired role and side in an observable tactics run")
+            verification = pair, role
         if requested is not None:
             self.case = self._case(requested)
         elif self._cases is not None:
@@ -165,6 +177,7 @@ class BattleOpeningEnv(ParallelEnv):
         self._candidate_side = side
         self._round = round_number
         self._opponent = options.get("opponent")
+        self._verification = verification
         self._tactical_decisions = []
         request = "RESET " + " ".join(map(str, self.case))
         if self.mixed_armies and self.case[1] != "tanks10":
@@ -204,7 +217,8 @@ class BattleOpeningEnv(ParallelEnv):
             else:
                 self._worker.call(f"DECIDE {blue} {red}")
             tape, label, archive = self._episode
-            if tape is not None and self._candidate_side is not None and sampled_probability_bps is not None:
+            model_check = self._verification is not None and self._verification[1] == "candidate"
+            if tape is not None and self._candidate_side is not None and (sampled_probability_bps is not None or model_check):
                 self._tactical_decisions.append((self._decision_tick, int(actions[self._candidate_side]),
                                                  sampled_probability_bps))
             result = self._advance(tape, label)
@@ -241,7 +255,15 @@ class BattleOpeningEnv(ParallelEnv):
 
     def _begin_episode(self, blue, red):
         self._number += 1
-        archive = self.run_dir is not None and (self._number == 1 or self._number % self.record_every == 0)
+        if self._verification is None:
+            archive = self._number == 1 or self._number % self.record_every == 0
+        else:
+            _, role = self._verification
+            if role == "rules":
+                self._verification_broadcasts += 1
+            count = self._verification_broadcasts
+            archive = count == 1 or count % self.record_every == 0
+        archive = self.run_dir is not None and archive
         tape = None
         if archive:
             tape = self.run_dir / "battle-attempts" / f"attempt-{self._number:08}.rtsr"
@@ -252,16 +274,20 @@ class BattleOpeningEnv(ParallelEnv):
         else:
             _, family, deployment, _ = self.case
             label = arena_title(family, deployment, self._arena["units"], self.mixed_armies)
-        if self._candidate_side is not None:
+        if self._verification is not None:
+            title = "Обычные правила" if role == "rules" else "Обученная модель"
+            side = "синих" if self._candidate_side == "blue" else "красных"
+            label = f"{title} за {side} · {label}"
+        elif self._candidate_side is not None:
             label += " · Модель за синих" if self._candidate_side == "blue" else " · Модель за красных"
-        if self.run_dir is not None and self._round is None:
+        if self.run_dir is not None and self._round is None and self._verification is None:
             lab.emit("match_plan", directory=self.run_dir, stage=STAGE, step=self._number, count=1)
         reply = self._worker.call(f"START {blue} {red}" + (f" {tape}" if tape is not None else ""))
         self._episode = tape, label, archive
         self._trial_next_report = None
         if tape is not None:
             self._publish_live(reply, tape, label)
-        elif self.run_dir is not None and self._live_stats:
+        elif self.run_dir is not None and self._live_stats and self._verification is None:
             self._inspect_trial(label)
 
     def _advance(self, tape, label):
@@ -287,6 +313,14 @@ class BattleOpeningEnv(ParallelEnv):
         side = "Enemy" if self._candidate_side == "red" else "Allied"
         sign = -1 if side == "Enemy" else 1
         score, outcome = sign * reply["score"], sign * reply["win"]
+        if self._verification is not None:
+            _, role = self._verification
+            if tape is not None:
+                lab.attempt(tape, label, VERIFY_STAGE, 0, "battle-attempt", ordinal=ordinal,
+                            directory=self.run_dir, arena=self._arena["arena"], score=score,
+                            outcome=outcome, side=side, candidate=role, split="HOLDOUT_UNSEEN",
+                            tactical_decisions=self._tactical_decisions)
+            return
         if self.run_dir is not None:
             opponent = self._opponent or (
                 self.tactic_names[opposing_tactic] if self.decision_ticks is None else "Внешний агент"
@@ -331,7 +365,11 @@ class BattleOpeningEnv(ParallelEnv):
         if reply.get("done"):
             progress = {name: reply[name] for name in ("alive", "armed", "damage")}
         side = {"blue": "Allied", "red": "Enemy"}.get(self._candidate_side)
-        lab.emit("live_battle", directory=self.run_dir, stage=STAGE, step=self._round or self._number, ordinal=self._number,
+        stage, step = STAGE, self._round or self._number
+        if self._verification is not None:
+            stage, step = VERIFY_STAGE, self._verification[0]
+            tactics["candidate"] = self._verification[1]
+        lab.emit("live_battle", directory=self.run_dir, stage=stage, step=step, ordinal=self._number,
                  tape=live, label=label, tick=reply["tick"], end_hash=reply.get("end_hash"),
                  battle_progress=progress, side=side, opponent=self._opponent, **tactics)
 

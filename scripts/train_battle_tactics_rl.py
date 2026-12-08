@@ -18,14 +18,11 @@ from torch import nn
 
 import battle_tactics_warmup as warmup
 import ml_lab_events as lab
-from battle_opening_env import BattleTacticsEnv, SIDES, STAGE
+from battle_opening_env import BattleTacticsEnv, SIDES, STAGE, VERIFY_STAGE as VERIFY
 from battle_tactics_policy import (
     DEPLOYMENTS, HIDDEN, POLICY_VERSION, PortablePolicy, arena_cases, export_policy, verification_seed,
 )
 from train_battle_meta_rl import sha256
-
-VERIFY = "seeded_verify"
-
 
 class ActorCritic(nn.Module):
     def __init__(self, features, actions):
@@ -50,6 +47,7 @@ class Trial:
     side: str
     opponent: str = "Rules"
     candidate: str = "candidate"
+    pair: int | None = None
 
 
 def chunks(items, size):
@@ -81,6 +79,8 @@ def play(executor, envs, trials, policy, *, frozen=None, round_number=None, seed
         if explore:
             options.update(candidate_side=trial.side, round=round_number,
                            opponent="Прошлая политика" if trial.opponent == "frozen" else "Обычные правила")
+        elif index == 0 and trial.pair is not None:
+            options.update(candidate_side=trial.side, verification=(trial.pair, trial.candidate))
         return index, envs[index].reset(seed=seed, options=options)[0]
 
     states = dict(executor.map(reset, range(len(trials))))
@@ -295,28 +295,42 @@ def load_checkpoint(path, model, settings):
 
 
 def verify(executor, envs, policy, cases, directory):
-    trials = [Trial(case, side, candidate=candidate)
-              for case, side, candidate in product(cases, SIDES, ("rules", "candidate"))]
-    lab.stage(VERIFY, "Обычные правила и обученная политика на одних новых аренах",
-              len(trials), directory=directory, preview="reports")
-    lab.emit("generation", stage=VERIFY, step=0, count=len(trials) // 2, objective="score", directory=directory)
-    lab.emit("match_plan", stage=VERIFY, step=0, count=len(trials), directory=directory)
+    pairs = list(product(cases, SIDES))
+    lab.stage(VERIFY, "Модель и обычные правила на одних и тех же новых аренах",
+              len(pairs), directory=directory, preview="live", continuous_live=True)
+    lab.emit("generation", stage=VERIFY, step=0, count=len(pairs), objective="score", directory=directory)
+    lab.emit("match_plan", stage=VERIFY, step=0, count=2 * len(pairs), directory=directory)
     rows = []
-    for cohort in chunks(trials, len(envs)):
-        results, _ = play(executor, envs, cohort, policy, stop=directory / "stop.request")
-        for trial, result in zip(cohort, results, strict=True):
-            side = "Allied" if trial.side == "blue" else "Enemy"
-            row = dict(id=trial.candidate, arena=result["arena"], side=side, opponent="Rules",
-                       outcome=result["outcome"], score=result["score"])
-            lab.emit("match", stage=VERIFY, step=0, split="HOLDOUT_UNSEEN", directory=directory, **row)
-            rows.append(dict(**row, seed=trial.case[0], end_hash=result["end_hash"]))
+    roles = ("rules", "candidate")
+    points = dict.fromkeys(roles, 0)
+    cohorts = chunks(list(enumerate(pairs, 1)), len(envs))
+    for batch_number, cohort in enumerate(cohorts):
+        # The observed worker plays both halves of the same pair; other workers still score in parallel.
+        direction = -1 if batch_number % 2 else 1
+        matches = []
+        for role in roles:
+            trials = [Trial(case, side, candidate=role, pair=pair) for pair, (case, side) in cohort[::direction]]
+            results, _ = play(executor, envs, trials, policy, stop=directory / "stop.request")
+            matches.append(list(zip(trials, results, strict=True))[::direction])
+        for pair in zip(*matches, strict=True):
+            for trial, result in pair:
+                side = "Allied" if trial.side == "blue" else "Enemy"
+                row = dict(id=trial.candidate, arena=result["arena"], side=side, opponent="Rules",
+                           outcome=result["outcome"], score=result["score"])
+                lab.emit("match", stage=VERIFY, step=0, split="HOLDOUT_UNSEEN", directory=directory, **row)
+                rows.append(dict(**row, seed=trial.case[0], end_hash=result["end_hash"]))
+                points[trial.candidate] += result["outcome"] + 1
+            completed = len(rows) // 2
+            lab.metrics(VERIFY, completed, directory=directory,
+                        holdout_win_rate=points["candidate"] / (2 * completed),
+                        baseline_win_rate=points["rules"] / (2 * completed))
     path = directory / "paired-verification.csv"
     with path.open("w", newline="", encoding="utf-8") as file:
         table = csv.DictWriter(file, fieldnames=rows[0].keys())
         table.writeheader()
         table.writerows(rows)
     summaries = {}
-    for candidate in ("rules", "candidate"):
+    for candidate in roles:
         results = [row for row in rows if row["id"] == candidate]
         summaries[candidate] = dict(
             matches=len(results), wins=sum(row["outcome"] > 0 for row in results),
@@ -324,9 +338,8 @@ def verify(executor, envs, policy, cases, directory):
             score=sum(row["score"] for row in results) / len(results),
         )
     baseline, model = summaries["rules"], summaries["candidate"]
-    lab.metrics(VERIFY, len(rows), directory=directory, baseline=baseline["score"], final_score=model["score"],
-                holdout_win_rate=(model["wins"] + model["draws"] / 2) / model["matches"])
-    artifact(path, "Парное сравнение с правилами", VERIFY, len(rows), directory)
+    lab.metrics(VERIFY, len(pairs), directory=directory, baseline=baseline["score"], final_score=model["score"])
+    artifact(path, "Парное сравнение с правилами", VERIFY, len(pairs), directory)
     return summaries
 
 
@@ -345,6 +358,8 @@ def run(args):
                                record_every=args.watch_every, announce_stage=False, continuous_live=True, **common)
     envs = [reporter]
     status, message = "complete", "Самоигра и проверка завершены"
+    if args.evaluate is not None:
+        message = "Проверка политики завершена"
     try:
         first = next(arena_cases(reporter.families, args.seed, 0, 1))
         reporter.reset(seed=args.seed, options={"case": first})
@@ -409,7 +424,7 @@ def run(args):
                     save_checkpoint(warmup_checkpoint, policy, settings, 0, trained_seed, train_seed_count)
                     artifact(warmup_checkpoint, "Политика после пробных боёв", "prepare", len(cases), directory)
                 lab.stage(STAGE, "Политика учится менять тактику по ходу боя", args.rounds,
-                          directory=directory, preview="live")
+                          directory=directory, preview="live", continuous_live=True)
                 frozen = ActorCritic(settings["features"], settings["actions"]).to(args.device)
                 frozen.load_state_dict(policy.state_dict())
                 optimizer = torch.optim.Adam(policy.parameters(), lr=3e-4)
@@ -457,13 +472,8 @@ def run(args):
                     return
                 policy = PortablePolicy(exported, settings)
 
-            verifiers = envs[1:]
-            if not verifiers:
-                evaluator = BattleTacticsEnv(args.worker, frozen_packs, **common)
-                envs.append(evaluator)
-                verifiers = [evaluator]
             cases = list(arena_cases(reporter.families, verify_seed, 0, args.verify_cases))
-            print(json.dumps({"verification": verify(executor, verifiers, policy, cases, directory)}), flush=True)
+            print(json.dumps({"verification": verify(executor, envs, policy, cases, directory)}), flush=True)
     except KeyboardInterrupt:
         status, message = "cancelled", "Самоигра остановлена"
         raise

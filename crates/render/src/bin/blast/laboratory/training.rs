@@ -900,8 +900,11 @@ impl Training {
         let progress = self.selected.live_attempts.get(&ordinal)?;
         let stage = &progress.stage;
         let name = view::training_stage_name(self, stage);
+        let battle_check = stage == "seeded_verify" && self.selected.live_battle_verification();
         let context = if stage == "rl_walk" && name != view::stage_name(stage) {
             format!("{name} · попытка {}", progress.step)
+        } else if battle_check {
+            format!("{name} · пара {}", progress.step)
         } else {
             view::attempt_context(stage, progress.step, progress.split.as_deref(), None, false, progress.variant)
         };
@@ -913,14 +916,14 @@ impl Training {
             sha256: None,
             live: Some(ordinal),
             walking: data::walking_live_stage(stage) || self.trainer_for(&self.selected) == Some("walking"),
-            reinforcement: matches!(progress.stage.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
+            reinforcement: battle_check || matches!(stage.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             walking_goal: progress.walking_goal,
             candidate_side: progress.side.as_deref().and_then(battle_side).or_else(|| {
                 let (side, _) = progress.label.split_once(" · ")?;
                 battle_side(side)
             }),
             team_role: (progress.stage == "seeded_verify" && self.forecast_breadth_training()).then_some("Модель"),
-            rules_control: false,
+            rules_control: battle_check && progress.candidate.as_deref() == Some("rules"),
             probe: None,
             opening_choice: progress.opening_choice.clone(),
             tactical_decisions: progress.tactical_decisions.clone(),
@@ -3490,11 +3493,11 @@ fn apply(run: &mut Run, delta: Delta, with_log: bool) -> bool {
     if run.path != delta.path || run.cursor != delta.start {
         return false;
     }
-    // The watch and its live text read these updates in place. A graph only changes
-    // when the trainer appends a completed measurement.
+    // The watch and its live text read telemetry in place once the battle is open.
     let telemetry_only = !delta.events.is_empty() && delta.events.iter().all(|event| {
         matches!(event, data::Event::WalkingTrial { .. } | data::Event::BattleTrial { .. })
-            || matches!(event, data::Event::LiveAttempt { stage, .. } if data::walking_live_stage(stage))
+            || matches!(event, data::Event::LiveAttempt { stage, ordinal, .. }
+                if data::walking_live_stage(stage) || run.live_attempts.get(ordinal).is_some_and(|attempt| attempt.stage == *stage))
     });
     let changed = delta.restarted
         || run.cursor != delta.cursor && !telemetry_only
@@ -5909,7 +5912,7 @@ mod tests {
         let sample = lab.training_sample.as_mut().unwrap();
         sample.candidate_side = Some(0);
         sample.tactical_decisions = vec![
-            (40, 0, 6400), (54, 1, 3600), (60, 1, 4100), (65, 1, 5100),
+            (40, 0, Some(6400)), (54, 1, Some(3600)), (60, 1, Some(4100)), (65, 1, Some(5100)),
         ];
         assert_eq!(decision_target(&lab, false), Some(61));
         lab.replay.position = Some(55);
@@ -5922,7 +5925,7 @@ mod tests {
         assert_eq!(tactic_choice_target(&lab, 4), None);
 
         lab.training_sample.as_mut().unwrap().tactical_decisions = (40..53)
-            .map(|tick| (tick, 0, 6400)).chain([(90, 0, 6400)]).collect();
+            .map(|tick| (tick, 0, Some(6400))).chain([(90, 0, Some(6400))]).collect();
         lab.replay.position = Some(47);
         assert_eq!(battle_review::tactic_choices(&lab).unwrap().current_slot(), Some(6));
         lab.replay.position = Some(48);
@@ -5959,11 +5962,45 @@ mod tests {
             })).unwrap());
             let live = training.selected.live_attempts.get(&1).unwrap();
             assert_eq!(live.tick, tick);
-            let expected = if tick < 104 { &[(0, 0, 5622)][..] } else { &[(0, 0, 5622), (80, 1, 4378)][..] };
+            let expected = if tick < 104 { &[(0, 0, Some(5622))][..] }
+                else { &[(0, 0, Some(5622)), (80, 1, Some(4378))][..] };
             assert_eq!(live.tactical_decisions, expected);
         }
         assert_eq!(training.live_sample(1, false).unwrap().tactical_decisions,
-                   [(0, 0, 5622), (80, 1, 4378)]);
+                   [(0, 0, Some(5622)), (80, 1, Some(4378))]);
+    }
+
+    #[test]
+    fn paired_battle_verification_keeps_its_live_roles_and_greedy_decisions() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("battle-check-live".into());
+        let add = |t: &mut Training, event| t.selected.add(serde_json::from_str(event).unwrap());
+        add(&mut training,
+            r#"{"type":"stage","stage":"seeded_verify","label":"Проверка","total":2,"preview":"live","continuous_live":true}"#);
+        add(&mut training,
+            r#"{"type":"live_battle","stage":"seeded_verify","ordinal":7,"step":1,"label":"Обычные правила","side":"Allied","candidate":"rules","tick":48,"battle_progress":{"alive":[10,10],"armed":[10,10],"damage":[0,0]},"tactic_switches":[],"tactical_decisions":[[0,0,null]]}"#);
+        let rules = training.live_entry().unwrap();
+        assert!(rules.rules_control && rules.verification && rules.reinforcement);
+        assert!(rules.tactical_decisions.is_empty());
+        assert!(view::battle_live_metric(&training.selected).unwrap().contains("Проверочная пара 1"));
+        add(&mut training,
+            r#"{"type":"live_battle","stage":"seeded_verify","ordinal":8,"step":1,"label":"Модель","side":"Allied","candidate":"candidate","tick":104,"tactic_switches":[[80,1,0]],"tactical_decisions":[[0,0,null],[80,1,null]]}"#);
+        add(&mut training,
+            r#"{"type":"live_battle","stage":"seeded_verify","ordinal":8,"step":1,"label":"Модель","side":"Allied","candidate":"candidate","tick":128,"tactic_switches":[[80,1,0]],"tactical_decisions":[[0,0,5000],[80,1,5000]]}"#);
+        add(&mut training,
+            r#"{"type":"live_battle","stage":"rl_battle","ordinal":9,"label":"Запоздавшее обучение","tick":160}"#);
+        let model = training.live_entry().unwrap();
+        assert!(!model.rules_control && model.verification);
+        assert_eq!(model.context, "Проверка на новых аренах · пара 1");
+        assert_eq!(model.tactical_decisions, [(0, 0, None), (80, 1, None)]);
+        assert_eq!(training.selected.live_attempts[&8].tactic_switches.as_deref(), Some(&[[80, 1, 0]][..]));
+        assert_eq!(view::evaluation_progress(&training.selected).as_deref(), Some("Пар боёв 0 из 2"));
+        assert!(view::card_metric(&training).unwrap().contains("первой пары"));
+        add(&mut training,
+            r#"{"type":"metric","stage":"seeded_verify","step":1,"values":{"holdout_win_rate":1,"baseline_win_rate":0.5}}"#);
+        assert_eq!(view::card_metric(&training).as_deref(), Some("Матчевые очки · модель 100.0% · правила 50.0%"));
+        assert_eq!(view::evaluation_progress(&training.selected).as_deref(), Some("Пар боёв 1 из 2"));
+        assert_eq!(view::metric_names(&training.selected.stages[0]), ["holdout_win_rate"]);
     }
 
     #[test]
@@ -6134,7 +6171,7 @@ mod tests {
         let world = app.world_mut();
         let progress = world.query::<(&view::RunLabel, &Text)>().iter(world)
             .find_map(|(label, text)| matches!(label, view::RunLabel::Progress).then_some(text)).unwrap();
-        assert!(progress.0.starts_with("Обучение с подкреплением · 3/12"));
+        assert!(progress.0.starts_with("Обучение с подкреплением · Попыток 3 из 12"));
         assert_eq!(view::card_metric(world.resource::<Training>()).as_deref(),
             Some("Итог попытки 3 · награда +0.600"));
 
@@ -7566,7 +7603,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         ] {
             run.add(serde_json::from_str(line).unwrap());
         }
-        assert_eq!(view::latest_metric(&run), "Эволюционный отбор в боях · Лидер отбора 25.000 · шаг 1");
+        assert_eq!(view::latest_metric(&run), "Эволюционный отбор в боях · Лидер отбора 25.000 · поколение 1");
     }
 
     #[test]

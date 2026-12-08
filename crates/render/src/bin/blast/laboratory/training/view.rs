@@ -624,6 +624,10 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
             let step = t.selected.live_attempts.get(&ordinal).map_or(0, |attempt| attempt.step);
             return format!("В эфире · проверка трассы {step}");
         }
+        if t.selected.active_stage == "seeded_verify" && t.selected.live_battle_verification() {
+            let step = t.selected.live_attempts.get(&ordinal).map_or(0, |attempt| attempt.step);
+            return format!("В эфире · проверочная пара {step}");
+        }
         let label = if t.trainer_for(&t.selected) == Some("battle") { "бой" } else { "попытка" };
         return format!("В эфире · {label} {ordinal}");
     }
@@ -666,6 +670,8 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
                     "Сравнение и повторы — в «Метрики → Трассы».",
                 Some(StagePreview::Live) if t.selected.active_stage == "rl_verify" =>
                     "Сравнение и повторы — в «Метрики → Трассы».",
+                Some(StagePreview::Live) if t.selected.active_stage == "seeded_verify" =>
+                    "Итоги и повторы — в «Метрики → Новые арены».",
                 Some(StagePreview::ArenaChecks) => "Итоги и повторы — в «Метрики → Новые арены».",
                 _ => "Готовые попытки — в разделе «Записи 3D».",
             }.into();
@@ -682,6 +688,8 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
     let preview = match stage_preview(t, id) {
         Some(StagePreview::Live) if id == "rl_verify" =>
             "В эфире проходят модель и правила. Результат появится после обоих проходов.",
+        Some(StagePreview::Live) if id == "seeded_verify" && t.selected.live_battle_verification() =>
+            "В эфире будут оба боя одной пары. График обновится после обоих боёв.",
         Some(StagePreview::Live) if t.forecast_breadth_training() && id == "seeded_verify" =>
             "Эфир боя модели начнётся после выбора приказа.",
         Some(StagePreview::Live) if evolutionary_stage(id) =>
@@ -762,6 +770,7 @@ pub(super) fn stage_progress(t: &Training, stage: &Stage) -> Option<String> {
         "rl_walk" => "Попыток",
         "rl_battle" => "Раундов",
         "rl_verify" => "Пар проходов",
+        "seeded_verify" if t.selected.live_battle_verification() => "Пар боёв",
         id if evolutionary_stage(id) => "Поколений",
         _ => return Some(format!("{done}/{}", stage.total)),
     };
@@ -1095,6 +1104,10 @@ pub(super) fn evaluation_progress(run: &Run) -> Option<String> {
     if run.status.is_some() {
         return None;
     }
+    if run.active_stage == "seeded_verify" && run.live_battle_verification() {
+        let stage = run.stages.iter().find(|stage| stage.id == "seeded_verify")?;
+        return Some(format!("Пар боёв {} из {}", stage.progress.min(stage.total), stage.total));
+    }
     let (step, generation) = run.active_generation()?;
     let count = generation.matches.len();
     let progress = if let Some(total) = generation.planned_matches.filter(|&total| count < total) {
@@ -1202,6 +1215,14 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
             .or_else(|| run.stages.iter().find(|stage| stage.id == "rl_verify")
                 .and_then(paired_finish_caption))
             .or_else(|| run.status.is_none().then(|| "Модель и правила проходят первую трассу".into()));
+    }
+    if run.active_stage == "seeded_verify" && run.live_battle_verification() {
+        let stage = run.stages.iter().find(|stage| stage.id == "seeded_verify")?;
+        let points = stage.series.get("holdout_win_rate").and_then(|points| points.last())
+            .zip(stage.series.get("baseline_win_rate").and_then(|points| points.last()));
+        return points.map(|((_, model), (_, rules))| {
+            format!("Матчевые очки · модель {:.1}% · правила {:.1}%", model * 100., rules * 100.)
+        }).or_else(|| run.status.is_none().then(|| "Жду итог первой пары боёв".into()));
     }
     if run.status.is_some() || run.active_stage.is_empty() {
         return None;
@@ -1356,6 +1377,8 @@ pub(super) fn status(t: &Training) -> (&str, Color) {
         None if t.stopping && local => ("Остановка…", theme::AMBER),
         None if !local && !t.selected.caught_up => ("Читаю журнал", theme::CYAN),
         None if t.child_exits.contains_key(&t.selected.path) => ("Тренер завершился", theme::AMBER),
+        None if t.selected.activity == Activity::Recent && t.selected.active_stage == "seeded_verify"
+            && t.selected.live_battle_verification() => ("Идёт проверка", theme::CYAN),
         None if (local || t.watch_node.is_some()) && t.selected.activity != Activity::Stale => {
             ("Обучается", theme::CYAN)
         }
@@ -4426,6 +4449,9 @@ pub(super) fn metric_names(stage: &Stage) -> Vec<&String> {
     if stage.id == "rl_verify" && stage.series.contains_key("finish_rate") {
         names.retain(|name| name.as_str() != "baseline_finish_rate");
     }
+    if stage.id == "seeded_verify" && stage.series.contains_key("holdout_win_rate") {
+        names.retain(|name| name.as_str() != "baseline_win_rate");
+    }
     names.sort_by_key(|name| match (stage.id.as_str(), name.as_str()) {
         ("rl_walk", "reward") | ("rl_verify", "finish_rate") | ("rl_battle", "battle_reward")
         | ("seeded_verify", "holdout_win_rate") => 0,
@@ -4496,15 +4522,18 @@ pub(super) fn walking_live_metric(run: &Run) -> Option<String> {
 pub(super) fn battle_live_metric(run: &Run) -> Option<String> {
     let attempt = run.active_battle_attempt()?;
     let ppo = ppo_run(run) && run.active_stage == "rl_battle";
+    let verification = run.active_stage == "seeded_verify" && run.live_battle_verification();
     let suffix = if attempt.broadcast { "" } else { " · без эфира" };
     let stats = attempt.progress;
     let heading = if ppo {
         format!("Раунд {} · бой {}{suffix} · тик {}", attempt.step, attempt.ordinal, attempt.tick)
+    } else if verification {
+        format!("Проверочная пара {} · тренер на тике {}", attempt.step, attempt.tick)
     } else {
         format!("Тренер · бой {}{suffix} · тик {}", attempt.ordinal, attempt.tick)
     };
     let mut reading = heading;
-    if ppo || !attempt.broadcast {
+    if ppo || verification || !attempt.broadcast {
         reading.push_str(&format!("\n{}", attempt.label));
         if let Some(opponent) = attempt.opponent {
             reading.push_str(&format!("\nСоперник · {opponent}"));
@@ -4564,6 +4593,8 @@ fn graph_wait_hint(t: &Training, stage: &Stage) -> &'static str {
             !run.parameters.tactics.is_empty() && run.parameters.algorithm.as_deref() != Some("PPO")
         }) => "График результатов пополняется после каждого боя.",
         "rl_battle" => "График результатов пополняется после каждого раунда.",
+        "seeded_verify" if t.selected.live_battle_verification() =>
+            "График появится после первых боёв модели и правил на одной арене.",
         "seeded_verify" if matches!(stage_preview(t, &stage.id), Some(StagePreview::Reports)) =>
             "Сводные баллы и отчёт появятся после всех проверочных боёв.",
         "seeded_verify" => "Результаты появятся в «Новых аренах».",
@@ -4627,8 +4658,11 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         .and_then(|run| run.stages.iter().find(|other| other.id == stage.id))
         .and_then(|stage| stage.series.get(metric))
         .map(Vec::as_slice);
-    let paired_reference = (stage.id == "rl_verify" && metric == "finish_rate" && pinned_reference.is_none())
-        .then(|| stage.series.get("baseline_finish_rate").map(Vec::as_slice)).flatten();
+    let paired_reference = match (stage.id.as_str(), metric.as_str(), pinned_reference) {
+        ("rl_verify", "finish_rate", None) => stage.series.get("baseline_finish_rate"),
+        ("seeded_verify", "holdout_win_rate", None) => stage.series.get("baseline_win_rate"),
+        _ => None,
+    }.map(Vec::as_slice);
     let reference = pinned_reference.or(paired_reference);
     let league_changes: Vec<_> = t
         .selected
@@ -5222,7 +5256,7 @@ fn chart(
     metric: &str,
     primary: &[(u32, f64)],
     reference: Option<&[(u32, f64)]>,
-    paired_finish_rates: bool,
+    paired_comparison: bool,
     band: Option<(&[(u32, f64)], &[(u32, f64)])>,
     league_changes: &[u32],
     reference_changes: &[u32],
@@ -5268,7 +5302,8 @@ fn chart(
         .unwrap_or_default();
     let selected_step = t.chart_step.unwrap_or(latest_step);
     let recordings = plot_recordings(t, &stage.id, primary);
-    let names = if paired_finish_rates {
+    let paired_finish_rates = paired_comparison && stage.id == "rl_verify";
+    let names = if paired_comparison {
         ["Модель", "Обычные правила"]
     } else if reference.is_some() {
         ["A", "B"]
@@ -5290,6 +5325,8 @@ fn chart(
                 let change = if paired_finish_rates {
                     finish_count(step, last).map_or_else(|| unit.value(last, false),
                         |count| format!("{count}/{step}"))
+                } else if paired_comparison {
+                    unit.value(last, false)
                 } else if name.is_empty() || data.len() == 1 {
                     if unit == ChartUnit::Count {
                         format!("Собрано {}", unit.value(last, false))
@@ -5473,6 +5510,7 @@ fn chart(
                 "oracle" if contact_fit => "Проверено арен",
                 "target_pairs" if contact_fit => "Вариант весов",
                 "seeded_verify" if contact_fit => "Сыграно боёв",
+                "seeded_verify" if t.selected.live_battle_verification() => "Проверено пар",
                 "qat" => "Эпоха",
                 "league" | "nav_cma" => "Поколение",
                 "rl_walk" => "Попытка",
@@ -5499,6 +5537,7 @@ fn chart(
             "oracle" if contact_fit => "Арена",
             "target_pairs" if contact_fit => "Вариант весов",
             "seeded_verify" if contact_fit => "Бой",
+            "seeded_verify" if t.selected.live_battle_verification() => "Пара боёв",
             "qat" => "Эпоха",
             "rl_walk" => "Попытка",
             "rl_battle" => "Раунд",

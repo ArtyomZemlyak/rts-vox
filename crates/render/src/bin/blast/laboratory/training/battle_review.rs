@@ -35,10 +35,11 @@ impl TacticChoices<'_> {
     }
 
     pub fn title(&self, live: bool) -> String {
+        let label = if self.choices[0].2.is_some() { "Решения PPO" } else { "Решения модели на проверке" };
         if live {
-            "Решения PPO · переходы после записи".into()
+            format!("{label} · переходы после записи")
         } else {
-            format!("Решения PPO · всего {}", self.choices.len())
+            format!("{label} · всего {}", self.choices.len())
         }
     }
 }
@@ -228,8 +229,12 @@ pub(in super::super) fn tactic_caption(lab: &Laboratory, sim: &BlastRange) -> Op
         {
             let team = if side == 0 { "Синие" } else { "Красные" };
             let tick = tick - tape.start + 1;
-            caption.push_str(&format!("\nВыбор PPO №{} · {team} · «{}» · Шанс выбора {:.1}% · Тик {tick}",
-                                      index + 1, title(action), f64::from(probability) / 100.0));
+            let source = if probability.is_some() { "Выбор PPO" } else { "Выбор модели" };
+            caption.push_str(&format!("\n{source} №{} · {team} · «{}»", index + 1, title(action)));
+            if let Some(probability) = probability {
+                caption.push_str(&format!(" · Шанс выбора {:.1}%", f64::from(probability) / 100.0));
+            }
+            caption.push_str(&format!(" · Тик {tick}"));
             return Some(caption);
         }
         let next = tactics.switches().partition_point(|switch| switch[0] < sim.tick);
