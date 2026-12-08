@@ -1,10 +1,12 @@
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from ml_lab_looplab_tactics import sampled_seeds
-from ml_lab_tactics_score import family_summary, score, validation_progress
+from ml_lab_tactics_score import family_summary, score, score_group, validation_progress
 
 
 def pair(family, seed, candidate, rules=0.5):
@@ -16,6 +18,45 @@ def pair(family, seed, candidate, rules=0.5):
 
 
 class TacticalScoringTests(unittest.TestCase):
+    def test_scoring_reuses_only_sides_that_choose_rules_until_the_end(self):
+        class Worker:
+            starts = 0
+
+            def call(self, command):
+                if command.startswith("RESET"):
+                    self.window = 0
+                    return dict(arena="close_tanks", units=[10, 10], horizon=160,
+                                observations=[[0], [1]])
+                if command == "START 0 0":
+                    self.starts += 1
+                    return {}
+                if command == "OBSERVE":
+                    return {"observations": [[2], [3]]}
+                if command.startswith("DECIDE"):
+                    self.red_switched = command.endswith(" 1")
+                    return {}
+                if command.startswith("ADVANCE"):
+                    self.window += 1
+                    if self.window == 1:
+                        return dict(done=False, ready=True)
+                    return dict(done=True, win=-1 if self.red_switched else 1,
+                                score=-2 if self.red_switched else 2, end_hash=7 if self.red_switched else 6)
+                raise AssertionError(command)
+
+        class Policy:
+            def actions(self, observations):
+                return [int(observations[0] == [0.75])]
+
+        worker = Worker()
+        with patch("ml_lab_tactics_score.open_worker", return_value=nullcontext(worker)):
+            blue, red = score_group(None, [], 80, 4, Policy(), [(2, "tanks10", "close", 0)], {}, None)
+        self.assertEqual(worker.starts, 2)
+        self.assertEqual(blue["candidate"], blue["rules"])
+        self.assertEqual(blue["candidate"]["chosen_tactics"], {0: 2})
+        self.assertEqual(red["candidate"]["chosen_tactics"], {0: 1, 1: 1})
+        self.assertEqual((red["rules"]["points"], red["candidate"]["points"]), (0, 1))
+        self.assertEqual((red["rules"]["end_hash"], red["candidate"]["end_hash"]), (6, 7))
+
     def test_validation_counts_identify_the_attempt_without_publishing_a_score(self):
         with TemporaryDirectory() as directory:
             workspace = Path(directory)

@@ -34,7 +34,11 @@ def open_worker(worker, packs, interval):
                            "Fixed tactical policy evaluator", env={**os.environ, "RTS_ML_THREADS": "1"})
 
 
-def match(simulator, case, scale, policy, side, tape=None):
+def choose_tactic(policy, observation, scale):
+    return policy.actions([[value / scale for value in observation]])[0]
+
+
+def match(simulator, case, scale, policy, side, tape=None, *, matching_rules=None):
     request = "RESET " + " ".join(map(str, case))
     if case[1] != "tanks10":
         request += " mixed"
@@ -43,9 +47,14 @@ def match(simulator, case, scale, policy, side, tape=None):
     command = "START"
     chosen = Counter()
     while True:
-        action = 0 if policy is None else policy.actions(
-            [[value / scale for value in observation[side]]]
-        )[0]
+        if matching_rules is not None:
+            if policy is not None:
+                for perspective in tuple(matching_rules):
+                    if choose_tactic(policy, observation[perspective], scale) != 0:
+                        matching_rules.remove(perspective)
+            action = 0
+        else:
+            action = 0 if policy is None else choose_tactic(policy, observation[side], scale)
         choices = [0, 0]
         choices[side] = action
         chosen[action] += 1
@@ -65,7 +74,7 @@ def match(simulator, case, scale, policy, side, tape=None):
         if not result.get("ready"):
             raise RuntimeError("The fixed battle worker stopped outside a decision boundary")
         command = "DECIDE"
-        if policy is not None:
+        if policy is not None and (matching_rules is None or matching_rules):
             observation = simulator.call("OBSERVE")["observations"]
 
 
@@ -74,15 +83,22 @@ def score_group(worker, packs, interval, scale, policy, cases, recordings, progr
     with open_worker(worker, packs, interval) as simulator:
         for case in cases:
             tapes = recordings.get(case)
-            control = match(simulator, case, scale, None, 0, tapes[0][1] if tapes else None)
             if tapes:
+                control = match(simulator, case, scale, None, 0, tapes[0][1])
                 shutil.copyfile(tapes[0][1], tapes[1][1])
+                matching_rules = ()
+            else:
+                # Until a first different order, the native state is shared with the control.
+                matching_rules = [0, 1]
+                control = match(simulator, case, scale, policy, 0, matching_rules=matching_rules)
             for side, name in enumerate(("Allied", "Enemy")):
                 # Rules versus rules is the same fight viewed from opposite sides.
                 baseline = control if side == 0 else dict(
                     control, points=1 - control["points"], outcome=-control["outcome"], score=-control["score"]
                 )
-                candidate = match(simulator, case, scale, policy, side, tapes[side][0] if tapes else None)
+                candidate = baseline if side in matching_rules else match(
+                    simulator, case, scale, policy, side, tapes[side][0] if tapes else None,
+                )
                 if candidate["arena"] != baseline["arena"]:
                     raise RuntimeError("The policy and rules used different arenas")
                 rows.append(dict(case=case, side=name, candidate=candidate, rules=baseline))

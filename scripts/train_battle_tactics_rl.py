@@ -407,11 +407,10 @@ def run(args):
                         lab.stage("prepare", "Загружаем готовые сравнения тактик", len(cases), directory=directory)
                         data = warmup.load(args.paired_warmup_data, identity)
                         lab.metrics("prepare", len(cases), directory=directory)
-                    elif len(envs) > 1:
-                        data = collect_warmup(executor, envs[1:], cases, settings, directory)
                     else:
+                        # The reporter is idle here. Give its worker slot to a probe without an event stream.
                         with closing(BattleTacticsEnv(args.worker, frozen_packs, **common)) as probe_env:
-                            data = collect_warmup(executor, [probe_env], cases, settings, directory)
+                            data = collect_warmup(executor, [probe_env, *envs[1:]], cases, settings, directory)
                     if args.prepare_warmup:
                         warmup.save(args.prepare_warmup, identity, *data)
                         status, message = "complete", "Пробные бои записаны для обучения"
