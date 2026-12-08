@@ -875,10 +875,13 @@ impl Training {
             sha256: metadata.map(|m| m.sha256.clone()),
             live: None,
             walking: walking_attempt || self.trainer_for(&self.selected) == Some("walking"),
-            reinforcement: opening_check || (artifact.2 == "seeded_verify" && self.contact_check()) || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
+            reinforcement: opening_check || (artifact.2 == "seeded_verify" && self.contact_check())
+                || matches!(artifact.2.as_str(), "rl_walk" | "rl_verify" | "rl_battle" | "battle_probes"),
             walking_goal: metadata.and_then(|m| m.walking_goal),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
-            team_role: forecast_mode.or(contact_role),
+            team_role: forecast_mode.or(contact_role).or_else(|| {
+                (artifact.2 == "battle_probes").then_some("пробная тактика")
+            }),
             rules_control: (opening_check || probe.is_some())
                 && metadata.is_some_and(|m| m.candidate.as_deref() == Some("rules")),
             probe,
@@ -901,6 +904,7 @@ impl Training {
         let stage = &progress.stage;
         let name = view::training_stage_name(self, stage);
         let battle_check = stage == "seeded_verify" && self.selected.live_battle_verification();
+        let battle_probe = stage == "battle_probes";
         let context = if stage == "rl_walk" && name != view::stage_name(stage) {
             format!("{name} · попытка {}", progress.step)
         } else if battle_check {
@@ -916,14 +920,15 @@ impl Training {
             sha256: None,
             live: Some(ordinal),
             walking: data::walking_live_stage(stage) || self.trainer_for(&self.selected) == Some("walking"),
-            reinforcement: battle_check || matches!(stage.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
+            reinforcement: battle_check || battle_probe || matches!(stage.as_str(), "rl_walk" | "rl_verify" | "rl_battle"),
             walking_goal: progress.walking_goal,
             candidate_side: progress.side.as_deref().and_then(battle_side).or_else(|| {
                 let (side, _) = progress.label.split_once(" · ")?;
                 battle_side(side)
             }),
-            team_role: (progress.stage == "seeded_verify" && self.forecast_breadth_training()).then_some("Модель"),
-            rules_control: battle_check && progress.candidate.as_deref() == Some("rules"),
+            team_role: if battle_probe { Some("пробная тактика") }
+                else { (progress.stage == "seeded_verify" && self.forecast_breadth_training()).then_some("Модель") },
+            rules_control: (battle_check || battle_probe) && progress.candidate.as_deref() == Some("rules"),
             probe: None,
             opening_choice: progress.opening_choice.clone(),
             tactical_decisions: progress.tactical_decisions.clone(),
@@ -1034,8 +1039,8 @@ impl Training {
     fn probe_metadata(&self, index: usize) -> Option<&data::AttemptMetadata> {
         let artifact = self.selected.artifacts.get(index)?;
         let metadata = self.selected.attempts.get(&artifact.0)?;
-        (self.tactic_probe_run()
-            && artifact.2 == "prepare" && artifact.4 == "battle-attempt"
+        ((artifact.2 == "battle_probes" || self.tactic_probe_run() && artifact.2 == "prepare")
+            && artifact.4 == "battle-attempt"
             && metadata.arena.as_ref().is_some_and(|arena| !arena.is_empty())
             && metadata.side.as_deref().and_then(battle_side).is_some()
             && metadata.tactic_probe_tick.is_some()
@@ -5562,7 +5567,12 @@ pub fn update(
             } else if std::env::var_os("RTS_ML_CAPTURE_WATCH_LIVE").is_some() {
                 Action::BattleLive
             } else {
-                Action::BattleWatch(league)
+                let probe = std::env::var_os("RTS_ML_CAPTURE_UNSEEN_SWITCH_TICK")
+                    .and_then(|_| training.battle_samples(false).find(|&index| {
+                        training.probe_metadata(index)
+                            .is_some_and(|metadata| metadata.candidate.as_deref() == Some("probe"))
+                    }));
+                probe.map_or(Action::BattleWatch(league), Action::BattleSample)
             };
             if training.action(action).is_ok() {
                 if training.waiting_for_live() {
@@ -6001,6 +6011,42 @@ mod tests {
         assert_eq!(view::card_metric(&training).as_deref(), Some("Матчевые очки · модель 100.0% · правила 50.0%"));
         assert_eq!(view::evaluation_progress(&training.selected).as_deref(), Some("Пар боёв 1 из 2"));
         assert_eq!(view::metric_names(&training.selected.stages[0]), ["holdout_win_rate"]);
+    }
+
+    #[test]
+    fn warmup_probes_keep_the_broadcast_and_archived_pair_distinct_from_learning() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("battle-probes".into());
+        let add = |t: &mut Training, event| t.selected.add(serde_json::from_str(event).unwrap());
+        add(&mut training,
+            r#"{"type":"stage","stage":"battle_probes","label":"Пробные бои","total":12,"preview":"live","continuous_live":true}"#);
+        add(&mut training,
+            r#"{"type":"live_battle","stage":"battle_probes","ordinal":1,"step":1,"label":"Правила","side":"Allied","candidate":"rules","tick":48,"tactic_switches":[],"battle_progress":{"alive":[10,10],"armed":[10,10],"damage":[0,0]}}"#);
+        assert!(training.live_entry().unwrap().rules_control);
+        add(&mut training,
+            r#"{"type":"live_battle","stage":"battle_probes","ordinal":2,"step":1,"label":"Пробуем тактику","side":"Allied","candidate":"probe","tick":104,"tactic_switches":[[80,0,0]],"tactical_decisions":[[0,1,null]],"battle_progress":{"alive":[9,10],"armed":[9,10],"damage":[0.1,0]}}"#);
+        let probe = training.live_entry().unwrap();
+        assert_eq!(probe.team_role, Some("пробная тактика"));
+        assert!(probe.reinforcement);
+        assert!(probe.tactical_decisions.is_empty());
+        assert_eq!(training.selected.live_attempts[&2].tactic_switches.as_deref(), Some(&[[80, 0, 0]][..]));
+        assert!(view::battle_live_metric(&training.selected).unwrap().contains("Пробуем тактику"));
+        for (role, ordinal) in [("rules", 1), ("probe", 2)] {
+            training.selected.add(serde_json::from_value(serde_json::json!({
+                "type":"attempt","tape":format!("attempt-{ordinal:08}.rtsr"),"label":role,
+                "stage":"battle_probes","generation":1,"kind":"battle-attempt","ordinal":ordinal,
+                "arena":"tanks10","side":"Allied","candidate":role,"tactic_probe_tick":0,
+                "sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            })).unwrap());
+        }
+        let selected = training.battle_sample(1, false).unwrap();
+        assert_eq!(training.probe_counterpart(&selected), Some(0));
+        add(&mut training,
+            r#"{"type":"metric","stage":"battle_probes","step":1,"values":{"tactic_comparisons":4,"decision_samples":2}}"#);
+        assert_eq!(view::evaluation_progress(&training.selected).as_deref(), Some("Арен проверено 1 из 12"));
+        assert_eq!(view::card_metric(&training).as_deref(), Some("Сравнений 4 · примеров для обучения 2"));
+        add(&mut training, r#"{"type":"stage","stage":"battle_warmup","label":"Начальное обучение","total":1}"#);
+        assert!(training.live_entry().is_none());
     }
 
     #[test]

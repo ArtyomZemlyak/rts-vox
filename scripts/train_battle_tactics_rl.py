@@ -3,7 +3,6 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 import csv
 from dataclasses import dataclass
 from itertools import product
@@ -18,7 +17,7 @@ from torch import nn
 
 import battle_tactics_warmup as warmup
 import ml_lab_events as lab
-from battle_opening_env import BattleTacticsEnv, SIDES, STAGE, VERIFY_STAGE as VERIFY
+from battle_opening_env import BattleTacticsEnv, PROBE_STAGE, SIDES, STAGE, VERIFY_STAGE as VERIFY
 from battle_tactics_policy import (
     DEPLOYMENTS, HIDDEN, POLICY_VERSION, PortablePolicy, arena_cases, export_policy, verification_seed,
 )
@@ -158,8 +157,13 @@ def fit(policy, optimizer, traces):
     return (loss_sum / batches).item(), len(samples)
 
 
-def probe_rollout(env, case, stop, pulse=None):
-    observed, infos = env.reset(seed=case[0], options={"case": case})
+def probe_rollout(env, case, stop, pulse=None, *, broadcast=False):
+    options = dict(case=case)
+    if broadcast:
+        options.update(candidate_side="blue", warmup_probe=0 if pulse is None else pulse[2])
+    elif env.run_dir is not None:
+        options["warmup_probe"] = False
+    observed, infos = env.reset(seed=case[0], options=options)
     states = {}
     window = 0
     while True:
@@ -178,16 +182,17 @@ def probe_rollout(env, case, stop, pulse=None):
         window += 1
 
 
-def paired_examples(env, case, stop):
+def paired_examples(env, case, stop, *, broadcast=False):
     # One fully played Rules control provides both perspectives at both windows.
-    states, control = probe_rollout(env, case, stop)
+    states, control = probe_rollout(env, case, stop, broadcast=broadcast)
     samples, comparisons = [], []
     for window, (tick, observations) in states.items():
         for index, side in enumerate(SIDES):
             before = control[side]
             ranked = [0.0]
             for action in range(1, env.action_space(side).n):
-                branch, results = probe_rollout(env, case, stop, (window, side, action))
+                branch, results = probe_rollout(env, case, stop, (window, side, action),
+                                                broadcast=broadcast and (window, side, action) == (0, "blue", 1))
                 same_tick, same_obs = branch[window]
                 if same_tick != tick or not np.array_equal(same_obs, observations):
                     raise RuntimeError("The alternate action did not start at the control observation")
@@ -212,21 +217,26 @@ def expected_regret(policy, states, costs):
 
 
 def collect_warmup(executor, envs, cases, settings, directory):
-    label = "Пробные бои · сравниваем тактики из одной и той же ситуации"
-    lab.stage("prepare", label, len(cases), directory=directory)
+    label = "Сравниваем тактики из одной и той же ситуации"
+    lab.stage(PROBE_STAGE, label, len(cases), directory=directory, preview="live", continuous_live=True)
     samples, comparisons = [], []
     stop = directory / "stop.request"
 
     def probe(job):
-        return paired_examples(*job, stop)
+        env, case = job
+        return paired_examples(env, case, stop, broadcast=case == cases[0])
 
     finished = 0
+    improved = worsened = 0
     for cohort in chunks(cases, len(envs)):
         for batch, rows in executor.map(probe, zip(envs[:len(cohort)], cohort, strict=True)):
             samples.extend(batch)
             comparisons.extend(rows)
             finished += 1
-            lab.metrics("prepare", finished, directory=directory)
+            improved += sum(row["alternate_outcome"] > row["control_outcome"] for row in rows)
+            worsened += sum(row["alternate_outcome"] < row["control_outcome"] for row in rows)
+            lab.metrics(PROBE_STAGE, finished, directory=directory, tactic_comparisons=len(comparisons),
+                        decision_samples=len(samples), improved_outcomes=improved, worsened_outcomes=worsened)
 
     observations, costs = zip(*samples, strict=True) if samples else ((), ())
     return (
@@ -239,6 +249,7 @@ def collect_warmup(executor, envs, cases, settings, directory):
 def warmstart_tactics(policy, data, arenas, directory):
     observations, regrets, comparisons = data
     initial_regret = final_regret = None
+    lab.stage("battle_warmup", "Подбор начальных весов по результатам пробных боёв", 1, directory=directory)
     if len(observations):
         device = next(policy.parameters()).device
         states = torch.as_tensor(observations, device=device)
@@ -246,6 +257,7 @@ def warmstart_tactics(policy, data, arenas, directory):
         stop = directory / "stop.request"
         with torch.no_grad():
             initial_regret = expected_regret(policy, states, costs).item()
+        lab.metrics("battle_warmup", 0, directory=directory, loss=initial_regret)
         optimizer = torch.optim.Adam(policy.parameters(), lr=3e-4)
         for _ in range(12):
             if stop.exists():
@@ -258,7 +270,9 @@ def warmstart_tactics(policy, data, arenas, directory):
                 optimizer.step()
         with torch.no_grad():
             final_regret = expected_regret(policy, states, costs).item()
-        lab.metrics("prepare", arenas, directory=directory, loss=final_regret)
+        lab.metrics("battle_warmup", 1, directory=directory, loss=final_regret)
+    else:
+        lab.metrics("battle_warmup", 1, directory=directory, decision_samples=0)
 
     summary = dict(arenas=arenas, informative_decisions=len(observations), comparisons=len(comparisons),
                    improved=sum(row["alternate_outcome"] > row["control_outcome"] for row in comparisons),
@@ -266,7 +280,7 @@ def warmstart_tactics(policy, data, arenas, directory):
                    expected_regret_before=initial_regret, expected_regret_after=final_regret)
     path = directory / "paired-warmup.json"
     path.write_text(json.dumps(dict(**summary, rows=comparisons), allow_nan=False) + "\n", encoding="utf-8")
-    artifact(path, "Пробные бои · сравнение тактик", "prepare", arenas, directory)
+    artifact(path, "Пробные бои · сравнение тактик", "battle_warmup", 1, directory)
     print(json.dumps({"paired_warmup": summary}), flush=True)
 
 
@@ -408,9 +422,7 @@ def run(args):
                         data = warmup.load(args.paired_warmup_data, identity)
                         lab.metrics("prepare", len(cases), directory=directory)
                     else:
-                        # The reporter is idle here. Give its worker slot to a probe without an event stream.
-                        with closing(BattleTacticsEnv(args.worker, frozen_packs, **common)) as probe_env:
-                            data = collect_warmup(executor, [probe_env, *envs[1:]], cases, settings, directory)
+                        data = collect_warmup(executor, envs, cases, settings, directory)
                     if args.prepare_warmup:
                         warmup.save(args.prepare_warmup, identity, *data)
                         status, message = "complete", "Пробные бои записаны для обучения"
@@ -421,7 +433,7 @@ def run(args):
                     warmstart_tactics(policy, data, len(cases), directory)
                     warmup_checkpoint = directory / "policy-warmup.pt"
                     save_checkpoint(warmup_checkpoint, policy, settings, 0, trained_seed, train_seed_count)
-                    artifact(warmup_checkpoint, "Политика после пробных боёв", "prepare", len(cases), directory)
+                    artifact(warmup_checkpoint, "Политика после пробных боёв", "battle_warmup", 1, directory)
                 lab.stage(STAGE, "Политика учится менять тактику по ходу боя", args.rounds,
                           directory=directory, preview="live", continuous_live=True)
                 frozen = ActorCritic(settings["features"], settings["actions"]).to(args.device)

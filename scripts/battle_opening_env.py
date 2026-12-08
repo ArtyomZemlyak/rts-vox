@@ -26,6 +26,7 @@ SIDES = ("blue", "red")
 TRIAL_REPORT_TICKS = 80
 STAGE = "rl_battle"
 VERIFY_STAGE = "seeded_verify"
+PROBE_STAGE = "battle_probes"
 
 
 class BattleOpeningEnv(ParallelEnv):
@@ -79,6 +80,8 @@ class BattleOpeningEnv(ParallelEnv):
         self._heartbeat = None
         self._failure = None
         self._number = 0
+        self._training_attempts = 0
+        self._warmup_probe = None
         self._verification = None
         self._verification_broadcasts = 0
         self._episode = None
@@ -165,6 +168,13 @@ class BattleOpeningEnv(ParallelEnv):
                     and role in ("rules", "candidate")):
                 raise ValueError("A live verification needs a paired role and side in an observable tactics run")
             verification = pair, role
+        probe = options.get("warmup_probe")
+        if probe is not None and probe is not False:
+            probe = operator.index(probe)
+            if not (self.continuous_live and self.run_dir is not None and self.decision_ticks is not None
+                    and round_number is None and verification is None and side == "blue"
+                    and 0 <= probe < len(self.tactic_names)):
+                raise ValueError("A live warm-up probe needs an observable tactics run and a valid blue tactic")
         if requested is not None:
             self.case = self._case(requested)
         elif self._cases is not None:
@@ -178,6 +188,7 @@ class BattleOpeningEnv(ParallelEnv):
         self._round = round_number
         self._opponent = options.get("opponent")
         self._verification = verification
+        self._warmup_probe = probe
         self._tactical_decisions = []
         request = "RESET " + " ".join(map(str, self.case))
         if self.mixed_armies and self.case[1] != "tanks10":
@@ -254,9 +265,16 @@ class BattleOpeningEnv(ParallelEnv):
                 dict.fromkeys(SIDES, True), dict.fromkeys(SIDES, False), infos)
 
     def _begin_episode(self, blue, red):
+        if self._warmup_probe is False:
+            self._worker.call(f"START {blue} {red}")
+            self._episode = None, "", False
+            return
         self._number += 1
-        if self._verification is None:
-            archive = self._number == 1 or self._number % self.record_every == 0
+        if self._warmup_probe is not None:
+            archive = True
+        elif self._verification is None:
+            self._training_attempts += 1
+            archive = self._training_attempts == 1 or self._training_attempts % self.record_every == 0
         else:
             _, role = self._verification
             if role == "rules":
@@ -274,20 +292,23 @@ class BattleOpeningEnv(ParallelEnv):
         else:
             _, family, deployment, _ = self.case
             label = arena_title(family, deployment, self._arena["units"], self.mixed_armies)
-        if self._verification is not None:
+        if self._warmup_probe is not None:
+            role = "Правила" if self._warmup_probe == 0 else f"Пробуем «{self.tactic_names[self._warmup_probe]}»"
+            label = f"{role} за синих · {label}"
+        elif self._verification is not None:
             title = "Обычные правила" if role == "rules" else "Обученная модель"
             side = "синих" if self._candidate_side == "blue" else "красных"
             label = f"{title} за {side} · {label}"
         elif self._candidate_side is not None:
             label += " · Модель за синих" if self._candidate_side == "blue" else " · Модель за красных"
-        if self.run_dir is not None and self._round is None and self._verification is None:
-            lab.emit("match_plan", directory=self.run_dir, stage=STAGE, step=self._number, count=1)
+        if self.run_dir is not None and self._round is None and self._verification is None and self._warmup_probe is None:
+            lab.emit("match_plan", directory=self.run_dir, stage=STAGE, step=self._training_attempts, count=1)
         reply = self._worker.call(f"START {blue} {red}" + (f" {tape}" if tape is not None else ""))
         self._episode = tape, label, archive
         self._trial_next_report = None
         if tape is not None:
             self._publish_live(reply, tape, label)
-        elif self.run_dir is not None and self._live_stats and self._verification is None:
+        elif self.run_dir is not None and self._live_stats and self._verification is None and self._warmup_probe is None:
             self._inspect_trial(label)
 
     def _advance(self, tape, label):
@@ -309,10 +330,17 @@ class BattleOpeningEnv(ParallelEnv):
 
     def _report_result(self, reply, tape, label, opposing_tactic):
         ordinal = self._number
-        step = self._round or ordinal
+        step = self._round or self._training_attempts
         side = "Enemy" if self._candidate_side == "red" else "Allied"
         sign = -1 if side == "Enemy" else 1
         score, outcome = sign * reply["score"], sign * reply["win"]
+        if self._warmup_probe is not None:
+            if tape is not None:
+                role = "rules" if self._warmup_probe == 0 else "probe"
+                lab.attempt(tape, label, PROBE_STAGE, 1, "battle-attempt", ordinal=ordinal,
+                            directory=self.run_dir, arena=self._arena["arena"], score=score,
+                            outcome=outcome, side=side, candidate=role, tactic_probe_tick=0)
+            return
         if self._verification is not None:
             _, role = self._verification
             if tape is not None:
@@ -353,7 +381,7 @@ class BattleOpeningEnv(ParallelEnv):
         self._trial_next_report = state["tick"] + TRIAL_REPORT_TICKS
 
     def _publish_trial(self, tick, label, *, progress=None, finished=False):
-        lab.emit("battle_trial", directory=self.run_dir, ordinal=self._number, step=self._round or self._number,
+        lab.emit("battle_trial", directory=self.run_dir, ordinal=self._number, step=self._round or self._training_attempts,
                  label=label, tick=tick, battle_progress=progress, finished=finished, opponent=self._opponent)
 
     def _publish_live(self, reply, tape, label):
@@ -365,8 +393,11 @@ class BattleOpeningEnv(ParallelEnv):
         if reply.get("done"):
             progress = {name: reply[name] for name in ("alive", "armed", "damage")}
         side = {"blue": "Allied", "red": "Enemy"}.get(self._candidate_side)
-        stage, step = STAGE, self._round or self._number
-        if self._verification is not None:
+        stage, step = STAGE, self._round or self._training_attempts
+        if self._warmup_probe is not None:
+            stage, step = PROBE_STAGE, 1
+            tactics["candidate"] = "rules" if self._warmup_probe == 0 else "probe"
+        elif self._verification is not None:
             stage, step = VERIFY_STAGE, self._verification[0]
             tactics["candidate"] = self._verification[1]
         lab.emit("live_battle", directory=self.run_dir, stage=stage, step=step, ordinal=self._number,

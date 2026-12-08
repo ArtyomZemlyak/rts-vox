@@ -620,6 +620,9 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
         return "Откроем бой, как только появятся кадры.".into();
     }
     if let Some(ordinal) = broadcasting {
+        if t.selected.active_stage == "battle_probes" {
+            return "В эфире · сравнение тактик на первой арене".into();
+        }
         if t.selected.active_stage == "rl_verify" {
             let step = t.selected.live_attempts.get(&ordinal).map_or(0, |attempt| attempt.step);
             return format!("В эфире · проверка трассы {step}");
@@ -632,6 +635,16 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
         return format!("В эфире · {label} {ordinal}");
     }
     if playable {
+        if t.selected.active_stage == "battle_probes" {
+            let finished = t.selected.live_attempts.last_key_value().is_some_and(|(_, attempt)| {
+                attempt.candidate.as_deref() == Some("probe") && attempt.end_hash.is_some()
+            });
+            return if finished {
+                "Обе записи первой арены готовы. Остальные арены считаются в фоне."
+            } else {
+                "После контрольного боя покажем пробную тактику."
+            }.into();
+        }
         if t.contact_broadcast() && !t.contact_can_follow() {
             return "Доступна запись последнего боя.".into();
         }
@@ -686,6 +699,8 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
     }
     let id = t.selected.active_stage.as_str();
     let preview = match stage_preview(t, id) {
+        Some(StagePreview::Live) if id == "battle_probes" =>
+            "На первой арене в эфире будут бой по правилам и пробная тактика.",
         Some(StagePreview::Live) if id == "rl_verify" =>
             "В эфире проходят модель и правила. Результат появится после обоих проходов.",
         Some(StagePreview::Live) if id == "seeded_verify" && t.selected.live_battle_verification() =>
@@ -712,6 +727,7 @@ pub(super) fn live_hint(t: &Training, broadcasting: Option<usize>, playable: boo
     }
     match id {
         "prepare" => "На этапе подготовки 3D пока недоступно.",
+        "battle_warmup" => "Подбираются начальные веса. Следующий эфир начнётся с самоигрой.",
         "oracle" => "Собираются примеры. Эфира на этом этапе нет.",
         "qat" | "target_pairs" | "maneuver_trials" => "Модель учится на примерах. Эфира на этом этапе нет.",
         "checkpoint" => "Сохраняются веса модели.",
@@ -770,6 +786,7 @@ pub(super) fn stage_progress(t: &Training, stage: &Stage) -> Option<String> {
         "rl_walk" => "Попыток",
         "rl_battle" => "Раундов",
         "rl_verify" => "Пар проходов",
+        "battle_probes" => "Арен проверено",
         "seeded_verify" if t.selected.live_battle_verification() => "Пар боёв",
         id if evolutionary_stage(id) => "Поколений",
         _ => return Some(format!("{done}/{}", stage.total)),
@@ -879,6 +896,8 @@ fn history(p: &mut ChildSpawnerCommands, t: &Training) {
 pub(super) fn stage_name(stage: &str) -> &str {
     match stage {
         "prepare" => "Подготовка",
+        "battle_probes" => "Пробные бои",
+        "battle_warmup" => "Начальное обучение",
         "oracle" => "Примеры",
         "qat" => "Обучение на примерах",
         "target_pairs" => "Обучение выбора цели",
@@ -984,6 +1003,10 @@ fn metric_name(metric: &str) -> &str {
         "motor_samples" => "Примеры движения",
         "limp_samples" => "Примеры компенсации",
         "foot_samples" => "Примеры опоры",
+        "tactic_comparisons" => "Сравнения тактик",
+        "decision_samples" => "Примеры для обучения",
+        "improved_outcomes" => "Исход лучше",
+        "worsened_outcomes" => "Исход хуже",
         "base_score" => "База",
         "ml_score" => "Обученная модель",
         "delta_score" => "Разница",
@@ -1009,6 +1032,7 @@ fn chart_metric_name<'a>(t: &Training, stage: &Stage, metric: &'a str) -> &'a st
         (id, "champion") if evolutionary_stage(id) => "Текущий лидер отбора",
         ("rl_walk", "finish_rate") => "Финиши на обучении, %",
         ("target_pairs", "loss") if t.contact_gain_training() => "Ошибка на отложенных примерах",
+        ("battle_warmup", "loss") => "Средняя потеря от выбора тактики",
         ("target_pairs", "holdout") if t.contact_gain_training() => "Очки по отложенным наборам, %",
         _ => metric_name(metric),
     }
@@ -1031,7 +1055,8 @@ impl ChartUnit {
                 _ => {}
             }
         }
-        if metric == "samples" || metric.ends_with("_samples") {
+        if metric == "samples" || metric.ends_with("_samples")
+            || matches!(metric, "tactic_comparisons" | "improved_outcomes" | "worsened_outcomes") {
             return Self::Count;
         }
         if (stage.id == "target_pairs" && metric == "holdout" && t.contact_gain_training())
@@ -1103,6 +1128,10 @@ fn course_comparison_caption(run: &Run) -> Option<String> {
 pub(super) fn evaluation_progress(run: &Run) -> Option<String> {
     if run.status.is_some() {
         return None;
+    }
+    if run.active_stage == "battle_probes" {
+        let stage = run.stages.iter().find(|stage| stage.id == "battle_probes")?;
+        return Some(format!("Арен проверено {} из {}", stage.progress.min(stage.total), stage.total));
     }
     if run.active_stage == "seeded_verify" && run.live_battle_verification() {
         let stage = run.stages.iter().find(|stage| stage.id == "seeded_verify")?;
@@ -1215,6 +1244,12 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
             .or_else(|| run.stages.iter().find(|stage| stage.id == "rl_verify")
                 .and_then(paired_finish_caption))
             .or_else(|| run.status.is_none().then(|| "Модель и правила проходят первую трассу".into()));
+    }
+    if run.active_stage == "battle_probes" {
+        let stage = run.stages.iter().find(|stage| stage.id == "battle_probes")?;
+        let number = |name| stage.series.get(name).and_then(|points| points.last()).map(|(_, value)| *value);
+        let (comparisons, examples) = (number("tactic_comparisons")?, number("decision_samples")?);
+        return Some(format!("Сравнений {comparisons:.0} · примеров для обучения {examples:.0}"));
     }
     if run.active_stage == "seeded_verify" && run.live_battle_verification() {
         let stage = run.stages.iter().find(|stage| stage.id == "seeded_verify")?;
@@ -1377,6 +1412,8 @@ pub(super) fn status(t: &Training) -> (&str, Color) {
         None if t.stopping && local => ("Остановка…", theme::AMBER),
         None if !local && !t.selected.caught_up => ("Читаю журнал", theme::CYAN),
         None if t.child_exits.contains_key(&t.selected.path) => ("Тренер завершился", theme::AMBER),
+        None if t.selected.activity == Activity::Recent && t.selected.active_stage == "battle_probes" =>
+            ("Идут пробные бои", theme::CYAN),
         None if t.selected.activity == Activity::Recent && t.selected.active_stage == "seeded_verify"
             && t.selected.live_battle_verification() => ("Идёт проверка", theme::CYAN),
         None if (local || t.watch_node.is_some()) && t.selected.activity != Activity::Stale => {
@@ -3572,14 +3609,15 @@ fn course_plot(p: &mut ChildSpawnerCommands, t: &Training, id: usize, course: &C
 }
 
 fn attempts(p: &mut ChildSpawnerCommands, t: &Training) {
-    if t.tactic_probe_run()
-        && tactic_probes(p, t)
-    {
+    let has_probes = (t.tactic_probe_run() || t.selected.stages.iter().any(|stage| stage.id == "battle_probes"))
+        && tactic_probes(p, t);
+    if t.tactic_probe_run() && has_probes {
         return;
     }
     let episodes: Vec<_> = t
         .battle_samples(false)
         .chain(t.battle_samples(true))
+        .filter(|&index| !has_probes || t.selected.artifacts[index].2 != "battle_probes")
         .collect();
     if episodes.is_empty() {
         text(p, t, "Записи попыток ещё не появились", 14., theme::MUTED);
@@ -4454,7 +4492,7 @@ pub(super) fn metric_names(stage: &Stage) -> Vec<&String> {
     }
     names.sort_by_key(|name| match (stage.id.as_str(), name.as_str()) {
         ("rl_walk", "reward") | ("rl_verify", "finish_rate") | ("rl_battle", "battle_reward")
-        | ("seeded_verify", "holdout_win_rate") => 0,
+        | ("seeded_verify", "holdout_win_rate") | ("battle_probes", "tactic_comparisons") => 0,
         _ => metric_order(name),
     });
     names
@@ -4523,17 +4561,20 @@ pub(super) fn battle_live_metric(run: &Run) -> Option<String> {
     let attempt = run.active_battle_attempt()?;
     let ppo = ppo_run(run) && run.active_stage == "rl_battle";
     let verification = run.active_stage == "seeded_verify" && run.live_battle_verification();
+    let probe = run.active_stage == "battle_probes";
     let suffix = if attempt.broadcast { "" } else { " · без эфира" };
     let stats = attempt.progress;
     let heading = if ppo {
         format!("Раунд {} · бой {}{suffix} · тик {}", attempt.step, attempt.ordinal, attempt.tick)
     } else if verification {
         format!("Проверочная пара {} · тренер на тике {}", attempt.step, attempt.tick)
+    } else if probe {
+        format!("Пробный бой · тренер на тике {}", attempt.tick)
     } else {
         format!("Тренер · бой {}{suffix} · тик {}", attempt.ordinal, attempt.tick)
     };
     let mut reading = heading;
-    if ppo || verification || !attempt.broadcast {
+    if ppo || verification || probe || !attempt.broadcast {
         reading.push_str(&format!("\n{}", attempt.label));
         if let Some(opponent) = attempt.opponent {
             reading.push_str(&format!("\nСоперник · {opponent}"));
@@ -4581,6 +4622,8 @@ fn graph_wait_hint(t: &Training, stage: &Stage) -> &'static str {
     }
     match stage.id.as_str() {
         "prepare" => "Ход подготовки виден над графиком.",
+        "battle_probes" => "Сравнения и примеры появятся после первой арены.",
+        "battle_warmup" => "Ошибка появится после оценки начальных весов.",
         "oracle" => "Число примеров появится после их сбора.",
         "target_pairs" if t.forecast_breadth_training() => "После подбора весов начнётся проверка на новых аренах.",
         "target_pairs" if t.contact_gain_training() => "График обновится после проверки первого варианта весов.",
@@ -5352,7 +5395,9 @@ fn chart(
             }
         }
         spacer(p);
-        let note = if unit == ChartUnit::Count {
+        let note = if stage.id == "battle_probes" && metric != "decision_samples" {
+            "Варианты сравниваются с обычными правилами"
+        } else if unit == ChartUnit::Count {
             "Примеры для подбора весов"
         } else if contact_fit && stage.id == "target_pairs" && metric == "holdout" {
             "Очки на учебных картах, отложенных при подборе"
@@ -5515,6 +5560,8 @@ fn chart(
                 "league" | "nav_cma" => "Поколение",
                 "rl_walk" => "Попытка",
                 "rl_battle" => "Раунд",
+                "battle_probes" => "Проверено арен",
+                "battle_warmup" => "Подбор весов",
                 "rl_verify" => "Проверено трасс",
                 id if id.starts_with("pycma") => "Поколение",
                 _ => "Замер",
@@ -5541,11 +5588,17 @@ fn chart(
             "qat" => "Эпоха",
             "rl_walk" => "Попытка",
             "rl_battle" => "Раунд",
+            "battle_probes" => "Арена",
             "rl_verify" => "Трасса",
             id if id != "verify" && t.selected.generations.contains_key(&key) => "Поколение",
             _ => "Замер",
         };
-        text(p, t, format!("{step_unit} {selected_step}"), 14., theme::CYAN);
+        let step_label = if stage.id == "battle_warmup" {
+            if selected_step == 0 { "До подбора".into() } else { "После подбора".into() }
+        } else {
+            format!("{step_unit} {selected_step}")
+        };
+        text(p, t, step_label, 14., theme::CYAN);
         if primary.len() > 1 {
             button(
                 p,

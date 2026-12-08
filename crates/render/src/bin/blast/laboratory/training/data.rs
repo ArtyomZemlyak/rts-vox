@@ -698,8 +698,12 @@ pub(super) fn walking_live_stage(stage: &str) -> bool {
 
 impl Run {
     pub fn live_battle_verification(&self) -> bool {
+        self.continuous_battle_stage("seeded_verify")
+    }
+
+    fn continuous_battle_stage(&self, id: &str) -> bool {
         self.stages.iter().any(|stage| {
-            stage.id == "seeded_verify" && matches!(stage.preview, Some(StagePreview::Live)) && stage.continuous_live
+            stage.id == id && matches!(stage.preview, Some(StagePreview::Live)) && stage.continuous_live
         })
     }
 
@@ -1013,24 +1017,28 @@ impl Run {
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
                 let walking = walking_live_stage(&stage);
                 let tactical_verification = stage == "seeded_verify" && self.live_battle_verification();
+                let probe = stage == "battle_probes" && self.continuous_battle_stage(&stage);
                 let tactical = stage == "rl_battle" || tactical_verification;
-                let verifying = self.active_stage == "seeded_verify" && self.live_battle_verification();
+                let active_pair = matches!(self.active_stage.as_str(), "seeded_verify" | "battle_probes")
+                    && self.continuous_battle_stage(&self.active_stage);
                 if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
                     && path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
-                    && (!(tactical_verification || verifying) || self.active_stage == stage)
+                    && (!(tactical_verification || probe || active_pair) || self.active_stage == stage)
                     && (!tactical_verification || step > 0
                         && matches!(candidate.as_deref(), Some("rules" | "candidate"))
                         && matches!(side.as_deref(), Some("Allied" | "Enemy")))
+                    && (!probe || step > 0 && side.as_deref() == Some("Allied")
+                        && matches!(candidate.as_deref(), Some("rules" | "probe")))
                     && commands.as_ref().is_none_or(|bytes| {
                         walking && bytes.len() <= sim_core::range_replay::MAX_LIVE_COMMAND_BYTES
                     })
                     && tactic_switches.as_ref().is_none_or(|switches| {
-                        tactical && switches.len() <= sim_core::range_replay::MAX_TACTIC_SWITCHES
+                        (tactical || probe) && switches.len() <= sim_core::range_replay::MAX_TACTIC_SWITCHES
                             && switches.last().is_none_or(|last| last[0] < tick)
                     })
                     && self.live_attempts.get(&ordinal).is_none_or(|previous| {
                         previous.stage == stage && previous.path == path && previous.end_hash.is_none() && tick >= previous.tick
-                            && (!tactical_verification || previous.step == step && previous.label == label
+                            && (!(tactical_verification || probe) || previous.step == step && previous.label == label
                                 && previous.side == side && previous.candidate == candidate)
                             && match (&previous.commands, &commands) {
                                 (None, None) => true,
@@ -1057,7 +1065,7 @@ impl Run {
                         walking && progress.elapsed <= tick && progress.valid()
                     });
                     let battle_progress = battle_progress.filter(|progress| {
-                        matches!(stage.as_str(), "arena" | "league" | "rl_battle" | "seeded_verify")
+                        (matches!(stage.as_str(), "arena" | "league" | "rl_battle" | "seeded_verify") || probe)
                             && progress.valid()
                     });
                     let opening_choice = self.live_attempts.get(&ordinal).and_then(|update| update.opening_choice.clone())
