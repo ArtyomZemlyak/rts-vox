@@ -8,6 +8,8 @@ KIND = "start-route"
 DEBRIS_KIND = "start-route-debris"
 METHODS = (KIND, DEBRIS_KIND)
 LEGS = (2, 5, 7)
+CANONICAL_LEG = {3: 2, 4: 5, 6: 7}
+SUPPORTED_LEGS = (*LEGS, *CANONICAL_LEG)
 FEATURES = 6 + 7 * len(START_TERRAIN) + 3 * len(LEGS)
 RIDGE = 4.0
 
@@ -30,7 +32,8 @@ def valid_policy(policy, method):
 
 def features(terrain, leg, prepared, forward, sideways):
     family = tuple(float(terrain == name) for name in START_TERRAIN)
-    legs = tuple(float(leg == number) for number in LEGS)
+    station = CANONICAL_LEG.get(leg, leg)
+    legs = tuple(float(station == number) for number in LEGS)
     lateral = sideways / 240
     motion = (math.hypot(forward, sideways) / 640, lateral, abs(lateral), lateral * lateral, float(prepared))
     family_interactions = tuple(flag * value for flag in family
@@ -69,8 +72,7 @@ class StartRoute:
     def begin(self, worker, case, training, *, prepared_leg_loss=False):
         terrain, walker, leg, _ = case
         debris = self.kind == DEBRIS_KIND
-        supported_legs = (*LEGS, 6) if debris else LEGS
-        if terrain not in START_TERRAIN or walker != "spider" or leg not in supported_legs:
+        if terrain not in START_TERRAIN or walker != "spider" or leg not in SUPPORTED_LEGS:
             raise ValueError("The starting-route benchmark requires a supported damaged spider")
         route = worker.call("START_DEBRIS_CONTEXT" if debris else "START_ROUTE_CONTEXT")
         side = route["back_short_side"] if debris else 0

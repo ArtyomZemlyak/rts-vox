@@ -163,7 +163,13 @@ use sim_core::blast::BlastRange;
 // (with `!w.has_pending_dig` dedup in `plate::fracture_iter`) to `Edit::pulverize_if` ->
 // `Sink::Pulverised`, preserving cohesive `Mat 5` timber trunks and manual/fixture physical tests
 // (`0xc68d_4a2c_17f0_3561`, bit-exact on workers 1/2/4/8 and 300+300 save/load).
-const GOLDEN_600: u64 = 0xc68d_4a2c_17f0_3561;
+// Live INT8 DamageRouteHead (`24 -> 16 -> 4` SCReLU in `data/walking-ml.ron` with
+// `DamageOpeningDetour` / optional snapshot envelope `93`), heavy Spider suspension & cadence
+// (`data/spider.ron`, `data/walking-terrain.ron`), inelastic dead-walker collapse with own-wreck
+// probe exclusion, severed `Mat 5` trunk crumble on pulverized battle canopies, and smoothed
+// `burst_rebake` hysteresis (`0x5230_c329_68bc_f288`, bit-exact across all 600 ticks on workers
+// 1/2/4/8 and mid-fight save/load).
+const GOLDEN_600: u64 = 0x5230_c329_68bc_f288;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

@@ -144,7 +144,7 @@ def collect(args, directory, pack, cases, reused):
             with supervised_worker(command, {**os.environ, "RTS_ML_THREADS": "1"}, directory, cwd=ROOT,
                                    stdout=log, stderr=subprocess.STDOUT,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
-                code = process.wait()
+                code = process.wait(timeout=180)
         if code:
             raise RuntimeError(f"Contact labels failed; see {log_path}")
         return case, path, read_encounters(path, *case)

@@ -758,12 +758,18 @@ pub(super) fn training_stage_name<'a>(t: &Training, id: &'a str) -> &'a str {
             _ => {}
         }
     }
-    let method = t.manifest_for(&t.selected).and_then(|manifest| manifest.parameters.learning_method.as_deref());
+    let method = t.manifest_for(&t.selected).and_then(|manifest| {
+        manifest
+            .parameters
+            .starting_route_policy
+            .as_deref()
+            .or(manifest.parameters.learning_method.as_deref())
+    });
     walking_stage_name(id, method)
 }
 
 fn walking_stage_name<'a>(id: &'a str, method: Option<&str>) -> &'a str {
-    if id == "rl_walk" && method == Some("start-route") {
+    if id == "rl_walk" && matches!(method, Some("start-route" | "start-route-debris")) {
         "Обучение выбора маршрута"
     } else {
         stage_name(id)

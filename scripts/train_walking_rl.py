@@ -108,7 +108,7 @@ def episode(worker, case, heartbeat, path=None, learner=None, epsilon=0.0, train
     heartbeat.touch()
     starting = isinstance(learner, StartRoute)
     if starting:
-        learner.begin(worker, case, training, prepared_leg_loss=prepared_leg_loss)
+        learner.begin(worker, physical_case, training, prepared_leg_loss=prepared_leg_loss)
     elif isinstance(learner, PairedRecovery):
         learner.begin(worker, physical_case, training, mirrored=mirrored, course_seed=course_seed)
     opening = learner.opening if starting else 0
@@ -213,7 +213,8 @@ def main():
     parser.add_argument("--curriculum", choices=("fixed", "varied"), default="fixed")
     parser.add_argument("--method", choices=("auto", "table", "paired", *START_ROUTE_METHODS), default="table")
     parser.add_argument("--mirror-courses", action="store_true", help="Pair original and reflected courses during training and evaluation")
-    parser.add_argument("--seeded-courses", action="store_true", help="Learn and evaluate on disjoint terrain variants, each mirrored")
+    parser.add_argument("--seeded-courses", action=argparse.BooleanOptionalAction, default=None,
+                        help="Learn and evaluate on disjoint terrain variants, each mirrored")
     parser.add_argument("--prepared-leg-loss", action="store_true",
                         help="Start damaged walkers without the missing leg or its debris")
     parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
@@ -221,6 +222,15 @@ def main():
     args = parser.parse_args()
     if args.episodes < 1 or not 1 <= args.threads <= 6 or not 0 <= args.seed < 2**64:
         parser.error("episodes must be positive, threads 1–6, seed must be an unsigned 64-bit integer")
+    saved_policy_kind = None
+    if args.policy is not None and args.policy.is_file():
+        try:
+            saved_policy_kind = json.loads(args.policy.read_text(encoding="utf-8")).get("kind")
+        except Exception:
+            saved_policy_kind = None
+    effective_method = args.method if args.method in START_ROUTE_METHODS else saved_policy_kind
+    if args.seeded_courses is False and effective_method in START_ROUTE_METHODS:
+        parser.error(f"{effective_method} requires --seeded-courses")
 
     run = args.run_dir.resolve()
     looplab = None
@@ -285,7 +295,9 @@ def main():
             paired = isinstance(learner, PairedRecovery)
             starting = isinstance(learner, StartRoute)
             debris = starting and learner.kind == DEBRIS_KIND
-            args.seeded_courses |= starting
+            args.seeded_courses = starting if args.seeded_courses is None else bool(args.seeded_courses)
+            if starting and not args.seeded_courses:
+                raise ValueError(f"{args.method} требует --seeded-courses")
             can_mirror = (paired or starting) and protocol.get("reflected_courses") and protocol.get("resolved_lost_leg")
             mirror_requested = args.seeded_courses or args.mirror_courses or (paired and learner.mirrored_courses)
             if mirror_requested and not can_mirror:
@@ -303,7 +315,7 @@ def main():
                     learner.mirrored_courses = True
             if paired and args.policy is None:
                 manifest["parameters"].update(lookahead_ticks=ROLLOUT_TICKS, curriculum="paired")
-            if paired:
+            if paired or starting:
                 heldout = verification_cases(args.episodes)
             heldout = list(orientations(heldout, mirrored))
             seeded_fit = None
@@ -321,21 +333,23 @@ def main():
                 plan.write_text(json.dumps({"train": seeded_fit, "holdout": heldout}, indent=2) + "\n",
                                 encoding="utf-8")
                 lab.artifact(plan, "Варианты карт для обучения и проверки", "prepare")
+            manifest_staging = manifest_path.with_suffix(".tmp")
+            manifest_staging.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            lab.replace_with_retry(manifest_staging, manifest_path)
             if args.managed:
                 # F9 reads the launch manifest while the worker starts. Publish detected capabilities separately.
                 learning = run / "learning.json"
                 staging = learning.with_suffix(".tmp")
-                staging.write_text(json.dumps(manifest["parameters"], indent=2) + "\n", encoding="utf-8")
-                staging.replace(learning)
+                staging.write_text(json.dumps(manifest["parameters"], indent=2, ensure_ascii=False) + "\n",
+                                   encoding="utf-8")
+                lab.replace_with_retry(staging, learning)
                 lab.artifact(learning, "Способ обучения", "prepare")
-            else:
-                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
             policy = run / "policy.json"
             if args.policy is None:
                 order = None
                 if seeded_fit is not None:
                     order = iter(seeded_fit)
-                elif paired:
+                elif paired or starting:
                     count = args.episodes // 2 if mirrored else args.episodes
                     order = orientations(training_cases(args.seed, count), mirrored)
                 elif args.curriculum == "varied":
@@ -430,6 +444,8 @@ def main():
                             fields.append(("route", "wide", "back-short")[row["opening"]])
                         writer.writerow(fields)
             lab.artifact(report, "Парная проверка на новых трассах", "rl_verify")
+            if broadcasts is not None:
+                broadcasts.close()
         for role, results in totals.items():
             print(f"{role}: {sum(row['arrived'] for row in results)}/{len(results)} finished, "
                   f"{sum(row['ticks'] for row in results)} ticks, "
@@ -490,7 +506,11 @@ def varied_cases(seed, count):
 
 
 def opening_label(caption, opening):
-    return f"{caption} · короткий отход" if opening == 2 else caption
+    if opening == 2:
+        return f"{caption} · короткий отход"
+    if opening == 1:
+        return f"{caption} · широкий обход"
+    return caption
 
 
 def train(worker, learner, fit, attempts, heartbeat, count, live_commands, case_order=None, mirror_curriculum=False,

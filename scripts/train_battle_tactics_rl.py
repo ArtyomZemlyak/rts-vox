@@ -29,15 +29,16 @@ class ActorCritic(nn.Module):
         self.encoder = nn.Sequential(nn.Linear(features, HIDDEN), nn.Tanh(),
                                      nn.Linear(HIDDEN, HIDDEN), nn.Tanh())
         self.actor = nn.Linear(HIDDEN, actions)
-        self.critic = nn.Linear(HIDDEN, 1)
+        self.critic = nn.Sequential(nn.Linear(features, HIDDEN), nn.Tanh(),
+                                    nn.Linear(HIDDEN, HIDDEN), nn.Tanh(),
+                                    nn.Linear(HIDDEN, 1))
         with torch.no_grad():
             self.actor.weight.zero_()
             self.actor.bias.zero_()
             self.actor.bias[0] = 0.25
 
     def forward(self, states):
-        encoded = self.encoder(states)
-        return self.actor(encoded), self.critic(encoded).squeeze(-1)
+        return self.actor(self.encoder(states)), self.critic(states).squeeze(-1)
 
 
 @dataclass(frozen=True)
@@ -258,15 +259,20 @@ def warmstart_tactics(policy, data, arenas, directory):
         with torch.no_grad():
             initial_regret = expected_regret(policy, states, costs).item()
         lab.metrics("battle_warmup", 0, directory=directory, loss=initial_regret)
-        optimizer = torch.optim.Adam(policy.parameters(), lr=3e-4)
+        actor_params = [*policy.encoder.parameters(), *policy.actor.parameters()]
+        optimizer = torch.optim.Adam(actor_params, lr=3e-4)
         for _ in range(12):
             if stop.exists():
                 raise KeyboardInterrupt
             for batch in torch.randperm(len(states), device=device).split(64):
-                loss = expected_regret(policy, states[batch], costs[batch])
+                logits, _ = policy(states[batch])
+                probs = logits.softmax(dim=1)
+                log_probs = logits.log_softmax(dim=1)
+                entropy = -(probs * log_probs).sum(dim=1).mean()
+                loss = (probs * costs[batch]).sum(dim=1).mean() - 0.02 * entropy
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
-                nn.utils.clip_grad_norm_(policy.parameters(), 0.5, error_if_nonfinite=True)
+                nn.utils.clip_grad_norm_(actor_params, 0.5, error_if_nonfinite=True)
                 optimizer.step()
         with torch.no_grad():
             final_regret = expected_regret(policy, states, costs).item()
@@ -297,7 +303,7 @@ def save_checkpoint(path, model, settings, round_number, train_seed, train_seed_
     temporary = path.with_suffix(".tmp")
     torch.save(dict(settings=settings, round=round_number, train_seed=train_seed,
                     train_seed_count=train_seed_count, model=model.state_dict()), temporary)
-    temporary.replace(path)
+    lab.replace_with_retry(temporary, path)
 
 
 def load_checkpoint(path, model, settings):
@@ -367,9 +373,25 @@ def run(args):
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     directory = args.run_dir.resolve()
+    looplab = None
+    if args.looplab_fit:
+        from ml_lab_looplab import fit_metadata, prepare_fit_directory
+
+        workspace = Path.cwd().resolve()
+        looplab = fit_metadata(workspace)
+        if run_check := (directory != workspace / "ml-run" or "attempt" not in looplab
+                         or not args.train_only or args.managed or args.evaluate is not None):
+            raise ValueError("--looplab-fit requires an active node attempt, --train-only and --run-dir ml-run")
+        prepare_fit_directory(directory, looplab)
+    if args.managed and (lab.run_directory() != directory or not (directory / "run.json").is_file()
+                         or args.evaluate is not None):
+        raise ValueError("The managed tactical run must be initialized by ml-lab.py")
     common = dict(decision_ticks=args.decision_ticks, observation="roster", mixed_armies=True)
     reporter = BattleTacticsEnv(args.worker, args.packs, run_dir=directory,
-                               record_every=args.watch_every, announce_stage=False, continuous_live=True, **common)
+                               record_every=args.watch_every, announce_stage=False, continuous_live=True,
+                               managed=args.managed, **common)
+    if looplab is not None:
+        (directory / "looplab.json").write_text(json.dumps(looplab, indent=2) + "\n", encoding="utf-8")
     envs = [reporter]
     status, message = "complete", "Самоигра и проверка завершены"
     if args.evaluate is not None:
@@ -405,8 +427,8 @@ def run(args):
             if args.paired_warmup_data:
                 manifest["parameters"]["paired_warmup_sha256"] = sha256(args.paired_warmup_data)
         staging = manifest_path.with_suffix(".tmp")
-        staging.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        staging.replace(manifest_path)
+        staging.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        lab.replace_with_retry(staging, manifest_path)
         frozen_packs = [directory / item["snapshot"] for item in manifest["parameters"]["tactics"]]
         if settings["packs_sha256"] != [sha256(pack) for pack in frozen_packs]:
             raise ValueError("The tactical packs changed before the workers could be initialized")
@@ -444,8 +466,11 @@ def run(args):
                     cases = arena_cases(reporter.families, args.seed, start, args.battles_per_round)
                     sides = [SIDES[(slot + round_number) % 2] for slot in range(args.battles_per_round)]
                     rng.shuffle(sides)
-                    trials = [Trial(case, side, "Rules" if (slot + round_number) % 2 else "frozen")
-                              for slot, (case, side) in enumerate(zip(cases, sides, strict=True))]
+                    opponents = ["Rules" if (slot + round_number) % 2 else "frozen"
+                                 for slot in range(args.battles_per_round)]
+                    rng.shuffle(opponents)
+                    trials = [Trial(case, side, opponent)
+                              for case, side, opponent in zip(cases, sides, opponents, strict=True)]
                     lab.emit("match_plan", stage=STAGE, step=round_number, count=len(trials), directory=directory)
                     results, traces = [], []
                     for cohort in chunks(trials, len(envs)):
@@ -492,8 +517,15 @@ def run(args):
         status, message = "failed", str(error) or type(error).__name__
         raise
     finally:
+        close_error = None
         for env in reversed(envs):
-            env.close(status=status, message=message)
+            try:
+                env.close(status=status, message=message)
+            except BaseException as error:
+                if close_error is None:
+                    close_error = error
+        if close_error is not None and status == "complete":
+            raise close_error
 
 
 def main():
@@ -515,6 +547,8 @@ def main():
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--evaluate", type=Path, help="Check a frozen policy on new arenas")
     parser.add_argument("--train-only", action="store_true", help="Export the policy for a separate scorer")
+    parser.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--looplab-fit", action="store_true", help="Publish a seeded training run for a LoopLab node attempt")
     parser.add_argument("packs", type=Path, nargs="+")
     args = parser.parse_args()
     if not 0 <= args.seed < 2**63 or (args.verify_seed is not None and not 0 <= args.verify_seed < 2**63):

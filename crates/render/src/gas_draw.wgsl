@@ -658,7 +658,6 @@ fn sample_voxel_gi(
             if needs_soot || needs_light {
                 var vw_sum=0.0;
                 var v_acc=0.0;
-                var all_vis_valid=true;
                 if surf_w_sum>1e-4 {
                     for(var k=0;k<4;k++) {
                         if surf_w[k]>0.0 {
@@ -666,14 +665,12 @@ fn sample_voxel_gi(
                             if (slot&0x4000u)!=0u {
                                 vw_sum+=surf_w[k];
                                 if (slot&0x8000u)!=0u {v_acc+=surf_w[k];}
-                            } else {
-                                all_vis_valid=false;
                             }
                         }
                     }
                 }
                 var vis_f=0.0;
-                if all_vis_valid && vw_sum>1e-4 {
+                if vw_sum>=0.5*surf_w_sum && vw_sum>1e-4 {
                     vis_f=v_acc/vw_sum;
                 } else {
                     let visible=trace_terrain(pos+ground.normal*surface_offset,normalize(delta),max(0.0,length(delta)-5.0),true).material==0u;
@@ -704,7 +701,6 @@ fn sample_voxel_gi(
             if weight>0.0 && any(direct>vec3(LIGHT_EPSILON)) {
                 var vw_sum=0.0;
                 var v_acc=0.0;
-                var all_vis_valid=true;
                 if !hdr_mesh_overflow && surf_w_sum>1e-4 {
                     for(var k=0;k<4;k++) {
                         if surf_w[k]>0.0 {
@@ -712,14 +708,12 @@ fn sample_voxel_gi(
                             if (slot&0x4000u)!=0u {
                                 vw_sum+=surf_w[k];
                                 if (slot&0x8000u)!=0u {v_acc+=surf_w[k];}
-                            } else {
-                                all_vis_valid=false;
                             }
                         }
                     }
                 }
                 var vis_f=0.0;
-                if all_vis_valid && vw_sum>1e-4 {
+                if vw_sum>=0.5*surf_w_sum && vw_sum>1e-4 {
                     vis_f=v_acc/vw_sum;
                 } else {
                     let visible=trace_terrain(world_pos+world_normal*0.15,normalize(delta),max(0.0,dist-3.0),false).material==0u;

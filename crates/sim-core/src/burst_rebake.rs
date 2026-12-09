@@ -74,6 +74,37 @@ impl Bursts {
 
         self.index.ensure_synced(&self.fragments, blast_tuning.pile_cell);
         let unique_held = self.index.has_unique_held;
+        enum HeldCounts {
+            Dense(Vec<u8>),
+            Sparse(std::collections::BTreeMap<u32, u8>),
+        }
+        impl HeldCounts {
+            #[inline]
+            fn is_unique(&self, id: u32) -> bool {
+                match self {
+                    Self::Dense(v) => v.get(id as usize).copied() == Some(1),
+                    Self::Sparse(m) => m.get(&id).copied() == Some(1),
+                }
+            }
+        }
+        let held_counts: Option<HeldCounts> = (!unique_held).then(|| {
+            let max_held = self.fragments.iter().map(|f| f.held).max().unwrap_or(0);
+            if max_held < 262_144 {
+                let mut dense = vec![0u8; max_held as usize + 1];
+                for other in &self.fragments {
+                    let slot = &mut dense[other.held as usize];
+                    *slot = slot.saturating_add(1).min(2);
+                }
+                HeldCounts::Dense(dense)
+            } else {
+                let mut counts = std::collections::BTreeMap::new();
+                for other in &self.fragments {
+                    let entry = counts.entry(other.held).or_insert(0u8);
+                    *entry = (*entry).saturating_add(1).min(2);
+                }
+                HeldCounts::Sparse(counts)
+            }
+        });
         let mut pending_transfers: BTreeSet<[u32; 3]> = BTreeSet::new();
         if world.transfers_queued() > 0 {
             for tr in world.transfers() {
@@ -133,16 +164,10 @@ impl Bursts {
             if used_cells + count > cell_budget {
                 continue;
             }
-            if !unique_held
-                && self
-                    .fragments
-                    .iter()
-                    .filter(|other| other.held == f.held)
-                    .take(2)
-                    .count()
-                    != 1
-            {
-                continue;
+            if let Some(counts) = &held_counts {
+                if !counts.is_unique(f.held) {
+                    continue;
+                }
             }
             let per = e.per_voxel(f.material);
             if per == 0 {

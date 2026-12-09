@@ -128,11 +128,7 @@ pub fn draw(
     let mode = lab.as_ref().map_or(0, |l| l.metric_mode());
     let diagnostic = mode > 0;
     let fragments = &scene.sim.matter.debris.fragments;
-    let alpha = if scene.realtime && !scene.paused {
-        (scene.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
+    let alpha = scene.visual_fraction();
     // Preserve the former two-large-section ceiling, while allowing several
     // cheap panels through one bounded frame instead of delaying their birth.
     const SECTION_WORK: usize = 1024;

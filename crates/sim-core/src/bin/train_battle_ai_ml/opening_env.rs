@@ -385,7 +385,7 @@ mod tests {
             let other = offset(1, slot);
             assert_eq!(first[0][own + field("present")], SCALE);
             assert_eq!(first[0][own + field("tank")], SCALE);
-            assert_eq!(first[0][own + field("across")], first[1][other + field("across")]);
+            assert_eq!(first[0][own + field("across")] + first[1][other + field("across")], SCALE);
             assert_eq!(first[0][own + field("forward")] + first[1][other + field("forward")], SCALE);
         }
         let original = meta_policy_features(&battle.range, &observation, true, battle.ticks, true);
@@ -402,13 +402,17 @@ mod tests {
             let legacy = meta_policy_features(&battle.range, &observation, true, battle.ticks, true);
             assert_eq!(legacy[0], original[0]);
         }
-        battle.range.units[0].motion.destination = Some([384, 640]);
+        battle.range.units[0].motion.destination = Some([384, 384]);
         observation.units[0].ordered_target = Some(12);
         let [blue, red] = read(&battle, &observation);
         assert_eq!(blue[offset(0, 0) + field("target_slot")], 300);
         assert_eq!(blue[offset(0, 0) + field("has_destination")], SCALE);
         assert_eq!(blue[offset(0, 0) + field("destination_forward")], 300);
         assert_eq!(red[offset(1, 0) + field("destination_forward")], 700);
+        assert_eq!(
+            blue[offset(0, 0) + field("destination_across")] + red[offset(1, 0) + field("destination_across")],
+            SCALE,
+        );
     }
 
     #[test]

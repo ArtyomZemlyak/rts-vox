@@ -51,6 +51,8 @@ mod scored_courses;
 use scored_courses::ScoredCourses;
 #[path = "walking_lab/rl_episode.rs"]
 mod rl_episode;
+#[path = "walking_lab/damage_routes.rs"]
+mod damage_routes;
 
 fn write_atomic_ron(path: &Path, ron_text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1078,7 +1080,7 @@ fn decode_genome(vals: &[i32]) -> Tuning {
         limp_leg_b1,
         limp_leg_w2,
         limp_leg_b2,
-        ..Tuning::disabled_zero()
+        ..sim_core::blast::motion::stock_walking_ml().clone()
     };
     t.validate().expect("decoded Tuning must pass validate()");
     t
@@ -1264,6 +1266,7 @@ fn score_counterfactual_horizon(
 fn make_motor_probe(u: [i8; 6], odd_feat: Option<(usize, i8)>) -> Tuning {
     let mut t = Tuning::disabled_zero().with_mode(modding::walking_ml::LocomotionMode::Hybrid);
     t.motor_weight_milli = 540;
+    t.octo_motor_weight_milli = 160;
     for j in [0usize, 1, 3, 4, 5] {
         t.motor_b2[j] = i16::from(u[j]);
     }
@@ -2327,6 +2330,7 @@ fn main() {
 
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
+        .stack_size(16 * 1024 * 1024)
         .build_global()
         .expect("bounded rayon thread pool");
 
@@ -2347,6 +2351,26 @@ fn main() {
             engine_courses.then(ScoredCourses::new),
             args.iter().any(|arg| arg == "--engine-course-metrics"),
         );
+    } else if let Some(out_path) = arg_val("--collect-damage-routes") {
+        let seed: u64 = arg_val("--seed")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(48_572_938_127);
+        let recipes: usize = arg_val("--recipes")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(10);
+        let is_check = args.iter().any(|a| a == "--check-recipes");
+        let base_ron = arg_val("--base-ron").map(Path::new);
+        damage_routes::collect_counterfactuals(Path::new(out_path), seed, is_check, recipes, base_ron)
+            .expect("collect damage routes");
+    } else if let Some(ron_path) = arg_val("--eval-damage-routes") {
+        let seed: u64 = arg_val("--seed")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(59_347_220_984);
+        let recipes: usize = arg_val("--recipes")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8);
+        damage_routes::evaluate_holdout(Path::new(ron_path), seed, recipes)
+            .expect("evaluate damage routes holdout");
     } else if let Some(ron_path) = arg_val("--benchmark") {
         let csv_path = arg_val("--csv").unwrap_or("out/walking-ml-20261121/benchmark-comparison.csv");
         if engine_courses {

@@ -32,6 +32,7 @@ enum ContactKind {
     Spark,
     Chip,
     Dust,
+    Foliage,
 }
 #[derive(Clone, Copy)]
 struct Particle {
@@ -40,6 +41,7 @@ struct Particle {
     born: f32,
     life: f32,
     edge: f32,
+    floor_y: f32,
     seed: u32,
     smoke: bool,
     steam: bool,
@@ -163,7 +165,7 @@ fn contact_colour(kind: ContactKind, t: f32) -> [f32; 4] {
                 Vec3::new(1.3, 0.9, 0.45).lerp(Vec3::new(0.38, 0.43, 0.48), smooth01(t / 0.35));
             metal.extend(1.0 - smooth01((t - 0.75) / 0.25)).to_array()
         }
-        ContactKind::Dust => [0.45, 0.43, 0.40, 0.0],
+        ContactKind::Dust | ContactKind::Foliage => [0.45, 0.43, 0.40, 0.0],
     }
 }
 fn point(p: [fx::Fx; 3]) -> Vec3 {
@@ -323,6 +325,7 @@ impl Effects {
             born: now,
             life,
             edge,
+            floor_y: 0.0,
             seed,
             smoke,
             steam: false,
@@ -631,6 +634,11 @@ impl Effects {
                     4.0 + noise(seed + 1) * 7.0,
                     0.48 + noise(seed + 2) * 0.22,
                     3.2 + noise(seed + 3) * 2.6,
+                ),
+                ContactKind::Foliage => (
+                    8.0 + noise(seed + 1) * 14.0,
+                    0.95 + noise(seed + 2) * 0.45,
+                    1.6 + noise(seed + 3) * 1.4,
                 ),
             };
             self.add(
@@ -1208,6 +1216,108 @@ impl Effects {
         }
         params.energy_count.x = count as f32;
     }
+    /// Emit bounded 3D sunlit foliage clumps, wood splinters, and canopy dust
+    /// when autonomous battle pulverizes tree voxels (`Mat 4` / `Mat 5`) before
+    /// `apply_terrain` overwrites their pre-tick 4-bit material nibbles.
+    pub fn capture_tree_felling(&mut self, sim: &BlastRange, gas: &render::gas::GasInput) {
+        if !(sim.battle_mode() && sim.battle.autonomous) {
+            return;
+        }
+        let edits = sim.world.edits();
+        if edits.is_empty() || self.particles.len() >= CAP - 64 {
+            return;
+        }
+        let window = gas.window;
+        let words = gas.terrain_words.as_slice();
+        let mut tree_cells: Vec<([i32; 3], u16)> = Vec::new();
+        for e in edits {
+            if e.mat != 0 {
+                continue;
+            }
+            let p = [e.x as i32, e.y as i32, e.z as i32];
+            let Some(i) = window.index(p) else {
+                continue;
+            };
+            let old_mat = ((words[i / 8] >> ((i % 8) * 4)) & 15) as u16;
+            if old_mat == 4 || old_mat == 5 {
+                tree_cells.push((p, old_mat));
+            }
+        }
+        if tree_cells.is_empty() {
+            return;
+        }
+        let now = sim.tick as f32 / sim_core::TICKS_PER_SECOND as f32;
+        let max_clumps = 24usize;
+        let step = (tree_cells.len() / max_clumps).max(1);
+        for (k, &(p, mat)) in tree_cells.iter().step_by(step).take(max_clumps).enumerate() {
+            if self.particles.len() >= CAP - 32 {
+                break;
+            }
+            let seed = self
+                .serial
+                .wrapping_add((p[0] as u32).wrapping_mul(73_856_093))
+                .wrapping_add((p[1] as u32).wrapping_mul(19_349_663))
+                .wrapping_add((p[2] as u32).wrapping_mul(83_492_791));
+            let at = Vec3::new(
+                p[0] as f32 + 0.5 + (noise(seed) - 0.5) * 0.8,
+                p[1] as f32 + 0.5,
+                p[2] as f32 + 0.5 + (noise(seed.wrapping_add(5)) - 0.5) * 0.8,
+            );
+            let mut floor_y = (p[1] - 18).max(1) as f32;
+            let cx = (p[0].clamp(0, sim.world.nx as i32 - 1)) as u32;
+            let cz = (p[2].clamp(0, sim.world.nz as i32 - 1)) as u32;
+            for y in (1..=(p[1].max(1) as u32).min(sim.world.ny - 1)).rev() {
+                let m = sim.world.material(cx, y, cz);
+                if m != 0 && m != 4 && m != 5 {
+                    floor_y = (y + 1) as f32;
+                    break;
+                }
+            }
+            let ang = noise(seed.wrapping_add(11)) * std::f32::consts::TAU;
+            let speed_h = if mat == 4 {
+                3.5 + noise(seed.wrapping_add(17)) * 9.5
+            } else {
+                5.0 + noise(seed.wrapping_add(17)) * 11.0
+            };
+            let vel = Vec3::new(
+                ang.cos() * speed_h,
+                2.0 + noise(seed.wrapping_add(23)) * 8.0,
+                ang.sin() * speed_h,
+            );
+            let edge = if mat == 4 {
+                1.5 + noise(seed.wrapping_add(29)) * 1.35
+            } else {
+                1.1 + noise(seed.wrapping_add(29)) * 0.95
+            };
+            let life = 1.15 + noise(seed.wrapping_add(37)) * 0.55;
+            let idx = self.particles.len();
+            self.add(at, vel, now, life, edge, true);
+            if let Some(part) = self.particles.get_mut(idx) {
+                part.contact = Some(ContactKind::Foliage);
+                part.dust_material = mat;
+                part.floor_y = floor_y + edge * 0.42;
+            }
+            if mat == 4 && k % 4 == 0 && self.particles.len() < CAP - 32 {
+                let dust_idx = self.particles.len();
+                let dust_vel = Vec3::new(
+                    ang.cos() * 2.2,
+                    1.2 + noise(seed.wrapping_add(41)) * 2.5,
+                    ang.sin() * 2.2,
+                );
+                self.add(
+                    at,
+                    dust_vel,
+                    now,
+                    0.95 + noise(seed.wrapping_add(43)) * 0.45,
+                    3.2 + noise(seed.wrapping_add(47)) * 2.4,
+                    true,
+                );
+                if let Some(part) = self.particles.get_mut(dust_idx) {
+                    part.dust_material = 4;
+                }
+            }
+        }
+    }
     fn capture_dust(&mut self, sim: &BlastRange, now: f32) {
         let d = &sim.streams.tuning.dust;
         if sim.tick == 0
@@ -1457,7 +1567,7 @@ pub fn draw(
         + if scene.paused {
             0.0
         } else {
-            (scene.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0)
+            scene.visual_fraction()
         })
         / sim_core::TICKS_PER_SECOND as f32;
     for (slot, mut light, mut transform) in &mut death_lights {
@@ -1515,14 +1625,38 @@ pub fn draw(
         let wobble = Vec3::new(angle.sin(), 0.0, (angle * 0.83).cos())
             * age
             * if p.smoke { 2.5 } else { 1.6 };
-        let ballistic = matches!(p.contact, Some(ContactKind::Spark | ContactKind::Chip));
-        let at = p.at
-            + p.velocity * age
-            + if ballistic {
-                Vec3::Y * (-0.5 * contact_gravity(&scene.sim) * age * age)
+        let ballistic = matches!(
+            p.contact,
+            Some(ContactKind::Spark | ContactKind::Chip | ContactKind::Foliage)
+        );
+        let at = if p.contact == Some(ContactKind::Foliage) && p.floor_y > 0.0 {
+            let g = contact_gravity(&scene.sim).max(1.0);
+            let raw_y = p.at.y + p.velocity.y * age - 0.5 * g * age * age;
+            if raw_y <= p.floor_y {
+                let disc = (p.velocity.y * p.velocity.y + 2.0 * g * (p.at.y - p.floor_y).max(0.0))
+                    .max(0.0);
+                let t_hit = ((p.velocity.y + disc.sqrt()) / g).clamp(0.0, age);
+                Vec3::new(
+                    p.at.x + p.velocity.x * t_hit,
+                    p.floor_y,
+                    p.at.z + p.velocity.z * t_hit,
+                )
             } else {
-                wobble
-            };
+                Vec3::new(
+                    p.at.x + p.velocity.x * age,
+                    raw_y,
+                    p.at.z + p.velocity.z * age,
+                )
+            }
+        } else {
+            p.at
+                + p.velocity * age
+                + if ballistic {
+                    Vec3::Y * (-0.5 * contact_gravity(&scene.sim) * age * age)
+                } else {
+                    wobble
+                }
+        };
         if !p.smoke && matches!(p.contact, Some(ContactKind::Spark | ContactKind::Flash)) {
             unsorted_splats.push((p, at, t));
         } else {
@@ -1546,11 +1680,7 @@ pub fn draw(
             particles: &particles,
             eye,
             now,
-            fraction: if scene.realtime {
-                (scene.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0)
-            } else {
-                1.0
-            },
+            fraction: scene.visual_fraction(),
             poses: &poses,
             markers: view.filter(|_| enabled),
             first_person_origin: lab

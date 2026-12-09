@@ -49,9 +49,11 @@ class WalkingLoopLabTests(unittest.TestCase):
     def test_seed_boundaries_are_checked_after_expanding_the_training_preview(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            python = root / "python.exe"
+            python.write_bytes(b"python")
             worker = root / "worker"
             worker.write_bytes(b"native-worker")
-            args = SimpleNamespace(python=Path(sys.executable), worker=worker, host_dir=root / "host",
+            args = SimpleNamespace(python=python, worker=worker, host_dir=root / "host",
                                    episodes=8, workers=1, train_seed=48572938127,
                                    validation_seed=48572938190, validation_pairs=1,
                                    holdout_seed=59347220984, holdout_pairs=4)
@@ -76,9 +78,11 @@ class WalkingLoopLabTests(unittest.TestCase):
     def test_start_route_export_has_its_own_policy_and_prepared_trials(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
+            python = root / "python.exe"
+            python.write_bytes(b"python")
             worker = root / "worker"
             worker.write_bytes(b"native-worker")
-            args = SimpleNamespace(python=Path(sys.executable), worker=worker, host_dir=root / "host",
+            args = SimpleNamespace(python=python, worker=worker, host_dir=root / "host",
                                    episodes=8, workers=1, train_seed=123000,
                                    validation_seed=124000, validation_pairs=1,
                                    holdout_seed=125000, holdout_pairs=8, method=START_ROUTE_KIND)
@@ -99,9 +103,11 @@ class WalkingLoopLabTests(unittest.TestCase):
     def test_debris_task_keeps_all_families_and_tests_both_missing_attachments(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
+            python = root / "python.exe"
+            python.write_bytes(b"python")
             worker = root / "worker"
             worker.write_bytes(b"native-worker")
-            args = SimpleNamespace(python=Path(sys.executable), worker=worker, host_dir=root / "host",
+            args = SimpleNamespace(python=python, worker=worker, host_dir=root / "host",
                                    episodes=24, workers=1, train_seed=123000,
                                    validation_seed=124000, validation_pairs=2,
                                    holdout_seed=125000, holdout_pairs=8, method=DEBRIS_KIND)

@@ -103,6 +103,7 @@ fn scene() -> Scene {
         wait: 0,
         captured: 0,
         acc: 0.0,
+        present_alpha: None,
         repeat: false,
         view: 1,
         camera_sweep: false,
@@ -150,10 +151,20 @@ fn reference(witness: &Witness, scene: &Scene, visual: &Visual) -> Transform {
                 .and_then(|v| v.get(j))
                 .copied()
                 .flatten();
-            let contact = match was {
-                Some(w) if t < 1.0 => w.lerp(now, t),
-                _ => now,
-            };
+            let was_vel = visual
+                .previous_foot_vels
+                .get(witness.0)
+                .and_then(|v| v.get(j))
+                .copied()
+                .unwrap_or(Vec3::ZERO);
+            let prev_swing = visual
+                .previous_swings
+                .get(witness.0)
+                .and_then(|v| v.get(j))
+                .copied()
+                .flatten();
+            let cur_swing = unit.motion.feet.get(j).and_then(swing_arc_of);
+            let contact = interpolate_foot_contact(was, was_vel, prev_swing, now, cur_swing, t);
             let mut pose = rig.solve_contact(hull.inverse() * (contact.pos - p.pos), hull);
             pose.foot.rot = hull.inverse() * contact.rot;
             if let Some(role) = rig.role(segment) {

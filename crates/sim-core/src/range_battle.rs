@@ -2251,10 +2251,12 @@ impl BlastRange {
     }
 
     pub fn enable_battle_ai_trace(&mut self) {
-        self.battle.ai_trace = Some(Box::new(crate::battle_ai_ml::trace::DecisionFrame {
-            tick: u32::MAX,
-            ..Default::default()
-        }));
+        if self.battle.ai_trace.is_none() {
+            self.battle.ai_trace = Some(Box::new(crate::battle_ai_ml::trace::DecisionFrame {
+                tick: u32::MAX,
+                ..Default::default()
+            }));
+        }
     }
 
     pub fn disable_battle_ai_trace(&mut self) {

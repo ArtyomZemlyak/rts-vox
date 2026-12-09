@@ -2,6 +2,7 @@
 
 from itertools import product
 import json
+import time
 
 import numpy as np
 
@@ -58,7 +59,14 @@ def export_policy(path, model, settings, train_seed, train_seed_count):
         raise ValueError("Portable policy exceeds the file size limit")
     temporary = path.with_suffix(".tmp")
     temporary.write_text(contents + "\n", encoding="utf-8")
-    temporary.replace(path)
+    for retry in range(7):
+        try:
+            temporary.replace(path)
+            break
+        except PermissionError:
+            if retry >= 6:
+                raise
+            time.sleep(0.04)
 
 
 class PortablePolicy:

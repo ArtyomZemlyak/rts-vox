@@ -267,7 +267,7 @@ pub fn update(
         }
         let mut pose = fragments::picking::pose(f);
         if scene.realtime && !scene.paused {
-            let alpha = (scene.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0);
+            let alpha = scene.visual_fraction();
             pose.translation = visual
                 .fragments
                 .get(&f.id)

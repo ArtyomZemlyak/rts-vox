@@ -1535,6 +1535,7 @@ impl Structures {
 
 fn apply_structures_sample(
     structures: &Structures,
+    excluded_structure: Option<u64>,
     ix: i32,
     iz: i32,
     contact_y: Option<Fx>,
@@ -1543,6 +1544,9 @@ fn apply_structures_sample(
     cell_clean: &mut bool,
 ) {
     structures.for_each_at(ix, iz, |s| {
+        if Some(s.source.id) == excluded_structure {
+            return;
+        }
         let Some([s_lo, s_hi]) = s.column_at(ix, iz) else {
             return;
         };
@@ -1661,6 +1665,9 @@ impl Rubble {
 
 impl Probe<'_> {
     pub fn source_validity(&self, source: SupportRef) -> Validity {
+        if source.kind == STRUCTURE_KIND && Some(source.id) == self.excluded_structure {
+            return Validity::Removed;
+        }
         self.rubble.map_or(
             if source.kind == 0 {
                 Validity::Supported
@@ -1781,6 +1788,7 @@ impl Probe<'_> {
                 let mut dummy_clean = true;
                 apply_structures_sample(
                     &rubble.5,
+                    self.excluded_structure,
                     at[0],
                     at[1],
                     contact_y,
@@ -1915,6 +1923,7 @@ impl Probe<'_> {
             if !rubble.5.is_empty() {
                 apply_structures_sample(
                     &rubble.5,
+                    self.excluded_structure,
                     at[0],
                     at[1],
                     Some(y),
@@ -1966,7 +1975,11 @@ impl Probe<'_> {
                 }
             }
             if !rubble.5.is_empty() {
+                let excluded = self.excluded_structure;
                 rubble.5.for_each_at(ix, iz, |s| {
+                    if Some(s.source.id) == excluded {
+                        return;
+                    }
                     let Some([s_lo, s_hi]) = s.column_at(ix, iz) else {
                         return;
                     };

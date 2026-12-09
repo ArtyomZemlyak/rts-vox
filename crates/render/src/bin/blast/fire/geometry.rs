@@ -817,6 +817,32 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
                 p,
                 t,
             );
+        } else if p.contact == Some(ContactKind::Foliage) {
+            let mut base = fragments::material_colour(u16::from(p.dust_material.max(4)));
+            let grain = 0.84 + noise(p.seed) * 0.30;
+            base[0] = (base[0] * grain).clamp(0.0, 1.0);
+            base[1] = (base[1] * (0.88 + noise(p.seed.wrapping_add(7)) * 0.28)).clamp(0.0, 1.0);
+            base[2] = (base[2] * grain).clamp(0.0, 1.0);
+            base[3] = 0.94 * (1.0 - smooth01((t - 0.70) / 0.30));
+            let start = smoke.pos.len();
+            cube(&mut smoke, at, p.edge, base);
+            let age = (input.now - p.born).max(0.0);
+            let rot_age = if p.floor_y > 0.0 && at.y <= p.floor_y + 0.02 {
+                let g = contact_gravity(input.sim).max(1.0);
+                let disc =
+                    (p.velocity.y * p.velocity.y + 2.0 * g * (p.at.y - p.floor_y).max(0.0)).max(0.0);
+                ((p.velocity.y + disc.sqrt()) / g).clamp(0.0, age)
+            } else {
+                age
+            };
+            let rotation = Quat::from_rotation_y(rot_age * (3.5 + noise(p.seed) * 7.5))
+                * Quat::from_rotation_x(rot_age * (3.0 + noise(p.seed.wrapping_add(9)) * 6.5));
+            for v in &mut smoke.pos[start..] {
+                *v = (at + rotation * (Vec3::from(*v) - at)).to_array();
+            }
+            for n in &mut smoke.nrm[start..] {
+                *n = (rotation * Vec3::from(*n)).to_array();
+            }
         } else if p.contact == Some(ContactKind::Dust) {
             let fade = (t * 12.0).min(1.0) * (1.0 - t).powi(2);
             let shade = 0.43 + noise(p.seed) * 0.08;
@@ -831,6 +857,8 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
         } else if p.dust_material != 0 {
             let rgb = match p.dust_material {
                 1 => [0.38, 0.31, 0.23],
+                4 => [0.24, 0.33, 0.19],
+                5 => [0.36, 0.28, 0.19],
                 7 => [0.36, 0.34, 0.25],
                 8 => [0.39, 0.36, 0.31],
                 6 => [0.34, 0.34, 0.32],
@@ -1151,7 +1179,7 @@ fn splat(input: Input<'_>) -> MeshBuf {
                             col,
                         );
                     }
-                    ContactKind::Chip | ContactKind::Dust => {}
+                    ContactKind::Chip | ContactKind::Dust | ContactKind::Foliage => {}
                 }
             }
         } else if p.contact == Some(ContactKind::Dust) || p.dust_material != 0 || p.burst_dust {

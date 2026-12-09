@@ -150,6 +150,7 @@ impl Attempts {
         scores
     }
 
+    #[allow(dead_code)]
     pub(super) fn record_scored_batch<T: Send>(
         &mut self,
         population: usize,

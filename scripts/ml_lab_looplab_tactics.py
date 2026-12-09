@@ -74,13 +74,15 @@ def build_task(args):
         return {
             "command": [str(python), "-I", str(host / SCORE), "--config", str(path), subject],
             "timeout": 3600,
-            "env": {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"},
+            "env": {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
+                    "PYTHONIOENCODING": "utf-8"},
             "metric": metric,
         }
 
     train = [
         str(python), "-E", "-u", f"{EDITABLE_NAME}/scripts/train_battle_tactics_rl.py",
-        "--worker", worker_name, "--run-dir", "ml-run", "--train-only", "--seed", str(args.seed),
+        "--worker", worker_name, "--run-dir", "ml-run", "--train-only", "--looplab-fit",
+        "--seed", str(args.seed),
         "--rounds", str(args.rounds), "--battles-per-round", str(args.battles_per_round),
         "--decision-ticks", str(args.decision_ticks), "--workers", str(args.workers), "--device", args.device,
     ]
@@ -143,7 +145,7 @@ def main():
     parser.add_argument("--validation-seed", type=int, required=True)
     parser.add_argument("--holdout-seed", type=int)
     parser.add_argument("--validation-cases", type=int, default=12)
-    parser.add_argument("--holdout-cases", type=int, default=24)
+    parser.add_argument("--holdout-cases", type=int, default=60)
     parser.add_argument("--score-by", choices=("mean", "worst-family"), default="mean",
                         help="Rank candidates by average gain or by the weakest arena family")
     parser.add_argument("--rounds", type=int, default=8)

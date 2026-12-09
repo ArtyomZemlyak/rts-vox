@@ -4917,7 +4917,7 @@ pub fn spider() -> UnitBody {
                 ankle_ball: Some(first + 3),
                 foot: Some(first + 4),
                 support,
-                phase_shift_pct: if hx == 34 || hx == 66 { 50 } else { 0 },
+                phase_shift_pct: if row % 2 == 1 { 50 } else { 0 },
             });
             u.push_load_path(WeaponPath {
                 min: [(hx - 3) as u8, 28, (hz - 3) as u8],

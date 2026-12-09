@@ -4,12 +4,12 @@
     chassis: (
         mass: 400, density: 2400, thrust: 2400, brake: 3600,
         turn: 70, pivot: 110, pivot_speed: 20, climb: 90, descend: 105,
-        stiffness: 26, damping: 7, travel_cm: 70, clearance_cm: 380,
+        stiffness: 24, damping: 8, travel_cm: 70, clearance_cm: 380,
         inertia: 225, ang_damp: 3, support_x_cm: 500, support_z_cm: 600,
         max_tilt_pct: 84, contact_cm: 100, approach_pct: 50,
         settle_pct: 50, settle_tilt_pct: 50, settle_catch_pct: 30,
         push_max_mps: 4, spin_max_deg_s: 45,
-        gait: Some((body_sway_pct: 12, lane_duty_pct: 50, stride_cm: 440, duty_pct: 75, lift_cm: 100,
+        gait: Some((body_sway_pct: 15, lane_duty_pct: 50, stride_cm: 440, duty_pct: 75, lift_cm: 100,
             offset_pct: (0, 50, 25, 75))),
     ),
     // 0.6 second opening pass in 30 Hz stream samples, up to 12 m before the target.

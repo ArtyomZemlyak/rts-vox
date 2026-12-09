@@ -135,6 +135,10 @@ struct Scene {
     wait: u32,
     captured: usize,
     acc: f32,
+    /// Debt-decoupled presentation fraction `(acc_bits, alpha)` in `[0.0, 1.0]`.
+    /// Automatically falls back to `(acc * 20.0).clamp(0.0, 1.0)` whenever `acc`
+    /// is overwritten directly by resets, F9 seek, or unit tests.
+    present_alpha: Option<(u32, f32)>,
     repeat: bool,
     view: u8,
     /// Deterministic zoom and pan path for the native camera stability capture.
@@ -288,6 +292,20 @@ fn a_fixture_save_loads_with_the_default_weapon() {
     assert!(read_snapshot(file.to_str().unwrap(), c).is_err());
 }
 impl Scene {
+    #[inline]
+    fn visual_fraction(&self) -> f32 {
+        if self.realtime && !self.paused {
+            self.present_alpha
+                .filter(|(bits, _)| *bits == self.acc.to_bits())
+                .map_or_else(
+                    || (self.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0),
+                    |(_, alpha)| alpha.clamp(0.0, 1.0),
+                )
+        } else {
+            1.0
+        }
+    }
+
     fn replace_sim(&mut self, next: BlastRange) {
         self.sim = next;
     }
@@ -1288,6 +1306,7 @@ fn main() {
             wait: 0,
             captured: 0,
             acc: 0.0,
+            present_alpha: None,
             repeat,
             view,
             camera_sweep,
@@ -2412,12 +2431,15 @@ fn advance(
         .as_ref()
         .filter(|l| l.active())
         .map_or(1.0, |l| l.time_scale());
+    let mut raw_next_alpha = 1.0f32;
     let steps = if single_step {
         1
     } else if scene.realtime {
         // Retain the fractional remainder and run every elapsed fixed tick.
         // At low FPS the old single-step path silently slowed the whole scene.
-        scene.acc += time.delta_secs() * lab_scale;
+        let prev_alpha = scene.visual_fraction();
+        let dt_scaled = time.delta_secs() * lab_scale;
+        scene.acc += dt_scaled;
         let max_debt = render::realtime::MAX_DEBT_TICKS as f32 * lab_scale.max(1.0)
             / sim_core::TICKS_PER_SECOND as f32;
         profile.record_dropped_ticks(
@@ -2427,9 +2449,13 @@ fn advance(
         // rather than replaying the backlog as a later fast-forward.
         scene.acc = scene.acc.min(max_debt);
         scene.live_elapsed += time.delta_secs();
+        let debt_ticks = scene.acc * sim_core::TICKS_PER_SECOND as f32;
+        let dt_ticks = dt_scaled * sim_core::TICKS_PER_SECOND as f32;
+        let pace = 1.0 + 0.28 * (debt_ticks - 1.0).clamp(0.0, 2.0);
+        raw_next_alpha = prev_alpha + dt_ticks * pace;
         if worker_active && !profile.nearing_cutoff(time.elapsed_secs_f64()) {
             let trace = profile.step_trace_mode(scene.generation);
-            let max_buf = if scene.acc * sim_core::TICKS_PER_SECOND as f32 >= 0.80 {
+            let max_buf = if debt_ticks >= 0.80 {
                 2
             } else {
                 1
@@ -2439,11 +2465,17 @@ fn advance(
                 .unwrap()
                 .ensure_lookahead_bounded(&mut scene.sim, trace, max_buf);
         }
-        if scene.acc * sim_core::TICKS_PER_SECOND as f32 + f32::EPSILON * 8.0 < 1.0 {
+        if debt_ticks + f32::EPSILON * 8.0 < 1.0 {
+            let alpha = raw_next_alpha.max(debt_ticks).clamp(0.0, 1.0);
+            scene.present_alpha = Some((scene.acc.to_bits(), alpha));
             return;
         }
-        let max_catchup = (8.0 * lab_scale.max(1.0)).min(16.0);
-        (scene.acc * sim_core::TICKS_PER_SECOND as f32 + f32::EPSILON * 8.0)
+        let max_catchup = if worker_active && lab_scale <= 1.0 {
+            1.0
+        } else {
+            (8.0 * lab_scale.max(1.0)).min(16.0)
+        };
+        (debt_ticks + f32::EPSILON * 8.0)
             .floor()
             .min(max_catchup) as u32
     } else {
@@ -2467,7 +2499,7 @@ fn advance(
             break;
         }
         let mut worker_done = if worker_active {
-            if scene.realtime && !single_step && !profile.nearing_cutoff(time.elapsed_secs_f64()) {
+            if scene.realtime && !single_step {
                 let Some(done) = sim_worker.as_mut().unwrap().take_ready_realtime() else {
                     break;
                 };
@@ -2620,6 +2652,7 @@ fn advance(
             scene.step_us.max(us)
         };
         scene.frame += 1;
+        fire_fx.capture_tree_felling(&scene.sim, &gas);
         let terrain_started = std::time::Instant::now();
         let patch_start = gas.terrain_dirty.len();
         let prepared = if let Some(pool) = bevy::tasks::ComputeTaskPool::try_get()
@@ -2955,6 +2988,19 @@ fn advance(
             }
         }
     }
+    if scene.realtime && !single_step {
+        let alpha = if completed > 0 {
+            let debt_after = (scene.acc * sim_core::TICKS_PER_SECOND as f32).max(0.0);
+            if debt_after < 1.0 && raw_next_alpha <= 1.05 {
+                debt_after.clamp(0.0, 1.0)
+            } else {
+                (raw_next_alpha - 1.0).clamp(0.0, 0.35)
+            }
+        } else {
+            raw_next_alpha.clamp(0.0, 1.0)
+        };
+        scene.present_alpha = Some((scene.acc.to_bits(), alpha));
+    }
     profile.record_batch(
         batch_started.elapsed(),
         if worker_active {
@@ -3050,11 +3096,7 @@ fn animate_energy(
     let fps = 1.0 / ((1.0 / prev_fps) * 0.95 + time.delta_secs().max(0.0001) * 0.05);
     *smoothed_fps = Some(fps);
     // Interpolation is presentation only; collision and ablation use the fixed simulation clock.
-    let fraction = if scene.realtime {
-        (scene.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
+    let fraction = scene.visual_fraction();
     effects.battle_energy(&scene.sim, fraction, &mut gas.params);
     let visual_tick = scene.sim.tick.saturating_sub(1) as f32 + fraction;
     gas.params.weapon.y = visual_tick / sim_core::TICKS_PER_SECOND as f32;

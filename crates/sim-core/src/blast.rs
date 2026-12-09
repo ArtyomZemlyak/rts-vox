@@ -1219,6 +1219,21 @@ impl<'a> UnitVoxels<'a> {
     fn hull(&self, was: Option<&[Fx; 3]>) -> crate::burst::Hull<'_> {
         let u = self.unit;
         let o = motion::Obstacle::of_unit(u);
+        let mut step_base = u.motion.ground_pos()[1];
+        if !u.motion.feet.is_empty() {
+            let mut min_sole: Option<Fx> = None;
+            for (i, (rig, foot)) in u.motion.rigs().iter().zip(&u.motion.feet).enumerate() {
+                if !u.motion.legs_lost[i] && !u.motion.legs_buckled[i] && foot.planted() {
+                    if let Some(c) = foot.contact {
+                        let sy = c.pos.y.add(rig.sole.min_y());
+                        min_sole = Some(min_sole.map_or(sy, |m| m.min(sy)));
+                    }
+                }
+            }
+            if let Some(sy) = min_sole {
+                step_base = step_base.max(sy);
+            }
+        }
         crate::burst::Hull {
             pos: o.pos,
             head: o.head,
@@ -1228,7 +1243,7 @@ impl<'a> UnitVoxels<'a> {
                 voxel::unit::WORLD_MM as i32,
             ),
             vel: was.map_or([Fx::ZERO; 3], |was| [0, 1, 2].map(|k| o.pos[k].sub(was[k]))),
-            step: Fx::from_int(u.motion.step),
+            step: Fx::from_int(u.motion.step).add(step_base.sub(o.pos[1]).max(Fx::ZERO)),
             solid: Some(crate::burst::Solid(self)),
         }
     }
@@ -1637,6 +1652,7 @@ impl RangeUnit {
         if !self.status.alive {
             self.motion.legs_buckled.fill(true);
             self.motion.clear_dead_navigation();
+            self.motion.hull.vy = self.motion.hull.vy.min(Fx::ZERO);
         }
         // A segment whose mount in the root is gone leaves whole, and
         // everything hanging from it goes with it (ADR-278).
@@ -7941,7 +7957,8 @@ impl BlastRange {
                 b.u8(0);
                 b.u8(wml.mode as u8);
             } else {
-                b.u8(1);
+                let has_dmg = wml.has_damage_route();
+                b.u8(if has_dmg { 2 } else { 1 });
                 b.bool(wml.enabled);
                 b.u8(wml.mode as u8);
                 for v in [
@@ -7959,6 +7976,9 @@ impl BlastRange {
                     wml.nav_speed_min_pct,
                 ] {
                     b.i32(v);
+                }
+                if has_dmg {
+                    b.i32(wml.damage_route_margin);
                 }
                 for s in [
                     wml.leg_w1.as_slice(),
@@ -7978,6 +7998,16 @@ impl BlastRange {
                         b.u8(w as u8);
                     }
                 }
+                if has_dmg {
+                    for s in [
+                        wml.damage_route_w1.as_slice(),
+                        wml.damage_route_w2.as_slice(),
+                    ] {
+                        for &w in s {
+                            b.u8(w as u8);
+                        }
+                    }
+                }
                 for s in [
                     wml.leg_b1.as_slice(),
                     wml.leg_b2.as_slice(),
@@ -7994,6 +8024,16 @@ impl BlastRange {
                 ] {
                     for &bi in s {
                         b.u16(bi as u16);
+                    }
+                }
+                if has_dmg {
+                    for s in [
+                        wml.damage_route_b1.as_slice(),
+                        wml.damage_route_b2.as_slice(),
+                    ] {
+                        for &bi in s {
+                            b.u16(bi as u16);
+                        }
                     }
                 }
             }
@@ -8096,9 +8136,10 @@ impl BlastRange {
         };
         let walking = if (flags & 4) != 0 {
             use modding::walking_ml::{
-                LocomotionMode, Tuning, FOOT_HID, FOOT_IN, FOOT_OUT, LEG_EMB, LEG_HID, LEG_IN,
-                LIMP_HULL_HID, LIMP_HULL_IN, LIMP_HULL_OUT, LIMP_LEG_HID, LIMP_LEG_IN,
-                LIMP_LEG_OUT, MOTOR_HID, MOTOR_IN, MOTOR_OUT, NAV_HID, NAV_IN, NAV_OUT,
+                LocomotionMode, Tuning, DMG_ROUTE_HID, DMG_ROUTE_IN, DMG_ROUTE_OUT, FOOT_HID,
+                FOOT_IN, FOOT_OUT, LEG_EMB, LEG_HID, LEG_IN, LIMP_HULL_HID, LIMP_HULL_IN,
+                LIMP_HULL_OUT, LIMP_LEG_HID, LIMP_LEG_IN, LIMP_LEG_OUT, MOTOR_HID, MOTOR_IN,
+                MOTOR_OUT, NAV_HID, NAV_IN, NAV_OUT,
             };
             let stock_walk = motion::stock_walking_ml();
             let parse_mode = |code: u8| match code {
@@ -8116,7 +8157,8 @@ impl BlastRange {
                     }
                     Some(std::sync::Arc::new(decoded))
                 }
-                1 => {
+                tag @ (1 | 2) => {
+                    let has_dmg = tag == 2;
                     let weight_bytes = LEG_HID * LEG_IN
                         + LEG_EMB * LEG_HID
                         + MOTOR_HID * MOTOR_IN
@@ -8128,7 +8170,12 @@ impl BlastRange {
                         + LIMP_LEG_HID * LIMP_LEG_IN
                         + LIMP_LEG_OUT * LIMP_LEG_HID
                         + NAV_HID * NAV_IN
-                        + NAV_OUT * NAV_HID;
+                        + NAV_OUT * NAV_HID
+                        + if has_dmg {
+                            DMG_ROUTE_HID * DMG_ROUTE_IN + DMG_ROUTE_OUT * DMG_ROUTE_HID
+                        } else {
+                            0
+                        };
                     let bias_bytes = 2
                         * (LEG_HID
                             + LEG_EMB
@@ -8141,8 +8188,14 @@ impl BlastRange {
                             + LIMP_LEG_HID
                             + LIMP_LEG_OUT
                             + NAV_HID
-                            + NAV_OUT);
-                    if s.left() < 1 + 1 + 12 * 4 + weight_bytes + bias_bytes {
+                            + NAV_OUT
+                            + if has_dmg {
+                                DMG_ROUTE_HID + DMG_ROUTE_OUT
+                            } else {
+                                0
+                            });
+                    let scalar_bytes = (12 + usize::from(has_dmg)) * 4;
+                    if s.left() < 1 + 1 + scalar_bytes + weight_bytes + bias_bytes {
                         return None;
                     }
                     let enabled = s.bool();
@@ -8159,6 +8212,7 @@ impl BlastRange {
                     let nav_weight_milli = s.i32();
                     let nav_steer_max_deg = s.i32();
                     let nav_speed_min_pct = s.i32();
+                    let damage_route_margin = if has_dmg { s.i32() } else { 0 };
                     let leg_w1 = std::array::from_fn(|_| s.u8() as i8);
                     let leg_w2 = std::array::from_fn(|_| s.u8() as i8);
                     let motor_w1 = std::array::from_fn(|_| s.u8() as i8);
@@ -8171,6 +8225,16 @@ impl BlastRange {
                     let limp_leg_w2 = std::array::from_fn(|_| s.u8() as i8);
                     let nav_w1 = std::array::from_fn(|_| s.u8() as i8);
                     let nav_w2 = std::array::from_fn(|_| s.u8() as i8);
+                    let damage_route_w1 = if has_dmg {
+                        std::array::from_fn(|_| s.u8() as i8)
+                    } else {
+                        [0; DMG_ROUTE_HID * DMG_ROUTE_IN]
+                    };
+                    let damage_route_w2 = if has_dmg {
+                        std::array::from_fn(|_| s.u8() as i8)
+                    } else {
+                        [0; DMG_ROUTE_OUT * DMG_ROUTE_HID]
+                    };
                     let leg_b1 = std::array::from_fn(|_| s.u16() as i16);
                     let leg_b2 = std::array::from_fn(|_| s.u16() as i16);
                     let motor_b1 = std::array::from_fn(|_| s.u16() as i16);
@@ -8183,6 +8247,16 @@ impl BlastRange {
                     let limp_leg_b2 = std::array::from_fn(|_| s.u16() as i16);
                     let nav_b1 = std::array::from_fn(|_| s.u16() as i16);
                     let nav_b2 = std::array::from_fn(|_| s.u16() as i16);
+                    let damage_route_b1 = if has_dmg {
+                        std::array::from_fn(|_| s.u16() as i16)
+                    } else {
+                        [0; DMG_ROUTE_HID]
+                    };
+                    let damage_route_b2 = if has_dmg {
+                        std::array::from_fn(|_| s.u16() as i16)
+                    } else {
+                        [0; DMG_ROUTE_OUT]
+                    };
                     let decoded = Tuning {
                         enabled,
                         mode,
@@ -8198,6 +8272,7 @@ impl BlastRange {
                         nav_weight_milli,
                         nav_steer_max_deg,
                         nav_speed_min_pct,
+                        damage_route_margin,
                         leg_w1,
                         leg_b1,
                         leg_w2,
@@ -8222,6 +8297,10 @@ impl BlastRange {
                         nav_b1,
                         nav_w2,
                         nav_b2,
+                        damage_route_w1,
+                        damage_route_b1,
+                        damage_route_w2,
+                        damage_route_b2,
                     };
                     decoded.validate().ok()?;
                     if decoded == *stock_walk || decoded == stock_walk.with_mode(decoded.mode) {
@@ -8247,6 +8326,30 @@ impl BlastRange {
         // also identifies the clock used by velocities and deadlines.
         b.u32(67);
         b.u32(crate::TICKS_PER_SECOND as u32);
+        let damage_detours: Vec<(u32, motion::DamageOpeningDetour)> = self
+            .units
+            .iter()
+            .chain(std::iter::once(&self.gun))
+            .enumerate()
+            .filter_map(|(idx, u)| u.motion.damage_detour().map(|d| (idx as u32, d)))
+            .collect();
+        if !damage_detours.is_empty() {
+            b.u32(93);
+            b.u32(damage_detours.len() as u32);
+            for (idx, d) in damage_detours {
+                b.u32(idx);
+                b.i32(d.waypoint[0]);
+                b.i32(d.waypoint[1]);
+                b.i32(d.final_goal[0]);
+                b.i32(d.final_goal[1]);
+                b.i32(d.origin[0]);
+                b.i32(d.origin[1]);
+                b.i32(d.head);
+                b.i32(d.away_sign);
+                b.i32(d.clearance);
+                b.u32(d.ticks_elapsed);
+            }
+        }
         let razlom_origins: Vec<(u32, [Fx; 3])> = self
             .battle
             .rounds
@@ -8921,6 +9024,44 @@ impl BlastRange {
         } else if crate::TICKS_PER_SECOND != modding::clock::STREAM_HZ as i32 {
             return None;
         }
+        let damage_detours = if version == 93 {
+            let count = s.u32() as usize;
+            if count == 0
+                || count > modding::range::MAX_RANGE_UNITS + 1
+                || count > s.left() / 44
+            {
+                return None;
+            }
+            let mut list = Vec::with_capacity(count);
+            let mut last_idx = None;
+            for _ in 0..count {
+                let idx = s.u32() as usize;
+                if last_idx.is_some_and(|prev| prev >= idx) {
+                    return None;
+                }
+                last_idx = Some(idx);
+                let d = motion::DamageOpeningDetour {
+                    waypoint: [s.i32(), s.i32()],
+                    final_goal: [s.i32(), s.i32()],
+                    origin: [s.i32(), s.i32()],
+                    head: s.i32(),
+                    away_sign: s.i32(),
+                    clearance: s.i32(),
+                    ticks_elapsed: s.u32(),
+                };
+                if !(0..fx::angle::FULL).contains(&d.head)
+                    || !matches!(d.away_sign, -1 | 1)
+                    || !(1..=256).contains(&d.clearance)
+                {
+                    return None;
+                }
+                list.push((idx, d));
+            }
+            version = s.u32();
+            list
+        } else {
+            Vec::new()
+        };
         let (rebake_cursor_id, felling_cursor, explosion_hib, wave_hibs) = if version == 92 {
             if s.left() < 5 {
                 return None;
@@ -9836,6 +9977,29 @@ impl BlastRange {
             if walking_ml.is_some() {
                 r.set_walking_ml_override(walking_ml);
             }
+        }
+        let total_slots = r.units.len() + 1;
+        let (world_nx, world_nz) = (r.world.nx as i32, r.world.nz as i32);
+        for (idx, d) in damage_detours {
+            if idx >= total_slots
+                || !(0..world_nx).contains(&d.waypoint[0])
+                || !(0..world_nz).contains(&d.waypoint[1])
+                || !(0..world_nx).contains(&d.final_goal[0])
+                || !(0..world_nz).contains(&d.final_goal[1])
+                || !(0..world_nx).contains(&d.origin[0])
+                || !(0..world_nz).contains(&d.origin[1])
+            {
+                return None;
+            }
+            let m = if idx == r.units.len() {
+                &mut r.gun.motion
+            } else {
+                &mut r.units[idx].motion
+            };
+            if m.destination != Some(d.final_goal) {
+                return None;
+            }
+            m.set_damage_detour(Some(d));
         }
         r.load_greben_sites(&greben_sites)?;
         if r.battle.actors.iter().enumerate().any(|(id, actor)| {
@@ -11091,7 +11255,11 @@ impl BlastRange {
         };
         let can_plan: Vec<bool> = self.units.iter().map(can_plan_unit).collect();
         let gun_can_plan = physical_gun && can_plan_unit(&self.gun);
+        const WRECK_STRUCTURE_ID_MASK: u64 = (1u64 << 60) - 1;
         self.gun.motion.clear_contact();
+        self.gun.motion.set_excluded_wreck_structure(
+            (physical_gun && !self.gun.status.alive).then_some(WRECK_STRUCTURE_ID_MASK),
+        );
         if physical_gun {
             if !self.gun.status.alive {
                 self.gun.motion.clear_dead_navigation();
@@ -11103,6 +11271,9 @@ impl BlastRange {
             let docking_pilot = self.crawler_docking_pilot(id);
             let u = &mut self.units[id];
             u.motion.clear_contact();
+            u.motion.set_excluded_wreck_structure(
+                (!u.status.alive).then_some((id as u64) & WRECK_STRUCTURE_ID_MASK),
+            );
             if !u.status.alive {
                 u.motion.clear_dead_navigation();
             } else if !can_plan[id] && !changed.is_empty() {
@@ -11690,7 +11861,14 @@ impl BlastRange {
                                         u.motion.prepare_ground(world, &u.body, rubble, &changed);
                                     let has_shortcut_offer =
                                         shortcut_offers.binary_search(&id).is_ok();
+                                    let idle_vehicle = u.motion.rigs().is_empty()
+                                        && u.motion.destination.is_none()
+                                        && u.motion.pilot.is_none()
+                                        && u.motion.drive.vel == Fx::ZERO
+                                        && u.motion.drive.yaw_rate == 0
+                                        && u.motion.shove == phys::V3::ZERO;
                                     let spec = if can_plan_ref[id]
+                                        && !idle_vehicle
                                         && !u.motion.emplaced
                                         && u.motion.enabled
                                         && !manual_flight
@@ -12865,27 +13043,46 @@ impl BlastRange {
                         shed.push((p, v.mat));
                     }
                 }
-                if shed.is_empty() && pulv.is_empty() {
+                let side = self.matter.fragment_box();
+                let severed_canopy_trunk = self.matter.canopy_pulverize(4)
+                    && shed.is_empty()
+                    && !keep.is_empty()
+                    && keep.len() <= 256
+                    && keep.iter().all(|&(_, m)| m == 5);
+                if shed.is_empty() && pulv.is_empty() && !severed_canopy_trunk {
                     whole.push(b);
                     continue;
                 }
-                // The cells are still in the world: the layer's digs are
-                // queued, not applied, so the rest of the body reads from it.
-                let rest = (!keep.is_empty())
-                    .then(|| {
-                        let cells: Vec<(u32, u32, u32)> =
-                            keep.iter().map(|(p, _)| (p[0], p[1], p[2])).collect();
-                        voxel::bodies::Body::from_world_cells(&self.world, &cells)
-                    })
-                    .flatten();
                 // Pieces, not cells: one piece holds a box of cells.
-                let side = self.matter.fragment_box();
-                let crumbling = crate::burst::Bursts::pieces_needed(&shed, side)
+                // When autonomous combat pulverizes `Mat 4` canopies, crumble a
+                // severed pure-wood (`Mat 5`) trunk into physical tumbling timber
+                // logs whenever `crumb_room` permits, even if an earlier blast
+                // already stripped its crown, instead of dropping an upright pole.
+                let mut rest = if severed_canopy_trunk {
+                    None
+                } else {
+                    (!keep.is_empty())
+                        .then(|| {
+                            let cells: Vec<(u32, u32, u32)> =
+                                keep.iter().map(|(p, _)| (p[0], p[1], p[2])).collect();
+                            voxel::bodies::Body::from_world_cells(&self.world, &cells)
+                        })
+                        .flatten()
+                };
+                let mut crumbling = crate::burst::Bursts::pieces_needed(&shed, side)
                     + if rest.is_none() {
                         crate::burst::Bursts::pieces_needed(&keep, side)
                     } else {
                         0
                     };
+                if severed_canopy_trunk && crumbling > crumb_room {
+                    let cells: Vec<(u32, u32, u32)> =
+                        keep.iter().map(|(p, _)| (p[0], p[1], p[2])).collect();
+                    rest = voxel::bodies::Body::from_world_cells(&self.world, &cells);
+                    if rest.is_some() {
+                        crumbling = crate::burst::Bursts::pieces_needed(&shed, side);
+                    }
+                }
                 if crumbling > crumb_room {
                     whole.push(b);
                     continue;
@@ -15830,6 +16027,135 @@ mod tests {
             u.motion.hull.y, u.motion.pos, u.motion.floors,
             (0..u.body.vol.ny as usize).find(|&y| (0..u.body.vol.nz as usize).any(|z| u.body.vol.col(y,z).iter().any(|b| *b != 0))),
             u.motion.chassis.clearance_cm
+        );
+    }
+
+    #[test]
+    fn a_dead_spider_comes_down_without_upward_pop_or_skyward_shins() {
+        let mut layout = walker_layout();
+        layout.clear_min = [160, 160];
+        layout.clear_max = [560, 520];
+        if let Some(c) = &mut layout.course {
+            c.ramps.clear();
+        }
+        layout.units[0].kind = RangeUnitKind::Spider;
+        layout.units[0].at = [336, FLOOR, 336];
+        let mut a = BlastRange::with_layout(config(), layout).unwrap();
+        a.control();
+        a.patrols_running = true;
+        {
+            let u = &mut a.units[0];
+            u.motion.enabled = true;
+            u.motion.destination = Some([450, 336]);
+            u.motion.path = vec![[450, 336]];
+        }
+        for _ in 0..25 {
+            a.step();
+        }
+        let standing_y = a.units[0].motion.hull.y;
+        {
+            let mut taken = 0usize;
+            {
+                let u = &mut a.units[0];
+                // Simulate an under-belly lethal battle wave injecting +4.0 units/s
+                // upward hull velocity immediately before core destruction.
+                u.motion.hull.vy = Fx::from_int(4);
+                let (cx, cy, cz) = u.body.core;
+                let cs = usize::from(u.body.core_size);
+                for dz in 0..cs {
+                    for dy in 0..cs {
+                        for dx in 0..cs {
+                            let (x, y, z) = (
+                                usize::from(cx) + dx,
+                                usize::from(cy) + dy,
+                                usize::from(cz) + dz,
+                            );
+                            if u.body.remove(x, y, z) {
+                                u.removed.push([x as u8, y as u8, z as u8]);
+                                taken += 1;
+                            }
+                        }
+                    }
+                }
+                u.revision = u.removed.len() as u64;
+            }
+            a.matter.annihilate_body(0, taken);
+            a.units[0].refresh_damage(0);
+        }
+        assert!(!a.units[0].status.alive);
+        assert!(a.units[0].motion.hull.vy <= Fx::ZERO);
+
+        let mut prev_y = standing_y;
+        let mut restored = None;
+        for step_idx in 0..60 {
+            if step_idx == 25 {
+                // Strip remaining root voxels to exercise the `low == None`
+                // full-carapace detachment path (`ride_now` fallback belly).
+                for w in &mut a.units[0].body.vol.cols {
+                    *w = 0;
+                }
+            }
+            a.step();
+            if step_idx == 8 {
+                restored = Some(
+                    BlastRange::restore(a.config, &a.snapshot())
+                        .expect("dead spider snapshot loads"),
+                );
+            } else if let Some(b) = restored.as_mut() {
+                b.step();
+                if step_idx < 24 {
+                    assert_eq!(
+                        a.state_hash(),
+                        b.state_hash(),
+                        "restored dead spider diverged at step {step_idx}"
+                    );
+                }
+            }
+            let u = &a.units[0];
+            assert!(
+                u.motion.hull.y <= prev_y.add(Fx::from_ratio(1, 20)),
+                "dead spider hull popped upward at step {step_idx}: prev={prev_y:?}, cur={:?}, vy={:?}",
+                u.motion.hull.y,
+                u.motion.hull.vy
+            );
+            prev_y = u.motion.hull.y;
+            let root = u.motion.frame(&u.body);
+            for (li, (rig, foot)) in u
+                .motion
+                .rigs()
+                .iter()
+                .zip(u.motion.feet.iter())
+                .enumerate()
+            {
+                if u.motion.legs_lost[li] {
+                    continue;
+                }
+                let c = foot.contact.expect("folded spider foot has contact");
+                let d = c.pos.sub(root.base);
+                let loc = crate::damage::V3::new(d.dot(root.x), d.dot(root.y), d.dot(root.z));
+                let pose = rig.solve_contact(loc);
+                let knee_w = root
+                    .base
+                    .add(root.x.scale(pose.knee.x))
+                    .add(root.y.scale(pose.knee.y))
+                    .add(root.z.scale(pose.knee.z));
+                let ankle_w = root
+                    .base
+                    .add(root.x.scale(pose.ankle.x))
+                    .add(root.y.scale(pose.ankle.y))
+                    .add(root.z.scale(pose.ankle.z));
+                assert!(
+                    ankle_w.y <= knee_w.y.add(Fx::from_ratio(1, 5)),
+                    "dead spider leg {li} twisted skyward at step {step_idx}: ankle_y={:?} > knee_y={:?}",
+                    ankle_w.y,
+                    knee_w.y
+                );
+            }
+        }
+        assert!(
+            standing_y.sub(a.units[0].motion.hull.y) > Fx::from_int(20),
+            "dead spider hull did not settle down: stood={standing_y:?}, end={:?}",
+            a.units[0].motion.hull.y
         );
     }
     /// A leg whose thigh and shin lost more than half their cells buckles

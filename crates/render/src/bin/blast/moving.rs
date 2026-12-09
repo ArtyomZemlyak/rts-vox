@@ -885,11 +885,7 @@ fn interpolate_foot_contact(
 }
 /// Share of the tick elapsed on this frame; a whole tick outside realtime.
 fn fraction(scene: &Scene) -> f32 {
-    if scene.realtime && !scene.paused {
-        (scene.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0)
-    } else {
-        1.0
-    }
+    scene.visual_fraction()
 }
 pub fn pose(u: &RangeUnit) -> Pose {
     let m = &u.motion;
@@ -1030,8 +1026,7 @@ pub fn before(sim: &BlastRange, v: &mut Visual, window: &render::gas::TerrainWin
                         .map_or(30.0, |rig| rig.l1 + rig.l2);
                     let continuous_hull = match (prev_pose_opt, cur_pose_opt) {
                         (Some(p0), Some(p1)) => {
-                            p0.alive
-                                && p1.alive
+                            !(!p0.alive && p1.alive)
                                 && (p1.pos - p0.pos).length_squared()
                                     <= (leg_len * 2.0).max(20.0).powi(2)
                         }
@@ -1731,9 +1726,14 @@ pub fn animate(
         let cur_pose_bits = pose_bits(cur_pose);
         let prev_pose_opt = previous.get(i).copied();
         let prev_pose_bits = prev_pose_opt.map(pose_bits);
-        let pose_interpolating = prev_pose_opt
-            .is_some_and(|prev| prev.alive && cur_pose.alive && pose_bits(prev) != cur_pose_bits);
-        let (pose_tangents, pose_tangents_bits) = if pose_interpolating {
+        let pose_interpolating = prev_pose_opt.is_some_and(|prev| {
+            !(!prev.alive && cur_pose.alive)
+                && (cur_pose.pos - prev.pos).length_squared() <= 1600.0
+                && pose_bits(prev) != cur_pose_bits
+        });
+        let (pose_tangents, pose_tangents_bits) =
+            if pose_interpolating && prev_pose_opt.is_some_and(|prev| prev.alive && cur_pose.alive)
+            {
             if let Some(&m0) = previous_tangents.get(i) {
                 let prev = prev_pose_opt.unwrap();
                 let prev_prev = prev_previous.get(i);
@@ -2155,8 +2155,7 @@ pub fn animate(
                 let leg_len = rig.l1 + rig.l2;
                 let continuous_hull = live_playback
                     && prev_pose_opt.is_some_and(|prev| {
-                        prev.alive
-                            && cur_pose.alive
+                        !(!prev.alive && cur_pose.alive)
                             && (cur_pose.pos - prev.pos).length_squared()
                                 <= (leg_len * 2.0).max(20.0).powi(2)
                     });
@@ -3283,6 +3282,7 @@ mod tests {
             wait: 0,
             captured: 0,
             acc: 0.0,
+            present_alpha: None,
             repeat: false,
             view: 1,
             camera_sweep: false,

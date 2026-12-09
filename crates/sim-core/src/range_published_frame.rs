@@ -423,7 +423,8 @@ impl BlastRange {
     /// Creates an authoritative worker copy with identical state hash and worker counts.
     pub fn fork_for_worker(&self) -> Result<Self, String> {
         let bytes = self.snapshot();
-        let mut copy = Self::restore_with_limits(self.config, &bytes, SnapshotLimits::DEFAULT)
+        let limits = SnapshotLimits::DEFAULT.allowing_live(self.size, bytes.len());
+        let mut copy = Self::restore_with_limits(self.config, &bytes, limits)
             .map_err(|e| e.to_string())?;
         if !self.weapon_configured {
             copy.config = self.config;

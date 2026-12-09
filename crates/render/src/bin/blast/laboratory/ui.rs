@@ -1132,7 +1132,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                 label(p, &font(&f, 12.), "", Some(47));
                 p.spawn((
                     Node {
-                        width: px(360),
+                        width: px(440),
                         max_width: percent(100),
                         height: px(17),
                         overflow: Overflow::clip(),
@@ -1165,7 +1165,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     TextColor(theme::TEXT),
                     TextLayout::no_wrap(),
                     Node {
-                        width: px(340),
+                        width: px(390),
                         height: px(19),
                         overflow: Overflow::clip(),
                         ..default()
@@ -1312,8 +1312,13 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                                 action,
                                 Node {
                                     min_height: px(26),
-                                    min_width: if action == LabAction::Watch(SupportCamera) { px(164) } else { Val::Auto },
+                                    min_width: match action {
+                                        LabAction::Watch(SupportCamera) => px(164),
+                                        LabAction::Pause => px(112),
+                                        _ => Val::Auto,
+                                    },
                                     align_items: AlignItems::Center,
+                                    justify_content: JustifyContent::Center,
                                     padding: UiRect::axes(px(7), px(2)),
                                     border: UiRect::bottom(px(1)),
                                     border_radius: BorderRadius::ZERO,

@@ -4,7 +4,7 @@ use super::*;
 impl Motion {
     pub(in crate::blast) fn wants_visible_shortcut(&self) -> bool {
         self.flat_detours && self.enabled && self.pilot.is_none()
-            && self.destination.is_some() && !self.searching()
+            && self.destination.is_some() && self.damage_detour.is_none() && !self.searching()
             && !self.blocked && !self.needs_recovery && self.escape_left == 0
             && self.cursor < self.path.len()
             && (self.partial_path || self.cursor + 1 < self.path.len())

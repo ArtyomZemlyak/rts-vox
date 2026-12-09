@@ -22,8 +22,10 @@ pub(super) const FEATURE_COUNT: usize = GLOBAL_FIELDS.len() + 2 * TEAM_SLOTS * U
 
 const DAMAGE: usize = 5;
 const FORWARD: usize = 6;
+const ACROSS: usize = 8;
 const HAS_DESTINATION: usize = 9;
 const DESTINATION_FORWARD: usize = 10;
+const DESTINATION_ACROSS: usize = 11;
 type UnitRow = [u16; UNIT_FIELDS.len()];
 
 fn scaled(value: u64, extent: u64) -> u16 {
@@ -118,8 +120,10 @@ pub(super) fn encode(
                 let mut row = source;
                 if side == 1 {
                     row[FORWARD] = SCALE - row[FORWARD];
+                    row[ACROSS] = SCALE - row[ACROSS];
                     if row[HAS_DESTINATION] != 0 {
                         row[DESTINATION_FORWARD] = SCALE - row[DESTINATION_FORWARD];
+                        row[DESTINATION_ACROSS] = SCALE - row[DESTINATION_ACROSS];
                     }
                 }
                 let offset = GLOBAL_FIELDS.len() + (block * TEAM_SLOTS + slot) * UNIT_FIELDS.len();

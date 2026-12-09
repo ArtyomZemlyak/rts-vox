@@ -2299,18 +2299,43 @@ impl Foot {
         let mut max_supported_y=Fx::MIN;
         let mut step_unclimbable=false;
         if matches!(reason,SupportReason::Supported) {
+            let mut any_obstructed = false;
+            let mut hard_obstructed = false;
             for (i,p) in rig.sole.probes().iter().enumerate() {
                 let at=contact.pos.add(axes[0].scale(p.x)).add(axes[1].scale(p.y)).add(axes[2].scale(p.z));
                 let sample=surface.sample(at.x,at.y,at.z);next.samples+=1;
                 for v in [u64::from(sample.source.kind),sample.source.id,sample.source.content,sample.source.pose] {signature=mix(signature,v);}
                 if sample.validity==Validity::Moving {reason=SupportReason::Moving;}
                 let gap=at.y.sub(sample.height);
-                if gap<tolerance.neg() && reason==SupportReason::Supported {reason=SupportReason::Obstructed;}
+                if gap<tolerance.neg() {
+                    any_obstructed = true;
+                    if sample.validity == Validity::Supported
+                        && (sample.source.kind == 0
+                            || before.source.is_none_or(|b| b.kind == 0 || b.id == sample.source.id))
+                    {
+                        hard_obstructed = true;
+                    }
+                }
                 if sample.validity==Validity::Supported && gap.abs()<=tolerance {
                     next.supported_mask|=1<<i;
                     max_supported_y=max_supported_y.max(sample.height);
                     if next.source.is_none() {next.source=Some(sample.source);}
                 }
+            }
+            let required_pct = if revalidate && before.readiness == Readiness::Ready {
+                (profile.sole_ready_pct * 2 / 3).max(1)
+            } else {
+                profile.sole_ready_pct
+            };
+            let enough_sole = next.samples > 0
+                && next.supported_mask.count_ones() * 100
+                    >= u32::from(next.samples) * required_pct as u32;
+            if reason == SupportReason::Supported
+                && (hard_obstructed
+                    || (any_obstructed
+                        && (!revalidate || before.readiness != Readiness::Ready || !enough_sole)))
+            {
+                reason = SupportReason::Obstructed;
             }
             if contact.normal.y<Fx::from_ratio(profile.min_up_pct,100) && reason==SupportReason::Supported {reason=SupportReason::Normal;}
             if !revalidate && reason==SupportReason::Supported {
@@ -2321,7 +2346,7 @@ impl Foot {
                     step_unclimbable=true;
                 }
             }
-            if reason==SupportReason::Supported && (next.samples==0 || next.supported_mask.count_ones()*100<u32::from(next.samples)*profile.sole_ready_pct as u32) {
+            if reason==SupportReason::Supported && !enough_sole {
                 reason=if next.supported_mask==0 {SupportReason::Unsupported}else{SupportReason::PartialSole};
             }
         } else {
@@ -2347,11 +2372,26 @@ impl Foot {
                     > Fx::from_ratio(1, 16).mul(Fx::from_ratio(1, 16))
                     || c.normal.sub(contact.normal).len_sq() > MILLI.mul(MILLI)
             };
+            let trailing_revalidate = revalidate
+                && rig.lane.min[0] == Fx::MIN
+                && rig.lane.max[0] == Fx::MAX
+                && to_local(root, contact.pos).x < rig.ankle.x.sub(rig.sole.width().max(ONE));
+            let search_origin = if trailing_revalidate { neutral } else { contact };
             let alternative=if step_unclimbable || matches!(reason,SupportReason::Moving|SupportReason::PartialSole|SupportReason::Unsupported|SupportReason::Obstructed|SupportReason::Normal) {
-                self.ready_alternative_memo(rig,root,head,contact,surface,floor,profile,alt_memo)
-                    .filter(|&c| is_distinct(c) && rig.step_sole_climbable(root,c,floor,profile))
+                trailing_revalidate
+                    .then_some(neutral)
+                    .filter(|&c| {
+                        is_distinct(c)
+                            && rig.contact_reachable(to_local(root, c.pos))
+                            && rig.step_sole_climbable(root, c, floor, profile)
+                            && Self::ready_at(rig, c, surface, profile)
+                    })
                     .or_else(|| {
-                        self.rim_alternative_memo(rig,root,head,contact,surface,floor,profile,alt_memo)
+                        self.ready_alternative_memo(rig,root,head,search_origin,surface,floor,profile,alt_memo)
+                            .filter(|&c| is_distinct(c) && rig.step_sole_climbable(root,c,floor,profile))
+                    })
+                    .or_else(|| {
+                        self.rim_alternative_memo(rig,root,head,search_origin,surface,floor,profile,alt_memo)
                             .filter(|&c| is_distinct(c) && rig.step_sole_climbable(root,c,floor,profile))
                     })
             }else{None};
@@ -3699,14 +3739,24 @@ impl Foot {
         }
     }
 
+    #[inline]
+    fn effective_min_swing_ticks(rig: &LegRig, raw_cycles: Fx) -> u32 {
+        if rig.lane.head != 0 && rig.min_swing_ticks > 4 && raw_cycles > Fx::from_ratio(1, 4) {
+            4
+        } else {
+            rig.min_swing_ticks
+        }
+    }
+
     pub(crate) fn governed_cycles(&self, rig: &LegRig, gait: &Gait, raw_cycles: Fx) -> Fx {
         let span = ONE.sub(gait.duty).max(MILLI);
         let max_ticks = Fx::from_int(rig.max_swing_ticks.max(1) as i32);
         let min_rate = span.div(max_ticks).max(Fx::from_ratio(1, 80));
-        let mut max_rate = if rig.emergency_swing || rig.min_swing_ticks <= 1 {
+        let eff_min_ticks = Self::effective_min_swing_ticks(rig, raw_cycles);
+        let mut max_rate = if rig.emergency_swing || eff_min_ticks <= 1 {
             ONE
         } else {
-            span.div(Fx::from_int(rig.min_swing_ticks as i32))
+            span.div(Fx::from_int(eff_min_ticks as i32))
                 .add(Fx(8))
                 .max(min_rate)
         };
@@ -4010,8 +4060,36 @@ impl Foot {
                     pos: V3::new(contact.pos.x, height, contact.pos.z),
                     ..contact
                 };
-                rig.step_sole_climbable(root, raised, floor, profile)
-                    && rig.shin_ok_at(to_local(root, raised.pos))
+                if !rig.step_sole_climbable(root, raised, floor, profile) {
+                    return false;
+                }
+                let raised_local = to_local(root, raised.pos);
+                if rig.shin_ok_at(raised_local) {
+                    return true;
+                }
+                if rig.l1.add(rig.l2) > Fx::from_int(45)
+                    || rig.lane.min[0] != Fx::MIN
+                    || rig.lane.max[0] != Fx::MAX
+                    || q > Self::departure_share()
+                {
+                    return false;
+                }
+                let prev_c = self.contact.unwrap_or(self.from);
+                let prev_local = to_local(root, prev_c.pos);
+                let held_local = to_local(root, V3::new(prev_c.pos.x, height, prev_c.pos.z));
+                let max_step = Fx::from_ratio(
+                    profile.max_step_cm,
+                    (i32::from(voxel::unit::WORLD_MM) / 10).max(1),
+                );
+                let near = rig.l1.sub(rig.l2).abs().max(MILLI);
+                let depart_far = rig.l1.add(rig.l2).mul(Fx::from_ratio(21, 20));
+                let d_raised = raised_local.sub(rig.hip).len_sq();
+                prev_local.x < rig.ankle.x.min(rig.hip.x)
+                    && height.sub(self.from.pos.y) <= max_step.mul(Fx::from_ratio(1, 2))
+                    && d_raised >= near.mul(near)
+                    && d_raised <= depart_far.mul(depart_far)
+                    && rig.shin_geometry_ok(raised_local)
+                    && d_raised < held_local.sub(rig.hip).len_sq()
             });
             if climbable {
                 contact.pos.y = height;
@@ -4133,7 +4211,9 @@ impl Foot {
     /// A buckled leg (ADR-288): it folds on its own foot. The foot stays on
     /// the ground, drawn in under the hip to `share_milli` thousandths of
     /// its rest reach, so the two-link solve bends the knee out; the leg
-    /// neither steps nor carries.
+    /// neither steps nor carries. If `share_milli` would invert the shin
+    /// above the knee on a low or tilted hull, widen outward until the knee
+    /// remains above the ankle.
     pub fn fold(
         &mut self,
         rig: &LegRig,
@@ -4142,14 +4222,110 @@ impl Foot {
         share_milli: u32,
         floor: &dyn Fn(Fx, Fx) -> Fx,
     ) -> Contact {
-        let k = Fx::from_ratio(share_milli.min(1000) as i32, 1000);
         let rest = rig.ankle.sub(rig.hip);
-        let local = V3::new(
-            rig.hip.x.add(rest.x.mul(k)),
-            rig.ankle.y,
-            rig.hip.z.add(rest.z.mul(k)),
-        );
-        let c = rig.sole.contact(to_world(root, local), head, floor);
+        let contact_for_share = |milli: u32| {
+            let k = Fx::from_ratio(milli.min(1200) as i32, 1000);
+            let local = V3::new(
+                rig.hip.x.add(rest.x.mul(k)),
+                rig.ankle.y,
+                rig.hip.z.add(rest.z.mul(k)),
+            );
+            rig.sole.contact(to_world(root, local), head, floor)
+        };
+        let shin_ok = |c: Contact| {
+            let loc = to_local(root, c.pos);
+            let pose = rig.solve_contact(loc);
+            let knee_w = to_world(root, pose.knee);
+            let ankle_w = to_world(root, pose.ankle);
+            ankle_w.y <= knee_w.y.add(Fx::from_ratio(1, 8))
+        };
+        let mut c = contact_for_share(share_milli);
+        if !shin_ok(c) {
+            for alt in [500u32, 650, 800, 950, 1050] {
+                if alt <= share_milli {
+                    continue;
+                }
+                let cand = contact_for_share(alt);
+                if shin_ok(cand) {
+                    c = cand;
+                    break;
+                }
+            }
+        }
+        self.commit_folded_contact(c)
+    }
+
+    /// Collapsed/dead walker leg fold (`!carried`): keeps an already planted,
+    /// reachable, non-inverted sole grounded where it stood as the carapace
+    /// sinks onto its belly, or splays outward on the surrounding ground so
+    /// low hips never cram ankles under the belly and twist shins skyward.
+    pub fn fold_collapsed(
+        &mut self,
+        rig: &LegRig,
+        root: &Frame,
+        head: i32,
+        share_milli: u32,
+        floor: &dyn Fn(Fx, Fx) -> Fx,
+    ) -> Contact {
+        let rest = rig.ankle.sub(rig.hip);
+        let min_r = rig.l1.sub(rig.l2).abs().add(ONE);
+        let max_r = rig.l1.add(rig.l2).mul(Fx::from_ratio(98, 100));
+        let min_r_sq = min_r.mul(min_r);
+        let max_r_sq = max_r.mul(max_r);
+        let rest_shin = rig.ankle.sub(rig.knee);
+        let valid_collapsed = |c: Contact| {
+            let loc = to_local(root, c.pos);
+            let d_sq = loc.sub(rig.hip).len_sq();
+            if d_sq < min_r_sq || d_sq > max_r_sq {
+                return false;
+            }
+            let pose = rig.solve_contact(loc);
+            let knee_w = to_world(root, pose.knee);
+            let ankle_w = to_world(root, pose.ankle);
+            ankle_w.y <= knee_w.y.add(Fx::from_ratio(1, 8))
+                && pose.ankle.sub(pose.knee).dot(rest_shin) > ZERO
+                && ankle_w.sub(c.pos).len_sq() <= Fx::from_int(4)
+        };
+        if let Some(prev) = self.contact {
+            let projected = rig.sole.contact(prev.pos, prev.head, floor);
+            if valid_collapsed(projected) {
+                return self.commit_folded_contact(projected);
+            }
+        }
+        let mut chosen = None;
+        for milli in [950u32, 1050, 850, 1150, 750, 650, 550, 450, share_milli] {
+            let k = Fx::from_ratio(milli.min(1200) as i32, 1000);
+            let local = V3::new(
+                rig.hip.x.add(rest.x.mul(k)),
+                rig.ankle.y,
+                rig.hip.z.add(rest.z.mul(k)),
+            );
+            let cand = rig.sole.contact(to_world(root, local), head, floor);
+            if valid_collapsed(cand) {
+                chosen = Some(cand);
+                break;
+            }
+        }
+        let c = chosen.unwrap_or_else(|| {
+            let k = Fx::from_ratio(850, 1000);
+            let local = V3::new(
+                rig.hip.x.add(rest.x.mul(k)),
+                rig.ankle.y,
+                rig.hip.z.add(rest.z.mul(k)),
+            );
+            let mut fallback = rig.sole.contact(to_world(root, local), head, floor);
+            let hip_w = to_world(root, rig.hip);
+            let max_y = hip_w.y.sub(rig.l2.mul(Fx::from_ratio(2, 5)));
+            if fallback.pos.y > max_y {
+                fallback.pos.y = max_y;
+            }
+            fallback
+        });
+        self.commit_folded_contact(c)
+    }
+
+    #[inline]
+    fn commit_folded_contact(&mut self, c: Contact) -> Contact {
         self.anchor = Some(c);
         self.pending_support();
         self.swing = false;
@@ -4581,7 +4757,22 @@ impl Foot {
                 }),
                 carrying,
             );
-        let started = allow_liftoff && !self.swing && s.cycles > ZERO && (phase_lift || urgent_lift);
+        let octo_micro_hold = rig.lane.head != 0
+            && !urgent_lift
+            && self.ready()
+            && s.linear.len_sq() <= Fx::from_ratio(1, 25)
+            && s.angular.abs() <= angle::FULL / 360
+            && {
+                let loc = to_local(root, anchor.pos);
+                let dx = loc.x.sub(rig.ankle.x);
+                let dz = loc.z.sub(rig.ankle.z);
+                dx.mul(dx).add(dz.mul(dz)) <= Fx::from_ratio(64, 25)
+            };
+        let started = allow_liftoff
+            && !self.swing
+            && s.cycles > ZERO
+            && !octo_micro_hold
+            && (phase_lift || urgent_lift);
         if started {
             let gov_cycles = self.governed_cycles(rig, g, s.cycles);
             self.from = anchor;
@@ -4782,9 +4973,11 @@ impl Foot {
                 } else {
                     let rate = self.finish_rate(rig, g, s.cycles);
                     let mut step = rate.div(span);
-                    if !rig.emergency_swing && rig.min_swing_ticks > 1 {
+                    let eff_min_ticks =
+                        Self::effective_min_swing_ticks(rig, self.cadence.max(s.cycles));
+                    if !rig.emergency_swing && eff_min_ticks > 1 {
                         let max_step = ONE
-                            .div(Fx::from_int(rig.min_swing_ticks as i32))
+                            .div(Fx::from_int(eff_min_ticks as i32))
                             .add(Fx(16))
                             .max(MILLI);
                         step = step.min(max_step);

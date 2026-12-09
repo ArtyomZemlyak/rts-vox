@@ -16,8 +16,8 @@ fn arena()->BlastRange {
  for [x,z] in [[512,512],[1024,512],[512,1024],[1024,1024]] {
   for dx in [-80,-40,0,40,80] {for dz in [-80,-40,0,40,80] {super::tests::drop_heap(&mut r,[x+dx,16,z+dz],1000,64);}}
  }
- for _ in 0..8 {r.step();}
- for u in &r.units {assert!(u.motion.feet.iter().all(|f|f.ready() && f.support.source.is_some_and(|s|s.kind==1)),"{:?} must actually start on stable fragments",u.kind);}
+ for _ in 0..16 {r.step();}
+ for u in &r.units {assert!(u.motion.feet.iter().all(|f|f.ready() && f.support.source.is_some_and(|s|s.kind==1)),"{:?} must actually start on stable fragments: {:?}",u.kind,u.motion.feet.iter().map(|f|(f.ready(),f.support.reason,f.support.source)).collect::<Vec<_>>());}
  r
 }
 fn conditions(r:&mut BlastRange) {

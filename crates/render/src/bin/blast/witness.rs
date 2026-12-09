@@ -994,6 +994,7 @@ mod tests {
             wait: 0,
             captured: 0,
             acc: 0.0,
+            present_alpha: None,
             repeat: false,
             view: 1,
             camera_sweep: false,

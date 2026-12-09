@@ -34,6 +34,37 @@ class LiveReplayBuffer:
         self.paths.append(path)
         return path
 
+    def close(self):
+        # Retain the final published broadcast so F9 viewers opening the last
+        # live event after trainer exit still find its completed `.rtsr` tape.
+        retained = []
+        for path in self.paths[:-1]:
+            try:
+                path.unlink(missing_ok=True)
+                path.with_suffix(".live.rtsr").unlink(missing_ok=True)
+            except PermissionError:
+                retained.append(path)
+        for path in self.paths[-1:]:
+            if path.exists():
+                try:
+                    path.with_suffix(".live.rtsr").unlink(missing_ok=True)
+                except PermissionError:
+                    pass
+            retained.append(path)
+        self.paths = retained
+
+
+def replace_with_retry(source, target, *, retries=6, delay=0.04):
+    source, target = Path(source), Path(target)
+    for attempt_index in range(retries + 1):
+        try:
+            source.replace(target)
+            return
+        except PermissionError:
+            if attempt_index >= retries:
+                raise
+            time.sleep(delay)
+
 
 class WorkerHeartbeat:
     def __init__(self, directory, process):

@@ -602,9 +602,20 @@ impl Laboratory {
             next_probe.is_some() || tactical_training
         };
         let review_actor = if keep_camera && replay.comparison_pause { self.training_watch.review_actor } else { None };
-        let support_camera_locked = show_supports && keep_camera && replay.comparison_pause
-            && self.training_watch.support_camera_locked;
-        let support_camera = if support_camera_locked { self.training_watch.support_camera } else { None };
+        let new_live_course = same_run
+            && self.training_sample.as_ref().zip(sample.as_ref())
+                .is_some_and(|(current, next)| next.walking && next.live() && current.path != next.path);
+        let same_live_course = same_run
+            && self.training_sample.as_ref().zip(sample.as_ref())
+                .is_some_and(|(current, next)| next.walking && next.live() && current.path == next.path);
+        let support_camera_locked = show_supports
+            && self.training_watch.support_camera_locked
+            && ((keep_camera && replay.comparison_pause) || new_live_course || same_live_course);
+        let support_camera = if support_camera_locked && !new_live_course {
+            self.training_watch.support_camera
+        } else {
+            None
+        };
         let support_leg = if show_supports && keep_camera && replay.comparison_pause {
             self.training_watch.support_leg
         } else {
@@ -1010,6 +1021,7 @@ fn fresh_scene(sim: BlastRange, old: &Scene) -> Scene {
         wait: 0,
         captured: 0,
         acc: 0.0,
+        present_alpha: None,
         repeat: false,
         view: 1,
         camera_sweep: false,
@@ -2312,8 +2324,9 @@ pub fn actions(
                 lab.launch.clear();
                 lab.observing = false;
                 lab.tools.live_target = None;
-                let trace = lab.watching_training_replay() && lab.training_watch.show_supports;
-                match lab.replay.seek_with_support_trace(tick, trace) {
+                let support_trace = lab.watching_training_replay() && lab.training_watch.show_supports;
+                let battle_trace = lab.watching_training_replay() && lab.training_watch.show_decisions;
+                match lab.replay.seek_with_traces(tick, support_trace, battle_trace) {
                     Ok(()) => lab.training_watch.error.clear(),
                     Err(error) => lab.report_replay_error(error),
                 }
@@ -2339,8 +2352,9 @@ pub fn actions(
                     lab.launch.clear();
                     lab.observing = false;
                     lab.tools.live_target = None;
-                    let trace = lab.watching_training_replay() && lab.training_watch.show_supports;
-                    match lab.replay.seek_with_support_trace(target, trace) {
+                    let support_trace = lab.watching_training_replay() && lab.training_watch.show_supports;
+                    let battle_trace = lab.watching_training_replay() && lab.training_watch.show_decisions;
+                    match lab.replay.seek_with_traces(target, support_trace, battle_trace) {
                         Ok(()) => lab.training_watch.error.clear(),
                         Err(error) => lab.report_replay_error(error),
                     }

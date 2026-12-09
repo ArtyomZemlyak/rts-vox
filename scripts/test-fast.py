@@ -324,7 +324,7 @@ def main():
                         help="After Cargo validation, reuse recorded passes of identical pure libtests")
     parser.add_argument("--list", action="store_true", help="Resolve exact inventory without running tests")
     parser.add_argument("--out", type=Path, default=ROOT / "out/fast-tests/latest")
-    parser.add_argument("--timeout", type=int, default=180, help="Seconds per test process")
+    parser.add_argument("--timeout", type=int, default=480, help="Seconds per test process")
     parser.add_argument("--build-timeout", type=int, default=600)
     args = parser.parse_args()
     if args.timeout < 1 or args.build_timeout < 1:

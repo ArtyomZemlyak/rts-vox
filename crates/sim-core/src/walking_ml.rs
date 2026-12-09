@@ -8,7 +8,7 @@ use crate::damage::Frame;
 use crate::gait::{Contact, Foot, LegRig};
 use fx::{angle, Fx};
 use modding::walking_ml::{
-    Tuning, FOOT_IN, LEG_EMB, LEG_IN, LIMP_HULL_IN, LIMP_LEG_IN, MOTOR_IN, NAV_IN,
+    Tuning, DMG_ROUTE_IN, FOOT_IN, LEG_EMB, LEG_IN, LIMP_HULL_IN, LIMP_LEG_IN, MOTOR_IN, NAV_IN,
 };
 use nav::vehicle::transition::Reason as TransitionReason;
 use phys::V3;
@@ -437,8 +437,8 @@ pub fn eval_motor_prefs(
     let multipod = summary.total_legs > 4;
     let arc_weight = Fx::from_ratio(morphology_motor_weight_milli(ml, summary.total_legs), 1000);
     let allow_fast_unready = biped && summary.balance[1] <= 0;
-    let octopod_unready = summary.total_legs >= 8 && summary.balance[1] <= 64;
-    let multipod_unready = multipod && summary.balance[1] <= 44;
+    let octopod_unready = summary.total_legs >= 8 && summary.balance[1] <= 96;
+    let multipod_unready = multipod && summary.balance[1] <= 86;
 
     MotorPrefs {
         speed_share_pref,
@@ -530,6 +530,19 @@ impl MotorPrefs {
         if matches!(refusal, Some(TransitionReason::NoHandoff)) {
             return if self.biped && self.hold_bias < Fx::from_ratio(64, 127) {
                 (0, 0, usize::MAX)
+            } else if self.octopod_unready && self.hold_bias < Fx::from_ratio(64, 127) {
+                (2, 0, usize::MAX)
+            } else if self.multipod_unready && self.hold_bias < Fx::from_ratio(64, 127) {
+                (4, 0, usize::MAX)
+            } else {
+                (usize::MAX, 0, usize::MAX)
+            };
+        }
+        if matches!(refusal, Some(TransitionReason::LandingRejected)) {
+            return if self.octopod_unready && self.hold_bias < Fx::from_ratio(64, 127) {
+                (2, 0, usize::MAX)
+            } else if self.multipod_unready && self.hold_bias < Fx::from_ratio(64, 127) {
+                (4, 0, usize::MAX)
             } else {
                 (usize::MAX, 0, usize::MAX)
             };
@@ -541,7 +554,7 @@ impl MotorPrefs {
         } else if self.octopod_unready && self.hold_bias < Fx::from_ratio(64, 127) {
             (2, 0, usize::MAX)
         } else if self.multipod_unready && self.hold_bias < Fx::from_ratio(64, 127) {
-            (6, 0, usize::MAX)
+            (4, 0, usize::MAX)
         } else {
             (usize::MAX, 0, usize::MAX)
         }
@@ -1464,6 +1477,286 @@ pub fn eval_limp_leg(
         deadline_delta,
         ankle_dx,
         ankle_dz,
+    }
+}
+
+/// Discrete opening subgoal action selected by `DamageRouteHead` when a walker with asymmetric
+/// leg damage receives a fresh `Move` order.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DamageRouteAction {
+    Direct = 0,
+    WideAway = 1,
+    BackShortAway = 2,
+}
+
+/// Extracted `SE(2) x C2` heading-relative `INT8` feature vector and candidate world subgoals
+/// for `DamageRouteHead` (`0` snapshot bytes, pure integer / `Fx`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DamageRouteContext {
+    pub features: [i8; DMG_ROUTE_IN],
+    pub away_sign: i32,
+    pub has_hip_debris: bool,
+    pub wide_waypoint: [i32; 2],
+    pub back_short_waypoint: Option<[i32; 2]>,
+}
+
+#[inline]
+pub fn compute_damage_route_waypoint(
+    w: &World,
+    pos: [Fx; 3],
+    head: i32,
+    away_sign: i32,
+    goal_fwd: Fx,
+    edge: i32,
+    forward: i32,
+    across: i32,
+) -> Option<[i32; 2]> {
+    let min_fwd = (forward.max(0) + across.abs() + 58).max(240);
+    if away_sign == 0 || goal_fwd < Fx::from_int(min_fwd) {
+        return None;
+    }
+    let (hc, hs) = crate::ride::heading_of(head);
+    let df = Fx::from_int(forward);
+    let dl = Fx::from_int(away_sign * across);
+    let wx = pos[0].add(df.mul(hc)).sub(dl.mul(hs)).to_int_trunc();
+    let wz = pos[2].add(df.mul(hs)).add(dl.mul(hc)).to_int_trunc();
+    let max_x = w.nx as i32 - edge;
+    let max_z = w.nz as i32 - edge;
+    (wx >= edge && wz >= edge && wx < max_x && wz < max_z).then_some([wx, wz])
+}
+
+/// Build the 24-dim `SE(2) x C2` `INT8` feature vector and candidate subgoals for an
+/// asymmetrically damaged walker starting a move toward `to`.
+/// Returns `None` for intact walkers, laterally symmetric leg loss (`net missing hip.z == 0`),
+/// or short-range moves where the wide opening waypoint falls outside the arena or past `to`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_damage_route_context(
+    w: &World,
+    yielding: &[voxel::store::Mat],
+    pos: [Fx; 3],
+    head: i32,
+    to: [i32; 2],
+    edge: i32,
+    rigs: &[LegRig],
+    lost: &[bool],
+    buckled: &[bool],
+    phase: i32,
+    gait_offset: &[i32; 4],
+    step_height: i32,
+    has_hip_debris: bool,
+    has_ahead_blocker: bool,
+    away_flank_clear: bool,
+) -> Option<DamageRouteContext> {
+    if rigs.is_empty() {
+        return None;
+    }
+    let mut body_span = Fx::from_int(8);
+    let mut healthy_cnt = 0i32;
+    let mut missing_cnt = 0i32;
+    let mut missing_x = Fx::ZERO;
+    let mut missing_z = Fx::ZERO;
+    let mut primary_missing: Option<&LegRig> = None;
+    let mut primary_abs_z = Fx::ZERO;
+
+    for (i, rig) in rigs.iter().enumerate() {
+        body_span = body_span.max(rig.hip.x.abs()).max(rig.hip.z.abs());
+        let is_damaged = lost.get(i).copied().unwrap_or(false)
+            || buckled.get(i).copied().unwrap_or(false);
+        if is_damaged {
+            missing_cnt += 1;
+            missing_x = missing_x.add(rig.hip.x);
+            missing_z = missing_z.add(rig.hip.z);
+            let az = rig.hip.z.abs();
+            if primary_missing.is_none() || az > primary_abs_z {
+                primary_missing = Some(rig);
+                primary_abs_z = az;
+            }
+        } else {
+            healthy_cnt += 1;
+        }
+    }
+    if missing_cnt == 0 || healthy_cnt == 0 || missing_z == Fx::ZERO {
+        return None;
+    }
+    let away_sign = if missing_z > Fx::ZERO { -1 } else { 1 };
+    let (hc, hs) = crate::ride::heading_of(head);
+    let dx_w = Fx::from_int(to[0]).sub(pos[0]);
+    let dz_w = Fx::from_int(to[1]).sub(pos[2]);
+    let goal_fwd = dx_w.mul(hc).add(dz_w.mul(hs));
+    let goal_left = dz_w.mul(hc).sub(dx_w.mul(hs));
+    let goal_away = if away_sign > 0 { goal_left } else { goal_left.neg() };
+    let goal_dist = dx_w.mul(dx_w).add(dz_w.mul(dz_w)).sqrt().max(Fx::ONE);
+
+    // Wide detour: (+82 fwd, +100 away) -> clears ~62 units laterally before `rem <= 38` handover.
+    let wide_waypoint =
+        compute_damage_route_waypoint(w, pos, head, away_sign, goal_fwd, edge, 82, 100)?;
+    // Short retreat: (-16 fwd, +72 away) -> clears ~34..38 units laterally when limb debris sits by hip.
+    let back_short_waypoint = if has_hip_debris {
+        compute_damage_route_waypoint(w, pos, head, away_sign, goal_fwd, edge, -16, 72)
+    } else {
+        None
+    };
+
+    let m_div = Fx::from_int(missing_cnt);
+    let mean_mx = missing_x.div(m_div);
+    let mean_mz = missing_z.div(m_div).abs();
+    let total_legs = rigs.len() as i32;
+    let healthy_ratio = ((healthy_cnt * 254 / total_legs.max(1)) - 127).clamp(-127, 127) as i8;
+
+    let primary_rig = primary_missing.unwrap();
+    let miss_phase = angle::norm(
+        phase.wrapping_sub(
+            gait_offset[primary_rig.support.min(3)].wrapping_add(primary_rig.phase_shift),
+        ),
+    );
+    let leg_class = if total_legs <= 2 {
+        -127
+    } else if total_legs <= 4 {
+        0
+    } else {
+        127
+    };
+
+    // 3D voxel corridor probes in `(u_fwd, u_away)` frame:
+    // 3 lanes: `[-48 (crippled), 0 (direct), +84 (away detour)]` x 4 stations `[36, 84, 156, 240]`
+    // plus the short-retreat pocket `(-18 fwd, +64 away)`.
+    let floor_y = pos[1].to_int_trunc();
+    let step_cap = step_height.max(4);
+    let max_rise = (step_cap * 4).clamp(16, 40);
+    let max_drop = (step_cap * 4).clamp(16, 40);
+    let dh_scale = (step_cap * 3).max(8);
+    let wall_cap = step_cap + 2;
+
+    let lanes = [-48i32, 0, 84];
+    let stations = [36i32, 84, 156, 240];
+    let mut lane_dh = [[0i32; 4]; 3];
+    let mut lane_local = [[0i32; 4]; 3];
+    let mut lane_ok = [[true; 4]; 3];
+    let mut tall_obstacles = 0i32;
+
+    for (li, &lat_away) in lanes.iter().enumerate() {
+        let dl = Fx::from_int(away_sign * lat_away);
+        let mut ref_y = floor_y;
+        for (si, &fwd) in stations.iter().enumerate() {
+            let df = Fx::from_int(fwd);
+            let wx = pos[0].add(df.mul(hc)).sub(dl.mul(hs)).to_int_trunc();
+            let wz = pos[2].add(df.mul(hs)).add(dl.mul(hc)).to_int_trunc();
+            let sample = sample_terrain_probe(w, yielding, wx, wz, ref_y, max_rise, max_drop);
+            let abs_dh = (ref_y - floor_y) + sample.dh;
+            lane_dh[li][si] = abs_dh;
+            lane_local[li][si] = sample.dh;
+            lane_ok[li][si] = sample.bottom_found;
+            if sample.dh > wall_cap {
+                if li == 1 {
+                    tall_obstacles += 2;
+                } else if li == 2 {
+                    tall_obstacles -= 1;
+                }
+            }
+            if sample.bottom_found {
+                ref_y = floor_y + abs_dh;
+            }
+        }
+    }
+
+    let quant_dh = |v: i32, scale: i32| -> i8 {
+        ((i64::from(v) * 127) / i64::from(scale.max(1))).clamp(-127, 127) as i8
+    };
+    let lane_rough = |li: usize, s0: usize, s1: usize| -> i8 {
+        let mut worst = 0i32;
+        for s in s0..=s1 {
+            let penalty = if !lane_ok[li][s] {
+                dh_scale
+            } else {
+                lane_local[li][s].abs()
+            };
+            worst = worst.max(penalty);
+        }
+        (((i64::from(worst) * 254) / i64::from(dh_scale.max(1))) - 127).clamp(-127, 127) as i8
+    };
+
+    let ret_df = Fx::from_int(-18);
+    let ret_dl = Fx::from_int(away_sign * 64);
+    let ret_wx = pos[0].add(ret_df.mul(hc)).sub(ret_dl.mul(hs)).to_int_trunc();
+    let ret_wz = pos[2].add(ret_df.mul(hs)).add(ret_dl.mul(hc)).to_int_trunc();
+    let ret_sample = sample_terrain_probe(w, yielding, ret_wx, ret_wz, floor_y, max_rise, max_drop);
+    let retreat_pocket_safety = if !ret_sample.bottom_found
+        || ret_sample.dh < -step_cap
+        || ret_sample.dh > wall_cap
+        || back_short_waypoint.is_none()
+    {
+        -127
+    } else {
+        (120 - (ret_sample.dh.abs() * 120 / step_cap.max(1))).clamp(-120, 120) as i8
+    };
+
+    let mut x = [0i8; DMG_ROUTE_IN];
+    // [0..6]: Goal geometry in `(u_fwd, u_away)` frame
+    x[0] = fx_ratio_i8(goal_fwd, Fx::from_int(512));
+    x[1] = fx_ratio_i8(goal_away, Fx::from_int(240));
+    x[2] = fx_ratio_i8(goal_away.abs(), Fx::from_int(240));
+    x[3] = fx_ratio_i8(goal_dist, Fx::from_int(640));
+    x[4] = fx_ratio_i8(goal_fwd, goal_dist);
+    x[5] = fx_ratio_i8(goal_away, goal_dist);
+    // [6..12]: Damaged morphology & intrinsic gait phase of missing support
+    x[6] = healthy_ratio;
+    x[7] = fx_ratio_i8(mean_mx, body_span);
+    x[8] = fx_ratio_i8(mean_mz, body_span);
+    x[9] = fx_ratio_i8(angle::cos(miss_phase), Fx::ONE);
+    x[10] = fx_ratio_i8(angle::sin(miss_phase), Fx::ONE);
+    x[11] = leg_class;
+    // [12..15]: Real detached-limb debris & flank clearance
+    x[12] = if has_hip_debris { 127 } else { -127 };
+    x[13] = if has_ahead_blocker { 127 } else { -127 };
+    x[14] = if away_flank_clear { 127 } else { -127 };
+    // [15..24]: 3D voxel terrain corridor profile
+    x[15] = lane_rough(1, 0, 1);
+    x[16] = lane_rough(1, 2, 3);
+    x[17] = quant_dh(lane_dh[1][3], dh_scale * 2);
+    x[18] = lane_rough(0, 0, 2);
+    x[19] = lane_rough(2, 0, 1);
+    x[20] = quant_dh(lane_dh[2][1], dh_scale);
+    x[21] = quant_dh(lane_dh[2][1] - lane_dh[0][1], dh_scale);
+    x[22] = (tall_obstacles * 32).clamp(-127, 127) as i8;
+    x[23] = retreat_pocket_safety;
+
+    Some(DamageRouteContext {
+        features: x,
+        away_sign,
+        has_hip_debris,
+        wide_waypoint,
+        back_short_waypoint,
+    })
+}
+
+/// Evaluate `DamageRouteHead` on an extracted [`DamageRouteContext`], returning the chosen
+/// [`DamageRouteAction`] and optional world subgoal `[wx, wz]`.
+#[inline]
+pub fn eval_damage_start_route(
+    ml: &Tuning,
+    ctx: &DamageRouteContext,
+) -> (DamageRouteAction, Option<[i32; 2]>) {
+    if !ml.damage_route_active() {
+        return (DamageRouteAction::Direct, None);
+    }
+    let scores = ml.eval_damage_route(&ctx.features);
+    let s0 = i32::from(scores[0]);
+    let s1 = i32::from(scores[1]);
+    let s2 = i32::from(scores[2]);
+    let mut best_action = DamageRouteAction::Direct;
+    let mut best_score = s0.saturating_add(ml.damage_route_margin);
+    if s1 > best_score {
+        best_action = DamageRouteAction::WideAway;
+        best_score = s1;
+    }
+    if ctx.back_short_waypoint.is_some() && s2 > best_score {
+        best_action = DamageRouteAction::BackShortAway;
+    }
+    match best_action {
+        DamageRouteAction::Direct => (DamageRouteAction::Direct, None),
+        DamageRouteAction::WideAway => (DamageRouteAction::WideAway, Some(ctx.wide_waypoint)),
+        DamageRouteAction::BackShortAway => (DamageRouteAction::BackShortAway, ctx.back_short_waypoint),
     }
 }
 

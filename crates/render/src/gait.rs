@@ -570,11 +570,13 @@ pub fn angle_diff(a: f32, b: f32) -> f32 {
 
 /// Поза между прошлым и нынешним тиком, `t` ∈ [0, 1].
 ///
-/// Юнит, которого не было на прошлом тике, не интерполируется:
-/// подкрепление, вставшее в слот убитого, иначе ехало бы через
-/// полкарты из его могилы.
+/// Юнит, которого не было на прошлом тике (`!prev.alive && cur.alive`), или
+/// телепортированный слот не интерполируется: подкрепление, вставшее в слот
+/// убитого, иначе ехало бы через полкарты из его могилы. Погибающий и
+/// оседающий на брюхо остов (`!cur.alive`), напротив, интерполируется на одной
+/// временной оси со своими складывающимися ногами.
 pub fn lerp(prev: &Pose, cur: &Pose, t: f32) -> Pose {
-    if !prev.alive || !cur.alive {
+    if (!prev.alive && cur.alive) || (cur.pos - prev.pos).length_squared() > 1600.0 {
         return *cur;
     }
     let t = t.clamp(0.0, 1.0);
@@ -585,7 +587,7 @@ pub fn lerp(prev: &Pose, cur: &Pose, t: f32) -> Pose {
         yaw: prev.yaw + angle_diff(cur.yaw, prev.yaw) * t,
         up: prev.up.lerp(cur.up, t).try_normalize().unwrap_or(cur.up),
         phase: (prev.phase + dphase * t).rem_euclid(1.0),
-        alive: true,
+        alive: cur.alive,
     }
 }
 

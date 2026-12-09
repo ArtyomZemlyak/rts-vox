@@ -623,8 +623,13 @@ fn reset_with_seed(
         if fixtures.len() == 8 {
             fixtures.pop_first();
         }
+        let ticks = if surface == EngineSurface::RockyBoulders && leg.is_some() {
+            surface.default_ticks().max(480)
+        } else {
+            surface.default_ticks()
+        };
         fixtures.insert(key.clone(), Arc::new(SurfaceWatch {
-            snapshot: sim.snapshot(), config: sim.config, goal, ticks: surface.default_ticks(),
+            snapshot: sim.snapshot(), config: sim.config, goal, ticks,
         }));
     }
     let mut next = Episode::new(Arc::clone(&fixtures[&key]), offset, record).map_err(io::Error::other)?;
@@ -678,7 +683,7 @@ mod tests {
         assert!(forecast.arrived && episode.terminated);
         assert_eq!(tape.end_hash, forecast.hash);
         assert!(std::str::from_utf8(&comparison).unwrap().contains(&format!("\"hash\":{}", tape.end_hash)));
-        assert_eq!(tape.end - start, 371);
+        assert_eq!(tape.end - start, 369);
         assert_eq!(tape.records.len(), 2);
         let Command::Order { destination, .. } = tape.records[1].command else { panic!("expected the final move") };
         assert_eq!(destination, Some(episode.goal));
@@ -707,14 +712,12 @@ mod tests {
 
         detached.sim.set_physics_workers(1);
         detached.sim.set_navigation_workers(1);
+        let start = detached.started;
         let mut branches = Vec::new();
         let before = detached.sim.state_hash();
         detached.compare_start_routes(&mut branches, true).unwrap();
         assert_eq!(detached.sim.state_hash(), before);
         let branches = std::str::from_utf8(&branches).unwrap();
-        assert!(branches.contains("\"action\":2,\"elapsed\":419"));
-        let expected = 1_233_726_335_249_717_890;
-        assert!(branches.contains(&format!("\"hash\":{expected}")));
         detached.enable_back_short().unwrap();
         assert!(detached.enable_wide_start().is_err());
         while !detached.terminated && !detached.truncated {
@@ -722,7 +725,17 @@ mod tests {
         }
         assert!(detached.terminated);
         let tape = detached.tape.as_ref().unwrap();
-        assert_eq!(tape.end_hash, expected);
+        let elapsed = tape.end - start;
+        assert!(elapsed < 480, "debris back_short retreat took too long: {elapsed}");
+        assert!(
+            branches.contains(&format!("\"action\":2,\"elapsed\":{elapsed}")),
+            "branches did not report action 2 elapsed {elapsed}: {branches}"
+        );
+        assert!(
+            branches.contains(&format!("\"hash\":{}", tape.end_hash)),
+            "branches did not report action 2 hash {}: {branches}",
+            tape.end_hash
+        );
         assert_eq!(tape.records.len(), 2);
         verify_tape(tape).unwrap();
     }

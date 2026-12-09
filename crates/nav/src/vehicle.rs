@@ -932,6 +932,7 @@ pub struct Probe<'a> {
     prepared_routes: BTreeMap<(Fx, Fx, i32), Pose>,
     yielding: profile::Yielding,
     rubble: Option<&'a Rubble>,
+    excluded_structure: Option<u64>,
     support_page: support::PageCursor<'a>,
     /// Columns scanned, columns answered and surface samples taken since
     /// this probe was made: the price of a search, for benches (P-29).
@@ -1005,6 +1006,7 @@ impl<'a> Probe<'a> {
             prepared_routes: BTreeMap::new(),
             yielding: profile::Yielding::new(yielding),
             rubble: None,
+            excluded_structure: None,
             support_page: support::PageCursor::default(),
             scans: 0,
             columns: 0,
@@ -1015,6 +1017,12 @@ impl<'a> Probe<'a> {
     pub fn with_rubble(mut self, rubble: &'a Rubble) -> Self {
         self.support_page = support::PageCursor::default();
         self.rubble = Some(rubble);
+        self
+    }
+    /// Exclude a destroyed unit's own `STRUCTURE_KIND` splat so a collapsing
+    /// wreck never treats its own carapace or limbs as ground floor beneath it.
+    pub fn without_structure_opt(mut self, structure_id: Option<u64>) -> Self {
+        self.excluded_structure = structure_id;
         self
     }
     /// Bounded cache for long searches, moved between slices without clearing
@@ -1061,6 +1069,7 @@ impl<'a> Probe<'a> {
         };
         let mut fork = Self::for_search(self.world, &self.yielding, columns);
         fork.rubble = self.rubble;
+        fork.excluded_structure = self.excluded_structure;
         fork
     }
     pub fn yields(&self, m: Mat) -> bool {

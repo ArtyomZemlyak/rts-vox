@@ -37,6 +37,12 @@ pub const NAV_IN: usize = 32;
 pub const NAV_HID: usize = 20;
 pub const NAV_OUT: usize = 4;
 
+/// Level-2 damaged-walker & detached-debris opening route head (`[direct, wide_away, back_short_away, _]`).
+/// Dimensions `(24, 16, 4)` are exact multiples of 4 for zero-padding `WGSL dot4I8Packed` GPU batching.
+pub const DMG_ROUTE_IN: usize = 24;
+pub const DMG_ROUTE_HID: usize = 16;
+pub const DMG_ROUTE_OUT: usize = 4;
+
 pub const MAX_BIAS: i16 = 16_384;
 
 /// Runtime- and data-selectable walking controller mode (`ADR-892`).
@@ -123,6 +129,18 @@ fn default_nav_l2() -> RawLayer {
         biases: vec![0; NAV_OUT],
     }
 }
+fn default_damage_route_l1() -> RawLayer {
+    RawLayer {
+        weights: vec![0; DMG_ROUTE_HID * DMG_ROUTE_IN],
+        biases: vec![0; DMG_ROUTE_HID],
+    }
+}
+fn default_damage_route_l2() -> RawLayer {
+    RawLayer {
+        weights: vec![0; DMG_ROUTE_OUT * DMG_ROUTE_HID],
+        biases: vec![0; DMG_ROUTE_OUT],
+    }
+}
 
 #[derive(Clone, Debug, Deserialize)]
 struct RawLayer {
@@ -167,9 +185,15 @@ struct RawTuning {
     nav_l1: RawLayer,
     #[serde(default = "default_nav_l2")]
     nav_l2: RawLayer,
+    #[serde(default)]
+    damage_route_margin: i32,
+    #[serde(default = "default_damage_route_l1")]
+    damage_route_l1: RawLayer,
+    #[serde(default = "default_damage_route_l2")]
+    damage_route_l2: RawLayer,
 }
 
-/// Cache-line-aligned fixed-size `INT8` hierarchical locomotion network (`L2 + L1`, `~3.0 KB` in L1d).
+/// Cache-line-aligned fixed-size `INT8` hierarchical locomotion network (`L2 + L1`, `~3.5 KB` in L1d).
 #[repr(C, align(64))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tuning {
@@ -187,6 +211,7 @@ pub struct Tuning {
     pub nav_weight_milli: i32,
     pub nav_steer_max_deg: i32,
     pub nav_speed_min_pct: i32,
+    pub damage_route_margin: i32,
 
     pub leg_w1: [i8; LEG_HID * LEG_IN],
     pub leg_b1: [i16; LEG_HID],
@@ -217,6 +242,11 @@ pub struct Tuning {
     pub nav_b1: [i16; NAV_HID],
     pub nav_w2: [i8; NAV_OUT * NAV_HID],
     pub nav_b2: [i16; NAV_OUT],
+
+    pub damage_route_w1: [i8; DMG_ROUTE_HID * DMG_ROUTE_IN],
+    pub damage_route_b1: [i16; DMG_ROUTE_HID],
+    pub damage_route_w2: [i8; DMG_ROUTE_OUT * DMG_ROUTE_HID],
+    pub damage_route_b2: [i16; DMG_ROUTE_OUT],
 }
 
 fn check_layer<const W: usize, const B: usize>(
@@ -344,6 +374,7 @@ impl Tuning {
             nav_weight_milli: 0,
             nav_steer_max_deg: 28,
             nav_speed_min_pct: 45,
+            damage_route_margin: 0,
             leg_w1: [0; LEG_HID * LEG_IN],
             leg_b1: [0; LEG_HID],
             leg_w2: [0; LEG_EMB * LEG_HID],
@@ -368,6 +399,10 @@ impl Tuning {
             nav_b1: [0; NAV_HID],
             nav_w2: [0; NAV_OUT * NAV_HID],
             nav_b2: [0; NAV_OUT],
+            damage_route_w1: [0; DMG_ROUTE_HID * DMG_ROUTE_IN],
+            damage_route_b1: [0; DMG_ROUTE_HID],
+            damage_route_w2: [0; DMG_ROUTE_OUT * DMG_ROUTE_HID],
+            damage_route_b2: [0; DMG_ROUTE_OUT],
         }
     }
 
@@ -440,6 +475,9 @@ impl Tuning {
         if !(20..=100).contains(&self.nav_speed_min_pct) {
             return Err("invalid walking_ml nav_speed_min_pct".into());
         }
+        if !(0..=254).contains(&self.damage_route_margin) {
+            return Err("invalid walking_ml damage_route_margin".into());
+        }
         for s in [
             self.leg_w1.as_slice(),
             self.leg_w2.as_slice(),
@@ -453,6 +491,8 @@ impl Tuning {
             self.limp_leg_w2.as_slice(),
             self.nav_w1.as_slice(),
             self.nav_w2.as_slice(),
+            self.damage_route_w1.as_slice(),
+            self.damage_route_w2.as_slice(),
         ] {
             if s.contains(&i8::MIN) {
                 return Err("walking_ml weight -128 is out of bounds".into());
@@ -471,6 +511,8 @@ impl Tuning {
             self.limp_leg_b2.as_slice(),
             self.nav_b1.as_slice(),
             self.nav_b2.as_slice(),
+            self.damage_route_b1.as_slice(),
+            self.damage_route_b2.as_slice(),
         ] {
             if s.iter().any(|&b| !(-MAX_BIAS..=MAX_BIAS).contains(&b)) {
                 return Err("walking_ml bias is out of bounds".into());
@@ -496,6 +538,10 @@ impl Tuning {
         let (limp_leg_w2, limp_leg_b2) = check_layer("limp_leg_l2", &r.limp_leg_l2)?;
         let (nav_w1, nav_b1) = check_layer("nav_l1", &r.nav_l1)?;
         let (nav_w2, nav_b2) = check_layer("nav_l2", &r.nav_l2)?;
+        let (damage_route_w1, damage_route_b1) =
+            check_layer("damage_route_l1", &r.damage_route_l1)?;
+        let (damage_route_w2, damage_route_b2) =
+            check_layer("damage_route_l2", &r.damage_route_l2)?;
         let mode = if !r.enabled || r.mode == LocomotionMode::Classical {
             LocomotionMode::Classical
         } else {
@@ -517,6 +563,7 @@ impl Tuning {
             nav_weight_milli: r.nav_weight_milli,
             nav_steer_max_deg: r.nav_steer_max_deg,
             nav_speed_min_pct: r.nav_speed_min_pct,
+            damage_route_margin: r.damage_route_margin,
             leg_w1,
             leg_b1,
             leg_w2,
@@ -541,6 +588,10 @@ impl Tuning {
             nav_b1,
             nav_w2,
             nav_b2,
+            damage_route_w1,
+            damage_route_b1,
+            damage_route_w2,
+            damage_route_b2,
         };
         out.validate()?;
         Ok(out)
@@ -634,8 +685,54 @@ impl Tuning {
         out.push_str(&layer("limp_leg_l2", &self.limp_leg_w2, &self.limp_leg_b2));
         out.push_str(&layer("nav_l1", &self.nav_w1, &self.nav_b1));
         out.push_str(&layer("nav_l2", &self.nav_w2, &self.nav_b2));
+        if self.has_damage_route() {
+            out.push_str(&format!(
+                "    damage_route_margin: {},\n",
+                self.damage_route_margin
+            ));
+            out.push_str(&layer(
+                "damage_route_l1",
+                &self.damage_route_w1,
+                &self.damage_route_b1,
+            ));
+            out.push_str(&layer(
+                "damage_route_l2",
+                &self.damage_route_w2,
+                &self.damage_route_b2,
+            ));
+        }
         out.push_str(")\n");
         out
+    }
+
+    #[inline]
+    pub fn has_damage_route(&self) -> bool {
+        self.damage_route_margin != 0
+            || self.damage_route_w1.iter().any(|&w| w != 0)
+            || self.damage_route_b1.iter().any(|&b| b != 0)
+            || self.damage_route_w2.iter().any(|&w| w != 0)
+            || self.damage_route_b2.iter().any(|&b| b != 0)
+    }
+
+    #[inline]
+    pub fn damage_route_active(&self) -> bool {
+        !self.is_classical()
+            && (self.damage_route_b2.iter().any(|&b| b != 0)
+                || self.damage_route_w2.iter().any(|&w| w != 0))
+    }
+
+    #[inline]
+    pub fn eval_damage_route(&self, x: &[i8; DMG_ROUTE_IN]) -> [i8; DMG_ROUTE_OUT] {
+        let h = dense_screlu::<DMG_ROUTE_IN, DMG_ROUTE_HID>(
+            &self.damage_route_w1,
+            &self.damage_route_b1,
+            x,
+        );
+        dense_linear_i8::<DMG_ROUTE_HID, DMG_ROUTE_OUT>(
+            &self.damage_route_w2,
+            &self.damage_route_b2,
+            &h,
+        )
     }
 
     #[inline]
@@ -686,9 +783,25 @@ mod tests {
         let parsed = Tuning::from_ron(text).expect("valid stock walking-ml.ron");
         assert_eq!(parsed.mode, LocomotionMode::Hybrid);
         assert!(parsed.is_hybrid());
+        assert!(parsed.has_damage_route());
+        assert!(parsed.damage_route_active());
+        assert!(!parsed.with_mode(LocomotionMode::Classical).damage_route_active());
         let dumped = parsed.to_ron_string();
         let reparsed = Tuning::from_ron(&dumped).expect("roundtrip walking-ml.ron");
         assert_eq!(parsed, reparsed);
+
+        // Legacy RON without optional `damage_route_*` fields still parses cleanly with zero head.
+        let mut legacy = parsed.clone();
+        legacy.damage_route_margin = 0;
+        legacy.damage_route_w1 = [0; DMG_ROUTE_HID * DMG_ROUTE_IN];
+        legacy.damage_route_b1 = [0; DMG_ROUTE_HID];
+        legacy.damage_route_w2 = [0; DMG_ROUTE_OUT * DMG_ROUTE_HID];
+        legacy.damage_route_b2 = [0; DMG_ROUTE_OUT];
+        assert!(!legacy.has_damage_route());
+        assert!(!legacy.damage_route_active());
+        let legacy_ron = legacy.to_ron_string();
+        assert!(!legacy_ron.contains("damage_route_margin"));
+        assert_eq!(Tuning::from_ron(&legacy_ron).expect("legacy roundtrip"), legacy);
 
         for mode in LocomotionMode::ALL {
             let switched = parsed.with_mode(mode);

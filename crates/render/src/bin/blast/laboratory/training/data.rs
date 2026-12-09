@@ -199,12 +199,56 @@ pub(super) struct RunParameters {
     pub engine_courses: Option<bool>,
     pub rl_live_commands: Option<bool>,
     pub learning_method: Option<String>,
+    pub starting_route_policy: Option<String>,
+    pub seeded_courses: Option<bool>,
+    pub mirrored_courses: Option<bool>,
     pub algorithm: Option<String>,
     pub decision_ticks: Option<u32>,
     #[serde(default)]
     pub watch_seeds: Vec<u64>,
     #[serde(default)]
     pub tactics: Vec<TacticTitle>,
+}
+
+impl RunParameters {
+    fn merge(&mut self, other: Self) {
+        if other.watch_every.is_some() {
+            self.watch_every = other.watch_every;
+        }
+        if other.continuous_live.is_some() {
+            self.continuous_live = other.continuous_live;
+        }
+        if other.engine_courses.is_some() {
+            self.engine_courses = other.engine_courses;
+        }
+        if other.rl_live_commands.is_some() {
+            self.rl_live_commands = other.rl_live_commands;
+        }
+        if other.learning_method.is_some() {
+            self.learning_method = other.learning_method;
+        }
+        if other.starting_route_policy.is_some() {
+            self.starting_route_policy = other.starting_route_policy;
+        }
+        if other.seeded_courses.is_some() {
+            self.seeded_courses = other.seeded_courses;
+        }
+        if other.mirrored_courses.is_some() {
+            self.mirrored_courses = other.mirrored_courses;
+        }
+        if other.algorithm.is_some() {
+            self.algorithm = other.algorithm;
+        }
+        if other.decision_ticks.is_some() {
+            self.decision_ticks = other.decision_ticks;
+        }
+        if !other.watch_seeds.is_empty() {
+            self.watch_seeds = other.watch_seeds;
+        }
+        if !other.tactics.is_empty() {
+            self.tactics = other.tactics;
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -1021,8 +1065,12 @@ impl Run {
                 let tactical = stage == "rl_battle" || tactical_verification;
                 let active_pair = matches!(self.active_stage.as_str(), "seeded_verify" | "battle_probes")
                     && self.continuous_battle_stage(&self.active_stage);
+                let superseded_stage = self.live_attempts.get(&ordinal).is_some_and(|previous| {
+                    previous.stage != stage && self.active_stage == stage && previous.end_hash.is_some()
+                });
                 if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
                     && path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+                    && (!walking || self.active_stage.is_empty() || self.active_stage == stage)
                     && (!(tactical_verification || probe || active_pair) || self.active_stage == stage)
                     && (!tactical_verification || step > 0
                         && matches!(candidate.as_deref(), Some("rules" | "candidate"))
@@ -1036,7 +1084,7 @@ impl Run {
                         (tactical || probe) && switches.len() <= sim_core::range_replay::MAX_TACTIC_SWITCHES
                             && switches.last().is_none_or(|last| last[0] < tick)
                     })
-                    && self.live_attempts.get(&ordinal).is_none_or(|previous| {
+                    && (superseded_stage || self.live_attempts.get(&ordinal).is_none_or(|previous| {
                         previous.stage == stage && previous.path == path && previous.end_hash.is_none() && tick >= previous.tick
                             && (!(tactical_verification || probe) || previous.step == step && previous.label == label
                                 && previous.side == side && previous.candidate == candidate)
@@ -1051,8 +1099,11 @@ impl Run {
                                     && new.get(old.len()).is_none_or(|switch| switch[0] >= previous.tick),
                                 _ => false,
                             }
-                    })
+                    }))
                 {
+                    if superseded_stage {
+                        self.live_attempts.remove(&ordinal);
+                    }
                     let previous_attempt = self.live_attempts.get(&ordinal);
                     let previous = previous_attempt.map(|update| update.walking_decisions.as_slice())
                         .unwrap_or_default();
@@ -1107,8 +1158,19 @@ fn manifest_entry(path: PathBuf) -> Option<Entry> {
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return None;
     }
-    let manifest: Manifest = serde_json::from_reader(File::open(path.join("run.json")).ok()?).ok()?;
-    (manifest.schema == 1).then_some(Entry { path, manifest })
+    let mut manifest: Manifest = serde_json::from_reader(File::open(path.join("run.json")).ok()?).ok()?;
+    if manifest.schema != 1 {
+        return None;
+    }
+    let learning_path = path.join("learning.json");
+    if fs::symlink_metadata(&learning_path).is_ok_and(|m| m.file_type().is_file() && !m.file_type().is_symlink()) {
+        if let Ok(file) = File::open(&learning_path) {
+            if let Ok(extra) = serde_json::from_reader::<_, RunParameters>(file) {
+                manifest.parameters.merge(extra);
+            }
+        }
+    }
+    Some(Entry { path, manifest })
 }
 
 pub(super) fn history_with_external(root: &Path, external: &Path) -> io::Result<Vec<Entry>> {
@@ -1192,12 +1254,7 @@ pub(super) fn history(path: &Path) -> io::Result<Vec<Entry>> {
     dirs.sort_by_cached_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
     let mut entries: Vec<_> = dirs
         .into_iter()
-        .filter_map(|dir| {
-            let path = dir.path();
-            let manifest: Manifest =
-                serde_json::from_reader(File::open(path.join("run.json")).ok()?).ok()?;
-            (manifest.schema == 1).then_some(Entry { path, manifest })
-        })
+        .filter_map(|dir| manifest_entry(dir.path()))
         .take(100)
         .collect();
     entries.sort_by(|a, b| b.manifest.started_at.cmp(&a.manifest.started_at));

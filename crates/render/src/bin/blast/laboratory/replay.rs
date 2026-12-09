@@ -48,6 +48,8 @@ struct Job {
     effects: fire::Effects,
     trace_actor: Option<usize>,
     traced_from: Option<u32>,
+    battle_traced_from: Option<u32>,
+    battle_trace: bool,
     step_review: super::locomotion::StepReview,
 }
 struct Cached {
@@ -68,7 +70,7 @@ struct SeekProgress {
     target: AtomicU64,
     tick: AtomicU32,
     support_trace: AtomicBool,
-    battle_trace: bool,
+    battle_trace: AtomicBool,
 }
 
 impl SeekProgress {
@@ -77,7 +79,7 @@ impl SeekProgress {
             target: AtomicU64::new(u64::from(target)),
             tick: AtomicU32::new(start),
             support_trace: AtomicBool::new(false),
-            battle_trace: false,
+            battle_trace: AtomicBool::new(false),
         }
     }
 }
@@ -98,6 +100,7 @@ struct SeekReply {
     cache: SeekCache,
     scene: Result<(BlastRange, fire::Effects), String>,
     step_review: Option<super::locomotion::StepReview>,
+    battle_trace: bool,
 }
 
 impl SeekCache {
@@ -150,7 +153,16 @@ impl Job {
         sim.set_physics_workers(1);
         sim.set_navigation_workers(1);
         effects.before(&sim);
-        Ok(Self { sim, next, effects, trace_actor: None, traced_from: None, step_review: Default::default() })
+        Ok(Self {
+            sim,
+            next,
+            effects,
+            trace_actor: None,
+            traced_from: None,
+            battle_traced_from: None,
+            battle_trace: false,
+            step_review: Default::default(),
+        })
     }
 
     fn apply_at(&mut self, tape: &Tape) -> Result<(), String> {
@@ -200,32 +212,58 @@ impl Job {
 
 fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress) -> Option<SeekReply> {
     let mut job: Option<Job> = None;
-    let (target, scene, step_review) = loop {
+    let (target, scene, step_review, battle_trace) = loop {
         let target = u32::try_from(progress.target.load(Relaxed)).ok()?;
+        let want_battle_trace = progress.battle_trace.load(Relaxed);
+        let battle_trace_from = (want_battle_trace && target > tape.start).then(|| {
+            // `modding::battle_ai` permits `decision_ticks` in `1..=300`. Step across
+            // the full 300-tick maximum decision period so cached checkpoints never skip
+            // the most recent AI decision.
+            const MAX_BATTLE_DECISION_TICKS: u32 = 300;
+            target.saturating_sub(MAX_BATTLE_DECISION_TICKS + 1).max(tape.start)
+        });
         // A paused frame uses the same recent decisions as playback through that frame.
         let trace_from = (progress.support_trace.load(Relaxed) && target > tape.start)
             .then(|| target.saturating_sub(super::locomotion::STEP_REVIEW_TICKS + 1).max(tape.start));
-        if job.as_ref().is_none_or(|job| job.sim.tick > target
-            || trace_from.is_some_and(|start| job.sim.tick > start
-                && job.traced_from.is_none_or(|traced| traced > start)))
-        {
+        if job.as_ref().is_none_or(|job| {
+            job.sim.tick > target
+                || want_battle_trace && !job.battle_trace
+                || battle_trace_from.is_some_and(|b_start| {
+                    job.sim.tick > b_start
+                        && job.battle_traced_from.is_none_or(|traced| traced > b_start)
+                })
+                || trace_from.is_some_and(|start| {
+                    job.sim.tick > start && job.traced_from.is_none_or(|traced| traced > start)
+                })
+        }) {
+            // Drop any superseded seek world before restoring its replacement so two
+            // worker worlds and the displayed scene are never co-resident on 13 GiB maps.
+            job = None;
             // Snapshots omit diagnostics. Restore before the requested trace window.
-            let restore_through = trace_from.unwrap_or(target);
+            let restore_through = match (battle_trace_from, trace_from) {
+                (Some(b), Some(s)) => b.min(s),
+                (Some(b), None) => b,
+                (None, Some(s)) => s,
+                (None, None) => target,
+            };
             match Job::restore(tape, &cache, restore_through) {
                 Ok(mut restored) => {
-                    if progress.battle_trace {
+                    if want_battle_trace {
                         restored.sim.enable_battle_ai_trace();
+                        restored.battle_trace = true;
+                        restored.battle_traced_from = Some(restored.sim.tick);
                     }
                     job = Some(restored);
                 }
-                Err(error) => break (target, Err(error), None),
+                Err(error) => break (target, Err(error), None, false),
             }
         }
         let current = job.as_mut().unwrap();
         progress.tick.store(current.sim.tick, Relaxed);
         if current.sim.tick == target {
             let step_review = trace_from.map(|_| std::mem::take(&mut current.step_review));
-            break (target, job.take().unwrap().finish(tape, &mut cache), step_review);
+            let traced_battle = current.battle_trace;
+            break (target, job.take().unwrap().finish(tape, &mut cache), step_review, traced_battle);
         }
         let trace_step = trace_from.is_some_and(|start| current.sim.tick >= start);
         if trace_step || current.trace_actor.is_some() {
@@ -239,7 +277,7 @@ fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress
             current.step_review = Default::default();
         }
         if let Err(error) = current.step(tape) {
-            break (target, Err(error), None);
+            break (target, Err(error), None, false);
         }
         if trace_step {
             current.step_review.observe(&current.sim);
@@ -253,6 +291,7 @@ fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress
         cache,
         scene,
         step_review,
+        battle_trace,
     })
 }
 
@@ -277,6 +316,7 @@ pub struct Replay {
     opened: Option<std::path::PathBuf>,
     live: Option<LivePlayback>,
     seek_support_trace: bool,
+    seek_battle_trace: bool,
     pub(super) comparison_pause: bool,
     pub(super) step_review: Option<super::locomotion::StepReview>,
 }
@@ -427,10 +467,20 @@ impl Replay {
             && self.bounds().zip(self.position).is_some_and(|((_, end), at)| at < end)
     }
     pub fn seek(&mut self, tick: u32) -> Result<(), String> {
-        self.seek_with_support_trace(tick, false)
+        self.seek_with_traces(tick, false, false)
     }
 
+    #[cfg(test)]
     pub(super) fn seek_with_support_trace(&mut self, tick: u32, trace: bool) -> Result<(), String> {
+        self.seek_with_traces(tick, trace, false)
+    }
+
+    pub(super) fn seek_with_traces(
+        &mut self,
+        tick: u32,
+        support_trace: bool,
+        battle_trace: bool,
+    ) -> Result<(), String> {
         if self.live_unsealed() {
             return Err("Перемотка доступна после завершения попытки".into());
         }
@@ -440,14 +490,19 @@ impl Replay {
         self.playing = false;
         let tape = self.tape.as_ref().ok_or("Нет записи")?;
         let target = tick.clamp(tape.start, tape.end);
-        self.seek_support_trace = trace;
+        self.seek_support_trace = support_trace;
+        self.seek_battle_trace = battle_trace;
         if let Some(task) = &self.seek_task {
-            task.progress.support_trace.store(trace, Relaxed);
+            task.progress.support_trace.store(support_trace, Relaxed);
+            task.progress.battle_trace.store(battle_trace, Relaxed);
             task.progress.target.store(u64::from(target), Relaxed);
             self.target = Some(target);
             return Ok(());
         }
-        if !trace && self.prepared.as_ref().is_some_and(|reply| reply.target == target) {
+        if !support_trace
+            && !battle_trace
+            && self.prepared.as_ref().is_some_and(|reply| reply.target == target)
+        {
             return Ok(());
         }
         self.launch_seek(target)
@@ -459,6 +514,7 @@ impl Replay {
         let tape = Arc::clone(self.tape.as_ref().ok_or("Нет записи")?);
         let progress = Arc::new(SeekProgress::new(tape.start, target));
         progress.support_trace.store(self.seek_support_trace, Relaxed);
+        progress.battle_trace.store(self.seek_battle_trace, Relaxed);
         let worker_progress = Arc::clone(&progress);
         let idle_cache = SeekCache {
             enabled: self.cache.enabled,
@@ -500,7 +556,11 @@ impl Replay {
         self.seek_task = None;
         self.cache = reply.cache;
         let expects_review = self.seek_support_trace && self.tape.as_ref().is_some_and(|tape| reply.target > tape.start);
-        if self.target != Some(reply.target) || reply.scene.is_ok() && reply.step_review.is_some() != expects_review {
+        if self.target != Some(reply.target)
+            || reply.scene.is_ok()
+                && (reply.step_review.is_some() != expects_review
+                    || (self.seek_battle_trace && !reply.battle_trace))
+        {
             // A new click can arrive after the worker has sent its result.
             // Reuse the cache without installing the superseded scene.
             if let Some(target) = self.target {
@@ -684,8 +744,8 @@ impl Replay {
         };
         // The F9 loader is already on a background worker. Deliver the first
         // prepared scene with the tape so prefetch also covers its restore.
-        let mut progress = SeekProgress::new(file.tape.start, tick);
-        progress.battle_trace = matches!(start, TrainingStart::Compare { trace: true, .. });
+        let progress = SeekProgress::new(file.tape.start, tick);
+        progress.battle_trace.store(matches!(start, TrainingStart::Compare { trace: true, .. }), Relaxed);
         progress.support_trace.store(matches!(start, TrainingStart::Compare { supports: true, .. }), Relaxed);
         let cache = SeekCache::new(file.tape.snapshot.len());
         let prepared = seek_in_background(&file.tape, cache, &progress).ok_or("Перемотка отменена")?;
@@ -697,6 +757,7 @@ impl Replay {
         replay.target = Some(tick);
         replay.prepared = Some(prepared);
         replay.seek_support_trace = progress.support_trace.load(Relaxed);
+        replay.seek_battle_trace = progress.battle_trace.load(Relaxed);
         replay.comparison_pause = matches!(start, TrainingStart::Compare { .. });
         Ok(replay)
     }

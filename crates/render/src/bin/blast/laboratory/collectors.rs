@@ -119,6 +119,8 @@ pub fn draw(
         .resize(needed, (Vec3::ZERO, Vec3::ZERO, u32::MAX, u64::MAX));
     let alpha = if scene.paused {
         1.0
+    } else if scene.realtime {
+        scene.visual_fraction()
     } else {
         (scene.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0)
     };

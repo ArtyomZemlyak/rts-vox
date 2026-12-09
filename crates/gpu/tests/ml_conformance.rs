@@ -365,6 +365,48 @@ fn stock_walking_nav_and_battle_ai_weights_match_gpu_bit_for_bit() {
             "Vulkan GPU WGSL dot4I8Packed diverged from modding::battle_ai_ml::eval_target!"
         );
     }
+
+    // 3. Live stock Locomotion `DamageRouteHead` (`24 -> 16 -> 4`) from `data/walking-ml.ron`
+    assert!(walk.damage_route_active(), "stock walking-ml.ron must carry active DamageRouteHead");
+    let dmg_mlp = PackedMlp::from_layers(
+        modding::walking_ml::DMG_ROUTE_IN,
+        modding::walking_ml::DMG_ROUTE_HID,
+        modding::walking_ml::DMG_ROUTE_OUT,
+        &walk.damage_route_w1,
+        &walk.damage_route_b1,
+        &walk.damage_route_w2,
+        &walk.damage_route_b2,
+    );
+    let dmg_units = 512usize;
+    let dmg_raw: Vec<i8> = (0..dmg_units * modding::walking_ml::DMG_ROUTE_IN)
+        .map(|i| det_i8(0xD460_0003, i))
+        .collect();
+    let dmg_packed = pack_inputs_i8(dmg_units, modding::walking_ml::DMG_ROUTE_IN, &dmg_raw);
+    let dmg_ref: Vec<i8> = (0..dmg_units)
+        .flat_map(|u| {
+            let mut x = [0i8; modding::walking_ml::DMG_ROUTE_IN];
+            x.copy_from_slice(
+                &dmg_raw[u * modding::walking_ml::DMG_ROUTE_IN
+                    ..(u + 1) * modding::walking_ml::DMG_ROUTE_IN],
+            );
+            walk.eval_damage_route(&x)
+        })
+        .collect();
+    let dmg_cpu_words = cpu_eval_batch(&dmg_mlp, dmg_units, &dmg_packed);
+    assert_eq!(
+        unpack_outputs_i8(dmg_units, modding::walking_ml::DMG_ROUTE_OUT, &dmg_cpu_words),
+        dmg_ref,
+        "cpu_eval_batch diverged from modding::walking_ml::eval_damage_route!"
+    );
+    if let Some(ref g) = gpu {
+        let mut runner = GpuBatchMlp::new(g, dmg_mlp, dmg_units, 1);
+        let gpu_words = runner.eval_sync(g, dmg_units, &dmg_packed);
+        assert_eq!(
+            unpack_outputs_i8(dmg_units, modding::walking_ml::DMG_ROUTE_OUT, &gpu_words),
+            dmg_ref,
+            "Vulkan GPU WGSL dot4I8Packed diverged from modding::walking_ml::eval_damage_route!"
+        );
+    }
 }
 
 #[test]

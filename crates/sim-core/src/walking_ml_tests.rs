@@ -2081,3 +2081,233 @@ fn shared_arrival_predicate_distinguishes_offsets_24_25_26_and_completed_orders(
     let v_outside_ring = crate::blast::walking_arenas::evaluate_unit_arrival(&m_done, goal);
     assert!(!v_outside_ring.arrived());
 }
+
+#[test]
+fn intact_walkers_have_no_damage_route_context_and_zero_trajectory_change() {
+    let world = World::new(
+        512,
+        128,
+        512,
+        4096,
+        Box::new(TestTerrain {
+            hills: true,
+            craters: true,
+        }),
+    );
+    let spider = voxel::unit::spider();
+    let rubble = Rubble::new();
+    let changed = Changed::default();
+
+    let mut strip = motion::stock_walking_ml().clone();
+    assert!(strip.damage_route_active());
+    strip.damage_route_margin = 0;
+    strip.damage_route_w1 = [0; modding::walking_ml::DMG_ROUTE_HID * modding::walking_ml::DMG_ROUTE_IN];
+    strip.damage_route_b1 = [0; modding::walking_ml::DMG_ROUTE_HID];
+    strip.damage_route_w2 = [0; modding::walking_ml::DMG_ROUTE_OUT * modding::walking_ml::DMG_ROUTE_HID];
+    strip.damage_route_b2 = [0; modding::walking_ml::DMG_ROUTE_OUT];
+    let strip = Arc::new(strip);
+
+    let run = |ml: Option<Arc<Tuning>>| -> ([Fx; 3], i32) {
+        let mut m = motion::Motion::new([180, FLOOR, 256], RangeUnitKind::Spider, &spider);
+        m.enabled = true;
+        m.set_walking_ml_override(ml);
+        assert!(m.damage_route_context(&world, [420, 310], &spider, &rubble).is_none());
+        let _ = m.move_to(&world, [420, 310], &spider, &[], &rubble);
+        assert!(m.damage_detour().is_none());
+        for t in 0..80 {
+            m.step(
+                &world,
+                &spider,
+                true,
+                true,
+                Mobility::intact(true),
+                &[],
+                t,
+                98,
+                &rubble,
+                &changed,
+            );
+        }
+        (m.pos, m.drive.head)
+    };
+
+    assert_eq!(
+        run(None),
+        run(Some(strip)),
+        "intact walkers must remain 100% bit-identical with DamageRouteHead active"
+    );
+}
+
+#[test]
+fn damage_route_context_is_se2_heading_equivariant_across_quadrants() {
+    let world = World::new(
+        768,
+        128,
+        768,
+        4096,
+        Box::new(TestTerrain {
+            hills: false,
+            craters: false,
+        }),
+    );
+    let spider = voxel::unit::spider();
+    let rubble = Rubble::new();
+    let center = [384i32, 384i32];
+
+    let rotate = |dx: i32, dz: i32, quadrant: i32| -> [i32; 2] {
+        match quadrant & 3 {
+            0 => [center[0] + dx, center[1] + dz],
+            1 => [center[0] - dz, center[1] + dx],
+            2 => [center[0] - dx, center[1] - dz],
+            _ => [center[0] + dz, center[1] - dx],
+        }
+    };
+
+    let mut base_features = None;
+    for q in 0..4 {
+        let mut m = motion::Motion::new([center[0], FLOOR, center[1]], RangeUnitKind::Spider, &spider);
+        m.drive.head = q * fx::angle::QUARTER;
+        m.legs_lost[5] = true;
+        let goal = rotate(320, -64, q);
+        let ctx = m
+            .damage_route_context(&world, goal, &spider, &rubble)
+            .expect("damaged spider must produce DamageRouteContext");
+        let expected_wide = rotate(82, ctx.away_sign * 100, q);
+        let expected_back = rotate(-16, ctx.away_sign * 72, q);
+        assert_eq!(ctx.wide_waypoint, expected_wide, "quadrant {q} wide waypoint");
+        assert_eq!(ctx.back_short_waypoint, Some(expected_back), "quadrant {q} back-short waypoint");
+        if let Some(ref prev) = base_features {
+            assert_eq!(&ctx.features, prev, "quadrant {q} features must be SE(2)-invariant");
+        } else {
+            base_features = Some(ctx.features);
+        }
+    }
+}
+
+#[test]
+fn damage_route_snapshot_roundtrips_mid_detour_and_matches_1_vs_4_workers() {
+    use crate::blast::{
+        battle::{commands::Command, Order},
+        walking_arenas::{
+            materialize_arena_for_snapshot, remove_fixture_leg, setup_seeded_surface_case_unissued,
+            EngineSurface,
+        },
+    };
+
+    let surface = EngineSurface::from_token("split-stair").unwrap();
+    let (mut sim0, mut goal) =
+        setup_seeded_surface_case_unissued(surface, RangeUnitKind::Spider, 9_519_039_671, false)
+            .expect("seeded split-stair fixture");
+    goal[1] -= 58;
+    assert!(remove_fixture_leg(&mut sim0, 0, 5));
+    materialize_arena_for_snapshot(&mut sim0, surface);
+
+    // Verify Tag 1 (legacy zero damage_route) and Tag 2 (custom damage_route) policy override snapshots
+    let mut legacy_zero = Tuning::disabled_zero();
+    legacy_zero.motor_weight_milli = 100;
+    legacy_zero = legacy_zero.with_mode(modding::walking_ml::LocomotionMode::Hybrid);
+    assert!(!legacy_zero.has_damage_route());
+    sim0.set_walking_ml_override(Some(Arc::new(legacy_zero)));
+    let snap_tag1 = sim0.snapshot();
+    let restored_tag1 = BlastRange::restore(sim0.config, &snap_tag1).expect("restore tag 1");
+    assert_eq!(sim0.state_hash(), restored_tag1.state_hash());
+
+    let mut custom_tag2 = motion::stock_walking_ml().clone();
+    custom_tag2.damage_route_margin = 3;
+    sim0.set_walking_ml_override(Some(Arc::new(custom_tag2)));
+    let snap_tag2 = sim0.snapshot();
+    let restored_tag2 = BlastRange::restore(sim0.config, &snap_tag2).expect("restore tag 2");
+    assert_eq!(sim0.state_hash(), restored_tag2.state_hash());
+
+    // Reset to stock policy (`Tag 0` / zero override bytes) and verify 1-worker vs 4-worker + mid-detour snapshot (section 93)
+    sim0.set_walking_ml_override(None);
+    let initial_snap = sim0.snapshot();
+    let mut sim1 = BlastRange::restore(sim0.config, &initial_snap).expect("restore 1-worker branch");
+    let mut sim4 = BlastRange::restore(sim0.config, &initial_snap).expect("restore 4-worker branch");
+    assert!(sim1.set_physics_workers(1) && sim1.set_navigation_workers(1));
+    assert!(sim4.set_physics_workers(4) && sim4.set_navigation_workers(4));
+
+    for s in [&mut sim1, &mut sim4] {
+        s.execute_command(Command::Order {
+            actor: 0,
+            order: Order::Move,
+            destination: Some(goal),
+        });
+    }
+    assert!(
+        sim1.units[0].motion.damage_detour().is_some(),
+        "stock DamageRouteHead must activate wide opening detour on split-stair leg-5 loss"
+    );
+    assert_eq!(
+        sim1.units[0].motion.destination,
+        Some(goal),
+        "external destination must remain the final goal during an opening detour"
+    );
+
+    for _ in 0..15 {
+        sim1.step();
+        sim4.step();
+        assert_eq!(sim1.state_hash(), sim4.state_hash(), "1-worker vs 4-worker determinism");
+    }
+    assert!(
+        sim1.units[0].motion.damage_detour().is_some(),
+        "detour must survive early severed-limb debris terrain_changed ticks"
+    );
+
+    let mid_snap = sim1.snapshot();
+    let mut sim_restored = BlastRange::restore(sim1.config, &mid_snap).expect("restore mid-detour");
+    assert!(sim_restored.set_physics_workers(1) && sim_restored.set_navigation_workers(1));
+    assert_eq!(sim1.state_hash(), sim_restored.state_hash());
+
+    for _ in 0..85 {
+        sim1.step();
+        sim4.step();
+        sim_restored.step();
+        assert_eq!(sim1.state_hash(), sim4.state_hash());
+        assert_eq!(sim1.state_hash(), sim_restored.state_hash());
+    }
+    assert!(
+        sim1.units[0].motion.damage_detour().is_none(),
+        "detour must hand over cleanly to final goal once lateral clearance is reached"
+    );
+
+    // Also verify 4-walker squad (`units.len() == 4`, exercising parallel `navigation_pool`
+    // `prepare_local_hunt` + `PreparedMotionStep` across the opening-detour handover tick).
+    let make_4w = |workers: usize| {
+        let (mut m, mut multi_goals) =
+            crate::blast::walking_arenas::setup_multi_surface_case_unissued(
+                surface,
+                &[
+                    RangeUnitKind::Spider,
+                    RangeUnitKind::Strider,
+                    RangeUnitKind::Strider,
+                    RangeUnitKind::Strider,
+                ],
+                false,
+            );
+        multi_goals[0][1] = (multi_goals[0][1] - 58).max(24);
+        assert!(remove_fixture_leg(&mut m, 0, 5));
+        assert!(m.set_physics_workers(workers) && m.set_navigation_workers(workers));
+        for (actor, &dest) in multi_goals.iter().enumerate() {
+            m.execute_command(Command::Order {
+                actor,
+                order: Order::Move,
+                destination: Some(dest),
+            });
+        }
+        m
+    };
+    let mut m1 = make_4w(1);
+    let mut m4 = make_4w(4);
+    assert!(m1.units[0].motion.damage_detour().is_some());
+    for t in 0..105 {
+        m1.step();
+        m4.step();
+        assert_eq!(
+            m1.state_hash(),
+            m4.state_hash(),
+            "4-walker parallel navigation_pool diverged across detour handover at tick {t}"
+        );
+    }
+    assert!(m1.units[0].motion.damage_detour().is_none());
+}

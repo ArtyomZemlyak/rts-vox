@@ -545,19 +545,6 @@ pub fn end(
         }
     }
     let elapsed = time.elapsed_secs_f64() - start;
-    if elapsed >= p.seconds {
-        if let Some(w) = sim_worker.as_deref_mut() {
-            if !w.is_exclusive() {
-                let drained =
-                    w.drain_inflight_applying(&mut scene.sim, Some(&mut gas), Some(&mut p));
-                if drained > 0 && scene.realtime {
-                    scene.acc = (scene.acc
-                        - drained as f32 / sim_core::TICKS_PER_SECOND as f32)
-                        .max(0.0);
-                }
-            }
-        }
-    }
     let phases = [
         time.delta_secs_f64() * 1000.0,
         p.phases[0],
@@ -654,6 +641,15 @@ pub fn end(
         return;
     }
     p.finished = true;
+    if let Some(w) = sim_worker.as_deref_mut() {
+        if !w.is_exclusive() {
+            let drained = w.drain_inflight_applying(&mut scene.sim, Some(&mut gas), Some(&mut p));
+            if drained > 0 && scene.realtime {
+                scene.acc =
+                    (scene.acc - drained as f32 / sim_core::TICKS_PER_SECOND as f32).max(0.0);
+            }
+        }
+    }
     let render_capture = timeline.as_ref().map(|t| t.close(p.epoch.unwrap()));
     #[cfg(feature = "render-tasks")]
     let task_capture = tasks.as_ref().map(|t| t.close(p.epoch.unwrap()));

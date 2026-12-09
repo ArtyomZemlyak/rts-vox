@@ -1194,9 +1194,25 @@ fn save_replay_tape(path: &Path, tape: &Tape) -> std::io::Result<()> {
     if bytes.len() > MAX_FILE {
         return Err(std::io::Error::other("file exceeds the replay limit"));
     }
-    let staging = path.with_extension("rtsr.partial");
-    fs::write(&staging, bytes)?;
-    fs::rename(staging, path)
+    let staging = path.with_added_extension(format!("rtsr.partial.{}", std::process::id()));
+    let mut file = fs::File::create(&staging)?;
+    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| {
+        for retry in 0..=5 {
+            match fs::rename(&staging, path) {
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && retry < 5 => {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                result => return result,
+            }
+        }
+        unreachable!()
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    result
 }
 
 fn opening_weapon_contact(observation: &Observation, allied: bool) -> bool {

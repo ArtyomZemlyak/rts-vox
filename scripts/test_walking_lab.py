@@ -301,9 +301,9 @@ class RonSweepMutationTests(unittest.TestCase):
         mut_sp_speed = lab.mutate_ron_text(spider_text, "spider", "speed", "28")
         self.assertIn("speed: 28, step: 28,", mut_sp_speed)
         mut_sp_stiff = lab.mutate_ron_text(spider_text, "spider", "chassis.stiffness", "32")
-        self.assertIn("stiffness: 32, damping: 7,", mut_sp_stiff)
+        self.assertIn("stiffness: 32, damping: 8,", mut_sp_stiff)
         mut_sp_duty = lab.mutate_ron_text(spider_text, "spider", "chassis.gait.duty_pct", "70")
-        self.assertIn("gait: Some((body_sway_pct: 12, lane_duty_pct: 50, stride_cm: 440, duty_pct: 70, lift_cm: 100,", mut_sp_duty)
+        self.assertIn("gait: Some((body_sway_pct: 15, lane_duty_pct: 50, stride_cm: 440, duty_pct: 70, lift_cm: 100,", mut_sp_duty)
         self.assertIn("offset_pct: (0, 50, 25, 75))),", mut_sp_duty)
 
         sim_text = (lab.fast.ROOT / "data/sim.ron").read_text(encoding="utf-8")

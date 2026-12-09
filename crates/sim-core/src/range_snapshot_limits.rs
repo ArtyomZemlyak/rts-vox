@@ -9,11 +9,22 @@ pub struct SnapshotLimits {
 }
 
 impl SnapshotLimits {
-    /// Large enough for the stock kilometre battle and its edited snapshots.
+    /// Large enough for the stock 10000x1024x10000 kilometre/industrial encounters and snapshots.
     pub const DEFAULT: Self = Self {
         encoded_bytes: 512 * 1024 * 1024,
-        world_allocation_bytes: 8 * 1024 * 1024 * 1024,
+        world_allocation_bytes: 16 * 1024 * 1024 * 1024,
     };
+
+    pub(crate) fn allowing_live(self, size: [u32; 3], encoded_len: usize) -> Self {
+        let live_world = World::base_allocation_bytes(size)
+            .zip(CollapseLayer::base_allocation_bytes(size))
+            .and_then(|(world, collapse)| world.checked_add(collapse))
+            .unwrap_or(self.world_allocation_bytes);
+        Self {
+            encoded_bytes: self.encoded_bytes.max(encoded_len),
+            world_allocation_bytes: self.world_allocation_bytes.max(live_world),
+        }
+    }
 
     pub(super) fn check_world(self, size: [u32; 3]) -> Result<(), SnapshotDecodeError> {
         let bytes = World::base_allocation_bytes(size)

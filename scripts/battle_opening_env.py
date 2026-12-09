@@ -39,13 +39,14 @@ class BattleOpeningEnv(ParallelEnv):
     mixed_armies = False
 
     def __init__(self, worker, packs, *, cases=None, threads=1, run_dir=None, record_every=6,
-                 announce_stage=True, continuous_live=False):
+                 announce_stage=True, continuous_live=False, managed=False):
         self.threads = operator.index(threads)
         if not 1 <= self.threads <= 6:
             raise ValueError("Worker threads must be between 1 and 6")
         self.record_every = operator.index(record_every)
         self.announce_stage = announce_stage
         self.continuous_live = continuous_live
+        self._managed = bool(managed)
         if self.record_every < 1:
             raise ValueError("record_every must be positive")
         self._worker_path = Path(worker).resolve(strict=True)
@@ -59,10 +60,10 @@ class BattleOpeningEnv(ParallelEnv):
         pack_metadata = [{"path": str(path), "sha256": sha256(path)} for path in paths]
         self.tactic_names = tuple(tactic_titles(pack_metadata))
         if self.run_dir is not None:
-            self.run_dir.mkdir(parents=True, exist_ok=False)
-            (self.run_dir / "battle-attempts").mkdir()
+            self.run_dir.mkdir(parents=True, exist_ok=self._managed)
+            (self.run_dir / "battle-attempts").mkdir(exist_ok=self._managed)
             snapshots = self.run_dir / "packs"
-            snapshots.mkdir()
+            snapshots.mkdir(exist_ok=self._managed)
             staged_packs = []
             for index, (path, metadata) in enumerate(zip(paths, pack_metadata, strict=True), 1):
                 snapshot = snapshots / f"{index:02}.ron"
@@ -367,11 +368,14 @@ class BattleOpeningEnv(ParallelEnv):
     def _abort_episode(self):
         if self._episode is not None:
             tape, label, _ = self._episode
-            reply = self._worker.call("ABORT")
-            if tape is not None:
-                self._publish_live(reply, tape, label)
-            elif self._trial_next_report is not None:
-                self._publish_trial(reply["tick"], label, finished=True)
+            if self.decision_ticks is not None:
+                reply = self._worker.call("ABORT")
+                if tape is not None:
+                    self._publish_live(reply, tape, label)
+                elif self._trial_next_report is not None:
+                    self._publish_trial(reply["tick"], label, finished=True)
+                    self._trial_next_report = None
+            else:
                 self._trial_next_report = None
             self._episode = None
 
@@ -405,29 +409,43 @@ class BattleOpeningEnv(ParallelEnv):
                  battle_progress=progress, side=side, opponent=self._opponent, **tactics)
 
     def _start_run(self):
+        path = self.run_dir / "run.json"
+        existing = json.loads(path.read_text(encoding="utf-8")) if self._managed and path.is_file() else {}
+        existing_parameters = dict(existing.get("parameters", {}))
+        existing_packages = dict(existing.get("packages", {}))
+        existing_packages["pettingzoo"] = pettingzoo.__version__
+        existing_parameters.update(
+            watch_every=self.record_every, continuous_live=self.continuous_live,
+            tactics=[{"title": name, **metadata} for name, metadata in
+                     zip(self.tactic_names[1:], self._pack_metadata, strict=True)],
+        )
         manifest = {
+            **existing,
             "schema": 1, "trainer": "battle", "profile": "self-play", "seed": int(self._seed),
-            "threads": self.threads, "python": platform.python_version(),
-            "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "worker_sha256": sha256(self._worker_path), "packages": {"pettingzoo": pettingzoo.__version__},
-            "parameters": {"watch_every": self.record_every, "continuous_live": self.continuous_live,
-                           "tactics": [{"title": name, **metadata} for name, metadata in
-                                       zip(self.tactic_names[1:], self._pack_metadata, strict=True)]},
+            "threads": existing.get("threads", self.threads), "python": platform.python_version(),
+            "started_at": existing.get("started_at") or datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "worker_sha256": sha256(self._worker_path), "packages": existing_packages,
+            "parameters": existing_parameters,
         }
         if self.decision_ticks is not None:
             manifest["parameters"].update(decision_ticks=self.decision_ticks,
                                           observation=self.observation_format, mixed_armies=self.mixed_armies)
             if self.observation_layout is not None:
                 manifest["parameters"]["observation_layout"] = self.observation_layout
-        path = self.run_dir / "run.json"
         staging = path.with_suffix(".tmp")
-        staging.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        staging.replace(path)
+        staging.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        lab.replace_with_retry(staging, path)
         label = ("Выбор стартовой тактики внешними агентами" if self.decision_ticks is None
                  else "Внешние агенты выбирают тактику по ходу каждого боя")
         if self.announce_stage:
             lab.stage(STAGE, label, directory=self.run_dir, preview="live")
         self._heartbeat = lab.WorkerHeartbeat(self.run_dir, self._worker.proc)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
 
     def close(self, *, status=None, message=None):
         if self._worker is None:
@@ -441,7 +459,10 @@ class BattleOpeningEnv(ParallelEnv):
                         self._abort_episode()
                     except (OSError, RuntimeError) as error:
                         status, message = "failed", str(error)
-                lab.terminal(status, message, directory=self.run_dir)
+                if not self._managed:
+                    lab.terminal(status, message, directory=self.run_dir)
+            if self._live_replays is not None:
+                self._live_replays.close()
         finally:
             worker, self._worker = self._worker, None
             self.agents = []
