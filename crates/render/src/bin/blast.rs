@@ -495,6 +495,8 @@ fn main() {
     let mut power = 1000;
     let mut uncovered = false;
     let mut edit = false;
+    let mut map_studio = false;
+    let mut studio_bases = false;
     let mut drive = false;
     let mut demo = false;
     let mut battle_preset = false;
@@ -728,6 +730,16 @@ fn main() {
                 battle_eight = true;
             }
             "--edit" => edit = true,
+            "--map-studio" => {
+                map_studio = true;
+                studio_bases = false;
+                edit = true;
+            }
+            "--map-studio-bases" => {
+                map_studio = true;
+                studio_bases = true;
+                edit = true;
+            }
             "--attack-unit" => {
                 i += 1;
                 attack_unit = Some(
@@ -900,7 +912,18 @@ fn main() {
     if start_laboratory && layout_file.is_none() {
         layout_file = Some("data/range-km.ron".into());
     }
+    assert!(
+        !map_studio || (layout_file.is_none() && load_file.is_none() && zone.is_none()),
+        "--map-studio excludes --range, --load and --zone"
+    );
     let mut layout = read_layout(layout_file.as_deref()).expect("range file");
+    if map_studio {
+        layout = Some(if studio_bases {
+            modding::map_studio::bases(4096, 80).expect("map studio bases template")
+        } else {
+            modding::map_studio::plain(4096, 80).expect("map studio plain template")
+        });
+    }
     // The save carries its own layout and state. It starts running; R
     // restarts its layout from scratch.
     let loaded = load_file.as_deref().map(|file| {

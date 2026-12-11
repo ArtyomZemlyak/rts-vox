@@ -2613,6 +2613,11 @@ impl RangeTerrain {
         self.layout
             .as_ref()
             .map_or(self.ground_level() as u32, |r| {
+                let base = r
+                    .heightfield
+                    .as_ref()
+                    .and_then(|field| field.height(x as i32, z as i32))
+                    .unwrap_or(self.ground_level());
                 bin.mounds
                     .iter()
                     .filter_map(|&i| r.mounds[i].height(x as i32, z as i32))
@@ -2621,20 +2626,18 @@ impl RangeTerrain {
                             .iter()
                             .filter_map(|&i| r.peaks[i].height(x as i32, z as i32, self.ground_level())),
                     )
-                    .chain(
-                        r.heightfield
-                            .as_ref()
-                            .and_then(|f| f.height(x as i32, z as i32)),
-                    )
                     .max()
-                    .unwrap_or(self.ground_level())
-                    .max(self.ground_level()) as u32
+                    .unwrap_or(base)
+                    .max(base) as u32
             })
     }
     fn mound_ground(&self, x: u32, z: u32) -> u32 {
         self.mound_ground_bin(self.index.at(x, z), x, z)
     }
     fn relief_ground_bin(&self, bin: &range_index::Bin, x: u32, z: u32) -> u32 {
+        if self.layout.as_ref().is_some_and(|layout| layout.heightfield.is_some()) {
+            return self.mound_ground_bin(bin, x, z);
+        }
         let procedural = self.layout.as_ref().is_none_or(|r| r.procedural_relief);
         let natural = if procedural {
             range_height(x, z) + (self.ground_level() - FLOOR) as u32
@@ -3414,6 +3417,7 @@ impl Generator for RangeTerrain {
         // Deep subsurface below ground_level - 1 is pure soil unless cut by a block.
         let gl = self.ground_level();
         if gl >= FLOOR && y_end <= (gl - 1) as u32
+            && self.layout.as_ref().is_none_or(|layout| layout.heightfield.is_none())
             && !bin.zones.iter().any(|&i| {
                 self.layout.as_ref().is_some_and(|r| r.zones[i].level.is_some())
             })

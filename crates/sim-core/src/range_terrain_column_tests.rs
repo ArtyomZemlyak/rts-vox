@@ -403,3 +403,23 @@ fn measure_road_membership() {
         );
     }
 }
+
+#[test]
+fn heightfield_columns_match_point_material_for_raise_lower_and_paint() {
+    let mut layout = modding::map_studio::plain(512, 80).unwrap();
+    let field = layout.heightfield.as_mut().unwrap();
+    let low = field.index(160, 160).unwrap();
+    field.heights[low] = 48;
+    field.materials[low] = 10;
+    let high = field.index(416, 416).unwrap();
+    field.heights[high] = 112;
+    field.materials[high] = 6;
+    let gen = RangeTerrain::new(true, Some(layout));
+    assert_eq!(gen.column_of(160, 160).ground, 48);
+    assert_eq!(gen.material(160, 47, 160), 10);
+    assert_eq!(gen.material(160, 48, 160), 0);
+    assert_eq!(gen.column_of(416, 416).ground, 112);
+    assert_eq!(gen.material(416, 111, 416), 6);
+    assert_eq!(gen.material(416, 112, 416), 0);
+    compare(&gen, &BTreeSet::from([(160, 160), (416, 416), (256, 256)]));
+}

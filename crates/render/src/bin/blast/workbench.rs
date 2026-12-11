@@ -1,8 +1,11 @@
-//! Placement tools for the existing forest range. Edits replace a validated
-//! pristine fixture; damage never leaks back into the authored layout.
+//! Placement and map-authoring tools. Edits replace a validated pristine
+//! fixture; damage never leaks back into the authored layout.
 #[path = "workbench/ghost.rs"]
 pub mod ghost;
+#[path = "workbench/studio.rs"]
+pub mod studio;
 use super::*;
+use studio::StudioTool;
 use bevy::camera::visibility::RenderLayers;
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use modding::range::{RangeBlock, RangeShieldDef, RangeUnitDef};
@@ -60,6 +63,7 @@ pub enum Tool {
     Clear,
     Aim,
     Shield,
+    Studio(StudioTool),
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Selection {
@@ -178,6 +182,8 @@ pub struct Workshop {
     pub controlled: Option<usize>,
     pub selected_units: Vec<usize>,
     pub tool: Tool,
+    pub studio: studio::State,
+    studio_stroke: Option<[i32; 2]>,
     pub selected: Option<Selection>,
     pub pan: Vec2,
     pan_frame: Option<PanFrame>,
@@ -225,6 +231,7 @@ impl Workshop {
             .as_ref()
             .and_then(|r| r.zones.iter().position(|z| z.spawn == r.gun))
             .unwrap_or(0);
+        let studio_active = layout.as_ref().is_some_and(|layout| layout.heightfield.is_some());
         Self {
             layout,
             editing,
@@ -235,6 +242,8 @@ impl Workshop {
             orbit: 0.0,
             pitch: 0.0,
             tool: Tool::Select,
+            studio: studio::State { active: studio_active, ..default() },
+            studio_stroke: None,
             selected,
             pan: Vec2::ZERO,
             pan_frame: None,
@@ -769,16 +778,57 @@ impl Workshop {
         self.zoom = 1.0;
         Ok(())
     }
+    pub fn new_studio(&mut self, bases: bool, config: ExplosionConfig) -> Result<(), String> {
+        let next = if bases {
+            modding::map_studio::bases(4096, 80)?
+        } else {
+            modding::map_studio::plain(4096, 80)?
+        };
+        self.commit_inner(next, config, false)?;
+        self.studio.active = true;
+        self.editing = true;
+        self.tool = Tool::Studio(StudioTool::Brush(modding::map_studio::Brush::Raise));
+        self.selected = None;
+        self.selected_units.clear();
+        self.controlled = None;
+        self.zone = 0;
+        self.pan = Vec2::ZERO;
+        self.zoom = 1.0;
+        self.studio_stroke = None;
+        Ok(())
+    }
+    fn apply_studio(
+        &mut self,
+        from: [i32; 2],
+        to: [i32; 2],
+        config: ExplosionConfig,
+    ) -> Result<(), String> {
+        let Tool::Studio(tool) = self.tool else {
+            return Ok(());
+        };
+        let mut next = self.layout.clone().ok_or("No map layout")?;
+        studio::apply_stroke(&mut next, tool, from, to, &self.studio)?;
+        self.commit(next, config)
+    }
     /// Atomic edit: validate the real body occupancy before touching history.
     pub(super) fn commit(
         &mut self,
         next: RangeLayout,
         config: ExplosionConfig,
     ) -> Result<(), String> {
-        let level = self
-            .layout
-            .as_ref()
-            .map_or(next.ground_level, |l| l.ground_level);
+        self.commit_inner(next, config, true)
+    }
+    fn commit_inner(
+        &mut self,
+        next: RangeLayout,
+        config: ExplosionConfig,
+        preserve_ground: bool,
+    ) -> Result<(), String> {
+        let level = if preserve_ground {
+            self.layout.as_ref().map_or(next.ground_level, |layout| layout.ground_level)
+        } else {
+            next.ground_level
+        };
         let next = next.with_ground_level(level)?;
         self.validator.validate(&next).map_err(|e| e.to_string())?;
         if next.battle && self.layout.as_ref().is_some_and(|old| !old.battle) {
@@ -816,6 +866,8 @@ impl Workshop {
                 self.redo.push(old);
             }
         }
+        self.studio.active = self.layout.as_ref().is_some_and(|layout| layout.heightfield.is_some());
+        self.studio_stroke = None;
         self.selected = None;
         self.pending = Some((config, self.layout.as_ref().unwrap().clone()));
         Ok(())
@@ -842,6 +894,19 @@ impl Workshop {
                 };
                 relocate(&mut next, s, at);
                 s
+            }
+            Tool::Studio(StudioTool::Unit(kind)) => {
+                next.units.push(RangeUnitDef {
+                    weapon: None,
+                    allied: self.allied,
+                    kind,
+                    at,
+                });
+                Selection::Unit(next.units.len() - 1)
+            }
+            Tool::Studio(_) => {
+                self.preview = None;
+                return;
             }
             Tool::Tank
             | Tool::Strider
@@ -907,7 +972,8 @@ impl Workshop {
         let inside = |lo: [i32; 2], hi: [i32; 2]| {
             at[0] >= lo[0] && at[0] < hi[0] && at[2] >= lo[1] && at[2] < hi[1]
         };
-        let issue = if !next.battle
+        let issue = if !self.studio.active
+            && !next.battle
             && !inside(next.clear_min, next.clear_max)
             && !next.course.as_ref().is_some_and(|c| inside(c.min, c.max))
             && !next.zones.iter().any(|z| inside(z.min, z.max))
@@ -957,6 +1023,16 @@ impl Workshop {
         if !self.editing || self.hover.is_none() {
             return "";
         }
+        if self.studio.active
+            && matches!(
+                self.tool,
+                Tool::Studio(StudioTool::Brush(_))
+                    | Tool::Studio(StudioTool::Feature(_))
+                    | Tool::Studio(StudioTool::Object(_))
+            )
+        {
+            return "ЛКМ — мазок · отпустить применить · ПКМ — отмена";
+        }
         self.preview
             .as_ref()
             .map_or("", |p| p.issue.as_deref().unwrap_or("Можно разместить"))
@@ -985,12 +1061,30 @@ fn snap(v: f32) -> i32 {
 /// Undamaged authored relief for editor clearings and distance guides. The
 /// authoritative edited floor still comes from the world's material queries.
 fn natural_ground(layout: Option<&RangeLayout>, x: i32, z: i32) -> i32 {
-    let base = sim_core::blast::range_height(x as u32, z as u32) as i32
-        + layout.map_or(0, |l| l.ground_level - sim_core::blast::FLOOR);
-    layout.map_or(base, |l| {
-        l.mounds
+    let base = layout.map_or_else(
+        || sim_core::blast::range_height(x as u32, z as u32) as i32,
+        |layout| {
+            if layout.procedural_relief {
+                sim_core::blast::range_height(x as u32, z as u32) as i32
+                    + layout.ground_level
+                    - sim_core::blast::FLOOR
+            } else {
+                layout.ground_level
+            }
+        },
+    );
+    layout.map_or(base, |layout| {
+        layout
+            .mounds
             .iter()
-            .filter_map(|m| m.height(x, z))
+            .filter_map(|mound| mound.height(x, z))
+            .chain(
+                layout
+                    .peaks
+                    .iter()
+                    .filter_map(|peak| peak.height(x, z, layout.ground_level)),
+            )
+            .chain(layout.heightfield.as_ref().and_then(|field| field.height(x, z)))
             .max()
             .unwrap_or(base)
             .max(base)
@@ -3144,15 +3238,16 @@ pub fn input(
         return;
     }
     if keys.just_pressed(KeyCode::F6) {
+        let path = if edit.studio.active { "out/map-studio.ron" } else { "out/range-layout.ron" };
         let result = edit.layout.as_ref().unwrap().to_ron().and_then(|text| {
             std::fs::create_dir_all("out")
-                .and_then(|_| std::fs::write("out/range-layout.ron", text))
+                .and_then(|_| std::fs::write(path, text))
                 .map_err(|e| e.to_string())
         });
         scene.notice = match result {
             Ok(()) => {
-                scene.layout_file = Some("out/range-layout.ron".into());
-                "Saved: out/range-layout.ron".into()
+                scene.layout_file = Some(path.into());
+                format!("Saved: {path}")
             }
             Err(e) => format!("Save failed: {e}"),
         };
@@ -3187,6 +3282,35 @@ pub fn input(
         edit.hover = Some(at);
         let left = mouse.just_pressed(MouseButton::Left);
         let right = mouse.just_pressed(MouseButton::Right);
+        if edit.studio.active
+            && matches!(
+                edit.tool,
+                Tool::Studio(StudioTool::Brush(_))
+                    | Tool::Studio(StudioTool::Feature(_))
+                    | Tool::Studio(StudioTool::Object(_))
+            )
+        {
+            edit.preview = None;
+            if right {
+                edit.studio_stroke = None;
+                edit.tool = Tool::Select;
+                return;
+            }
+            if left {
+                edit.studio_stroke = Some([x, z]);
+                return;
+            }
+            if mouse.just_released(MouseButton::Left) {
+                if let Some(from) = edit.studio_stroke.take() {
+                    let result = edit.apply_studio(from, [x, z], cfg.clone());
+                    scene.notice = match result {
+                        Ok(()) => String::new(),
+                        Err(error) => format!("Map edit rejected: {error}"),
+                    };
+                }
+            }
+            return;
+        }
         if right && edit.tool != Tool::Select {
             edit.tool = Tool::Select;
             edit.preview = None;
@@ -3218,8 +3342,8 @@ pub fn input(
         }
     }
 
-    // Keep additions in the prepared pad: outside terrain is intentionally
-    // forested and uneven. Real unit-volume validation catches every overlap.
+    // Classic additions stay on prepared pads. Map Studio validates its units
+    // against the authored heightfield and permits editing the whole map.
     let result = edit.commit(next, cfg);
     scene.notice = match result {
         Ok(()) => String::new(),
@@ -3858,6 +3982,45 @@ pub fn overlay(
                         s.radius as f32,
                         cyan,
                     );
+                }
+            }
+        }
+    }
+    if edit.studio.active
+        && matches!(
+            edit.tool,
+            Tool::Studio(StudioTool::Brush(_))
+                | Tool::Studio(StudioTool::Feature(_))
+                | Tool::Studio(StudioTool::Object(_))
+        )
+    {
+        if let Some(at) = edit.hover {
+            let radius = match edit.tool {
+                Tool::Studio(StudioTool::Object(_)) => 128,
+                _ => edit.studio.radius,
+            };
+            let colour = Color::srgb(0.22, 0.9, 1.0);
+            match edit.studio.shape {
+                modding::map_studio::BrushShape::Circle => {
+                    ground_range(&mut giz, &scene.sim, [at[0], at[2]], radius, colour);
+                }
+                modding::map_studio::BrushShape::Square => {
+                    let corners = [
+                        [at[0] - radius, at[2] - radius],
+                        [at[0] + radius, at[2] - radius],
+                        [at[0] + radius, at[2] + radius],
+                        [at[0] - radius, at[2] + radius],
+                    ];
+                    for i in 0..4 {
+                        ground_dash(
+                            &mut giz,
+                            &scene.sim,
+                            corners[i],
+                            corners[(i + 1) % 4],
+                            0.8,
+                            colour,
+                        );
+                    }
                 }
             }
         }
@@ -4813,6 +4976,36 @@ mod tests {
             scaled_config(true, false, 1000),
         )
     }
+    #[test]
+    fn map_studio_templates_strokes_objects_and_undo_rebuild_layout() {
+        let (mut edit, config) = fixture();
+        edit.new_studio(false, config.clone()).unwrap();
+        assert!(edit.studio.active && edit.editing);
+        let plain = edit.layout.clone().unwrap();
+        assert_eq!(plain.ground_level, 80);
+        assert!(plain.heightfield.is_some());
+        edit.tool = Tool::Studio(StudioTool::Brush(modding::map_studio::Brush::Raise));
+        edit.apply_studio([1024, 1024], [1536, 1024], config.clone()).unwrap();
+        let raised = edit.layout.as_ref().unwrap();
+        assert!(raised.heightfield.as_ref().unwrap().height(1280, 1024).unwrap() > 80);
+        assert!(edit.pending.is_some());
+        edit.undo(config.clone(), false).unwrap();
+        assert_eq!(edit.layout.as_ref(), Some(&plain));
+        edit.tool = Tool::Studio(StudioTool::Object(modding::map_studio::ObjectRecipe::House));
+        edit.apply_studio([1536, 1536], [1536, 1536], config.clone()).unwrap();
+        assert_eq!(edit.layout.as_ref().unwrap().blocks.len(), 4);
+        let edited = edit.pending.take().unwrap().1;
+        let scene = BlastRange::with_layout(config.clone(), edited).unwrap();
+        assert_eq!(scene.world.material(1536, 80, 1536), 5);
+        edit.new_studio(true, config).unwrap();
+        let bases = edit.layout.as_ref().unwrap();
+        assert!(bases.battle);
+        assert_eq!(bases.units.iter().filter(|unit| unit.kind == RangeUnitKind::Base).count(), 2);
+        assert_eq!(bases.zones.len(), 2);
+        assert!(bases.zones.iter().all(|zone| zone.level == Some(80)));
+        assert!(edit.pending.is_some());
+    }
+
     #[test]
     fn battle_drag_rectangle_selects_only_visible_allies_inside_it() {
         use bevy::camera::{CameraProjection, RenderTargetInfo};

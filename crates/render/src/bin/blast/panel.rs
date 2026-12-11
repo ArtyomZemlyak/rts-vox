@@ -1,11 +1,13 @@
-//! Mouse-first controls for the one forest range.
+//! Mouse-first controls for battles, ranges and map authoring.
 use super::*;
+use modding::map_studio::{Brush, BrushShape, Feature, ObjectRecipe};
 use modding::range::{RangeScenario, RangeScenarioWeapon};
 use sim_core::blast::battle::{
     commands::{BattleLifecycle, Command, GunCommand},
     Weapon as BattleWeapon,
 };
 use std::collections::BTreeMap;
+use workbench::studio::StudioTool;
 use workbench::{Selection, Tool};
 
 #[path = "panel/hud.rs"]
@@ -491,6 +493,7 @@ pub enum Action {
     Side(bool),
     NextOwn,
     Edit,
+    StudioNew(bool),
     FreePlacement,
     Pause,
     Fire,
@@ -513,6 +516,11 @@ pub enum Action {
     Chassis(RangeUnitKind),
     Power(u32),
     Tool(Tool),
+    StudioShape(BrushShape),
+    StudioRadius(i32),
+    StudioStrength(i32),
+    StudioMaterial(u16),
+    StudioSeed,
     Delete,
     Rotate,
     Undo,
@@ -558,9 +566,90 @@ pub(super) struct DrawerBody;
 #[derive(Component)]
 pub struct EditorOnly;
 #[derive(Component)]
+pub struct StudioOnly;
+#[derive(Component)]
 pub struct RangeOnly;
 #[derive(Component)]
 pub struct ScenarioOnly;
+
+fn drawer_action_row<'a>(
+    p: &mut ChildSpawnerCommands,
+    text_font: &TextFont,
+    editor: bool,
+    studio: bool,
+    row: Vec<(&'a str, Action)>,
+) {
+    let section = hud::section(editor, row[0].1);
+    let mut parent = p.spawn(Node {
+        width: percent(100),
+        flex_shrink: 0.0,
+        column_gap: px(6),
+        ..default()
+    });
+    parent.insert(hud::DrawerSection(section));
+    if editor {
+        parent.insert(EditorOnly);
+    }
+    if studio {
+        parent.insert(StudioOnly);
+    }
+    if row.iter().any(|(_, action)| matches!(action, Action::Scenario(_))) {
+        parent.insert(ScenarioOnly);
+    }
+    if row.iter().any(|(_, action)| {
+        matches!(
+            action,
+            Action::Weapon(_)
+                | Action::Chassis(_)
+                | Action::Power(_)
+                | Action::Patrol
+                | Action::Scenario(_)
+                | Action::ScenarioMenu
+        )
+    }) {
+        parent.insert(RangeOnly);
+    }
+    let width = 100.0 / row.len() as f32;
+    parent.with_children(|parent| {
+        for (label, action) in row {
+            parent
+                .spawn((
+                    Button,
+                    action,
+                    theme::Style::Pixel,
+                    Node {
+                        width: percent(width),
+                        min_height: px(36),
+                        align_items: AlignItems::Center,
+                        justify_content: if width > 99.0 {
+                            JustifyContent::FlexStart
+                        } else {
+                            JustifyContent::Center
+                        },
+                        padding: UiRect::horizontal(px(8)),
+                        border: UiRect::left(px(2)),
+                        border_radius: BorderRadius::ZERO,
+                        ..default()
+                    },
+                    BackgroundColor(theme::BUTTON),
+                    BorderColor::all(Color::NONE),
+                ))
+                .with_children(|button| {
+                    let mut text = button.spawn((
+                        Text::new(label),
+                        TextFont {
+                            font_size: FontSize::Px(14.0),
+                            ..text_font.clone()
+                        },
+                        TextColor(theme::TEXT),
+                    ));
+                    if action == Action::ProjectileMarkers {
+                        text.insert(hud::HudText(7));
+                    }
+                });
+        }
+    });
+}
 
 fn scenario_weapon(weapon: RangeScenarioWeapon) -> (bool, bool, Delivery) {
     match weapon {
@@ -858,6 +947,13 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
             (
                 false,
                 vec![
+                    ("Новая: равнина", Action::StudioNew(false)),
+                    ("Новая: базы", Action::StudioNew(true)),
+                ],
+            ),
+            (
+                false,
+                vec![
                     ("Управлять юнитом", Action::Play),
                     ("Расстановка", Action::Edit),
                 ],
@@ -1050,61 +1146,74 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
                 }
             }
 
-            let mut parent = p.spawn(Node {
-                width: percent(100),
-                flex_shrink: 0.0,
-                column_gap: px(6),
-                ..default()
-            });
-            parent.insert(hud::DrawerSection(section));
-            if editor {
-                parent.insert(EditorOnly);
-            }
-            if row.iter().any(|(_, a)| matches!(a, Action::Scenario(_))) {
-                parent.insert(ScenarioOnly);
-            }
-            if row.iter().any(|(_, a)| {
-                matches!(
-                    a,
-                    Action::Weapon(_)
-                        | Action::Chassis(_)
-                        | Action::Power(_)
-                        | Action::Patrol
-                        | Action::Scenario(_)
-                        | Action::ScenarioMenu
-                )
-            }) {
-                parent.insert(RangeOnly);
-            }
-            let width = 100.0 / row.len() as f32;
-            parent.with_children(|r| {
-                for (label, action) in row {
-                    r.spawn((
-                        Button,
-                        action,
-                        theme::Style::Pixel,
-                        Node {
-                            width: percent(width),
-                            min_height: px(36),
-                            align_items: AlignItems::Center,
-                            justify_content: if width > 99.0 { JustifyContent::FlexStart } else { JustifyContent::Center },
-                            padding: UiRect::horizontal(px(8)),
-                            border: UiRect::left(px(2)),
-                            border_radius: BorderRadius::ZERO,
-                            ..default()
-                        },
-                        BackgroundColor(theme::BUTTON),
-                        BorderColor::all(Color::NONE),
-                    ))
-                    .with_children(|b| {
-                        let mut text =
-                            b.spawn((Text::new(label), TextFont { font_size: FontSize::Px(14.0), ..text_font.clone() }, TextColor(theme::TEXT)));
-                        if action == Action::ProjectileMarkers {
-                            text.insert(hud::HudText(7));
-                        }
-                    });
-                }
-            });
+            drawer_action_row(p, &text_font, editor, false, row);
+        }
+        let studio_rows: Vec<Vec<(&'static str, Action)>> = vec![
+            vec![
+                ("Выбрать", Action::Tool(Tool::Select)),
+                ("Поднять", Action::Tool(Tool::Studio(StudioTool::Brush(Brush::Raise)))),
+                ("Опустить", Action::Tool(Tool::Studio(StudioTool::Brush(Brush::Lower)))),
+            ],
+            vec![
+                ("Выровнять", Action::Tool(Tool::Studio(StudioTool::Brush(Brush::Flatten)))),
+                ("Сгладить", Action::Tool(Tool::Studio(StudioTool::Brush(Brush::Smooth)))),
+                ("Шум", Action::Tool(Tool::Studio(StudioTool::Brush(Brush::Noise)))),
+            ],
+            vec![
+                ("Материал", Action::Tool(Tool::Studio(StudioTool::Brush(Brush::Material)))),
+                ("Стереть", Action::Tool(Tool::Studio(StudioTool::Brush(Brush::Erase)))),
+                ("Новый сид", Action::StudioSeed),
+            ],
+            vec![
+                ("Круг", Action::StudioShape(BrushShape::Circle)),
+                ("Квадрат", Action::StudioShape(BrushShape::Square)),
+            ],
+            vec![
+                ("R 64", Action::StudioRadius(64)),
+                ("R 128", Action::StudioRadius(128)),
+                ("R 256", Action::StudioRadius(256)),
+                ("R 512", Action::StudioRadius(512)),
+            ],
+            vec![
+                ("Сила 16", Action::StudioStrength(16)),
+                ("32", Action::StudioStrength(32)),
+                ("64", Action::StudioStrength(64)),
+                ("128", Action::StudioStrength(128)),
+            ],
+            vec![
+                ("Трава", Action::StudioMaterial(7)),
+                ("Гравий", Action::StudioMaterial(8)),
+                ("Скала", Action::StudioMaterial(6)),
+                ("Песок", Action::StudioMaterial(10)),
+            ],
+            vec![
+                ("Хребет", Action::Tool(Tool::Studio(StudioTool::Feature(Feature::Ridge)))),
+                ("Каньон", Action::Tool(Tool::Studio(StudioTool::Feature(Feature::Canyon)))),
+                ("Лес", Action::Tool(Tool::Studio(StudioTool::Feature(Feature::Forest)))),
+                ("Дорога", Action::Tool(Tool::Studio(StudioTool::Feature(Feature::Road)))),
+            ],
+            vec![
+                ("Дом", Action::Tool(Tool::Studio(StudioTool::Object(ObjectRecipe::House)))),
+                ("Башня", Action::Tool(Tool::Studio(StudioTool::Object(ObjectRecipe::Tower)))),
+                ("Камни", Action::Tool(Tool::Studio(StudioTool::Object(ObjectRecipe::Rocks)))),
+                ("Роща", Action::Tool(Tool::Studio(StudioTool::Object(ObjectRecipe::Grove)))),
+            ],
+            vec![
+                ("Танк", Action::Tool(Tool::Studio(StudioTool::Unit(RangeUnitKind::Tank)))),
+                ("Командир", Action::Tool(Tool::Studio(StudioTool::Unit(RangeUnitKind::Commander)))),
+                ("Краулер", Action::Tool(Tool::Studio(StudioTool::Unit(RangeUnitKind::Crawler)))),
+                ("База", Action::Tool(Tool::Studio(StudioTool::Unit(RangeUnitKind::Base)))),
+            ],
+            vec![
+                ("Союзник", Action::Side(true)),
+                ("Враг", Action::Side(false)),
+                ("Отменить", Action::Undo),
+                ("Повторить", Action::Redo),
+            ],
+            vec![("Сохранить", Action::Save), ("Загрузить", Action::Load)],
+        ];
+        for row in studio_rows {
+            drawer_action_row(p, &text_font, true, true, row);
         }
         p.spawn((
             Text::new(""),
@@ -1797,6 +1906,23 @@ pub fn actions(
                     key(KeyCode::KeyE, &mut panel);
                 }
             }
+            Action::StudioNew(bases) => {
+                panel.clear_ground_modes();
+                panel.drive = false;
+                panel.sandbox = true;
+                panel.drawer = 4;
+                scene.notice = match edit.new_studio(bases, scene.sim.config.clone()) {
+                    Ok(()) => {
+                        panel.battle_name = if bases { "Карта с базами".into() } else { "Новая равнина".into() };
+                        if bases {
+                            "Создана карта с двумя базами. ЛКМ — инструмент, отпустите — применить.".into()
+                        } else {
+                            "Создана равнина. Выберите кисть или генератор.".into()
+                        }
+                    }
+                    Err(error) => format!("Не удалось создать карту: {error}"),
+                };
+            }
             Action::FreePlacement => {
                 if scene.sim.layout.is_some() {
                     if edit.layout.is_none() {
@@ -2094,6 +2220,30 @@ pub fn actions(
             Action::Tool(t) => {
                 edit.tool = t;
             }
+            Action::StudioShape(shape) => edit.studio.shape = shape,
+            Action::StudioRadius(radius) => {
+                edit.studio.radius = radius;
+                scene.notice = format!("Радиус кисти: {:.1} м", radius as f32 / 10.0);
+            }
+            Action::StudioStrength(strength) => {
+                edit.studio.strength = strength;
+                scene.notice = format!("Сила кисти: {strength}");
+            }
+            Action::StudioMaterial(material) => {
+                edit.studio.material = material;
+                scene.notice = match material {
+                    6 => "Материал: скала",
+                    7 => "Материал: трава",
+                    8 => "Материал: гравий",
+                    10 => "Материал: песок",
+                    _ => "Материал поверхности",
+                }
+                .into();
+            }
+            Action::StudioSeed => {
+                edit.studio.seed = edit.studio.seed.wrapping_add(1);
+                scene.notice = format!("Сид генерации: {}", edit.studio.seed);
+            }
             Action::Delete => {
                 if edit.selected.is_some() {
                     key(KeyCode::Delete, &mut panel);
@@ -2170,8 +2320,9 @@ pub fn actions(
             Action::Save => key(KeyCode::F6, &mut panel),
             Action::Load => {
                 panel.battle_name.clear();
-                if std::path::Path::new("out/range-layout.ron").is_file() {
-                    scene.layout_file = Some("out/range-layout.ron".into());
+                let path = if edit.studio.active { "out/map-studio.ron" } else { "out/range-layout.ron" };
+                if std::path::Path::new(path).is_file() {
+                    scene.layout_file = Some(path.into());
                 }
                 key(KeyCode::F5, &mut panel);
             }
@@ -2567,6 +2718,7 @@ pub fn refresh(
         (
             &mut Node,
             Option<&EditorOnly>,
+            Option<&StudioOnly>,
             Option<&RangeOnly>,
             Option<&ScenarioOnly>,
             Option<&hud::DrawerSection>,
@@ -2574,6 +2726,7 @@ pub fn refresh(
         ),
         Or<(
             With<EditorOnly>,
+            With<StudioOnly>,
             With<RangeOnly>,
             With<ScenarioOnly>,
             With<hud::DrawerSection>,
@@ -2593,17 +2746,24 @@ pub fn refresh(
 ) {
     let Some(view) = &scene.view else { return };
     for mut t in &mut sectors {
-        let sector = edit.sector().map_or_else(
-            || "Испытательная площадка".into(),
-            |z| {
-                format!(
-                    "{} / {} · {}",
-                    edit.zone + 1,
-                    edit.layout.as_ref().unwrap().zones.len(),
-                    z.name
-                )
-            },
-        );
+        let sector = if edit.studio.active {
+            format!(
+                "MAP STUDIO · R {} · СИЛА {} · SEED {}",
+                edit.studio.radius, edit.studio.strength, edit.studio.seed
+            )
+        } else {
+            edit.sector().map_or_else(
+                || "Испытательная площадка".into(),
+                |z| {
+                    format!(
+                        "{} / {} · {}",
+                        edit.zone + 1,
+                        edit.layout.as_ref().unwrap().zones.len(),
+                        z.name
+                    )
+                },
+            )
+        };
         let next = if view.battle && panel.drawer == 1 {
             let name = if panel.battle_name.is_empty() {
                 "Текущий бой"
@@ -2620,8 +2780,8 @@ pub fn refresh(
             **t = next;
         }
     }
-    for (mut n, editor, range, scenario, section, warning) in &mut rows {
-        let next = if (editor.is_none() || edit.editing)
+    for (mut n, editor, studio, range, scenario, section, warning) in &mut rows {
+        let next = if (editor.is_none() || (edit.editing && edit.studio.active == studio.is_some()))
             && (range.is_none() || !view.battle)
             && (scenario.is_none() || panel.scenarios_open)
             && section.is_none_or(|s| s.0 == panel.drawer)
@@ -2680,6 +2840,14 @@ pub fn refresh(
             }
             Action::Play => !edit.editing,
             Action::Edit => edit.editing,
+            Action::StudioShape(shape) => edit.studio.active && edit.studio.shape == shape,
+            Action::StudioRadius(radius) => edit.studio.active && edit.studio.radius == radius,
+            Action::StudioStrength(strength) => {
+                edit.studio.active && edit.studio.strength == strength
+            }
+            Action::StudioMaterial(material) => {
+                edit.studio.active && edit.studio.material == material
+            }
             Action::FreePlacement => panel.free_placement,
             Action::Pause => scene.paused,
             Action::MoveOrder => panel.ground_move,

@@ -142,7 +142,7 @@ pub fn section(editor: bool, a: Action) -> u8 {
         | Action::Orbit(_)
         | Action::Pitch(_)
         | Action::ProjectileMarkers => 3,
-        Action::Play | Action::Edit | Action::FreePlacement | Action::Reset => 4,
+        Action::Play | Action::Edit | Action::StudioNew(_) | Action::FreePlacement | Action::Reset => 4,
         Action::ScenarioMenu
         | Action::Scenario(_)
         | Action::Chassis(_)

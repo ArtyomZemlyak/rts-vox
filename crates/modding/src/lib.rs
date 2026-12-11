@@ -25,6 +25,7 @@ pub mod integrity;
 pub mod kinds;
 pub mod lab_tools;
 pub mod laboratory;
+pub mod map_studio;
 pub mod ml_gpu;
 pub mod navigation;
 pub mod tracked_motion;

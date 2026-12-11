@@ -58,6 +58,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\cargo-local.ps1 bu
 # «Каньонный рубеж»: 1×1 км, два моста и естественная перемычка через каньон
 .\target\release\blast.exe --range data/range-quarries.ron --start-battle --skip-menu --realtime
 
+# Map Studio: новая равнина или карта с двумя базами
+.\target\release\blast.exe --map-studio --skip-menu --realtime
+.\target\release\blast.exe --map-studio-bases --skip-menu --realtime
+
 # Лаборатория без лаунчера
 .\target\release\blast.exe --laboratory
 ```
