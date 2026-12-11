@@ -179,8 +179,8 @@ impl Mark {
 
 #[derive(Clone)]
 pub(crate) struct Tick {
-    generation: u64,
-    tick: u32,
+    pub(super) generation: u64,
+    pub(super) tick: u32,
     start_ns: u128,
     applied_frame_row: Option<usize>,
     apply_ns: Option<u128>,
@@ -539,6 +539,14 @@ impl Trigger {
             self.post_left = 0;
         }
         self.generation = Some(generation);
+    }
+    #[cfg(test)]
+    pub(super) fn observed_ticks_for_test(&self) -> Vec<(u64, u32)> {
+        self.retained
+            .iter()
+            .chain(self.history.iter())
+            .map(|t| (t.generation, t.tick))
+            .collect()
     }
     /// Existing frame clocks also catch pauses with no expensive core tick.
     /// Call gap signals before stepping, Update signals after the frame slice.

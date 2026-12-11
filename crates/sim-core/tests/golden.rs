@@ -166,10 +166,20 @@ use sim_core::blast::BlastRange;
 // Live INT8 DamageRouteHead (`24 -> 16 -> 4` SCReLU in `data/walking-ml.ron` with
 // `DamageOpeningDetour` / optional snapshot envelope `93`), heavy Spider suspension & cadence
 // (`data/spider.ron`, `data/walking-terrain.ron`), inelastic dead-walker collapse with own-wreck
-// probe exclusion, severed `Mat 5` trunk crumble on pulverized battle canopies, and smoothed
-// `burst_rebake` hysteresis (`0x5230_c329_68bc_f288`, bit-exact across all 600 ticks on workers
-// 1/2/4/8 and mid-fight save/load).
-const GOLDEN_600: u64 = 0x5230_c329_68bc_f288;
+// probe exclusion, severed `Mat 5` trunk crumble on pulverized battle canopies, smoothed
+// `burst_rebake` hysteresis, transfer-scoped `Body::awaiting_removal`, non-flooding `extra_dust`
+// canopy contacts, and reserve-aware autonomous pool pressure relief (`0x5030_ec78_df5d_00eb`,
+// bit-exact across all 600 ticks on workers 1/2/4/8 and mid-fight save/load).
+// Post-explosion tree destruction loop & laser thermal/debris buffer fixes: dedicated
+// `pending_transfer_digs` + 6-connected cohesive sub-island splitting and retained-floor /
+// cycle-fusion handling in `CollapseLayer`, tall-pine (`<= 384` cells, `< 6x6` footprint) severed
+// trunk crumble, atomic `crumb_room`-budgeted `plate::fracture_iter_budgeted` weak-support crush,
+// `Heat` pending-dig burnout dedup with exact molten snapshot retention and thermally-active
+// conduction/burn receiver filtering (preventing inert underground soil floods), bounded detached
+// molten droplet superheat, `Thermals` scaled `work_limit` & dead-wreck pressure shedding,
+// autonomous settled overflow weathering, and non-FIRE `release_nuclear_crowns`
+// (`0x2181_277d_d62d_7060`, bit-exact across all 600 ticks on workers 1/2/4/8 and 300+300 save/load).
+const GOLDEN_600: u64 = 0x2181_277d_d62d_7060;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы
@@ -194,11 +204,15 @@ fn the_reference_battle_hashes_what_was_recorded() {
         sim.set_physics_workers(workers);
         sim.set_navigation_workers(workers);
         let mut blast = false;
+        let mut snap_300 = None;
         for tick in 0..600 {
             sim.step();
             let hash = sim.state_hash();
             if workers == 1 {
                 reference_hashes.push(hash);
+                if tick == 299 {
+                    snap_300 = Some(sim.snapshot());
+                }
             } else {
                 assert_eq!(
                     hash,
@@ -217,6 +231,22 @@ fn the_reference_battle_hashes_what_was_recorded() {
                         | Weapon::Annihilation
                 )
             });
+        }
+        if let Some(bytes) = snap_300 {
+            let mut restored =
+                BlastRange::restore(sim.config, &bytes).expect("tick-300 golden snapshot restore");
+            restored.set_physics_workers(1);
+            restored.set_navigation_workers(1);
+            assert_eq!(restored.state_hash(), reference_hashes[299]);
+            for tick in 300..600 {
+                restored.step();
+                assert_eq!(
+                    restored.state_hash(),
+                    reference_hashes[tick],
+                    "golden 300+300 restore tick{}",
+                    tick + 1
+                );
+            }
         }
         let fired = [true, false].map(|side| {
             (0..sim.units.len())

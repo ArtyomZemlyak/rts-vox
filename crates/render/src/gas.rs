@@ -7,7 +7,7 @@ mod display;
 pub mod distant;
 mod regions;
 pub(crate) mod shadows;
-pub use regions::Atmosphere;
+pub use regions::{Atmosphere, SuspendedAtmosphere};
 use regions::REGIONS;
 
 use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
@@ -234,6 +234,11 @@ pub struct GasInput {
     compacted_dirty_cursor: usize,
     /// Where the volume of terrain sits in the world (ADR-318).
     pub window: TerrainWindow,
+    /// False after a scene/Laboratory transition invalidates the terrain stream
+    /// until the replacement terrain has been published into `terrain_words` and
+    /// queued for GPU upload, preventing gas replay from consuming deposits
+    /// against the previous scene's occupancy mask.
+    pub terrain_valid: bool,
     /// The scene can wait for actual shader readiness before advancing capture.
     pub ready: Arc<AtomicBool>,
     pub timings: Arc<GasTimings>,
@@ -277,6 +282,7 @@ impl Default for GasInput {
             mask_dirty_cursor: 0,
             compacted_dirty_cursor: 0,
             window: TerrainWindow::default(),
+            terrain_valid: true,
             ready: Arc::new(AtomicBool::new(false)),
             timings: Arc::new(GasTimings::default()),
             uploaded: Arc::new(AtomicU64::new(0)),
@@ -334,7 +340,14 @@ impl ExtractResource for GasInput {
         let phase = phase.map(|_| std::time::Instant::now());
         let result = Self {
             params: source.params,
-            atmosphere: source.atmosphere.clone(),
+            // Hold off GPU gas replay while a newly restored scene's terrain is
+            // still streaming so deposits are never injected or acknowledged
+            // against the previous scene's (e.g. Laboratory's) occupancy mask.
+            atmosphere: if source.terrain_valid {
+                source.atmosphere.clone()
+            } else {
+                Atmosphere::default()
+            },
             // Never share the full mutable terrain with the render world:
             // doing so makes Arc::make_mut copy 157 MB on each moving tick.
             terrain_words: Arc::new(Vec::new()),
@@ -353,6 +366,7 @@ impl ExtractResource for GasInput {
             mask_dirty_cursor: 0,
             compacted_dirty_cursor: 0,
             window: source.window,
+            terrain_valid: source.terrain_valid,
             ready: source.ready.clone(),
             timings: source.timings.clone(),
             uploaded: source.uploaded.clone(),
@@ -426,6 +440,10 @@ impl GasInput {
         } else {
             self.terrain_revisions[cut - 1].1.min(self.terrain_dirty.len())
         }
+    }
+
+    pub fn invalidate_terrain(&mut self) {
+        self.terrain_valid = false;
     }
 
     pub fn publish_terrain(&mut self, spans: impl IntoIterator<Item = std::ops::Range<usize>>) {
@@ -1072,6 +1090,72 @@ mod window_tests {
             "compaction promoted acknowledged terrain into extraction: {} spans",
             post_compact.patches.len()
         );
+    }
+
+    #[test]
+    fn invalidated_terrain_holds_restored_gas_replay_until_new_terrain_publishes() {
+        let window = TerrainWindow {
+            origin: [0, 0, 0],
+            dims: [64, 64, 64],
+        };
+        let mut source = GasInput {
+            terrain_words: Arc::new(vec![0x1111_1111; window.words()]),
+            window,
+            ..default()
+        };
+        let mut p = GasParams::default();
+        p.source = Vec4::new(32.0, 20.0, 32.0, 12.0);
+        p.origin = Vec4::new(0.0, 0.0, 0.0, 4.0);
+        source.atmosphere.emit_at(p, 10);
+        source.advance(10);
+        assert_eq!(source.atmosphere.active_region_count(), 1);
+
+        let saved = source.atmosphere.suspend();
+        source.atmosphere.clear();
+        source.invalidate_terrain();
+        source
+            .atmosphere
+            .restore_suspended(saved, &[], TerrainWindow::default());
+
+        // While the replacement terrain is still staging (`!terrain_valid`), extraction
+        // must not expose restored regions to the GPU against the stale terrain buffer,
+        // yet the main-world atmosphere retains all regions and deposits for re-suspend.
+        let while_loading = GasInput::extract_resource(&source);
+        assert_eq!(while_loading.atmosphere.active_region_count(), 0);
+        assert_eq!(source.atmosphere.active_region_count(), 1);
+        assert_eq!(
+            source.atmosphere.regions[0].as_ref().unwrap().deposits.len(),
+            1
+        );
+
+        // Once the replacement terrain finishes staging and publishes, extraction exposes
+        // both the full terrain upload and the restored gas region with refreshed mask_revision.
+        let new_words = vec![0u32; window.words()];
+        let new_len = new_words.len();
+        source.terrain_words = Arc::new(new_words);
+        source.replace_terrain_dirty(0..new_len);
+        source.terrain_valid = true;
+        source.atmosphere.invalidate_masks(window);
+        source.advance(10);
+
+        let after_publish = GasInput::extract_resource(&source);
+        assert_eq!(after_publish.atmosphere.active_region_count(), 1);
+        assert_eq!(
+            after_publish.atmosphere.regions[0]
+                .as_ref()
+                .unwrap()
+                .deposits
+                .len(),
+            1
+        );
+        assert!(
+            after_publish.atmosphere.regions[0]
+                .as_ref()
+                .unwrap()
+                .mask_revision
+                >= 2
+        );
+        assert_eq!(after_publish.patches, vec![0..new_len]);
     }
 
     #[test]

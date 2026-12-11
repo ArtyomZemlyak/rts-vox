@@ -6,7 +6,89 @@ use super::*;
 use bevy::tasks::{block_on, poll_once, AsyncComputeTaskPool, Task};
 use sim_core::blast::read_model::terrain::{Budget, Changes, Header, Request, Row as TerrainRow};
 
+#[cfg(test)]
 const ROWS_PER_FRAME: i32 = 8;
+const PARALLEL_ROW_SLOTS: i32 = 32;
+const PREFETCH_STAGE_ROWS: i32 = 64;
+const ACTIVE_STAGE_ROWS: i32 = 128;
+const PREFETCH_SHIFT_STEPS: i32 = 2;
+const ACTIVE_SHIFT_STEPS: i32 = 4;
+const GLIDE_LIMIT_STEPS: i32 = 48;
+const RETARGET_STEPS: i32 = 48;
+const MAX_DISTANT_CELL_EDGE_PX: f32 = 1.0;
+
+fn prefetch_height_limit(size: [u32; 3], local_limit: f32, physical_height_px: f32) -> f32 {
+    let step = render::gas::distant::grid(size)[2] as f32;
+    // Keeping the axis-aligned distant cell edge <= 1.0 physical pixel ensures
+    // even a 45-degree orbited cell diagonal (sqrt(2) px) stays < 1.5 pixels.
+    (step * physical_height_px.max(1.0) / MAX_DISTANT_CELL_EDGE_PX).max(local_limit * 2.0)
+}
+
+fn glide_step_window(
+    had: TerrainWindow,
+    want: TerrainWindow,
+    max_shift: i32,
+) -> Option<TerrainWindow> {
+    if had.dims != want.dims || had.origin[1] != want.origin[1] {
+        return None;
+    }
+    let glide_limit = WINDOW_STEP * GLIDE_LIMIT_STEPS;
+    if (0..3).any(|a| (want.origin[a] - had.origin[a]).abs() > glide_limit) {
+        return None;
+    }
+    if (0..3).all(|a| (want.origin[a] - had.origin[a]).abs() <= max_shift) {
+        return Some(want);
+    }
+    if [0, 2].into_iter().any(|a| {
+        had.origin[a].rem_euclid(WINDOW_STEP) != 0 || want.origin[a].rem_euclid(WINDOW_STEP) != 0
+    }) {
+        return None;
+    }
+    let origin = [
+        had.origin[0] + (want.origin[0] - had.origin[0]).clamp(-max_shift, max_shift),
+        want.origin[1],
+        had.origin[2] + (want.origin[2] - had.origin[2]).clamp(-max_shift, max_shift),
+    ];
+    Some(TerrainWindow {
+        origin,
+        dims: want.dims,
+    })
+}
+
+fn should_retarget_job(
+    invalid: bool,
+    job_window: TerrainWindow,
+    job_started: bool,
+    job_retargeted: bool,
+    want: TerrainWindow,
+    prev_want: Option<TerrainWindow>,
+    max_shift: i32,
+) -> bool {
+    if job_window.dims != want.dims {
+        return true;
+    }
+    if invalid {
+        return false;
+    }
+    if !job_started {
+        return job_window != want;
+    }
+    if job_retargeted {
+        return false;
+    }
+    let far = (0..3)
+        .any(|a| (want.origin[a] - job_window.origin[a]).abs() > WINDOW_STEP * RETARGET_STEPS);
+    if !far {
+        return false;
+    }
+    // At most one post-start retarget per job: once a flick/zoom settles to
+    // inline glide speed (`<= max_shift`), retarget once to the destination,
+    // and never allow an oscillating variable-speed pan to reset repeatedly.
+    prev_want.is_some_and(|prev| {
+        prev.dims == want.dims
+            && (0..3).all(|a| (want.origin[a] - prev.origin[a]).abs() <= max_shift)
+    })
+}
 
 pub(super) fn map_scale(
     size: [u32; 3],
@@ -36,7 +118,9 @@ pub struct Streaming {
     allocation: Option<Allocation>,
     job: Option<Job>,
     displayed: Option<(Transform, Projection)>,
+    prev_want: Option<TerrainWindow>,
     spare: Vec<u32>,
+    spare_tops: Vec<u16>,
 }
 struct Allocation {
     generation: u64,
@@ -46,6 +130,7 @@ struct Job {
     window: TerrainWindow,
     generation: u64,
     row: i32,
+    retargeted: bool,
     words: Vec<u32>,
     tops: Vec<u16>,
     highest: i32,
@@ -62,6 +147,7 @@ impl Streaming {
     }
     pub fn invalidate(&mut self) {
         self.invalid = true;
+        self.prev_want = None;
     }
     pub fn progress(&self) -> Option<u32> {
         self.job
@@ -85,6 +171,7 @@ struct Row {
     input: TerrainRow,
     words: Vec<u32>,
     tops: Vec<u16>,
+    dirty: Vec<std::ops::Range<usize>>,
     highest: i32,
 }
 impl Row {
@@ -117,6 +204,28 @@ impl Row {
             let shift = (i % 8) * 4;
             self.words[word] = (self.words[word] & !(15 << shift))
                 | (surface_tint(damage.material, damage.work, damage.cost) << shift);
+        }
+    }
+
+    fn diff(&mut self, start: usize, previous: &[u32]) {
+        self.dirty.clear();
+        let prev = previous.get(start..start + self.words.len());
+        for (offset, &word) in self.words.iter().enumerate() {
+            let same = match prev {
+                Some(slice) => slice[offset] == word,
+                None => previous.get(start + offset) == Some(&word),
+            };
+            if same {
+                continue;
+            }
+            let i = start + offset;
+            if let Some(last) = self.dirty.last_mut() {
+                if i >= last.end && i - last.end <= 16 {
+                    last.end = i + 1;
+                    continue;
+                }
+            }
+            self.dirty.push(i..i + 1);
         }
     }
 }
@@ -171,24 +280,67 @@ impl PatchUnion {
     }
 }
 impl Job {
-    fn new(window: TerrainWindow, generation: u64, mut words: Vec<u32>) -> Self {
-        if words.len() != window.words() {
-            words = vec![0; window.words()];
+    #[cfg(test)]
+    fn new(window: TerrainWindow, generation: u64, words: Vec<u32>) -> Self {
+        Self::with_buffers(window, generation, words, Vec::new())
+    }
+
+    fn with_buffers(
+        window: TerrainWindow,
+        generation: u64,
+        mut words: Vec<u32>,
+        mut tops: Vec<u16>,
+    ) -> Self {
+        let word_len = window.words();
+        if words.len() != word_len {
+            words = vec![0; word_len];
+        }
+        let top_len = (window.dims[0] * window.dims[2]) as usize;
+        if tops.len() != top_len {
+            tops = vec![0; top_len];
         }
         Self {
             window,
             generation,
             row: window.origin[2],
+            retargeted: false,
             words,
-            tops: vec![0; (window.dims[0] * window.dims[2]) as usize],
+            tops,
             highest: 0,
             dirty: Vec::new(),
             repairs: default(),
-            aliases: PatchUnion::new(window.words()),
+            aliases: PatchUnion::new(word_len),
             rows: default(),
             changes: default(),
             costs: None,
         }
+    }
+
+    /// Retarget an in-flight staging job in place without reallocating `words`
+    /// or `tops`. Preserves `aliases` so any live patches already observed on
+    /// the old visible GPU volume are still overwritten on publication.
+    fn retarget(&mut self, window: TerrainWindow, generation: u64) {
+        let started_rows = self.row > self.window.origin[2];
+        let same_dims = self.window.dims == window.dims;
+        let word_len = window.words();
+        if self.words.len() != word_len {
+            self.words = vec![0; word_len];
+            self.aliases = PatchUnion::new(word_len);
+        }
+        let top_len = (window.dims[0] * window.dims[2]) as usize;
+        if self.tops.len() != top_len {
+            self.tops = vec![0; top_len];
+        }
+        if started_rows && same_dims {
+            self.retargeted = true;
+        }
+        self.window = window;
+        self.generation = generation;
+        self.row = window.origin[2];
+        self.highest = 0;
+        self.dirty.clear();
+        self.repairs.clear();
+        self.costs = None;
     }
 
     fn observe(&mut self, sim: &BlastRange, dirty: &[std::ops::Range<usize>]) {
@@ -209,6 +361,7 @@ impl Job {
             self.aliases.insert(span.clone());
         }
     }
+    #[cfg(test)]
     fn step(&mut self, sim: &BlastRange, previous: &[u32]) -> bool {
         self.step_in(
             sim,
@@ -216,10 +369,30 @@ impl Job {
             bevy::tasks::ComputeTaskPool::try_get().map(|p| &**p),
         )
     }
+    fn step_rows(&mut self, sim: &BlastRange, previous: &[u32], max_rows: i32) -> bool {
+        self.step_rows_in(
+            sim,
+            previous,
+            max_rows,
+            PARALLEL_ROW_SLOTS as usize,
+            bevy::tasks::ComputeTaskPool::try_get().map(|p| &**p),
+        )
+    }
+    #[cfg(test)]
     fn step_in(
         &mut self,
         sim: &BlastRange,
         previous: &[u32],
+        pool: Option<&bevy::tasks::TaskPool>,
+    ) -> bool {
+        self.step_rows_in(sim, previous, ROWS_PER_FRAME, ROWS_PER_FRAME as usize, pool)
+    }
+    fn step_rows_in(
+        &mut self,
+        sim: &BlastRange,
+        previous: &[u32],
+        max_rows: i32,
+        slot_cap: usize,
         pool: Option<&bevy::tasks::TaskPool>,
     ) -> bool {
         let w = self.window;
@@ -228,74 +401,78 @@ impl Job {
             self.repairs.extend(w.origin[2]..self.row);
         }
         self.costs = Some(costs);
-        let end = (self.row + ROWS_PER_FRAME).min(w.span(2).end);
-        let mut selected: Vec<_> = (self.row..end).collect();
-        for z in &selected {
-            self.repairs.remove(z);
-        }
-        self.row = end;
-        while selected.len() < ROWS_PER_FRAME as usize {
-            let Some(z) = self.repairs.pop_first() else {
-                break;
-            };
-            selected.push(z);
-        }
-        self.rows
-            .resize_with(self.rows.len().max(selected.len()), Row::default);
-        let rows = &mut self.rows[..selected.len()];
-        for (row, z) in rows.iter_mut().zip(selected) {
-            row.z = z;
-        }
-        let capture =
-            |row: &mut Row| capture_row(&mut row.input, sim, self.generation, w, w.span(0), row.z);
-        if let Some(pool) = pool.filter(|p| p.thread_num() > 1 && rows.len() > 1) {
-            pool.scope(|scope| {
-                for row in rows.iter_mut() {
-                    scope.spawn(async move { capture(row) });
-                }
-            });
-        } else {
-            for row in rows.iter_mut() {
-                capture(row);
-            }
-        }
-        if let Some(pool) = pool.filter(|p| p.thread_num() > 1 && rows.len() > 1) {
-            pool.scope(|scope| {
-                for row in rows.iter_mut() {
-                    scope.spawn(async move { row.read(w) });
-                }
-            });
-        } else {
-            for row in rows.iter_mut() {
-                row.read(w);
-            }
-        }
         let slab = w.dims[0] as usize * w.dims[1] as usize / 8;
-        for row in rows {
-            let start = row.z as usize % w.dims[2] as usize * slab;
-            self.words[start..start + slab].copy_from_slice(&row.words);
-            let top_start = row.z as usize % w.dims[2] as usize * w.dims[0] as usize;
-            self.tops[top_start..top_start + w.dims[0] as usize].copy_from_slice(&row.tops);
-            self.highest = self.highest.max(row.highest);
-            for i in start..start + slab {
-                if previous.get(i) == Some(&self.words[i]) {
-                    continue;
-                }
-                if let Some(last) = self.dirty.last_mut() {
-                    if i >= last.end && i - last.end <= 16 {
-                        last.end = i + 1;
-                        continue;
+        let mut remaining = max_rows.max(1) as usize;
+        let slot_cap = slot_cap.max(1);
+        while remaining > 0 {
+            let batch = remaining.min(slot_cap);
+            let end = (self.row + batch as i32).min(w.span(2).end);
+            let mut selected: Vec<_> = (self.row..end).collect();
+            for z in &selected {
+                self.repairs.remove(z);
+            }
+            self.row = end;
+            while selected.len() < batch {
+                let Some(z) = self.repairs.pop_first() else {
+                    break;
+                };
+                selected.push(z);
+            }
+            if selected.is_empty() {
+                break;
+            }
+            remaining -= selected.len();
+            self.rows
+                .resize_with(self.rows.len().max(selected.len()), Row::default);
+            let rows = &mut self.rows[..selected.len()];
+            for (row, z) in rows.iter_mut().zip(selected) {
+                row.z = z;
+            }
+            let process = |row: &mut Row| {
+                capture_row(&mut row.input, sim, self.generation, w, w.span(0), row.z);
+                row.read(w);
+                let start = row.z as usize % w.dims[2] as usize * slab;
+                row.diff(start, previous);
+            };
+            if let Some(pool) = pool.filter(|p| p.thread_num() > 1 && rows.len() > 1) {
+                let chunk = rows.len().div_ceil(pool.thread_num() * 2).max(1);
+                pool.scope(|scope| {
+                    for group in rows.chunks_mut(chunk) {
+                        scope.spawn(async move {
+                            for row in group {
+                                process(row);
+                            }
+                        });
                     }
+                });
+            } else {
+                for row in rows.iter_mut() {
+                    process(row);
                 }
-                self.dirty.push(i..i + 1);
+            }
+            for row in rows {
+                let start = row.z as usize % w.dims[2] as usize * slab;
+                self.words[start..start + slab].copy_from_slice(&row.words);
+                let top_start = row.z as usize % w.dims[2] as usize * w.dims[0] as usize;
+                self.tops[top_start..top_start + w.dims[0] as usize].copy_from_slice(&row.tops);
+                self.highest = self.highest.max(row.highest);
+                for span in row.dirty.drain(..) {
+                    if let Some(last) = self.dirty.last_mut() {
+                        if span.start >= last.end && span.start - last.end <= 16 {
+                            last.end = span.end;
+                            continue;
+                        }
+                    }
+                    self.dirty.push(span);
+                }
+            }
+            // A heavily edited row may need repeated repairs. Keep their union,
+            // never an unbounded history of repeated upload ranges.
+            for span in self.dirty.drain(..) {
+                self.aliases.insert(span);
             }
         }
-        // A heavily edited row may need repeated repairs. Keep their union,
-        // never an unbounded history of repeated upload ranges.
-        for span in self.dirty.drain(..) {
-            self.aliases.insert(span);
-        }
-        end == w.span(2).end && self.repairs.is_empty()
+        self.row == w.span(2).end && self.repairs.is_empty()
     }
 }
 
@@ -344,7 +521,7 @@ pub(super) fn write_slab(
     if xs.is_empty() || zs.is_empty() {
         return (0, Vec::new());
     }
-    let admitted_rows = (ROWS_PER_FRAME as usize * dx / xs.len())
+    let admitted_rows = (PARALLEL_ROW_SLOTS as usize * dx / xs.len())
         .min(zs.len())
         .max(1);
     let mut inputs: Vec<TerrainRow> = (0..admitted_rows).map(|_| TerrainRow::default()).collect();
@@ -535,23 +712,39 @@ pub fn camera(
     let aspect = camera
         .logical_viewport_size()
         .map_or(16.0 / 9.0, |v| v.x / v.y.max(1.0));
+    let physical_height_px = camera
+        .physical_viewport_size()
+        .map(|v| v.y.max(1) as f32)
+        .or_else(|| camera.logical_viewport_size().map(|v| v.y.max(1.0)))
+        .unwrap_or(1080.0);
     let local_limit = window_height_limit(-*transform.forward(), aspect, scene.sim.size());
-    // At map scale a valid detailed window can stay in place. After a scene
-    // change or replay seek, replace it before drawing over the new distant terrain.
-    if !stream.invalid && matches!(
-        *projection,
-            Projection::Orthographic(ref p)
-                if matches!(p.scaling_mode, bevy::camera::ScalingMode::FixedVertical { viewport_height } if map_scale(scene.sim.size(), viewport_height, local_limit, stream.map_scale))
-    ) {
+    let prefetch_limit = prefetch_height_limit(scene.sim.size(), local_limit, physical_height_px);
+    let viewport_height = match *projection {
+        Projection::Orthographic(ref p) => match p.scaling_mode {
+            bevy::camera::ScalingMode::FixedVertical { viewport_height } => Some(viewport_height),
+            _ => None,
+        },
+        _ => None,
+    };
+    let at_map_scale = !stream.invalid
+        && viewport_height
+            .is_some_and(|h| map_scale(scene.sim.size(), h, local_limit, stream.map_scale));
+    // Above `prefetch_limit`, 4x4 distant columns project below 1.0 physical pixel
+    // per edge (< 1.5 px across their 45-degree diagonal); suspend streaming so
+    // whole-map pans cost nothing. Below `prefetch_limit`, keep `stream.map_scale`
+    // for far-plane framing while pre-staging the 1x1 voxel window around focus.
+    if at_map_scale && viewport_height.is_some_and(|h| h > prefetch_limit) {
         work.measure(3, || {
             stream.allocation = None;
             if let Some(job) = stream.job.take() {
                 stream.spare = job.words;
+                stream.spare_tops = job.tops;
             }
         });
         work.kind = "map";
         stream.map_scale = true;
         stream.displayed = None;
+        stream.prev_want = None;
         gas.params.terrain.w = 0.0;
         if let Some(start) = started {
             profile.camera_details(work);
@@ -559,7 +752,10 @@ pub fn camera(
         }
         return;
     }
-    stream.map_scale = false;
+    stream.map_scale = at_map_scale;
+    if at_map_scale {
+        stream.displayed = None;
+    }
     gas.params.terrain.w = 0.0;
     let ray = transform.forward();
     let distance = (scene.sim.ground_level() as f32 - transform.translation.y) / ray.y.min(-0.01);
@@ -574,8 +770,13 @@ pub fn camera(
         TERRAIN_WINDOW,
         WINDOW_STEP,
     );
-    let small = want.dims == gas.window.dims
-        && (0..3).all(|a| (want.origin[a] - gas.window.origin[a]).abs() <= WINDOW_STEP * 4);
+    let prev_want = stream.prev_want.replace(want);
+    let max_shift = WINDOW_STEP
+        * if at_map_scale {
+            PREFETCH_SHIFT_STEPS
+        } else {
+            ACTIVE_SHIFT_STEPS
+        };
     if stream
         .allocation
         .as_ref()
@@ -588,51 +789,107 @@ pub fn camera(
         .as_ref()
         .is_some_and(|j| j.generation != scene.generation)
     {
-        work.measure(3, || stream.spare = stream.job.take().unwrap().words);
+        work.measure(3, || {
+            let job = stream.job.take().unwrap();
+            stream.spare = job.words;
+            stream.spare_tops = job.tops;
+        });
     }
-    if !stream.invalid && stream.job.is_none() && stream.allocation.is_none() && small {
-        if want != gas.window {
-            let had = gas.window;
-            work.kind = "shift";
-            work.measure(6, || {
-                write_window_for(&scene.sim, scene.generation, &mut gas, want, Some(had))
-            });
-            work.measure(4, || moving::occupancy(&scene.sim, &mut gas, &mut visual));
-            work.measure(5, || gas.advance(render::gas::gas_clock(scene.sim.tick)));
+    if !stream.invalid {
+        if let Some(step_want) = glide_step_window(gas.window, want, max_shift) {
+            if stream.allocation.is_some() || stream.job.is_some() {
+                work.measure(3, || {
+                    stream.allocation = None;
+                    if let Some(job) = stream.job.take() {
+                        stream.spare = job.words;
+                        stream.spare_tops = job.tops;
+                    }
+                });
+            }
+            if step_want != gas.window {
+                let had = gas.window;
+                work.kind = "shift";
+                work.measure(6, || {
+                    write_window_for(&scene.sim, scene.generation, &mut gas, step_want, Some(had))
+                });
+                work.measure(4, || moving::occupancy(&scene.sim, &mut gas, &mut visual));
+                work.measure(5, || gas.advance(render::gas::gas_clock(scene.sim.tick)));
+            } else if at_map_scale {
+                work.kind = "map";
+            }
+            if !at_map_scale {
+                stream.displayed = Some((*transform, projection.clone()));
+            }
+            if let Some(start) = started {
+                profile.camera_details(work);
+                profile.measure_camera(1, start.elapsed());
+            }
+            return;
         }
-        stream.displayed = Some((*transform, projection.clone()));
-        if let Some(start) = started {
-            profile.camera_details(work);
-            profile.measure_camera(1, start.elapsed());
-        }
-        return;
     }
     work.kind = "staging";
+    let invalid = stream.invalid;
+    if let Some(job) = &mut stream.job {
+        let started_rows = job.row > job.window.origin[2];
+        if should_retarget_job(
+            invalid,
+            job.window,
+            started_rows,
+            job.retargeted,
+            want,
+            prev_want,
+            max_shift,
+        ) {
+            job.retarget(want, scene.generation);
+        }
+    }
     if stream.job.is_none() {
         work.measure(0, || {
             if let Some(allocation) = &mut stream.allocation {
-                if let Some(job) = block_on(poll_once(&mut allocation.task)) {
+                if let Some(mut job) = block_on(poll_once(&mut allocation.task)) {
+                    let started_rows = job.row > job.window.origin[2];
+                    if should_retarget_job(
+                        invalid,
+                        job.window,
+                        started_rows,
+                        job.retargeted,
+                        want,
+                        prev_want,
+                        max_shift,
+                    ) {
+                        job.retarget(want, scene.generation);
+                    }
                     stream.job = Some(job);
                     stream.allocation = None;
                 }
-            } else {
-                // Initialize the potentially large staging window before reading
-                // any rows. The frame thread keeps the old visible window meanwhile.
+            } else if stream.spare.len() == want.words() {
                 let words = std::mem::take(&mut stream.spare);
+                let tops = std::mem::take(&mut stream.spare_tops);
+                stream.job = Some(Job::with_buffers(want, scene.generation, words, tops));
+            } else {
+                // Initialize the potentially large cold staging window before reading
+                // any rows. Warm reuses above bypass the async round-trip completely.
+                let words = std::mem::take(&mut stream.spare);
+                let tops = std::mem::take(&mut stream.spare_tops);
                 let generation = scene.generation;
                 stream.allocation = Some(Allocation {
                     generation,
                     task: AsyncComputeTaskPool::get()
-                        .spawn(async move { Job::new(want, generation, words) }),
+                        .spawn(async move { Job::with_buffers(want, generation, words, tops) }),
                 });
             }
         });
     }
+    let stage_rows = if at_map_scale {
+        PREFETCH_STAGE_ROWS
+    } else {
+        ACTIVE_STAGE_ROWS
+    };
     if work.measure(1, || {
         stream
             .job
             .as_mut()
-            .is_some_and(|job| job.step(&scene.sim, &gas.terrain_words))
+            .is_some_and(|job| job.step_rows(&scene.sim, &gas.terrain_words, stage_rows))
     }) {
         work.kind = "publish";
         let job = stream.job.take().unwrap();
@@ -641,16 +898,21 @@ pub fn camera(
             let old_dims = gas.window.dims;
             let old_len = gas.terrain_words.len();
             let new_len = job.words.len();
+            let was_invalid = !gas.terrain_valid;
             let old = std::mem::replace(&mut gas.terrain_words, Arc::new(job.words));
             if let Ok(words) = Arc::try_unwrap(old) {
                 stream.spare = words;
             }
             gas.window = want;
-            gas.terrain_column_top = job.tops;
-            if want.dims != old_dims || new_len != old_len {
+            stream.spare_tops = std::mem::replace(&mut gas.terrain_column_top, job.tops);
+            if was_invalid || want.dims != old_dims || new_len != old_len {
                 gas.replace_terrain_dirty(0..new_len);
             } else {
                 gas.publish_terrain(job.dirty.into_iter().chain(job.aliases.ranges()));
+            }
+            gas.terrain_valid = true;
+            if was_invalid {
+                gas.atmosphere.invalidate_masks(want);
             }
             gas.params.terrain = Vec4::new(
                 want.dims[0] as f32,
@@ -677,7 +939,9 @@ pub fn camera(
         work.measure(4, || moving::occupancy(&scene.sim, &mut gas, &mut visual));
         work.measure(5, || gas.advance(render::gas::gas_clock(scene.sim.tick)));
         stream.invalid = false;
-        stream.displayed = Some((*transform, projection.clone()));
+        if !at_map_scale {
+            stream.displayed = Some((*transform, projection.clone()));
+        }
     } else if scene.sim.size()[0] <= TERRAIN_WINDOW[0] && scene.sim.size()[2] <= TERRAIN_WINDOW[2] {
         if let Some((t, p)) = &stream.displayed {
             *transform = *t;
@@ -697,7 +961,7 @@ pub(super) fn bench(sim: &BlastRange, gas: &GasInput, focus: [i32; 3]) {
     let mut samples = Vec::new();
     loop {
         let start = std::time::Instant::now();
-        let done = job.step(sim, &gas.terrain_words);
+        let done = job.step_rows(sim, &gas.terrain_words, ACTIVE_STAGE_ROWS);
         samples.push(start.elapsed().as_secs_f64() * 1000.0);
         if done {
             break;
@@ -776,6 +1040,7 @@ mod tests {
             window,
             generation: 7,
             row: 80,
+            retargeted: false,
             words: previous.clone(),
             tops: vec![0; 4096],
             highest: 0,
@@ -858,6 +1123,7 @@ mod tests {
                 window,
                 generation: 0,
                 row: window.origin[2],
+                retargeted: false,
                 words: previous.clone(),
                 tops: vec![0; (window.dims[0] * window.dims[2]) as usize],
                 highest: 0,
@@ -991,6 +1257,7 @@ mod tests {
             window,
             generation: 0,
             row: window.origin[2],
+            retargeted: false,
             words: before.clone(),
             tops: vec![0; (window.dims[0] * window.dims[2]) as usize],
             highest: 0,
@@ -1047,5 +1314,293 @@ mod tests {
             uploaded, job.words,
             "including previously solid cells becoming air"
         );
+    }
+
+    #[test]
+    fn retargeted_job_preserves_observed_aliases_and_matches_final_window() {
+        let pool = bevy::tasks::TaskPoolBuilder::new().num_threads(4).build();
+        let mut sim = BlastRange::new(config(false, false));
+        sim.world
+            .queue_edit(voxel::world::Edit::put(176, 20, 192, 3));
+        sim.surface_work.insert([176, 20, 192], 320);
+        sim.world.flush();
+        let intermediate = TerrainWindow {
+            origin: [64, 0, 80],
+            dims: [64, 64, 64],
+        };
+        let final_window = TerrainWindow {
+            origin: [160, 0, 176],
+            dims: [64, 64, 64],
+        };
+        let previous = vec![0; final_window.words()];
+        let mut job = Job::new(intermediate, 0, previous.clone());
+        assert!(!job.step_rows_in(&sim, &previous, 16, 16, Some(&pool)));
+        // Simulate a unit shadow dirtying the old visible GPU volume before retargeting.
+        let shadow = final_window.index([192, 48, 180]).unwrap() / 8;
+        let mut gpu_buffer = previous.clone();
+        gpu_buffer[shadow] = u32::MAX;
+        job.observe(&sim, &[shadow..shadow + 1]);
+
+        let words_ptr = job.words.as_ptr();
+        let tops_ptr = job.tops.as_ptr();
+        job.retarget(final_window, 0);
+        assert_eq!(job.words.as_ptr(), words_ptr, "retarget must reuse words buffer");
+        assert_eq!(job.tops.as_ptr(), tops_ptr, "retarget must reuse tops buffer");
+        assert!(job.step_rows_in(&sim, &previous, 64, 32, Some(&pool)));
+
+        let mut direct = GasInput::default();
+        direct.terrain_words = Arc::new(vec![0; final_window.words()]);
+        write_window(&sim, &mut direct, final_window, None);
+        assert!(moving::cells(&sim, &final_window).is_empty());
+        assert_eq!(&job.words, direct.terrain_words.as_ref());
+        assert_eq!(job.tops, direct.terrain_column_top);
+        for span in job.dirty.into_iter().chain(job.aliases.ranges()) {
+            gpu_buffer[span.clone()].copy_from_slice(&job.words[span]);
+        }
+        assert_eq!(
+            gpu_buffer, job.words,
+            "retargeted GPU upload must clear observed old occupancy and match final window"
+        );
+    }
+
+    #[test]
+    fn glide_step_bounds_inline_columns_and_converges_without_second_staging_pass() {
+        let mut current = TerrainWindow {
+            origin: [1024, 0, 2048],
+            dims: TERRAIN_WINDOW,
+        };
+        let target = TerrainWindow {
+            origin: [1024 + 256, 0, 2048 - 256],
+            dims: TERRAIN_WINDOW,
+        };
+        for (steps_cap, expected_frames) in [(ACTIVE_SHIFT_STEPS, 8), (PREFETCH_SHIFT_STEPS, 16)] {
+            let max_shift = WINDOW_STEP * steps_cap;
+            let mut w = current;
+            let mut frames = 0;
+            while w != target {
+                let next = glide_step_window(w, target, max_shift)
+                    .expect("256-voxel move must stay inside glide limit");
+                for a in [0, 2] {
+                    assert!((next.origin[a] - w.origin[a]).abs() <= max_shift);
+                    assert_eq!(next.origin[a].rem_euclid(WINDOW_STEP), 0);
+                }
+                w = next;
+                frames += 1;
+                assert!(frames <= expected_frames);
+            }
+            assert_eq!(frames, expected_frames);
+        }
+        let far = TerrainWindow {
+            origin: [1024 + 400, 0, 2048],
+            dims: TERRAIN_WINDOW,
+        };
+        assert!(glide_step_window(current, far, WINDOW_STEP * ACTIVE_SHIFT_STEPS).is_none());
+        current.origin[1] = 8;
+        assert!(glide_step_window(current, target, WINDOW_STEP * ACTIVE_SHIFT_STEPS).is_none());
+    }
+
+    #[test]
+    fn continuous_fast_pan_publishes_on_schedule_and_settles_via_retarget() {
+        let mk = |x: i32| TerrainWindow {
+            origin: [x, 0, 1024],
+            dims: TERRAIN_WINDOW,
+        };
+        // Active pan at 48 voxels/frame (and prefetch at 24 voxels/frame) must never
+        // retarget a running job mid-pass, guaranteeing publication on frame 10 / 20.
+        for (speed, shift_steps, stage_rows, expected_frames) in [
+            (48, ACTIVE_SHIFT_STEPS, ACTIVE_STAGE_ROWS, 10),
+            (24, PREFETCH_SHIFT_STEPS, PREFETCH_STAGE_ROWS, 20),
+        ] {
+            let max_shift = WINDOW_STEP * shift_steps;
+            // 1. Cold async-allocation start (`row == origin[2]` before frame 1 steps):
+            // frame 1 may snap `job_window` once before any rows are built, then frames
+            // 2..=expected_frames must never reset progress and must publish on schedule.
+            let mut job_window = mk(1024);
+            let mut row = job_window.origin[2];
+            let mut retargeted = false;
+            let mut prev_want = Some(job_window);
+            let mut published = false;
+            for frame in 1..=expected_frames {
+                let want = mk(1024 + frame * speed);
+                let started = row > job_window.origin[2];
+                if should_retarget_job(
+                    false,
+                    job_window,
+                    started,
+                    retargeted,
+                    want,
+                    prev_want,
+                    max_shift,
+                ) {
+                    assert_eq!(frame, 1, "running job reset mid-pass on frame {frame}");
+                    if started {
+                        retargeted = true;
+                    }
+                    job_window = want;
+                    row = job_window.origin[2];
+                }
+                prev_want = Some(want);
+                row = (row + stage_rows).min(job_window.origin[2] + job_window.dims[2] as i32);
+                if row == job_window.origin[2] + job_window.dims[2] as i32 {
+                    published = true;
+                    assert_eq!(frame, expected_frames);
+                    break;
+                }
+            }
+            assert!(published);
+
+            // 2. Warm spare-buffer start (frame 0 already stepped `stage_rows`):
+            // zero retargets occur across all remaining frames.
+            job_window = mk(1024);
+            row = job_window.origin[2] + stage_rows;
+            prev_want = Some(job_window);
+            published = false;
+            for frame in 1..expected_frames {
+                let want = mk(1024 + frame * speed);
+                assert!(
+                    !should_retarget_job(
+                        false,
+                        job_window,
+                        true,
+                        false,
+                        want,
+                        prev_want,
+                        max_shift,
+                    ),
+                    "warm running job retargeted during continuous pan on frame {frame}"
+                );
+                prev_want = Some(want);
+                row = (row + stage_rows).min(job_window.origin[2] + job_window.dims[2] as i32);
+                if row == job_window.origin[2] + job_window.dims[2] as i32 {
+                    published = true;
+                    assert_eq!(frame, expected_frames - 1);
+                    break;
+                }
+            }
+            assert!(published);
+
+            // 3. Variable-speed oscillation (`expected_frames - 2` fast frames followed by
+            // one slow `max_shift` frame, repeated 21 cycles): drive a real `Job` through
+            // `Job::with_buffers` and `Job::retarget`, verifying at most 1 post-capture
+            // reset per job and repeated publications instead of resetting forever.
+            let mk_light = |x: i32| TerrainWindow {
+                origin: [x, 0, 1024],
+                dims: [64, 8, TERRAIN_WINDOW[2]],
+            };
+            let cycle = expected_frames - 1;
+            let initial = mk_light(1024);
+            let mut spare = Vec::new();
+            let mut spare_tops = Vec::new();
+            let mut active_job = Some({
+                let mut j = Job::with_buffers(initial, 0, Vec::new(), Vec::new());
+                j.row += stage_rows;
+                j
+            });
+            let mut previous = initial;
+            let mut publications = 0usize;
+            let mut discarded_resets_in_job = 0usize;
+            let mut total_discarded_resets = 0usize;
+            for frame in 1..=(21 * cycle) {
+                let phase = (frame - 1) % cycle;
+                let dir = if ((frame - 1) / cycle) % 2 == 0 { 1 } else { -1 };
+                let step = if phase == cycle - 1 { max_shift } else { speed };
+                let want = mk_light(previous.origin[0] + dir * step);
+                if let Some(job) = &mut active_job {
+                    let started_rows = job.row > job.window.origin[2];
+                    if should_retarget_job(
+                        false,
+                        job.window,
+                        started_rows,
+                        job.retargeted,
+                        want,
+                        Some(previous),
+                        max_shift,
+                    ) {
+                        job.retarget(want, 0);
+                        if started_rows {
+                            assert!(job.retargeted, "Job::retarget must record started reset");
+                            discarded_resets_in_job += 1;
+                            total_discarded_resets += 1;
+                            assert!(
+                                discarded_resets_in_job <= 1,
+                                "job discarded captured rows more than once before publishing"
+                            );
+                        }
+                    }
+                }
+                if active_job.is_none() {
+                    active_job = Some(Job::with_buffers(
+                        want,
+                        0,
+                        std::mem::take(&mut spare),
+                        std::mem::take(&mut spare_tops),
+                    ));
+                    discarded_resets_in_job = 0;
+                }
+                previous = want;
+                let job = active_job.as_mut().unwrap();
+                job.row = (job.row + stage_rows).min(job.window.span(2).end);
+                if job.row == job.window.span(2).end {
+                    let done = active_job.take().unwrap();
+                    spare = done.words;
+                    spare_tops = done.tops;
+                    publications += 1;
+                    discarded_resets_in_job = 0;
+                }
+            }
+            assert!(
+                total_discarded_resets > 0,
+                "oscillation sequence must exercise post-capture Job::retarget"
+            );
+            assert!(
+                publications >= 10,
+                "variable-speed pan starved publication: only {publications} publications"
+            );
+
+            // Once a >384-voxel jump stops (`want == prev_want`), an in-flight job
+            // retargets once, refuses a second retarget, and never retargets while `invalid`.
+            job_window = mk(1024);
+            let stopped = mk(1024 + 512);
+            assert!(!should_retarget_job(
+                true,
+                job_window,
+                true,
+                false,
+                stopped,
+                Some(stopped),
+                max_shift
+            ));
+            assert!(should_retarget_job(
+                false,
+                job_window,
+                true,
+                false,
+                stopped,
+                Some(stopped),
+                max_shift
+            ));
+            assert!(!should_retarget_job(
+                false,
+                job_window,
+                true,
+                true,
+                mk(1024 + 1024),
+                Some(mk(1024 + 1024)),
+                max_shift
+            ));
+        }
+    }
+
+    #[test]
+    fn prefetch_height_limit_keeps_distant_cells_sub_one_and_a_half_pixels_through_4k() {
+        let size = [10_000, 512, 10_000];
+        let step = render::gas::distant::grid(size)[2] as f32;
+        for px_h in [900.0_f32, 1080.0, 1440.0, 2160.0] {
+            let cutoff = prefetch_height_limit(size, 588.0, px_h);
+            let edge_px = step * px_h / cutoff;
+            let diag_px = edge_px * std::f32::consts::SQRT_2;
+            assert!(edge_px <= 1.0001, "px_h={px_h} edge_px={edge_px}");
+            assert!(diag_px < 1.5, "px_h={px_h} diag_px={diag_px}");
+        }
     }
 }

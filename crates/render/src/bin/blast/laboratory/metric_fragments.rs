@@ -82,6 +82,8 @@ pub(super) mod tests {
             pilot: pilot::Pilot::default(),
             projection: None,
             worker_state: None,
+            atmosphere: Default::default(),
+            effects: Default::default(),
         }));
         lab.tools.metric = mode;
         app.insert_resource(lab);

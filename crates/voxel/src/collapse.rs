@@ -52,6 +52,80 @@ pub const MAX_BODY_CELLS: usize = 4096;
 /// Поэтому раунд один, а повторный разбор откладывается на следующий
 /// тик: граф после отрыва приводится в порядок, а флаг `recheck`
 /// заставляет каскад отработать даже без единой правки.
+/// Partition a candidate voxel set into deterministic 6-connected components,
+/// ordered from lowest `min_y` upward so lower sub-components detach before
+/// upper sub-components check for retained non-detachable floors.
+fn split_6_connected(cells: &[(u32, u32, u32)]) -> Vec<Vec<(u32, u32, u32)>> {
+    if cells.len() <= 1 {
+        return if cells.is_empty() {
+            Vec::new()
+        } else {
+            vec![cells.to_vec()]
+        };
+    }
+    let mut sorted = cells.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut seen = vec![false; sorted.len()];
+    let mut comps: Vec<(u32, Vec<(u32, u32, u32)>)> = Vec::new();
+    let mut queue = Vec::new();
+    for start in 0..sorted.len() {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        queue.clear();
+        queue.push(start);
+        let mut comp = Vec::new();
+        let mut min_y = u32::MAX;
+        let mut head = 0;
+        while head < queue.len() {
+            let cur = sorted[queue[head]];
+            head += 1;
+            min_y = min_y.min(cur.1);
+            comp.push(cur);
+            for (dx, dy, dz) in FACE_DIR {
+                let (nx, ny, nz) = (cur.0 as i64 + dx as i64, cur.1 as i64 + dy as i64, cur.2 as i64 + dz as i64);
+                if nx < 0 || ny < 0 || nz < 0 {
+                    continue;
+                }
+                let nb = (nx as u32, ny as u32, nz as u32);
+                if let Ok(idx) = sorted.binary_search(&nb) {
+                    if !seen[idx] {
+                        seen[idx] = true;
+                        queue.push(idx);
+                    }
+                }
+            }
+        }
+        comps.push((min_y, comp));
+    }
+    comps.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1[0].cmp(&b.1[0])));
+    comps.into_iter().map(|(_, c)| c).collect()
+}
+
+/// True when any `(x, z)` column floor of `comp` rests directly on a solid
+/// cell in `w` that is not already scheduled for transfer removal this tick.
+/// Detaching such a rigid body would immediately fail `Body::can_fall` on the
+/// next tick and bake back at `fallen == 0`.
+fn blocked_by_retained_floor(w: &World, comp: &[(u32, u32, u32)]) -> bool {
+    let mut cols: Vec<(u32, u32, u32)> = comp.iter().map(|&(x, y, z)| (x, z, y)).collect();
+    cols.sort_unstable();
+    let mut last_xz: Option<(u32, u32)> = None;
+    for (x, z, min_y) in cols {
+        if last_xz == Some((x, z)) {
+            continue;
+        }
+        last_xz = Some((x, z));
+        if min_y == 0
+            || (w.solid(x, min_y - 1, z) && !w.has_pending_transfer_dig(x, min_y - 1, z))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 const MAX_ROUNDS: usize = 1;
 
 /// Сколько чанков за тик разрешено втянуть в граф. Потолок обязателен:
@@ -373,9 +447,15 @@ pub struct CollapseLayer {
     frontier_reuses: usize,
     /// Opt-in reference walk in optimized diagnostic builds, never saved.
     verify_frontier_reuse: bool,
+    /// Unanchored cells skipped by `detach_material` in the last pass so
+    /// conservative granular/liquid solvers can wake distant severed islands.
+    retained_unanchored: Vec<[u32; 3]>,
 }
 
 impl CollapseLayer {
+    pub fn retained_unanchored(&self) -> &[[u32; 3]] {
+        &self.retained_unanchored
+    }
     /// Dense chunk directories allocated with the pristine collapse layer.
     pub fn base_allocation_bytes(size: [u32; 3]) -> Option<u64> {
         use std::mem::size_of;
@@ -475,6 +555,7 @@ impl CollapseLayer {
             stale: vec![false; n],
             recheck: false,
             cells: Vec::new(),
+            retained_unanchored: Vec::new(),
         }
     }
 
@@ -583,9 +664,33 @@ impl CollapseLayer {
         w: &mut World,
         edits: impl Iterator<Item = Edit>,
         bodies: &mut Bodies,
+        completed: impl FnMut(&'static str),
+        held: &dyn Fn([u32; 3]) -> bool,
+        detach_material: &dyn Fn(u16) -> bool,
+    ) -> CollapseStats {
+        self.apply_iter_held_policy(
+            w,
+            edits,
+            bodies,
+            completed,
+            held,
+            detach_material,
+            &|_| true,
+        )
+    }
+
+    /// Like [`Self::apply_iter_held_filtered`], with `fuse_trapped_material`
+    /// controlling whether non-detachable cells trapped inside a deadlocked
+    /// cohesive-granular mutual support cycle may fall with the whole group.
+    pub fn apply_iter_held_policy(
+        &mut self,
+        w: &mut World,
+        edits: impl Iterator<Item = Edit>,
+        bodies: &mut Bodies,
         mut completed: impl FnMut(&'static str),
         held: &dyn Fn([u32; 3]) -> bool,
         detach_material: &dyn Fn(u16) -> bool,
+        fuse_trapped_material: &dyn Fn(u16) -> bool,
     ) -> CollapseStats {
         let cs = CS as u32;
         let mut st = CollapseStats::default();
@@ -601,6 +706,7 @@ impl CollapseLayer {
         self.frontier_walks = 0;
         self.frontier_reuses = 0;
         self.dirty.clear();
+        self.retained_unanchored.clear();
         for e in edits {
             let (cx, cy, cz) = (e.x / cs, e.y / cs, e.z / cs);
             if cx >= self.nx || cy >= self.ny || cz >= self.nz {
@@ -720,11 +826,20 @@ impl CollapseLayer {
 
         let refused_before = bodies.refused;
         let mut torn_total = 0usize;
+        let mut wait_moving_body = false;
         for round in 0..MAX_ROUNDS {
             st.rounds = round + 1;
             self.resolve(&mut st);
             completed("collapse_resolve");
-            let torn = self.detach_unanchored(w, bodies, &mut st, held, detach_material);
+            let (torn, wait_body) = self.detach_unanchored(
+                w,
+                bodies,
+                &mut st,
+                held,
+                detach_material,
+                fuse_trapped_material,
+            );
+            wait_moving_body |= wait_body;
             completed("collapse_detach");
             if round > 0 {
                 st.torn_after_first += torn;
@@ -753,7 +868,8 @@ impl CollapseLayer {
             // its own scratch; a refused/held/oversized group changes no edge.
             self.reuse_frontier();
         }
-        self.recheck = torn_total > 0 || bodies.refused > refused_before || st.held > 0;
+        self.recheck =
+            torn_total > 0 || bodies.refused > refused_before || st.held > 0 || wait_moving_body;
         st.rounds_capped = self.recheck;
         self.report(&mut st);
         st
@@ -1733,10 +1849,11 @@ impl CollapseLayer {
         st: &mut CollapseStats,
         held: &dyn Fn([u32; 3]) -> bool,
         detach_material: &dyn Fn(u16) -> bool,
-    ) -> usize {
+        fuse_trapped_material: &dyn Fn(u16) -> bool,
+    ) -> (usize, bool) {
         st.probed += self.reached.len();
         if self.unsupported_chunks.is_empty() {
-            return 0;
+            return (0, false);
         }
 
         // A connected group may reach a held chunk only at the end of the
@@ -1823,7 +1940,16 @@ impl CollapseLayer {
         }
 
         let mut torn = 0usize;
+        let mut wait_moving_body = false;
         let mut touched: Vec<u32> = Vec::new();
+        // Per-group fusion scan cap. Every downward step visits a solid granular cell that
+        // is 6-connected to the candidate above it, hence a member of the same unanchored
+        // group, and the bottom-up column cache visits each such cell at most once, so a
+        // group (at most `max_body_cells` cells) never needs more than `max_body_cells`
+        // steps. The cap is reset for every group, so one group can never starve the
+        // groups after it, and exhausting it is a conservative "not trapped" answer that
+        // never forces an edit-free retry loop.
+        let fusion_scan_cap = self.max_body_cells.saturating_mul(8).max(64);
         for (gi, group) in group_cells.iter().enumerate() {
             if group_held[gi] {
                 if group_sizes[gi] > self.max_body_cells {
@@ -1841,37 +1967,195 @@ impl CollapseLayer {
                 continue;
             }
             self.cells.clear();
-            self.cells.extend(
-                cells
+            let mut group_retained: Vec<[u32; 3]> = Vec::new();
+            for &(x, y, z) in cells {
+                let mat = w.material(x, y, z);
+                if detach_material(mat) {
+                    self.cells.push((x, y, z));
+                } else {
+                    group_retained.push([x, y, z]);
+                }
+            }
+            if self.cells.is_empty() {
+                self.retained_unanchored.extend_from_slice(&group_retained);
+                continue;
+            }
+            let components: Vec<Vec<(u32, u32, u32)>> = if group_retained.is_empty() {
+                vec![self.cells.clone()]
+            } else {
+                let mut sorted = self.cells.clone();
+                sorted.sort_unstable();
+                sorted.dedup();
+                split_6_connected(&sorted)
+            };
+            let mut d_rem: Vec<(u32, u32, u32)> = Vec::new();
+            for comp in components {
+                if !group_retained.is_empty() && blocked_by_retained_floor(w, &comp) {
+                    d_rem.extend_from_slice(&comp);
+                    continue;
+                }
+                if !bodies.detach(w, &comp) {
+                    d_rem.extend_from_slice(&comp);
+                    continue;
+                }
+                st.detached += 1;
+                st.cells += comp.len();
+                torn += 1;
+                for &(px, py, pz) in &comp {
+                    let (bx, by, bz) = (px / cs, py / cs, pz / cs);
+                    let ci = self.index(bx, by, bz);
+                    if let Some(c) = self.chunks[ci].as_mut() {
+                        c.set(
+                            (px - bx * cs) as usize,
+                            (py - by * cs) as usize,
+                            (pz - bz * cs) as usize,
+                            false,
+                        );
+                    }
+                    if !touched.contains(&(ci as u32)) {
+                        touched.push(ci as u32);
+                    }
+                }
+            }
+            if !d_rem.is_empty() && !group_retained.is_empty() {
+                d_rem.sort_unstable();
+                d_rem.dedup();
+                // A stationary body (resting on terrain or held motionless by buoyancy)
+                // supports the column only where one of its posed voxels actually occupies
+                // the cell — checked against pose-aware `b.bounds()` so rotated/tilted
+                // bodies are neither clipped nor treated as solid across interior holes.
+                // A moving body keeps the conservative pose-aware bounding-box test so the
+                // column waits for it instead of fusing mid-motion.
+                let body_state_at = |p: [u32; 3]| -> (bool, bool) {
+                    let (mut in_resting, mut in_moving) = (false, false);
+                    let [qx, qy, qz] = p.map(i64::from);
+                    for b in &bodies.list {
+                        let (lo, hi) = b.bounds();
+                        if qx >= lo[0]
+                            && qx < hi[0]
+                            && qy >= lo[1]
+                            && qy < hi[1]
+                            && qz >= lo[2]
+                            && qz < hi[2]
+                        {
+                            if b.resting || b.buoyant_rest {
+                                if !in_resting
+                                    && b.voxels.iter().any(|&v| b.world_of(v) == (qx, qy, qz))
+                                {
+                                    in_resting = true;
+                                }
+                            } else {
+                                in_moving = true;
+                            }
+                        }
+                    }
+                    (in_resting, in_moving)
+                };
+                let mut r_trapped: Vec<(u32, u32, u32)> = Vec::new();
+                let mut candidates: Vec<[u32; 3]> = group_retained
                     .iter()
                     .copied()
-                    .filter(|&(x, y, z)| detach_material(w.material(x, y, z))),
-            );
-            if self.cells.is_empty() {
-                continue;
-            }
-            if !bodies.detach(w, &self.cells) {
-                continue;
-            }
-            st.detached += 1;
-            st.cells += self.cells.len();
-            torn += 1;
-            for k in 0..self.cells.len() {
-                let (px, py, pz) = self.cells[k];
-                let (bx, by, bz) = (px / cs, py / cs, pz / cs);
-                let ci = self.index(bx, by, bz);
-                if let Some(c) = self.chunks[ci].as_mut() {
-                    c.set(
-                        (px - bx * cs) as usize,
-                        (py - by * cs) as usize,
-                        (pz - bz * cs) as usize,
-                        false,
-                    );
+                    .filter(|&[rx, ry, rz]| ry > 0 && fuse_trapped_material(w.material(rx, ry, rz)))
+                    .collect();
+                // Sort bottom-up within each `(x, z)` column so each column resolves in O(h)
+                // linear time by reusing the already-resolved support state at `prev_ry`
+                // instead of rescanning the column `O(h^2)` times, bounded by a per-tick scan cap.
+                candidates.sort_unstable_by_key(|&[rx, ry, rz]| (rx, rz, ry));
+                let mut fusion_scan_budget = fusion_scan_cap;
+                let mut prev_col: Option<(u32, u32, u32, bool, bool)> = None;
+                let mut budget_exhausted = false;
+                for [rx, ry, rz] in candidates {
+                    let prev_in_col = prev_col.and_then(|(px, pz, py, pt, pm)| {
+                        (px == rx && pz == rz).then_some((py, pt, pm))
+                    });
+                    let mut y = ry - 1;
+                    let mut saw_moving = false;
+                    let trapped = loop {
+                        if fusion_scan_budget == 0 {
+                            budget_exhausted = true;
+                            break false;
+                        }
+                        fusion_scan_budget -= 1;
+                        if !w.solid(rx, y, rz) || w.has_pending_transfer_dig(rx, y, rz) {
+                            let (in_resting, in_moving) = body_state_at([rx, y, rz]);
+                            if in_moving {
+                                saw_moving = true;
+                                wait_moving_body = true;
+                            }
+                            break in_resting;
+                        }
+                        if d_rem.binary_search(&(rx, y, rz)).is_ok() {
+                            break true;
+                        }
+                        if let Some((py, pt, pm)) = prev_in_col {
+                            if y == py {
+                                if pm {
+                                    saw_moving = true;
+                                    wait_moving_body = true;
+                                }
+                                break pt;
+                            }
+                        }
+                        if y == 0 || !fuse_trapped_material(w.material(rx, y, rz)) {
+                            break false;
+                        }
+                        y -= 1;
+                    };
+                    if budget_exhausted {
+                        // Keep the already-proven trapped cells; the rest stay granular.
+                        break;
+                    }
+                    prev_col = Some((rx, rz, ry, trapped, saw_moving));
+                    if trapped {
+                        r_trapped.push((rx, ry, rz));
+                    }
                 }
-                if !touched.contains(&(ci as u32)) {
-                    touched.push(ci as u32);
+                if !r_trapped.is_empty() {
+                    let mut fused = d_rem.clone();
+                    fused.extend_from_slice(&r_trapped);
+                    fused.sort_unstable();
+                    fused.dedup();
+                    let mut detached_retained: Vec<[u32; 3]> = Vec::new();
+                    for fcomp in split_6_connected(&fused) {
+                        if !fcomp.iter().any(|c| d_rem.binary_search(c).is_ok()) {
+                            continue;
+                        }
+                        if blocked_by_retained_floor(w, &fcomp) {
+                            continue;
+                        }
+                        if !bodies.detach(w, &fcomp) {
+                            continue;
+                        }
+                        st.detached += 1;
+                        st.cells += fcomp.len();
+                        torn += 1;
+                        for &(px, py, pz) in &fcomp {
+                            if d_rem.binary_search(&(px, py, pz)).is_err() {
+                                detached_retained.push([px, py, pz]);
+                            }
+                            let (bx, by, bz) = (px / cs, py / cs, pz / cs);
+                            let ci = self.index(bx, by, bz);
+                            if let Some(c) = self.chunks[ci].as_mut() {
+                                c.set(
+                                    (px - bx * cs) as usize,
+                                    (py - by * cs) as usize,
+                                    (pz - bz * cs) as usize,
+                                    false,
+                                );
+                            }
+                            if !touched.contains(&(ci as u32)) {
+                                touched.push(ci as u32);
+                            }
+                        }
+                    }
+                    if !detached_retained.is_empty() {
+                        detached_retained.sort_unstable();
+                        group_retained
+                            .retain(|p| detached_retained.binary_search(p).is_err());
+                    }
                 }
             }
+            self.retained_unanchored.extend_from_slice(&group_retained);
         }
         touched.sort_unstable();
         for &ci in &touched {
@@ -1879,7 +2163,7 @@ impl CollapseLayer {
                 self.mark_faces(ci as usize);
             }
         }
-        torn
+        (torn, wait_moving_body)
     }
 
     /// Пометить чанк как требующий пересборки: воксели тела вернулись
@@ -3390,5 +3674,559 @@ mod probe_equivalence {
         );
         assert_eq!(none, 0, "проверка сработала при выключенной");
         assert_eq!(with, without);
+    }
+
+    #[test]
+    fn unanchored_cohesive_trunk_on_retained_granular_overhang_waits_without_detach_bake_loop() {
+        struct Floor4;
+        impl crate::Generator for Floor4 {
+            fn material(&self, _x: u32, y: u32, _z: u32) -> Mat {
+                if y < 4 { 2 } else { AIR }
+            }
+        }
+        let mut w = World::new(64, 64, 64, 100_000, Box::new(Floor4));
+        // Build an overhanging granular soil shelf (`Mat 7`, y = 10..13) held
+        // by a 1-voxel rock neck `(16, 10, 19)` connected to a grounded wall at `z = 18`,
+        // with a tall 3x3x30 (`270`-cell) `Mat 5` pine trunk standing on `y = 13..43`.
+        for y in 4..14 {
+            w.queue_edit(Edit::put(16, y, 18, 6));
+        }
+        w.queue_edit(Edit::put(16, 10, 19, 6));
+        for z in 20..23 {
+            for x in 15..18 {
+                for y in 10..13 {
+                    w.queue_edit(Edit::put(x, y, z, 7));
+                }
+                for y in 13..43 {
+                    w.queue_edit(Edit::put(x, y, z, 5));
+                }
+            }
+        }
+        w.flush();
+
+        let mut c = CollapseLayer::new(&w);
+        let mut bodies = Bodies::new(32, crate::bodies::test_gravity());
+        // Sever the neck `(16, 10, 19)` so `{ Mat 7 shelf + 270-cell Mat 5 trunk }`
+        // becomes unanchored while `Mat 7` is filtered out by `detach_material`.
+        w.queue_dig(16, 10, 19);
+        w.flush();
+        let edits = w.edits().to_vec();
+        let st = c.apply_iter_held_filtered(
+            &mut w,
+            edits.into_iter(),
+            &mut bodies,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 7,
+        );
+        assert_eq!(
+            st.detached, 0,
+            "trunk must not detach while its retained Mat 7 floor at y=12 still blocks can_fall"
+        );
+        assert_eq!(
+            c.retained_unanchored().len(),
+            27,
+            "all 27 unanchored Mat 7 shelf cells must be reported so granular flow wakes them"
+        );
+
+        // Simulate bottom-up granular erosion of `y = 10`, then `y = 11`, then `y = 12`.
+        // The trunk must NEVER detach early and bake back at `fallen == 0`!
+        for layer_y in [10u32, 11, 12] {
+            for z in 20..23 {
+                for x in 15..18 {
+                    w.queue_dig(x, layer_y, z);
+                }
+            }
+            w.flush();
+            let step_edits = w.edits().to_vec();
+            let st = c.apply_iter_held_filtered(
+                &mut w,
+                step_edits.into_iter(),
+                &mut bodies,
+                |_| {},
+                &|_| false,
+                &|mat| mat != 7,
+            );
+            let bst = bodies.step(&mut w);
+            w.flush_transfers();
+            if layer_y < 12 {
+                assert_eq!(st.detached, 0, "premature detach before y=12 cleared");
+                assert_eq!(bst.landed, 0, "zero-fall bake loop occurred");
+            } else {
+                assert_eq!(st.detached, 1, "trunk must detach once y=12 clears");
+                assert_eq!(bodies.list.len(), 1);
+                assert_eq!(bodies.list[0].voxels.len(), 270);
+            }
+        }
+        // Confirm the detached trunk now falls freely without baking at `fallen == 0`.
+        for _ in 0..12 {
+            let bst = bodies.step(&mut w);
+            w.flush_transfers();
+            assert_eq!(bst.landed, 0);
+        }
+        assert!(bodies.list[0].fallen > 0);
+    }
+
+    #[test]
+    fn mutual_cohesive_granular_cycle_detaches_without_stranding_islands() {
+        struct Floor4;
+        impl crate::Generator for Floor4 {
+            fn material(&self, _x: u32, y: u32, _z: u32) -> Mat {
+                if y < 4 { 2 } else { AIR }
+            }
+        }
+        let mut w = World::new(32, 32, 32, 100_000, Box::new(Floor4));
+        // Anchor pillar `(10, 4..=10, 10)` + neck `(11, 10, 10)` holding two genuinely
+        // 6-disconnected `Mat 5` islands (`Island A` and `Island B`) where each island
+        // has a 5-sided socket trapping a `Mat 8` grain directly under the other island's pin:
+        // - Grain G1 `(15, 11, 10)` sits in Island B's socket under Island A's pin `(15, 12, 10)`
+        // - Grain G2 `(15, 11, 14)` sits in Island A's socket under Island B's pin `(15, 12, 14)`
+        for y in 4..=10 {
+            w.queue_edit(Edit::put(10, y, 10, 6));
+        }
+        w.queue_edit(Edit::put(11, 10, 10, 6));
+        let mut wood = Vec::new();
+        // Island A: spine at `(12, 10..=14, 10)`, upper arm + pin to `(15, 12, 10)`,
+        // lower bridge to 5-sided cup around `(15, 11, 14)`.
+        for y in 10..=14 {
+            wood.push((12, y, 10));
+        }
+        for x in 13..=15 {
+            wood.push((x, 14, 10));
+        }
+        wood.extend([(15, 13, 10), (15, 12, 10)]);
+        for z in 11..=14 {
+            wood.push((12, 10, z));
+        }
+        wood.extend([
+            (13, 10, 14),
+            (14, 10, 14),
+            (15, 10, 14),
+            (16, 10, 14),
+            (15, 10, 13),
+            (15, 10, 15),
+            (14, 11, 14),
+            (16, 11, 14),
+            (15, 11, 13),
+            (15, 11, 15),
+        ]);
+        // Island B: 5-sided cup around `(15, 11, 10)`, spine at `(18, 10..=14, 10)`,
+        // upper bridge along `x = 18` to pin `(15, 12, 14)`.
+        wood.extend([
+            (15, 10, 10),
+            (14, 10, 10),
+            (16, 10, 10),
+            (15, 10, 9),
+            (15, 10, 11),
+            (14, 11, 10),
+            (16, 11, 10),
+            (15, 11, 9),
+            (15, 11, 11),
+            (17, 10, 10),
+        ]);
+        for y in 10..=14 {
+            wood.push((18, y, 10));
+        }
+        for z in 11..=14 {
+            wood.push((18, 14, z));
+        }
+        wood.extend([
+            (17, 14, 14),
+            (16, 14, 14),
+            (15, 14, 14),
+            (15, 13, 14),
+            (15, 12, 14),
+        ]);
+        wood.sort_unstable();
+        wood.dedup();
+        assert_eq!(
+            split_6_connected(&wood).len(),
+            2,
+            "Island A and Island B must be two disjoint 6-connected Mat 5 components"
+        );
+        for &(x, y, z) in &wood {
+            w.queue_edit(Edit::put(x, y, z, 5));
+        }
+        w.queue_edit(Edit::put(15, 11, 10, 8)); // Grain G1 sealed inside Island B's socket
+        w.queue_edit(Edit::put(15, 11, 14, 8)); // Grain G2 sealed inside Island A's socket
+        w.flush();
+
+        let mut c = CollapseLayer::new(&w);
+        let mut bodies = Bodies::new(16, crate::bodies::test_gravity());
+        w.queue_dig(11, 10, 10);
+        w.flush();
+        let edits = w.edits().to_vec();
+        let st = c.apply_iter_held_filtered(
+            &mut w,
+            edits.into_iter(),
+            &mut bodies,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 8,
+        );
+        assert_eq!(
+            st.detached, 1,
+            "deadlocked 2-island cohesive-granular cycle must fuse and detach immediately on tick 1"
+        );
+        assert!(c.retained_unanchored().is_empty());
+        w.flush_transfers();
+        assert!(c.agrees_with(&w, &[]));
+        for _ in 0..12 {
+            let bst = bodies.step(&mut w);
+            w.flush_transfers();
+            assert_eq!(bst.landed, 0, "fused cycle body baked prematurely at fallen == 0");
+        }
+        assert!(bodies.list[0].fallen > 0);
+
+        // Also verify an acyclic 2-island sandwich (`Upper -> Grain -> Lower -> AIR`)
+        // detaches `Lower` first while `Upper` waits cleanly for `Grain` to drop!
+        let mut w2 = World::new(32, 32, 32, 100_000, Box::new(Floor4));
+        for y in 4..=10 {
+            w2.queue_edit(Edit::put(10, y, 10, 6));
+        }
+        w2.queue_edit(Edit::put(11, 10, 10, 6));
+        w2.queue_edit(Edit::put(12, 10, 10, 5)); // Lower island above AIR (`y = 9`)
+        w2.queue_edit(Edit::put(12, 11, 10, 8)); // Grain between Lower and Upper
+        w2.queue_edit(Edit::put(12, 12, 10, 5)); // Upper island resting on Grain
+        w2.flush();
+        let mut c2 = CollapseLayer::new(&w2);
+        let mut bodies2 = Bodies::new(16, crate::bodies::test_gravity());
+        w2.queue_dig(11, 10, 10);
+        w2.flush();
+        let e1 = w2.edits().to_vec();
+        let s1 = c2.apply_iter_held_filtered(
+            &mut w2,
+            e1.into_iter(),
+            &mut bodies2,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 8,
+        );
+        assert_eq!(s1.detached, 1, "Lower island must detach immediately");
+        assert_eq!(c2.retained_unanchored(), &[[12, 11, 10]]);
+        w2.flush_transfers();
+        assert!(c2.agrees_with(&w2, &[]));
+        w2.queue_dig(12, 11, 10);
+        w2.queue_edit(Edit::put(12, 9, 10, 8));
+        w2.flush();
+        let e2 = w2.edits().to_vec();
+        let s2 = c2.apply_iter_held_filtered(
+            &mut w2,
+            e2.into_iter(),
+            &mut bodies2,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 8,
+        );
+        assert_eq!(s2.detached, 1, "Upper island must detach once Grain vacates");
+        assert_eq!(bodies2.list.len(), 2);
+
+        // Also verify an unrelated grain attached to the 2-cup cycle with a resting
+        // rigid body beneath it (plus another unrelated grain over open air) never
+        // vetoes cycle fusion or strands the islands!
+        let mut w3 = World::new(32, 32, 32, 100_000, Box::new(Floor4));
+        for y in 4..=10 {
+            w3.queue_edit(Edit::put(10, y, 10, 6));
+        }
+        w3.queue_edit(Edit::put(11, 10, 10, 6));
+        for &(x, y, z) in &wood {
+            w3.queue_edit(Edit::put(x, y, z, 5));
+        }
+        w3.queue_edit(Edit::put(15, 11, 10, 8)); // Grain G1 in Island B's socket
+        w3.queue_edit(Edit::put(15, 11, 14, 8)); // Grain G2 in Island A's socket
+        w3.queue_edit(Edit::put(12, 11, 9, 8)); // Unrelated Grain G3 (6-connected to `(12, 11, 10)`) above resting rigid body
+        w3.queue_edit(Edit::put(11, 13, 10, 8)); // Unrelated Grain G4 (6-connected to `(12, 13, 10)`) above open air
+        // Detach a separate 1-voxel rigid body at `(12, 10, 9)` and mark it `resting = true`
+        // (simulating a floating raft/resting body blocking granular flow beneath G3).
+        w3.queue_edit(Edit::put(12, 10, 9, 6));
+        w3.flush();
+        let mut bodies3 = Bodies::new(16, crate::bodies::test_gravity());
+        assert!(bodies3.detach(&mut w3, &[(12, 10, 9)]));
+        w3.flush_transfers();
+        bodies3.list[0].fresh = false;
+        bodies3.list[0].resting = true;
+        let mut c3 = CollapseLayer::new(&w3);
+        w3.queue_dig(11, 10, 10);
+        w3.flush();
+        let e3 = w3.edits().to_vec();
+        let s3 = c3.apply_iter_held_filtered(
+            &mut w3,
+            e3.into_iter(),
+            &mut bodies3,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 8,
+        );
+        assert_eq!(
+            s3.detached, 1,
+            "same-component unrelated grains over a resting rigid body or open air must not veto 2-cup cycle fusion"
+        );
+        assert_eq!(c3.retained_unanchored(), &[[11, 13, 10]]);
+        w3.flush_transfers();
+        assert!(c3.agrees_with(&w3, &[]));
+
+        // Also verify a moving (`!b.resting`) rigid body blocking a supporting grain
+        // keeps `c4.pending()` (`self.recheck`) armed without requiring a new world edit!
+        let mut w4 = World::new(32, 32, 32, 100_000, Box::new(Floor4));
+        for y in 4..=12 {
+            w4.queue_edit(Edit::put(10, y, 10, 6));
+        }
+        w4.queue_edit(Edit::put(11, 12, 10, 6));
+        w4.queue_edit(Edit::put(12, 12, 10, 5)); // Cohesive island resting on Grain G_mov
+        w4.queue_edit(Edit::put(12, 11, 10, 8)); // Grain G_mov blocked by moving rigid body at `(12, 10, 10)`
+        w4.queue_edit(Edit::put(12, 10, 10, 6));
+        w4.flush();
+        let mut bodies4 = Bodies::new(16, crate::bodies::test_gravity());
+        assert!(bodies4.detach(&mut w4, &[(12, 10, 10)]));
+        w4.flush_transfers();
+        bodies4.list[0].fresh = false;
+        bodies4.list[0].resting = false;
+        let mut c4 = CollapseLayer::new(&w4);
+        w4.queue_dig(11, 12, 10);
+        w4.flush();
+        let e4 = w4.edits().to_vec();
+        let s4 = c4.apply_iter_held_filtered(
+            &mut w4,
+            e4.into_iter(),
+            &mut bodies4,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 8,
+        );
+        assert_eq!(s4.detached, 0, "must wait while moving rigid body blocks grain");
+        assert!(
+            c4.pending(),
+            "moving rigid body blocker must keep CollapseLayer::pending() armed for edit-free retry"
+        );
+        // Once the falling body turns `resting = true` (or clears), an edit-free pass resolves!
+        bodies4.list[0].resting = true;
+        let s4_retry = c4.apply_iter_held_filtered(
+            &mut w4,
+            std::iter::empty(),
+            &mut bodies4,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 8,
+        );
+        assert_eq!(
+            s4_retry.detached, 1,
+            "edit-free retry via self.recheck must fuse and detach once blocker rests"
+        );
+
+        // 5. Tall severed granular column (`h = 120`) under a blocked cohesive cap resolves
+        //    bottom-up in linear O(h) steps: free-falling granular column stays retained when open
+        //    below, and fuses cleanly in one pass when trapped above a cohesive shelf.
+        let mut w5 = World::new(64, 160, 64, 100_000, Box::new(Floor4));
+        for y in 4..=145 {
+            w5.queue_edit(Edit::put(20, y, 20, 6));
+        }
+        w5.queue_edit(Edit::put(21, 145, 20, 6));
+        // Tall 120-cell granular column `y = 20..140` under cohesive cap `(22, 140..=145, 20)`.
+        for y in 20..140 {
+            w5.queue_edit(Edit::put(22, y, 20, 8));
+        }
+        for y in 140..=145 {
+            w5.queue_edit(Edit::put(22, y, 20, 6));
+        }
+        w5.flush();
+        let mut c5 = CollapseLayer::new(&w5);
+        let mut bodies5 = Bodies::new(16, crate::bodies::test_gravity());
+        w5.queue_dig(21, 145, 20);
+        w5.flush();
+        let e5 = w5.edits().to_vec();
+        let s5_open = c5.apply_iter_held_filtered(
+            &mut w5,
+            e5.into_iter(),
+            &mut bodies5,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 8,
+        );
+        assert_eq!(
+            s5_open.detached, 0,
+            "open-bottomed 120-cell granular column must not fuse while free to fall as grain"
+        );
+        // Now trap the bottom of that 120-cell granular column on a resting rigid body at
+        // `(22, 19, 20)` so the entire 120-cell column resolves bottom-up in O(h) via `prev_col`
+        // and fuses with the 6-cell cohesive cap into a single 126-voxel rigid body!
+        let mut w6 = World::new(64, 160, 64, 100_000, Box::new(Floor4));
+        for y in 4..=145 {
+            w6.queue_edit(Edit::put(20, y, 20, 6));
+        }
+        w6.queue_edit(Edit::put(21, 145, 20, 6));
+        w6.queue_edit(Edit::put(22, 19, 20, 6));
+        for y in 20..140 {
+            w6.queue_edit(Edit::put(22, y, 20, 8));
+        }
+        for y in 140..=145 {
+            w6.queue_edit(Edit::put(22, y, 20, 6));
+        }
+        w6.flush();
+        let mut bodies6 = Bodies::new(16, crate::bodies::test_gravity());
+        assert!(bodies6.detach(&mut w6, &[(22, 19, 20)]));
+        w6.flush_transfers();
+        bodies6.list[0].fresh = false;
+        bodies6.list[0].resting = true;
+        let mut c6 = CollapseLayer::new(&w6);
+        w6.queue_dig(21, 145, 20);
+        w6.flush();
+        let e6 = w6.edits().to_vec();
+        let s6_trapped = c6.apply_iter_held_filtered(
+            &mut w6,
+            e6.into_iter(),
+            &mut bodies6,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 8,
+        );
+        assert_eq!(
+            s6_trapped.detached, 1,
+            "trapped 120-cell granular column must resolve bottom-up and fuse into one rigid body"
+        );
+        assert_eq!(bodies6.list[1].voxels.len(), 120 + 6);
+
+        // 6. A resting U-shaped body whose bounding box covers the empty cell right under
+        //    the granular column must NOT count as support: only posed voxels support.
+        let mut w7 = World::new(64, 160, 64, 100_000, Box::new(Floor4));
+        for y in 4..=145 {
+            w7.queue_edit(Edit::put(20, y, 20, 6));
+        }
+        w7.queue_edit(Edit::put(21, 145, 20, 6));
+        let u_body = [(21, 19, 20), (21, 18, 20), (22, 18, 20), (23, 18, 20), (23, 19, 20)];
+        for &(x, y, z) in &u_body {
+            w7.queue_edit(Edit::put(x, y, z, 6));
+        }
+        for y in 20..140 {
+            w7.queue_edit(Edit::put(22, y, 20, 8));
+        }
+        for y in 140..=145 {
+            w7.queue_edit(Edit::put(22, y, 20, 6));
+        }
+        w7.flush();
+        let mut bodies7 = Bodies::new(16, crate::bodies::test_gravity());
+        assert!(bodies7.detach(&mut w7, &u_body));
+        w7.flush_transfers();
+        bodies7.list[0].fresh = false;
+        bodies7.list[0].resting = true;
+        assert!(!w7.solid(22, 19, 20), "hole inside the U body's bounding box is empty");
+        let mut c7 = CollapseLayer::new(&w7);
+        w7.queue_dig(21, 145, 20);
+        w7.flush();
+        let e7 = w7.edits().to_vec();
+        let s7 = c7.apply_iter_held_filtered(
+            &mut w7,
+            e7.into_iter(),
+            &mut bodies7,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 8,
+        );
+        assert_eq!(
+            s7.detached, 0,
+            "empty space inside a resting body's bounding box must not trap and fuse the column"
+        );
+        assert_eq!(bodies7.list.len(), 1);
+        assert!(
+            !c7.pending(),
+            "an untrapped column over a resting body's hole must not arm an edit-free retry loop"
+        );
+
+        // 7. A fresh collapse pass with a stationary buoyant U-shaped body (`resting = false`,
+        //    `buoyant_rest = true`, even with nonzero `tilt_speed`) under the granular column
+        //    must actually evaluate `body_state_at`, recognize the hole as empty, and NOT arm
+        //    an infinite edit-free retry loop.
+        let mut w7f = World::new(64, 160, 64, 100_000, Box::new(Floor4));
+        for y in 4..=145 {
+            w7f.queue_edit(Edit::put(20, y, 20, 6));
+        }
+        w7f.queue_edit(Edit::put(21, 145, 20, 6));
+        for &(x, y, z) in &u_body {
+            w7f.queue_edit(Edit::put(x, y, z, 6));
+        }
+        for y in 20..140 {
+            w7f.queue_edit(Edit::put(22, y, 20, 8));
+        }
+        for y in 140..=145 {
+            w7f.queue_edit(Edit::put(22, y, 20, 6));
+        }
+        w7f.flush();
+        let mut bodies7f = Bodies::new(16, crate::bodies::test_gravity());
+        assert!(bodies7f.detach(&mut w7f, &u_body));
+        w7f.flush_transfers();
+        bodies7f.list[0].fresh = false;
+        bodies7f.list[0].resting = false;
+        bodies7f.list[0].buoyant_rest = true;
+        bodies7f.list[0].tilt_speed = 64;
+        let mut c7f = CollapseLayer::new(&w7f);
+        w7f.queue_dig(21, 145, 20);
+        w7f.flush();
+        let e7f = w7f.edits().to_vec();
+        let s7_float = c7f.apply_iter_held_filtered(
+            &mut w7f,
+            e7f.into_iter(),
+            &mut bodies7f,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 8,
+        );
+        assert_eq!(s7_float.detached, 0);
+        assert!(
+            !c7f.pending(),
+            "stationary buoyant body (even with nonzero tilt_speed) must not arm infinite edit-free retries"
+        );
+
+        // 8. A rotated resting body whose tilted voxel extends outside its unrotated AABB
+        //    under `(22, 19, 20)` must still be recognized via pose-aware `bounds()` + `world_of()`.
+        let mut w8 = World::new(64, 160, 64, 100_000, Box::new(Floor4));
+        for y in 4..=145 {
+            w8.queue_edit(Edit::put(16, y, 20, 6));
+        }
+        for x in 17..=21 {
+            w8.queue_edit(Edit::put(x, 145, 20, 6));
+        }
+        // Tall vertical bar at x=22, y=12..=18, z=20 (height=7, unrotated top y=18 < 19):
+        // rotating 90 deg around Z (`tilt_axis=4, tilt_angle=16384`) swings its voxel
+        // out along X, or rotating a horizontal bar at x=19..=25, y=16, z=20 (`sx=7, height=1`)
+        // 90 deg around Z (`tilt_axis=4, tilt_angle=16384`) places its upper tip at `(22, 19, 20)`
+        // strictly above its unrotated AABB `[19..26, 16..17, 20..21]`!
+        let h_bar: Vec<(u32, u32, u32)> = (19..=25).map(|x| (x, 16, 20)).collect();
+        for &(x, y, z) in &h_bar {
+            w8.queue_edit(Edit::put(x, y, z, 6));
+        }
+        for y in 20..140 {
+            w8.queue_edit(Edit::put(22, y, 20, 8));
+        }
+        for y in 140..=145 {
+            w8.queue_edit(Edit::put(22, y, 20, 6));
+        }
+        w8.flush();
+        let mut bodies8 = Bodies::new(16, crate::bodies::test_gravity());
+        assert!(bodies8.detach(&mut w8, &h_bar));
+        w8.flush_transfers();
+        bodies8.list[0].fresh = false;
+        bodies8.list[0].resting = true;
+        bodies8.list[0].tilt_axis = 4;
+        bodies8.list[0].tilt_angle = 16_384;
+        assert!(
+            bodies8.list[0].voxels.iter().any(|&v| bodies8.list[0].world_of(v) == (22, 19, 20)),
+            "tilted resting bar must place a posed voxel at (22, 19, 20) outside its unrotated AABB"
+        );
+        let mut c8 = CollapseLayer::new(&w8);
+        w8.queue_dig(21, 145, 20);
+        w8.flush();
+        let e8 = w8.edits().to_vec();
+        let s8 = c8.apply_iter_held_filtered(
+            &mut w8,
+            e8.into_iter(),
+            &mut bodies8,
+            |_| {},
+            &|_| false,
+            &|mat| mat != 8,
+        );
+        assert_eq!(
+            s8.detached, 1,
+            "rotated resting body's posed voxel outside unrotated AABB must support and fuse the column"
+        );
+        assert_eq!(bodies8.list[1].voxels.len(), 120 + 6);
     }
 }

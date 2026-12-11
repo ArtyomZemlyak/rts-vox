@@ -347,11 +347,12 @@ fn terrain_noise(x: i32, z: i32, period: i32, range: i32, seed: u32) -> i32 {
     blend * range / (period * period * 255)
 }
 impl RangeCanyon {
+    const RAGGED_HALF: i32 = 24;
     pub fn bounds(&self) -> ([i32; 2], [i32; 2]) {
         let mut lo = [i32::MAX; 2];
         let mut hi = [i32::MIN; 2];
         for p in &self.points {
-            let reach = p[2] + self.terrace * 3;
+            let reach = p[2] + self.terrace * 3 + Self::RAGGED_HALF;
             for a in 0..2 {
                 lo[a] = lo[a].min(p[a] - reach);
                 hi[a] = hi[a].max(p[a] + reach + 1);
@@ -368,7 +369,7 @@ impl RangeCanyon {
             let along = (i128::from(x - a[0]) * dx + i128::from(z - a[1]) * dz).clamp(0, len2);
             let width = (i128::from(a[2]) * (len2 - along) + i128::from(b[2]) * along) / len2;
             let (num, den) = segment_distance(x, z, [a[0], a[1]], [b[0], b[1]]);
-            let ragged = terrain_noise(x, z, 64, 48, self.seed) - 24;
+            let ragged = terrain_noise(x, z, 64, Self::RAGGED_HALF * 2, self.seed) - Self::RAGGED_HALF;
             for tier in 0..=3i128 {
                 let reach = width + i128::from(self.terrace) * tier;
                 let reach = if tier == 0 { reach } else { reach + i128::from(ragged) };
@@ -940,7 +941,7 @@ impl RangeLayout {
             || r.canyons.iter().any(|c| {
                 c.depth <= 0
                     || c.depth % 4 != 0
-                    || r.ground_level - c.depth < 1
+                    || i64::from(r.ground_level) - i64::from(c.depth) < 1
                     || !(16..=128).contains(&c.terrace)
                     || !(2..=32).contains(&c.points.len())
                     || c.points.iter().any(|p| {
@@ -1010,7 +1011,10 @@ impl RangeLayout {
                     || regions.iter().any(|f| {
                         !(1..=100).contains(&f.density)
                             || (0..2).any(|a| {
-                                f.min[a] < 0 || f.max[a] > size[a * 2] || f.max[a] - f.min[a] < 56
+                                f.min[a] < 0
+                                    || f.max[a] > size[a * 2]
+                                    || f.max[a] < f.min[a]
+                                    || i64::from(f.max[a]) - i64::from(f.min[a]) < 56
                             })
                     })
             })
@@ -1230,6 +1234,9 @@ mod tests {
         layout.rock_mounds.pop();
         layout.forest_regions.as_mut().unwrap()[0].density = 0;
         assert!(layout.validate().is_err());
+        layout.forest_regions.as_mut().unwrap()[0].density = 45;
+        layout.forest_regions.as_mut().unwrap()[0].max[0] = i32::MIN;
+        assert!(layout.validate().is_err());
     }
 
     #[test]
@@ -1240,6 +1247,9 @@ mod tests {
             seed: 42,
             points: vec![[1000, 1000, 200], [1200, 1000, 300]],
         };
+        let (c_lo, c_hi) = canyon.bounds();
+        assert_eq!(c_lo, [1000 - (200 + 64 * 3 + 24), 1000 - (300 + 64 * 3 + 24)]);
+        assert_eq!(c_hi, [1200 + (300 + 64 * 3 + 24) + 1, 1000 + (300 + 64 * 3 + 24) + 1]);
         assert_eq!(canyon.floor(1000, 1000, 256), Some(16));
         assert!((60..=92).contains(&canyon.floor(1000, 1264, 256).unwrap()));
         assert!((124..=148).contains(&canyon.floor(1000, 1328, 256).unwrap()));

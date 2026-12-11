@@ -837,15 +837,18 @@ impl Water {
         }
     }
     /// Ambient displaced volume at four sides of a cohesive body. A light
-    /// body remains dynamic on water; draining the water releases it again.
-    pub fn support_body(&self, b: &mut Body, w: &World, mats: &Registry) -> bool {
+    /// Read-only buoyancy classification shared by [`Self::support_body`] and
+    /// pre-flow / pre-collapse stationary classification so save/restore parity
+    /// is exact on the very first tick after loading.
+    fn classify_body_buoyancy(&self, b: &Body, w: &World, mats: &Registry) -> u8 {
+        // 0 = dry / ineligible, 1 = drag only, 2 = hold at waterline, 3 = rise
         if self.is_empty() || b.voxels.is_empty() {
-            return false;
+            return 0;
         }
         let mut total_mass_density = 0u64;
         for &(mat, n) in b.material_counts() {
             let Some(m) = mats.get(mat) else {
-                return false;
+                return 0;
             };
             total_mass_density =
                 total_mass_density.saturating_add(u64::from(m.density) * u64::from(n));
@@ -855,7 +858,7 @@ impl Water {
         let h = full_h.min(self.tuning.body_depth);
         let displaced_cells = b.displaced_cells();
         if h == 0 || displaced_cells == 0 {
-            return false;
+            return 0;
         }
         let effective_density = total_mass_density.div_ceil(displaced_cells);
         let count = 4.min(self.tuning.body_samples);
@@ -901,10 +904,8 @@ impl Water {
             ambient_y[y] = (0..count).map(|i| side_layers[i][y]).sum();
         }
         if ambient_y[..h as usize].iter().all(|&v| v == 0) {
-            return false;
+            return 0;
         }
-        b.vy =
-            b.vy.mul(Fx::from_ratio((1000 - self.tuning.drag_milli) as i32, 1000));
         // Exact per-slice Archimedes buoyancy from occupied voxels + enclosed
         // 6-connected cavities (`displaced_at_y`), never empty exterior air in
         // open wireframes or around tall masts.
@@ -930,14 +931,43 @@ impl Water {
             && buoyancy >= weight
         {
             if buoyancy_if_raised > weight && b.can_rise(w) {
+                3
+            } else {
+                2
+            }
+        } else {
+            1
+        }
+    }
+
+    /// True iff buoyancy holds `b` motionless at its current waterline without
+    /// rising (even if `b.tilt_speed != 0`, since supported bodies skip tilt).
+    pub fn body_is_buoyant_stationary(&self, b: &Body, w: &World, mats: &Registry) -> bool {
+        self.classify_body_buoyancy(b, w, mats) == 2
+    }
+
+    /// body remains dynamic on water; draining the water releases it again.
+    pub fn support_body(&self, b: &mut Body, w: &World, mats: &Registry) -> bool {
+        match self.classify_body_buoyancy(b, w, mats) {
+            0 => false,
+            1 => {
+                b.vy =
+                    b.vy.mul(Fx::from_ratio((1000 - self.tuning.drag_milli) as i32, 1000));
+                false
+            }
+            2 => {
+                b.vy = Fx::ZERO;
+                b.fy = Fx::ZERO;
+                true
+            }
+            _ => {
                 b.oy += 1;
                 b.fallen = b.fallen.saturating_sub(1);
+                b.vy = Fx::ZERO;
+                b.fy = Fx::ZERO;
+                true
             }
-            b.vy = Fx::ZERO;
-            b.fy = Fx::ZERO;
-            return true;
         }
-        false
     }
     pub fn has_state(&self) -> bool {
         self.initial != 0

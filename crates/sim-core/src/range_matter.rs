@@ -15,6 +15,14 @@ use phys::V3;
 use std::collections::BTreeSet;
 use voxel::{store::AIR, World};
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RebakeAllowance<'a> {
+    pub resting_threshold: usize,
+    pub batch_hysteresis: usize,
+    pub cell_budget: usize,
+    pub materials: &'a [u16],
+}
+
 pub enum ClaimResult {
     Applied,
     Unaffordable,
@@ -397,6 +405,12 @@ pub struct Matter {
     pub(crate) felling_cursor: Option<(u64, u64)>,
     /// Optional published felling queue length on a client read-replica; never saved or hashed.
     pub(crate) published_felling_pending: Option<usize>,
+    /// Transient per-tick visual log of confirmed pulverized tree cells (`Mat 4`/`Mat 5`)
+    /// with authoritative pre-removal material; never saved or hashed.
+    pub pulverized_visual: Vec<([u32; 3], u16)>,
+    /// Last published `(epoch, tick)` applied to this client replica for deduplicating
+    /// same-tick command-only `PublishedSimFrame` visual buffers; never saved or hashed.
+    pub last_published_visual_key: Option<(u64, u32)>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AdmissionProfile {
@@ -603,6 +617,8 @@ impl Matter {
             felling: felling_front::Front::default(),
             felling_cursor: None,
             published_felling_pending: None,
+            pulverized_visual: Vec::new(),
+            last_published_visual_key: None,
         };
         for u in units {
             let (quanta, masses) = result.body_tables(u);
@@ -693,10 +709,63 @@ impl Matter {
         non_pulverizing_hull_reserve(&self.tuning, self.hull_reserve, self.ground_waits)
     }
     #[inline]
+    pub(crate) fn thermal_reserve(&self) -> u32 {
+        self.thermal_reserve
+    }
+    #[inline]
     pub(crate) fn ground_crumb_room(&self) -> u32 {
         self.debris
             .fragment_room(&self.tuning)
             .saturating_sub(self.non_pulverizing_hull_reserve())
+    }
+    /// Maximum `ground_crumb_room` achievable once currently flying fragments
+    /// settle and open claims confirm under the current `self.tuning` capacities
+    /// (without relying on future pool growth that may never trigger).
+    pub(crate) fn max_admissible_ground_crumb_room<F: Fn([u32; 3]) -> bool>(
+        &mut self,
+        world: &World,
+        autonomous_weathering: bool,
+        rebake: Option<RebakeAllowance<'_>>,
+        make_permanently_blocked: impl FnOnce() -> F,
+    ) -> usize {
+        let mut chunk_count = 0usize;
+        self.debris.for_each_chunk_fragment(|_, _| chunk_count += 1);
+        let max_resting = self.tuning.max_resting_fragments as usize;
+        let settled_overflow = if autonomous_weathering {
+            0
+        } else {
+            let total_parkable = self.debris.total_parkable();
+            if total_parkable <= max_resting {
+                0
+            } else if let Some(rb) = rebake.filter(|rb| {
+                rb.cell_budget > 0
+                    && !rb.materials.is_empty()
+                    && max_resting
+                        >= rb
+                            .resting_threshold
+                            .saturating_add(rb.batch_hysteresis.max(1))
+            }) {
+                let permanently_blocked = make_permanently_blocked();
+                self.debris
+                    .non_rebakeable_parkable_count(
+                        world,
+                        &self.economy,
+                        &self.tuning,
+                        rb.cell_budget,
+                        rb.materials,
+                        permanently_blocked,
+                    )
+                    .saturating_sub(max_resting)
+            } else {
+                total_parkable - max_resting
+            }
+        };
+        let permanent_working = chunk_count.saturating_add(settled_overflow);
+        let fly_cap = self.tuning.max_flying as usize;
+        let work_cap = (self.tuning.max_fragments as usize).saturating_sub(permanent_working);
+        fly_cap
+            .min(work_cap)
+            .saturating_sub(self.non_pulverizing_hull_reserve() as usize)
     }
     pub(crate) fn set_restored_felling_cursor(
         &mut self,
@@ -854,6 +923,8 @@ impl Matter {
         for &(edit, previous) in w.completed() {
             if edit.mat != AIR
                 || previous != 5
+                || edit.by == crate::heat::FIRE
+                || edit.by == crate::heat::VAPOR
                 || edit.expected_material().is_some_and(|x| x != previous)
             {
                 continue;
@@ -1004,7 +1075,12 @@ impl Matter {
                 self.supplied_mj += cost;
                 self.spent_mj += cost;
                 cut += 1;
-                self.spread(p.map(|v| v as i32), p.map(|v| v as i32), f.radius);
+                // Canopy-pulverize contacts (`extra_dust`) trim the overlapped
+                // foliage in place without flood-stripping untouched bystander
+                // trunks or spawning per-leaf R=14 frontiers.
+                if !extra_dust.contains(&m) {
+                    self.spread(p.map(|v| v as i32), p.map(|v| v as i32), f.radius);
+                }
                 continue;
             }
             if deferred {
@@ -1075,7 +1151,8 @@ impl Matter {
             self.supplied_mj += cost;
             self.spent_mj += cost;
             cut += 1;
-            self.spread(p.map(|v| v as i32), p.map(|v| v as i32), f.radius);
+            let seed = p.map(|v| v as i32);
+            self.spread(seed, seed, f.radius);
         }
         if self.felling.len() == 0 {
             self.felling_cursor = None;
@@ -1366,7 +1443,9 @@ impl Matter {
                     }
                 }
                 self.admission.felling[3] += 1;
-                self.spread(p, seed, f.radius);
+                if p != seed || !extra_dust.contains(&m) {
+                    self.spread(p, seed, f.radius);
+                }
                 continue;
             }
             // Keep each cut's propagation origin; group only its physical pieces.
@@ -1579,12 +1658,22 @@ impl Matter {
     /// Confirmed unclaimed pulverize edits (`Edit::pulverize_if`) route to
     /// `Sink::Pulverised` rather than `Sink::Annihilation`.
     pub fn pulverize_cells(&mut self, cells: &[([u32; 3], voxel::store::Mat)]) {
+        const VISUAL_CAP: usize = 512;
         for &(_, mat) in cells {
             let amount = self.economy.per_voxel(mat);
             self.economy.ledger.reveal(self.economy.ground, amount);
             self.economy
                 .ledger
                 .sink(self.economy.ground, amount, Sink::Pulverised);
+        }
+        let room = VISUAL_CAP.saturating_sub(self.pulverized_visual.len());
+        if room > 0 && !cells.is_empty() {
+            let step = (cells.len() / room).max(1);
+            for &(p, mat) in cells.iter().step_by(step) {
+                if (mat == 4 || mat == 5) && self.pulverized_visual.len() < VISUAL_CAP {
+                    self.pulverized_visual.push((p, mat));
+                }
+            }
         }
     }
     /// A voxel that melted (ADR-290): it runs off as debris of its own
@@ -1708,6 +1797,9 @@ impl Matter {
         self.melt_tuning = tuning;
     }
     /// Preserve the physical quantum/grade and inherited motion; only its phase changes.
+    /// Clamp detached droplet superheat to a physical ceiling (`8x` vaporisation
+    /// threshold, at least `5000`) so `320_000_000`-heat siege-laser hits do not
+    /// leave stationary droplets locked in `pool.flying` for 20-38 seconds.
     pub(super) fn liquefy_last_body_fragment(&mut self, heat: u32) {
         let idx = self
             .debris
@@ -1722,7 +1814,21 @@ impl Matter {
             f.side = 1;
             f.resting = false;
             let id = f.id;
-            self.debris.register_molten_fragment(idx, id, heat);
+            let base = self
+                .economy
+                .mats
+                .get(flow.solid)
+                .map_or(flow.freeze, |m| m.melt.max(flow.freeze))
+                .saturating_mul(self.melt_tuning.vapor_heat_multiple.max(1));
+            let vapor_threshold = ((u128::from(base) * u128::from(f.mm).pow(3))
+                / u128::from(voxel::unit::WORLD_MM).pow(3))
+                .clamp(1, u128::from(crate::heat::HEAT_CAP)) as u32;
+            let max_liquid_heat = vapor_threshold
+                .saturating_mul(8)
+                .max(5000)
+                .min(crate::heat::HEAT_CAP);
+            self.debris
+                .register_molten_fragment(idx, id, heat.min(max_liquid_heat));
         }
     }
     pub fn ground(&mut self, w: &mut World, p: [i32; 3], at: [i32; 3]) -> ClaimResult {
@@ -2529,6 +2635,7 @@ impl Matter {
         self.body_heat_reserve = 0;
         self.damage_waiting = false;
         self.damage_tick = 0;
+        self.pulverized_visual.clear();
         self.fragment_box = s.u8();
         if !(1..=4).contains(&self.fragment_box) {
             return None;
@@ -3868,4 +3975,94 @@ mod felling_key_tests {
         assert!(opt.economy.ledger.balanced());
     }
 
+    #[test]
+    fn canopy_pulverize_foliage_graze_preserves_untouched_trunk_crown_and_matches_reference() {
+        struct PinePair;
+        impl voxel::Generator for PinePair {
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                if y < 6 {
+                    return 1;
+                }
+                for cx in [16i32, 44i32] {
+                    let dx = x as i32 - cx;
+                    let dz = z as i32 - 20;
+                    let dy = y as i32 - 6;
+                    if (0..22).contains(&dy) {
+                        if dx.abs() <= 1 && dz.abs() <= 1 && dy < 18 {
+                            return 5;
+                        }
+                        if dy >= 6 && dx * dx + dz * dz <= 49 {
+                            return 4;
+                        }
+                    }
+                }
+                0
+            }
+        }
+        let mut w_opt = voxel::World::new(64, 40, 40, 8192, Box::new(PinePair));
+        let mut w_ref = voxel::World::new(64, 40, 40, 8192, Box::new(PinePair));
+        let mut m_opt = Matter::new(&[]);
+        let mut m_ref = Matter::new(&[]);
+        m_ref.felling = super::felling_front::Front::reference([]);
+        let f = modding::navigation::Navigation::from_ron(include_str!(
+            "../../../data/range-navigation.ron"
+        ))
+        .unwrap()
+        .fell;
+
+        // 1) Both direct Mat 4 graze AND a manual-mode deferred `(p, p)` Mat 4 contact
+        //    later drained in autonomous mode (`extra_dust = &[4]`) trim only the touched
+        //    leaves without flood-stripping Tree 1's untouched trunk crown!
+        m_opt.tuning.max_flying = 0;
+        m_ref.tuning.max_flying = 0;
+        assert_eq!(m_opt.fell_in(&mut w_opt, &[[22, 15, 20]], [22, 15, 20], &f, true), 0);
+        assert_eq!(m_ref.fell_in(&mut w_ref, &[[22, 15, 20]], [22, 15, 20], &f, false), 0);
+        assert_eq!(m_opt.felling_pending(), 1);
+        m_opt.tuning.max_flying = 4096;
+        m_ref.tuning.max_flying = 4096;
+
+        let graze: Vec<[u32; 3]> = (12..15)
+            .flat_map(|y| [[22, y, 20], [23, y, 20]])
+            .collect();
+        let mut room_opt = None;
+        let mut room_ref = None;
+        m_opt.fell_with_room(&mut w_opt, &graze, [23, 12, 20], &f, &[4], true, &mut room_opt);
+        m_opt.step_felling_with_room(&mut w_opt, &f, &[4], true, &mut room_opt);
+        m_ref.fell_with_room(&mut w_ref, &graze, [23, 12, 20], &f, &[4], false, &mut room_ref);
+        m_ref.step_felling_with_room(&mut w_ref, &f, &[4], false, &mut room_ref);
+        w_opt.flush();
+        w_ref.flush();
+        m_opt.flush(&w_opt, true, 98, 1, &[], &f.materials);
+        m_ref.flush(&w_ref, true, 98, 1, &[], &f.materials);
+        assert_eq!(m_opt.felling_pending(), 0);
+        assert_eq!(m_opt.admission.felling, m_ref.admission.felling);
+        assert_eq!(w_opt.bits(), w_ref.bits());
+        assert_eq!(w_opt.material(22, 15, 20), 0);
+        assert_eq!(
+            w_opt.material(21, 15, 20),
+            4,
+            "deferred manual Mat 4 contact must not flood-strip neighbors when drained in autonomous mode"
+        );
+        assert_eq!(w_opt.material(12, 14, 20), 4);
+
+        // 2) Overlapping two-seed crown traversal with tight `radius = 1` + full Tree 2 trunk cut:
+        //    every cut keeps its exact radius origin and full crown reach on both Front and reference!
+        let mut tight = f;
+        tight.radius = 1;
+        let two_cuts = [[43u32, 13, 20], [45u32, 13, 20]];
+        let mut r_o = None;
+        let mut r_r = None;
+        m_opt.fell_with_room(&mut w_opt, &two_cuts, [44, 13, 20], &tight, &[4], true, &mut r_o);
+        m_opt.step_felling_with_room(&mut w_opt, &tight, &[4], true, &mut r_o);
+        m_ref.fell_with_room(&mut w_ref, &two_cuts, [44, 13, 20], &tight, &[4], false, &mut r_r);
+        m_ref.step_felling_with_room(&mut w_ref, &tight, &[4], false, &mut r_r);
+        w_opt.flush();
+        w_ref.flush();
+        m_opt.flush(&w_opt, true, 98, 2, &[], &f.materials);
+        m_ref.flush(&w_ref, true, 98, 2, &[], &f.materials);
+        assert_eq!(w_opt.material(42, 13, 20), 0, "first cut R=1 leaf must fall");
+        assert_eq!(w_opt.material(46, 13, 20), 0, "second cut 2 cells away must keep its own R=1 reach");
+        assert_eq!(w_opt.bits(), w_ref.bits());
+        assert!(m_opt.economy.ledger.balanced());
+    }
 }

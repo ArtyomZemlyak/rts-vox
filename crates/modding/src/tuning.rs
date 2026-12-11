@@ -549,8 +549,8 @@ mod tests {
             assert!(Tuning::from_ron(&stock.replace("body_sway_pct: 18",invalid)).is_err());
         }
         let spider = include_str!("../../../data/spider.ron");
-        assert_eq!(crate::spider::Tuning::from_ron(spider).unwrap().chassis.gait.unwrap().body_sway_pct,12);
-        assert!(crate::spider::Tuning::from_ron(&spider.replace("body_sway_pct: 12","body_sway_pct: 101")).is_err());
+        assert_eq!(crate::spider::Tuning::from_ron(spider).unwrap().chassis.gait.unwrap().body_sway_pct,15);
+        assert!(crate::spider::Tuning::from_ron(&spider.replace("body_sway_pct: 15","body_sway_pct: 101")).is_err());
     }
 
     /// **Пропущенное поле — ошибка, а не ноль.** Значение по умолчанию

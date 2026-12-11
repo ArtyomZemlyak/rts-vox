@@ -110,7 +110,7 @@ impl BlastRange {
     /// is saturated while real work is waiting, grow it deterministically;
     /// parked rubble and live fragments remain intact and round-trip in the
     /// existing debris-tuning snapshot. The normal path pays no extra scan.
-    pub(crate) fn relieve_autonomous_damage_pressure(&mut self) {
+    pub(crate) fn relieve_autonomous_damage_pressure(&mut self) -> bool {
         if !self.battle_mode()
             || !self.battle.autonomous
             || self.tick % 10 != 0
@@ -119,7 +119,7 @@ impl BlastRange {
                 || self.battle.has_material_work()
                 || self.thermals.hot() > 0)
         {
-            return;
+            return false;
         }
         let pools = self.matter.debris.fragment_pools(&self.matter.tuning);
         let fragments = self.matter.debris.fragments.len();
@@ -127,7 +127,10 @@ impl BlastRange {
         let claims = self.matter.debris.claims();
         let [cap_flying, cap_working, cap_resting, cap_claims] =
             self.battle.tuning.autonomous_pool_caps;
+        let reserve = (self.matter.non_pulverizing_hull_reserve() as usize)
+            .saturating_add(self.matter.thermal_reserve() as usize);
         let t = &mut self.matter.tuning;
+        let prev = (t.max_flying, t.max_fragments, t.max_resting_fragments, t.max_claims);
         let grow = |value: u32, cap: u32| {
             if value >= cap {
                 value
@@ -140,10 +143,20 @@ impl BlastRange {
                 .min(u32::MAX.saturating_sub(t.max_fragments));
         }
         let max_working_room = u32::MAX.saturating_sub(t.max_resting_fragments);
-        if pools.flying.saturating_add(reserved) >= t.max_flying as usize {
+        if pools
+            .flying
+            .saturating_add(reserved)
+            .saturating_add(reserve)
+            >= t.max_flying as usize
+        {
             t.max_flying = grow(t.max_flying, cap_flying.min(max_working_room));
         }
-        if pools.working.saturating_add(reserved) >= t.max_fragments as usize {
+        if pools
+            .working
+            .saturating_add(reserved)
+            .saturating_add(reserve)
+            >= t.max_fragments as usize
+        {
             t.max_fragments = grow(t.max_fragments, cap_working.min(max_working_room));
         }
         if claims >= t.max_claims as usize {
@@ -151,6 +164,7 @@ impl BlastRange {
         }
         t.max_fragments = t.max_fragments.max(t.max_flying).min(max_working_room);
         t.max_resting_fragments = t.max_resting_fragments.min(u32::MAX - t.max_fragments);
+        (t.max_flying, t.max_fragments, t.max_resting_fragments, t.max_claims) != prev
     }
     pub(crate) fn reserve_pending_damage(&mut self) {
         let waiting = self.battle.has_material_work()

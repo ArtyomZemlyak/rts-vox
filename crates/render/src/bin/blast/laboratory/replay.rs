@@ -238,7 +238,7 @@ fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress
         }) {
             // Drop any superseded seek world before restoring its replacement so two
             // worker worlds and the displayed scene are never co-resident on 13 GiB maps.
-            job = None;
+            drop(job.take());
             // Snapshots omit diagnostics. Restore before the requested trace window.
             let restore_through = match (battle_trace_from, trace_from) {
                 (Some(b), Some(s)) => b.min(s),

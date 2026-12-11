@@ -49,12 +49,13 @@ fn support<'a>(w: &World, b: &'a RangeBlock, roof: &RangeBlock) -> Support<'a> {
 /// quadrant that holds or falls with the one that tears. A cell already
 /// leaving the world, as a body's source or as a crumb, is not taken
 /// twice, and the world's frame is never taken (ADR-433).
-fn crush<'a>(
-    w: &mut World,
+fn collect_crush_cells<'a>(
+    w: &World,
     roof: &RangeBlock,
     weak: impl Iterator<Item = &'a Support<'a>>,
-    crumbs: &mut Vec<([u32; 3], Mat)>,
-) {
+    crumb_room: usize,
+    canopy_pulverize_mask: u32,
+) -> Result<Vec<([u32; 3], Mat)>, ()> {
     let mut leaving = BTreeSet::new();
     for e in w.transfers() {
         if e.mat == AIR {
@@ -80,23 +81,216 @@ fn crush<'a>(
                         && !w.on_frame(p[0], p[1], p[2])
                         && !leaving.contains(&p)
                     {
+                        let pulverizes = canopy_pulverize_mask != 0
+                            && m < 32
+                            && (canopy_pulverize_mask & (1u32 << m)) != 0;
+                        if crumb_room == 0 && !pulverizes {
+                            return Err(());
+                        }
                         cells.insert(p, m);
                     }
                 }
             }
         }
     }
-    for (p, m) in cells {
-        w.queue_transfer(Edit::dig(p[0], p[1], p[2]));
-        crumbs.push((p, m));
+    Ok(cells.into_iter().collect())
+}
+
+fn box_touches_world_frame(
+    w: &World,
+    x0: i32,
+    x1: i32,
+    y0: i32,
+    y1: i32,
+    z0: i32,
+    z1: i32,
+    mat: Mat,
+) -> bool {
+    let (nx, ny, nz) = (w.nx as i32, w.ny as i32, w.nz as i32);
+    let (xa, xb) = (x0.max(0), x1.min(nx));
+    let (ya, yb) = (y0.max(0), y1.min(ny));
+    let (za, zb) = (z0.max(0), z1.min(nz));
+    if xa >= xb || ya >= yb || za >= zb {
+        return false;
     }
+    if ya > 0 && xa > 0 && xb < nx && za > 0 && zb < nz {
+        return false;
+    }
+    let live = |x: i32, y: i32, z: i32| -> bool {
+        let (ux, uy, uz) = (x as u32, y as u32, z as u32);
+        w.on_frame(ux, uy, uz) && w.material(ux, uy, uz) == mat && !w.has_pending_dig(ux, uy, uz)
+    };
+    if ya == 0 {
+        for z in za..zb {
+            for x in xa..xb {
+                if live(x, 0, z) {
+                    return true;
+                }
+            }
+        }
+    }
+    for &fx in &[0, nx - 1] {
+        if fx >= xa && fx < xb {
+            for y in ya..yb {
+                for z in za..zb {
+                    if live(fx, y, z) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    for &fz in &[0, nz - 1] {
+        if fz >= za && fz < zb {
+            for y in ya..yb {
+                for x in xa..xb {
+                    if live(x, y, fz) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn quadrant_touches_frame(
+    layout: &RangeLayout,
+    w: &World,
+    roof: &RangeBlock,
+    x0: i32,
+    x1: i32,
+    z0: i32,
+    z1: i32,
+) -> bool {
+    let foot = [
+        if x0 == roof.min[0] { x0 - 16 } else { x0 },
+        if x1 == roof.max[0] { x1 + 16 } else { x1 },
+        if z0 == roof.min[2] { z0 - 16 } else { z0 },
+        if z1 == roof.max[2] { z1 + 16 } else { z1 },
+    ];
+    let (nx, nz) = (w.nx as i32, w.nz as i32);
+    if roof.min[1] > 0 && foot[0] > 0 && foot[1] < nx && foot[2] > 0 && foot[3] < nz {
+        return false;
+    }
+    if box_touches_world_frame(w, x0, x1, roof.min[1], roof.max[1], z0, z1, roof.material) {
+        return true;
+    }
+    for fitting in layout.blocks.iter().filter(|b| {
+        b.material != 0
+            && b.min[1] == roof.max[1]
+            && b.max[1] - b.min[1] <= 32
+            && b.min[0] < x1
+            && b.max[0] > x0
+            && b.min[2] < z1
+            && b.max[2] > z0
+    }) {
+        if box_touches_world_frame(
+            w,
+            fitting.min[0].max(foot[0]),
+            fitting.max[0].min(foot[1]),
+            fitting.min[1],
+            fitting.max[1],
+            fitting.min[2].max(foot[2]),
+            fitting.max[2].min(foot[3]),
+            fitting.material,
+        ) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Fracture plate quadrants whose bending span exceeds their material limit.
 /// Material strength/density and plate thickness set the allowable span;
 /// support cross-section sets the compressive capacity. Only plates near this
 /// tick's edits are visited, so the kilometre map has no per-frame plate pass.
-/// The supports a tearing plate crushes go to `crumbs` ([`crush`]).
+/// The supports a tearing plate crushes go to `crumbs`.
+fn plan_roof_quadrants(
+    layout: &RangeLayout,
+    w: &World,
+    roof: &RangeBlock,
+    thick: i32,
+    failing_headers: &[(i32, i32, i32, i32, i32, i32)],
+) -> Vec<(Vec<(u32, u32, u32)>, i32, i32)> {
+    let mut planned_quadrants: Vec<(Vec<(u32, u32, u32)>, i32, i32)> = Vec::new();
+    for &(x0, x1, z0, z1, dx, dz) in failing_headers {
+        let mut cells = Vec::with_capacity(((x1 - x0) * (z1 - z0) * thick) as usize);
+        for yy in roof.min[1]..roof.max[1] {
+            for zz in z0..z1 {
+                for xx in x0..x1 {
+                    let (ux, uy, uz) = (xx as u32, yy as u32, zz as u32);
+                    if w.material(ux, uy, uz) == roof.material && !w.has_pending_dig(ux, uy, uz) {
+                        cells.push((ux, uy, uz));
+                    }
+                }
+            }
+        }
+        if cells.is_empty() {
+            continue;
+        }
+        let foot = [
+            if x0 == roof.min[0] { x0 - 16 } else { x0 },
+            if x1 == roof.max[0] { x1 + 16 } else { x1 },
+            if z0 == roof.min[2] { z0 - 16 } else { z0 },
+            if z1 == roof.max[2] { z1 + 16 } else { z1 },
+        ];
+        for fitting in layout.blocks.iter().filter(|b| {
+            b.material != 0
+                && b.min[1] == roof.max[1]
+                && b.max[1] - b.min[1] <= 32
+                && b.min[0] < x1
+                && b.max[0] > x0
+                && b.min[2] < z1
+                && b.max[2] > z0
+        }) {
+            for yy in fitting.min[1]..fitting.max[1] {
+                for zz in fitting.min[2].max(foot[2])..fitting.max[2].min(foot[3]) {
+                    for xx in fitting.min[0].max(foot[0])..fitting.max[0].min(foot[1]) {
+                        let (ux, uy, uz) = (xx as u32, yy as u32, zz as u32);
+                        if w.material(ux, uy, uz) == fitting.material
+                            && !w.has_pending_dig(ux, uy, uz)
+                        {
+                            cells.push((ux, uy, uz));
+                        }
+                    }
+                }
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        if cells.iter().any(|&(x, y, z)| w.on_frame(x, y, z)) {
+            continue;
+        }
+        if voxel::bodies::Body::from_world_cells(w, &cells).is_none() {
+            continue;
+        }
+        planned_quadrants.push((cells, dx, dz));
+    }
+    planned_quadrants
+}
+
+fn count_crush_pieces(
+    crush_cells: &[([u32; 3], Mat)],
+    fragment_side: u8,
+    canopy_pulverize_mask: u32,
+) -> usize {
+    if canopy_pulverize_mask == 0 {
+        crate::burst::Bursts::pieces_needed(crush_cells, fragment_side)
+    } else {
+        let non_pulv: Vec<([u32; 3], Mat)> = crush_cells
+            .iter()
+            .copied()
+            .filter(|&(_, m)| m >= 32 || (canopy_pulverize_mask & (1u32 << m)) == 0)
+            .collect();
+        if non_pulv.is_empty() {
+            0
+        } else {
+            crate::burst::Bursts::pieces_needed(&non_pulv, fragment_side)
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) fn fracture(
     layout: &RangeLayout,
@@ -106,7 +300,21 @@ pub(super) fn fracture(
     crumbs: &mut Vec<([u32; 3], Mat)>,
     material: impl Fn(u16) -> Option<(u32, u32, u32)>,
 ) -> usize {
-    fracture_iter(layout, w, bodies, edits.iter().copied(), crumbs, material)
+    let mut room = usize::MAX;
+    let mut deferred = Vec::new();
+    fracture_iter_budgeted(
+        layout,
+        w,
+        bodies,
+        edits.iter().copied(),
+        crumbs,
+        &mut room,
+        usize::MAX,
+        2,
+        0,
+        &mut deferred,
+        material,
+    )
 }
 
 /// A block the plate check treats as a roof. Long narrow spans use the
@@ -188,18 +396,61 @@ impl<'a> Watch<'a> {
 
 /// Cloneable traversal keeps plate checks on the same complete batch without
 /// allocating a second copy of a possibly million-cell collapse backlog.
-pub(super) fn fracture_iter(
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fracture_iter_budgeted(
     layout: &RangeLayout,
     w: &mut World,
     bodies: &mut Bodies,
     edits: impl Iterator<Item = Edit> + Clone,
     crumbs: &mut Vec<([u32; 3], Mat)>,
+    crumb_room: &mut usize,
+    max_crumb_capacity: usize,
+    fragment_side: u8,
+    canopy_pulverize_mask: u32,
+    deferred: &mut Vec<Edit>,
     material: impl Fn(u16) -> Option<(u32, u32, u32)>,
+) -> usize {
+    fracture_iter_budgeted_lazy(
+        layout,
+        w,
+        bodies,
+        edits,
+        crumbs,
+        crumb_room,
+        &mut (),
+        |_, _, _| max_crumb_capacity,
+        fragment_side,
+        canopy_pulverize_mask,
+        deferred,
+        |_, m| material(m),
+    )
+}
+
+/// Evaluates `max_crumb_capacity` lazily (and at most once per call) only when
+/// an affected roof actually has failing headers and non-pulverizing weak
+/// supports (`upper_bound_pieces > 0`), avoiding debris-pool scans on roof-free
+/// layouts and ordinary non-plate collapse edits.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fracture_iter_budgeted_lazy<C>(
+    layout: &RangeLayout,
+    w: &mut World,
+    bodies: &mut Bodies,
+    edits: impl Iterator<Item = Edit> + Clone,
+    crumbs: &mut Vec<([u32; 3], Mat)>,
+    crumb_room: &mut usize,
+    ctx: &mut C,
+    mut max_crumb_capacity: impl FnMut(&mut C, &World, &Bodies) -> usize,
+    fragment_side: u8,
+    canopy_pulverize_mask: u32,
+    deferred: &mut Vec<Edit>,
+    material: impl Fn(&C, u16) -> Option<(u32, u32, u32)>,
 ) -> usize {
     let mut torn = 0;
     if !layout.blocks.iter().any(is_roof) {
         return torn;
     }
+    let mut cached_max_crumb_cap: Option<usize> = None;
     let near = EditTiles::of(edits.clone());
     for roof in &layout.blocks {
         let sx = roof.max[0] - roof.min[0];
@@ -208,16 +459,15 @@ pub(super) fn fracture_iter(
         if !is_roof(roof) {
             continue;
         }
-        let Some((strength, density, bend_span)) = material(roof.material) else {
+        let Some((strength, density, bend_span)) = material(ctx, roof.material) else {
             continue;
         };
-        if strength == 0
-            || density == 0
-            || !near.may_reach(roof)
-            || !edits.clone().any(|e| under(roof, &e))
-        {
+        if strength == 0 || density == 0 || !near.may_reach(roof) {
             continue;
         }
+        let Some(trigger_edit) = edits.clone().find(|e| under(roof, e)) else {
+            continue;
+        };
         let needed = (sx as u64 * sz as u64 * thick as u64 * density as u64)
             .div_ceil(strength as u64 * 4000) as u32;
         let span = thick
@@ -251,7 +501,9 @@ pub(super) fn fracture_iter(
         }
         let mx = roof.min[0] + sx / 2;
         let mz = roof.min[2] + sz / 2;
-        let mut crushed = false;
+        // First identify failing quadrant headers in O(1) before scanning any
+        // 3D roof/fitting volumes or weak-support boxes.
+        let mut failing_headers = Vec::with_capacity(4);
         for q in 0..4 {
             let x0 = if q & 1 == 0 { roof.min[0] } else { mx };
             let x1 = if q & 1 == 0 { mx } else { roof.max[0] };
@@ -290,78 +542,165 @@ pub(super) fn fracture_iter(
             {
                 continue;
             }
-            let mut cells = Vec::with_capacity(((x1 - x0) * (z1 - z0) * thick) as usize);
-            for yy in roof.min[1]..roof.max[1] {
-                for zz in z0..z1 {
-                    for xx in x0..x1 {
-                        let (ux, uy, uz) = (xx as u32, yy as u32, zz as u32);
-                        if w.material(ux, uy, uz) == roof.material
-                            && !w.has_pending_dig(ux, uy, uz)
-                        {
-                            cells.push((ux, uy, uz));
-                        }
-                    }
+            if quadrant_touches_frame(layout, w, roof, x0, x1, z0, z1) {
+                continue;
+            }
+            failing_headers.push((x0, x1, z0, z1, dx, dz));
+        }
+        // Count only resting bodies that still have intact vertical floor support in `w`:
+        // if an earlier edit already removed (or queued a dig removing) a resting body's
+        // supporting terrain, `Bodies::step` will wake that body (`resting = false`) and
+        // let it fall/bake, so its slot is only transiently occupied.
+        let resting_bodies = bodies
+            .list
+            .iter()
+            .filter(|b| b.resting && !b.awaiting_removal(w) && !b.can_fall_after_pending_digs(w))
+            .count();
+        let usable_body_cap = bodies.max_bodies.saturating_sub(resting_bodies);
+        if failing_headers.is_empty() || usable_body_cap == 0 {
+            continue;
+        }
+        // Check BOTH permanent capacity limits (`usable_body_cap` and `max_crumb_capacity`)
+        // BEFORE any transient deferral so neither a falling body nor `*crumb_room == 0`
+        // can ever requeue a request that permanently exceeds total usable capacity.
+        let mut planned_opt = None;
+        if failing_headers.len() > usable_body_cap {
+            let planned =
+                plan_roof_quadrants(layout, w, roof, thick, &failing_headers);
+            if planned.is_empty() || planned.len() > usable_body_cap {
+                continue;
+            }
+            planned_opt = Some(planned);
+        }
+        let needed_bodies = planned_opt
+            .as_ref()
+            .map_or(failing_headers.len(), Vec::len);
+
+        let has_weak = supports.iter().any(|s| s.area < needed);
+        let mut upper_bound_pieces = 0usize;
+        if has_weak {
+            for s in supports.iter().filter(|s| s.area < needed) {
+                let m = s.block.material;
+                let pulverizes = canopy_pulverize_mask != 0
+                    && m < 32
+                    && (canopy_pulverize_mask & (1u32 << m)) != 0;
+                if pulverizes {
+                    continue;
+                }
+                let x_lo = s.block.min[0].max(roof.min[0] - 16).max(0);
+                let x_hi = s.block.max[0].min(roof.max[0] + 16);
+                let y_lo = s.block.min[1].max(0);
+                let y_hi = s.block.max[1].min(roof.max[1]);
+                let z_lo = s.block.min[2].max(roof.min[2] - 16).max(0);
+                let z_hi = s.block.max[2].min(roof.max[2] + 16);
+                if x_hi > x_lo && y_hi > y_lo && z_hi > z_lo {
+                    let vol = (x_hi - x_lo) as usize
+                        * (y_hi - y_lo) as usize
+                        * (z_hi - z_lo) as usize;
+                    upper_bound_pieces = upper_bound_pieces.saturating_add(vol);
                 }
             }
-            if cells.is_empty() {
-                continue;
-            }
-            // Low fittings resting on this plate (parapets, surface panels)
-            // tear at the same seam. Connectivity alone would leave a long
-            // rail cantilevered from the surviving half after its deck fell.
-            // Bound both overhang and height; tall structures keep their own
-            // connectivity handling rather than enlarging this plate pass.
-            let foot = [
-                if x0 == roof.min[0] { x0 - 16 } else { x0 },
-                if x1 == roof.max[0] { x1 + 16 } else { x1 },
-                if z0 == roof.min[2] { z0 - 16 } else { z0 },
-                if z1 == roof.max[2] { z1 + 16 } else { z1 },
-            ];
-            for fitting in layout.blocks.iter().filter(|b| {
-                b.material != 0
-                    && b.min[1] == roof.max[1]
-                    && b.max[1] - b.min[1] <= 32
-                    && b.min[0] < x1
-                    && b.max[0] > x0
-                    && b.min[2] < z1
-                    && b.max[2] > z0
-            }) {
-                for yy in fitting.min[1]..fitting.max[1] {
-                    for zz in fitting.min[2].max(foot[2])..fitting.max[2].min(foot[3]) {
-                        for xx in fitting.min[0].max(foot[0])..fitting.max[0].min(foot[1]) {
-                            let (ux, uy, uz) = (xx as u32, yy as u32, zz as u32);
-                            if w.material(ux, uy, uz) == fitting.material
-                                && !w.has_pending_dig(ux, uy, uz)
-                            {
-                                cells.push((ux, uy, uz));
-                            }
-                        }
-                    }
+        }
+        let mut crush_opt: Option<(Vec<([u32; 3], Mat)>, usize)> = if !has_weak {
+            Some((Vec::new(), 0))
+        } else if upper_bound_pieces == 0 {
+            None
+        } else {
+            let max_crumb_cap =
+                *cached_max_crumb_cap.get_or_insert_with(|| max_crumb_capacity(ctx, w, bodies));
+            if max_crumb_cap == 0 {
+                let Ok(cells) = collect_crush_cells(
+                    w,
+                    roof,
+                    supports.iter().filter(|s| s.area < needed),
+                    0,
+                    canopy_pulverize_mask,
+                ) else {
+                    continue;
+                };
+                Some((cells, 0))
+            } else if upper_bound_pieces > max_crumb_cap {
+                let cells = collect_crush_cells(
+                    w,
+                    roof,
+                    supports.iter().filter(|s| s.area < needed),
+                    usize::MAX,
+                    canopy_pulverize_mask,
+                )
+                .expect("unbounded scan cannot abort");
+                let pieces = count_crush_pieces(&cells, fragment_side, canopy_pulverize_mask);
+                if pieces > max_crumb_cap {
+                    continue;
                 }
-            }
-            cells.sort_unstable();
-            cells.dedup();
-            // A quadrant on the world's frame is anchored (ADR-433): it
-            // does not tear, and nothing is crushed for it.
-            if cells.iter().any(|&(x, y, z)| w.on_frame(x, y, z)) {
-                continue;
-            }
-            // Once a roof, and before the first quadrant's own digs.
-            if !crushed && bodies.list.len() < bodies.max_bodies {
-                crushed = true;
-                crush(w, roof, supports.iter().filter(|s| s.area < needed), crumbs);
-            }
-            if !bodies.detach(w, &cells) {
-                continue;
-            }
-            let b = bodies.list.last_mut().unwrap();
-            // Rotate about the edge toward the surviving support.
-            if dx.abs() >= dz.abs() {
-                b.tilt(2, -dx.signum());
+                Some((cells, pieces))
             } else {
-                b.tilt(1, dz.signum());
+                None
             }
-            torn += 1;
+        };
+
+        // Both permanent limits are now certified (`needed_bodies <= usable_body_cap`
+        // and `crush_pieces <= max_crumb_capacity`). Any remaining shortage is purely
+        // transient (falling bodies or active fragments in flight).
+        if bodies.list.len() + needed_bodies > bodies.max_bodies {
+            deferred.push(trigger_edit);
+            continue;
+        }
+        let (crush_cells, crush_pieces) = match crush_opt.take() {
+            Some((cells, pieces)) => {
+                if pieces > *crumb_room {
+                    deferred.push(trigger_edit);
+                    continue;
+                }
+                (cells, pieces)
+            }
+            None => {
+                let scan_room = if *crumb_room == 0 { 0 } else { usize::MAX };
+                let Ok(cells) = collect_crush_cells(
+                    w,
+                    roof,
+                    supports.iter().filter(|s| s.area < needed),
+                    scan_room,
+                    canopy_pulverize_mask,
+                ) else {
+                    deferred.push(trigger_edit);
+                    continue;
+                };
+                let pieces = count_crush_pieces(&cells, fragment_side, canopy_pulverize_mask);
+                debug_assert!(cached_max_crumb_cap.is_none_or(|cap| pieces <= cap));
+                if pieces > *crumb_room {
+                    deferred.push(trigger_edit);
+                    continue;
+                }
+                (cells, pieces)
+            }
+        };
+
+        let planned_quadrants = planned_opt
+            .unwrap_or_else(|| plan_roof_quadrants(layout, w, roof, thick, &failing_headers));
+        if planned_quadrants.is_empty() || planned_quadrants.len() > usable_body_cap {
+            continue;
+        }
+        if bodies.list.len() + planned_quadrants.len() > bodies.max_bodies {
+            deferred.push(trigger_edit);
+            continue;
+        }
+        *crumb_room -= crush_pieces;
+        for &(p, _) in &crush_cells {
+            w.queue_transfer(Edit::dig(p[0], p[1], p[2]));
+        }
+        crumbs.extend(crush_cells);
+        for (cells, dx, dz) in planned_quadrants {
+            let ok = bodies.detach(w, &cells);
+            debug_assert!(ok, "preflighted quadrant detachment must succeed");
+            if ok {
+                let b = bodies.list.last_mut().unwrap();
+                if dx.abs() >= dz.abs() {
+                    b.tilt(2, -dx.signum());
+                } else {
+                    b.tilt(1, dz.signum());
+                }
+                torn += 1;
+            }
         }
     }
     torn
@@ -842,6 +1181,680 @@ mod tests {
         assert!(
             max_angle > 100 && max_fall > 0,
             "fractured plate neither tipped nor descended: angle={max_angle} fall={max_fall}"
+        );
+    }
+
+    #[test]
+    fn zero_crumb_room_defers_weak_support_crush_without_dig_put_rollback_loop() {
+        let blocks = vec![
+            // Strong corner support (`area >= needed`).
+            RangeBlock {
+                min: [20, 5, 20],
+                max: [28, 20, 28],
+                material: 2,
+            },
+            // Weak wooden stump under the opposite corner (`area = 1 < needed`).
+            RangeBlock {
+                min: [70, 5, 70],
+                max: [71, 20, 71],
+                material: 5,
+            },
+            // Thin concrete roof spanning `(20..76, 20..22, 20..76)` (`sx = sz = 56 >= 48`).
+            RangeBlock {
+                min: [20, 20, 20],
+                max: [76, 22, 76],
+                material: 2,
+            },
+        ];
+        let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.size = [96, 48, 96];
+        layout.blocks = blocks.clone();
+        let mut w = World::new(96, 48, 96, 100_000, Box::new(Canopy { blocks }));
+        let mut bodies = Bodies::new(16, Fx::from_ratio(98, 400));
+        let mats = modding::data::materials_from_ron(include_str!("../../../data/range-materials.ron")).unwrap();
+
+        // Trigger edit under the roof while `crumb_room == 0` (`y = 4` is solid ground in `Canopy`).
+        w.queue_dig(50, 4, 50);
+        w.flush();
+        let trigger = w.edits().to_vec();
+        let mut crumbs = Vec::new();
+        let mut zero_room = 0usize;
+        let mut deferred = Vec::new();
+        let torn = fracture_iter_budgeted(
+            &layout,
+            &mut w,
+            &mut bodies,
+            trigger.iter().copied(),
+            &mut crumbs,
+            &mut zero_room,
+            16,
+            2,
+            0,
+            &mut deferred,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn, 0);
+        assert!(crumbs.is_empty(), "weak support must not crush when crumb_room == 0");
+        assert_eq!(w.transfers_queued(), 0, "no dig/put rollback transfers allowed");
+        assert_eq!(deferred.len(), 1, "roof must retain one deferred trigger edit");
+        assert_eq!(w.material(70, 19, 70), 5, "weak stump stays intact while deferred");
+
+        // Once `crumb_room` opens up, replaying the single deferred edit crushes the
+        // weak stump and detaches the failing quadrant cleanly in one pass.
+        let mut open_room = 16usize;
+        let mut deferred_again = Vec::new();
+        let torn2 = fracture_iter_budgeted(
+            &layout,
+            &mut w,
+            &mut bodies,
+            deferred.into_iter(),
+            &mut crumbs,
+            &mut open_room,
+            16,
+            2,
+            0,
+            &mut deferred_again,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert!(torn2 > 0);
+        assert!(deferred_again.is_empty());
+        assert!(!crumbs.is_empty());
+        assert!(open_room < 16);
+        w.flush_transfers();
+        assert_eq!(w.material(70, 19, 70), AIR);
+    }
+
+    #[test]
+    fn boundary_roof_with_frame_quadrant_detaches_with_single_free_body_slot() {
+        struct Canopy {
+            blocks: Vec<RangeBlock>,
+        }
+        impl voxel::Generator for Canopy {
+            fn material(&self, x: u32, y: u32, z: u32) -> Mat {
+                if y < 5 {
+                    return 1;
+                }
+                let p = [x as i32, y as i32, z as i32];
+                for b in &self.blocks {
+                    if b.material != 0 && b.contains(p) {
+                        return b.material;
+                    }
+                }
+                AIR
+            }
+        }
+        // Boundary roof touching `x == 0` (`0..56`, `mx = 28`):
+        // - `q = 0` (`0..28, 20..48`): supported by strong pier at `(10..22, 5..20, 26..38)`.
+        // - `q = 1` (`28..56, 20..48`): supported by strong pier at `(34..46, 5..20, 26..38)`.
+        // - `q = 2` (`0..28, 48..76`): failing span, BUT touches world frame `x == 0` (anchored!).
+        // - `q = 3` (`28..56, 48..76`): failing span AND interior (the ONLY detachable quadrant!).
+        let blocks = vec![
+            RangeBlock {
+                min: [10, 5, 26],
+                max: [22, 20, 38],
+                material: 2,
+            },
+            RangeBlock {
+                min: [34, 5, 26],
+                max: [46, 20, 38],
+                material: 2,
+            },
+            RangeBlock {
+                min: [0, 20, 20],
+                max: [56, 22, 76],
+                material: 2,
+            },
+        ];
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.size = [96, 48, 96];
+        layout.blocks = blocks.clone();
+        let mut w = World::new(96, 48, 96, 100_000, Box::new(Canopy { blocks }));
+        // Allow ONLY 1 body slot (`max_bodies = 1`): `q = 2` touches `x == 0` so preflight
+        // must exclude it instead of overcounting 2 failing headers and deferring!
+        let mut bodies = Bodies::new(1, Fx::from_ratio(98, 400));
+        let mats =
+            modding::data::materials_from_ron(include_str!("../../../data/range-materials.ron"))
+                .unwrap();
+        w.queue_dig(40, 4, 60);
+        w.flush();
+        let trigger = w.edits().to_vec();
+        let mut crumbs = Vec::new();
+        let mut room = 16usize;
+        let mut deferred = Vec::new();
+        let torn = fracture_iter_budgeted(
+            &layout,
+            &mut w,
+            &mut bodies,
+            trigger.iter().copied(),
+            &mut crumbs,
+            &mut room,
+            16,
+            2,
+            0,
+            &mut deferred,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn, 1, "interior quadrant must detach with 1 free body slot");
+        assert!(deferred.is_empty(), "frame-anchored quadrant must not trigger false deferral");
+
+        // With `bodies.list` now full (`len == 1 == max_bodies`), an edit under the
+        // remaining supported half of the roof (`failing_headers.is_empty()`) must NOT defer!
+        w.flush_transfers();
+        let mut deferred_intact = Vec::new();
+        let torn_intact = fracture_iter_budgeted(
+            &layout,
+            &mut w,
+            &mut bodies,
+            [Edit::dig(15, 4, 30)].into_iter(),
+            &mut crumbs,
+            &mut room,
+            16,
+            2,
+            0,
+            &mut deferred_intact,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_intact, 0);
+        assert!(
+            deferred_intact.is_empty(),
+            "intact roof with 0 failing quadrants must not defer when body pool is full"
+        );
+
+        // And an interior roof with 2 eligible quadrants when `max_bodies == 1` and
+        // `bodies.list` is empty exceeds total capacity and must refuse cleanly without
+        // deferring forever!
+        let blocks2 = vec![
+            RangeBlock {
+                min: [20, 5, 26],
+                max: [32, 20, 38],
+                material: 2,
+            },
+            RangeBlock {
+                min: [44, 5, 26],
+                max: [56, 20, 38],
+                material: 2,
+            },
+            RangeBlock {
+                min: [10, 20, 20],
+                max: [66, 22, 76],
+                material: 2,
+            },
+        ];
+        layout.blocks = blocks2.clone();
+        let mut w2 = World::new(96, 48, 96, 100_000, Box::new(Canopy { blocks: blocks2 }));
+        let mut bodies2 = Bodies::new(1, Fx::from_ratio(98, 400));
+        let mut deferred_over_cap = Vec::new();
+        let torn_over_cap = fracture_iter_budgeted(
+            &layout,
+            &mut w2,
+            &mut bodies2,
+            [Edit::dig(38, 4, 60)].into_iter(),
+            &mut crumbs,
+            &mut room,
+            16,
+            2,
+            0,
+            &mut deferred_over_cap,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_over_cap, 0);
+        assert!(
+            deferred_over_cap.is_empty(),
+            "2-quadrant tear exceeding total max_bodies = 1 on empty pool must not defer forever"
+        );
+
+        // Likewise, with `max_bodies = 2` and 1 retained `resting = true` body standing on
+        // intact solid floor `(2, 9, 2)` (`usable_body_cap = 1`), a 2-quadrant tear must refuse
+        // permanently instead of deferring; once `(2, 9, 2)` is dug out under that resting body
+        // (even before `Bodies::step` clears `resting`!), `can_fall_after_pending_digs` detects
+        // that the resting body will wake and defers the 2-quadrant tear instead of discarding it!
+        let mut bodies_with_resting = Bodies::new(2, Fx::from_ratio(98, 400));
+        w2.queue_edit(Edit::put(2, 9, 2, 2));
+        w2.queue_edit(Edit::put(2, 10, 2, 2));
+        w2.flush();
+        assert!(bodies_with_resting.detach(&mut w2, &[(2, 10, 2)]));
+        w2.flush_transfers();
+        bodies_with_resting.list[0].fresh = false;
+        bodies_with_resting.list[0].resting = true;
+        assert!(!bodies_with_resting.list[0].can_fall_after_pending_digs(&w2));
+        let mut deferred_resting = Vec::new();
+        let torn_resting = fracture_iter_budgeted(
+            &layout,
+            &mut w2,
+            &mut bodies_with_resting,
+            [Edit::dig(38, 4, 60)].into_iter(),
+            &mut crumbs,
+            &mut room,
+            16,
+            2,
+            0,
+            &mut deferred_resting,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_resting, 0);
+        assert!(
+            deferred_resting.is_empty(),
+            "2-quadrant tear with 1 solidly supported resting body in max_bodies = 2 must not defer forever"
+        );
+        // A queued conditional no-op dig (`expected_material = 5 != 2`) must leave the intact
+        // support classified as permanent while queued.
+        w2.queue_edit(Edit::dig_if(2, 9, 2, 5));
+        assert!(w2.solid(2, 9, 2) && w2.has_pending_dig(2, 9, 2));
+        assert!(!bodies_with_resting.list[0].can_fall_after_pending_digs(&w2));
+        let mut deferred_noop_dig = Vec::new();
+        let torn_noop_dig = fracture_iter_budgeted(
+            &layout,
+            &mut w2,
+            &mut bodies_with_resting,
+            [Edit::dig(38, 4, 60)].into_iter(),
+            &mut crumbs,
+            &mut room,
+            16,
+            2,
+            0,
+            &mut deferred_noop_dig,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_noop_dig, 0);
+        assert!(
+            deferred_noop_dig.is_empty(),
+            "a queued mismatched dig_if must not make an intact resting-body support look temporary"
+        );
+        w2.flush();
+        assert!(w2.solid(2, 9, 2));
+
+        // While `(2, 9, 2)` is STILL solid in `w2` and an effective removal is queued (not yet
+        // flushed), `can_fall_after_pending_digs` must classify the resting body as transient so
+        // the 2-quadrant tear defers instead of permanently refusing.
+        w2.queue_edit(Edit::dig_if(2, 9, 2, 2));
+        assert!(
+            w2.solid(2, 9, 2)
+                && !bodies_with_resting.list[0].can_fall(&w2)
+                && bodies_with_resting.list[0].can_fall_after_pending_digs(&w2)
+        );
+        let mut deferred_pending_dig = Vec::new();
+        let torn_pending_dig = fracture_iter_budgeted(
+            &layout,
+            &mut w2,
+            &mut bodies_with_resting,
+            [Edit::dig(38, 4, 60)].into_iter(),
+            &mut crumbs,
+            &mut room,
+            16,
+            2,
+            0,
+            &mut deferred_pending_dig,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_pending_dig, 0);
+        assert_eq!(
+            deferred_pending_dig.len(),
+            1,
+            "an effective queued dig on a still-solid resting-body support must defer the 2-quadrant tear"
+        );
+
+        w2.flush();
+        assert!(
+            bodies_with_resting.list[0].resting && bodies_with_resting.list[0].can_fall(&w2),
+            "resting flag is still set prior to Bodies::step when support was just removed"
+        );
+        let mut deferred_undermined = Vec::new();
+        let torn_undermined = fracture_iter_budgeted(
+            &layout,
+            &mut w2,
+            &mut bodies_with_resting,
+            [Edit::dig(38, 4, 60)].into_iter(),
+            &mut crumbs,
+            &mut room,
+            16,
+            2,
+            0,
+            &mut deferred_undermined,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_undermined, 0);
+        assert_eq!(
+            deferred_undermined.len(),
+            1,
+            "an undermined resting body about to wake must be treated as transient so the 2-quadrant tear defers"
+        );
+
+        // And when `*crumb_room == 0` while `crush_pieces > max_crumb_capacity` (e.g. a 15-cell
+        // weak stump needing 8 pieces at `side = 2` with `max_crumb_capacity = 1`), it must
+        // refuse permanently without requeuing into `deferred`!
+        let blocks3 = vec![
+            RangeBlock {
+                min: [20, 5, 20],
+                max: [28, 20, 28],
+                material: 2,
+            },
+            RangeBlock {
+                min: [70, 5, 70],
+                max: [71, 20, 71],
+                material: 5,
+            },
+            RangeBlock {
+                min: [20, 20, 20],
+                max: [76, 22, 76],
+                material: 2,
+            },
+        ];
+        layout.blocks = blocks3.clone();
+        let mut w3 = World::new(96, 48, 96, 100_000, Box::new(Canopy { blocks: blocks3 }));
+        let mut bodies3 = Bodies::new(16, Fx::from_ratio(98, 400));
+        let mut zero_crumb = 0usize;
+        let mut deferred_crumb_over_cap = Vec::new();
+        let torn_crumb_over_cap = fracture_iter_budgeted(
+            &layout,
+            &mut w3,
+            &mut bodies3,
+            [Edit::dig(50, 4, 50)].into_iter(),
+            &mut crumbs,
+            &mut zero_crumb,
+            1,
+            2,
+            0,
+            &mut deferred_crumb_over_cap,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_crumb_over_cap, 0);
+        assert!(
+            deferred_crumb_over_cap.is_empty(),
+            "weak-support crush exceeding max_crumb_capacity at crumb_room == 0 must not defer forever"
+        );
+
+        // Combined Case A: a fixture with 3 strong piers and 1 weak wooden stump (`material: 5`)
+        // so **exactly 1 quadrant** (`q = 3: 38..66, 48..76`) is detachable (`needed_bodies == 1`),
+        // while 1 falling (`!b.resting`) body fills `max_bodies = 1` (`usable_body_cap == 1`).
+        // With `max_crumb_capacity = 1` (below the 8-piece weak-support crush), permanent crush
+        // refusal must win over transient body-slot deferral; raising `max_crumb_capacity` to `16`
+        // on the exact same setup must defer, and clearing the falling body must tear 1 quadrant!
+        let blocks_a = vec![
+            RangeBlock {
+                min: [20, 5, 26],
+                max: [32, 20, 38],
+                material: 2,
+            },
+            RangeBlock {
+                min: [44, 5, 26],
+                max: [56, 20, 38],
+                material: 2,
+            },
+            RangeBlock {
+                min: [20, 5, 58],
+                max: [32, 20, 70],
+                material: 2,
+            },
+            RangeBlock {
+                min: [54, 5, 62],
+                max: [55, 20, 63],
+                material: 5,
+            },
+            RangeBlock {
+                min: [10, 20, 20],
+                max: [66, 22, 76],
+                material: 2,
+            },
+        ];
+        layout.blocks = blocks_a.clone();
+        let mut w_a = World::new(96, 48, 96, 100_000, Box::new(Canopy { blocks: blocks_a }));
+        let mut bodies_falling = Bodies::new(1, Fx::from_ratio(98, 400));
+        w_a.queue_edit(Edit::put(2, 10, 2, 2));
+        w_a.flush();
+        assert!(bodies_falling.detach(&mut w_a, &[(2, 10, 2)]));
+        w_a.flush_transfers();
+        bodies_falling.list[0].fresh = false;
+        bodies_falling.list[0].resting = false;
+        let mut ample_room = 16usize;
+        let mut deferred_combined_a = Vec::new();
+        let torn_combined_a = fracture_iter_budgeted(
+            &layout,
+            &mut w_a,
+            &mut bodies_falling,
+            [Edit::dig(54, 4, 62)].into_iter(),
+            &mut crumbs,
+            &mut ample_room,
+            1,
+            2,
+            0,
+            &mut deferred_combined_a,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_combined_a, 0);
+        assert!(
+            deferred_combined_a.is_empty(),
+            "falling body must not defer a 1-quadrant roof whose weak-support crush permanently exceeds max_crumb_capacity"
+        );
+        let mut deferred_combined_a_raised = Vec::new();
+        let torn_combined_a_raised = fracture_iter_budgeted(
+            &layout,
+            &mut w_a,
+            &mut bodies_falling,
+            [Edit::dig(54, 4, 62)].into_iter(),
+            &mut crumbs,
+            &mut ample_room,
+            16,
+            2,
+            0,
+            &mut deferred_combined_a_raised,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_combined_a_raised, 0);
+        assert_eq!(
+            deferred_combined_a_raised.len(),
+            1,
+            "the exact same 1-quadrant setup must defer behind the falling body once max_crumb_capacity covers the crush"
+        );
+        bodies_falling.list.clear();
+        let mut deferred_combined_a_freed = Vec::new();
+        let torn_combined_a_freed = fracture_iter_budgeted(
+            &layout,
+            &mut w_a,
+            &mut bodies_falling,
+            deferred_combined_a_raised.into_iter(),
+            &mut crumbs,
+            &mut ample_room,
+            16,
+            2,
+            0,
+            &mut deferred_combined_a_freed,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_combined_a_freed, 1);
+        assert!(deferred_combined_a_freed.is_empty());
+
+        // Combined Case B: `*crumb_room == 0` (`max_crumb_capacity = 16`) AND a 2-quadrant
+        // tear has only `usable_body_cap = 1` (`max_bodies = 2` with 1 resting body):
+        // permanent body-cap refusal must win over transient zero-crumb deferral!
+        let blocks4 = vec![
+            RangeBlock {
+                min: [20, 5, 26],
+                max: [32, 20, 38],
+                material: 2,
+            },
+            RangeBlock {
+                min: [44, 5, 26],
+                max: [56, 20, 38],
+                material: 2,
+            },
+            RangeBlock {
+                min: [38, 5, 68],
+                max: [39, 20, 69],
+                material: 5,
+            },
+            RangeBlock {
+                min: [10, 20, 20],
+                max: [66, 22, 76],
+                material: 2,
+            },
+        ];
+        layout.blocks = blocks4.clone();
+        let mut w4 = World::new(96, 48, 96, 100_000, Box::new(Canopy { blocks: blocks4 }));
+        let mut bodies_combined_b = Bodies::new(2, Fx::from_ratio(98, 400));
+        w4.queue_edit(Edit::put(2, 9, 2, 2));
+        w4.queue_edit(Edit::put(2, 10, 2, 2));
+        w4.flush();
+        assert!(bodies_combined_b.detach(&mut w4, &[(2, 10, 2)]));
+        w4.flush_transfers();
+        bodies_combined_b.list[0].fresh = false;
+        bodies_combined_b.list[0].resting = true;
+        assert!(!bodies_combined_b.list[0].can_fall_after_pending_digs(&w4));
+        let mut zero_room_b = 0usize;
+        let mut deferred_combined_b = Vec::new();
+        let torn_combined_b = fracture_iter_budgeted(
+            &layout,
+            &mut w4,
+            &mut bodies_combined_b,
+            [Edit::dig(38, 4, 60)].into_iter(),
+            &mut crumbs,
+            &mut zero_room_b,
+            16,
+            2,
+            0,
+            &mut deferred_combined_b,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_combined_b, 0);
+        assert!(
+            deferred_combined_b.is_empty(),
+            "zero crumb_room must not defer a 2-quadrant tear that permanently exceeds usable_body_cap"
+        );
+        // A queued mismatched `dig_if` on `(2, 9, 2)` under zero `crumb_room` must still refuse
+        // permanently without deferring.
+        w4.queue_edit(Edit::dig_if(2, 9, 2, 5));
+        assert!(w4.solid(2, 9, 2) && w4.has_pending_dig(2, 9, 2));
+        assert!(!bodies_combined_b.list[0].can_fall_after_pending_digs(&w4));
+        let mut deferred_combined_noop = Vec::new();
+        let torn_combined_noop = fracture_iter_budgeted(
+            &layout,
+            &mut w4,
+            &mut bodies_combined_b,
+            [Edit::dig(38, 4, 60)].into_iter(),
+            &mut crumbs,
+            &mut zero_room_b,
+            16,
+            2,
+            0,
+            &mut deferred_combined_noop,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_combined_noop, 0);
+        assert!(
+            deferred_combined_noop.is_empty(),
+            "a queued mismatched dig_if must not defer a permanently over-capacity tear under zero crumb_room"
+        );
+        w4.flush();
+        assert!(w4.solid(2, 9, 2));
+
+        // Queuing an effective removal on the still-solid support `(2, 9, 2)` without flushing
+        // turns that resting body transient, raising `usable_body_cap` back to `2` so the
+        // 2-quadrant tear defers even when `zero_room_b == 0`.
+        w4.queue_edit(Edit::dig(2, 9, 2));
+        assert!(
+            w4.solid(2, 9, 2)
+                && !bodies_combined_b.list[0].can_fall(&w4)
+                && bodies_combined_b.list[0].can_fall_after_pending_digs(&w4)
+        );
+        let mut deferred_combined_pending = Vec::new();
+        let torn_combined_pending = fracture_iter_budgeted(
+            &layout,
+            &mut w4,
+            &mut bodies_combined_b,
+            [Edit::dig(38, 4, 60)].into_iter(),
+            &mut crumbs,
+            &mut zero_room_b,
+            16,
+            2,
+            0,
+            &mut deferred_combined_pending,
+            |m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(torn_combined_pending, 0);
+        assert_eq!(
+            deferred_combined_pending.len(),
+            1,
+            "an effective queued dig on a still-solid support must defer the 2-quadrant tear under zero crumb_room"
+        );
+
+        // Verify `fracture_iter_budgeted_lazy` never invokes the debris-pool capacity closure
+        // on roof-free layouts, distant non-roof edits, or tears with no non-pulverizing weak
+        // supports, and evaluates it at most once when an affected weak-support roof tears.
+        let mut cap_calls = 0usize;
+        let mut empty_layout = layout.clone();
+        empty_layout.blocks.clear();
+        let mut no_deferred = Vec::new();
+        let mut room_lazy = 16usize;
+        assert_eq!(
+            fracture_iter_budgeted_lazy(
+                &empty_layout,
+                &mut w4,
+                &mut bodies_combined_b,
+                [Edit::dig(10, 4, 10)].into_iter(),
+                &mut crumbs,
+                &mut room_lazy,
+                &mut cap_calls,
+                |calls, _, _| {
+                    *calls += 1;
+                    16
+                },
+                2,
+                0,
+                &mut no_deferred,
+                |_, m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+            ),
+            0
+        );
+        assert_eq!(cap_calls, 0, "roof-free layout must never query debris-pool capacity");
+
+        assert_eq!(
+            fracture_iter_budgeted_lazy(
+                &layout,
+                &mut w4,
+                &mut bodies_combined_b,
+                [Edit::dig(90, 4, 90)].into_iter(),
+                &mut crumbs,
+                &mut room_lazy,
+                &mut cap_calls,
+                |calls, _, _| {
+                    *calls += 1;
+                    16
+                },
+                2,
+                0,
+                &mut no_deferred,
+                |_, m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+            ),
+            0
+        );
+        assert_eq!(cap_calls, 0, "unaffected roof must never query debris-pool capacity");
+
+        let mut bodies_free_for_tear = Bodies::new(2, Fx::from_ratio(98, 400));
+        let torn_lazy = fracture_iter_budgeted_lazy(
+            &layout,
+            &mut w4,
+            &mut bodies_free_for_tear,
+            [Edit::dig(38, 4, 60)].into_iter(),
+            &mut crumbs,
+            &mut room_lazy,
+            &mut cap_calls,
+            |calls, _, _| {
+                *calls += 1;
+                16
+            },
+            2,
+            0,
+            &mut no_deferred,
+            |_, m| mats.get(m).map(|d| (d.strength, d.density, d.bend_span)),
+        );
+        assert_eq!(
+            torn_lazy, 2,
+            "with two free body slots and sufficient crumb_room, both failing quadrants must tear"
+        );
+        assert!(no_deferred.is_empty());
+        assert_eq!(
+            cap_calls, 1,
+            "affected roof with weak non-pulverizing support must query debris-pool capacity once"
         );
     }
 }

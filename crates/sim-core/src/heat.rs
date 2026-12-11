@@ -41,6 +41,8 @@ pub struct Heat {
     pub ignited: Vec<[u32; 3]>,
     /// Voxels consumed this tick; the ledger sinks their matter. Transient.
     pub burned: BTreeSet<[u32; 3]>,
+    /// Accumulating client/visual buffer of voxels consumed by fire; transient.
+    pub burned_visual: Vec<[u32; 3]>,
     pub burned_total: u64,
     pub burned_by_material: [u64; 16],
     /// Voxels at their melting point this tick, for the range to turn into
@@ -313,6 +315,19 @@ impl Heat {
     ) {
         self.step_observed(w, mats, t, claimed, &|_, _| {});
     }
+    /// Publish visual burnout coordinates only once `World::flush` confirms
+    /// the `FIRE` dig actually removed solid terrain, so an edit-drain backlog
+    /// can never display premature burnout embers on still-solid voxels.
+    pub fn record_confirmed_burnouts(&mut self, completed: &[(voxel::Edit, voxel::store::Mat)]) {
+        for &(edit, previous) in completed {
+            if edit.mat == AIR && edit.by == FIRE && previous != AIR {
+                if self.burned_visual.len() >= 256 {
+                    break;
+                }
+                self.burned_visual.push([edit.x, edit.y, edit.z]);
+            }
+        }
+    }
     pub(crate) fn step_observed(
         &mut self,
         w: &mut World,
@@ -350,6 +365,7 @@ impl Heat {
         );
         self.ignited.clear();
         self.burned.clear();
+        self.burned_visual.clear();
         self.melting.clear();
         if self.cells.is_empty() {
             self.cursor = None;
@@ -378,20 +394,31 @@ impl Heat {
                     .take(budget - batch.len()),
             );
         }
+        let accepts_gain = |m: u16| -> bool {
+            m != AIR
+                && (mats.get(m).is_some_and(|d| d.kindling > 0 || d.melt > 0)
+                    || t.melt_flow.iter().flatten().any(|f| f.liquid == m))
+        };
         // The world is frozen throughout this phase: burning only queues
-        // edits. Read each material and a burning/hot cell's solid neighbours
-        // Read the frozen world and thermal gradient per source cell
-        // independently; gains and bounded heat admission remain ordered.
-        let read = |&(p, c): &([u32; 3], HeatCell), material| {
+        // edits. Read each material and a burning/hot cell's thermally active
+        // solid neighbours independently; inert stone and soil hold no heat
+        // (ADR-277) so siege-laser conduction cannot flood `self.cells` with
+        // hundreds of thousands of underground dirt voxels.
+        let read = |&(p, c): &([u32; 3], HeatCell),
+                    material: u16,
+                    mat_at: &mut dyn FnMut([u32; 3]) -> u16| {
+            let pending_dig = material != AIR && w.has_pending_dig(p[0], p[1], p[2]);
             let def = mats.get(material).copied();
             let mut faces = [0u32; 6];
             let mut conducted_out = 0u32;
             if c.burn > 0 {
-                let share = def.map_or(0, |d| d.fuel / u32::from(t.burn_ticks.max(1)));
-                if share > 0 {
-                    for (bit, q) in neighbours(w, p) {
-                        if w.solid(q[0], q[1], q[2]) {
-                            faces[bit] = share;
+                if !(pending_dig && c.burn == 1) {
+                    let share = def.map_or(0, |d| d.fuel / u32::from(t.burn_ticks.max(1)));
+                    if share > 0 {
+                        for (bit, q) in neighbours(w, p) {
+                            if w.solid(q[0], q[1], q[2]) && accepts_gain(mat_at(q)) {
+                                faces[bit] = share;
+                            }
                         }
                     }
                 }
@@ -402,12 +429,12 @@ impl Heat {
                 // Do not drain heat out of a cell that already reached its
                 // ignition or melting point this tick (matches `range_thermal`).
                 let pending_phase = def.is_some_and(|d| {
-                    (d.kindling > 0 && d.fuel > 0 && c.heat >= d.kindling)
+                    (!pending_dig && d.kindling > 0 && d.fuel > 0 && c.heat >= d.kindling)
                         || (d.melt > 0 && c.heat >= d.melt)
                 });
                 if !pending_phase {
                     for (bit, q) in neighbours(w, p) {
-                        if !w.solid(q[0], q[1], q[2]) {
+                        if !w.solid(q[0], q[1], q[2]) || !accepts_gain(mat_at(q)) {
                             continue;
                         }
                         let q_heat = self.cells.get(&q).map_or(0, |hc| hc.heat);
@@ -427,10 +454,10 @@ impl Heat {
                     }
                 }
             }
-            (material, faces, conducted_out)
+            (material, pending_dig, faces, conducted_out)
         };
         let reads: Vec<_> = if parallel && batch.len() >= 1024 {
-            let mut reads = vec![(AIR, [0u32; 6], 0u32); batch.len()];
+            let mut reads = vec![(AIR, false, [0u32; 6], 0u32); batch.len()];
             // Each disjoint source/output block owns its chunk cursor.
             // Reuse never crosses a phase or observes edits queued below.
             batch
@@ -446,7 +473,9 @@ impl Heat {
                     for (source, output) in sources.iter().zip(outputs) {
                         let p = source.0;
                         let material = w.material_cached(&mut cursor, p[0], p[1], p[2]);
-                        *output = read(source, material);
+                        let mut mat_at =
+                            |q: [u32; 3]| w.material_cached(&mut cursor, q[0], q[1], q[2]);
+                        *output = read(source, material, &mut mat_at);
                     }
                 });
             reads
@@ -456,11 +485,15 @@ impl Heat {
                 "physics_ground_heat_read_begin",
                 "physics_ground_heat_read_end",
             );
+            let mut cursor = World::mat_cursor();
             batch
                 .iter()
                 .map(|source| {
                     let p = source.0;
-                    read(source, w.material(p[0], p[1], p[2]))
+                    let material = w.material_cached(&mut cursor, p[0], p[1], p[2]);
+                    let mut mat_at =
+                        |q: [u32; 3]| w.material_cached(&mut cursor, q[0], q[1], q[2]);
+                    read(source, material, &mut mat_at)
                 })
                 .collect()
         };
@@ -472,7 +505,7 @@ impl Heat {
             "physics_ground_heat_commit_end",
         );
         let mut gain = Gains::new(parallel);
-        for (&(p, _), &(_, faces, conducted_out)) in batch.iter().zip(&reads) {
+        for (&(p, _), &(_, _, faces, conducted_out)) in batch.iter().zip(&reads) {
             if conducted_out > 0 && claimed(p) {
                 continue;
             }
@@ -493,11 +526,12 @@ impl Heat {
         #[cfg(test)]
         if !parallel {
             let mut last = None;
-            for ((p, mut c), (m, _, conducted_out)) in batch.into_iter().zip(reads) {
+            for ((p, mut c), (m, pending_dig, _, conducted_out)) in batch.into_iter().zip(reads) {
                 last = Some(p);
                 if m == AIR {
                     // Taken by something else: its heat went with it.
                     self.cells.remove(&p);
+                    self.molten.remove(&p);
                     continue;
                 }
                 if claimed(p) {
@@ -513,20 +547,26 @@ impl Heat {
                     c.heat = sum as u32;
                 }
                 let def = mats.get(m).copied();
+                let hold_final_burn = pending_dig && c.burn == 1;
                 if c.burn > 0 {
-                    c.burn -= 1;
-                    if c.burn == 0 {
-                        w.queue_dig_by(p[0], p[1], p[2], FIRE);
-                        self.burned.insert(p);
-                        self.burned_total += 1;
-                        self.burned_by_material[usize::from(m) & 15] += 1;
-                        self.cells.remove(&p);
-                        continue;
+                    if !hold_final_burn {
+                        c.burn -= 1;
+                        if c.burn == 0 {
+                            w.queue_dig_by(p[0], p[1], p[2], FIRE);
+                            self.burned.insert(p);
+                            self.burned_total += 1;
+                            self.burned_by_material[usize::from(m) & 15] += 1;
+                            if !t.melt_flow.iter().flatten().any(|f| f.liquid == m) {
+                                self.cells.remove(&p);
+                                continue;
+                            }
+                        }
                     }
                 } else if let Some(d) = def {
                     // Judged on the heat reached, before this tick's cooling: a
-                    // deposit equal to the kindling lights the voxel.
-                    if d.kindling > 0 && d.fuel > 0 && c.heat >= d.kindling {
+                    // deposit equal to the kindling lights the voxel, unless a
+                    // removal is already queued for this cell.
+                    if !pending_dig && d.kindling > 0 && d.fuel > 0 && c.heat >= d.kindling {
                         c.burn = t.burn_ticks;
                         self.ignited.push(p);
                     }
@@ -536,7 +576,7 @@ impl Heat {
                         self.melting.push(p);
                     }
                 }
-                if c.heat > 0 {
+                if c.heat > 0 && !hold_final_burn {
                     let lost =
                         (u64::from(c.heat) * u64::from(t.cooling_milli) / 1000).max(1) as u32;
                     c.heat = c.heat.saturating_sub(lost);
@@ -582,17 +622,20 @@ impl Heat {
             burned_by_material,
             melting,
             capped_heat,
+            molten,
             ..
         } = self;
         let mut inputs = reads.into_iter();
         let mut removed = Vec::new();
+        let mut removed_air = Vec::new();
         let mut last = None;
         let mut commit = |p: &[u32; 3], entry: &mut HeatCell| {
-            let (m, _, conducted_out) = inputs.next().expect("one read per batch entry");
+            let (m, pending_dig, _, conducted_out) = inputs.next().expect("one read per batch entry");
             let p = *p;
             last = Some(p);
             if m == AIR {
                 removed.push(p);
+                removed_air.push(p);
                 return;
             }
             if claimed(p) {
@@ -609,18 +652,23 @@ impl Heat {
                 c.heat = sum as u32;
             }
             let def = mats.get(m).copied();
+            let hold_final_burn = pending_dig && c.burn == 1;
             if c.burn > 0 {
-                c.burn -= 1;
-                if c.burn == 0 {
-                    w.queue_dig_by(p[0], p[1], p[2], FIRE);
-                    burned.insert(p);
-                    *burned_total += 1;
-                    burned_by_material[usize::from(m) & 15] += 1;
-                    removed.push(p);
-                    return;
+                if !hold_final_burn {
+                    c.burn -= 1;
+                    if c.burn == 0 {
+                        w.queue_dig_by(p[0], p[1], p[2], FIRE);
+                        burned.insert(p);
+                        *burned_total += 1;
+                        burned_by_material[usize::from(m) & 15] += 1;
+                        if !t.melt_flow.iter().flatten().any(|f| f.liquid == m) {
+                            removed.push(p);
+                            return;
+                        }
+                    }
                 }
             } else if let Some(d) = def {
-                if d.kindling > 0 && d.fuel > 0 && c.heat >= d.kindling {
+                if !pending_dig && d.kindling > 0 && d.fuel > 0 && c.heat >= d.kindling {
                     c.burn = t.burn_ticks;
                     ignited.push(p);
                 }
@@ -628,7 +676,7 @@ impl Heat {
                     melting.push(p);
                 }
             }
-            if c.heat > 0 {
+            if c.heat > 0 && !hold_final_burn {
                 let lost = (u64::from(c.heat) * u64::from(t.cooling_milli) / 1000).max(1) as u32;
                 c.heat = c.heat.saturating_sub(lost);
             }
@@ -650,6 +698,9 @@ impl Heat {
         debug_assert!(inputs.next().is_none());
         for p in removed {
             cells.remove(&p);
+        }
+        for p in removed_air {
+            molten.remove(&p);
         }
         for (q, g) in gain.remaining() {
             let c = cells.entry(q).or_default();
@@ -1106,5 +1157,164 @@ mod tests {
             }
         }
         assert!(ignited, "molten steel must conduct enough heat to ignite adjacent foliage");
+    }
+
+    #[test]
+    fn queued_fire_burnout_under_drain_backlog_never_reignites_or_queues_duplicate_dig() {
+        let mats =
+            modding::data::materials_from_ron(include_str!("../../../data/range-materials.ron"))
+                .unwrap();
+        let mut t = HeatTuning::from_ron(include_str!("../../../data/heat.ron")).unwrap();
+        t.burn_ticks = 4;
+        let mut w_par = World::new(16, 16, 16, 0, Box::new(Flat));
+        let mut w_ser = World::new(16, 16, 16, 0, Box::new(Flat));
+        for w in [&mut w_par, &mut w_ser] {
+            w.queue_transfer(voxel::Edit::put(8, 8, 8, 4));
+            w.queue_transfer(voxel::Edit::put(9, 8, 8, 5));
+            w.flush_transfers();
+        }
+        let mut h_par = Heat::default();
+        let mut h_ser = Heat::default();
+        for (h, w) in [(&mut h_par, &w_par), (&mut h_ser, &w_ser)] {
+            h.add(w, [8, 8, 8], 100);
+            h.add(w, [9, 8, 8], 300);
+        }
+        // `max_edits_per_tick == 0` holds the queued `FIRE` burnout edit in `w.queue`
+        // while `[9, 8, 8]` keeps burning right next to `[8, 8, 8]`.
+        for _ in 0..24 {
+            h_par.step_in(&mut w_par, &mats, &t, |_| false, true);
+            h_ser.step_in(&mut w_ser, &mats, &t, |_| false, false);
+            assert_eq!(h_par.cells, h_ser.cells);
+            assert_eq!(h_par.burned_total, h_ser.burned_total);
+        }
+        assert_eq!(h_par.burned_total, 2, "each cell must burn out at most once");
+        assert_eq!(w_par.queued(), 2, "must never queue duplicate FIRE digs under backlog");
+        assert_eq!(h_par.burning(), 0);
+        w_par.max_edits_per_tick = 16;
+        w_par.flush();
+        assert_eq!(w_par.material(8, 8, 8), AIR);
+        assert_eq!(w_par.material(9, 8, 8), AIR);
+        h_par.step_in(&mut w_par, &mats, &t, |_| false, true);
+        assert_eq!(h_par.cell([8, 8, 8]), HeatCell::default());
+        assert_eq!(h_par.cell([9, 8, 8]), HeatCell::default());
+    }
+
+    #[test]
+    fn pending_noop_dig_on_molten_steel_preserves_save_restore_freeze_parity() {
+        let mats =
+            modding::data::materials_from_ron(include_str!("../../../data/range-materials.ron"))
+                .unwrap();
+        let t = HeatTuning::from_ron(include_str!("../../../data/heat.ron")).unwrap();
+        let mut w_live = World::new(16, 24, 16, 16, Box::new(Flat));
+        w_live.queue_transfer(voxel::Edit::put(8, 16, 8, 13));
+        w_live.flush_transfers();
+        let mut h_live = Heat::default();
+        h_live.add(&w_live, [8, 16, 8], 100);
+        h_live.mark_molten([8, 16, 8]);
+        // Queue a conditional `dig_if` expecting wrong material `2` (will become a no-op on flush).
+        w_live.queue_edit(voxel::Edit::dig_if(8, 16, 8, 2));
+        assert!(w_live.has_pending_dig(8, 16, 8));
+        h_live.step_in(&mut w_live, &mats, &t, |_| false, true);
+
+        // Save/restore right after `Heat::step` while `dig_if` is still queued.
+        let mut hb = Blob::new();
+        h_live.save(&mut hb);
+        let mut wb = Blob::new();
+        w_live.save(&mut wb);
+        let mut w_rest = World::new(16, 24, 16, 16, Box::new(Flat));
+        assert!(w_rest.load(&mut Scan::new(&wb.v)));
+        let mut h_rest = Heat::load(&mut Scan::new(&hb.v), &w_rest, &t).unwrap();
+
+        w_live.flush();
+        w_rest.flush();
+        h_live.step_molten(&mut w_live, &t, 1, |_| false);
+        h_rest.step_molten(&mut w_rest, &t, 1, |_| false);
+        w_live.flush();
+        w_rest.flush();
+        assert_eq!(w_live.material(8, 16, 8), 3, "cooled molten steel must freeze to Mat 3");
+        assert_eq!(w_rest.material(8, 16, 8), 3, "restored molten steel must match live freeze");
+        assert_eq!(w_live.bits(), w_rest.bits());
+    }
+
+    #[test]
+    fn siege_laser_heat_on_wood_and_molten_over_soil_never_floods_inert_ground() {
+        let mats =
+            modding::data::materials_from_ron(include_str!("../../../data/range-materials.ron"))
+                .unwrap();
+        let t = HeatTuning::from_ron(include_str!("../../../data/heat.ron")).unwrap();
+        let mut w_par = World::new(32, 32, 32, 1024, Box::new(Flat));
+        let mut w_ser = World::new(32, 32, 32, 1024, Box::new(Flat));
+        for w in [&mut w_par, &mut w_ser] {
+            // `y = 15` is inert `Mat 1` soil in `Flat`. Place trunk wood (`Mat 5`)
+            // and molten steel (`Mat 13`) directly resting on `y = 15` at `HEAT_CAP`.
+            w.queue_transfer(voxel::Edit::put(12, 16, 12, 5));
+            w.queue_transfer(voxel::Edit::put(13, 16, 12, 13));
+            w.flush_transfers();
+        }
+        let mut h_par = Heat::default();
+        let mut h_ser = Heat::default();
+        for (h, w) in [(&mut h_par, &w_par), (&mut h_ser, &w_ser)] {
+            h.add(w, [12, 16, 12], HEAT_CAP);
+            h.add(w, [13, 16, 12], HEAT_CAP);
+            h.mark_molten([13, 16, 12]);
+        }
+        for _ in 0..30 {
+            h_par.step_in(&mut w_par, &mats, &t, |_| false, true);
+            h_ser.step_in(&mut w_ser, &mats, &t, |_| false, false);
+            assert_eq!(h_par.cells, h_ser.cells);
+            assert!(
+                h_par
+                    .cells
+                    .keys()
+                    .all(|p| w_par.material(p[0], p[1], p[2]) != 1),
+                "inert Mat 1 underground soil must never enter Heat::cells: {:?}",
+                h_par.cells.keys().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn pending_noop_dig_on_burning_fuel_preserves_burnout() {
+        let mats =
+            modding::data::materials_from_ron(include_str!("../../../data/range-materials.ron"))
+                .unwrap();
+        let mut t = HeatTuning::from_ron(include_str!("../../../data/heat.ron")).unwrap();
+        t.burn_ticks = 2;
+        for parallel in [false, true] {
+            let mut w = World::new(16, 24, 16, 16, Box::new(Flat));
+            w.queue_transfer(voxel::Edit::put(8, 16, 8, 4));
+            w.flush_transfers();
+            let mut h = Heat::default();
+            h.add(&w, [8, 16, 8], 100);
+            // Tick 1: ignites (`burn = 2`).
+            h.step_in(&mut w, &mats, &t, |_| false, parallel);
+            assert_eq!(h.cell([8, 16, 8]).burn, 2);
+            // Tick 2: burns down (`burn = 1`).
+            h.step_in(&mut w, &mats, &t, |_| false, parallel);
+            assert_eq!(h.cell([8, 16, 8]).burn, 1);
+            // Queue a wrong-material `dig_if` that will no-op on `w.flush()`.
+            w.queue_edit(voxel::Edit::dig_if(8, 16, 8, 2));
+            assert!(w.has_pending_dig(8, 16, 8));
+            // Tick 3: `pending_dig && burn == 1` holds the final burnout tick without cancelling it!
+            h.step_in(&mut w, &mats, &t, |_| false, parallel);
+            assert_eq!(h.cell([8, 16, 8]).burn, 1);
+            assert_eq!(h.burned_total, 0);
+            assert_eq!(w.queued(), 1, "no duplicate FIRE dig while pending_dig is undecided");
+            // Drain the no-op `dig_if`: the voxel survives as `Mat 4`.
+            w.flush();
+            assert_eq!(w.material(8, 16, 8), 4);
+            assert!(!w.has_pending_dig(8, 16, 8));
+            // Tick 4: burnout completes cleanly (`burn: 1 -> 0`) and queues `FIRE`!
+            h.step_in(&mut w, &mats, &t, |_| false, parallel);
+            assert_eq!(h.burned_total, 1);
+            assert!(
+                h.burned_visual.is_empty(),
+                "burned_visual must wait until World::flush confirms terrain removal"
+            );
+            w.flush();
+            h.record_confirmed_burnouts(w.completed());
+            assert_eq!(h.burned_visual, vec![[8, 16, 8]]);
+            assert_eq!(w.material(8, 16, 8), AIR);
+        }
     }
 }

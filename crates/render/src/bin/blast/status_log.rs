@@ -48,7 +48,7 @@ impl Default for Log {
 }
 
 impl Log {
-    fn with_writer(writer: impl Write + Send + 'static) -> io::Result<Self> {
+    pub(crate) fn with_writer(writer: impl Write + Send + 'static) -> io::Result<Self> {
         let (sender, receiver) = sync_channel::<Message>(CAPACITY);
         // No join on Drop: a blocked output pipe must not block shutdown.
         // The queue drains on disconnect if the sink is healthy; final

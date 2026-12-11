@@ -3076,7 +3076,7 @@ impl RangeTerrain {
                 if y as i32 == h - 1 {
                     c.pad_surface
                 } else {
-                    1
+                    self.subsoil()
                 }
             } else {
                 0
@@ -3318,7 +3318,15 @@ impl Generator for RangeTerrain {
         Some(self.subsoil())
     }
     fn soil_height(&self, x: u32, z: u32) -> Option<u32> {
-        Some(self.column_of(x, z).ground)
+        let c = self.column_of(x, z);
+        if let Some(ramp) = c.ramp {
+            return Some(ramp.max(0) as u32);
+        }
+        let mut h = c.ground;
+        if let Some(floor) = c.cut {
+            h = h.min(floor.max(0) as u32);
+        }
+        Some(h)
     }
     fn batches_columns(&self) -> bool {
         true
@@ -3393,9 +3401,10 @@ impl Generator for RangeTerrain {
         let ramp = self.canyon_ramp_height_bin(bin, x, z);
         let overlay_ramp = |buf: &mut [u16], base_y: u32| {
             if let Some(height) = ramp {
-                let end = (i64::from(height) - i64::from(base_y)).clamp(0, buf.len() as i64) as usize;
+                let rel = i64::from(height) - i64::from(base_y);
+                let end = rel.clamp(0, buf.len() as i64) as usize;
                 buf[..end].fill(6);
-                if end > 0 {
+                if rel >= 1 && rel <= buf.len() as i64 {
                     buf[end - 1] = 8;
                 }
                 buf[end..].fill(0);
@@ -3453,7 +3462,7 @@ impl Generator for RangeTerrain {
             let live = (height.max(0) as u32)
                 .saturating_sub(y0)
                 .min(out.len() as u32) as usize;
-            out[..live].fill(1);
+            out[..live].fill(self.subsoil());
             out[live..].fill(0);
             if height > 0 {
                 if let Some(top) = (height as u32 - 1).checked_sub(y0) {
@@ -3685,7 +3694,7 @@ impl Generator for RangeTerrain {
                     if y as i32 == h - 1 {
                         range_pad_surface(x, z, road)
                     } else {
-                        1
+                        self.subsoil()
                     }
                 } else {
                     0
@@ -3697,7 +3706,7 @@ impl Generator for RangeTerrain {
                 if (y as i32) + 1 == h {
                     range_pad_surface(x, z, road)
                 } else {
-                    1
+                    self.subsoil()
                 }
             } else {
                 0
@@ -6989,6 +6998,29 @@ pub struct CollapseWork {
     pub frontier_reuses: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PlateRetryGate {
+    crumb_room: usize,
+    bodies_free: usize,
+    usable_body_cap: usize,
+    fragments_len: usize,
+    resting_fragments: usize,
+    max_fragments: u32,
+    max_flying: u32,
+    max_resting: u32,
+    hull_reserve: u32,
+    autonomous_resting_cap: u32,
+    rebake_resting_threshold: u32,
+    rebake_batch_hysteresis: u32,
+    rebake_cells_per_tick: usize,
+    rebake_materials_hash: u64,
+    canopy_pulverize_mask: u32,
+    fragment_side: u8,
+    autonomous: bool,
+    battle_mode: bool,
+    backlog_len: usize,
+}
+
 pub struct BlastRange {
     // Derived once from the constructed layout; never part of tick work.
     motion_defaults: Vec<motion_tuning::Values>,
@@ -7103,6 +7135,10 @@ pub struct BlastRange {
     /// a live wave's field or next to a claimed cell, and the layer takes
     /// the rest in a batch. The latest edit per cell. In the snapshot.
     collapse_backlog: CollapseBacklog,
+    /// Persisted (optional snapshot section 94) gate pausing pure capacity-deferred
+    /// plate triggers while all plate capacity/policy inputs remain bit-identical
+    /// and no edits occur, avoiding tick-by-tick retries with exact save/restore parity.
+    plate_retry_gate: Option<PlateRetryGate>,
     /// The data ceiling on one fallen body; the room in the pool caps it
     /// further tick by tick.
     collapse_cap: usize,
@@ -7908,6 +7944,7 @@ impl BlastRange {
             collapsed_cells: 0,
             world_changed: nav::vehicle::Changed::default(),
             collapse_backlog: CollapseBacklog::default(),
+            plate_retry_gate: None,
             collapse_cap: stock.max_body_cells as usize,
             collapse_work: CollapseWork::default(),
             coarse_work: 0,
@@ -8585,6 +8622,28 @@ impl BlastRange {
         // also identifies the clock used by velocities and deadlines.
         b.u32(67);
         b.u32(crate::TICKS_PER_SECOND as u32);
+        if let Some(gate) = self.plate_retry_gate {
+            b.u32(94);
+            b.u64(gate.crumb_room as u64);
+            b.u64(gate.bodies_free as u64);
+            b.u64(gate.usable_body_cap as u64);
+            b.u64(gate.fragments_len as u64);
+            b.u64(gate.resting_fragments as u64);
+            b.u32(gate.max_fragments);
+            b.u32(gate.max_flying);
+            b.u32(gate.max_resting);
+            b.u32(gate.hull_reserve);
+            b.u32(gate.autonomous_resting_cap);
+            b.u32(gate.rebake_resting_threshold);
+            b.u32(gate.rebake_batch_hysteresis);
+            b.u64(gate.rebake_cells_per_tick as u64);
+            b.u64(gate.rebake_materials_hash);
+            b.u32(gate.canopy_pulverize_mask);
+            b.u8(gate.fragment_side);
+            b.bool(gate.autonomous);
+            b.bool(gate.battle_mode);
+            b.u64(gate.backlog_len as u64);
+        }
         let damage_detours: Vec<(u32, motion::DamageOpeningDetour)> = self
             .units
             .iter()
@@ -9283,6 +9342,36 @@ impl BlastRange {
         } else if crate::TICKS_PER_SECOND != modding::clock::STREAM_HZ as i32 {
             return None;
         }
+        let plate_retry_gate = if version == 94 {
+            let gate = PlateRetryGate {
+                crumb_room: usize::try_from(s.u64()).ok()?,
+                bodies_free: usize::try_from(s.u64()).ok()?,
+                usable_body_cap: usize::try_from(s.u64()).ok()?,
+                fragments_len: usize::try_from(s.u64()).ok()?,
+                resting_fragments: usize::try_from(s.u64()).ok()?,
+                max_fragments: s.u32(),
+                max_flying: s.u32(),
+                max_resting: s.u32(),
+                hull_reserve: s.u32(),
+                autonomous_resting_cap: s.u32(),
+                rebake_resting_threshold: s.u32(),
+                rebake_batch_hysteresis: s.u32(),
+                rebake_cells_per_tick: usize::try_from(s.u64()).ok()?,
+                rebake_materials_hash: s.u64(),
+                canopy_pulverize_mask: s.u32(),
+                fragment_side: s.u8(),
+                autonomous: s.bool(),
+                battle_mode: s.bool(),
+                backlog_len: usize::try_from(s.u64()).ok()?,
+            };
+            if !s.ok() || gate.backlog_len == 0 || !(1..=4).contains(&gate.fragment_side) {
+                return None;
+            }
+            version = s.u32();
+            Some(gate)
+        } else {
+            None
+        };
         let damage_detours = if version == 93 {
             let count = s.u32() as usize;
             if count == 0
@@ -10099,8 +10188,13 @@ impl BlastRange {
         // Transfers between world and bodies still to drain (ADR-431);
         // an older snapshot queued its detach digs with the orders.
         observe("transfers", bytes.len() - s.left(), None);
-        if version >= 41 && !r.world.load_transfers(&mut s) {
-            return None;
+        if version >= 41 {
+            if !r.world.load_transfers(&mut s) {
+                return None;
+            }
+        } else {
+            let origins = r.bodies.pending_origin_cells();
+            r.world.tag_legacy_body_source_digs(&origins);
         }
         observe("loadouts", bytes.len() - s.left(), None);
         if version >= 42 {
@@ -10224,6 +10318,12 @@ impl BlastRange {
         if version >= 75 {
             observe("construction", bytes.len() - s.left(), None);
             r.load_construction(&mut s, !explicit_skoba_forms)?;
+        }
+        if let Some(gate) = plate_retry_gate {
+            if gate.backlog_len != r.collapse_backlog.len() {
+                return None;
+            }
+            r.plate_retry_gate = Some(gate);
         }
         if let Some(dc) = molten_drain_cursor {
             if !r.matter.debris.has_molten() || dc > r.matter.debris.next_id {
@@ -11419,6 +11519,7 @@ impl BlastRange {
         self.surface_changed.clear();
         self.shield_hits.clear();
         self.water.vapor_events.clear();
+        self.matter.pulverized_visual.clear();
         self.step_upheaval();
         if self.water.has_free_water() {
             let resistance = Fx::from_ratio((1000 - self.water.tuning.drag_milli) as i32, 1000);
@@ -11446,10 +11547,12 @@ impl BlastRange {
         // Retain fields that may retire during this tick, including their
         // final confirmed trunk cuts. Newly arrived waves join after stepping.
         let mut nuclear_fields: Vec<_> = self.battle.nuclear_domains().collect();
-        self.relieve_autonomous_damage_pressure();
         self.sync_ground_admission();
         self.reserve_pending_damage();
         self.reserve_thermal_fragments();
+        if self.relieve_autonomous_damage_pressure() {
+            self.reserve_thermal_fragments();
+        }
         let changed = self.refresh_rubble(&physics_detail, &mut detail);
         completed("rubble");
         self.step_kinetic_jobs();
@@ -13003,6 +13106,7 @@ impl BlastRange {
         }
         self.world.flush();
         self.world.max_edits_per_tick = normal_edit_budget;
+        self.heat.record_confirmed_burnouts(self.world.completed());
         self.credit_digs();
         self.credit_lab_edits();
         nuclear_fields.extend(self.battle.nuclear_domains());
@@ -13028,13 +13132,9 @@ impl BlastRange {
                 .bodies
                 .list
                 .iter()
-                .map(|b| obstacles::Obstacle {
-                    min: [b.ox, b.oy, b.oz],
-                    max: [
-                        b.ox + i64::from(b.sx),
-                        b.oy + i64::from(b.height()),
-                        b.oz + i64::from(b.sz),
-                    ],
+                .map(|b| {
+                    let (min, max) = b.bounds();
+                    obstacles::Obstacle { min, max }
                 })
                 .collect();
             let mut flow_tags = vec![obstacles::TAG_BODY; flow_boxes.len()];
@@ -13100,18 +13200,35 @@ impl BlastRange {
                         || self.water.amount(p) > 0
                 });
         }
+        // Recompute `buoyant_rest` after molten quenching/flow and right before
+        // granular flow, then refresh again before collapse if granular movement
+        // or moisture transfer changed the world or water fields.
+        self.refresh_buoyant_rest();
         let carry_wet = self.water.has_wet();
         let obs = flow_obstacles.as_ref();
         let moved_grains = self.granular.step_moist_carrying(
             &mut self.world,
             |p| {
                 self.matter.debris.claimed(p)
-                    || obs.is_some_and(|idx| idx.contains_mask(p, obstacles::TAG_BODY))
+                    || (obs.is_some_and(|idx| idx.contains_mask(p, obstacles::TAG_BODY))
+                        && self.bodies.list.iter().any(|b| {
+                            let (lo, hi) = b.bounds();
+                            let [qx, qy, qz] = p.map(i64::from);
+                            qx >= lo[0]
+                                && qx < hi[0]
+                                && qy >= lo[1]
+                                && qy < hi[1]
+                                && qz >= lo[2]
+                                && qz < hi[2]
+                                && (!(b.resting || b.buoyant_rest)
+                                    || b.voxels.iter().any(|&v| b.world_of(v) == (qx, qy, qz)))
+                        }))
             },
             |p| self.water.repose_bonus(p),
             self.tick,
             carry_wet,
         );
+        let moved_any_grains = !moved_grains.is_empty();
         if carry_wet {
             for (from, to, mat) in moved_grains {
                 let from_vacated = !self.world.solid(from[0], from[1], from[2]);
@@ -13119,9 +13236,13 @@ impl BlastRange {
                     .transfer_wet(&self.world, from, to, mat, from_vacated, self.size);
             }
         }
+        let flow_edits_nonempty = self.world.edits().len() > flow_begin;
         let flow_edits = &self.world.edits()[flow_begin..];
         self.world_changed
             .columns(flow_edits.iter().map(|e| [e.x as i32, e.z as i32]));
+        if flow_edits_nonempty || moved_any_grains {
+            self.refresh_buoyant_rest();
+        }
         completed("material_flow");
         // Everything without support falls (ADR-299): the batch's collapse
         // layer finds what the edits left hanging and digs it out as
@@ -13206,23 +13327,34 @@ impl BlastRange {
             by_claim.set(by_claim.get() | (!in_wave && near_claim));
             in_wave || near_claim
         };
+        let plate_capacity_gated = self.plate_retry_gate.is_some_and(|gated| {
+            fresh.is_empty()
+                && !self.world.has_pending_edits()
+                && !self.collapse.pending()
+                && self.plate_retry_state(battle_mode) == gated
+        });
         let mut ready: Vec<voxel::world::Edit> = Vec::new();
-        if has_collapse && !awaiting {
+        if has_collapse && !awaiting && !plate_capacity_gated {
             // The latest edit of each cell, in cell order: what inserting
             // the drain into the backlog and admitting all of it gives
             // (ADR-681), without a map entry per edit.
+            self.plate_retry_gate = None;
             ready = self.collapse_backlog.prepare(&fresh, &mut detail);
-        } else {
+        } else if !fresh.is_empty() {
+            self.plate_retry_gate = None;
             self.collapse_backlog.extend(&fresh);
         }
         detail("collapse_admit_ready");
-        let runs = has_collapse && !awaiting && (!ready.is_empty() || self.collapse.pending());
+        let runs = has_collapse
+            && !awaiting
+            && !plate_capacity_gated
+            && (!ready.is_empty() || self.collapse.pending());
         let queued = ready.len() + self.collapse_backlog.len();
         self.collapse_work = CollapseWork {
             fresh_edits,
             queued,
             blocked_by: u8::from(awaiting) << 2,
-            blocked_ticks: if has_collapse && !runs {
+            blocked_ticks: if has_collapse && !runs && !plate_capacity_gated {
                 self.collapse_work.blocked_ticks.saturating_add(1)
             } else {
                 0
@@ -13233,7 +13365,7 @@ impl BlastRange {
         if runs {
             self.collapse.set_max_body_cells(self.collapse_cap);
             self.collapse_work.submitted = ready.len();
-            let collapse_stats = self.collapse.apply_iter_held_filtered(
+            let collapse_stats = self.collapse.apply_iter_held_policy(
                 &mut self.world,
                 ready.iter().copied(),
                 &mut self.bodies,
@@ -13248,10 +13380,22 @@ impl BlastRange {
                             .flatten()
                             .any(|f| f.liquid == mat)
                 },
+                &|mat| {
+                    !self
+                        .heat_tuning
+                        .melt_flow
+                        .iter()
+                        .flatten()
+                        .any(|f| f.liquid == mat)
+                },
             );
             if collapse_stats.held > 0 {
                 self.collapse_work.blocked_by |=
                     u8::from(by_wave.get()) | (u8::from(by_claim.get()) << 1);
+            }
+            if !self.collapse.retained_unanchored().is_empty() {
+                self.granular
+                    .observe_positions(self.collapse.retained_unanchored(), self.size);
             }
             self.collapse_work.gather_candidates = collapse_stats.gather_candidates;
             self.collapse_work.gather_buffer_peak = collapse_stats.gather_buffer_peak;
@@ -13278,8 +13422,11 @@ impl BlastRange {
                 usize::MAX
             };
             let mats = &self.matter.economy.mats;
-            let mut whole = Vec::new();
-            for b in std::mem::take(&mut self.bodies.list) {
+            let old_bodies = std::mem::take(&mut self.bodies.list);
+            let total_old = old_bodies.len();
+            let mut whole = Vec::with_capacity(total_old);
+            for (bi, b) in old_bodies.into_iter().enumerate() {
+                let remaining_old = total_old - bi - 1;
                 if !self.bodies.spawned.contains(&b.id) || b.vy < Fx::ZERO {
                     whole.push(b);
                     continue;
@@ -13303,58 +13450,97 @@ impl BlastRange {
                     }
                 }
                 let side = self.matter.fragment_box();
-                let severed_canopy_trunk = self.matter.canopy_pulverize(4)
-                    && shed.is_empty()
-                    && !keep.is_empty()
-                    && keep.len() <= 256
-                    && keep.iter().all(|&(_, m)| m == 5);
-                if shed.is_empty() && pulv.is_empty() && !severed_canopy_trunk {
+                let shed_pieces = crate::burst::Bursts::pieces_needed(&shed, side);
+                if shed_pieces > crumb_room {
+                    whole.push(b);
+                    continue;
+                }
+                let keep_islands = split_cohesive_islands(&keep);
+                let is_severed_trunk = |comp: &[([u32; 3], u16)]| -> bool {
+                    if !self.matter.canopy_pulverize(4)
+                        || comp.is_empty()
+                        || comp.len() > 384
+                        || !comp.iter().all(|&(_, m)| m == 5)
+                    {
+                        return false;
+                    }
+                    let (mut min_x, mut max_x) = (u32::MAX, 0u32);
+                    let (mut min_z, mut max_z) = (u32::MAX, 0u32);
+                    for &(p, _) in comp {
+                        min_x = min_x.min(p[0]);
+                        max_x = max_x.max(p[0]);
+                        min_z = min_z.min(p[2]);
+                        max_z = max_z.max(p[2]);
+                    }
+                    max_x - min_x < 6 && max_z - min_z < 6
+                };
+                let any_trunk = keep_islands.iter().any(|c| is_severed_trunk(c));
+                if shed.is_empty() && pulv.is_empty() && keep_islands.len() <= 1 && !any_trunk {
                     whole.push(b);
                     continue;
                 }
                 // Pieces, not cells: one piece holds a box of cells.
-                // When autonomous combat pulverizes `Mat 4` canopies, crumble a
-                // severed pure-wood (`Mat 5`) trunk into physical tumbling timber
-                // logs whenever `crumb_room` permits, even if an earlier blast
-                // already stripped its crown, instead of dropping an upright pole.
-                let mut rest = if severed_canopy_trunk {
-                    None
-                } else {
-                    (!keep.is_empty())
-                        .then(|| {
-                            let cells: Vec<(u32, u32, u32)> =
-                                keep.iter().map(|(p, _)| (p[0], p[1], p[2])).collect();
-                            voxel::bodies::Body::from_world_cells(&self.world, &cells)
-                        })
-                        .flatten()
-                };
-                let mut crumbling = crate::burst::Bursts::pieces_needed(&shed, side)
-                    + if rest.is_none() {
-                        crate::burst::Bursts::pieces_needed(&keep, side)
-                    } else {
-                        0
-                    };
-                if severed_canopy_trunk && crumbling > crumb_room {
-                    let cells: Vec<(u32, u32, u32)> =
-                        keep.iter().map(|(p, _)| (p[0], p[1], p[2])).collect();
-                    rest = voxel::bodies::Body::from_world_cells(&self.world, &cells);
-                    if rest.is_some() {
-                        crumbling = crate::burst::Bursts::pieces_needed(&shed, side);
+                // Stripping loose foliage/soil can split `keep` into multiple
+                // disconnected cohesive islands (e.g. two touching-crown trunks
+                // or severed upper/lower branches). Crumble narrow `Mat 5`
+                // timber trunks (up to 3x3x32 tall pines) into tumbling logs
+                // when `crumb_room` permits, and keep remaining cohesive
+                // islands as separate dynamic bodies so one grounded island
+                // never bakes another floating in mid-air.
+                let mut retained_islands: Vec<Vec<(u32, u32, u32)>> = Vec::new();
+                let mut trunk_crumbs: Vec<([u32; 3], u16)> = Vec::new();
+                let mut temp_room = crumb_room - shed_pieces;
+                for comp in keep_islands {
+                    if is_severed_trunk(&comp) {
+                        let need = crate::burst::Bursts::pieces_needed(&comp, side);
+                        if need <= temp_room {
+                            temp_room -= need;
+                            trunk_crumbs.extend(comp);
+                            continue;
+                        }
+                    }
+                    retained_islands.push(comp.into_iter().map(|(p, _)| (p[0], p[1], p[2])).collect());
+                }
+                let mut built_bodies = Vec::new();
+                if !retained_islands.is_empty() {
+                    let max_slots = self
+                        .bodies
+                        .max_bodies
+                        .saturating_sub(whole.len() + remaining_old)
+                        .max(1);
+                    if retained_islands.len() > max_slots {
+                        let tail: Vec<(u32, u32, u32)> = retained_islands
+                            .drain(max_slots - 1..)
+                            .flatten()
+                            .collect();
+                        retained_islands.push(tail);
+                    }
+                    let mut all_ok = true;
+                    for island in &retained_islands {
+                        if let Some(body) = voxel::bodies::Body::from_world_cells(&self.world, island)
+                        {
+                            built_bodies.push(body);
+                        } else {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    if !all_ok {
+                        whole.push(b);
+                        continue;
                     }
                 }
-                if crumbling > crumb_room {
-                    whole.push(b);
-                    continue;
-                }
-                crumb_room -= crumbling;
+                crumb_room = temp_room;
                 crumbs.append(&mut shed);
+                crumbs.append(&mut trunk_crumbs);
                 pulv_crumbs.append(&mut pulv);
-                match rest {
-                    Some(mut rest) => {
-                        rest.id = b.id;
-                        whole.push(rest);
-                    }
-                    None => crumbs.append(&mut keep),
+                for (idx, mut rest) in built_bodies.into_iter().enumerate() {
+                    rest.id = if idx == 0 {
+                        b.id
+                    } else {
+                        self.bodies.alloc_id()
+                    };
+                    whole.push(rest);
                 }
             }
             self.bodies.list = whole;
@@ -13379,7 +13565,12 @@ impl BlastRange {
                 {
                     self.collapse_backlog.insert(*e);
                 }
-                plate::fracture_iter(
+                let mut deferred_plate = Vec::new();
+                let side = self.matter.fragment_box();
+                let pulv_mask = self.matter.canopy_pulverize_mask;
+                let battle_ref = &self.battle;
+                let material_energy_j = self.config.material_energy_j;
+                plate::fracture_iter_budgeted_lazy(
                     layout,
                     &mut self.world,
                     &mut self.bodies,
@@ -13389,14 +13580,68 @@ impl BlastRange {
                         .filter(|(_, w)| !**w)
                         .map(|(e, _)| *e),
                     &mut crumbs,
-                    |mat| {
-                        self.matter
+                    &mut crumb_room,
+                    &mut self.matter,
+                    |matter_ref, world_ref, _bodies_ref| {
+                        if battle_mode || material_energy_j > 0 {
+                            let autonomous_weathering = battle_mode
+                                && battle_ref.autonomous
+                                && matter_ref.tuning.max_resting_fragments
+                                    >= battle_ref.tuning.autonomous_pool_caps[2].min(
+                                        u32::MAX.saturating_sub(matter_ref.tuning.max_fragments),
+                                    );
+                            let rebake_allowance = battle_mode.then_some(matter::RebakeAllowance {
+                                resting_threshold: battle_ref.tuning.rebake_resting_threshold
+                                    as usize,
+                                batch_hysteresis: battle_ref.tuning.rebake_batch_hysteresis
+                                    as usize,
+                                cell_budget: battle_ref.tuning.rebake_cells_per_tick,
+                                materials: &battle_ref.tuning.rebake_materials,
+                            });
+                            // Treat water, idle units, and bodies over settled rubble as
+                            // temporary blockers (not permanent) so a failed plate keeps its
+                            // trigger deferred in `collapse_backlog` and fractures as soon as
+                            // they clear and capacity opens up.
+                            matter_ref.max_admissible_ground_crumb_room(
+                                world_ref,
+                                autonomous_weathering,
+                                rebake_allowance,
+                                || |_| false,
+                            )
+                        } else {
+                            // Annihilation / pressure-only mode sends crushed supports
+                            // directly to the sink with unlimited `crumb_room`.
+                            usize::MAX
+                        }
+                    },
+                    side,
+                    pulv_mask,
+                    &mut deferred_plate,
+                    |matter_ref, mat| {
+                        matter_ref
                             .economy
                             .mats
                             .get(mat)
                             .map(|m| (m.strength, m.density, m.bend_span))
                     },
                 );
+                let backlog_before_plate = self.collapse_backlog.len();
+                let had_deferred_plate = !deferred_plate.is_empty();
+                for e in deferred_plate {
+                    self.collapse_backlog.insert(e);
+                }
+                if had_deferred_plate
+                    && backlog_before_plate == 0
+                    && !self.collapse.pending()
+                    && self.collapse.retained_unanchored().is_empty()
+                    && !self.world.has_pending_edits()
+                {
+                    let mut state = self.plate_retry_state(battle_mode);
+                    state.crumb_room = crumb_room;
+                    self.plate_retry_gate = Some(state);
+                } else {
+                    self.plate_retry_gate = None;
+                }
                 self.collapsed_cells += self.bodies.list[before..]
                     .iter()
                     .map(|b| b.voxels.len() as u64)
@@ -13430,6 +13675,7 @@ impl BlastRange {
             // tearing plate crushed (ADR-439) — are removed matter now
             // held by pieces, or sunk; their digs are nobody's and not
             // counted below.
+            let transfers_before = self.world.transfers_queued();
             let returned = if battle_mode || self.config.material_energy_j > 0 {
                 self.matter.collapse(&mut self.world, &crumbs).1
             } else {
@@ -13440,6 +13686,15 @@ impl BlastRange {
             for (_, mat) in &crumbs {
                 if let Some(n) = self.removed_materials.get_mut(usize::from(*mat)) {
                     *n += 1;
+                }
+            }
+            if returned > 0 {
+                for tr in self.world.transfers().skip(transfers_before) {
+                    if tr.mat != voxel::store::AIR {
+                        if let Some(n) = self.removed_materials.get_mut(usize::from(tr.mat)) {
+                            *n = n.saturating_sub(1);
+                        }
+                    }
                 }
             }
         }
@@ -13471,8 +13726,11 @@ impl BlastRange {
                 .iter()
                 .map(|e| [e.x as i32, e.z as i32]),
         );
-        self.collapse_backlog
-            .extend(&self.world.edits()[contact_begin..]);
+        if self.world.edits().len() > contact_begin {
+            self.plate_retry_gate = None;
+            self.collapse_backlog
+                .extend(&self.world.edits()[contact_begin..]);
+        }
         let water = &self.water;
         let materials = &self.matter.economy.mats;
         let mut slope_checks = self.granular.tuning.slope.checks_per_tick;
@@ -13549,6 +13807,16 @@ impl BlastRange {
         } else {
             Some(candidates[self.tick as usize % candidates.len()])
         };
+        let prev_body_boxes: Vec<(u64, [i64; 3], [i64; 3], i32)> = self
+            .bodies
+            .list
+            .iter()
+            .filter(|b| !b.fresh)
+            .map(|b| {
+                let (lo, hi) = b.bounds();
+                (b.id, lo, hi, b.tilt_angle)
+            })
+            .collect();
         let granular = &mut self.granular;
         let earlier = self.world.edits().len();
         self.bodies.step_contact(
@@ -13585,9 +13853,44 @@ impl BlastRange {
         let transfers = &self.world.edits()[earlier..];
         self.world_changed
             .columns(transfers.iter().map(|e| [e.x as i32, e.z as i32]));
-        self.collapse_backlog.extend(transfers);
+        if !transfers.is_empty() {
+            self.plate_retry_gate = None;
+            self.collapse_backlog.extend(transfers);
+        }
         self.granular
             .observe(&self.world.edits()[contact_begin..], self.size);
+        if !prev_body_boxes.is_empty() {
+            let mut vacated = Vec::new();
+            let [nx, ny, nz] = self.size;
+            for (id, lo, hi, prev_tilt) in prev_body_boxes {
+                let moved = match self.bodies.list.iter().find(|b| b.id == id) {
+                    Some(b) => b.bounds() != (lo, hi) || b.tilt_angle != prev_tilt,
+                    None => true,
+                };
+                if !moved {
+                    continue;
+                }
+                let x0 = lo[0].max(0) as u32;
+                let x1 = hi[0].clamp(0, i64::from(nx)) as u32;
+                let y0 = lo[1].max(0) as u32;
+                let y1 = (hi[1] + 1).clamp(0, i64::from(ny)) as u32;
+                let z0 = lo[2].max(0) as u32;
+                let z1 = hi[2].clamp(0, i64::from(nz)) as u32;
+                if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                    continue;
+                }
+                for z in (z0..z1).step_by(8).chain(std::iter::once(z1 - 1)) {
+                    for y in (y0..y1).step_by(8).chain(std::iter::once(y1 - 1)) {
+                        for x in (x0..x1).step_by(8).chain(std::iter::once(x1 - 1)) {
+                            vacated.push([x, y, z]);
+                        }
+                    }
+                }
+            }
+            if !vacated.is_empty() {
+                self.granular.observe_positions(&vacated, self.size);
+            }
+        }
         detail("debris_bodies");
         if !self.water.is_empty() {
             self.water.observe(self.world.edits(), self.size);
@@ -13629,7 +13932,10 @@ impl BlastRange {
             let erosion_edits = &self.world.edits()[erosion_begin..];
             self.world_changed
                 .columns(erosion_edits.iter().map(|e| [e.x as i32, e.z as i32]));
-            self.collapse_backlog.extend(erosion_edits);
+            if !erosion_edits.is_empty() {
+                self.plate_retry_gate = None;
+                self.collapse_backlog.extend(erosion_edits);
+            }
             self.water.observe(erosion_edits, self.size);
             self.granular.observe(erosion_edits, self.size);
             self.granular
@@ -13647,6 +13953,7 @@ impl BlastRange {
             navigation,
             water,
             heat,
+            heat_tuning,
             debris_env_tracker,
             units,
             gun,
@@ -13679,6 +13986,27 @@ impl BlastRange {
             world,
             &mut matter.debris,
         );
+        let mut active_heat_mask = 0u64;
+        let mut wide_active_heat: Vec<u16> = Vec::new();
+        for d in matter.economy.mats.definitions() {
+            if d.id != 0 && (d.kindling > 0 || d.melt > 0) {
+                if d.id < 64 {
+                    active_heat_mask |= 1u64 << d.id;
+                } else {
+                    wide_active_heat.push(d.id);
+                }
+            }
+        }
+        for f in heat_tuning.melt_flow.iter().flatten() {
+            if f.liquid != 0 {
+                if f.liquid < 64 {
+                    active_heat_mask |= 1u64 << f.liquid;
+                } else if !wide_active_heat.contains(&f.liquid) {
+                    wide_active_heat.push(f.liquid);
+                }
+            }
+        }
+        wide_active_heat.sort_unstable();
         matter.flush_observed_interacting(
             world,
             battle_mode || config.material_energy_j > 0,
@@ -13700,7 +14028,15 @@ impl BlastRange {
                 }
             },
             |p, share| {
-                heat.add(world, p, share);
+                let m = world.material(p[0], p[1], p[2]);
+                let accepts = if m < 64 {
+                    (active_heat_mask & (1u64 << m)) != 0
+                } else {
+                    wide_active_heat.binary_search(&m).is_ok()
+                };
+                if accepts {
+                    heat.add(world, p, share);
+                }
             },
         );
         // Merge settled full-voxel molten droplets into cellular world melt
@@ -13725,7 +14061,10 @@ impl BlastRange {
             if !melt_edits.is_empty() {
                 self.world_changed
                     .columns(melt_edits.iter().map(|e| [e.x as i32, e.z as i32]));
+            if !melt_edits.is_empty() {
+                self.plate_retry_gate = None;
                 self.collapse_backlog.extend(melt_edits);
+            }
                 self.water.observe(melt_edits, self.size);
                 self.granular.observe(melt_edits, self.size);
             }
@@ -13746,6 +14085,15 @@ impl BlastRange {
                 self.battle.tuning.rebake_resting_threshold as usize,
                 self.battle.tuning.rebake_batch_hysteresis as usize,
                 self.battle.tuning.rebake_cells_per_tick,
+            );
+        }
+        if battle_mode && self.battle.autonomous {
+            let reclaim_busy = self.collect_reclaim_busy();
+            self.matter.debris.drain_settled_autonomous_overflow(
+                &mut self.matter.economy,
+                &self.matter.tuning,
+                self.battle.tuning.autonomous_pool_caps,
+                &reclaim_busy,
             );
         }
         completed("debris");
@@ -13804,6 +14152,73 @@ impl BlastRange {
         self.world
             .refresh_dirty_floor_tiles(self.navigation.fell.materials);
         completed("accounting");
+    }
+
+    fn plate_retry_state(&self, battle_mode: bool) -> PlateRetryGate {
+        let crumb_room = if battle_mode || self.config.material_energy_j > 0 {
+            self.matter.ground_crumb_room() as usize
+        } else {
+            usize::MAX
+        };
+        let resting_bodies = self
+            .bodies
+            .list
+            .iter()
+            .filter(|b| {
+                b.resting
+                    && !b.awaiting_removal(&self.world)
+                    && !b.can_fall_after_pending_digs(&self.world)
+            })
+            .count();
+        let resting_fragments = self
+            .matter
+            .debris
+            .fragments
+            .iter()
+            .filter(|f| f.resting)
+            .count();
+        let mut rebake_materials_hash = 0xcbf2_9ce4_8422_2325u64;
+        for &m in &self.battle.tuning.rebake_materials {
+            rebake_materials_hash ^= u64::from(m);
+            rebake_materials_hash = rebake_materials_hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        PlateRetryGate {
+            crumb_room,
+            bodies_free: self.bodies.max_bodies.saturating_sub(self.bodies.list.len()),
+            usable_body_cap: self.bodies.max_bodies.saturating_sub(resting_bodies),
+            fragments_len: self.matter.debris.fragments.len(),
+            resting_fragments,
+            max_fragments: self.matter.tuning.max_fragments,
+            max_flying: self.matter.tuning.max_flying,
+            max_resting: self.matter.tuning.max_resting_fragments,
+            hull_reserve: self.matter.non_pulverizing_hull_reserve(),
+            autonomous_resting_cap: self.battle.tuning.autonomous_pool_caps[2],
+            rebake_resting_threshold: self.battle.tuning.rebake_resting_threshold,
+            rebake_batch_hysteresis: self.battle.tuning.rebake_batch_hysteresis,
+            rebake_cells_per_tick: self.battle.tuning.rebake_cells_per_tick,
+            rebake_materials_hash,
+            canopy_pulverize_mask: self.matter.canopy_pulverize_mask,
+            fragment_side: self.matter.fragment_box(),
+            autonomous: self.battle.autonomous,
+            battle_mode,
+            backlog_len: self.collapse_backlog.len(),
+        }
+    }
+
+    fn refresh_buoyant_rest(&mut self) {
+        if self.bodies.list.is_empty() {
+            return;
+        }
+        for b in &mut self.bodies.list {
+            b.buoyant_rest = !b.fresh
+                && !b.resting
+                && !b.awaiting_removal(&self.world)
+                && self.water.body_is_buoyant_stationary(
+                    b,
+                    &self.world,
+                    &self.matter.economy.mats,
+                );
+        }
     }
 
     fn world_deposit_blockers(
@@ -13873,6 +14288,11 @@ impl BlastRange {
                     max: hi.map(i64::from),
                 }),
         );
+        let reclaim_busy = self.collect_reclaim_busy();
+        (obstacles::Index::new(boxes), pending_fills, reclaim_busy)
+    }
+
+    fn collect_reclaim_busy(&self) -> std::collections::BTreeSet<u64> {
         let mut reclaim_busy = std::collections::BTreeSet::new();
         if let Some(reclaim) = self.mining.as_ref().and_then(|m| m.reclaim()) {
             reclaim.collect_active_pieces(&mut reclaim_busy);
@@ -13884,7 +14304,7 @@ impl BlastRange {
                 }
             }
         }
-        (obstacles::Index::new(boxes), pending_fills, reclaim_busy)
+        reclaim_busy
     }
 
     #[inline]
@@ -13955,7 +14375,10 @@ impl BlastRange {
         if !rebake_edits.is_empty() {
             self.world_changed
                 .columns(rebake_edits.iter().map(|e| [e.x as i32, e.z as i32]));
-            self.collapse_backlog.extend(rebake_edits);
+            if !rebake_edits.is_empty() {
+                self.plate_retry_gate = None;
+                self.collapse_backlog.extend(rebake_edits);
+            }
             self.water.observe(rebake_edits, self.size);
             self.granular.observe(rebake_edits, self.size);
         }
@@ -14595,6 +15018,64 @@ fn load_collapse_backlog(
         }
     }
     s.ok().then_some(edits)
+}
+
+fn split_cohesive_islands(cells: &[([u32; 3], u16)]) -> Vec<Vec<([u32; 3], u16)>> {
+    if cells.len() <= 1 {
+        return if cells.is_empty() {
+            Vec::new()
+        } else {
+            vec![cells.to_vec()]
+        };
+    }
+    let mut sorted = cells.to_vec();
+    sorted.sort_unstable_by_key(|&(p, _)| p);
+    sorted.dedup_by_key(|&mut (p, _)| p);
+    let mut seen = vec![false; sorted.len()];
+    let mut comps = Vec::new();
+    let mut queue = Vec::new();
+    const DIRS: [[i32; 3]; 6] = [
+        [-1, 0, 0],
+        [1, 0, 0],
+        [0, -1, 0],
+        [0, 1, 0],
+        [0, 0, -1],
+        [0, 0, 1],
+    ];
+    for start in 0..sorted.len() {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        queue.clear();
+        queue.push(start);
+        let mut comp = Vec::new();
+        let mut head = 0;
+        while head < queue.len() {
+            let cur = sorted[queue[head]];
+            head += 1;
+            comp.push(cur);
+            for [dx, dy, dz] in DIRS {
+                let (nx, ny, nz) = (
+                    cur.0[0] as i64 + dx as i64,
+                    cur.0[1] as i64 + dy as i64,
+                    cur.0[2] as i64 + dz as i64,
+                );
+                if nx < 0 || ny < 0 || nz < 0 {
+                    continue;
+                }
+                let nb = [nx as u32, ny as u32, nz as u32];
+                if let Ok(idx) = sorted.binary_search_by_key(&nb, |&(p, _)| p) {
+                    if !seen[idx] {
+                        seen[idx] = true;
+                        queue.push(idx);
+                    }
+                }
+            }
+        }
+        comps.push(comp);
+    }
+    comps
 }
 
 #[cfg(test)]
@@ -19722,11 +20203,23 @@ mod tests {
             }
         }
         assert!((100..5000).contains(&trees), "unexpected forest size {trees}");
+        assert_eq!(gen.soil_height(4500, 5000), Some(16));
+        assert_eq!(gen.soil_height(1600, 3700), Some(136));
+        assert_eq!(gen.soil_height(600, 600), Some(256));
+        assert_eq!(gen.material(600, 32, 600), 6);
+        assert_eq!(gen.uniform_box([600, 0, 600], [632, 32, 632]), Some(6));
+        assert!(
+            gen.material_candidates([600, 0, 600], [632, 32, 632])
+                .unwrap()
+                .contains(&6)
+        );
         for (x, z) in [
+            (600, 600),
             (1900, 7500),
             (1700, 6500),
             (5030, 5000),
-            (4400, 4200),
+            (1600, 3700),
+            (4500, 5000),
             (4750, 4700),
             (5250, 5300),
             (5000, 5000),
@@ -19746,6 +20239,16 @@ mod tests {
             gen.column(x, z, 0, &mut column);
             for (y, &mat) in column.iter().enumerate() {
                 assert_eq!(mat, gen.material(x, y as u32, z), "column {x},{y},{z}");
+            }
+            // Verify 32-voxel chunk-sized column slices (used by World::materialize) match point queries.
+            for y0 in (0..1024u32).step_by(32) {
+                let mut slice = [0u16; 32];
+                gen.column(x, z, y0, &mut slice);
+                assert_eq!(
+                    &slice[..],
+                    &column[y0 as usize..(y0 as usize + 32)],
+                    "chunk slice {x},{y0},{z}"
+                );
             }
         }
     }
@@ -23179,4 +23682,395 @@ mod tests {
         assert_ne!(body_a.edit_rev(), body_b.edit_rev());
     }
 
+    #[test]
+    fn spider_forest_ai_battle_fells_tall_pines_without_naked_vertical_poles_or_backlog() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        layout.size = [640, 192, 640];
+        layout.course = None;
+        layout.shields.clear();
+        layout.clear_min = [64, 64];
+        layout.clear_max = [600, 600];
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Spider,
+                at: [140, 16, 240],
+                allied: true,
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Base,
+                at: [520, 16, 520],
+                allied: false,
+                weapon: None,
+            },
+        ];
+        // Dense corridor of tall 3.2m procedural-style pines (`tall = 32 > fell.radius = 14`):
+        // - Center-track pines hit directly at their 3x3 Mat 5 trunks by Spider feet
+        // - Flanking pines whose outer Mat 4 skirts sit beside the leg track
+        let mut blocks = Vec::new();
+        for x in (180..360).step_by(28) {
+            for z in [226i32, 240, 254, 268] {
+                blocks.push(modding::range::RangeBlock {
+                    min: [x - 6, 22, z - 6],
+                    max: [x + 7, 48, z + 7],
+                    material: 4,
+                });
+                blocks.push(modding::range::RangeBlock {
+                    min: [x - 1, 16, z - 1],
+                    max: [x + 2, 44, z + 2],
+                    material: 5,
+                });
+            }
+        }
+        layout.blocks = blocks;
+        let mut c = config();
+        c.unit_ablation_resistance = layout.unit_resistance;
+        let mut r = BlastRange::with_layout(c, layout).unwrap();
+        assert_eq!(
+            (16..52u32)
+                .filter(|&y| r.world.material(180, y, 240) == 5)
+                .count(),
+            28,
+            "fixture must author full-height 28-voxel wooden trunks inside foliage crowns"
+        );
+        assert!(r.set_ai_vs_ai(true));
+        r.start_battle().unwrap();
+        assert!(r.battle_order(0, battle::Order::Move, Some([420, 240])));
+        r.battle.autonomous = true;
+        r.battle.ai.next_tick = u32::MAX;
+        r.sync_ground_admission();
+        // Pre-fill `8` real flying fragments at `max_flying = hull_piece_reserve + 8`
+        // (`RoutineBatchRoom == 0`, `ground_crumb_room == 0`) to prove pressure relief grows `max_flying`!
+        let initial_cap = r.battle.tuning.hull_piece_reserve + 8;
+        r.matter.tuning.max_flying = initial_cap;
+        for i in 0..8u32 {
+            let held = r
+                .matter
+                .economy
+                .ledger
+                .create(crate::matter::Kind::Debris, 0, u64::MAX);
+            let amount = r.matter.economy.per_voxel(1);
+            r.matter
+                .economy
+                .ledger
+                .reveal(r.matter.economy.ground, amount);
+            r.matter
+                .economy
+                .ledger
+                .transfer(r.matter.economy.ground, held, amount);
+            r.matter.debris.next_id += 1;
+            let id = r.matter.debris.next_id;
+            r.matter.economy.wrecks.push(crate::economy::Wreck {
+                held,
+                x: 80 + i as i32 * 4,
+                y: 60,
+                z: 80,
+            });
+            r.matter.debris.fragments.push(crate::burst::Fragment {
+                id,
+                position: phys::V3::new(
+                    Fx::from_int(80 + i as i32 * 4),
+                    Fx::from_int(60),
+                    Fx::from_int(80),
+                ),
+                velocity: phys::V3::new(Fx::ZERO, Fx::from_ratio(1, 4), Fx::ZERO),
+                material: 1,
+                paint: None,
+                mm: voxel::unit::WORLD_MM,
+                basis: crate::burst::IDENTITY,
+                mass_g: 1200,
+                count: 1,
+                shape: 1,
+                side: 1,
+                chunk: None,
+                held,
+                resting: false,
+            });
+        }
+        assert_eq!(r.matter.ground_crumb_room(), 0);
+
+        for _ in 0..240 {
+            r.step();
+            assert!(
+                r.collapse_work.blocked_ticks <= 2,
+                "CollapseLayer stalled for {} ticks",
+                r.collapse_work.blocked_ticks
+            );
+            assert!(
+                r.matter.felling_pending() < 4096,
+                "felling queue bloated to {}",
+                r.matter.felling_pending()
+            );
+        }
+        assert!(
+            r.matter.tuning.max_flying > initial_cap,
+            "relieve_autonomous_damage_pressure must grow max_flying past hull_piece_reserve saturation"
+        );
+        assert!(r.units[0].at[0] >= 280, "Spider did not advance across forest: {:?}", r.units[0].at);
+        for _ in 0..20 {
+            if r.matter.felling_pending() == 0 {
+                break;
+            }
+            r.step();
+        }
+        assert_eq!(r.matter.felling_pending(), 0);
+        assert!(r.matter.economy.ledger.balanced());
+
+        // Verify zero naked vertical Mat 5 telephone poles (`height >= 10` without any Mat 4 canopy)!
+        for x in (180..360).step_by(28) {
+            for z in [226u32, 240, 254, 268] {
+                let wood_h = (16..52u32)
+                    .filter(|&y| r.world.material(x, y, z) == 5)
+                    .count();
+                if wood_h >= 10 {
+                    let mut nearby_foliage = 0usize;
+                    for dz in -6i32..=6 {
+                        for dx in -6i32..=6 {
+                            for y in 22..48u32 {
+                                if r.world.material((x as i32 + dx) as u32, y, (z as i32 + dz) as u32) == 4 {
+                                    nearby_foliage += 1;
+                                }
+                            }
+                        }
+                    }
+                    assert!(
+                        nearby_foliage > 0,
+                        "naked vertical brown Mat 5 pole left standing at ({x}, {z}) with wood_h={wood_h} and 0 foliage"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn touching_tall_pines_on_undercut_soil_crumble_separately_without_loop_or_poles() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        layout.size = [640, 192, 640];
+        layout.course = None;
+        layout.shields.clear();
+        layout.blocks.clear();
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Base,
+                at: [420, 16, 420],
+                allied: true,
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Base,
+                at: [540, 16, 540],
+                allied: false,
+                weapon: None,
+            },
+        ];
+        layout.clear_min = [32, 32];
+        layout.clear_max = [600, 600];
+        let c = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+        let mut r = BlastRange::with_layout(c, layout).unwrap();
+        assert!(r.set_ai_vs_ai(true));
+        r.start_battle().unwrap();
+        assert!(r.matter.canopy_pulverize(4));
+
+        // Build two touching-crown tall pines (`3x3x32 = 288` Mat 5 trunk cells each = 576 total
+        // Mat 5 cells > former 256 limit!), one standing on a 2-layer overhanging Mat 7 shelf.
+        let floor = r.ground_level() as u32;
+        for (tx, tz, shelf) in [(64u32, 80u32, true), (78u32, 80u32, false)] {
+            if shelf {
+                for z in tz - 2..=tz + 2 {
+                    for x in tx - 2..=tx + 2 {
+                        for y in floor - 6..floor - 2 {
+                            r.world.queue_transfer(voxel::Edit::dig(x, y, z));
+                        }
+                        for y in floor - 2..floor {
+                            r.world.queue_transfer(voxel::Edit::put(x, y, z, 7));
+                        }
+                    }
+                }
+                // Carve out the perimeter around the 5x2x5 Mat 7 shelf so it has no ground anchor!
+                for y in floor - 6..floor {
+                    for z in tz - 3..=tz + 3 {
+                        for x in tx - 3..=tx + 3 {
+                            if x == tx - 3 || x == tx + 3 || z == tz - 3 || z == tz + 3 {
+                                r.world.queue_transfer(voxel::Edit::dig(x, y, z));
+                            }
+                        }
+                    }
+                }
+            } else {
+                for z in tz - 2..=tz + 2 {
+                    for x in tx - 2..=tx + 2 {
+                        r.world.queue_transfer(voxel::Edit::put(x, floor, z, 6));
+                    }
+                }
+            }
+            let trunk_y0 = if shelf { floor } else { floor + 1 };
+            for dy in 0..32u32 {
+                for dz in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        r.world.queue_transfer(voxel::Edit::put(
+                            (tx as i32 + dx) as u32,
+                            trunk_y0 + dy,
+                            (tz as i32 + dz) as u32,
+                            5,
+                        ));
+                    }
+                }
+            }
+        }
+        r.world.flush_transfers();
+        let mut init_edits = r.world.edits().to_vec();
+        // Now bridge both crowns with touching `Mat 4` foliage without overwriting committed Mat 5 trunks.
+        for y in floor + 18..floor + 26 {
+            for z in 77..=83u32 {
+                for x in 63..=79u32 {
+                    if r.world.material(x, y, z) == 0 {
+                        r.world.queue_transfer(voxel::Edit::put(x, y, z, 4));
+                    }
+                }
+            }
+        }
+        r.world.flush_transfers();
+        init_edits.extend_from_slice(r.world.edits());
+        r.collapse_backlog.extend(&init_edits);
+        // Sever Tree 2's rock base so `{ Mat 7 overhang + Tree 1 (288 Mat 5) + foliage + Tree 2 (288 Mat 5) }`
+        // becomes a single unanchored island!
+        for z in 78..=82 {
+            for x in 76..=80 {
+                r.world.queue_edit(voxel::Edit::dig(x, floor, z));
+            }
+        }
+        let mut zero_fall_landings = 0usize;
+        for _ in 0..80 {
+            r.step();
+            zero_fall_landings += r.bodies.landed_log.iter().filter(|l| l.fallen == 0).count();
+            assert!(r.matter.economy.ledger.balanced());
+        }
+        assert_eq!(zero_fall_landings, 0, "tree trunk baked back at fallen == 0 in a loop");
+        for tx in [64u32, 78u32] {
+            let standing_wood = (floor..floor + 42)
+                .filter(|&y| r.world.material(tx, y, 80) == 5)
+                .count();
+            assert_eq!(
+                standing_wood, 0,
+                "tall 288-cell pine at x={tx} left an upright Mat 5 pole ({standing_wood} cells)"
+            );
+        }
+    }
+
+    #[test]
+    fn mutual_cohesive_granular_cycle_collapses_completely_in_blast_range() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.battle = false;
+        layout.size = [640, 192, 640];
+        layout.course = None;
+        layout.shields.clear();
+        layout.blocks.clear();
+        layout.units.clear();
+        layout.clear_min = [32, 32];
+        layout.clear_max = [600, 600];
+        let c = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+        let mut r = BlastRange::with_layout(c, layout).unwrap();
+        let floor = r.ground_level() as u32;
+        let base_y = floor + 20;
+        // Anchor pillar `(40, floor..=base_y, 64)` + neck `(41, base_y, 64)` holding two
+        // genuinely 6-disconnected non-crumbling cohesive `Mat 5` islands (`battle = false`)
+        // where each island has a 5-sided socket trapping a `Mat 8` grain under the other's pin:
+        for y in floor..=base_y {
+            r.world.queue_transfer(voxel::Edit::put(40, y, 64, 6));
+        }
+        r.world.queue_transfer(voxel::Edit::put(41, base_y, 64, 6));
+        let mut wood = Vec::new();
+        for dy in 0..=4u32 {
+            wood.push([42, base_y + dy, 64]);
+        }
+        for dx in 3..=5u32 {
+            wood.push([40 + dx, base_y + 4, 64]);
+        }
+        wood.extend([[45, base_y + 3, 64], [45, base_y + 2, 64]]);
+        for dz in 1..=4u32 {
+            wood.push([42, base_y, 64 + dz]);
+        }
+        wood.extend([
+            [43, base_y, 68],
+            [44, base_y, 68],
+            [45, base_y, 68],
+            [46, base_y, 68],
+            [45, base_y, 67],
+            [45, base_y, 69],
+            [44, base_y + 1, 68],
+            [46, base_y + 1, 68],
+            [45, base_y + 1, 67],
+            [45, base_y + 1, 69],
+        ]);
+        // Island B: 5-sided cup around `(45, base_y + 1, 64)`, spine at `x = 48`, upper pin at `(45, base_y + 2, 68)`
+        wood.extend([
+            [45, base_y, 64],
+            [44, base_y, 64],
+            [46, base_y, 64],
+            [45, base_y, 63],
+            [45, base_y, 65],
+            [44, base_y + 1, 64],
+            [46, base_y + 1, 64],
+            [45, base_y + 1, 63],
+            [45, base_y + 1, 65],
+            [47, base_y, 64],
+        ]);
+        for dy in 0..=4u32 {
+            wood.push([48, base_y + dy, 64]);
+        }
+        for dz in 1..=4u32 {
+            wood.push([48, base_y + 4, 64 + dz]);
+        }
+        wood.extend([
+            [47, base_y + 4, 68],
+            [46, base_y + 4, 68],
+            [45, base_y + 4, 68],
+            [45, base_y + 3, 68],
+            [45, base_y + 2, 68],
+        ]);
+        wood.sort_unstable();
+        wood.dedup();
+        let wood_cells: Vec<([u32; 3], u16)> = wood.iter().map(|&p| (p, 5u16)).collect();
+        assert_eq!(
+            split_cohesive_islands(&wood_cells).len(),
+            2,
+            "Island A and Island B must be two disjoint 6-connected Mat 5 components"
+        );
+        for p in wood {
+            r.world.queue_transfer(voxel::Edit::put(p[0], p[1], p[2], 5));
+        }
+        r.world.queue_transfer(voxel::Edit::put(45, base_y + 1, 64, 8));
+        r.world.queue_transfer(voxel::Edit::put(45, base_y + 1, 68, 8));
+        r.world.flush_transfers();
+        let init = r.world.edits().to_vec();
+        r.collapse_backlog.extend(&init);
+
+        // Sever the neck `(41, base_y, 64)` and step 80 ticks: neither island nor grain may remain suspended,
+        // and no body may bake back at `fallen == 0`!
+        r.world.queue_edit(voxel::Edit::dig(41, base_y, 64));
+        let mut zero_fall_landings = 0usize;
+        for _ in 0..80 {
+            r.step();
+            zero_fall_landings += r.bodies.landed_log.iter().filter(|l| l.fallen == 0).count();
+            assert!(r.matter.economy.ledger.balanced());
+        }
+        assert_eq!(zero_fall_landings, 0, "cycle body baked prematurely at fallen == 0");
+        assert!(r.collapsed_cells > 0);
+        for y in base_y..base_y + 6 {
+            for z in 63..=69 {
+                for x in 42..=49 {
+                    assert_eq!(
+                        r.world.material(x, y, z),
+                        0,
+                        "stranded voxel remained suspended at ({x}, {y}, {z})"
+                    );
+                }
+            }
+        }
+    }
 }

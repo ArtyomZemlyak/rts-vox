@@ -7010,6 +7010,12 @@ impl Bursts {
     pub fn fragment_pools(&self, t: &Blast) -> FragmentPools {
         self.fragment_pools_counted(t).0
     }
+    #[inline]
+    pub(crate) fn total_parkable(&self) -> usize {
+        self.index
+            .total_parkable_fast(&self.fragments)
+            .unwrap_or_else(|()| self.fragments.iter().filter(|f| f.parkable()).count())
+    }
     /// Visit every `chunk.is_some()` fragment in exact ascending `self.fragments`
     /// vector order, using `SettledIndexState::chunk_slots` + unsynced tail when valid.
     pub fn for_each_chunk_fragment(&self, mut visit: impl FnMut(usize, &Fragment)) {

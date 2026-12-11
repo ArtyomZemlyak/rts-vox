@@ -317,7 +317,7 @@ impl Scene {
         layout: Option<RangeLayout>,
         validator: &sim_core::blast::placement::Validator,
     ) -> Result<(), String> {
-        self.reset_world_with_worker(config, layout, validator, None, None, None)
+        self.reset_world_with_worker(config, layout, validator, None, None, None, None)
     }
 
     fn reset_world_with_worker(
@@ -328,13 +328,22 @@ impl Scene {
         worker: Option<&mut sim_worker::SimWorkerClient>,
         gas: Option<&mut render::gas::GasInput>,
         prof: Option<&mut profile::Profile>,
+        streaming: Option<&mut streaming::Streaming>,
     ) -> Result<(), String> {
-        let generation = self
-            .generation
+        let cur_gen = self.generation;
+        let generation = cur_gen
             .checked_add(1)
             .ok_or_else(|| "Scene generation exhausted".to_string())?;
         if let Some(w) = worker {
-            w.reset_world(&mut self.sim, config, layout, validator, gas, prof)?;
+            w.reset_world_observing(
+                &mut self.sim,
+                config,
+                layout,
+                validator,
+                gas,
+                prof,
+                streaming.map(|s| (s, cur_gen)),
+            )?;
         } else {
             self.sim.reset_world(config, layout, validator)?;
         }
@@ -2078,6 +2087,511 @@ fn setup(
 /// Rebuild only after authoritative geometry changes, including its exposed cuts.
 // Explicit ECS inputs and disjoint filters describe the visual update borrows.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn emit_battle_impacts_to_gas(sim: &BlastRange, gas: &mut GasInput) {
+    for impact in sim.battle.impacts.iter().filter(|i| i.weapon.bursts()) {
+        let mut params = gas.params;
+        let c = sim.battle.config(impact.weapon);
+        params.origin.w = c.gas_cell_units as f32;
+        params.control.z = 1.0;
+        params.control.y = 0.0;
+        params.weapon.x = match impact.weapon {
+            sim_core::blast::battle::Weapon::Energy => 1.0,
+            sim_core::blast::battle::Weapon::Annihilation => 2.0,
+            _ => 0.0,
+        };
+        params.chemistry = Vec4::new(
+            c.reaction_milli as f32 / 1000.0,
+            c.cooling_milli as f32 / 1000.0,
+            c.buoyancy_milli as f32 / 1000.0,
+            c.gas_temperature_k as f32 / 1000.0,
+        );
+        params.charge = Vec4::new(
+            c.gas_fuel_milli as f32 / 1000.0,
+            c.gas_pressure_milli as f32 / 1000.0,
+            c.gas_display_mm as f32 / voxel::unit::WORLD_MM as f32,
+            0.0,
+        );
+        params.energy = Vec3::from(impact.at.map(|v| v as f32)).extend(0.0);
+        params.beam = Vec4::ZERO;
+        params.source = gas
+            .surface_source_for(
+                Vec3::from(impact.at.map(|v| v as f32)),
+                Vec3::from(std::array::from_fn::<_, 3, _>(|a| {
+                    (impact.from[a] - impact.at[a]) as f32
+                })),
+                c.gas_cell_units,
+            )
+            .extend(c.gas_source_radius as f32);
+        gas.atmosphere
+            .emit_at(params, render::gas::gas_clock(sim.tick));
+    }
+}
+
+fn emit_vapors_and_advance_gas(sim: &BlastRange, gas: &mut GasInput) -> f32 {
+    let vapors = &sim.water.vapor_events;
+    if !vapors.is_empty() {
+        let cap = sim.water.tuning.units_per_voxel.max(1) as f32;
+        let pick = (sim.tick as usize) % vapors.len();
+        let (p, units) = vapors[pick];
+        let mut params = gas.params;
+        params.control.z = 0.85;
+        params.weapon.x = -1.0;
+        params.weapon.z = 0.0;
+        params.chemistry = Vec4::new(0.0, 1.35, 22.0, 0.48);
+        params.charge = Vec4::new(0.0, 0.12, gas.params.charge.z * 0.65, 1.0);
+        let radius = (2.4 + (units as f32 / cap).sqrt() * 2.2).clamp(2.4, 5.5);
+        params.source = gas
+            .surface_source(Vec3::from(p.map(|v| v as f32)), Vec3::Y)
+            .extend(radius);
+        gas.atmosphere
+            .emit_at(params, render::gas::gas_clock(sim.tick));
+    }
+    gas.advance(render::gas::gas_clock(sim.tick));
+    let charge_start = sim.fire_tick.saturating_sub(sim.config.charge_ticks);
+    let charging = if sim.tick <= sim.fire_tick {
+        (sim.tick.saturating_sub(charge_start) as f32 / sim.config.charge_ticks.max(1) as f32)
+            .clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    gas.params.weapon.y = sim.tick as f32 / sim_core::TICKS_PER_SECOND as f32;
+    gas.params.beam.w = charging;
+    gas.params.energy.w = 0.0;
+    if let Some(v) = sim.shell {
+        gas.params.energy = Vec4::new(
+            v[0].raw() as f32 / 4294967296.0,
+            v[1].raw() as f32 / 4294967296.0,
+            v[2].raw() as f32 / 4294967296.0,
+            2.8,
+        );
+    } else if let Some(at) = sim.impact {
+        gas.params.energy = Vec4::new(at[0] as f32, at[1] as f32, at[2] as f32, 0.0);
+    }
+    charging
+}
+
+fn emit_standalone_impact_and_fire_gas(
+    sim: &BlastRange,
+    before_impact: (Option<[i32; 3]>, u32),
+    previous_shell: Option<Vec3>,
+    flame_cursor: &mut usize,
+    gas: &mut GasInput,
+    runtime_log: Option<&mut RuntimeLog>,
+) {
+    if (sim.impact, sim.impact_tick) != before_impact {
+        if let Some(at) = sim.impact {
+            // Solid shot contacts use their own bounded spark/spall layer.
+            // An empty cold gas field still adds explosion lighting/soot,
+            // so do not deposit one for a non-explosive projectile.
+            if sim.config.delivery != Delivery::Kinetic {
+                gas.params.control.z = 1.0;
+                let point = Vec3::from(at.map(|v| v as f32));
+                let outward = previous_shell.map_or(Vec3::Y, |p| p - point);
+                gas.params.source = gas
+                    .surface_source(point, outward)
+                    .extend(sim.config.gas_source_radius as f32);
+                let params = gas.params;
+                gas.atmosphere
+                    .emit_at(params, render::gas::gas_clock(sim.impact_tick));
+            }
+            if let Some(log) = runtime_log {
+                log.0.emit(status_log::Status::Impact {
+                    tick: sim.impact_tick,
+                    at,
+                });
+            }
+        }
+    }
+    if sim.impact.is_some() {
+        gas.params.control.y = render::gas::gas_clock(sim.tick - sim.impact_tick) as f32;
+    }
+    // Fire is decided by the authoritative heat (ADR-277); the image
+    // follows it. One small plume a tick where a voxel lights, and one
+    // where a voxel keeps burning, walking the fire voxel by voxel so
+    // a tree alight shows a flame and not a single puff (P-22). The
+    // flame's own chemistry is hotter and its plume smaller than the
+    // weapon's, so every flame shares one region of gas.
+    if let Some(p) = sim.heat.ignited.first() {
+        let mut params = gas.params;
+        params.control.z = 1.0;
+        params.weapon.x = 0.0;
+        params.chemistry.w = 2.7;
+        params.charge.x = 0.6;
+        params.charge.y = 0.06;
+        params.charge.w = 1.0; // Continuous surface fire, not an impact flash.
+        params.source = gas
+            .surface_source(Vec3::from(p.map(|v| v as f32)), Vec3::Y)
+            .extend(3.0);
+        gas.atmosphere
+            .emit_at(params, render::gas::gas_clock(sim.tick));
+    }
+    let alight = sim.heat.burning();
+    if alight > 0 {
+        *flame_cursor = (*flame_cursor + 1) % alight;
+        if let Some(p) = sim.heat.burning_cells().nth(*flame_cursor) {
+            let mut params = gas.params;
+            params.control.z = 1.0;
+            params.weapon.x = 0.0;
+            // Hot, little pressure and half the fuel: a flame, not a burst.
+            params.chemistry.w = (params.chemistry.w * 1.8).max(2.2);
+            params.charge = Vec4::new(
+                gas.params.charge.x * 0.5,
+                gas.params.charge.y * 0.2,
+                gas.params.charge.z * 0.5,
+                1.0,
+            );
+            params.source = gas
+                .surface_source(Vec3::from(p.map(|v| v as f32)), Vec3::Y)
+                .extend(FLAME_RADIUS);
+            gas.atmosphere
+                .emit_at(params, render::gas::gas_clock(sim.tick));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn drain_inflight_full(
+    w: &mut sim_worker::SimWorkerClient,
+    scene: &mut Scene,
+    gas: &mut GasInput,
+    visual: &mut moving::Visual,
+    fire_fx: &mut fire::Effects,
+    profile: Option<&mut profile::Profile>,
+    streaming: &mut streaming::Streaming,
+    runtime_log: Option<&mut RuntimeLog>,
+) {
+    drain_inflight_full_inner(
+        w,
+        scene,
+        gas,
+        visual,
+        fire_fx,
+        profile,
+        None,
+        streaming,
+        runtime_log,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_inflight_full_inner(
+    w: &mut sim_worker::SimWorkerClient,
+    scene: &mut Scene,
+    gas: &mut GasInput,
+    visual: &mut moving::Visual,
+    fire_fx: &mut fire::Effects,
+    profile: Option<&mut profile::Profile>,
+    deferred_profile: Option<&mut Vec<(std::time::Duration, Option<profile::CoreTick>)>>,
+    streaming: &mut streaming::Streaming,
+    mut runtime_log: Option<&mut RuntimeLog>,
+) {
+    let gen = scene.generation;
+    let mut prev_shell = scene.previous_shell;
+    let mut flame_cursor = scene.flame;
+    let mut step_before_impact = (None, 0u32);
+    let drained = w.drain_inflight_with_deferred_profile(
+        &mut scene.sim,
+        Some(gas),
+        profile,
+        deferred_profile,
+        Some((streaming, gen)),
+        |phase, sim, mut gas_opt| match phase {
+            sim_worker::DrainedStepPhase::BeforeAdvanced => {
+                step_before_impact = (sim.impact, sim.impact_tick);
+                prev_shell = sim
+                    .shell
+                    .map(|v| Vec3::from(v.map(|f| f.raw() as f32 / 4294967296.0)));
+                if sim.tick == sim.fire_tick {
+                    prev_shell = Some(muzzle_vec(sim));
+                }
+                if let Some(g) = gas_opt {
+                    moving::before(sim, visual, &g.window);
+                    fire_fx.capture_tree_felling(sim, g);
+                }
+                fire_fx.before(sim);
+            }
+            sim_worker::DrainedStepPhase::AfterApply { advanced } => {
+                if advanced {
+                    if let Some(g) = &mut gas_opt {
+                        emit_battle_impacts_to_gas(sim, g);
+                    }
+                    fire_fx.capture(sim);
+                }
+                if let Some(g) = gas_opt {
+                    fire_fx.capture_tree_felling(sim, g);
+                }
+            }
+            sim_worker::DrainedStepPhase::AfterTerrain { advanced } => {
+                if advanced {
+                    if let Some(g) = gas_opt {
+                        moving::occupancy(sim, g, visual);
+                        emit_standalone_impact_and_fire_gas(
+                            sim,
+                            step_before_impact,
+                            prev_shell,
+                            &mut flame_cursor,
+                            g,
+                            runtime_log.as_deref_mut(),
+                        );
+                        emit_vapors_and_advance_gas(sim, g);
+                    }
+                }
+            }
+        },
+    );
+    if drained > 0 {
+        if scene.realtime {
+            scene.acc =
+                (scene.acc - drained as f32 / sim_core::TICKS_PER_SECOND as f32).max(0.0);
+        }
+        scene.frame += drained;
+        scene.previous_shell = prev_shell;
+        scene.flame = flame_cursor;
+    }
+    fire_fx.capture_tree_felling(&mut scene.sim, gas);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn drain_and_reset_world_with_worker(
+    scene: &mut Scene,
+    config: ExplosionConfig,
+    layout: Option<RangeLayout>,
+    validator: &sim_core::blast::placement::Validator,
+    mut sim_worker: Option<&mut sim_worker::SimWorkerClient>,
+    gas: &mut GasInput,
+    visual: &mut moving::Visual,
+    fire_fx: &mut fire::Effects,
+    profile: &mut profile::Profile,
+    streaming: &mut streaming::Streaming,
+    runtime_log: Option<&mut RuntimeLog>,
+) -> Result<bool, String> {
+    let mut deferred_profile_steps = Vec::new();
+    if let Some(w) = sim_worker.as_deref_mut() {
+        if !w.is_exclusive() {
+            drain_inflight_full_inner(
+                w,
+                scene,
+                gas,
+                visual,
+                fire_fx,
+                None,
+                Some(&mut deferred_profile_steps),
+                streaming,
+                runtime_log,
+            );
+        }
+    }
+    let keep_terrain = layout.as_ref().is_some_and(|l| {
+        !streaming.loading()
+            && scene.sim.same_authored_terrain(l)
+            && scene.sim.world.touched_chunks() == 0
+            && scene.sim.surface_work.is_empty()
+    });
+    let res = scene.reset_world_with_worker(
+        config,
+        layout,
+        validator,
+        sim_worker,
+        Some(gas),
+        None,
+        Some(streaming),
+    );
+    if res.is_ok() {
+        // Discarded pre-reset ticks never enter `profile` (`simulation_ticks`, `core_rows`,
+        // or the stall `Trigger`), preventing post-reset generation/frame-row mismatches.
+        Ok(keep_terrain)
+    } else {
+        for (dur, core_tick) in deferred_profile_steps {
+            profile.record_worker_step(dur, core_tick);
+        }
+        res.map(|()| false)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_exclusive_mode(
+    sim_worker: Option<&mut sim_worker::SimWorkerClient>,
+    exclusive_needed: bool,
+    scene: &mut Scene,
+    gas: &mut GasInput,
+    visual: &mut moving::Visual,
+    fire_fx: &mut fire::Effects,
+    profile: &mut profile::Profile,
+    streaming: &mut streaming::Streaming,
+    runtime_log: Option<&mut RuntimeLog>,
+) {
+    if let Some(w) = sim_worker {
+        if exclusive_needed && !w.is_exclusive() {
+            enter_exclusive_full(
+                w,
+                scene,
+                gas,
+                visual,
+                fire_fx,
+                profile,
+                streaming,
+                runtime_log,
+            );
+        } else if !exclusive_needed && w.is_exclusive() {
+            w.leave_exclusive(scene);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enter_exclusive_full(
+    w: &mut sim_worker::SimWorkerClient,
+    scene: &mut Scene,
+    gas: &mut GasInput,
+    visual: &mut moving::Visual,
+    fire_fx: &mut fire::Effects,
+    profile: &mut profile::Profile,
+    streaming: &mut streaming::Streaming,
+    mut runtime_log: Option<&mut RuntimeLog>,
+) {
+    let gas_ready = gas.ready.load(Ordering::Relaxed);
+    let mut prev_shell = scene.previous_shell;
+    let mut flame_cursor = scene.flame;
+    let mut step_before_impact = (None, 0u32);
+    let drained = w.enter_exclusive_with_hooks(
+        scene,
+        Some(gas),
+        Some(profile),
+        Some(streaming),
+        |phase, sim, mut gas_opt| match phase {
+            sim_worker::DrainedStepPhase::BeforeAdvanced => {
+                step_before_impact = (sim.impact, sim.impact_tick);
+                prev_shell = sim
+                    .shell
+                    .map(|v| Vec3::from(v.map(|f| f.raw() as f32 / 4294967296.0)));
+                if sim.tick == sim.fire_tick {
+                    prev_shell = Some(muzzle_vec(sim));
+                }
+                if gas_ready {
+                    if let Some(g) = gas_opt {
+                        moving::before(sim, visual, &g.window);
+                        fire_fx.capture_tree_felling(sim, g);
+                    }
+                    fire_fx.before(sim);
+                }
+            }
+            sim_worker::DrainedStepPhase::AfterApply { advanced } => {
+                if advanced && gas_ready {
+                    if let Some(g) = &mut gas_opt {
+                        emit_battle_impacts_to_gas(sim, g);
+                    }
+                    fire_fx.capture(sim);
+                }
+                if gas_ready {
+                    if let Some(g) = gas_opt {
+                        fire_fx.capture_tree_felling(sim, g);
+                    }
+                }
+            }
+            sim_worker::DrainedStepPhase::AfterTerrain { advanced } => {
+                if advanced && gas_ready {
+                    if let Some(g) = gas_opt {
+                        moving::occupancy(sim, g, visual);
+                        emit_standalone_impact_and_fire_gas(
+                            sim,
+                            step_before_impact,
+                            prev_shell,
+                            &mut flame_cursor,
+                            g,
+                            runtime_log.as_deref_mut(),
+                        );
+                        emit_vapors_and_advance_gas(sim, g);
+                    }
+                }
+            }
+        },
+    );
+    if drained > 0 {
+        scene.previous_shell = prev_shell;
+        scene.flame = flame_cursor;
+    }
+    if gas_ready {
+        fire_fx.capture_tree_felling(&mut scene.sim, gas);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_worker_outbox_full(
+    w: &mut sim_worker::SimWorkerClient,
+    scene: &mut Scene,
+    gas: &mut GasInput,
+    visual: &mut moving::Visual,
+    fire_fx: &mut fire::Effects,
+    profile: &mut profile::Profile,
+    streaming: &mut streaming::Streaming,
+    mut runtime_log: Option<&mut RuntimeLog>,
+    drain_idle_lookahead: bool,
+) {
+    let gen = scene.generation;
+    let mut prev_shell = scene.previous_shell;
+    let mut flame_cursor = scene.flame;
+    let mut step_before_impact = (None, 0u32);
+    let drained = w.drain_paused_outbox_with_hooks(
+        &mut scene.sim,
+        Some(gas),
+        Some(profile),
+        Some((streaming, gen)),
+        drain_idle_lookahead,
+        |phase, sim, mut gas_opt| match phase {
+            sim_worker::DrainedStepPhase::BeforeAdvanced => {
+                step_before_impact = (sim.impact, sim.impact_tick);
+                prev_shell = sim
+                    .shell
+                    .map(|v| Vec3::from(v.map(|f| f.raw() as f32 / 4294967296.0)));
+                if sim.tick == sim.fire_tick {
+                    prev_shell = Some(muzzle_vec(sim));
+                }
+                if let Some(g) = gas_opt {
+                    moving::before(sim, visual, &g.window);
+                    fire_fx.capture_tree_felling(sim, g);
+                }
+                fire_fx.before(sim);
+            }
+            sim_worker::DrainedStepPhase::AfterApply { advanced } => {
+                if advanced {
+                    if let Some(g) = &mut gas_opt {
+                        emit_battle_impacts_to_gas(sim, g);
+                    }
+                    fire_fx.capture(sim);
+                }
+                if let Some(g) = gas_opt {
+                    fire_fx.capture_tree_felling(sim, g);
+                }
+            }
+            sim_worker::DrainedStepPhase::AfterTerrain { advanced } => {
+                if advanced {
+                    if let Some(g) = gas_opt {
+                        moving::occupancy(sim, g, visual);
+                        emit_standalone_impact_and_fire_gas(
+                            sim,
+                            step_before_impact,
+                            prev_shell,
+                            &mut flame_cursor,
+                            g,
+                            runtime_log.as_deref_mut(),
+                        );
+                        emit_vapors_and_advance_gas(sim, g);
+                    }
+                }
+            }
+        },
+    );
+    if drained > 0 {
+        if scene.realtime {
+            scene.acc =
+                (scene.acc - drained as f32 / sim_core::TICKS_PER_SECOND as f32).max(0.0);
+        }
+        scene.frame += drained;
+        scene.previous_shell = prev_shell;
+        scene.flame = flame_cursor;
+    }
+}
+
 fn advance(
     mut commands: Commands,
     mut scene: ResMut<Scene>,
@@ -2148,18 +2662,17 @@ fn advance(
     mut exit: MessageWriter<AppExit>,
 ) {
     gas.begin_frame();
+    if !gas.ready.load(Ordering::Relaxed) {
+        if keys.just_pressed(KeyCode::Escape) && !pilot.consumed_escape {
+            exit.write(AppExit::Success);
+        }
+        return;
+    }
     let exclusive_needed = laboratory
         .as_ref()
         .is_some_and(|l| l.active() || laboratory::replay_playing(l))
         || pilot.active()
         || panel.needs_exclusive_sim();
-    if let Some(w) = sim_worker.as_deref_mut() {
-        if exclusive_needed && !w.is_exclusive() {
-            w.enter_exclusive_presenting(&mut scene, Some(&mut gas), Some(&mut profile));
-        } else if !exclusive_needed && w.is_exclusive() {
-            w.leave_exclusive(&mut scene);
-        }
-    }
     if keys.just_pressed(KeyCode::Escape) && !pilot.consumed_escape {
         exit.write(AppExit::Success);
     }
@@ -2241,6 +2754,17 @@ fn advance(
             && !laboratory.as_ref().is_some_and(|lab| laboratory::replay_playing(lab)))
     {
         if scene.generation == u64::MAX {
+            sync_exclusive_mode(
+                sim_worker.as_deref_mut(),
+                exclusive_needed,
+                &mut scene,
+                &mut gas,
+                &mut visual,
+                &mut fire_fx,
+                &mut profile,
+                &mut streaming,
+                Some(&mut runtime_log),
+            );
             scene.notice = "Scene generation exhausted".into();
             return;
         }
@@ -2248,6 +2772,17 @@ fn advance(
             match read_layout(scene.layout_file.as_deref()) {
                 Ok(r) => r,
                 Err(e) => {
+                    sync_exclusive_mode(
+                        sim_worker.as_deref_mut(),
+                        exclusive_needed,
+                        &mut scene,
+                        &mut gas,
+                        &mut visual,
+                        &mut fire_fx,
+                        &mut profile,
+                        &mut streaming,
+                        Some(&mut runtime_log),
+                    );
                     scene.notice = e;
                     return;
                 }
@@ -2260,29 +2795,14 @@ fn advance(
             uncovered = false;
             kind = None;
         }
-        // Drain any in-flight worker steps BEFORE testing `keep_terrain` so
-        // craters or wear applied by lookahead frames cannot leak into the new
-        // world, and omit `profile` so discarded pre-reset ticks never stamp
-        // onto the post-reset generation's frame row.
-        if let Some(w) = sim_worker.as_deref_mut() {
-            if !w.is_exclusive() {
-                w.drain_inflight_applying(&mut scene.sim, Some(&mut gas), None);
-            }
-        }
-        let mut keep_terrain = false;
-        let next = if let Some((config, layout)) = authored.filter(|_| !changed) {
-            keep_terrain = !streaming.loading()
-                && scene.sim.same_authored_terrain(&layout)
-                && scene.sim.world.touched_chunks() == 0
-                && scene.sim.surface_work.is_empty();
-            scene.reset_world_with_worker(
-                config,
-                Some(layout),
-                &workshop.validator,
-                sim_worker.as_deref_mut(),
-                Some(&mut gas),
-                None,
-            )
+        // Drain any in-flight worker steps with full presentation BEFORE testing
+        // `keep_terrain` or attempting the reset: if validation rejects the layout,
+        // the continuing scene retains `scene.frame`, `scene.acc`, shell/flame
+        // tracking, gas deposits, and `RuntimeLog` events for completed lookahead
+        // ticks; if the reset succeeds, `drain_and_reset_world_with_worker` rolls
+        // back pre-reset `profile` frame step counters before the new generation runs.
+        let (reset_cfg, reset_layout) = if let Some((config, layout)) = authored.filter(|_| !changed) {
+            (config, Some(layout))
         } else if let Some(mut layout) = reloaded.clone() {
             if uncovered {
                 layout.blocks.clear();
@@ -2292,31 +2812,36 @@ fn advance(
                     u.kind = kind;
                 }
             }
-            let cfg = weapon_config(energy, anni, power, delivery);
-            keep_terrain = !streaming.loading()
-                && scene.sim.same_authored_terrain(&layout)
-                && scene.sim.world.touched_chunks() == 0
-                && scene.sim.surface_work.is_empty();
-            scene.reset_world_with_worker(
-                cfg,
-                Some(layout),
-                &workshop.validator,
-                sim_worker.as_deref_mut(),
-                Some(&mut gas),
-                None,
-            )
+            (weapon_config(energy, anni, power, delivery), Some(layout))
         } else {
-            scene.reset_world_with_worker(
-                weapon_config(energy, anni, power, delivery),
-                None,
-                &workshop.validator,
-                sim_worker.as_deref_mut(),
-                Some(&mut gas),
-                None,
-            )
+            (weapon_config(energy, anni, power, delivery), None)
         };
-        let Ok(()) = next else {
+        let next = drain_and_reset_world_with_worker(
+            &mut scene,
+            reset_cfg,
+            reset_layout,
+            &workshop.validator,
+            sim_worker.as_deref_mut(),
+            &mut gas,
+            &mut visual,
+            &mut fire_fx,
+            &mut profile,
+            &mut streaming,
+            Some(&mut runtime_log),
+        );
+        let Ok(keep_terrain) = next else {
             let _ = workshop.pending.take();
+            sync_exclusive_mode(
+                sim_worker.as_deref_mut(),
+                exclusive_needed,
+                &mut scene,
+                &mut gas,
+                &mut visual,
+                &mut fire_fx,
+                &mut profile,
+                &mut streaming,
+                Some(&mut runtime_log),
+            );
             scene.notice = format!("Layout rejected: {}", next.err().unwrap());
             eprintln!("{}", scene.notice);
             return;
@@ -2338,8 +2863,25 @@ fn advance(
             scene.sim.control();
         }
         if let Some(w) = sim_worker.as_deref_mut() {
-            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
+            let gen = scene.generation;
+            w.drain_paused_outbox_observing(
+                &mut scene.sim,
+                Some(&mut gas),
+                Some(&mut profile),
+                Some((&mut streaming, gen)),
+            );
         }
+        sync_exclusive_mode(
+            sim_worker.as_deref_mut(),
+            exclusive_needed,
+            &mut scene,
+            &mut gas,
+            &mut visual,
+            &mut fire_fx,
+            &mut profile,
+            &mut streaming,
+            Some(&mut runtime_log),
+        );
         moving::reset(&mut visual);
         scene.energy = energy;
         scene.anni = anni;
@@ -2357,9 +2899,10 @@ fn advance(
         gas.params.control.z = 0.0;
         gas.atmosphere.clear();
         configure_gas(&scene.sim, scene.energy, scene.anni, &mut gas);
-        if keep_terrain {
+        if keep_terrain && !streaming.loading() {
             moving::occupancy(&scene.sim, &mut gas, &mut visual);
         } else {
+            gas.invalidate_terrain();
             streaming.invalidate();
         }
         let rotation = gun_rotation(&scene.sim);
@@ -2380,12 +2923,17 @@ fn advance(
         }
         return;
     }
-    if !gas.ready.load(Ordering::Relaxed) {
-        if let Some(w) = sim_worker.as_deref_mut() {
-            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
-        }
-        return;
-    }
+    sync_exclusive_mode(
+        sim_worker.as_deref_mut(),
+        exclusive_needed,
+        &mut scene,
+        &mut gas,
+        &mut visual,
+        &mut fire_fx,
+        &mut profile,
+        &mut streaming,
+        Some(&mut runtime_log),
+    );
     if streaming.loading()
         || (scene.out.is_some() && gas.params.distant.z > 0.0 && gas.params.distant.w < 0.5)
     {
@@ -2393,8 +2941,19 @@ fn advance(
             scene.skip_delta = true;
         }
         if let Some(w) = sim_worker.as_deref_mut() {
-            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
+            drain_worker_outbox_full(
+                w,
+                &mut scene,
+                &mut gas,
+                &mut visual,
+                &mut fire_fx,
+                &mut profile,
+                &mut streaming,
+                Some(&mut runtime_log),
+                false,
+            );
         }
+        fire_fx.capture_tree_felling(&mut scene.sim, &gas);
         return;
     }
     if !recording.running() || !profile.running() {
@@ -2402,24 +2961,74 @@ fn advance(
             scene.skip_delta = false;
         }
         if let Some(w) = sim_worker.as_deref_mut() {
-            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
+            drain_worker_outbox_full(
+                w,
+                &mut scene,
+                &mut gas,
+                &mut visual,
+                &mut fire_fx,
+                &mut profile,
+                &mut streaming,
+                Some(&mut runtime_log),
+                false,
+            );
         }
+        fire_fx.capture_tree_felling(&mut scene.sim, &gas);
         return;
     }
     let single_step = laboratory
         .as_ref()
         .is_some_and(|l| l.active() && l.step_requested);
-    if (scene.paused && !single_step) || (scene.out.is_some() && scene.frame >= scene.finish) {
+    if scene.out.is_some() && scene.frame >= scene.finish {
         if let Some(w) = sim_worker.as_deref_mut() {
-            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
+            drain_worker_outbox_full(
+                w,
+                &mut scene,
+                &mut gas,
+                &mut visual,
+                &mut fire_fx,
+                &mut profile,
+                &mut streaming,
+                Some(&mut runtime_log),
+                false,
+            );
         }
+        fire_fx.capture_tree_felling(&mut scene.sim, &gas);
+        return;
+    }
+    if scene.paused && !single_step {
+        if let Some(w) = sim_worker.as_deref_mut() {
+            drain_worker_outbox_full(
+                w,
+                &mut scene,
+                &mut gas,
+                &mut visual,
+                &mut fire_fx,
+                &mut profile,
+                &mut streaming,
+                Some(&mut runtime_log),
+                false,
+            );
+        }
+        fire_fx.capture_tree_felling(&mut scene.sim, &gas);
         return;
     }
     if scene.skip_delta && !single_step {
         scene.skip_delta = false;
         if let Some(w) = sim_worker.as_deref_mut() {
-            w.drain_paused_outbox_presenting(&mut scene.sim, Some(&mut gas), Some(&mut profile));
+            drain_worker_outbox_full(
+                w,
+                &mut scene,
+                &mut gas,
+                &mut visual,
+                &mut fire_fx,
+                &mut profile,
+                &mut streaming,
+                Some(&mut runtime_log),
+                false,
+            );
         }
+        fire_fx.capture_tree_felling(&mut scene.sim, &gas);
         return;
     }
     if single_step {
@@ -2518,9 +3127,16 @@ fn advance(
         };
         if let Some(mut done) = worker_done.take() {
             if !done.advanced {
+                let patch_start = gas.terrain_dirty.len();
                 let unit_start: Vec<_> = scene.sim.units.iter().map(|u| u.removed.len()).collect();
                 scene.sim.apply_published_frame(&mut done.frame);
+                fire_fx.capture_tree_felling(&mut scene.sim, &gas);
                 apply_terrain(&scene.sim, &mut gas, &unit_start);
+                streaming.observe(
+                    &scene.sim,
+                    scene.generation,
+                    &gas.terrain_dirty[patch_start..],
+                );
                 let w = sim_worker.as_mut().unwrap();
                 w.recycle_frame(done.frame);
                 if scene.realtime && !single_step && !profile.nearing_cutoff(time.elapsed_secs_f64()) {
@@ -2556,6 +3172,7 @@ fn advance(
             scene.previous_shell = Some(muzzle_vec(&scene.sim));
         }
         moving::before(&scene.sim, &mut visual, &gas.window);
+        fire_fx.capture_tree_felling(&mut scene.sim, &gas);
         fire_fx.before(&scene.sim);
         if !replaying {
             if panel.demo {
@@ -2597,49 +3214,7 @@ fn advance(
             profile.record_tick(started.elapsed());
             None
         };
-        for impact in scene
-            .sim
-            .battle
-            .impacts
-            .iter()
-            .filter(|i| i.weapon.bursts())
-        {
-            let mut params = gas.params;
-            let c = scene.sim.battle.config(impact.weapon);
-            params.origin.w = c.gas_cell_units as f32;
-            params.control.z = 1.0;
-            params.control.y = 0.0;
-            params.weapon.x = match impact.weapon {
-                sim_core::blast::battle::Weapon::Energy => 1.0,
-                sim_core::blast::battle::Weapon::Annihilation => 2.0,
-                _ => 0.0,
-            };
-            params.chemistry = Vec4::new(
-                c.reaction_milli as f32 / 1000.0,
-                c.cooling_milli as f32 / 1000.0,
-                c.buoyancy_milli as f32 / 1000.0,
-                c.gas_temperature_k as f32 / 1000.0,
-            );
-            params.charge = Vec4::new(
-                c.gas_fuel_milli as f32 / 1000.0,
-                c.gas_pressure_milli as f32 / 1000.0,
-                c.gas_display_mm as f32 / voxel::unit::WORLD_MM as f32,
-                0.0,
-            );
-            params.energy = Vec3::from(impact.at.map(|v| v as f32)).extend(0.0);
-            params.beam = Vec4::ZERO;
-            params.source = gas
-                .surface_source_for(
-                    Vec3::from(impact.at.map(|v| v as f32)),
-                    Vec3::from(std::array::from_fn::<_, 3, _>(|a| {
-                        (impact.from[a] - impact.at[a]) as f32
-                    })),
-                    c.gas_cell_units,
-                )
-                .extend(c.gas_source_radius as f32);
-            gas.atmosphere
-                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
-        }
+        emit_battle_impacts_to_gas(&scene.sim, &mut gas);
         fire_fx.capture(&scene.sim);
         let us = step_us_override.unwrap_or_else(|| started.elapsed().as_micros());
         let lab_stopped = laboratory
@@ -2652,7 +3227,7 @@ fn advance(
             scene.step_us.max(us)
         };
         scene.frame += 1;
-        fire_fx.capture_tree_felling(&scene.sim, &gas);
+        fire_fx.capture_tree_felling(&mut scene.sim, &gas);
         let terrain_started = std::time::Instant::now();
         let patch_start = gas.terrain_dirty.len();
         let prepared = if let Some(pool) = bevy::tasks::ComputeTaskPool::try_get()
@@ -2688,126 +3263,25 @@ fn advance(
             profile.measure_camera(0, start.elapsed());
         }
         profile.measure(1, terrain_started.elapsed());
-        if (scene.sim.impact, scene.sim.impact_tick) != before {
-            if let Some(at) = scene.sim.impact {
-                // Solid shot contacts use their own bounded spark/spall layer.
-                // An empty cold gas field still adds explosion lighting/soot,
-                // so do not deposit one for a non-explosive projectile.
-                if scene.sim.config.delivery != Delivery::Kinetic {
-                    gas.params.control.z = 1.0;
-                    let point = Vec3::from(at.map(|v| v as f32));
-                    let outward = scene.previous_shell.map_or(Vec3::Y, |p| p - point);
-                    gas.params.source = gas
-                        .surface_source(point, outward)
-                        .extend(scene.sim.config.gas_source_radius as f32);
-                    let params = gas.params;
-                    gas.atmosphere
-                        .emit_at(params, render::gas::gas_clock(scene.sim.impact_tick));
-                }
-                runtime_log.0.emit(status_log::Status::Impact {
-                    tick: scene.sim.impact_tick,
-                    at,
-                });
-            }
-        }
-        if scene.sim.impact.is_some() {
-            gas.params.control.y =
-                render::gas::gas_clock(scene.sim.tick - scene.sim.impact_tick) as f32;
-        }
-        // Fire is decided by the authoritative heat (ADR-277); the image
-        // follows it. One small plume a tick where a voxel lights, and one
-        // where a voxel keeps burning, walking the fire voxel by voxel so
-        // a tree alight shows a flame and not a single puff (P-22). The
-        // flame's own chemistry is hotter and its plume smaller than the
-        // weapon's, so every flame shares one region of gas.
-        if let Some(p) = scene.sim.heat.ignited.first() {
-            let mut params = gas.params;
-            params.control.z = 1.0;
-            params.weapon.x = 0.0;
-            params.chemistry.w = 2.7;
-            params.charge.x = 0.6;
-            params.charge.y = 0.06;
-            params.charge.w = 1.0; // Continuous surface fire, not an impact flash.
-            params.source = gas
-                .surface_source(Vec3::from(p.map(|v| v as f32)), Vec3::Y)
-                .extend(3.0);
-            gas.atmosphere
-                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
-        }
-        let alight = scene.sim.heat.burning();
-        if alight > 0 {
-            scene.flame = (scene.flame + 1) % alight;
-            if let Some(p) = scene.sim.heat.burning_cells().nth(scene.flame) {
-                let mut params = gas.params;
-                params.control.z = 1.0;
-                params.weapon.x = 0.0;
-                // Hot, little pressure and half the fuel: a flame, not a burst.
-                params.chemistry.w = (params.chemistry.w * 1.8).max(2.2);
-                params.charge = Vec4::new(
-                    gas.params.charge.x * 0.5,
-                    gas.params.charge.y * 0.2,
-                    gas.params.charge.z * 0.5,
-                    1.0,
-                );
-                params.source = gas
-                    .surface_source(Vec3::from(p.map(|v| v as f32)), Vec3::Y)
-                    .extend(FLAME_RADIUS);
-                gas.atmosphere
-                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
-            }
-        }
+        let scene_ref = &mut *scene;
+        emit_standalone_impact_and_fire_gas(
+            &scene_ref.sim,
+            before,
+            scene_ref.previous_shell,
+            &mut scene_ref.flame,
+            &mut gas,
+            Some(&mut runtime_log),
+        );
         // Water-quench and laser/blast evaporation emit cool, buoyant steam
         // plumes (`weapon.x = -1.0`) sharing one compatible atmosphere region.
-        let vapors = &scene.sim.water.vapor_events;
-        if !vapors.is_empty() {
-            let cap = scene.sim.water.tuning.units_per_voxel.max(1) as f32;
-            let pick = (scene.sim.tick as usize) % vapors.len();
-            let (p, units) = vapors[pick];
-            let mut params = gas.params;
-            params.control.z = 0.85;
-            params.weapon.x = -1.0;
-            params.weapon.z = 0.0;
-            params.chemistry = Vec4::new(0.0, 1.35, 22.0, 0.48);
-            params.charge = Vec4::new(0.0, 0.12, gas.params.charge.z * 0.65, 1.0);
-            let radius = (2.4 + (units as f32 / cap).sqrt() * 2.2).clamp(2.4, 5.5);
-            params.source = gas
-                .surface_source(Vec3::from(p.map(|v| v as f32)), Vec3::Y)
-                .extend(radius);
-            gas.atmosphere
-                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
-        }
         let gas_started = std::time::Instant::now();
-        gas.advance(render::gas::gas_clock(scene.sim.tick));
+        let charging = emit_vapors_and_advance_gas(&scene.sim, &mut gas);
         profile.measure(2, gas_started.elapsed());
         let age = if scene.sim.impact.is_some() {
             (scene.sim.tick - scene.sim.impact_tick) as f32 / sim_core::TICKS_PER_SECOND as f32
         } else {
             100.0
         };
-        let charge_start = scene
-            .sim
-            .fire_tick
-            .saturating_sub(scene.sim.config.charge_ticks);
-        let charging = if scene.sim.tick <= scene.sim.fire_tick {
-            (scene.sim.tick.saturating_sub(charge_start) as f32
-                / scene.sim.config.charge_ticks.max(1) as f32)
-                .clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        gas.params.weapon.y = scene.sim.tick as f32 / sim_core::TICKS_PER_SECOND as f32;
-        gas.params.beam.w = charging;
-        gas.params.energy.w = 0.0;
-        if let Some(v) = scene.sim.shell {
-            gas.params.energy = Vec4::new(
-                v[0].raw() as f32 / 4294967296.0,
-                v[1].raw() as f32 / 4294967296.0,
-                v[2].raw() as f32 / 4294967296.0,
-                2.8,
-            );
-        } else if let Some(at) = scene.sim.impact {
-            gas.params.energy = Vec4::new(at[0] as f32, at[1] as f32, at[2] as f32, 0.0);
-        }
         for (mut l, mut t) in &mut light {
             l.color = if scene.energy {
                 Color::srgb(0.60, 0.78, 1.0)

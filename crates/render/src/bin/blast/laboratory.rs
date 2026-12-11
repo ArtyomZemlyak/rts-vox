@@ -398,6 +398,8 @@ struct Suspended {
     pilot: pilot::Pilot,
     projection: Option<Projection>,
     worker_state: Option<super::sim_worker::CheckedOutWorkerState>,
+    atmosphere: render::gas::SuspendedAtmosphere,
+    effects: fire::Effects,
 }
 #[derive(Clone)]
 struct ResultRow {
@@ -417,6 +419,7 @@ pub struct Laboratory {
     pub recipe: Recipe,
     saved: Option<Box<Suspended>>,
     requested: bool,
+    pub(super) open_pending: bool,
     specimen: Option<RangeBlock>,
     initial: usize,
     remaining: usize,
@@ -500,6 +503,7 @@ impl Laboratory {
             recipe: Recipe::default(),
             saved: None,
             requested,
+            open_pending: false,
             specimen: None,
             initial: 0,
             remaining: 0,
@@ -1105,12 +1109,13 @@ pub fn actions(
     (
         mut overrides,
         mut pilot,
-        profile,
+        mut profile,
         mut streaming,
         mut visual,
         mut effects,
         mut gas,
         mut sim_worker,
+        mut runtime_log,
     ): (
         ResMut<knobs::Overrides>,
         ResMut<pilot::Pilot>,
@@ -1120,6 +1125,7 @@ pub fn actions(
         ResMut<fire::Effects>,
         ResMut<GasInput>,
         Option<ResMut<super::sim_worker::SimWorkerClient>>,
+        Option<ResMut<super::RuntimeLog>>,
     ),
     _main_thread: bevy::ecs::system::NonSendMarker,
     inputs: Query<(&LabAction, &Interaction), Changed<Interaction>>,
@@ -1131,15 +1137,30 @@ pub fn actions(
     ejecta: Query<Entity, With<Ejecta>>,
     menu: Option<Res<frontend::Menu>>,
 ) {
+    let menu_shown = menu.as_ref().is_some_and(|m| m.shown());
     let navigation = menu.as_ref().and_then(|m| m.panel_command());
     let lab_navigation = menu.as_ref().and_then(|m| m.lab_command());
-    if menu.as_ref().is_some_and(|m| m.shown()) && lab_navigation.is_none()
-        && navigation != Some(panel::Action::Laboratory) { return; }
-    let startup = lab.requested;
-    let enter = startup || navigation == Some(panel::Action::Laboratory)
-        || open
+    let open_pressed = !menu_shown
+        && open
             .iter()
             .any(|(a, i)| *i == Interaction::Pressed && *a == panel::Action::Laboratory);
+    if !lab.active() && (navigation == Some(panel::Action::Laboratory) || open_pressed) {
+        lab.open_pending = true;
+    }
+    if sim_worker.is_some() && !gas.ready.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if menu_shown
+        && lab_navigation.is_none()
+        && navigation != Some(panel::Action::Laboratory)
+    {
+        return;
+    }
+    let startup = lab.requested;
+    let enter = startup
+        || std::mem::take(&mut lab.open_pending)
+        || navigation == Some(panel::Action::Laboratory)
+        || open_pressed;
     lab.requested = false;
     let mut transition = false;
     if enter && !lab.active() {
@@ -1396,9 +1417,20 @@ pub fn actions(
                     )
                 });
                 let worker_state = sim_worker.as_deref_mut().and_then(|w| {
-                    w.enter_exclusive_presenting(&mut scene, Some(&mut gas), None);
+                    super::enter_exclusive_full(
+                        w,
+                        &mut scene,
+                        &mut gas,
+                        &mut visual,
+                        &mut effects,
+                        &mut profile,
+                        &mut streaming,
+                        runtime_log.as_deref_mut(),
+                    );
                     w.take_checked_out_state()
                 });
+                let suspended_atmosphere = gas.atmosphere.suspend();
+                let suspended_effects = effects.clone();
                 lab.saved = Some(Box::new(Suspended {
                     scene: std::mem::replace(&mut *scene, replacement),
                     workshop: std::mem::replace(&mut *edit, workshop),
@@ -1410,6 +1442,8 @@ pub fn actions(
                     pilot: std::mem::replace(&mut *pilot, pilot::Pilot::default()),
                     projection,
                     worker_state,
+                    atmosphere: suspended_atmosphere,
+                    effects: suspended_effects,
                 }));
                 for mut c in &mut cursors {
                     c.visible = true;
@@ -1817,6 +1851,7 @@ pub fn actions(
         return;
     }
     let mut replay_effects = None;
+    let mut restored_atmosphere = None;
     let mut replay_restored = false;
     let supersedes_seek = |action| matches!(action,
         LabAction::ReplaySeek(_) | LabAction::ReplayJump(_) | LabAction::ReplayLeave | LabAction::Back
@@ -2129,6 +2164,8 @@ pub fn actions(
             *panel = saved.panel;
             *overrides = saved.overrides;
             *pilot = saved.pilot;
+            replay_effects = Some(saved.effects);
+            restored_atmosphere = Some(saved.atmosphere);
             if let Some(p) = saved.projection {
                 for mut current in &mut projections {
                     *current = p.clone();
@@ -3060,24 +3097,32 @@ pub fn actions(
         gas.atmosphere.clear();
         gas.params.control.z = 0.0;
         configure_gas(&scene.sim, scene.energy, scene.anni, &mut gas);
+        gas.invalidate_terrain();
+        if let Some(saved_atmo) = restored_atmosphere.take() {
+            gas.atmosphere
+                .restore_suspended(saved_atmo, &[], render::gas::TerrainWindow::default());
+        }
         if replay_restored && scene.sim.config.delivery != Delivery::Kinetic {
             if let (Some(at), Some((start, _))) = (scene.sim.impact, lab.replay.bounds()) {
                 if scene.sim.impact_tick >= start && scene.sim.impact_tick <= scene.sim.tick {
                     let point = Vec3::from(at.map(|v| v as f32));
                     let mut params = gas.params;
                     params.control.z = 1.0;
-                    params.source = gas
-                        .surface_source(point, Vec3::Y)
-                        .extend(scene.sim.config.gas_source_radius as f32);
+                    params.source = world_surface_source(
+                        &scene.sim.world,
+                        point,
+                        Vec3::Y,
+                        gas.params.origin.w as i32,
+                    )
+                    .extend(scene.sim.config.gas_source_radius as f32);
                     let born = render::gas::gas_clock(scene.sim.impact_tick);
                     let now = render::gas::gas_clock(scene.sim.tick);
-                    let g = &mut *gas;
-                    g.atmosphere.restore_replay_impact(
+                    gas.atmosphere.restore_replay_impact(
                         params,
                         born,
                         now,
-                        &g.terrain_words,
-                        g.window,
+                        &[],
+                        render::gas::TerrainWindow::default(),
                     );
                 }
             }
@@ -3087,6 +3132,39 @@ pub fn actions(
             commands.entity(e).despawn();
         }
     }
+}
+
+fn world_surface_source(world: &voxel::World, point: Vec3, outward: Vec3, edge: i32) -> Vec3 {
+    if edge <= 0 {
+        return point;
+    }
+    let direction = outward.normalize_or_zero();
+    let span = edge * 2 - 1;
+    for step in 0..=8 {
+        let candidate = point + direction * (step as f32 * edge as f32 * 0.5);
+        let base = candidate.floor().as_ivec3() - IVec3::splat(edge - 1);
+        let lo = base.max(IVec3::ZERO);
+        let hi = (base + IVec3::splat(span)).min(IVec3::new(
+            world.nx as i32,
+            world.ny as i32,
+            world.nz as i32,
+        ));
+        let mut blocked = false;
+        'scan: for z in lo.z..hi.z {
+            for y in lo.y..hi.y {
+                for x in lo.x..hi.x {
+                    if world.solid(x as u32, y as u32, z as u32) {
+                        blocked = true;
+                        break 'scan;
+                    }
+                }
+            }
+        }
+        if !blocked {
+            return candidate;
+        }
+    }
+    point
 }
 
 fn sample(lab: &mut Laboratory, sim: &BlastRange) {

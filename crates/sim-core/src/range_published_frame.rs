@@ -300,6 +300,7 @@ pub struct PublishedSimFrame {
     matter_body_quanta: Vec<Vec<u64>>,
     matter_body_masses: Vec<Vec<u64>>,
     matter_felling_pending: usize,
+    matter_pulverized_visual: Vec<([u32; 3], u16)>,
     kinetic_pending: usize,
     kinetic_stats: ([u64; 3], [u64; 3]),
     shields: Vec<RangeShield>,
@@ -310,6 +311,7 @@ pub struct PublishedSimFrame {
     thermals: Option<thermal::Thermals>,
     heat_idle: bool,
     heat_totals: (u64, [u64; 16], u64, u64),
+    heat_burned_visual: Vec<[u32; 3]>,
     heat: Heat,
     bodies: Option<Bodies>,
     mining: economy::PublishedMining,
@@ -793,6 +795,8 @@ impl BlastRange {
         out.matter_body_quanta.clone_from(&self.matter.body_quanta);
         out.matter_body_masses.clone_from(&self.matter.body_masses);
         out.matter_felling_pending = self.matter.felling_pending();
+        out.matter_pulverized_visual
+            .clone_from(&self.matter.pulverized_visual);
 
         out.kinetic_pending = self.pending_kinetic_impacts();
         out.kinetic_stats = (self.kinetic.stats, self.kinetic.direct_stats);
@@ -822,6 +826,8 @@ impl BlastRange {
             self.heat.melted_total,
             self.heat.capped_heat,
         );
+        out.heat_burned_visual
+            .clone_from(&self.heat.burned_visual);
         if self.heat.hot() == 0
             && self.heat.ignited.is_empty()
             && self.heat.burned.is_empty()
@@ -1059,6 +1065,18 @@ impl BlastRange {
             .body_masses
             .clone_from(&frame.matter_body_masses);
         self.matter.published_felling_pending = Some(frame.matter_felling_pending);
+        let visual_key = (frame.cached_epoch, frame.tick);
+        let fresh_visual_tick =
+            !bootstrap && self.matter.last_published_visual_key != Some(visual_key);
+        self.matter.last_published_visual_key = Some(visual_key);
+        if fresh_visual_tick {
+            for &item in &frame.matter_pulverized_visual {
+                if self.matter.pulverized_visual.len() >= 512 {
+                    break;
+                }
+                self.matter.pulverized_visual.push(item);
+            }
+        }
 
         self.kinetic.published_pending = Some(frame.kinetic_pending);
         self.kinetic.stats = frame.kinetic_stats.0;
@@ -1079,6 +1097,7 @@ impl BlastRange {
             self.thermals.clone_from(th);
         }
 
+        let mut burned_visual = std::mem::take(&mut self.heat.burned_visual);
         if frame.heat_idle {
             if self.heat.hot() != 0 {
                 self.heat = Heat::default();
@@ -1093,6 +1112,17 @@ impl BlastRange {
         } else {
             self.heat.clone_from(&frame.heat);
         }
+        if fresh_visual_tick {
+            for &p in &frame.heat_burned_visual {
+                if burned_visual.len() >= 256 {
+                    break;
+                }
+                burned_visual.push(p);
+            }
+        } else {
+            self.heat.burned.clear();
+        }
+        self.heat.burned_visual = burned_visual;
 
         if let Some(b) = &frame.bodies {
             self.bodies.clone_from(b);

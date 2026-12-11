@@ -23,12 +23,22 @@ pub(super) struct Deposit {
     pub params: GasParams,
 }
 #[derive(Clone)]
+struct HistoryEntry {
+    serial: u64,
+    at: u32,
+    params: GasParams,
+}
+#[derive(Clone)]
 pub struct Region {
     pub(super) id: u64,
     pub(super) born: u32,
     pub(super) last: u32,
     pub(super) params: GasParams,
     pub(super) deposits: VecDeque<Deposit>,
+    history: VecDeque<HistoryEntry>,
+    /// Historical replay deposits with `serial <= replay_serial_ceiling` do not
+    /// consume live [`DEPOSITS`] admission capacity while the GPU catches up.
+    replay_serial_ceiling: u64,
     pub(super) applied: Arc<AtomicU64>,
     pub(super) mask: Arc<Vec<u32>>,
     pub(super) mask_revision: u64,
@@ -52,6 +62,28 @@ impl Region {
         });
         natural.min(pressure)
     }
+    fn historical_ceiling(&self) -> u64 {
+        self.applied
+            .load(Ordering::Relaxed)
+            .max(self.replay_serial_ceiling)
+    }
+    fn trim_applied_history(&mut self) {
+        let ceiling = self.historical_ceiling();
+        while self
+            .history
+            .get(DEPOSITS)
+            .is_some_and(|h| h.serial <= ceiling)
+        {
+            self.history.pop_front();
+        }
+    }
+    fn live_unapplied_deposits(&self) -> usize {
+        let ceiling = self.historical_ceiling();
+        self.deposits
+            .iter()
+            .filter(|d| d.serial > ceiling)
+            .count()
+    }
     fn accepts(&self, p: &GasParams) -> bool {
         let margin = (p.source.w * 1.5).max(self.params.origin.w * 2.0);
         let v = p.source.truncate() - self.params.origin.truncate();
@@ -60,12 +92,34 @@ impl Region {
             && self.params.chemistry == p.chemistry
             && self.params.charge == p.charge
             && self.params.origin.w == p.origin.w
-            && self.deposits.len() < DEPOSITS
+            && self.live_unapplied_deposits() < DEPOSITS
             && v.x.min(v.z) > margin
             && v.x.max(v.z) < GAS_N as f32 * self.params.origin.w - margin
             && v.y >= 0.0
             && v.y < GAS_N as f32 * self.params.origin.w - margin
     }
+}
+
+#[derive(Clone)]
+struct SuspendedRegion {
+    born: u32,
+    last: u32,
+    params: GasParams,
+    history: VecDeque<(u32, GasParams)>,
+    /// Number of leading entries in `history` (`<= DEPOSITS`) that had already
+    /// been applied on the GPU in the current or an earlier suspended session;
+    /// trailing entries (`history.len() - historical_len`, also `<= DEPOSITS`)
+    /// are never-yet-applied live deposits that must neither be evicted nor
+    /// treated as free replay capacity if suspended again before GPU catch-up.
+    historical_len: usize,
+    retire: Option<u32>,
+}
+
+#[derive(Clone, Default)]
+pub struct SuspendedAtmosphere {
+    clock: u32,
+    regions: [Option<SuspendedRegion>; REGIONS],
+    pending: VecDeque<(u32, GasParams)>,
 }
 
 #[derive(Clone, Default)]
@@ -88,6 +142,9 @@ impl Atmosphere {
             for d in &mut r.deposits {
                 d.params.charge.z = edge * (d.params.charge.z / old);
             }
+            for h in &mut r.history {
+                h.params.charge.z = edge * (h.params.charge.z / old);
+            }
         }
         for (_, p) in &mut self.pending {
             p.charge.z = edge * (p.charge.z / old);
@@ -98,6 +155,139 @@ impl Atmosphere {
         self.pending.clear();
         self.clock = 0;
         // IDs survive a scene reset, so a reused slot cannot reuse old GPU gas.
+    }
+    pub fn invalidate_masks(&mut self, window: TerrainWindow) {
+        for r in self.regions.iter_mut().flatten() {
+            r.mask_window = window;
+            r.mask_revision += 1;
+        }
+    }
+    /// Snapshot active region deposit histories (including all unapplied deposits)
+    /// and queued pending emissions before suspending a range session.
+    pub fn suspend(&self) -> SuspendedAtmosphere {
+        SuspendedAtmosphere {
+            clock: self.clock,
+            regions: std::array::from_fn(|slot| {
+                self.regions[slot]
+                    .as_ref()
+                    .filter(|r| r.opacity(self.clock) > 0.0 && !r.history.is_empty())
+                    .map(|r| {
+                        let ceiling = r.historical_ceiling();
+                        let total_historical =
+                            r.history.iter().filter(|h| h.serial <= ceiling).count();
+                        let skip_applied = total_historical.saturating_sub(DEPOSITS);
+                        let historical_len = total_historical - skip_applied;
+                        let history = r
+                            .history
+                            .iter()
+                            .skip(skip_applied)
+                            .map(|h| (h.at, h.params))
+                            .collect();
+                        SuspendedRegion {
+                            born: r.born,
+                            last: r.last,
+                            params: r.params,
+                            history,
+                            historical_len,
+                            retire: r.retire,
+                        }
+                    })
+            }),
+            pending: self.pending.clone(),
+        }
+    }
+    /// Restore a previously suspended atmosphere onto fresh monotonic GPU region
+    /// IDs without rewinding `self.clock` when older backlogged `pending` entries
+    /// coexist with more recently refreshed active regions.
+    pub fn restore_suspended(
+        &mut self,
+        saved: SuspendedAtmosphere,
+        words: &[u32],
+        window: TerrainWindow,
+    ) {
+        self.clear();
+        self.clock = saved.clock;
+        for (slot, saved_region) in saved.regions.into_iter().enumerate() {
+            let Some(sr) = saved_region else {
+                continue;
+            };
+            // Start GPU replay at the earliest retained deposit (`effective_born`) rather
+            // than an evicted original birth timestamp so long-lived refreshed plumes render
+            // immediately on frame 1 instead of stepping through hundreds of empty warmup frames.
+            let effective_born = sr
+                .history
+                .front()
+                .map_or(sr.born, |&(first_at, _)| first_at.max(sr.born))
+                .min(saved.clock);
+            self.serial += 1;
+            let region_id = self.serial;
+            let mut deposits = VecDeque::with_capacity(sr.history.len());
+            let mut history = VecDeque::with_capacity(sr.history.len());
+            let mut replay_ceiling = 0u64;
+            let clamped_historical = sr.historical_len.min(sr.history.len()).min(DEPOSITS);
+            for (idx, &(at, dp)) in sr.history.iter().enumerate() {
+                let dep_serial = if idx == 0 {
+                    region_id
+                } else {
+                    self.serial += 1;
+                    self.serial
+                };
+                if idx < clamped_historical {
+                    replay_ceiling = dep_serial;
+                }
+                let min_step = deposits.back().map_or(0, |prev: &Deposit| prev.step);
+                let step = at.saturating_sub(effective_born).max(min_step);
+                let effective_at = effective_born.saturating_add(step);
+                deposits.push_back(Deposit {
+                    serial: dep_serial,
+                    step,
+                    params: dp,
+                });
+                history.push_back(HistoryEntry {
+                    serial: dep_serial,
+                    at: effective_at,
+                    params: dp,
+                });
+            }
+            self.regions[slot] = Some(Region {
+                id: region_id,
+                born: effective_born,
+                last: sr.last.max(effective_born),
+                params: sr.params,
+                deposits,
+                history,
+                replay_serial_ceiling: replay_ceiling,
+                applied: Arc::new(AtomicU64::new(0)),
+                mask: Arc::new(Vec::new()),
+                mask_revision: 1,
+                replay_warmup_until: saved.clock.saturating_sub(effective_born),
+                mask_window: window,
+                retire: sr.retire,
+            });
+        }
+        let mut future_pending = VecDeque::new();
+        for (at, p) in saved.pending {
+            if at <= saved.clock {
+                self.emit_at(p, at);
+            } else {
+                future_pending.push_back((at, p));
+            }
+        }
+        if !self.pending.is_empty() {
+            // Advance once at `saved.clock` (never moving `self.clock` backwards):
+            // promotes ready entries only if a free/compatible slot exists, while
+            // keeping backlogged distant entries queued until pressure fade completes.
+            self.advance_gpu(saved.clock, words, window, &[]);
+        }
+        for (at, p) in future_pending {
+            self.emit_at(p, at);
+        }
+    }
+    pub fn active_region_count(&self) -> usize {
+        self.regions.iter().flatten().count()
+    }
+    pub fn active_region_ids(&self) -> Vec<u64> {
+        self.regions.iter().flatten().map(|r| r.id).collect()
     }
     pub fn emit(&mut self, params: GasParams) {
         self.emit_at(params, self.clock);
@@ -180,6 +370,7 @@ impl Atmosphere {
             if let Some(r) = slot {
                 let done = r.applied.load(Ordering::Relaxed);
                 r.deposits.retain(|d| d.serial > done);
+                r.trim_applied_history();
                 if r.opacity(clock) <= 0.0 {
                     *slot = None;
                 } else if !dirty.is_empty() || window != r.mask_window {
@@ -226,6 +417,8 @@ impl Atmosphere {
                     last: clock,
                     params: p,
                     deposits: VecDeque::new(),
+                    history: VecDeque::new(),
+                    replay_serial_ceiling: 0,
                     applied: Arc::new(AtomicU64::new(0)),
                     mask: Arc::new(mask),
                     mask_revision: 1,
@@ -237,12 +430,24 @@ impl Atmosphere {
             let r = self.regions[i].as_mut().unwrap();
             p.origin = r.params.origin;
             r.params = p;
-            r.last = clock;
+            r.last = r.last.max(clock);
+            // Keep scheduled `step` co-monotonic with `serial` so the GPU serial
+            // watermark (`r.applied = d.serial`) can never skip an unapplied deposit
+            // when an older queued emission merges into an already-refreshed region.
+            let min_step = r.deposits.back().map_or(0, |prev| prev.step);
+            let step = at.saturating_sub(r.born).max(min_step);
+            let effective_at = r.born.saturating_add(step);
             r.deposits.push_back(Deposit {
                 serial: self.serial,
-                step: at.saturating_sub(r.born),
+                step,
                 params: p,
             });
+            r.history.push_back(HistoryEntry {
+                serial: self.serial,
+                at: effective_at,
+                params: p,
+            });
+            r.trim_applied_history();
         }
         // Service compatible hits first, then prefer the least recently used
         // fields. Continuous refire cannot starve a distant impact. Recycle
@@ -958,5 +1163,287 @@ mod surface_tests {
         a.advance(gas_clock(10), &[], window, &[]);
         assert_eq!(a.clock, gas_clock(10));
         assert_eq!(a.regions.iter().flatten().count(), 0);
+    }
+
+    #[test]
+    fn suspend_and_restore_preserves_prior_and_drained_emissions_with_fresh_ids() {
+        let shot = |x: f32, energy: bool| GasParams {
+            source: Vec4::new(x, 20.0, 100.0, 15.0),
+            weapon: Vec4::new(f32::from(energy), 0.0, 0.0, 0.0),
+            ..GasParams::default()
+        };
+        let mut a = Atmosphere::default();
+        let window = TerrainWindow::default();
+        let p_prior = shot(160.0, false);
+        a.emit_at(p_prior, 30);
+        a.advance_gpu(30, &[], window, &[]);
+        // Mark the prior deposit as already uploaded to GPU before checkout drain.
+        let prior_id = a.regions[0].as_ref().unwrap().id;
+        let prior_serial = a.regions[0].as_ref().unwrap().deposits[0].serial;
+        a.regions[0]
+            .as_ref()
+            .unwrap()
+            .applied
+            .store(prior_serial, Ordering::Relaxed);
+        // Checkout drain at clock 60 emits a new distant explosion and advances gas.
+        let p_drained = shot(520.0, true);
+        a.emit_at(p_drained, 60);
+        a.advance_gpu(60, &[], window, &[]);
+        assert_eq!(a.active_region_count(), 2);
+
+        let saved = a.suspend();
+        // Laboratory transition clears the atmosphere and emits its own temporary plume.
+        a.clear();
+        assert_eq!(a.active_region_count(), 0);
+        a.emit_at(shot(900.0, false), 12);
+        a.advance_gpu(12, &[], window, &[]);
+        let lab_id = a.regions[0].as_ref().unwrap().id;
+        assert!(lab_id > prior_id);
+
+        // Exiting the Laboratory restores both range plumes onto fresh monotonic IDs > lab_id.
+        a.restore_suspended(saved, &[], window);
+        assert_eq!(a.clock, 60);
+        assert_eq!(a.active_region_count(), 2);
+        let r0 = a.regions[0].as_ref().unwrap();
+        let r1 = a.regions[1].as_ref().unwrap();
+        assert!(r0.id > lab_id && r1.id > r0.id);
+        assert_eq!((r0.born, r0.last, r0.replay_warmup_until), (30, 30, 30));
+        assert_eq!((r1.born, r1.last, r1.replay_warmup_until), (60, 60, 0));
+        assert_eq!(r0.deposits[0].serial, r0.id);
+        assert_eq!(r1.deposits[0].serial, r1.id);
+    }
+
+    #[test]
+    fn suspend_and_restore_with_older_backlogged_pending_keeps_refreshed_regions_and_queue() {
+        let shot = |x: f32, energy: bool| GasParams {
+            source: Vec4::new(x, 20.0, 100.0, 15.0),
+            weapon: Vec4::new(f32::from(energy), 0.0, 0.0, 0.0),
+            origin: Vec4::new(0.0, 0.0, 0.0, 5.0),
+            ..GasParams::default()
+        };
+        let mut a = Atmosphere::default();
+        let window = TerrainWindow::default();
+        // Fill all 8 `REGIONS` slots at clock 10.
+        for i in 0..REGIONS {
+            a.emit_at(shot(150.0 + i as f32 * 400.0, false), 10);
+        }
+        a.advance_gpu(10, &[], window, &[]);
+        assert_eq!(a.active_region_count(), REGIONS);
+
+        // Queue a 9th distant incompatible emission at clock 50: all 8 slots are occupied,
+        // so it remains backlogged in `pending` (`at = 50`) while one old slot begins its
+        // 6-step pressure fade (`50..56`).
+        a.emit_at(shot(5000.0, true), 50);
+        a.advance_gpu(50, &[], window, &[]);
+        assert_eq!(a.active_region_count(), REGIONS);
+        assert_eq!(a.pending.len(), 1);
+
+        // At clock 52 (`52 > 50`, before pressure fade finishes at 56), refresh active slot 1
+        // with a newer compatible emission so `saved.clock == 52` > queued `at == 50`!
+        a.emit_at(shot(555.0, false), 52);
+        a.advance_gpu(52, &[], window, &[]);
+        assert_eq!(a.active_region_count(), REGIONS);
+        assert_eq!(a.regions[1].as_ref().unwrap().last, 52);
+        assert_eq!(a.regions[1].as_ref().unwrap().deposits.len(), 2);
+        assert_eq!(a.pending.len(), 1);
+        assert_eq!(a.pending[0].0, 50);
+
+        let saved = a.suspend();
+        a.clear();
+        a.emit_at(shot(900.0, false), 5);
+        a.advance_gpu(5, &[], window, &[]);
+        let lab_id = a.regions[0].as_ref().unwrap().id;
+
+        // Restore must NEVER rewind `clock` from 52 back to 50 or erase the 8 active regions!
+        a.restore_suspended(saved, &[], window);
+        assert_eq!(a.clock, 52);
+        assert_eq!(a.active_region_count(), REGIONS);
+        assert_eq!(a.pending.len(), 1);
+        assert_eq!(a.pending[0].0, 50);
+        let r1 = a.regions[1].as_ref().unwrap();
+        assert_eq!((r1.born, r1.last), (10, 52));
+        assert_eq!(r1.deposits.len(), 2);
+        assert_eq!(r1.deposits[0].serial, r1.id);
+        assert!(r1.deposits[1].serial > r1.id);
+        assert!(a.regions.iter().flatten().all(|r| r.id > lab_id));
+
+        // Advancing past `50 + PRESSURE_FADE` (`56`) retires the fading slot and promotes
+        // the backlogged `at = 50` distant hit into an active region!
+        a.advance_gpu(56, &[], window, &[]);
+        assert_eq!(a.active_region_count(), REGIONS);
+        assert_eq!(a.pending.len(), 0);
+    }
+
+    #[test]
+    fn restored_region_with_full_history_accepts_live_hits_without_pressure_fade() {
+        let shot = |x: f32, energy: bool| GasParams {
+            source: Vec4::new(x, 20.0, 100.0, 15.0),
+            weapon: Vec4::new(f32::from(energy), 0.0, 0.0, 0.0),
+            origin: Vec4::new(0.0, 0.0, 0.0, 5.0),
+            ..GasParams::default()
+        };
+        let mut a = Atmosphere::default();
+        let window = TerrainWindow::default();
+        // Fill all 8 `REGIONS` slots at clock 10.
+        for i in 0..REGIONS {
+            a.emit_at(shot(150.0 + i as f32 * 400.0, false), 10);
+        }
+        a.advance_gpu(10, &[], window, &[]);
+        // Accumulate 15 more acknowledged hits on slot 0 (`history.len() == DEPOSITS == 16`).
+        for step in 11..26u32 {
+            let last_serial = a.regions[0]
+                .as_ref()
+                .unwrap()
+                .deposits
+                .back()
+                .unwrap()
+                .serial;
+            a.regions[0]
+                .as_ref()
+                .unwrap()
+                .applied
+                .store(last_serial, Ordering::Relaxed);
+            a.emit_at(shot(152.0, false), step);
+            a.advance_gpu(step, &[], window, &[]);
+        }
+        assert_eq!(a.regions[0].as_ref().unwrap().history.len(), DEPOSITS);
+
+        let saved = a.suspend();
+        a.clear();
+        a.restore_suspended(saved, &[], window);
+        // Before the GPU catches up (`applied == 0`), slot 0 holds 16 replay deposits,
+        // yet its live admission buffer is empty (`live_unapplied_deposits() == 0`), so a
+        // new compatible live hit at clock 27 MUST merge into slot 0 without pressure fade!
+        assert_eq!(a.regions[0].as_ref().unwrap().deposits.len(), DEPOSITS);
+        a.emit_at(shot(153.0, false), 27);
+        a.advance_gpu(27, &[], window, &[]);
+        assert!(a.pending.is_empty());
+        assert_eq!(a.regions[0].as_ref().unwrap().deposits.len(), DEPOSITS + 1);
+        assert!(
+            a.regions.iter().flatten().all(|r| r.retire.is_none()),
+            "replay deposits must never consume live admission capacity or trigger premature pressure fade"
+        );
+    }
+
+    #[test]
+    fn evicted_history_starts_replay_at_first_retained_deposit_and_keeps_step_serial_monotonic() {
+        let shot = |x: f32, energy: bool| GasParams {
+            source: Vec4::new(x, 20.0, 100.0, 15.0),
+            weapon: Vec4::new(f32::from(energy), 0.0, 0.0, 0.0),
+            origin: Vec4::new(0.0, 0.0, 0.0, 5.0),
+            ..GasParams::default()
+        };
+        let mut a = Atmosphere::default();
+        let window = TerrainWindow::default();
+        // Birth at clock 0, then 16 refreshes starting at clock 900 (`900..=915`), evicting
+        // the original clock-0 deposit so the earliest retained deposit is at `900`.
+        a.emit_at(shot(150.0, false), 0);
+        a.advance_gpu(0, &[], window, &[]);
+        for step in 900..916u32 {
+            let last_serial = a.regions[0].as_ref().unwrap().deposits.back().unwrap().serial;
+            a.regions[0]
+                .as_ref()
+                .unwrap()
+                .applied
+                .store(last_serial, Ordering::Relaxed);
+            a.emit_at(shot(151.0, false), step);
+            a.advance_gpu(step, &[], window, &[]);
+        }
+        let last_applied = a.regions[0].as_ref().unwrap().deposits.back().unwrap().serial;
+        a.regions[0]
+            .as_ref()
+            .unwrap()
+            .applied
+            .store(last_applied, Ordering::Relaxed);
+        // Also queue an un-advanced compatible pending emission with an OLDER timestamp `905 < 915`
+        // right before suspending at `clock = 920`!
+        a.advance_gpu(920, &[], window, &[]);
+        a.emit_at(shot(152.0, false), 905);
+
+        let saved = a.suspend();
+        a.clear();
+        a.restore_suspended(saved, &[], window);
+        let r0 = a.regions[0].as_ref().unwrap();
+        // `born` advances to the earliest retained deposit (`900`), so `deposits[0].step == 0`
+        // renders immediately on frame 1 (no 900-frame blank warmup!).
+        assert_eq!(r0.born, 900);
+        assert_eq!(r0.deposits[0].step, 0);
+        assert_eq!(r0.replay_warmup_until, 20);
+        // And the promoted older pending emission (`at = 905`, higher serial) clamps its `step`
+        // to `>=` the preceding replay deposit (`915 - 900 = 15`), keeping `(serial, step)`
+        // strictly co-monotonic so GPU `r.applied = d.serial` never skips any replay deposit!
+        assert_eq!(r0.deposits.len(), DEPOSITS + 1);
+        let deposits: Vec<_> = r0.deposits.iter().collect();
+        for pair in deposits.windows(2) {
+            assert!(pair[0].serial < pair[1].serial);
+            assert!(
+                pair[0].step <= pair[1].step,
+                "deposit steps must stay co-monotonic with serials: {:?} vs {:?}",
+                (pair[0].serial, pair[0].step),
+                (pair[1].serial, pair[1].step)
+            );
+        }
+    }
+
+    #[test]
+    fn second_suspend_before_gpu_acknowledgment_preserves_all_unapplied_deposits() {
+        let shot = |x: f32, energy: bool| GasParams {
+            source: Vec4::new(x, 20.0, 100.0, 15.0),
+            weapon: Vec4::new(f32::from(energy), 0.0, 0.0, 0.0),
+            origin: Vec4::new(0.0, 0.0, 0.0, 5.0),
+            ..GasParams::default()
+        };
+        let mut a = Atmosphere::default();
+        let window = TerrainWindow::default();
+        // Build a full 16-entry applied history in region 0 (`10..=25`).
+        for step in 10..26u32 {
+            a.emit_at(shot(150.0 + (step - 10) as f32 * 0.25, false), step);
+            a.advance_gpu(step, &[], window, &[]);
+            let last_serial = a.regions[0].as_ref().unwrap().deposits.back().unwrap().serial;
+            a.regions[0]
+                .as_ref()
+                .unwrap()
+                .applied
+                .store(last_serial, Ordering::Relaxed);
+        }
+        a.advance_gpu(26, &[], window, &[]);
+        assert_eq!(a.regions[0].as_ref().unwrap().history.len(), DEPOSITS);
+
+        // First suspend & restore (`applied == 0` on the restored GPU region).
+        let saved1 = a.suspend();
+        a.clear();
+        a.restore_suspended(saved1, &[], window);
+        assert_eq!(a.regions[0].as_ref().unwrap().deposits.len(), DEPOSITS);
+        assert_eq!(a.regions[0].as_ref().unwrap().live_unapplied_deposits(), 0);
+
+        // Append 5 new live deposits BEFORE the GPU acknowledges any replay deposit (`applied == 0`).
+        for k in 0..5u32 {
+            a.emit_at(shot(160.0 + k as f32 * 0.5, false), 27 + k);
+            a.advance_gpu(27 + k, &[], window, &[]);
+        }
+        assert_eq!(a.regions[0].as_ref().unwrap().deposits.len(), DEPOSITS + 5);
+        assert_eq!(a.regions[0].as_ref().unwrap().live_unapplied_deposits(), 5);
+
+        // Second suspend & restore BEFORE GPU acknowledgment must preserve all 16 historical
+        // replay deposits AND all 5 unapplied live deposits (21 total), while keeping those 5
+        // counted against live unapplied capacity across arbitrary repeat toggles.
+        let saved2 = a.suspend();
+        a.clear();
+        a.restore_suspended(saved2, &[], window);
+        let r0 = a.regions[0].as_ref().unwrap();
+        assert_eq!(r0.deposits.len(), DEPOSITS + 5);
+        assert_eq!(r0.live_unapplied_deposits(), 5);
+        assert!((r0.deposits.front().unwrap().params.source.x - 150.0).abs() < 1e-5);
+        assert!((r0.deposits.back().unwrap().params.source.x - 162.0).abs() < 1e-5);
+
+        // Once the GPU acknowledges through the 18th deposit (16 replay + 2 live), applied
+        // history trims back to 16 entries while the 3 remaining unapplied deposits stay intact.
+        let ack_serial = r0.deposits[DEPOSITS + 1].serial;
+        r0.applied.store(ack_serial, Ordering::Relaxed);
+        a.advance_gpu(32, &[], window, &[]);
+        let r0_after = a.regions[0].as_ref().unwrap();
+        assert_eq!(r0_after.deposits.len(), 3);
+        assert_eq!(r0_after.history.len(), DEPOSITS + 3);
+        assert_eq!(r0_after.live_unapplied_deposits(), 3);
     }
 }

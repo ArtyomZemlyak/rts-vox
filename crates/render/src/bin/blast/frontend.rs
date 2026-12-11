@@ -254,7 +254,7 @@ pub fn input(
     mut scene: ResMut<Scene>,
     edit: Res<Workshop>,
     mut knobs: ResMut<knobs::Overrides>,
-    lab: Res<laboratory::Laboratory>,
+    mut lab: ResMut<laboratory::Laboratory>,
     mut pilot: ResMut<pilot::Pilot>,
     mut scale: ResMut<UiScale>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -269,7 +269,7 @@ pub fn input(
     menu.panel_command = None;
     menu.lab_command = None;
     if let Some((generation, had_session)) = menu.launching {
-        if edit.pending.is_none() {
+        if edit.pending.is_none() && !lab.open_pending {
             menu.launching = None;
             if scene.generation == generation {
                 menu.has_session = had_session;
@@ -349,6 +349,12 @@ pub fn input(
     if let Some(action) = action {
         match action {
             Action::Menu => {
+                if lab.open_pending {
+                    lab.open_pending = false;
+                    if let Some((_, had_session)) = menu.launching.take() {
+                        menu.has_session = had_session;
+                    }
+                }
                 menu.open(&mut scene, scale.0);
                 knobs.open = false;
                 knobs.editing = None;
@@ -430,6 +436,7 @@ pub fn input(
             pilot.leave(&mut scene);
             scene.view = 1;
             menu.pending = None;
+            lab.open_pending = destination == Destination::Laboratory;
             menu.launching = Some((scene.generation, menu.has_session));
             menu.panel_command = Some(destination.command());
             menu.page = Page::Session;
@@ -2268,5 +2275,175 @@ mod tests {
             Some(RenderTarget::Window(_))
         ));
         assert_eq!(app.world().resource::<UiScale>().0, 2.0);
+    }
+
+    #[test]
+    fn laboratory_open_and_back_preserves_checkout_drained_gas_and_effects() {
+        let mut app = app(true);
+        // Keep `gas.ready == false` initially to exercise Menu -> Laboratory launch
+        // during shader warmup while `sim_worker` is active.
+        app.world_mut()
+            .resource_mut::<GasInput>()
+            .ready
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            gas.params.origin.w = 5.0;
+            gas.params.charge = Vec4::new(1.0, 1.0, 6.4, 0.0);
+        }
+        // Spawn a live `SimWorkerClient` on a standalone range scene advanced to 1 tick
+        // before its flying shell impacts, then launch that impact tick as lookahead right
+        // before opening the Laboratory!
+        let (worker_copy, pre_impact_tick) = {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            let mut cfg = scene.sim.config;
+            cfg.charge_ticks = 0;
+            cfg.motion = modding::explosion::ProjectileMotion::Ballistic;
+            let mut layout = modding::range::RangeLayout::from_ron(include_str!(
+                "../../../../../data/range-cover.ron"
+            ))
+            .unwrap();
+            layout.battle = false;
+            layout.size = [640, 192, 640];
+            layout.blocks.clear();
+            layout.shields.clear();
+            layout.course = None;
+            layout.clear_min = [64, 64];
+            layout.clear_max = [600, 600];
+            layout.units.clear();
+            layout.gun_point = false;
+            layout.gun = [180, 20, 200];
+            layout.target = [220, 16, 200];
+            let mut base = BlastRange::with_layout(cfg, layout).unwrap();
+            base.set_physics_workers(1);
+            base.set_navigation_workers(1);
+            for _ in 0..64 {
+                let mut peek = base.fork_for_worker().unwrap();
+                peek.step();
+                if peek.impact.is_some() {
+                    break;
+                }
+                base.step();
+            }
+            assert!(base.impact.is_none());
+            let tick_before = base.tick;
+            let copy = base.fork_for_worker().unwrap();
+            scene.sim = base;
+            scene.sim.set_replica_mode(true);
+            scene.sim.enable_client_outbox(true);
+            scene.realtime = true;
+            scene.acc = 0.10;
+            scene.frame = 3;
+            (copy, tick_before)
+        };
+        let mut client = super::super::sim_worker::SimWorkerClient::spawn(worker_copy, 0);
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            client.ensure_lookahead(&mut scene.sim, profile::StepTraceMode::None);
+        }
+        app.insert_resource(client);
+
+        // Request Laboratory from the Home menu while `gas.ready` is still `false`.
+        // First verify that if `Action::Menu` and a HUD `panel::Action::Laboratory` press
+        // arrive while cancelling back to Home during warmup, the HUD press cannot override
+        // menu cancellation or latch while the menu is visible.
+        click(&mut app, Action::Start(Destination::Laboratory));
+        assert!(app.world().resource::<laboratory::Laboratory>().open_pending);
+        let cancel_menu = app.world_mut().spawn((Action::Menu, Interaction::Pressed)).id();
+        let stray_hud = app
+            .world_mut()
+            .spawn((panel::Action::Laboratory, Interaction::Pressed))
+            .id();
+        app.update();
+        app.world_mut().despawn(cancel_menu);
+        app.world_mut().despawn(stray_hud);
+        assert_eq!(app.world().resource::<Menu>().page, Page::Home);
+        assert!(!app.world().resource::<laboratory::Laboratory>().open_pending);
+        assert!(app.world().resource::<Menu>().launching.is_none());
+
+        // Now request Laboratory from the Home menu again while `gas.ready` is still `false`.
+        // Across multiple shader-warmup frames, the request must be retained instead of
+        // being dropped or misclassified as a failed launch!
+        click(&mut app, Action::Start(Destination::Laboratory));
+        for _ in 0..3 {
+            assert!(!app.world().resource::<laboratory::Laboratory>().active());
+            assert!(app.world().resource::<laboratory::Laboratory>().open_pending);
+            assert_eq!(app.world().resource::<Menu>().page, Page::Session);
+            assert!(app.world().resource::<Menu>().launching.is_some());
+            assert!(app.world().resource::<Menu>().notice.is_empty());
+            app.update();
+        }
+
+        // Now complete shader warmup (`gas.ready = true`): `laboratory::actions` processes
+        // the retained request, drains the in-flight detonation tick via `enter_exclusive_full`,
+        // suspends the emitted explosion gas + impact `fire::Effects`, and clears Lab's gas
+        // and fire effects; the next frame retires `menu.launching` cleanly with no error notice.
+        app.world_mut()
+            .resource_mut::<GasInput>()
+            .ready
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        app.update();
+        app.update();
+        assert!(app.world().resource::<laboratory::Laboratory>().active());
+        assert!(!app.world().resource::<laboratory::Laboratory>().open_pending);
+        assert!(app.world().resource::<Menu>().launching.is_none());
+        assert!(app.world().resource::<Menu>().notice.is_empty());
+        assert_eq!(
+            app.world()
+                .resource::<GasInput>()
+                .atmosphere
+                .active_region_count(),
+            0,
+            "Laboratory session starts with a clean atmosphere"
+        );
+        assert_eq!(
+            app.world().resource::<fire::Effects>().replay_counts().0,
+            0,
+            "Laboratory session clears suspended range fire effects while active"
+        );
+
+        // Emit a temporary plume inside the Laboratory to advance `serial` on GPU slot 0.
+        let lab_region_id = {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            let mut p = gas.params;
+            p.control.z = 1.0;
+            p.source = Vec4::new(380.0, 25.0, 345.0, 18.0);
+            let window = gas.window;
+            gas.atmosphere.emit_at(p, 9);
+            gas.atmosphere.advance(9, &[], window, &[]);
+            gas.atmosphere.active_region_ids()[0]
+        };
+
+        // Return from the Laboratory (`LabAction::Back`): the range scene's drained tick,
+        // `scene.frame`, checkout-drained impact `fire::Effects`, AND checkout-drained
+        // explosion gas must all be restored!
+        let back_e = app
+            .world_mut()
+            .spawn((laboratory::LabAction::Back, Interaction::Pressed))
+            .id();
+        app.update();
+        app.world_mut().despawn(back_e);
+        assert!(!app.world().resource::<laboratory::Laboratory>().active());
+        assert_eq!(app.world().resource::<Scene>().sim.tick, pre_impact_tick + 1);
+        assert!(app.world().resource::<Scene>().sim.impact.is_some());
+        assert_eq!(app.world().resource::<Scene>().frame, 4);
+        assert!(
+            app.world().resource::<fire::Effects>().replay_counts().0 > 0,
+            "returning from Laboratory must restore the checkout-drained impact fire effects"
+        );
+        let restored_ids = app
+            .world()
+            .resource::<GasInput>()
+            .atmosphere
+            .active_region_ids();
+        assert_eq!(
+            restored_ids.len(),
+            1,
+            "returning from Laboratory must restore the checkout-drained explosion gas plume"
+        );
+        assert!(
+            restored_ids[0] > lab_region_id,
+            "restored gas region must receive a strictly newer monotonic ID than Lab's region"
+        );
     }
 }

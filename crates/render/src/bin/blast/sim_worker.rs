@@ -690,6 +690,13 @@ pub(crate) struct SimWorkerClient {
     checked_out_state: Option<CheckedOutWorkerState>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrainedStepPhase {
+    BeforeAdvanced,
+    AfterApply { advanced: bool },
+    AfterTerrain { advanced: bool },
+}
+
 impl SimWorkerClient {
     pub(crate) fn spawn(authoritative: BlastRange, generation: u64) -> Self {
         let epoch = generation.saturating_add(1);
@@ -735,45 +742,92 @@ impl SimWorkerClient {
         self.checked_out_state = Some(state);
     }
 
-    pub(crate) fn drain_inflight_applying(
+    pub(crate) fn drain_inflight_observing(
+        &mut self,
+        replica: &mut BlastRange,
+        gas: Option<&mut render::gas::GasInput>,
+        prof: Option<&mut profile::Profile>,
+        streaming: Option<(&mut super::streaming::Streaming, u64)>,
+    ) -> u32 {
+        self.drain_inflight_with_hooks(replica, gas, prof, streaming, |_, _, _| {})
+    }
+
+    pub(crate) fn drain_inflight_with_hooks(
+        &mut self,
+        replica: &mut BlastRange,
+        gas: Option<&mut render::gas::GasInput>,
+        prof: Option<&mut profile::Profile>,
+        streaming: Option<(&mut super::streaming::Streaming, u64)>,
+        on_step: impl FnMut(DrainedStepPhase, &mut BlastRange, Option<&mut render::gas::GasInput>),
+    ) -> u32 {
+        self.drain_inflight_with_deferred_profile(replica, gas, prof, None, streaming, on_step)
+    }
+
+    pub(crate) fn drain_inflight_with_deferred_profile(
         &mut self,
         replica: &mut BlastRange,
         mut gas: Option<&mut render::gas::GasInput>,
         mut prof: Option<&mut profile::Profile>,
+        mut deferred_prof: Option<&mut Vec<(std::time::Duration, Option<profile::CoreTick>)>>,
+        mut streaming: Option<(&mut super::streaming::Streaming, u64)>,
+        mut on_step: impl FnMut(DrainedStepPhase, &mut BlastRange, Option<&mut render::gas::GasInput>),
     ) -> u32 {
         let mut advanced_steps = 0u32;
         self.pump_rx();
+        let mut apply_done = |done: &mut CompletedWorkerStep| {
+            if done.advanced {
+                on_step(DrainedStepPhase::BeforeAdvanced, replica, gas.as_deref_mut());
+            }
+            let unit_start: Vec<_> = replica.units.iter().map(|u| u.removed.len()).collect();
+            replica.apply_published_frame(&mut done.frame);
+            on_step(
+                DrainedStepPhase::AfterApply {
+                    advanced: done.advanced,
+                },
+                replica,
+                gas.as_deref_mut(),
+            );
+            if let Some(g) = gas.as_deref_mut() {
+                let patch_start = g.terrain_dirty.len();
+                super::apply_terrain(replica, g, &unit_start);
+                on_step(
+                    DrainedStepPhase::AfterTerrain {
+                        advanced: done.advanced,
+                    },
+                    replica,
+                    Some(g),
+                );
+                if let Some((s, gen)) = streaming.as_mut() {
+                    s.observe(replica, *gen, &g.terrain_dirty[patch_start..]);
+                }
+            } else {
+                on_step(
+                    DrainedStepPhase::AfterTerrain {
+                        advanced: done.advanced,
+                    },
+                    replica,
+                    None,
+                );
+            }
+            if done.advanced {
+                advanced_steps += 1;
+                if let Some(p) = prof.as_deref_mut() {
+                    p.record_worker_step(done.step_duration, done.core_tick.take());
+                } else if let Some(buf) = deferred_prof.as_deref_mut() {
+                    buf.push((done.step_duration, done.core_tick.take()));
+                }
+            }
+        };
         while let Some(mut done) = self.ready_steps.pop_front() {
             if done.epoch == self.epoch {
-                let unit_start: Vec<_> = replica.units.iter().map(|u| u.removed.len()).collect();
-                replica.apply_published_frame(&mut done.frame);
-                if let Some(g) = gas.as_deref_mut() {
-                    super::apply_terrain(replica, g, &unit_start);
-                }
-                if done.advanced {
-                    advanced_steps += 1;
-                    if let Some(p) = prof.as_deref_mut() {
-                        p.record_worker_step(done.step_duration, done.core_tick);
-                    }
-                }
+                apply_done(&mut done);
             }
             self.recycle_frame(done.frame);
         }
         while self.in_flight_count > 0 {
             if let Ok(mut done) = self.step_rx.get_mut().expect("step_rx lock").recv() {
                 if done.epoch == self.epoch {
-                    let unit_start: Vec<_> =
-                        replica.units.iter().map(|u| u.removed.len()).collect();
-                    replica.apply_published_frame(&mut done.frame);
-                    if let Some(g) = gas.as_deref_mut() {
-                        super::apply_terrain(replica, g, &unit_start);
-                    }
-                    if done.advanced {
-                        advanced_steps += 1;
-                        if let Some(p) = prof.as_deref_mut() {
-                            p.record_worker_step(done.step_duration, done.core_tick);
-                        }
-                    }
+                    apply_done(&mut done);
                 }
                 self.recycle_frame(done.frame);
             }
@@ -821,16 +875,48 @@ impl SimWorkerClient {
         self.enter_exclusive_presenting(scene, None, None);
     }
 
+    #[cfg(test)]
     pub(crate) fn enter_exclusive_presenting(
         &mut self,
         scene: &mut Scene,
         gas: Option<&mut render::gas::GasInput>,
         prof: Option<&mut profile::Profile>,
     ) {
+        self.enter_exclusive_observing(scene, gas, prof, None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enter_exclusive_observing(
+        &mut self,
+        scene: &mut Scene,
+        gas: Option<&mut render::gas::GasInput>,
+        prof: Option<&mut profile::Profile>,
+        streaming: Option<&mut super::streaming::Streaming>,
+    ) {
+        let _ = self.enter_exclusive_with_hooks(scene, gas, prof, streaming, |_, _, _| {});
+    }
+
+    pub(crate) fn enter_exclusive_with_hooks(
+        &mut self,
+        scene: &mut Scene,
+        gas: Option<&mut render::gas::GasInput>,
+        prof: Option<&mut profile::Profile>,
+        streaming: Option<&mut super::streaming::Streaming>,
+        on_step: impl FnMut(DrainedStepPhase, &mut BlastRange, Option<&mut render::gas::GasInput>),
+    ) -> u32 {
         if self.exclusive {
-            return;
+            return 0;
         }
-        self.drain_inflight_applying(&mut scene.sim, gas, prof);
+        let gen = scene.generation;
+        let drained = self.drain_inflight_with_hooks(
+            &mut scene.sim,
+            gas,
+            prof,
+            streaming.map(|s| (s, gen)),
+            on_step,
+        );
+        let pending_pulverized = std::mem::take(&mut scene.sim.matter.pulverized_visual);
+        let pending_burned = std::mem::take(&mut scene.sim.heat.burned_visual);
         let commands = scene.sim.take_client_outbox();
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.req_tx
@@ -842,12 +928,27 @@ impl SimWorkerClient {
             })
             .expect("checkout exclusive send");
         let (mut live_range, checked_out_state) = reply_rx.recv().expect("checkout exclusive recv");
+        // `drain_inflight_with_hooks` already synchronized `scene.sim` to `live_range.tick`,
+        // so `pending_*` holds exclusively the unconsumed visual events; overwrite
+        // `live_range`'s worker-side buffers so already-rendered events cannot replay.
+        live_range.matter.pulverized_visual = pending_pulverized;
+        live_range.heat.burned_visual = pending_burned;
+        if live_range.heat.burned_visual.is_empty() {
+            live_range.heat.burned.clear();
+        }
         live_range.set_replica_mode(false);
         live_range.enable_client_outbox(false);
         scene.replace_sim(live_range);
-        scene.acc = 0.0;
+        if drained > 0 {
+            if scene.realtime {
+                scene.acc =
+                    (scene.acc - drained as f32 / sim_core::TICKS_PER_SECOND as f32).max(0.0);
+            }
+            scene.frame += drained;
+        }
         self.checked_out_state = checked_out_state;
         self.exclusive = true;
+        drained
     }
 
     pub(crate) fn authoritative_state_hash(&mut self, sim: &BlastRange) -> u64 {
@@ -910,6 +1011,7 @@ impl SimWorkerClient {
             .expect("checkin exclusive send");
         reply_rx.recv().expect("checkin exclusive recv");
         self.epoch = epoch;
+        scene.sim.matter.last_published_visual_key = Some((epoch, scene.sim.tick));
         scene.sim.set_replica_mode(true);
         scene.sim.enable_client_outbox(true);
         self.exclusive = false;
@@ -946,6 +1048,7 @@ impl SimWorkerClient {
         self.reset_world(replica, config, layout, validator, None, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn reset_world(
         &mut self,
         replica: &mut BlastRange,
@@ -955,6 +1058,19 @@ impl SimWorkerClient {
         gas: Option<&mut render::gas::GasInput>,
         prof: Option<&mut profile::Profile>,
     ) -> Result<(), String> {
+        self.reset_world_observing(replica, config, layout, validator, gas, prof, None)
+    }
+
+    pub(crate) fn reset_world_observing(
+        &mut self,
+        replica: &mut BlastRange,
+        config: ExplosionConfig,
+        layout: Option<RangeLayout>,
+        validator: &Validator,
+        gas: Option<&mut render::gas::GasInput>,
+        prof: Option<&mut profile::Profile>,
+        streaming: Option<(&mut super::streaming::Streaming, u64)>,
+    ) -> Result<(), String> {
         if self.exclusive {
             let res = replica.reset_world(config, layout, validator);
             if res.is_ok() {
@@ -962,7 +1078,7 @@ impl SimWorkerClient {
             }
             return res;
         }
-        self.drain_inflight_applying(replica, gas, prof);
+        self.drain_inflight_observing(replica, gas, prof, streaming);
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.req_tx
             .as_ref()
@@ -990,28 +1106,53 @@ impl SimWorkerClient {
 
     #[cfg(test)]
     pub(crate) fn drain_paused_outbox(&mut self, replica: &mut BlastRange) {
-        self.drain_paused_outbox_presenting(replica, None, None);
+        let _ = self.drain_paused_outbox_with_hooks(replica, None, None, None, false, |_, _, _| {});
     }
 
-    pub(crate) fn drain_paused_outbox_presenting(
+    pub(crate) fn drain_paused_outbox_observing(
+        &mut self,
+        replica: &mut BlastRange,
+        gas: Option<&mut render::gas::GasInput>,
+        prof: Option<&mut profile::Profile>,
+        streaming: Option<(&mut super::streaming::Streaming, u64)>,
+    ) {
+        let _ =
+            self.drain_paused_outbox_with_hooks(replica, gas, prof, streaming, false, |_, _, _| {});
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn drain_paused_outbox_with_hooks(
         &mut self,
         replica: &mut BlastRange,
         mut gas: Option<&mut render::gas::GasInput>,
         prof: Option<&mut profile::Profile>,
-    ) {
+        mut streaming: Option<(&mut super::streaming::Streaming, u64)>,
+        drain_idle_lookahead: bool,
+        on_step: impl FnMut(DrainedStepPhase, &mut BlastRange, Option<&mut render::gas::GasInput>),
+    ) -> u32 {
         if self.exclusive {
-            return;
+            return 0;
         }
         self.pump_rx();
-        if !replica.has_client_outbox_pending() {
-            return;
+        if !drain_idle_lookahead && !replica.has_client_outbox_pending() {
+            return 0;
         }
+        let mut drained = 0u32;
         if self.in_flight_count > 0 || !self.ready_steps.is_empty() {
-            self.drain_inflight_applying(replica, gas.as_deref_mut(), prof);
+            drained = self.drain_inflight_with_hooks(
+                replica,
+                gas.as_deref_mut(),
+                prof,
+                streaming.as_mut().map(|(s, gen)| (&mut **s, *gen)),
+                on_step,
+            );
+        }
+        if !replica.has_client_outbox_pending() {
+            return drained;
         }
         let commands = replica.take_client_outbox();
         if commands.is_empty() {
-            return;
+            return drained;
         }
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.req_tx
@@ -1027,10 +1168,15 @@ impl SimWorkerClient {
             let unit_start: Vec<_> = replica.units.iter().map(|u| u.removed.len()).collect();
             replica.apply_published_frame(&mut frame);
             if let Some(g) = gas {
+                let patch_start = g.terrain_dirty.len();
                 super::apply_terrain(replica, g, &unit_start);
+                if let Some((s, gen)) = streaming.as_mut() {
+                    s.observe(replica, *gen, &g.terrain_dirty[patch_start..]);
+                }
             }
             self.recycle_frame(frame);
         }
+        drained
     }
 
     fn launch_step(&mut self, commands: Vec<Command>, trace: profile::StepTraceMode) {
@@ -1263,8 +1409,12 @@ mod tests {
             assert_eq!(scene.sim.tick, 1);
 
             // Checkout exclusive mode, step directly on Main, and check back in.
+            scene.sim.matter.pulverized_visual.push(([12, 20, 10], 4));
+            scene.sim.heat.burned_visual.push([13, 20, 10]);
             client.enter_exclusive(&mut scene);
             assert!(client.is_exclusive());
+            assert_eq!(scene.sim.matter.pulverized_visual, vec![([12, 20, 10], 4)]);
+            assert_eq!(scene.sim.heat.burned_visual, vec![[13, 20, 10]]);
             scene.sim.step();
             assert_eq!(scene.sim.tick, 2);
             let pos_at_2 = scene.sim.units[0].motion.pos;
@@ -1314,6 +1464,58 @@ mod tests {
         client.recycle_frame(done2.frame);
         assert_eq!(replica.tick, 2);
         assert_eq!(replica.units[0].motion.pos, direct.units[0].motion.pos);
+        assert_eq!(
+            client.authoritative_state_hash(&replica),
+            direct.state_hash()
+        );
+
+        // Verify an ordinary pause (`drain_idle_lookahead == false`) with an EMPTY command
+        // outbox keeps in-flight speculative lookahead buffered without blocking or advancing
+        // `replica.tick`, then drains and fires all presentation hooks once forced or ordered!
+        client.ensure_lookahead(&mut replica, profile::StepTraceMode::None);
+        assert!(!replica.has_client_outbox_pending());
+        let mut before_hooks = 0u32;
+        let mut after_advanced_hooks = 0u32;
+        let mut terrain_advanced_hooks = 0u32;
+        let idle_paused_drained = client.drain_paused_outbox_with_hooks(
+            &mut replica,
+            None,
+            None,
+            None,
+            false,
+            |_, _, _| {
+                before_hooks += 1;
+            },
+        );
+        assert_eq!(
+            idle_paused_drained, 0,
+            "ordinary pause with empty outbox must keep idle lookahead buffered instead of advancing"
+        );
+        assert_eq!(before_hooks, 0);
+        assert_eq!(replica.tick, 2);
+
+        let drained = client.drain_paused_outbox_with_hooks(
+            &mut replica,
+            None,
+            None,
+            None,
+            true,
+            |phase, _, _| match phase {
+                DrainedStepPhase::BeforeAdvanced => before_hooks += 1,
+                DrainedStepPhase::AfterApply { advanced } => {
+                    after_advanced_hooks += u32::from(advanced);
+                }
+                DrainedStepPhase::AfterTerrain { advanced } => {
+                    terrain_advanced_hooks += u32::from(advanced);
+                }
+            },
+        );
+        direct.step();
+        assert_eq!(drained, 1);
+        assert_eq!(before_hooks, 1);
+        assert_eq!(after_advanced_hooks, 1);
+        assert_eq!(terrain_advanced_hooks, 1);
+        assert_eq!(replica.tick, 3);
         assert_eq!(
             client.authoritative_state_hash(&replica),
             direct.state_hash()
@@ -1427,6 +1629,181 @@ mod tests {
             scene.sim.apply_published_frame(&mut d5.frame);
             client.recycle_frame(d5.frame);
             assert_eq!(scene.sim.battle.actors[0].order, Order::Hold);
+        }
+    }
+
+    #[test]
+    fn rejected_reset_preserves_standalone_impact_gas_frame_acc_and_runtime_log() {
+        let mut layout = RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-cover.ron"
+        ))
+        .unwrap();
+        layout.battle = false;
+        layout.size = [640, 192, 640];
+        layout.blocks.clear();
+        layout.shields.clear();
+        layout.course = None;
+        layout.clear_min = [64, 64];
+        layout.clear_max = [600, 600];
+        layout.units.clear();
+        layout.gun_point = false;
+        layout.gun = [180, 20, 200];
+        layout.target = [220, 16, 200];
+        let mut cfg = crate::config(false, false);
+        cfg.charge_ticks = 0;
+        let mut direct = BlastRange::with_layout(cfg, layout).unwrap();
+        direct.set_physics_workers(1);
+        direct.set_navigation_workers(1);
+        // Advance synchronously to the exact tick right before the flying shell impacts!
+        for _ in 0..64 {
+            let mut peek = direct.fork_for_worker().unwrap();
+            peek.step();
+            if peek.impact.is_some() {
+                break;
+            }
+            direct.step();
+        }
+        assert!(direct.impact.is_none(), "pre-impact state must not have impacted yet");
+        let pre_impact_tick = direct.tick;
+
+        let initial_replica = direct.fork_for_worker().unwrap();
+        let worker_copy = direct.fork_for_worker().unwrap();
+        let workshop = crate::Workshop::new(initial_replica.layout.clone(), false);
+        let mut app = crate::panel::hud::tests::app_with_scene(initial_replica, workshop);
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.set_replica_mode(true);
+            scene.sim.enable_client_outbox(true);
+            scene.realtime = true;
+            scene.acc = 0.10;
+            scene.frame = 5;
+        }
+        let mut client = SimWorkerClient::spawn(worker_copy, 0);
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            let mut prof = profile::Profile::default();
+            prof.activate_trigger_for_test();
+            let trace = prof.step_trace_mode(scene.generation);
+            assert!(matches!(trace, profile::StepTraceMode::Phases { .. }));
+            client.ensure_lookahead(&mut scene.sim, trace);
+            let good_layout = scene.sim.layout.clone().unwrap();
+            let mut bad_layout = good_layout.clone();
+            bad_layout.size = [0, 0, 0];
+            let validator = Validator::default();
+            let mut gas = render::gas::GasInput::default();
+            gas.params.origin.w = 5.0;
+            gas.params.charge = bevy::prelude::Vec4::new(1.0, 1.0, 6.4, 0.0);
+            let mut visual = crate::moving::Visual::default();
+            let mut fire_fx = crate::fire::Effects::default();
+            let mut stream = crate::streaming::Streaming::default();
+            let (log_tx, log_rx) = std::sync::mpsc::channel::<String>();
+            struct ChanWriter(std::sync::mpsc::Sender<String>);
+            impl std::io::Write for ChanWriter {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    let _ = self.0.send(String::from_utf8_lossy(buf).into_owned());
+                    Ok(buf.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            let mut rt_log = crate::RuntimeLog(
+                crate::status_log::Log::with_writer(ChanWriter(log_tx)).unwrap(),
+            );
+            assert!(crate::drain_and_reset_world_with_worker(
+                &mut scene,
+                cfg,
+                Some(bad_layout),
+                &validator,
+                Some(&mut client),
+                &mut gas,
+                &mut visual,
+                &mut fire_fx,
+                &mut prof,
+                &mut stream,
+                Some(&mut rt_log),
+            )
+            .is_err());
+            direct.step();
+            assert!(direct.impact.is_some());
+            assert_eq!(scene.sim.tick, pre_impact_tick + 1);
+            assert_eq!(scene.sim.impact, direct.impact);
+            assert_eq!(scene.frame, 6, "rejected reset must advance scene.frame for drained ticks");
+            let expected_acc = 0.10 - 1.0 / sim_core::TICKS_PER_SECOND as f32;
+            assert!(
+                (scene.acc - expected_acc).abs() < 1e-6,
+                "rejected reset must subtract drained tick debt from scene.acc"
+            );
+            assert!(
+                gas.atmosphere.active_region_count() >= 1,
+                "rejected reset must preserve standalone impact gas emission from drained ticks"
+            );
+            let (sim_ticks_rejected, trigger_rows_rejected) =
+                prof.take_frame_and_trigger_ticks_for_test();
+            assert_eq!(sim_ticks_rejected, 1);
+            assert_eq!(
+                trigger_rows_rejected,
+                vec![(scene.generation, pre_impact_tick + 1)],
+                "rejected reset must replay drained CoreTick into the continuing generation's stall Trigger"
+            );
+            drop(rt_log);
+            let mut logged = String::new();
+            while let Ok(chunk) = log_rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                logged.push_str(&chunk);
+            }
+            assert!(
+                logged.to_ascii_uppercase().contains("IMPACT"),
+                "rejected reset must emit RuntimeLog Status::Impact for drained impact tick, got: {logged:?}"
+            );
+            assert_eq!(
+                client.authoritative_state_hash(&scene.sim),
+                direct.state_hash()
+            );
+
+            // Now launch another lookahead step under an active stall `Trigger` and perform a
+            // same-frame scenario launch (`exclusive_needed = true` + ACCEPTED reset `0 -> 1`):
+            // `drain_and_reset_world_with_worker` runs BEFORE `sync_exclusive_mode`, so discarded
+            // pre-reset ticks NEVER enter `simulation_ticks` or the stall `Trigger`, while the
+            // worker cleanly enters exclusive mode on generation 1 at tick 0!
+            let mut prof_accepted = profile::Profile::default();
+            prof_accepted.activate_trigger_for_test();
+            let trace2 = prof_accepted.step_trace_mode(scene.generation);
+            client.ensure_lookahead(&mut scene.sim, trace2);
+            assert!(crate::drain_and_reset_world_with_worker(
+                &mut scene,
+                cfg,
+                Some(good_layout),
+                &validator,
+                Some(&mut client),
+                &mut gas,
+                &mut visual,
+                &mut fire_fx,
+                &mut prof_accepted,
+                &mut stream,
+                None,
+            )
+            .is_ok());
+            crate::sync_exclusive_mode(
+                Some(&mut client),
+                true,
+                &mut scene,
+                &mut gas,
+                &mut visual,
+                &mut fire_fx,
+                &mut prof_accepted,
+                &mut stream,
+                None,
+            );
+            assert!(client.is_exclusive());
+            assert_eq!(scene.generation, 1);
+            assert_eq!(scene.sim.tick, 0);
+            let (sim_ticks_accepted, trigger_rows_accepted) =
+                prof_accepted.take_frame_and_trigger_ticks_for_test();
+            assert_eq!(sim_ticks_accepted, 0);
+            assert!(
+                trigger_rows_accepted.is_empty(),
+                "scenario launch (exclusive + accepted reset) must never leave pre-reset stall Trigger ticks on the new generation's frame row"
+            );
         }
     }
 }

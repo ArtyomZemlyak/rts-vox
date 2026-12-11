@@ -108,9 +108,10 @@ impl Thermals {
     /// Keep overloaded direct-hit work moving instead of visiting a fixed
     /// fraction of an ever-growing field once every many seconds.
     fn work_limit(&self, t: &Tuning) -> usize {
-        if self.cells.len() > t.max_cells {
+        if self.cells.len() > t.max_cells || self.cells.len() >= 2048 {
             t.cells_per_tick
-                .max(self.cells.len().div_ceil(crate::TICKS_PER_SECOND as usize))
+                .max(self.cells.len().div_ceil(4))
+                .min(16384)
         } else {
             t.cells_per_tick
         }
@@ -297,6 +298,7 @@ impl Thermals {
         );
         let mut delta = BTreeMap::<Cell, i64>::new();
         let mut new = BTreeSet::new();
+        let shed_dead_pressure = self.cells.len().saturating_mul(2) >= t.max_cells;
         for (&p, read) in batch.iter().zip(reads) {
             let Some(read) = read else {
                 // Keep removal here: it frees capacity at precisely the old
@@ -311,10 +313,27 @@ impl Thermals {
                 // the fragment pool is full used to cancel accepted damage.
                 continue;
             }
-            let cooling = if t.cooling_milli == 0 {
+            let dead_wreck = shed_dead_pressure
+                && units
+                    .get(usize::from(p.unit))
+                    .is_some_and(|u| !u.status.alive);
+            if dead_wreck {
+                if let Some(body) = p.body(units) {
+                    if temperature(heat, body.mm) < t.smoke {
+                        *delta.entry(p).or_default() -= i64::from(heat);
+                        continue;
+                    }
+                }
+            }
+            let effective_cooling = if dead_wreck {
+                t.cooling_milli.saturating_mul(4).min(250).max(t.cooling_milli)
+            } else {
+                t.cooling_milli
+            };
+            let cooling = if effective_cooling == 0 {
                 0
             } else {
-                (u64::from(heat) * u64::from(t.cooling_milli) / 1000).max(1) as u32
+                (u64::from(heat) * u64::from(effective_cooling) / 1000).max(1) as u32
             };
             let mut spent = i64::from(cooling);
             let mut available = heat.saturating_sub(cooling);
@@ -324,7 +343,7 @@ impl Thermals {
                     continue;
                 }
                 if !self.cells.contains_key(&q) && !new.contains(&q) {
-                    if self.cells.len() + new.len() >= t.max_cells {
+                    if dead_wreck || self.cells.len() + new.len() >= t.max_cells {
                         continue;
                     }
                     new.insert(q);
@@ -2209,5 +2228,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn molten_droplet_heats_registered_wide_material_id_above_64() {
+        let mut r = range();
+        r.control();
+        r.thermal_tuning.conduction_milli = 0;
+        let mut wide_fuel = *r.matter.economy.mats.get(4).unwrap();
+        wide_fuel.id = 96;
+        r.matter.economy.mats.insert(wide_fuel).unwrap();
+
+        let p_armour = cell(&r, Part::Armour);
+        r.thermals.deposit_direct(p_armour, 900, &r.thermal_tuning);
+        r.step_unit_heat();
+        assert_eq!(r.matter.debris.fragments.len(), 1);
+        r.world.queue_transfer(voxel::Edit::put(32, 15, 32, 96));
+        for y in 16..=20 {
+            r.world.queue_transfer(voxel::Edit::put(32, y, 32, 0));
+        }
+        r.world.flush_transfers();
+        {
+            let f = &mut r.matter.debris.fragments[0];
+            f.position = phys::V3::new(
+                Fx::from_int(32).add(Fx::from_ratio(1, 2)),
+                Fx::from_int(16).add(Fx::from_ratio(1, 8)),
+                Fx::from_int(32).add(Fx::from_ratio(1, 2)),
+            );
+            f.velocity = phys::V3::ZERO;
+            f.resting = false;
+        }
+        r.step();
+        r.step();
+        let target_cell = r.heat.cell([32, 15, 32]);
+        assert!(
+            target_cell.heat > 0 || target_cell.burn > 0,
+            "molten droplet contact heat must reach registered wide material ID 96 >= 64: {target_cell:?}"
+        );
     }
 }

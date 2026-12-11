@@ -9,7 +9,7 @@ mod nuclear;
 mod projectiles;
 use sim_core::blast::battle::Weapon as BattleWeapon;
 use sim_core::blast::thermal::{temperature, Cell as HeatCell};
-const CAP: usize = 1800;
+const CAP: usize = 2400;
 const BURST_PARTICLES: usize = 57;
 const DEATH_PARTICLES: usize = 41;
 const DEATH_LIGHTS: usize = 8;
@@ -398,6 +398,37 @@ impl Effects {
         if trace.hit {
             // Stay on the incoming side of the struck surface.
             self.light_smoke(to - axis * 0.8, Vec3::Y * 4.0 - axis * 1.5, now, 0.75, 2.1);
+        }
+    }
+    fn laser_contact_sparks(&mut self, trace: &sim_core::blast::weapons::Trace, now: f32) {
+        if !trace.hit || self.particles.len() >= CAP - 24 {
+            return;
+        }
+        let from = point(trace.from);
+        let to = point(trace.to);
+        let axis = (to - from).normalize_or(Vec3::X);
+        let impact = to - axis * 0.45;
+        for i in 0..3u32 {
+            if self.particles.len() >= CAP - 16 {
+                break;
+            }
+            let s = trace.serial.wrapping_add(self.serial).wrapping_add(i * 29);
+            let idx = self.particles.len();
+            self.add(
+                impact,
+                Vec3::new(
+                    (noise(s) - 0.5) * 16.0 - axis.x * 5.0,
+                    5.0 + noise(s.wrapping_add(3)) * 12.0,
+                    (noise(s.wrapping_add(7)) - 0.5) * 16.0 - axis.z * 5.0,
+                ),
+                now,
+                0.18 + noise(s.wrapping_add(11)) * 0.14,
+                0.72,
+                false,
+            );
+            if let Some(p) = self.particles.get_mut(idx) {
+                p.contact = Some(ContactKind::Spark);
+            }
         }
     }
     fn add_dust(&mut self, at: Vec3, velocity: Vec3, now: f32, life: f32, edge: f32, mat: u16) {
@@ -845,22 +876,43 @@ impl Effects {
         }
         self.heat_spots.clear();
         let mut warmest = vec![None; sim.units.len()];
+        let mut raw_spots = Vec::new();
         for (cell, heat) in sim.thermals.cells() {
             let Some(body) = cell.body(&sim.units) else {
                 continue;
             };
             let temp = temperature(heat, body.mm);
             if temp >= sim.thermal_tuning.glow {
-                self.heat_spots.push((cell, temp));
+                raw_spots.push((cell, temp));
             }
             let hottest = &mut warmest[usize::from(cell.unit)];
             if temp >= sim.thermal_tuning.smoke && hottest.is_none_or(|(_, h)| temp > h) {
                 *hottest = Some((cell, temp));
             }
         }
+        // Rank hot spots within each unit first so lower-ID dead wrecks at
+        // `HEAT_CAP` can never starve active higher-ID units (e.g. `Spider 25`)
+        // of glowing armor spots under live laser fire.
+        raw_spots.sort_by_key(|&(p, h)| (p.unit, std::cmp::Reverse(h), p));
+        let mut ranked_spots = Vec::with_capacity(raw_spots.len());
+        let mut cur_unit = u16::MAX;
+        let mut unit_rank = 0usize;
+        for (cell, temp) in raw_spots {
+            if cell.unit != cur_unit {
+                cur_unit = cell.unit;
+                unit_rank = 0;
+            } else {
+                unit_rank += 1;
+            }
+            let alive = sim
+                .units
+                .get(usize::from(cell.unit))
+                .is_some_and(|u| u.status.alive);
+            ranked_spots.push((!alive, unit_rank / 16, std::cmp::Reverse(temp), cell, temp));
+        }
+        ranked_spots.sort_unstable();
         self.heat_spots
-            .sort_by_key(|(p, h)| (std::cmp::Reverse(*h), *p));
-        self.heat_spots.truncate(128);
+            .extend(ranked_spots.into_iter().take(256).map(|(_, _, _, c, t)| (c, t)));
         if sim.tick.is_multiple_of(3) {
             for (cell, _) in warmest.into_iter().flatten() {
                 if let Some(at) = cell.world(&sim.units) {
@@ -868,14 +920,36 @@ impl Effects {
                 }
             }
         }
-        // Spread terrain sources over the burning set, bounded independently of its size.
-        for p in sim
-            .heat
-            .burning_cells()
-            .skip((sim.tick as usize * 4) % sim.heat.burning().max(1))
-            .take(4)
-        {
-            self.plume(Vec3::from(p.map(|v| v as f32)) + Vec3::Y, now, true, 0.9);
+        // Spread terrain sources uniformly across the entire burning set using
+        // division-algorithm strided phase sampling (`i * stride + phase`) so
+        // every single index `0..burning_total` is visited within `stride` ticks
+        // regardless of population factors (e.g. `19` or `70` with budget `10`).
+        let burning_total = sim.heat.burning();
+        if burning_total > 0 && self.particles.len() < CAP - 96 {
+            let budget = 10usize.min(burning_total);
+            let stride = burning_total.div_ceil(budget);
+            let phase = (sim.tick as usize) % stride;
+            let targets: Vec<usize> = (0..budget)
+                .filter_map(|i| {
+                    let idx = i * stride + phase;
+                    (idx < burning_total).then_some(idx)
+                })
+                .collect();
+            let mut ti = 0usize;
+            for (idx, p) in sim.heat.burning_cells().enumerate() {
+                if ti >= targets.len() {
+                    break;
+                }
+                if idx == targets[ti] {
+                    self.plume(
+                        Vec3::from(p.map(|v| v as f32)) + Vec3::Y * 0.8,
+                        now,
+                        true,
+                        0.72,
+                    );
+                    ti += 1;
+                }
+            }
         }
         let mut laser_smoke_count = 0;
         for trace in &sim.streams.traces {
@@ -928,16 +1002,29 @@ impl Effects {
                 }
             } else if sim.config.delivery == Delivery::MachineGun {
                 self.capture_bullet(trace, now);
-            } else if sim.config.delivery == Delivery::Laser
-                && sim.tick.is_multiple_of(4)
-                && laser_smoke_count < 8
-            {
-                self.laser_smoke(trace, now);
-                laser_smoke_count += 1;
+            } else if sim.config.delivery == Delivery::Laser {
+                if sim.tick.is_multiple_of(2) && laser_smoke_count < 8 {
+                    self.laser_contact_sparks(trace, now);
+                }
+                if sim.tick.is_multiple_of(4) && laser_smoke_count < 8 {
+                    self.laser_smoke(trace, now);
+                    laser_smoke_count += 1;
+                }
+            }
+        }
+        if sim.tick.is_multiple_of(2) {
+            for trace in sim.battle.lasers.iter().filter(|t| t.hit).take(8) {
+                self.laser_contact_sparks(trace, now);
+            }
+            for trace in sim.battle.walker_lasers.iter().filter(|t| t.hit).take(8) {
+                self.laser_contact_sparks(trace, now);
             }
         }
         if sim.tick.is_multiple_of(4) {
-            for trace in sim.battle.lasers.iter().take(8) {
+            for trace in sim.battle.lasers.iter().filter(|t| t.hit).take(8) {
+                self.laser_smoke(trace, now);
+            }
+            for trace in sim.battle.walker_lasers.iter().filter(|t| t.hit).take(8) {
                 self.laser_smoke(trace, now);
             }
         }
@@ -1216,37 +1303,84 @@ impl Effects {
         }
         params.energy_count.x = count as f32;
     }
-    /// Emit bounded 3D sunlit foliage clumps, wood splinters, and canopy dust
-    /// when autonomous battle pulverizes tree voxels (`Mat 4` / `Mat 5`) before
-    /// `apply_terrain` overwrites their pre-tick 4-bit material nibbles.
-    pub fn capture_tree_felling(&mut self, sim: &BlastRange, gas: &render::gas::GasInput) {
+    /// Emit bounded 3D sunlit foliage clumps and canopy dust from authoritative
+    /// `Matter::pulverized_visual` events, plus subtle cooling ember sparks from
+    /// confirmed `Heat::burned_visual` `FIRE` removals, independent of display-buffer nibbles.
+    pub fn capture_tree_felling(&mut self, sim: &mut BlastRange, gas: &render::gas::GasInput) {
+        let pulverized = std::mem::take(&mut sim.matter.pulverized_visual);
+        let mut burned = std::mem::take(&mut sim.heat.burned_visual);
         if !(sim.battle_mode() && sim.battle.autonomous) {
             return;
         }
-        let edits = sim.world.edits();
-        if edits.is_empty() || self.particles.len() >= CAP - 64 {
+        if self.particles.len() >= CAP - 64 {
             return;
         }
         let window = gas.window;
-        let words = gas.terrain_words.as_slice();
-        let mut tree_cells: Vec<([i32; 3], u16)> = Vec::new();
-        for e in edits {
-            if e.mat != 0 {
-                continue;
-            }
-            let p = [e.x as i32, e.y as i32, e.z as i32];
-            let Some(i) = window.index(p) else {
-                continue;
-            };
-            let old_mat = ((words[i / 8] >> ((i % 8) * 4)) & 15) as u16;
-            if old_mat == 4 || old_mat == 5 {
-                tree_cells.push((p, old_mat));
+        let now = sim.tick as f32 / sim_core::TICKS_PER_SECOND as f32;
+        if !burned.is_empty() && self.particles.len() < CAP - 96 {
+            burned.sort_unstable();
+            burned.dedup();
+            let burnout_cells: Vec<[i32; 3]> = burned
+                .into_iter()
+                .filter(|&p| sim.world.material(p[0], p[1], p[2]) == 0)
+                .map(|p| [p[0] as i32, p[1] as i32, p[2] as i32])
+                .filter(|&p| window.index(p).is_some())
+                .collect();
+            if !burnout_cells.is_empty() {
+                let max_embers = 6usize;
+                let step = (burnout_cells.len() / max_embers).max(1);
+                for &p in burnout_cells.iter().step_by(step).take(max_embers) {
+                    if self.particles.len() >= CAP - 64 {
+                        break;
+                    }
+                    let seed = self
+                        .serial
+                        .wrapping_add((p[0] as u32).wrapping_mul(73_856_093))
+                        .wrapping_add((p[1] as u32).wrapping_mul(19_349_663))
+                        .wrapping_add((p[2] as u32).wrapping_mul(83_492_791));
+                    let at = Vec3::new(
+                        p[0] as f32 + 0.5 + (noise(seed) - 0.5) * 0.7,
+                        p[1] as f32 + 0.5,
+                        p[2] as f32 + 0.5 + (noise(seed.wrapping_add(5)) - 0.5) * 0.7,
+                    );
+                    let vel = Vec3::new(
+                        (noise(seed.wrapping_add(11)) - 0.5) * 2.8,
+                        1.2 + noise(seed.wrapping_add(17)) * 2.6,
+                        (noise(seed.wrapping_add(23)) - 0.5) * 2.8,
+                    );
+                    let idx = self.particles.len();
+                    self.add(
+                        at,
+                        vel,
+                        now,
+                        0.26 + noise(seed.wrapping_add(29)) * 0.22,
+                        0.42 + noise(seed.wrapping_add(31)) * 0.24,
+                        false,
+                    );
+                    if let Some(part) = self.particles.get_mut(idx) {
+                        part.contact = Some(ContactKind::Spark);
+                    }
+                }
             }
         }
+        if pulverized.is_empty() {
+            return;
+        }
+        let mut tree_cells: Vec<([i32; 3], u16)> = pulverized
+            .into_iter()
+            .filter_map(|(up, mat)| {
+                if (mat != 4 && mat != 5) || sim.world.material(up[0], up[1], up[2]) != 0 {
+                    return None;
+                }
+                let p = [up[0] as i32, up[1] as i32, up[2] as i32];
+                window.index(p).map(|_| (p, mat))
+            })
+            .collect();
         if tree_cells.is_empty() {
             return;
         }
-        let now = sim.tick as f32 / sim_core::TICKS_PER_SECOND as f32;
+        tree_cells.sort_unstable_by_key(|&(p, _)| p);
+        tree_cells.dedup_by_key(|&mut (p, _)| p);
         let max_clumps = 24usize;
         let step = (tree_cells.len() / max_clumps).max(1);
         for (k, &(p, mat)) in tree_cells.iter().step_by(step).take(max_clumps).enumerate() {
@@ -2631,5 +2765,219 @@ mod tests {
         assert!(fx.particles.len() < CAP);
         fx.clear();
         assert!(fx.particles.is_empty());
+    }
+
+    #[test]
+    fn capture_tree_felling_excludes_fire_burnouts_and_same_tick_rollbacks() {
+        let mut layout = modding::range::RangeLayout::from_ron(include_str!(
+            "../../../../../data/range-cover.ron"
+        ))
+        .unwrap();
+        layout.battle = true;
+        let mut r = BlastRange::with_layout(config(true, false), layout).unwrap();
+        r.battle.autonomous = true;
+        let mut gas = render::gas::GasInput::default();
+        gas.window = render::gas::TerrainWindow {
+            origin: [0, 0, 0],
+            dims: [64, 64, 64],
+        };
+        // Fill `gas.terrain_words` with moving-unit occupancy nibbles (`15`) to prove
+        // `capture_tree_felling` uses authoritative `pulverized_visual` / `heat.burned`
+        // rather than display-buffer nibbles.
+        gas.terrain_words = std::sync::Arc::new(vec![0xffff_ffffu32; gas.window.words()]);
+
+        for &(x, y, z, m) in &[(10u32, 20, 10, 4u16), (12, 20, 10, 5), (14, 20, 10, 4)] {
+            r.world.queue_transfer(voxel::Edit::put(x, y, z, m));
+        }
+        r.world.flush();
+
+        // 1) Authoritative `FIRE` burnout + same-tick `dig -> put` rollback: zero `Foliage` clumps!
+        r.tick = 1;
+        r.world.queue_dig_by(10, 20, 10, sim_core::heat::FIRE);
+        r.world.queue_transfer(voxel::Edit::dig(12, 20, 10));
+        r.world.queue_transfer(voxel::Edit::put(12, 20, 10, 5));
+        r.world.flush();
+        r.heat.record_confirmed_burnouts(r.world.completed());
+        let mut fx = Effects::default();
+        fx.capture_tree_felling(&mut r, &gas);
+        assert!(
+            !fx.particles
+                .iter()
+                .any(|p| p.contact == Some(ContactKind::Foliage)),
+            "FIRE burnouts and dig->put rollbacks must never emit ballistic Foliage cubes"
+        );
+        assert!(
+            fx.particles
+                .iter()
+                .any(|p| p.contact == Some(ContactKind::Spark)),
+            "FIRE burnout inside window should emit cooling ember spark"
+        );
+
+        // 2) Authoritative `pulverize_cells` on `Mat 4` emits `ContactKind::Foliage` even
+        //    when `gas.terrain_words` holds `15` (moving unit occupancy)!
+        fx.clear();
+        r.tick = 2;
+        r.heat.burned.clear();
+        r.world
+            .queue_edit(voxel::Edit::pulverize_if(14, 20, 10, 4));
+        r.world.flush();
+        r.matter.pulverize_cells(&[([14, 20, 10], 4)]);
+        fx.capture_tree_felling(&mut r, &gas);
+        assert!(
+            fx.particles
+                .iter()
+                .any(|p| p.contact == Some(ContactKind::Foliage) && p.dust_material == 4),
+            "pulverized Mat 4 canopy must emit 3D sunlit foliage clump"
+        );
+
+        // 3) Verify strided burning sampler visits EVERY index `0..total` within
+        //    `total.div_ceil(budget)` ticks for both `19` and `70` cells!
+        for &(total, budget) in &[(19usize, 10usize), (70usize, 10usize)] {
+            let stride = total.div_ceil(budget);
+            let mut visited = vec![false; total];
+            for tick in 0..stride {
+                let phase = tick % stride;
+                for i in 0..budget {
+                    let idx = i * stride + phase;
+                    if idx < total {
+                        visited[idx] = true;
+                    }
+                }
+            }
+            assert!(
+                visited.iter().all(|&v| v),
+                "strided sampler skipped burning cells for total={total}, budget={budget}"
+            );
+        }
+
+        // 4) Verify multi-frame `PublishedSimFrame` drain preserves confirmed `burned_visual`
+        //    (`[10, 20, 10]` is AIR) even when a subsequent frame has `heat_idle == true`,
+        //    while an unconfirmed still-solid cell (`[12, 20, 10]` is Mat 5) emits no ember!
+        let mut replica = r.build_replica().unwrap();
+        let mut f1 = sim_core::blast::published_frame::PublishedSimFrame::new();
+        let mut f2 = sim_core::blast::published_frame::PublishedSimFrame::new();
+        r.tick = 3;
+        r.heat.burned_visual = vec![[10, 20, 10]];
+        r.export_published_frame(&mut f1);
+        r.tick = 4;
+        r.heat.burned.clear();
+        r.heat.burned_visual.clear();
+        r.export_published_frame(&mut f2);
+        replica.apply_published_frame(&mut f1);
+        replica.apply_published_frame(&mut f2);
+        fx.clear();
+        fx.capture_tree_felling(&mut replica, &gas);
+        assert!(
+            fx.particles
+                .iter()
+                .any(|p| p.contact == Some(ContactKind::Spark)),
+            "earlier worker frame confirmed burnout must survive a subsequent idle frame drain"
+        );
+        // Re-applying the SAME `(epoch, tick)` frame (e.g. a paused command exporting
+        // tick 4 again) after `capture_tree_felling` consumed events must NOT replay!
+        r.tick = 4;
+        r.matter.pulverized_visual = vec![([14, 20, 10], 4)];
+        r.heat.burned_visual = vec![[10, 20, 10]];
+        r.heat.burned.insert([10, 20, 10]);
+        let mut f_same_tick = sim_core::blast::published_frame::PublishedSimFrame::new();
+        r.export_published_frame(&mut f_same_tick);
+        replica.apply_published_frame(&mut f_same_tick);
+        fx.clear();
+        fx.capture_tree_felling(&mut replica, &gas);
+        assert!(
+            fx.particles.is_empty(),
+            "same-tick paused command frame must not replay already-rendered tree/burnout FX"
+        );
+        // And an unconfirmed burnout coordinate on a still-solid voxel (`[12, 20, 10]` = Mat 5)
+        // on a fresh tick (`tick = 5`) must NOT emit premature burnout embers!
+        let mut f_unconfirmed = sim_core::blast::published_frame::PublishedSimFrame::new();
+        r.tick = 5;
+        r.matter.pulverized_visual.clear();
+        r.heat.burned.clear();
+        r.heat.burned_visual = vec![[12, 20, 10]];
+        r.export_published_frame(&mut f_unconfirmed);
+        replica.apply_published_frame(&mut f_unconfirmed);
+        fx.clear();
+        fx.capture_tree_felling(&mut replica, &gas);
+        assert!(
+            fx.particles.is_empty(),
+            "still-solid voxel must never emit burnout embers before terrain removal"
+        );
+
+        // 5) Dead lower-ID wreck saturated at `HEAT_CAP` must never starve a live
+        //    higher-ID unit (`unit 1`) of `heat_spots`, and 12 missing ordinary
+        //    `battle.lasers` traces must never starve a hitting `walker_lasers` trace!
+        assert!(r.units.len() >= 2);
+        r.units[0].status.alive = false;
+        let b0 = &r.units[0].body;
+        let mut added0 = 0usize;
+        'fill0: for z in 0..b0.vol.nz {
+            for y in 0..b0.vol.ny {
+                for x in 0..b0.vol.nx {
+                    if b0.vol.get(x as usize, y as usize, z as usize) {
+                        r.thermals.deposit(
+                            HeatCell {
+                                unit: 0,
+                                part: 0,
+                                at: [x, y, z],
+                            },
+                            640_000_000,
+                            &r.thermal_tuning,
+                        );
+                        added0 += 1;
+                        if added0 >= 200 {
+                            break 'fill0;
+                        }
+                    }
+                }
+            }
+        }
+        let b1 = &r.units[1].body;
+        let mut live_cell = None;
+        'find1: for z in 0..b1.vol.nz {
+            for y in 0..b1.vol.ny {
+                for x in 0..b1.vol.nx {
+                    if b1.vol.get(x as usize, y as usize, z as usize) {
+                        live_cell = Some(HeatCell {
+                            unit: 1,
+                            part: 0,
+                            at: [x, y, z],
+                        });
+                        break 'find1;
+                    }
+                }
+            }
+        }
+        let live_cell = live_cell.unwrap();
+        r.thermals
+            .deposit(live_cell, 50_000, &r.thermal_tuning);
+        r.tick = 4;
+        r.battle.lasers.clear();
+        for s in 0..12u32 {
+            r.battle.lasers.push(sim_core::blast::weapons::Trace {
+                from: [fx::Fx::from_int(150), fx::Fx::from_int(24), fx::Fx::from_int(200)],
+                to: [fx::Fx::from_int(300), fx::Fx::from_int(24), fx::Fx::from_int(200)],
+                hit: false,
+                serial: s,
+            });
+        }
+        r.battle.walker_lasers.push(sim_core::blast::weapons::Trace {
+            from: [fx::Fx::from_int(150), fx::Fx::from_int(24), fx::Fx::from_int(200)],
+            to: [fx::Fx::from_int(200), fx::Fx::from_int(24), fx::Fx::from_int(200)],
+            hit: true,
+            serial: 42,
+        });
+        fx.clear();
+        fx.capture(&r);
+        assert!(
+            fx.heat_spots.iter().any(|&(c, _)| c == live_cell),
+            "live higher-ID Spider under laser fire must receive glowing heat_spots even when unit 0 has 200 HEAT_CAP cells"
+        );
+        assert!(
+            fx.particles
+                .iter()
+                .any(|p| p.contact == Some(ContactKind::Spark)),
+            "12 missing ordinary battle lasers must not starve walker_lasers hit sparks"
+        );
     }
 }

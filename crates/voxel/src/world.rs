@@ -61,12 +61,13 @@ pub struct Edit {
 
 pub const COMPARE_IF_PREFIX: u32 = 0xfffe_0000;
 pub const PULVERIZE_IF_PREFIX: u32 = 0xfffa_0000;
+pub const LEGACY_BODY_SOURCE_BY: u32 = 0xfff9_0000;
 pub const RESERVED_BY_MASK: u32 = 0xffff_0000;
 
 impl Edit {
     /// Unowned conditional edit. The reserved requester range encodes the
     /// expected material, preserving the existing fixed-width edit wire format.
-    /// Unit requester IDs must stay below 0xfffa0000.
+    /// Unit requester IDs must stay below 0xfff90000.
     pub fn dig_if(x: u32, y: u32, z: u32, expected: Mat) -> Edit {
         Edit {
             x,
@@ -197,6 +198,1325 @@ struct PendingDigs {
     chunks: Vec<Option<Box<[u32]>>>,
     totals: Vec<u32>,
     epochs: Vec<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct CompactPendingEdit {
+    mat: Mat,
+    expected: Option<Mat>,
+}
+impl CompactPendingEdit {
+    #[inline]
+    fn apply(self, cur: Mat) -> Mat {
+        if self.expected.is_none_or(|expected| expected == cur) {
+            self.mat
+        } else {
+            cur
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct PendingRun {
+    edit: CompactPendingEdit,
+    count: u32,
+}
+
+/// Direct-indexed `u16` material map with an 8-entry inline fast path (0 heap
+/// allocations for typical cells) that promotes once to a fixed `256 x 256`
+/// two-level page table with O(1) epoch-based `clear()` and zero rehashing.
+#[derive(Clone)]
+struct PagedMatMap<V: Copy> {
+    epoch: u64,
+    dir: [Option<Box<[(u64, V); 256]>>; 256],
+}
+trait RetireMatMap: Copy + Default {
+    fn retire_paged_map(map: Box<PagedMatMap<Self>>, trash: &mut PageTrash);
+}
+impl RetireMatMap for Mat {
+    #[inline]
+    fn retire_paged_map(map: Box<PagedMatMap<Self>>, trash: &mut PageTrash) {
+        trash.push_item(TrashItem::MatMap { cursor: 0, map });
+    }
+}
+impl RetireMatMap for u32 {
+    #[inline]
+    fn retire_paged_map(map: Box<PagedMatMap<Self>>, trash: &mut PageTrash) {
+        trash.push_item(TrashItem::ClassMap { cursor: 0, map });
+    }
+}
+#[derive(Clone)]
+struct MatTable<V: RetireMatMap> {
+    small: [(Mat, V); 8],
+    small_len: u8,
+    paged: Option<Box<PagedMatMap<V>>>,
+}
+impl<V: RetireMatMap> Default for MatTable<V> {
+    fn default() -> Self {
+        Self {
+            small: [(0, V::default()); 8],
+            small_len: 0,
+            paged: None,
+        }
+    }
+}
+impl<V: RetireMatMap> MatTable<V> {
+    #[inline]
+    fn get(&self, k: Mat) -> Option<V> {
+        if let Some(p) = &self.paged {
+            let leaf = p.dir[(k >> 8) as usize].as_ref()?;
+            let (ep, v) = leaf[(k & 255) as usize];
+            (ep == p.epoch).then_some(v)
+        } else {
+            for i in 0..self.small_len as usize {
+                if self.small[i].0 == k {
+                    return Some(self.small[i].1);
+                }
+            }
+            None
+        }
+    }
+    #[inline]
+    fn contains_key(&self, k: Mat) -> bool {
+        self.get(k).is_some()
+    }
+    #[inline]
+    fn insert(&mut self, k: Mat, v: V) {
+        if self.paged.is_none() {
+            let n = self.small_len as usize;
+            for i in 0..n {
+                if self.small[i].0 == k {
+                    self.small[i].1 = v;
+                    return;
+                }
+            }
+            if n < 8 {
+                self.small[n] = (k, v);
+                self.small_len += 1;
+                return;
+            }
+            let mut p = Box::new(PagedMatMap {
+                epoch: 1,
+                dir: std::array::from_fn(|_| None),
+            });
+            for i in 0..8 {
+                let (sk, sv) = self.small[i];
+                let leaf = p.dir[(sk >> 8) as usize]
+                    .get_or_insert_with(|| Box::new([(0u64, V::default()); 256]));
+                leaf[(sk & 255) as usize] = (1, sv);
+            }
+            self.small_len = 0;
+            self.paged = Some(p);
+        }
+        let p = self.paged.as_mut().unwrap();
+        let leaf = p.dir[(k >> 8) as usize]
+            .get_or_insert_with(|| Box::new([(0u64, V::default()); 256]));
+        leaf[(k & 255) as usize] = (p.epoch, v);
+    }
+    #[inline]
+    fn remove(&mut self, k: Mat) -> Option<V> {
+        if let Some(p) = &mut self.paged {
+            let leaf = p.dir[(k >> 8) as usize].as_mut()?;
+            let slot = &mut leaf[(k & 255) as usize];
+            if slot.0 == p.epoch {
+                slot.0 = 0;
+                Some(slot.1)
+            } else {
+                None
+            }
+        } else {
+            let n = self.small_len as usize;
+            for i in 0..n {
+                if self.small[i].0 == k {
+                    let old = self.small[i].1;
+                    self.small[i] = self.small[n - 1];
+                    self.small_len -= 1;
+                    return Some(old);
+                }
+            }
+            None
+        }
+    }
+    #[inline]
+    fn clear(&mut self, trash: &mut PageTrash) {
+        self.small_len = 0;
+        if let Some(p) = &mut self.paged {
+            p.epoch = p.epoch.wrapping_add(1);
+            if p.epoch == 0 {
+                if let Some(old) = self.paged.take() {
+                    V::retire_paged_map(old, trash);
+                }
+            }
+        }
+    }
+    #[inline]
+    fn retire_into(&mut self, trash: &mut PageTrash) {
+        self.small_len = 0;
+        if let Some(old) = self.paged.take() {
+            V::retire_paged_map(old, trash);
+        }
+    }
+}
+
+/// Fixed-radix 64-way paged stack (`64^5 = 1,073,741,824` capacity) providing
+/// worst-case O(1) `push`, `pop`, and random-access `get` without ever
+/// reallocating or copying existing elements.
+#[derive(Clone)]
+struct StackLeaf<T: Copy>([T; 64]);
+#[derive(Clone)]
+struct StackL1<T: Copy>([Option<Box<StackLeaf<T>>>; 64]);
+#[derive(Clone)]
+struct StackL2<T: Copy>([Option<Box<StackL1<T>>>; 64]);
+#[derive(Clone)]
+struct StackL3<T: Copy>([Option<Box<StackL2<T>>>; 64]);
+#[derive(Clone)]
+struct StackL4<T: Copy>([Option<Box<StackL3<T>>>; 64]);
+
+trait RetireStackPage: Copy + Default {
+    fn retire_leaf(leaf: Box<StackLeaf<Self>>, trash: &mut PageTrash);
+    fn retire_stack(stack: PagedStack<Self>, trash: &mut PageTrash);
+}
+impl RetireStackPage for (CompactPendingEdit, FrontUndo) {
+    #[inline]
+    fn retire_leaf(leaf: Box<StackLeaf<Self>>, trash: &mut PageTrash) {
+        trash.push_item(TrashItem::EditLeaf(Some(leaf)));
+    }
+    #[inline]
+    fn retire_stack(stack: PagedStack<Self>, trash: &mut PageTrash) {
+        if stack.has_allocated_pages() {
+            trash.push_item(TrashItem::EditStack(stack));
+        }
+    }
+}
+impl RetireStackPage for CompactPendingEdit {
+    #[inline]
+    fn retire_leaf(leaf: Box<StackLeaf<Self>>, trash: &mut PageTrash) {
+        trash.push_item(TrashItem::RawEditLeaf(Some(leaf)));
+    }
+    #[inline]
+    fn retire_stack(stack: PagedStack<Self>, trash: &mut PageTrash) {
+        if stack.has_allocated_pages() {
+            trash.push_item(TrashItem::RawEditStack(stack));
+        }
+    }
+}
+impl RetireStackPage for PendingRun {
+    #[inline]
+    fn retire_leaf(leaf: Box<StackLeaf<Self>>, trash: &mut PageTrash) {
+        trash.push_item(TrashItem::RunLeaf(Some(leaf)));
+    }
+    #[inline]
+    fn retire_stack(stack: PagedStack<Self>, trash: &mut PageTrash) {
+        if stack.has_allocated_pages() {
+            trash.push_item(TrashItem::RunStack(stack));
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PagedStack<T: RetireStackPage> {
+    len: usize,
+    root: Option<Box<StackL4<T>>>,
+    spare_leaf: Option<Box<StackLeaf<T>>>,
+}
+impl<T: RetireStackPage> Default for PagedStack<T> {
+    fn default() -> Self {
+        Self {
+            len: 0,
+            root: None,
+            spare_leaf: None,
+        }
+    }
+}
+impl<T: RetireStackPage> PagedStack<T> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.len
+    }
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    #[inline]
+    fn get(&self, i: usize) -> T {
+        debug_assert!(i < self.len);
+        let l4 = self.root.as_ref().unwrap();
+        let l3 = l4.0[(i >> 24) & 63].as_ref().unwrap();
+        let l2 = l3.0[(i >> 18) & 63].as_ref().unwrap();
+        let l1 = l2.0[(i >> 12) & 63].as_ref().unwrap();
+        let leaf = l1.0[(i >> 6) & 63].as_ref().unwrap();
+        leaf.0[i & 63]
+    }
+    #[inline]
+    fn get_mut(&mut self, i: usize) -> &mut T {
+        debug_assert!(i < self.len);
+        let l4 = self.root.as_mut().unwrap();
+        let l3 = l4.0[(i >> 24) & 63].as_mut().unwrap();
+        let l2 = l3.0[(i >> 18) & 63].as_mut().unwrap();
+        let l1 = l2.0[(i >> 12) & 63].as_mut().unwrap();
+        let leaf = l1.0[(i >> 6) & 63].as_mut().unwrap();
+        &mut leaf.0[i & 63]
+    }
+    #[inline]
+    fn push(&mut self, val: T) {
+        let i = self.len;
+        assert!(i < (1usize << 30), "per-cell edit stack capacity exceeded");
+        let l4 = self
+            .root
+            .get_or_insert_with(|| Box::new(StackL4(std::array::from_fn(|_| None))));
+        let l3 = l4.0[(i >> 24) & 63]
+            .get_or_insert_with(|| Box::new(StackL3(std::array::from_fn(|_| None))));
+        let l2 = l3.0[(i >> 18) & 63]
+            .get_or_insert_with(|| Box::new(StackL2(std::array::from_fn(|_| None))));
+        let l1 = l2.0[(i >> 12) & 63]
+            .get_or_insert_with(|| Box::new(StackL1(std::array::from_fn(|_| None))));
+        let leaf = l1.0[(i >> 6) & 63].get_or_insert_with(|| {
+            self.spare_leaf
+                .take()
+                .unwrap_or_else(|| Box::new(StackLeaf([T::default(); 64])))
+        });
+        leaf.0[i & 63] = val;
+        self.len = i + 1;
+    }
+    #[inline]
+    fn pop(&mut self, trash: &mut PageTrash) -> Option<T> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        let i = self.len;
+        let (i4, i3, i2, i1, i0) = (
+            (i >> 24) & 63,
+            (i >> 18) & 63,
+            (i >> 12) & 63,
+            (i >> 6) & 63,
+            i & 63,
+        );
+        let l4 = self.root.as_mut().unwrap();
+        let l3 = l4.0[i4].as_mut().unwrap();
+        let l2 = l3.0[i3].as_mut().unwrap();
+        let l1 = l2.0[i2].as_mut().unwrap();
+        let val = l1.0[i1].as_ref().unwrap().0[i0];
+        if i0 == 0 {
+            if let Some(leaf) = l1.0[i1].take() {
+                if let Some(old_spare) = self.spare_leaf.replace(leaf) {
+                    T::retire_leaf(old_spare, trash);
+                }
+            }
+            if i1 == 0 {
+                l2.0[i2] = None;
+                if i2 == 0 {
+                    l3.0[i3] = None;
+                    if i3 == 0 {
+                        l4.0[i4] = None;
+                        if i4 == 0 {
+                            self.root = None;
+                        }
+                    }
+                }
+            }
+        }
+        Some(val)
+    }
+    #[inline]
+    fn has_allocated_pages(&self) -> bool {
+        self.len > 0 || self.spare_leaf.is_some()
+    }
+    #[inline]
+    fn retire_into(&mut self, trash: &mut PageTrash) {
+        let taken = std::mem::take(self);
+        T::retire_stack(taken, trash);
+    }
+    /// Drops at most one 64-element leaf page (and any newly emptied ancestor
+    /// branch nodes above it) in worst-case O(1), returning `true` iff a leaf
+    /// was reclaimed.
+    #[inline]
+    fn free_one_leaf(&mut self) -> bool {
+        if self.spare_leaf.take().is_some() {
+            return true;
+        }
+        if self.len == 0 {
+            return false;
+        }
+        let last = self.len - 1;
+        self.len = last & !63;
+        let (i4, i3, i2, i1) = (
+            (last >> 24) & 63,
+            (last >> 18) & 63,
+            (last >> 12) & 63,
+            (last >> 6) & 63,
+        );
+        let l4 = self.root.as_mut().unwrap();
+        let l3 = l4.0[i4].as_mut().unwrap();
+        let l2 = l3.0[i3].as_mut().unwrap();
+        let l1 = l2.0[i2].as_mut().unwrap();
+        l1.0[i1] = None;
+        if i1 == 0 {
+            l2.0[i2] = None;
+            if i2 == 0 {
+                l3.0[i3] = None;
+                if i3 == 0 {
+                    l4.0[i4] = None;
+                    if i4 == 0 {
+                        self.root = None;
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+#[inline]
+fn step_reclaim_dir<P>(cursor: &mut u16, dir: &mut [Option<Box<P>>; 256]) -> (usize, bool) {
+    let start = *cursor as usize;
+    let end = (start + 64).min(256);
+    for idx in start..end {
+        if dir[idx].take().is_some() {
+            *cursor = (idx + 1) as u16;
+            return (1, *cursor >= 256);
+        }
+    }
+    *cursor = end as u16;
+    (0, *cursor >= 256)
+}
+
+#[derive(Clone)]
+enum TrashItem {
+    EditLeaf(Option<Box<StackLeaf<(CompactPendingEdit, FrontUndo)>>>),
+    RawEditLeaf(Option<Box<StackLeaf<CompactPendingEdit>>>),
+    RunLeaf(Option<Box<StackLeaf<PendingRun>>>),
+    EditStack(PagedStack<(CompactPendingEdit, FrontUndo)>),
+    RawEditStack(PagedStack<CompactPendingEdit>),
+    RunStack(PagedStack<PendingRun>),
+    MatMap {
+        cursor: u16,
+        map: Box<PagedMatMap<Mat>>,
+    },
+    ClassMap {
+        cursor: u16,
+        map: Box<PagedMatMap<u32>>,
+    },
+    BackNodeDir {
+        cursor: u16,
+        dir: Box<[Option<Box<[BackNode; 256]>>; 256]>,
+    },
+}
+impl TrashItem {
+    #[inline]
+    fn step_one(&mut self) -> (usize, bool) {
+        match self {
+            Self::EditLeaf(leaf) => (usize::from(leaf.take().is_some()), true),
+            Self::RawEditLeaf(leaf) => (usize::from(leaf.take().is_some()), true),
+            Self::RunLeaf(leaf) => (usize::from(leaf.take().is_some()), true),
+            Self::EditStack(s) => {
+                let freed = usize::from(s.free_one_leaf());
+                (freed, !s.has_allocated_pages())
+            }
+            Self::RawEditStack(s) => {
+                let freed = usize::from(s.free_one_leaf());
+                (freed, !s.has_allocated_pages())
+            }
+            Self::RunStack(s) => {
+                let freed = usize::from(s.free_one_leaf());
+                (freed, !s.has_allocated_pages())
+            }
+            Self::MatMap { cursor, map } => step_reclaim_dir(cursor, &mut map.dir),
+            Self::ClassMap { cursor, map } => step_reclaim_dir(cursor, &mut map.dir),
+            Self::BackNodeDir { cursor, dir } => step_reclaim_dir(cursor, dir),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TrashNode {
+    item: TrashItem,
+    next: Option<Box<TrashNode>>,
+}
+
+/// World-level incremental page-retirement queue (0 heap bytes when empty)
+/// draining retired [`PagedStack`] leaves, [`MatTable`] pages, and [`BackNodes`]
+/// pages at a strict budget of at most 2 pages per pending-edit operation.
+#[derive(Clone, Default)]
+struct PageTrash {
+    head: Option<Box<TrashNode>>,
+    last_reclaimed: usize,
+    max_reclaimed_per_op: usize,
+    total_reclaimed: usize,
+}
+impl PageTrash {
+    #[inline]
+    fn push_item(&mut self, item: TrashItem) {
+        self.head = Some(Box::new(TrashNode {
+            item,
+            next: self.head.take(),
+        }));
+    }
+    #[inline]
+    fn step(&mut self, page_budget: usize) {
+        let mut reclaimed = 0usize;
+        let max_units = page_budget.saturating_mul(4);
+        let mut units = 0usize;
+        while reclaimed < page_budget && units < max_units {
+            let Some(node) = self.head.as_mut() else {
+                break;
+            };
+            units += 1;
+            let (freed, done) = node.item.step_one();
+            reclaimed += freed;
+            if done {
+                self.head = node.next.take();
+            }
+        }
+        self.last_reclaimed = reclaimed;
+        if reclaimed > self.max_reclaimed_per_op {
+            self.max_reclaimed_per_op = reclaimed;
+        }
+        self.total_reclaimed += reclaimed;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum FrontUndo {
+    #[default]
+    Noop,
+    SetConst(Option<Mat>),
+    MapEntry { key: Mat, prev: Option<Mat> },
+}
+
+/// Right-composition summary `G: Mat -> Mat` (`G' = G ∘ q`) for the front stack
+/// of a two-stack FIFO edit queue, supporting worst-case O(1) `push_right`,
+/// `undo`, and `eval` with zero hash-table rehashing.
+#[derive(Clone, Default)]
+struct FrontSummary {
+    const_out: Option<Mat>,
+    map: MatTable<Mat>,
+}
+impl FrontSummary {
+    #[inline]
+    fn eval(&self, x: Mat) -> Mat {
+        if let Some(c) = self.const_out {
+            c
+        } else {
+            self.map.get(x).unwrap_or(x)
+        }
+    }
+    #[inline]
+    fn push_right(&mut self, q: CompactPendingEdit) -> FrontUndo {
+        match q.expected {
+            None => {
+                if self.const_out.is_some() {
+                    FrontUndo::Noop
+                } else {
+                    let prev = self.const_out;
+                    self.const_out = Some(self.eval(q.mat));
+                    FrontUndo::SetConst(prev)
+                }
+            }
+            Some(a) => {
+                if self.const_out.is_some() || a == q.mat {
+                    return FrontUndo::Noop;
+                }
+                let prev = self.map.get(a);
+                let gb = self.eval(q.mat);
+                if gb == a {
+                    self.map.remove(a);
+                } else {
+                    self.map.insert(a, gb);
+                }
+                FrontUndo::MapEntry { key: a, prev }
+            }
+        }
+    }
+    #[inline]
+    fn undo(&mut self, u: FrontUndo) {
+        match u {
+            FrontUndo::Noop => {}
+            FrontUndo::SetConst(prev) => self.const_out = prev,
+            FrontUndo::MapEntry { key, prev } => {
+                if let Some(v) = prev {
+                    self.map.insert(key, v);
+                } else {
+                    self.map.remove(key);
+                }
+            }
+        }
+    }
+    #[inline]
+    fn clear(&mut self, trash: &mut PageTrash) {
+        self.const_out = None;
+        self.map.clear(trash);
+    }
+    #[inline]
+    fn retire_into(&mut self, trash: &mut PageTrash) {
+        self.const_out = None;
+        self.map.retire_into(trash);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct BackNode {
+    parent: u32,
+    size: u32,
+    mat: Mat,
+}
+
+/// Paged `0..65536` node table for [`BackSummary`] (8-entry inline fast path +
+/// `256 x 256` fixed page directory so union-find nodes never reallocate).
+#[derive(Clone)]
+struct BackNodes {
+    len: u32,
+    small: [BackNode; 8],
+    paged: Option<Box<[Option<Box<[BackNode; 256]>>; 256]>>,
+}
+impl Default for BackNodes {
+    fn default() -> Self {
+        Self {
+            len: 0,
+            small: [BackNode::default(); 8],
+            paged: None,
+        }
+    }
+}
+impl BackNodes {
+    #[inline]
+    fn get(&self, id: u32) -> BackNode {
+        let idx = id as usize;
+        debug_assert!(idx < self.len as usize);
+        if let Some(dir) = &self.paged {
+            dir[idx >> 8].as_ref().unwrap()[idx & 255]
+        } else {
+            self.small[idx]
+        }
+    }
+    #[inline]
+    fn get_mut(&mut self, id: u32) -> &mut BackNode {
+        let idx = id as usize;
+        debug_assert!(idx < self.len as usize);
+        if let Some(dir) = &mut self.paged {
+            &mut dir[idx >> 8].as_mut().unwrap()[idx & 255]
+        } else {
+            &mut self.small[idx]
+        }
+    }
+    #[inline]
+    fn push(&mut self, node: BackNode) -> u32 {
+        let id = self.len;
+        let idx = id as usize;
+        assert!(idx < 65_536, "u16 material fiber classes cannot exceed 65536");
+        if self.paged.is_none() {
+            if idx < 8 {
+                self.small[idx] = node;
+                self.len = id + 1;
+                return id;
+            }
+            let mut dir: Box<[Option<Box<[BackNode; 256]>>; 256]> =
+                Box::new(std::array::from_fn(|_| None));
+            let mut leaf = Box::new([BackNode::default(); 256]);
+            leaf[..8].copy_from_slice(&self.small);
+            dir[0] = Some(leaf);
+            self.paged = Some(dir);
+        }
+        let dir = self.paged.as_mut().unwrap();
+        let leaf = dir[idx >> 8].get_or_insert_with(|| Box::new([BackNode::default(); 256]));
+        leaf[idx & 255] = node;
+        self.len = id + 1;
+        id
+    }
+    #[inline]
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+    #[inline]
+    fn retire_into(&mut self, trash: &mut PageTrash) {
+        self.len = 0;
+        if let Some(dir) = self.paged.take() {
+            trash.push_item(TrashItem::BackNodeDir { cursor: 0, dir });
+        }
+    }
+}
+
+/// Left-composition summary `H: Mat -> Mat` (`H' = q ∘ H`) for the back stack
+/// of a two-stack FIFO edit queue, using union-by-size over paged fiber classes
+/// so `push_left` and `eval` run in worst-case O(1) with zero rehashing or `Vec` growth.
+#[derive(Clone, Default)]
+struct BackSummary {
+    const_out: Option<Mat>,
+    input_class: MatTable<u32>,
+    output_class: MatTable<u32>,
+    nodes: BackNodes,
+}
+impl BackSummary {
+    #[inline]
+    fn find_root(&self, mut c: u32) -> u32 {
+        loop {
+            let p = self.nodes.get(c).parent;
+            if p == c {
+                return c;
+            }
+            c = p;
+        }
+    }
+    #[inline]
+    fn ensure_output_class(&mut self, out: Mat) -> u32 {
+        if let Some(c) = self.output_class.get(out) {
+            return c;
+        }
+        let id = self.nodes.len;
+        self.nodes.push(BackNode {
+            parent: id,
+            size: 0,
+            mat: out,
+        });
+        self.output_class.insert(out, id);
+        id
+    }
+    #[inline]
+    fn eval(&self, x: Mat) -> Mat {
+        if let Some(c) = self.const_out {
+            return c;
+        }
+        let Some(c) = self.input_class.get(x) else {
+            return x;
+        };
+        self.nodes.get(self.find_root(c)).mat
+    }
+    #[inline]
+    fn push_left(&mut self, q: CompactPendingEdit, trash: &mut PageTrash) {
+        match q.expected {
+            None => {
+                self.const_out = Some(q.mat);
+                self.input_class.clear(trash);
+                self.output_class.clear(trash);
+                self.nodes.clear();
+            }
+            Some(a) => {
+                if a == q.mat {
+                    return;
+                }
+                if let Some(c) = self.const_out {
+                    if c == a {
+                        self.const_out = Some(q.mat);
+                    }
+                    return;
+                }
+                if !self.input_class.contains_key(a) {
+                    let ca = self.ensure_output_class(a);
+                    self.input_class.insert(a, ca);
+                    self.nodes.get_mut(ca).size += 1;
+                }
+                let Some(ca) = self.output_class.remove(a) else {
+                    return;
+                };
+                if let Some(cb) = self.output_class.get(q.mat) {
+                    let sa = self.nodes.get(ca).size;
+                    let sb = self.nodes.get(cb).size;
+                    let (big, small) = if sa >= sb { (ca, cb) } else { (cb, ca) };
+                    self.nodes.get_mut(small).parent = big;
+                    let big_node = self.nodes.get_mut(big);
+                    big_node.size = sa + sb;
+                    big_node.mat = q.mat;
+                    self.output_class.insert(q.mat, big);
+                } else {
+                    self.nodes.get_mut(ca).mat = q.mat;
+                    self.output_class.insert(q.mat, ca);
+                }
+            }
+        }
+    }
+    #[inline]
+    fn clear(&mut self, trash: &mut PageTrash) {
+        self.const_out = None;
+        self.input_class.clear(trash);
+        self.output_class.clear(trash);
+        self.nodes.clear();
+    }
+    #[inline]
+    fn retire_into(&mut self, trash: &mut PageTrash) {
+        self.const_out = None;
+        self.input_class.retire_into(trash);
+        self.output_class.retire_into(trash);
+        self.nodes.retire_into(trash);
+    }
+}
+
+/// Incremental Hood-Melville background flip state backed by [`PagedStack`] and
+/// [`MatTable`], guaranteeing every `push_back`, `pop_front`, and `eval` is
+/// strict worst-case O(1) without rehashing, buffer reallocation, or synchronous
+/// `O(backlog)` tree drops on rebuild swap.
+#[derive(Clone)]
+struct QueueRebuild {
+    src_back: PagedStack<CompactPendingEdit>,
+    frozen_back_sum: BackSummary,
+    new_front: PagedStack<(CompactPendingEdit, FrontUndo)>,
+    new_front_sum: FrontSummary,
+    front_cursor: usize,
+}
+impl QueueRebuild {
+    #[inline]
+    fn retire_into(&mut self, trash: &mut PageTrash) {
+        self.src_back.retire_into(trash);
+        self.frozen_back_sum.retire_into(trash);
+        self.new_front.retire_into(trash);
+        self.new_front_sum.retire_into(trash);
+    }
+}
+
+#[derive(Clone, Default)]
+struct CellEditQueue {
+    single: Option<CompactPendingEdit>,
+    front: PagedStack<(CompactPendingEdit, FrontUndo)>,
+    front_sum: FrontSummary,
+    rebuilding: Option<Box<QueueRebuild>>,
+    back: PagedStack<CompactPendingEdit>,
+    back_sum: BackSummary,
+    spare_front_sum: Option<Box<FrontSummary>>,
+    spare_back_sum: Option<Box<BackSummary>>,
+}
+impl CellEditQueue {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.single.is_none()
+            && self.front.is_empty()
+            && self.rebuilding.is_none()
+            && self.back.is_empty()
+    }
+    #[inline]
+    fn eval(&self, x: Mat) -> Mat {
+        if let Some(e) = self.single {
+            e.apply(x)
+        } else {
+            let x1 = if self.front.is_empty() {
+                x
+            } else {
+                self.front_sum.eval(x)
+            };
+            let x2 = if let Some(rb) = &self.rebuilding {
+                rb.frozen_back_sum.eval(x1)
+            } else {
+                x1
+            };
+            if self.back.is_empty() {
+                x2
+            } else {
+                self.back_sum.eval(x2)
+            }
+        }
+    }
+    #[inline]
+    fn step_rebuild(&mut self, budget: usize, trash: &mut PageTrash) {
+        let Some(rb) = self.rebuilding.as_mut() else {
+            return;
+        };
+        for _ in 0..budget {
+            if let Some(q) = rb.src_back.pop(trash) {
+                let u = rb.new_front_sum.push_right(q);
+                rb.new_front.push((q, u));
+            } else if rb.front_cursor < self.front.len() {
+                let q = self.front.get(rb.front_cursor).0;
+                let u = rb.new_front_sum.push_right(q);
+                rb.new_front.push((q, u));
+                rb.front_cursor += 1;
+            } else {
+                break;
+            }
+        }
+        if rb.src_back.is_empty() && rb.front_cursor >= self.front.len() {
+            let mut done = *self.rebuilding.take().unwrap();
+            if self.back.spare_leaf.is_none() {
+                self.back.spare_leaf = done.src_back.spare_leaf.take();
+            }
+            done.src_back.retire_into(trash);
+            let mut old_front = std::mem::replace(&mut self.front, done.new_front);
+            if self.front.spare_leaf.is_none() {
+                self.front.spare_leaf = old_front.spare_leaf.take();
+            }
+            old_front.retire_into(trash);
+            let mut old_front_sum = std::mem::replace(&mut self.front_sum, done.new_front_sum);
+            old_front_sum.clear(trash);
+            if let Some(mut prev_spare) = self.spare_front_sum.replace(Box::new(old_front_sum)) {
+                prev_spare.retire_into(trash);
+            }
+            done.frozen_back_sum.clear(trash);
+            if let Some(mut prev_spare) =
+                self.spare_back_sum.replace(Box::new(done.frozen_back_sum))
+            {
+                prev_spare.retire_into(trash);
+            }
+        }
+    }
+    #[inline]
+    fn check_or_step_rebuild(&mut self, trash: &mut PageTrash) {
+        if self.rebuilding.is_some() {
+            self.step_rebuild(3, trash);
+        }
+        if self.rebuilding.is_none() && self.back.len() > self.front.len() {
+            let src_back = std::mem::take(&mut self.back);
+            let fresh_back_sum = self
+                .spare_back_sum
+                .take()
+                .map_or_else(BackSummary::default, |b| *b);
+            let frozen_back_sum = std::mem::replace(&mut self.back_sum, fresh_back_sum);
+            let new_front_sum = self
+                .spare_front_sum
+                .take()
+                .map_or_else(FrontSummary::default, |f| *f);
+            self.rebuilding = Some(Box::new(QueueRebuild {
+                src_back,
+                frozen_back_sum,
+                new_front: PagedStack::default(),
+                new_front_sum,
+                front_cursor: 0,
+            }));
+            self.step_rebuild(3, trash);
+        }
+    }
+    #[inline]
+    fn push_back(&mut self, e: CompactPendingEdit, trash: &mut PageTrash) {
+        if self.front.is_empty() && self.rebuilding.is_none() && self.back.is_empty() {
+            if let Some(first) = self.single.take() {
+                let undo = self.front_sum.push_right(first);
+                self.front.push((first, undo));
+                self.back_sum.push_left(e, trash);
+                self.back.push(e);
+            } else {
+                self.single = Some(e);
+            }
+            return;
+        }
+        self.back_sum.push_left(e, trash);
+        self.back.push(e);
+        self.check_or_step_rebuild(trash);
+    }
+    #[inline]
+    fn pop_front(&mut self, trash: &mut PageTrash) -> Option<CompactPendingEdit> {
+        if let Some(e) = self.single.take() {
+            return Some(e);
+        }
+        let (e, undo) = self.front.pop(trash)?;
+        if self.front.is_empty() {
+            self.front_sum.clear(trash);
+        } else {
+            self.front_sum.undo(undo);
+        }
+        if let Some(rb) = self.rebuilding.as_mut() {
+            if rb.front_cursor > self.front.len() {
+                let (_, rb_undo) = rb.new_front.pop(trash).expect("copied front top");
+                if rb.new_front.is_empty() {
+                    rb.new_front_sum.clear(trash);
+                } else {
+                    rb.new_front_sum.undo(rb_undo);
+                }
+                rb.front_cursor = self.front.len();
+            }
+        }
+        self.check_or_step_rebuild(trash);
+        Some(e)
+    }
+    #[inline]
+    fn retire_into(&mut self, trash: &mut PageTrash) {
+        self.single = None;
+        self.front.retire_into(trash);
+        self.front_sum.retire_into(trash);
+        if let Some(mut rb) = self.rebuilding.take() {
+            rb.retire_into(trash);
+        }
+        self.back.retire_into(trash);
+        self.back_sum.retire_into(trash);
+        if let Some(mut f) = self.spare_front_sum.take() {
+            f.retire_into(trash);
+        }
+        if let Some(mut b) = self.spare_back_sum.take() {
+            b.retire_into(trash);
+        }
+    }
+}
+
+/// Real-time de-amortized RLE FIFO queue for `transfers` backed by [`PagedStack`]
+/// (0 heap allocations for single-run cells; zero `VecDeque` ring reallocations;
+/// incremental page reclamation on rebuild swap).
+#[derive(Clone)]
+struct RunFifoRebuild {
+    src_back: PagedStack<PendingRun>,
+    new_front: PagedStack<PendingRun>,
+    front_cursor: usize,
+}
+impl RunFifoRebuild {
+    #[inline]
+    fn retire_into(&mut self, trash: &mut PageTrash) {
+        self.src_back.retire_into(trash);
+        self.new_front.retire_into(trash);
+    }
+}
+#[derive(Clone, Default)]
+struct PagedRunFifo {
+    single: Option<PendingRun>,
+    front: PagedStack<PendingRun>,
+    rebuilding: Option<Box<RunFifoRebuild>>,
+    back: PagedStack<PendingRun>,
+}
+impl PagedRunFifo {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.single.is_none()
+            && self.front.is_empty()
+            && self.rebuilding.is_none()
+            && self.back.is_empty()
+    }
+    #[inline]
+    fn step_rebuild(&mut self, budget: usize, trash: &mut PageTrash) {
+        let Some(rb) = self.rebuilding.as_mut() else {
+            return;
+        };
+        for _ in 0..budget {
+            if let Some(r) = rb.src_back.pop(trash) {
+                rb.new_front.push(r);
+            } else if rb.front_cursor < self.front.len() {
+                rb.new_front.push(self.front.get(rb.front_cursor));
+                rb.front_cursor += 1;
+            } else {
+                break;
+            }
+        }
+        if rb.src_back.is_empty() && rb.front_cursor >= self.front.len() {
+            let mut done = *self.rebuilding.take().unwrap();
+            if self.back.spare_leaf.is_none() {
+                self.back.spare_leaf = done.src_back.spare_leaf.take();
+            }
+            done.src_back.retire_into(trash);
+            let mut old_front = std::mem::replace(&mut self.front, done.new_front);
+            if self.front.spare_leaf.is_none() {
+                self.front.spare_leaf = old_front.spare_leaf.take();
+            }
+            old_front.retire_into(trash);
+        }
+    }
+    #[inline]
+    fn check_or_step_rebuild(&mut self, trash: &mut PageTrash) {
+        if self.rebuilding.is_some() {
+            self.step_rebuild(3, trash);
+        }
+        if self.rebuilding.is_none() && self.back.len() > self.front.len() {
+            let src_back = std::mem::take(&mut self.back);
+            self.rebuilding = Some(Box::new(RunFifoRebuild {
+                src_back,
+                new_front: PagedStack::default(),
+                front_cursor: 0,
+            }));
+            self.step_rebuild(3, trash);
+        }
+    }
+    #[inline]
+    fn push_edit(&mut self, e: CompactPendingEdit, trash: &mut PageTrash) {
+        if !self.back.is_empty() {
+            let last = self.back.len() - 1;
+            let tail = self.back.get_mut(last);
+            if tail.edit == e && tail.count < u32::MAX {
+                tail.count += 1;
+                return;
+            }
+        } else if self.front.is_empty() && self.rebuilding.is_none() {
+            if let Some(s) = self.single.as_mut() {
+                if s.edit == e && s.count < u32::MAX {
+                    s.count += 1;
+                    return;
+                }
+                let first = self.single.take().unwrap();
+                self.front.push(first);
+                self.back.push(PendingRun { edit: e, count: 1 });
+                return;
+            }
+            self.single = Some(PendingRun { edit: e, count: 1 });
+            return;
+        }
+        self.back.push(PendingRun { edit: e, count: 1 });
+        self.check_or_step_rebuild(trash);
+    }
+    #[inline]
+    fn pop_edit(&mut self, trash: &mut PageTrash) -> Option<CompactPendingEdit> {
+        if let Some(s) = self.single.as_mut() {
+            let e = s.edit;
+            if s.count > 1 {
+                s.count -= 1;
+            } else {
+                self.single = None;
+            }
+            return Some(e);
+        }
+        if self.front.is_empty() {
+            return None;
+        }
+        let top_idx = self.front.len() - 1;
+        let top = self.front.get_mut(top_idx);
+        let e = top.edit;
+        if top.count > 1 {
+            top.count -= 1;
+            if let Some(rb) = self.rebuilding.as_mut() {
+                if rb.front_cursor > top_idx {
+                    let rb_top = rb.new_front.len() - 1;
+                    rb.new_front.get_mut(rb_top).count -= 1;
+                }
+            }
+            return Some(e);
+        }
+        let _ = self.front.pop(trash);
+        if let Some(rb) = self.rebuilding.as_mut() {
+            if rb.front_cursor > self.front.len() {
+                let _ = rb.new_front.pop(trash).expect("copied transfer front top");
+                rb.front_cursor = self.front.len();
+            }
+        }
+        self.check_or_step_rebuild(trash);
+        Some(e)
+    }
+    #[inline]
+    fn retire_into(&mut self, trash: &mut PageTrash) {
+        self.single = None;
+        self.front.retire_into(trash);
+        if let Some(mut rb) = self.rebuilding.take() {
+            rb.retire_into(trash);
+        }
+        self.back.retire_into(trash);
+    }
+}
+
+#[derive(Clone, Default)]
+struct CellPendingEdits {
+    transfers: PagedRunFifo,
+    queue: CellEditQueue,
+    after_transfers: Mat,
+    projected: Mat,
+}
+impl CellPendingEdits {
+    #[inline]
+    fn new(base: Mat) -> Self {
+        Self {
+            transfers: PagedRunFifo::default(),
+            queue: CellEditQueue::default(),
+            after_transfers: base,
+            projected: base,
+        }
+    }
+    #[inline]
+    fn push(&mut self, e: CompactPendingEdit, is_transfer: bool, trash: &mut PageTrash) {
+        if is_transfer {
+            self.transfers.push_edit(e, trash);
+            let prev = self.after_transfers;
+            self.after_transfers = e.apply(prev);
+            if self.after_transfers != prev {
+                self.projected = self.queue.eval(self.after_transfers);
+            }
+        } else {
+            self.queue.push_back(e, trash);
+            self.projected = e.apply(self.projected);
+        }
+    }
+    #[inline]
+    fn pop(&mut self, is_transfer: bool, trash: &mut PageTrash) -> Option<CompactPendingEdit> {
+        if is_transfer {
+            self.transfers.pop_edit(trash)
+        } else {
+            let out = self.queue.pop_front(trash)?;
+            if self.transfers.is_empty() {
+                self.after_transfers = out.apply(self.after_transfers);
+            }
+            Some(out)
+        }
+    }
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.transfers.is_empty() && self.queue.is_empty()
+    }
+    #[inline]
+    fn retire_into(&mut self, trash: &mut PageTrash) {
+        self.transfers.retire_into(trash);
+        self.queue.retire_into(trash);
+    }
+}
+
+/// Fixed-depth 64-way radix tree (`64^7 = 4,398,046,511,104` voxel address space,
+/// 0 bytes allocated when empty) mapping `(chunk_index << 15) | voxel_in_chunk`
+/// to [`CellPendingEdits`] in strict worst-case O(1) without hash rehashing.
+#[derive(Clone)]
+struct CellRadixBranch<T> {
+    used: u8,
+    slots: [Option<Box<T>>; 64],
+}
+impl<T> CellRadixBranch<T> {
+    fn new() -> Box<Self> {
+        Box::new(Self {
+            used: 0,
+            slots: std::array::from_fn(|_| None),
+        })
+    }
+}
+type CellRadixL1 = CellRadixBranch<CellPendingEdits>;
+type CellRadixL2 = CellRadixBranch<CellRadixL1>;
+type CellRadixL3 = CellRadixBranch<CellRadixL2>;
+type CellRadixL4 = CellRadixBranch<CellRadixL3>;
+type CellRadixL5 = CellRadixBranch<CellRadixL4>;
+type CellRadixL6 = CellRadixBranch<CellRadixL5>;
+type CellRadixL7 = CellRadixBranch<CellRadixL6>;
+
+#[derive(Clone, Default)]
+struct PendingCellEditsMap {
+    root: Option<Box<CellRadixL7>>,
+    trash: PageTrash,
+}
+impl PendingCellEditsMap {
+    /// Clears every live cell while carrying the retired-page backlog forward,
+    /// so a queue reset never drops already-retired pages synchronously and
+    /// idle ticks keep draining them at the bounded per-op budget.
+    fn reset_keeping_retired_pages(&mut self) {
+        let trash = std::mem::take(&mut self.trash);
+        *self = Self::default();
+        self.trash = trash;
+    }
+    #[inline]
+    fn pack_key((chunk, voxel): (usize, usize)) -> u64 {
+        let k = ((chunk as u64) << 15) | (voxel as u64);
+        assert!(k < (1u64 << 42), "voxel radix key exceeds 42-bit space");
+        k
+    }
+    #[inline]
+    fn get(&self, key: (usize, usize)) -> Option<&CellPendingEdits> {
+        let k = Self::pack_key(key);
+        let l7 = self.root.as_ref()?;
+        let l6 = l7.slots[((k >> 36) & 63) as usize].as_ref()?;
+        let l5 = l6.slots[((k >> 30) & 63) as usize].as_ref()?;
+        let l4 = l5.slots[((k >> 24) & 63) as usize].as_ref()?;
+        let l3 = l4.slots[((k >> 18) & 63) as usize].as_ref()?;
+        let l2 = l3.slots[((k >> 12) & 63) as usize].as_ref()?;
+        let l1 = l2.slots[((k >> 6) & 63) as usize].as_ref()?;
+        l1.slots[(k & 63) as usize].as_deref()
+    }
+    #[inline]
+    fn get_mut_in_root(
+        root: &mut Option<Box<CellRadixL7>>,
+        k: u64,
+    ) -> Option<&mut CellPendingEdits> {
+        let l7 = root.as_mut()?;
+        let l6 = l7.slots[((k >> 36) & 63) as usize].as_mut()?;
+        let l5 = l6.slots[((k >> 30) & 63) as usize].as_mut()?;
+        let l4 = l5.slots[((k >> 24) & 63) as usize].as_mut()?;
+        let l3 = l4.slots[((k >> 18) & 63) as usize].as_mut()?;
+        let l2 = l3.slots[((k >> 12) & 63) as usize].as_mut()?;
+        let l1 = l2.slots[((k >> 6) & 63) as usize].as_mut()?;
+        l1.slots[(k & 63) as usize].as_deref_mut()
+    }
+    #[inline]
+    fn get_mut_and_trash(
+        &mut self,
+        key: (usize, usize),
+    ) -> (Option<&mut CellPendingEdits>, &mut PageTrash) {
+        let k = Self::pack_key(key);
+        let cell = Self::get_mut_in_root(&mut self.root, k);
+        (cell, &mut self.trash)
+    }
+    #[inline]
+    fn insert_new(&mut self, key: (usize, usize), cell: CellPendingEdits) {
+        let k = Self::pack_key(key);
+        let [i6, i5, i4, i3, i2, i1, i0] = [
+            ((k >> 36) & 63) as usize,
+            ((k >> 30) & 63) as usize,
+            ((k >> 24) & 63) as usize,
+            ((k >> 18) & 63) as usize,
+            ((k >> 12) & 63) as usize,
+            ((k >> 6) & 63) as usize,
+            (k & 63) as usize,
+        ];
+        let l7 = self.root.get_or_insert_with(CellRadixL7::new);
+        if l7.slots[i6].is_none() {
+            l7.used += 1;
+            l7.slots[i6] = Some(CellRadixL6::new());
+        }
+        let l6 = l7.slots[i6].as_mut().unwrap();
+        if l6.slots[i5].is_none() {
+            l6.used += 1;
+            l6.slots[i5] = Some(CellRadixL5::new());
+        }
+        let l5 = l6.slots[i5].as_mut().unwrap();
+        if l5.slots[i4].is_none() {
+            l5.used += 1;
+            l5.slots[i4] = Some(CellRadixL4::new());
+        }
+        let l4 = l5.slots[i4].as_mut().unwrap();
+        if l4.slots[i3].is_none() {
+            l4.used += 1;
+            l4.slots[i3] = Some(CellRadixL3::new());
+        }
+        let l3 = l4.slots[i3].as_mut().unwrap();
+        if l3.slots[i2].is_none() {
+            l3.used += 1;
+            l3.slots[i2] = Some(CellRadixL2::new());
+        }
+        let l2 = l3.slots[i2].as_mut().unwrap();
+        if l2.slots[i1].is_none() {
+            l2.used += 1;
+            l2.slots[i1] = Some(CellRadixL1::new());
+        }
+        let l1 = l2.slots[i1].as_mut().unwrap();
+        debug_assert!(l1.slots[i0].is_none());
+        l1.used += 1;
+        l1.slots[i0] = Some(Box::new(cell));
+    }
+    #[inline]
+    fn pop_and_prune(&mut self, key: (usize, usize), is_transfer: bool) -> Option<CompactPendingEdit> {
+        let k = Self::pack_key(key);
+        let [i6, i5, i4, i3, i2, i1, i0] = [
+            ((k >> 36) & 63) as usize,
+            ((k >> 30) & 63) as usize,
+            ((k >> 24) & 63) as usize,
+            ((k >> 18) & 63) as usize,
+            ((k >> 12) & 63) as usize,
+            ((k >> 6) & 63) as usize,
+            (k & 63) as usize,
+        ];
+        let root = &mut self.root;
+        let trash = &mut self.trash;
+        let l7 = root.as_mut()?;
+        let l6 = l7.slots[i6].as_mut()?;
+        let l5 = l6.slots[i5].as_mut()?;
+        let l4 = l5.slots[i4].as_mut()?;
+        let l3 = l4.slots[i3].as_mut()?;
+        let l2 = l3.slots[i2].as_mut()?;
+        let l1 = l2.slots[i1].as_mut()?;
+        let cell = l1.slots[i0].as_mut()?;
+        let popped = cell.pop(is_transfer, trash);
+        if cell.is_empty() {
+            cell.retire_into(trash);
+            l1.slots[i0] = None;
+            l1.used -= 1;
+            if l1.used == 0 {
+                l2.slots[i1] = None;
+                l2.used -= 1;
+                if l2.used == 0 {
+                    l3.slots[i2] = None;
+                    l3.used -= 1;
+                    if l3.used == 0 {
+                        l4.slots[i3] = None;
+                        l4.used -= 1;
+                        if l4.used == 0 {
+                            l5.slots[i4] = None;
+                            l5.used -= 1;
+                            if l5.used == 0 {
+                                l6.slots[i5] = None;
+                                l6.used -= 1;
+                                if l6.used == 0 {
+                                    l7.slots[i6] = None;
+                                    l7.used -= 1;
+                                    if l7.used == 0 {
+                                        *root = None;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        popped
+    }
 }
 
 #[cfg(test)]
@@ -351,6 +1671,16 @@ pub struct World {
     /// already paid for must not be claimed again before its edit drains.
     /// Counts retain duplicates from legacy queues; never saved or hashed.
     pending_digs: PendingDigs,
+    /// Derived counts of transfer removals (`self.transfers`, ADR-431, plus any
+    /// in-place `LEGACY_BODY_SOURCE_BY` removals in `queue` from pre-v41 saves).
+    /// Identifies un-drained detached body source cells without stalling
+    /// collapse on unrelated ordinary queued digs; never saved or hashed.
+    pending_transfer_digs: PendingDigs,
+    pending_transfer_digs_count: usize,
+    /// Per-voxel FIFO index of queued `transfers` and `queue` edits for O(1)
+    /// post-drain occupancy/material projection; empty on construction (`0`
+    /// base bytes), derived from the queues, never saved or hashed.
+    pending_cell_edits: PendingCellEditsMap,
     /// Передачи материи между миром и телом (ADR-431): исходные ячейки
     /// оторванного тела и запекание приземлившегося. Дренаж берёт их
     /// первыми и целиком — их число ограничено тем, кто их ставит, —
@@ -542,9 +1872,7 @@ impl World {
         let [cx, cy, cz] = [nx, ny, nz].map(|n| n.div_ceil(CS as u64));
         let chunks = cx.checked_mul(cy)?.checked_mul(cz)?;
         let chunk_bytes = size_of::<Option<Arc<Paletted>>>()
-            + size_of::<Option<Box<[u32]>>>()
-            + size_of::<u32>()
-            + size_of::<u64>();
+            + 2 * (size_of::<Option<Box<[u32]>>>() + size_of::<u32>() + size_of::<u64>());
         let floor_tiles = nx.div_ceil(8).checked_mul(nz.div_ceil(8))?;
         let floor_blocks = nx.div_ceil(32).checked_mul(nz.div_ceil(32))?;
         occupancy.checked_mul(size_of::<u64>() as u64)?
@@ -663,6 +1991,9 @@ impl World {
             wx: nx.div_ceil(64),
             queue: std::collections::VecDeque::new(),
             pending_digs: PendingDigs::new((cx * cy * cz) as usize),
+            pending_transfer_digs: PendingDigs::new((cx * cy * cz) as usize),
+            pending_transfer_digs_count: 0,
+            pending_cell_edits: PendingCellEditsMap::default(),
             transfers: std::collections::VecDeque::new(),
             applied: Vec::new(),
             taken: Vec::new(),
@@ -1847,6 +3178,9 @@ impl World {
         self.queue.clear();
         self.transfers.clear();
         self.pending_digs.clear();
+        self.pending_transfer_digs.clear();
+        self.pending_transfer_digs_count = 0;
+        self.pending_cell_edits.reset_keeping_retired_pages();
         self.applied_in_tick = 0;
         self.examined_in_tick = 0;
         self.applied.clear();
@@ -1939,6 +3273,7 @@ impl World {
     pub fn queue_edit(&mut self, e: Edit) {
         if self.inside(e.x, e.y, e.z) && !self.on_frame(e.x, e.y, e.z) {
             self.remember_dig(e);
+            self.remember_cell_edit(e, false);
             self.queue.push_back(e);
         }
     }
@@ -1949,6 +3284,8 @@ impl World {
     pub fn queue_transfer(&mut self, e: Edit) {
         if self.inside(e.x, e.y, e.z) && !self.on_frame(e.x, e.y, e.z) {
             self.remember_dig(e);
+            self.remember_transfer_dig(e);
+            self.remember_cell_edit(e, true);
             self.transfers.push_back(e);
         }
     }
@@ -1999,14 +3336,73 @@ impl World {
             self.pending_digs.add(key);
         }
     }
+    fn remember_transfer_dig(&mut self, e: Edit) {
+        if e.mat == AIR {
+            let key = self.dig_key(e.x, e.y, e.z);
+            self.pending_transfer_digs.add(key);
+            self.pending_transfer_digs_count += 1;
+        }
+    }
     fn forget_dig(&mut self, e: Edit) {
         if e.mat == AIR {
             let key = self.dig_key(e.x, e.y, e.z);
             self.pending_digs.remove(key);
         }
     }
+    fn forget_transfer_dig(&mut self, e: Edit) {
+        if e.mat == AIR {
+            let key = self.dig_key(e.x, e.y, e.z);
+            self.pending_transfer_digs.remove(key);
+            self.pending_transfer_digs_count = self.pending_transfer_digs_count.saturating_sub(1);
+        }
+    }
+    #[inline]
+    fn remember_cell_edit(&mut self, e: Edit, is_transfer: bool) {
+        self.pending_cell_edits.trash.step(2);
+        let pe = CompactPendingEdit {
+            mat: e.mat,
+            expected: e.expected_material(),
+        };
+        let key = self.dig_key(e.x, e.y, e.z);
+        if let (Some(cell), trash) = self.pending_cell_edits.get_mut_and_trash(key) {
+            cell.push(pe, is_transfer, trash);
+        } else {
+            let base = self.material(e.x, e.y, e.z);
+            let mut cell = CellPendingEdits::new(base);
+            cell.push(pe, is_transfer, &mut self.pending_cell_edits.trash);
+            self.pending_cell_edits.insert_new(key, cell);
+        }
+    }
+    #[inline]
+    fn forget_cell_edit(&mut self, e: Edit, is_transfer: bool) {
+        self.pending_cell_edits.trash.step(2);
+        let key = self.dig_key(e.x, e.y, e.z);
+        let popped = self.pending_cell_edits.pop_and_prune(key, is_transfer);
+        debug_assert_eq!(
+            popped,
+            Some(CompactPendingEdit {
+                mat: e.mat,
+                expected: e.expected_material(),
+            })
+        );
+    }
+    #[cfg(test)]
+    pub(crate) fn has_pending_retired_pages_for_test(&self) -> bool {
+        self.pending_cell_edits.trash.head.is_some()
+    }
+    #[cfg(test)]
+    pub(crate) fn max_pending_reclaimed_per_op_for_test(&self) -> usize {
+        self.pending_cell_edits.trash.max_reclaimed_per_op
+    }
+    #[cfg(test)]
+    pub(crate) fn total_pending_reclaimed_pages_for_test(&self) -> usize {
+        self.pending_cell_edits.trash.total_reclaimed
+    }
     fn rebuild_pending_digs(&mut self) {
         self.pending_digs.clear();
+        self.pending_transfer_digs.clear();
+        self.pending_transfer_digs_count = 0;
+        self.pending_cell_edits.reset_keeping_retired_pages();
         let digs: Vec<(usize, usize)> = self
             .queue
             .iter()
@@ -2017,11 +3413,111 @@ impl World {
         for key in digs {
             self.pending_digs.add(key);
         }
+        let transfer_digs: Vec<(usize, usize)> = self
+            .transfers
+            .iter()
+            .filter(|e| e.mat == AIR)
+            .chain(
+                self.queue
+                    .iter()
+                    .filter(|e| e.mat == AIR && e.by == LEGACY_BODY_SOURCE_BY),
+            )
+            .map(|e| self.dig_key(e.x, e.y, e.z))
+            .collect();
+        self.pending_transfer_digs_count = transfer_digs.len();
+        for key in transfer_digs {
+            self.pending_transfer_digs.add(key);
+        }
+        let transfer_edits: Vec<Edit> = self.transfers.iter().copied().collect();
+        for e in transfer_edits {
+            self.remember_cell_edit(e, true);
+        }
+        let queue_edits: Vec<Edit> = self.queue.iter().copied().collect();
+        for e in queue_edits {
+            self.remember_cell_edit(e, false);
+        }
     }
     /// A removal already waits in either queue. Live material is unchanged
     /// until drain, but another producer must wait instead of paying twice.
     pub fn has_pending_dig(&self, x: u32, y: u32, z: u32) -> bool {
         self.inside(x, y, z) && self.pending_digs.contains(self.dig_key(x, y, z))
+    }
+
+    #[inline]
+    pub fn has_pending_edits(&self) -> bool {
+        !self.queue.is_empty() || !self.transfers.is_empty()
+    }
+
+    /// Projected material of `(x, y, z)` in worst-case O(1) after draining all
+    /// currently queued `transfers` (first, ADR-431) followed by `queue` (FIFO),
+    /// matching [`Self::take`] semantics regardless of per-cell backlog depth.
+    #[inline]
+    pub fn projected_material(&self, x: u32, y: u32, z: u32) -> Mat {
+        if !self.inside(x, y, z) {
+            return AIR;
+        }
+        self.pending_cell_edits
+            .get(self.dig_key(x, y, z))
+            .map_or_else(|| self.material(x, y, z), |cell| cell.projected)
+    }
+
+    /// Projected occupancy of `(x, y, z)` in worst-case O(1) after draining all
+    /// currently queued `transfers` and `queue` edits.
+    #[inline]
+    pub fn projected_solid(&self, x: u32, y: u32, z: u32) -> bool {
+        if !self.inside(x, y, z) {
+            return false;
+        }
+        self.pending_cell_edits
+            .get(self.dig_key(x, y, z))
+            .map_or_else(|| self.solid(x, y, z), |cell| cell.projected != AIR)
+    }
+
+    /// True if `(x, y, z)` is already empty (`AIR`) right now OR will be empty
+    /// (`AIR`) after draining currently queued `transfers` and `queue` edits.
+    #[inline]
+    pub fn will_clear_after_pending_digs(&self, x: u32, y: u32, z: u32) -> bool {
+        !self.solid(x, y, z) || !self.projected_solid(x, y, z)
+    }
+
+    /// Tag queued unconditional `NOBODY` removals at active unfallen body
+    /// origin cells in place when restoring a pre-ADR-431 (`version < 41`)
+    /// snapshot. Strict FIFO order of `queue` is preserved (crushed supports
+    /// queued ahead of a tearing plate still drain before the plate's source
+    /// digs, including when fresh-chunk materialization caps defer earlier
+    /// edits), and the `Edit::by` tag round-trips identically across modern
+    /// v75 re-saves (`save_edits` preserves `by`; `take` normalizes it back to
+    /// `NOBODY`).
+    pub fn tag_legacy_body_source_digs(
+        &mut self,
+        origin_cells: &std::collections::BTreeSet<[u32; 3]>,
+    ) {
+        if origin_cells.is_empty() || self.queue.is_empty() {
+            return;
+        }
+        let mut needed = origin_cells.clone();
+        let mut tagged = Vec::new();
+        for e in self.queue.iter_mut().rev() {
+            if e.mat == AIR && e.by == NOBODY && needed.remove(&[e.x, e.y, e.z]) {
+                e.by = LEGACY_BODY_SOURCE_BY;
+                tagged.push(*e);
+            }
+        }
+        for e in tagged {
+            self.remember_transfer_dig(e);
+        }
+    }
+
+    pub fn has_pending_transfer_source_removals(&self) -> bool {
+        self.pending_transfer_digs_count > 0
+    }
+
+    /// A body/world transfer removal waits in `transfers` (ADR-431) or as an
+    /// in-place tagged pre-v41 legacy body source removal in `queue`.
+    pub fn has_pending_transfer_dig(&self, x: u32, y: u32, z: u32) -> bool {
+        self.pending_transfer_digs_count > 0
+            && self.inside(x, y, z)
+            && self.pending_transfer_digs.contains(self.dig_key(x, y, z))
     }
 
     /// Record any cells with non-AIR fills still waiting in `queue` or `transfers`.
@@ -2051,6 +3547,9 @@ impl World {
     /// сам список применённых правок — [`World::edits`].
     /// Объявить начало тика: потолок материализаций считается от сюда.
     pub fn begin_tick(&mut self) {
+        // Retired pending-edit pages keep draining on quiet ticks with no
+        // edits, at the same strict two-page budget as one edit operation.
+        self.pending_cell_edits.trash.step(2);
         self.in_tick = true;
         self.materialized_in_tick = 0;
         self.applied_in_tick = 0;
@@ -2059,6 +3558,10 @@ impl World {
 
     pub fn flush(&mut self) -> FlushStats {
         if !self.in_tick {
+            // Live `BlastRange::step` drives ticks via `flush()` without
+            // `begin_tick()`; advance `PageTrash` once per tick here too so
+            // quiet ticks keep draining retired pages at the two-page budget.
+            self.pending_cell_edits.trash.step(2);
             self.materialized_in_tick = 0;
             self.applied_in_tick = 0;
             self.examined_in_tick = 0;
@@ -2112,13 +3615,25 @@ impl World {
             st.examined += 1;
             self.examined_in_tick += 1;
             let ci = self.chunk_index(e.x, e.y, e.z);
-            if self.chunks[ci].is_none()
-                && self.materialized_in_tick >= self.max_materialize_per_tick
-            {
-                st.materialize_capped = true;
+            let fresh_capped = self.chunks[ci].is_none()
+                && self.materialized_in_tick >= self.max_materialize_per_tick;
+            // Never let a pre-v41 legacy body source dig in an already-built
+            // chunk jump ahead of an earlier deferred dig (e.g. a crushed
+            // support stump waiting in a fresh chunk below a chunk boundary),
+            // and stop scanning the queue once a legacy body source dig defers
+            // so later edits in built chunks (including fills on the same cell)
+            // cannot overtake it either.
+            if fresh_capped || (e.by == LEGACY_BODY_SOURCE_BY && !deferred.is_empty()) {
+                if fresh_capped {
+                    st.materialize_capped = true;
+                }
                 deferred.push(e);
+                if e.by == LEGACY_BODY_SOURCE_BY {
+                    break;
+                }
                 continue;
             }
+            self.forget_cell_edit(e, false);
             self.take(e, &mut st);
         }
         // Отложенное возвращается в голову очереди: в следующем тике
@@ -2155,14 +3670,20 @@ impl World {
         while let Some(e) = self.transfers.pop_front() {
             st.examined += 1;
             self.examined_in_tick += 1;
+            self.forget_transfer_dig(e);
+            self.forget_cell_edit(e, true);
             self.take(e, st);
         }
     }
 
     /// Применить одну правку дренажа и учесть её: в список завершённых,
     /// изъятого и применённого, в счёт тика.
-    fn take(&mut self, e: Edit, st: &mut FlushStats) {
+    fn take(&mut self, mut e: Edit, st: &mut FlushStats) {
         self.forget_dig(e);
+        if e.by == LEGACY_BODY_SOURCE_BY {
+            self.forget_transfer_dig(e);
+            e.by = NOBODY;
+        }
         let fresh = self.chunks[self.chunk_index(e.x, e.y, e.z)].is_none();
         let previous = self.material(e.x, e.y, e.z);
         self.completed.push((e, previous));
@@ -2265,6 +3786,9 @@ impl World {
             self.queue.clear();
             self.transfers.clear();
             self.pending_digs.clear();
+            self.pending_transfer_digs.clear();
+            self.pending_transfer_digs_count = 0;
+            self.pending_cell_edits.reset_keeping_retired_pages();
         }
         self.applied.clear();
         self.taken.clear();
@@ -2441,6 +3965,11 @@ impl World {
         self.transfers = load_edits(s, self.nx, self.ny, self.nz)
             .into_iter()
             .collect();
+        if self.transfers.iter().any(|e| e.by == LEGACY_BODY_SOURCE_BY) {
+            self.transfers.clear();
+            self.rebuild_pending_digs();
+            return false;
+        }
         self.rebuild_pending_digs();
         s.ok()
     }

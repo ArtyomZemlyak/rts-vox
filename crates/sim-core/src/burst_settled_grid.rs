@@ -1919,6 +1919,19 @@ impl SettledIndexState {
     }
 
     #[inline]
+    pub(super) fn total_parkable_fast(&self, fragments: &[Fragment]) -> Result<usize, ()> {
+        if self.entries.len() > PACKED_SLOT_MASK as usize {
+            return Err(());
+        }
+        let (synced_len, _) = self.synced_prefix_if_valid(fragments).map_err(|_| ())?;
+        let tail_parkable = fragments[synced_len..]
+            .iter()
+            .filter(|f| f.parkable())
+            .count();
+        Ok(self.parkable_total + tail_parkable)
+    }
+
+    #[inline]
     fn collect_hull_carried_slots(&self, h: &Hull<'_>) -> ([i32; 2], [i32; 2], Vec<u32>) {
         let (min_xz, max_xz) = h.footprint_box();
         let c0 = [
@@ -3133,6 +3146,74 @@ impl SettledIndexState {
     /// world voxel `p` (`[p .. p + 1]`). Caller must have called `ensure_synced`.
     #[inline]
     pub(crate) fn cell_has_other_settled(&self, p: [u32; 3], skip_frag_idx: u32) -> bool {
+        self.cell_has_other_settled_masked(p, skip_frag_idx, &[])
+    }
+
+    #[inline]
+    pub(crate) fn settled_slot_of(&self, frag_idx: usize) -> Option<u32> {
+        let slot = self.frag_meta.get(frag_idx)?.settled_slot;
+        (slot != NO_SLOT).then_some(slot)
+    }
+
+    /// Visit every published settled slot (other than `skip_frag_idx`) whose shape
+    /// intersects world voxel `p` (`[p .. p + 1]`). Caller must have called `ensure_synced`.
+    pub(crate) fn for_each_settled_hitting_cell(
+        &self,
+        p: [u32; 3],
+        skip_frag_idx: u32,
+        mut visit: impl FnMut(u32) -> bool,
+    ) {
+        if self.cells.is_empty() {
+            return;
+        }
+        let lo = [
+            Fx::from_int(p[0] as i32),
+            Fx::from_int(p[1] as i32),
+            Fx::from_int(p[2] as i32),
+        ];
+        let hi = [
+            lo[0].add(Fx::ONE),
+            lo[1].add(Fx::ONE),
+            lo[2].add(Fx::ONE),
+        ];
+        let (c0, c1) = settled_cells(lo, hi);
+        for z in c0[2]..=c1[2] {
+            for x in c0[0]..=c1[0] {
+                if !xz_col_occupied(&self.xz_tiles, self.oob_cols, x, z) {
+                    continue;
+                }
+                for y in c0[1]..=c1[1] {
+                    let Some(list) = self.cells.get(&[x, y, z]) else {
+                        continue;
+                    };
+                    for &slot in list {
+                        let e = &self.entries[slot as usize];
+                        if !e.is_published() || e.frag_idx == skip_frag_idx {
+                            continue;
+                        }
+                        if !(0..3).all(|a| lo[a] < e.hi[a] && e.lo[a] < hi[a]) {
+                            continue;
+                        }
+                        let intersects = (e.shape_idx != u32::MAX)
+                            .then(|| self.shapes.get(e.shape_idx as usize))
+                            .flatten()
+                            .map_or(true, |q| q.meets(lo, hi));
+                        if intersects && !visit(slot) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn cell_has_other_settled_masked(
+        &self,
+        p: [u32; 3],
+        skip_frag_idx: u32,
+        excluded_slot_words: &[u64],
+    ) -> bool {
         let lo = [
             Fx::from_int(p[0] as i32),
             Fx::from_int(p[1] as i32),
@@ -3145,7 +3226,7 @@ impl SettledIndexState {
         ];
         let view = SettledPhaseView {
             state: self,
-            carried_words: &[],
+            carried_words: excluded_slot_words,
             bounds_override: None,
             tuning: None,
         };

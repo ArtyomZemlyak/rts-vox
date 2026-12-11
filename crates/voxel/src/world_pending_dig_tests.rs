@@ -67,3 +67,36 @@ fn conditional_replacement_cannot_restore_a_removed_or_changed_voxel() {
     assert_eq!(world.material(5, 4, 4), 3);
     assert_eq!(world.material(6, 4, 4), 12);
 }
+
+#[test]
+fn transfer_lane_rejects_legacy_body_source_tag_and_base_allocation_counts_both_indexes() {
+    struct Sand;
+    impl Generator for Sand {
+        fn material(&self, _: u32, _: u32, _: u32) -> Mat {
+            10
+        }
+    }
+    let mut w = World::new(32, 32, 32, 128, Box::new(Sand));
+    w.queue_dig(4, 4, 4);
+    w.tag_legacy_body_source_digs(&std::collections::BTreeSet::from([[4, 4, 4]]));
+    let mut forged = fx::blob::Blob::new();
+    save_edits(&mut forged, w.nx, w.nz, &[w.queue[0]]);
+    let mut dst = World::new(32, 32, 32, 128, Box::new(Sand));
+    assert!(
+        !dst.load_transfers(&mut fx::blob::Scan::new(&forged.v)),
+        "load_transfers must reject LEGACY_BODY_SOURCE_BY in the transfers lane"
+    );
+    assert_eq!(dst.transfers_queued(), 0);
+    assert!(!dst.has_pending_transfer_dig(4, 4, 4));
+    dst.flush_transfers();
+    assert_eq!(dst.material(4, 4, 4), 10);
+
+    let per_index = std::mem::size_of::<Option<Box<[u32]>>>()
+        + std::mem::size_of::<u32>()
+        + std::mem::size_of::<u64>();
+    let one_chunk = World::base_allocation_bytes([32, 32, 32]).unwrap();
+    let two_chunks = World::base_allocation_bytes([32, 64, 32]).unwrap();
+    let occ_delta = (32u64.div_ceil(64)) * 32 * 32 * std::mem::size_of::<u64>() as u64;
+    let chunk_delta = std::mem::size_of::<Option<Arc<Paletted>>>() as u64 + 2 * per_index as u64;
+    assert_eq!(two_chunks - one_chunk, occ_delta + chunk_delta);
+}

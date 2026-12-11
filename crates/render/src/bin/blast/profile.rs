@@ -357,6 +357,24 @@ impl Profile {
             self.detail[4] += duration.as_secs_f64() * 1000.0;
         }
     }
+    #[cfg(test)]
+    pub(crate) fn activate_trigger_for_test(&mut self) {
+        self.output = Some("test.csv".into());
+        self.core = false;
+        self.configure_trigger(1);
+        self.start = Some(0.0);
+        self.epoch = Some(Instant::now());
+    }
+    #[cfg(test)]
+    pub(crate) fn take_frame_and_trigger_ticks_for_test(&mut self) -> (u32, Vec<(u64, u32)>) {
+        let sim_ticks = std::mem::take(&mut self.simulation_ticks);
+        self.detail[4] = 0.0;
+        let rows = self
+            .trigger
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.observed_ticks_for_test());
+        (sim_ticks, rows)
+    }
     pub fn record_dropped_ticks(&mut self, ticks: f32) {
         if self.start.is_some() {
             self.dropped_ticks += ticks;
@@ -380,7 +398,11 @@ pub fn begin(
     time: Res<Time<Real>>,
     mut scene: ResMut<Scene>,
     mut gas: ResMut<GasInput>,
+    mut visual: ResMut<super::moving::Visual>,
+    mut fire_fx: ResMut<super::fire::Effects>,
+    mut streaming: ResMut<super::streaming::Streaming>,
     mut p: ResMut<Profile>,
+    mut runtime_log: Option<ResMut<RuntimeLog>>,
     mut sim_worker: Option<ResMut<super::sim_worker::SimWorkerClient>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
 ) {
@@ -400,7 +422,16 @@ pub fn begin(
     if p.start.is_none() {
         if let Some(w) = sim_worker.as_deref_mut() {
             if !w.is_exclusive() {
-                w.drain_inflight_applying(&mut scene.sim, Some(&mut gas), None);
+                super::drain_inflight_full(
+                    w,
+                    &mut scene,
+                    &mut gas,
+                    &mut visual,
+                    &mut fire_fx,
+                    None,
+                    &mut streaming,
+                    runtime_log.as_deref_mut(),
+                );
             }
         }
         p.epoch = Some(Instant::now());
@@ -514,9 +545,12 @@ pub struct Output<'w> {
 }
 pub fn end(
     time: Res<Time<Real>>,
-    runtime_log: Res<RuntimeLog>,
+    mut runtime_log: ResMut<RuntimeLog>,
     mut scene: ResMut<Scene>,
     mut gas: ResMut<GasInput>,
+    mut visual: ResMut<super::moving::Visual>,
+    mut fire_fx: ResMut<super::fire::Effects>,
+    mut streaming: ResMut<super::streaming::Streaming>,
     art: Res<WitnessArt>,
     diagnostics: Option<Res<bevy::diagnostic::DiagnosticsStore>>,
     mut p: ResMut<Profile>,
@@ -643,11 +677,16 @@ pub fn end(
     p.finished = true;
     if let Some(w) = sim_worker.as_deref_mut() {
         if !w.is_exclusive() {
-            let drained = w.drain_inflight_applying(&mut scene.sim, Some(&mut gas), Some(&mut p));
-            if drained > 0 && scene.realtime {
-                scene.acc =
-                    (scene.acc - drained as f32 / sim_core::TICKS_PER_SECOND as f32).max(0.0);
-            }
+            super::drain_inflight_full(
+                w,
+                &mut scene,
+                &mut gas,
+                &mut visual,
+                &mut fire_fx,
+                Some(&mut p),
+                &mut streaming,
+                Some(&mut runtime_log),
+            );
         }
     }
     let render_capture = timeline.as_ref().map(|t| t.close(p.epoch.unwrap()));

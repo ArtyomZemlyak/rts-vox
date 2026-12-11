@@ -12,6 +12,25 @@ pub struct Distant {
     words: Vec<u32>,
     upload: usize,
     dirty: BTreeSet<[u32; 2]>,
+    cursor: Option<[u32; 2]>,
+}
+
+fn pop_next_dirty(
+    dirty: &mut BTreeSet<[u32; 2]>,
+    cursor: &mut Option<[u32; 2]>,
+) -> Option<[u32; 2]> {
+    use std::ops::Bound::{Excluded, Unbounded};
+    let next = match *cursor {
+        Some(after) => dirty
+            .range((Excluded(after), Unbounded))
+            .next()
+            .copied()
+            .or_else(|| dirty.first().copied()),
+        None => dirty.first().copied(),
+    }?;
+    dirty.remove(&next);
+    *cursor = Some(next);
+    Some(next)
 }
 struct Job {
     receiver: Mutex<mpsc::Receiver<Vec<u32>>>,
@@ -195,8 +214,9 @@ pub fn sync(scene: Res<Scene>, mut far: ResMut<Distant>, mut gas: ResMut<GasInpu
     // snapshot may be older than these edits, so apply them before publication.
     let mut column = vec![0; size[1] as usize];
     let mut changed: Vec<std::ops::Range<usize>> = Vec::new();
+    let far = &mut *far;
     for _ in 0..512 {
-        let Some(q) = far.dirty.pop_first() else {
+        let Some(q) = pop_next_dirty(&mut far.dirty, &mut far.cursor) else {
             break;
         };
         if q[0] >= nx || q[1] >= nz {
@@ -647,5 +667,31 @@ mod tests {
                 ref_words.len()
             );
         }
+    }
+
+    #[test]
+    fn round_robin_dirty_drain_prevents_low_coordinate_starvation() {
+        let mut dirty: BTreeSet<[u32; 2]> = (0..8u32).map(|x| [x, 0]).collect();
+        let mut cursor = None;
+        // Frame 1 drains 4 columns: `[0,0]..=[3,0]`.
+        let frame1: Vec<_> = (0..4)
+            .filter_map(|_| pop_next_dirty(&mut dirty, &mut cursor))
+            .collect();
+        assert_eq!(frame1, vec![[0, 0], [1, 0], [2, 0], [3, 0]]);
+        // Continuous combat re-dirties low coordinates `[0,0]..=[3,0]` before Frame 2!
+        for x in 0..4u32 {
+            dirty.insert([x, 0]);
+        }
+        // Frame 2 must service `[4,0]..=[7,0]` instead of re-popping `[0,0]..=[3,0]` forever!
+        let frame2: Vec<_> = (0..4)
+            .filter_map(|_| pop_next_dirty(&mut dirty, &mut cursor))
+            .collect();
+        assert_eq!(frame2, vec![[4, 0], [5, 0], [6, 0], [7, 0]]);
+        // Frame 3 wraps cleanly back to `[0,0]..=[3,0]`.
+        let frame3: Vec<_> = (0..4)
+            .filter_map(|_| pop_next_dirty(&mut dirty, &mut cursor))
+            .collect();
+        assert_eq!(frame3, vec![[0, 0], [1, 0], [2, 0], [3, 0]]);
+        assert!(dirty.is_empty());
     }
 }

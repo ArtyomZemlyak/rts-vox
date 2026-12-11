@@ -86,6 +86,9 @@ pub struct Body {
     /// дренаже правок тело ждёт удаления исходных ячеек (ADR-345).
     pub fresh: bool,
     pub resting: bool,
+    /// Derived non-serialized flag: true while external buoyancy holds a body
+    /// stationary at its waterline (`oy` unchanged, `vy == 0`, `tilt_speed == 0`).
+    pub buoyant_rest: bool,
     /// Юниты, едущие на теле. Индексы во внешнем массиве юнитов;
     /// смысл им придаёт `sim-core`, телу они безразличны.
     pub riders: Vec<u32>,
@@ -296,6 +299,7 @@ impl Body {
             pivot_x: 0,
             pivot_z: 0,
             resting: false,
+            buoyant_rest: false,
             riders: Vec::new(),
         })
     }
@@ -305,6 +309,7 @@ impl Body {
     pub fn awaiting_removal(&self, w: &World) -> bool {
         !self.resting
             && self.fallen == 0
+            && w.has_pending_transfer_source_removals()
             && self.voxels.iter().any(|v| {
                 let (x, y, z) = (
                     self.ox + i64::from(v.x),
@@ -314,11 +319,7 @@ impl Body {
                 x >= 0
                     && y >= 0
                     && z >= 0
-                    && if self.vy < Fx::ZERO {
-                        w.has_pending_dig(x as u32, y as u32, z as u32)
-                    } else {
-                        w.solid(x as u32, y as u32, z as u32)
-                    }
+                    && w.has_pending_transfer_dig(x as u32, y as u32, z as u32)
             })
     }
 
@@ -532,6 +533,57 @@ impl Body {
                     return false;
                 }
                 if w.solid(x as u32, y as u32, z as u32) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// True if [`Self::can_fall`] already holds in `w` right now (before queued
+    /// edits drain) OR will hold in the projected post-drain state of `w` once
+    /// currently queued `transfers` and `queue` edits drain.
+    ///
+    /// Current and projected support states are evaluated separately across the
+    /// whole footprint so a queued support swap (digging foot A while filling
+    /// empty foot B in the same drain) is never misclassified as transient.
+    pub fn can_fall_after_pending_digs(&self, w: &World) -> bool {
+        self.can_fall(w) || (w.has_pending_edits() && self.can_fall_projected(w))
+    }
+
+    fn can_fall_projected(&self, w: &World) -> bool {
+        if self.oy <= 0 {
+            return false;
+        }
+        if self.tilt_axis >= 3 {
+            return self.voxels.iter().all(|&v| {
+                let (x, y, z) = self.world_of(v);
+                x >= 1
+                    && y >= 1
+                    && z >= 1
+                    && x < i64::from(w.nx) - 1
+                    && z < i64::from(w.nz) - 1
+                    && y < i64::from(w.ny)
+                    && !w.projected_solid(x as u32, (y - 1) as u32, z as u32)
+            });
+        }
+        for lz in 0..self.sz {
+            for lx in 0..self.sx {
+                let f = self.floor[lz as usize * self.sx as usize + lx as usize];
+                if f == u16::MAX {
+                    continue;
+                }
+                let (x, y0, z) = self.world_of(BodyVoxel {
+                    x: lx,
+                    y: f,
+                    z: lz,
+                    mat: 0,
+                });
+                let y = y0 - 1;
+                if x < 0 || y < 0 || z < 0 {
+                    return false;
+                }
+                if w.projected_solid(x as u32, y as u32, z as u32) {
                     return false;
                 }
             }
@@ -783,6 +835,35 @@ impl Bodies {
         }
     }
 
+    /// Allocate a fresh deterministic body ID when splitting a detached
+    /// component into disconnected cohesive islands.
+    pub fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Unrotated origin cells of active unfallen bodies (`!resting && fallen == 0`),
+    /// used when upgrading pre-ADR-431 (`version < 41`) snapshots to `transfers`.
+    pub fn pending_origin_cells(&self) -> std::collections::BTreeSet<[u32; 3]> {
+        let mut out = std::collections::BTreeSet::new();
+        for b in &self.list {
+            if !b.resting && b.fallen == 0 {
+                for v in &b.voxels {
+                    let (x, y, z) = (
+                        b.ox + i64::from(v.x),
+                        b.oy + i64::from(v.y),
+                        b.oz + i64::from(v.z),
+                    );
+                    if x >= 0 && y >= 0 && z >= 0 {
+                        out.insert([x as u32, y as u32, z as u32]);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Оторвать кусок от мира: снять его воксели и завести тело.
     ///
     /// Возвращает `false`, если лимит исчерпан — тогда кусок остаётся
@@ -860,15 +941,20 @@ impl Bodies {
                     continue;
                 }
                 self.list[i].resting = false;
+                self.list[i].buoyant_rest = false;
             }
             if self.list[i].awaiting_removal(w) {
                 i += 1;
                 continue;
             }
+            let prev_oy = self.list[i].oy;
             if supports(&mut self.list[i], w) {
+                self.list[i].buoyant_rest =
+                    self.list[i].oy == prev_oy && self.list[i].vy == Fx::ZERO;
                 i += 1;
                 continue;
             }
+            self.list[i].buoyant_rest = false;
             if self.list[i].vy < Fx::ZERO {
                 let b = &mut self.list[i];
                 b.vy = b.vy.add(self.gravity);
@@ -1104,6 +1190,7 @@ impl Bodies {
                 pivot_z,
                 fresh,
                 resting,
+                buoyant_rest: false,
                 riders,
             });
         }
@@ -1612,5 +1699,578 @@ mod tests {
             3,
             "the voxel did not go up its column"
         );
+    }
+
+    #[test]
+    fn woken_unfallen_body_ignores_new_matter_in_drained_origin_cells() {
+        let mut w = world();
+        let cells = put_box(&mut w, [10, 4, 10], [12, 8, 12], 3);
+        let mut bodies = Bodies::new(8, test_gravity());
+        assert!(bodies.detach(&mut w, &cells));
+        assert!(bodies.list[0].awaiting_removal(&w));
+        w.flush();
+        assert!(!bodies.list[0].awaiting_removal(&w));
+
+        // Simulate a rotated body (`tilt_axis = 1`, tipped +Z by 66 deg so its
+        // top rotated cells moved to `z > 11` while `fallen == 0`) that came to
+        // rest, after which new re-baked matter occupied its unrotated top cell `(10, 7, 10)`.
+        bodies.list[0].tilt_axis = 1;
+        bodies.list[0].tilt_angle = 12_000;
+        bodies.list[0].resting = true;
+        w.queue_edit(crate::Edit::put(10, 7, 10, 1));
+        w.flush();
+
+        // Remove the floor beneath the rotated body so `Bodies::step` wakes it (`resting = false`).
+        for z in 8..20 {
+            for x in 8..16 {
+                w.queue_dig(x, 3, z);
+                w.queue_dig(x, 2, z);
+            }
+        }
+        w.flush();
+
+        // Also queue an unrelated ordinary conditional dig in `w.queue` at the
+        // body's drained origin cell `(10, 6, 10)` and verify both live and
+        // restored worlds do NOT treat ordinary queued digs as pending source transfers!
+        w.queue_edit(crate::Edit::dig_if(10, 6, 10, 3));
+        assert!(w.has_pending_dig(10, 6, 10));
+        assert!(!w.has_pending_transfer_dig(10, 6, 10));
+        bodies.list[0].resting = false;
+        assert!(!bodies.list[0].awaiting_removal(&w));
+        let mut wb = fx::blob::Blob::new();
+        w.save(&mut wb);
+        let mut w_restored = world();
+        assert!(w_restored.load(&mut fx::blob::Scan::new(&wb.v)));
+        assert!(w_restored.has_pending_dig(10, 6, 10));
+        assert!(!bodies.list[0].awaiting_removal(&w_restored));
+
+        let mut landed = 0;
+        for _ in 0..120 {
+            assert!(
+                !bodies.list[0].awaiting_removal(&w),
+                "new matter placed after source digs drained must not re-lock awaiting_removal"
+            );
+            let st = bodies.step(&mut w);
+            w.flush();
+            landed += st.landed;
+            if st.alive == 0 {
+                break;
+            }
+        }
+        assert_eq!(landed, 1);
+        assert!(bodies.list.is_empty());
+    }
+
+    fn saved_world_bytes(w: &World) -> Vec<u8> {
+        let mut b = fx::blob::Blob::new();
+        w.save(&mut b);
+        w.save_transfers(&mut b);
+        b.v
+    }
+
+    #[test]
+    fn legacy_pre_v41_queued_body_digs_preserve_fifo_crushed_supports_and_survive_resave() {
+        let mut w = world();
+        // Build a weak support stump `[10, 4..12, 10]` (`Mat 3`) directly beneath a plate `[10, 12..15, 10]` (`Mat 5`).
+        let stump = put_box(&mut w, [10, 4, 10], [11, 12, 11], 3);
+        let cells = put_box(&mut w, [10, 12, 10], [11, 15, 11], 5);
+        w.max_edits_per_tick = 1;
+        // Pre-v41 queue layout: mining backlog -> crushed-support digs -> plate source digs.
+        for x in 2..5 {
+            w.queue_dig(x, 3, 2);
+        }
+        for &(x, y, z) in &stump {
+            w.queue_dig(x, y, z);
+        }
+        let body = Body::from_world_cells(&w, &cells).unwrap();
+        for &(x, y, z) in &cells {
+            w.queue_dig(x, y, z);
+        }
+        let mut bodies = Bodies::new(8, test_gravity());
+        bodies.list.push(body);
+        bodies.list[0].fresh = false;
+
+        // Tag pre-v41 body source digs in place without reordering `w.queue`.
+        let origins = bodies.pending_origin_cells();
+        w.tag_legacy_body_source_digs(&origins);
+        assert_eq!(w.transfers_queued(), 0);
+        assert!(bodies.list[0].awaiting_removal(&w));
+
+        // Re-save as modern v41+ (`save` + `save_transfers`) and verify exact byte & step parity!
+        let mut wb = fx::blob::Blob::new();
+        w.save(&mut wb);
+        let mut tb = fx::blob::Blob::new();
+        w.save_transfers(&mut tb);
+        let mut w_resaved = world();
+        w_resaved.max_edits_per_tick = 1;
+        assert!(w_resaved.load(&mut fx::blob::Scan::new(&wb.v)));
+        assert!(w_resaved.load_transfers(&mut fx::blob::Scan::new(&tb.v)));
+        let mut bodies_resaved = bodies.clone();
+        assert_eq!(saved_world_bytes(&w), saved_world_bytes(&w_resaved));
+        assert_eq!(w.bits(), w_resaved.bits());
+        assert!(bodies_resaved.list[0].awaiting_removal(&w_resaved));
+
+        // Drain the mining backlog and crushed-support stump one edit per tick:
+        // the plate MUST wait in place until BOTH the stump AND its own source digs drain!
+        for _ in 0..(3 + stump.len()) {
+            bodies.step(&mut w);
+            bodies_resaved.step(&mut w_resaved);
+            assert_eq!(bodies.list[0].fallen, 0);
+            assert_eq!(bodies_resaved.list[0].fallen, 0);
+            w.flush();
+            w_resaved.flush();
+            assert_eq!(saved_world_bytes(&w), saved_world_bytes(&w_resaved));
+            assert_eq!(w.bits(), w_resaved.bits());
+        }
+        // Now the stump is completely gone (`material(10, 4..12, 10) == 0`), so once the 3
+        // plate source digs drain, the plate falls all the way to the floor (`y = 4..7`), NOT onto `y = 12`!
+        let st1 = land(&mut w, &mut bodies);
+        let st2 = land(&mut w_resaved, &mut bodies_resaved);
+        assert_eq!(st1.landed, 1);
+        assert_eq!(st2.landed, 1);
+        assert_eq!(count(&w, 3), 0, "crushed stump must have drained");
+        assert_eq!(count(&w, 5), 3);
+        assert_eq!(
+            w.material(10, 4, 10),
+            5,
+            "plate must land on floor y=4, not on un-drained stump y=12"
+        );
+        assert_eq!(w.bits(), w_resaved.bits());
+    }
+
+    #[test]
+    fn legacy_pre_v41_chunk_boundary_materialize_cap_holds_plate_behind_deferred_stump() {
+        struct StumpWorld;
+        impl Generator for StumpWorld {
+            fn material(&self, x: u32, y: u32, z: u32) -> Mat {
+                if y < 4 {
+                    2
+                } else if x == 10 && z == 10 && (4..32).contains(&y) {
+                    // Procedural support stump in untouched chunk `(0, 0, 0)`.
+                    3
+                } else if (64..68).contains(&x) && z == 10 && (4..8).contains(&y) {
+                    // Procedural mining target in untouched chunk `(2, 0, 0)`.
+                    4
+                } else {
+                    AIR
+                }
+            }
+        }
+
+        let make = |cap: usize| {
+            let mut w = World::new(96, 64, 32, 64, Box::new(StumpWorld));
+            w.max_materialize_per_tick = cap;
+            w
+        };
+        let setup = |cap: usize| {
+            let mut w = make(cap);
+            // Place the plate in chunk `(0, 1, 0)` (`y = 32..35`) so `(0, 1, 0)` is
+            // already built while chunk `(0, 0, 0)` holding the stump stays fresh.
+            let plate = put_box(&mut w, [10, 32, 10], [11, 35, 11], 5);
+            assert_eq!(w.touched_chunks(), 1);
+
+            // Pre-v41 queue: fresh-chunk dig in `(2, 0, 0)` -> fresh-chunk stump digs
+            // in `(0, 0, 0)` -> plate source digs in already-built `(0, 1, 0)` ->
+            // immediate ordinary fill on the top plate cell `(10, 34, 10)`.
+            w.queue_dig(65, 5, 10);
+            for y in 4..32 {
+                w.queue_dig(10, y, 10);
+            }
+            let body = Body::from_world_cells(&w, &plate).unwrap();
+            for &(x, y, z) in &plate {
+                w.queue_dig(x, y, z);
+            }
+            w.queue_edit(crate::Edit::put(10, 34, 10, 7));
+            let mut bodies = Bodies::new(8, test_gravity());
+            bodies.list.push(body);
+            bodies.list[0].fresh = false;
+            w.tag_legacy_body_source_digs(&bodies.pending_origin_cells());
+            (w, bodies)
+        };
+        let (mut w, mut bodies) = setup(1);
+        let (mut w_uncapped, mut bodies_uncapped) = setup(4);
+
+        // Tick 1 spends the 1-chunk materialization cap on `(2, 0, 0)`, defers the
+        // stump in `(0, 0, 0)`, and MUST defer BOTH the tagged plate digs in `(0, 1, 0)`
+        // AND the ordinary fill queued behind them on `(10, 34, 10)`.
+        w.begin_tick();
+        bodies.step(&mut w);
+        let st = w.flush();
+        assert!(st.materialize_capped);
+        assert!(
+            bodies.list[0].awaiting_removal(&w),
+            "plate source digs in built chunk (0,1,0) must not bypass deferred stump in (0,0,0)"
+        );
+        assert_eq!(
+            w.material(10, 34, 10),
+            5,
+            "fill queued after deferred legacy source dig must not run ahead of it"
+        );
+        assert_eq!(bodies.list[0].fallen, 0);
+
+        // Mid-drain modern v75 save + reload must preserve the deferred hold identically.
+        let (mut wb, mut tb) = (fx::blob::Blob::new(), fx::blob::Blob::new());
+        w.save(&mut wb);
+        w.save_transfers(&mut tb);
+        let mut w_mid = make(1);
+        assert!(w_mid.load(&mut fx::blob::Scan::new(&wb.v)));
+        assert!(w_mid.load_transfers(&mut fx::blob::Scan::new(&tb.v)));
+        let mut bodies_mid = bodies.clone();
+        assert!(bodies_mid.list[0].awaiting_removal(&w_mid));
+
+        for _ in 0..400 {
+            w.begin_tick();
+            bodies.step(&mut w);
+            w.flush();
+            w_mid.begin_tick();
+            bodies_mid.step(&mut w_mid);
+            w_mid.flush();
+            if bodies.list.is_empty() && bodies_mid.list.is_empty() {
+                break;
+            }
+        }
+        for _ in 0..400 {
+            w_uncapped.begin_tick();
+            bodies_uncapped.step(&mut w_uncapped);
+            w_uncapped.flush();
+            if bodies_uncapped.list.is_empty() && w_uncapped.queued() == 0 {
+                break;
+            }
+        }
+        assert!(bodies.list.is_empty() && bodies_mid.list.is_empty() && bodies_uncapped.list.is_empty());
+        assert_eq!(count(&w, 3), 0, "stump in (0,0,0) must have drained completely");
+        assert_eq!(
+            w.material(10, 4, 10),
+            5,
+            "plate must land on floor y=4, never on the deferred stump at y=32"
+        );
+        assert_eq!(
+            w.material(10, 34, 10),
+            7,
+            "fill queued behind legacy source dig must survive after the source dig drains"
+        );
+        assert_eq!(saved_world_bytes(&w), saved_world_bytes(&w_mid));
+        assert_eq!(w.bits(), w_mid.bits());
+        assert_eq!(w.bits(), w_uncapped.bits(), "materialization cap changes when, not what");
+    }
+
+    #[test]
+    fn queued_support_swap_and_large_backlog_evaluate_projected_support_in_o1_per_cell() {
+        use crate::Edit;
+        let mut w = World::new(128, 64, 128, 200_000, Box::new(Flat { floor: 2 }));
+        let mut bodies = Bodies::new(4, Fx::from_ratio(98, 400));
+        // 2-voxel horizontal body at `(10, 10, 10)` and `(11, 10, 10)` initially supported ONLY
+        // by foot A `(10, 9, 10)` while foot B `(11, 9, 10)` is empty (`AIR`).
+        w.queue_edit(Edit::put(10, 9, 10, 2));
+        w.queue_edit(Edit::put(10, 10, 10, 5));
+        w.queue_edit(Edit::put(11, 10, 10, 5));
+        w.flush();
+        assert!(bodies.detach(&mut w, &[(10, 10, 10), (11, 10, 10)]));
+        w.flush_transfers();
+        bodies.list[0].fresh = false;
+        bodies.list[0].resting = true;
+        assert!(!bodies.list[0].can_fall(&w));
+        assert!(!bodies.list[0].can_fall_after_pending_digs(&w));
+
+        // Queue a support swap: dig foot A `(10, 9, 10)` AND fill empty foot B `(11, 9, 10)` in
+        // the same drain. Supported before drain (by A) and supported after drain (by B), so the
+        // body is NOT transient!
+        w.queue_edit(Edit::dig(10, 9, 10));
+        w.queue_edit(Edit::put(11, 9, 10, 2));
+        assert!(
+            !bodies.list[0].can_fall_after_pending_digs(&w),
+            "a queued support swap must not classify a continuously supported resting body as transient"
+        );
+        w.flush();
+        assert!(!bodies.list[0].can_fall(&w));
+
+        // Now test a 64x64 (4,096-support) resting plate with queued digs on all 4,096 supports
+        // alongside a 50,000-edit backlog elsewhere: O(1) coordinate indexing must evaluate all
+        // 4,096 supports without rescanning the 50,000-edit backlog.
+        let mut plate_cells = Vec::with_capacity(4096);
+        for z in 20..84u32 {
+            for x in 20..84u32 {
+                w.queue_edit(Edit::put(x, 20, z, 2));
+                w.queue_edit(Edit::put(x, 21, z, 5));
+                plate_cells.push((x, 21, z));
+            }
+        }
+        w.flush();
+        assert!(bodies.detach(&mut w, &plate_cells));
+        w.flush_transfers();
+        bodies.list[1].fresh = false;
+        bodies.list[1].resting = true;
+
+        // Queue 50,000 unrelated edits across the map plus mismatched `dig_if` on all 4,096 supports.
+        for i in 0..50_000u32 {
+            let x = 2 + (i % 120);
+            let z = 2 + ((i / 120) % 120);
+            let y = 30 + ((i / 14_400) % 25);
+            w.queue_edit(Edit::dig_if(x, y, z, 9));
+        }
+        for z in 20..84u32 {
+            for x in 20..84u32 {
+                w.queue_edit(Edit::dig_if(x, 20, z, 5));
+            }
+        }
+        let started = std::time::Instant::now();
+        assert!(!bodies.list[1].can_fall_after_pending_digs(&w));
+        for z in 20..84u32 {
+            for x in 20..84u32 {
+                w.queue_edit(Edit::dig_if(x, 20, z, 2));
+            }
+        }
+        assert!(bodies.list[1].can_fall_after_pending_digs(&w));
+        assert!(
+            started.elapsed().as_millis() < 200,
+            "4,096-support projection took {:?} against a 50k backlog",
+            started.elapsed()
+        );
+
+        // Also cover a 50,000-edit non-RLE backlog concentrated on ONE single support cell
+        // `(11, 9, 10)` (currently `mat = 2` supporting `bodies.list[0]`), verifying constant-time
+        // O(1) projection across 4,096 repeated queries and partial tick-capped drains!
+        let mut w_single = World::new(64, 32, 64, 256, Box::new(Flat { floor: 2 }));
+        let mut b_single = Bodies::new(2, Fx::from_ratio(98, 400));
+        w_single.queue_edit(Edit::put(11, 9, 10, 2));
+        w_single.queue_edit(Edit::put(11, 10, 10, 5));
+        w_single.flush();
+        assert!(b_single.detach(&mut w_single, &[(11, 10, 10)]));
+        w_single.flush_transfers();
+        b_single.list[0].fresh = false;
+        b_single.list[0].resting = true;
+        let mut distinct_expected = std::collections::BTreeSet::new();
+        for i in 0..50_000u32 {
+            if i == 300 {
+                // Unique transition `90 -> 91` occurring ONLY ONCE (at `i == 300`), which lands
+                // inside the retained `FrontSummary` after the first 256-edit capped `flush()`
+                // and never appears anywhere in `301..50_000` or `BackSummary`!
+                distinct_expected.insert(90);
+                w_single.queue_edit(Edit::replace_if(11, 9, 10, 90, 91));
+            } else {
+                // Use 42,000+ distinct `u16` expected materials (`1000..49000`) to exercise
+                // paged `MatTable` and `PagedStack` across >40,000 distinct keys with zero
+                // rehashing and zero `Vec` reallocation!
+                let exp = if i % 8 == 0 {
+                    (3 + (i % 61)) as u16
+                } else {
+                    (1_000 + (i % 48_000)) as u16
+                };
+                distinct_expected.insert(exp);
+                w_single.queue_edit(Edit::replace_if(11, 9, 10, exp, exp ^ 1));
+            }
+        }
+        assert!(
+            distinct_expected.len() >= 42_000,
+            "expected >= 42,000 distinct expected materials, got {}",
+            distinct_expected.len()
+        );
+        let single_started = std::time::Instant::now();
+        for _ in 0..4_096 {
+            assert!(!b_single.list[0].can_fall_after_pending_digs(&w_single));
+        }
+        // Append a chained conditional transition `2 -> 68 -> AIR` behind the 50,000 edits
+        // (`3..=63` are remapped inside the 50,000-edit loop; `2` and `68` are outside `3..=63`).
+        w_single.queue_edit(Edit::replace_if(11, 9, 10, 2, 68));
+        assert!(!b_single.list[0].can_fall_after_pending_digs(&w_single));
+        w_single.queue_edit(Edit::dig_if(11, 9, 10, 68));
+        for _ in 0..4_096 {
+            assert!(b_single.list[0].can_fall_after_pending_digs(&w_single));
+        }
+        // Repeatedly insert 4,096 alternating transfers ahead of the 50,002-edit conditional
+        // queue backlog: toggling `after_transfers` between `70` (untouched -> `70`), `90`
+        // (mapped uniquely at `i == 300` -> `91`), and `2` / `68` (`-> AIR`) must evaluate in
+        // worst-case O(1) without replaying the queue!
+        for t in 0..2_048 {
+            let solid_in = if t % 2 == 0 { 70 } else { 90 };
+            let expected_solid = if t % 2 == 0 { 70 } else { 91 };
+            w_single.queue_transfer(Edit::put(11, 9, 10, solid_in));
+            assert_eq!(w_single.projected_material(11, 9, 10), expected_solid);
+            assert!(!b_single.list[0].can_fall_after_pending_digs(&w_single));
+            w_single.queue_transfer(Edit::put(11, 9, 10, if t % 2 == 0 { 2 } else { 68 }));
+            assert_eq!(w_single.projected_material(11, 9, 10), 0);
+            assert!(b_single.list[0].can_fall_after_pending_digs(&w_single));
+        }
+        // Drain the 4,096 transfers separately first, then reset tick counters (`begin_tick`)
+        // and verify a capped `flush()` consumes exactly 256 ordinary edits in worst-case O(1)
+        // per edit (with zero hash rehashing or Vec reallocation!).
+        w_single.begin_tick();
+        let tr_stats = w_single.flush_transfers();
+        assert_eq!(tr_stats.examined, 4_096);
+        assert_eq!(w_single.queued(), 50_002);
+
+        w_single.begin_tick();
+        let cap_started = std::time::Instant::now();
+        let fl_stats = w_single.flush();
+        assert_eq!(
+            fl_stats.examined, 256,
+            "capped flush after resetting tick counters must consume 256 ordinary edits"
+        );
+        assert_eq!(w_single.queued(), 50_002 - 256);
+        assert!(
+            cap_started.elapsed().as_millis() < 20,
+            "capped 256-edit flush took {:?} (must stay O(cap), never O(backlog))",
+            cap_started.elapsed()
+        );
+        assert_eq!(w_single.projected_material(11, 9, 10), 0);
+        assert!(b_single.list[0].can_fall_after_pending_digs(&w_single));
+
+        // Before appending `dig_if(91)` to `BackSummary`, `90` still projects to `91` exclusively
+        // via edit `i == 300` inside `FrontSummary` (`90 -> 91` appears nowhere in `301..50_002`).
+        w_single.queue_transfer(Edit::put(11, 9, 10, 90));
+        assert_eq!(w_single.projected_material(11, 9, 10), 91);
+        w_single.begin_tick();
+        w_single.flush_transfers();
+
+        // Now append `dig_if(91)` (`91 -> 0`) to `BackSummary`: `put(90)` can project to `0`
+        // ONLY if `FrontSummary` first maps `90 -> 91` AND `BackSummary` then maps `91 -> 0`!
+        w_single.queue_edit(Edit::dig_if(11, 9, 10, 91));
+        w_single.queue_edit(Edit::replace_if(11, 9, 10, 71, 0));
+        for t in 0..1_024 {
+            w_single.queue_transfer(Edit::put(11, 9, 10, 70));
+            assert_eq!(w_single.projected_material(11, 9, 10), 70);
+            assert!(!b_single.list[0].can_fall_after_pending_digs(&w_single));
+            w_single.queue_transfer(Edit::put(11, 9, 10, if t % 2 == 0 { 90 } else { 71 }));
+            assert_eq!(w_single.projected_material(11, 9, 10), 0);
+            assert!(b_single.list[0].can_fall_after_pending_digs(&w_single));
+        }
+        assert!(
+            single_started.elapsed().as_millis() < 200,
+            "projections + 6,144 transfers against 50,003 conditional edits on one cell took {:?}",
+            single_started.elapsed()
+        );
+
+        // Explicitly cross a `QueueRebuild` completion boundary DURING a 64-edit capped `flush()`
+        // drain while `old_front` still holds 4 live 64-edit pages (256 items), force fresh
+        // post-swap `queue.eval(...)` projections, and verify bounded <= 2-page reclamation
+        // through both the mid-drain swap and final-pop cell pruning (`pop_and_prune`).
+        let mut w_rot = World::new(64, 32, 64, 64, Box::new(Flat { floor: 2 }));
+        let mut b_rot = Bodies::new(2, Fx::from_ratio(98, 400));
+        w_rot.queue_edit(Edit::put(11, 9, 10, 2));
+        w_rot.queue_edit(Edit::put(11, 10, 10, 5));
+        w_rot.flush();
+        assert!(b_rot.detach(&mut w_rot, &[(11, 10, 10)]));
+        w_rot.flush_transfers();
+        b_rot.list[0].fresh = false;
+        b_rot.list[0].resting = true;
+
+        // 1) Push 1,024 conditional edits spanning >140 distinct 256-entry `MatTable` pages:
+        //    - After 1,022 pushes: `front` has 511 items (8 leaves, including `95 -> 96` at i=400),
+        //      `back` has 511 items (8 leaves, including `96 -> 97` at i=800), `rebuilding = None`.
+        //    - Push #1,023 (`i=1022`) makes `back.len() == 512 > front.len() == 511`, starting a
+        //      `QueueRebuild` (`512 + 511 = 1,023` steps, `96 -> 97` frozen in `frozen_back_sum`).
+        //    - Push #1,024 (`i=1023`) pushes `dig_if(97)` into live `back_sum`.
+        for i in 0..1_024u32 {
+            if i == 400 {
+                w_rot.queue_edit(Edit::replace_if(11, 9, 10, 95, 96));
+            } else if i == 800 {
+                w_rot.queue_edit(Edit::replace_if(11, 9, 10, 96, 97));
+            } else if i == 1_023 {
+                w_rot.queue_edit(Edit::dig_if(11, 9, 10, 97));
+            } else {
+                let exp = (1_000 + i * 37) as u16;
+                w_rot.queue_edit(Edit::replace_if(11, 9, 10, exp, exp ^ 1));
+            }
+        }
+
+        // 2) Drain 3 capped ticks (`3 * 64 = 192` edits). Rebuild is still mid-flight
+        //    (`front.len() == 319` [5 leaves], `front_cursor == 70`, `frozen_back_sum` + `back_sum` active).
+        for _ in 0..3 {
+            w_rot.begin_tick();
+            assert_eq!(w_rot.flush().examined, 64);
+        }
+        assert_eq!(w_rot.queued(), 832);
+        // Force fresh three-stage `queue.eval(...)` evaluations pre-swap (`front` -> `frozen` -> `back`):
+        w_rot.queue_transfer(Edit::put(11, 9, 10, 70));
+        assert_eq!(w_rot.projected_material(11, 9, 10), 70);
+        assert!(!b_rot.list[0].can_fall_after_pending_digs(&w_rot));
+        w_rot.queue_transfer(Edit::put(11, 9, 10, 95));
+        assert_eq!(w_rot.projected_material(11, 9, 10), 0);
+        assert!(b_rot.list[0].can_fall_after_pending_digs(&w_rot));
+        w_rot.begin_tick();
+        assert_eq!(w_rot.flush_transfers().examined, 2);
+
+        // 3) Tick 4's 64-edit capped `flush()` crosses the `QueueRebuild` completion swap on edit
+        //    #63 of 64 while `old_front` still holds 256 live items (4 full 64-edit leaves),
+        //    retiring `old_front` into `PageTrash` (edit #64 reclaims 2 leaves, leaving 2 leaves
+        //    pending in `PageTrash`).
+        w_rot.begin_tick();
+        let mid_flush = w_rot.flush();
+        assert_eq!(mid_flush.examined, 64);
+        assert!(
+            w_rot.has_pending_retired_pages_for_test(),
+            "multi-page retired old_front must remain queued for incremental reclamation after mid-drain swap"
+        );
+        // Force fresh post-swap `queue.eval(...)` evaluations (changing `after_transfers`: 95 -> 70 -> 95)
+        // against the newly swapped `front_sum` (`95 -> 97`) + live `back_sum` (`97 -> 0`):
+        w_rot.queue_transfer(Edit::put(11, 9, 10, 70));
+        assert_eq!(w_rot.projected_material(11, 9, 10), 70);
+        assert!(!b_rot.list[0].can_fall_after_pending_digs(&w_rot));
+        w_rot.queue_transfer(Edit::put(11, 9, 10, 95));
+        assert_eq!(w_rot.projected_material(11, 9, 10), 0);
+        assert!(b_rot.list[0].can_fall_after_pending_digs(&w_rot));
+        w_rot.begin_tick();
+        assert_eq!(w_rot.flush_transfers().examined, 2);
+
+        // 4) Drain remaining 768 edits across capped ticks down to `queued() == 0`.
+        //    Final-pop pruning (`pop_and_prune`) must retire the cell's ~140+ `MatTable` pages
+        //    into `PageTrash` rather than synchronously dropping them on the final edit.
+        while w_rot.queued() > 0 {
+            w_rot.begin_tick();
+            let st = w_rot.flush();
+            assert!(st.examined > 0 && st.examined <= 64);
+        }
+        assert_eq!(w_rot.material(11, 9, 10), 0);
+        assert!(b_rot.list[0].can_fall(&w_rot));
+        assert!(
+            w_rot.has_pending_retired_pages_for_test(),
+            "final-pop cell pruning must retire paged summary tables into PageTrash instead of synchronous drop"
+        );
+
+        // 5) Drain `PageTrash` completely via bounded single-edit operations and verify both
+        //    nontrivial page reclamation count and strict `<= 2` pages reclaimed per operation.
+        // Quiet ticks only (no new edits at all): `begin_tick` alone keeps reclaiming.
+        assert_eq!(w_rot.queued(), 0);
+        let mut drain_steps = 0usize;
+        while w_rot.has_pending_retired_pages_for_test() {
+            w_rot.begin_tick();
+            drain_steps += 1;
+            assert!(drain_steps < 2_000, "PageTrash failed to drain on idle ticks");
+        }
+        assert_eq!(w_rot.queued(), 0);
+        assert!(
+            w_rot.total_pending_reclaimed_pages_for_test() >= 140,
+            "expected >= 140 reclaimed stack + summary pages, got {}",
+            w_rot.total_pending_reclaimed_pages_for_test()
+        );
+        assert!(
+            w_rot.max_pending_reclaimed_per_op_for_test() <= 2,
+            "reclaimed {} pages in a single op (budget is 2)",
+            w_rot.max_pending_reclaimed_per_op_for_test()
+        );
+
+        // 6) Verify quiet `flush()` ticks WITHOUT `begin_tick()` (matching live `BlastRange::step`)
+        //    also drain retired pages completely at the strict `<= 2` page budget.
+        let mut w_live = World::new(64, 32, 64, 64, Box::new(Flat { floor: 2 }));
+        for i in 0..256u32 {
+            let exp = (2_000 + i * 257) as u16;
+            w_live.queue_edit(Edit::replace_if(11, 9, 10, exp, exp ^ 1));
+        }
+        while w_live.queued() > 0 {
+            let _ = w_live.flush();
+        }
+        assert!(
+            w_live.has_pending_retired_pages_for_test(),
+            "final-pop pruning must leave retired summary pages for quiet flush() draining"
+        );
+        let mut quiet_flushes = 0usize;
+        while w_live.has_pending_retired_pages_for_test() {
+            let st = w_live.flush();
+            assert_eq!(st.examined, 0);
+            quiet_flushes += 1;
+            assert!(quiet_flushes < 2_000, "PageTrash failed to drain on quiet flush() ticks");
+        }
+        assert!(w_live.total_pending_reclaimed_pages_for_test() >= 50);
+        assert!(w_live.max_pending_reclaimed_per_op_for_test() <= 2);
     }
 }
