@@ -55,6 +55,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\cargo-local.ps1 bu
 # Тот же бой с автономными сторонами
 .\target\release\blast.exe --range data/range-km.ron --world-battle --ai-vs-ai --realtime
 
+# «Каньонный рубеж»: 1×1 км, два моста и естественная перемычка через каньон
+.\target\release\blast.exe --range data/range-quarries.ron --start-battle --skip-menu --realtime
+
 # Лаборатория без лаунчера
 .\target\release\blast.exe --laboratory
 ```

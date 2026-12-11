@@ -455,6 +455,33 @@ mod tests {
     use modding::range::{RangeBlock, RangeUnitDef};
 
     #[test]
+    fn quarries_layout_placement_is_clear() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/range-quarries.ron"
+        ))
+        .unwrap();
+        let layout = RangeLayout::from_ron(&source).unwrap();
+        let validator = Validator;
+        let units: Vec<_> = layout.units.iter().enumerate()
+            .map(|(i, u)| (validator.footprint_yaw(u.kind, layout.unit_yaw(i)), u))
+            .collect();
+        for (i, (shape, unit)) in units.iter().enumerate() {
+            for (other, previous) in &units[..i] {
+                assert!(
+                    !shape.overlaps(unit.at, other, previous.at),
+                    "unit {i} {:?} at {:?} overlaps {:?} at {:?}",
+                    unit.kind,
+                    unit.at,
+                    previous.kind,
+                    previous.at,
+                );
+            }
+        }
+        validator.validate(&layout).unwrap();
+    }
+
+    #[test]
     fn live_placement_checks_coarse_cell_edges_and_same_tick_edits() {
         let mut l = layout();
         l.battle = true;

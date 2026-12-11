@@ -245,6 +245,239 @@ pub struct RangeMound {
     pub min: [i32; 3],
     pub max: [i32; 3],
 }
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RangeForest {
+    pub min: [i32; 2],
+    pub max: [i32; 2],
+    pub density: u32,
+}
+impl RangeForest {
+    pub fn contains(&self, x: i32, z: i32) -> bool {
+        if x < self.min[0] || x >= self.max[0] || z < self.min[1] || z >= self.max[1] {
+            return false;
+        }
+        const Q: i64 = 1024;
+        let norm = |v: i32, axis: usize| {
+            (2 * i64::from(v) - i64::from(self.min[axis]) - i64::from(self.max[axis])).abs() * Q
+                / i64::from(self.max[axis] - self.min[axis])
+        };
+        let (nx, nz) = (norm(x, 0), norm(z, 1));
+        nx * nx + nz * nz < Q * Q
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RangeCanyon {
+    pub depth: i32,
+    pub terrace: i32,
+    #[serde(default)]
+    pub seed: u32,
+    /// X, Z and half-width of the canyon's floor at this point.
+    pub points: Vec<[i32; 3]>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RangePeak {
+    pub outline: Vec<[i32; 2]>,
+    pub height: i32,
+    pub slope: i32,
+    pub seed: u32,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RangeNeck {
+    /// X, Z and half-width of the uncut natural ground.
+    pub points: Vec<[i32; 3]>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RangeCanyonRamp {
+    /// X, Z, half-width and absolute surface height.
+    pub points: Vec<[i32; 4]>,
+}
+fn segment_distance(x: i32, z: i32, a: [i32; 2], b: [i32; 2]) -> (i128, i128) {
+    let (dx, dz) = (i128::from(b[0] - a[0]), i128::from(b[1] - a[1]));
+    let (px, pz) = (i128::from(x - a[0]), i128::from(z - a[1]));
+    let len2 = dx * dx + dz * dz;
+    let along = px * dx + pz * dz;
+    if len2 == 0 || along <= 0 {
+        (px * px + pz * pz, 1)
+    } else if along >= len2 {
+        let (qx, qz) = (px - dx, pz - dz);
+        (qx * qx + qz * qz, 1)
+    } else {
+        let cross = px * dz - pz * dx;
+        (cross * cross, len2)
+    }
+}
+fn sqrt_ratio(num: i128, den: i128) -> i32 {
+    let (mut lo, mut hi) = (0, 1);
+    while hi * hi * den < num {
+        hi *= 2;
+    }
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if mid * mid * den <= num {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo as i32
+}
+fn terrain_noise(x: i32, z: i32, period: i32, range: i32, seed: u32) -> i32 {
+    let (gx, gz) = (x.div_euclid(period), z.div_euclid(period));
+    let (u, v) = (x.rem_euclid(period), z.rem_euclid(period));
+    let hash = |x: i32, z: i32| {
+        let n = (x as u32).wrapping_mul(73_856_093)
+            ^ (z as u32).wrapping_mul(19_349_663)
+            ^ seed;
+        ((n ^ n >> 11 ^ n >> 21) & 255) as i32
+    };
+    let blend = (hash(gx, gz) * (period - u) + hash(gx + 1, gz) * u) * (period - v)
+        + (hash(gx, gz + 1) * (period - u) + hash(gx + 1, gz + 1) * u) * v;
+    blend * range / (period * period * 255)
+}
+impl RangeCanyon {
+    pub fn bounds(&self) -> ([i32; 2], [i32; 2]) {
+        let mut lo = [i32::MAX; 2];
+        let mut hi = [i32::MIN; 2];
+        for p in &self.points {
+            let reach = p[2] + self.terrace * 3;
+            for a in 0..2 {
+                lo[a] = lo[a].min(p[a] - reach);
+                hi[a] = hi[a].max(p[a] + reach + 1);
+            }
+        }
+        (lo, hi)
+    }
+    pub fn floor(&self, x: i32, z: i32, ground: i32) -> Option<i32> {
+        let mut floor = None;
+        for segment in self.points.windows(2) {
+            let (a, b) = (segment[0], segment[1]);
+            let (dx, dz) = (i128::from(b[0] - a[0]), i128::from(b[1] - a[1]));
+            let len2 = dx * dx + dz * dz;
+            let along = (i128::from(x - a[0]) * dx + i128::from(z - a[1]) * dz).clamp(0, len2);
+            let width = (i128::from(a[2]) * (len2 - along) + i128::from(b[2]) * along) / len2;
+            let (num, den) = segment_distance(x, z, [a[0], a[1]], [b[0], b[1]]);
+            let ragged = terrain_noise(x, z, 64, 48, self.seed) - 24;
+            for tier in 0..=3i128 {
+                let reach = width + i128::from(self.terrace) * tier;
+                let reach = if tier == 0 { reach } else { reach + i128::from(ragged) };
+                if num <= reach * reach * den {
+                    let mut candidate = ground + self.depth * (tier as i32 - 4) / 4;
+                    if tier > 0 {
+                        candidate += terrain_noise(x, z, 96, 24, self.seed ^ 0x9e37_79b9) - 12;
+                        candidate = ground + (candidate - ground) / 16 * 16;
+                    }
+                    floor = Some(floor.map_or(candidate, |old: i32| old.min(candidate)));
+                    break;
+                }
+            }
+        }
+        floor
+    }
+}
+impl RangeNeck {
+    pub fn bounds(&self) -> ([i32; 2], [i32; 2]) {
+        let mut lo = [i32::MAX; 2];
+        let mut hi = [i32::MIN; 2];
+        for p in &self.points {
+            for a in 0..2 {
+                lo[a] = lo[a].min(p[a] - p[2]);
+                hi[a] = hi[a].max(p[a] + p[2] + 1);
+            }
+        }
+        (lo, hi)
+    }
+    pub fn contains(&self, x: i32, z: i32) -> bool {
+        self.points.windows(2).any(|segment| {
+            let (a, b) = (segment[0], segment[1]);
+            let (dx, dz) = (i128::from(b[0] - a[0]), i128::from(b[1] - a[1]));
+            let len2 = dx * dx + dz * dz;
+            let along = (i128::from(x - a[0]) * dx + i128::from(z - a[1]) * dz).clamp(0, len2);
+            let width = (i128::from(a[2]) * (len2 - along) + i128::from(b[2]) * along) / len2;
+            let (num, den) = segment_distance(x, z, [a[0], a[1]], [b[0], b[1]]);
+            num <= width * width * den
+        })
+    }
+}
+impl RangeCanyonRamp {
+    pub fn bounds(&self) -> ([i32; 2], [i32; 2]) {
+        let mut lo = [i32::MAX; 2];
+        let mut hi = [i32::MIN; 2];
+        for p in &self.points {
+            for a in 0..2 {
+                lo[a] = lo[a].min(p[a] - p[2]);
+                hi[a] = hi[a].max(p[a] + p[2] + 1);
+            }
+        }
+        (lo, hi)
+    }
+    pub fn height(&self, x: i32, z: i32) -> Option<i32> {
+        let mut nearest = None;
+        for segment in self.points.windows(2) {
+            let (a, b) = (segment[0], segment[1]);
+            let (dx, dz) = (i128::from(b[0] - a[0]), i128::from(b[1] - a[1]));
+            let len2 = dx * dx + dz * dz;
+            let along = (i128::from(x - a[0]) * dx + i128::from(z - a[1]) * dz).clamp(0, len2);
+            let width = (i128::from(a[2]) * (len2 - along) + i128::from(b[2]) * along) / len2;
+            let (num, den) = segment_distance(x, z, [a[0], a[1]], [b[0], b[1]]);
+            if num > width * width * den {
+                continue;
+            }
+            let height = (i128::from(a[3]) * (len2 - along) + i128::from(b[3]) * along) / len2;
+            let replace = nearest.is_none_or(|(best_num, best_den, _): (i128, i128, i32)| {
+                num * best_den < best_num * den
+            });
+            if replace {
+                nearest = Some((num, den, height as i32));
+            }
+        }
+        nearest.map(|(_, _, height)| height)
+    }
+}
+impl RangePeak {
+    pub fn bounds(&self) -> ([i32; 2], [i32; 2]) {
+        let mut lo = [i32::MAX; 2];
+        let mut hi = [i32::MIN; 2];
+        for p in &self.outline {
+            for a in 0..2 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a] + 1);
+            }
+        }
+        (lo, hi)
+    }
+    pub fn height(&self, x: i32, z: i32, ground: i32) -> Option<i32> {
+        let mut inside = false;
+        let mut nearest = (1, 0);
+        let mut previous = *self.outline.last()?;
+        for &next in &self.outline {
+            let (num, den) = segment_distance(x, z, previous, next);
+            if nearest.1 == 0 || num * nearest.1 < nearest.0 * den {
+                nearest = (num, den);
+            }
+            let (dy, dz) = (i128::from(next[1] - previous[1]), i128::from(z - previous[1]));
+            if (next[1] > z) != (previous[1] > z) {
+                let lhs = i128::from(x - previous[0]) * dy;
+                let rhs = dz * i128::from(next[0] - previous[0]);
+                if (dy > 0 && lhs < rhs) || (dy < 0 && lhs > rhs) {
+                    inside = !inside;
+                }
+            }
+            previous = next;
+        }
+        if nearest.0 == 0 {
+            return Some(ground);
+        }
+        if !inside {
+            return None;
+        }
+        let distance = sqrt_ratio(nearest.0, nearest.1).min(self.slope);
+        let rise = self.height - ground;
+        let rugged = terrain_noise(x, z, 128, 160, self.seed)
+            + terrain_noise(x, z, 32, 48, self.seed ^ 0x9e37_79b9);
+        let height = ground + (rise - rugged) * distance / self.slope;
+        Some(ground + (height - ground).max(0) / 16 * 16)
+    }
+}
 impl RangeMound {
     pub fn height(&self, x: i32, z: i32) -> Option<i32> {
         if x < self.min[0] || x >= self.max[0] || z < self.min[2] || z >= self.max[2] {
@@ -387,6 +620,25 @@ pub struct RangeLayout {
     /// Optional relief: absent/empty keeps the old layout text and terrain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounds: Vec<RangeMound>,
+    /// Indices into `mounds` whose uplift is rock rather than soil.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rock_mounds: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub canyons: Vec<RangeCanyon>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub necks: Vec<RangeNeck>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub canyon_ramps: Vec<RangeCanyonRamp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peaks: Vec<RangePeak>,
+    #[serde(default = "default_subsoil_material", skip_serializing_if = "is_default_subsoil_material")]
+    pub subsoil_material: u16,
+    #[serde(default = "default_procedural_relief", skip_serializing_if = "is_procedural_relief")]
+    pub procedural_relief: bool,
+    /// `None` keeps the stock procedural forest. `Some` restricts trees to
+    /// these elliptical regions, including no trees for an empty list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forest_regions: Option<Vec<RangeForest>>,
     #[serde(default)]
     pub shields: Vec<RangeShieldDef>,
     pub power_milli: Vec<u32>,
@@ -404,6 +656,18 @@ fn stock_ground() -> i32 {
 }
 fn is_stock_ground(v: &i32) -> bool {
     *v == stock_ground()
+}
+fn default_subsoil_material() -> u16 {
+    1
+}
+fn is_default_subsoil_material(v: &u16) -> bool {
+    *v == default_subsoil_material()
+}
+fn default_procedural_relief() -> bool {
+    true
+}
+fn is_procedural_relief(v: &bool) -> bool {
+    *v
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct RangeRamp {
@@ -527,6 +791,14 @@ impl RangeLayout {
             shift(&mut m.min);
             shift(&mut m.max);
         }
+        for peak in &mut self.peaks {
+            peak.height += dy;
+        }
+        for ramp in &mut self.canyon_ramps {
+            for point in &mut ramp.points {
+                point[3] += dy;
+            }
+        }
         for s in &mut self.shields {
             shift(&mut s.at);
         }
@@ -608,6 +880,69 @@ impl RangeLayout {
             || r.mounds
                 .iter()
                 .any(|m| (0..3).any(|a| m.min[a] < 0 || m.max[a] > size[a] || m.min[a] >= m.max[a]))
+            || !matches!(r.subsoil_material, 1 | 6)
+            || r.canyons.len() > 8
+            || r.canyons.iter().any(|c| {
+                c.depth <= 0
+                    || c.depth % 4 != 0
+                    || r.ground_level - c.depth < 1
+                    || !(16..=128).contains(&c.terrace)
+                    || !(2..=32).contains(&c.points.len())
+                    || c.points.iter().any(|p| {
+                        !(16..=512).contains(&p[2])
+                            || (0..2).any(|a| p[a] < 0 || p[a] >= size[a * 2])
+                    })
+                    || c.points.windows(2).any(|pair| pair[0][..2] == pair[1][..2])
+            })
+            || r.necks.len() > 8
+            || r.necks.iter().any(|n| {
+                !(2..=16).contains(&n.points.len())
+                    || n.points.iter().any(|p| {
+                        !(16..=256).contains(&p[2])
+                            || (0..2).any(|a| p[a] < 0 || p[a] >= size[a * 2])
+                    })
+                    || n.points.windows(2).any(|pair| pair[0][..2] == pair[1][..2])
+            })
+            || r.canyon_ramps.len() > 8
+            || r.canyon_ramps.iter().any(|ramp| {
+                !(2..=16).contains(&ramp.points.len())
+                    || ramp.points.iter().any(|p| {
+                        !(16..=128).contains(&p[2])
+                            || p[3] <= 0
+                            || p[3] >= size[1]
+                            || (0..2).any(|a| p[a] < 0 || p[a] >= size[a * 2])
+                    })
+                    || ramp.points.windows(2).any(|pair| pair[0][..2] == pair[1][..2])
+            })
+            || r.peaks.len() > 12
+            || r.peaks.iter().any(|p| {
+                !(16..=1024).contains(&p.slope)
+                    || p.height < r.ground_level + 64
+                    || p.height >= size[1]
+                    || !(3..=32).contains(&p.outline.len())
+                    || p.outline.iter().any(|v| {
+                        (0..2).any(|a| v[a] < 0 || v[a] >= size[a * 2])
+                    })
+                    || p.outline.windows(2).any(|pair| pair[0] == pair[1])
+                    || p.outline.iter().zip(p.outline.iter().cycle().skip(1)).fold(
+                        0i128,
+                        |area, (a, b)| area + i128::from(a[0]) * i128::from(b[1])
+                            - i128::from(b[0]) * i128::from(a[1]),
+                    ) == 0
+            })
+            || r.rock_mounds.len() > r.mounds.len()
+            || r.rock_mounds.iter().enumerate().any(|(i, &m)| {
+                usize::from(m) >= r.mounds.len() || r.rock_mounds[..i].contains(&m)
+            })
+            || r.forest_regions.as_ref().is_some_and(|regions| {
+                regions.len() > 16
+                    || regions.iter().any(|f| {
+                        !(1..=100).contains(&f.density)
+                            || (0..2).any(|a| {
+                                f.min[a] < 0 || f.max[a] > size[a * 2] || f.max[a] - f.min[a] < 56
+                            })
+                    })
+            })
             || r.roads.len() > 16
             || r.roads.iter().any(|road| {
                 !(16..=96).contains(&road.width)
@@ -772,7 +1107,11 @@ mod tests {
     fn rounded_mounds_are_bounded_symmetric_and_old_layouts_omit_them() {
         let old = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
         assert!(old.mounds.is_empty());
+        assert!(old.procedural_relief);
+        assert!(old.forest_regions.is_none());
         assert!(!old.to_ron().unwrap().contains("mounds"));
+        assert!(!old.to_ron().unwrap().contains("procedural_relief"));
+        assert!(!old.to_ron().unwrap().contains("forest_regions"));
         let m = RangeMound {
             min: [0, 16, 0],
             max: [16384, 192, 16384],
@@ -801,6 +1140,73 @@ mod tests {
         assert!(layout.validate().is_err());
         layout.mounds = vec![m; 17];
         assert!(layout.validate().is_err());
+    }
+
+    #[test]
+    fn authored_forest_regions_and_rock_mounds_are_bounded_and_roundtrip() {
+        let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.procedural_relief = false;
+        layout.mounds = vec![RangeMound { min: [80, 16, 80], max: [400, 120, 400] }];
+        layout.rock_mounds = vec![0];
+        let forest = RangeForest { min: [64, 96], max: [320, 352], density: 45 };
+        assert!(forest.contains(192, 224));
+        assert!(!forest.contains(64, 96));
+        layout.forest_regions = Some(vec![forest]);
+        assert_eq!(RangeLayout::from_ron(&layout.to_ron().unwrap()).unwrap(), layout);
+        layout.rock_mounds.push(0);
+        assert!(layout.validate().is_err());
+        layout.rock_mounds.pop();
+        layout.forest_regions.as_mut().unwrap()[0].density = 0;
+        assert!(layout.validate().is_err());
+    }
+
+    #[test]
+    fn canyons_have_variable_terraces_and_peaks_have_jagged_bounded_relief() {
+        let canyon = RangeCanyon {
+            depth: 240,
+            terrace: 64,
+            seed: 42,
+            points: vec![[1000, 1000, 200], [1200, 1000, 300]],
+        };
+        assert_eq!(canyon.floor(1000, 1000, 256), Some(16));
+        assert!((60..=92).contains(&canyon.floor(1000, 1264, 256).unwrap()));
+        assert!((124..=148).contains(&canyon.floor(1000, 1328, 256).unwrap()));
+        assert!((184..=208).contains(&canyon.floor(1000, 1392, 256).unwrap()));
+        assert_eq!(canyon.floor(1000, 1457, 256), None);
+        let peak = RangePeak {
+            outline: vec![[0, 0], [500, 0], [500, 400], [250, 600], [0, 400]],
+            height: 800,
+            slope: 100,
+            seed: 42,
+        };
+        let inside = peak.height(250, 250, 256).unwrap();
+        assert!(inside > 256 && inside <= 800);
+        assert_eq!(inside, peak.height(250, 250, 256).unwrap());
+        assert_eq!(peak.height(0, 100, 256), Some(256));
+        assert_eq!(peak.height(900, 900, 256), None);
+        let neck = RangeNeck { points: vec![[1000, 1000, 80], [1200, 1000, 60]] };
+        assert!(neck.contains(1100, 1060));
+        assert!(!neck.contains(1100, 1100));
+        let ramp = RangeCanyonRamp {
+            points: vec![[1000, 1000, 80, 256], [2000, 1000, 80, 16]],
+        };
+        assert_eq!(ramp.height(1000, 1000), Some(256));
+        assert_eq!(ramp.height(1500, 1000), Some(136));
+        assert_eq!(ramp.height(1500, 1081), None);
+        let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.size = [10000, 1024, 10000];
+        layout.ground_level = 256;
+        layout.subsoil_material = 6;
+        layout.canyons = vec![canyon];
+        layout.peaks = vec![peak];
+        layout.necks = vec![neck];
+        layout.canyon_ramps = vec![ramp];
+        assert_eq!(RangeLayout::from_ron(&layout.to_ron().unwrap()).unwrap(), layout);
+        let raised = layout.clone().with_ground_level(272).unwrap();
+        assert_eq!(raised.peaks[0].height, 816);
+        assert_eq!(raised.canyon_ramps[0].points[0][3], 272);
+        assert_eq!(raised.canyon_ramps[0].points[1][3], 32);
+        assert_eq!(raised.with_ground_level(256).unwrap(), layout);
     }
 
     #[test]

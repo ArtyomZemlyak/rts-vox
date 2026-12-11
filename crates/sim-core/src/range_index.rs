@@ -10,6 +10,10 @@ pub(super) struct Bin {
     pub zones: Vec<usize>,
     pub ramps: Vec<usize>,
     pub mounds: Vec<usize>,
+    pub canyons: Vec<usize>,
+    pub necks: Vec<usize>,
+    pub canyon_ramps: Vec<usize>,
+    pub peaks: Vec<usize>,
     /// Road and segment indices, both in authored order. A nearby segment
     /// must not bring the rest of a kilometre-long road into every query.
     pub roads: Vec<(usize, usize)>,
@@ -47,6 +51,22 @@ impl Index {
                 out.insert([m.min[0], m.min[2]], [m.max[0], m.max[2]], |bin| {
                     bin.mounds.push(i)
                 });
+            }
+            for (i, c) in r.canyons.iter().enumerate() {
+                let (lo, hi) = c.bounds();
+                out.insert(lo, hi, |bin| bin.canyons.push(i));
+            }
+            for (i, n) in r.necks.iter().enumerate() {
+                let (lo, hi) = n.bounds();
+                out.insert(lo, hi, |bin| bin.necks.push(i));
+            }
+            for (i, ramp) in r.canyon_ramps.iter().enumerate() {
+                let (lo, hi) = ramp.bounds();
+                out.insert(lo, hi, |bin| bin.canyon_ramps.push(i));
+            }
+            for (i, p) in r.peaks.iter().enumerate() {
+                let (lo, hi) = p.bounds();
+                out.insert(lo, hi, |bin| bin.peaks.push(i));
             }
             for (i, z) in r.zones.iter().enumerate() {
                 out.insert(z.min, z.max, |bin| bin.zones.push(i));
