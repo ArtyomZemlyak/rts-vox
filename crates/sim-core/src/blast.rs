@@ -2571,6 +2571,14 @@ impl RangeTerrain {
     fn subsoil(&self) -> u16 {
         self.layout.as_ref().map_or(1, |l| l.subsoil_material)
     }
+    fn heightfield_material(&self, x: u32, z: u32, ground: u32) -> Option<u16> {
+        self.layout.as_ref().and_then(|r| {
+            let field = r.heightfield.as_ref()?;
+            (field.height(x as i32, z as i32) == Some(ground as i32))
+                .then(|| field.material(x as i32, z as i32))
+                .flatten()
+        })
+    }
     fn canyon_floor_bin(&self, bin: &range_index::Bin, x: u32, z: u32) -> Option<i32> {
         self.layout.as_ref().and_then(|r| {
             if bin.necks.iter().any(|&i| r.necks[i].contains(x as i32, z as i32)) {
@@ -2590,7 +2598,9 @@ impl RangeTerrain {
             bin.canyon_ramps
                 .iter()
                 .filter_map(|&i| r.canyon_ramps[i].height(x as i32, z as i32))
-                .min()
+                // A level floor joining a descent must not cap the slope
+                // behind their shared endpoint. Keep the higher approach.
+                .max()
         })
     }
     fn canyon_ramp_height(&self, x: u32, z: u32) -> Option<i32> {
@@ -2610,6 +2620,11 @@ impl RangeTerrain {
                         bin.peaks
                             .iter()
                             .filter_map(|&i| r.peaks[i].height(x as i32, z as i32, self.ground_level())),
+                    )
+                    .chain(
+                        r.heightfield
+                            .as_ref()
+                            .and_then(|f| f.height(x as i32, z as i32)),
                     )
                     .max()
                     .unwrap_or(self.ground_level())
@@ -2697,9 +2712,11 @@ impl RangeTerrain {
             || old.canyons != next.canyons
             || old.necks != next.necks
             || old.canyon_ramps != next.canyon_ramps
+            || old.heightfield != next.heightfield
             || old.peaks != next.peaks
             || old.subsoil_material != next.subsoil_material
             || old.forest_regions != next.forest_regions
+            || old.zones.iter().map(|z| z.level).ne(next.zones.iter().map(|z| z.level))
         {
             return vec![([0, 0], [next.size[0] as i32, next.size[2] as i32])];
         }
@@ -2754,7 +2771,7 @@ impl RangeTerrain {
         }
         for (a, b) in [(old, next), (next, old)] {
             for z in &a.zones {
-                if !b.zones.iter().any(|v| z.min == v.min && z.max == v.max) {
+                if !b.zones.iter().any(|v| z.min == v.min && z.max == v.max && z.level == v.level) {
                     areas.push((z.min, z.max));
                 }
             }
@@ -2847,6 +2864,39 @@ impl RangeTerrain {
                 .any(|&i| r.zones[i].contains([x as i32, z as i32], 0))
         })
     }
+    fn natural_neck(&self, x: u32, z: u32) -> bool {
+        self.layout.as_ref().is_some_and(|r| {
+            self.index.at(x, z).necks.iter().any(|&i| r.necks[i].contains(x as i32, z as i32))
+        })
+    }
+    fn zone_height_bin(&self, bin: &range_index::Bin, x: u32, z: u32) -> Option<i32> {
+        let layout = self.layout.as_ref()?;
+        let mut height = None;
+        for &i in &bin.zones {
+            let zone = &layout.zones[i];
+            if !zone.contains([x as i32, z as i32], 0) {
+                continue;
+            }
+            if let Some(level) = zone.level {
+                return Some(level);
+            }
+            height = Some(self.road_ground_bin(bin, x, z, self.mound_ground_bin(bin, x, z)) as i32);
+        }
+        height
+    }
+    fn zone_height(&self, x: u32, z: u32) -> Option<i32> {
+        self.zone_height_bin(self.index.at(x, z), x, z)
+    }
+    fn near_prepared_zone(&self, x: u32, z: u32) -> bool {
+        self.layout.as_ref().is_some_and(|r| {
+            if r.canyons.is_empty() && r.necks.is_empty() && r.heightfield.is_none() {
+                return false;
+            }
+            // The widest stock hull extends twenty metres from its centre.
+            // Keep scattered stones clear of the complete turning footprint.
+            r.zones.iter().any(|zone| zone.contains([x as i32, z as i32], -256))
+        })
+    }
     fn column_of(&self, x: u32, z: u32) -> Column {
         let shift = if self.extended { 160 } else { 0 };
         let road = self.road_at(x, z, 0);
@@ -2914,10 +2964,7 @@ impl RangeTerrain {
                 }
                 h
             })
-            .or_else(|| {
-                self.in_zone(x, z)
-                    .then(|| self.road_ground(x, z, self.mound_ground(x, z)) as i32)
-            });
+            .or_else(|| self.zone_height(x, z));
         let pad_surface = course.map_or(8, |_| range_pad_surface(x, z, road));
         if let Some(height) = course {
             // Course material replaces the entire natural column, including
@@ -2976,6 +3023,8 @@ impl RangeTerrain {
             && !road
             && !layout_pad
             && !unit_pad
+            && !self.near_prepared_zone(x, z)
+            && !self.natural_neck(x, z)
             && !(x < 254 + shift && (319..354).contains(&z)))
         .then(|| {
             let stone = (x / 13).wrapping_mul(9173) ^ (z / 13).wrapping_mul(6151);
@@ -3039,6 +3088,8 @@ impl RangeTerrain {
                     8
                 } else if c.mountain {
                     6
+                } else if let Some(mat) = self.heightfield_material(x, z, c.ground) {
+                    mat
                 } else {
                     7
                 }
@@ -3093,6 +3144,9 @@ impl Generator for RangeTerrain {
     fn material_candidates(&self, min: [u32; 3], max: [u32; 3]) -> Option<Vec<u16>> {
         let gl = self.ground_level().max(0) as u32;
         let mut materials = vec![0, self.subsoil()];
+        if let Some(field) = self.layout.as_ref().and_then(|r| r.heightfield.as_ref()) {
+            materials.extend(field.materials.iter().copied().filter(|&m| m != 0));
+        }
         if max[1] > gl.saturating_sub(1) {
             materials.extend([7, 8]);
         }
@@ -3226,6 +3280,9 @@ impl Generator for RangeTerrain {
         Some(materials)
     }
     fn uniform_box(&self, min: [u32; 3], max: [u32; 3]) -> Option<u16> {
+        if self.layout.as_ref().is_some_and(|r| r.heightfield.is_some()) {
+            return None;
+        }
         // Natural terrain, roads and courses never cut below the base plane.
         // Stay below its surface material and reject every authored overlap.
         if max[1] > (self.ground_level() - 1) as u32 {
@@ -3242,6 +3299,9 @@ impl Generator for RangeTerrain {
                 let bin = self.index.at(x * tile, z * tile);
                 if !bin.canyons.is_empty()
                     || !bin.canyon_ramps.is_empty()
+                    || bin.zones.iter().any(|&i| {
+                        self.layout.as_ref().is_some_and(|l| l.zones[i].level.is_some())
+                    })
                     || bin
                         .foundations
                         .iter()
@@ -3344,7 +3404,11 @@ impl Generator for RangeTerrain {
 
         // Deep subsurface below ground_level - 1 is pure soil unless cut by a block.
         let gl = self.ground_level();
-        if gl >= FLOOR && y_end <= (gl - 1) as u32 {
+        if gl >= FLOOR && y_end <= (gl - 1) as u32
+            && !bin.zones.iter().any(|&i| {
+                self.layout.as_ref().is_some_and(|r| r.zones[i].level.is_some())
+            })
+        {
             out.fill(self.subsoil());
             overlay_cut(out, y0);
             overlay_ramp(out, y0);
@@ -3383,11 +3447,7 @@ impl Generator for RangeTerrain {
                 }
                 h
             })
-            .or_else(|| {
-                in_zone.then(|| {
-                    self.road_ground_bin(bin, x, z, self.mound_ground_bin(bin, x, z)) as i32
-                })
-            });
+            .or_else(|| self.zone_height_bin(bin, x, z));
 
         if let Some(height) = course {
             let live = (height.max(0) as u32)
@@ -3442,11 +3502,17 @@ impl Generator for RangeTerrain {
             let soil = (ground - 1 - y0) as usize;
             out[..soil].fill(self.subsoil());
             if mountain {
-                let start = (gl as u32).saturating_sub(y0) as usize;
+                let start = (gl as u32).saturating_sub(y0).min(soil as u32) as usize;
                 out[start..soil].fill(6);
             }
             let road = !lane && self.road_at_bin(bin, x, z, 0);
-            out[soil] = if lane || road { 8 } else if mountain { 6 } else { 7 };
+            out[soil] = if lane || road {
+                8
+            } else if mountain {
+                6
+            } else {
+                self.heightfield_material(x, z, ground).unwrap_or(7)
+            };
             overlay_cut(out, y0);
             overlay_ramp(out, y0);
             if !blocks.is_empty() {
@@ -3476,6 +3542,8 @@ impl Generator for RangeTerrain {
             && !road
             && !layout_pad
             && !unit_pad
+            && !self.near_prepared_zone(x, z)
+            && !self.natural_neck(x, z)
             && !(x < 254 + shift && (319..354).contains(&z)))
         .then(|| {
             let stone = (x / 13).wrapping_mul(9173) ^ (z / 13).wrapping_mul(6151);
@@ -3507,7 +3575,7 @@ impl Generator for RangeTerrain {
             .min(live as u32) as usize;
         material[..soil].fill(self.subsoil());
         if mountain {
-            let start = (gl as u32).saturating_sub(y0) as usize;
+            let start = (gl as u32).saturating_sub(y0).min(soil as u32) as usize;
             material[start..soil].fill(6);
         }
         overlay_cut(material, y0);
@@ -3624,10 +3692,9 @@ impl Generator for RangeTerrain {
                 };
             }
         }
-        if self.in_zone(x, z) {
-            let h = self.road_ground(x, z, self.mound_ground(x, z));
-            return if y < h {
-                if y + 1 == h {
+        if let Some(h) = self.zone_height(x, z) {
+            return if (y as i32) < h {
+                if (y as i32) + 1 == h {
                     range_pad_surface(x, z, road)
                 } else {
                     1
@@ -3650,6 +3717,8 @@ impl Generator for RangeTerrain {
                     8
                 } else if mountain {
                     6
+                } else if let Some(mat) = self.heightfield_material(x, z, h) {
+                    mat
                 } else {
                     7
                 }
@@ -3725,6 +3794,8 @@ impl Generator for RangeTerrain {
             && !road
             && !layout_pad
             && !unit_pad
+            && !self.near_prepared_zone(x, z)
+            && !self.natural_neck(x, z)
             && !(x < 254 + shift && (319..354).contains(&z))
         {
             let stone = (x / 13).wrapping_mul(9173) ^ (z / 13).wrapping_mul(6151);
@@ -19588,14 +19659,14 @@ mod tests {
         assert_eq!(layout.size, [10000, 1024, 10000]);
         assert_eq!(layout.ground_level, 256);
         assert!(!layout.procedural_relief);
-        assert_eq!(layout.canyons.len(), 3);
+        assert_eq!(layout.canyons.len(), 7);
         assert_eq!(layout.necks.len(), 1);
-        assert_eq!(layout.canyon_ramps.len(), 2);
+        assert_eq!(layout.canyon_ramps.len(), 6);
         assert_eq!(layout.peaks.len(), 4);
         let gen = RangeTerrain::new(false, Some(layout.clone())).with_tree_cache(layout.size);
         for y in 0..1024 {
             let expected = if y < 16 { 6 } else { 0 };
-            assert_eq!(gen.material(4700, y, 5000), expected, "canyon floor at y={y}");
+            assert_eq!(gen.material(4500, y, 5000), expected, "canyon floor at y={y}");
             let bridge = match y {
                 0..=15 => 6,
                 240..=255 => 3,
@@ -19613,14 +19684,33 @@ mod tests {
         assert_eq!(gen.material(3700, 16, 4900), 2);
         assert_eq!(gen.material(3700, 239, 4900), 2);
         assert_eq!(gen.canyon_floor(5030, 5000), None);
-        assert_eq!(gen.canyon_ramp_height(4400, 4200), Some(128));
-        assert_eq!(gen.material(4400, 127, 4200), 8);
-        assert_eq!(gen.material(4400, 128, 4200), 0);
+        assert_eq!(gen.canyon_ramp_height(1600, 3700), Some(136));
+        assert_eq!(gen.material(1600, 135, 3700), 8);
+        assert_eq!(gen.material(1600, 136, 3700), 0);
+        assert_eq!(layout.canyon_ramps[0].height(2200, 4050), Some(76));
+        assert_eq!(gen.canyon_ramp_height(2200, 4050), Some(76));
+        for (x, z) in [(4778, 3750), (5234, 3670), (4778, 3838)] {
+            assert_eq!(gen.column_of(x, z).rock, None, "prepared approach stone at {x},{z}");
+            assert_eq!(gen.material(x, 256, z), 0, "fast-path approach stone at {x},{z}");
+        }
         let peak = (0..1024).rev().find(|&y| gen.material(1900, y, 7500) != 0).unwrap();
         assert!(peak > 400);
         assert_eq!(gen.material(1900, peak, 7500), 6);
         assert_eq!(gen.material(1900, 256, 7500), 6);
         assert_eq!(gen.material(1900, 255, 7500), 6);
+        let (px, pz) = (0..layout.size[0])
+            .step_by(100)
+            .flat_map(|x| (0..layout.size[2]).step_by(100).map(move |z| (x, z)))
+            .find(|&(x, z)| {
+                let column = gen.column_of(x, z);
+                column.mountain && column.ground > 400
+            })
+            .expect("a high rock column for a partial slice");
+        let mut peak_slice = [0u16; 72];
+        gen.column(px, pz, 160, &mut peak_slice);
+        for (dy, &mat) in peak_slice.iter().enumerate() {
+            assert_eq!(mat, gen.material(px, 160 + dy as u32, pz), "partial peak column at {dy}");
+        }
         let forests = layout.forest_regions.as_ref().unwrap();
         let mut trees = 0;
         for cz in 0..layout.size[2].div_ceil(28) {
@@ -19643,6 +19733,12 @@ mod tests {
             (3700, 4500),
             (3700, 5000),
             (3700, 5500),
+            (3700, 6500),
+            (3722, 6494),
+            (6300, 3600),
+            (6300, 6500),
+            (2800, 5000),
+            (7200, 5000),
             (5000, 7000),
             (5000, 2000),
         ] {

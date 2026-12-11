@@ -30,11 +30,14 @@ fn restored_experiments_match_fresh_worlds_and_future_ticks() {
         max: [192, 528],
         spawn: [112, 16, 448],
         target: [164, 24, 448],
+        level: None,
         scenario: None,
     });
     next.course.as_mut().unwrap().ramps[0].max[1] += 2;
     cases.push(next.clone());
     next.clear_min[0] += 8;
+    cases.push(next.clone());
+    next.zones.last_mut().unwrap().level = Some(8);
     cases.push(next);
     // Added, moved and removed relief refreshes old/new footprints and tree crowns.
     let mut relief = layout.clone();
@@ -47,7 +50,7 @@ fn restored_experiments_match_fresh_worlds_and_future_ticks() {
     relief.mounds[0].max[0] += 120;
     cases.push(relief);
     cases.push(layout.clone());
-    for layout in cases {
+    for (case, layout) in cases.into_iter().enumerate() {
         scene.control();
         for _ in 0..3 {
             scene.step();
@@ -61,7 +64,10 @@ fn restored_experiments_match_fresh_worlds_and_future_ticks() {
             .rebuilt_with_layout(config, layout, &validator)
             .unwrap();
         assert_eq!(bits, scene.world.bits().as_ptr());
-        assert_eq!(scene.world.bits(), fresh.world.bits());
+        assert!(
+            scene.world.bits() == fresh.world.bits(),
+            "world mismatch in reset case {case}"
+        );
         assert_eq!(scene.state_hash(), fresh.state_hash());
         for x in (0..scene.size()[0]).step_by(13) {
             for z in (0..scene.size()[2]).step_by(17) {

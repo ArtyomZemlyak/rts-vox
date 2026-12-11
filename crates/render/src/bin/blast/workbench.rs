@@ -4557,6 +4557,7 @@ mod tests {
             max: [620, 625],
             spawn: [200, 16, 336],
             target: [392, 24, 336],
+            level: None,
             scenario: None,
         };
         w.layout.as_mut().unwrap().zones = vec![zone.clone(), zone];

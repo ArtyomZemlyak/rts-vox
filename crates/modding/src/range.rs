@@ -36,6 +36,9 @@ pub struct RangeZone {
     pub max: [i32; 2],
     pub spawn: [i32; 3],
     pub target: [i32; 3],
+    /// Optional absolute prepared-surface height for this sector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<i32>,
     /// Optional one-click experiment prepared for this sector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenario: Option<RangeScenario>,
@@ -291,6 +294,15 @@ pub struct RangeCanyonRamp {
     /// X, Z, half-width and absolute surface height.
     pub points: Vec<[i32; 4]>,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RangeHeightfield {
+    pub origin: [i32; 2],
+    pub cell: i32,
+    pub size: [u32; 2],
+    pub heights: Vec<i32>,
+    /// Zero keeps the natural surface; other values are explicit range materials.
+    pub materials: Vec<u16>,
+}
 fn segment_distance(x: i32, z: i32, a: [i32; 2], b: [i32; 2]) -> (i128, i128) {
     let (dx, dz) = (i128::from(b[0] - a[0]), i128::from(b[1] - a[1]));
     let (px, pz) = (i128::from(x - a[0]), i128::from(z - a[1]));
@@ -431,6 +443,39 @@ impl RangeCanyonRamp {
             }
         }
         nearest.map(|(_, _, height)| height)
+    }
+}
+impl RangeHeightfield {
+    pub fn new(side: u32, ground: i32) -> Self {
+        let cell = 32;
+        let n = side.div_ceil(cell as u32);
+        let count = (n * n) as usize;
+        Self {
+            origin: [0, 0],
+            cell,
+            size: [n, n],
+            heights: vec![ground; count],
+            materials: vec![0; count],
+        }
+    }
+    pub fn index(&self, x: i32, z: i32) -> Option<usize> {
+        let (gx, gz) = (x - self.origin[0], z - self.origin[1]);
+        if gx < 0 || gz < 0 {
+            return None;
+        }
+        let (gx, gz) = (gx / self.cell, gz / self.cell);
+        if gx >= self.size[0] as i32 || gz >= self.size[1] as i32 {
+            return None;
+        }
+        Some(gz as usize * self.size[0] as usize + gx as usize)
+    }
+    pub fn height(&self, x: i32, z: i32) -> Option<i32> {
+        self.index(x, z).map(|i| self.heights[i])
+    }
+    pub fn material(&self, x: i32, z: i32) -> Option<u16> {
+        self.index(x, z)
+            .map(|i| self.materials[i])
+            .filter(|&m| m != 0)
     }
 }
 impl RangePeak {
@@ -629,6 +674,8 @@ pub struct RangeLayout {
     pub necks: Vec<RangeNeck>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub canyon_ramps: Vec<RangeCanyonRamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heightfield: Option<RangeHeightfield>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peaks: Vec<RangePeak>,
     #[serde(default = "default_subsoil_material", skip_serializing_if = "is_default_subsoil_material")]
@@ -799,12 +846,20 @@ impl RangeLayout {
                 point[3] += dy;
             }
         }
+        if let Some(field) = &mut self.heightfield {
+            for height in &mut field.heights {
+                *height += dy;
+            }
+        }
         for s in &mut self.shields {
             shift(&mut s.at);
         }
         for z in &mut self.zones {
             shift(&mut z.spawn);
             shift(&mut z.target);
+            if let Some(level) = &mut z.level {
+                *level += dy;
+            }
             if let Some(s) = &mut z.scenario {
                 for p in &mut s.shots {
                     shift(p);
@@ -898,7 +953,7 @@ impl RangeLayout {
             || r.necks.iter().any(|n| {
                 !(2..=16).contains(&n.points.len())
                     || n.points.iter().any(|p| {
-                        !(16..=256).contains(&p[2])
+                        !(16..=512).contains(&p[2])
                             || (0..2).any(|a| p[a] < 0 || p[a] >= size[a * 2])
                     })
                     || n.points.windows(2).any(|pair| pair[0][..2] == pair[1][..2])
@@ -907,12 +962,28 @@ impl RangeLayout {
             || r.canyon_ramps.iter().any(|ramp| {
                 !(2..=16).contains(&ramp.points.len())
                     || ramp.points.iter().any(|p| {
-                        !(16..=128).contains(&p[2])
+                        !(16..=512).contains(&p[2])
                             || p[3] <= 0
                             || p[3] >= size[1]
                             || (0..2).any(|a| p[a] < 0 || p[a] >= size[a * 2])
                     })
                     || ramp.points.windows(2).any(|pair| pair[0][..2] == pair[1][..2])
+            })
+            || r.heightfield.as_ref().is_some_and(|f| {
+                let cells = u64::from(f.size[0]) * u64::from(f.size[1]);
+                !matches!(f.cell, 16 | 32 | 64)
+                    || cells == 0
+                    || cells > 1_000_000
+                    || cells != f.heights.len() as u64
+                    || cells != f.materials.len() as u64
+                    || f.size.iter().enumerate().any(|(a, &n)| {
+                        n == 0
+                            || f.origin[a] < 0
+                            || i64::from(f.origin[a]) + i64::from(n - 1) * i64::from(f.cell)
+                                >= i64::from(size[a * 2])
+                    })
+                    || f.heights.iter().any(|&h| h <= 0 || h >= size[1])
+                    || f.materials.iter().any(|m| ![0, 6, 7, 8, 10].contains(m))
             })
             || r.peaks.len() > 12
             || r.peaks.iter().any(|p| {
@@ -1003,6 +1074,7 @@ impl RangeLayout {
                     })
                     || !z.contains([z.spawn[0], z.spawn[2]], 32)
                     || !z.contains([z.target[0], z.target[2]], 0)
+                    || z.level.is_some_and(|level| level <= 0 || level >= size[1])
                     || [z.spawn, z.target]
                         .iter()
                         .any(|p| p[1] < 0 || p[1] >= size[1])

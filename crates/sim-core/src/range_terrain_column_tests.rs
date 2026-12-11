@@ -179,6 +179,7 @@ fn column_runs_keep_air_cut_material_ids_and_foundation_priority() {
         max: [390, 370],
         spawn: [350, 16, 330],
         target: [380, 16, 330],
+        level: None,
     }];
     layout.roads = vec![RangeRoad {
         width: 12,
@@ -207,24 +208,27 @@ fn column_runs_keep_air_cut_material_ids_and_foundation_priority() {
         },
     ];
     for course in [true, false] {
-        let mut layout = layout.clone();
-        if !course {
-            layout.course = None;
-        }
-        let gen = RangeTerrain::new(true, Some(layout.clone()));
-        let mut points = BTreeSet::new();
-        for z in (275..375).step_by(3) {
-            for x in (295..395).step_by(3) {
-                points.insert((x, z));
+        for level in [None, Some(8), Some(40)] {
+            let mut layout = layout.clone();
+            layout.zones[0].level = level;
+            if !course {
+                layout.course = None;
             }
+            let gen = RangeTerrain::new(true, Some(layout.clone()));
+            let mut points = BTreeSet::new();
+            for z in (275..375).step_by(3) {
+                for x in (295..395).step_by(3) {
+                    points.insert((x, z));
+                }
+            }
+            for b in layout.blocks.iter().chain(gen.index.foundations.iter()) {
+                add_box(&mut points, b.min, b.max, layout.size);
+            }
+            compare(&gen, &points);
+            assert_eq!(gen.material(350, 15, 330), foundation::tuning().material);
+            assert_eq!(gen.material(341, 19, 311), 0);
+            assert_eq!(gen.material(350, 31, 330), 65535);
         }
-        for b in layout.blocks.iter().chain(gen.index.foundations.iter()) {
-            add_box(&mut points, b.min, b.max, layout.size);
-        }
-        compare(&gen, &points);
-        assert_eq!(gen.material(350, 15, 330), foundation::tuning().material);
-        assert_eq!(gen.material(341, 19, 311), 0);
-        assert_eq!(gen.material(350, 31, 330), 65535);
     }
 }
 
