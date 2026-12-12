@@ -1084,6 +1084,12 @@ fn natural_ground(layout: Option<&RangeLayout>, x: i32, z: i32) -> i32 {
                     .iter()
                     .filter_map(|peak| peak.height(x, z, layout.ground_level)),
             )
+            .chain(
+                layout
+                    .ridges
+                    .iter()
+                    .filter_map(|ridge| ridge.height(x, z, layout.ground_level)),
+            )
             .chain(layout.heightfield.as_ref().and_then(|field| field.height(x, z)))
             .max()
             .unwrap_or(base)

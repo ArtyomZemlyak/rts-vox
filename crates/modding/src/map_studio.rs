@@ -77,6 +77,7 @@ fn blank_layout(side: u32, ground: i32) -> Result<RangeLayout, String> {
     layout.canyon_ramps.clear();
     layout.heightfield = Some(RangeHeightfield::new(side, ground));
     layout.peaks.clear();
+    layout.ridges.clear();
     layout.shields.clear();
     layout.course = None;
     layout.lab_devices.clear();
@@ -301,6 +302,7 @@ pub fn generate_feature(
                     min: [clamp(at[0] - radius), clamp(at[1] - radius)],
                     max: [clamp(at[0] + radius), clamp(at[1] + radius)],
                     density: strength.clamp(1, 100) as u32,
+                    fade_at_edge: false,
                 });
         }
         Feature::Road => layout.roads.push(RangeRoad {
@@ -329,6 +331,12 @@ pub fn surface_height(layout: &RangeLayout, at: [i32; 2]) -> i32 {
                 .peaks
                 .iter()
                 .filter_map(|peak| peak.height(at[0], at[1], layout.ground_level)),
+        )
+        .chain(
+            layout
+                .ridges
+                .iter()
+                .filter_map(|ridge| ridge.height(at[0], at[1], layout.ground_level)),
         )
         .max()
         .unwrap_or(base)
@@ -414,6 +422,7 @@ pub fn stamp_object(
                         (at[1] + radius).min(layout.size[2] as i32),
                     ],
                     density: 45,
+                    fade_at_edge: false,
                 });
         }
     }

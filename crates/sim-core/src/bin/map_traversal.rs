@@ -122,6 +122,166 @@ fn route(name: &str) -> ([i32; 3], Vec<[i32; 2]>) {
         other => panic!("unknown traversal route {other}"),
     }
 }
+fn alpine_route(name: &str) -> ([i32; 3], Vec<[i32; 2]>) {
+    let (spawn, points) = match name {
+        "west" | "east" => (
+            [3480, 3835],
+            vec![[3480, 4250], [3480, 4850], [3480, 5450], [3480, 6120]],
+        ),
+        "valley" => (
+            [5000, 3610],
+            vec![[4980, 4380], [5000, 5000], [5020, 5620], [5000, 6360]],
+        ),
+        "west-flank" | "east-flank" => (
+            [430, 3350],
+            vec![[320, 4600], [285, 5590], [575, 6630], [600, 7580]],
+        ),
+        "west-quarry" | "east-quarry" => ([3480, 3835], vec![[2060, 4790]]),
+        other => panic!("unknown alpine traversal route {other}"),
+    };
+    let rotate = matches!(name, "east" | "east-flank" | "east-quarry");
+    let orient = |[x, z]: [i32; 2]| if rotate { [10000 - x, 10000 - z] } else { [x, z] };
+    let [x, z] = orient(spawn);
+    ([x, 280, z], points.into_iter().map(orient).collect())
+}
+
+fn junction_route(name: &str) -> ([i32; 3], Vec<[i32; 2]>) {
+    let (spawn, points) = match name {
+        "main" => (
+            [1350, 1450],
+            vec![
+                [1600, 2200],
+                [1500, 2900],
+                [1300, 3448],
+                [3000, 3448],
+                [4450, 3448],
+                [4600, 4000],
+                [4800, 4500],
+                [5000, 5000],
+                [5000, 5850],
+                [5400, 6000],
+                [5550, 6552],
+                [7000, 6552],
+                [8700, 6552],
+                [8500, 7100],
+                [8400, 7800],
+                [8650, 8550],
+            ],
+        ),
+        "outer-west" | "outer-east" => (
+            [1350, 1450],
+            vec![
+                [800, 2400],
+                [650, 3600],
+                [650, 5200],
+                [900, 6800],
+                [1700, 7900],
+                [3000, 8000],
+                [4200, 7600],
+                [5700, 7900],
+                [6900, 8150],
+                [8300, 8600],
+                [8650, 8550],
+            ],
+        ),
+        "quarry-west" => ([650, 5200], vec![[2250, 4900]]),
+        "quarry-east" => ([9350, 4800], vec![[7440, 4600]]),
+        other => panic!("unknown ore-junction traversal route {other}"),
+    };
+    let rotate = name == "outer-east";
+    let orient = |[x, z]: [i32; 2]| if rotate { [10000 - x, 10000 - z] } else { [x, z] };
+    let [x, z] = orient(spawn);
+    let height = if name.starts_with("quarry-") { 272 } else { 256 };
+    ([x, height, z], points.into_iter().map(orient).collect())
+}
+
+fn check_quarry_target(sim: &BlastRange, [x, z]: [i32; 2]) {
+    let layout = sim.layout.as_ref().expect("authored quarry layout");
+    let rim = layout.ground_level;
+    let floor = layout
+        .canyons
+        .iter()
+        .filter_map(|cut| cut.floor(x, z, rim))
+        .min()
+        .expect("quarry target lies inside the cut");
+    assert!(rim - floor >= 180, "target is on a quarry terrace");
+    let material = |y| sim_core::blast::material(&sim.world, [x, y, z]);
+    assert_ne!(material(floor - 1), 0, "quarry floor must be solid");
+    assert!((floor..=rim).all(|y| material(y) == 0), "quarry target is covered");
+}
+
+fn wind_route(name: &str) -> ([i32; 3], Vec<[i32; 2]>) {
+    let (spawn, points) = match name {
+        "main" => (
+            [1400, 8500],
+            vec![
+                [2200, 8800],
+                [3200, 8600],
+                [3600, 8400],
+                [3600, 6900],
+                [3600, 5400],
+                [4200, 5900],
+                [5000, 6100],
+                [5000, 5600],
+                [5000, 5000],
+                [5000, 4400],
+                [5000, 3900],
+                [5700, 4200],
+                [6400, 4600],
+                [6400, 3100],
+                [6400, 1600],
+                [7400, 1600],
+                [8600, 1500],
+            ],
+        ),
+        "outer-west" | "outer-east" => (
+            [1400, 8500],
+            vec![
+                [800, 7800],
+                [700, 6500],
+                [900, 5200],
+                [500, 4000],
+                [700, 2700],
+                [1600, 1800],
+                [3000, 1200],
+                [5000, 1000],
+                [7000, 1200],
+                [8600, 1500],
+            ],
+        ),
+        "quarry-south" | "quarry-north" => ([1800, 8500], vec![[3000, 6900]]),
+        other => panic!("unknown wind-ridge traversal route {other}"),
+    };
+    let rotate = matches!(name, "outer-east" | "quarry-north");
+    let orient = |[x, z]: [i32; 2]| if rotate { [10000 - x, 10000 - z] } else { [x, z] };
+    let [x, z] = orient(spawn);
+    ([x, 256, z], points.into_iter().map(orient).collect())
+}
+
+fn check_closed_quarry(sim: &mut BlastRange, target: [i32; 2], ticks: u32) {
+    check_quarry_target(sim, target);
+    if !sim.order_move(target) {
+        println!("Quarry order rejected at {target:?}");
+        return;
+    }
+    for _ in 0..ticks {
+        sim.step();
+        let height = sim.gun.motion.pos[1].to_int_trunc();
+        assert!(height >= 224, "entered the quarry on a ground move: y={height}");
+        if sim.gun.motion.destination.is_none() && !sim.gun.motion.searching() {
+            println!("Quarry order ended outside the cut");
+            return;
+        }
+    }
+    let motion = &sim.gun.motion;
+    println!(
+        "Quarry stayed inaccessible for {ticks} ticks; destination={:?} searching={} blocked={}",
+        motion.destination,
+        motion.searching(),
+        motion.blocked
+    );
+}
+
 fn inspect_stall(sim: &BlastRange, target: [i32; 2]) {
     let config = modding::navigation::Navigation::from_ron(include_str!(
         "../../../../data/range-navigation.ron"
@@ -212,9 +372,16 @@ fn main() {
     } else {
         vec![kind(&kind_name)]
     };
-    let source = std::fs::read_to_string("data/range-quarries.ron").expect("canyon map");
-    let base = RangeLayout::from_ron(&source).expect("valid canyon map");
-    let (spawn, points) = route(&route_name);
+    let map = value("--map");
+    let (path, (spawn, points)) = match map.as_deref() {
+        None | Some("quarries") => ("data/range-quarries.ron", route(&route_name)),
+        Some("alpine") => ("data/range-alpine-pass.ron", alpine_route(&route_name)),
+        Some("junction") => ("data/range-ore-junction.ron", junction_route(&route_name)),
+        Some("wind") => ("data/range-wind-ridge.ron", wind_route(&route_name)),
+        Some(other) => panic!("unknown traversal map {other}"),
+    };
+    let source = std::fs::read_to_string(path).expect("traversal map");
+    let base = RangeLayout::from_ron(&source).expect("valid traversal map");
     let max_ticks: u32 = value("--ticks")
         .map(|v| v.parse().expect("integer tick budget"))
         .unwrap_or(6000);
@@ -245,6 +412,22 @@ fn main() {
                 sim.step();
             }
             let start = std::time::Instant::now();
+            if matches!(
+                route_name.as_str(),
+                "west-quarry"
+                    | "east-quarry"
+                    | "quarry-west"
+                    | "quarry-east"
+                    | "quarry-south"
+                    | "quarry-north"
+            ) {
+                check_closed_quarry(&mut sim, points[0], max_ticks);
+                println!(
+                    "PASS kind={kind:?} route={route_name} elapsed_ms={}",
+                    start.elapsed().as_millis()
+                );
+                return;
+            }
             for (leg, target) in points.iter().enumerate() {
                 assert!(
                     sim.order_move(*target),
@@ -287,6 +470,17 @@ fn main() {
                     sim.gun.motion.partial_path,
                     sim.gun.motion.searching()
                 );
+                if matches!(map.as_deref(), Some("alpine" | "junction" | "wind")) {
+                    // A stopped partial path or a snapped destination on the rim
+                    // has not reached the requested point on the route.
+                    assert!(
+                        !sim.gun.motion.partial_path
+                            && (at[0] - target[0]).abs() <= 48
+                            && (at[2] - target[1]).abs() <= 48
+                            && (at[1] - spawn[1]).abs() <= 48,
+                        "{kind:?} {route_name} leg {leg} stopped outside the crossing at {at:?}"
+                    );
+                }
                 if arrived.is_some() {
                     for _ in 0..180 {
                         if sim.gun.motion.drive.vel == fx::Fx::ZERO

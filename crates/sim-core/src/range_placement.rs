@@ -152,6 +152,7 @@ impl Footprint {
                     // 80 cm cell into 512 samples on an otherwise empty pad.
                     let mut top = column.ground as i32;
                     top = top.max(column.course.unwrap_or(0));
+                    top = top.max(column.ramp.unwrap_or(0));
                     top = top.max(column.blocks.iter().filter(|b| b.2 != 0).map(|b| b.1).max().unwrap_or(0));
                     top = top.max(column.tree.map_or(0, |(base, h, _, _)| (base + h) as i32));
                     if column.wall {
@@ -479,6 +480,34 @@ mod tests {
             }
         }
         validator.validate(&layout).unwrap();
+    }
+
+    #[test]
+    fn wind_ridge_layout_placement_is_clear() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/range-wind-ridge.ron"
+        ))
+        .unwrap();
+        let layout = RangeLayout::from_ron(&source).unwrap();
+        let validator = Validator;
+        for (i, unit) in layout.units.iter().enumerate() {
+            let mut isolated = layout.clone();
+            isolated.units = vec![unit.clone()];
+            validator.validate(&isolated).unwrap_or_else(|error| {
+                panic!("unit {i} {:?} at {:?}: {error}", unit.kind, unit.at)
+            });
+        }
+        validator.validate(&layout).unwrap();
+    }
+
+    #[test]
+    fn ore_junction_layout_placement_is_clear() {
+        let layout = RangeLayout::from_ron(include_str!(
+            "../../../data/range-ore-junction.ron"
+        ))
+        .unwrap();
+        Validator.validate(&layout).unwrap();
     }
 
     #[test]

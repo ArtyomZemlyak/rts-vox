@@ -253,6 +253,8 @@ pub struct RangeForest {
     pub min: [i32; 2],
     pub max: [i32; 2],
     pub density: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fade_at_edge: bool,
 }
 impl RangeForest {
     pub fn contains(&self, x: i32, z: i32) -> bool {
@@ -266,6 +268,25 @@ impl RangeForest {
         };
         let (nx, nz) = (norm(x, 0), norm(z, 1));
         nx * nx + nz * nz < Q * Q
+    }
+
+    pub fn admits(&self, x: i32, z: i32, seed: u32) -> bool {
+        if !self.contains(x, z) {
+            return false;
+        }
+        if !self.fade_at_edge {
+            return seed % 100 < self.density;
+        }
+        // The layout validator bounds both widths to 16,384, so even the
+        // squared width product times 100 fits i64.
+        let width = i64::from(self.max[0] - self.min[0]);
+        let depth = i64::from(self.max[1] - self.min[1]);
+        let dx = 2 * i64::from(x) - i64::from(self.min[0]) - i64::from(self.max[0]);
+        let dz = 2 * i64::from(z) - i64::from(self.min[1]) - i64::from(self.max[1]);
+        let edge = (width * depth).pow(2);
+        let distance = (dx * depth).pow(2) + (dz * width).pow(2);
+        let density = i64::from(self.density) * (edge - distance).max(0) / edge;
+        i64::from(seed.rotate_right(11) % 100) < density
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -282,6 +303,14 @@ pub struct RangePeak {
     pub outline: Vec<[i32; 2]>,
     pub height: i32,
     pub slope: i32,
+    pub seed: u32,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RangeRidge {
+    /// X, Z and absolute crest height at each point of the mountain spine.
+    pub points: Vec<[i32; 3]>,
+    /// Distance from the level foot to the broad central crest.
+    pub width: i32,
     pub seed: u32,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -524,6 +553,51 @@ impl RangePeak {
         Some(ground + (height - ground).max(0) / 16 * 16)
     }
 }
+impl RangeRidge {
+    pub fn bounds(&self) -> ([i32; 2], [i32; 2]) {
+        let mut lo = [i32::MAX; 2];
+        let mut hi = [i32::MIN; 2];
+        let reach = self.width + 64;
+        for p in &self.points {
+            for a in 0..2 {
+                lo[a] = lo[a].min(p[a] - reach);
+                hi[a] = hi[a].max(p[a] + reach + 1);
+            }
+        }
+        (lo, hi)
+    }
+    pub fn height(&self, x: i32, z: i32, ground: i32) -> Option<i32> {
+        let mut result = None;
+        for segment in self.points.windows(2) {
+            let (a, b) = (segment[0], segment[1]);
+            let (dx, dz) = (i128::from(b[0] - a[0]), i128::from(b[1] - a[1]));
+            let len2 = dx * dx + dz * dz;
+            if len2 == 0 {
+                continue;
+            }
+            let along = (i128::from(x - a[0]) * dx + i128::from(z - a[1]) * dz)
+                .clamp(0, len2);
+            let (num, den) = segment_distance(x, z, [a[0], a[1]], [b[0], b[1]]);
+            let width = self.width + terrain_noise(x, z, 128, 96, self.seed) - 48;
+            if num > i128::from(width * width) * den {
+                continue;
+            }
+            let distance = sqrt_ratio(num, den).min(width);
+            let crest = (i128::from(a[2]) * (len2 - along) + i128::from(b[2]) * along)
+                / len2;
+            let crest_width = self.width / 5;
+            let falloff = (width - crest_width).max(1);
+            let remaining = falloff - (distance - crest_width).max(0).min(falloff);
+            let rugged = terrain_noise(x, z, 96, 144, self.seed ^ 0x51ed_270b)
+                + terrain_noise(x, z, 32, 48, self.seed ^ 0x9e37_79b9);
+            let rise = (crest - i128::from(ground) - i128::from(rugged)).max(0);
+            let height = ground + (rise * i128::from(remaining) / i128::from(falloff)) as i32;
+            let height = ground + (height - ground).max(0) / 16 * 16;
+            result = Some(result.map_or(height, |old: i32| old.max(height)));
+        }
+        result
+    }
+}
 impl RangeMound {
     pub fn height(&self, x: i32, z: i32) -> Option<i32> {
         if x < self.min[0] || x >= self.max[0] || z < self.min[2] || z >= self.max[2] {
@@ -679,6 +753,8 @@ pub struct RangeLayout {
     pub heightfield: Option<RangeHeightfield>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peaks: Vec<RangePeak>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ridges: Vec<RangeRidge>,
     #[serde(default = "default_subsoil_material", skip_serializing_if = "is_default_subsoil_material")]
     pub subsoil_material: u16,
     #[serde(default = "default_procedural_relief", skip_serializing_if = "is_procedural_relief")]
@@ -842,6 +918,11 @@ impl RangeLayout {
         for peak in &mut self.peaks {
             peak.height += dy;
         }
+        for ridge in &mut self.ridges {
+            for point in &mut ridge.points {
+                point[2] += dy;
+            }
+        }
         for ramp in &mut self.canyon_ramps {
             for point in &mut ramp.points {
                 point[3] += dy;
@@ -1001,6 +1082,20 @@ impl RangeLayout {
                         |area, (a, b)| area + i128::from(a[0]) * i128::from(b[1])
                             - i128::from(b[0]) * i128::from(a[1]),
                     ) == 0
+            })
+            || r.ridges.len() > 12
+            || r.ridges.iter().any(|ridge| {
+                !(128..=2048).contains(&ridge.width)
+                    || !(2..=16).contains(&ridge.points.len())
+                    || ridge.points.iter().any(|p| {
+                        p[2] < r.ground_level + 64
+                            || p[2] >= size[1]
+                            || (0..2).any(|a| p[a] < 0 || p[a] >= size[a * 2])
+                    })
+                    || ridge
+                        .points
+                        .windows(2)
+                        .any(|pair| pair[0][..2] == pair[1][..2])
             })
             || r.rock_mounds.len() > r.mounds.len()
             || r.rock_mounds.iter().enumerate().any(|(i, &m)| {
@@ -1224,7 +1319,12 @@ mod tests {
         layout.procedural_relief = false;
         layout.mounds = vec![RangeMound { min: [80, 16, 80], max: [400, 120, 400] }];
         layout.rock_mounds = vec![0];
-        let forest = RangeForest { min: [64, 96], max: [320, 352], density: 45 };
+        let forest = RangeForest {
+            min: [64, 96],
+            max: [320, 352],
+            density: 45,
+            fade_at_edge: false,
+        };
         assert!(forest.contains(192, 224));
         assert!(!forest.contains(64, 96));
         layout.forest_regions = Some(vec![forest]);
@@ -1275,17 +1375,33 @@ mod tests {
         assert_eq!(ramp.height(1000, 1000), Some(256));
         assert_eq!(ramp.height(1500, 1000), Some(136));
         assert_eq!(ramp.height(1500, 1081), None);
+        let ridge = RangeRidge {
+            points: vec![[1000, 1000, 640], [1600, 1200, 960]],
+            width: 320,
+            seed: 91,
+        };
+        let spine = ridge.height(1200, 1067, 256).unwrap();
+        assert!(spine > 256 && spine <= 960);
+        assert_eq!(spine, ridge.height(1200, 1067, 256).unwrap());
+        assert!(
+            ridge.height(1600, 1200, 256).unwrap()
+                > ridge.height(1000, 1000, 256).unwrap()
+        );
+        assert_eq!(ridge.height(500, 500, 256), None);
         let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
         layout.size = [10000, 1024, 10000];
         layout.ground_level = 256;
         layout.subsoil_material = 6;
         layout.canyons = vec![canyon];
         layout.peaks = vec![peak];
+        layout.ridges = vec![ridge];
         layout.necks = vec![neck];
         layout.canyon_ramps = vec![ramp];
         assert_eq!(RangeLayout::from_ron(&layout.to_ron().unwrap()).unwrap(), layout);
         let raised = layout.clone().with_ground_level(272).unwrap();
         assert_eq!(raised.peaks[0].height, 816);
+        assert_eq!(raised.ridges[0].points[0][2], 656);
+        assert_eq!(raised.ridges[0].points[1][2], 976);
         assert_eq!(raised.canyon_ramps[0].points[0][3], 272);
         assert_eq!(raised.canyon_ramps[0].points[1][3], 32);
         assert_eq!(raised.with_ground_level(256).unwrap(), layout);

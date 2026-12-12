@@ -58,6 +58,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\cargo-local.ps1 bu
 # «Каньонный рубеж»: 1×1 км, два моста и естественная перемычка через каньон
 .\target\release\blast.exe --range data/range-quarries.ron --start-battle --skip-menu --realtime
 
+# «Горный перевал»: 1×1 км, два закрытых карьера, мосты и открытая долина
+.\target\release\blast.exe --range data/range-alpine-pass.ron --start-battle --skip-menu --realtime
+
+# «Рудничный узел»: новая карта 1×1 км, город, две выработки и горные обходы
+.\target\release\blast.exe --range data/range-ore-junction.ron --start-battle --skip-menu --realtime
+
+# «Ветреный хребет»: 1×1 км, длинные горные гряды, город и два моста
+.\target\release\blast.exe --range data/range-wind-ridge.ron --start-battle --skip-menu --realtime
+
+# «Базальтовый разлом», 1 × 1 км, две базы и три переправы
+.\target\release\blast.exe --range data/range-basalt-rift.ron --start-battle --realtime --view map
+
 # Map Studio: новая равнина или карта с двумя базами
 .\target\release\blast.exe --map-studio --skip-menu --realtime
 .\target\release\blast.exe --map-studio-bases --skip-menu --realtime

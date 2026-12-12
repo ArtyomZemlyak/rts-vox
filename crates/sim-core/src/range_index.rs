@@ -14,6 +14,7 @@ pub(super) struct Bin {
     pub necks: Vec<usize>,
     pub canyon_ramps: Vec<usize>,
     pub peaks: Vec<usize>,
+    pub ridges: Vec<usize>,
     /// Road and segment indices, both in authored order. A nearby segment
     /// must not bring the rest of a kilometre-long road into every query.
     pub roads: Vec<(usize, usize)>,
@@ -67,6 +68,10 @@ impl Index {
             for (i, p) in r.peaks.iter().enumerate() {
                 let (lo, hi) = p.bounds();
                 out.insert(lo, hi, |bin| bin.peaks.push(i));
+            }
+            for (i, ridge) in r.ridges.iter().enumerate() {
+                let (lo, hi) = ridge.bounds();
+                out.insert(lo, hi, |bin| bin.ridges.push(i));
             }
             for (i, z) in r.zones.iter().enumerate() {
                 out.insert(z.min, z.max, |bin| bin.zones.push(i));

@@ -1,6 +1,6 @@
 //! Independent point queries check procedural column runs and precedence.
 use super::*;
-use modding::range::{RangeBlock, RangeRoad, RangeUnitDef, RangeZone};
+use modding::range::{RangeBlock, RangeCanyonRamp, RangeRidge, RangeRoad, RangeUnitDef, RangeZone};
 use std::collections::BTreeSet;
 
 #[test]
@@ -422,4 +422,58 @@ fn heightfield_columns_match_point_material_for_raise_lower_and_paint() {
     assert_eq!(gen.material(416, 111, 416), 6);
     assert_eq!(gen.material(416, 112, 416), 0);
     compare(&gen, &BTreeSet::from([(160, 160), (416, 416), (256, 256)]));
+}
+
+
+#[test]
+fn ridge_columns_match_point_material_and_expose_rock() {
+    let mut layout = modding::map_studio::plain(4096, 256).unwrap();
+    layout.heightfield = None;
+    layout.size[1] = 1024;
+    layout.ridges = vec![RangeRidge {
+        points: vec![[600, 1600, 640], [1300, 1800, 920], [2000, 1500, 760]],
+        width: 420,
+        seed: 91,
+    }];
+    layout.validate().unwrap();
+    let gen = RangeTerrain::new(false, Some(layout.clone()));
+    let crest = layout.ridges[0].height(1300, 1800, 256).unwrap();
+    assert!(crest > 256 && crest <= 920);
+    assert_eq!(gen.material(1300, 300, 1800), 6);
+    assert_eq!(gen.material(1300, (crest + 16) as u32, 1800), 0);
+    assert_eq!(layout.ridges[0].height(300, 300, 256), None);
+    let candidates = gen
+        .material_candidates([1200, 0, 1700], [1400, 1024, 1900])
+        .unwrap();
+    assert!(candidates.contains(&6));
+    for x in (400..=2200).step_by(128) {
+        for z in (1100..=2200).step_by(128) {
+            let mut column = vec![65534; 1024];
+            gen.column(x, z, 0, &mut column);
+            for (y, &material) in column.iter().enumerate() {
+                assert_eq!(material, gen.material(x, y as u32, z), "{x},{z},{y}");
+            }
+        }
+    }
+}
+
+
+#[test]
+fn raised_canyon_ramp_extends_the_fast_column_ceiling() {
+    let mut layout = modding::map_studio::plain(4096, 256).unwrap();
+    layout.heightfield = None;
+    layout.size[1] = 1024;
+    layout.canyon_ramps = vec![RangeCanyonRamp {
+        points: vec![[1000, 1000, 128, 256], [1000, 1200, 128, 320]],
+    }];
+    layout.validate().unwrap();
+    let gen = RangeTerrain::new(false, Some(layout));
+    let mut column = vec![65534; 400];
+    gen.column(1000, 1100, 0, &mut column);
+    for y in 0..400 {
+        assert_eq!(column[y], gen.material(1000, y as u32, 1100), "y={y}");
+    }
+    assert_eq!(column[286], 6);
+    assert_eq!(column[287], 8);
+    assert_eq!(column[288], 0);
 }

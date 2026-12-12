@@ -2317,6 +2317,10 @@ mod range_index;
 #[path = "range_terrain_column_tests.rs"]
 mod terrain_column_tests;
 
+#[cfg(test)]
+#[path = "range_basalt_rift_tests.rs"]
+mod basalt_rift_tests;
+
 pub struct RangeTerrain {
     index: range_index::Index,
     extended: bool,
@@ -2626,6 +2630,11 @@ impl RangeTerrain {
                             .iter()
                             .filter_map(|&i| r.peaks[i].height(x as i32, z as i32, self.ground_level())),
                     )
+                    .chain(
+                        bin.ridges
+                            .iter()
+                            .filter_map(|&i| r.ridges[i].height(x as i32, z as i32, self.ground_level())),
+                    )
                     .max()
                     .unwrap_or(base)
                     .max(base) as u32
@@ -2657,6 +2666,9 @@ impl RangeTerrain {
                         && r.mounds[i].height(x as i32, z as i32) == Some(ground as i32)
                 }) || bin.peaks.iter().any(|&i| {
                     r.peaks[i].height(x as i32, z as i32, self.ground_level())
+                        == Some(ground as i32)
+                }) || bin.ridges.iter().any(|&i| {
+                    r.ridges[i].height(x as i32, z as i32, self.ground_level())
                         == Some(ground as i32)
                 }))
         })
@@ -2717,6 +2729,7 @@ impl RangeTerrain {
             || old.canyon_ramps != next.canyon_ramps
             || old.heightfield != next.heightfield
             || old.peaks != next.peaks
+            || old.ridges != next.ridges
             || old.subsoil_material != next.subsoil_material
             || old.forest_regions != next.forest_regions
             || old.zones.iter().map(|z| z.level).ne(next.zones.iter().map(|z| z.level))
@@ -2806,13 +2819,13 @@ impl RangeTerrain {
         }
     }
     fn tree_selected(&self, tx: u32, tz: u32, seed: u32) -> bool {
-        self.layout.as_ref().map_or(!seed.is_multiple_of(5), |r| {
-            r.forest_regions.as_ref().map_or(!seed.is_multiple_of(5), |regions| {
-                regions.iter().any(|f| {
-                    f.contains(tx as i32, tz as i32) && seed % 100 < f.density
-                })
-            })
-        })
+        self.layout
+            .as_ref()
+            .and_then(|r| r.forest_regions.as_ref())
+            .map_or_else(
+                || !seed.is_multiple_of(5),
+                |regions| regions.iter().any(|f| f.admits(tx as i32, tz as i32, seed)),
+            )
     }
     fn tree_cell(&self, cx: u32, cz: u32) -> Option<(u32, u32, u32, u32)> {
         let seed = cx.wrapping_mul(73856093) ^ cz.wrapping_mul(19349663);
@@ -3251,6 +3264,7 @@ impl Generator for RangeTerrain {
                 }
                 if max[1] > gl
                     && (!bin.peaks.is_empty()
+                        || !bin.ridges.is_empty()
                         || self.layout.as_ref().is_some_and(|r| {
                             bin.mounds.iter().any(|&i| r.rock_mounds.contains(&(i as u16)))
                         }))
@@ -3565,6 +3579,9 @@ impl Generator for RangeTerrain {
         .filter(|(stone, _, _)| stone.is_multiple_of(7));
 
         let mut top = ground;
+        if let Some(height) = ramp {
+            top = top.max(height.max(0) as u32);
+        }
         for &(_, hi, _) in blocks {
             top = top.max(hi.max(0) as u32);
         }
@@ -20224,6 +20241,7 @@ mod tests {
             (5030, 5000),
             (1600, 3700),
             (4500, 5000),
+            (4400, 4200),
             (4750, 4700),
             (5250, 5300),
             (5000, 5000),
@@ -20255,6 +20273,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn alpine_pass_quarries_have_closed_walls_and_open_bridge_spans() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/range-alpine-pass.ron"
+        ))
+        .unwrap();
+        let layout = RangeLayout::from_ron(&source).expect("alpine pass layout");
+        assert_eq!(layout.size, [10000, 1280, 10000]);
+        assert!(layout.battle && layout.canyon_ramps.is_empty());
+        placement::Validator.validate(&layout).unwrap();
+        let gen = RangeTerrain::new(false, Some(layout));
+        for (x, z) in [(2060, 4790), (7940, 5210)] {
+            assert_eq!(gen.canyon_floor(x, z), Some(16));
+            assert_eq!(gen.material(x, 15, z), 6);
+            assert_eq!(gen.material(x, 16, z), 0);
+            // Both banks step in from valley level to rock benches.
+            for dz in [-850, 850] {
+                assert_eq!(gen.canyon_floor(x, (z as i32 + dz) as u32), None);
+            }
+            for dz in [-600, 600] {
+                let terrace = gen.canyon_floor(x, (z as i32 + dz) as u32).unwrap();
+                assert!((48..240).contains(&terrace));
+            }
+        }
+        for (x, z) in [(3480, 4880), (6520, 5120)] {
+            assert_eq!(gen.material(x, 200, z), 0);
+            assert_eq!(gen.material(x, 271, z), 3);
+            assert_eq!(gen.material(x, 272, z), 0);
+        }
+        for (x, z) in [
+            (3100, 4880),
+            (3860, 4880),
+            (6140, 5120),
+            (6900, 5120),
+        ] {
+            assert_eq!(gen.material(x, 271, z), 3);
+            assert_eq!(gen.material(x, 272, z), 0);
+        }
+        assert_eq!(gen.canyon_floor(5000, 5000), None);
+        assert_eq!(gen.column_of(5000, 5000).ground, 272);
+        assert!(gen.column_of(2110, 7550).ground > 770);
+        assert!(gen.column_of(7890, 2450).ground > 770);
     }
 
     #[test]
