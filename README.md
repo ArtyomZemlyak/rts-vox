@@ -41,7 +41,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\cargo-local.ps1 bu
 .\scripts\play-range.cmd -Laboratory
 .\scripts\play-range.cmd -Settings
 .\scripts\play-range.cmd -LayoutPath data/range-slab.ron
+
+# Кальдера · 1 × 1 км · сразу начать бой против ИИ
+.\scripts\play-range.cmd -Caldera
 ```
+
+На [«Кальдере»](docs/caldera.jpg) у каждой стороны по 20 юнитов, включая базу. Вы начинаете
+на западе. В [центре](docs/caldera-battle.jpg) можно обойти разрушенную печь с двух сторон. Северная
+дорога ведёт к шлюзам, южная — к уступам карьера. Кольцо вокруг печи
+соединяет оба фланга. Для старта с видом на шлюзы или карьер добавьте
+`-Zone 2` или `-Zone 3`.
+
+Карта хранится в `data/range-caldera.ron`. Команда `python scripts/caldera.py`
+перезаписывает её из генератора, а `python scripts/caldera.py --check` сверяет
+файл без записи.
 
 Прямые запуски уже собранного бинарника:
 

@@ -4,6 +4,7 @@ param(
     [switch]$Build,
     [switch]$Settings,
     [switch]$Battle,
+    [switch]$Caldera,
     [switch]$Laboratory,
     [ValidateRange(1, 16)][int]$Zone = 1,
     [ValidateSet('energy', 'shell', 'kinetic', 'anni', 'laser', 'flame', 'machine-gun')][string]$Weapon = 'energy',
@@ -11,6 +12,13 @@ param(
 )
 # ASCII only: Windows PowerShell 5.1 reads a .ps1 without a BOM as ANSI.
 $ErrorActionPreference = 'Stop'
+if ($Caldera) {
+    if ($Battle -or $Laboratory -or $Settings -or $LayoutPath -or $AutoFire) {
+        throw 'Use -Caldera on its own or with -Build and -Zone.'
+    }
+    if ($Zone -gt 11) { throw 'Caldera has zones 1 to 11.' }
+    $LayoutPath = 'data/range-caldera.ron'
+}
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $binary = Join-Path $repoRoot 'target/release/blast.exe'
 if ($Build -or !(Test-Path -LiteralPath $binary)) {
@@ -36,15 +44,25 @@ if (!$Build) {
 if (!$LayoutPath) {
     $LayoutPath = 'data/range-km.ron'
 }
-$rangeArgs = @('--weapon', $Weapon, '--chassis', $Chassis, '--range', ('"{0}"' -f $LayoutPath))
-if (!$AutoFire) { $rangeArgs += '--drive' }
-if ($Settings) { $rangeArgs += '--settings' }
-if ($Laboratory) { $rangeArgs += '--laboratory' }
-if ($Battle) { $rangeArgs += @('--battle', '--edit') }
+if ($Caldera) {
+    $rangeArgs = @('--range', $LayoutPath, '--skip-menu', '--start-battle', '--drive', '--realtime')
+    # Show both vanguards as well as the kiln on the opening frame.
+    if ($Zone -eq 1) { $rangeArgs += @('--zoom', '2.45') }
+} else {
+    $rangeArgs = @('--weapon', $Weapon, '--chassis', $Chassis, '--range', ('"{0}"' -f $LayoutPath))
+    if (!$AutoFire) { $rangeArgs += '--drive' }
+    if ($Settings) { $rangeArgs += '--settings' }
+    if ($Laboratory) { $rangeArgs += '--laboratory' }
+    if ($Battle) { $rangeArgs += @('--battle', '--edit') }
+}
 if ($Zone -gt 1) { $rangeArgs += @('--zone', $Zone.ToString()) }
 $env:WGPU_BACKEND = 'vulkan'
-Write-Output 'RTS VOX: choose the range, a battle against AI, or the laboratory in the main menu. F10 returns to the menu and pauses the session.'
-Write-Output 'Optional: wheel zoom, middle mouse pan. Layouts: -LayoutPath data/range-slab.ron (a slab on one pillar), out/range-layout.ron (saved from the editor).'
+if ($Caldera) {
+    Write-Output 'Caldera | 1 km x 1 km | 20 vs 20. F10 returns to the menu.'
+} else {
+    Write-Output 'RTS VOX: choose the range, a battle against AI, or the laboratory in the main menu. F10 returns to the menu and pauses the session.'
+    Write-Output 'Optional: wheel zoom, middle mouse pan. Layouts: -LayoutPath data/range-slab.ron (a slab on one pillar), out/range-layout.ron (saved from the editor).'
+}
 # User-requested interactive game window.
 $launchLogs = Join-Path $repoRoot 'out/launch-logs'
 New-Item -ItemType Directory -Path $launchLogs -Force | Out-Null

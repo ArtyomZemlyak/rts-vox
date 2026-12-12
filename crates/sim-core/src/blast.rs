@@ -20426,6 +20426,62 @@ mod tests {
     }
 
     #[test]
+    fn caldera_has_two_armies_and_three_open_crossings() {
+        let layout = RangeLayout::from_ron(include_str!("../../../data/range-caldera.ron")).unwrap();
+        assert_eq!([layout.size[0], layout.size[2]], [10_000; 2]);
+        assert!(layout.battle && !layout.allow_overlap);
+        let terrain = placement::Validator::default().prepare(&layout).unwrap();
+        let west = layout.units.iter().filter(|u| u.allied);
+        assert_eq!(west.clone().count(), 20);
+        assert_eq!(layout.units.len(), 40);
+        for unit in west {
+            let [x, y, z] = unit.at;
+            assert!(layout.units.iter().any(|other| {
+                !other.allied && other.kind == unit.kind && other.at == [10_000 - x, y, z]
+            }));
+        }
+        // Each main route runs apron to apron through a distinct pass.
+        for (index, z) in [(0, 4730), (2, 1580), (3, 8500)] {
+            let points = &layout.roads[index].points;
+            assert_eq!(points.first(), Some(&[1450, 5000]));
+            assert_eq!(points.last(), Some(&[8550, 5000]));
+            assert!(points.contains(&[5000, z]));
+        }
+        // Walk each centreline at one-cell intervals. Check a 4.8 m corridor
+        // through the actual generated slopes, trees and authored structures.
+        for road in &layout.roads {
+            for pair in road.points.windows(2) {
+                let [x, z] = pair[0];
+                let dx = pair[1][0] - x;
+                let dz = pair[1][1] - z;
+                let length = (dx * dx + dz * dz).isqrt();
+                let n = dx.abs().max(dz.abs());
+                for i in 0..=n {
+                    let cx = x + i * dx / n;
+                    let cz = z + i * dz / n;
+                    for offset in [-24, -12, 0, 12, 24] {
+                        let x = (cx - offset * dz / length) as u32;
+                        let z = (cz + offset * dx / length) as u32;
+                        let col = terrain.column_of(x, z);
+                        assert_eq!(col.ground, FLOOR as u32, "grade at {x},{z}");
+                        assert_ne!(terrain.at(&col, x, FLOOR as u32 - 1, z), 0);
+                        assert!(
+                            (FLOOR..FLOOR + 64).all(|y| terrain.at(&col, x, y as u32, z) == 0),
+                            "blocked at {x},{z}"
+                        );
+                    }
+                }
+            }
+        }
+        // Open kiln door, standing core, dry bed under the water and quarry shelf.
+        assert_eq!(terrain.material(4850, 44, 5000), 0);
+        assert_eq!(terrain.material(5000, 116, 5000), 3);
+        assert_eq!(terrain.material(4740, 9, 1350), 2);
+        assert_eq!(terrain.material(4740, 10, 1350), 0);
+        assert_eq!(terrain.material(4770, 68, 8790), 6);
+    }
+
+    #[test]
     fn new_landmarks_have_climbable_crests_clear_saddle_and_grounded_structures() {
         let layout = RangeLayout::from_ron(include_str!("../../../data/range-km.ron")).unwrap();
         // Keep a slot for temporary training/editor sectors and for the full war roster.
