@@ -1011,9 +1011,7 @@ impl SimWorkerClient {
             .expect("checkin exclusive send");
         reply_rx.recv().expect("checkin exclusive recv");
         self.epoch = epoch;
-        scene.sim.matter.last_published_visual_key = Some((epoch, scene.sim.tick));
-        scene.sim.set_replica_mode(true);
-        scene.sim.enable_client_outbox(true);
+        scene.sim.resume_client_replica(epoch);
         self.exclusive = false;
     }
 

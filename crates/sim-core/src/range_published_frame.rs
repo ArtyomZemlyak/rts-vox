@@ -384,6 +384,14 @@ fn clone_fragment_reusing_chunk(
 }
 
 impl BlastRange {
+    /// Resumes publication after the worker takes ownership back from the
+    /// client. The current tick's visuals have already been presented.
+    pub fn resume_client_replica(&mut self, epoch: u64) {
+        self.matter.last_published_visual_key = Some((epoch, self.tick));
+        self.set_replica_mode(true);
+        self.enable_client_outbox(true);
+    }
+
     /// Creates a lightweight client read-replica without building a duplicate
     /// world-scale `CollapseLayer` or spawning Rayon pools.
     pub fn build_replica(&self) -> Result<Self, String> {

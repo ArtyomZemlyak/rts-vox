@@ -410,7 +410,7 @@ pub struct Matter {
     pub pulverized_visual: Vec<([u32; 3], u16)>,
     /// Last published `(epoch, tick)` applied to this client replica for deduplicating
     /// same-tick command-only `PublishedSimFrame` visual buffers; never saved or hashed.
-    pub last_published_visual_key: Option<(u64, u32)>,
+    pub(super) last_published_visual_key: Option<(u64, u32)>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AdmissionProfile {
