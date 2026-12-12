@@ -174,6 +174,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\cargo-local.ps1 ru
 [09 — Мод-контракт](docs/09-modding.md). Не следует считать будущий script-host
 уже работающим.
 
+[Voxel Studio](docs/19-asset-studio.md) собирает из рецепта Codex карту, корпуса
+юнитов и зданий и разрушаемые объекты в сценарий для `blast --range`.
+
 Экспериментальные конвейеры Blender, VOX и внешних редакторов сохранены в отчётах
 [401](docs/analysis/401-art-tool-pipeline.md),
 [402](docs/analysis/402-art-effects-followup.md) и

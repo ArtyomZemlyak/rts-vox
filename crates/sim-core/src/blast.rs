@@ -132,6 +132,7 @@ mod walker_save;
 /// the pristine template minus this ledger completely specifies its state.
 pub struct RangeUnit {
     pub kind: RangeUnitKind,
+    authored_fuel: Option<[u8; 3]>,
     pub motion: Motion,
     pub pose: crate::damage::Frame,
     pub turret_delta: i32,
@@ -815,6 +816,56 @@ fn hash_frame(h: u64, f: &crate::damage::Frame) -> u64 {
 }
 
 impl RangeUnit {
+    fn authored_body(kind: RangeUnitKind, def: &modding::range::RangeBody) -> Result<UnitBody, String> {
+        use modding::PartTag;
+        use voxel::unit::Part;
+
+        let [nx, ny, nz] = def.size;
+        let mut body = UnitBody::new(nx, ny, nz, def.core_size);
+        for cuboid in &def.parts {
+            let part = match cuboid.role {
+                PartTag::Armour => Part::Armour,
+                PartTag::Core => Part::Core,
+                PartTag::Engine => Part::Engine,
+                PartTag::Weapon => Part::Weapon,
+                PartTag::Sensor => Part::Sensor,
+            };
+            for z in cuboid.min[2]..cuboid.max[2] {
+                for y in cuboid.min[1]..cuboid.max[1] {
+                    for x in cuboid.min[0]..cuboid.max[0] {
+                        body.set(x.into(), y.into(), z.into(), part);
+                    }
+                }
+            }
+        }
+        if !body.seat_core() {
+            return Err("body requires a complete core cube".into());
+        }
+        let mut connectivity = CoreBufs::new();
+        let status = body.status(&mut connectivity);
+        if !status.alive || status.detached > 0 {
+            return Err("all body voxels must be connected to the core".into());
+        }
+        if kind == RangeUnitKind::Tank && (!status.engine || !status.sensor) {
+            return Err("a custom Tank requires a connected Engine and Sensor".into());
+        }
+        if let Some([x, y, z]) = def.fuel.map(|p| p.map(usize::from)) {
+            if !body.vol.get(x, y, z) || body.part_at(x, y, z) != Part::Engine {
+                return Err("fuel must be anchored in an Engine voxel".into());
+            }
+        }
+        if let Some((min, max, axis)) = def.barrel {
+            let path = voxel::unit::WeaponPath { min, max, axis };
+            if !body.barrel_connected(&path, connectivity.reached_cols()) {
+                return Err("the barrel path must continuously cross connected Weapon voxels".into());
+            }
+            body.push_weapon_path(path);
+        } else if status.weapon {
+            return Err("Weapon voxels require an explicit barrel path".into());
+        }
+        Ok(body)
+    }
+
     /// Canonical, history-independent geometry digest saved in persistent
     /// `SupportRef.content` (outer tag `90`). Must depend ONLY on current
     /// geometry and saved damage counts — never on transient edit/replace
@@ -1582,6 +1633,7 @@ impl RangeUnit {
             turret_delta: 0,
             turret_pitch: 0,
             kind,
+            authored_fuel: None,
             body,
             at,
             removed: Vec::new(),
@@ -2575,6 +2627,9 @@ impl RangeTerrain {
     fn subsoil(&self) -> u16 {
         self.layout.as_ref().map_or(1, |l| l.subsoil_material)
     }
+    fn stock_surface_features(&self) -> bool {
+        self.layout.as_ref().is_none_or(|r| !r.authored_surface)
+    }
     fn heightfield_material(&self, x: u32, z: u32, ground: u32) -> Option<u16> {
         self.layout.as_ref().and_then(|r| {
             let field = r.heightfield.as_ref()?;
@@ -2723,6 +2778,7 @@ impl RangeTerrain {
     fn changed_areas(old: &RangeLayout, next: &RangeLayout) -> Vec<([i32; 2], [i32; 2])> {
         if old.ground_level != next.ground_level
             || old.procedural_relief != next.procedural_relief
+            || old.authored_surface != next.authored_surface
             || old.rock_mounds != next.rock_mounds
             || old.canyons != next.canyons
             || old.necks != next.necks
@@ -3003,20 +3059,21 @@ impl RangeTerrain {
                 rock: None,
             };
         }
-        let layout_pad = self.layout.as_ref().is_some_and(|r| {
+        let stock = self.stock_surface_features();
+        let layout_pad = stock && self.layout.as_ref().is_some_and(|r| {
             x as i32 >= r.clear_min[0]
                 && (x as i32) < r.clear_max[0]
                 && z as i32 >= r.clear_min[1]
                 && (z as i32) < r.clear_max[1]
         });
-        let unit_pad = self.extended && (337..415).contains(&x) && (282..322).contains(&z);
+        let unit_pad = stock && self.extended && (337..415).contains(&x) && (282..322).contains(&z);
         let ground =
-            if layout_pad || unit_pad || (self.extended && x < 448 && (298..387).contains(&z)) {
+            if layout_pad || unit_pad || (stock && self.extended && x < 448 && (298..387).contains(&z)) {
                 self.ground_level() as u32
             } else {
                 self.road_ground(x, z, self.relief_ground(x, z))
             };
-        let lane = (322..351).contains(&z) && x < 254 + shift;
+        let lane = stock && (322..351).contains(&z) && x < 254 + shift;
         let wall = self.layout.is_none()
             && (256 + shift..264 + shift).contains(&x)
             && (291..383).contains(&z)
@@ -3034,7 +3091,7 @@ impl RangeTerrain {
         });
         let cut = self.canyon_floor(x, z);
         let ramp = self.canyon_ramp_height(x, z);
-        let rock = (cut.is_none()
+        let rock = (stock && cut.is_none()
             && ramp.is_none()
             && !road
             && !layout_pad
@@ -3161,7 +3218,20 @@ impl Generator for RangeTerrain {
         let gl = self.ground_level().max(0) as u32;
         let mut materials = vec![0, self.subsoil()];
         if let Some(field) = self.layout.as_ref().and_then(|r| r.heightfield.as_ref()) {
-            materials.extend(field.materials.iter().copied().filter(|&m| m != 0));
+            let bounds = |axis: usize, horizontal: usize| {
+                let clamp = |p: u32| ((p as i32 - field.origin[axis]).div_euclid(field.cell))
+                    .clamp(0, field.size[axis] as i32 - 1) as usize;
+                clamp(min[horizontal])..=clamp(max[horizontal] - 1)
+            };
+            let xs = bounds(0, 0);
+            let pitch = field.size[0] as usize;
+            let mut present = 1u16 << 7;
+            for z in bounds(1, 2) {
+                for x in xs.clone() {
+                    present |= 1u16 << field.materials[z * pitch + x];
+                }
+            }
+            materials.extend([6, 7, 8, 10].into_iter().filter(|m| present & (1u16 << m) != 0));
         }
         if max[1] > gl.saturating_sub(1) {
             materials.extend([7, 8]);
@@ -3499,14 +3569,15 @@ impl Generator for RangeTerrain {
         }
 
         let shift = if self.extended { 160 } else { 0 };
-        let layout_pad = self.layout.as_ref().is_some_and(|r| {
+        let stock = self.stock_surface_features();
+        let layout_pad = stock && self.layout.as_ref().is_some_and(|r| {
             xi >= r.clear_min[0]
                 && xi < r.clear_max[0]
                 && zi >= r.clear_min[1]
                 && zi < r.clear_max[1]
         });
-        let unit_pad = self.extended && (337..415).contains(&x) && (282..322).contains(&z);
-        let ground = if layout_pad || unit_pad || (self.extended && x < 448 && (298..387).contains(&z))
+        let unit_pad = stock && self.extended && (337..415).contains(&x) && (282..322).contains(&z);
+        let ground = if layout_pad || unit_pad || (stock && self.extended && x < 448 && (298..387).contains(&z))
         {
             gl as u32
         } else {
@@ -3524,7 +3595,7 @@ impl Generator for RangeTerrain {
             }
             return;
         }
-        let lane = (322..351).contains(&z) && x < 254 + shift;
+        let lane = stock && (322..351).contains(&z) && x < 254 + shift;
         if y_end == ground {
             let soil = (ground - 1 - y0) as usize;
             out[..soil].fill(self.subsoil());
@@ -3564,7 +3635,7 @@ impl Generator for RangeTerrain {
         let tree = tree_cell.map(|(base, height, tx, tz)| {
             (base, height, xi - tx as i32, zi - tz as i32)
         });
-        let rock = (cut.is_none()
+        let rock = (stock && cut.is_none()
             && ramp.is_none()
             && !road
             && !layout_pad
@@ -3647,7 +3718,8 @@ impl Generator for RangeTerrain {
             return b.material;
         }
         let shift = if self.extended { 160 } else { 0 };
-        let layout_pad = self.layout.as_ref().is_some_and(|r| {
+        let stock = self.stock_surface_features();
+        let layout_pad = stock && self.layout.as_ref().is_some_and(|r| {
             x as i32 >= r.clear_min[0]
                 && (x as i32) < r.clear_max[0]
                 && z as i32 >= r.clear_min[1]
@@ -3733,14 +3805,14 @@ impl Generator for RangeTerrain {
                 0
             };
         }
-        let unit_pad = self.extended && (337..415).contains(&x) && (282..322).contains(&z);
-        let h = if layout_pad || unit_pad || (self.extended && x < 448 && (298..387).contains(&z)) {
+        let unit_pad = stock && self.extended && (337..415).contains(&x) && (282..322).contains(&z);
+        let h = if layout_pad || unit_pad || (stock && self.extended && x < 448 && (298..387).contains(&z)) {
             self.ground_level() as u32
         } else {
             self.road_ground(x, z, self.relief_ground(x, z))
         };
         if y < h {
-            let lane = (322..351).contains(&z) && x < 254 + shift;
+            let lane = stock && (322..351).contains(&z) && x < 254 + shift;
             let mountain = self.rock_mound(x, z, h);
             return if y + 1 == h {
                 if lane || road {
@@ -3819,7 +3891,8 @@ impl Generator for RangeTerrain {
         // Small broken rocks on the shoulders, out of the firing lane. No
         // taller than the course step: a hull climbs a shoulder rock rather
         // than steering round it (ADR-275).
-        if cut.is_none()
+        if stock
+            && cut.is_none()
             && ramp.is_none()
             && !road
             && !layout_pad
@@ -7804,7 +7877,14 @@ impl BlastRange {
                 .iter()
                 .enumerate()
                 .map(|(i, u)| {
-                    let mut unit = RangeUnit::placed(u.kind, u.allied, u.at, r.battle);
+                    let mut unit = if let Some(def) = r.unit_bodies.get(&i) {
+                        let body = RangeUnit::authored_body(u.kind, def).expect("validated body");
+                        let mut unit = RangeUnit::with_body(u.kind, u.at, body);
+                        unit.authored_fuel = def.fuel;
+                        unit
+                    } else {
+                        RangeUnit::placed(u.kind, u.allied, u.at, r.battle)
+                    };
                     let head = i32::from(r.unit_yaw(i)) * fx::angle::FULL / 4;
                     if unit.motion.drive.head != head {
                         unit.motion.drive.head = head;
@@ -9700,7 +9780,8 @@ impl BlastRange {
         let layout = if s.bool() {
             // A valid full catalogue exceeds 64 KiB in canonical pretty RON.
             // This is a decoder ceiling, not a different snapshot wire format.
-            let data = s.bounded_u8s(256 * 1024)?;
+            // Two million packed elevation/material samples take eight million bytes.
+            let data = s.bounded_u8s(8 * 1024 * 1024)?;
             Some(RangeLayout::from_ron(std::str::from_utf8(data).ok()?).ok()?)
         } else {
             None

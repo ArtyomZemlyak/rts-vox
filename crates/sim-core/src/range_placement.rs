@@ -31,7 +31,11 @@ struct Footprint {
 }
 impl Footprint {
     fn of(kind: RangeUnitKind, head: i32) -> Self {
-        let mut unit = RangeUnit::of_kind(kind, GUN);
+        Self::of_unit(RangeUnit::of_kind(kind, GUN), head)
+    }
+
+    fn of_unit(mut unit: RangeUnit, head: i32) -> Self {
+        let kind = unit.kind;
         unit.motion.pos[1] = fx::Fx::from_int(GUN[1]);
         unit.motion.drive.head = head;
         unit.update_pose(head);
@@ -387,6 +391,15 @@ impl Validator {
     /// constructing the same spatial bins again after placement checks.
     pub(super) fn prepare(&self, layout: &RangeLayout) -> Result<RangeTerrain, Rejection> {
         layout.validate().map_err(Rejection::Layout)?;
+        let mut authored = BTreeMap::new();
+        for (&i, def) in &layout.unit_bodies {
+            let kind = layout.units[i].kind;
+            let body = RangeUnit::authored_body(kind, def)
+                .map_err(|error| Rejection::Layout(format!("unit {i}: {error}")))?;
+            let unit = RangeUnit::with_body(kind, GUN, body);
+            let head = i32::from(layout.unit_yaw(i)) * fx::angle::FULL / 4;
+            authored.insert(i, Footprint::of_unit(unit, head));
+        }
         let terrain = RangeTerrain::new(true, Some(layout.clone()));
         let mut units = vec![(self.footprint(layout.gun_kind, false), layout.gun)];
         if layout.battle || layout.gun_point {
@@ -397,7 +410,11 @@ impl Validator {
                 .units
                 .iter()
                 .enumerate()
-                .map(|(i, u)| (self.footprint_yaw(u.kind, layout.unit_yaw(i)), u.at)),
+                .map(|(i, u)| {
+                    let shape = authored.get(&i)
+                        .unwrap_or_else(|| self.footprint_yaw(u.kind, layout.unit_yaw(i)));
+                    (shape, u.at)
+                }),
         );
         for (i, &(shape, at)) in units.iter().enumerate() {
             if (0..3)

@@ -2,5 +2,7 @@
 *.png binary
 *.vox binary
 *.rgba binary
+*.r16 binary
+*.u8 binary
 # Preserve the upstream font license verbatim, including its whitespace.
 data/ui/menu/OFL-Oswald.txt -whitespace

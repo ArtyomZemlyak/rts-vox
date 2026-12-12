@@ -14,7 +14,11 @@ use modding::range_fire::Tuning;
 use std::collections::BTreeSet;
 use voxel::unit::{Part, WORLD_MM};
 
-fn fuel_cell(kind: modding::range::RangeUnitKind, at: [u8; 3]) -> [u8; 3] {
+fn fuel_cell(u: &RangeUnit, at: [u8; 3]) -> [u8; 3] {
+    if let Some(at) = u.authored_fuel {
+        return at;
+    }
+    let kind = u.kind;
     if kind == modding::range::RangeUnitKind::Crawler {
         at.map(|v| v * 3 + 1)
     } else if kind == modding::range::RangeUnitKind::LightningTank {
@@ -97,7 +101,7 @@ impl Combustion {
                 continue;
             }
             let def = f.tuning.reservoir(u.kind);
-            let [x, y, z] = fuel_cell(u.kind, def.at).map(usize::from);
+            let [x, y, z] = fuel_cell(u, def.at).map(usize::from);
             assert!(
                 x < u.body.vol.nx as usize
                     && y < u.body.vol.ny as usize
@@ -139,7 +143,7 @@ impl Combustion {
                     (
                         anchor(
                             &units[id],
-                            fuel_cell(units[id].kind, self.tuning.reservoir(units[id].kind).at),
+                            fuel_cell(&units[id], self.tuning.reservoir(units[id].kind).at),
                         ),
                         Some(id),
                     )
@@ -271,7 +275,7 @@ impl BlastRange {
                 continue;
             }
             let u = &self.units[id];
-            let at = fuel_cell(u.kind, tuning.reservoir(u.kind).at);
+            let at = fuel_cell(u, tuning.reservoir(u.kind).at);
             if stock.spill.is_none() {
                 let c = Cell {
                     unit: id as u16,

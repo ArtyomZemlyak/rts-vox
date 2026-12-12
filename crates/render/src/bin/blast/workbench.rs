@@ -1195,6 +1195,7 @@ fn remove(layout: &mut RangeLayout, selected: Selection) {
     match selected {
         Selection::Unit(i) => {
             layout.units.remove(i);
+            layout.remove_unit_body(i);
             if i < layout.unit_yaws.len() {
                 layout.unit_yaws.remove(i);
             }

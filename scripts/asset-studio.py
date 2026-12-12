@@ -1,0 +1,439 @@
+"""Compile a generated asset recipe to a validated, self-contained rts-vox scene."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+EXE = ".exe" if os.name == "nt" else ""
+ROLES = {"Armour", "Core", "Engine", "Sensor", "Weapon"}
+SURFACES = {"natural": 0, "rock": 6, "grass": 7, "ore": 8, "sand": 10}
+SOLIDS = {"soil": 1, "concrete": 2, "steel": 3, "glass": 4,
+          "wood": 5, "rock": 6, "ore": 8, "sand": 10}
+COLORS = {"natural": (128, 128, 128), "rock": (73, 81, 93),
+          "grass": (67, 110, 53), "ore": (202, 117, 54), "sand": (226, 200, 145)}
+
+
+def integer(value, low, high, label):
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"{label} must be an integer in {low}..{high}")
+    return value
+
+
+def fields(value, required, optional=()):
+    if not isinstance(value, dict):
+        raise ValueError("expected an object")
+    missing = set(required) - value.keys()
+    extra = value.keys() - set(required) - set(optional)
+    if missing or extra:
+        raise ValueError(f"missing fields {sorted(missing)}, unexpected fields {sorted(extra)}")
+
+
+def point(value, dimensions, low, high):
+    if not isinstance(value, list) or len(value) != dimensions:
+        raise ValueError(f"expected a list of {dimensions} coordinates")
+    return tuple(integer(v, low, high, "coordinate") for v in value)
+
+
+def cuboid(part, limit):
+    lo = point(part["min"], 3, 0, max(limit))
+    hi = point(part["max"], 3, 1, max(limit))
+    if any(not a < b <= cap for a, b, cap in zip(lo, hi, limit)):
+        raise ValueError("invalid or out-of-bounds half-open cuboid")
+    return lo, hi
+
+
+def terrain_cells(spec):
+    fields(spec, ("cell",), ("rows", "legend", "cells"))
+    cell = integer(spec["cell"], 16, 64, "terrain cell")
+    if cell not in (16, 32, 64):
+        raise ValueError("terrain cell must be 16, 32 or 64")
+    if "cells" in spec:
+        fields(spec, ("cell", "cells"))
+        rows = spec["cells"]
+    else:
+        fields(spec, ("cell", "rows", "legend"))
+        if not isinstance(spec["rows"], list) or not all(isinstance(row, str) for row in spec["rows"]):
+            raise ValueError("terrain rows must be strings")
+        rows = [[spec["legend"][symbol] for symbol in row] for row in spec["rows"]]
+    n = len(rows)
+    if not 8 <= n <= 64 or not 512 <= n * cell <= 2048 or any(len(row) != n for row in rows):
+        raise ValueError("terrain must be square with 8..64 samples per side, covering 512..2048 world cells")
+    for row in rows:
+        for sample in row:
+            if not isinstance(sample, list) or len(sample) != 2 or sample[1] not in SURFACES:
+                raise ValueError("a terrain sample must be [absolute height, surface name]")
+            integer(sample[0], 1, 383, "terrain height")
+    return cell, rows
+
+
+def ron_tuple(values):
+    return "(" + ",".join(map(str, values)) + ")"
+
+
+def ron_list(lines):
+    return "[\n" + "".join(f"        {line},\n" for line in lines) + "    ]"
+
+
+def body_ron(asset, kind):
+    size = point(asset["size"], 3, 1, 64)
+    core = integer(asset["core_size"], 1, min(8, *size), "core size")
+    if not 1 <= len(asset["parts"]) <= 48:
+        raise ValueError("a body requires 1..48 cuboids")
+    lines = []
+    for part in asset["parts"]:
+        fields(part, ("min", "max", "role"))
+        lo, hi = cuboid(part, size)
+        role = part["role"]
+        if role not in ROLES:
+            raise ValueError(f"unknown body role {role}")
+        lines.append(f"(min:{ron_tuple(lo)},max:{ron_tuple(hi)},role:{role})")
+    barrel = ""
+    if "barrel" in asset:
+        if kind != "Tank":
+            raise ValueError("a barrel is supported on Tank only")
+        path = asset["barrel"]
+        fields(path, ("min", "max"))
+        lo, hi = cuboid(path, size)
+        barrel = f",barrel:Some(({ron_tuple(lo)},{ron_tuple(hi)},0))"
+    fuel = f",fuel:Some({ron_tuple(point(asset['fuel'], 3, 0, 63))})" if kind == "Tank" else ""
+    return f"(size:{ron_tuple(size)},core_size:{core},parts:{ron_list(lines)}{barrel}{fuel})"
+
+
+def compile_baked_map(spec, directory):
+    fields(spec, ("version", "terrain", "focus", "ground", "ceiling"),
+           ("prompt", "blocks", "zones", "subsoil"))
+    terrain = spec["terrain"]
+    fields(terrain, ("cell", "samples", "elevation", "materials"))
+    cell = integer(terrain["cell"], 2, 64, "terrain cell")
+    n = integer(terrain["samples"], 8, 1414, "terrain sample count")
+    side = integer(n * cell, 512, 16384, "map side")
+    ceiling = integer(spec["ceiling"], 128, 4096, "map ceiling")
+    ground = integer(spec["ground"], 80, 272, "ground datum")
+    if side % 16 or ceiling % 16 or ground % 16 or ground >= ceiling:
+        raise ValueError("side, ceiling and ground datum must align to the world grid")
+    subsoil = {"soil": 1, "rock": 6}[spec.get("subsoil", "soil")]
+
+    def layer(filename, count):
+        source = (directory / filename).resolve()
+        if not source.is_relative_to(directory.resolve()) or source.stat().st_size != count:
+            raise ValueError(f"{filename}: layer must be in the recipe directory and have {count} bytes")
+        return source.read_bytes()
+
+    raw_heights = layer(terrain["elevation"], 2 * n * n)
+    materials = layer(terrain["materials"], n * n)
+    if set(materials) - set(SURFACES.values()):
+        raise ValueError("invalid surface material ID")
+    heights = [h for (h,) in struct.iter_unpack("<H", raw_heights)]
+    if min(heights) < 1 or max(heights) >= ceiling:
+        raise ValueError("elevation outside the world")
+    packed = "".join(f"{h << 4 | m:04x}" for h, m in zip(heights, materials))
+    x, z = point(spec["focus"], 2, 32, side - 33)
+    focus = ron_tuple((x, heights[(z // cell) * n + x // cell], z))
+    blocks = []
+    for part in spec.get("blocks", []):
+        fields(part, ("min", "max", "material"))
+        lo, hi = cuboid(part, (side, ceiling, side))
+        blocks.append(f"(min:{ron_tuple(lo)},max:{ron_tuple(hi)},material:{SOLIDS[part['material']]})")
+    zones = []
+    for zone in spec.get("zones", []):
+        fields(zone, ("name", "min", "max", "at"))
+        lo = ron_tuple(point(zone["min"], 2, 0, side - 1))
+        hi = ron_tuple(point(zone["max"], 2, 1, side))
+        at = ron_tuple(point(zone["at"], 3, 0, max(side, ceiling)))
+        name = json.dumps(zone["name"], ensure_ascii=False)
+        zones.append(f"(name:{name},min:{lo},max:{hi},spawn:{at},target:{at})")
+    if len(blocks) > 384 or len(zones) > 16:
+        raise ValueError("the scene supports at most 384 blocks and 16 named areas")
+    return f"""(
+    size: ({side},{ceiling},{side}),
+    ground_level: {ground},
+    subsoil_material: {subsoil},
+    battle: false,
+    gun_point: true,
+    gun: {focus},
+    target: {focus},
+    airburst_on_target: false,
+    clear_min: (16,16),
+    clear_max: (32,32),
+    procedural_relief: false,
+    authored_surface: true,
+    forest_regions: Some([]),
+    heightfield: Some((
+        origin: (0,0), cell: {cell}, size: ({n},{n}),
+        packed: "{packed}",
+    )),
+    units: [],
+    zones: {ron_list(zones)},
+    blocks: {ron_list(blocks)},
+    power_milli: [1000],
+    unit_resistance: 180,
+)
+"""
+
+
+def compile_scene(spec, directory=ROOT):
+    if isinstance(spec, dict) and spec.get("version") == 2:
+        integer(spec["version"], 2, 2, "recipe version")
+        return compile_baked_map(spec, directory)
+    fields(spec, ("version",), ("prompt", "terrain", "assets", "focus"))
+    integer(spec["version"], 1, 1, "recipe version")
+    cell, rows = terrain_cells(spec.get("terrain", {
+        "cell": 32, "rows": ["." * 16] * 16, "legend": {".": [80, "grass"]},
+    }))
+    n = len(rows)
+    side, ceiling = n * cell, 384
+    blocks, units, bodies, yaws = [], [], [], []
+    assets = spec.get("assets", [])
+    if not isinstance(assets, list) or len(assets) > 24:
+        raise ValueError("assets must be a list of at most 24 placements")
+    names = set()
+    for asset in assets:
+        kind = asset["type"]
+        if kind not in ("unit", "building", "object"):
+            raise ValueError(f"unknown asset type {kind}")
+        is_body = kind != "object"
+        required = ("type", "id", "at", "parts")
+        if kind == "unit":
+            required += ("fuel",)
+        fields(asset, required + (("size", "core_size") if is_body else ()),
+               ("yaw", "allied", "barrel") if is_body else ("scale",))
+        name = asset["id"]
+        if not isinstance(name, str) or not name or name in names:
+            raise ValueError("asset ids must be unique non-empty strings")
+        names.add(name)
+        x, z = point(asset["at"], 2, 32, side - 33)
+        height = rows[z // cell][x // cell][0]
+        if is_body:
+            stock_kind = "Tank" if kind == "unit" else "Base"
+            allied = asset.get("allied", True)
+            if type(allied) is not bool:
+                raise ValueError("allied must be a boolean")
+            units.append(f"(kind:{stock_kind}, at:({x},{height},{z}), allied:{str(allied).lower()})")
+            yaws.append(integer(asset.get("yaw", 0), 0, 3, "yaw"))
+            bodies.append(f"{len(units)-1}: {body_ron(asset, stock_kind)}")
+        else:
+            scale = integer(asset.get("scale", 1), 1, 8, "object scale")
+            if not asset["parts"]:
+                raise ValueError("an object requires at least one cuboid")
+            for part in asset["parts"]:
+                fields(part, ("min", "max", "material"))
+                lo, hi = cuboid(part, (64, 64, 64))
+                lo = tuple(base + v * scale for base, v in zip((x, height, z), lo))
+                hi = tuple(base + v * scale for base, v in zip((x, height, z), hi))
+                if hi[0] > side or hi[1] > ceiling or hi[2] > side:
+                    raise ValueError(f"object {name} extends outside the scene")
+                mat = SOLIDS[part["material"]]
+                blocks.append(f"(min:{ron_tuple(lo)},max:{ron_tuple(hi)},material:{mat})")
+    if len(blocks) > 384 or len(bodies) > 8:
+        raise ValueError("the scene supports at most 384 blocks and 8 authored bodies")
+    if "focus" in spec:
+        x, z = point(spec["focus"], 2, 32, side - 33)
+    else:
+        x = z = side // 2
+    focus = ron_tuple((x, rows[z // cell][x // cell][0], z))
+    heights = ",\n".join("        " + ",".join(str(h) for h, _ in row) for row in rows)
+    materials = ",\n".join("        " + ",".join(str(SURFACES[m]) for _, m in row) for row in rows)
+    battle = "true" if units else "false"
+    joined_bodies = ",\n        ".join(bodies)
+    yaw_list = ",".join(map(str, yaws))
+    return f"""(
+    size: ({side},{ceiling},{side}),
+    ground_level: 80,
+    battle: {battle},
+    endless_battle: {battle},
+    idle_enemies: {battle},
+    gun_point: true,
+    gun: {focus},
+    target: {focus},
+    airburst_on_target: false,
+    clear_min: (16,16),
+    clear_max: (32,32),
+    procedural_relief: false,
+    authored_surface: true,
+    forest_regions: Some([]),
+    heightfield: Some((
+        origin: (0,0), cell: {cell}, size: ({n},{n}),
+        heights: [
+{heights}
+        ],
+        materials: [
+{materials}
+        ],
+    )),
+    units: {ron_list(units)},
+    unit_yaws: [{yaw_list}],
+    unit_bodies: {{
+        {joined_bodies}
+    }},
+    blocks: {ron_list(blocks)},
+    power_milli: [1000],
+    unit_resistance: 180,
+)
+"""
+
+
+def load_json(path):
+    if path.stat().st_size > 512 * 1024:
+        raise ValueError(f"{path} exceeds the recipe size limit")
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def publish(path, text, check=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                     dir=path.parent, suffix=path.suffix, delete=False) as file:
+        temp = Path(file.name)
+        file.write(text)
+    try:
+        if check:
+            subprocess.run([check, temp], check=True, timeout=120)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def mask_terrain(base, candidate, mask):
+    cell, rows = terrain_cells(base["terrain"])
+    new_cell, new_rows = terrain_cells(candidate["terrain"])
+    n = len(rows)
+    if cell != new_cell or n != len(new_rows):
+        raise ValueError("base and candidate must use the same terrain grid")
+    if not isinstance(mask, list) or len(mask) != n or any(
+        not isinstance(row, str) or len(row) != n or set(row) - {"0", "1"} for row in mask
+    ):
+        raise ValueError("mask must have one row of 0/1 characters per terrain row")
+    cells = [[new_rows[z][x] if bit == "1" else rows[z][x] for x, bit in enumerate(row)]
+             for z, row in enumerate(mask)]
+    return {**base, "terrain": {"cell": cell, "cells": cells}}
+
+
+def read_rgb(path, n):
+    if path.suffix.lower() not in {".png", ".bmp", ".jpg", ".jpeg", ".ppm", ".pgm"}:
+        raise ValueError(f"{path}: expected a local raster image")
+    if path.stat().st_size > 24 * 1024 * 1024:
+        raise ValueError("raster input exceeds 24 MiB")
+    ffmpeg = shutil.which("ffmpeg")
+    bundled = ROOT / "cache/video-tools/imageio_ffmpeg/binaries/ffmpeg-win-x86_64-v7.1.exe"
+    if ffmpeg or bundled.is_file():
+        raw = subprocess.run([
+            ffmpeg or bundled, "-v", "error", "-nostdin", "-threads", "1",
+            "-protocol_whitelist", "file,pipe", "-i", path,
+            "-filter_threads", "1", "-vf", f"scale={n}:{n}:flags=neighbor,setsar=1,format=rgb24",
+            "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+        ], check=True, timeout=25, stdout=subprocess.PIPE).stdout
+    elif os.name == "nt" and shutil.which("powershell"):
+        raw = read_rgb_windows(path, n)
+    else:
+        raise ValueError("raster import requires FFmpeg or Windows PowerShell")
+    if len(raw) != n * n * 3:
+        raise ValueError(f"unable to decode raster {path}")
+    return list(zip(raw[::3], raw[1::3], raw[2::3]))
+
+
+def read_rgb_windows(path, n):
+    script = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$image = [Drawing.Bitmap]::new($env:RTS_STUDIO_RASTER)
+$n = [int]$env:RTS_STUDIO_SAMPLES
+try {
+    if ($image.Width -ne $image.Height) { throw 'Expected a square raster' }
+    $bytes = [byte[]]::new(3 * $n * $n)
+    for ($z = 0; $z -lt $n; $z++) {
+        $j = [int][Math]::Floor((2*$z+1) * $image.Height / (2*$n))
+        for ($x = 0; $x -lt $n; $x++) {
+            $i = [int][Math]::Floor((2*$x+1) * $image.Width / (2*$n))
+            $p = $image.GetPixel($i, $j)
+            if ($p.A -ne 255) { throw 'Expected opaque source pixels' }
+            $at = 3 * ($x + $n * $z)
+            $bytes[$at] = $p.R
+            $bytes[$at+1] = $p.G
+            $bytes[$at+2] = $p.B
+        }
+    }
+    [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
+} finally { $image.Dispose() }
+"""
+    env = {**os.environ, "RTS_STUDIO_RASTER": str(path.resolve()), "RTS_STUDIO_SAMPLES": str(n)}
+    return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                          check=True, timeout=25, env=env, stdout=subprocess.PIPE,
+                          creationflags=subprocess.CREATE_NO_WINDOW).stdout
+
+
+def raster_terrain(height_path, material_path, n, cell, low, high):
+    if not 8 <= n <= 64 or cell not in (16, 32, 64) or not 512 <= n * cell <= 2048:
+        raise ValueError("unsupported raster grid size")
+    if not 1 <= low <= high <= 383:
+        raise ValueError("height interval must be within 1..383")
+    pixels = read_rgb(height_path, n)
+    if any(r != g or r != b for r, g, b in pixels):
+        raise ValueError("height raster must be grayscale, black = low and white = high")
+    heights = [low + (r * (high - low) + 127) // 255 for r, _, _ in pixels]
+    surfaces = ["natural"] * (n * n)
+    if material_path:
+        palette = [(name, rgb) for name, rgb in COLORS.items()]
+        surfaces = [
+            min(palette, key=lambda p: sum((a - b) ** 2 for a, b in zip(pixel, p[1])))[0]
+            for pixel in read_rgb(material_path, n)
+        ]
+    samples = [[h, m] for h, m in zip(heights, surfaces)]
+    return {"version": 1, "terrain": {"cell": cell, "cells": [
+        samples[i:i + n] for i in range(0, len(samples), n)
+    ]}}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="action", required=True)
+    build = subs.add_parser("build", help="validate and publish a scene")
+    build.add_argument("recipe", type=Path)
+    build.add_argument("--out", type=Path, required=True)
+    build.add_argument("--checker", type=Path, default=ROOT / f"target/sim-test/asset-studio-check{EXE}")
+    build.add_argument("--play", type=Path, metavar="BLAST")
+    patch = subs.add_parser("patch-map", help="copy terrain samples inside a binary mask")
+    for arg in ("base", "candidate", "mask"):
+        patch.add_argument(arg, type=Path)
+    patch.add_argument("--out", type=Path, required=True)
+    raster = subs.add_parser("raster-map", help="convert top-down height and material rasters to a recipe")
+    raster.add_argument("height", type=Path)
+    raster.add_argument("--materials", type=Path)
+    raster.add_argument("--samples", type=int, default=32)
+    raster.add_argument("--cell", type=int, default=32)
+    raster.add_argument("--low", type=int, default=64)
+    raster.add_argument("--high", type=int, default=112)
+    raster.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        if args.action == "build":
+            if args.recipe.resolve() == args.out.resolve():
+                raise ValueError("recipe and scene paths must differ")
+            scene = compile_scene(load_json(args.recipe), args.recipe.resolve().parent)
+            publish(args.out, scene, args.checker.resolve())
+            print(args.out)
+            if args.play:
+                log_path = args.out.with_suffix(".play.log")
+                with log_path.open("ab") as log:
+                    game = subprocess.Popen([
+                        args.play.resolve(), "--range", args.out.resolve(), "--skip-menu", "--realtime",
+                        "--view", "overview", "--fps-limit", "200",
+                    ], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                        start_new_session=os.name != "nt",
+                        creationflags=subprocess.DETACHED_PROCESS if os.name == "nt" else 0)
+                print(f"Started blast PID {game.pid} | {log_path}")
+        else:
+            recipe = (mask_terrain(load_json(args.base), load_json(args.candidate), load_json(args.mask))
+                      if args.action == "patch-map" else raster_terrain(
+                          args.height, args.materials, args.samples, args.cell, args.low, args.high))
+            publish(args.out, json.dumps(recipe, ensure_ascii=False, indent=2) + "\n")
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"asset-studio: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,9 @@
 //! Bounded, integer-only fixtures for the live weapons proving ground.
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const MAX_RANGE_BLOCKS: usize = 384;
+const MAX_PACKED_HEIGHT_SAMPLES: u64 = 2_000_000;
 /// Machines a range layout places, both sides together (ADR-487).
 pub const MAX_RANGE_UNITS: usize = 128;
 pub const MAX_RANGE_ZONES: usize = 16;
@@ -221,6 +223,48 @@ pub struct RangeUnitDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weapon: Option<RangeLoadout>,
 }
+
+/// A rigid authored body for a placed Tank or Base, at the standard body scale.
+/// Coordinates are local X, up Y, Z, with half-open cuboids in paint order.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RangeBody {
+    pub size: [u8; 3],
+    pub core_size: u8,
+    pub parts: Vec<RangeBodyPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barrel: Option<([u8; 3], [u8; 3], u8)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fuel: Option<[u8; 3]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RangeBodyPart {
+    pub min: [u8; 3],
+    pub max: [u8; 3],
+    pub role: crate::PartTag,
+}
+
+impl RangeBody {
+    fn valid(&self, kind: RangeUnitKind) -> bool {
+        let inside = |min: &[u8; 3], max: &[u8; 3]| {
+            (0..3).all(|a| min[a] < max[a] && max[a] <= self.size[a])
+        };
+        matches!(kind, RangeUnitKind::Tank | RangeUnitKind::Base)
+            && self.size.iter().all(|n| (1..=64).contains(n))
+            && (1..=8).contains(&self.core_size)
+            && (1..=48).contains(&self.parts.len())
+            && self.parts.iter().all(|p| inside(&p.min, &p.max))
+            && match self.fuel {
+                Some(at) => kind == RangeUnitKind::Tank && (0..3).all(|a| at[a] < self.size[a]),
+                None => kind == RangeUnitKind::Base,
+            }
+            && self.barrel.is_none_or(|(min, max, axis)| {
+                kind == RangeUnitKind::Tank && axis == 0 && inside(&min, &max)
+            })
+    }
+}
 impl RangeUnitDef {
     pub fn valid_loadout(&self) -> bool {
         self.weapon.is_none() || matches!(self.kind, RangeUnitKind::Tank | RangeUnitKind::Artillery)
@@ -323,7 +367,8 @@ pub struct RangeCanyonRamp {
     /// X, Z, half-width and absolute surface height.
     pub points: Vec<[i32; 4]>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "HeightfieldInput")]
 pub struct RangeHeightfield {
     pub origin: [i32; 2],
     pub cell: i32,
@@ -331,6 +376,72 @@ pub struct RangeHeightfield {
     pub heights: Vec<i32>,
     /// Zero keeps the natural surface; other values are explicit range materials.
     pub materials: Vec<u16>,
+    /// Baked image samples at cell centres. Between samples the height is linear.
+    pub interpolated: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeightfieldInput {
+    origin: [i32; 2],
+    cell: i32,
+    size: [u32; 2],
+    #[serde(default)]
+    heights: Vec<i32>,
+    #[serde(default)]
+    materials: Vec<u16>,
+    #[serde(default)]
+    packed: String,
+}
+
+impl TryFrom<HeightfieldInput> for RangeHeightfield {
+    type Error = &'static str;
+
+    fn try_from(raw: HeightfieldInput) -> Result<Self, Self::Error> {
+        let HeightfieldInput { origin, cell, size, mut heights, mut materials, packed } = raw;
+        let interpolated = !packed.is_empty();
+        if interpolated {
+            let count = u64::from(size[0]) * u64::from(size[1]);
+            if count > MAX_PACKED_HEIGHT_SAMPLES || packed.len() as u64 != count * 4
+                || !heights.is_empty() || !materials.is_empty() {
+                return Err("invalid packed heightfield length or mixed formats");
+            }
+            heights.reserve(count as usize);
+            materials.reserve(count as usize);
+            for sample in packed.as_bytes().chunks_exact(4) {
+                let mut value = 0u16;
+                for &byte in sample {
+                    let digit = char::from(byte).to_digit(16).ok_or("invalid packed heightfield digit")?;
+                    value = (value << 4) | digit as u16;
+                }
+                heights.push(i32::from(value >> 4));
+                materials.push(value & 15);
+            }
+        }
+        Ok(Self { origin, cell, size, heights, materials, interpolated })
+    }
+}
+
+impl Serialize for RangeHeightfield {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut out = serializer.serialize_struct("RangeHeightfield", if self.interpolated { 4 } else { 5 })?;
+        out.serialize_field("origin", &self.origin)?;
+        out.serialize_field("cell", &self.cell)?;
+        out.serialize_field("size", &self.size)?;
+        if self.interpolated {
+            use std::fmt::Write;
+            let mut packed = String::with_capacity(self.heights.len() * 4);
+            for (&h, &m) in self.heights.iter().zip(&self.materials) {
+                write!(packed, "{:04x}", (h as u16) << 4 | m).expect("write to string");
+            }
+            out.serialize_field("packed", &packed)?;
+        } else {
+            out.serialize_field("heights", &self.heights)?;
+            out.serialize_field("materials", &self.materials)?;
+        }
+        out.end()
+    }
 }
 fn segment_distance(x: i32, z: i32, a: [i32; 2], b: [i32; 2]) -> (i128, i128) {
     let (dx, dz) = (i128::from(b[0] - a[0]), i128::from(b[1] - a[1]));
@@ -486,6 +597,7 @@ impl RangeHeightfield {
             size: [n, n],
             heights: vec![ground; count],
             materials: vec![0; count],
+            interpolated: false,
         }
     }
     pub fn index(&self, x: i32, z: i32) -> Option<usize> {
@@ -500,7 +612,23 @@ impl RangeHeightfield {
         Some(gz as usize * self.size[0] as usize + gx as usize)
     }
     pub fn height(&self, x: i32, z: i32) -> Option<i32> {
-        self.index(x, z).map(|i| self.heights[i])
+        let i = self.index(x, z)?;
+        if !self.interpolated {
+            return Some(self.heights[i]);
+        }
+        let edge = |coord: i32, axis: usize| {
+            let coord = (coord - self.origin[axis] - self.cell / 2)
+                .clamp(0, (self.size[axis] as i32 - 1) * self.cell);
+            let low = coord / self.cell;
+            (low as usize, (low + 1).min(self.size[axis] as i32 - 1) as usize, coord % self.cell)
+        };
+        let (x0, x1, dx) = edge(x, 0);
+        let (z0, z1, dz) = edge(z, 1);
+        let width = self.size[0] as usize;
+        let top = self.heights[z0 * width + x0] * (self.cell - dx) + self.heights[z0 * width + x1] * dx;
+        let bottom = self.heights[z1 * width + x0] * (self.cell - dx) + self.heights[z1 * width + x1] * dx;
+        let area = self.cell * self.cell;
+        Some((top * (self.cell - dz) + bottom * dz + area / 2) / area)
     }
     pub fn material(&self, x: i32, z: i32) -> Option<u16> {
         self.index(x, z)
@@ -731,6 +859,9 @@ pub struct RangeLayout {
     /// Optional absolute quarter turns; omitted entries keep the side's spawn heading.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unit_yaws: Vec<u8>,
+    /// Optional scene-local bodies by index in the initial roster.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unit_bodies: BTreeMap<usize, RangeBody>,
     /// Later blocks override earlier blocks, allowing cladding and cutouts.
     pub blocks: Vec<RangeBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -751,6 +882,9 @@ pub struct RangeLayout {
     pub canyon_ramps: Vec<RangeCanyonRamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heightfield: Option<RangeHeightfield>,
+    /// Omit the stock firing lane, pads and scattered rocks over an imported map.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authored_surface: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peaks: Vec<RangePeak>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -860,6 +994,12 @@ pub const fn stock_size() -> [u32; 3] {
     [640, 192, 640]
 }
 impl RangeLayout {
+    pub fn remove_unit_body(&mut self, index: usize) {
+        self.unit_bodies.remove(&index);
+        let later = self.unit_bodies.split_off(&(index + 1));
+        self.unit_bodies.extend(later.into_iter().map(|(i, body)| (i - 1, body)));
+    }
+
     pub fn unit_yaw(&self, index: usize) -> u8 {
         self.unit_yaws.get(index).copied().unwrap_or_else(|| {
             if self.battle && !self.units[index].allied {
@@ -973,6 +1113,14 @@ impl RangeLayout {
     }
     pub fn validate(&self) -> Result<(), String> {
         let r = self;
+        if r.unit_bodies.len() > 8 {
+            return Err("at most eight authored unit bodies per range".into());
+        }
+        for (&i, body) in &r.unit_bodies {
+            if !r.units.get(i).is_some_and(|u| body.valid(u.kind)) {
+                return Err(format!("invalid authored body for unit {i}"));
+            }
+        }
         let size = r.size.map(|v| v as i32);
         // The side is a multiple of sixteen so that every allowed cell of
         // the planner divides it and chunks tile it whole; the ceiling is
@@ -1018,6 +1166,7 @@ impl RangeLayout {
                 .iter()
                 .any(|m| (0..3).any(|a| m.min[a] < 0 || m.max[a] > size[a] || m.min[a] >= m.max[a]))
             || !matches!(r.subsoil_material, 1 | 6)
+            || (r.authored_surface && (r.heightfield.is_none() || r.procedural_relief))
             || r.canyons.len() > 8
             || r.canyons.iter().any(|c| {
                 c.depth <= 0
@@ -1053,9 +1202,9 @@ impl RangeLayout {
             })
             || r.heightfield.as_ref().is_some_and(|f| {
                 let cells = u64::from(f.size[0]) * u64::from(f.size[1]);
-                !matches!(f.cell, 16 | 32 | 64)
+                (!matches!(f.cell, 16 | 32 | 64) && !(f.interpolated && (2..=64).contains(&f.cell)))
                     || cells == 0
-                    || cells > 1_000_000
+                    || cells > if f.interpolated { MAX_PACKED_HEIGHT_SAMPLES } else { 1_000_000 }
                     || cells != f.heights.len() as u64
                     || cells != f.materials.len() as u64
                     || f.size.iter().enumerate().any(|(a, &n)| {
@@ -1064,7 +1213,7 @@ impl RangeLayout {
                             || i64::from(f.origin[a]) + i64::from(n - 1) * i64::from(f.cell)
                                 >= i64::from(size[a * 2])
                     })
-                    || f.heights.iter().any(|&h| h <= 0 || h >= size[1])
+                    || f.heights.iter().any(|&h| h <= 0 || h >= size[1] || (f.interpolated && h > 4095))
                     || f.materials.iter().any(|m| ![0, 6, 7, 8, 10].contains(m))
             })
             || r.peaks.len() > 12
@@ -1273,6 +1422,23 @@ impl RangeLayout {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn baked_heightfield_interpolates_at_world_cell_resolution() {
+        let field: super::RangeHeightfield = ron::from_str(
+            r#"(origin:(100,200),cell:10,size:(2,2),packed:"0646078708c80a0a")"#,
+        ).unwrap();
+        assert_eq!(field.height(105, 205), Some(100));
+        assert_eq!(field.height(106, 205), Some(102));
+        assert_eq!(field.height(110, 210), Some(130));
+        assert_eq!(field.height(119, 219), Some(160));
+        assert_eq!(field.height(99, 210), None);
+        assert_eq!(field.material(110, 210), Some(10));
+        assert_eq!(ron::from_str::<super::RangeHeightfield>(&ron::to_string(&field).unwrap()).unwrap(), field);
+        assert!(ron::from_str::<super::RangeHeightfield>(
+            r#"(origin:(0,0),cell:10,size:(2,2),packed:"abcdef")"#,
+        ).is_err());
+    }
+
     use super::*;
     #[test]
     fn rounded_mounds_are_bounded_symmetric_and_old_layouts_omit_them() {

@@ -60,7 +60,7 @@ pub type Mat = u16;
 /// Дубликат `voxel::unit::Part` намеренный: `modding` описывает то, что
 /// лежит в файле, и не имеет права зависеть от движка. Полнота отображения
 /// одного в другое проверяется тестом на стороне движка, а не надеждой.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum PartTag {
     Armour,
     Core,
