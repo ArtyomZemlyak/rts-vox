@@ -133,6 +133,7 @@ mod walker_save;
 pub struct RangeUnit {
     pub kind: RangeUnitKind,
     authored_fuel: Option<[u8; 3]>,
+    authored_template: Option<std::sync::Arc<UnitBody>>,
     pub motion: Motion,
     pub pose: crate::damage::Frame,
     pub turret_delta: i32,
@@ -816,12 +817,19 @@ fn hash_frame(h: u64, f: &crate::damage::Frame) -> u64 {
 }
 
 impl RangeUnit {
+    /// Intact geometry from the validated layout, for rendering damage and debris.
+    pub fn authored_template(&self) -> Option<&std::sync::Arc<UnitBody>> {
+        self.authored_template.as_ref()
+    }
+
     fn authored_body(kind: RangeUnitKind, def: &modding::range::RangeBody) -> Result<UnitBody, String> {
+        use modding::range::RangeBodyFinish;
         use modding::PartTag;
         use voxel::unit::Part;
 
         let [nx, ny, nz] = def.size;
-        let mut body = UnitBody::new(nx, ny, nz, def.core_size);
+        let mm = def.cell_mm.unwrap_or(voxel::unit::BODY_MM);
+        let mut body = UnitBody::new_scaled(nx, ny, nz, def.core_size, mm);
         for cuboid in &def.parts {
             let part = match cuboid.role {
                 PartTag::Armour => Part::Armour,
@@ -830,10 +838,24 @@ impl RangeUnit {
                 PartTag::Weapon => Part::Weapon,
                 PartTag::Sensor => Part::Sensor,
             };
+            let finish = cuboid.finish.map(|finish| match finish {
+                RangeBodyFinish::Plate => voxel::unit::FINISH_PLATE,
+                RangeBodyFinish::Gun => voxel::unit::FINISH_GUN,
+                RangeBodyFinish::Optic => voxel::unit::FINISH_OPTIC,
+                RangeBodyFinish::Rubber => voxel::unit::FINISH_RUBBER,
+                RangeBodyFinish::Core => voxel::unit::FINISH_CORE,
+                RangeBodyFinish::Steel => voxel::unit::FINISH_STEEL,
+                RangeBodyFinish::Energy => voxel::unit::FINISH_ENERGY,
+                RangeBodyFinish::Ivory => voxel::unit::FINISH_IVORY,
+            });
             for z in cuboid.min[2]..cuboid.max[2] {
                 for y in cuboid.min[1]..cuboid.max[1] {
                     for x in cuboid.min[0]..cuboid.max[0] {
-                        body.set(x.into(), y.into(), z.into(), part);
+                        let (x, y, z) = (x.into(), y.into(), z.into());
+                        body.set(x, y, z, part);
+                        if let Some(finish) = finish {
+                            body.set_finish(x, y, z, finish);
+                        }
                     }
                 }
             }
@@ -1634,6 +1656,7 @@ impl RangeUnit {
             turret_pitch: 0,
             kind,
             authored_fuel: None,
+            authored_template: None,
             body,
             at,
             removed: Vec::new(),
@@ -7881,6 +7904,7 @@ impl BlastRange {
                         let body = RangeUnit::authored_body(u.kind, def).expect("validated body");
                         let mut unit = RangeUnit::with_body(u.kind, u.at, body);
                         unit.authored_fuel = def.fuel;
+                        unit.authored_template = Some(std::sync::Arc::new(unit.body.clone()));
                         unit
                     } else {
                         RangeUnit::placed(u.kind, u.allied, u.at, r.battle)
@@ -9966,7 +9990,9 @@ impl BlastRange {
         {
             observe("unit_motion", bytes.len() - s.left(), Some(id));
             let at = std::array::from_fn(|_| s.i32());
-            if !u.motion.load_version(&mut s, version >= 29, live_support, foot_v2) {
+            if !u.motion.load_version(
+                &mut s, version >= 29, live_support, foot_v2, r.size[1] as i32,
+            ) {
                 return None;
             }
             let head = u.motion.drive.head;

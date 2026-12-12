@@ -566,6 +566,7 @@ pub(super) fn update(
             && scene.sim.units.get(id).is_some_and(|live| {
                 live.kind == unit.revision.kind
                     && live.at == unit.anchor
+                    && live.authored_template().is_none()
                     && is_pristine_unit(unit.revision, live, &art.pristine[kind_idx])
             });
         if pristine_ready {
@@ -655,12 +656,18 @@ pub(super) fn update(
         };
         art.next_mesh = (id + 1) % count;
         let kind = snapshot.revision.kind.index();
+        let authored = scene.sim.units.get(id).and_then(|u| u.authored_template()).cloned();
         let pristine = art.pristine.clone();
         let skins = art.skins.clone();
         art.pending[id] = Some(Pending {
             revision,
-            task: AsyncComputeTaskPool::get()
-                .spawn(async move { build(&snapshot, &pristine[kind], &skins[kind]) }),
+            task: AsyncComputeTaskPool::get().spawn(async move {
+                if let Some(authored) = authored {
+                    build(&snapshot, &authored, &SkinBindings::structural(&authored))
+                } else {
+                    build(&snapshot, &pristine[kind], &skins[kind])
+                }
+            }),
         });
         active += 1;
     }

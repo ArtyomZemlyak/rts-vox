@@ -47,6 +47,18 @@ class AssetStudioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "object scale"):
             compile_scene(self.spec)
 
+    def test_authored_unit_can_specify_finish_scale_and_loadout(self):
+        unit = self.spec["assets"][0]
+        unit.update(cell_mm=200, loadout="Annihilation")
+        unit["parts"][0]["finish"] = "Rubber"
+        scene = compile_scene(self.spec)
+        self.assertIn("cell_mm:Some(200)", scene)
+        self.assertIn("weapon:Some(Annihilation)", scene)
+        self.assertIn("role:Armour,finish:Some(Rubber)", scene)
+        unit["cell_mm"] = 150
+        with self.assertRaisesRegex(ValueError, "100 or 200 mm"):
+            compile_scene(self.spec)
+
     def test_failed_validation_does_not_replace_scene(self):
         publish = studio["publish"]
         with tempfile.TemporaryDirectory() as folder:

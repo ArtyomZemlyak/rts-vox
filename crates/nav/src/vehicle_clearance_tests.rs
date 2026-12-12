@@ -148,6 +148,58 @@ fn rubble_rectangle_tree_is_lazy_and_mutations_invalidate_it() {
 }
 
 #[test]
+fn rubble_empty_square_filter_preserves_signed_edges_aliases_and_zero_tops() {
+    let mut columns: Vec<_> = (0..600).map(|x| ([x, 5000], 1)).collect();
+    for (i, x) in [i32::MIN, -8193, -1024, -1, 0, 1023, 1024, 8191, 8192, i32::MAX]
+        .into_iter()
+        .enumerate()
+    {
+        columns.push(([x, !x], i as u16));
+    }
+    columns.sort_unstable_by_key(|&(p, _)| p);
+    let r = Rubble::from_sorted(columns);
+    assert!(r.touches([i32::MIN; 2], [i32::MAX; 2]));
+    for (&at, &top) in r.iter() {
+        assert_eq!(r.get(&at), Some(&top));
+        for width in [0, 1, 16, 512, 1024] {
+            let lo = at.map(|v| v.saturating_sub(width));
+            let hi = at.map(|v| v.saturating_add(width));
+            assert!(r.touches(lo, hi));
+            assert!(r.upper_in(lo, hi) >= top);
+        }
+    }
+    // Same filter bits as [0, 5000], but no actual column.
+    assert!(!r.touches([8192, 5000], [8192, 5000]));
+    assert_eq!(r.get(&[8192, 5000]), None);
+    assert_eq!(r.upper_in([8192, 5000], [8192, 5000]), 0);
+}
+
+#[test]
+fn sparse_rubble_filter_follows_edits_at_word_and_map_boundaries() {
+    let mut r = Rubble::from_sorted((0..513).map(|x| ([x * 32, 4096], 4)).collect());
+    // Both X ranges cross a word boundary. The first also wraps the mask.
+    for x in [0, 1024, 8192] {
+        let at = [x, -1];
+        let lo = [x - 1, -16];
+        let hi = [x + 1, 0];
+        assert!(!r.touches(lo, hi));
+        assert!(!r.rectangle_index().unwrap().may_contain(at));
+        assert_eq!(r.insert(at, 0), None);
+        assert_eq!(r.get(&at), Some(&0));
+        assert!(r.touches(lo, hi));
+        assert_eq!(r.upper_in(lo, hi), 0);
+        let old = r.clone();
+        assert_eq!(r.insert(at, 17), Some(0));
+        assert_eq!(r.upper_in(lo, hi), 17);
+        assert_eq!(r.remove(&at), Some(17));
+        assert!(!r.touches(lo, hi));
+        assert_eq!(r.get(&at), None);
+        assert_eq!(old.get(&at), Some(&0));
+        assert!(old.touches(lo, hi));
+    }
+}
+
+#[test]
 fn concurrent_rectangle_readers_share_one_exact_rubble_tree() {
     let r = Rubble::from_sorted((0..2048).map(|x| ([x, 0], (x % 97) as u16)).collect());
     let gate = std::sync::Barrier::new(8);
@@ -357,9 +409,13 @@ fn goal_refusal_matches_full_geometry_with_trees_debris_tilt_and_live_edits() {
                 );
                 let mut full = Probe::with_yield(&world, &[4, 5]).with_rubble(&rubble);
                 let mut exact = Probe::with_yield(&world, &[5, 4]).with_rubble(&rubble);
+                let geometry = full.geometry_pose(pos, head, shape());
+                let reference = exact.pose(pos, head, shape());
+                assert_eq!(geometry.excess, reference.excess);
+                assert_eq!(signature(geometry), signature(Pose { crush: 0, ..reference }));
                 assert_eq!(
                     signature(full.pose(pos, head, shape())),
-                    signature(exact.pose(pos, head, shape())),
+                    signature(reference),
                     "full pose hard={hard_obstacle} top={top} head={head}"
                 );
             }
@@ -389,6 +445,10 @@ fn goal_probe_omits_crush_work_but_full_route_keeps_vegetation_cost() {
     assert!(!goal.goal_refused(pos, 0, shape()));
     let mut full = Probe::with_yield(&world, &[4, 5]).with_rubble(&rubble);
     let result = full.route_pose(pos, 0, shape());
+    let mut geometry = Probe::with_yield(&world, &[4, 5]).with_rubble(&rubble);
+    let pose = geometry.geometry_pose(pos, 0, shape());
+    assert_eq!(signature(pose), signature(Pose { crush: 0, ..result }));
+    assert!(geometry.columns * 4 < full.columns);
     assert!(!result.refused());
     assert!(
         result.crush > 4000,

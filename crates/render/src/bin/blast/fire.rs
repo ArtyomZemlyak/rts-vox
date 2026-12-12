@@ -855,17 +855,17 @@ impl Effects {
                 // Internal compartment fire vents at the roof above the actual
                 // reservoir; released fuel burns at its physical spill position.
                 let u = &sim.units[id];
-                let [x, _, z] = sim.combustion.tuning.reservoir(u.kind).at.map(usize::from);
-                if let Some(y) = (0..u.body.vol.ny as usize)
-                    .rev()
-                    .find(|&y| u.body.vol.get(x, y, z))
-                {
-                    let p = u.pose.world([
-                        fx::Fx::from_ratio((x * 2 + 1) as i32, 2),
-                        fx::Fx::from_int(y as i32 + 1),
-                        fx::Fx::from_ratio((z * 2 + 1) as i32, 2),
-                    ]);
-                    at = point([p.x, p.y, p.z]);
+                let [x, _, z] = sim.combustion.reservoir_cell(u).map(usize::from);
+                let vol = &u.body.vol;
+                if x < usize::from(vol.nx) && z < usize::from(vol.nz) {
+                    if let Some(y) = (0..usize::from(vol.ny)).rev().find(|&y| vol.get(x, y, z)) {
+                        let p = u.pose.world([
+                            fx::Fx::from_ratio((x * 2 + 1) as i32, 2),
+                            fx::Fx::from_int(y as i32 + 1),
+                            fx::Fx::from_ratio((z * 2 + 1) as i32, 2),
+                        ]);
+                        at = point([p.x, p.y, p.z]);
+                    }
                 }
             }
             let scale = (source.intensity_milli as f32 / 1000.0).sqrt();

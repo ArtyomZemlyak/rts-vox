@@ -43,4 +43,48 @@ fn main() {
             queries.iter().sum::<u128>() / queries.len() as u128,
         );
     }
+    scattered_heaps();
+}
+
+// A route crosses many empty squares between heaps. Include the lazy build
+// and point lookups as well as both rectangle queries for a complete pass.
+fn scattered_heaps() {
+    let columns: Vec<_> = (0..32)
+        .flat_map(|bx| {
+            (0..8).flat_map(move |dx| {
+                (0..32).flat_map(move |bz| {
+                    (0..8).map(move |dz| ([bx * 256 + dx, bz * 256 + dz], (dx + dz) as u16))
+                })
+            })
+        })
+        .collect();
+    let mut samples = Vec::new();
+    let mut checksum = 0u64;
+    for round in 0..24 {
+        let rubble = Rubble::from_sorted(columns.clone());
+        let start = Instant::now();
+        let mut sum = 0u64;
+        for i in 0..8192 {
+            let lo = [i * 73 % 8192, i * 139 % 8192];
+            let hi = lo.map(|v| v + 80);
+            let r = black_box(&rubble);
+            sum = sum
+                .wrapping_mul(31)
+                .wrapping_add(u64::from(r.upper_in(lo, hi)));
+            sum = sum.wrapping_add(u64::from(r.touches(lo, hi)));
+            sum = sum.wrapping_add(u64::from(r.get(&lo).copied().unwrap_or(0)));
+        }
+        let ns = start.elapsed().as_nanos();
+        checksum = black_box(sum);
+        if round >= 4 {
+            samples.push(ns);
+        }
+    }
+    samples.sort_unstable();
+    println!(
+        "case=scattered columns={} queries=24576 rounds={} p50_ns={} checksum={checksum:016x}",
+        columns.len(),
+        samples.len(),
+        samples[samples.len() / 2]
+    );
 }

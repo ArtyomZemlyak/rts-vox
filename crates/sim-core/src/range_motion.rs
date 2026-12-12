@@ -1149,6 +1149,7 @@ pub(super) const EDGE: i32 = 40;
 /// hand: they guard a restored snapshot against nonsense, and the exact
 /// bound is the world's own, where the world is known.
 const MAX_SIDE: i32 = 16384;
+const LEGACY_SNAPSHOT_HEIGHT: i32 = 384;
 
 /// Active opening detour subgoal selected by `DamageRouteHead` for an asymmetrically damaged
 /// walker (`SE(2) x C2` heading-equivariant). Holds the detour waypoint across early limb-debris
@@ -5561,7 +5562,7 @@ impl Motion {
                 continue;
             }
             if probe
-                .pose_crush_flag(cand_pt.map(Fx::from_int), seg_way, shape)
+                .geometry_pose(cand_pt.map(Fx::from_int), seg_way, shape)
                 .refused()
             {
                 continue;
@@ -5641,7 +5642,7 @@ impl Motion {
             ..shape
         };
         let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
-        let mut prev_pose = probe.pose_crush_flag(from, head, shape);
+        let mut prev_pose = probe.geometry_pose(from, head, shape);
         if prev_pose.blocked != 0 || prev_pose.tilt {
             return false;
         }
@@ -5661,7 +5662,7 @@ impl Motion {
                     || pz < EDGE
                     || px >= w.nx as i32 - EDGE
                     || pz >= w.nz as i32 - EDGE
-                    || probe.pose_crush_flag(pt, yaw, route_shape).refused()
+                    || probe.geometry_pose(pt, yaw, route_shape).refused()
             })
         });
         if !wall_blocks && !lip_stranded {
@@ -5686,7 +5687,7 @@ impl Motion {
                         {
                             return true;
                         }
-                        let next_pose = probe.pose_crush_flag(pt, head, shape);
+                        let next_pose = probe.geometry_pose(pt, head, shape);
                         next_pose.refused()
                             || !TransitionProof::geometry(
                                 from,
@@ -5725,8 +5726,8 @@ impl Motion {
                 prev_pt[0].add(pt_fx[0]).mul(Fx::from_ratio(1, 2)),
                 prev_pt[1].add(pt_fx[1]).mul(Fx::from_ratio(1, 2)),
             ];
-            let mid_pose = probe.pose_crush_flag(mid_fx, head, shape);
-            let next_pose = probe.pose_crush_flag(pt_fx, head, shape);
+            let mid_pose = probe.geometry_pose(mid_fx, head, shape);
+            let next_pose = probe.geometry_pose(pt_fx, head, shape);
             if mid_pose.refused()
                 || next_pose.refused()
                 || !TransitionProof::geometry(
@@ -5789,14 +5790,14 @@ impl Motion {
                 cand.pos[0] = stop_fx[0];
                 cand.pos[2] = stop_fx[1];
                 cand.head = yaw;
-                !probe.pose_crush_flag(stop_fx, yaw, shape).refused()
+                !probe.geometry_pose(stop_fx, yaw, shape).refused()
                     && !others
                         .iter()
                         .filter(|o| !o.moving)
                         .any(|o| hull_contact_blocks(&own, &cand, o))
             });
             if turns_clear
-                && (!lip_stranded || !probe.pose_crush_flag(stop_fx, head, route_shape).refused())
+                && (!lip_stranded || !probe.geometry_pose(stop_fx, head, route_shape).refused())
             {
                 self.path = vec![pt];
                 self.cursor = 0;
@@ -7022,7 +7023,7 @@ impl Motion {
                         continue;
                     }
                     if probe
-                        .pose_crush_flag(alt.map(Fx::from_int), self.drive.head, shape)
+                        .geometry_pose(alt.map(Fx::from_int), self.drive.head, shape)
                         .refused()
                     {
                         continue;
@@ -7084,7 +7085,7 @@ impl Motion {
                                         ]
                                     };
                                     if !probe
-                                        .pose_crush_flag(
+                                        .geometry_pose(
                                             cand.map(Fx::from_int),
                                             self.drive.head,
                                             shape,
@@ -7148,7 +7149,7 @@ impl Motion {
                         )
                     };
                     if probe
-                        .pose_crush_flag(pt.map(Fx::from_int), probe_head, shape)
+                        .geometry_pose(pt.map(Fx::from_int), probe_head, shape)
                         .refused()
                     {
                         continue;
@@ -7225,7 +7226,7 @@ impl Motion {
                         continue;
                     }
                     if probe
-                        .pose_crush_flag(alt.map(Fx::from_int), self.drive.head, shape)
+                        .geometry_pose(alt.map(Fx::from_int), self.drive.head, shape)
                         .refused()
                     {
                         continue;
@@ -7301,7 +7302,7 @@ impl Motion {
                     let mut check =
                         nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
                     let pose =
-                        check.pose_crush_flag(cand.map(Fx::from_int), self.drive.head, shape);
+                        check.geometry_pose(cand.map(Fx::from_int), self.drive.head, shape);
                     if pose.blocked != 0 || pose.tilt || pose.steep {
                         to
                     } else {
@@ -7717,7 +7718,7 @@ impl Motion {
             let wp = self.path[i];
             let refused = !in_bounds(wp)
                 || probe
-                    .pose_crush_flag(wp.map(Fx::from_int), self.drive.head, shape)
+                    .geometry_pose(wp.map(Fx::from_int), self.drive.head, shape)
                     .refused();
             if !refused && !has_hip_cliff(wp, &mut probe) {
                 continue;
@@ -7726,7 +7727,7 @@ impl Motion {
                 let alt = [wp[0] + ox, wp[1] + oz];
                 if in_bounds(alt)
                     && !probe
-                        .pose_crush_flag(alt.map(Fx::from_int), self.drive.head, shape)
+                        .geometry_pose(alt.map(Fx::from_int), self.drive.head, shape)
                         .refused()
                     && !has_hip_cliff(alt, &mut probe)
                 {
@@ -7807,7 +7808,7 @@ impl Motion {
         } else {
             cand_way
         };
-        let cur_pose = probe.pose_crush_flag(here, self.drive.head, shape);
+        let cur_pose = probe.geometry_pose(here, self.drive.head, shape);
         let dir = [angle::cos(cand_way), angle::sin(cand_way)];
         let mid_dist = probe_dist.mul(Fx::from_ratio(1, 2));
         let mid = [
@@ -7824,11 +7825,11 @@ impl Motion {
                 return false;
             }
         }
-        let mid_pose = probe.pose_crush_flag(mid, cur_head, shape);
+        let mid_pose = probe.geometry_pose(mid, cur_head, shape);
         if mid_pose.refused() {
             return false;
         }
-        let end_pose = probe.pose_crush_flag(end, cur_head, shape);
+        let end_pose = probe.geometry_pose(end, cur_head, shape);
         if end_pose.refused() {
             return false;
         }
@@ -7846,7 +7847,7 @@ impl Motion {
                 here[0].add(orig_dir[0].mul(probe_dist)),
                 here[1].add(orig_dir[1].mul(probe_dist)),
             ];
-            let orig_pose = probe.pose_crush_flag(orig_end, self.drive.head, shape);
+            let orig_pose = probe.geometry_pose(orig_end, self.drive.head, shape);
             let min_of = |p: &nav::vehicle::Pose| p.floors.iter().copied().fold(p.floors[0], Fx::min);
             let cur_min = min_of(&cur_pose);
             let orig_min = min_of(&orig_pose);
@@ -8305,7 +8306,7 @@ impl Motion {
         ];
         let shape = self.shape(b);
         let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
-        let cur = probe.pose_crush_flag(here, self.drive.head, shape);
+        let cur = probe.geometry_pose(here, self.drive.head, shape);
         let own = Obstacle::of(self, b);
         for target in [push, entry] {
             if target[0] < EDGE
@@ -8333,7 +8334,7 @@ impl Motion {
             {
                 continue;
             }
-            if probe.pose_crush_flag(end, head, shape).refused() {
+            if probe.geometry_pose(end, head, shape).refused() {
                 continue;
             }
             let steps = (dist.to_int_trunc() / 4).clamp(1, 22);
@@ -8343,7 +8344,7 @@ impl Motion {
             for s in 1..=steps {
                 let frac = Fx::from_ratio(s, steps);
                 let pt = [here[0].add(dx.mul(frac)), here[1].add(dz.mul(frac))];
-                let pose = probe.pose_crush_flag(pt, head, shape);
+                let pose = probe.geometry_pose(pt, head, shape);
                 let belly_ok = pose.blocked == 0
                     || pose.blocked < prev_pose.blocked
                     || (pose.blocked == prev_pose.blocked
@@ -8446,7 +8447,7 @@ impl Motion {
             None => owned_probe.as_mut().unwrap(),
         };
         let here = [self.pos[0], self.pos[2]];
-        let cur = probe.pose_crush_flag(here, self.drive.head, shape);
+        let cur = probe.geometry_pose(here, self.drive.head, shape);
         if before_plan_due && !cur.refused() && !self.dry {
             return;
         }
@@ -8487,7 +8488,7 @@ impl Motion {
         let goal_way = angle::atan2(tz << 16, tx << 16);
         let direct_ahead_refused = tlen > 36
             && probe
-                .pose_crush_flag(ahead_pt.map(Fx::from_int), goal_way, shape)
+                .geometry_pose(ahead_pt.map(Fx::from_int), goal_way, shape)
                 .refused();
         // Signed lateral offset from the `here -> goal_ref` axis relative to `goal_ref`:
         // when skirting a wide pit/wall, candidates must keep expanding laterally past
@@ -8521,7 +8522,7 @@ impl Motion {
                     let p_way = angle::atan2(gz << 16, gx << 16);
                     let fwd_blocked = glen > 40
                         && probe
-                            .pose_crush_flag(fwd.map(Fx::from_int), p_way, shape)
+                            .geometry_pose(fwd.map(Fx::from_int), p_way, shape)
                             .refused();
                     let cross_p =
                         i64::from(p[0] - goal_ref[0]) * oz - i64::from(p[1] - goal_ref[1]) * ox;
@@ -8560,7 +8561,7 @@ impl Motion {
                 let p_way = angle::atan2(gz << 16, gx << 16);
                 glen > 40
                     && probe
-                        .pose_crush_flag(fwd.map(Fx::from_int), p_way, shape)
+                        .geometry_pose(fwd.map(Fx::from_int), p_way, shape)
                         .refused()
             });
         }
@@ -8597,7 +8598,7 @@ impl Motion {
             } else {
                 way
             };
-            let end_pose = probe.pose_crush_flag(end, head, shape);
+            let end_pose = probe.geometry_pose(end, head, shape);
             if avoid_way.is_some() {
                 if end_pose.tilt || end_pose.blocked > cur.blocked {
                     continue;
@@ -8607,7 +8608,7 @@ impl Motion {
                     continue;
                 }
                 if probe
-                    .pose_crush_flag(end, angle::norm(head + angle::FULL / 8), shape)
+                    .geometry_pose(end, angle::norm(head + angle::FULL / 8), shape)
                     .refused()
                 {
                     continue;
@@ -8617,7 +8618,7 @@ impl Motion {
                 here[0].add(end[0]).mul(Fx::from_ratio(1, 2)),
                 here[1].add(end[1]).mul(Fx::from_ratio(1, 2)),
             ];
-            let mid_pose = probe.pose_crush_flag(mid, head, shape);
+            let mid_pose = probe.geometry_pose(mid, head, shape);
             if mid_pose.tilt || mid_pose.blocked > cur.blocked {
                 continue;
             }
@@ -8631,7 +8632,7 @@ impl Motion {
                 here[0].add(delta[0].mul(step_d).div(dist)),
                 here[1].add(delta[1].mul(step_d).div(dist)),
             ];
-            let first_pose = probe.pose_crush_flag(first, head, shape);
+            let first_pose = probe.geometry_pose(first, head, shape);
             if avoid_way.is_none() {
                 let first_clear = first_pose.blocked == 0
                     || first_pose.blocked < cur.blocked
@@ -8649,7 +8650,7 @@ impl Motion {
                 let start_pose = if self.omnidirectional_walk() {
                     cur
                 } else {
-                    let turned = probe.pose_crush_flag(here, head, shape);
+                    let turned = probe.geometry_pose(here, head, shape);
                     if turned.tilt || turned.blocked > cur.blocked {
                         continue;
                     }
@@ -8667,7 +8668,7 @@ impl Motion {
                         here[0].add(delta[0].mul(t_k)),
                         here[1].add(delta[1].mul(t_k)),
                     ];
-                    let pose_k = probe.pose_crush_flag(pt_k, head, shape);
+                    let pose_k = probe.geometry_pose(pt_k, head, shape);
                     if pose_k.tilt
                         || pose_k.blocked > cur.blocked
                         || cur_min.sub(min_fl(&pose_k)) > Fx::from_int(22)
@@ -8767,7 +8768,7 @@ impl Motion {
                 } else {
                     way
                 };
-                let end_pose = probe.pose_crush_flag(end, head, shape);
+                let end_pose = probe.geometry_pose(end, head, shape);
                 if end_pose.steep || end_pose.tilt || end_pose.blocked >= cur.blocked {
                     continue;
                 }
@@ -8781,7 +8782,7 @@ impl Motion {
                     here[0].add(delta[0].mul(step_d).div(dist)),
                     here[1].add(delta[1].mul(step_d).div(dist)),
                 ];
-                let first_pose = probe.pose_crush_flag(first, head, shape);
+                let first_pose = probe.geometry_pose(first, head, shape);
                 let first_clear = first_pose.blocked < cur.blocked
                     || (first_pose.blocked == cur.blocked
                         && probe.keeps_belly_contacts(
@@ -9565,7 +9566,7 @@ impl Motion {
                 ),
             ];
             let head = if step == 0 { self.drive.head } else { pose_head };
-            let pose = probe.pose_crush_flag(pt, head, shape);
+            let pose = probe.geometry_pose(pt, head, shape);
             if pose.blocked != 0 || pose.tilt || (pose.steep && step > 0) {
                 all_poses_ok = false;
                 break;
@@ -9716,7 +9717,7 @@ impl Motion {
                                 .mul(Fx::from_ratio(step as i32, steps as i32)),
                         ),
                     ];
-                    let p = probe.pose_crush_flag(pt, pose_head, shape);
+                    let p = probe.geometry_pose(pt, pose_head, shape);
                     self.segment_proofs[idx].poses[step as usize] = Some(p);
                     p
                 }
@@ -10156,7 +10157,7 @@ impl Motion {
         let shape = self.shape(b);
         let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
         if probe
-            .pose_crush_flag(pos.map(Fx::from_int), head, shape)
+            .geometry_pose(pos.map(Fx::from_int), head, shape)
             .refused()
         {
             return false;
@@ -10198,12 +10199,12 @@ impl Motion {
                 return false;
             }
         }
-        let cur_pose = probe.pose_crush_flag(here, head, shape);
-        let mid_pose = probe.pose_crush_flag(mid, head, shape);
+        let cur_pose = probe.geometry_pose(here, head, shape);
+        let mid_pose = probe.geometry_pose(mid, head, shape);
         if mid_pose.refused() {
             return false;
         }
-        let end_pose = probe.pose_crush_flag(end, head, shape);
+        let end_pose = probe.geometry_pose(end, head, shape);
         if end_pose.refused() {
             return false;
         }
@@ -10256,8 +10257,8 @@ impl Motion {
     ) -> bool {
         let shape = self.shape(b);
         let here = [self.pos[0], self.pos[2]];
-        let cur = probe.pose_crush_flag(here, self.drive.head, shape);
-        let next = probe.pose_crush_flag(here, check_head, shape);
+        let cur = probe.geometry_pose(here, self.drive.head, shape);
+        let next = probe.geometry_pose(here, check_head, shape);
         if next.refused()
             || !TransitionProof::geometry(
                 here,
@@ -13834,7 +13835,7 @@ impl Motion {
         }
     }
     pub fn load(&mut self, s: &mut Scan) -> bool {
-        self.load_version(s, true, true, true)
+        self.load_version(s, true, true, true, LEGACY_SNAPSHOT_HEIGHT)
     }
     pub(crate) fn load_version(
         &mut self,
@@ -13842,6 +13843,7 @@ impl Motion {
         continuation: bool,
         live_support: bool,
         foot_v2: bool,
+        ceiling: i32,
     ) -> bool {
         self.support_fresh=false;
         self.prepared_feet=None;
@@ -13957,7 +13959,8 @@ impl Motion {
             && self.pos[0] < Fx::from_int(MAX_SIDE)
             && self.pos[2] >= Fx::ZERO
             && self.pos[2] < Fx::from_int(MAX_SIDE)
-            && self.pos[1].abs() < Fx::from_int(384)
+            && self.pos[1] > Fx::from_int(-LEGACY_SNAPSHOT_HEIGHT)
+            && self.pos[1] < Fx::from_int(ceiling.max(LEGACY_SNAPSHOT_HEIGHT))
             && self.drive.vel.abs() <= Fx::from_int(200).max(
                 Fx::from_int(self.speed).mul(Fx::from_ratio(self.chassis.descend.max(100),100)))
             && [self.hull.up.x, self.hull.up.y, self.hull.up.z]
@@ -14368,7 +14371,9 @@ mod tests {
         let extra = bytes.v.split_off(bytes.v.len() - 17);
         assert_eq!(extra[0], 0);
         let mut restored = Motion::new([60, 16, 100], RangeUnitKind::Tank, &body);
-        assert!(restored.load_version(&mut Scan::new(&bytes.v), false, true, true));
+        assert!(restored.load_version(
+            &mut Scan::new(&bytes.v), false, true, true, LEGACY_SNAPSHOT_HEIGHT,
+        ));
         assert!(!restored.partial_path);
         let mut check = Blob::new();
         restored.save(&mut check);

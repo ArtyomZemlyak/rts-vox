@@ -334,7 +334,9 @@ pub fn draw(
             let unit = &scene.sim.units[chunk.template as usize];
             let dead = !unit.status.alive;
             let kind = unit.kind;
-            let template = &art.pristine[kind.index()];
+            let template = unit
+                .authored_template()
+                .map_or(&art.pristine[kind.index()], |body| body.as_ref());
             let tint = witness::body_tint(
                 scene
                     .sim

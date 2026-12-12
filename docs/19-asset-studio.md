@@ -59,6 +59,12 @@ python scripts/asset-studio.py build data/asset-studio/kamenets-km/kamenets-km.j
 
 Для тел `at` — центр по X/Z. Допустимы `yaw` 0–3 и `allied` (по умолчанию true).
 Размер каждого измерения 1–64, до 48 кубоидов и восьми пользовательских тел в сцене.
+`cell_mm` задаёт ребро вокселя тела. По умолчанию 100 мм, для крупных корпусов
+можно указать 200 мм. Кубоиды могут задавать `finish` независимо от роли:
+`Plate`, `Gun`, `Optic`, `Rubber`, `Core`, `Steel`, `Energy` или `Ivory`.
+При перекрытии кубоид с `finish` перекрашивает воксели. Без `finish` он
+сохраняет нанесённую ранее отделку. Поле `loadout` для юнита выбирает штатный
+боеприпас `Blast`, `Kinetic`, `Energy` или `Annihilation`.
 Роли `Armour`, `Core`, `Engine`, `Sensor`, `Weapon`. Ядро состоит из целого куба,
 остальные воксели образуют с ним одну связную форму. Опциональный `barrel` Tank
 задаётся границами кубоида, проходит по непрерывной цепочке `Weapon` и смотрит в +X.
@@ -70,6 +76,9 @@ python scripts/asset-studio.py build data/asset-studio/kamenets-km/kamenets-km.j
 Материалы объектов — `soil`, `concrete`, `steel`, `glass`, `wood`, `rock`,
 `ore`, `sand`. Полный пример с четырьмя видами контента находится в
 [`quarry.json`](../data/asset-studio/quarry.json).
+Отдельный [полигон «Створа» T3](../data/asset-studio/stvor/README.md) показывает
+путь от концепта ImageGen до крупного корпуса с раздельной отделкой и выстрела
+по бетонной преграде.
 
 ## Вход из картинок и правки по маске
 

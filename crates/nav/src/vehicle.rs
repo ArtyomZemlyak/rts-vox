@@ -125,8 +125,8 @@ impl Pose {
 /// Columns in ascending order, read by binary search (ADR-465). The map
 /// is rebuilt from the pieces every step. A derived bounds/max tree rejects
 /// distant columns in rectangle queries and is built on their first use.
-/// Point lookup, iteration and equality use only the canonical sorted slice;
-/// discarded equal maps do not build a temporary rectangle tree.
+/// A point lookup can reject empty squares using an already warm index.
+/// Only rectangle queries build it. Equality and iteration use the sorted slice.
 ///
 /// The coarse planner's debris tile map is derived too, built on first use
 /// and shared by every route planned until the rubble changes
@@ -159,7 +159,8 @@ impl Rubble {
     }
     /// Only rectangle readers need the derived tree. A freshly gathered map
     /// may compare equal to the previous map and be discarded without any
-    /// such reader; point lookup, iteration and equality use columns alone.
+    /// such reader. Point lookups never trigger a build, but can use an
+    /// existing index to reject empty squares before searching the columns.
     fn rectangle_index(&self) -> Option<&rubble_index::Index> {
         if self.0.len() <= rubble_index::MIN_COLUMNS {
             return None;
@@ -171,6 +172,9 @@ impl Rubble {
         }))
     }
     pub fn get(&self, at: &[i32; 2]) -> Option<&u16> {
+        if self.1.get().is_some_and(|index| !index.may_contain(*at)) {
+            return None;
+        }
         self.0
             .binary_search_by(|(c, _)| c.cmp(at))
             .ok()
@@ -2026,6 +2030,11 @@ impl<'a> Probe<'a> {
         }
         self.probe_pose_contact::<false>(pos, head, s, false, CrushQuery::Any, false)
     }
+    /// Full contact geometry and exact penetration count for route checks
+    /// and recovery. Does not measure vegetation cost (crush is always zero).
+    pub fn geometry_pose(&mut self, pos: [Fx; 2], head: i32, s: Shape) -> Pose {
+        self.pose_cost(pos, head, s, false)
+    }
     fn pose_cost(&mut self, pos: [Fx; 2], head: i32, s: Shape, count_crush: bool) -> Pose {
         if let Some(pose) = self.flat_pose(pos, s) {
             return pose;
@@ -2302,11 +2311,15 @@ impl<'a> Probe<'a> {
         } else {
             min_belly.to_int_trunc()
         };
-        let no_rubble = !self.rubble.is_some_and(|rubble| rubble.touches(lo, hi));
-        let rubble_clear = no_rubble
-            || self
-                .rubble
-                .is_none_or(|r| i32::from(r.upper_in(lo, hi)) <= max_allowed);
+        // For non-negative limits the maximum also proves an empty box clear.
+        // A negative belly still needs to distinguish an empty box from top 0.
+        let rubble_clear = self.rubble.is_none_or(|r| {
+            if max_allowed < 0 {
+                !r.touches(lo, hi)
+            } else {
+                i32::from(r.upper_in(lo, hi)) <= max_allowed
+            }
+        });
         let profile = match self.yielding.as_slice() {
             [a, b] => Some([*a, *b]),
             _ => None,

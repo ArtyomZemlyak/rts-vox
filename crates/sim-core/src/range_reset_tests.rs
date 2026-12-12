@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn snapshot_restores_units_above_the_legacy_motion_ceiling() {
+    let config =
+        ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let layout = RangeLayout::from_ron(r#"
+        (
+            size: (256,512,256), ground_level: 80, battle: true,
+            procedural_relief: false, authored_surface: true, gun_point: true,
+            gun: (64,416,128), target: (192,416,128), clear_min: (16,16), clear_max: (32,32),
+            airburst_on_target: false, blocks: [], power_milli: [1000], unit_resistance: 180,
+            forest_regions: Some([]),
+            heightfield: Some((
+                origin: (0,0), cell: 64, size: (4,4),
+                heights: [416,416,416,416,416,416,416,416,416,416,416,416,416,416,416,416],
+                materials: [6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6],
+            )),
+            units: [(kind: Tank, at: (128,416,128), allied: true)],
+        )
+    "#).unwrap();
+    let mut scene = BlastRange::with_layout(config, layout).unwrap();
+    scene.step();
+    assert!(scene.units.iter().all(|u| u.at[1] > 384));
+    let hash = scene.state_hash();
+    let snapshot = scene.snapshot();
+    drop(scene);
+    let restored = BlastRange::restore(config, &snapshot).expect("high-elevation authored range");
+    assert_eq!(restored.state_hash(), hash);
+}
+
+#[test]
 fn restored_experiments_match_fresh_worlds_and_future_ticks() {
     let config =
         ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();

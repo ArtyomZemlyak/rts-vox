@@ -224,13 +224,15 @@ pub struct RangeUnitDef {
     pub weapon: Option<RangeLoadout>,
 }
 
-/// A rigid authored body for a placed Tank or Base, at the standard body scale.
+/// A rigid authored body for a placed Tank or Base.
 /// Coordinates are local X, up Y, Z, with half-open cuboids in paint order.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RangeBody {
     pub size: [u8; 3],
     pub core_size: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_mm: Option<u16>,
     pub parts: Vec<RangeBodyPart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub barrel: Option<([u8; 3], [u8; 3], u8)>,
@@ -244,6 +246,20 @@ pub struct RangeBodyPart {
     pub min: [u8; 3],
     pub max: [u8; 3],
     pub role: crate::PartTag,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<RangeBodyFinish>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum RangeBodyFinish {
+    Plate,
+    Gun,
+    Optic,
+    Rubber,
+    Core,
+    Steel,
+    Energy,
+    Ivory,
 }
 
 impl RangeBody {
@@ -254,6 +270,7 @@ impl RangeBody {
         matches!(kind, RangeUnitKind::Tank | RangeUnitKind::Base)
             && self.size.iter().all(|n| (1..=64).contains(n))
             && (1..=8).contains(&self.core_size)
+            && matches!(self.cell_mm, None | Some(100 | 200))
             && (1..=48).contains(&self.parts.len())
             && self.parts.iter().all(|p| inside(&p.min, &p.max))
             && match self.fuel {

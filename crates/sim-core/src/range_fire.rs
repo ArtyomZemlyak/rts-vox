@@ -124,6 +124,10 @@ impl Combustion {
     pub(super) fn fuel_containers(&self) -> impl Iterator<Item = u32> + '_ {
         self.stocks.iter().filter_map(|s| s.held)
     }
+    pub fn reservoir_cell(&self, unit: &RangeUnit) -> [u8; 3] {
+        fuel_cell(unit, self.tuning.reservoir(unit.kind).at)
+    }
+
     pub fn sources(&self, units: &[RangeUnit], matter: &Matter) -> Vec<Source> {
         let tail = self.amount(matter, self.tuning.burn_ml_per_tick)
             * u64::from(self.tuning.fade_ticks)
@@ -141,10 +145,7 @@ impl Combustion {
                     (p.at, None)
                 } else {
                     (
-                        anchor(
-                            &units[id],
-                            fuel_cell(&units[id], self.tuning.reservoir(units[id].kind).at),
-                        ),
+                        anchor(&units[id], self.reservoir_cell(&units[id])),
                         Some(id),
                     )
                 };

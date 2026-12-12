@@ -138,8 +138,9 @@ pub(crate) fn animate(
                 part,
             ));
         };
-        let kind = scene.sim.units[id].kind;
-        if kind == RangeUnitKind::Base {
+        let unit = &scene.sim.units[id];
+        let kind = unit.kind;
+        if kind == RangeUnitKind::Base && unit.authored_template().is_none() {
             spawn(&art.scanner, Fitting::Scanner { unit: id });
         } else if door_size(kind).is_some() {
             for side in [-1.0, 1.0] {

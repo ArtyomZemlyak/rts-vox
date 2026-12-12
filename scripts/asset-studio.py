@@ -12,6 +12,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
 ROLES = {"Armour", "Core", "Engine", "Sensor", "Weapon"}
+FINISHES = {"Plate", "Gun", "Optic", "Rubber", "Core", "Steel", "Energy", "Ivory"}
+LOADOUTS = {"Blast", "Kinetic", "Energy", "Annihilation"}
 SURFACES = {"natural": 0, "rock": 6, "grass": 7, "ore": 8, "sand": 10}
 SOLIDS = {"soil": 1, "concrete": 2, "steel": 3, "glass": 4,
           "wood": 5, "rock": 6, "ore": 8, "sand": 10}
@@ -87,12 +89,17 @@ def body_ron(asset, kind):
         raise ValueError("a body requires 1..48 cuboids")
     lines = []
     for part in asset["parts"]:
-        fields(part, ("min", "max", "role"))
+        fields(part, ("min", "max", "role"), ("finish",))
         lo, hi = cuboid(part, size)
         role = part["role"]
         if role not in ROLES:
             raise ValueError(f"unknown body role {role}")
-        lines.append(f"(min:{ron_tuple(lo)},max:{ron_tuple(hi)},role:{role})")
+        finish = ""
+        if "finish" in part:
+            if part["finish"] not in FINISHES:
+                raise ValueError(f"unknown body finish {part['finish']}")
+            finish = f",finish:Some({part['finish']})"
+        lines.append(f"(min:{ron_tuple(lo)},max:{ron_tuple(hi)},role:{role}{finish})")
     barrel = ""
     if "barrel" in asset:
         if kind != "Tank":
@@ -102,7 +109,13 @@ def body_ron(asset, kind):
         lo, hi = cuboid(path, size)
         barrel = f",barrel:Some(({ron_tuple(lo)},{ron_tuple(hi)},0))"
     fuel = f",fuel:Some({ron_tuple(point(asset['fuel'], 3, 0, 63))})" if kind == "Tank" else ""
-    return f"(size:{ron_tuple(size)},core_size:{core},parts:{ron_list(lines)}{barrel}{fuel})"
+    cell = ""
+    if "cell_mm" in asset:
+        mm = integer(asset["cell_mm"], 100, 200, "body cell in mm")
+        if mm not in (100, 200):
+            raise ValueError("body cell must be 100 or 200 mm")
+        cell = f",cell_mm:Some({mm})"
+    return f"(size:{ron_tuple(size)},core_size:{core},parts:{ron_list(lines)}{barrel}{fuel}{cell})"
 
 
 def compile_baked_map(spec, directory):
@@ -201,8 +214,10 @@ def compile_scene(spec, directory=ROOT):
         required = ("type", "id", "at", "parts")
         if kind == "unit":
             required += ("fuel",)
-        fields(asset, required + (("size", "core_size") if is_body else ()),
-               ("yaw", "allied", "barrel") if is_body else ("scale",))
+        optional = ("yaw", "allied", "barrel", "cell_mm") if is_body else ("scale",)
+        if kind == "unit":
+            optional += ("loadout",)
+        fields(asset, required + (("size", "core_size") if is_body else ()), optional)
         name = asset["id"]
         if not isinstance(name, str) or not name or name in names:
             raise ValueError("asset ids must be unique non-empty strings")
@@ -214,7 +229,12 @@ def compile_scene(spec, directory=ROOT):
             allied = asset.get("allied", True)
             if type(allied) is not bool:
                 raise ValueError("allied must be a boolean")
-            units.append(f"(kind:{stock_kind}, at:({x},{height},{z}), allied:{str(allied).lower()})")
+            loadout = ""
+            if "loadout" in asset:
+                if asset["loadout"] not in LOADOUTS:
+                    raise ValueError(f"unknown unit loadout {asset['loadout']}")
+                loadout = f", weapon:Some({asset['loadout']})"
+            units.append(f"(kind:{stock_kind}, at:({x},{height},{z}), allied:{str(allied).lower()}{loadout})")
             yaws.append(integer(asset.get("yaw", 0), 0, 3, "yaw"))
             bodies.append(f"{len(units)-1}: {body_ron(asset, stock_kind)}")
         else:

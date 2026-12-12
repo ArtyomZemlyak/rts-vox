@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "prompt": "Створ T3. Тяжёлый штурмовой проходчик с четырьмя гусеницами и открытой рамой. Опытный полигон с разрушаемой бетонной преградой.",
+  "focus": [296, 271],
+  "terrain": {
+    "cell": 32,
+    "legend": {
+      "^": [
+        121,
+        "rock"
+      ],
+      ":": [
+        96,
+        "rock"
+      ],
+      ".": [
+        80,
+        "sand"
+      ],
+      "-": [
+        80,
+        "rock"
+      ]
+    },
+    "rows": [
+      "^^^:::.....:::^^",
+      "^^::.........:^^",
+      "^::..........::^",
+      "^:............:^",
+      "::............::",
+      ":..............:",
+      ":..............:",
+      ":..----------..:",
+      ":..----------..:",
+      ":..----------..:",
+      ":..----------..:",
+      ":..............:",
+      "::............::",
+      "^:............:^",
+      "^^:..........:^^",
+      "^^^:::....:::^^^"
+    ]
+  },
+  "assets": [
+    {
+      "type": "unit",
+      "id": "stvor-t3",
+      "at": [296, 271],
+      "yaw": 2,
+      "size": [56, 30, 52],
+      "cell_mm": 200,
+      "core_size": 4,
+      "fuel": [
+        12,
+        14,
+        28
+      ],
+      "loadout": "Annihilation",
+      "barrel": {"min": [28, 10, 24], "max": [45, 12, 28]},
+      "parts": [
+        {"min": [1, 0, 0], "max": [18, 7, 11], "role": "Armour", "finish": "Rubber"},
+        {"min": [3, 2, 0], "max": [8, 6, 2], "role": "Armour", "finish": "Steel"},
+        {"min": [11, 2, 0], "max": [16, 6, 2], "role": "Armour", "finish": "Steel"},
+        {"min": [0, 6, 0], "max": [19, 9, 11], "role": "Armour", "finish": "Ivory"},
+        {"min": [3, 9, 1], "max": [16, 11, 10], "role": "Armour", "finish": "Ivory"},
+        {"min": [32, 0, 0], "max": [55, 7, 11], "role": "Armour", "finish": "Rubber"},
+        {"min": [34, 2, 0], "max": [41, 6, 2], "role": "Armour", "finish": "Steel"},
+        {"min": [46, 2, 0], "max": [53, 6, 2], "role": "Armour", "finish": "Steel"},
+        {"min": [31, 6, 0], "max": [56, 9, 11], "role": "Armour", "finish": "Ivory"},
+        {"min": [35, 9, 1], "max": [52, 11, 10], "role": "Armour", "finish": "Ivory"},
+        {"min": [1, 0, 41], "max": [18, 7, 52], "role": "Armour", "finish": "Rubber"},
+        {"min": [3, 2, 50], "max": [8, 6, 52], "role": "Armour", "finish": "Steel"},
+        {"min": [11, 2, 50], "max": [16, 6, 52], "role": "Armour", "finish": "Steel"},
+        {"min": [0, 6, 41], "max": [19, 9, 52], "role": "Armour", "finish": "Ivory"},
+        {"min": [3, 9, 42], "max": [16, 11, 51], "role": "Armour", "finish": "Ivory"},
+        {"min": [32, 0, 41], "max": [55, 7, 52], "role": "Armour", "finish": "Rubber"},
+        {"min": [34, 2, 50], "max": [41, 6, 52], "role": "Armour", "finish": "Steel"},
+        {"min": [46, 2, 50], "max": [53, 6, 52], "role": "Armour", "finish": "Steel"},
+        {"min": [31, 6, 41], "max": [56, 9, 52], "role": "Armour", "finish": "Ivory"},
+        {"min": [35, 9, 42], "max": [52, 11, 51], "role": "Armour", "finish": "Ivory"},
+        {"min": [11, 5, 6], "max": [41, 9, 46], "role": "Armour", "finish": "Gun"},
+        {"min": [24, 8, 10], "max": [44, 11, 42], "role": "Armour", "finish": "Gun"},
+        {"min": [3, 8, 9], "max": [24, 13, 43], "role": "Armour", "finish": "Gun"},
+        {"min": [31, 9, 8], "max": [46, 13, 16], "role": "Armour", "finish": "Steel"},
+        {"min": [34, 12, 8], "max": [45, 26, 16], "role": "Armour", "finish": "Gun"},
+        {"min": [44, 13, 9], "max": [47, 24, 15], "role": "Armour", "finish": "Steel"},
+        {"min": [35, 25, 8], "max": [45, 28, 16], "role": "Armour", "finish": "Ivory"},
+        {"min": [36, 28, 9], "max": [44, 30, 15], "role": "Armour", "finish": "Ivory"},
+        {"min": [43, 14, 15], "max": [46, 17, 17], "role": "Armour", "finish": "Energy"},
+        {"min": [43, 20, 15], "max": [46, 23, 17], "role": "Armour", "finish": "Energy"},
+        {"min": [31, 9, 36], "max": [46, 13, 44], "role": "Armour", "finish": "Steel"},
+        {"min": [34, 12, 36], "max": [45, 26, 44], "role": "Armour", "finish": "Gun"},
+        {"min": [44, 13, 37], "max": [47, 24, 43], "role": "Armour", "finish": "Steel"},
+        {"min": [35, 25, 36], "max": [45, 28, 44], "role": "Armour", "finish": "Ivory"},
+        {"min": [36, 28, 37], "max": [44, 30, 43], "role": "Armour", "finish": "Ivory"},
+        {"min": [43, 14, 35], "max": [46, 17, 37], "role": "Armour", "finish": "Energy"},
+        {"min": [43, 20, 35], "max": [46, 23, 37], "role": "Armour", "finish": "Energy"},
+        {"min": [34, 23, 15], "max": [44, 26, 37], "role": "Armour", "finish": "Gun"},
+        {"min": [34, 26, 15], "max": [45, 28, 37], "role": "Armour", "finish": "Ivory"},
+        {"min": [4, 12, 16], "max": [25, 16, 37], "role": "Armour", "finish": "Steel"},
+        {"min": [4, 16, 20], "max": [20, 20, 37], "role": "Armour", "finish": "Ivory"},
+        {"min": [5, 20, 21], "max": [16, 23, 35], "role": "Armour", "finish": "Ivory"},
+        {"min": [5, 14, 36], "max": [7, 19, 40], "role": "Armour", "finish": "Gun"},
+        {"min": [13, 14, 36], "max": [15, 19, 40], "role": "Armour", "finish": "Gun"},
+        {"min": [8, 12, 24], "max": [17, 18, 32], "role": "Engine", "finish": "Gun"},
+        {"min": [24, 6, 24], "max": [28, 10, 28], "role": "Core", "finish": "Core"},
+        {"min": [28, 10, 24], "max": [45, 12, 28], "role": "Weapon", "finish": "Gun"},
+        {"min": [18, 19, 24], "max": [20, 21, 29], "role": "Sensor", "finish": "Optic"}
+      ]
+    },
+    {
+      "type": "object",
+      "id": "concrete-barricade",
+      "at": [163, 245],
+      "parts": [
+        {"min": [0, 0, 0], "max": [11, 18, 53], "material": "concrete"},
+        {"min": [1, 18, 7], "max": [10, 22, 46], "material": "concrete"},
+        {"min": [0, 0, 0], "max": [18, 9, 8], "material": "steel"},
+        {"min": [0, 0, 45], "max": [18, 9, 53], "material": "steel"}
+      ]
+    },
+    {
+      "type": "building",
+      "id": "range-transponder",
+      "at": [86, 353],
+      "allied": false,
+      "size": [
+        20,
+        32,
+        20
+      ],
+      "core_size": 2,
+      "parts": [
+        {"min": [0, 0, 0], "max": [20, 5, 20], "role": "Armour", "finish": "Gun"},
+        {"min": [4, 5, 4], "max": [16, 16, 16], "role": "Armour", "finish": "Steel"},
+        {"min": [8, 15, 8], "max": [12, 29, 12], "role": "Armour", "finish": "Gun"},
+        {"min": [7, 28, 7], "max": [13, 32, 13], "role": "Sensor", "finish": "Optic"},
+        {"min": [9, 8, 9], "max": [11, 10, 11], "role": "Core"}
+      ]
+    }
+  ]
+}
