@@ -93,8 +93,10 @@ def ron_list(lines):
 
 
 def raster_body(spec, directory, size, core_size, mobile, micro=None, comparisons=None):
-    fields(spec, (), ("sheet", "detail", "reverse", "grid", "blueprint", "paint", "interior", "cut"))
+    fields(spec, (), ("sheet", "detail", "reverse", "grid", "blueprint", "depth", "paint", "interior", "cut"))
     locked = "grid" in spec
+    if "depth" in spec and not locked:
+        raise ValueError("depth requires a registered grid")
     if "blueprint" in spec and ("sheet" in spec or not locked):
         raise ValueError("use blueprint with grid and without sheet")
     if not locked and "sheet" not in spec:
@@ -132,6 +134,12 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
         if scores:
             print(spec["grid"], "grid IoU", " ".join(f"{n/d:.1%}" for n, d in scores))
         detailed = True
+    depth, offsets = None, []
+    if "depth" in spec:
+        direct, opposite, _, overlap = grid.read_atlas(
+            local_raster(spec["depth"]), size, read_rgb, base, depth=True)
+        depth = direct + raster.register_reverse(base, opposite)
+        print(spec["depth"], "depth IoU", " ".join(f"{n/d:.1%}" for n, d in overlap))
     decks = []
     if "interior" in spec:
         interior = spec["interior"]
@@ -185,7 +193,7 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
         size, base, core_size, mobile, paint_views, boxes,
         detailed=detailed, decks=decks, cut=cut,
         reverse=reverse, reverse_paint=reverse_paint,
-        tiles=tiles, paint_tiles=paint_tiles, micro=micro, locked=locked,
+        tiles=tiles, paint_tiles=paint_tiles, micro=micro, locked=locked, depth=depth, offsets=offsets,
     )
     if comparisons is not None:
         views = base + (raster.register_reverse(base, reverse) if reverse is not None else [])
@@ -195,6 +203,8 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
                                 "body": base64.b64encode(body).decode("ascii")})
         for panel, score in zip(comparisons, scores):
             panel["raw"] = score
+        for panel, raster_depth in zip(comparisons, offsets):
+            panel["depth"] = base64.b64encode(raster_depth).decode("ascii")
     return volume, fuel
 
 

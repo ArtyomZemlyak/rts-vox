@@ -93,7 +93,15 @@ def check_canvas(path, columns, rows):
         raise ValueError(f"{path.name}: grid canvas must be {columns}:{rows}")
 
 
-def read_atlas(path, size, read_rgb, base=None):
+def depth_code(rgb):
+    # Zero is reserved for the chroma key. White is flush, black is
+    # recessed three cells. Colour artwork is not a depth mask.
+    if max(rgb) - min(rgb) > 48:
+        return 5
+    return 4 - (sum(rgb) + 127) // 255
+
+
+def read_atlas(path, size, read_rgb, base=None, *, depth=False):
     """Sample a single shared canvas. Never fit a separate box to each view."""
     check_canvas(path, 3, 2)
     depths = project_shell(size, base) if base else None
@@ -108,15 +116,17 @@ def read_atlas(path, size, read_rgb, base=None):
     for i, (_, pitch, x, y, w, h) in enumerate(frames(size)):
         # Include the gutter in the measurement, so rescaling or shifting
         # a panel can't get a perfect score by overflowing its target box.
-        sub = {}
+        sub = None if depth else {}
         margin = 4
         bounds = (x-margin*pitch, y-margin*pitch, (w+2*margin)*pitch, (h+2*margin)*pitch)
         grid = raster.sample_grid(pixel, keyed, bounds, (w+2*margin, h+2*margin),
-                                  raster.material, sub)
+                                  depth_code if depth else raster.material, sub)
         hits = {(u-margin, v-margin) for v, row in enumerate(grid)
                 for u, c in enumerate(row) if c}
         if not hits:
             raise ValueError(f"{path.name}: empty grid panel {i+1}")
+        if depth and sum(row.count(5) for row in grid) > len(hits)//50:
+            raise ValueError(f"{path.name}: depth panel {i+1} must be grayscale")
         if depths:
             expected = {orient(i, w, h, a, b) for b, row in enumerate(depths[i])
                         for a, d in enumerate(row) if d >= 0}
@@ -136,9 +146,11 @@ def read_atlas(path, size, read_rgb, base=None):
         for u, v in sorted(expected):
             a, b = u+margin, v+margin
             if (u, v) in hits:
-                panel[v][u] = grid[b][a]
-                if (a, b) in sub:
+                panel[v][u] = grid[b][a] if grid[b][a] != 5 else 1
+                if sub and (a, b) in sub:
                     detail[u, v] = sub[a, b]
+            elif depth:
+                panel[v][u] = 1
             else:
                 # The generator sometimes rounds a stepped corner. Extend
                 # only the base finish, never a decal, into those cells.

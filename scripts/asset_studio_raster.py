@@ -640,9 +640,67 @@ def hull(size, views):
     return solid
 
 
+def carve_depth(solid, surface, edges, finishes, depth, offsets, voids):
+    """Apply registered recesses, keeping the support plane and every silhouette ray."""
+    applied = [bytearray(len(panel)*len(panel[0])) for panel in depth]
+    protected = (set(finishes) - surface.keys()) | voids
+    reserved = set()
+    cuts = {}
+    counts = [Counter() for _ in range(3)]
+    for x, y, z in solid:
+        for i, uv in enumerate(((z, y), (x, y), (x, z))):
+            counts[i][uv] += 1
+
+    for cell, choice in sorted(surface.items()):
+        if cell[1] == 0 or finishes.get(cell) == DISPLAY:
+            continue
+        candidates = sorted(edges.get(cell, [choice]))
+        for _, _, side, u, v in candidates:
+            panel = depth[side]
+            amount = panel[v][u] - 1
+            if amount <= 0 or side == 5:
+                continue
+            # At a shared ridge, only extend a broad recess already present
+            # on both sides of the step. Preserve narrow trim and corner posts.
+            if cell in edges and any(
+                not (0 <= a < len(panel[0]) and 0 <= b < len(panel) and panel[b][a] > 1)
+                for a, b in ((u-1, v), (u+1, v), (u, v-1), (u, v+1))
+            ):
+                continue
+            normal = INWARD[side]
+            column = [shift(cell, normal, k) for k in range(amount+2)]
+            if any(p not in solid or p in protected or p in reserved or p[1] == 0
+                   for p in column):
+                continue
+            # Do not open the side of another compartment. Existing exterior
+            # air beside a rounded shoulder is allowed.
+            if protected and any(shift(p, d, n) in protected for p in column[:amount]
+                                 for d in INWARD for n in (1, 2)):
+                continue
+            rays = [Counter() for _ in range(3)]
+            for x, y, z in column[:amount]:
+                for i, uv in enumerate(((z, y), (x, y), (x, z))):
+                    rays[i][uv] += 1
+            if any(counts[i][uv] <= n for i in range(3) for uv, n in rays[i].items()):
+                continue
+            for i in range(3):
+                counts[i].subtract(rays[i])
+            reserved.update(column)
+            cuts[cell] = column[:amount], column[amount], side, u, v
+            break
+    for removed, inset, side, u, v in cuts.values():
+        solid.difference_update(removed)
+        applied[side][v*len(depth[side][0])+u] = len(removed)
+    if cuts and len(connected(solid)) != len(solid):
+        raise ValueError("depth pass disconnected the body, use shallower recesses")
+    if offsets is not None:
+        offsets.extend(applied)
+    return cuts
+
+
 def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
                    detailed=False, decks=(), cut=None, reverse=None, reverse_paint=None,
-                   tiles=(), paint_tiles=(), micro=None, locked=False):
+                   tiles=(), paint_tiles=(), micro=None, locked=False, depth=None, offsets=None):
     nx, ny, nz = size
     solid = hull(size, views)
     if reverse is not None:
@@ -661,7 +719,30 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
     else:
         finishes = {cell: views[i][v][u] for cell, (_, _, i, u, v) in surface.items()}
     painted = set()
+    shell = solid.copy() if decks and depth is not None else set()
     machinery = build_decks(solid, finishes, decks) if decks else set()
+    if depth is not None:
+        cuts = carve_depth(solid, surface, edges, finishes, depth, offsets, shell - solid)
+        previous = surface
+        edges = {}
+        surface = surface_map(solid, ny, surfaces, edges)
+        register_lights(surface, edges, views, reverse)
+        # Reproject the displaced region only. Changes in neighbouring
+        # depths must not flip the texture basis of an untouched slope.
+        for cell in previous:
+            if cell in solid:
+                surface[cell] = previous[cell]
+            else:
+                del finishes[cell]
+        for removed, inset, side, u, v in cuts.values():
+            surface[inset] = (0, -(side % 3), side, u, v)
+            for p in removed:
+                for d in INWARD:
+                    wall = shift(p, d)
+                    if wall in solid and wall not in surface:
+                        finishes.setdefault(wall, SLATE)
+        for cell, (_, _, i, u, v) in surface.items():
+            finishes[cell] = projected_material(views, reverse, i, u, v)
     if paint is not None:
         check_projection(views, paint, "paint pass", 78)
         if reverse_paint is not None:

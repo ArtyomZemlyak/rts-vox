@@ -55,13 +55,15 @@ figure canvas{height:clamp(150px,22vw,305px);display:block;background:#0e151d;bo
 <article id="qa">
 <h2>Сверка с рисунком</h2>
 <output id="score" aria-live="polite"></output>
-<nav id="angles" aria-label="Проекция"></nav>
+<div class="row"><nav id="angles" aria-label="Проекция"></nav>
+<button id="relief" hidden aria-pressed="false">Показать глубину</button></div>
 <div id="frames">
 <figure><figcaption>Рисунок после разбора</figcaption><canvas id="source"></canvas></figure>
 <figure><figcaption>Собранная модель</figcaption><canvas id="surface"></canvas></figure>
-<figure><figcaption>Различия</figcaption><canvas id="diff"></canvas></figure>
+<figure><figcaption id="mode">Различия</figcaption><canvas id="diff"></canvas></figure>
 </div>
-<p><span style="color:#ff6865">Пропущено</span> · <span style="color:#50e1de">Добавлено</span> ·
+<p id="recesses" hidden></p>
+<p id="legend"><span style="color:#ff6865">Пропущено</span> · <span style="color:#50e1de">Добавлено</span> ·
 <span style="color:#ffbb56">Другая отделка</span> · Совпадения показаны серым.</p>
 <p>Сравнение всей модели до освещения и сглаживания. Слева показан лист в палитре игры после привязки к сетке и до перекраски. Обратные виды развёрнуты в координаты модели. Ползунок меняет только разрез выше.</p>
 </article>
@@ -83,9 +85,29 @@ function button(group, label, action) {
     byId(group).appendChild(b);
     return b;
 }
+let angle = 0, relief = false;
+byId("relief").onclick = () => { relief = !relief; compare(angle); };
 function compare(index) {
-    const {w,h,sheet,body,raw} = model.comparisons[index];
+    angle = index;
+    const {w,h,sheet,body,raw,depth} = model.comparisons[index];
     const a=atob(sheet), b=atob(body);
+    const offsets = relief && depth ? atob(depth) : "";
+    const button = byId("relief");
+    button.hidden = !depth;
+    button.setAttribute("aria-pressed",!!offsets);
+    button.textContent = offsets ? "Показать различия" : "Показать глубину";
+    byId("legend").hidden = !!offsets;
+    byId("recesses").hidden = !offsets;
+    byId("mode").textContent = offsets ? "Рельеф вокселей" : "Различия";
+    const scale = [[54,73,91],[115,220,231],[255,182,79],[255,96,79]];
+    if(offsets) {
+        const counts = [0,0,0,0];
+        for(let i=0;i<offsets.length;i++) counts[offsets.charCodeAt(i)]++;
+        const total = counts.reduce((sum,n,d)=>sum+n*d,0);
+        const legend = scale.map((rgb,d)=>
+            '<span style="color:rgb('+rgb.join(",")+')">■</span> '+d*model.mm/10+" см").join(" · ");
+        byId("recesses").innerHTML = legend+" · С этой стороны убрано вокселей — "+fmt(total);
+    }
     const canvases = ["source","surface","diff"].map(id=>{
         const el = byId(id);
         el.width=2*w; el.height=2*h;
@@ -102,7 +124,7 @@ function compare(index) {
         if(src===dst) matches++;
         const x=2*(Math.floor(i/4)%w)+i%2;
         const y=2*Math.floor(i/(4*w))+((i>>1)&1);
-        const delta = !dst ? [255,104,101] : !src ? [80,225,222] :
+        const delta = offsets ? scale[offsets.charCodeAt(i>>2)] : !dst ? [255,104,101] : !src ? [80,225,222] :
             src!==dst ? [255,187,86] : [54,73,91];
         [palette[src],palette[dst],delta].forEach((rgb,k)=>{
             if(k===0 && !src || k===1 && !dst) return;

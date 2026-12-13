@@ -212,6 +212,76 @@ class AssetStudioTests(unittest.TestCase):
                        tiles=tiles, micro=flat)
         self.assertEqual(flat, after)
 
+    def test_depth_sheet_rejects_coloured_art_and_decodes_grey_steps(self):
+        grid = studio["grid"]
+        self.assertEqual([grid.depth_code((v,)*3) for v in (255,170,85,0)], [1,2,3,4])
+        self.assertEqual(grid.depth_code((255,102,0)), 5)
+        size = (11,9,7)
+        frames = list(grid.frames(size))
+        base = [[[8]*w for _ in range(h)] for _, _, _, _, w, h in frames[:3]]
+        def source(path, width, height):
+            px = [grid.KEY]*(width*height)
+            for _, pitch, x, y, w, h in frames:
+                for v in range(h*pitch):
+                    for u in range(w*pitch):
+                        px[(y+v)*width+x+u] = mark if u < pitch and v < pitch else fill
+            return px
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"depth.png"
+            path.write_bytes(grid.guide(size, base))
+            mark, fill = (0,0,0), (255,255,255)
+            front, back, _, scores = grid.read_atlas(path, size, source, base, depth=True)
+            self.assertTrue(all(x == y for x,y in scores))
+            registered = front + raster.register_reverse(base, back)
+            self.assertEqual(registered[3][0][-1], 4)
+            self.assertEqual(registered[5][-1][0], 4)
+            self.assertEqual(registered[1][1][0], 1)
+            fill = (255,102,0)
+            with self.assertRaisesRegex(ValueError, "grayscale"):
+                grid.read_atlas(path, size, source, base, depth=True)
+
+    def test_depth_relocates_detail_preserving_every_projection_and_the_base(self):
+        n = 12
+        views = [[[8]*n for _ in range(n)] for _ in range(3)]
+        depth = [[[1]*n for _ in range(n)] for _ in range(6)]
+        depth[2][5][6] = 4
+        depth[0][n-1][6] = depth[5][4][4] = 4
+        tiles = [{} for _ in range(6)]
+        tiles[2][6,5] = (9,10,13,14)
+        micro, offsets = [], []
+        data, _ = reconstruction((n,n,n), views, 2, False, detailed=True, locked=True,
+                                 reverse=views, tiles=tiles, micro=micro, depth=depth, offsets=offsets)
+        self.assertEqual(data.count(0), 3)
+        self.assertEqual(sum(sum(row) for row in offsets), 3)
+        self.assertEqual(offsets[2][5*n+6], 3)
+        self.assertEqual(micro[0], f"{(5*n+n-4)*n+6:05x}29ade")
+        self.assertTrue(all(c for i,c in enumerate(data) if i//n%n == 0))
+        for _, _, source, result in raster.compare_views((n,n,n), data, micro[0], views*2, tiles):
+            self.assertEqual(list(map(bool, source)), list(map(bool, result)))
+
+    def test_depth_preserves_two_layers_around_interior_and_keeps_thin_parts(self):
+        n = 11
+        views = [[[8]*n for _ in range(n)] for _ in range(3)]
+        solid = raster.hull((n,n,n), views)
+        edges = {}
+        surface = raster.surface_map(solid, n, 6, edges)
+        finishes = {p: 8 for p in surface}
+        depth = [[[1]*n for _ in range(n)] for _ in range(6)]
+        depth[2][4][5] = 4
+        depth[2][6][5] = 4
+        voids = {(5,6,4)}
+        solid -= voids
+        finishes[5,6,6] = raster.COPPER
+        old = solid.copy()
+        raster.carve_depth(solid, surface, edges, finishes, depth, [], voids)
+        self.assertEqual(old, solid)
+        # Three exposed layers cannot fit a three-cell recess plus its backing.
+        slab = {p for p in old if p[1] >= 8}
+        edges = {}
+        surface = raster.surface_map(slab, n, 6, edges)
+        self.assertFalse(raster.carve_depth(slab, surface, edges, {p:8 for p in surface},
+                                            depth, [], set()))
+
     def test_grid_registration_preserves_size_axes_and_rejects_moved_views(self):
         size = (15, 7, 9)
         grid = studio["grid"]
