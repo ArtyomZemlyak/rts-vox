@@ -640,7 +640,7 @@ def hull(size, views):
     return solid
 
 
-def carve_depth(solid, surface, edges, finishes, depth, offsets, voids):
+def carve_depth(solid, surface, edges, finishes, depth, offsets, voids, priority=()):
     """Apply registered recesses, keeping the support plane and every silhouette ray."""
     applied = [bytearray(len(panel)*len(panel[0])) for panel in depth]
     protected = (set(finishes) - surface.keys()) | voids
@@ -651,7 +651,10 @@ def carve_depth(solid, surface, edges, finishes, depth, offsets, voids):
         for i, uv in enumerate(((z, y), (x, y), (x, z))):
             counts[i][uv] += 1
 
-    for cell, choice in sorted(surface.items()):
+    # Resolve competing recesses on a fitted roof before the wall trim,
+    # keeping the same backing and silhouette checks in both cases.
+    order = (lambda pair: (pair[0] not in priority, pair[0])) if priority else None
+    for cell, choice in sorted(surface.items(), key=order):
         if cell[1] == 0 or finishes.get(cell) == DISPLAY:
             continue
         candidates = sorted(edges.get(cell, [choice]))
@@ -700,7 +703,7 @@ def carve_depth(solid, surface, edges, finishes, depth, offsets, voids):
 
 def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
                    detailed=False, decks=(), cut=None, reverse=None, reverse_paint=None,
-                   tiles=(), paint_tiles=(), micro=None, locked=False, depth=None, offsets=None):
+                   tiles=(), paint_tiles=(), micro=None, locked=False, depth=None, offsets=None, priority=()):
     nx, ny, nz = size
     solid = hull(size, views)
     if reverse is not None:
@@ -722,7 +725,7 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
     shell = solid.copy() if decks and depth is not None else set()
     machinery = build_decks(solid, finishes, decks) if decks else set()
     if depth is not None:
-        cuts = carve_depth(solid, surface, edges, finishes, depth, offsets, shell - solid)
+        cuts = carve_depth(solid, surface, edges, finishes, depth, offsets, shell - solid, priority)
         previous = surface
         edges = {}
         surface = surface_map(solid, ny, surfaces, edges)

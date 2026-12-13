@@ -1,6 +1,6 @@
 # От рисунка до объёмной детали
 
-[Сравнение с ползунком](compare.html#depth) · [Рельеф и разрезы](depth-inspect.html) · [Запуск в Windows](play.cmd) · [Рецепт](depth.json) · [Сцена](depth.ron)
+[Сравнение с ползунком](compare.html#depth) · [Рельеф и разрезы](depth-inspect.html) · [Новая версия с выравниванием](radial.md) · [Рецепт](depth.json) · [Сцена](depth.ron)
 
 ![Игровой кадр с рельефом](depth-both.jpg)
 

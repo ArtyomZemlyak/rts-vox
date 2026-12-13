@@ -15,9 +15,11 @@ import tempfile
 try:
     import asset_studio_raster as raster
     import asset_studio_grid as grid
+    import asset_studio_radial as radial
 except ModuleNotFoundError:
     from scripts import asset_studio_raster as raster
     from scripts import asset_studio_grid as grid
+    from scripts import asset_studio_radial as radial
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -93,8 +95,10 @@ def ron_list(lines):
 
 
 def raster_body(spec, directory, size, core_size, mobile, micro=None, comparisons=None):
-    fields(spec, (), ("sheet", "detail", "reverse", "grid", "blueprint", "depth", "paint", "interior", "cut"))
+    fields(spec, (), ("sheet", "detail", "reverse", "grid", "blueprint", "depth", "radial", "paint", "interior", "cut"))
     locked = "grid" in spec
+    if "radial" in spec and "depth" not in spec:
+        raise ValueError("radial requires a registered depth atlas")
     if "depth" in spec and not locked:
         raise ValueError("depth requires a registered grid")
     if "blueprint" in spec and ("sheet" in spec or not locked):
@@ -189,11 +193,41 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
             if "reverse" in paint:
                 reverse_paint = raster.read_views(local_raster(paint["reverse"]), size, read_rgb,
                                                   True, paint_tiles)
+    priority = set()
+    original = None
+    if "radial" in spec:
+        rule = spec["radial"]
+        fields(rule, ("view", "count", "radius"), ("paired", "seat"))
+        names = ("front", "side", "top")
+        if rule["view"] not in names or type(rule.get("paired", False)) is not bool:
+            raise ValueError("radial expects front, side or top and a boolean paired flag")
+        i = names.index(rule["view"])
+        if i == 2 and rule.get("paired"):
+            raise ValueError("radial cannot carve the underside")
+        sides = (i, i+3) if rule.get("paired") else (i,)
+        count = integer(rule["count"], 2, 32, "radial count")
+        radius = integer(rule["radius"], 4, 32, "radial radius")
+        replacement = paint_views + reverse_paint if paint_views and "grid" in paint else None
+        seat = rule.get("seat", False)
+        if type(seat) is not bool or (seat and i != 2):
+            raise ValueError("radial seat is available for the top view only")
+        shell = grid.project_shell(size, base) if seat else None
+        if comparisons is not None:
+            original = ([[row[:] for row in view] for view in base] + raster.register_reverse(base, reverse),
+                        [sub.copy() for sub in tiles])
+        centres, colour, shape = radial.fit(
+            size, base + reverse, tiles, depth, sides, count, radius, replacement, paint_tiles, shell, decks)
+        if seat:
+            priority = {(x, shell[2][z][x], z) for cx, cz in centres
+                        for x, z, _, _ in radial.disc(cx, cz, radius)}
+        print(rule["view"], "centres", centres, "colour/depth folds",
+              colour[0] if colour else 0, shape[0] if shape else 0)
     volume, fuel = raster.reconstruction(
         size, base, core_size, mobile, paint_views, boxes,
         detailed=detailed, decks=decks, cut=cut,
         reverse=reverse, reverse_paint=reverse_paint,
         tiles=tiles, paint_tiles=paint_tiles, micro=micro, locked=locked, depth=depth, offsets=offsets,
+        priority=priority,
     )
     if comparisons is not None:
         views = base + (raster.register_reverse(base, reverse) if reverse is not None else [])
@@ -201,6 +235,10 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
         for w, h, sheet, body in raster.compare_views(size, volume, records, views, tiles):
             comparisons.append({"w": w, "h": h, "sheet": base64.b64encode(sheet).decode("ascii"),
                                 "body": base64.b64encode(body).decode("ascii")})
+        if original:
+            for i, (_, _, sheet, _) in enumerate(raster.compare_views(size, volume, records, *original)):
+                if i in sides:
+                    comparisons[i]["original"] = base64.b64encode(sheet).decode("ascii")
         for panel, score in zip(comparisons, scores):
             panel["raw"] = score
         for panel, raster_depth in zip(comparisons, offsets):

@@ -15,7 +15,9 @@ small,a{color:#98e6ef}
 small{font-size:12px;letter-spacing:2px}
 figure{margin:0;position:relative;overflow:hidden;border-radius:12px;--split:50%;background:#141e29}
 img{display:block;width:100%;height:auto}
-#before{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+#stage[data-detail="veer"] img{transform:scale(2);transform-origin:70% 77%}
+#stage[data-detail="relay"] img{transform:scale(3);transform-origin:39% 23%}
+#curtain{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--split)) 0 0)}
 figure::after{content:"";position:absolute;left:var(--split);top:0;bottom:0;border-left:2px solid #98e6ef;pointer-events:none}
 button{color:inherit;background:#253546;border:1px solid #415267;border-radius:8px;font:inherit;cursor:pointer;padding:7px 14px}
 button:hover{border-color:#9abcce}
@@ -31,28 +33,47 @@ footer{color:#aabed2}
 <button data-id="veer" aria-pressed="true">Веер</button>
 <button data-id="relay" aria-pressed="false">Станция</button>
 </nav>
+<button id="zoom" aria-pressed="false">Увеличить детали</button>
 </header>
 <figure id="stage">
-<img id="after" src="veer-in-game.jpg" alt="Новая сборка">
-<img id="before" src="veer-before-smoothing.jpg" alt="Исходная сборка">
+<img id="after" src="radial-car.jpg" alt="Новая сборка">
+<div id="curtain"><img id="before" src="depth-car.jpg" alt="Исходная сборка"></div>
 </figure>
 <label for="split"><span>До</span><span>После</span></label>
 <input id="split" type="range" min="0" max="100" value="50" aria-label="Доля исходного кадра">
 <footer><span id="caption">Потяните ползунок, чтобы сравнить способы генерации.</span>
-<nav><a href="#depth">Объём</a><a href="#grid">Сетка</a><a href="#smooth">Сглаживание</a><a id="sheet" href="veer-detail.png">Исходный лист</a><a id="inspector" href="inspect.html">Проекции и разрезы</a></nav></footer>
+<nav><a href="#radial">Катки и вентиляторы</a><a href="#depth">Объём</a><a href="#grid">Сетка</a><a href="#smooth">Сглаживание</a><a id="sheet" href="veer-detail.png">Исходный лист</a><a id="inspector" href="inspect.html">Проекции и разрезы</a></nav></footer>
 </main>
 <script>
 const byId = id => document.getElementById(id);
 byId("split").oninput = e => byId("stage").style.setProperty("--split",e.target.value+"%");
-const buttons = document.querySelectorAll("button");
+const buttons = document.querySelectorAll("button[data-id]");
+const zoom=byId("zoom");
+let enlarged=false;
+zoom.onclick=()=>{enlarged=!enlarged;select(current);};
 let current=buttons[0];
 function select(button) {
     current=button;
     const early=location.hash==="#smooth";
-    const depth=!early && location.hash!=="#grid";
+    const depth=location.hash==="#depth";
     for(const other of buttons) other.setAttribute("aria-pressed",other===button);
     const id=button.dataset.id;
     const car=id==="veer";
+    const radial=!depth && !early && location.hash!=="#grid";
+    zoom.hidden=!radial;
+    zoom.setAttribute("aria-pressed",enlarged);
+    zoom.textContent=enlarged?"Весь кадр":"Увеличить детали";
+    byId("stage").setAttribute("data-detail",radial && enlarged ? id : "");
+    if(radial) {
+        const view=car?"car.jpg":"close.jpg";
+        byId("before").src="depth-"+view;
+        byId("after").src="radial-"+view;
+        byId("sheet").href=id+"-depth.png";
+        byId("inspector").href="radial-inspect.html";
+        byId("caption").textContent=car?"Справа катки на общей оси с одинаковыми ободами.":
+            "Справа вентиляторы на ровных площадках. Цвет и рельеф лопастей совмещены.";
+        return;
+    }
     if(depth) {
         const view=car?"car.jpg":"relay.jpg";
         byId("before").src="grid-"+view;

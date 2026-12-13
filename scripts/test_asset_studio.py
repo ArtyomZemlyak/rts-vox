@@ -212,6 +212,122 @@ class AssetStudioTests(unittest.TestCase):
                        tiles=tiles, micro=flat)
         self.assertEqual(flat, after)
 
+    def test_radial_registration_matches_repeated_hubs_across_mirrored_sides(self):
+        radial = studio["radial"]
+        w, h = 32, 16
+        depth = [[[1]*w for _ in range(h)] for _ in range(6)]
+        panels = [[[8]*w for _ in range(h)] for _ in range(6)]
+        tiles = [{} for _ in range(6)]
+        for side in (1, 4):
+            for cx in (8, 24):
+                for u, v, dx, dy in radial.disc(cx, 8, 6):
+                    a = u if side == 1 else w-1-u
+                    r2 = dx*dx+dy*dy
+                    depth[side][v][u] = 1 if r2 < 5 else 3 if r2 < 12 else 2
+                    panels[side][v][a] = raster.ENAMEL if r2 < 5 else raster.ALLOY
+        depth[4][8][9] = 3
+        panels[4][8][w-1-9] = raster.STEEL
+        paint = copy.deepcopy(panels)
+        paint[1][8][8] = raster.COPPER
+        old = copy.deepcopy(depth)
+        centres, colour, shape = radial.fit((w,h,12), panels, tiles, depth, (1,4), 2, 6,
+                                            paint, [{} for _ in range(6)])
+        self.assertEqual(centres, [(8,8), (24,8)])
+        self.assertEqual((colour, shape), (None, None))
+        self.assertEqual(paint[1][8][8], raster.COPPER)
+        self.assertEqual(paint[4], panels[4])
+        self.assertEqual(depth[1], depth[4])
+        self.assertEqual(depth[4][8][9], 1)
+        self.assertEqual(panels[4][8][w-1-9], raster.ENAMEL)
+        for u, v, dx, dy in radial.disc(8, 8, 6):
+            self.assertEqual(depth[1][v][u], depth[4][v][u+16])
+            a = raster.tile_at(tiles, (w,h,12), 1, u, v)
+            b = raster.tile_at(tiles, (w,h,12), 4, u+16, v)
+            self.assertEqual(a, b)
+        self.assertEqual(old[2], depth[2])
+        self.assertEqual(old[1][0], depth[1][0])
+
+    def test_radial_binds_eight_painted_blades_to_six_physical_blades(self):
+        import math
+        radial = studio["radial"]
+        samples = [(dx,dy) for _,_,dx,dy in radial.disc(12, 12, 10)]
+        material = [(x,y,13 if math.cos(8*math.atan2(y,x)) > 0 else 4) for x,y in samples]
+        relief = [(x,y,2 if math.cos(6*math.atan2(y,x)) < 0 else 4) for x,y in samples]
+        ink = radial.harmonic(material, 10, radial.LIGHT.get)
+        depth = radial.harmonic(relief, 10, lambda c: -c)
+        self.assertEqual((ink[0], depth[0]), (8, 6))
+        finish = radial.profile(material, ink, depth, 10)
+        height = radial.profile(relief, depth, depth, 10)
+        for i in range(12):
+            angle = i*math.pi/6
+            p = 6*math.cos(angle), 6*math.sin(angle)
+            self.assertEqual((finish(*p), height(*p)), (13,2) if i%2 else (4,4))
+
+    def test_radial_rejects_misaligned_rows_and_missing_hubs(self):
+        radial = studio["radial"]
+        panel = [[2]*32 for _ in range(20)]
+        for x,y in [(8,6),(24,13)]:
+            for v in range(y-1,y+1):
+                panel[v][x-1:x+1] = [1,1]
+        with self.assertRaisesRegex(ValueError, "drift"):
+            radial.register([panel], (0,), 2, 5)
+        with self.assertRaisesRegex(ValueError, "expected 3"):
+            radial.register([panel], (0,), 3, 5)
+        with self.assertRaisesRegex(ValueError, "registered depth"):
+            studio["raster_body"]({"grid":"test.png", "radial":{"view":"top", "count":2, "radius":5}},
+                                  ROOT, (32,20,20), 2, False)
+
+    def test_radial_landing_avoids_steps_and_leaves_room_for_wall_and_deck(self):
+        radial = studio["radial"]
+        w, h = 30, 18
+        surface = [[12 if x < 22 else 6 for x in range(w)] for _ in range(h)]
+        full = [[13]*w for _ in range(h)]
+        shape = lambda dx, dy: 4
+        centres = [(10, 9), (20, 9)]
+        self.assertEqual(radial.landing(surface, centres, 4, full, shape), (-2, 0))
+        full[8][21] = 4
+        self.assertEqual(radial.landing(surface, centres, 4, full, shape), (-2, 2))
+        shell = [[[12]*h for _ in range(13)], [[17]*w for _ in range(13)], surface,
+                 [[12]*h for _ in range(13)], [[17]*w for _ in range(13)]]
+        depth = [[[1]*len(panel[0]) for _ in panel] for panel in shell]
+        depth[1][2][6] = 3
+        space = radial.roof_space(shell, depth, [((7, 0, 3), (8, 11, 4), [[1]])])
+        self.assertEqual([space[z][6] for z in range(5)], [2,2,2,2,13])
+        self.assertEqual(space[3][7], 2)
+        with self.assertRaisesRegex(ValueError, "flat panels"):
+            radial.landing([[i%2 for i in range(w)] for _ in range(h)], centres, 4, full, shape)
+
+    def test_top_alignment_moves_detail_without_touching_a_taller_tower(self):
+        radial = studio["radial"]
+        w, h = 30, 18
+        surface = [[12 if x < 22 else 6 for x in range(w)] for _ in range(h)]
+        surface[9][2] = 15
+        shell = [[[12]*h for _ in range(13)], [[17]*w for _ in range(13)], surface,
+                 [[12]*h for _ in range(13)], [[17]*w for _ in range(13)]]
+        depth = [[[1]*len(panel[0]) for _ in panel] for panel in shell]
+        depth[2][9][10] = 4
+        panel = [[x for x in range(w)] for _ in range(h)]
+        marks = {(10, 9): (1, 2, 3, 4), (2, 9): (4, 3, 2, 1)}
+        places = radial.align(shell, [(10, 9), (20, 9)], 4, depth,
+                              [(panel, marks)], lambda dx, dy: 2, [])
+        self.assertEqual(places, [(8, 9), (18, 9)])
+        self.assertEqual((panel[9][8], depth[2][9][8], marks[8, 9]), (10, 4, (1, 2, 3, 4)))
+        self.assertEqual((panel[9][2], marks[2, 9]), (2, (4, 3, 2, 1)))
+
+    def test_radial_priority_keeps_backing_when_two_depth_passes_cross(self):
+        n = 12
+        full = {(x,y,z) for x in range(n) for y in range(n) for z in range(n)}
+        front, top = (11,8,6), (8,11,6)
+        for expected in [top, front]:
+            solid = full.copy()
+            edges = {}
+            surface = raster.surface_map(solid, n, 6, edges)
+            depth = [[[1]*n for _ in range(n)] for _ in range(6)]
+            depth[0][3][6] = depth[2][6][8] = 4
+            cuts = raster.carve_depth(solid, surface, edges, {}, depth, [], set(), {expected})
+            self.assertEqual(list(cuts), [expected])
+            self.assertIn((8,8,6), solid)
+
     def test_depth_sheet_rejects_coloured_art_and_decodes_grey_steps(self):
         grid = studio["grid"]
         self.assertEqual([grid.depth_code((v,)*3) for v in (255,170,85,0)], [1,2,3,4])

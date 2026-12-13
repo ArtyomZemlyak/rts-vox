@@ -56,9 +56,10 @@ figure canvas{height:clamp(150px,22vw,305px);display:block;background:#0e151d;bo
 <h2>Сверка с рисунком</h2>
 <output id="score" aria-live="polite"></output>
 <div class="row"><nav id="angles" aria-label="Проекция"></nav>
+<button id="registration" hidden aria-pressed="false">До выравнивания</button>
 <button id="relief" hidden aria-pressed="false">Показать глубину</button></div>
 <div id="frames">
-<figure><figcaption>Рисунок после разбора</figcaption><canvas id="source"></canvas></figure>
+<figure><figcaption id="sourceTitle">Рисунок после разбора</figcaption><canvas id="source"></canvas></figure>
 <figure><figcaption>Собранная модель</figcaption><canvas id="surface"></canvas></figure>
 <figure><figcaption id="mode">Различия</figcaption><canvas id="diff"></canvas></figure>
 </div>
@@ -85,12 +86,20 @@ function button(group, label, action) {
     byId(group).appendChild(b);
     return b;
 }
-let angle = 0, relief = false;
+let angle = 0, relief = false, initial = false;
+byId("registration").onclick = () => { initial = !initial; compare(angle); };
 byId("relief").onclick = () => { relief = !relief; compare(angle); };
 function compare(index) {
     angle = index;
-    const {w,h,sheet,body,raw,depth} = model.comparisons[index];
-    const a=atob(sheet), b=atob(body);
+    const {w,h,sheet,body,raw,depth,original} = model.comparisons[index];
+    const toggle=byId("registration");
+    const showOriginal=!!original && initial;
+    toggle.hidden=!original;
+    toggle.setAttribute("aria-pressed", showOriginal);
+    toggle.textContent=showOriginal ? "После выравнивания" : "До выравнивания";
+    byId("sourceTitle").textContent=!original ? "Рисунок после разбора" :
+        showOriginal ? "До выравнивания" : "После выравнивания";
+    const a=atob(showOriginal ? original : sheet), b=atob(body);
     const offsets = relief && depth ? atob(depth) : "";
     const button = byId("relief");
     button.hidden = !depth;
