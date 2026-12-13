@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Купол и Скат · Voxel Studio</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--muted:#a9bcc8;--line:#344650;--amber:#ffaf62}
+body{margin:0;color:#f1f5f6;background:#0c141a;font:16px/1.5 system-ui,sans-serif}
+main{width:min(1160px,94%);margin:3vh auto 6vh}
+header,nav,footer,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,footer,.row{justify-content:space-between}
+header,.row{margin-bottom:14px}
+small{font-size:12px;letter-spacing:2px;color:var(--amber)}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(23px,3vw,34px);line-height:1.28}
+h2{font-size:clamp(18px,2.1vw,24px)}
+button,a{font:inherit;color:inherit}
+button{border-radius:8px;border:1px solid var(--line);background:#17242e;cursor:pointer;padding:7px 12px}
+button:hover{border-color:var(--amber)}
+button[aria-pressed=true]{color:#102229;background:var(--amber);border-color:transparent}
+:focus-visible{outline:2px solid #83e5ed;outline-offset:3px}
+#stage{--cut:50%;border-radius:12px;position:relative;overflow:hidden;background:#162431;aspect-ratio:16/9}
+img{width:100%;display:block}
+#stage img{transform:scale(1.04);transform-origin:50% 40%}
+#left{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+#stage::after{content:"";position:absolute;top:0;bottom:0;left:var(--cut);border-left:2px solid var(--amber);pointer-events:none}
+label{display:flex;gap:16px;align-items:center;margin:10px 0 6px}
+input{flex:1;min-width:0;height:28px;cursor:ew-resize;accent-color:var(--amber)}
+p,footer{color:var(--muted)}
+section{border-top:1px solid var(--line);margin-top:24px;padding-top:22px}
+#sheets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:15px 0}
+#sheets img{border-radius:8px}
+figcaption{font-weight:600;margin-bottom:8px}
+a{color:#8fe4ef;text-underline-offset:4px}
+footer{margin-top:22px}
+@media(max-width:700px){#sheets{grid-template-columns:1fr}button{font-size:14px;padding:6px 9px}}
+#stage{cursor:ew-resize;touch-action:pan-y;user-select:none}
+#stage img{pointer-events:none}
+#stage::after{box-shadow:0 0 3px #000}
+#stage:before{content:"↔";position:absolute;z-index:1;left:var(--cut);top:50%;transform:translate(-50%,-50%);background:var(--amber);color:#152330;font-weight:700;border-radius:50%;padding:4px 8px;pointer-events:none}
+</style>
+<main>
+<header>
+<div><small>VOXEL STUDIO / ТУРЕЛИ</small><h1>Купол Т1 и Скат Т2</h1></div>
+<nav aria-label="Ракурс">
+<button data-start="pair" aria-pressed="true">Вместе</button>
+<button data-start="t1" aria-pressed="false">Т1</button>
+<button data-start="t2" aria-pressed="false">Т2</button>
+<button data-start="rear" aria-pressed="false">Сзади</button>
+<button data-start="red" aria-pressed="false">Красная команда</button>
+</nav>
+</header>
+<div id="stage">
+<img id="after" alt="Новые модели" src="after.jpg">
+<div id="left"><img id="before" alt="Исходные модели" src="before.jpg"></div>
+</div>
+<label><span id="label">До</span><input aria-label="Доля исходного кадра" id="split" type="range" value="35" min="0" max="100">После</label>
+<div class="row"><p id="note" aria-live="polite"></p>
+<nav aria-label="Другие варианты">
+<button data-start="dome" aria-pressed="false">Два купола</button>
+<button data-start="manta" aria-pressed="false">Два Ската</button>
+</nav></div>
+<section>
+<div class="row"><h2>Как выбирали силуэты</h2><a href="concepts.png">Открыть концепты</a></div>
+<a href="concepts.png"><img alt="Три семейства. Сверху Т1, снизу Т2" src="concepts.preview.jpg" style="border-radius:12px;margin:12px auto;max-width:925px"></a>
+<p>ImageGen предложил три семейства. В игре мы сравнили две пары из первых двух столбцов. В финале взяли купол слева сверху и крылатую модель в центре снизу. Их легко различить по форме крыши.</p>
+</section>
+<section>
+<div class="row"><h2>От объёма к деталям</h2>
+<nav aria-label="Развёртки">
+<button data-sheet="t1" aria-pressed="true">Купол Т1</button>
+<button data-sheet="t2" aria-pressed="false">Скат Т2</button>
+</nav></div>
+<p id="explain" aria-live="polite"></p>
+<div id="sheets">
+<figure><figcaption>Проекции новой формы</figcaption><a id="source" href="t1/guide.png"><img alt="Игровая сетка" src="t1/guide.preview.jpg"></a></figure>
+<figure><figcaption>Материалы от ImageGen</figcaption><a id="art" href="t1/art.png"><img alt="Отделка в шести видах" src="t1/art.preview.jpg"></a></figure>
+</div>
+<p>Форму собрали кодом по концепту. Цвет с листа попадает на открытые грани вокселей. При переносе сохраняются подсветка, непрерывные полосы и симметрия. Нажмите на лист, чтобы открыть его в полном размере.</p>
+</section>
+<footer><span>Шаг сетки 10 см · 12 проекций</span>
+<nav><a href="README.md">Как повторить</a><a href="../styles.json">Карточки стилей</a></nav></footer>
+</main>
+<script>
+
+const el = id => document.getElementById(id);
+const stage = el("stage"), split = el("split");
+function update() {
+    stage.style.setProperty("--cut", split.value + "%");
+}
+function drag(event) {
+    const rect = stage.getBoundingClientRect();
+    split.value = (event.clientX - rect.left) / rect.width * 100;
+    update();
+}
+split.oninput = update;
+stage.onpointerdown = event => {
+    stage.setPointerCapture(event.pointerId);
+    drag(event);
+};
+stage.onpointermove = event => {
+    if (stage.hasPointerCapture(event.pointerId)) drag(event);
+};
+function select(key, show) {
+    const buttons = document.querySelectorAll("[data-" + key + "]");
+    for (const button of buttons) button.onclick = () => {
+        for (const b of buttons) b.setAttribute("aria-pressed", b === button);
+        show(button.dataset[key]);
+    };
+    buttons[0].click();
+}
+const frames = {
+    pair: ["before", "after", "Одна полоса на куполе Т1 и две на крылатом Т2."],
+    t1: ["t1/before", "t1/after", "Круглая крыша, световой пояс и низкое основание."],
+    t2: ["t2/before", "t2/after", "Парные гребни, белые эмблемы и широкие опоры."],
+    rear: ["before-rear", "after-rear", "Две модели с противоположной стороны."],
+    red: ["before-red", "after-red", "Цвет команды виден на цоколе, куполе и крыльях."],
+    dome: ["dome", "after", "Слева первая пара куполов, справа выбранные модели."],
+    manta: ["manta", "after", "Слева первая крылатая пара, справа выбранные модели."]
+};
+select("start", mode => {
+    const [before, after, note] = frames[mode];
+    el("after").src = after + ".jpg";
+    el("before").src = before + ".jpg";
+    const study = mode === "dome" || mode === "manta";
+    el("before").alt = study ? "Пробный вариант" : "Исходная модель";
+    el("label").textContent = study ? "Проба" : "До";
+    el("note").textContent = note;
+});
+select("sheet", name => {
+    for (const [id, file] of [["source","guide"], ["art","art"]]) {
+        const path = name + "/" + file;
+        el(id).href = path + ".png";
+        el(id).querySelector("img").src = path + ".preview.jpg";
+    }
+    el("explain").textContent = name === "t1" ?
+        "Купол · 12 356 ячеек внешней модели, 376 граней с мелкой отделкой." :
+        "Скат · 30 402 ячейки внешней модели, 796 граней с мелкой отделкой.";
+});
+update();
+</script>
+</html>

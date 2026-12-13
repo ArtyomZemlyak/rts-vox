@@ -80,6 +80,18 @@ pub fn raster_body_to_mesh(
     micro: &str,
     dent: impl Fn([u8; 3]) -> f32,
 ) -> [Vec<[u8; 3]>; FINISHES] {
+    surface_mesh(body, tint, centre, outs, micro, dent, false)
+}
+
+pub(super) fn surface_mesh(
+    body: &UnitBody,
+    tint: [f32; 3],
+    centre: [f32; 3],
+    outs: &mut [MeshBuf; FINISHES],
+    micro: &str,
+    dent: impl Fn([u8; 3]) -> f32,
+    rounded: bool,
+) -> [Vec<[u8; 3]>; FINISHES] {
     let size = [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from);
     let strides = [1, size[0] + 1, (size[0] + 1) * (size[1] + 1)];
     let mut index = vec![usize::MAX; strides[2] * (size[2] + 1)];
@@ -172,6 +184,19 @@ pub fn raster_body_to_mesh(
             *p = n.origin + offset.clamp_length_max(n.limit());
         }
     }
+    if rounded {
+        // Average along the actual surface, avoiding opposing faces, cuts and hard folds.
+        let normals: Vec<_> = nodes.iter().map(|n| n.normal).collect();
+        for (n, neighbours) in nodes.iter_mut().zip(&links) {
+            let mut sum = n.normal * 2.0;
+            for &j in neighbours {
+                if j != usize::MAX && normals[j].dot(n.normal) > 0.65 {
+                    sum += normals[j];
+                }
+            }
+            n.normal = sum.normalize_or(n.normal);
+        }
+    }
     let mut owners: [Vec<[u8; 3]>; FINISHES] = std::array::from_fn(|_| Vec::new());
     let colours = look::FINISH_ALL.map(|f| look::to_linear(look::finish_srgb(f, tint)));
     for f in faces {
@@ -183,7 +208,8 @@ pub fn raster_body_to_mesh(
         let normals = f.corners.map(|i| {
             let avg = nodes[i].normal;
             // Blend gentle changes of tangent, keep a crisp hard fold.
-            let weight = ((avg.dot(flat) - 0.74) * 7.0).clamp(0.0, 1.0);
+            let crease = if rounded { 0.52 } else { 0.74 };
+            let weight = ((avg.dot(flat) - crease) * 7.0).clamp(0.0, 1.0);
             flat.lerp(avg, weight).normalize_or(flat)
         });
         let mut emit = |points: [Vec3; 4], normals: [Vec3; 4], finish: usize| {

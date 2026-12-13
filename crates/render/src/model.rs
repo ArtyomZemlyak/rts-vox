@@ -60,6 +60,9 @@ use crate::geom::MeshBuf;
 mod paint;
 pub use paint::{stock_paint, Paint};
 
+mod towers;
+pub use towers::tower_mesh;
+
 mod raster;
 pub use raster::raster_body_to_mesh;
 

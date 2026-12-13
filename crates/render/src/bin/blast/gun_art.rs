@@ -20,16 +20,20 @@ pub fn spawn(
                         turret: bool,
                         segment: Option<usize>| {
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
-        render::model::painted_body_to_mesh(
-            b,
-            tint,
-            b.mm as f32 / voxel::unit::WORLD_MM as f32,
-            rows,
-            render::model::BEVEL,
-            centre,
-            &mut bufs,
-            render::model::stock_paint(scene.sim.gun.kind, segment),
-        );
+        let kind = scene.sim.gun.kind;
+        let scale = b.mm as f32 / voxel::unit::WORLD_MM as f32;
+        if segment.is_none()
+            && render::model::tower_mesh(kind, b, turret, tint, &mut bufs, |_| 0.0).is_some()
+        {
+            for p in bufs.iter_mut().flat_map(|buf| &mut buf.pos) {
+                *p = p.map(|v| v * scale);
+            }
+        } else {
+            render::model::painted_body_to_mesh(
+                b, tint, scale, rows, render::model::BEVEL, centre, &mut bufs,
+                render::model::stock_paint(kind, segment),
+            );
+        }
         for (k, buf) in bufs.iter_mut().enumerate() {
             if buf.idx.is_empty() {
                 continue;

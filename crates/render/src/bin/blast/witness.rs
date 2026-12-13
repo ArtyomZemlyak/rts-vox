@@ -194,10 +194,14 @@ fn build_pristine(
                     rows: (usize, usize),
                     turret: bool| {
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
-        render::model::painted_body_to_mesh(
-            body, tint, 1.0, rows, bevel, pivot, &mut bufs,
-            render::model::stock_paint(kind, segment),
-        );
+        if segment.is_some()
+            || render::model::tower_mesh(kind, body, turret, tint, &mut bufs, |_| 0.0).is_none()
+        {
+            render::model::painted_body_to_mesh(
+                body, tint, 1.0, rows, bevel, pivot, &mut bufs,
+                render::model::stock_paint(kind, segment),
+            );
+        }
         let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
         for (k, buf) in bufs.iter_mut().enumerate() {
             if buf.idx.is_empty() {
@@ -321,16 +325,26 @@ fn build_body(
                     rows: (usize, usize),
                     turret: bool| {
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
+        let dent = |cell: [u8; 3]| {
+            let Some(&work) = unit.dents.get(&cell) else { return 0.0 };
+            let cost = sim_core::blast::unit_work(body, cell.map(usize::from), config);
+            (work as f32 / cost as f32).clamp(0.0, 1.0)
+        };
+        let tower = if stock && segment.is_none() && raster.is_none() {
+            render::model::tower_mesh(
+                unit.revision.kind, body, turret, body_tint(unit.allied, id), &mut bufs, dent,
+            )
+        } else {
+            None
+        };
         let owners = if let Some(micro) = raster {
             // Imported volumes are rigid, with one full-height root layer.
             if rows.0 == rows.1 { return; }
             Some(render::model::raster_body_to_mesh(
-                body, body_tint(unit.allied, id), pivot, &mut bufs, micro, |cell| {
-                    let Some(&work) = unit.dents.get(&cell) else { return 0.0 };
-                    let cost = sim_core::blast::unit_work(body, cell.map(usize::from), config);
-                    (work as f32 / cost as f32).clamp(0.0, 1.0)
-                },
+                body, body_tint(unit.allied, id), pivot, &mut bufs, micro, dent,
             ))
+        } else if tower.is_some() {
+            tower
         } else {
             render::model::painted_body_to_mesh(
                 body,

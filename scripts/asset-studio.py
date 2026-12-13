@@ -6,10 +6,12 @@ from itertools import groupby
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 
 try:
@@ -690,9 +692,35 @@ def raster_terrain(height_path, material_path, n, cell, low, high):
     ]}}
 
 
+def find_styles(query, limit=3):
+    """Rank the small, offline catalogue without opening artwork or loading the game."""
+    styles = load_json(ROOT / "data/asset-studio/styles.json")
+
+    def tokens(text):
+        return set(re.findall(r"\w+", text.casefold().replace("ё", "е")))
+
+    terms = tokens(query)
+    if not terms:
+        return styles if not query.strip() else []
+    ranked = []
+    for item in styles:
+        if query.strip().casefold() == item["id"]:
+            return [item]
+        names = tokens(item["name"] + " " + item["tags"] + " " + item["id"])
+        detail = tokens(" ".join(item[k] for k in ("form", "surface", "light", "motion")))
+        score = 4 * len(terms & names) + len((terms - names) & detail)
+        if score:
+            ranked.append((score, item))
+    ranked.sort(key=lambda pair: -pair[0])
+    return [item for _, item in ranked[:limit]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
+    styles = subs.add_parser("styles", help="find local visual references by form, surface, light or motion")
+    styles.add_argument("query", nargs="*", help="style id or visual keywords")
+    styles.add_argument("--json", action="store_true", help="include recipe, preview and code paths")
     build = subs.add_parser("build", help="validate and publish a scene")
     build.add_argument("recipe", type=Path)
     build.add_argument("--out", type=Path, required=True)
@@ -727,7 +755,19 @@ def main():
     raster.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.action == "paint-guide":
+        if args.action == "styles":
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
+            matches = find_styles(" ".join(args.query))
+            if args.json:
+                print(json.dumps(matches, ensure_ascii=False, indent=2))
+            else:
+                for item in matches:
+                    print(f"{item['id']}  {item['name']}  ·  {item['form']}")
+                    print(f"  {item['source']}  {item['entry']}()  ·  data/asset-studio/{item['check']}")
+                if not matches:
+                    print("No matching styles. Run styles without a query to list all.")
+        elif args.action == "paint-guide":
             assets = [a for a in load_json(args.recipe)["assets"] if a["id"] == args.asset]
             if len(assets) != 1 or assets[0]["type"] not in ("unit", "building") or "parts" not in assets[0]:
                 raise ValueError("--asset needs one cuboid unit or building")
