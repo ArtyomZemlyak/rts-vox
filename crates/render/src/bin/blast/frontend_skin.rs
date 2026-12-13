@@ -33,6 +33,7 @@ pub(super) struct DeckAssets {
     font: TextFont,
     pub(super) pixel: TextFont,
     pub(super) badge: TextFont,
+    pub(super) maps: Handle<Image>,
     background: Handle<Image>,
     cross: Handle<Image>,
     arrow: Handle<Image>,
@@ -44,6 +45,14 @@ impl DeckAssets {
             Extent3d { width: 1672, height: 941, depth_or_array_layers: 1 },
             TextureDimension::D2,
             include_bytes!("../../../../../data/ui/menu/perimeter.rgba").to_vec(),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        ));
+        let side = battle_maps::SIDE as u32;
+        let maps = images.add(Image::new(
+            Extent3d { width: side, height: side * battle_maps::FIELDS.len() as u32, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            include_bytes!("../../../../../data/ui/menu/battle-maps.rgba").to_vec(),
             TextureFormat::Rgba8UnormSrgb,
             RenderAssetUsages::RENDER_WORLD,
         ));
@@ -63,6 +72,7 @@ impl DeckAssets {
             pixel: tokens::data_font(&faces.pixel),
             badge: faces.data,
             background,
+            maps,
             cross,
             arrow,
         }
@@ -108,12 +118,17 @@ pub struct HomeArrow(usize);
 #[derive(Component)]
 pub(crate) struct ReadableInk(pub f32);
 
+pub(super) fn preview_rect(index: usize) -> Rect {
+    let edge = battle_maps::SIDE as f32;
+    Rect::new(0., edge * index as f32, edge, edge * (index + 1) as f32)
+}
+
 pub fn readability(
     menu: Res<Menu>,
     scale: Res<UiScale>,
     mut fonts: Query<(&ReadableInk, &mut TextFont)>,
     windows: Query<&Window>,
-    mut blocks: Query<(&super::ResponsivePage, &mut Node)>,
+    mut blocks: Query<(&super::ResponsivePage, &mut Node, Option<&mut ImageNode>)>,
     mut active: Local<bool>,
 ) {
     let shown = menu.shown();
@@ -128,12 +143,29 @@ pub fn readability(
             font.font_size = FontSize::Px(size);
         }
     }
-    for (kind,mut node) in &mut blocks {
+    for (kind,mut node, image) in &mut blocks {
         let mut next=node.clone();
         next.flex_shrink=0.;
         match kind {
-            super::ResponsivePage::Radar=>{next.width=px(if compact {184.}else{268.});next.padding=UiRect::all(px(if compact {8.}else{16.}));next.row_gap=px(if compact {6.}else{10.});},
-            super::ResponsivePage::RadarFace=>{let size=px(if compact {156.}else{220.});next.width=size;next.height=size;},
+            super::ResponsivePage::Radar=>{next.width=px(if compact {232.}else{268.});next.padding=UiRect::all(px(if compact {8.}else{16.}));next.row_gap=px(if compact {6.}else{10.});},
+            super::ResponsivePage::RadarFace => {
+                let size = px(if compact { 142. } else { 220. });
+                next.width = size;
+                next.height = size;
+                if let Some(mut img) = image {
+                    let rect = Some(preview_rect(menu.battle_setup.map));
+                    if img.rect != rect { img.rect = rect; }
+                }
+            }
+            super::ResponsivePage::Spawn(second) => {
+                let [x,z] = menu.battle_setup.field().starts[usize::from(*second)];
+                let side = if compact { 140. } else { 218. };
+                // Place the dot at the actual spawn, with its label towards the centre.
+                let offset = px(side * (if *second { 10000-x } else { x }) as f32 / 10000. - 11.5);
+                next.left = if *second {Val::Auto} else {offset};
+                next.right = if *second {offset} else {Val::Auto};
+                next.top = px(side * z as f32 / 10000. - 11.);
+            }
             super::ResponsivePage::Side=>{next.padding=UiRect::all(px(if compact {8.}else{20.}));next.row_gap=px(if compact {6.}else{10.});},
             super::ResponsivePage::OptionRow=>{next.min_height=px(if compact {40.}else{48.});next.padding=UiRect::vertical(px(if compact {4.}else{6.}));},
             super::ResponsivePage::Columns=>{next.column_gap=px(if compact {10.}else{18.});},
@@ -659,7 +691,7 @@ pub fn sync(
         Page::Home => ("ГЛАВНОЕ МЕНЮ", "КОМАНДНЫЙ ПУНКТ", 28.0, INK),
         Page::BattleRoom => (
             "ГЛАВНОЕ МЕНЮ  /  НАСТРОЙКА СРАЖЕНИЯ",
-            "СЕКТОР С–07  ·  КОМАНДНЫЙ БОЙ",
+            "КОМАНДНЫЙ БОЙ  ·  1 НА 1",
             13.0,
             DIM,
         ),

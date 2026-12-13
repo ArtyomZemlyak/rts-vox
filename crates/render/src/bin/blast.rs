@@ -37,6 +37,8 @@ mod damage_art;
 mod fire;
 #[path = "blast/fragments.rs"]
 mod fragments;
+#[path = "blast/battle_maps.rs"]
+mod battle_maps;
 #[path = "blast/frontend.rs"]
 mod frontend;
 #[path = "blast/construction.rs"]

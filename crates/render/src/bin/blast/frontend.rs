@@ -62,7 +62,8 @@ impl Destination {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BattleSetup {
-    pub player_southeast: bool,
+    pub second_start: bool,
+    map: usize,
     pub player_stock: u64,
     pub enemy_stock: u64,
     pub spectator: bool,
@@ -70,13 +71,24 @@ pub struct BattleSetup {
 impl Default for BattleSetup {
     fn default() -> Self {
         Self {
-            player_southeast: false,
+            second_start: false,
+            map: 0,
             player_stock: modding::range_economy::Balance::stock().initial_matter,
             enemy_stock: modding::range_economy::Balance::stock().initial_matter,
             spectator: false,
         }
     }
 }
+impl BattleSetup {
+    pub fn field(&self) -> &'static battle_maps::Field {
+        &battle_maps::FIELDS[self.map]
+    }
+    fn step_map(&mut self, forward: bool) {
+        let n = battle_maps::FIELDS.len();
+        self.map = (self.map + if forward { 1 } else { n - 1 }) % n;
+    }
+}
+
 const STOCK_STEPS: [u64; 4] = [25_000_000, 50_000_000, 75_000_000, 100_000_000];
 fn step_stock(value: u64, forward: bool) -> u64 {
     match STOCK_STEPS.iter().position(|&v| v == value) {
@@ -212,6 +224,7 @@ pub enum Action {
     Start(Destination),
     StartPreparedBattle,
     RoomPosition,
+    RoomMap,
     RoomBack(u8),
     RoomPlayerStock,
     RoomEnemyStock,
@@ -225,7 +238,7 @@ impl Action {
     fn is_room_option(self) -> bool {
         matches!(
             self,
-            Self::RoomPosition | Self::RoomPlayerStock | Self::RoomEnemyStock | Self::RoomSpectator
+            Self::RoomMap | Self::RoomPosition | Self::RoomPlayerStock | Self::RoomEnemyStock | Self::RoomSpectator
         )
     }
 }
@@ -240,7 +253,7 @@ pub(super) struct Notice;
 #[derive(Component)]
 pub(super) struct RoomValue(u8);
 #[derive(Component)]
-pub(super) enum ResponsivePage { Radar, RadarFace, Side, OptionRow, Columns, HelpColumns }
+pub(super) enum ResponsivePage { Radar, RadarFace, Spawn(bool), Side, OptionRow, Columns, HelpColumns }
 #[derive(Component)]
 pub(super) struct RoomSpawnDot(bool);
 #[derive(Component)]
@@ -296,6 +309,9 @@ pub fn input(
                 action = Some(a);
                 room_forward = false;
             }
+        } else if keys.just_pressed(KeyCode::ArrowLeft) || keys.just_pressed(KeyCode::ArrowRight) {
+            action = Some(Action::RoomMap);
+            room_forward = keys.just_pressed(KeyCode::ArrowRight);
         } else if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
             action = Some(Action::StartPreparedBattle);
         }
@@ -381,13 +397,15 @@ pub fn input(
                 menu.notice.clear();
             }
             Action::RoomBack(field) => match field {
-                0 => menu.battle_setup.player_southeast = !menu.battle_setup.player_southeast,
+                0 => menu.battle_setup.second_start = !menu.battle_setup.second_start,
                 1 => menu.battle_setup.player_stock = step_stock(menu.battle_setup.player_stock, false),
                 2 => menu.battle_setup.enemy_stock = step_stock(menu.battle_setup.enemy_stock, false),
+                4 => menu.battle_setup.step_map(false),
                 _ => menu.battle_setup.spectator = !menu.battle_setup.spectator,
             },
+            Action::RoomMap => menu.battle_setup.step_map(room_forward),
             Action::RoomPosition => {
-                menu.battle_setup.player_southeast = !menu.battle_setup.player_southeast;
+                menu.battle_setup.second_start = !menu.battle_setup.second_start;
             }
             Action::RoomPlayerStock => {
                 menu.battle_setup.player_stock =
@@ -659,6 +677,19 @@ fn start_battle_button(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Te
     });
 }
 
+fn room_arrow(p: &mut ChildSpawnerCommands, pixel: &TextFont, action: Action, previous: bool) {
+    p.spawn((
+        Button, action, panel::theme::Style::Pixel,
+        ui_motion::Target::panel(ui_motion::Role::Button),
+        Node {
+            width: px(32), height: px(32), flex_shrink: 0.,
+            align_items: AlignItems::Center, justify_content: JustifyContent::Center,
+            border: UiRect::bottom(px(2)), ..default()
+        },
+        BackgroundColor(theme::BUTTON), BorderColor::all(Color::NONE),
+    )).with_children(|p| text(p, pixel, if previous { "‹" } else { "›" }, 20., theme::TEXT));
+}
+
 fn room_option_row(
     p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont,
     kicker: &str, initial: &str, action: Action, field: u8,
@@ -675,12 +706,7 @@ fn room_option_row(
                         TextFont{font_size:FontSize::Px(16.),..font.clone()},TextColor(theme::TEXT),
                         Node{min_width:px(100),justify_content:JustifyContent::Center,..default()},TextLayout::no_wrap(),Pickable::IGNORE));
                 }
-                p.spawn((Button,if previous {Action::RoomBack(field)}else{action},panel::theme::Style::Pixel,
-                    ui_motion::Target::panel(ui_motion::Role::Button),
-                    Node{width:px(32),height:px(32),align_items:AlignItems::Center,justify_content:JustifyContent::Center,
-                        border:UiRect::bottom(px(2)),..default()},
-                    BackgroundColor(theme::BUTTON),BorderColor::all(Color::NONE)))
-                .with_children(|p|text(p,pixel,if previous {"‹"}else{"›"},20.,theme::TEXT));
+                room_arrow(p, pixel, if previous { Action::RoomBack(field) } else { action }, previous);
             }
         });
     });
@@ -864,7 +890,7 @@ fn side_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont, en
     });
 }
 
-fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont) {
+fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont, atlas: Handle<Image>) {
     p.spawn((
         ResponsivePage::Radar,
         Node {
@@ -892,7 +918,8 @@ fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Text
         .with_children(|p| {
             p.spawn((
                 skin::ReadableInk(13.),
-                Text::new("СЕКТОР С–07"),
+                RoomValue(5),
+                Text::new("КАРТА"),
                 TextFont {
                     font_size: FontSize::Px(13.),
                     ..pixel.clone()
@@ -914,6 +941,7 @@ fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Text
         });
         p.spawn((
             ResponsivePage::RadarFace,
+            ImageNode { image: atlas, rect: Some(skin::preview_rect(0)), ..default() },
             Node {
                 width: px(220),
                 height: px(220),
@@ -991,14 +1019,12 @@ fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Text
                     Pickable::IGNORE,
                 ));
             }
-            for southeast in [false, true] {
+            for second in [false, true] {
                 p.spawn((
+                    ResponsivePage::Spawn(second),
                     Node {
                         position_type: PositionType::Absolute,
-                        left: if southeast { Val::Auto } else { px(26) },
-                        right: if southeast { px(26) } else { Val::Auto },
-                        top: if southeast { Val::Auto } else { px(30) },
-                        bottom: if southeast { px(30) } else { Val::Auto },
+                        flex_direction: if second { FlexDirection::RowReverse } else { FlexDirection::Row },
                         align_items: AlignItems::Center,
                         column_gap: px(6),
                         padding: UiRect::axes(px(7), px(3)),
@@ -1011,13 +1037,13 @@ fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Text
                 ))
                 .with_children(|p| {
                     p.spawn((
-                        RoomSpawnDot(southeast),
+                        RoomSpawnDot(second),
                         Node {
                             width: px(7),
                             height: px(7),
                             ..default()
                         },
-                        BackgroundColor(if southeast {
+                        BackgroundColor(if second {
                             panel::theme::DANGER
                         } else {
                             panel::theme::CYAN
@@ -1025,9 +1051,9 @@ fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Text
                         Pickable::IGNORE,
                     ));
                     p.spawn((
-                        RoomSpawnTag(southeast),
+                        RoomSpawnTag(second),
                         skin::ReadableInk(12.),
-                        Text::new(if southeast { "ЮВ · ИИ" } else { "СЗ · ВЫ" }),
+                        Text::new(if second { "ИИ" } else { "ВЫ" }),
                         TextFont {
                             font_size: FontSize::Px(12.),
                             ..pixel.clone()
@@ -1038,7 +1064,18 @@ fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Text
                 });
             }
         });
-        text(p, font, "ЛЕСНОЙ ПОЛИГОН  ·  СЕВЕР (N)", 12.5, panel::theme::MUTED);
+        p.spawn(Node {
+            width: percent(100), align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween, ..default()
+        }).with_children(|p| {
+            room_arrow(p, pixel, Action::RoomBack(4), true);
+            p.spawn((
+                RoomValue(4), skin::ReadableInk(17.), Text::new(battle_maps::FIELDS[0].name),
+                TextFont { font_size: FontSize::Px(17.), ..font.clone() },
+                TextLayout::no_wrap(), TextColor(theme::TEXT), Pickable::IGNORE,
+            ));
+            room_arrow(p, pixel, Action::RoomMap, false);
+        });
     });
 }
 
@@ -1198,13 +1235,13 @@ pub fn build(
                 }))
                 .with_children(|p| {
                     side_card(p, font, &assets.pixel, false);
-                    sector_radar_card(p, font, &assets.pixel);
+                    sector_radar_card(p, font, &assets.pixel, assets.maps.clone());
                     side_card(p, font, &assets.pixel, true);
                 });
                 text(
                     p,
                     font,
-                    "Стрелки ‹ › меняют параметр. Shift+ЛКМ или ПКМ — шаг назад. На старте у каждой стороны один командир.",
+                    "Меняйте карту стрелками влево и вправо. Каждая сторона начинает с одним командиром.",
                     14.0,
                     panel::theme::MUTED,
                 );
@@ -1637,12 +1674,9 @@ pub fn sync(
     }
     for (field, mut text) in &mut room_values {
         let value = match field.0 {
-            0 => if menu.battle_setup.player_southeast {
-                "ЮГО-ВОСТОК"
-            } else {
-                "СЕВЕРО-ЗАПАД"
-            }
-            .into(),
+            0 => menu.battle_setup.field().direction(menu.battle_setup.second_start).into(),
+            4 => menu.battle_setup.field().name.into(),
+            5 => format!("КАРТА  {:02} / {:02}", menu.battle_setup.map + 1, battle_maps::FIELDS.len()),
             1 => economy_display::mass(menu.battle_setup.player_stock),
             2 => economy_display::mass(menu.battle_setup.enemy_stock),
             _ => if menu.battle_setup.spectator {
@@ -1655,7 +1689,7 @@ pub fn sync(
         text.set_if_neq(Text::new(value));
     }
     for (dot, mut color) in &mut spawn_dots {
-        let player_here = dot.0 == menu.battle_setup.player_southeast;
+        let player_here = dot.0 == menu.battle_setup.second_start;
         color.0 = if player_here {
             panel::theme::CYAN
         } else {
@@ -1663,8 +1697,7 @@ pub fn sync(
         };
     }
     for (tag, mut text, mut color) in &mut spawn_tags {
-        let player_here = tag.0 == menu.battle_setup.player_southeast;
-        let corner = if tag.0 { "ЮВ" } else { "СЗ" };
+        let player_here = tag.0 == menu.battle_setup.second_start;
         let role = if player_here {
             if menu.battle_setup.spectator {
                 "ИИ 1"
@@ -1674,7 +1707,7 @@ pub fn sync(
         } else {
             "ИИ"
         };
-        text.set_if_neq(Text::new(format!("{corner} · {role}")));
+        text.set_if_neq(Text::new(role));
         color.0 = if player_here {
             panel::theme::CYAN
         } else {
@@ -1866,6 +1899,72 @@ mod tests {
         assert_eq!(app.world().resource::<Menu>().page, Page::Home);
         assert!(app.world().resource::<Scene>().paused);
     }
+    #[test]
+    fn battle_room_cycles_maps_and_starts_the_selected_terrain_with_swapped_sides() {
+        let mut app = app(true);
+        app.add_systems(PostUpdate, (sync, readability).chain());
+        let title = app.world_mut().spawn((RoomValue(4), Text::default())).id();
+        let position = app.world_mut().spawn((RoomValue(0), Text::default())).id();
+        let preview = app.world_mut().spawn((ResponsivePage::RadarFace, ImageNode::default(), Node::default())).id();
+        click(&mut app, Action::Start(Destination::Battle));
+        click(&mut app, Action::RoomBack(4));
+        assert_eq!(app.world().resource::<Menu>().battle_setup().map, battle_maps::FIELDS.len()-1);
+        click(&mut app, Action::RoomMap);
+        assert_eq!(app.world().resource::<Menu>().battle_setup().map, 0);
+        let key = |app: &mut App, code| {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(code);
+            app.update();
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        };
+        key(&mut app, KeyCode::ArrowRight);
+        key(&mut app, KeyCode::ArrowLeft);
+        assert_eq!(app.world().resource::<Menu>().battle_setup().map, 0);
+        key(&mut app, KeyCode::ArrowRight);
+        click(&mut app, Action::RoomPosition);
+        click(&mut app, Action::RoomSpectator);
+        click(&mut app, Action::RoomEnemyStock);
+        let selected = app.world().resource::<Menu>().battle_setup();
+        assert_eq!(app.world().get::<Text>(title).unwrap().0, "Каменец");
+        assert_eq!(app.world().get::<Text>(position).unwrap().0, "ВОСТОК");
+        assert_eq!(app.world().get::<ImageNode>(preview).unwrap().rect, Some(skin::preview_rect(1)));
+        assert!(app.world().resource::<Workshop>().pending.is_none());
+        click(&mut app, Action::Back);
+        click(&mut app, Action::Start(Destination::Battle));
+        assert_eq!(app.world().resource::<Menu>().battle_setup(), selected);
+        key(&mut app, KeyCode::Enter);
+        let edit = app.world().resource::<Workshop>();
+        let (_,layout) = edit.pending.as_ref().unwrap();
+        assert_eq!(layout.ground_level, 256);
+        assert_eq!(layout.heightfield.as_ref().unwrap().size,[1250,1250]);
+        assert_eq!(layout.units[0].at, [7520,256,5360]);
+        assert_eq!(layout.units[1].at, [2480,256,4640]);
+        assert_eq!(layout.ready.as_ref().unwrap().enemy_commander_stock,Some(selected.enemy_stock));
+        assert!(app.world().resource::<panel::Panel>().battle_auto);
+    }
+
+    #[test]
+    fn battle_room_catalogue_preserves_map_levels_and_validates_both_starts() {
+        let mut edit = Workshop::new(None, false);
+        let mut previews = std::collections::BTreeSet::new();
+        let atlas = include_bytes!("../../../../../data/ui/menu/battle-maps.rgba");
+        let tile = battle_maps::SIDE.pow(2)*4;
+        assert_eq!(atlas.len(),battle_maps::FIELDS.len()*tile);
+        for (map,field) in battle_maps::FIELDS.iter().enumerate() {
+            assert!(previews.insert(&atlas[map*tile..(map+1)*tile]));
+            for second_start in [false,true] {
+                let setup = BattleSetup {map,second_start,..default()};
+                edit.commander_battle_with_setup(config(false,false),setup,true).unwrap();
+                let (_,layout) = edit.pending.take().unwrap();
+                assert_eq!(layout.units.len(),2);
+                assert_eq!([layout.size[0],layout.size[2]],[10000;2]);
+                let [x,z] = field.starts[usize::from(second_start)];
+                assert_eq!(layout.units[0].at,[x,layout.ground_level,z]);
+                assert!(layout.units[0].allied && !layout.units[1].allied);
+                assert_eq!(layout.ground_level,field.layout().unwrap().ground_level);
+            }
+        }
+    }
+
     #[test]
     fn battle_room_launches_both_commander_modes() {
         let mut app = app(true);
@@ -2077,7 +2176,7 @@ mod tests {
             .any(|t| t.contains("СТРЕЛКИ — ВЫБОР") && t.contains("ENTER — ОТКРЫТЬ")));
         assert!(!labels.iter().any(|t| t.contains("ФИКСИРОВАННЫЙ ШАГ 30 ГЦ")));
         assert!(!labels.iter().any(|t| t.contains("КАЛИБРОВКА КАНАЛОВ")));
-        assert_eq!(images.len(), 3);
+        assert_eq!(images.len(), 4); // One shared atlas for every skirmish map.
         assert_eq!(fonts.len(), 3); // Embedded display, instrument and raster families; no runtime download.
 
         let lab = world

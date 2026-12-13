@@ -1,0 +1,140 @@
+//! The menu and the offline preview baker share the exact same start layout.
+use modding::range::{RangeBlock, RangeLayout, RangeReady, RangeUnitDef, RangeUnitKind};
+
+pub const SIDE: usize = 220;
+
+pub struct Field {
+    pub name: &'static str,
+    pub starts: [[i32; 2]; 2],
+    source: &'static str,
+}
+
+macro_rules! field {
+    ($id:literal, $name:literal, $a:expr, $b:expr) => {
+        Field {
+            name: $name,
+            starts: [$a, $b],
+            source: include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../data/range-",
+                $id,
+                ".ron"
+            )),
+        }
+    };
+}
+
+// Positions match the authored bases. The imported city uses the two valley entrances.
+pub const FIELDS: &[Field] = &[
+    field!("km", "Лесной полигон", [1666, 1666], [8333, 8333]),
+    field!("kamenets-km", "Каменец", [2480, 4640], [7520, 5360]),
+    field!("alpine-pass", "Горный перевал", [1200, 1500], [8800, 8500]),
+    field!("quarries", "Каньонный рубеж", [1200, 1500], [8800, 8500]),
+    field!("ore-junction", "Рудничный узел", [1350, 1450], [8650, 8550]),
+    field!("wind-ridge", "Ветреный хребет", [1400, 8500], [8600, 1500]),
+    field!(
+        "basalt-rift",
+        "Базальтовый разлом",
+        [1270, 5040],
+        [8730, 4960]
+    ),
+    field!("caldera", "Кальдера", [1050, 5000], [8950, 5000]),
+];
+
+impl Field {
+    pub fn direction(&self, second: bool) -> &'static str {
+        match (self.starts[usize::from(second)][1], second) {
+            (0..=3333, false) => "СЕВЕРО-ЗАПАД",
+            (0..=3333, true) => "СЕВЕРО-ВОСТОК",
+            (6667.., false) => "ЮГО-ЗАПАД",
+            (6667.., true) => "ЮГО-ВОСТОК",
+            (_, false) => "ЗАПАД",
+            (_, true) => "ВОСТОК",
+        }
+    }
+
+    pub fn layout(&self) -> Result<RangeLayout, String> {
+        let map = RangeLayout::from_ron(self.source)?;
+        let editor = modding::range::RangeEditor::from_ron(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/range-editor.ron"
+        )))?;
+        let level = map
+            .ground_level
+            .max(sim_core::blast::FLOOR + editor.subsoil_units);
+        map.with_ground_level(level)
+    }
+}
+
+/// Keep workshop maps on their own terrain. Only menu starts use the catalogue.
+pub fn prepare(
+    mut layout: RangeLayout,
+    field: Option<&Field>,
+    swap: bool,
+    stock: [u64; 2],
+) -> Result<RangeLayout, String> {
+    let width = layout.size[0] as i32;
+    let depth = layout.size[2] as i32;
+    if width < 3600 || depth < 3600 {
+        return Err("Карта слишком мала для боя командиров".into());
+    }
+    let y = layout.ground_level;
+    layout.size[1] = layout.size[1].max(sim_core::blast::placement::catalogue_height(y));
+    layout.battle = true;
+    layout.endless_battle = false;
+    layout.idle_enemies = false;
+    layout.units.clear();
+    layout.unit_bodies.clear();
+    layout.unit_yaws.clear();
+    if let Some(course) = &mut layout.course {
+        course.patrols.clear();
+    }
+    let mut starts = field.map_or(
+        [[width / 6, depth / 6], [width * 5 / 6, depth * 5 / 6]],
+        |map| map.starts,
+    );
+    if swap {
+        starts.swap(0, 1);
+    }
+    for (side, [x, z]) in starts.into_iter().enumerate() {
+        // Imported relief can drop below the nominal ground. Blend flat pads
+        // into the valley so there is no vertical lip at the edge of a base.
+        if let Some(grid) = layout.heightfield.as_mut().filter(|_| field.is_some()) {
+            for (i, height) in grid.heights.iter_mut().enumerate() {
+                let col = i as i32 % grid.size[0] as i32;
+                let row = i as i32 / grid.size[0] as i32;
+                let dx = grid.origin[0] + col * grid.cell + grid.cell / 2 - x;
+                let dz = grid.origin[1] + row * grid.cell + grid.cell / 2 - z;
+                let t = (dx.abs().max(dz.abs()) - 620).clamp(0, 300);
+                *height = y + (*height - y) * t / 300;
+            }
+        }
+        let radius = if layout.heightfield.is_some() && field.is_some() {
+            600
+        } else {
+            850
+        };
+        layout.blocks.push(RangeBlock {
+            min: [(x - radius).max(1), y, (z - radius).max(1)],
+            max: [
+                (x + radius).min(width - 1),
+                (y + 220).min(layout.size[1] as i32),
+                (z + radius).min(depth - 1),
+            ],
+            material: 0,
+        });
+        layout.units.push(RangeUnitDef {
+            kind: RangeUnitKind::Commander,
+            allied: side == 0,
+            at: [x, y, z],
+            weapon: None,
+        });
+    }
+    layout.economy = Some(modding::range_economy::RangeEconomy::stock());
+    layout.ready = Some(RangeReady {
+        commander_stock: stock[0],
+        enemy_commander_stock: Some(stock[1]),
+        ..Default::default()
+    });
+    Ok(layout)
+}

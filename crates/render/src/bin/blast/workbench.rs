@@ -529,40 +529,19 @@ impl Workshop {
         self.commander_battle_with_setup(config, super::frontend::BattleSetup::default(), false)
     }
     pub fn commander_battle_with_setup(&mut self, config: ExplosionConfig, setup: super::frontend::BattleSetup, stock_map: bool) -> Result<String, String> {
-        let mut layout = if stock_map {
-            RangeLayout::from_ron(include_str!("../../../../../data/range-km.ron"))?
-        } else { self.layout.clone().ok_or("Нет карты полигона")? };
-        let width = layout.size[0] as i32;
-        let depth = layout.size[2] as i32;
-        if width < 3600 || depth < 3600 { return Err("Карта слишком мала для боя командиров".into()); }
-        layout.battle = true;
-        layout.endless_battle = false;
-        layout.idle_enemies = false;
-        layout.units.clear();
-        layout.unit_yaws.clear();
-        if let Some(course) = &mut layout.course { course.patrols.clear(); }
-        let y = layout.ground_level;
-        layout.size[1] = layout.size[1].max(sim_core::blast::placement::catalogue_height(y));
-        let mut starts = [[width / 6, y, depth / 6], [width * 5 / 6, y, depth * 5 / 6]];
-        if setup.player_southeast { starts.swap(0, 1); }
-        for (side, at) in starts.into_iter().enumerate() {
-            // The T1 factory is 64 m wide: both its footprint and a
-            // commander standing beside it must fit in the initial clearing.
-            let radius = 850;
-            layout.blocks.push(modding::range::RangeBlock {
-                min: [(at[0] - radius).max(1), y, (at[2] - radius).max(1)],
-                max: [(at[0] + radius).min(width - 1), (y + 220).min(layout.size[1] as i32), (at[2] + radius).min(depth - 1)],
-                material: 0,
-            });
-            layout.units.push(modding::range::RangeUnitDef {
-                kind: RangeUnitKind::Commander, allied: side == 0, at, weapon: None,
-            });
-        }
-        let economy = modding::range_economy::RangeEconomy::stock();
-        layout.economy = Some(economy);
-        layout.ready = Some(modding::range::RangeReady { commander_stock: setup.player_stock, enemy_commander_stock: Some(setup.enemy_stock), ..default() });
-        self.commit(layout, config)?;
-        self.initial_commander_focus = Some(starts[0]);
+        let field = stock_map.then(|| setup.field());
+        let layout = match field {
+            Some(map) => map.layout()?,
+            None => self.layout.clone().ok_or("Нет карты полигона")?,
+        };
+        let layout = battle_maps::prepare(
+            layout, field, setup.second_start, [setup.player_stock, setup.enemy_stock],
+        )?;
+        let focus = layout.units[0].at;
+        // A newly selected battlefield owns its elevation datum. Translating
+        // it to match the previous session can bury the bottom of quarries.
+        self.commit_inner(layout, config, !stock_map)?;
+        self.initial_commander_focus = Some(focus);
         self.editing = false;
         self.allied = true;
         self.controlled = Some(0);
