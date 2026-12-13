@@ -739,7 +739,9 @@ def load_layout(path):
         for key in ("id", "at", "allied", "yaw"):
             if key in placement:
                 body[key] = placement[key]
-        for spec, key, file in cloud.sources(source, {"assets": [body]}):
+        # Register paths before checking artwork. An instance can share a
+        # pending guide with the standalone model, including isolated groups.
+        for spec, key, file in cloud.sources(source, {"assets": [body]}, allow_missing=True):
             spec[key] = file.relative_to(directory).as_posix()
         assets[i] = body
     return scene, sources

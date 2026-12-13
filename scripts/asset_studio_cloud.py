@@ -42,16 +42,18 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def sources(recipe, scene):
+def sources(recipe, scene, *, allow_missing=False):
     # Only follow fields defined by the raster and cuboid importers.
     def walk(spec):
         for key in ("grid", "sheet", "blueprint", "detail", "reverse", "normal", "depth", "atlas"):
             if key in spec:
                 path = (recipe.parent / spec[key]).resolve()
                 if (Path(spec[key]).is_absolute() or not path.is_relative_to(recipe.parent.resolve())
-                        or path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".bmp", ".ppm", ".pgm")
-                        or path.stat().st_size > 24 * 1024**2):
-                    raise ValueError("use relative raster files up to 24 MiB inside the recipe folder")
+                        or path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".bmp", ".ppm", ".pgm")):
+                    raise ValueError("use relative raster files inside the recipe folder")
+                if not allow_missing or path.exists():
+                    if not path.is_file() or path.stat().st_size > 24 * 1024**2:
+                        raise ValueError("expected a raster file up to 24 MiB")
                 yield spec, key, path
         for child in ("interior", "paint", "sections", "wrap"):
             if child in spec:

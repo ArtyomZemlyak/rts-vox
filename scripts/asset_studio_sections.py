@@ -33,7 +33,28 @@ def components(mask):
         yield found
 
 
-def fit_facets(mask):
+def closes_notch(part, added, envelope):
+    # A missing corner is open on both axes. A slot has material on
+    # opposite sides. Respect even a one-cell slot in an authored envelope.
+    # After image registration, allow one cell of outline jitter and fill
+    # material explicitly requested in the envelope.
+    for a, b in ((0, 1), (1, 0)):
+        rows = {}
+        for point in part:
+            rows.setdefault(point[a], []).append(point[b])
+        spans = {k: (min(row), max(row)) for k, row in rows.items()}
+        blocked = {p for p in added if spans[p[a]][0] < p[b] < spans[p[a]][1]}
+        if envelope is None:
+            if blocked:
+                return True
+        else:
+            for gap in components(blocked - envelope):
+                if len({p[a] for p in gap}) > 1:
+                    return True
+    return False
+
+
+def fit_facets(mask, envelope=None):
     """Find four integer corner cuts minimizing changed area per component.
     The half-span bound keeps the corner triangles disjoint. Preserve enclosed
     holes exactly and reject a fit that closes an open notch or joins piers.
@@ -69,6 +90,8 @@ def fit_facets(mask):
             raise ValueError("facet cut would open a protected hole")
         if not plate or len(plate ^ part) > 0.12 * len(part):
             raise ValueError("facet fit changed over 12% of a footprint, split it into simpler profiles")
+        if closes_notch(part, plate - part, envelope):
+            raise ValueError("facet fit would close a notch, keep this profile unfitted")
         fitted.update(plate)
     if sum(1 for _ in components(fitted)) != len(parts):
         raise ValueError("facet fit changed the number of supports")
@@ -200,7 +223,7 @@ def sample(path, size, spec, read_rgb, expected):
                 raise ValueError(f"smoothing erased features on section {i + 1}")
         before_fit = mask
         if spec["profiles"][i].get("facets"):
-            mask = fit_facets(mask)
+            mask = fit_facets(mask, envelope)
             if len(raw ^ mask) > 0.20 * len(raw):
                 raise ValueError(f"facet and symmetry edits exceeded 20% on section {i+1}")
         masks.append(mask)

@@ -255,6 +255,19 @@ class Architecture(unittest.TestCase):
         with self.assertRaises(ValueError):
             sections.fit_facets({(x, z) for x in range(16) for z in range(16) if x < 3 or z < 3})
 
+    def test_small_open_slot_cannot_disappear_inside_the_area_budget(self):
+        plane = {(x, z) for x in range(20) for z in range(20)}
+        for slot in ({(10, z) for z in range(8)}, {(x, 9) for x in range(12, 20)}):
+            with self.assertRaisesRegex(ValueError, "notch"):
+                sections.fit_facets(plane - slot)
+            with self.assertRaisesRegex(ValueError, "notch"):
+                sections.fit_facets(plane - slot, plane - slot)
+            self.assertEqual(sections.fit_facets(plane - slot, plane), plane)
+        shallow = plane - {(10, 0)}
+        with self.assertRaisesRegex(ValueError, "notch"):
+            sections.fit_facets(shallow)
+        self.assertEqual(sections.fit_facets(shallow, plane), plane)
+
     def test_no_implicit_smoothing_or_chroma_key_for_team(self):
         for bad in (dict(facets=True, smooth=1), dict(facets=1)):
             with self.assertRaises(ValueError):
@@ -407,6 +420,30 @@ class Map(unittest.TestCase):
         self.base.write_text(json.dumps(source))
         with self.assertRaisesRegex(ValueError, "structure"):
             studio["compile_scene"](layout, self.folder)
+
+    def test_instance_stages_missing_art_inside_the_model_folder_only(self):
+        model = dict(id="library", type="building", size=[8, 6, 4], core_size=1,
+                     at=[156, 256], parts=[PART], paint=dict(grid="art.png"))
+        template = dict(version=1, assets=[model])
+        self.base.write_text(json.dumps(template))
+        instance = dict(id="a", type="instance", at=[64, 64], recipe="base/map.json", asset="library")
+        scene = self.folder/"layout.json"
+        scene.write_text(json.dumps(dict(version=1, assets=[instance])))
+        resolved, hashes = studio["load_layout"](scene)
+        pipe.run(scene, resolved, self.out, None, None, None, None, None,
+                 studio["body_ron"], studio["paint_inputs"], hashes)
+        report = studio["load_json"](self.out/"report.json")
+        self.assertEqual((report["status"], report["target"]), ("needs_art", "base/art.png"))
+        self.assertTrue((self.out/"guide.png").is_file())
+        self.assertFalse((self.base.parent/"art.png").exists())
+        with self.assertRaises((ValueError, FileNotFoundError)):
+            list(studio["cloud"].sources(self.base, template))
+        for bad in ("../escape.png", "drawing.md", "folder.png"):
+            (self.base.parent/"folder.png").mkdir(exist_ok=True)
+            model["paint"]["grid"] = bad
+            self.base.write_text(json.dumps(template))
+            with self.assertRaises(ValueError):
+                studio["load_layout"](scene)
 
     def test_resolve_local_model_once_and_limit_instance_overrides(self):
         model = dict(id="library", type="building", size=[8, 6, 4], core_size=1,
