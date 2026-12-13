@@ -57,6 +57,9 @@ use voxel::unit::{Attach, UnitBody, TURN};
 
 use crate::geom::MeshBuf;
 
+mod paint;
+pub use paint::{stock_paint, Paint};
+
 mod raster;
 pub use raster::raster_body_to_mesh;
 
@@ -122,7 +125,7 @@ pub fn fragment_to_mesh(shape: u64, side: u8, colour: [f32; 4]) -> MeshBuf {
         };
         let bevel = FRAGMENT_BEVEL;
         for (_, axis, positive) in SIDES {
-            face(axis, positive, bevel, colour, &|_, _| true, &put, &mut out);
+            face(axis, positive, bevel, colour, None, &|_, _| true, &put, &mut out);
         }
         corners(bevel, colour, &|_, _| true, &put, &mut out);
         return out;
@@ -150,6 +153,7 @@ pub fn fragment_to_mesh(shape: u64, side: u8, colour: [f32; 4]) -> MeshBuf {
                     positive,
                     FRAGMENT_BEVEL,
                     colour,
+                    None,
                     &free,
                     &put,
                     &mut out,
@@ -189,6 +193,20 @@ pub fn body_to_mesh(
     centre: [f32; 3],
     outs: &mut [MeshBuf; crate::look::FINISHES],
 ) {
+    painted_body_to_mesh(b, tint, scale, layers, bevel, centre, outs, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn painted_body_to_mesh(
+    b: &UnitBody,
+    tint: [f32; 3],
+    scale: f32,
+    layers: (usize, usize),
+    bevel: f32,
+    centre: [f32; 3],
+    outs: &mut [MeshBuf; crate::look::FINISHES],
+    paint: Option<Paint>,
+) {
     body_to_mesh_region(
         b,
         tint,
@@ -201,6 +219,7 @@ pub fn body_to_mesh(
             [0; 3],
             [b.vol.nx as usize, b.vol.ny as usize, b.vol.nz as usize],
         ),
+        paint,
         |x, y, z| b.vol.get(x, y, z),
     );
 }
@@ -220,6 +239,7 @@ pub fn inspection_cell_mesh(b: &UnitBody, cell: [usize; 3]) -> Vec<MeshBuf> {
         [0.0; 3],
         &mut buffers,
         (lo, hi),
+        None,
         |x, y, z| b.vol.get(x, y, z),
     );
     buffers.into_iter().filter(|b| !b.is_empty()).collect()
@@ -235,8 +255,12 @@ fn body_to_mesh_region(
     centre: [f32; 3],
     outs: &mut [MeshBuf; crate::look::FINISHES],
     region: ([usize; 3], [usize; 3]),
+    paint: Option<Paint>,
     occupied: impl Fn(usize, usize, usize) -> bool,
 ) {
+    let palette = paint.map(|_| {
+        crate::look::FINISH_ALL.map(|f| crate::look::to_linear(crate::look::finish_srgb(f, tint)))
+    });
     let starts = outs.each_ref().map(|buf| buf.pos.len());
     let (nx, ny, nz) = (b.vol.nx as usize, b.vol.ny as usize, b.vol.nz as usize);
     let bevel = bevel.clamp(0.0, 0.5);
@@ -288,7 +312,11 @@ fn body_to_mesh_region(
                     if solid([at[0] + d[0], at[1] + d[1], at[2] + d[2]]) {
                         continue;
                     }
-                    face(axis, positive, bevel, c, &free, &put, out);
+                    let side = axis * 2 + usize::from(!positive);
+                    let tile = paint
+                        .zip(palette.as_ref())
+                        .and_then(|(p, colours)| p.tile(at, side, colours));
+                    face(axis, positive, bevel, c, tile, &free, &put, out);
                 }
                 corners(bevel, c, &free, &put, out);
                 if surface & voxel::unit::RAISED_TOP != 0 && free(1, 1) && first < out.pos.len() {
@@ -500,6 +528,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 centre,
                 &mut buffers,
                 region,
+                None,
                 selected,
             );
         } else {
@@ -533,6 +562,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 centre,
                 &mut buffers,
                 region,
+                None,
                 |x, y, z| part.vol.get(x, y, z),
             );
         }
@@ -717,11 +747,13 @@ fn edge(hi: bool, cut: bool, bevel: f32) -> f32 {
 }
 
 /// Открытая грань и фаски по её открытым рёбрам.
+#[allow(clippy::too_many_arguments)]
 fn face(
     axis: usize,
     positive: bool,
     bevel: f32,
     c: [f32; 4],
+    tile: Option<paint::Tile>,
     free: &impl Fn(usize, i32) -> bool,
     put: &impl Fn([f32; 3]) -> [f32; 3],
     out: &mut MeshBuf,
@@ -742,12 +774,37 @@ fn face(
     };
     let mut n = [0.0f32; 3];
     n[axis] = if positive { 1.0 } else { -1.0 };
-    quad(
-        [pt(u0, v0, a), pt(u1, v0, a), pt(u1, v1, a), pt(u0, v1, a)],
-        n,
-        c,
-        out,
-    );
+    // Subdivide only painted faces with a colour boundary. Keep the
+    // original material, bevels, UV projection and physical voxel intact.
+    let mut patch = |l, r, b, t, colour| {
+        quad(
+            [pt(l, b, a), pt(r, b, a), pt(r, t, a), pt(l, t, a)],
+            n,
+            colour,
+            out,
+        );
+    };
+    let c = if let Some(colours) = tile {
+        if colours == [colours[0]; 4] {
+            patch(u0, u1, v0, v1, colours[0]);
+            colours[0]
+        } else {
+            for (j, (b, t)) in [(v0, 0.5), (0.5, v1)].into_iter().enumerate() {
+                let left = colours[j * 2];
+                let right = colours[j * 2 + 1];
+                if left == right {
+                    patch(u0, u1, b, t, left);
+                } else {
+                    patch(u0, 0.5, b, t, left);
+                    patch(0.5, u1, b, t, right);
+                }
+            }
+            c
+        }
+    } else {
+        patch(u0, u1, v0, v1, c);
+        c
+    };
 
     // Фаска по каждому открытому ребру. Ребро открыто, когда сосед
     // за ним пуст: тогда у того же воксела открыта и грань в ту

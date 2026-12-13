@@ -194,7 +194,10 @@ fn build_pristine(
                     rows: (usize, usize),
                     turret: bool| {
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
-        render::model::body_to_mesh(body, tint, 1.0, rows, bevel, pivot, &mut bufs);
+        render::model::painted_body_to_mesh(
+            body, tint, 1.0, rows, bevel, pivot, &mut bufs,
+            render::model::stock_paint(kind, segment),
+        );
         let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
         for (k, buf) in bufs.iter_mut().enumerate() {
             if buf.idx.is_empty() {
@@ -284,7 +287,7 @@ pub(super) fn siege_steel(buf: &mut MeshBuf) {
     }
 }
 fn build(unit: &Snapshot, pristine: &voxel::unit::UnitBody, skins: &SkinBindings) -> Vec<Built> {
-    build_body(unit, pristine, skins, None)
+    build_body(unit, pristine, skins, None, true)
 }
 
 fn build_body(
@@ -292,6 +295,7 @@ fn build_body(
     pristine: &voxel::unit::UnitBody,
     skins: &SkinBindings,
     raster: Option<&str>,
+    stock: bool,
 ) -> Vec<Built> {
     let config = &unit.config;
     let id = unit.id;
@@ -328,7 +332,7 @@ fn build_body(
                 },
             ))
         } else {
-            render::model::body_to_mesh(
+            render::model::painted_body_to_mesh(
                 body,
                 body_tint(unit.allied, id),
                 1.0,
@@ -342,6 +346,11 @@ fn build_body(
                 },
                 pivot,
                 &mut bufs,
+                if stock {
+                    render::model::stock_paint(unit.revision.kind, segment)
+                } else {
+                    None
+                },
             );
             None
         };
@@ -694,7 +703,13 @@ pub(super) fn update(
             revision,
             task: AsyncComputeTaskPool::get().spawn(async move {
                 if let Some(authored) = authored {
-                    build_body(&snapshot, &authored, &SkinBindings::structural(&authored), raster.as_deref())
+                    build_body(
+                        &snapshot,
+                        &authored,
+                        &SkinBindings::structural(&authored),
+                        raster.as_deref(),
+                        false,
+                    )
                 } else {
                     build(&snapshot, &pristine[kind], &skins[kind])
                 }

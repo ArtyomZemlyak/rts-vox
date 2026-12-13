@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Танк Т1 · Voxel Studio</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--cyan:#83e5ed;--muted:#a1b5c3}
+body{margin:0;color:#e8f2f6;background:#0d141a;font:16px/1.5 system-ui,sans-serif}
+main{width:min(1200px,94%);margin:3vh auto 6vh}
+header,nav,footer,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,footer,.row{justify-content:space-between}
+header,.row{margin-bottom:14px}
+small{font-size:12px;letter-spacing:2px;color:var(--cyan)}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(22px,3vw,34px);line-height:1.28}
+h2{font-size:clamp(18px,2.1vw,24px)}
+button,a{font:inherit;color:inherit}
+button{border-radius:8px;border:1px solid #385063;background:#17242e;cursor:pointer;padding:7px 12px}
+button:hover{border-color:var(--cyan)}
+button[aria-pressed=true]{color:#102229;background:var(--cyan);border-color:transparent}
+:focus-visible{outline:2px solid #ffab62;outline-offset:3px}
+#stage{--cut:50%;border-radius:12px;position:relative;overflow:hidden;background:#162431;aspect-ratio:16/9}
+#stage img{width:100%;display:block}
+#stage.zoom img{transform:scale(1.33);transform-origin:50% 40%}
+#left{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+#stage::after{content:"";position:absolute;top:0;bottom:0;left:var(--cut);border-left:2px solid var(--cyan);pointer-events:none}
+label{display:flex;gap:16px;align-items:center;margin:10px 0 6px}
+input{flex:1;min-width:0;height:28px;cursor:ew-resize;accent-color:var(--cyan)}
+p,footer{color:var(--muted)}
+section{border-top:1px solid #293d4d;margin-top:24px;padding-top:22px}
+#sheets{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+#sheets figure{background:#192630;border:1px solid #2d4352;border-radius:12px;padding:12px}
+#sheets img{width:300%;position:absolute;max-width:none;image-rendering:pixelated}
+.crop{position:relative;overflow:hidden;aspect-ratio:1.58;border-radius:6px;margin-top:10px}
+figcaption{font-weight:600}
+a{color:var(--cyan);text-underline-offset:4px}
+footer{margin-top:22px}
+@media(max-width:740px){#sheets{grid-template-columns:1fr}#sheets figure{padding:10px}button{font-size:14px;padding:6px 9px}}
+</style>
+<main>
+<header>
+<div><small>VOXEL STUDIO / Т1</small><h1>Тот же танк в новой окраске</h1></div>
+<nav aria-label="Игровая камера">
+<button data-camera="near" aria-pressed="true">Союзник</button>
+<button data-camera="red" aria-pressed="false">Противник</button>
+<button data-camera="range" aria-pressed="false">С расстояния</button>
+<button id="zoom" aria-pressed="false">Увеличить</button>
+</nav>
+</header>
+<figure id="stage">
+<img id="after" src="after-near.jpg" alt="Новая окраска">
+<div id="left"><img id="before" src="before-near.jpg" alt="Старая окраска"></div>
+</figure>
+<label>До<input id="split" type="range" min="0" max="100" value="50" aria-label="Доля исходного кадра">После</label>
+<p>Потяните ползунок. На обеих половинах показан штатный Т1 в игре с одной и той же камеры.</p>
+<section>
+<div class="row"><h2>Как рисунок попал на модель</h2>
+<nav aria-label="Вид на листе">
+<button data-index="0">Спереди</button>
+<button data-index="1">Борт</button>
+<button data-index="2">Сверху</button>
+<button data-index="3">Сзади</button>
+<button data-index="4">Другой борт</button>
+<button data-index="5">Снизу</button>
+</nav></div>
+<div id="sheets">
+<figure><figcaption>1 · Сетка игры</figcaption><div class="crop"><img src="guide.png" alt="Шаблон из 14 объёмов"></div></figure>
+<figure><figcaption>2 · Рисунок ImageGen</figcaption><div class="crop"><img src="art.png" alt="Нарисованные панели"></div></figure>
+<figure><figcaption>3 · Цвета на гранях</figcaption><div class="crop"><img src="fitted.png" alt="Проверка переноса на игровую сетку"></div></figure>
+</div>
+<p>Розовый фон отсекается при переносе. Справа видны цвета, закреплённые за гранями до освещения. Сине-зелёные зоны принимают цвет команды. Участки за другими деталями могут остаться без рисунка.</p>
+</section>
+<footer><span>Шаг 10 см · Цвет с шагом до 5 см · 5 014 окрашенных граней</span>
+<nav><a href="guide.png">Шаблон</a><a href="art.png">Генерация</a><a href="fitted.png">Перенос</a><a href="README.md">Как повторить</a></nav></footer>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const cameras = document.querySelectorAll("[data-camera]");
+for (const button of cameras) button.onclick=()=>{
+    for (const b of cameras) b.setAttribute("aria-pressed",b===button);
+    for (const id of ["before","after"]) el(id).src=id+"-"+button.dataset.camera+".jpg";
+};
+el("split").oninput=e=>el("stage").style.setProperty("--cut",e.target.value+"%");
+el("zoom").onclick=()=>{
+    const active=el("stage").classList.toggle("zoom");
+    el("zoom").setAttribute("aria-pressed",active);
+    el("zoom").textContent=active?"Весь кадр":"Увеличить";
+};
+const angles=document.querySelectorAll("[data-index]");
+for (const button of angles) button.onclick=()=>{
+    const i=Number(button.dataset.index);
+    for (const b of angles) b.setAttribute("aria-pressed",b===button);
+    for(const img of document.querySelectorAll(".crop img")){
+        img.style.left=-(i%3)*100+"%";
+        img.style.top=(50-(Math.floor(i/3)+0.5)*158)+"%";
+    }
+};
+angles[1].onclick();
+</script>
+</html>

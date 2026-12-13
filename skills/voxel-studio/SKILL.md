@@ -14,6 +14,15 @@ Work from the repository root. Read `docs/19-asset-studio.md` for the recipe for
 3. Compile with `python scripts/asset-studio.py build RECIPE --out SCENE`. Build the optimized checker once if it is missing. Resolve any placement, shape, or snapshot errors in the recipe and rerun. Keep the recipe and scene so the user can iterate.
 4. Open the validated scene with `blast --range SCENE --skip-menu --realtime --view overview --fps-limit 200` when the user asks to see it in the game. For visual acceptance, use the current game build and inspect a native capture via `scripts/image-preview.py`. Return the scene, source recipe, and results actually verified.
 
+## Refinish an existing unit
+
+If the user wants a visual upgrade of an existing stock unit, start with its actual template. Read the [T1 example](../../data/asset-studio/tank-t1/README.md). Preserve its simulation body, movement, attachments and team identity.
+
+1. Run `python scripts/asset-studio-skin.py --unit Tank --guide out/t1/guide.png` with the requested stock kind. For an existing skin include `--base path/to/paint.bin` to project the current paint into the next guide.
+2. Use ImageGen to edit this six-view guide in place. Preserve each silhouette, common pitch, gaps, magenta and view alignment. Request flat albedo, clear clusters and a readable team-colour region in dark petrol blue. Keep seams and repeats aligned to the physical panels.
+3. Run `python scripts/asset-studio-skin.py --unit Tank --art out/t1/art.png --out out/t1/new.bin`. To edit only named volumes, supply the existing `--base` and repeat `--layer N` for each one. Zero is the root body. Check unchanged records elsewhere. Reject poor overlap and rerun the art pass on the same guide.
+4. Inspect the result with `--base out/t1/new.bin --guide out/t1/fitted.png`. Register the accepted file in `crates/render/src/model/paint.rs` for that kind and rebuild. Verify matched camera views for both teams and check exterior ownership, damage, template sharing and mesh cost. Keep the guide, ImageGen art and comparison with the asset. This path changes visible colour only.
+
 ## Generated bodies
 
 Use the [grid example](../../data/asset-studio/raster-bodies/grid.md) and [recipe](../../data/asset-studio/raster-bodies/grid.json) for new units and buildings. Generate the artwork with the image generation tool. Keep guides, accepted PNGs and recipe together. Use the same dimensions through all passes. Work in 100 mm cells where the physical size permits.
