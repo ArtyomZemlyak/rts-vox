@@ -640,7 +640,7 @@ def hull(size, views):
     return solid
 
 
-def carve_depth(solid, surface, edges, finishes, depth, offsets, voids, priority=()):
+def carve_depth(solid, surface, edges, finishes, depth, offsets, voids, priority=(), ramps=None, decks=()):
     """Apply registered recesses, keeping the support plane and every silhouette ray."""
     applied = [bytearray(len(panel)*len(panel[0])) for panel in depth]
     protected = (set(finishes) - surface.keys()) | voids
@@ -654,11 +654,15 @@ def carve_depth(solid, surface, edges, finishes, depth, offsets, voids, priority
     # Resolve competing recesses on a fitted roof before the wall trim,
     # keeping the same backing and silhouette checks in both cases.
     order = (lambda pair: (pair[0] not in priority, pair[0])) if priority else None
-    for cell, choice in sorted(surface.items(), key=order):
+    ordered = sorted(surface.items(), key=order)
+    # Reserve the original depth pass before attempting normal-driven cuts.
+    for extra, (cell, choice) in product((False, True) if ramps else (False,), ordered):
         if cell[1] == 0 or finishes.get(cell) == DISPLAY:
             continue
         candidates = sorted(edges.get(cell, [choice]))
         for _, _, side, u, v in candidates:
+            if ramps and ((u, v) in ramps[side]) != extra:
+                continue
             panel = depth[side]
             amount = panel[v][u] - 1
             if amount <= 0 or side == 5:
@@ -666,12 +670,17 @@ def carve_depth(solid, surface, edges, finishes, depth, offsets, voids, priority
             # At a shared ridge, only extend a broad recess already present
             # on both sides of the step. Preserve narrow trim and corner posts.
             if cell in edges and any(
-                not (0 <= a < len(panel[0]) and 0 <= b < len(panel) and panel[b][a] > 1)
+                not (0 <= a < len(panel[0]) and 0 <= b < len(panel) and panel[b][a] > 1
+                     and (extra or not ramps or (a, b) not in ramps[side]))
                 for a, b in ((u-1, v), (u+1, v), (u, v-1), (u, v+1))
             ):
                 continue
             normal = INWARD[side]
             column = [shift(cell, normal, k) for k in range(amount+2)]
+            # Keep exposed sidewall finishes outside authored decks as well.
+            if extra and any(all(a-1 <= q <= b for a, q, b in zip(lo, p, hi))
+                             for lo, hi, _ in decks for p in column[:amount]):
+                continue
             if any(p not in solid or p in protected or p in reserved or p[1] == 0
                    for p in column):
                 continue
@@ -691,6 +700,21 @@ def carve_depth(solid, surface, edges, finishes, depth, offsets, voids, priority
             reserved.update(column)
             cuts[cell] = column[:amount], column[amount], side, u, v
             break
+    if ramps:
+        # Reservations and deck clearance can break a broad strip into pinholes.
+        # Only commit connected runs of at least three surviving normal samples.
+        pending = {(i, u, v): cell for cell, (_, _, i, u, v) in cuts.items() if (u, v) in ramps[i]}
+        while pending:
+            start, cell = pending.popitem()
+            component, cells = [start], [cell]
+            for i, u, v in component:
+                for key in ((i, u+1, v), (i, u-1, v), (i, u, v+1), (i, u, v-1)):
+                    if key in pending:
+                        component.append(key)
+                        cells.append(pending.pop(key))
+            if len(cells) < 3:
+                for cell in cells:
+                    del cuts[cell]
     for removed, inset, side, u, v in cuts.values():
         solid.difference_update(removed)
         applied[side][v*len(depth[side][0])+u] = len(removed)
@@ -703,7 +727,7 @@ def carve_depth(solid, surface, edges, finishes, depth, offsets, voids, priority
 
 def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
                    detailed=False, decks=(), cut=None, reverse=None, reverse_paint=None,
-                   tiles=(), paint_tiles=(), micro=None, locked=False, depth=None, offsets=None, priority=()):
+                   tiles=(), paint_tiles=(), micro=None, locked=False, depth=None, offsets=None, priority=(), ramps=None):
     nx, ny, nz = size
     solid = hull(size, views)
     if reverse is not None:
@@ -725,7 +749,7 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
     shell = solid.copy() if decks and depth is not None else set()
     machinery = build_decks(solid, finishes, decks) if decks else set()
     if depth is not None:
-        cuts = carve_depth(solid, surface, edges, finishes, depth, offsets, shell - solid, priority)
+        cuts = carve_depth(solid, surface, edges, finishes, depth, offsets, shell - solid, priority, ramps, decks)
         previous = surface
         edges = {}
         surface = surface_map(solid, ny, surfaces, edges)

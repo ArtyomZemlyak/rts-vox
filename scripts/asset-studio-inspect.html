@@ -57,6 +57,7 @@ figure canvas{height:clamp(150px,22vw,305px);display:block;background:#0e151d;bo
 <output id="score" aria-live="polite"></output>
 <div class="row"><nav id="angles" aria-label="Проекция"></nav>
 <button id="registration" hidden aria-pressed="false">До выравнивания</button>
+<button id="bevel" hidden aria-pressed="false">Только фаски</button>
 <button id="relief" hidden aria-pressed="false">Показать глубину</button></div>
 <div id="frames">
 <figure><figcaption id="sourceTitle">Рисунок после разбора</figcaption><canvas id="source"></canvas></figure>
@@ -88,7 +89,9 @@ function button(group, label, action) {
 }
 let angle = 0, relief = false, initial = false;
 byId("registration").onclick = () => { initial = !initial; compare(angle); };
-byId("relief").onclick = () => { relief = !relief; compare(angle); };
+let bevelOnly = false;
+byId("bevel").onclick = () => { bevelOnly = !bevelOnly; relief = false; compare(angle); };
+byId("relief").onclick = () => { relief = !relief; bevelOnly = false; compare(angle); };
 function compare(index) {
     angle = index;
     const {w,h,sheet,body,raw,depth,original} = model.comparisons[index];
@@ -102,14 +105,18 @@ function compare(index) {
     byId("sourceTitle").textContent=!original ? "Рисунок после разбора" :
         showOriginal ? before : after;
     const a=atob(showOriginal ? original : sheet), b=atob(body);
-    const offsets = relief && depth ? atob(depth) : "";
+    const {bevel,normalOverlap} = model.comparisons[index];
+    const showBevels = !!bevel && bevelOnly;
+    byId("bevel").hidden = !bevel;
+    byId("bevel").setAttribute("aria-pressed",showBevels);
+    const offsets = showBevels ? atob(bevel) : relief && depth ? atob(depth) : "";
     const button = byId("relief");
     button.hidden = !depth;
-    button.setAttribute("aria-pressed",!!offsets);
-    button.textContent = offsets ? "Показать различия" : "Показать глубину";
+    button.setAttribute("aria-pressed",!!offsets && !showBevels);
+    button.textContent = offsets && !showBevels ? "Показать различия" : "Показать глубину";
     byId("legend").hidden = !!offsets;
     byId("recesses").hidden = !offsets;
-    byId("mode").textContent = offsets ? "Рельеф вокселей" : "Различия";
+    byId("mode").textContent = showBevels ? "Фаски по нормалям" : offsets ? "Рельеф вокселей" : "Различия";
     const scale = [[54,73,91],[115,220,231],[255,182,79],[255,96,79]];
     if(offsets) {
         const counts = [0,0,0,0];
@@ -145,13 +152,15 @@ function compare(index) {
     for(const {ctx,image} of canvases) ctx.putImageData(image,0,0);
     const ratio = (x,total) => total ? (100*x/total).toFixed(1).replace(".",",")+"%" : "—";
     const guide = raw ? "Рисунок до привязки "+ratio(...raw)+" · силуэт после привязки " : "Силуэт ";
-    byId("score").textContent = guide+ratio(common,union)+" · материал в общей области "+
+    const normals = showBevels ? "Совпадение карты нормалей "+ratio(...normalOverlap)+" · " : "";
+    byId("score").textContent = normals+guide+ratio(common,union)+" · материал в общей области "+
         ratio(matches,common)+" · граней с мелкой отделкой во всей модели "+fmt(model.micro);
     for(const [k,b] of Array.from(byId("angles").children).entries())
         b.setAttribute("aria-pressed",k===index);
 }
 function select(body) {
     model = body;
+    bevelOnly = false;
     data = new Uint8Array(body.size.reduce((a,b) => a*b));
     const runs = atob(body.runs);
     for(let i=0, pos=0; i<runs.length; i+=2) {

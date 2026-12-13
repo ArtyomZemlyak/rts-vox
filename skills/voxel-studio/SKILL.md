@@ -39,6 +39,14 @@ For walkers and overlapping panels, follow the [Strider example](../../data/asse
 2. Use a [JSON recipe](../../data/asset-studio/strider/recipe.json) with disjoint target groups. Use `repeat_matching` only if all matching shells should share artwork. Use `bridge_to_root` only on verified fixed panels intersecting the root. Rebuild the recipe when changing these panels. Run `python scripts/asset-studio-skin.py --unit Strider --recipe data/asset-studio/strider/recipe.json --out out/walk/paint.bin` and inspect a fitted guide.
 3. Compare both sides and the same route before and after the edit. Check the inside of a raised leg, repeated bands, edge continuity and team identity. Check that the player and ordinary unit render paths agree. Record any breaks or extra mesh cost.
 
+## Cloud passes for generated bodies
+
+Use the [relay workflow](../../data/asset-studio/raster-bodies/normals.md). Generate art in the cloud. Keep geometry assembly, sampling and validation deterministic. Do not install local inference models for this workflow.
+
+1. For a registered raster recipe run `python scripts/asset-studio.py cloud-pass RECIPE --asset ID --channel normal --provider imagegen --out JOB`. Use a new folder per attempt. Select `grid` for colour on the locked shape, `depth` for recesses, then optionally `normal` for broad bevels. For a custom prompt pass `--prompt-file FILE`. Preserve the layout, palette contract and camera axes. Compare the same camera before accepting physical edits.
+2. With ImageGen, send the reference PNGs in the order printed by the tool and the exact text of prompt.txt. For an authorized Gemini Apps edit use `--provider gemini`, send only those inputs to Nano Banana and get the original download. For an explicitly delegated Antigravity run use `--provider antigravity --run-agy` once. The CLI must be signed in. Omit `--run-agy` to just prepare the job. Keep existing service permissions. Do not infer success from available quota, retry charges or use paid API credentials. If a provider rejects the task, preserve its request, disclose the error and use a separate job for any permitted fallback.
+3. Save the original image, then run `python scripts/asset-studio.py cloud-build RECIPE JOB RESPONSE --out VARIANT` with the optimized checker. Use the resulting recipe.json as the next pass input. Verify the raw overlap and applied depth by side, including “Только фаски” in inspect.html. A normal map estimates local orientation only. Use explicit decks for interiors. Preserve the baseline if a pass gives no useful change.
+
 ## Generated bodies
 
 Use the [grid example](../../data/asset-studio/raster-bodies/grid.md) and [recipe](../../data/asset-studio/raster-bodies/grid.json) for new units and buildings. Generate the artwork with the image generation tool. Keep guides, accepted PNGs and recipe together. Use the same dimensions through all passes. Work in 100 mm cells where the physical size permits.

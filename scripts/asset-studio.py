@@ -19,11 +19,15 @@ try:
     import asset_studio_grid as grid
     import asset_studio_cuboids as cuboids
     import asset_studio_radial as radial
+    import asset_studio_normals as normals
+    import asset_studio_cloud as cloud
 except ModuleNotFoundError:
     from scripts import asset_studio_raster as raster
     from scripts import asset_studio_grid as grid
     from scripts import asset_studio_cuboids as cuboids
     from scripts import asset_studio_radial as radial
+    from scripts import asset_studio_normals as normals
+    from scripts import asset_studio_cloud as cloud
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -98,11 +102,26 @@ def ron_list(lines):
     return "[\n" + "".join(f"        {line},\n" for line in lines) + "    ]"
 
 
+def read_body_rgb(path, n, height=None, *, native_size=None):
+    """Use the same centre sampling on FFmpeg and Windows for all body PNG passes."""
+    if native_size is None and path.suffix.lower() == ".png":
+        with path.open("rb") as source:
+            header = source.read(24)
+        if len(header) != 24 or not header.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError(f"{path.name}: invalid PNG")
+        native_size = struct.unpack(">II", header[16:])
+        if not all(native_size):
+            raise ValueError(f"{path.name}: empty PNG")
+    return read_rgb(path, n, height, native_size=native_size)
+
+
 def raster_body(spec, directory, size, core_size, mobile, micro=None, comparisons=None):
-    fields(spec, (), ("sheet", "detail", "reverse", "grid", "blueprint", "depth", "radial", "paint", "interior", "cut"))
+    fields(spec, (), ("sheet", "detail", "reverse", "grid", "blueprint", "depth", "normal", "radial", "paint", "interior", "cut"))
     locked = "grid" in spec
     if "radial" in spec and "depth" not in spec:
         raise ValueError("radial requires a registered depth atlas")
+    if "normal" in spec and not locked:
+        raise ValueError("normal requires a registered grid")
     if "depth" in spec and not locked:
         raise ValueError("depth requires a registered grid")
     if "blueprint" in spec and ("sheet" in spec or not locked):
@@ -121,31 +140,31 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
             raise ValueError("body rasters must be next to the recipe")
         return path
 
-    base = (raster.read_views(local_raster(spec["sheet"]), size, read_rgb)
+    base = (raster.read_views(local_raster(spec["sheet"]), size, read_body_rgb)
             if "sheet" in spec else None)
     if "blueprint" in spec:
-        base = grid.blueprint(local_raster(spec["blueprint"]), size, read_rgb)
+        base = grid.blueprint(local_raster(spec["blueprint"]), size, read_body_rgb)
     tiles, paint_tiles = [], []
     detailed = "detail" in spec
     if detailed:
-        refined = raster.read_views(local_raster(spec["detail"]), size, read_rgb, True, tiles)
+        refined = raster.read_views(local_raster(spec["detail"]), size, read_body_rgb, True, tiles)
         raster.check_projection(base, refined, "detail pass", 78)
         base = refined
     reverse = reverse_paint = None
     if "reverse" in spec:
         if not detailed:
             raise ValueError("reverse views require a detail sheet")
-        reverse = raster.read_views(local_raster(spec["reverse"]), size, read_rgb, True, tiles)
+        reverse = raster.read_views(local_raster(spec["reverse"]), size, read_body_rgb, True, tiles)
     scores = []
     if locked:
-        base, reverse, tiles, scores = grid.read_atlas(local_raster(spec["grid"]), size, read_rgb, base)
+        base, reverse, tiles, scores = grid.read_atlas(local_raster(spec["grid"]), size, read_body_rgb, base)
         if scores:
             print(spec["grid"], "grid IoU", " ".join(f"{n/d:.1%}" for n, d in scores))
         detailed = True
     depth, offsets = None, []
     if "depth" in spec:
         direct, opposite, _, overlap = grid.read_atlas(
-            local_raster(spec["depth"]), size, read_rgb, base, depth=True)
+            local_raster(spec["depth"]), size, read_body_rgb, base, depth=True)
         depth = direct + raster.register_reverse(base, opposite)
         print(spec["depth"], "depth IoU", " ".join(f"{n/d:.1%}" for n, d in overlap))
     decks = []
@@ -160,7 +179,7 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
         atlas = local_raster(interior[name])
         if fixed:
             grid.check_canvas(atlas, 1, 1)
-        pixels = read_rgb(atlas, 2 * (grid.DECK_EDGE if fixed else raster.PANEL))
+        pixels = read_body_rgb(atlas, 2 * (grid.DECK_EDGE if fixed else raster.PANEL))
         read_plan = grid.read_deck if fixed else raster.read_deck
         for level in levels:
             fields(level, ("min", "max", "panel"))
@@ -190,12 +209,12 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
             boxes.append(cuboid(box, size))
         if "grid" in paint:
             paint_views, reverse_paint, paint_tiles, _ = grid.read_atlas(
-                local_raster(paint["grid"]), size, read_rgb, base)
+                local_raster(paint["grid"]), size, read_body_rgb, base)
         else:
-            paint_views = raster.read_views(local_raster(paint["sheet"]), size, read_rgb, detailed,
+            paint_views = raster.read_views(local_raster(paint["sheet"]), size, read_body_rgb, detailed,
                                             paint_tiles if detailed else None)
             if "reverse" in paint:
-                reverse_paint = raster.read_views(local_raster(paint["reverse"]), size, read_rgb,
+                reverse_paint = raster.read_views(local_raster(paint["reverse"]), size, read_body_rgb,
                                                   True, paint_tiles)
     priority = set()
     original = None
@@ -226,13 +245,25 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
                         for x, z, _, _ in radial.disc(cx, cz, radius)}
         print(rule["view"], "centres", centres, "colour/depth folds",
               colour[0] if colour else 0, shape[0] if shape else 0)
+    ramps = None
+    if "normal" in spec:
+        shell = grid.project_shell(size, base)
+        vectors, overlap = normals.read_normals(local_raster(spec["normal"]), size, read_body_rgb, shell)
+        if depth is None:
+            depth = [[[int(d >= 0) for d in row] for row in panel] for panel in shell]
+        ramps = normals.bevels(depth, shell, vectors, sides if "radial" in spec else ())
+        print(spec["normal"], "normal IoU", " ".join(f"{n/d:.1%}" for n, d in overlap))
     volume, fuel = raster.reconstruction(
         size, base, core_size, mobile, paint_views, boxes,
         detailed=detailed, decks=decks, cut=cut,
         reverse=reverse, reverse_paint=reverse_paint,
         tiles=tiles, paint_tiles=paint_tiles, micro=micro, locked=locked, depth=depth, offsets=offsets,
-        priority=priority,
+        priority=priority, ramps=ramps,
     )
+    if ramps is not None:
+        actual = [sum(offsets[i][v*len(depth[i][0])+u] for u, v in cells)
+                  for i, cells in enumerate(ramps)]
+        print("normal bevels, proposed rays", list(map(len, ramps)), "removed voxels", actual)
     if comparisons is not None:
         views = base + (raster.register_reverse(base, reverse) if reverse is not None else [])
         records = micro[0] if micro else ""
@@ -247,6 +278,14 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
             panel["raw"] = score
         for panel, raster_depth in zip(comparisons, offsets):
             panel["depth"] = base64.b64encode(raster_depth).decode("ascii")
+        if ramps is not None:
+            for i, cells in enumerate(ramps):
+                applied = bytearray(len(offsets[i]))
+                for u, v in cells:
+                    idx = v*len(depth[i][0])+u
+                    applied[idx] = offsets[i][idx]
+                comparisons[i]["bevel"] = base64.b64encode(applied).decode("ascii")
+                comparisons[i]["normalOverlap"] = overlap[i]
     return volume, fuel
 
 
@@ -613,7 +652,7 @@ def read_rgb(path, n, height=None, *, native_size=None):
     ffmpeg = shutil.which("ffmpeg")
     bundled = ROOT / "cache/video-tools/imageio_ffmpeg/binaries/ffmpeg-win-x86_64-v7.1.exe"
     if native_size and native_size[0]*native_size[1] > 24*1024*1024:
-        raise ValueError("stock sheet exceeds 24 megapixels")
+        raise ValueError("sheet exceeds 24 megapixels")
     if ffmpeg or bundled.is_file():
         w, h = native_size or (n, rows)
         raw = subprocess.run([
@@ -721,6 +760,21 @@ def main():
     styles = subs.add_parser("styles", help="find local visual references by form, surface, light or motion")
     styles.add_argument("query", nargs="*", help="style id or visual keywords")
     styles.add_argument("--json", action="store_true", help="include recipe, preview and code paths")
+    request = subs.add_parser("cloud-pass", help="prepare reference PNGs and a prompt for an image provider")
+    request.add_argument("recipe", type=Path)
+    request.add_argument("--asset", required=True)
+    request.add_argument("--prompt-file", type=Path, help="override the default art prompt")
+    request.add_argument("--channel", choices=cloud.PROMPTS, required=True)
+    request.add_argument("--provider", choices=("imagegen", "gemini", "antigravity"), required=True)
+    request.add_argument("--out", type=Path, required=True)
+    request.add_argument("--run-agy", action="store_true", help="send exactly one request via Antigravity CLI")
+    request.add_argument("--agy", type=Path, help="path to the official agy executable")
+    accept = subs.add_parser("cloud-build", help="import a returned atlas into a new validated scene")
+    accept.add_argument("recipe", type=Path)
+    accept.add_argument("job", type=Path)
+    accept.add_argument("result", type=Path)
+    accept.add_argument("--out", type=Path, required=True)
+    accept.add_argument("--checker", type=Path, default=ROOT / f"target/sim-test/asset-studio-check{EXE}")
     build = subs.add_parser("build", help="validate and publish a scene")
     build.add_argument("recipe", type=Path)
     build.add_argument("--out", type=Path, required=True)
@@ -767,6 +821,26 @@ def main():
                     print(f"  {item['source']}  {item['entry']}()  ·  data/asset-studio/{item['check']}")
                 if not matches:
                     print("No matching styles. Run styles without a query to list all.")
+        elif args.action == "cloud-pass":
+            if args.run_agy and args.provider != "antigravity" or args.agy and not args.run_agy:
+                raise ValueError("--run-agy needs --provider antigravity, --agy requires --run-agy")
+            scene = load_json(args.recipe)
+            for asset in scene["assets"]:
+                if asset["id"] == args.asset:
+                    if math.prod(point(asset["size"], 3, 1, 128)) > 64**3:
+                        raise ValueError("the raster body exceeds 262144 cells")
+            cloud.prepare(args.recipe, scene, args.asset, args.channel, args.provider, read_body_rgb, args.out,
+                          args.prompt_file.read_text(encoding="utf-8-sig").strip() if args.prompt_file else None)
+            if args.run_agy:
+                cloud.run_antigravity(args.out.resolve(), args.agy.resolve() if args.agy else shutil.which("agy"))
+        elif args.action == "cloud-build":
+            def validate(candidate, directory):
+                inspection = []
+                scene = compile_scene(candidate, directory, inspection)
+                publish(directory/"scene.ron", scene, args.checker.resolve())
+                publish(directory/"inspect.html", inspection_page(inspection))
+
+            cloud.accept(args.recipe, load_json(args.recipe), args.job, args.result, args.out, validate)
         elif args.action == "paint-guide":
             assets = [a for a in load_json(args.recipe)["assets"] if a["id"] == args.asset]
             if len(assets) != 1 or assets[0]["type"] not in ("unit", "building") or "parts" not in assets[0]:
@@ -812,9 +886,9 @@ def main():
             source = args.blueprint or args.sheet
             if source and args.out.resolve() == source.resolve():
                 raise ValueError("keep the input sheet separate from the guide")
-            views = grid.raster.read_views(args.sheet, size, read_rgb) if args.sheet else None
+            views = grid.raster.read_views(args.sheet, size, read_body_rgb) if args.sheet else None
             if args.blueprint:
-                views = grid.blueprint(args.blueprint, size, read_rgb)
+                views = grid.blueprint(args.blueprint, size, read_body_rgb)
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_bytes(grid.guide(size, views))
             edge, pitch, *_ = next(grid.frames(size))

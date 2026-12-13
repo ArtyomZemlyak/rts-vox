@@ -42,7 +42,7 @@ footer{color:#aabed2}
 <label for="split"><span>До</span><span>После</span></label>
 <input id="split" type="range" min="0" max="100" value="50" aria-label="Доля исходного кадра">
 <footer><span id="caption">Потяните ползунок, чтобы сравнить способы генерации.</span>
-<nav><a href="#radial">Катки и вентиляторы</a><a href="#depth">Объём</a><a href="#grid">Сетка</a><a href="#smooth">Сглаживание</a><a id="sheet" href="veer-detail.png">Исходный лист</a><a id="inspector" href="inspect.html">Проекции и разрезы</a></nav></footer>
+<nav><a href="#normals">Фаски</a><a href="#radial">Катки и вентиляторы</a><a href="#depth">Объём</a><a href="#grid">Сетка</a><a href="#smooth">Сглаживание</a><a id="sheet" href="veer-detail.png">Исходный лист</a><a id="inspector" href="inspect.html">Проекции и разрезы</a></nav></footer>
 </main>
 <script>
 const byId = id => document.getElementById(id);
@@ -53,6 +53,9 @@ let enlarged=false;
 zoom.onclick=()=>{enlarged=!enlarged;select(current);};
 let current=buttons[0];
 function select(button) {
+    const normals=location.hash==="#normals";
+    buttons[0].hidden=normals;
+    if(normals) button=buttons[1];
     current=button;
     const early=location.hash==="#smooth";
     const depth=location.hash==="#depth";
@@ -64,6 +67,14 @@ function select(button) {
     zoom.setAttribute("aria-pressed",enlarged);
     zoom.textContent=enlarged?"Весь кадр":"Увеличить детали";
     byId("stage").setAttribute("data-detail",radial && enlarged ? id : "");
+    if(normals) {
+        byId("before").src="normal-before.jpg";
+        byId("after").src="normal-after.jpg";
+        byId("sheet").href="relay-normal.png";
+        byId("inspector").href="normals-inspect.html";
+        byId("caption").textContent="Справа добавлены фаски по карте нормалей. Посмотрите на углы у крыши и опоры. В разрезах выберите relay и «Только фаски».";
+        return;
+    }
     if(radial) {
         const view=car?"car.jpg":"close.jpg";
         byId("before").src="depth-"+view;
