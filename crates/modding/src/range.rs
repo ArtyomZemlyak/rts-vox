@@ -240,6 +240,11 @@ pub struct RangeBody {
     /// A zero byte is air. The two geometry representations are exclusive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voxels: Option<String>,
+    /// Optional 2x2 finish samples on one exposed face per occupied cell.
+    /// Each sorted hex record is five digits of linear cell index, one of
+    /// direction (+X,-X,+Y,-Y,+Z,-Z), then four finish codes in UV row order.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub micro: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub barrel: Option<([u8; 3], [u8; 3], u8)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -278,6 +283,35 @@ impl RangeBody {
         })
     }
 
+    pub fn micro_tiles(text: &str) -> impl Iterator<Item = Option<(usize, u8, [u8; 4])>> + '_ {
+        text.as_bytes().chunks_exact(10).map(|row| {
+            if !row.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            let packed = u64::from_str_radix(std::str::from_utf8(row).ok()?, 16).ok()?;
+            let index = (packed >> 20) as usize;
+            let side = ((packed >> 16) & 15) as u8;
+            let codes = [12, 8, 4, 0].map(|shift| ((packed >> shift) & 15u64) as u8);
+            (side < 6 && codes.iter().all(|c| (1..=14).contains(c)))
+                .then_some((index, side, codes))
+        })
+    }
+
+    fn valid_micro(&self, voxels: &str) -> bool {
+        if self.micro.len() > voxels.len() * 5 || !self.micro.len().is_multiple_of(10) {
+            return false;
+        }
+        let mut next = 0;
+        Self::micro_tiles(&self.micro).all(|record| {
+            let Some((index, _, _)) = record else { return false };
+            if index < next || index >= voxels.len() / 2 || &voxels.as_bytes()[2*index..2*index+2] == b"00" {
+                return false;
+            }
+            next = index + 1;
+            true
+        })
+    }
+
     fn valid(&self, kind: RangeUnitKind) -> bool {
         let inside = |min: &[u8; 3], max: &[u8; 3]| {
             (0..3).all(|a| min[a] < max[a] && max[a] <= self.size[a])
@@ -290,10 +324,11 @@ impl RangeBody {
                     && self.size.iter().all(|n| (1..=128).contains(n))
                     && voxels.len() <= 2 * 64usize.pow(3)
                     && voxels.len() == 2 * self.size.iter().map(|&n| usize::from(n)).product::<usize>()
+                    && self.valid_micro(voxels)
                     && self.voxel_codes().all(|code| {
                         code.is_some_and(|code| code == 0 || code >> 4 <= 14 && (1..=5).contains(&(code & 15)))
                     }),
-                None => self.size.iter().all(|n| (1..=64).contains(n))
+                None => self.micro.is_empty() && self.size.iter().all(|n| (1..=64).contains(n))
                     && (1..=48).contains(&self.parts.len())
                     && self.parts.iter().all(|p| inside(&p.min, &p.max)),
             }
@@ -1471,11 +1506,19 @@ mod tests {
             cell_mm: Some(100),
             parts: Vec::new(),
             voxels: Some("82".repeat(90)),
+            micro: String::new(),
             barrel: None,
             fuel: None,
         };
         assert!(body.valid(RangeUnitKind::Base));
         assert_eq!(body.voxel_codes().next(), Some(Some(0x82)));
+        body.micro = "000000888e0005912345".into();
+        assert!(body.valid(RangeUnitKind::Base));
+        for bad in ["0", "0000061111", "0000010000", "000001111f", "0005a11111", "00000011110000011111"] {
+            body.micro = bad.into();
+            assert!(!body.valid(RangeUnitKind::Base), "{bad}");
+        }
+        body.micro.clear();
         body.voxels.as_mut().unwrap().replace_range(..2, "f1");
         assert!(!body.valid(RangeUnitKind::Base));
         body.voxels = Some("82".repeat(89));

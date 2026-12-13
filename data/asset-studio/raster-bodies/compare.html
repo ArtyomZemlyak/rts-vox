@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voxel Studio · Сравнение в игре</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#e7edf4;background:#0e151d;font:16px/1.45 system-ui,sans-serif}
+main{width:min(1430px,96%);margin:2vh auto}
+header,footer,nav,label{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer,label{justify-content:space-between}
+header,footer{padding:16px 3px}
+h1{font-size:clamp(20px,3vw,30px);margin:0}
+small,a{color:#98e6ef}
+small{font-size:12px;letter-spacing:2px}
+figure{margin:0;position:relative;overflow:hidden;border-radius:12px;--split:50%;background:#141e29}
+img{display:block;width:100%;height:auto}
+#before{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+figure::after{content:"";position:absolute;left:var(--split);top:0;bottom:0;border-left:2px solid #98e6ef;pointer-events:none}
+button{color:inherit;background:#253546;border:1px solid #415267;border-radius:8px;font:inherit;cursor:pointer;padding:7px 14px}
+button:hover{border-color:#9abcce}
+button[aria-pressed=true]{background:#98e6ef;color:#081d27;border-color:transparent}
+input{width:100%;height:28px;accent-color:#98e6ef;cursor:ew-resize;margin:0}
+label{font-weight:600;margin:12px 0 0}
+footer{color:#aabed2}
+</style>
+<main>
+<header>
+<div><small>VOXEL STUDIO</small><h1>Сравнение в игре</h1></div>
+<nav aria-label="Модель">
+<button data-id="veer" aria-pressed="true">Веер</button>
+<button data-id="relay" aria-pressed="false">Станция</button>
+</nav>
+</header>
+<figure id="stage">
+<img id="after" src="veer-in-game.jpg" alt="Новая сборка">
+<img id="before" src="veer-before-smoothing.jpg" alt="Исходная сборка">
+</figure>
+<label for="split"><span>До</span><span>После</span></label>
+<input id="split" type="range" min="0" max="100" value="50" aria-label="Доля исходного кадра">
+<footer><span>Потяните ползунок. Обе версии собраны из одних и тех же рисунков.</span>
+<nav><a id="sheet" href="veer-detail.png">Исходный лист</a><a href="inspect.html">Проекции и разрезы</a></nav></footer>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+byId("split").oninput = e => byId("stage").style.setProperty("--split",e.target.value+"%");
+const buttons = document.querySelectorAll("button");
+for(const button of buttons) button.onclick=()=>{
+    for(const other of buttons) other.setAttribute("aria-pressed",other===button);
+    const id=button.dataset.id;
+    byId("after").src=id+"-in-game.jpg";
+    byId("before").src=id+"-before-smoothing.jpg";
+    byId("sheet").href=id+"-detail.png";
+};
+</script>
+</html>

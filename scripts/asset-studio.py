@@ -90,7 +90,7 @@ def ron_list(lines):
     return "[\n" + "".join(f"        {line},\n" for line in lines) + "    ]"
 
 
-def raster_body(spec, directory, size, core_size, mobile):
+def raster_body(spec, directory, size, core_size, mobile, micro=None, comparisons=None):
     fields(spec, ("sheet",), ("detail", "reverse", "paint", "interior", "cut"))
 
     def local_raster(value):
@@ -103,16 +103,17 @@ def raster_body(spec, directory, size, core_size, mobile):
         return path
 
     base = raster.read_views(local_raster(spec["sheet"]), size, read_rgb)
+    tiles, paint_tiles = [], []
     detailed = "detail" in spec
     if detailed:
-        refined = raster.read_views(local_raster(spec["detail"]), size, read_rgb, True)
+        refined = raster.read_views(local_raster(spec["detail"]), size, read_rgb, True, tiles)
         raster.check_projection(base, refined, "detail pass", 78)
         base = refined
     reverse = reverse_paint = None
     if "reverse" in spec:
         if not detailed:
             raise ValueError("reverse views require a detail sheet")
-        reverse = raster.read_views(local_raster(spec["reverse"]), size, read_rgb, True)
+        reverse = raster.read_views(local_raster(spec["reverse"]), size, read_rgb, True, tiles)
     decks = []
     if "interior" in spec:
         interior = spec["interior"]
@@ -138,16 +139,28 @@ def raster_body(spec, directory, size, core_size, mobile):
         if "reverse" in paint:
             if reverse is None:
                 raise ValueError("reverse paint requires reverse views")
-            reverse_paint = raster.read_views(local_raster(paint["reverse"]), size, read_rgb, True)
         if not isinstance(paint["mask"], list) or not 1 <= len(paint["mask"]) <= 48:
             raise ValueError("paint mask requires 1..48 voxel boxes")
         for box in paint["mask"]:
             fields(box, ("min", "max"))
             boxes.append(cuboid(box, size))
-        paint_views = raster.read_views(local_raster(paint["sheet"]), size, read_rgb, detailed)
-    return raster.reconstruction(size, base, core_size, mobile, paint_views, boxes,
-                                 detailed=detailed, decks=decks, cut=cut,
-                                 reverse=reverse, reverse_paint=reverse_paint)
+        paint_views = raster.read_views(local_raster(paint["sheet"]), size, read_rgb, detailed,
+                                        paint_tiles if detailed else None)
+        if "reverse" in paint:
+            reverse_paint = raster.read_views(local_raster(paint["reverse"]), size, read_rgb, True, paint_tiles)
+    volume, fuel = raster.reconstruction(
+        size, base, core_size, mobile, paint_views, boxes,
+        detailed=detailed, decks=decks, cut=cut,
+        reverse=reverse, reverse_paint=reverse_paint,
+        tiles=tiles, paint_tiles=paint_tiles, micro=micro,
+    )
+    if comparisons is not None:
+        views = base + (raster.register_reverse(base, reverse) if reverse is not None else [])
+        records = micro[0] if micro else ""
+        for w, h, sheet, body in raster.compare_views(size, volume, records, views, tiles):
+            comparisons.append({"w": w, "h": h, "sheet": base64.b64encode(sheet).decode("ascii"),
+                                "body": base64.b64encode(body).decode("ascii")})
+    return volume, fuel
 
 
 def inspection_body(asset, volume):
@@ -188,13 +201,17 @@ def body_ron(asset, kind, directory, inspection=None):
             raise ValueError("body cell must be 100 or 200 mm")
         cell = f",cell_mm:Some({mm})"
     if "raster" in asset:
+        micro = []
+        comparisons = [] if inspection is not None else None
         volume, anchor = raster_body(
-            asset["raster"], directory, size, core, kind == "Tank"
+            asset["raster"], directory, size, core, kind == "Tank", micro, comparisons
         )
         if inspection is not None:
-            inspection.append(inspection_body(asset, volume))
+            inspection.append(dict(inspection_body(asset, volume), comparisons=comparisons,
+                                   micro=len(micro[0]) // 10 if micro else 0))
         fuel = f",fuel:Some({ron_tuple(anchor)})" if anchor is not None else ""
-        return f'(size:{ron_tuple(size)},core_size:{core},voxels:Some("{volume.hex()}"){fuel}{cell})'
+        detail = f',micro:"{micro[0]}"' if micro and micro[0] else ""
+        return f'(size:{ron_tuple(size)},core_size:{core},voxels:Some("{volume.hex()}"){detail}{fuel}{cell})'
     if not 1 <= len(asset["parts"]) <= 48:
         raise ValueError("a body requires 1..48 cuboids")
     lines = []

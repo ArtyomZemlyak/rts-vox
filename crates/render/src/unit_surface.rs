@@ -130,21 +130,38 @@ fn linear_to_srgb(v: f32) -> f32 {
 pub fn map(buf: &mut MeshBuf, start: usize, metres_per_unit: f32) {
     for i in start..buf.pos.len() {
         let n = Vec3::from_array(buf.nrm[i]);
-        let an = n.abs();
-        let (u, v) = if an.x >= an.y && an.x >= an.z {
-            (Vec3::Z, Vec3::Y)
-        } else if an.y >= an.z {
-            (Vec3::X, Vec3::Z)
-        } else {
-            (Vec3::X, Vec3::Y)
-        };
-        let pos = Vec3::from_array(buf.pos[i]) * metres_per_unit / PERIOD_METRES;
-        let tangent = (u - n * n.dot(u)).normalize();
-        let handedness = n.cross(tangent).dot(v).signum();
-        buf.uv.push([pos.dot(u), pos.dot(v)]);
-        buf.tan.push(tangent.extend(handedness).to_array());
+        map_vertex(buf, i, metres_per_unit, n);
     }
 }
+
+/// Pick one projection for an entire patch. Choosing it per vertex would
+/// stretch a texture across unrelated axes on the 45-degree transition.
+pub(crate) fn map_quads(buf: &mut MeshBuf, metres_per_unit: f32) {
+    for start in (0..buf.pos.len()).step_by(4) {
+        let normal = buf.nrm[start..start+4].iter().map(|n| Vec3::from_array(*n)).sum();
+        for i in start..start+4 {
+            map_vertex(buf, i, metres_per_unit, normal);
+        }
+    }
+}
+
+fn map_vertex(buf: &mut MeshBuf, i: usize, metres_per_unit: f32, plane: Vec3) {
+    let n = Vec3::from_array(buf.nrm[i]);
+    let an = plane.abs();
+    let (u, v) = if an.x >= an.y && an.x >= an.z {
+        (Vec3::Z, Vec3::Y)
+    } else if an.y >= an.z {
+        (Vec3::X, Vec3::Z)
+    } else {
+        (Vec3::X, Vec3::Y)
+    };
+    let pos = Vec3::from_array(buf.pos[i]) * metres_per_unit / PERIOD_METRES;
+    let tangent = (u - n * n.dot(u)).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
+    let handedness = n.cross(tangent).dot(v).signum();
+    buf.uv.push([pos.dot(u), pos.dot(v)]);
+    buf.tan.push(tangent.extend(handedness).to_array());
+}
+
 pub fn materials(
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,

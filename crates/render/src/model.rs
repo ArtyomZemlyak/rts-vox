@@ -57,6 +57,9 @@ use voxel::unit::{Attach, UnitBody, TURN};
 
 use crate::geom::MeshBuf;
 
+mod raster;
+pub use raster::raster_body_to_mesh;
+
 #[path = "model/rubble.rs"]
 mod rubble;
 pub use rubble::rubble_pile_to_mesh;

@@ -284,6 +284,15 @@ pub(super) fn siege_steel(buf: &mut MeshBuf) {
     }
 }
 fn build(unit: &Snapshot, pristine: &voxel::unit::UnitBody, skins: &SkinBindings) -> Vec<Built> {
+    build_body(unit, pristine, skins, None)
+}
+
+fn build_body(
+    unit: &Snapshot,
+    pristine: &voxel::unit::UnitBody,
+    skins: &SkinBindings,
+    raster: Option<&str>,
+) -> Vec<Built> {
     let config = &unit.config;
     let id = unit.id;
     let mut result = Vec::new();
@@ -308,21 +317,34 @@ fn build(unit: &Snapshot, pristine: &voxel::unit::UnitBody, skins: &SkinBindings
                     rows: (usize, usize),
                     turret: bool| {
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
-        render::model::body_to_mesh(
-            body,
-            body_tint(unit.allied, id),
-            1.0,
-            rows,
-            if unit.revision.damage > 0 {
-                render::model::DAMAGE_BEVEL
-            } else if unit.revision.kind == RangeUnitKind::ArtilleryTurretT3 {
-                render::model::BEVEL
-            } else {
-                0.35
-            },
-            pivot,
-            &mut bufs,
-        );
+        let owners = if let Some(micro) = raster {
+            // Imported volumes are rigid, with one full-height root layer.
+            if rows.0 == rows.1 { return; }
+            Some(render::model::raster_body_to_mesh(
+                body, body_tint(unit.allied, id), pivot, &mut bufs, micro, |cell| {
+                    let Some(&work) = unit.dents.get(&cell) else { return 0.0 };
+                    let cost = sim_core::blast::unit_work(body, cell.map(usize::from), config);
+                    (work as f32 / cost as f32).clamp(0.0, 1.0)
+                },
+            ))
+        } else {
+            render::model::body_to_mesh(
+                body,
+                body_tint(unit.allied, id),
+                1.0,
+                rows,
+                if unit.revision.damage > 0 {
+                    render::model::DAMAGE_BEVEL
+                } else if unit.revision.kind == RangeUnitKind::ArtilleryTurretT3 {
+                    render::model::BEVEL
+                } else {
+                    0.35
+                },
+                pivot,
+                &mut bufs,
+            );
+            None
+        };
         for (k, buf) in bufs.iter_mut().enumerate() {
             if buf.idx.is_empty() {
                 continue;
@@ -343,7 +365,9 @@ fn build(unit: &Snapshot, pristine: &voxel::unit::UnitBody, skins: &SkinBindings
                         cell.y as u8,
                         cell.z as u8,
                     ]);
-                    let owner = if let Some(seg) = segment.filter(|&seg| seg != 255) {
+                    let owner = if let Some(ref cells) = owners {
+                        Some(cells[k][j / 4])
+                    } else if let Some(seg) = segment.filter(|&seg| seg != 255) {
                         local_cell.and_then(|cell| skins.owner(pristine, seg, cell))
                     } else {
                         local_cell
@@ -387,7 +411,10 @@ fn build(unit: &Snapshot, pristine: &voxel::unit::UnitBody, skins: &SkinBindings
                         buf.col[j] = [col.x, col.y, col.z, 1.0];
                         // Sub-voxel deformation is presentation of the
                         // persisted work, never a second collision body.
-                        buf.pos[j] = (Vec3::from(buf.pos[j]) - normal * severity * 0.13).to_array();
+                        // The net already moved shared corners together.
+                        if owners.is_none() {
+                            buf.pos[j] = (Vec3::from(buf.pos[j]) - normal * severity * 0.13).to_array();
+                        }
                     }
                     let Some(owner) = owner else {
                         continue;
@@ -656,6 +683,10 @@ pub(super) fn update(
         };
         art.next_mesh = (id + 1) % count;
         let kind = snapshot.revision.kind.index();
+        let raster = scene.sim.layout.as_ref()
+            .and_then(|layout| layout.unit_bodies.get(&id))
+            .filter(|body| body.voxels.is_some())
+            .map(|body| body.micro.clone());
         let authored = scene.sim.units.get(id).and_then(|u| u.authored_template()).cloned();
         let pristine = art.pristine.clone();
         let skins = art.skins.clone();
@@ -663,7 +694,7 @@ pub(super) fn update(
             revision,
             task: AsyncComputeTaskPool::get().spawn(async move {
                 if let Some(authored) = authored {
-                    build(&snapshot, &authored, &SkinBindings::structural(&authored))
+                    build_body(&snapshot, &authored, &SkinBindings::structural(&authored), raster.as_deref())
                 } else {
                     build(&snapshot, &pristine[kind], &skins[kind])
                 }

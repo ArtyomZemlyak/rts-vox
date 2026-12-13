@@ -93,10 +93,124 @@ class AssetStudioTests(unittest.TestCase):
         size = (9, 9, 9)
         views = [[[8] * 9 for _ in range(9)] for _ in range(3)]
         views[2][4][4] = raster.SMOKED
+        single, _ = reconstruction(size, views, 2, False, detailed=True)
+        self.assertEqual(single[(4 * 9 + 8) * 9 + 4] >> 4, raster.SMOKED)
+        views[2][4][5] = raster.SMOKED
         data, _ = reconstruction(size, views, 2, False, detailed=True)
         self.assertEqual(data[(4 * 9 + 8) * 9 + 4], 0)
         self.assertEqual(data[(4 * 9 + 7) * 9 + 4] >> 4, raster.SMOKED)
         self.assertEqual(data[(4 * 9 + 8) * 9 + 3] >> 4, raster.IVORY)
+
+    def test_windscreen_keeps_steps_solid_on_a_shallow_slope(self):
+        nx, ny, nz = 48, 52, 10
+        for run in range(1, 9):
+            with self.subTest(run=run):
+                side = [[raster.SMOKED if y <= 3 + x // run else 0 for x in range(nx)]
+                        for y in reversed(range(ny))]
+                front = [[raster.SMOKED] * nz if any(row) else [0] * nz for row in side]
+                top = [[raster.SMOKED] * nx for _ in range(nz)]
+                data, _ = reconstruction((nx, ny, nz), (front, side, top), 2, False, detailed=True)
+                for x in range(2, nx - 2):
+                    h = 3 + x // run
+                    for z in range(2, nz - 2):
+                        self.assertEqual(data[(z * ny + h) * nx + x] >> 4, raster.SMOKED)
+                        self.assertNotEqual(data[(z * ny + h - 1) * nx + x], 0)
+
+    def test_glass_shadows_preserve_frame_and_true_dark_paint(self):
+        grid = [[raster.SMOKED] * 8 for _ in range(7)]
+        for row in grid:
+            row[1] = raster.RUBBER
+        grid[2][4] = grid[2][5] = grid[3][4] = grid[4][4] = raster.RUBBER
+        grid[4][2] = grid[5][2] = raster.RUBBER
+        grid[4][5] = raster.DISPLAY
+        tiles = {(4, 2): (4, 4, 4, 11)}
+        raster.refine_panel(grid, tiles, {(1, 2), (4, 2), (5, 2), (4, 3), (4, 4), (2, 4)}, {(8, 4)})
+        self.assertEqual(grid[2][4:6], [raster.SMOKED] * 2)
+        self.assertEqual(grid[2][1], raster.RUBBER)
+        self.assertEqual(grid[3][4], raster.SMOKED)
+        self.assertEqual(grid[4][2], raster.RUBBER)
+        self.assertEqual(grid[5][2], raster.RUBBER)
+        self.assertEqual(grid[4][5], raster.DISPLAY)
+        self.assertFalse(tiles)
+
+    def test_only_weak_isolated_micro_samples_are_rejected(self):
+        grid = [[8] * 4 for _ in range(2)]
+        tiles = {(0, 0): (8, 8, 8, 9), (1, 1): (9, 8, 8, 8),
+                 (2, 0): (8, 12, 8, 8), (3, 1): (8, 8, 8, 10)}
+        raster.refine_panel(grid, tiles, set(), {(1, 1), (2, 2), (5, 0)})
+        self.assertNotIn((2, 0), tiles)
+        self.assertEqual(len(tiles), 3)
+        self.assertEqual(tiles[0, 0][-1], 9)
+        self.assertEqual(tiles[3, 1][-1], 10)
+
+    def test_plain_roof_keeps_a_contrasting_facade_at_a_sharp_corner(self):
+        n = 9
+        views = [[[c]*n for _ in range(n)] for c in (9, 10, 8)]
+        micro = []
+        data, _ = reconstruction((n, n, n), views, 2, False, detailed=True,
+                                 tiles=[{}, {}, {}], micro=micro)
+        index = (4*n+8)*n+8
+        self.assertEqual(data[index] >> 4, 8)
+        self.assertIn(f"{index:05x}09999", micro[0])
+
+    def test_comparison_rays_pick_the_nearest_surface_on_every_axis(self):
+        nx, ny, nz = size = 5, 3, 4
+        dims = ((nz, ny), (nx, ny), (nx, nz)) * 2
+        views = [[[8] * w for _ in range(h)] for w, h in dims]
+        for side in range(6):
+            codes = bytearray(nx * ny * nz)
+            cells = [(4, 1, 1), (2, 1, 0), (2, 2, 1), (0, 1, 1), (2, 1, 3), (2, 0, 1)]
+            for x, y, z in cells:
+                codes[(z*ny+y)*nx+x] = 0x81
+            x, y, z = cells[side]
+            index = (z*ny+y)*nx+x
+            micro = f"{index:05x}{raster.FACE[side]}9abc"
+            panels = list(raster.compare_views(size, codes, micro, views, []))
+            for i, (w, h, sheet, body) in enumerate(panels):
+                self.assertEqual((w, h), dims[i])
+                self.assertEqual(sheet, b"\x88" * (w*h*2))
+                self.assertEqual(len(body), len(sheet))
+                self.assertEqual(body.count(bytes.fromhex("9abc")), int(i == side))
+            w, h, _, body = panels[side]
+            u, v = raster.project(x, y, z, ny)[side % 3]
+            k = 2*(v*w+u)
+            self.assertEqual(body[k:k+2], bytes.fromhex("9abc"))
+
+    def test_micro_samples_and_reversal_preserve_quadrant_order(self):
+        # Four in-cell swatches on a magenta matte, with no colour mixing.
+        colors = [(245, 91, 4), (133, 63, 23), (220, 220, 220), (69, 78, 82)]
+        pixels = [(255, 0, 255)] * 16**2
+        for y in range(2, 14):
+            for x in range(2, 14):
+                pixels[16 * y + x] = colors[int(x >= 8) + 2 * int(y >= 8)]
+        sub = {}
+        raster.panel_grid(pixels, 16, 16, 0, (1, 1), raster.material, "synthetic", sub)
+        self.assertEqual(sub[0, 0], (9, 10, 13, 14))
+        views = [sub] * 6
+        size = (13, 4, 9)
+        self.assertEqual(raster.tile_at(views, size, 3, 8, 0), (10, 9, 14, 13))
+        self.assertEqual(raster.tile_at(views, size, 4, 12, 0), (10, 9, 14, 13))
+        self.assertEqual(raster.tile_at(views, size, 5, 0, 8), (13, 14, 9, 10))
+
+    def test_micro_paint_clears_old_detail_only_inside_mask(self):
+        n = 9
+        views = [[[8] * n for _ in range(n)] for _ in range(3)]
+        tiles = [{}, {}, {(4, 4): (8, 9, 8, 9), (5, 4): (8, 9, 8, 9)}]
+        before, after = [], []
+        args = ((n, n, n), views, 2, False)
+        base = reconstruction(*args, detailed=True, tiles=tiles, micro=before)
+        edited = reconstruction(*args, views, [((4, 8, 4), (5, 9, 5))], detailed=True,
+                                tiles=tiles, micro=after, paint_tiles=[{}, {}, {}])
+        self.assertEqual(base, edited)
+        self.assertEqual(len(before[0]), 20)
+        self.assertEqual(after[0], before[0][10:])
+        self.assertEqual(after[0], f"{(4*n+8)*n+5:05x}28989")
+
+        # A caller with only a full-cell paint sheet still clears old subtiles.
+        flat = []
+        reconstruction(*args, views, [((4, 8, 4), (5, 9, 5))], detailed=True,
+                       tiles=tiles, micro=flat)
+        self.assertEqual(flat, after)
 
     def test_deck_atlas_uses_the_selected_quadrant_and_rejects_bad_plans(self):
         n = raster.PANEL

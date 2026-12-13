@@ -19,7 +19,7 @@ ARMOUR, CORE, ENGINE, SENSOR = 1, 2, 3, 5
 # Higher-resolution sheets cover both sides and use authored finishes 9..14.
 RUBBER, STEEL, IVORY = 4, 6, 8
 ENAMEL, COPPER, SMOKED, DISPLAY, ALLOY, SLATE = range(9, 15)
-DETAIL_PANEL = 448
+DETAIL_PANEL = 720
 
 
 def material(rgb):
@@ -40,7 +40,7 @@ def material(rgb):
     return 2 if light >= 31 else RUBBER
 
 
-def panel_grid(pixels, stride, edge, panel, size, classify, label):
+def panel_grid(pixels, stride, edge, panel, size, classify, label, tiles=None):
     cols, rows = size
     origin = (panel // (stride // edge)) * edge * stride + panel % (stride // edge) * edge
 
@@ -88,27 +88,102 @@ def panel_grid(pixels, stride, edge, panel, size, classify, label):
         raise ValueError(f"{label}: panel {panel + 1} needs magenta padding on all sides")
     width, height = x1 - x0 + 1, y1 - y0 + 1
 
-    def sample(u, v):
-        samples = [
-            pixel(x0 + (6 * u + dx) * width // (6 * cols),
-                  y0 + (6 * v + dy) * height // (6 * rows))
+    def sample(u, v, factor):
+        # Both subtiles and the physical silhouette use the same normalized
+        # bounds. Read the source once and supersample at cell centres.
+        return [
+            pixel(x0 + (6 * u + dx) * width // (6 * factor * cols),
+                  y0 + (6 * v + dy) * height // (6 * factor * rows))
             for dy in (1, 3, 5) for dx in (1, 3, 5)
         ]
-        hits = [rgb for rgb in samples if not keyed(rgb)]
-        if len(hits) < 5:
-            return 0
-        counts = Counter(map(classify, hits))
+
+    def vote(hits):
+        counts = Counter(hits)
         if classify is material:
-            # Preserve thin luminous lines and coloured piping over a mostly neutral panel.
             for code in (DISPLAY, ENAMEL, COPPER):
-                if counts[code] >= 3:
+                if counts[code] * 3 >= len(hits):
                     return code
         return counts.most_common(1)[0][0]
 
-    return [[sample(u, v) for u in range(cols)] for v in range(rows)]
+    def cell(u, v):
+        if tiles is None:
+            hits = [classify(rgb) for rgb in sample(u, v, 1) if not keyed(rgb)]
+            return vote(hits) if len(hits) >= 5 else 0
+        groups = [[rgb for rgb in sample(2*u + du, 2*v + dv, 2) if not keyed(rgb)]
+                  for dv in (0, 1) for du in (0, 1)]
+        rgb = [color for group in groups for color in group]
+        if len(rgb) < 19:
+            return 0
+        main = vote([classify(color) for color in rgb])
+        # A reflection can go almost black on a dark blue pane. Only
+        # reconsider dark cells with a measurable blue-green cast.
+        if main in (RUBBER, 2) and sum(b >= r + 10 and g >= r + 7 for r, g, b in rgb) * 2 >= len(rgb):
+            shadows.add((u, v))
+        codes = []
+        for k, group in enumerate(groups):
+            hits = [classify(color) for color in group]
+            code = vote(hits) if len(hits) >= 5 else main
+            codes.append(code)
+            if code != main and hits.count(code) * 3 < 2 * len(hits):
+                weak.add((2*u + k % 2, 2*v + k // 2))
+        if len(set(codes)) > 1:
+            tiles[u, v] = tuple(codes)
+        return main
+
+    shadows, weak = set(), set()
+    grid = [[cell(u, v) for u in range(cols)] for v in range(rows)]
+    if tiles is not None:
+        refine_panel(grid, tiles, shadows, weak)
+    return grid
 
 
-def read_views(path, size, read_rgb, detailed=False):
+def refine_panel(grid, tiles, shadows, weak):
+    rows, cols = len(grid), len(grid[0])
+
+    def pane(u, v):
+        return 0 <= u < cols and 0 <= v < rows and grid[v][u] == SMOKED
+
+    # Bridge short reflections inside glazing. Stop at any opaque detail.
+    # Require glass on both sides of each axis, keeping trim and mullions.
+    def reaches_glass(u, v, dx, dy):
+        for _ in range(5):
+            u, v = u + dx, v + dy
+            if (u, v) not in shadows:
+                return pane(u, v)
+        return False
+
+    fill = [(u, v) for u, v in shadows
+            if all(reaches_glass(u, v, dx, dy)
+                   for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))]
+    for u, v in fill:
+        grid[v][u] = SMOKED
+        tiles.pop((u, v), None)
+
+    def at(x, y):
+        if 0 <= x < 2*cols and 0 <= y < 2*rows:
+            codes = tiles.get((x // 2, y // 2))
+            return codes[(y % 2)*2 + x % 2] if codes else grid[y // 2][x // 2]
+
+    # Remove unsupported mixed samples. Fine continuous diagonal lines
+    # and strongly classified single rivets survive. Read an immutable pass.
+    changes = {}
+    for x, y in weak:
+        uv = x // 2, y // 2
+        if uv not in tiles:
+            continue
+        code = at(x, y)
+        if any(at(x + dx, y + dy) == code for dx, dy in product((-1, 0, 1), repeat=2) if dx or dy):
+            continue
+        codes = changes.setdefault(uv, list(tiles[uv]))
+        codes[(y % 2)*2 + x % 2] = grid[y // 2][x // 2]
+    for uv, codes in changes.items():
+        if len(set(codes)) > 1:
+            tiles[uv] = tuple(codes)
+        else:
+            del tiles[uv]
+
+
+def read_views(path, size, read_rgb, detailed=False, tiles=None):
     nx, ny, nz = size
     edge = DETAIL_PANEL if detailed else PANEL
     pixels = read_rgb(path, 3 * edge, edge)
@@ -116,8 +191,102 @@ def read_views(path, size, read_rgb, detailed=False):
     def basic(rgb):
         return min(PALETTE, key=lambda p: sum((a - b) ** 2 for a, b in zip(rgb, p[1])))[0]
 
-    return [panel_grid(pixels, 3 * edge, edge, panel, dims, material if detailed else basic, path.name)
-            for panel, dims in enumerate(((nz, ny), (nx, ny), (nx, nz)))]
+    views = []
+    for panel, dims in enumerate(((nz, ny), (nx, ny), (nx, nz))):
+        sub = {} if detailed else None
+        views.append(panel_grid(pixels, 3 * edge, edge, panel, dims,
+                                material if detailed else basic, path.name, sub))
+        if tiles is not None:
+            tiles.append(sub)
+    return views
+
+
+def tile_at(tiles, size, i, u, v):
+    # Reverse sheets are mirrored in the registered voxel frame. Reflect the
+    # quadrant order too, so lettering and seams aren't reversed per cell.
+    if not tiles:
+        return None
+    if i < 3 or len(tiles) == 3:
+        return tiles[i % 3].get((u, v))
+    nx, _, nz = size
+    if i < 5:
+        codes = tiles[i].get(((nz if i == 3 else nx) - 1 - u, v))
+        return codes and (codes[1], codes[0], codes[3], codes[2])
+    codes = tiles[i].get((u, nz - 1 - v))
+    return codes and (codes[2], codes[3], codes[0], codes[1])
+
+
+# Projection order (front, side, top, rear, other side, underside) to the
+# renderer's signed axis order (+X, -X, +Y, -Y, +Z, -Z).
+FACE = (0, 5, 2, 1, 4, 3)
+
+
+def compare_views(size, volume, micro, views, tiles):
+    """Match the compiled surface to each registered image, before lighting."""
+    nx, ny, nz = size
+    marks = {}
+    for j in range(0, len(micro), 10):
+        index = int(micro[j:j+5], 16)
+        marks[index] = (int(micro[j+5]), tuple(int(c, 16) for c in micro[j+6:j+10]))
+
+    for i, grid in enumerate(views):
+        width, height = len(grid[0]), len(grid)
+        # One closest material in each direction, in common model coordinates.
+        depth = (nx, nz, ny)[i % 3]
+        step = (-1, nx*ny, -nx, 1, -nx*ny, nx)[i]
+        source, result = bytearray(), bytearray()
+        for v, row in enumerate(grid):
+            for u, code in enumerate(row):
+                start = ((u*ny + ny-1-v)*nx + nx-1, (ny-1-v)*nx + u,
+                         (v*ny + ny-1)*nx + u, (u*ny + ny-1-v)*nx,
+                         ((nz-1)*ny + ny-1-v)*nx + u, v*ny*nx + u)[i]
+                end = start + step*depth
+                hit = next((p for p in range(start, end, step) if volume[p]), None)
+                face, samples = marks.get(hit, (None, None))
+                main = volume[hit] >> 4 if hit is not None else 0
+                expected = tile_at(tiles, size, i, u, v) if tiles else None
+                for buf, codes in ((source, expected or (code,)*4),
+                                   (result, samples if face == FACE[i] else (main,)*4)):
+                    buf.extend((codes[0]*16 + codes[1], codes[2]*16 + codes[3]))
+        yield width, height, source, result
+
+
+def encode_tiles(size, solid, surface, finishes, tiles, painted, paint_tiles, edges, views, reverse):
+    nx, ny, _ = size
+    records = []
+    for cell, (_, _, i, u, v) in surface.items():
+        if cell not in solid:
+            continue
+        source = paint_tiles if cell in painted else tiles
+        codes = tile_at(source, size, i, u, v)
+        main = finishes.get(cell)
+        if main == SMOKED:
+            # Glass is a continuous sheet. Retain the frame at full cell
+            # resolution and avoid turning painted reflections into lamps.
+            continue
+        # A plain primary face needs no subtiles. At a real corner we
+        # can then register the other panel's colours on its own face.
+        # Both faces must continue inward along the other panel. A stair
+        # riser fails this test, so slopes retain a continuous finish.
+        if not codes and cell not in painted and cell in edges:
+            for _, _, other, a, b in sorted(edges[cell]):
+                if other % 3 == i % 3:
+                    continue
+                left = surface.get(shift(cell, INWARD[i]))
+                right = surface.get(shift(cell, INWARD[other]))
+                if not left or not right or left[2] != other or right[2] != i:
+                    continue
+                second = projected_material(views, reverse, other, a, b)
+                candidate = tile_at(tiles, size, other, a, b) or (second,) * 4
+                if second and candidate != (main,) * 4:
+                    codes, i = candidate, other
+                    break
+        if not codes:
+            continue
+        x, y, z = cell
+        index = (z * ny + y) * nx + x
+        records.append(f"{index:05x}{FACE[i]}" + "".join(f"{c:x}" for c in codes))
+    return "".join(sorted(records))
 
 
 AIR, WALL, MACHINE, CONSOLE, SEAT, RACK = range(1, 7)
@@ -206,7 +375,7 @@ def seats(solid, edge, target):
 INWARD = ((-1, 0, 0), (0, 0, 1), (0, -1, 0), (1, 0, 0), (0, 0, -1), (0, 1, 0))
 
 
-def surface_map(solid, ny, count):
+def surface_map(solid, ny, count, edges=None):
     hits = [{} for _ in range(count)]
     for cell in solid:
         x, y, z = cell
@@ -225,6 +394,8 @@ def surface_map(solid, ny, count):
             neighbors = (rays.get(p) for p in ((u - 2, v), (u + 2, v), (u, v - 2), (u, v + 2)))
             variation = sum(abs(depth - other[0]) if other is not None else 2 for other in neighbors)
             choice = (variation, -(i % 3), i, u, v)
+            if edges is not None and cell in result:
+                edges.setdefault(cell, [result[cell]]).append(choice)
             if cell not in result or choice < result[cell]:
                 result[cell] = choice
     return result
@@ -245,12 +416,39 @@ def projected_material(views, reverse, i, u, v):
 def relief(solid, surface, views, reverse):
     finishes = {}
     cuts = {}
+    dark = (RUBBER, 2, SMOKED)
     for cell, (_, _, i, u, v) in surface.items():
-        code = projected_material(views, reverse, i, u, v)
-        finishes[cell] = code
-        if code not in (RUBBER, 2, SMOKED) or cell[1] == 0:
+        finishes[cell] = projected_material(views, reverse, i, u, v)
+
+    def crosses_step(cell, normal, tangent, side):
+        # A long tread can contain an apparently flat centre. Walk out
+        # through the dark patch until its first height change or boundary.
+        for n in range(1, 9):
+            p = shift(cell, tangent, n)
+            if p in surface and surface[p][2] == side and finishes[p] in dark:
+                continue
+            for offset in (-1, 1):
+                q = shift(p, normal, offset)
+                if q in surface and surface[q][2] == side and finishes[q] in dark:
+                    return True
+            return False
+        return False
+
+    for cell, (_, _, i, u, v) in surface.items():
+        if finishes[cell] not in dark or cell[1] == 0:
             continue
         direction = INWARD[i]
+        # A step on a slope can expose both a riser and a tread. Cutting
+        # only the treads there creates a row of false slots across glass.
+        # Require a full coplanar ring and a coherent dark feature.
+        tangents = [d for d in INWARD if not any(a and b for a, b in zip(d, direction))]
+        plane = [shift(cell, d) for d in tangents]
+        if any(p not in surface or surface[p][2] != i for p in plane):
+            continue
+        if not any(finishes[p] in dark for p in plane):
+            continue
+        if any(crosses_step(cell, direction, d, i) for d in tangents):
+            continue
         # Cut only on a continuous surface. Preserve silhouette edges and the
         # footprint, with at least two cells of backing behind the recess.
         outward = tuple(-a for a in direction)
@@ -358,7 +556,8 @@ def build_decks(solid, finishes, decks):
 
 
 def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
-                   detailed=False, decks=(), cut=None, reverse=None, reverse_paint=None):
+                   detailed=False, decks=(), cut=None, reverse=None, reverse_paint=None,
+                   tiles=(), paint_tiles=(), micro=None):
     nx, ny, nz = size
     solid = connected({
         (x, y, z) for x, y, z in product(range(nx), range(ny), range(nz))
@@ -377,12 +576,14 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
         reverse = register_reverse(views, reverse)
     surfaces = 6 if reverse is not None else 5 if detailed else 3
     surface = surface_map(solid, ny, surfaces)
+    edges = {}
     if detailed:
         finishes = relief(solid, surface, views, reverse)
-        if paint is not None:
-            surface = surface_map(solid, ny, surfaces)
+        if paint is not None or tiles:
+            surface = surface_map(solid, ny, surfaces, edges)
     else:
         finishes = {cell: views[i][v][u] for cell, (_, _, i, u, v) in surface.items()}
+    painted = set()
     machinery = build_decks(solid, finishes, decks) if decks else set()
     if paint is not None:
         check_projection(views, paint, "paint pass", 78)
@@ -394,10 +595,14 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
             color = projected_material(paint, reverse_paint, i, u, v)
             if color and any(all(a <= p < b for a, p, b in zip(lo, cell, hi)) for lo, hi in boxes):
                 finishes[cell] = color
+                painted.add(cell)
     if cut is not None:
         solid = {cell for cell in solid if cell[1] < cut}
     if detailed or decks or cut is not None:
         solid = connected(solid)
+    if micro is not None and tiles:
+        micro.append(encode_tiles(size, solid, surface, finishes, tiles, painted, paint_tiles,
+                                  edges, views, reverse))
     roles = {}
     core = seats(solid, core_size, (nx // 2, ny // 3, nz // 2))
     roles.update(dict.fromkeys(core, CORE))

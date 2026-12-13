@@ -23,6 +23,14 @@ aside{padding:16px 22px 18px;border-top:1px solid #344250}
 input{width:100%;height:22px;accent-color:#ff903e;cursor:pointer;margin:14px 0}
 #stat{font-size:14px}
 @media(max-width:670px){nav{gap:6px}button{padding:6px 9px;font-size:14px}aside{padding:12px}}
+#qa{padding:18px 22px;margin-bottom:32px}
+h2{font-size:20px;margin:0 0 8px}
+#frames{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}
+figure{margin:0;min-width:0}
+figure canvas{height:clamp(150px,22vw,305px);display:block;background:#0e151d;border-radius:8px;margin-top:8px}
+#score{display:block;color:#aabed2;margin-bottom:10px}
+#qa p{color:#aabed2;margin:5px 0 0;font-size:14px}
+@media(max-width:670px){#frames{grid-template-columns:1fr}figure canvas{height:200px}#qa{padding:12px}}
 </style>
 <main>
 <header>
@@ -44,6 +52,19 @@ input{width:100%;height:22px;accent-color:#ff903e;cursor:pointer;margin:14px 0}
 </aside>
 </article>
 <footer><span id="stat"></span><span>Цвета условные. Свет и материалы видны в игре.</span></footer>
+<article id="qa">
+<h2>Сверка с рисунком</h2>
+<output id="score" aria-live="polite"></output>
+<nav id="angles" aria-label="Проекция"></nav>
+<div id="frames">
+<figure><figcaption>Рисунок после разбора</figcaption><canvas id="source"></canvas></figure>
+<figure><figcaption>Собранная модель</figcaption><canvas id="surface"></canvas></figure>
+<figure><figcaption>Различия</figcaption><canvas id="diff"></canvas></figure>
+</div>
+<p><span style="color:#ff6865">Пропущено</span> · <span style="color:#50e1de">Добавлено</span> ·
+<span style="color:#ffbb56">Другая отделка</span> · Совпадения показаны серым.</p>
+<p>Сравнение всей модели до освещения и сглаживания. Слева показан исходный лист в палитре игры до перекраски. Обратные виды развёрнуты в координаты модели. Ползунок меняет только разрез выше.</p>
+</article>
 </main>
 <script>
 "use strict";
@@ -62,6 +83,39 @@ function button(group, label, action) {
     byId(group).appendChild(b);
     return b;
 }
+function compare(index) {
+    const {w,h,sheet,body} = model.comparisons[index];
+    const a=atob(sheet), b=atob(body);
+    const canvases = ["source","surface","diff"].map(id=>{
+        const el = byId(id);
+        el.width=2*w; el.height=2*h;
+        const ctx = el.getContext("2d");
+        return {ctx, image:ctx.createImageData(2*w,2*h)};
+    });
+    let union=0, common=0, matches=0;
+    for(let i=0;i<4*w*h;i++) {
+        const shift=i%2?0:4;
+        const src=a.charCodeAt(i>>1)>>shift&15, dst=b.charCodeAt(i>>1)>>shift&15;
+        if(!src && !dst) continue;
+        union++;
+        if(src && dst) common++;
+        if(src===dst) matches++;
+        const x=2*(Math.floor(i/4)%w)+i%2;
+        const y=2*Math.floor(i/(4*w))+((i>>1)&1);
+        const delta = !dst ? [255,104,101] : !src ? [80,225,222] :
+            src!==dst ? [255,187,86] : [54,73,91];
+        [palette[src],palette[dst],delta].forEach((rgb,k)=>{
+            if(k===0 && !src || k===1 && !dst) return;
+            canvases[k].image.data.set([...rgb,255],4*(y*2*w+x));
+        });
+    }
+    for(const {ctx,image} of canvases) ctx.putImageData(image,0,0);
+    const ratio = (x,total) => total ? (100*x/total).toFixed(1).replace(".",",")+"%" : "—";
+    byId("score").textContent = "Силуэт "+ratio(common,union)+" · материал в общей области "+
+        ratio(matches,common)+" · граней с мелкой отделкой во всей модели "+fmt(model.micro);
+    for(const [k,b] of Array.from(byId("angles").children).entries())
+        b.setAttribute("aria-pressed",k===index);
+}
 function select(body) {
     model = body;
     data = new Uint8Array(body.size.reduce((a,b) => a*b));
@@ -72,6 +126,13 @@ function select(body) {
         pos = end;
     }
     spin = 0;
+    const labels = ["Спереди","Сбоку","Сверху","Сзади","Другой борт","Снизу"];
+    byId("angles").replaceChildren();
+    byId("qa").hidden = !body.comparisons?.length;
+    if(!byId("qa").hidden) {
+        body.comparisons.forEach((_,i)=>button("angles",labels[i],()=>compare(i)));
+        compare(0);
+    }
     slider.max = body.size[1];
     byId("decks").replaceChildren();
     function preset(label, level) {
