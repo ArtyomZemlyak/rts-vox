@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Что теряется между картинкой и объёмом</title>
+<style>
+:root{color-scheme:dark;--text:#edf5fa;--muted:#a8becb;--grid:#30414d;--a:#76dfcc;--b:#ffa85d;--c:#f681a4}
+*{box-sizing:border-box}
+body{margin:0 auto;width:min(1140px,94%);background:#0b141b;color:var(--text);font:16px/1.5 system-ui, sans-serif;padding:4vh 0 7vh}
+header,nav,.line,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.line{justify-content:space-between}
+h1,h2,p,figure{margin:0}h1{font-size:clamp(24px,4vw,36px);line-height:1.2}
+h2{font-size:20px;margin-top:24px}p,small,figcaption,td,th{color:var(--muted)}
+small{font-size:12px;letter-spacing:2px;color:var(--a)}
+a{color:var(--a);text-underline-offset:3px}
+p{margin-top:9px;max-width:90ch}
+button,select{font:inherit;color:inherit;border:1px solid var(--grid);border-radius:8px;background:#162631;padding:6px 12px;cursor:pointer}
+button:hover,select:hover{border-color:var(--a)}
+button[aria-pressed=true]{color:#102630;background:var(--a);border-color:var(--a);font-weight:600}
+:focus-visible{outline:2px solid var(--b);outline-offset:3px}
+nav{margin:24px 0 14px;gap:7px}
+#view{border:1px solid var(--grid);border-radius:14px;padding:18px;background:#101e28}
+.panels{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+canvas{display:block;width:100%;height:auto;aspect-ratio:3/2;background:#091219;border-radius:8px}
+figcaption{margin-bottom:7px;font-size:15px}
+select{max-width:100%}
+label{display:flex;gap:12px;align-items:center}
+input{flex:1;min-width:40px;accent-color:var(--a);cursor:pointer}
+.slice{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:15px 0}
+.slice label{flex:1;min-width:180px}
+output{font-variant-numeric:tabular-nums}
+.legend{font-size:14px;margin:12px 0}
+.legend span:before{content:"■";color:var(--tone);margin-right:5px}
+#metrics{font-size:clamp(16px,2.4vw,22px);display:flex;flex-wrap:wrap;gap:8px 24px;font-variant-numeric:tabular-nums}
+#note{min-height:3em}
+#chart{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;margin:10px 0}
+td,th{padding:10px 8px;text-align:right;border-bottom:1px solid var(--grid);white-space:nowrap}
+th{text-align:left;font-weight:500}thead td{font-weight:600}
+tbody th button{border:0;background:none;color:var(--text);padding:3px 6px}
+td.active{color:var(--text);font-weight:700}
+td:last-child{color:var(--a)}
+footer{margin-top:22px;border-top:1px solid var(--grid);padding-top:14px}
+@media(max-width:680px){.panels{grid-template-columns:1fr;gap:8px}#view{padding:12px}nav button,td,th{font-size:14px}#note{min-height:0}h2{margin-top:18px}}
+</style>
+<header><div><small>VOXEL STUDIO / 2D → 3D</small><h1>Куда пропадают пустоты</h1></div><a href="README.md">Исследование</a></header>
+<p>Слева игровая модель. Справа попытка восстановить её по проекциям. Оранжевым отмечена лишняя материя, розовым — пропавшие ячейки. Выберите способ и двигайте срез.</p>
+<nav id="models" aria-label="Объект"></nav>
+<section id="view">
+<div class="line"><label>Метод <select id="method"></select></label><span id="size"></span></div>
+<div class="legend"><span style="--tone:var(--a)">Материя</span><span style="--tone:var(--b)">Заполнилось зря</span><span style="--tone:var(--c)">Пропало</span><span>Тёмный фон — воздух</span></div>
+<div class="panels">
+<figure><figcaption>Эталон</figcaption><canvas width="990" height="660" id="ref" aria-label="Срез игровой модели"></canvas></figure>
+<figure><figcaption id="caption"></figcaption><canvas width="990" height="660" id="result" aria-label="Срез с ошибками восстановления"></canvas></figure>
+</div>
+<div class="slice"><select id="axis" aria-label="Плоскость"><option value="2">Вдоль</option><option value="0">Поперёк</option><option value="1">Сверху</option></select>
+<label>Срез <input id="pos" type="range" min="0"><output id="where" for="pos"></output></label>
+<button id="worst">Самый большой промах</button></div>
+<div id="metrics" aria-live="polite"></div>
+<p id="note"></p>
+</section>
+<h2>Совпадение всего объёма, %</h2>
+<p>Нажмите на название строки, чтобы сменить метод. Среднее даёт каждой модели один голос. Все строки, кроме исходных PNG и сдвига, используют безошибочные данные самого эталона.</p>
+<div id="chart"></div>
+<p>100% означает, что каждая занятая и пустая ячейка совпала. Два или три отрезка требуют знать, где за внешней стенкой начинается и заканчивается воздух. Обычная фотография этой информации не даёт.</p>
+<footer class="line"><a href="results.json">Точные значения</a><a href="benchmark.py">Как считали</a><a id="sheet" href="#">Лист ImageGen</a></footer>
+<script src="slices.js"></script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const names=["Веер","Станция","Створ","Купол Т1","Скат Т2"];
+const labels={
+ art:["Маски с листа ImageGen","Три маски из первой строки сохранённого цветного PNG. Используем известную сетку, без исправления по эталону. Эти листы изначально создавались по шаблонам."],
+ mask:["3 точных силуэта","Любая ячейка, попавшая во все три тени, считается занятой. Даже идеальные контуры оставляют лишний объём."],
+ diagonal:["+ 4 диагонали","К трём силуэтам добавлены четыре проекции вдоль диагоналей куба. Новые ракурсы помогают увидеть наклоны, но не закрытые помещения."],
+ depth:["6 первых глубин","Вдоль каждой оси известны первый и последний занятые воксели. Между ними может оказаться скрытая пустота."],
+ two:["До 2 отрезков","Дополнительно сохраняем самый длинный промежуток воздуха на каждом луче по трём осям. Это данные из эталона, а не предсказание нейросети."],
+ three:["До 3 отрезков","Учитываем два самых длинных промежутка. Здесь этого хватает всем пяти моделям. Гарантии для других объектов нет."],
+ lossless:["Все слои по вертикали","Для каждого столбца записаны все промежутки с материей. Это контроль точного хранения формы, включая полости."],
+ shift:["Сдвиг на 1 ячейку","Сдвигаем одну из трёх точных масок на одну ячейку вдоль Z. Появляется риск потерять даже видимую часть модели."]
+};
+let chosen=1, data;
+const model=()=>study.models[chosen], method=()=>$("method").value, axis=()=>+$("axis").value;
+const bit=m=>1<<study.methods.indexOf(m), truth=bit("lossless");
+const fmt=n=>n.toLocaleString("ru-RU"), pct=n=>n.toLocaleString("ru-RU",{minimumFractionDigits:2,maximumFractionDigits:2});
+for(const [id,[label]] of Object.entries(labels)) $("method").add(new Option(label,id));
+$("method").value="mask";
+names.forEach((name,i)=>{const b=document.createElement("button");b.textContent=name;b.onclick=()=>load(i);$("models").append(b)});
+function load(i){
+ chosen=i;
+ const m=model(),raw=atob(study.slices[i]);
+ data=new Uint8Array(m.size.reduce((a,b)=>a*b));let offset=0;
+ for(let j=0;j<raw.length;j+=2){const n=raw.charCodeAt(j);data.fill(raw.charCodeAt(j+1),offset,offset+n);offset+=n}
+ if(offset!==data.length) throw Error("Slice length mismatch");
+ Array.from($("models").children).forEach((b,j)=>b.setAttribute("aria-pressed",j===i));
+ $("size").textContent=m.size.join(" × ")+" · "+fmt(m.count)+" вокселей";
+ $("sheet").href="../"+m.art.file;
+ chart(); choosePlane();
+}
+function choosePlane(){
+ $("pos").max=model().size[axis()]-1;
+ $("pos").value=Math.floor(model().size[axis()]/2);worst();
+}
+function worst(){
+ const [w,h,d]=model().size, counts=new Int32Array(model().size[axis()]);
+ const test=bit(method());
+ for(let i=0;i<data.length;i++) if(Boolean(data[i]&truth)!==Boolean(data[i]&test)){
+   const k=axis()===0?i%w:axis()===1?Math.floor(i/w)%h:Math.floor(i/(w*h));counts[k]++;
+ }
+ const max=Math.max(...counts);
+ if(max) $("pos").value=counts.indexOf(max);
+ draw();
+}
+function draw(){
+ const m=model(), [nx,ny,nz]=m.size, a=axis(), pos=+$("pos").value;
+ const mode=method(), mask=bit(mode), s=m.scores[mode];
+ const w=a===0?nz:nx,h=a===1?nz:ny, scale=Math.floor(Math.min(958/w,628/h));
+ $("where").value=(pos+1)+" / "+m.size[a];
+ $("caption").textContent=labels[mode][0];
+ for(const canvas of [$("ref"),$("result")]){
+  const ctx=canvas.getContext("2d");ctx.clearRect(0,0,990,660);
+  for(let v=0;v<h;v++)for(let u=0;u<w;u++){
+   const x=a===0?pos:u,y=a===1?pos:ny-v-1,z=a===2?pos:a===1?v:u;
+   const code=data[x+nx*(y+ny*z)],has=code&truth,visible=canvas.id==="ref"?has:code&mask;
+   ctx.fillStyle=has?(visible?"#76dfcc":"#f681a4"):(visible?"#ffa85d":"#13232d");
+   ctx.fillRect(Math.floor((990-w*scale)/2)+u*scale,Math.floor((660-h*scale)/2)+v*scale,scale-1,scale-1);
+  }
+ }
+ $("metrics").innerHTML="<strong>Весь объём · "+pct(s.iou)+"%</strong><span style='color:var(--b)'>Лишних "+fmt(s.extra)+"</span><span style='color:var(--c)'>Пропущено "+fmt(s.missing)+"</span>";
+ $("note").textContent=labels[mode][1];
+}
+function chart(){
+ const table=document.createElement("table");
+ table.innerHTML="<thead><tr><th>Источник</th>"+names.map(n=>"<td>"+n+"</td>").join("")+"<td>Среднее</td></tr></thead>";
+ const body=table.createTBody();
+ for(const [id,[label]] of Object.entries(labels)){
+  const row=body.insertRow(),th=document.createElement("th"),b=document.createElement("button");
+  b.textContent=label;b.setAttribute("aria-pressed",id===method());b.onclick=()=>{$("method").value=id;chart();draw()};
+  th.append(b);row.append(th);
+  let sum=0;
+  study.models.forEach((m,i)=>{const td=row.insertCell();const v=m.scores[id].iou;sum+=v;td.textContent=pct(v);if(i===chosen)td.className="active"});
+  row.insertCell().textContent=pct(sum/study.models.length);
+ }
+ $("chart").replaceChildren(table);
+}
+$("axis").onchange=choosePlane;$("pos").oninput=draw;$("worst").onclick=worst;
+$("method").onchange=()=>{chart();draw()};load(1);
+</script>
+</html>

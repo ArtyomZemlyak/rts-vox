@@ -1,0 +1,359 @@
+{
+  "methods": [
+    "mask",
+    "diagonal",
+    "depth",
+    "two",
+    "three",
+    "lossless",
+    "shift",
+    "art"
+  ],
+  "models": [
+    {
+      "id": "veer",
+      "size": [
+        90,
+        40,
+        64
+      ],
+      "count": 90157,
+      "occupiedColumns": 5575,
+      "runs": 10878,
+      "maxRuns": 4,
+      "art": {
+        "file": "raster-bodies/veer-grid-v2.png",
+        "imageSize": [
+          1536,
+          1024
+        ],
+        "maskIoU": [
+          98.683,
+          98.604,
+          99.695,
+          95.015,
+          98.605,
+          99.516
+        ]
+      },
+      "scores": {
+        "mask": {
+          "extra": 28150,
+          "missing": 0,
+          "iou": 76.206
+        },
+        "diagonal": {
+          "extra": 28072,
+          "missing": 0,
+          "iou": 76.256
+        },
+        "depth": {
+          "extra": 23137,
+          "missing": 0,
+          "iou": 79.578
+        },
+        "two": {
+          "extra": 1224,
+          "missing": 0,
+          "iou": 98.661
+        },
+        "three": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "lossless": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "shift": {
+          "extra": 29487,
+          "missing": 2338,
+          "iou": 73.4
+        },
+        "art": {
+          "extra": 28845,
+          "missing": 1715,
+          "iou": 74.32
+        }
+      }
+    },
+    {
+      "id": "relay",
+      "size": [
+        74,
+        62,
+        56
+      ],
+      "count": 78719,
+      "occupiedColumns": 3733,
+      "runs": 9019,
+      "maxRuns": 4,
+      "art": {
+        "file": "raster-bodies/relay-grid.png",
+        "imageSize": [
+          1536,
+          1024
+        ],
+        "maskIoU": [
+          98.734,
+          99.004,
+          100.0,
+          98.354,
+          98.638,
+          98.34
+        ]
+      },
+      "scores": {
+        "mask": {
+          "extra": 52215,
+          "missing": 0,
+          "iou": 60.121
+        },
+        "diagonal": {
+          "extra": 52190,
+          "missing": 0,
+          "iou": 60.133
+        },
+        "depth": {
+          "extra": 50264,
+          "missing": 0,
+          "iou": 61.031
+        },
+        "two": {
+          "extra": 2120,
+          "missing": 0,
+          "iou": 97.378
+        },
+        "three": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "lossless": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "shift": {
+          "extra": 54396,
+          "missing": 2576,
+          "iou": 57.201
+        },
+        "art": {
+          "extra": 51888,
+          "missing": 1597,
+          "iou": 59.049
+        }
+      }
+    },
+    {
+      "id": "stvor-t3",
+      "size": [
+        56,
+        30,
+        52
+      ],
+      "count": 25530,
+      "occupiedColumns": 2368,
+      "runs": 2621,
+      "maxRuns": 3,
+      "art": {
+        "file": "stvor/art.png",
+        "imageSize": [
+          1536,
+          1024
+        ],
+        "maskIoU": [
+          100.0,
+          98.354,
+          99.958,
+          99.903,
+          98.356,
+          100.0
+        ]
+      },
+      "scores": {
+        "mask": {
+          "extra": 6914,
+          "missing": 0,
+          "iou": 78.689
+        },
+        "diagonal": {
+          "extra": 4797,
+          "missing": 0,
+          "iou": 84.182
+        },
+        "depth": {
+          "extra": 45,
+          "missing": 0,
+          "iou": 99.824
+        },
+        "two": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "three": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "lossless": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "shift": {
+          "extra": 7447,
+          "missing": 954,
+          "iou": 74.525
+        },
+        "art": {
+          "extra": 7124,
+          "missing": 83,
+          "iou": 77.929
+        }
+      }
+    },
+    {
+      "id": "t1",
+      "size": [
+        36,
+        30,
+        36
+      ],
+      "count": 12356,
+      "occupiedColumns": 856,
+      "runs": 1230,
+      "maxRuns": 3,
+      "art": {
+        "file": "turrets/t1/art.png",
+        "imageSize": [
+          1536,
+          1024
+        ],
+        "maskIoU": [
+          99.369,
+          100.0,
+          100.0,
+          100.0,
+          100.0,
+          100.0
+        ]
+      },
+      "scores": {
+        "mask": {
+          "extra": 2144,
+          "missing": 0,
+          "iou": 85.214
+        },
+        "diagonal": {
+          "extra": 898,
+          "missing": 0,
+          "iou": 93.225
+        },
+        "depth": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "two": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "three": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "lossless": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "shift": {
+          "extra": 2334,
+          "missing": 240,
+          "iou": 82.478
+        },
+        "art": {
+          "extra": 2220,
+          "missing": 0,
+          "iou": 84.769
+        }
+      }
+    },
+    {
+      "id": "t2",
+      "size": [
+        48,
+        42,
+        48
+      ],
+      "count": 30402,
+      "occupiedColumns": 1682,
+      "runs": 2448,
+      "maxRuns": 3,
+      "art": {
+        "file": "turrets/t2/art.png",
+        "imageSize": [
+          1536,
+          1024
+        ],
+        "maskIoU": [
+          100.0,
+          99.92,
+          99.465,
+          100.0,
+          99.761,
+          99.881
+        ]
+      },
+      "scores": {
+        "mask": {
+          "extra": 7852,
+          "missing": 0,
+          "iou": 79.474
+        },
+        "diagonal": {
+          "extra": 4434,
+          "missing": 0,
+          "iou": 87.272
+        },
+        "depth": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "two": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "three": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "lossless": {
+          "extra": 0,
+          "missing": 0,
+          "iou": 100.0
+        },
+        "shift": {
+          "extra": 8366,
+          "missing": 631,
+          "iou": 76.793
+        },
+        "art": {
+          "extra": 7784,
+          "missing": 55,
+          "iou": 79.472
+        }
+      }
+    }
+  ]
+}
