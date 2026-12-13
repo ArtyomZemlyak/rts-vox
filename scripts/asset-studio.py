@@ -540,7 +540,19 @@ def mask_terrain(base, candidate, mask):
     return {**base, "terrain": {"cell": cell, "cells": cells}}
 
 
-def read_rgb(path, n, height=None):
+def centre_samples(raw, width, height, columns, rows):
+    # Use the same half-pixel convention as read_rgb_windows. FFmpeg's
+    # fixed-point nearest-neighbour scaling rounds some edge ties differently.
+    offsets = [(2*x+1)*width//(2*columns) for x in range(columns)]
+    result = []
+    for y in range(rows):
+        start = (2*y+1)*height//(2*rows) * width
+        result.extend((raw[i], raw[i+1], raw[i+2]) for i in
+                      (3*(start+x) for x in offsets))
+    return result
+
+
+def read_rgb(path, n, height=None, *, native_size=None):
     rows = n if height is None else height
     if path.suffix.lower() not in {".png", ".bmp", ".jpg", ".jpeg", ".ppm", ".pgm"}:
         raise ValueError(f"{path}: expected a local raster image")
@@ -548,13 +560,20 @@ def read_rgb(path, n, height=None):
         raise ValueError("raster input exceeds 24 MiB")
     ffmpeg = shutil.which("ffmpeg")
     bundled = ROOT / "cache/video-tools/imageio_ffmpeg/binaries/ffmpeg-win-x86_64-v7.1.exe"
+    if native_size and native_size[0]*native_size[1] > 24*1024*1024:
+        raise ValueError("stock sheet exceeds 24 megapixels")
     if ffmpeg or bundled.is_file():
+        w, h = native_size or (n, rows)
         raw = subprocess.run([
             ffmpeg or bundled, "-v", "error", "-nostdin", "-threads", "1",
             "-protocol_whitelist", "file,pipe", "-i", path,
-            "-filter_threads", "1", "-vf", f"scale={n}:{rows}:flags=neighbor,setsar=1,format=rgb24",
+            "-filter_threads", "1", "-vf", f"scale={w}:{h}:flags=neighbor,setsar=1,format=rgb24",
             "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
         ], check=True, timeout=25, stdout=subprocess.PIPE).stdout
+        if native_size and native_size != (n, rows):
+            if len(raw) != w*h*3:
+                raise ValueError(f"unable to decode raster {path}")
+            return centre_samples(raw, w, h, n, rows)
     elif os.name == "nt" and shutil.which("powershell"):
         raw = read_rgb_windows(path, n, height)
     else:

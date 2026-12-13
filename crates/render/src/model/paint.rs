@@ -14,6 +14,7 @@ pub struct Paint {
 
 pub fn stock_paint(kind: RangeUnitKind, segment: Option<usize>) -> Option<Paint> {
     let bytes: &[u8] = match kind {
+        RangeUnitKind::Strider => include_bytes!("../../../../data/asset-studio/strider/paint.bin"),
         RangeUnitKind::Tank => include_bytes!("../../../../data/asset-studio/tank-t1/paint.bin"),
         _ => return None,
     };
@@ -59,39 +60,43 @@ mod tests {
 
     #[test]
     fn stock_paint_has_only_exterior_keys_and_valid_palette_codes() {
-        let root = voxel::unit::tank();
-        let mut count = 0;
-        for layer in 0..=root.segments.len() {
-            let Some(paint) = stock_paint(RangeUnitKind::Tank, layer.checked_sub(1)) else {
-                continue;
-            };
-            let body = if layer == 0 {
-                &root
-            } else {
-                &root.segments[layer - 1].body
-            };
-            let dims = [body.vol.nx, body.vol.ny, body.vol.nz].map(i32::from);
-            assert!(paint
-                .records
-                .windows(2)
-                .all(|pair| pair[0][..5] < pair[1][..5]));
-            for row in paint.records {
-                let [_, x, y, z, side, ..] = *row;
-                let cell = [x, y, z].map(i32::from);
-                let solid = |p: [i32; 3]| {
-                    p.iter().zip(dims).all(|(&x, n)| x >= 0 && x < n)
-                        && body.vol.get(p[0] as usize, p[1] as usize, p[2] as usize)
+        for (kind, root) in [
+            (RangeUnitKind::Tank, voxel::unit::tank()),
+            (RangeUnitKind::Strider, voxel::unit::strider()),
+        ] {
+            let mut count = 0;
+            for layer in 0..=root.segments.len() {
+                let Some(paint) = stock_paint(kind, layer.checked_sub(1)) else {
+                    continue;
                 };
-                assert!(solid(cell));
-                let dir = model::SIDES[side as usize].0;
-                assert!(!solid(std::array::from_fn(|i| cell[i] + dir[i])));
-                assert!(row[5..]
-                    .iter()
-                    .all(|c| (1..=look::FINISHES as u8).contains(c)));
-                count += 1;
+                let body = if layer == 0 {
+                    &root
+                } else {
+                    &root.segments[layer - 1].body
+                };
+                let dims = [body.vol.nx, body.vol.ny, body.vol.nz].map(i32::from);
+                assert!(paint
+                    .records
+                    .windows(2)
+                    .all(|pair| pair[0][..5] < pair[1][..5]));
+                for row in paint.records {
+                    let [_, x, y, z, side, ..] = *row;
+                    let cell = [x, y, z].map(i32::from);
+                    let solid = |p: [i32; 3]| {
+                        p.iter().zip(dims).all(|(&x, n)| x >= 0 && x < n)
+                            && body.vol.get(p[0] as usize, p[1] as usize, p[2] as usize)
+                    };
+                    assert!(solid(cell));
+                    let dir = model::SIDES[side as usize].0;
+                    assert!(!solid(std::array::from_fn(|i| cell[i] + dir[i])));
+                    assert!(row[5..]
+                        .iter()
+                        .all(|c| (1..=look::FINISHES as u8).contains(c)));
+                    count += 1;
+                }
             }
+            assert!(count > 2000);
         }
-        assert!(count > 2000);
         assert!(stock_paint(RangeUnitKind::Base, None).is_none());
         assert!(stock_paint(RangeUnitKind::Tank, Some(255)).is_none());
     }
@@ -146,47 +151,54 @@ mod tests {
 
     #[test]
     fn stock_paint_keeps_all_rest_pose_layers_and_reports_mesh_cost() {
-        let root = voxel::unit::tank();
-        let mut totals = [0; 2];
-        let mut check = |body: &voxel::unit::UnitBody, pivot, rows, segment| {
-            let build = |paint| {
-                let mut out = std::array::from_fn(|_| MeshBuf::default());
-                model::painted_body_to_mesh(
-                    body, [0.3; 3], 1.0, rows, 0.35, pivot, &mut out, paint,
-                );
-                out
-            };
-            let old = build(None);
-            let new = build(stock_paint(RangeUnitKind::Tank, segment));
-            for (a, b) in old.iter().zip(&new) {
-                totals[0] += a.idx.len() / 3;
-                totals[1] += b.idx.len() / 3;
-                assert_eq!(a.is_empty(), b.is_empty());
-                assert!((area(a) - area(b)).abs() < 0.01);
-                for axis in 0..3 {
-                    let bounds = |buf: &MeshBuf| {
-                        buf.pos
-                            .iter()
-                            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
-                                (lo.min(p[axis]), hi.max(p[axis]))
-                            })
-                    };
-                    assert_eq!(bounds(a), bounds(b));
+        for (kind, root) in [
+            (RangeUnitKind::Tank, voxel::unit::tank()),
+            (RangeUnitKind::Strider, voxel::unit::strider()),
+        ] {
+            let mut totals = [0; 2];
+            let mut check = |body: &voxel::unit::UnitBody, pivot, rows, segment| {
+                let build = |paint| {
+                    let mut out = std::array::from_fn(|_| MeshBuf::default());
+                    model::painted_body_to_mesh(
+                        body, [0.3; 3], 1.0, rows, 0.35, pivot, &mut out, paint,
+                    );
+                    out
+                };
+                let old = build(None);
+                let new = build(stock_paint(kind, segment));
+                for (a, b) in old.iter().zip(&new) {
+                    totals[0] += a.idx.len() / 3;
+                    totals[1] += b.idx.len() / 3;
+                    assert_eq!(a.is_empty(), b.is_empty());
+                    assert!((area(a) - area(b)).abs() < 0.01);
+                    for axis in 0..3 {
+                        let bounds = |buf: &MeshBuf| {
+                            buf.pos
+                                .iter()
+                                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                                    (lo.min(p[axis]), hi.max(p[axis]))
+                                })
+                        };
+                        assert_eq!(bounds(a), bounds(b));
+                    }
                 }
+            };
+            let split = usize::from(root.turret_y);
+            for rows in [(0, split), (split, usize::MAX)] {
+                check(&root, model::root_centre(&root), rows, None);
             }
-        };
-        let split = usize::from(root.turret_y);
-        for rows in [(0, split), (split, usize::MAX)] {
-            check(&root, model::root_centre(&root), rows, None);
-        }
-        for (i, s) in root.segments.iter().enumerate() {
-            check(
-                &s.body,
-                model::pivot_centre(&s.attach),
-                (0, usize::MAX),
-                Some(i),
+            for (i, s) in root.segments.iter().enumerate() {
+                check(
+                    &s.body,
+                    model::pivot_centre(&s.attach),
+                    (0, usize::MAX),
+                    Some(i),
+                );
+            }
+            eprintln!(
+                "{kind:?} rest pose triangles {} -> {}",
+                totals[0], totals[1]
             );
         }
-        eprintln!("T1 rest pose triangles {} -> {}", totals[0], totals[1]);
     }
 }

@@ -784,10 +784,13 @@ fn face(
             out,
         );
     };
-    let c = if let Some(colours) = tile {
+    if let Some(colours) = tile {
         if colours == [colours[0]; 4] {
             patch(u0, u1, v0, v1, colours[0]);
-            colours[0]
+        } else if colours[0] == colours[2] && colours[1] == colours[3] {
+            // Merge both rows when a vertical stripe spans the entire face.
+            patch(u0, 0.5, v0, v1, colours[0]);
+            patch(0.5, u1, v0, v1, colours[1]);
         } else {
             for (j, (b, t)) in [(v0, 0.5), (0.5, v1)].into_iter().enumerate() {
                 let left = colours[j * 2];
@@ -799,12 +802,10 @@ fn face(
                     patch(0.5, u1, b, t, right);
                 }
             }
-            c
         }
     } else {
         patch(u0, u1, v0, v1, c);
-        c
-    };
+    }
 
     // Фаска по каждому открытому ребру. Ребро открыто, когда сосед
     // за ним пуст: тогда у того же воксела открыта и грань в ту
@@ -838,6 +839,13 @@ fn face(
             p[if k == u { v } else { u }] = oc;
             put(p)
         };
+        // Continue a solid patch over its bevel only if both incident
+        // quadrants agree. Ignore unrelated marks on the opposite edge.
+        let edge_colour = tile.and_then(|colours| {
+            let i = usize::from(hi);
+            let (l, r) = if k == u { (i, i + 2) } else { (2 * i, 2 * i + 1) };
+            (colours[l] == colours[r]).then_some(colours[l])
+        });
         quad(
             [
                 corner(ke, o0, a),
@@ -846,7 +854,7 @@ fn face(
                 corner(ke, o1, a),
             ],
             fnorm,
-            c,
+            edge_colour.unwrap_or(c),
             out,
         );
     }

@@ -91,6 +91,7 @@ def check_canvas(path, columns, rows):
     width, height = struct.unpack(">II", header[16:])
     if not width or not height or abs(rows*width - columns*height) > max(2, height//100):
         raise ValueError(f"{path.name}: grid canvas must be {columns}:{rows}")
+    return width, height
 
 
 def depth_code(rgb):

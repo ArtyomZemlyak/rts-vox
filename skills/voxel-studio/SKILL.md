@@ -23,6 +23,14 @@ If the user wants a visual upgrade of an existing stock unit, start with its act
 3. Run `python scripts/asset-studio-skin.py --unit Tank --art out/t1/art.png --out out/t1/new.bin`. To edit only named volumes, supply the existing `--base` and repeat `--layer N` for each one. Zero is the root body. Check unchanged records elsewhere. Reject poor overlap and rerun the art pass on the same guide.
 4. Inspect the result with `--base out/t1/new.bin --guide out/t1/fitted.png`. Register the accepted file in `crates/render/src/model/paint.rs` for that kind and rebuild. Verify matched camera views for both teams and check exterior ownership, damage, template sharing and mesh cost. Keep the guide, ImageGen art and comparison with the asset. This path changes visible colour only.
 
+### Articulated and repeated parts
+
+For walkers and overlapping panels, follow the [Strider example](../../data/asset-studio/strider/README.md). Run `python scripts/asset-studio-skin.py --unit Strider --inventory` to see identical shells and the paintable faces visible in the rest pose. Inspect the template before selecting the groups.
+
+1. Make separate guides for the body, one copy of each moving part and the angled panels. Use `--recipe path/to/recipe.json --guides out/walk/templates` for all templates before generating artwork. For a single guide, repeat `--part N` to stack parts in local coordinates. Preserve that order for the ImageGen passes and bake. Match graphics across all four long faces of a limb. Keep joints free of marks that only line up in a single pose.
+2. Use a [JSON recipe](../../data/asset-studio/strider/recipe.json) with disjoint target groups. Use `repeat_matching` only if all matching shells should share artwork. Use `bridge_to_root` only on verified fixed panels intersecting the root. Rebuild the recipe when changing these panels. Run `python scripts/asset-studio-skin.py --unit Strider --recipe data/asset-studio/strider/recipe.json --out out/walk/paint.bin` and inspect a fitted guide.
+3. Compare both sides and the same route before and after the edit. Check the inside of a raised leg, repeated bands, edge continuity and team identity. Check that the player and ordinary unit render paths agree. Record any breaks or extra mesh cost.
+
 ## Generated bodies
 
 Use the [grid example](../../data/asset-studio/raster-bodies/grid.md) and [recipe](../../data/asset-studio/raster-bodies/grid.json) for new units and buildings. Generate the artwork with the image generation tool. Keep guides, accepted PNGs and recipe together. Use the same dimensions through all passes. Work in 100 mm cells where the physical size permits.

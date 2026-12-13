@@ -20,7 +20,7 @@ pub fn spawn(
                         turret: bool,
                         segment: Option<usize>| {
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
-        render::model::body_to_mesh(
+        render::model::painted_body_to_mesh(
             b,
             tint,
             b.mm as f32 / voxel::unit::WORLD_MM as f32,
@@ -28,6 +28,7 @@ pub fn spawn(
             render::model::BEVEL,
             centre,
             &mut bufs,
+            render::model::stock_paint(scene.sim.gun.kind, segment),
         );
         for (k, buf) in bufs.iter_mut().enumerate() {
             if buf.idx.is_empty() {
