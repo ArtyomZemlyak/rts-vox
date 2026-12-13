@@ -212,6 +212,111 @@ class AssetStudioTests(unittest.TestCase):
                        tiles=tiles, micro=flat)
         self.assertEqual(flat, after)
 
+    def test_grid_registration_preserves_size_axes_and_rejects_moved_views(self):
+        size = (15, 7, 9)
+        grid = studio["grid"]
+        frames = list(grid.frames(size))
+        edge, pitch = frames[0][:2]
+        self.assertEqual(len(set(f[1] for f in frames)), 1)
+        views = [[[8]*w for _ in range(h)] for _, _, _, _, w, h in frames[:3]]
+        image = grid.guide(size, views)
+        self.assertEqual(struct.unpack(">II", image[16:24]), (3*edge, 2*edge))
+        self.assertEqual(image, grid.guide(size, views))
+
+        def pixels(path, width, height):
+            self.assertEqual((width, height), (3*edge, 2*edge))
+            result = [grid.KEY] * (width*height)
+            for i, (_, step, x, y, w, h) in enumerate(frames):
+                offset = drift if i == 4 else 0
+                for v in range(h*step):
+                    for u in range(w*step):
+                        colour = (245, 96, 7) if u < step and v < step else (228, 213, 178)
+                        result[(y+v)*width+x+offset+u] = colour
+            return result
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"guide.png"
+            path.write_bytes(image)
+            drift = 0
+            front, back, tiles, scores = grid.read_atlas(path, size, pixels, views)
+            self.assertEqual(len(scores), 6)
+            self.assertTrue(all(x == y for x, y in scores))
+            registered = raster.register_reverse(front, back)
+            self.assertEqual(registered[0][0][-1], raster.ENAMEL)
+            self.assertEqual(registered[1][0][-1], raster.ENAMEL)
+            self.assertEqual(registered[2][-1][0], raster.ENAMEL)
+            self.assertEqual(grid.blueprint(path, size, pixels)[0][0][0], raster.RUBBER)
+            drift = pitch
+            with self.assertRaisesRegex(ValueError, "grid panel 5"):
+                grid.read_atlas(path, size, pixels, views)
+            path.write_bytes(grid.png([bytes(30)]*10, 10, 10))
+            with self.assertRaisesRegex(ValueError, "3:2"):
+                grid.read_atlas(path, size, pixels, views)
+
+    def test_grid_paint_keeps_physical_shell_and_corner_details_outside_mask(self):
+        n = 9
+        views = [[[c]*n for _ in range(n)] for c in (8, 9, 6)]
+        paint = [[[raster.RUBBER]*n for _ in range(n)] for _ in range(3)]
+        tiles = [{} for _ in range(6)]
+        tiles[0][4, 0] = (6, 8, 8, 6)
+        params = ((n,n,n), views, 2, False)
+        opts = dict(locked=True, detailed=True, reverse=views, tiles=tiles)
+        full, patched, same = [], [], []
+        before, _ = reconstruction(*params, micro=full, **opts)
+        self.assertEqual(reconstruction(*params, **opts)[0], before)
+        self.assertTrue(all(before))
+        boxes = [((0,0,0), (3,n,n))]
+        after, _ = reconstruction(*params, paint, boxes, reverse_paint=paint,
+                                  paint_tiles=[{}]*6, micro=patched, **opts)
+        clone, _ = reconstruction(*params, views, boxes, reverse_paint=views,
+                                  paint_tiles=tiles, micro=same, **opts)
+        self.assertEqual((before,full), (clone,same))
+        self.assertNotEqual(before, after)
+        self.assertTrue(all((a & 15) == (b & 15) for a,b in zip(before, after)))
+        self.assertTrue(all(a == b for j,(a,b) in enumerate(zip(before, after)) if j%n >= 3))
+
+        def outside(rows):
+            return [rows[k:k+10] for k in range(0,len(rows),10) if int(rows[k:k+5],16)%n >= 3]
+        self.assertTrue(outside(full[0]))
+        self.assertEqual(outside(full[0]), outside(patched[0]))
+
+    def test_grid_stepped_panel_keeps_one_finish_across_the_slope(self):
+        # The front image says ivory, the roof says blue glass. Do not
+        # alternate the two on every step, even for a perfect 45° slope.
+        n = 15
+        views = [[[8]*n for _ in range(n)],
+                 [[8 if x >= n-1-v else 0 for x in range(n)] for v in range(n)],
+                 [[raster.SMOKED]*n for _ in range(n)]]
+        records = []
+        data, _ = reconstruction((n,n,n), views, 2, False, detailed=True, locked=True,
+                                 reverse=[views[0], [r[::-1] for r in views[1]], views[2]],
+                                 tiles=[{}]*6, micro=records)
+        marked = {int(records[0][k:k+5],16) for k in range(0,len(records[0]),10)}
+        for x in range(3, n-3):
+            index = (7*n+x)*n+x
+            self.assertNotIn(index, marked)
+            self.assertEqual(data[index]>>4, raster.SMOKED)
+
+    def test_grid_deck_maps_equipment_to_the_specified_cells(self):
+        grid = studio["grid"]
+        dims = (17, 9)
+        edge = 2*grid.DECK_EDGE
+        x, y, pitch = grid.deck_frame(3, dims)
+        pixels = [grid.KEY]*(edge*edge)
+        for v in range(9*pitch):
+            for u in range(17*pitch):
+                rgb = (0,0,0)
+                if u < pitch or v < pitch:
+                    rgb = (255,255,255)
+                if u//pitch == 4 and v//pitch == 6:
+                    rgb = (255,128,0)
+                pixels[(y+v)*edge+x+u] = rgb
+        plan = grid.read_deck(pixels, 3, dims)
+        self.assertEqual(plan[6][4], raster.MACHINE)
+        self.assertEqual(plan[6][5], raster.AIR)
+        with self.assertRaisesRegex(ValueError, "misaligned"):
+            grid.read_deck(pixels, 2, dims)
+
     def test_deck_atlas_uses_the_selected_quadrant_and_rejects_bad_plans(self):
         n = raster.PANEL
         pixels = [(255, 0, 255)] * (4 * n * n)

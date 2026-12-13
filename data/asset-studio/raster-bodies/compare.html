@@ -38,19 +38,31 @@ footer{color:#aabed2}
 </figure>
 <label for="split"><span>До</span><span>После</span></label>
 <input id="split" type="range" min="0" max="100" value="50" aria-label="Доля исходного кадра">
-<footer><span>Потяните ползунок. Обе версии собраны из одних и тех же рисунков.</span>
-<nav><a id="sheet" href="veer-detail.png">Исходный лист</a><a href="inspect.html">Проекции и разрезы</a></nav></footer>
+<footer><span id="caption">Потяните ползунок, чтобы сравнить способы генерации.</span>
+<nav><a id="history" href="#smooth">Раннее сравнение</a><a id="sheet" href="veer-detail.png">Исходный лист</a><a id="inspector" href="inspect.html">Проекции и разрезы</a></nav></footer>
 </main>
 <script>
 const byId = id => document.getElementById(id);
 byId("split").oninput = e => byId("stage").style.setProperty("--split",e.target.value+"%");
 const buttons = document.querySelectorAll("button");
-for(const button of buttons) button.onclick=()=>{
+let current=buttons[0];
+function select(button) {
+    current=button;
+    const early=location.hash==="#smooth";
     for(const other of buttons) other.setAttribute("aria-pressed",other===button);
     const id=button.dataset.id;
-    byId("after").src=id+"-in-game.jpg";
-    byId("before").src=id+"-before-smoothing.jpg";
-    byId("sheet").href=id+"-detail.png";
-};
+    const car=id==="veer";
+    byId("after").src=early?id+"-in-game.jpg":car?"grid-car.jpg":"grid-other-relay.jpg";
+    byId("before").src=id+(early?"-before-smoothing.jpg":"-in-game.jpg");
+    byId("sheet").href=early?id+"-detail.png":car?"veer-grid-v2.png":"relay-grid.png";
+    byId("inspector").href=early?"inspect.html":"grid-inspect.html";
+    byId("history").href=early?"#grid":"#smooth";
+    byId("history").textContent=early?"Сравнить генерации":"Сравнить сглаживание";
+    byId("caption").textContent=early?"До и после сглаживания. Исходные рисунки одинаковы.":
+        "Слева прежняя генерация, справа новая генерация по сетке. Ракурс одинаковый.";
+}
+for(const button of buttons) button.onclick=()=>select(button);
+window.onhashchange=()=>select(current);
+select(current);
 </script>
 </html>

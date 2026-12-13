@@ -63,7 +63,7 @@ figure canvas{height:clamp(150px,22vw,305px);display:block;background:#0e151d;bo
 </div>
 <p><span style="color:#ff6865">Пропущено</span> · <span style="color:#50e1de">Добавлено</span> ·
 <span style="color:#ffbb56">Другая отделка</span> · Совпадения показаны серым.</p>
-<p>Сравнение всей модели до освещения и сглаживания. Слева показан исходный лист в палитре игры до перекраски. Обратные виды развёрнуты в координаты модели. Ползунок меняет только разрез выше.</p>
+<p>Сравнение всей модели до освещения и сглаживания. Слева показан лист в палитре игры после привязки к сетке и до перекраски. Обратные виды развёрнуты в координаты модели. Ползунок меняет только разрез выше.</p>
 </article>
 </main>
 <script>
@@ -84,7 +84,7 @@ function button(group, label, action) {
     return b;
 }
 function compare(index) {
-    const {w,h,sheet,body} = model.comparisons[index];
+    const {w,h,sheet,body,raw} = model.comparisons[index];
     const a=atob(sheet), b=atob(body);
     const canvases = ["source","surface","diff"].map(id=>{
         const el = byId(id);
@@ -111,7 +111,8 @@ function compare(index) {
     }
     for(const {ctx,image} of canvases) ctx.putImageData(image,0,0);
     const ratio = (x,total) => total ? (100*x/total).toFixed(1).replace(".",",")+"%" : "—";
-    byId("score").textContent = "Силуэт "+ratio(common,union)+" · материал в общей области "+
+    const guide = raw ? "Рисунок до привязки "+ratio(...raw)+" · силуэт после привязки " : "Силуэт ";
+    byId("score").textContent = guide+ratio(common,union)+" · материал в общей области "+
         ratio(matches,common)+" · граней с мелкой отделкой во всей модели "+fmt(model.micro);
     for(const [k,b] of Array.from(byId("angles").children).entries())
         b.setAttribute("aria-pressed",k===index);

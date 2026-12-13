@@ -6,4 +6,4 @@ if not exist "target\release\blast.exe" (
   pause
   exit /b 1
 )
-"target\release\blast.exe" --range "data\asset-studio\raster-bodies\demo.ron" --skip-menu --realtime --view overview --zoom 0.83 --fps-limit 200 --compute-workers 2 --physics-workers 2 --nav-workers 2
+"target\release\blast.exe" --range "data\asset-studio\raster-bodies\grid.ron" --skip-menu --realtime --view overview --zoom 0.83 --fps-limit 200 --compute-workers 2 --physics-workers 2 --nav-workers 2

@@ -14,8 +14,10 @@ import tempfile
 
 try:
     import asset_studio_raster as raster
+    import asset_studio_grid as grid
 except ModuleNotFoundError:
     from scripts import asset_studio_raster as raster
+    from scripts import asset_studio_grid as grid
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -91,7 +93,14 @@ def ron_list(lines):
 
 
 def raster_body(spec, directory, size, core_size, mobile, micro=None, comparisons=None):
-    fields(spec, ("sheet",), ("detail", "reverse", "paint", "interior", "cut"))
+    fields(spec, (), ("sheet", "detail", "reverse", "grid", "blueprint", "paint", "interior", "cut"))
+    locked = "grid" in spec
+    if "blueprint" in spec and ("sheet" in spec or not locked):
+        raise ValueError("use blueprint with grid and without sheet")
+    if not locked and "sheet" not in spec:
+        raise ValueError("expected a shape sheet or a grid atlas")
+    if locked and ("detail" in spec or "reverse" in spec):
+        raise ValueError("grid replaces both detail and reverse")
 
     def local_raster(value):
         if not isinstance(value, str) or Path(value).is_absolute():
@@ -102,7 +111,10 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
             raise ValueError("body rasters must be next to the recipe")
         return path
 
-    base = raster.read_views(local_raster(spec["sheet"]), size, read_rgb)
+    base = (raster.read_views(local_raster(spec["sheet"]), size, read_rgb)
+            if "sheet" in spec else None)
+    if "blueprint" in spec:
+        base = grid.blueprint(local_raster(spec["blueprint"]), size, read_rgb)
     tiles, paint_tiles = [], []
     detailed = "detail" in spec
     if detailed:
@@ -114,14 +126,26 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
         if not detailed:
             raise ValueError("reverse views require a detail sheet")
         reverse = raster.read_views(local_raster(spec["reverse"]), size, read_rgb, True, tiles)
+    scores = []
+    if locked:
+        base, reverse, tiles, scores = grid.read_atlas(local_raster(spec["grid"]), size, read_rgb, base)
+        if scores:
+            print(spec["grid"], "grid IoU", " ".join(f"{n/d:.1%}" for n, d in scores))
+        detailed = True
     decks = []
     if "interior" in spec:
         interior = spec["interior"]
-        fields(interior, ("atlas", "decks"))
+        fixed = "grid" in interior
+        name = "grid" if fixed else "atlas"
+        fields(interior, (name, "decks"))
         levels = interior["decks"]
         if not isinstance(levels, list) or not 1 <= len(levels) <= 4:
             raise ValueError("interior requires 1..4 deck plans")
-        pixels = read_rgb(local_raster(interior["atlas"]), 2 * raster.PANEL)
+        atlas = local_raster(interior[name])
+        if fixed:
+            grid.check_canvas(atlas, 1, 1)
+        pixels = read_rgb(atlas, 2 * (grid.DECK_EDGE if fixed else raster.PANEL))
+        read_plan = grid.read_deck if fixed else raster.read_deck
         for level in levels:
             fields(level, ("min", "max", "panel"))
             lo, hi = cuboid(level, size)
@@ -129,30 +153,39 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
                 raise ValueError("decks need four layers each, ordered bottom up without overlap")
             panel = integer(level["panel"], 0, 3, "deck panel")
             dims = (hi[0] - lo[0], hi[2] - lo[2])
-            decks.append((lo, hi, raster.read_deck(pixels, panel, dims)))
+            decks.append((lo, hi, read_plan(pixels, panel, dims)))
     cut = integer(spec["cut"], 1, size[1], "cut") if "cut" in spec else None
     paint_views = None
     boxes = []
     if "paint" in spec:
         paint = spec["paint"]
-        fields(paint, ("sheet", "mask"), ("reverse",))
-        if "reverse" in paint:
-            if reverse is None:
-                raise ValueError("reverse paint requires reverse views")
+        fields(paint, ("mask",), ("sheet", "reverse", "grid"))
+        if "grid" in paint:
+            if not locked or "sheet" in paint or "reverse" in paint:
+                raise ValueError("paint.grid needs a grid body and a single replacement atlas")
+        elif "sheet" not in paint:
+            raise ValueError("paint requires a sheet or grid")
+        elif "reverse" in paint and reverse is None:
+            raise ValueError("reverse paint requires reverse views")
         if not isinstance(paint["mask"], list) or not 1 <= len(paint["mask"]) <= 48:
             raise ValueError("paint mask requires 1..48 voxel boxes")
         for box in paint["mask"]:
             fields(box, ("min", "max"))
             boxes.append(cuboid(box, size))
-        paint_views = raster.read_views(local_raster(paint["sheet"]), size, read_rgb, detailed,
-                                        paint_tiles if detailed else None)
-        if "reverse" in paint:
-            reverse_paint = raster.read_views(local_raster(paint["reverse"]), size, read_rgb, True, paint_tiles)
+        if "grid" in paint:
+            paint_views, reverse_paint, paint_tiles, _ = grid.read_atlas(
+                local_raster(paint["grid"]), size, read_rgb, base)
+        else:
+            paint_views = raster.read_views(local_raster(paint["sheet"]), size, read_rgb, detailed,
+                                            paint_tiles if detailed else None)
+            if "reverse" in paint:
+                reverse_paint = raster.read_views(local_raster(paint["reverse"]), size, read_rgb,
+                                                  True, paint_tiles)
     volume, fuel = raster.reconstruction(
         size, base, core_size, mobile, paint_views, boxes,
         detailed=detailed, decks=decks, cut=cut,
         reverse=reverse, reverse_paint=reverse_paint,
-        tiles=tiles, paint_tiles=paint_tiles, micro=micro,
+        tiles=tiles, paint_tiles=paint_tiles, micro=micro, locked=locked,
     )
     if comparisons is not None:
         views = base + (raster.register_reverse(base, reverse) if reverse is not None else [])
@@ -160,6 +193,8 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
         for w, h, sheet, body in raster.compare_views(size, volume, records, views, tiles):
             comparisons.append({"w": w, "h": h, "sheet": base64.b64encode(sheet).decode("ascii"),
                                 "body": base64.b64encode(body).decode("ascii")})
+        for panel, score in zip(comparisons, scores):
+            panel["raw"] = score
     return volume, fuel
 
 
@@ -547,6 +582,15 @@ def main():
     build.add_argument("--checker", type=Path, default=ROOT / f"target/sim-test/asset-studio-check{EXE}")
     build.add_argument("--inspect", type=Path, metavar="HTML", help="offline voxel cutaway viewer")
     build.add_argument("--play", type=Path, metavar="BLAST")
+    guide = subs.add_parser("grid-guide", help="export a 3x2 fixed-pitch ImageGen template")
+    guide.add_argument("size", type=int, nargs=3, metavar="N")
+    inputs = guide.add_mutually_exclusive_group()
+    inputs.add_argument("--blueprint", type=Path, help="first-pass shape on a 3x2 grid")
+    inputs.add_argument("--sheet", type=Path, help="lock the guide to three existing shape views")
+    guide.add_argument("--out", type=Path, required=True)
+    plans = subs.add_parser("deck-guide", help="export deck grids for one interior atlas")
+    plans.add_argument("recipe", type=Path)
+    plans.add_argument("--out", type=Path, required=True)
     patch = subs.add_parser("patch-map", help="copy terrain samples inside a binary mask")
     for arg in ("base", "candidate", "mask"):
         patch.add_argument(arg, type=Path)
@@ -561,7 +605,40 @@ def main():
     raster.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.action == "build":
+        if args.action == "deck-guide":
+            panels = {}
+            for asset in load_json(args.recipe)["assets"]:
+                interior = asset.get("raster", {}).get("interior", {})
+                for key in ("atlas", "grid"):
+                    if key in interior and (args.recipe.parent / interior[key]).resolve() == args.out.resolve():
+                        raise ValueError("keep the deck artwork separate from the guide")
+                for level in interior.get("decks", []):
+                    panel = integer(level["panel"], 0, 3, "deck panel")
+                    lo, hi = cuboid(level, point(asset["size"], 3, 1, 128))
+                    dims = (hi[0]-lo[0], hi[2]-lo[2])
+                    if panel in panels and dims != panels[panel]:
+                        raise ValueError("use a distinct panel per deck size")
+                    panels[panel] = dims
+            if not panels or args.out.suffix.lower() != ".png":
+                raise ValueError("deck guide needs deck bounds and a PNG destination")
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_bytes(grid.deck_guide(panels))
+            print(args.out, panels)
+        elif args.action == "grid-guide":
+            size = point(args.size, 3, 1, 128)
+            if math.prod(size) > 64**3 or args.out.suffix.lower() != ".png":
+                raise ValueError("grid guide needs up to 262144 cells and a PNG destination")
+            source = args.blueprint or args.sheet
+            if source and args.out.resolve() == source.resolve():
+                raise ValueError("keep the input sheet separate from the guide")
+            views = grid.raster.read_views(args.sheet, size, read_rgb) if args.sheet else None
+            if args.blueprint:
+                views = grid.blueprint(args.blueprint, size, read_rgb)
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_bytes(grid.guide(size, views))
+            edge, pitch, *_ = next(grid.frames(size))
+            print(f"{args.out} | {3*edge}x{2*edge}, {pitch} px per cell")
+        elif args.action == "build":
             if args.recipe.resolve() == args.out.resolve():
                 raise ValueError("recipe and scene paths must differ")
             inspection = None

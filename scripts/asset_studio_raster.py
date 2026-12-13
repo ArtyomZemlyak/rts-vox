@@ -41,7 +41,6 @@ def material(rgb):
 
 
 def panel_grid(pixels, stride, edge, panel, size, classify, label, tiles=None):
-    cols, rows = size
     origin = (panel // (stride // edge)) * edge * stride + panel % (stride // edge) * edge
 
     def pixel(x, y):
@@ -87,6 +86,13 @@ def panel_grid(pixels, stride, edge, panel, size, classify, label, tiles=None):
     if x0 == left or y0 == 0 or x1 == right or y1 == edge - 1:
         raise ValueError(f"{label}: panel {panel + 1} needs magenta padding on all sides")
     width, height = x1 - x0 + 1, y1 - y0 + 1
+
+    return sample_grid(pixel, keyed, (x0, y0, width, height), size, classify, tiles)
+
+
+def sample_grid(pixel, keyed, bounds, size, classify, tiles):
+    x0, y0, width, height = bounds
+    cols, rows = size
 
     def sample(u, v, factor):
         # Both subtiles and the physical silhouette use the same normalized
@@ -251,7 +257,55 @@ def compare_views(size, volume, micro, views, tiles):
         yield width, height, source, result
 
 
-def encode_tiles(size, solid, surface, finishes, tiles, painted, paint_tiles, edges, views, reverse):
+def register_lights(surface, edges, views, reverse):
+    # A shallow front lamp can also be visible from above, where the sheet
+    # only shows the panel behind it. Keep connected light markings across
+    # the whole cell, including the riser. Never promote isolated highlights.
+    for cell, candidates in edges.items():
+        for candidate in sorted(candidates):
+            _, _, side, u, v = candidate
+            if projected_material(views, reverse, side, u, v) != DISPLAY:
+                continue
+            image = (reverse if side >= 3 else views)[side % 3]
+            if any(0 <= a < len(image[0]) and 0 <= b < len(image) and image[b][a] == DISPLAY
+                   for a, b in ((u-1, v), (u+1, v), (u, v-1), (u, v+1))):
+                surface[cell] = candidate
+                break
+
+
+def fit_corner(cell, size, solid, candidates, views, reverse, tiles):
+    """One volume colour and one detailed face. Minimise lost samples at sharp folds."""
+    def continues(i, j):
+        inner = shift(cell, INWARD[i])
+        return inner in solid and shift(inner, INWARD[j], -1) not in solid
+
+    primary = min(candidates)[2]
+    faces = []
+    for _, _, i, u, v in sorted(candidates):
+        if i != primary and not (continues(i, primary) and continues(primary, i)):
+            continue
+        colour = projected_material(views, reverse, i, u, v)
+        if not colour:
+            continue
+        detail = tile_at(tiles, size, i, u, v)
+        faces.append((i, detail or (colour,) * 4))
+    if len(faces) < 2:
+        return None
+
+    # Try storing each panel as the detailed one. The mode of all remaining
+    # subcells is the optimal shared base. Stable order breaks ties.
+    best = None
+    for side, samples in faces:
+        rest = Counter(c for i, group in faces if i != side for c in group)
+        base, kept = rest.most_common(1)[0]
+        if best is None or kept > best[0]:
+            best = kept, base, side, samples
+    return best[1:]
+
+
+def encode_tiles(size, solid, surface, finishes, edges, locked, original, painted, replacement):
+    views, reverse, tiles = original
+    paint, reverse_paint, paint_tiles = replacement
     nx, ny, _ = size
     records = []
     for cell, (_, _, i, u, v) in surface.items():
@@ -260,7 +314,17 @@ def encode_tiles(size, solid, surface, finishes, tiles, painted, paint_tiles, ed
         source = paint_tiles if cell in painted else tiles
         codes = tile_at(source, size, i, u, v)
         main = finishes.get(cell)
-        if main == SMOKED:
+        fit = None
+        if locked and cell in edges:
+            if cell not in painted:
+                fit = fit_corner(cell, size, solid, edges[cell], views, reverse, tiles)
+            elif reverse_paint is not None:
+                fit = fit_corner(cell, size, solid, edges[cell], paint, reverse_paint, paint_tiles)
+        if fit:
+            finishes[cell], i, codes = fit
+            if codes == (finishes[cell],)*4:
+                continue
+        elif main == SMOKED:
             # Glass is a continuous sheet. Retain the frame at full cell
             # resolution and avoid turning painted reflections into lamps.
             continue
@@ -268,7 +332,7 @@ def encode_tiles(size, solid, surface, finishes, tiles, painted, paint_tiles, ed
         # can then register the other panel's colours on its own face.
         # Both faces must continue inward along the other panel. A stair
         # riser fails this test, so slopes retain a continuous finish.
-        if not codes and cell not in painted and cell in edges:
+        if not locked and not codes and cell not in painted and cell in edges:
             for _, _, other, a, b in sorted(edges[cell]):
                 if other % 3 == i % 3:
                     continue
@@ -303,6 +367,10 @@ def deck_code(rgb):
 
 def read_deck(pixels, panel, dims):
     grid = panel_grid(pixels, 2 * PANEL, PANEL, panel, dims, deck_code, "deck atlas")
+    return validate_deck(grid)
+
+
+def validate_deck(grid):
     counts = Counter(code for row in grid for code in row)
     n = sum(counts.values())
     if not n // 10 <= counts[AIR] <= 9 * n // 10 or not counts[WALL]:
@@ -555,9 +623,7 @@ def build_decks(solid, finishes, decks):
     return machinery
 
 
-def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
-                   detailed=False, decks=(), cut=None, reverse=None, reverse_paint=None,
-                   tiles=(), paint_tiles=(), micro=None):
+def hull(size, views):
     nx, ny, nz = size
     solid = connected({
         (x, y, z) for x, y, z in product(range(nx), range(ny), range(nz))
@@ -571,13 +637,24 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
         for i, (u, v) in enumerate(project(*cell, ny)):
             actual[i][v][u] = 1
     check_projection(views, actual, "reconstructed body", 78)
+    return solid
 
+
+def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
+                   detailed=False, decks=(), cut=None, reverse=None, reverse_paint=None,
+                   tiles=(), paint_tiles=(), micro=None, locked=False):
+    nx, ny, nz = size
+    solid = hull(size, views)
     if reverse is not None:
         reverse = register_reverse(views, reverse)
     surfaces = 6 if reverse is not None else 5 if detailed else 3
-    surface = surface_map(solid, ny, surfaces)
     edges = {}
-    if detailed:
+    surface = surface_map(solid, ny, surfaces, edges if locked else None)
+    if locked:
+        register_lights(surface, edges, views, reverse)
+        finishes = {cell: projected_material(views, reverse, i, u, v)
+                    for cell, (_, _, i, u, v) in surface.items()}
+    elif detailed:
         finishes = relief(solid, surface, views, reverse)
         if paint is not None or tiles:
             surface = surface_map(solid, ny, surfaces, edges)
@@ -600,9 +677,11 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
         solid = {cell for cell in solid if cell[1] < cut}
     if detailed or decks or cut is not None:
         solid = connected(solid)
-    if micro is not None and tiles:
-        micro.append(encode_tiles(size, solid, surface, finishes, tiles, painted, paint_tiles,
-                                  edges, views, reverse))
+    if tiles and (locked or micro is not None):
+        records = encode_tiles(size, solid, surface, finishes, edges, locked,
+                               (views, reverse, tiles), painted, (paint, reverse_paint, paint_tiles))
+        if micro is not None:
+            micro.append(records)
     roles = {}
     core = seats(solid, core_size, (nx // 2, ny // 3, nz // 2))
     roles.update(dict.fromkeys(core, CORE))
