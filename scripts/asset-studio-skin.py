@@ -18,9 +18,7 @@ except ModuleNotFoundError:
 # Horizontal, vertical and outward axes, encoded as signed one-based indices.
 VIEWS = ((3, -2, 1), (1, -2, -3), (1, 3, 2), (-3, -2, -1), (-1, -2, 3), (1, -3, -2))
 EDGE = 672
-PALETTE = ((0, 0, 0), (33, 108, 136), (45, 52, 60), (112, 228, 251), (24, 30, 38),
-           (240, 177, 73), (147, 158, 168), (41, 205, 186), (220, 216, 198), (241, 122, 34),
-           (159, 78, 40), (36, 72, 84), (99, 231, 247), (185, 192, 198), (61, 79, 97))
+PALETTE = grid.FINISH_RGB
 
 
 def component(point, axis):
@@ -172,13 +170,6 @@ def origin(i, x, y, pitch):
             (i//3)*EDGE + EDGE//2 + (y-EDGE//pitch)*(pitch//2))
 
 
-def pigment(rgb):
-    r, g, b = rgb
-    if b-r > 23 and g-r > 18:
-        return raster.DISPLAY if g >= 164 and b >= 180 else 1  # team paint
-    return raster.material(rgb)
-
-
 def continue_trim(painted, exterior):
     """Connect matching marks across a hidden stair tread on the stock shell."""
     for key, finish in exterior.items():
@@ -228,7 +219,7 @@ def encode(panels, pitch, pixels, exterior=None, isolated=False):
                 left, top = origin(i, x, y, pitch)
                 samples = [pixels[(top+b*pitch//12)*stride + left+a*pitch//12]
                            for a in (1, 3, 5) for b in (1, 3, 5)]
-                codes = [pigment(c) for c in samples if not grid.keyed(c)]
+                codes = [grid.pigment(c) for c in samples if not grid.keyed(c)]
                 if len(codes) >= 5:
                     hits[x, y] = Counter(codes).most_common(1)[0][0]
         matched = panel.keys() & hits.keys()

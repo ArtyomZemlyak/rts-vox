@@ -66,7 +66,7 @@ figure canvas{height:clamp(150px,22vw,305px);display:block;background:#0e151d;bo
 <p id="recesses" hidden></p>
 <p id="legend"><span style="color:#ff6865">Пропущено</span> · <span style="color:#50e1de">Добавлено</span> ·
 <span style="color:#ffbb56">Другая отделка</span> · Совпадения показаны серым.</p>
-<p>Сравнение всей модели до освещения и сглаживания. Слева показан лист в палитре игры после привязки к сетке и до перекраски. Обратные виды развёрнуты в координаты модели. Ползунок меняет только разрез выше.</p>
+<p>Сравнение всей модели до освещения и сглаживания. Слева показан рисунок в палитре игры после привязки к сетке. Обратные виды развёрнуты в координаты модели. Ползунок меняет только разрез выше.</p>
 </article>
 </main>
 <script>
@@ -96,9 +96,11 @@ function compare(index) {
     const showOriginal=!!original && initial;
     toggle.hidden=!original;
     toggle.setAttribute("aria-pressed", showOriginal);
-    toggle.textContent=showOriginal ? "После выравнивания" : "До выравнивания";
+    const before = model.grouped ? "Общий рисунок" : "До выравнивания";
+    const after = model.grouped ? "С отдельными деталями" : "После выравнивания";
+    toggle.textContent = showOriginal ? after : before;
     byId("sourceTitle").textContent=!original ? "Рисунок после разбора" :
-        showOriginal ? "До выравнивания" : "После выравнивания";
+        showOriginal ? before : after;
     const a=atob(showOriginal ? original : sheet), b=atob(body);
     const offsets = relief && depth ? atob(depth) : "";
     const button = byId("relief");

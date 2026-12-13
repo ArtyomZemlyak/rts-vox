@@ -10,6 +10,18 @@ except ModuleNotFoundError:
 
 KEY = (255, 0, 255)
 PALETTE = dict(raster.PALETTE)
+FINISH_RGB = (
+    (0, 0, 0), (33, 108, 136), (45, 52, 60), (112, 228, 251), (24, 30, 38),
+    (240, 177, 73), (147, 158, 168), (41, 205, 186), (220, 216, 198), (241, 122, 34),
+    (159, 78, 40), (36, 72, 84), (99, 231, 247), (185, 192, 198), (61, 79, 97),
+)
+
+
+def pigment(rgb):
+    r, g, b = rgb
+    if b-r > 23 and g-r > 18:
+        return raster.DISPLAY if g >= 164 and b >= 180 else 1  # team paint
+    return raster.material(rgb)
 
 
 def frames(size):
@@ -53,9 +65,9 @@ def png(rows, width, height):
             + chunk(b"IEND", b""))
 
 
-def guide(size, views=None):
+def guide(size, views=None, *, shell=None, palette=PALETTE):
     """Export a coordinate template, with grid lines only inside the silhouette."""
-    depth = project_shell(size, views) if views else None
+    depth = shell if shell is not None else (project_shell(size, views) if views else None)
     edge = next(frames(size))[0]
     rows = [bytearray(KEY * (3*edge)) for _ in range(2*edge)]
     for i, (_, pitch, x, y, w, h) in enumerate(frames(size)):
@@ -67,7 +79,10 @@ def guide(size, views=None):
                 rgb = (206, 214, 219)
                 if depth:
                     d = depth[i][b][a]
-                    rgb = PALETTE[views[i % 3][b][a]] if i < 3 or i == 4 else (146, 157, 169)
+                    if shell is not None:
+                        rgb = palette[views[i][b][a]]
+                    else:
+                        rgb = PALETTE[views[i % 3][b][a]] if i < 3 or i == 4 else (146, 157, 169)
                     # Depth contours help the artist separate coplanar areas and steps.
                     rgb = tuple(max(12, c - min(45, (size[(0, 2, 1)[i%3]]-1-d)*2)) for c in rgb)
                 start = 3*(x+pitch*u)
@@ -102,13 +117,14 @@ def depth_code(rgb):
     return 4 - (sum(rgb) + 127) // 255
 
 
-def read_atlas(path, size, read_rgb, base=None, *, depth=False):
+def read_atlas(path, size, read_rgb, base=None, *, depth=False, shell=None, classify=raster.material):
     """Sample a single shared canvas. Never fit a separate box to each view."""
-    check_canvas(path, 3, 2)
-    depths = project_shell(size, base) if base else None
+    dimensions = check_canvas(path, 3, 2)
+    depths = shell if shell is not None else (project_shell(size, base) if base else None)
     edge = next(frames(size))[0]
     stride = 3*edge
-    pixels = read_rgb(path, stride, 2*edge)
+    pixels = (read_rgb(path, stride, 2*edge, native_size=dimensions) if shell is not None
+              else read_rgb(path, stride, 2*edge))
 
     def pixel(x, y):
         return pixels[y*stride+x]
@@ -121,7 +137,7 @@ def read_atlas(path, size, read_rgb, base=None, *, depth=False):
         margin = 4
         bounds = (x-margin*pitch, y-margin*pitch, (w+2*margin)*pitch, (h+2*margin)*pitch)
         grid = raster.sample_grid(pixel, keyed, bounds, (w+2*margin, h+2*margin),
-                                  depth_code if depth else raster.material, sub)
+                                  depth_code if depth else classify, sub)
         hits = {(u-margin, v-margin) for v, row in enumerate(grid)
                 for u, c in enumerate(row) if c}
         if not hits:
@@ -158,7 +174,7 @@ def read_atlas(path, size, read_rgb, base=None, *, depth=False):
                 near = [grid[b+dy][a+dx] for dy, dx in ((0, -1), (0, 1), (-1, 0), (1, 0))
                         if (u+dx, v+dy) in valid]
                 p, q = orient(i, w, h, u, v)
-                panel[v][u] = near[0] if near else base[i % 3][q][p]
+                panel[v][u] = near[0] if near else base[i if shell is not None else i % 3][q][p]
         panels.append(panel)
         tiles.append(detail)
     return panels[:3], panels[3:], tiles, scores

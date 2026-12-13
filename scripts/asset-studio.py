@@ -15,16 +15,18 @@ import tempfile
 try:
     import asset_studio_raster as raster
     import asset_studio_grid as grid
+    import asset_studio_cuboids as cuboids
     import asset_studio_radial as radial
 except ModuleNotFoundError:
     from scripts import asset_studio_raster as raster
     from scripts import asset_studio_grid as grid
+    from scripts import asset_studio_cuboids as cuboids
     from scripts import asset_studio_radial as radial
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
-ROLES = {"Armour", "Core", "Engine", "Sensor", "Weapon"}
-FINISHES = {"Plate", "Gun", "Optic", "Rubber", "Core", "Steel", "Energy", "Ivory"}
+ROLES = set(cuboids.ROLES)
+FINISHES = set(cuboids.FINISHES)
 LOADOUTS = {"Blast", "Kinetic", "Energy", "Annihilation"}
 SURFACES = {"natural": 0, "rock": 6, "grass": 7, "ore": 8, "sand": 10}
 SOLIDS = {"soil": 1, "concrete": 2, "steel": 3, "glass": 4,
@@ -255,7 +257,7 @@ def inspection_body(asset, volume):
             length = min(count, 255)
             runs.extend((length, code))
             count -= length
-    spec = asset["raster"]
+    spec = asset.get("raster", {})
     levels = spec.get("interior", {}).get("decks", [])
     decks = [min(d["max"][1] - 1, spec.get("cut", asset["size"][1])) for d in levels
              if d["min"][1] < spec.get("cut", asset["size"][1])]
@@ -265,10 +267,36 @@ def inspection_body(asset, volume):
 
 def inspection_page(bodies):
     if not bodies:
-        raise ValueError("--inspect needs at least one raster body")
+        raise ValueError("--inspect needs at least one raster body or painted cuboid body")
     data = json.dumps(bodies, separators=(",", ":")).replace("<", r"\u003c")
     template = Path(__file__).with_name("asset-studio-inspect.html")
     return template.read_text(encoding="utf-8").replace("__BODIES__", data)
+
+
+def paint_inputs(paint, directory):
+    fields(paint, ("grid",), ("groups",))
+
+    def local(value):
+        if not isinstance(value, str) or Path(value).is_absolute():
+            raise ValueError("expected a relative paint filename")
+        path = (directory / value).resolve()
+        if not path.is_relative_to(directory.resolve()) or path.suffix.lower() != ".png":
+            raise ValueError("expected a PNG inside the recipe directory")
+        return path
+
+    groups = []
+    if not isinstance(paint.get("groups", []), list):
+        raise ValueError("paint groups must be a list")
+    for group in paint.get("groups", []):
+        fields(group, ("grid", "parts"), ("mirror_z", "rollers"))
+        rollers = None
+        if "rollers" in group:
+            row = group["rollers"]
+            fields(row, ("count", "height"))
+            rollers = (integer(row["count"], 2, 32, "roller count"),
+                       integer(row["height"], 3, 64, "roller height"))
+        groups.append((local(group["grid"]), group["parts"], group.get("mirror_z"), rollers))
+    return local(paint["grid"]), groups
 
 
 def body_ron(asset, kind, directory, inspection=None):
@@ -319,6 +347,28 @@ def body_ron(asset, kind, directory, inspection=None):
         lo, hi = cuboid(path, size)
         barrel = f",barrel:Some(({ron_tuple(lo)},{ron_tuple(hi)},0))"
     fuel = f",fuel:Some({ron_tuple(point(asset['fuel'], 3, 0, 63))})" if kind == "Tank" else ""
+    if "paint" in asset:
+        paint = asset["paint"]
+        source, groups = paint_inputs(paint, directory)
+        body = cuboids.volume_of(asset["parts"])
+        samples, (views, tiles, scores) = cuboids.read_paint(body, size, source, read_rgb)
+        cuboids.paint_groups(asset["parts"], body, samples, groups, read_rgb)
+        volume, micro = cuboids.encode(body, size, samples)
+        if inspection is not None:
+            comparisons = []
+            panels = raster.compare_views(size, volume, micro, views, tiles)
+            owners = cuboids.project(body, size)[2]
+            for i, (w, h, sheet, result) in enumerate(panels):
+                fitted = cuboids.combined_sheet(sheet, w, owners[i], raster.FACE[i], samples)
+                panel = {"w": w, "h": h, "sheet": base64.b64encode(fitted).decode("ascii"),
+                         "body": base64.b64encode(result).decode("ascii"), "raw": scores[i]}
+                if sheet != fitted:
+                    panel["original"] = base64.b64encode(sheet).decode("ascii")
+                comparisons.append(panel)
+            inspection.append(dict(inspection_body(asset, volume), comparisons=comparisons,
+                                   grouped=bool(groups), micro=len(micro)//10))
+        detail = f',micro:"{micro}"' if micro else ""
+        return f'(size:{ron_tuple(size)},core_size:{core},voxels:Some("{volume.hex()}"){detail}{barrel}{fuel}{cell})'
     return f"(size:{ron_tuple(size)},core_size:{core},parts:{ron_list(lines)}{barrel}{fuel}{cell})"
 
 
@@ -421,7 +471,7 @@ def compile_scene(spec, directory=ROOT, inspection=None):
             required += ("fuel",)
         optional = ("yaw", "allied", "cell_mm") if is_body else ("scale",)
         if is_body and not from_raster:
-            optional += ("barrel",)
+            optional += ("barrel", "paint")
         if kind == "unit" and not from_raster:
             optional += ("loadout",)
         fields(asset, required + (("size", "core_size") if is_body else ()), optional)
@@ -655,6 +705,11 @@ def main():
     inputs.add_argument("--blueprint", type=Path, help="first-pass shape on a 3x2 grid")
     inputs.add_argument("--sheet", type=Path, help="lock the guide to three existing shape views")
     guide.add_argument("--out", type=Path, required=True)
+    shell = subs.add_parser("paint-guide", help="project an existing cuboid model to six views")
+    shell.add_argument("recipe", type=Path)
+    shell.add_argument("--asset", required=True)
+    shell.add_argument("--group", type=int, help="zero-based isolated paint group")
+    shell.add_argument("--out", type=Path, required=True)
     plans = subs.add_parser("deck-guide", help="export deck grids for one interior atlas")
     plans.add_argument("recipe", type=Path)
     plans.add_argument("--out", type=Path, required=True)
@@ -672,7 +727,26 @@ def main():
     raster.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.action == "deck-guide":
+        if args.action == "paint-guide":
+            assets = [a for a in load_json(args.recipe)["assets"] if a["id"] == args.asset]
+            if len(assets) != 1 or assets[0]["type"] not in ("unit", "building") or "parts" not in assets[0]:
+                raise ValueError("--asset needs one cuboid unit or building")
+            asset = assets[0]
+            paint = asset.pop("paint", {})
+            source, groups = paint_inputs(paint, args.recipe.parent) if paint else (None, [])
+            if args.out.suffix.lower() != ".png" or args.out.resolve() in (
+                    source, *(p for p, *_ in groups)):
+                raise ValueError("choose a separate PNG for the template")
+            body_ron(asset, "Tank" if asset["type"] == "unit" else "Base", args.recipe.parent)
+            if args.group is None:
+                body, dims = cuboids.volume_of(asset["parts"]), asset["size"]
+            else:
+                idx = integer(args.group, 0, len(groups)-1, "paint group")
+                body, dims, _ = cuboids.group(asset["parts"], groups[idx][1])
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_bytes(cuboids.template(body, dims))
+            print(args.out, len(body), "occupied cells")
+        elif args.action == "deck-guide":
             panels = {}
             for asset in load_json(args.recipe)["assets"]:
                 interior = asset.get("raster", {}).get("interior", {})

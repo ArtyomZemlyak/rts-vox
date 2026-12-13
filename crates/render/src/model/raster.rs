@@ -26,7 +26,9 @@ impl Corner {
         // Leave that junction exactly on the grid.
         if self.faces & (self.faces >> 1) & 0b010101 != 0 {
             0.0
-        } else if self.faces.count_ones() == 3 {
+        } else if self.faces.count_ones() == 3 && self.edges.count_ones() != 3 {
+            // Hold complex junctions in place. A simple trihedral corner
+            // needs the same travel as its neighbours or the rim curls up.
             0.20
         } else {
             0.46
@@ -292,6 +294,25 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn straight_raster_box_has_no_raised_corner_tips() {
+        let mut body = UnitBody::new(12, 8, 10, 1);
+        for z in 0..10 {
+            for y in 0..8 {
+                for x in 0..12 {
+                    body.set(x, y, z, Part::Armour);
+                }
+            }
+        }
+        let mesh = check(&body, 0.);
+        let rim: Vec<_> = mesh.iter().flat_map(|buf| &buf.pos)
+            .filter(|p| p[1].round() == 8. && p[2].round() == 0.)
+            .map(|p| p[1]).collect();
+        let low = rim.iter().copied().fold(f32::INFINITY, f32::min);
+        let high = rim.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(rim.len() >= 13 && high - low < 0.11, "rim {low}..{high}");
     }
 
     #[test]

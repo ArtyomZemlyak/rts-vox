@@ -14,6 +14,12 @@ Work from the repository root. Read `docs/19-asset-studio.md` for the recipe for
 3. Compile with `python scripts/asset-studio.py build RECIPE --out SCENE`. Build the optimized checker once if it is missing. Resolve any placement, shape, or snapshot errors in the recipe and rerun. Keep the recipe and scene so the user can iterate.
 4. Open the validated scene with `blast --range SCENE --skip-menu --realtime --view overview --fps-limit 200` when the user asks to see it in the game. For visual acceptance, use the current game build and inspect a native capture via `scripts/image-preview.py`. Return the scene, source recipe, and results actually verified.
 
+## Refinish a recipe with cuboid parts
+
+For an existing authored unit or building with `parts`, follow [Stvor](../../data/asset-studio/stvor/README.md). Keep the original cuboids and roles. Use `python scripts/asset-studio.py paint-guide RECIPE --asset ID --out guide.png` to project their actual first visible surfaces. Edit the six views in place with ImageGen. Keep magenta, pitch, outlines, gaps and alignment. Save the art separately and add `paint.grid` with its relative PNG path.
+
+For small or obscured assemblies add disjoint `paint.groups` with `grid` and zero-based `parts`. Export each guide with `--group N` and request a dedicated material pass. Apply `mirror_z` only to an exact reflected copy. For a continuous row of repeated hubs give `rollers` a `count` and a `height` in cells. Verify the side and end views independently. Rebuild with `--inspect FILE.html`, compare occupancy and roles, and capture matching in-game views. Keep the guides and accepted art with the recipe.
+
 ## Refinish an existing unit
 
 If the user wants a visual upgrade of an existing stock unit, start with its actual template. Read the [T1 example](../../data/asset-studio/tank-t1/README.md). Preserve its simulation body, movement, attachments and team identity.
