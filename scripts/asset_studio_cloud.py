@@ -9,8 +9,10 @@ import tempfile
 
 try:
     import asset_studio_grid as grid
+    import asset_studio_sections as sections
 except ModuleNotFoundError:
     from scripts import asset_studio_grid as grid
+    from scripts import asset_studio_sections as sections
 
 
 PROMPTS = {
@@ -49,7 +51,7 @@ def sources(recipe, scene):
                         or path.stat().st_size > 24 * 1024**2):
                     raise ValueError("use relative raster files up to 24 MiB inside the recipe folder")
                 yield spec, key, path
-        for child in ("interior", "paint"):
+        for child in ("interior", "paint", "sections", "wrap"):
             if child in spec:
                 yield from walk(spec[child])
         for group in spec.get("groups", []):
@@ -61,6 +63,22 @@ def sources(recipe, scene):
                 yield from walk(asset[name])
 
 
+def grid_template(size, spec, directory, read_rgb):
+    if "sections" in spec:
+        stack = spec["sections"]
+        solid, _, _ = sections.reconstruct(directory / stack["atlas"], size, stack, read_rgb)
+        shell, base = sections.project(size, solid)
+        return grid.guide(size, base, shell=shell)
+    if "sheet" in spec:
+        base = grid.raster.read_views(directory / spec["sheet"], size, read_rgb)
+    else:
+        source = spec.get("blueprint", spec.get("grid"))
+        if not source or not (directory / source).is_file():
+            raise ValueError("declare a blueprint, sheet or sections before the colour pass")
+        base = grid.blueprint(directory / source, size, read_rgb)
+    return grid.guide(size, base)
+
+
 def prepare(recipe, scene, asset_id, kind, provider, read_rgb, out, prompt=None):
     matches = [a for a in scene["assets"] if a["id"] == asset_id]
     if len(matches) != 1 or "raster" not in matches[0]:
@@ -70,15 +88,7 @@ def prepare(recipe, scene, asset_id, kind, provider, read_rgb, out, prompt=None)
     refs = list(sources(recipe, scene))
     inputs = {}
     if kind == "grid":
-        if "blueprint" in spec:
-            base = grid.blueprint(recipe.parent / spec["blueprint"], size, read_rgb)
-        elif "sheet" in spec:
-            base = grid.raster.read_views(recipe.parent / spec["sheet"], size, read_rgb)
-        elif "grid" in spec:
-            base = grid.blueprint(recipe.parent / spec["grid"], size, read_rgb)
-        else:
-            raise ValueError("grid pass needs a blueprint, sheet or grid")
-        inputs["guide.png"] = grid.guide(size, base)
+        inputs["guide.png"] = grid_template(size, spec, recipe.parent, read_rgb)
     if "grid" in spec:
         inputs["colour.png"] = (recipe.parent / spec["grid"]).read_bytes()
     elif kind != "grid":

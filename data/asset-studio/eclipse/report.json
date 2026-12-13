@@ -1,0 +1,115 @@
+{
+  "status": "validated",
+  "bodies": [
+    {
+      "id": "eclipse",
+      "occupied": 73285,
+      "detail_faces": 1436,
+      "roles": {
+        "1": 73258,
+        "2": 27
+      },
+      "occupancy_sha256": "73a59c0a1590fada62e5fa5a24307718772045d242f017bd92da0ab4ae2b723c",
+      "roles_sha256": "da25428e7fa6051e2845f5497f068563e17dc4873b61cdbb0b79552e5f8aaaf0",
+      "raw_overlap": [
+        0.92652,
+        0.92825,
+        0.93642,
+        0.92509,
+        0.94297,
+        0.95762
+      ],
+      "sections": [
+        {
+          "overlap": 0.79954,
+          "raw": 1987,
+          "fitted": 2000,
+          "translation": [
+            1,
+            -1
+          ],
+          "adjusted": 147
+        },
+        {
+          "overlap": 0.79064,
+          "raw": 1388,
+          "fitted": 1412,
+          "translation": [
+            2,
+            0
+          ],
+          "adjusted": 114
+        },
+        {
+          "overlap": 0.83008,
+          "raw": 1002,
+          "fitted": 1004,
+          "translation": [
+            0,
+            0
+          ],
+          "adjusted": 92
+        },
+        {
+          "overlap": 0.84739,
+          "raw": 709,
+          "fitted": 680,
+          "translation": [
+            0,
+            0
+          ],
+          "adjusted": 91
+        },
+        {
+          "overlap": 0.95208,
+          "raw": 1832,
+          "fitted": 1864,
+          "translation": [
+            0,
+            0
+          ],
+          "adjusted": 50
+        },
+        {
+          "overlap": 0.85055,
+          "raw": 1226,
+          "fitted": 1268,
+          "translation": [
+            0,
+            0
+          ],
+          "adjusted": 98
+        }
+      ],
+      "silhouette_volume": 105768,
+      "extra_if_filled": 32483,
+      "occluded_surface_cells": 11667,
+      "aperture_checks": 2,
+      "rooms": [
+        {
+          "panel": 0,
+          "empty": 2839
+        },
+        {
+          "panel": 1,
+          "empty": 2910
+        },
+        {
+          "panel": 2,
+          "empty": 1866
+        },
+        {
+          "panel": 3,
+          "empty": 1716
+        }
+      ]
+    }
+  ],
+  "sources": {
+    "colour.png": "241740b18800a5e9a72880e072ababda4fe7b52e0ea45f7b8c43efb6fc57470b",
+    "decks.png": "0be67603ae9259de4937e091e3a3970c4221491d0ff64494c3c99d3d740b377d",
+    "sections.png": "79e162713a0ce2b2ea3fb75267284c04f601df1d6ac297fb8e27c03a9f5c927c",
+    "trim-night.png": "d6928343d39b0d0d5c5f9817fe683c705c364933222984a60468f8e609809853"
+  },
+  "recipe_sha256": "3de85d7ba9e7b06adcba830d2ec9edcfc61f54662a69135a60b712234d1a077c"
+}

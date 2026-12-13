@@ -543,7 +543,7 @@ def relief(solid, surface, views, reverse):
     return finishes
 
 
-def furnishing(plan, u, v, level, height):
+def furnishing(plan, u, v, level, height, compact=False):
     # Return None for empty air. The bottom layer is a load-bearing deck.
     code = plan[v][u]
 
@@ -575,6 +575,11 @@ def furnishing(plan, u, v, level, height):
         if edge and (u + v) % 5 == 0:
             return DISPLAY if level % 4 == 2 else SLATE
         return STEEL if level % 3 == 1 else 2
+    if compact and code == SEAT and not any(same(x,z) for x,z in
+            ((u-1,v),(u+1,v),(u,v-1),(u,v+1))):
+        if level <= height//3:
+            return 2 if level == 1 else SMOKED
+        return None
     if code == SEAT:
         back = not same(u - 1, v)
         top = height // 2 if back else max(1, height // 4)
@@ -587,6 +592,14 @@ def furnishing(plan, u, v, level, height):
         if level < top:
             return 2 if level == 1 else SLATE
         if level == top:
+            if compact and edge:
+                # A one-cell-wide desk has no inset face. Put the screen
+                # between its end caps, even on a two-pixel console.
+                for dx,dz in ((1,0),(0,1)):
+                    if same(u+dx,v+dz) and (same(u-dx,v-dz) or not same(u+2*dx,v+2*dz)):
+                        return DISPLAY
+                if not any(same(x,z) for x,z in ((u-1,v),(u+1,v),(u,v-1),(u,v+1))):
+                    return DISPLAY
             if edge:
                 return ENAMEL if (u + v) % 7 == 0 else ALLOY
             return DISPLAY if (u + v) % 4 else SMOKED
@@ -594,7 +607,7 @@ def furnishing(plan, u, v, level, height):
 
 
 
-def build_decks(solid, finishes, decks):
+def build_decks(solid, finishes, decks, compact=False):
     hull = solid.copy()
     machinery = set()
     for (x0, y0, z0), (_, y1, _), plan in decks:
@@ -608,7 +621,7 @@ def build_decks(solid, finishes, decks):
                     if cell not in hull or not all(shift(cell, d, n) in hull
                                                    for d in INWARD for n in (1, 2)):
                         continue
-                    finish = furnishing(plan, u, v, y - y0, y1 - y0)
+                    finish = furnishing(plan, u, v, y - y0, y1 - y0, compact)
                     if finish is None:
                         solid.remove(cell)
                         empty += 1
@@ -727,9 +740,10 @@ def carve_depth(solid, surface, edges, finishes, depth, offsets, voids, priority
 
 def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
                    detailed=False, decks=(), cut=None, reverse=None, reverse_paint=None,
-                   tiles=(), paint_tiles=(), micro=None, locked=False, depth=None, offsets=None, priority=(), ramps=None):
+                   tiles=(), paint_tiles=(), micro=None, locked=False, depth=None, offsets=None, priority=(), ramps=None,
+                   geometry=None, lining=None, decals=None):
     nx, ny, nz = size
-    solid = hull(size, views)
+    solid = hull(size, views) if geometry is None else set(geometry)
     if reverse is not None:
         reverse = register_reverse(views, reverse)
     surfaces = 6 if reverse is not None else 5 if detailed else 3
@@ -747,7 +761,7 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
         finishes = {cell: views[i][v][u] for cell, (_, _, i, u, v) in surface.items()}
     painted = set()
     shell = solid.copy() if decks and depth is not None else set()
-    machinery = build_decks(solid, finishes, decks) if decks else set()
+    machinery = build_decks(solid, finishes, decks, compact=geometry is not None) if decks else set()
     if depth is not None:
         cuts = carve_depth(solid, surface, edges, finishes, depth, offsets, shell - solid, priority, ramps, decks)
         previous = surface
@@ -770,6 +784,8 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
                         finishes.setdefault(wall, SLATE)
         for cell, (_, _, i, u, v) in surface.items():
             finishes[cell] = projected_material(views, reverse, i, u, v)
+    if lining:
+        finishes.update(lining)
     if paint is not None:
         check_projection(views, paint, "paint pass", 78)
         if reverse_paint is not None:
@@ -784,10 +800,23 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
     if cut is not None:
         solid = {cell for cell in solid if cell[1] < cut}
     if detailed or decks or cut is not None:
-        solid = connected(solid)
+        component = connected(solid)
+        if geometry is not None and cut is None and len(component) != len(solid):
+            raise ValueError("a sectioned body lost connectivity after detailing")
+        solid = component
     if tiles and (locked or micro is not None):
+        if lining:
+            surface = {p:c for p,c in surface.items() if p in painted or p not in lining}
         records = encode_tiles(size, solid, surface, finishes, edges, locked,
                                (views, reverse, tiles), painted, (paint, reverse_paint, paint_tiles))
+        if decals:
+            entries = [records[n:n+10] for n in range(0,len(records),10)]
+            for p, (face,codes) in decals.items():
+                if p in solid and p not in painted:
+                    x,y,z = p
+                    index = (z*ny+y)*nx+x
+                    entries.append(f"{index:05x}{face}" + "".join(f"{c:x}" for c in codes))
+            records = "".join(sorted(entries))
         if micro is not None:
             micro.append(records)
     roles = {}

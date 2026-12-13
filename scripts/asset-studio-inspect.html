@@ -64,6 +64,7 @@ figure canvas{height:clamp(150px,22vw,305px);display:block;background:#0e151d;bo
 <figure><figcaption>Собранная модель</figcaption><canvas id="surface"></canvas></figure>
 <figure><figcaption id="mode">Различия</figcaption><canvas id="diff"></canvas></figure>
 </div>
+<p id="wrapNote" hidden>Слева исходная проекция. Справа нанесена отдельная развёртка. Различия в цвете здесь ожидаемы.</p>
 <p id="recesses" hidden></p>
 <p id="legend"><span style="color:#ff6865">Пропущено</span> · <span style="color:#50e1de">Добавлено</span> ·
 <span style="color:#ffbb56">Другая отделка</span> · Совпадения показаны серым.</p>
@@ -160,6 +161,7 @@ function compare(index) {
 }
 function select(body) {
     model = body;
+    byId("wrapNote").hidden = !body.wrapped;
     bevelOnly = false;
     data = new Uint8Array(body.size.reduce((a,b) => a*b));
     const runs = atob(body.runs);

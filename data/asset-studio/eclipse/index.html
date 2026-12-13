@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Затмение · Voxel Studio</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#e5ebe8;background:#101920;font:16px/1.5 system-ui,sans-serif}
+main{width:min(1190px,93%);margin:24px auto 60px}header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #35454f;padding-bottom:15px}header b,small{font-size:12px;letter-spacing:2px;color:#90dcd9}
+h1,h2,p{margin:0}h1{font-size:clamp(34px,4.2vw,62px);letter-spacing:-.04em}h2{font-size:25px;line-height:1.2}
+a{color:#8ce4df;text-underline-offset:4px}p{color:#b4c4ca}button{background:#1b2b35;color:inherit;font:inherit;border:1px solid #43505a;padding:9px 14px;border-radius:8px;cursor:pointer}
+button:hover{border-color:#f6b47f}button[aria-pressed=true]{background:#f6b47f;color:#19232c;border-color:#f6b47f}
+.hero{margin:25px 0 15px}.stat{display:flex;gap:28px;flex-wrap:wrap}.stat b{display:block;color:#ffbd8b;font-size:23px}
+.split{display:grid;grid-template-columns: minmax(0,2fr) minmax(260px,1fr);gap:24px;align-items:center}
+aside{display:grid;gap:16px}article{margin-top:24px}figure{position:relative;overflow:hidden;border-radius:14px;background:#1a2934;margin:0}
+#frame{aspect-ratio:1.43;--cut:50%}img{width:100%;display:block}
+#frame img{position:absolute;height:100%;inset:0;object-fit:cover}
+#old{clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+#frame:after{content:"";position:absolute;inset:0 auto 0 var(--cut);border-left:2px solid #ffbd8b;pointer-events:none}
+#frame input{position:absolute;inset:0;width:100%;height:100%;margin:0;cursor:ew-resize;opacity:0}
+#frame:focus-within{outline:2px solid #ffbd8b}
+#frame span{position:absolute;top:14px;left:14px;color:#fff;background:#101920e6;padding:6px 12px;border-radius:6px;font-size:14px}
+#frame #b{left:auto;right:14px}#frame i{position:absolute;background:#ffbd8b;color:#15232c;top:50%;left:var(--cut);transform:translate(-50%,-50%);border-radius:24px;font:22px/36px system-ui;width:36px;text-align:center;pointer-events:none}
+nav{justify-content:flex-start;gap:7px}article>h2{padding:24px 0 18px;border-top:1px solid #35454f}
+#inputs{max-height:490px;object-fit:contain}#pair{display:grid;grid-template-columns:1fr 1fr}
+footer{padding-top:25px} [hidden]{display:none!important}
+@media(max-width:800px){.split{grid-template-columns:1fr}.stat{gap:16px}button{font-size:14px}.hero p{font-size:14px}}
+</style>
+<main>
+<header><b>VOXEL STUDIO　 /　01</b><nav><a href="inspect.html">Разрезы модели</a>　<a href="eclipse.json">Рецепт</a>　<a href="eclipse.ron" download>Игровая сцена ↓</a></nav></header>
+<div class="row hero"><div><h1>Затмение</h1><p>Приливная обсерватория · Две башни под медной короной</p></div>
+<div class="stat"><p><b>73 285</b>вокселей</p><p><b>10 см</b>шаг сетки</p><p><b>4</b>помещения</p></div></div>
+<div class="split">
+<figure id="frame"><img id="new" alt="Вариант справа"><img id="old" alt="Вариант слева">
+<span id="a"></span><span id="b"></span><input aria-label="Граница сравнения" type="range" min="0" max="100" value="50"><i>↔</i></figure>
+<aside><small>ИГРОВЫЕ КАДРЫ</small><nav id="switch"></nav><h2 id="title"></h2><p id="text"></p>
+<p>Перетащите границу на кадре или выделите её клавишей Tab и нажимайте стрелки.</p>
+<div class="row"><a id="left">Левый кадр</a><a id="right">Правый кадр</a></div>
+</aside></div>
+<article><h2>От эскиза к объёму</h2><div class="split"><figure><img id="inputs" alt="Лист ImageGen">
+<div id="pair" hidden><img src="floor-1.jpg" alt="Нижний ярус"><img src="floor-2.jpg" alt="Верхний ярус"></div></figure>
+<aside><nav id="steps"></nav><h2 id="label"></h2><p id="note"></p><a id="original">Исходный лист</a></aside></div></article>
+<article><h2>С игровой дистанции</h2><a href="distance.jpg"><img src="distance.jpg" alt="Общий вид станции в игре"></a></article>
+<footer class="row"><a href="report.json">Данные проверки</a><a href="README.md">Разбор работы</a><a href="prompts.json">Промпты</a></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+const compare=[
+["Отделка","projected","finish","Проекции","Развёртка","Ленты вокруг башен","При одинаковой геометрии сравните окна, внутреннюю стенку арки и обод шахты. Справа для них использован отдельный рисунок с тремя полосами материалов."],
+["Форма","hull","layer","Силуэты","Сечения","Что скрывает крыша","Первые сборки до сглаживания. Слева пересечение силуэтов добавило 27 980 лишних ячеек. Справа круглая шахта и опоры собраны по шести сечениям. Цветной лист одинаковый."],
+["Сетка","trim","fair","Первый объём","Сглаживание","Ступени на стекле","Справа сглажены контуры сечений и изменены высоты переходов. Часть окон всё ещё пересекает наклон. В финале переходы перенесены на простенки."],
+["Детали","plain","fair","Один цвет","Четыре участка","Шаг отделки 5 см","На одной и той же промежуточной форме справа восстановлены тонкие переплёты и ромбы. Решётка физического тела в обоих вариантах имеет шаг 10 см."],
+["Свет","phase","finish","Светлая шахта","Финал","Как сохранить глубину","На тёмном стекле внутренней стенки видны два раздельных пояса. Сравните с ярким вариантом. На башнях оставлены более широкие полосы окон, а на крыше сохранены четыре медных зажима."]]
+const inputs=[
+["Эскизы","studies","Три направления","Средняя версия читается и в профиль, и сверху. Вертикальная шахта и проход между опорами задают две независимые пустоты."],
+["Сечения","sections","Шесть горизонтальных срезов","Белое становится материалом, розовое остаётся воздухом. Проекция идёт сверху. Между сечениями меняется расстояние до контура."],
+["Цвет","colour","Шесть внешних видов","С этого листа взяты оформление верха и ритм полос для следующего прохода. Обычная проекция оставляет скрытые поверхности без рисунка."],
+["Планы","decks","Две комнаты на каждом ярусе","Чёрный задаёт проходы, оранжевый оборудование, серый стеллажи, бирюзовый консоли и синий места операторов."],
+["Развёртка","trim-night","Фасад, барабан и шахта","Слева полоса башни, справа внешняя и внутренняя стороны кольца. Вертикальные украшения повёрнуты к углам опор."],
+["Срезы","","Внутри башен","Слева нижние машинные залы и хранилища. Справа верхние галереи с пультами и креслами. Обе картинки получены из байтов игровой сцены."]]
+function options(id,rows,show){
+ const parent=el(id)
+ rows.forEach(row=>{const b=document.createElement('button');b.textContent=row[0]
+ b.onclick=()=>{for(const other of parent.children)other.setAttribute('aria-pressed',String(other===b));show(...row)}
+ parent.appendChild(b)})
+ parent.firstChild.click()
+}
+options("switch",compare,(_,left,right,a,b,h,p)=>{
+ el("old").src=el("left").href=left+".jpg";el("new").src=el("right").href=right+".jpg"
+ el("a").textContent=a;el("b").textContent=b;el("title").textContent=h;el("text").textContent=p})
+options("steps",inputs,(_,name,h,p)=>{
+ el("inputs").hidden=!name;el("pair").hidden=!!name
+ if(name)el("inputs").src=name+".preview.jpg"
+ el("label").textContent=h;el("note").textContent=p;el("original").href=name?name+".png":"inspect.html"
+ el("original").textContent=name?"Исходный лист":"Открыть разрезы"})
+document.querySelector("input").oninput=e=>el("frame").style.setProperty("--cut",e.target.value+"%")
+</script></html>

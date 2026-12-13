@@ -35,10 +35,11 @@ def frames(size):
         yield edge, pitch, x, y, w, h
 
 
-def project_shell(size, views):
+def project_shell(size, views, *, solid=None):
     """Use one occupancy for all views. The second row faces away from the first."""
     nx, ny, nz = size
-    solid = raster.hull(size, views)
+    if solid is None:
+        solid = raster.hull(size, views)
     depths = [[[-1]*w for _ in range(h)] for _, _, _, _, w, h in frames(size)]
     for x, y, z in solid:
         for i, (u, v) in enumerate(raster.project(x, y, z, ny)*2):
@@ -174,7 +175,7 @@ def read_atlas(path, size, read_rgb, base=None, *, depth=False, shell=None, clas
                 near = [grid[b+dy][a+dx] for dy, dx in ((0, -1), (0, 1), (-1, 0), (1, 0))
                         if (u+dx, v+dy) in valid]
                 p, q = orient(i, w, h, u, v)
-                panel[v][u] = near[0] if near else base[i if shell is not None else i % 3][q][p]
+                panel[v][u] = near[0] if near else base[i if shell is not None and len(base) == 6 else i % 3][q][p]
         panels.append(panel)
         tiles.append(detail)
     return panels[:3], panels[3:], tiles, scores

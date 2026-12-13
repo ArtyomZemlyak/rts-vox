@@ -1,0 +1,51 @@
+[
+  {
+    "output": "studies.png",
+    "tool": "ImageGen",
+    "inputs": [],
+    "prompt": "Original sci-fi RTS game art direction sheet, landscape wide 3:2, three distinct ISOMETRIC game buildings shown as a row from the exact same high three-quarter camera, all different silhouettes, crisp voxel miniatures against solid midnight-blue studio ground, generously spaced, no text or panels or frames. Subject is a SOLAR TIDE observatory, an iconic and memorable resource beacon, monumental but tiny architectural model. One consistent design language: retrofuturist 1930s Streamline Moderne ocean liners and high mountain observatory, thick warm porcelain enamel, dark midnight petrol glass, saturated russet orange lacquer, aged copper ribs, brilliant thin turquoise luminous accents. Strong graphic values, big smooth chamfered voxel masses, tiered recessed trims, grouped microdetails, no noise or clutter, readable at a glance. Ground openings MUST be visibly hollow with daylight through them. Left: horseshoe U arch gate topped by an orange stepped octagonal ziggurat and a glowing cyan well. Middle: two chunky trapezoidal ocean liner towers separated by an open passage, joined overhead by a very prominent large thick open horizontal circular crown, a glowing deep cyan interior rim and concentric copper stepped rings, hollow square central light shaft to ground, like a solar eclipse. Right: radically asymmetric stepped streamlined radio house with circular landing balcony and a tall orange fin with a round cutout. Strong dramatic sunlight, modeled shadows, gorgeous clean high-end voxel art direction, no signs, letters, logos, vehicles, people, guns or weapons. Each building should occupy its third with enough breathing room, all bases visible."
+  },
+  {
+    "output": "sections.png",
+    "tool": "ImageGen",
+    "inputs": [
+      "layout.png",
+      "studies.png"
+    ],
+    "prompt": "Edit ONLY the first image as a production binary horizontal section stencil atlas for the central twin-tower circular beacon in the second concept reference. White means solid, pure magenta #ff00ff is empty space. Return exactly one 3:2 sheet retaining the exact registration and scale of each existing white footprint. Top down flat floorplan shapes only. Use only two solid colors in the whole output: white and magenta. No other marks or lines. Replace the first FOUR pairs of boxy rectangular footprints with elegantly stepped Streamline Moderne voxel architectural footprints seen from directly above. Give the towers generous chamfered rounded outer corners, pilaster fins and crisp small stepped notches along long sides. Keep the four pairs at their original different sizes with the large open magenta passage between them; exact bilateral symmetry across both local horizontal and vertical axes. Make the two rings beautifully round and centered at their original sizes, preserve the hole at exact size, keep four copper-clamp silhouettes on the last ring white, add stepped symmetric flutes to those four clamp ends. Do not join the footprints. Preserve all gutters and no stray pixels, numbers, border, textures or shadows. This is purely a binary white technical mask sheet."
+  },
+  {
+    "output": "colour.png",
+    "tool": "ImageGen",
+    "inputs": [
+      "guide.png",
+      "studies.png"
+    ],
+    "prompt": "Edit FIRST image precisely in place. Deliver a 3:2 sheet of six orthographic voxel material sprites. It's a UV texture, first image fixes exact stepped silhouette of each view and all magenta negative space INCLUDING pixels inside the crown, never change their locations or sizes. Use the MIDDLE BUILDING only of image 2 to design the stunning visual materials in these footprints. Top row left = end of a single broad tapered tower with crown overhead, top middle = view through gate with TWO narrower pylons, upper right = roof, with concentric copper stepped rings, glowing cyan inner rim and four groups of three copper clasps N/S/E/W. In roof view the two cream supports peek through the circular opening at 3 and 9 o'clock, leave central magenta slot EXACTLY as template. Bottom row mirrors end and twin tower gate, then underside. Same levels across all views. Golden age ocean liner Streamline Art Deco. Warm porcelain stepped trim, strong broad burnt orange lacquer stripe on crown drum and base, dark petrol glass wraparound horizontal window bands with thin copper mullions, paired rising copper ribs, restrained luminous cyan seams like a vintage neon sign, deep graphite shadow gaps. Large graphic masses and precise intricate microdetails that read on the voxel grid. No shading gradients or shadows, flat crisp graphic albedo pixel art, no perspective, no gridlines, exact stepped contours. Absolutely NO text, NO numerals, NO logos or framing. Do not shift, crop or rescale anything. Solid #FF00FF outside the silhouettes."
+  },
+  {
+    "output": "decks.png",
+    "tool": "ImageGen",
+    "inputs": [
+      "deck-guide.png"
+    ],
+    "prompt": "Edit this exact square atlas. Four black areas outlined in white are the top-down floor plans of a twin-pylon art deco observatory. Keep locations and scale EXACTLY. Only draw flat functional ID floorplan pixels INSIDE these four white outlines. Background stays pure #FF00FF. Do not draw furniture pictorially. Each symbol is just a rectangle filled with ONE perfectly solid color. Use the existing grid. Preserve white walls, a clear continuous BLACK two-cell wide central vertical aisle from end to end of each floor, black negative spaces occupying at least half the interior. Upper left room is a power gallery with three chunky orange (#FF7700) rectangular machinery groups and gray racks. Upper right room is a library with long medium grey storage banks, cyan control panels and one orange machine. Lower left is a control room, with bright cyan desks by the walls paired with small dark blue seats. Lower right is an observation lab with cyan consoles, blue seats, and orange equipment. Every room has its own layout. Keep white perimeter walls. No text, no internal grid lines, no borders on the solid fills, no detail, no shading. Exactly preserve magenta spacing and outline size."
+  },
+  {
+    "output": "trim.png",
+    "tool": "ImageGen",
+    "inputs": [
+      "trim-guide.png",
+      "studies.png"
+    ],
+    "prompt": "Edit FIRST IMAGE in place. Fill the three template rectangles exactly edge to edge as seamless unrolled game pixel art textures, precise flat albedo, NO highlights, lighting, outlines, shadows or gradients. NO changes to the solid pure magenta background. Preserve all 3 rectangle dimensions, replace all grey grid lines. Design language inspired by SECOND IMAGE MIDDLE BUILDING, exclusive Streamline Moderne sci-fi solar observatory. Retro art deco luxury, bold and iconic. Palette warm off-white ceramic enamel, nearly black navy, dark petrol blue glazing, burnished copper, vermilion orange, accents of bright turquoise cyan neon. Clean precise symmetrical bold geometric abstract motifs. Every motif multiple squares wide for downsampling into large voxels. LEFT TALL PANEL: an orthographic single unwrapped repeating tower facade, fills entire rectangular area. Three bands of long dark petrol ribbon windows with evenly spaced pale copper vertical mullions separated by white stepped horizontal courses, orange lower belt and tiny cyan ground guide-light band. Elegant prominent ornamented vertical bronze fluted pilaster rising up one centerline of the panel with a brilliant thin cyan center stripe, crowned with a geometric rising sun diamond relief. UPPER RIGHT RECTANGLE: outer fascia of the horizontal crown, wide continuous burnt-orange center band with warm ivory above and black pinstripes below. In the exact center a bold copper triple-rib vertical clasp with one turquoise glowing diamond jewel. BOTTOM RIGHT RECTANGLE: inner surface of the glowing energy ring. Dark petrol-blue backdrop, evenly spaced vertical black ribs, large bright cyan rectangular windows, uninterrupted luminous horizontal bands, thin copper top and bottom rails. All three rectangles tile horizontally edge to edge, straight unbroken stripes. NOT a perspective view. No words, numbers, logos or borders."
+  },
+  {
+    "output": "trim-night.png",
+    "tool": "ImageGen",
+    "inputs": [
+      "trim.png"
+    ],
+    "prompt": "Edit this exact flat albedo texture atlas IN PLACE. Preserve precisely the same pink #FF00FF background and three rectangle bounds, all existing stepped motifs, all alignments. Refine it into an iconic luxury aeronautical observatory with a clean restrained late Art Deco look. LEFT: preserve precise vertical locations of the three glass ribbons. Give them a deep petrol glass color #064859 WITHOUT vertical mullions, utterly continuous, no reflections. Existing bronze center pilaster and cyan line intact, dark copper outer edges, slightly wider turquoise stripe. White ceramic banding remains. UPPER RIGHT: preserve bold copper central clamp, large turquoise diamond, change the wide vivid red orange field to warm ivory with a strong burnt orange stripe through the horizontal middle below the white. Keep two dark pinstripes. BOTTOM RIGHT: REPLACE the vast turquoise lights with a wide uninterrupted VERY DARK TEAL petrol glass refraction band (#083947), with just two perfectly straight thin bright cyan luminous horizontal rails and fine bronze repeating vertical spacers, dark metal trim top and bottom, no white, no large bright area. Flat, graphic, sharp, horizontally tileable edges. No words, shadows, numerals or extra marks."
+  }
+]
