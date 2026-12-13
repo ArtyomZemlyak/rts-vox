@@ -1,13 +1,21 @@
 """Compile a generated asset recipe to a validated, self-contained rts-vox scene."""
 
 import argparse
+import base64
+from itertools import groupby
 import json
+import math
 import os
 from pathlib import Path
 import shutil
 import struct
 import subprocess
 import tempfile
+
+try:
+    import asset_studio_raster as raster
+except ModuleNotFoundError:
+    from scripts import asset_studio_raster as raster
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -82,9 +90,111 @@ def ron_list(lines):
     return "[\n" + "".join(f"        {line},\n" for line in lines) + "    ]"
 
 
-def body_ron(asset, kind):
-    size = point(asset["size"], 3, 1, 64)
+def raster_body(spec, directory, size, core_size, mobile):
+    fields(spec, ("sheet",), ("detail", "reverse", "paint", "interior", "cut"))
+
+    def local_raster(value):
+        if not isinstance(value, str) or Path(value).is_absolute():
+            raise ValueError("expected a relative raster filename")
+        root = directory.resolve()
+        path = (root / value).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError("body rasters must be next to the recipe")
+        return path
+
+    base = raster.read_views(local_raster(spec["sheet"]), size, read_rgb)
+    detailed = "detail" in spec
+    if detailed:
+        refined = raster.read_views(local_raster(spec["detail"]), size, read_rgb, True)
+        raster.check_projection(base, refined, "detail pass", 78)
+        base = refined
+    reverse = reverse_paint = None
+    if "reverse" in spec:
+        if not detailed:
+            raise ValueError("reverse views require a detail sheet")
+        reverse = raster.read_views(local_raster(spec["reverse"]), size, read_rgb, True)
+    decks = []
+    if "interior" in spec:
+        interior = spec["interior"]
+        fields(interior, ("atlas", "decks"))
+        levels = interior["decks"]
+        if not isinstance(levels, list) or not 1 <= len(levels) <= 4:
+            raise ValueError("interior requires 1..4 deck plans")
+        pixels = read_rgb(local_raster(interior["atlas"]), 2 * raster.PANEL)
+        for level in levels:
+            fields(level, ("min", "max", "panel"))
+            lo, hi = cuboid(level, size)
+            if hi[1] - lo[1] < 4 or (decks and lo[1] < decks[-1][1][1]):
+                raise ValueError("decks need four layers each, ordered bottom up without overlap")
+            panel = integer(level["panel"], 0, 3, "deck panel")
+            dims = (hi[0] - lo[0], hi[2] - lo[2])
+            decks.append((lo, hi, raster.read_deck(pixels, panel, dims)))
+    cut = integer(spec["cut"], 1, size[1], "cut") if "cut" in spec else None
+    paint_views = None
+    boxes = []
+    if "paint" in spec:
+        paint = spec["paint"]
+        fields(paint, ("sheet", "mask"), ("reverse",))
+        if "reverse" in paint:
+            if reverse is None:
+                raise ValueError("reverse paint requires reverse views")
+            reverse_paint = raster.read_views(local_raster(paint["reverse"]), size, read_rgb, True)
+        if not isinstance(paint["mask"], list) or not 1 <= len(paint["mask"]) <= 48:
+            raise ValueError("paint mask requires 1..48 voxel boxes")
+        for box in paint["mask"]:
+            fields(box, ("min", "max"))
+            boxes.append(cuboid(box, size))
+        paint_views = raster.read_views(local_raster(paint["sheet"]), size, read_rgb, detailed)
+    return raster.reconstruction(size, base, core_size, mobile, paint_views, boxes,
+                                 detailed=detailed, decks=decks, cut=cut,
+                                 reverse=reverse, reverse_paint=reverse_paint)
+
+
+def inspection_body(asset, volume):
+    # Reuse the exact bytes sent to the game. Runs fit in two bytes.
+    runs = bytearray()
+    for code, cells in groupby(volume):
+        count = sum(1 for _ in cells)
+        while count:
+            length = min(count, 255)
+            runs.extend((length, code))
+            count -= length
+    spec = asset["raster"]
+    levels = spec.get("interior", {}).get("decks", [])
+    decks = [min(d["max"][1] - 1, spec.get("cut", asset["size"][1])) for d in levels
+             if d["min"][1] < spec.get("cut", asset["size"][1])]
+    return {"id": asset["id"], "size": asset["size"], "mm": asset.get("cell_mm", 100),
+            "decks": decks, "runs": base64.b64encode(runs).decode("ascii")}
+
+
+def inspection_page(bodies):
+    if not bodies:
+        raise ValueError("--inspect needs at least one raster body")
+    data = json.dumps(bodies, separators=(",", ":")).replace("<", r"\u003c")
+    template = Path(__file__).with_name("asset-studio-inspect.html")
+    return template.read_text(encoding="utf-8").replace("__BODIES__", data)
+
+
+def body_ron(asset, kind, directory, inspection=None):
+    from_raster = "raster" in asset
+    size = point(asset["size"], 3, 1, 128 if from_raster else 64)
+    if from_raster and math.prod(size) > 64 ** 3:
+        raise ValueError("the raster body exceeds 262144 cells")
     core = integer(asset["core_size"], 1, min(8, *size), "core size")
+    cell = ""
+    if "cell_mm" in asset:
+        mm = integer(asset["cell_mm"], 100, 200, "body cell in mm")
+        if mm not in (100, 200):
+            raise ValueError("body cell must be 100 or 200 mm")
+        cell = f",cell_mm:Some({mm})"
+    if "raster" in asset:
+        volume, anchor = raster_body(
+            asset["raster"], directory, size, core, kind == "Tank"
+        )
+        if inspection is not None:
+            inspection.append(inspection_body(asset, volume))
+        fuel = f",fuel:Some({ron_tuple(anchor)})" if anchor is not None else ""
+        return f'(size:{ron_tuple(size)},core_size:{core},voxels:Some("{volume.hex()}"){fuel}{cell})'
     if not 1 <= len(asset["parts"]) <= 48:
         raise ValueError("a body requires 1..48 cuboids")
     lines = []
@@ -109,12 +219,6 @@ def body_ron(asset, kind):
         lo, hi = cuboid(path, size)
         barrel = f",barrel:Some(({ron_tuple(lo)},{ron_tuple(hi)},0))"
     fuel = f",fuel:Some({ron_tuple(point(asset['fuel'], 3, 0, 63))})" if kind == "Tank" else ""
-    cell = ""
-    if "cell_mm" in asset:
-        mm = integer(asset["cell_mm"], 100, 200, "body cell in mm")
-        if mm not in (100, 200):
-            raise ValueError("body cell must be 100 or 200 mm")
-        cell = f",cell_mm:Some({mm})"
     return f"(size:{ron_tuple(size)},core_size:{core},parts:{ron_list(lines)}{barrel}{fuel}{cell})"
 
 
@@ -190,7 +294,7 @@ def compile_baked_map(spec, directory):
 """
 
 
-def compile_scene(spec, directory=ROOT):
+def compile_scene(spec, directory=ROOT, inspection=None):
     if isinstance(spec, dict) and spec.get("version") == 2:
         integer(spec["version"], 2, 2, "recipe version")
         return compile_baked_map(spec, directory)
@@ -211,11 +315,14 @@ def compile_scene(spec, directory=ROOT):
         if kind not in ("unit", "building", "object"):
             raise ValueError(f"unknown asset type {kind}")
         is_body = kind != "object"
-        required = ("type", "id", "at", "parts")
-        if kind == "unit":
+        from_raster = is_body and "raster" in asset
+        required = ("type", "id", "at", "raster" if from_raster else "parts")
+        if kind == "unit" and not from_raster:
             required += ("fuel",)
-        optional = ("yaw", "allied", "barrel", "cell_mm") if is_body else ("scale",)
-        if kind == "unit":
+        optional = ("yaw", "allied", "cell_mm") if is_body else ("scale",)
+        if is_body and not from_raster:
+            optional += ("barrel",)
+        if kind == "unit" and not from_raster:
             optional += ("loadout",)
         fields(asset, required + (("size", "core_size") if is_body else ()), optional)
         name = asset["id"]
@@ -236,7 +343,7 @@ def compile_scene(spec, directory=ROOT):
                 loadout = f", weapon:Some({asset['loadout']})"
             units.append(f"(kind:{stock_kind}, at:({x},{height},{z}), allied:{str(allied).lower()}{loadout})")
             yaws.append(integer(asset.get("yaw", 0), 0, 3, "yaw"))
-            bodies.append(f"{len(units)-1}: {body_ron(asset, stock_kind)}")
+            bodies.append(f"{len(units)-1}: {body_ron(asset, stock_kind, directory, inspection)}")
         else:
             scale = integer(asset.get("scale", 1), 1, 8, "object scale")
             if not asset["parts"]:
@@ -333,7 +440,8 @@ def mask_terrain(base, candidate, mask):
     return {**base, "terrain": {"cell": cell, "cells": cells}}
 
 
-def read_rgb(path, n):
+def read_rgb(path, n, height=None):
+    rows = n if height is None else height
     if path.suffix.lower() not in {".png", ".bmp", ".jpg", ".jpeg", ".ppm", ".pgm"}:
         raise ValueError(f"{path}: expected a local raster image")
     if path.stat().st_size > 24 * 1024 * 1024:
@@ -344,29 +452,33 @@ def read_rgb(path, n):
         raw = subprocess.run([
             ffmpeg or bundled, "-v", "error", "-nostdin", "-threads", "1",
             "-protocol_whitelist", "file,pipe", "-i", path,
-            "-filter_threads", "1", "-vf", f"scale={n}:{n}:flags=neighbor,setsar=1,format=rgb24",
+            "-filter_threads", "1", "-vf", f"scale={n}:{rows}:flags=neighbor,setsar=1,format=rgb24",
             "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
         ], check=True, timeout=25, stdout=subprocess.PIPE).stdout
     elif os.name == "nt" and shutil.which("powershell"):
-        raw = read_rgb_windows(path, n)
+        raw = read_rgb_windows(path, n, height)
     else:
         raise ValueError("raster import requires FFmpeg or Windows PowerShell")
-    if len(raw) != n * n * 3:
+    if len(raw) != n * rows * 3:
         raise ValueError(f"unable to decode raster {path}")
     return list(zip(raw[::3], raw[1::3], raw[2::3]))
 
 
-def read_rgb_windows(path, n):
+def read_rgb_windows(path, n, height=None):
     script = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $image = [Drawing.Bitmap]::new($env:RTS_STUDIO_RASTER)
 $n = [int]$env:RTS_STUDIO_SAMPLES
 try {
-    if ($image.Width -ne $image.Height) { throw 'Expected a square raster' }
-    $bytes = [byte[]]::new(3 * $n * $n)
-    for ($z = 0; $z -lt $n; $z++) {
-        $j = [int][Math]::Floor((2*$z+1) * $image.Height / (2*$n))
+    $rows = [int]$env:RTS_STUDIO_ROWS
+    if ($rows -eq 0) {
+        if ($image.Width -ne $image.Height) { throw 'Expected a square raster' }
+        $rows = $n
+    }
+    $bytes = [byte[]]::new(3 * $n * $rows)
+    for ($z = 0; $z -lt $rows; $z++) {
+        $j = [int][Math]::Floor((2*$z+1) * $image.Height / (2*$rows))
         for ($x = 0; $x -lt $n; $x++) {
             $i = [int][Math]::Floor((2*$x+1) * $image.Width / (2*$n))
             $p = $image.GetPixel($i, $j)
@@ -380,7 +492,8 @@ try {
     [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
 } finally { $image.Dispose() }
 """
-    env = {**os.environ, "RTS_STUDIO_RASTER": str(path.resolve()), "RTS_STUDIO_SAMPLES": str(n)}
+    env = {**os.environ, "RTS_STUDIO_RASTER": str(path.resolve()), "RTS_STUDIO_SAMPLES": str(n),
+           "RTS_STUDIO_ROWS": str(height or 0)}
     return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                           check=True, timeout=25, env=env, stdout=subprocess.PIPE,
                           creationflags=subprocess.CREATE_NO_WINDOW).stdout
@@ -415,6 +528,7 @@ def main():
     build.add_argument("recipe", type=Path)
     build.add_argument("--out", type=Path, required=True)
     build.add_argument("--checker", type=Path, default=ROOT / f"target/sim-test/asset-studio-check{EXE}")
+    build.add_argument("--inspect", type=Path, metavar="HTML", help="offline voxel cutaway viewer")
     build.add_argument("--play", type=Path, metavar="BLAST")
     patch = subs.add_parser("patch-map", help="copy terrain samples inside a binary mask")
     for arg in ("base", "candidate", "mask"):
@@ -433,8 +547,20 @@ def main():
         if args.action == "build":
             if args.recipe.resolve() == args.out.resolve():
                 raise ValueError("recipe and scene paths must differ")
-            scene = compile_scene(load_json(args.recipe), args.recipe.resolve().parent)
+            inspection = None
+            if args.inspect:
+                if args.inspect.suffix.lower() != ".html" or args.inspect.resolve() in (
+                    args.recipe.resolve(), args.out.resolve()
+                ):
+                    raise ValueError("--inspect needs a separate .html path")
+                inspection = []
+            scene = compile_scene(load_json(args.recipe), args.recipe.resolve().parent, inspection)
+            if args.inspect:
+                page = inspection_page(inspection)
             publish(args.out, scene, args.checker.resolve())
+            if args.inspect:
+                publish(args.inspect, page)
+                print(args.inspect)
             print(args.out)
             if args.play:
                 log_path = args.out.with_suffix(".play.log")

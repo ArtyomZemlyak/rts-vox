@@ -830,6 +830,26 @@ impl RangeUnit {
         let [nx, ny, nz] = def.size;
         let mm = def.cell_mm.unwrap_or(voxel::unit::BODY_MM);
         let mut body = UnitBody::new_scaled(nx, ny, nz, def.core_size, mm);
+        let [width, height, _] = def.size.map(usize::from);
+        for (index, code) in def.voxel_codes().enumerate() {
+            let code = code.ok_or("invalid authored voxel byte")?;
+            if code == 0 {
+                continue;
+            }
+            let part = match code & 15 {
+                1 => Part::Armour,
+                2 => Part::Core,
+                3 => Part::Engine,
+                4 => Part::Weapon,
+                5 => Part::Sensor,
+                _ => return Err("invalid authored voxel role".into()),
+            };
+            let (x, y, z) = (index % width, index / width % height, index / (width * height));
+            body.set(x, y, z, part);
+            if code >> 4 != 0 {
+                body.set_finish(x, y, z, code >> 4);
+            }
+        }
         for cuboid in &def.parts {
             let part = match cuboid.role {
                 PartTag::Armour => Part::Armour,

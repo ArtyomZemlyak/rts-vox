@@ -597,7 +597,7 @@ mod tests {
     fn fragment_paint_roundtrips_all_model_finishes_and_rejects_unknown_finish() {
         let w = world();
         let t = tuning().blast;
-        for finish in 0..=voxel::unit::FINISH_IVORY + 1 {
+        for finish in 0..=voxel::unit::FINISH_MAX + 1 {
             let mut b = Bursts::default();
             b.next_id = 2;
             b.fragments.push(Fragment {
@@ -619,7 +619,7 @@ mod tests {
             let mut bytes = Blob::new();
             b.save(&mut bytes);
             let copy = Bursts::load(&mut Scan::new(&bytes.v), Some(&w), &t);
-            if finish <= voxel::unit::FINISH_IVORY {
+            if finish <= voxel::unit::FINISH_MAX {
                 let copy = copy.unwrap_or_else(|| panic!("valid finish {finish} rejected"));
                 let mut restored = Blob::new();
                 copy.save(&mut restored);
@@ -10381,7 +10381,7 @@ impl Bursts {
                 || f.mm == 0
                 || f.mm > 1000
                 || f.paint.is_some_and(|p| {
-                    p[0] >= 8 || p[1] > voxel::unit::FINISH_IVORY || p[2] > 4
+                    p[0] >= 8 || p[1] > voxel::unit::FINISH_MAX || p[2] > 4
                 })
                 || f.basis
                     .iter()

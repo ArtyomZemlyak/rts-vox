@@ -56,6 +56,24 @@ fn sample(f: Finish, u: f32, v: f32) -> Sample {
             grain * 0.09 - scratch * 0.20,
         ),
         Finish::Rubber => (0.78 + grain * 0.16, 0.90 + grain * 0.08, 0.0, grain * 0.22),
+        Finish::Enamel => (
+            0.97 - worn * 0.32, 0.32 + grain * 0.08 + worn * 0.24,
+            0.13 + worn * 0.85, grain * 0.035 - worn * 0.28,
+        ),
+        Finish::Copper => (
+            0.88 + broad * 0.11 - worn * 0.21, 0.26 + grain * 0.10 + worn * 0.42,
+            0.98 - worn * 0.50, grain * 0.05 - scratch * 0.14,
+        ),
+        Finish::Smoked => (0.96 + broad * 0.03, 0.12, 0.0, 0.0),
+        Finish::Display => (1.0, 0.18, 0.0, 0.0),
+        Finish::Alloy => {
+            let brush = noise(u, v * 16.0, 8);
+            (0.87 + brush * 0.12, 0.30 + brush * 0.18, 0.87, brush * 0.12)
+        }
+        Finish::Slate => (
+            0.84 + broad * 0.15, 0.57 + grain * 0.12,
+            0.34 + worn * 0.48, grain * 0.12 - worn * 0.24,
+        ),
         Finish::Optic => (0.98, 0.09, 0.0, 0.0),
         Finish::Core | Finish::Energy => (1.0, 0.40, 0.0, 0.0),
         Finish::Ivory => (

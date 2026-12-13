@@ -851,10 +851,16 @@ pub enum Finish {
     Energy = 6,
     /// Широкие светлые бронеплиты утверждённых машин.
     Ivory = 7,
+    Enamel = 8,
+    Copper = 9,
+    Smoked = 10,
+    Display = 11,
+    Alloy = 12,
+    Slate = 13,
 }
 
 /// Сколько отделок — столько мешей на тело и столько материалов.
-pub const FINISHES: usize = 8;
+pub const FINISHES: usize = voxel::unit::FINISH_MAX as usize;
 
 /// Все отделки по порядку номеров. Массивы мешей и материалов
 /// индексируются номером, и перечень обязан идти тем же порядком.
@@ -867,6 +873,12 @@ pub const FINISH_ALL: [Finish; FINISHES] = [
     Finish::Steel,
     Finish::Energy,
     Finish::Ivory,
+    Finish::Enamel,
+    Finish::Copper,
+    Finish::Smoked,
+    Finish::Display,
+    Finish::Alloy,
+    Finish::Slate,
 ];
 
 /// Отделка воксела: явный код тела, а если его нет — по роли.
@@ -886,6 +898,12 @@ pub fn finish_of(code: u8, p: voxel::unit::Part) -> Finish {
 pub fn finish_srgb(f: Finish, tint: [f32; 3]) -> [f32; 3] {
     match f {
         Finish::Plate => tint,
+        Finish::Enamel => [1.0, 0.43, 0.045],
+        Finish::Copper => [0.83, 0.39, 0.17],
+        Finish::Smoked => [0.045, 0.31, 0.41],
+        Finish::Display => [0.20, 0.82, 0.99],
+        Finish::Alloy => [0.76, 0.78, 0.81],
+        Finish::Slate => [0.29, 0.35, 0.41],
         Finish::Gun => [0.18, 0.18, 0.20],
         Finish::Optic => [0.88, 0.92, 0.96],
         // Резина чуть теплее стали и заметно темнее краски: трак
@@ -973,6 +991,12 @@ pub fn finish_surface_of(l: Look, f: Finish) -> (f32, f32) {
         (Look::Vangers, Finish::Rubber) => (0.95, 0.00),
         (Look::Vangers, Finish::Core) => (0.42, 0.00),
         (Look::Vangers, Finish::Steel) => (0.48, 0.90),
+        (_, Finish::Enamel) => (0.36, 0.13),
+        (_, Finish::Copper) => (0.31, 0.98),
+        (_, Finish::Smoked) => (0.12, 0.0),
+        (_, Finish::Display) => (0.18, 0.0),
+        (_, Finish::Alloy) => (0.39, 0.87),
+        (_, Finish::Slate) => (0.63, 0.34),
         (_, Finish::Energy) => (0.32, 0.00),
         (_, Finish::Ivory) => (0.52, 0.65),
     }
@@ -987,6 +1011,7 @@ pub fn finish_glow(f: Finish) -> [f32; 3] {
     match f {
         Finish::Core => CORE_GLOW,
         Finish::Energy => ENERGY_GLOW,
+        Finish::Display => [0.10, 1.65, 2.45],
         _ => [0.0; 3],
     }
 }
@@ -2523,6 +2548,14 @@ mod tests {
         assert_eq!(finish_of(FINISH_STEEL, Part::Armour), Finish::Steel);
         assert_eq!(finish_of(FINISH_ENERGY, Part::Armour), Finish::Energy);
         assert_eq!(finish_of(FINISH_IVORY, Part::Armour), Finish::Ivory);
+        use voxel::unit::*;
+        for (code, finish) in [
+            (FINISH_ENAMEL, Finish::Enamel), (FINISH_COPPER, Finish::Copper),
+            (FINISH_SMOKED, Finish::Smoked), (FINISH_DISPLAY, Finish::Display),
+            (FINISH_ALLOY, Finish::Alloy), (FINISH_SLATE, Finish::Slate),
+        ] {
+            assert_eq!(finish_of(code, Part::Armour), finish);
+        }
         // Сталь светлее резины и воронёного ствола: иначе каток
         // не отделить от трака.
         let (s, r, g) = (
@@ -2609,6 +2642,8 @@ mod tests {
                     matches!(
                         FINISH_ALL[k],
                         Finish::Steel | Finish::Energy | Finish::Ivory
+                            | Finish::Enamel | Finish::Copper | Finish::Smoked
+                            | Finish::Display | Finish::Alloy | Finish::Slate
                     ),
                     "отделка {k} без роли — лишний материал"
                 );

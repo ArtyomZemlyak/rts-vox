@@ -215,6 +215,14 @@ pub const FINISH_STEEL: u8 = 6;
 pub const FINISH_ENERGY: u8 = 7;
 /// Светлая броня цвета слоновой кости из утверждённого набора юнитов.
 pub const FINISH_IVORY: u8 = 8;
+/// Additional finishes used by raster bodies. Codes also persist on detached panels.
+pub const FINISH_ENAMEL: u8 = 9;
+pub const FINISH_COPPER: u8 = 10;
+pub const FINISH_SMOKED: u8 = 11;
+pub const FINISH_DISPLAY: u8 = 12;
+pub const FINISH_ALLOY: u8 = 13;
+pub const FINISH_SLATE: u8 = 14;
+pub const FINISH_MAX: u8 = FINISH_SLATE;
 /// A shallow raised panel on the exposed local +Y face of the backing cell.
 /// The finish and the relief share the same copy-on-write art map.
 pub const RAISED_TOP: u8 = 0x80;

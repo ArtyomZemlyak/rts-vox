@@ -233,7 +233,13 @@ pub struct RangeBody {
     pub core_size: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_mm: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<RangeBodyPart>,
+    /// Dense hex bytes, X fastest, then Y, then Z. Low nibble is the role
+    /// (1 armour, 2 core, 3 engine, 4 weapon, 5 sensor); high nibble is finish.
+    /// A zero byte is air. The two geometry representations are exclusive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voxels: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub barrel: Option<([u8; 3], [u8; 3], u8)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -263,16 +269,34 @@ pub enum RangeBodyFinish {
 }
 
 impl RangeBody {
+    pub fn voxel_codes(&self) -> impl Iterator<Item = Option<u8>> + '_ {
+        self.voxels.as_deref().unwrap_or("").as_bytes().chunks_exact(2).map(|pair| {
+            if !pair.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()
+        })
+    }
+
     fn valid(&self, kind: RangeUnitKind) -> bool {
         let inside = |min: &[u8; 3], max: &[u8; 3]| {
             (0..3).all(|a| min[a] < max[a] && max[a] <= self.size[a])
         };
         matches!(kind, RangeUnitKind::Tank | RangeUnitKind::Base)
-            && self.size.iter().all(|n| (1..=64).contains(n))
             && (1..=8).contains(&self.core_size)
             && matches!(self.cell_mm, None | Some(100 | 200))
-            && (1..=48).contains(&self.parts.len())
-            && self.parts.iter().all(|p| inside(&p.min, &p.max))
+            && match &self.voxels {
+                Some(voxels) => self.parts.is_empty()
+                    && self.size.iter().all(|n| (1..=128).contains(n))
+                    && voxels.len() <= 2 * 64usize.pow(3)
+                    && voxels.len() == 2 * self.size.iter().map(|&n| usize::from(n)).product::<usize>()
+                    && self.voxel_codes().all(|code| {
+                        code.is_some_and(|code| code == 0 || code >> 4 <= 14 && (1..=5).contains(&(code & 15)))
+                    }),
+                None => self.size.iter().all(|n| (1..=64).contains(n))
+                    && (1..=48).contains(&self.parts.len())
+                    && self.parts.iter().all(|p| inside(&p.min, &p.max)),
+            }
             && match self.fuel {
                 Some(at) => kind == RangeUnitKind::Tank && (0..3).all(|a| at[a] < self.size[a]),
                 None => kind == RangeUnitKind::Base,
@@ -1439,6 +1463,25 @@ impl RangeLayout {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raster_body_validates_volume_size_and_codes() {
+        let mut body = RangeBody {
+            size: [90, 1, 1],
+            core_size: 1,
+            cell_mm: Some(100),
+            parts: Vec::new(),
+            voxels: Some("82".repeat(90)),
+            barrel: None,
+            fuel: None,
+        };
+        assert!(body.valid(RangeUnitKind::Base));
+        assert_eq!(body.voxel_codes().next(), Some(Some(0x82)));
+        body.voxels.as_mut().unwrap().replace_range(..2, "f1");
+        assert!(!body.valid(RangeUnitKind::Base));
+        body.voxels = Some("82".repeat(89));
+        assert!(!body.valid(RangeUnitKind::Base));
+    }
+
     #[test]
     fn baked_heightfield_interpolates_at_world_cell_resolution() {
         let field: super::RangeHeightfield = ron::from_str(
