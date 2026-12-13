@@ -13,6 +13,11 @@ struct Shell {
     dims: Cell,
     split: u8,
     owners: Vec<Cell>,
+    // Inverse mapping for detached sections. Follow only the visual cells of
+    // the owners in this piece, even if trim overhangs its physical bounds.
+    overhang: f32,
+    first: Vec<u32>,
+    next: Vec<u32>,
     surface: &'static [u8],
     tiles: &'static str,
 }
@@ -70,7 +75,27 @@ impl Shell {
             }
         }
         assert!(!owners.contains(&empty));
+        let mut first = vec![u32::MAX; surface.len()];
+        let mut next = first.clone();
+        let [nx, ny, _] = dims.map(usize::from);
+        let mut reach = 0;
+        for (i, &code) in surface.iter().enumerate() {
+            if code != 0 {
+                let p = [i % nx, i / nx % ny, i / nx / ny];
+                let distance = p
+                    .into_iter()
+                    .zip(owners[i])
+                    .map(|(a, b)| a.abs_diff(usize::from(b)).pow(2))
+                    .sum::<usize>();
+                reach = reach.max(distance);
+                next[i] = std::mem::replace(&mut first[index(owners[i], dims)], i as u32);
+            }
+        }
         Self {
+            overhang: (reach as f32).sqrt() * f32::from(template.mm)
+                / f32::from(voxel::unit::WORLD_MM),
+            first,
+            next,
             dims,
             split: template.turret_y,
             owners,
@@ -100,6 +125,34 @@ fn shell(kind: RangeUnitKind) -> Option<&'static Shell> {
         })),
         _ => None,
     }
+}
+
+/// Extra world-space margin for visual hit testing, independent of rotation.
+pub fn tower_overhang(kind: RangeUnitKind) -> f32 {
+    shell(kind).map_or(0.0, |art| art.overhang)
+}
+
+pub(super) fn detached(
+    kind: RangeUnitKind,
+    template: &UnitBody,
+    cells: impl Iterator<Item = Cell>,
+) -> Option<(Vec<(Cell, Part, u8)>, &'static str)> {
+    let art = shell(kind)?;
+    if dimensions(template) != art.dims || template.turret_y != art.split {
+        return None;
+    }
+    let [nx, ny, _] = art.dims.map(usize::from);
+    let mut visible = Vec::new();
+    for cell in cells {
+        let mut cursor = art.first[index(cell, art.dims)];
+        while cursor != u32::MAX {
+            let i = cursor as usize;
+            let p = [(i % nx) as u8, (i / nx % ny) as u8, (i / nx / ny) as u8];
+            visible.push((p, Part::Armour, art.surface[i]));
+            cursor = art.next[i];
+        }
+    }
+    Some((visible, art.tiles))
 }
 
 /// Render each half separately so both contact surfaces remain closed when rotated.

@@ -61,7 +61,7 @@ mod paint;
 pub use paint::{stock_paint, Paint};
 
 mod towers;
-pub use towers::tower_mesh;
+pub use towers::{tower_mesh, tower_overhang};
 
 mod raster;
 pub use raster::raster_body_to_mesh;
@@ -412,14 +412,90 @@ pub fn section_to_mesh_tinted(
     chunk: &sim_core::burst::chunk::Chunk,
     tint: [f32; 3],
 ) -> Vec<(usize, MeshBuf)> {
-    section_to_mesh_impl::<true>(template, chunk, tint)
+    section_with_art(template, chunk, tint, SectionArt::Plain)
+}
+
+/// Keep artwork out of the physical chunk and snapshot. Resolve it from the
+/// original scenario, just like a damaged body still attached to its unit.
+#[derive(Clone, Copy)]
+pub enum SectionArt<'a> {
+    Plain,
+    Stock(modding::range::RangeUnitKind),
+    Raster(&'a str),
+}
+
+pub fn section_with_art(
+    template: &UnitBody,
+    chunk: &sim_core::burst::chunk::Chunk,
+    tint: [f32; 3],
+    art: SectionArt<'_>,
+) -> Vec<(usize, MeshBuf)> {
+    section_to_mesh_impl::<true>(template, chunk, tint, art)
+}
+
+/// A surface can be empty when an interior owner separates. It must not
+/// reveal the old collision hull just because it had no exterior decoration.
+fn section_surface(
+    art: SectionArt<'_>,
+    source: &UnitBody,
+    chunk: &sim_core::burst::chunk::Chunk,
+    layer: usize,
+    centre: [f32; 3],
+    tint: [f32; 3],
+    buffers: &mut [MeshBuf; crate::look::FINISHES],
+) -> bool {
+    let cells = chunk
+        .cells
+        .iter()
+        .copied()
+        .filter(|c| usize::from(source.turret_y > 0 && c[1] >= source.turret_y) == layer);
+    match art {
+        SectionArt::Plain => return false,
+        SectionArt::Stock(kind) if chunk.body.is_some() => {
+            if tower_mesh(kind, source, layer == 1, tint, buffers, |_| 0.0).is_none() {
+                return false;
+            }
+            let shift = Vec3::from(root_centre(source)) - Vec3::from(centre);
+            for p in buffers.iter_mut().flat_map(|b| &mut b.pos) {
+                *p = (Vec3::from(*p) + shift).to_array();
+            }
+        }
+        SectionArt::Stock(kind) => {
+            let Some((visible, tiles)) = towers::detached(kind, source, cells) else {
+                return false;
+            };
+            raster::detached_mesh(source, &visible, tint, centre, buffers, tiles, true);
+        }
+        SectionArt::Raster(tiles) if chunk.body.is_some() => {
+            // Imported rasters have one rigid root frame.
+            if layer == 0 {
+                raster_body_to_mesh(source, tint, centre, buffers, tiles, |_| 0.0);
+            }
+        }
+        SectionArt::Raster(tiles) => {
+            let visible: Vec<_> = cells
+                .map(|p| {
+                    let [x, y, z] = p.map(usize::from);
+                    (p, source.part_at(x, y, z), source.finish_at(x, y, z))
+                })
+                .collect();
+            raster::detached_mesh(source, &visible, tint, centre, buffers, tiles, false);
+        }
+    }
+    true
 }
 
 fn section_to_mesh_impl<const BOUNDED: bool>(
     template: &UnitBody,
     chunk: &sim_core::burst::chunk::Chunk,
     tint: [f32; 3],
+    art: SectionArt<'_>,
 ) -> Vec<(usize, MeshBuf)> {
+    let stock = match art {
+        SectionArt::Stock(kind) => Some(kind),
+        _ => None,
+    };
+    let paint = stock.and_then(|kind| stock_paint(kind, chunk.segment.map(usize::from)));
     let f32v = |v: [fx::Fx; 3]| Vec3::from_array(v.map(|v| v.raw() as f32 / fx::ONE_RAW as f32));
     let mut out = Vec::new();
     // A shed segment's cells live in the segment's own volume (ADR-278).
@@ -500,7 +576,13 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
             .centre
             .map(|v| v.raw() as f32 / fx::ONE_RAW as f32);
         let scale = source.mm as f32 / voxel::unit::WORLD_MM as f32;
-        if BOUNDED && corpse.is_none() {
+        let surfaced = chunk.segment.is_none()
+            && section_surface(art, source, chunk, layer, centre, tint, &mut buffers);
+        if surfaced {
+            for p in buffers.iter_mut().flat_map(|b| &mut b.pos) {
+                *p = p.map(|v| v * scale);
+            }
+        } else if BOUNDED && corpse.is_none() {
             // A panel needs only its own occupancy; keep source coordinates
             // for finish/role/surface mapping without cloning the whole unit.
             let dims: [u8; 3] =
@@ -531,7 +613,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 centre,
                 &mut buffers,
                 region,
-                None,
+                paint,
                 selected,
             );
         } else {
@@ -565,7 +647,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 centre,
                 &mut buffers,
                 region,
-                None,
+                paint,
                 |x, y, z| part.vol.get(x, y, z),
             );
         }
@@ -585,7 +667,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
     // locomotion poses are not authoritative yet; these use attachment frames.
     if corpse.is_some() {
         let segments = segment_frames(source, 1.0 / voxel::unit::WORLD_MM as f32);
-        for (segment, sg) in source.segments.iter().zip(segments) {
+        for (i, (segment, sg)) in source.segments.iter().zip(segments).enumerate() {
             let anchor = (sg.pos * (voxel::unit::WORLD_MM as f32 / source.mm as f32)
                 + Vec3::from(root_centre(source)))
             .floor()
@@ -603,7 +685,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
             }
             let mut buffers: [MeshBuf; crate::look::FINISHES] =
                 std::array::from_fn(|_| MeshBuf::default());
-            body_to_mesh(
+            painted_body_to_mesh(
                 &segment.body,
                 tint,
                 segment.body.mm as f32 / voxel::unit::WORLD_MM as f32,
@@ -611,6 +693,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 BEVEL,
                 pivot_centre(&segment.attach),
                 &mut buffers,
+                stock.and_then(|kind| stock_paint(kind, Some(i))),
             );
             let (parent, offset) = frame_parts[usize::from(sg.turret)];
             let basis = parent * bevy::math::Mat3::from_quat(sg.rot);
@@ -1016,6 +1099,9 @@ pub fn damage_marks(
 }
 
 #[cfg(test)]
+mod section_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn raised_panel_uses_existing_triangles_and_opens_around_missing_backing() {
@@ -1127,8 +1213,18 @@ mod tests {
                     chunk = chunk.in_segment((part - 1) as u8);
                 }
                 let tint = crate::look::side_tint()[1];
-                let sparse = super::section_to_mesh_impl::<true>(&unit.body, &chunk, tint);
-                let full = super::section_to_mesh_impl::<false>(&unit.body, &chunk, tint);
+                let sparse = super::section_to_mesh_impl::<true>(
+                    &unit.body,
+                    &chunk,
+                    tint,
+                    super::SectionArt::Plain,
+                );
+                let full = super::section_to_mesh_impl::<false>(
+                    &unit.body,
+                    &chunk,
+                    tint,
+                    super::SectionArt::Plain,
+                );
                 assert_eq!(sparse.len(), full.len(), "{kind:?} part={part}");
                 for ((fa, a), (fb, b)) in sparse.iter().zip(&full) {
                     assert_eq!(fa, fb);

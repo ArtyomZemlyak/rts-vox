@@ -37,6 +37,27 @@ pub struct Cache {
     batches: batches::Batches,
     instancer: instancer::Instancer,
 }
+/// Drawing and hit testing must agree, including after a saved game is loaded.
+fn section_mesh(
+    scene: &Scene,
+    chunk: &sim_core::burst::chunk::Chunk,
+    stock: &voxel::unit::UnitBody,
+    tint: [f32; 3],
+) -> Vec<(usize, MeshBuf)> {
+    use render::model::SectionArt;
+    let id = usize::from(chunk.template);
+    let unit = &scene.sim.units[id];
+    let (source, art) = if let Some(body) = unit.authored_template() {
+        let art = scene.sim.layout.as_ref()
+            .and_then(|l| l.unit_bodies.get(&id))
+            .filter(|b| b.voxels.is_some())
+            .map_or(SectionArt::Plain, |b| SectionArt::Raster(&b.micro));
+        (body.as_ref(), art)
+    } else {
+        (stock, SectionArt::Stock(unit.kind))
+    };
+    render::model::section_with_art(source, chunk, tint, art)
+}
 /// The cube colour of a range material, shared with falling bodies.
 pub fn material_colour(material: u16) -> [f32; 4] {
     look::to_linear(match material {
@@ -334,9 +355,7 @@ pub fn draw(
             let unit = &scene.sim.units[chunk.template as usize];
             let dead = !unit.status.alive;
             let kind = unit.kind;
-            let template = unit
-                .authored_template()
-                .map_or(&art.pristine[kind.index()], |body| body.as_ref());
+            let template = &art.pristine[kind.index()];
             let tint = witness::body_tint(
                 scene
                     .sim
@@ -355,7 +374,7 @@ pub fn draw(
                 ))
                 .with_children(|parent| {
                     for (finish, mut buf) in
-                        render::model::section_to_mesh_tinted(template, chunk, tint)
+                        section_mesh(&scene, chunk, template, tint)
                     {
                         if dead { wreck::charred(&mut buf); }
                         let original = diagnostic.then(|| std::mem::replace(&mut buf.col, vec![[1.0; 4]; buf.pos.len()]));

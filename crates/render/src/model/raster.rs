@@ -93,14 +93,74 @@ pub(super) fn surface_mesh(
     rounded: bool,
 ) -> [Vec<[u8; 3]>; FINISHES] {
     let size = [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from);
-    let strides = [1, size[0] + 1, (size[0] + 1) * (size[1] + 1)];
-    let mut index = vec![usize::MAX; strides[2] * (size[2] + 1)];
     let mut tiles = vec![None; size.iter().product()];
     for (index, side, codes) in modding::range::RangeBody::micro_tiles(micro).flatten() {
         if let Some(slot) = tiles.get_mut(index) {
             *slot = Some((side, codes));
         }
     }
+    mesh_tiles(body, tint, centre, outs, tiles, dent, rounded)
+}
+
+type Tile = Option<(u8, [u8; 4])>;
+
+/// Mesh only the bounding box of a loose piece. Keep the source pivot and
+/// original tile addresses, including face orientation at newly opened cuts.
+pub(super) fn detached_mesh(
+    source: &UnitBody,
+    cells: &[([u8; 3], voxel::Part, u8)],
+    tint: [f32; 3],
+    centre: [f32; 3],
+    outs: &mut [MeshBuf; FINISHES],
+    micro: &str,
+    rounded: bool,
+) {
+    if cells.is_empty() {
+        return;
+    }
+    let mut lo = [u8::MAX; 3];
+    let mut hi = [0; 3];
+    for (p, _, _) in cells {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    let [nx, ny, nz] = std::array::from_fn(|a| hi[a] - lo[a] + 1);
+    let mut part = UnitBody::new_scaled(nx, ny, nz, 1, source.mm);
+    for &(p, role, code) in cells {
+        let [x, y, z] = std::array::from_fn(|a| usize::from(p[a] - lo[a]));
+        part.set(x, y, z, role);
+        part.set_finish(x, y, z, code);
+    }
+    let [w, h, d] = [nx, ny, nz].map(usize::from);
+    let [sx, sy] = [source.vol.nx, source.vol.ny].map(usize::from);
+    let [ox, oy, oz] = lo.map(usize::from);
+    let mut tiles = vec![None; w * h * d];
+    for (i, side, codes) in modding::range::RangeBody::micro_tiles(micro).flatten() {
+        let x = (i % sx).wrapping_sub(ox);
+        let y = (i / sx % sy).wrapping_sub(oy);
+        let z = (i / sx / sy).wrapping_sub(oz);
+        if x < w && y < h && z < d {
+            tiles[(z * h + y) * w + x] = Some((side, codes));
+        }
+    }
+    let pivot = std::array::from_fn(|a| centre[a] - f32::from(lo[a]));
+    mesh_tiles(&part, tint, pivot, outs, tiles, |_| 0.0, rounded);
+}
+
+fn mesh_tiles(
+    body: &UnitBody,
+    tint: [f32; 3],
+    centre: [f32; 3],
+    outs: &mut [MeshBuf; FINISHES],
+    tiles: Vec<Tile>,
+    dent: impl Fn([u8; 3]) -> f32,
+    rounded: bool,
+) -> [Vec<[u8; 3]>; FINISHES] {
+    let size = [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from);
+    let strides = [1, size[0] + 1, (size[0] + 1) * (size[1] + 1)];
+    let mut index = vec![usize::MAX; strides[2] * (size[2] + 1)];
     let mut nodes = Vec::<Corner>::new();
     let mut keys = Vec::new();
     let mut faces = Vec::new();

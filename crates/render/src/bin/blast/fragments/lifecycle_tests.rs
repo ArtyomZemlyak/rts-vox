@@ -198,6 +198,85 @@ fn assert_drawn_bounds(app: &App, entity: Entity, f: &sim_core::burst::Fragment)
     );
 }
 #[test]
+fn restored_t1_wreck_and_picker_use_the_same_shell_as_the_live_unit() {
+    let layout = modding::range::RangeLayout::from_ron(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/asset-studio/turrets/t1.ron"
+    )))
+    .unwrap();
+    let config = config(false, false);
+    let mut sim = BlastRange::with_layout(config.clone(), layout).unwrap();
+    let mut at = sim.units[0].at;
+    at[1] += 2;
+    sim.matter
+        .begin(sim.config.material_energy_j, sim.config.fragment_box);
+    sim.impact = Some(at);
+    sim.impact_tick = 1;
+    sim.explosion = Some(sim_core::blast::Explosion::with_damage(
+        &sim.world,
+        at,
+        &sim.config,
+        &sim.units,
+        &sim.surface_work,
+    ));
+    for _ in 0..65 {
+        sim.step();
+    }
+    let restored = BlastRange::restore(config, &sim.snapshot()).unwrap();
+    assert_eq!(sim.state_hash(), restored.state_hash());
+    drop(sim);
+    assert!(!restored.units[0].status.alive);
+    let mut app = app();
+    let template = voxel::unit::turret_t1();
+    let kind = RangeUnitKind::TurretT1;
+    Arc::make_mut(&mut app.world_mut().resource_mut::<WitnessArt>().pristine)[kind.index()] =
+        template.clone();
+    app.world_mut().resource_mut::<Scene>().sim = restored;
+    // The draw budget admits at most two large pieces per update.
+    for _ in 0..4 {
+        app.update();
+    }
+    let shown = pieces(&mut app);
+    let world = app.world_mut();
+    let mut query = world.query::<(&ChildOf, &Mesh3d)>();
+    let scene = world.resource::<Scene>();
+    let assets = world.resource::<Assets<Mesh>>();
+    let f = scene
+        .sim
+        .matter
+        .debris
+        .fragments
+        .iter()
+        .filter(|f| f.chunk.as_ref().is_some_and(|c| c.template == 0))
+        .max_by_key(|f| f.count)
+        .expect("detached T1 section");
+    let chunk = f.chunk.as_ref().unwrap();
+    let mut body = template.clone();
+    body.vol.cols.fill(0);
+    for &[x, y, z] in &chunk.cells {
+        body.vol.set(x.into(), y.into(), z.into(), true);
+    }
+    let mut expected = 0;
+    for upper in [false, true] {
+        let mut buffers = std::array::from_fn(|_| MeshBuf::default());
+        render::model::tower_mesh(kind, &body, upper, [1.0; 3], &mut buffers, |_| 0.0).unwrap();
+        expected += buffers.iter().map(|b| b.pos.len()).sum::<usize>();
+    }
+    assert!(expected > 0);
+    let drawn = query
+        .iter(world)
+        .filter(|(parent, _)| parent.parent() == shown[&f.id])
+        .map(|(_, mesh)| assets.get(&mesh.0).unwrap().count_vertices())
+        .sum::<usize>();
+    assert_eq!(drawn, expected);
+    let picked = picking::surface(scene, f)
+        .iter()
+        .map(|b| b.pos.len())
+        .sum::<usize>();
+    assert_eq!(picked, expected);
+}
+
+#[test]
 fn metal_panels_keep_the_source_teams_paint_instead_of_the_neutral_owner_tint() {
     use sim_core::{
         burst::chunk::{Chunk, Shape},
