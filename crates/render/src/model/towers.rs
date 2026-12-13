@@ -1,7 +1,7 @@
 //! Alternate exterior volumes for the two stock sentries. The simulation owns
 //! the original grid. Bind overhanging trim to the nearest occupied cell on
 //! the same side of the turntable, once per template.
-use super::{raster::surface_mesh, root_centre, MeshBuf, UnitBody};
+use super::{raster_body_to_mesh, root_centre, MeshBuf, UnitBody};
 use crate::look::FINISHES;
 use modding::range::RangeUnitKind;
 use std::{collections::VecDeque, sync::OnceLock};
@@ -163,7 +163,7 @@ pub fn tower_mesh(
     tint: [f32; 3],
     outs: &mut [MeshBuf; FINISHES],
     dent: impl Fn(Cell) -> f32,
-) -> Option<[Vec<Cell>; FINISHES]> {
+) -> Option<super::Owners> {
     let art = shell(kind)?;
     let dims @ [nx, ny, nz] = dimensions(current);
     if dims != art.dims || current.turret_y != art.split {
@@ -189,17 +189,12 @@ pub fn tower_mesh(
         }
     }
     let owner = |p| art.owners[index(p, dims)];
-    let mut quads = surface_mesh(
-        &visual,
-        tint,
-        root_centre(current),
-        outs,
-        art.tiles,
-        |p| dent(owner(p)),
-        true,
-    );
+    let mut quads =
+        raster_body_to_mesh(&visual, tint, root_centre(current), outs, art.tiles, |p| {
+            dent(owner(p))
+        });
     for p in quads.iter_mut().flatten() {
-        *p = owner(*p);
+        p.cell = owner(p.cell);
     }
     Some(quads)
 }
@@ -276,7 +271,7 @@ mod tests {
                     assert!(mesh.nrm.iter().flatten().all(|n| n.is_finite()));
                     assert!(owners[i]
                         .iter()
-                        .all(|p| (p[1] >= template.turret_y) == upper));
+                        .all(|p| (p.cell[1] >= template.turret_y) == upper));
                     team_vertices += mesh
                         .col
                         .iter()
@@ -284,7 +279,7 @@ mod tests {
                         .filter(|(a, b)| a != b)
                         .count();
                 }
-                let cell = *owners.iter().flatten().next().unwrap();
+                let cell = owners.iter().flatten().next().unwrap().cell;
                 let mut damaged = template.clone();
                 let [x, y, z] = cell.map(usize::from);
                 assert!(damaged.remove(x, y, z));
@@ -292,7 +287,7 @@ mod tests {
                 assert!(after
                     .iter()
                     .flatten()
-                    .all(|p| *p != cell && occupied(&damaged, *p)));
+                    .all(|p| p.cell != cell && occupied(&damaged, p.cell)));
                 assert!(occupied(&template, cell));
             }
             assert!(team_vertices > 500);

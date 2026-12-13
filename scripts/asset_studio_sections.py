@@ -17,6 +17,64 @@ def frame(size):
     return edge, pitch, (edge - nx * pitch) // 2, (edge - nz * pitch) // 2
 
 
+def components(mask):
+    """Split footprints using the same edge contacts used by the volume."""
+    pending = set(mask)
+    while pending:
+        stack = [pending.pop()]
+        found = set(stack)
+        while stack:
+            x, z = stack.pop()
+            for q in ((x+1, z), (x-1, z), (x, z+1), (x, z-1)):
+                if q in pending:
+                    pending.remove(q)
+                    found.add(q)
+                    stack.append(q)
+        yield found
+
+
+def fit_facets(mask):
+    """Find four integer corner cuts minimizing changed area per component.
+    The half-span bound keeps the corner triangles disjoint. Preserve enclosed
+    holes exactly and reject a fit that closes an open notch or joins piers.
+    """
+    parts = list(components(mask))
+    fitted = set()
+    for part in parts:
+        x0, x1 = min(x for x, _ in part), max(x for x, _ in part)
+        z0, z1 = min(z for _, z in part), max(z for _, z in part)
+        limit = min(x1-x0+1, z1-z0+1)//2
+        box = {(x, z) for x in range(x0, x1+1) for z in range(z0, z1+1)}
+        holes = set()
+        for gap in components(box - part):
+            if all(x0 < x < x1 and z0 < z < z1 for x, z in gap):
+                holes.update(gap)
+        plate = box - holes
+        for ox, sx in ((x0, 1), (x1, -1)):
+            for oz, sz in ((z0, 1), (z1, -1)):
+                saved = best = depth = 0
+                for d in range(limit):
+                    for u in range(d+1):
+                        cell = ox+sx*u, oz+sz*(d-u)
+                        if cell in plate:
+                            saved += -1 if cell in part else 1
+                    if saved > best:
+                        best, depth = saved, d+1
+                for d in range(depth):
+                    for u in range(d+1):
+                        plate.discard((ox+sx*u, oz+sz*(d-u)))
+        outer = plate | holes
+        if any((x+dx, z+dz) not in outer for x, z in holes
+               for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+            raise ValueError("facet cut would open a protected hole")
+        if not plate or len(plate ^ part) > 0.12 * len(part):
+            raise ValueError("facet fit changed over 12% of a footprint, split it into simpler profiles")
+        fitted.update(plate)
+    if sum(1 for _ in components(fitted)) != len(parts):
+        raise ValueError("facet fit changed the number of supports")
+    return fitted
+
+
 def envelopes(size, spec):
     nx, _, nz = size
     profiles = spec["profiles"]
@@ -24,8 +82,11 @@ def envelopes(size, spec):
         raise ValueError("use one to six section profiles")
     masks = []
     for profile in profiles:
-        if set(profile) - {"boxes", "ring", "smooth"}:
+        if set(profile) - {"boxes", "ring", "smooth", "facets"}:
             raise ValueError("expected boxes or a ring for a section envelope")
+        if type(profile.get("facets", False)) is not bool or (
+                profile.get("facets") and profile.get("smooth")):
+            raise ValueError("choose either facets or smoothing, not both")
         cells = set()
         for x0, z0, x1, z1 in profile.get("boxes", []):
             if not (0 <= x0 < x1 <= nx and 0 <= z0 < z1 <= nz):
@@ -43,7 +104,7 @@ def envelopes(size, spec):
             )
         if not cells:
             raise ValueError("empty section envelope")
-        masks.append(cells)
+        masks.append(fit_facets(cells) if profile.get('facets') else cells)
     return masks
 
 
@@ -137,6 +198,11 @@ def sample(path, size, spec, read_rgb, expected):
             mask = fair(mask, nx, nz, radius)
             if not mask or len(raw ^ mask) > 0.20 * len(raw):
                 raise ValueError(f"smoothing erased features on section {i + 1}")
+        before_fit = mask
+        if spec["profiles"][i].get("facets"):
+            mask = fit_facets(mask)
+            if len(raw ^ mask) > 0.20 * len(raw):
+                raise ValueError(f"facet and symmetry edits exceeded 20% on section {i+1}")
         masks.append(mask)
         scores.append(
             {
@@ -145,6 +211,7 @@ def sample(path, size, spec, read_rgb, expected):
                 "fitted": len(mask),
                 "translation": [dx, dz],
                 "adjusted": len(raw ^ mask),
+                "facet_edits": len(before_fit ^ mask),
             }
         )
     return masks, scores

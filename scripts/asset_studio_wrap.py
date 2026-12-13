@@ -15,13 +15,14 @@ def dominant(codes):
     return Counter(codes).most_common(1)[0][0]
 
 
-def crown(top, cx, cz, width):
+def crown(top, cx, cz, width, faceted=False):
     """Pool repeated annular decoration without smearing the cardinal clasps."""
     samples = defaultdict(list)
 
     def key(x, z):
         x, z = abs(x + 0.5 - cx), abs(z + 0.5 - cz)
-        return int(math.hypot(x, z)), min(width, int(min(x, z)))
+        span = max(x, z, (x + z)/math.sqrt(2)) if faceted else math.hypot(x, z)
+        return int(span), min(width, int(min(x, z)))
 
     for z, row in enumerate(top):
         for x, code in enumerate(row):
@@ -60,7 +61,11 @@ def pigment(rgb):
     return raster.material(rgb)
 
 
-def read_strips(path, read_rgb):
+def read_strips(path, read_rgb, team_rgb=None):
+    if team_rgb is not None and (not isinstance(team_rgb, list) or len(team_rgb) != 3
+                                 or any(type(c) is not int or not 0 <= c <= 255 for c in team_rgb)
+                                 or grid.keyed(team_rgb)):
+        raise ValueError('team_rgb must be a non-background RGB swatch')
     dimensions = grid.check_canvas(path, 3, 2)
     px = read_rgb(path, 1536, 1024, native_size=dimensions)
     strips = []
@@ -78,7 +83,11 @@ def read_strips(path, read_rgb):
 
         def sample(u, v, x=x, y=y):
             rgb = px[(y + v) * 1536 + x + u]
-            return pigment(rgb) if not grid.keyed(rgb) else 0
+            if grid.keyed(rgb):
+                return 0
+            if team_rgb is not None and all(abs(x-y) <= 15 for x, y in zip(rgb, team_rgb)):
+                return 1
+            return pigment(rgb)
 
         strips.append([[sample(u, v) for u in range(w)] for v in range(h)])
     return strips
@@ -114,15 +123,27 @@ def coat(solid, size, views, rules, strips):
     return result, marks
 
 
+def box_turn(x, z):
+    """Turns along a unit square. Each wall gets equal UV space with
+    constant scale on its flat span. Corner samples meet exactly.
+    """
+    if abs(x) >= abs(z):
+        return z / (8*x) + (0.5 if x < 0 else 0) if x else 0.0
+    return (0.25 if z > 0 else -0.25) - x / (8*z)
+
+
 def coat_band(solid, skin, size, views, strips, rule, result, marks):
     nx, ny, nz = size
-    if set(rule) - {"min", "max", "repeat", "panel", "inside", "radius", "crown", "phase", "micro"}:
+    if set(rule) - {"min", "max", "repeat", "panel", "inside", "radius", "crown", "phase", "micro", "projection"}:
         raise ValueError("unknown wrap option")
     x0, y0, z0 = rule["min"]
     x1, y1, z1 = rule["max"]
     count = rule["repeat"]
     panel, inside = rule["panel"], rule.get("inside")
     phase = rule.get("phase", 0)
+    projection = rule.get("projection", "radial")
+    if projection not in ("radial", "box"):
+        raise ValueError("choose radial or box for wrap projection")
     if (
         any(type(n) is not int for n in (x0, y0, z0, x1, y1, z1, count, panel))
         or not (
@@ -149,12 +170,13 @@ def coat_band(solid, skin, size, views, strips, rule, result, marks):
     width = rule.get("crown")
     if width is not None and (type(width) is not int or not 0 <= width <= 32):
         raise ValueError("expected crown clasp half width in cells")
-    cap = crown(views[2], cx, cz, width) if width is not None else None
+    cap = crown(views[2], cx, cz, width, projection == "box") if width is not None else None
 
     rails = continuous_lights(strips[inside], y1 - y0) if inside is not None else set()
 
     def sample(x, y, z, strip):
-        u = math.atan2((z - cz) / (z1 - z0), (x - cx) / (x1 - x0)) * count / math.tau
+        dx, dz = (x-cx)/(x1-x0), (z-cz)/(z1-z0)
+        u = box_turn(dx, dz) * count if projection == "box" else math.atan2(dz, dx) * count / math.tau
         return texture(strip, (u + 0.5 + phase) % 1, (y1 - y) / (y1 - y0))
 
     for p in skin:

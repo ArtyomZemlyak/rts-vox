@@ -373,11 +373,13 @@ pub fn draw(
                     Visibility::default(),
                 ))
                 .with_children(|parent| {
-                    for (finish, mut buf) in
-                        section_mesh(&scene, chunk, template, tint)
-                    {
-                        if dead { wreck::charred(&mut buf); }
-                        let original = diagnostic.then(|| std::mem::replace(&mut buf.col, vec![[1.0; 4]; buf.pos.len()]));
+                    for (finish, mut buf) in section_mesh(&scene, chunk, template, tint) {
+                        if dead {
+                            wreck::charred(&mut buf, finish);
+                        }
+                        let original = diagnostic.then(|| {
+                            std::mem::replace(&mut buf.col, vec![[1.0; 4]; buf.pos.len()])
+                        });
                         let handle = meshes.add(retained_mesh(&buf));
                         if let Some(original) = original { appearance.colours.push((handle.clone(), original)); }
                         handles.push(handle.clone());

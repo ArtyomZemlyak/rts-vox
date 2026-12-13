@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voxel Studio · Грани</title>
+<style>
+:root { color-scheme:dark; --bg:#0c141b; --card:#13212c; --edge:#304450; --soft:#b0c1ca;
+  --ink:#f3f1e7; --hot:#ff9b4c; --ice:#78ddd9; --mono:ui-monospace,Consolas,monospace }
+* {box-sizing:border-box}
+body {margin:0 auto; max-width:1512px; padding:0 clamp(16px,4vw,70px) 65px;
+  font:16px/1.53 "Segoe UI",sans-serif; background:var(--bg); color:var(--ink)}
+header,nav,.line,.legend,.ctrl {display:flex; align-items:center; gap:1em; flex-wrap:wrap}
+header,.line,.legend,.ctrl {justify-content:space-between}
+header {padding:20px 0; border-bottom:1px solid var(--edge); margin-bottom:22px}
+header b,small,.count,.legend {font:600 12px/1.45 var(--mono);letter-spacing:.11em;text-transform:uppercase}
+header b:before {content:""; display:inline-block; width:2.2em; height:1em; vertical-align:middle; margin-right:12px;
+  background:repeating-linear-gradient(115deg,var(--hot) 0 6px,transparent 6px 9px)}
+a {color:var(--ice); text-decoration-thickness:1px; text-underline-offset:4px}
+nav {font-size:14px}
+nav a {color:var(--soft);text-decoration:none}
+a:hover {color:white;text-decoration:underline}
+h1,h2,h3,p {margin:0}
+h1,h2 {font-size:clamp(28px,3vw,44px); font-weight:650; letter-spacing:-.04em; line-height:1.16}
+h3 {font-size:18px}
+p {color:var(--soft); max-width:79ch; margin-top:.5em}
+small {display:block; color:var(--hot); margin-bottom:6px}
+button {border:1px solid var(--edge); border-radius:4px; background:var(--card); padding:7px 12px;
+  color:var(--ink); font:inherit; font-size:14px; cursor:pointer}
+button:hover {border-color:var(--ice)}
+button[aria-pressed=true] {background:var(--hot);border-color:var(--hot);color:#161e26;font-weight:650}
+button:focus-visible, a:focus-visible, #screen:focus-within {outline:2px solid var(--ice);outline-offset:3px}
+#choices {display:flex;flex-wrap:wrap;gap:6px; margin:18px 0}
+#choices span {display:flex;flex-wrap:wrap;gap:6px}
+#choices span+span {padding-left:12px;border-left:1px solid var(--edge)}
+#screen {--split:39%;position:relative;isolation:isolate;overflow:hidden;background:var(--card);aspect-ratio:16/9;
+  width:100%;margin:auto;border-radius:4px;user-select:none;touch-action:pan-y}
+#screen img {position:absolute;inset:0;width:100%;height:100%;display:block}
+#left {clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+#rule {position:absolute;left:var(--split);top:0;bottom:0;width:2px;background:var(--hot);translate:-1px 0}
+#rule:after {content:"◀   ▶";position:absolute;top:50%;left:50%;translate:-50% -50%;width:48px;
+  text-align:center;line-height:36px;border-radius:3px;background:var(--hot);color:#10202a;font-size:12px}
+#split {position:absolute;inset:0 -12px;width:calc(100% + 24px);height:100%;margin:0;opacity:0;
+  cursor:ew-resize;appearance:none}
+#split::-webkit-slider-thumb {appearance:none;width:24px;height:24px}
+#split::-moz-range-thumb {width:24px;height:24px}
+.legend {padding:8px 0; color:var(--soft); letter-spacing:.04em}
+.legend a {color:inherit}
+.legend a:last-child {color:var(--hot)}
+.ctrl {border-top:1px solid var(--edge); margin-top:10px;padding-top:12px;gap:10px}
+.ctrl div {display:flex;gap:6px}
+.ctrl button {padding:6px 10px}
+#note {max-width:90ch; min-height:3em}
+#films, #process,#terrain {padding-top:32px; border-top:1px solid var(--edge); margin-top:36px}
+video {width:100%;border-radius:4px;display:block;margin-top:12px;background:var(--card)}
+.row {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:18px 0 24px}
+.row.two {grid-template-columns:repeat(2,minmax(0,1fr))}
+figure {margin:0}
+figure img {width:100%;height:auto;display:block;border-radius:4px}
+figcaption {font-size:14px;color:var(--soft);margin-top:7px}
+figcaption b {display:block;color:var(--ink); font-size:16px}
+#process .row img {aspect-ratio:1.5;object-fit:contain;background:#f0f}
+.grid {display:grid;grid-template-columns:minmax(0,1fr) 248px;gap:24px;margin-top:18px}
+aside {font-size:14px}
+aside p {margin-bottom:20px}
+aside h3 {margin-top:16px}
+aside ul {padding:0; list-style:none; margin:12px 0}
+aside li {line-height:1.7}
+aside li:before {display:inline-block;width:10px;height:10px;margin-right:8px;background:var(--c);content:""}
+@media(min-width:1051px) {
+  #viewer {display:grid;grid-template-columns:minmax(0,1fr) 232px;gap:22px;margin-top:18px}
+  #choices {flex-direction:column;margin:0;gap:12px;grid-column:2;grid-row:1}
+  #choices span+span {padding:12px 0 0;border:0;border-top:1px solid var(--edge)}
+  #choices button {font-size:13px;padding:6px 9px}
+}
+@media(max-width:850px) {
+  #choices span+span {border:0;padding:0}
+  .grid {grid-template-columns:1fr}
+  .row {grid-template-columns:1fr}
+  #choices button, .ctrl button {font-size:12px;padding:6px 8px}
+  #rule:after {width:32px;line-height:26px;font-size:10px}
+  .legend {font-size:10px}
+}
+</style>
+<header><b>VOXEL STUDIO / 01</b><nav><a href="#films">В движении</a><a href="#process">Окраска</a>
+<a href="#terrain">Рельеф</a><a href="inspect.html">Разрезы ↗</a></nav></header>
+<main>
+<div class="line"><div><small>Игровые кадры · один ракурс</small><h1 id="title">Танк Т1</h1></div>
+<span id="count" class="count"></span></div>
+<div id="viewer">
+  <div id="choices" role="group" aria-label="Сюжеты"></div>
+  <div>
+    <div id="screen">
+      <img id="right" src="frames/tank.jpg" alt="Новая отделка Т1">
+      <img id="left" src="frames/before-tank.jpg" alt="Прежняя отделка Т1">
+      <div id="rule"></div>
+      <input id="split" type="range" min="0" max="100" value="39" aria-label="Доля левого кадра в процентах">
+    </div>
+    <div class="legend"><a id="openL" href="frames/before-tank.jpg">Раньше</a>
+    <a id="openR" href="frames/tank.jpg">Сейчас</a></div>
+    <div class="ctrl"><div><button data-pos="100">Левый кадр</button><button data-pos="50">Поровну</button>
+    <button data-pos="0">Правый кадр</button></div><div><button id="prev" aria-label="Предыдущий сюжет">←</button>
+    <button id="next" aria-label="Следующий сюжет">→</button></div></div>
+    <p id="note" aria-live="polite"></p>
+  </div>
+</div>
+<section id="films">
+<small>02 / Кинематика</small><h2>Паук в движении</h2>
+<p>Один маршрут и одна камера. Слева прежний вариант, справа новый. Следите за окраской сочленений во время шага.</p>
+<video src="walk.mp4" controls muted loop playsinline preload="metadata"></video>
+<div class="legend"><span>Прежний вариант</span><span>Три прохода окраски</span></div>
+</section>
+<section id="process">
+<small>03 / От модели к рисунку и обратно</small><h2>Шесть видов одной машины</h2>
+<p>Игра выдаёт координаты каждой грани. По ним студия строит шаблон. ImageGen получает его как основу для окраски.
+При переносе студия привязывает цвет к ячейкам, отбрасывает фон и проверяет защищённые области.</p>
+<div class="row">
+<figure><a href="frames/tank-guide.jpg"><img loading="lazy" src="frames/tank-guide.jpg" alt="Проекции Т1"></a>
+<figcaption><b>01 · Текущая модель</b>Положение каждого вида зафиксировано. Розовый фон обозначает воздух.</figcaption></figure>
+<figure><a href="../tank-t1/facets/art.png"><img loading="lazy" src="frames/tank-art.jpg" alt="Сгенерированный лист Т1"></a>
+<figcaption><b>02 · Ответ ImageGen</b>Направление рисунка и размеры панелей заданы в <a href="../tank-t1/facets/prompt.txt">запросе</a>.</figcaption></figure>
+<figure><a href="frames/tank-fit.jpg"><img loading="lazy" src="frames/tank-fit.jpg" alt="Проекции после переноса"></a>
+<figcaption><b>03 · Проверка переноса</b>4 851 окрашенная грань. 2 561 запись вне маски сохранена без изменений.</figcaption></figure>
+</div>
+<h3>Как обрабатывается мелкая деталь</h3>
+<p>У Crawler сначала появился рисунок на корпусе. Для катков студия выделила отдельный участок и увеличила масштаб сетки.</p>
+<div class="row">
+<figure><a href="frames/roller.jpg"><img loading="lazy" src="frames/roller.jpg" alt="Шаблон катков"></a>
+<figcaption><b>01 · Локальный шаблон</b>Студия проверяет форму и материал каждой копии с учётом отражения.</figcaption></figure>
+<figure><a href="frames/roller-draft.jpg"><img loading="lazy" src="frames/roller-draft.jpg" alt="Отклонённый вариант"></a>
+<figcaption><b>02 · Отклонено</b>В пятой проекции совпало 90,9% силуэта. Повторили только этот лист.</figcaption></figure>
+<figure><a href="../crawler/tracks.png"><img loading="lazy" src="frames/roller-art.jpg" alt="Итоговая генерация"></a>
+<figcaption><b>03 · Принято</b>На всех шести видах силуэт совпал по сетке. Рисунок перенесён на стальные участки.</figcaption></figure>
+</div>
+<div class="row two">
+<figure><a href="frames/roller-fit.jpg"><img loading="lazy" src="frames/roller-fit.jpg" alt="После сборки слоёв Crawler"></a>
+<figcaption><b>04 · Четыре копии</b>Добавлено 260 граней, сохранены 7 103 записи на корпусе.</figcaption></figure>
+<figure><a href="frames/hubs.jpg"><img loading="lazy" src="frames/hubs.jpg" alt="Crawler в игре" style="background:#13212c"></a>
+<figcaption><b>05 · В игре</b>На близком плане видны оранжевые ступицы под широкой полосой.</figcaption></figure>
+</div>
+</section>
+<section id="terrain"><small>04 / Каменец · 1 км²</small><h2>Две проверки рельефа</h2>
+<div class="grid"><div class="row two">
+<figure><a href="frames/relief.jpg"><img loading="lazy" src="frames/relief.jpg" alt="Высоты, материалы и город"></a>
+<figcaption>Рельеф с материалами и крышами</figcaption></figure>
+<figure><a href="frames/steps.jpg"><img loading="lazy" src="frames/steps.jpg" alt="Перепады высоты"></a>
+<figcaption>Самый большой перепад до четырёх соседей</figcaption></figure></div>
+<aside><h3>Перепад высоты</h3>
+<ul><li style="--c:#25394e">Ровный участок</li><li style="--c:#44acab">До половины ячейки</li>
+<li style="--c:#f1b24e">До целой ячейки</li><li style="--c:#e9513c">Больше ячейки</li></ul>
+<p>Одна ячейка равна 80 см. На схему перепадов попадает только земля. Проходимость проверяется отдельно в симуляторе.</p>
+<a href="inspect.html">Этажи обсерватории и корпус «Створа» ↗</a><p><a href="README.md">Как повторить сборку ↗</a></p>
+</aside></div></section></main>
+<script src="compare.js"></script>
+</html>

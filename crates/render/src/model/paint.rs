@@ -15,7 +15,11 @@ pub struct Paint {
 pub fn stock_paint(kind: RangeUnitKind, segment: Option<usize>) -> Option<Paint> {
     let bytes: &[u8] = match kind {
         RangeUnitKind::Strider => include_bytes!("../../../../data/asset-studio/strider/paint.bin"),
-        RangeUnitKind::Tank => include_bytes!("../../../../data/asset-studio/tank-t1/paint.bin"),
+        RangeUnitKind::Tank => {
+            include_bytes!("../../../../data/asset-studio/tank-t1/facets/paint.bin")
+        }
+        RangeUnitKind::Spider => include_bytes!("../../../../data/asset-studio/spider/paint.bin"),
+        RangeUnitKind::Crawler => include_bytes!("../../../../data/asset-studio/crawler/paint.bin"),
         _ => return None,
     };
     let layer = match segment {
@@ -33,6 +37,10 @@ pub fn stock_paint(kind: RangeUnitKind, segment: Option<usize>) -> Option<Paint>
 }
 
 impl Paint {
+    pub(super) fn root(self) -> bool {
+        self.layer == 0
+    }
+
     pub(super) fn tile(
         self,
         at: [i32; 3],
@@ -63,6 +71,8 @@ mod tests {
         for (kind, root) in [
             (RangeUnitKind::Tank, voxel::unit::tank()),
             (RangeUnitKind::Strider, voxel::unit::strider()),
+            (RangeUnitKind::Spider, voxel::unit::spider()),
+            (RangeUnitKind::Crawler, voxel::unit::crawler()),
         ] {
             let mut count = 0;
             for layer in 0..=root.segments.len() {
@@ -87,6 +97,10 @@ mod tests {
                             && body.vol.get(p[0] as usize, p[1] as usize, p[2] as usize)
                     };
                     assert!(solid(cell));
+                    let [x, y, z] = cell.map(|c| c as usize);
+                    assert_eq!(body.part_at(x, y, z), voxel::unit::Part::Armour);
+                    assert!(!body.piston_rod);
+                    assert_eq!(body.surface_at(x, y, z) & voxel::unit::RAISED_TOP, 0);
                     let dir = model::SIDES[side as usize].0;
                     assert!(!solid(std::array::from_fn(|i| cell[i] + dir[i])));
                     assert!(row[5..]
@@ -154,6 +168,8 @@ mod tests {
         for (kind, root) in [
             (RangeUnitKind::Tank, voxel::unit::tank()),
             (RangeUnitKind::Strider, voxel::unit::strider()),
+            (RangeUnitKind::Spider, voxel::unit::spider()),
+            (RangeUnitKind::Crawler, voxel::unit::crawler()),
         ] {
             let mut totals = [0; 2];
             let mut check = |body: &voxel::unit::UnitBody, pivot, rows, segment| {

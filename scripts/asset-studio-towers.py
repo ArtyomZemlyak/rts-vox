@@ -15,8 +15,6 @@ TEAM, DARK, GLASS, BLACK, AMBER, STEEL, WHITE, ORANGE, LIGHT = 1, 2, 3, 4, 5, 6,
 def foot(x, y, z, heavy, wing):
     """Octagonal plinth or a four-footed stand, with inset strip lights."""
     a, b = sorted((abs(x), z))
-    t = math.hypot(a, b)
-    r = max(b, (a+b)/1.4142)
     if heavy:
         profile = [20, 20, 19, 19, 19, 19, 19, 19, 18, 17, 16, 15, 13, 12, 12, 12]
         band = [BLACK, DARK, STEEL, DARK, DARK, DARK, TEAM, TEAM, TEAM, DARK,
@@ -25,7 +23,9 @@ def foot(x, y, z, heavy, wing):
         profile = [16, 16, 15, 15, 15, 15, 14, 13, 11, 9, 8, 8]
         band = [DARK, WHITE, TEAM, DARK, DARK, TEAM, TEAM, STEEL, WHITE, DARK, BLACK, DARK]
     color = 0
-    if r <= profile[y-1] - (3 if wing and y < 9 else 0):
+    reach = profile[y-1] - (3 if wing and y < 9 else 0)
+    corner = (23 if heavy else 22) if y < 9 else (22 if heavy else 14)
+    if b < reach and a+b <= min(corner, 2*reach-2):
         color = band[y-1]
         if y in (4, 5) and a < (5 if heavy else 4) and b > 9:
             color = LIGHT
@@ -36,12 +36,18 @@ def foot(x, y, z, heavy, wing):
     # Splayed corner pods with a contrasting band on the slope.
     if heavy or wing:
         end = 14 if heavy else 10
-        reach = (22 if heavy else 16) - max(0, y-4)*0.82
+        reach = (22 if heavy else 16) - max(0, y-5)
         if y <= end and a >= (9 if heavy else 6) and b <= reach and b-a < (10 if heavy else 7):
-            if a+b < 2*reach-4:
+            if a+b < (40 if heavy else 28):
                 color = BLACK if y <= 2 else WHITE
-                if 4 <= y <= end-3 and abs(a-b) < (3 if heavy else 2):
+                # Break the support into two broad plates. The belt lies on
+                # horizontal rows so it crosses both sloping faces intact.
+                if y == 3:
+                    color = DARK
+                elif y in (4, 5, 7) and b-a < (8 if heavy else 6):
                     color = ORANGE
+                elif y >= 9 and b-a < 2:
+                    color = TEAM
                 if y >= end-1 and b-a < 3:
                     color = TEAM
     elif y <= 8 and 9 <= a+b < 23-max(0, y-5) and b-a < 3:
@@ -58,9 +64,13 @@ def dome(x, y, z, heavy):
     else:
         profile = [7, 8, 9, 10, 11, 12, 11, 11, 11, 12, 12, 11, 10, 9, 7, 5, 4]
         bottom, visor, crown = 3, 9, 14
-    r = math.hypot(x, z)
+    # Keep the diagonal walls vertical while the broad faces taper.
+    # A fixed diagonal intercept avoids a compound stairstep on every ring.
+    a, b = sorted((abs(x), z))
+    r = max(b, (a+b)/1.44)
+    wall = 27 if heavy else 17
     color = 0
-    if y < len(profile) and r < profile[y]:
+    if y < len(profile) and b < profile[y] and a+b <= min(wall, 2*profile[y]-2):
         if y < bottom:
             color = TEAM if y == 1 else DARK
         elif y < visor-3:
@@ -77,12 +87,17 @@ def dome(x, y, z, heavy):
                 color = TEAM
             if x > 0 and ((1 <= z < 3) if heavy else z < 2):
                 color = ORANGE
-            if abs(z-abs(x)) < 1 and r >= profile[y]-1.5:
+            if y == visor and abs(x) > 5 and z > 5:
                 color = DARK
             if r < (11 if heavy else 7) and y >= crown-2:
                 color = DARK
-            if abs(x) < (6 if heavy else 4) and int(x) % 3 == 0 and y < visor+2:
-                color = DARK
+            if not heavy and z >= 6 and abs(x) < 5 and 9 <= y <= 13:
+                # A double step echoes the tank and the service gantry.
+                color = TEAM
+                if int(x + 5) + abs(11 - y) in (3, 4, 7, 8):
+                    color = WHITE
+            if x > 3 and z < 2 and not heavy:
+                color = ORANGE
         else:
             color = LIGHT if r < (5 if heavy else 3) else WHITE if y == crown else DARK
     return color
@@ -97,12 +112,12 @@ def manta(x, y, z, heavy):
         color = DARK if h < 5 else TEAM
         if 2 <= h < 3 and abs(u) < 3:
             color = LIGHT
-    lead, tail = 14-0.8*v, -10+0.22*v
+    lead, tail = 14-0.8*v, -10+0.25*v
     if v < 15 and tail <= u <= lead and 5+v/5 <= h <= 11-v/10:
         color = TEAM if tail+1.5 <= u < lead-2 else WHITE
         if v > 13 and 8 <= h < 9:
             color = LIGHT
-    if v < 6 and -10 < u < 12 and 6 <= h <= min(16, 16-u*0.42)-max(0, v-4):
+    if v < 6 and -10 < u < 12 and 6 <= h <= min(16, 16-u*0.4)-max(0, v-4):
         color = WHITE
         if u < -3 and v <= 3:
             color = LIGHT if v < 2 and -9 < u < -4 and h >= 15 else DARK
@@ -157,6 +172,8 @@ def register(body, size, samples):
     for p, faces in samples.items():
         x, y, z = p
         original = body[p] >> 4
+        if w == 36 and z <= 11 and 13 <= x < 23 and 22 <= y <= 26:
+            continue
         if original in (AMBER, LIGHT, GLASS, ORANGE) or y == 1 or z >= w//2:
             continue
         # On the sloping studio model the same patch is present in two

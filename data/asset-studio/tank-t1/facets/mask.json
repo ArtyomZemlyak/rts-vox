@@ -1,0 +1,10 @@
+{
+  "regions": [
+    {"layer": 0, "min": [0, 8, 0], "max": [60, 30, 30]},
+    {"layer": 1}, {"layer": 2}, {"layer": 3},
+    {"layer": 4}, {"layer": 5}, {"layer": 6}
+  ],
+  "bands": [
+    {"layer": 0, "min": [51, 12, 14], "max": [58, 17, 23], "sides": ["+x", "+y"], "axis": "z"}
+  ]
+}

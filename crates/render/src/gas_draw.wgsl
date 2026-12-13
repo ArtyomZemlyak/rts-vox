@@ -135,6 +135,29 @@ fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,albedo:vec3<f3
     }
     return light;
 }
+// Reflect the strata exposed by any cut. World anchoring keeps the same
+// vein on adjacent faces, across rebakes of the local brick window and LODs.
+fn bedrock(pos:vec3<f32>,variation:f32,footprint:f32)->vec3<f32> {
+    let bed=pos.y+dot(pos.xz,vec2(0.055,-0.032))+4.5*(variation-0.725);
+    let strata=fract(bed/84.0);
+    let w=clamp(footprint/84.0,0.008,0.11);
+    let cool=vec3(0.118,0.151,0.175);
+    let limestone=vec3(0.35,0.316,0.255);
+    let seam=1.0-smoothstep(0.054-w,0.054+w,abs(strata-0.69));
+    let band=smoothstep(0.17-w,0.17+w,strata)-smoothstep(0.54-w,0.54+w,strata);
+    let swatch=mix(cool,limestone,clamp(0.08+variation*0.52+band*0.32,0.0,1.0));
+    let face=clamp(0.32+0.65*variation,0.0,1.0);
+    let rock=mix(swatch,vec3(0.35,0.196,0.107),seam*0.57*face);
+    return mix(rock,vec3(0.245,0.247,0.215),smoothstep(6.0,33.0,footprint));
+}
+// Keep panels in the tangent plane for all six voxel orientations.
+// Thin joints lose coverage as their screen footprint grows.
+fn panel_joint(uv:vec2<f32>,size:vec2<f32>,footprint:f32)->f32 {
+    let edge=(0.5-abs(fract(uv/size)-0.5))*size;
+    let radius=max(0.09,footprint*0.68);
+    let coverage=1.0-smoothstep(0.24-radius,0.24+radius,min(edge.x,edge.y));
+    return coverage*min(1.0,0.55/radius)*(1.0-smoothstep(2.0,6.0,footprint));
+}
 fn surface_colour(code:u32,pos:vec3<f32>,normal:vec3<f32>,footprint:f32)->vec3<f32> {
     let steel_damage=code>=9u && code<=10u;
     let concrete_damage=code==12u;
@@ -145,18 +168,29 @@ fn surface_colour(code:u32,pos:vec3<f32>,normal:vec3<f32>,footprint:f32)->vec3<f
     let variation=mix(noise(pos*0.09),0.5,smoothstep(0.3,0.9,footprint*0.09))
         +0.45*mix(noise(pos*0.027),0.5,smoothstep(0.3,0.9,footprint*0.027));
     var c=vec3(0.14,0.082,0.038);
-    if m==2u {c=vec3(0.22,0.23,0.21);}
+    let uv=select(select(pos.xy,pos.zy,abs(normal.x)>0.5),pos.xz,abs(normal.y)>0.5);
+    if m==2u {
+        let span=select(vec2(32.0,12.0),vec2(32.0,32.0),abs(normal.y)>0.5);
+        let joint=panel_joint(uv,span,footprint);
+        let slab=hash(vec3<i32>(vec2<i32>(floor(uv/span)),2));
+        c=vec3(0.262,0.257,0.231)*(0.93+slab*0.14)*(1.0-joint*0.47);
+    }
     if m==3u {
-        c=vec3(0.105,0.14,0.13);
-        let panel=fract(pos.zy/vec2(12.0,10.0));
-        if min(panel.x,panel.y)<0.09 {c*=0.48;}
-        c=mix(c,vec3(0.18,0.095,0.04),smoothstep(0.7,0.95,variation)*0.65);
+        let panel=panel_joint(uv,vec2(18.0,12.0),footprint);
+        let steel=mix(vec3(0.105,0.147,0.176),vec3(0.207,0.099,0.048),smoothstep(0.76,1.21,variation)*0.63);
+        c=steel*(1.0-0.47*panel);
     }
     if m==4u {c=mix(vec3(0.032,0.063,0.018),vec3(0.13,0.19,0.035),grain*0.65+variation*0.22);}
     if code==11u {c=mix(vec3(0.055,0.13,0.105),vec3(0.27,0.4,0.32),pow(grain,12.0));}
-    if m==5u {c=vec3(0.11,0.065,0.025);}
-    if m==6u {c=mix(vec3(0.12,0.135,0.125),vec3(0.26,0.23,0.18),variation*0.6);}
-    if m==7u {c=mix(vec3(0.045,0.093,0.027),vec3(0.20,0.22,0.070),smoothstep(0.40,1.05,variation));}
+    if m==5u {
+        let plank=panel_joint(uv,vec2(30.0,4.0),footprint);
+        c=vec3(0.226,0.108,0.051)*(0.80+variation*0.28)*(1.0-plank*0.37);
+    }
+    if m==6u {c=bedrock(pos,variation,footprint);}
+    if m==7u {
+        let growth=clamp(variation*0.54+grain*0.17,0.0,1.0);
+        c=mix(vec3(0.057,0.111,0.067),vec3(0.131,0.192,0.093),growth);
+    }
     if m==8u {
         c=mix(vec3(0.19,0.125,0.065),vec3(0.32,0.235,0.115),variation*0.5);
         let rut=min(abs(pos.z-324.5),abs(pos.z-347.5));
@@ -175,7 +209,9 @@ fn surface_colour(code:u32,pos:vec3<f32>,normal:vec3<f32>,footprint:f32)->vec3<f
     if code==13u { c=vec3(1.3,0.27,0.035)*(0.8+0.2*grain); }
     if code==14u { c=vec3(0.72,0.24,0.065)*(0.8+0.2*grain); }
     if code==16u { c=vec3(1.05,0.52,0.11)*(0.82+0.18*grain); }
-    c*=0.70+grain*0.38+variation*0.14;
+    // Larger planes should not compete with half-cell unit markings.
+    let amplitude=select(0.38,0.18,m==1u || m==2u || m==6u || m==7u || m==8u);
+    c*=0.89+(grain-0.5)*amplitude+variation*0.14;
     return c*select(0.73,1.0,normal.y>0.5);
 }
 fn gas_shadow_at(reg:GasRegionDraw,pos:vec3<f32>,sun:vec3<f32>)->f32 {
@@ -398,6 +434,12 @@ fn sample_voxel_gi(
         gi_bounce=gi.bounce;
     }
     var lit=c*(ambient+gi_bounce+vec3(1.0,0.81,0.54)*diffuse*p.sun.w);
+    if metric_mode==0u && !section_face && m==6u {
+        // Cool indirect fill on shadowed cliff faces. Use the existing sky
+        // visibility so subterranean cuts still recede.
+        let sky=clamp(ambient.b*5.0,0.0,1.0);
+        lit+=c*vec3(0.151,0.164,0.18)*sky*(1.0-diffuse);
+    }
     if metric_mode==0u && !section_face && m==4u {
         lit+=gi_bounce*0.04;
     }

@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "prompt": "Каменец. Пересменка у крана в юго-западном карьере.",
+  "focus": [907, 921],
+  "terrain": {
+    "map": "kamenets-km/kamenets-km.json",
+    "window": [202, 685, 218]
+  },
+  "assets": [
+    {
+      "id": "ore",
+      "type": "stock",
+      "kind": "Crawler",
+      "at": [804, 952],
+      "yaw": 1
+    },
+    {
+      "id": "service",
+      "type": "stock",
+      "kind": "Strider",
+      "at": [966, 1031],
+      "yaw": 2
+    },
+    {
+      "id": "escort",
+      "type": "stock",
+      "kind": "Tank",
+      "at": [1075, 865],
+      "yaw": 2
+    },
+    {
+      "type": "object",
+      "id": "crane",
+      "at": [850, 912],
+      "scale": 2,
+      "parts": [
+        {"material": "steel", "min": [2, 29, 8], "max": [19, 31, 18]},
+        {"material": "glass", "min": [3, 31, 9], "max": [18, 36, 17]},
+        {"material": "steel", "min": [3, 31, 9], "max": [4, 36, 10]},
+        {"material": "steel", "min": [3, 31, 16], "max": [4, 36, 17]},
+        {"material": "steel", "min": [10, 31, 9], "max": [11, 36, 10]},
+        {"material": "steel", "min": [10, 31, 16], "max": [11, 36, 17]},
+        {"material": "steel", "min": [17, 31, 9], "max": [18, 36, 10]},
+        {"material": "steel", "min": [17, 31, 16], "max": [18, 36, 17]},
+        {"material": "concrete", "min": [2, 36, 8], "max": [19, 37, 18]},
+        {"material": "steel", "min": [3, 37, 9], "max": [18, 38, 10]},
+        {"material": "steel", "min": [3, 37, 16], "max": [18, 38, 17]},
+        {"material": "steel", "min": [7, 37, 11], "max": [14, 39, 14]},
+        {"material": "steel", "min": [20, 29, 8], "max": [24, 30, 18]},
+        {"material": "concrete", "min": [20, 30, 9], "max": [24, 31, 10]},
+        {"material": "concrete", "min": [20, 30, 11], "max": [24, 31, 12]},
+        {"material": "concrete", "min": [20, 30, 13], "max": [24, 31, 14]},
+        {"material": "concrete", "min": [20, 30, 15], "max": [24, 31, 16]},
+        {"material": "steel", "min": [26, 29, 8], "max": [30, 30, 18]},
+        {"material": "concrete", "min": [26, 30, 9], "max": [30, 31, 10]},
+        {"material": "concrete", "min": [26, 30, 11], "max": [30, 31, 12]},
+        {"material": "concrete", "min": [26, 30, 13], "max": [30, 31, 14]},
+        {"material": "concrete", "min": [26, 30, 15], "max": [30, 31, 16]},
+        {"material": "steel", "min": [3, 29, 32], "max": [28, 30, 40]},
+        {"material": "wood", "min": [4, 30, 33], "max": [27, 33, 39]},
+        {"material": "steel", "min": [6, 30, 32], "max": [7, 34, 40]},
+        {"material": "steel", "min": [14, 30, 32], "max": [15, 34, 40]},
+        {"material": "steel", "min": [24, 30, 32], "max": [25, 34, 40]},
+        {"material": "concrete", "min": [5, 31, 21], "max": [6, 33, 27]},
+        {"material": "concrete", "min": [14, 31, 21], "max": [15, 33, 27]},
+        {"material": "concrete", "min": [23, 31, 21], "max": [24, 33, 27]},
+        {"material": "concrete", "min": [32, 31, 21], "max": [33, 33, 27]},
+        {"material": "concrete", "min": [41, 31, 21], "max": [42, 33, 27]},
+        {"material": "concrete", "min": [50, 31, 21], "max": [51, 33, 27]},
+        {"material": "concrete", "min": [59, 31, 21], "max": [60, 33, 27]},
+        {"material": "steel", "min": [5, 0, 9], "max": [24, 1, 18]},
+        {"material": "wood", "min": [6, 1, 10], "max": [14, 8, 17]},
+        {"material": "steel", "min": [7, 1, 9], "max": [8, 9, 18]},
+        {"material": "steel", "min": [11, 1, 9], "max": [12, 9, 18]},
+        {"material": "wood", "min": [15, 1, 10], "max": [23, 8, 17]},
+        {"material": "steel", "min": [16, 1, 9], "max": [17, 9, 18]},
+        {"material": "steel", "min": [20, 1, 9], "max": [21, 9, 18]}
+      ]
+    }
+  ]
+}

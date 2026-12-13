@@ -1,6 +1,5 @@
-//! Constrained surface net for the binary occupancy of imported bodies.
-//! Each visible voxel face owns one quad. Its corners are shared across
-//! finishes during relaxation, then split for material and damage ownership.
+//! One face normal per exposed cell side, with optional quadrant art.
+//! Faces and finishes share exact corners, including on fitted stair runs.
 use super::{MeshBuf, UnitBody, Vec3, SIDES};
 use crate::look::{self, FINISHES};
 
@@ -10,6 +9,7 @@ struct Corner {
     edges: u8,
     faces: u8,
     normal: Vec3,
+    area: Vec3,
     dent: f32,
 }
 
@@ -20,42 +20,8 @@ struct Quad {
     finish: usize,
 }
 
-impl Corner {
-    fn limit(&self) -> f32 {
-        // Paired opposite normals at one corner mean diagonal contact.
-        // Leave that junction exactly on the grid.
-        if self.faces & (self.faces >> 1) & 0b010101 != 0 {
-            0.0
-        } else if self.faces.count_ones() == 3 && self.edges.count_ones() != 3 {
-            // Hold complex junctions in place. A simple trihedral corner
-            // needs the same travel as its neighbours or the rim curls up.
-            0.20
-        } else {
-            0.46
-        }
-    }
-}
-
-fn relax(nodes: &[Corner], links: &[[usize; 6]]) -> Vec<Vec3> {
-    let mut pos: Vec<_> = nodes.iter().map(|n| n.origin).collect();
-    let mut next = pos.clone();
-    // Jacobi updates avoid a traversal-direction bias on mirrored panels.
-    for _ in 0..10 {
-        for (i, n) in nodes.iter().enumerate() {
-            let mut sum = Vec3::ZERO;
-            let mut mask = n.edges;
-            while mask != 0 {
-                sum += pos[links[i][mask.trailing_zeros() as usize]];
-                mask &= mask - 1;
-            }
-            let average = sum / n.edges.count_ones() as f32;
-            let delta = pos[i].lerp(average, 0.82) - n.origin;
-            next[i] = n.origin + delta.clamp_length_max(n.limit());
-        }
-        std::mem::swap(&mut pos, &mut next);
-    }
-    pos
-}
+#[path = "facets.rs"]
+mod facets;
 
 // A diagonal through the shorter span usually gives the quieter shading.
 // Require both triangles to retain a positive projected area first.
@@ -63,7 +29,9 @@ fn triangles(p: [Vec3; 4], axis: Vec3) -> [u32; 6] {
     let area = |i: usize, j: usize, k: usize| (p[j] - p[i]).cross(p[k] - p[i]).dot(axis);
     let a = area(0, 1, 2).min(area(0, 2, 3));
     let b = area(0, 1, 3).min(area(1, 2, 3));
-    if a < 0.05 || (b >= 0.05 && p[0].distance_squared(p[2]) > p[1].distance_squared(p[3])) {
+    if (a < 0.05 && b > a)
+        || (b >= 0.05 && p[0].distance_squared(p[2]) > p[1].distance_squared(p[3]))
+    {
         [0, 1, 3, 1, 2, 3]
     } else {
         [0, 1, 2, 0, 2, 3]
@@ -79,19 +47,7 @@ pub fn raster_body_to_mesh(
     outs: &mut [MeshBuf; FINISHES],
     micro: &str,
     dent: impl Fn([u8; 3]) -> f32,
-) -> [Vec<[u8; 3]>; FINISHES] {
-    surface_mesh(body, tint, centre, outs, micro, dent, false)
-}
-
-pub(super) fn surface_mesh(
-    body: &UnitBody,
-    tint: [f32; 3],
-    centre: [f32; 3],
-    outs: &mut [MeshBuf; FINISHES],
-    micro: &str,
-    dent: impl Fn([u8; 3]) -> f32,
-    rounded: bool,
-) -> [Vec<[u8; 3]>; FINISHES] {
+) -> Owners {
     let size = [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from);
     let mut tiles = vec![None; size.iter().product()];
     for (index, side, codes) in modding::range::RangeBody::micro_tiles(micro).flatten() {
@@ -99,7 +55,7 @@ pub(super) fn surface_mesh(
             *slot = Some((side, codes));
         }
     }
-    mesh_tiles(body, tint, centre, outs, tiles, dent, rounded)
+    mesh_tiles(Grid::whole(body, tiles), tint, centre, outs, dent)
 }
 
 type Tile = Option<(u8, [u8; 4])>;
@@ -113,7 +69,6 @@ pub(super) fn detached_mesh(
     centre: [f32; 3],
     outs: &mut [MeshBuf; FINISHES],
     micro: &str,
-    rounded: bool,
 ) {
     if cells.is_empty() {
         return;
@@ -146,28 +101,104 @@ pub(super) fn detached_mesh(
         }
     }
     let pivot = std::array::from_fn(|a| centre[a] - f32::from(lo[a]));
-    mesh_tiles(&part, tint, pivot, outs, tiles, |_| 0.0, rounded);
+    mesh_tiles(Grid::whole(&part, tiles), tint, pivot, outs, |_| 0.0);
 }
 
-fn mesh_tiles(
+/// Direction is that of the source cell face, even on a fitted plane.
+/// Test the actual neighbouring cell when identifying fresh damage.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FaceOwner {
+    pub cell: [u8; 3],
+    side: u8,
+}
+
+impl FaceOwner {
+    pub fn outward(self) -> Vec3 {
+        Vec3::from_array(SIDES[self.side as usize].0.map(|x| x as f32))
+    }
+}
+
+pub type Owners = [Vec<FaceOwner>; FINISHES];
+
+struct Grid<'a> {
+    body: &'a UnitBody,
+    lo: [usize; 3],
+    hi: [usize; 3],
+    occupied: Option<&'a dyn Fn(usize, usize, usize) -> bool>,
+    tiles: Vec<Tile>,
+    paint: Option<super::Paint>,
+}
+
+impl<'a> Grid<'a> {
+    fn whole(body: &'a UnitBody, tiles: Vec<Tile>) -> Self {
+        Self {
+            body,
+            lo: [0; 3],
+            hi: [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from),
+            occupied: None,
+            tiles,
+            paint: None,
+        }
+    }
+
+    fn solid(&self, [x, y, z]: [usize; 3]) -> bool {
+        if let Some(selected) = self.occupied {
+            selected(x, y, z)
+        } else {
+            self.body.vol.get(x, y, z)
+        }
+    }
+}
+
+/// Stock layers are clipped at their rotation plane. Keep template coordinates
+/// for paint and damage, even when only a small detached patch is being built.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn panel_mesh(
     body: &UnitBody,
     tint: [f32; 3],
     centre: [f32; 3],
     outs: &mut [MeshBuf; FINISHES],
-    tiles: Vec<Tile>,
+    paint: super::Paint,
+    (lo, hi): ([usize; 3], [usize; 3]),
+    occupied: &dyn Fn(usize, usize, usize) -> bool,
     dent: impl Fn([u8; 3]) -> f32,
-    rounded: bool,
-) -> [Vec<[u8; 3]>; FINISHES] {
-    let size = [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from);
+) -> Owners {
+    mesh_tiles(
+        Grid {
+            body,
+            lo,
+            hi,
+            occupied: Some(occupied),
+            tiles: Vec::new(),
+            paint: Some(paint),
+        },
+        tint,
+        centre,
+        outs,
+        dent,
+    )
+}
+
+fn mesh_tiles(
+    grid: Grid<'_>,
+    tint: [f32; 3],
+    centre: [f32; 3],
+    outs: &mut [MeshBuf; FINISHES],
+    dent: impl Fn([u8; 3]) -> f32,
+) -> Owners {
+    // Faces may be appended to an existing buffer by the section renderer.
+    let starts = outs.each_ref().map(|b| b.pos.len());
+    let body = grid.body;
+    let size: [usize; 3] = std::array::from_fn(|a| grid.hi[a] - grid.lo[a]);
     let strides = [1, size[0] + 1, (size[0] + 1) * (size[1] + 1)];
     let mut index = vec![usize::MAX; strides[2] * (size[2] + 1)];
     let mut nodes = Vec::<Corner>::new();
     let mut keys = Vec::new();
     let mut faces = Vec::new();
-    for z in 0..size[2] {
-        for y in 0..size[1] {
-            for x in 0..size[0] {
-                if !body.vol.get(x, y, z) {
+    for z in grid.lo[2]..grid.hi[2] {
+        for y in grid.lo[1]..grid.hi[1] {
+            for x in grid.lo[0]..grid.hi[0] {
+                if !grid.solid([x, y, z]) {
                     continue;
                 }
                 let at = [x, y, z];
@@ -179,7 +210,7 @@ fn mesh_tiles(
                     } else {
                         q[axis].wrapping_sub(1)
                     };
-                    if q[axis] < size[axis] && body.vol.get(q[0], q[1], q[2]) {
+                    if (grid.lo[axis]..grid.hi[axis]).contains(&q[axis]) && grid.solid(q) {
                         continue;
                     }
                     let f = look::finish_of(body.finish_at(x, y, z), body.part_at(x, y, z));
@@ -191,7 +222,9 @@ fn mesh_tiles(
                         p[axis] += usize::from(plus);
                         p[u] += i;
                         p[v] += j;
-                        let key = p[0] + p[1] * strides[1] + p[2] * strides[2];
+                        let key = (p[0] - grid.lo[0])
+                            + (p[1] - grid.lo[1]) * strides[1]
+                            + (p[2] - grid.lo[2]) * strides[2];
                         if index[key] == usize::MAX {
                             index[key] = nodes.len();
                             keys.push(key);
@@ -203,6 +236,7 @@ fn mesh_tiles(
                         let n = &mut nodes[index[key]];
                         n.edges |= (1 << (u * 2 + i)) | (1 << (v * 2 + j));
                         n.faces |= 1 << side;
+                        n.area[axis] += if plus { 1.0 } else { -1.0 };
                         n.dent = n.dent.max(strength);
                         index[key]
                     });
@@ -229,35 +263,8 @@ fn mesh_tiles(
             })
         })
         .collect();
-    let mut pos = relax(&nodes, &links);
-    for f in &faces {
-        let [a, b, c, d] = f.corners.map(|i| pos[i]);
-        let area = (c - a).cross(d - b);
-        for i in f.corners {
-            nodes[i].normal += area;
-        }
-    }
-    for (p, n) in pos.iter_mut().zip(&mut nodes) {
-        n.normal = n.normal.normalize_or_zero();
-        if n.dent > 0.0 {
-            let offset = *p - n.origin - n.normal * (0.13 * n.dent);
-            *p = n.origin + offset.clamp_length_max(n.limit());
-        }
-    }
-    if rounded {
-        // Average along the actual surface, avoiding opposing faces, cuts and hard folds.
-        let normals: Vec<_> = nodes.iter().map(|n| n.normal).collect();
-        for (n, neighbours) in nodes.iter_mut().zip(&links) {
-            let mut sum = n.normal * 2.0;
-            for &j in neighbours {
-                if j != usize::MAX && normals[j].dot(n.normal) > 0.65 {
-                    sum += normals[j];
-                }
-            }
-            n.normal = sum.normalize_or(n.normal);
-        }
-    }
-    let mut owners: [Vec<[u8; 3]>; FINISHES] = std::array::from_fn(|_| Vec::new());
+    let pos = facets::fit(&mut nodes, &links);
+    let mut owners: Owners = std::array::from_fn(|_| Vec::new());
     let colours = look::FINISH_ALL.map(|f| look::to_linear(look::finish_srgb(f, tint)));
     for f in faces {
         let points = f.corners.map(|i| pos[i] - Vec3::from_array(centre));
@@ -265,56 +272,72 @@ fn mesh_tiles(
         let flat = (points[2] - points[0])
             .cross(points[3] - points[1])
             .normalize_or(axis);
-        let normals = f.corners.map(|i| {
-            let avg = nodes[i].normal;
-            // Blend gentle changes of tangent, keep a crisp hard fold.
-            let crease = if rounded { 0.52 } else { 0.74 };
-            let weight = ((avg.dot(flat) - crease) * 7.0).clamp(0.0, 1.0);
-            flat.lerp(avg, weight).normalize_or(flat)
-        });
-        let mut emit = |points: [Vec3; 4], normals: [Vec3; 4], finish: usize| {
+        let normal = facets::direction(&nodes, f.corners, flat, axis);
+        let shade = f.corners.map(|i| facets::tone(&nodes[i], f.side));
+        let mut emit = |points: [Vec3; 4], finish: usize, colour: [f32; 4], tones: [f32; 4]| {
             let out = &mut outs[finish];
-            owners[finish].push(f.cell);
+            owners[finish].push(FaceOwner {
+                cell: f.cell,
+                side: f.side as u8,
+            });
             let base = out.pos.len() as u32;
-            for (p, n) in points.into_iter().zip(normals) {
+            for (p, t) in points.into_iter().zip(tones) {
                 out.pos.push(p.to_array());
-                out.nrm.push(n.to_array());
-                out.col.push(colours[finish]);
+                out.nrm.push(normal.to_array());
+                out.col
+                    .push([colour[0] * t, colour[1] * t, colour[2] * t, colour[3]]);
             }
             out.idx.extend(triangles(points, axis).map(|j| base + j));
         };
         let [x, y, z] = f.cell.map(usize::from);
-        let tile = tiles[(z * size[1] + y) * size[0] + x];
-        if let Some((_, codes)) = tile.filter(|(side, _)| usize::from(*side) == f.side) {
-            // Use the unrelaxed corner for registration. A newly exposed
-            // face after a cut must never inherit paint from another side.
+        let tile = grid
+            .tiles
+            .get((z * size[1] + y) * size[0] + x)
+            .copied()
+            .flatten();
+        let base = f.cell.map(i32::from);
+        let ink = grid
+            .paint
+            .and_then(|paint| paint.tile(base, f.side, &colours));
+        let raster = tile.filter(|(side, _)| usize::from(*side) == f.side);
+        if let Some(t) = ink.filter(|t| *t == [t[0]; 4]) {
+            emit(points, f.finish, t[0], shade);
+        } else if raster.is_some() || ink.is_some() {
+            // Use lattice coordinates for paint so a cut never inherits the
+            // wrong face. Stock ink retains the substrate's physical finish.
             for k in 0..4 {
-                let origin = nodes[f.corners[k]].origin.as_uvec3().to_array();
-                let [dx, dy, dz] =
-                    std::array::from_fn(|i| origin[i] as usize - usize::from(f.cell[i]));
-                let uv = match f.side / 2 {
-                    0 => dz + 2 * (1 - dy),
-                    1 => dx + 2 * dz,
-                    _ => dx + 2 * (1 - dy),
+                let origin = nodes[f.corners[k]].origin.as_ivec3().to_array();
+                let d: [usize; 3] = std::array::from_fn(|i| (origin[i] - base[i]) as usize);
+                let (finish, colour) = if let Some((_, codes)) = raster {
+                    let [dx, dy, dz] = d;
+                    let uv = match f.side / 2 {
+                        0 => dz + 2 * (1 - dy),
+                        1 => dx + 2 * dz,
+                        _ => dx + 2 * (1 - dy),
+                    };
+                    let material = usize::from(codes[uv] - 1);
+                    (material, colours[material])
+                } else {
+                    let (u, v) = super::others(f.side / 2);
+                    (f.finish, ink.unwrap()[d[u] + 2 * d[v]])
                 };
-                emit(
-                    quarter(points, k),
-                    quarter(normals, k).map(|n| n.normalize_or(flat)),
-                    usize::from(codes[uv] - 1),
-                );
+                emit(quarter(points, k), finish, colour, quarter(shade, k));
             }
         } else {
-            emit(points, normals, f.finish);
+            emit(points, f.finish, colours[f.finish], shade);
         }
     }
-    for buf in outs {
-        crate::unit_surface::map_quads(buf, f32::from(body.mm) / 1000.0);
+    for (start, buf) in starts.into_iter().zip(outs) {
+        crate::unit_surface::map_quads(buf, start, f32::from(body.mm) / 1000.0);
     }
     owners
 }
 
 // Shared midpoints maintain continuous positions along material boundaries.
-fn quarter(p: [Vec3; 4], k: usize) -> [Vec3; 4] {
+fn quarter<T: Copy + std::ops::Add<Output = T> + std::ops::Mul<f32, Output = T>>(
+    p: [T; 4],
+    k: usize,
+) -> [T; 4] {
     [
         p[k],
         (p[k] + p[(k + 1) % 4]) * 0.5,
@@ -356,8 +379,11 @@ mod tests {
                 assert!(n.is_normalized() && t.is_normalized());
                 assert!(n.dot(t).abs() < 0.001 && sign.abs() == 1.0);
             }
+            for quad in buf.nrm.chunks_exact(4) {
+                assert!(quad.iter().all(|n| n == &quad[0]), "rounded an edge");
+            }
             for (face, owner) in buf.idx.chunks_exact(6).zip(&owners[k]) {
-                let [x, y, z] = owner.map(usize::from);
+                let [x, y, z] = owner.cell.map(usize::from);
                 assert!(body.vol.get(x, y, z));
                 assert_eq!(
                     look::finish_of(body.finish_at(x, y, z), body.part_at(x, y, z)) as usize,
@@ -372,10 +398,8 @@ mod tests {
                     let outward = axis
                         .to_array()
                         .map(|x| if x.abs() > 0.9 { x.signum() } else { 0.0 });
-                    assert!(
-                        normal.dot(Vec3::from_array(outward)) > 1e-5,
-                        "inverted triangle"
-                    );
+                    assert_eq!(owner.outward().to_array(), outward);
+                    assert!(normal.dot(owner.outward()) > 1e-5, "inverted triangle");
                 }
             }
         }
@@ -393,12 +417,173 @@ mod tests {
             }
         }
         let mesh = check(&body, 0.);
-        let rim: Vec<_> = mesh.iter().flat_map(|buf| &buf.pos)
-            .filter(|p| p[1].round() == 8. && p[2].round() == 0.)
-            .map(|p| p[1]).collect();
-        let low = rim.iter().copied().fold(f32::INFINITY, f32::min);
-        let high = rim.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        assert!(rim.len() >= 13 && high - low < 0.11, "rim {low}..{high}");
+        let on_grid = |mesh: &[MeshBuf]| {
+            mesh.iter()
+                .flat_map(|b| &b.pos)
+                .flatten()
+                .all(|x| x.fract() == 0.)
+        };
+        assert!(on_grid(&mesh));
+        // A single step next to a shoulder is a fitting, not a ramp.
+        for x in 0..6 {
+            for z in 0..10 {
+                assert!(body.remove(x, 7, z));
+            }
+        }
+        assert!(on_grid(&check(&body, 0.)));
+    }
+
+    #[test]
+    fn sideways_and_inverted_steps_keep_the_real_cut_direction() {
+        for run in 1..=4 {
+            let mut body = UnitBody::new(14, 18, 34, 1);
+            for z in 0..34 {
+                for x in 0..14 {
+                    for y in 0..18 {
+                        if x + z / run >= 10 {
+                            body.set(x, y, z, Part::Armour);
+                        }
+                    }
+                }
+            }
+            let mut out = std::array::from_fn(|_| MeshBuf::default());
+            let owners = raster_body_to_mesh(&body, [1.; 3], [0.; 3], &mut out, "", |_| 0.);
+            let slope = Vec3::new(-(run as f32), 0., -1.).normalize();
+            let mut directions = [0; 2];
+            for (buf, cells) in out.iter().zip(owners) {
+                for (quad, source) in buf.nrm.chunks_exact(4).zip(cells) {
+                    let [x, y, z] = source.cell.map(usize::from);
+                    if (6..12).contains(&y) && (3..=6).contains(&x) && x + z / run == 10 {
+                        assert!(
+                            slope.dot(Vec3::from_array(quad[0])) > 0.995,
+                            "{run} {source:?} {quad:?}"
+                        );
+                        let outward = source.outward();
+                        assert!(outward == Vec3::NEG_X || outward == Vec3::NEG_Z);
+                        directions[usize::from(outward == Vec3::NEG_X)] += 1;
+                    }
+                }
+            }
+            assert!(directions.iter().all(|&n| n >= 20));
+        }
+    }
+
+    #[test]
+    fn painted_stock_keeps_layer_ownership_and_remote_panels_across_damage() {
+        use super::super::{stock_paint, unit_to_mesh};
+        let paint = stock_paint(modding::range::RangeUnitKind::Tank, None);
+        let mut body = voxel::unit::tank();
+        let split = body.turret_y as usize;
+        let draw = |b: &UnitBody, rows| {
+            let mut out = std::array::from_fn(|_| MeshBuf::default());
+            let owners = unit_to_mesh(b, [0.3; 3], rows, [0.; 3], &mut out, paint, |_| 0.).unwrap();
+            let mut panels = Vec::new();
+            for (buf, owners) in out.into_iter().zip(owners) {
+                assert_eq!(buf.pos.len(), buf.uv.len());
+                for (i, f) in owners.into_iter().enumerate() {
+                    let [x, y, z] = f.cell.map(usize::from);
+                    assert!(b.vol.get(x, y, z) && (rows.0..rows.1).contains(&y));
+                    panels.push((
+                        f,
+                        buf.pos[4 * i..4 * i + 4].to_vec(),
+                        buf.nrm[4 * i],
+                        buf.col[4 * i],
+                    ));
+                }
+            }
+            panels
+        };
+        assert!(draw(&body, (split + 1, split)).is_empty());
+        assert!(!draw(&body, (split, usize::MAX)).is_empty());
+        let before = draw(&body, (0, split));
+        let lost = before.iter().map(|f| f.0.cell).min().unwrap();
+        let [x, y, z] = lost.map(usize::from);
+        assert!(body.remove(x, y, z));
+        let after = draw(&body, (0, split));
+        assert!(after.iter().all(|f| f.0.cell != lost));
+        let mut a = before;
+        let mut b = after;
+        a.retain(|f| f.0.cell[0] > lost[0] + 12);
+        b.retain(|f| f.0.cell[0] > lost[0] + 12);
+        assert!(!a.is_empty() && a == b);
+    }
+
+    #[test]
+    fn stock_quarters_keep_full_coverage_and_winding_under_dents() {
+        use super::super::{stock_paint, unit_to_mesh};
+        use modding::range::RangeUnitKind::*;
+        for (kind, body) in [
+            (Tank, voxel::unit::tank()),
+            (Strider, voxel::unit::strider()),
+            (Spider, voxel::unit::spider()),
+            (Crawler, voxel::unit::crawler()),
+        ] {
+            let paint = stock_paint(kind, None);
+            let split = body.turret_y;
+            let mut out = std::array::from_fn(|_| MeshBuf::default());
+            for (lo, hi) in [(0, split), (split, body.vol.ny)] {
+                if lo == hi {
+                    continue;
+                }
+                let start = out.each_ref().map(|b| b.pos.len());
+                let faces = unit_to_mesh(
+                    &body,
+                    [0.26; 3],
+                    (lo as usize, hi as usize),
+                    [0.; 3],
+                    &mut out,
+                    paint,
+                    |[x, y, z]| f32::from((x ^ y ^ z) & 1),
+                )
+                .unwrap();
+                // Each address must be an exposed face, drawn as one quad
+                // or four consecutive quarters, never both.
+                let mut count = std::collections::BTreeMap::new();
+                for (i, buf) in out.iter().enumerate() {
+                    assert_eq!(buf.pos.len(), buf.uv.len());
+                    assert_eq!(buf.pos.len(), buf.tan.len());
+                    assert_eq!(buf.pos.len() - start[i], 4 * faces[i].len());
+                    let indices = &buf.idx[start[i] / 4 * 6..];
+                    assert_eq!(indices.len(), faces[i].len() * 6);
+                    for (face, triangles) in faces[i].iter().zip(indices.chunks_exact(6)) {
+                        *count.entry((face.cell, face.side)).or_insert(0u8) += 1;
+                        for tri in triangles.chunks_exact(3) {
+                            let [a, b, c] =
+                                [tri[0], tri[1], tri[2]].map(|j| Vec3::from(buf.pos[j as usize]));
+                            assert!(
+                                (b - a).cross(c - a).dot(face.outward()) > 1e-5,
+                                "{kind:?} {face:?} inverted quarter {a:?} {b:?} {c:?}"
+                            );
+                        }
+                    }
+                }
+                let dims = [body.vol.nx, hi, body.vol.nz].map(i32::from);
+                for x in 0..body.vol.nx {
+                    for y in lo..hi {
+                        for z in 0..body.vol.nz {
+                            let p = [x, y, z];
+                            if !body.vol.get(x as usize, y as usize, z as usize) {
+                                continue;
+                            }
+                            for (side, (dir, _, _)) in SIDES.iter().enumerate() {
+                                let q: [i32; 3] = std::array::from_fn(|k| i32::from(p[k]) + dir[k]);
+                                if q[1] >= i32::from(lo)
+                                    && q.iter().zip(dims).all(|(&c, b)| (0..b).contains(&c))
+                                    && body.vol.get(q[0] as usize, q[1] as usize, q[2] as usize)
+                                {
+                                    continue;
+                                }
+                                assert!(
+                                    matches!(count.remove(&(p, side as u8)), Some(1 | 4)),
+                                    "{kind:?} missing surface {p:?} {side}"
+                                );
+                            }
+                        }
+                    }
+                }
+                assert!(count.is_empty(), "{kind:?} stray paint");
+            }
+        }
     }
 
     #[test]

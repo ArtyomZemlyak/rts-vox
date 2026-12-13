@@ -85,6 +85,46 @@ class StockSkinTests(unittest.TestCase):
                           axes[(axis+1) % 3], axes[(axis+2) % 3], n))
         return faces
 
+    def test_recipe_can_mask_opposite_faces_of_one_layer_without_overpainting(self):
+        faces = self.cube(0, 8)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "steps.json"
+            steps = []
+            for name, side in (("body", "+x"), ("tracks", "-x")):
+                mask = root / f"{name}.json"
+                mask.write_text(json.dumps(dict(regions=[dict(layer=0, sides=[side])])))
+                steps.append(dict(art=f"{name}.png", mask=mask.name))
+            path.write_text(json.dumps(steps))
+            with self.assertRaisesRegex(ValueError, "paintable"):
+                skin["recipe_guides"](path, faces, root/"guides")
+            allowed = skin["WITH_IVORY"]
+            def bake(panels, pitch, art, *args):
+                code = 1 if art.stem == "body" else 2
+                return skin["pack"]({k: [code]*4 for k, *_ in faces})
+            with patch.dict(skin["bake_recipe"].__globals__, bake=bake):
+                actual = skin["bake_recipe"](path, faces, [], allowed)
+                expected = skin["pack"]({faces[i][0]: [i+1]*4 for i in range(2)})
+                self.assertEqual(actual, expected)
+                with self.assertRaisesRegex(ValueError, "output"):
+                    skin["bake_recipe"](path, faces, [mask.resolve()], allowed)
+
+    def test_recipe_checks_masks_against_each_other_and_whole_parts_before_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"steps.json"
+            (path.parent/"mask.json").write_text(json.dumps(dict(regions=[dict(layer=0)])))
+            area = dict(art="a.png", mask="mask.json")
+            whole = dict(art="b.png", parts=[0])
+            dest = path.parent/"guides"
+            for steps in [[area, area], [area, whole], [whole, area]]:
+                path.write_text(json.dumps(steps))
+                with self.assertRaisesRegex(ValueError, "overwrite"):
+                    skin["recipe_guides"](path, self.cube(0), dest)
+                self.assertFalse(dest.exists())
+            path.write_text(json.dumps([dict(area, mask="../elsewhere.json")]))
+            with self.assertRaisesRegex(ValueError, "local"):
+                skin["recipe_guides"](path, self.cube(0), dest)
+
     def test_inventory_measures_occlusion_and_groups_matching_shells(self):
         groups = list(skin["inventory"](self.cube(0, -1) + self.cube(1) + self.cube(2)))
         self.assertEqual(groups[0]["paintable"], 0)

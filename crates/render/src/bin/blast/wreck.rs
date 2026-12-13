@@ -19,7 +19,17 @@ pub fn materials(
 
 /// Soot, ash and exposed heat-darkened edges retain the cubic form and maps.
 /// No team paint or luminous sensor survives a destroyed hull's finish.
-pub fn charred(buf: &mut MeshBuf) {
+pub fn charred(buf: &mut MeshBuf, finish: usize) {
+    use look::Finish::*;
+    // Use the physical substrate. Neither live team tint nor the old light
+    // colour should leak into a cold wreck or a detached part of it.
+    let (substrate, ash) = match look::FINISH_ALL[finish] {
+        Optic | Energy | Core | Display | Smoked => (0.008, 0.13),
+        Rubber | Gun | Slate => (0.014, 0.43),
+        Steel | Alloy | Copper => (0.050, 0.78),
+        Ivory | Enamel => (0.056, 1.0),
+        Plate => (0.031, 0.87),
+    };
     for i in 0..buf.pos.len() {
         let p = Vec3::from(buf.pos[i]);
         let cell = p.floor();
@@ -27,9 +37,10 @@ pub fn charred(buf: &mut MeshBuf) {
             .fract()
             .abs();
         let patch = (p.dot(Vec3::new(0.17, 0.11, 0.23)).sin() * 0.5 + 0.5).powi(2);
-        let n = Vec3::from(buf.nrm[i]).abs();
-        let bevel = 1.0 - n.max_element();
-        let c = 0.024 + patch * 0.065 + grain * 0.018 + bevel * 0.06;
-        buf.col[i] = [c, c * 0.96, c * 0.90, 1.0];
+        let n = Vec3::from(buf.nrm[i]);
+        let bevel = 1.0 - n.abs().max_element();
+        let deposit = (0.014 + patch * 0.030 + grain * 0.014) * (0.67 + 0.67 * n.y.max(0.0));
+        let c = (substrate + ash * (deposit + bevel * 0.047)).min(0.14);
+        buf.col[i] = [c, c * 0.91, c * 0.78, 1.0];
     }
 }

@@ -179,11 +179,6 @@ fn build_pristine(
     skins: &SkinBindings,
 ) -> Vec<Built> {
     let tint = tint_of_bucket(tint_bucket);
-    let bevel = if kind == RangeUnitKind::ArtilleryTurretT3 {
-        render::model::BEVEL
-    } else {
-        0.35
-    };
     let centre = Vec3::from(render::model::root_centre(pristine));
     let mut result = Vec::new();
     let mut draw = |body: &voxel::unit::UnitBody,
@@ -197,9 +192,14 @@ fn build_pristine(
         if segment.is_some()
             || render::model::tower_mesh(kind, body, turret, tint, &mut bufs, |_| 0.0).is_none()
         {
-            render::model::painted_body_to_mesh(
-                body, tint, 1.0, rows, bevel, pivot, &mut bufs,
+            render::model::unit_to_mesh(
+                body,
+                tint,
+                rows,
+                pivot,
+                &mut bufs,
                 render::model::stock_paint(kind, segment),
+                |_| 0.0,
             );
         }
         let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
@@ -339,25 +339,19 @@ fn build_body(
         };
         let owners = if let Some(micro) = raster {
             // Imported volumes are rigid, with one full-height root layer.
-            if rows.0 == rows.1 { return; }
+            if rows.0 == rows.1 {
+                return;
+            }
             Some(render::model::raster_body_to_mesh(
                 body, body_tint(unit.allied, id), pivot, &mut bufs, micro, dent,
             ))
         } else if tower.is_some() {
             tower
         } else {
-            render::model::painted_body_to_mesh(
+            render::model::unit_to_mesh(
                 body,
                 body_tint(unit.allied, id),
-                1.0,
                 rows,
-                if unit.revision.damage > 0 {
-                    render::model::DAMAGE_BEVEL
-                } else if unit.revision.kind == RangeUnitKind::ArtilleryTurretT3 {
-                    render::model::BEVEL
-                } else {
-                    0.35
-                },
                 pivot,
                 &mut bufs,
                 if stock {
@@ -365,8 +359,8 @@ fn build_body(
                 } else {
                     None
                 },
-            );
-            None
+                dent,
+            )
         };
         for (k, buf) in bufs.iter_mut().enumerate() {
             if buf.idx.is_empty() {
@@ -388,8 +382,9 @@ fn build_body(
                         cell.y as u8,
                         cell.z as u8,
                     ]);
-                    let owner = if let Some(ref cells) = owners {
-                        Some(cells[k][j / 4])
+                    let face = owners.as_ref().map(|cells| cells[k][j / 4]);
+                    let owner = if let Some(face) = face {
+                        Some(face.cell)
                     } else if let Some(seg) = segment.filter(|&seg| seg != 255) {
                         local_cell.and_then(|cell| skins.owner(pristine, seg, cell))
                     } else {
@@ -443,7 +438,8 @@ fn build_body(
                         continue;
                     };
                     let p = Vec3::from(owner.map(|v| v as f32)) + Vec3::splat(0.5);
-                    let cut = lost(p + normal * 0.55);
+                    let outward = face.map_or(normal, |face| face.outward());
+                    let cut = lost(p + outward * 0.55);
                     let scorched = cut
                         || [
                             Vec3::X,
@@ -469,7 +465,7 @@ fn build_body(
                 }
             }
             if unit.revision.dead {
-                wreck::charred(buf);
+                wreck::charred(buf, k);
             }
             let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
             for p in &mut buf.pos {
@@ -784,6 +780,7 @@ mod tests {
             RangeUnitKind::Tank,
             RangeUnitKind::Strider,
             RangeUnitKind::Spider,
+            RangeUnitKind::Crawler,
             RangeUnitKind::Artillery,
             RangeUnitKind::TurretT1,
             RangeUnitKind::TurretT2,

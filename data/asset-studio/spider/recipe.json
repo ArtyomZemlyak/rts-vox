@@ -1,0 +1,5 @@
+[
+  {"art": "body.png", "parts": [0]},
+  {"art": "limbs.png", "parts": [1, 3, 5], "repeat_matching": true},
+  {"art": "panels.png", "parts": [41, 43], "repeat_matching": true, "bridge_to_root": [41, 42]}
+]

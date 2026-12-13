@@ -1,0 +1,9 @@
+{
+  "isolate": true,
+  "regions": [
+    {"layer": 0, "finishes": [6], "min": [41, 0, 2], "max": [79, 14, 20], "sides": ["-z"]},
+    {"layer": 0, "finishes": [6], "min": [101, 0, 2], "max": [139, 14, 20], "sides": ["-z"]},
+    {"layer": 0, "finishes": [6], "min": [41, 0, 60], "max": [79, 14, 78], "sides": ["+z"], "mirror_z": true},
+    {"layer": 0, "finishes": [6], "min": [101, 0, 60], "max": [139, 14, 78], "sides": ["+z"], "mirror_z": true}
+  ]
+}

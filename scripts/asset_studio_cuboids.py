@@ -14,13 +14,59 @@ FINISHES = ("Plate", "Gun", "Optic", "Rubber", "Core", "Steel", "Energy", "Ivory
 DEFAULT = (0, 1, 5, 4, 2, 3)
 
 
+def part_cells(part):
+    """Clip the prism at signed edges before resolving overlaps or painting.
+
+    A +y-x cut removes a staircase at the top/left edge, extruded along z.
+    Depth is measured inward from the first face, run along the second.
+    """
+    lo, hi = part["min"], part["max"]
+    cuts = part.get("cuts", [])
+    if not isinstance(cuts, list) or len(cuts) > 12:
+        raise ValueError("cuts must be a list of up to twelve distinct edges")
+    planes, seen = [], set()
+    for cut in cuts:
+        if (not isinstance(cut, dict) or set(cut) - {"edge", "depth", "run"}
+                or not {"edge", "depth"} <= cut.keys()):
+            raise ValueError("a cut requires edge, depth and optional run")
+        edge = cut["edge"]
+        if (not isinstance(edge, str) or len(edge) != 4 or edge[0] not in "+-"
+                or edge[2] not in "+-" or edge[1] not in "xyz" or edge[3] not in "xyz"
+                or edge[1] == edge[3]):
+            raise ValueError("expected two signed faces on distinct axes, e.g. +y-x")
+        key = frozenset((edge[:2], edge[2:]))
+        if key in seen:
+            raise ValueError("duplicate cut edge")
+        seen.add(key)
+        a, b = "xyz".index(edge[1]), "xyz".index(edge[3])
+        depth, run = cut["depth"], cut.get("run", 1)
+        if (type(run) is not int or not 1 <= run <= 4 or type(depth) is not int
+                or not 1 <= depth < hi[a] - lo[a] or depth*run >= hi[b] - lo[b]):
+            raise ValueError("cut must fit both spans and have a run of 1..4 cells")
+        # Signed distance in integer cells. Both incident faces retain a landing.
+        da, db = (1 if edge[0] == "-" else -1), (1 if edge[2] == "-" else -1)
+        oa, ob = lo[a] if da == 1 else hi[a]-1, lo[b] if db == 1 else hi[b]-1
+        planes.append((a, b, run*da, db, run*(depth+da*oa) + db*ob))
+    cells = product(*(range(a, b) for a, b in zip(lo, hi)))
+    if not planes:
+        yield from cells
+        return
+    kept = False
+    for p in cells:
+        if all(p[a]*ka + p[b]*kb >= bound for a, b, ka, kb, bound in planes):
+            kept = True
+            yield p
+    if not kept:
+        raise ValueError("cuts removed the entire part")
+
+
 def volume_of(parts):
     """Match the client's ordered cuboid writes, including inherited finishes."""
     body = {}
     for part in parts:
         role = ROLES.index(part["role"])+1
         finish = FINISHES.index(part["finish"])+1 if "finish" in part else 0
-        for xyz in product(*(range(a, b) for a, b in zip(part["min"], part["max"]))):
+        for xyz in part_cells(part):
             code = finish or body.get(xyz, 0) >> 4
             body[xyz] = code << 4 | role
     return body
@@ -218,13 +264,8 @@ def align_rollers(samples, dims, pixels, count, height):
         samples[pos][side] = Counter(tile).most_common(1)[0][0], tuple(tile)
 
 
-def paint_groups(parts, body, samples, groups, read_rgb):
-    if not groups:
-        return
-    occupied = {}
-    for index, part in enumerate(parts):
-        for xyz in product(*(range(a, b) for a, b in zip(part["min"], part["max"]))):
-            occupied[xyz] = index
+def group_plans(parts, groups):
+    """Use the same cropped geometry and mirror checks in both recipe passes."""
     used = set()
     for path, indices, mirror, rollers in groups:
         local, dims, offset = group(parts, indices)
@@ -239,6 +280,17 @@ def paint_groups(parts, body, samples, groups, read_rgb):
             if used.intersection(owners):
                 raise ValueError("overlapping paint groups")
             used.update(owners)
+        yield path, local, dims, copies, rollers
+
+
+def paint_groups(parts, body, samples, groups, read_rgb):
+    if not groups:
+        return
+    occupied = {}
+    for index, part in enumerate(parts):
+        for xyz in part_cells(part):
+            occupied[xyz] = index
+    for path, local, dims, copies, rollers in group_plans(parts, groups):
         patch, _ = read_paint(local, dims, path, read_rgb, rollers)
         for i, (origin, owners) in enumerate(copies):
             updates = mirror_z(patch, dims[2]) if i else patch

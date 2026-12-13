@@ -19,7 +19,9 @@ PROMPTS = {
     "grid": ("Edit the template in place, using the existing artwork if supplied as a style reference. "
              "Keep every stepped boundary and opening. Replace grid lines with flat, unlit game albedo. "
              "Use ivory enamel, dark graphite, steel, teal glass, orange trim, sparse cyan lights, "
-             "clean panel seams, readable details and no baked shadows."),
+             "clean panel seams, readable details and no baked shadows. Design broad flat fields "
+             "with one clear accent per plate. Keep straight stepped diagonals, small fittings "
+             "on the cell grid and sharp corners. No airbrushing, rounded outlines or fake highlights."),
     "depth": ("Convert this exact colour atlas to a relative recess mask. Solid white means flush. "
               "Use #AAAAAA for one layer inward, #555555 for two and black for three. Use only those "
               "four flat greys inside the silhouette. No lighting, gradients, or perspective depth. "

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import math
+import subprocess
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -13,11 +14,15 @@ try:
     import asset_studio_grid as grid
     import asset_studio_sections as sections
     import asset_studio_wrap as wrap
+    import asset_studio_terrain as terrain
+    import asset_studio_cuboids as cuboids
 except ModuleNotFoundError:
     from scripts import asset_studio_cloud as cloud
     from scripts import asset_studio_grid as grid
     from scripts import asset_studio_sections as sections
     from scripts import asset_studio_wrap as wrap
+    from scripts import asset_studio_terrain as terrain
+    from scripts import asset_studio_cuboids as cuboids
 
 
 def image_path(directory, value):
@@ -55,12 +60,76 @@ def plans(scene, filename):
     return grid.deck_guide(panels)
 
 
-def prepare(scene, directory, stage, read_rgb):
+def stage_request(scene, asset, directory, stage, kind, target, instructions, guide=None, references=()):
+    inputs = []
+    if guide:
+        (stage / "guide.png").write_bytes(guide)
+        inputs.append("guide.png")
+    for key in references:
+        path = image_path(directory, asset["raster"][key])
+        if path.stat().st_size > 24 * 1024**2:
+            raise ValueError("reference too large")
+        grid.check_canvas(path, 3, 2)
+        name = key + ".png"
+        (stage / name).write_bytes(path.read_bytes())
+        inputs.append(name)
+    prompt = (scene.get("prompt", "") + "\n" + instructions).strip()
+    (stage / "prompt.txt").write_text(prompt, encoding="utf-8")
+    return {
+        "status": "needs_art",
+        "asset": asset["id"],
+        "channel": kind,
+        "target": target,
+        "inputs": inputs,
+        "prompt": "prompt.txt",
+    }
+
+
+def prepare_parts(scene, asset, directory, stage, read_rgb, body_ron, paint_inputs):
+    """Verify all previous transfers before requesting an isolated repaint."""
+    source, groups = paint_inputs(asset["paint"], directory)
+    if source.is_file() and all(path.is_file() for path, *_ in groups):
+        return None
+    plain = {k: v for k, v in asset.items() if k != "paint"}
+    body_ron(plain, "Tank" if asset["type"] == "unit" else "Base", directory)
+    parts = asset["parts"]
+    body = cuboids.volume_of(parts)
+    plans = list(cuboids.group_plans(parts, groups))
+
+    def request(path, cells, dims, index=None):
+        instructions = cloud.PROMPTS["grid"] + cloud.LAYOUT
+        if index is not None:
+            instructions += " Paint only the isolated subassembly. Match the second image's palette."
+        job = stage_request(scene, asset, directory, stage, "paint",
+                            path.relative_to(directory).as_posix(), instructions,
+                            cuboids.template(cells, dims))
+        if index is not None:
+            job["group"] = index
+            if source.stat().st_size > 24 * 1024**2:
+                raise ValueError("paint reference too large")
+            (stage / "body.png").write_bytes(source.read_bytes())
+            job["inputs"].append("body.png")
+        return job
+
+    if not source.is_file():
+        return request(source, body, asset["size"])
+    cuboids.read_paint(body, asset["size"], source, read_rgb)
+    for i, (path, cells, dims, _, rollers) in enumerate(plans):
+        if not path.is_file():
+            return request(path, cells, dims, i)
+        cuboids.read_paint(cells, dims, path, read_rgb, rollers)
+    return None
+
+
+def prepare(scene, directory, stage, read_rgb, body_ron, paint_inputs):
     """Emit only the next missing guide. Never transmit a reference automatically."""
-    for asset in scene["assets"]:
-        if "raster" not in asset:
+    for asset in scene.get("assets", []):
+        if "raster" in asset:
+            job = prepare_asset(scene, asset, directory, stage, read_rgb)
+        elif "parts" in asset and "paint" in asset:
+            job = prepare_parts(scene, asset, directory, stage, read_rgb, body_ron, paint_inputs)
+        else:
             continue
-        job = prepare_asset(scene, asset, directory, stage, read_rgb)
         if job:
             return job
     return None
@@ -78,29 +147,8 @@ def prepare_asset(scene, asset, directory, stage, read_rgb):
     def missing(name):
         return not image_path(directory, name).is_file()
 
-    def request(kind, target, instructions, guide=None, references=()):
-        inputs = []
-        if guide:
-            (stage / "guide.png").write_bytes(guide)
-            inputs.append("guide.png")
-        for key in references:
-            path = image_path(directory, spec[key])
-            if path.stat().st_size > 24 * 1024**2:
-                raise ValueError("reference too large")
-            grid.check_canvas(path, 3, 2)
-            name = key + ".png"
-            (stage / name).write_bytes(path.read_bytes())
-            inputs.append(name)
-        prompt = (scene.get("prompt", "") + "\n" + instructions).strip()
-        (stage / "prompt.txt").write_text(prompt, encoding="utf-8")
-        return {
-            "status": "needs_art",
-            "asset": asset["id"],
-            "channel": kind,
-            "target": target,
-            "inputs": inputs,
-            "prompt": "prompt.txt",
-        }
+    def request(*args, **kwargs):
+        return stage_request(scene, asset, directory, stage, *args, **kwargs)
 
     if "sections" in spec:
         stack = spec["sections"]
@@ -110,6 +158,7 @@ def prepare_asset(scene, asset, directory, stage, read_rgb):
                 stack["atlas"],
                 "Edit the top-down XZ section envelopes in place. Refine the corners and "
                 "edges of each white footprint. Use only solid white and #FF00FF air. "
+                "Keep long straight sides and clean stair-step corners on the cell grid. "
                 "Maintain scale, spacing and holes. No shading or lines. Return a 3:2 PNG. "
                 "Mirror axes: " + (stack.get("symmetry") or "none"),
                 sections.guide(size, sections.envelopes(size, stack)),
@@ -119,7 +168,8 @@ def prepare_asset(scene, asset, directory, stage, read_rgb):
             "blueprint",
             spec["blueprint"],
             "Make a connected orthographic blockout on the supplied grid, using the same "
-            "scale for all views. Front, left profile, top. Below: rear, opposite profile "
+            "scale for all views. Draw stepped planes with one rise per 1 to 4 cells, "
+            "square landings and intentional openings. Front, left profile, top. Below: rear, opposite profile "
             "and underside. Use simple flat materials. Unused cells pure #FF00FF. Return "
             "a 3:2 PNG without any text.",
             grid.guide(size),
@@ -183,6 +233,16 @@ def review(asset, body):
             round(a / b, 5) for view in body["comparisons"] if "raw" in view for a, b in [view["raw"]]
         ],
     }
+    if report["raw_overlap"]:
+        report["min_overlap"] = min(report["raw_overlap"])
+    if "parts" in asset:
+        cuts = sum(len(p.get("cuts", [])) for p in asset["parts"])
+        if cuts:
+            plain = [{k: v for k, v in part.items() if k != "cuts"} for part in asset["parts"]]
+            envelope = set(cuboids.volume_of(plain))
+            if not solid <= envelope:
+                raise ValueError("edge cut extended beyond the source volume")
+            report.update(edge_cuts=cuts, clipped_cells=len(envelope - solid))
     if "sections" in spec:
         if len(grid.raster.connected(solid)) != len(solid):
             raise ValueError("the final body is disconnected")
@@ -208,8 +268,17 @@ def review(asset, body):
             aperture_checks=len(spec["sections"].get("air", [])),
         )
     rooms = []
+    if "cut" in spec:
+        cut = spec["cut"]
+        plane = cut if isinstance(cut, dict) else dict(axis="y", at=cut)
+        report["cut"] = plane
+        axis = "xyz".index(plane["axis"])
     for level in spec.get("interior", {}).get("decks", []):
-        lo, hi = level["min"], level["max"]
+        lo, hi = level["min"], list(level["max"])
+        if "cut" in spec:
+            hi[axis] = min(hi[axis], plane["at"])
+            if hi[axis] <= lo[axis]:
+                continue
         air = {
             (x, y, z)
             for x in range(lo[0], hi[0])
@@ -222,15 +291,47 @@ def review(asset, body):
     return report
 
 
-def run(recipe, scene, out, checker, read_rgb, compile_scene, inspection_page, publish, body_ron):
+def fit_ground(text, scene, checker, stage, limit):
+    """Ask the game to test complete footprints. Preserve the source recipe."""
+    names = [a["id"] for a in scene["assets"] if a["type"] != "object"]
+    if not names or type(limit) is not int or not 1 <= limit <= 4:
+        raise ValueError("--fit-ground needs units and a lift limit of 1..4 dm")
+    with tempfile.TemporaryDirectory(dir=stage) as work:
+        candidate = Path(work)/"candidate.ron"
+        candidate.write_text(text, encoding="utf-8")
+        result = subprocess.run([checker, candidate, "--fit-ground", str(limit)], check=True,
+                                stdout=subprocess.PIPE, encoding="utf-8", timeout=120)
+    line, _, fitted = result.stdout.partition("\n")
+    lifts = json.loads(line)
+    if (not isinstance(lifts, list) or len(lifts) != len(names) or not fitted.strip()
+            or any(type(d) is not int or not 0 <= d <= limit for d in lifts)):
+        raise ValueError("invalid ground fitting result from the game")
+    print("minimum lift in dm", dict(zip(names, lifts)))
+    return fitted if any(lifts) else text, dict(zip(names, lifts))
+
+
+def run(recipe, scene, out, checker, read_rgb, compile_scene, inspection_page, publish, body_ron, paint_inputs=None, linked=None, window=None, fit_dm=None):
     if out.exists():
         raise ValueError("choose a new studio output directory")
     out.parent.mkdir(parents=True, exist_ok=True)
     directory = recipe.resolve().parent
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp)
-        job = prepare(scene, directory, stage, read_rgb)
-        if job:
+        baked_map = scene.get("version") == 2
+        if fit_dm is not None and baked_map:
+            raise ValueError("--fit-ground requires a version 1 scene with placements")
+        if window is not None and not baked_map:
+            raise ValueError("--window is only available for version 2 terrain")
+        job = None if baked_map else prepare(scene, directory, stage, read_rgb, body_ron, paint_inputs)
+        if baked_map:
+            text = compile_scene(scene, directory)
+            if window is not None:
+                text, report = terrain.window(scene, directory, stage, window, compile_scene)
+            else:
+                report = terrain.review(scene, directory, stage)
+            report["status"] = "validated"
+            publish(stage / "scene.ron", text, checker)
+        elif job:
             # Compile the preceding passes before asking for another image.
             asset = next(a for a in scene["assets"] if a["id"] == job["asset"])
             if job["channel"] in ("depth", "normal", "interior", "wrap"):
@@ -247,7 +348,7 @@ def run(recipe, scene, out, checker, read_rgb, compile_scene, inspection_page, p
         else:
             inspection = []
             text = compile_scene(scene, directory, inspection)
-            assets = {asset["id"]: asset for asset in scene["assets"]}
+            assets = {asset["id"]: asset for asset in scene.get("assets", [])}
             report = {
                 "status": "validated",
                 "bodies": [review(assets[b["id"]], b) for b in inspection],
@@ -255,9 +356,13 @@ def run(recipe, scene, out, checker, read_rgb, compile_scene, inspection_page, p
                     part[key]: cloud.digest(path) for part, key, path in cloud.sources(recipe, scene)
                 },
             }
+            if fit_dm is not None:
+                text, report["lift_dm"] = fit_ground(text, scene, checker, stage, fit_dm)
             if inspection:
                 publish(stage / "inspect.html", inspection_page(inspection))
             publish(stage / "scene.ron", text, checker)
+        if linked:
+            report["linked_recipes"] = linked
         report["recipe_sha256"] = cloud.digest(recipe)
         (stage / "report.json").write_text(
             json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"

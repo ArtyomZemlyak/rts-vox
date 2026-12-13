@@ -1,4 +1,8 @@
-//! Разворот тела юнита **с фаской**: воксели перестают быть кубиками.
+//! Сетка юнита строится из фактической заполненности вокселей.
+//! `unit_to_mesh` выбирает плоские панели со скосами для окрашенных
+//! корпусов и узкие фаски для отдельных деталей. В `raster` также
+//! собираются импортированные объёмы и оболочки турелей. Ниже описан
+//! исходный алгоритм фаски, доступный через `body_to_mesh`.
 //!
 //! **Почему геометрией, а не шейдером.** ADR-052 решал фаску для
 //! рельефа: там миллионы вокселей и инкрементальная пересборка, и
@@ -64,7 +68,7 @@ mod towers;
 pub use towers::{tower_mesh, tower_overhang};
 
 mod raster;
-pub use raster::raster_body_to_mesh;
+pub use raster::{raster_body_to_mesh, FaceOwner, Owners};
 
 #[path = "model/rubble.rs"]
 mod rubble;
@@ -94,9 +98,6 @@ const SIDES: [([i32; 3], usize, bool); 6] = [
 /// в бою. Только на половине форма меняется так, что видно
 /// с игровой камеры (ADR-206).
 pub const BEVEL: f32 = 0.5;
-/// Exposed damaged voxels and detached panels retain a cubic outline instead
-/// of collapsing into isolated octahedra under the intact model's bevel.
-pub const DAMAGE_BEVEL: f32 = 0.12;
 
 /// A connected debris volume has one cubic outer surface. Internal voxel
 /// faces and seams do not become geometry.
@@ -227,6 +228,77 @@ pub fn painted_body_to_mesh(
     );
 }
 
+/// Preserve small fittings with a narrow edge cut. A damage event must
+/// never change the silhouette of every other cell on the model.
+pub const EDGE_CUT: f32 = 0.125;
+
+pub fn unit_to_mesh(
+    body: &UnitBody,
+    tint: [f32; 3],
+    layers: (usize, usize),
+    centre: [f32; 3],
+    outs: &mut [MeshBuf; crate::look::FINISHES],
+    paint: Option<Paint>,
+    dent: impl Fn([u8; 3]) -> f32,
+) -> Option<Owners> {
+    let size = [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from);
+    let bounds = (
+        [0, layers.0.min(layers.1).min(size[1]), 0],
+        [size[0], layers.1.min(size[1]), size[2]],
+    );
+    unit_region(
+        body,
+        tint,
+        1.,
+        centre,
+        outs,
+        bounds,
+        paint,
+        |x, y, z| body.vol.get(x, y, z),
+        dent,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn unit_region(
+    body: &UnitBody,
+    tint: [f32; 3],
+    scale: f32,
+    centre: [f32; 3],
+    outs: &mut [MeshBuf; crate::look::FINISHES],
+    region: ([usize; 3], [usize; 3]),
+    paint: Option<Paint>,
+    occupied: impl Fn(usize, usize, usize) -> bool,
+    dent: impl Fn([u8; 3]) -> f32,
+) -> Option<Owners> {
+    if let Some(ink) = paint.filter(|p| p.root()) {
+        let starts = outs.each_ref().map(|b| b.pos.len());
+        let owners = raster::panel_mesh(body, tint, centre, outs, ink, region, &occupied, dent);
+        if scale != 1. {
+            for (start, b) in starts.into_iter().zip(outs) {
+                for p in &mut b.pos[start..] {
+                    *p = p.map(|v| v * scale);
+                }
+            }
+        }
+        Some(owners)
+    } else {
+        body_to_mesh_region(
+            body,
+            tint,
+            scale,
+            (0, body.vol.ny as usize),
+            EDGE_CUT,
+            centre,
+            outs,
+            region,
+            paint,
+            occupied,
+        );
+        None
+    }
+}
+
 /// Small surface excerpt for a presentation-only voxel inspector. Two cells
 /// of padding keep the clipping box away from artificial region boundaries.
 pub fn inspection_cell_mesh(b: &UnitBody, cell: [usize; 3]) -> Vec<MeshBuf> {
@@ -238,7 +310,7 @@ pub fn inspection_cell_mesh(b: &UnitBody, cell: [usize; 3]) -> Vec<MeshBuf> {
         [1.0; 3],
         1.0,
         (0, usize::MAX),
-        0.35,
+        EDGE_CUT,
         [0.0; 3],
         &mut buffers,
         (lo, hi),
@@ -464,7 +536,7 @@ fn section_surface(
             let Some((visible, tiles)) = towers::detached(kind, source, cells) else {
                 return false;
             };
-            raster::detached_mesh(source, &visible, tint, centre, buffers, tiles, true);
+            raster::detached_mesh(source, &visible, tint, centre, buffers, tiles);
         }
         SectionArt::Raster(tiles) if chunk.body.is_some() => {
             // Imported rasters have one rigid root frame.
@@ -479,7 +551,7 @@ fn section_surface(
                     (p, source.part_at(x, y, z), source.finish_at(x, y, z))
                 })
                 .collect();
-            raster::detached_mesh(source, &visible, tint, centre, buffers, tiles, false);
+            raster::detached_mesh(source, &visible, tint, centre, buffers, tiles);
         }
     }
     true
@@ -600,21 +672,16 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 }
             }
             let selected = |x, y, z| mask.get(x - region.0[0], y - region.0[1], z - region.0[2]);
-            body_to_mesh_region(
+            unit_region(
                 source,
                 tint,
                 scale,
-                (0, source.vol.ny as usize),
-                if corpse.is_some() {
-                    BEVEL
-                } else {
-                    DAMAGE_BEVEL
-                },
                 centre,
                 &mut buffers,
                 region,
                 paint,
                 selected,
+                |_| 0.0,
             );
         } else {
             let mut part = source.clone();
@@ -634,21 +701,16 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                     }
                 }
             }
-            body_to_mesh_region(
+            unit_region(
                 &part,
                 tint,
                 scale,
-                (0, part.vol.ny as usize),
-                if corpse.is_some() {
-                    BEVEL
-                } else {
-                    DAMAGE_BEVEL
-                },
                 centre,
                 &mut buffers,
                 region,
                 paint,
                 |x, y, z| part.vol.get(x, y, z),
+                |_| 0.0,
             );
         }
         for (finish, mut buf) in buffers.into_iter().enumerate() {
@@ -690,7 +752,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 tint,
                 segment.body.mm as f32 / voxel::unit::WORLD_MM as f32,
                 (0, segment.body.vol.ny as usize),
-                BEVEL,
+                EDGE_CUT,
                 pivot_centre(&segment.attach),
                 &mut buffers,
                 stock.and_then(|kind| stock_paint(kind, Some(i))),
@@ -1028,7 +1090,7 @@ pub fn weather(buf: &mut MeshBuf, finish: usize) {
             .abs();
         let patch = (p.x * 0.27 + (p.z * 0.32).sin() * 1.8 + p.y * 0.19).sin();
         let dust = (1.0 - p.y.max(0.0) / 18.0).clamp(0.0, 1.0);
-        let shade = (0.69 + grain * 0.19 + patch * 0.11) * if finish == 5 { 0.52 } else { 1.0 };
+        let shade = 0.78 + grain * 0.07 + patch * 0.055;
         for a in 0..3 {
             buf.col[j][a] *= shade;
         }

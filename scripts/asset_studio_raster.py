@@ -798,7 +798,8 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
                 finishes[cell] = color
                 painted.add(cell)
     if cut is not None:
-        solid = {cell for cell in solid if cell[1] < cut}
+        axis, at = (1, cut) if isinstance(cut, int) else cut
+        solid = {cell for cell in solid if cell[axis] < at}
     if detailed or decks or cut is not None:
         component = connected(solid)
         if geometry is not None and cut is None and len(component) != len(solid):

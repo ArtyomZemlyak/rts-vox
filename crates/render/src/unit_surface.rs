@@ -45,14 +45,14 @@ fn sample(f: Finish, u: f32, v: f32) -> Sample {
         ),
         Finish::Gun => (
             0.80 + broad * 0.11 + scratch * 0.16,
-            0.27 + grain * 0.14,
-            0.96,
+            0.32 + grain * 0.14,
+            0.82 + scratch * 0.15,
             grain * 0.035 - scratch * 0.18,
         ),
         Finish::Steel => (
-            0.75 + broad * 0.17 + scratch * 0.18,
+            0.87 + broad * 0.12 + scratch * 0.12,
             0.42 + grain * 0.18 - scratch * 0.20,
-            0.94,
+            0.92 + scratch * 0.07,
             grain * 0.09 - scratch * 0.20,
         ),
         Finish::Rubber => (0.78 + grain * 0.16, 0.90 + grain * 0.08, 0.0, grain * 0.22),
@@ -78,8 +78,8 @@ fn sample(f: Finish, u: f32, v: f32) -> Sample {
         Finish::Core | Finish::Energy => (1.0, 0.40, 0.0, 0.0),
         Finish::Ivory => (
             0.90 + broad * 0.08 - worn * 0.04,
-            0.52 + grain * 0.08,
-            0.65 + worn * 0.20,
+            0.61 + grain * 0.06,
+            0.21 + worn * 0.38,
             grain * 0.04 - worn * 0.05,
         ),
     };
@@ -136,8 +136,8 @@ pub fn map(buf: &mut MeshBuf, start: usize, metres_per_unit: f32) {
 
 /// Pick one projection for an entire patch. Choosing it per vertex would
 /// stretch a texture across unrelated axes on the 45-degree transition.
-pub(crate) fn map_quads(buf: &mut MeshBuf, metres_per_unit: f32) {
-    for start in (0..buf.pos.len()).step_by(4) {
+pub(crate) fn map_quads(buf: &mut MeshBuf, first: usize, metres_per_unit: f32) {
+    for start in (first..buf.pos.len()).step_by(4) {
         let normal = buf.nrm[start..start+4].iter().map(|n| Vec3::from_array(*n)).sum();
         for i in start..start+4 {
             map_vertex(buf, i, metres_per_unit, normal);

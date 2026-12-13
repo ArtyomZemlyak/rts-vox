@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "prompt": "Показ моделей Voxel Studio. Общее освещение, единый масштаб, активная физика.",
+  "focus": [512, 512],
+  "terrain": {
+    "cell": 32,
+    "legend": {
+      ".": [
+        80,
+        "rock"
+      ],
+      "s": [
+        80,
+        "sand"
+      ],
+      "g": [
+        80,
+        "grass"
+      ]
+    },
+    "rows": [
+      "ggggggggggsssggggggggggggggggggg",
+      "gggggggggss.sssggggggggggggggggg",
+      "gggggggggs...sssgggggggggggggggg",
+      "ggggggggss.....sssgggggggggggggg",
+      "gggggggss........sssgggggggggggg",
+      "gggggggss.........sssggggggggggg",
+      "ggggggss............sssggggggggg",
+      "gggggss...............sssggggggg",
+      "gggggss................sssgggggg",
+      "ggggss...................sssgggg",
+      "ggggss.....................sssgg",
+      "gggss.......................sssg",
+      "ggss..........................ss",
+      "ggss...........................s",
+      "gss............................s",
+      "gss...........................ss",
+      "ss...........................ssg",
+      "s............................ssg",
+      "s...........................ssgg",
+      "ss..........................ssgg",
+      "gsss.......................ssggg",
+      "ggsss.....................ssgggg",
+      "ggggsss...................ssgggg",
+      "ggggggsss................ssggggg",
+      "gggggggsss...............ssggggg",
+      "gggggggggsss............ssgggggg",
+      "gggggggggggsss.........ssggggggg",
+      "ggggggggggggsss........ssggggggg",
+      "ggggggggggggggsss.....ssgggggggg",
+      "ggggggggggggggggsss...sggggggggg",
+      "gggggggggggggggggsss.ssggggggggg",
+      "gggggggggggggggggggsssgggggggggg"
+    ]
+  },
+  "assets": [
+    {
+      "id": "crawler",
+      "type": "stock",
+      "kind": "Crawler",
+      "at": [416, 295],
+      "yaw": 2,
+      "allied": true
+    },
+    {
+      "id": "eclipse",
+      "type": "instance",
+      "recipe": "eclipse/eclipse-facets.json",
+      "asset": "eclipse",
+      "at": [545, 410],
+      "yaw": 2,
+      "allied": true
+    },
+    {
+      "id": "spider",
+      "type": "stock",
+      "kind": "Spider",
+      "at": [713, 463],
+      "yaw": 2,
+      "allied": true
+    },
+    {
+      "id": "stvor",
+      "type": "instance",
+      "recipe": "stvor/stvor-facets.json",
+      "asset": "stvor-t3",
+      "at": [342, 463],
+      "yaw": 2,
+      "allied": true
+    },
+    {
+      "id": "tank",
+      "type": "stock",
+      "kind": "Tank",
+      "at": [450, 540],
+      "yaw": 2,
+      "allied": true
+    },
+    {
+      "id": "strider",
+      "type": "stock",
+      "kind": "Strider",
+      "at": [530, 572],
+      "yaw": 2,
+      "allied": true
+    },
+    {
+      "id": "turrett1",
+      "type": "stock",
+      "kind": "TurretT1",
+      "at": [579, 630],
+      "yaw": 2,
+      "allied": true
+    },
+    {
+      "id": "turrett2",
+      "type": "stock",
+      "kind": "TurretT2",
+      "at": [637, 655],
+      "yaw": 2,
+      "allied": true
+    }
+  ]
+}

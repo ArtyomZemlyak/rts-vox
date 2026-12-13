@@ -1,0 +1,4 @@
+[
+  {"art": "art.png", "mask": "mask.json"},
+  {"art": "tracks.png", "mask": "tracks.json"}
+]

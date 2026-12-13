@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "prompt": "Каменец. Западный проспект и экспедиция у обсерватории.",
+  "focus": [929, 855],
+  "terrain": {
+    "map": "kamenets-km/kamenets-km.json",
+    "window": [
+      440,
+      520,
+      224
+    ]
+  },
+  "assets": [
+    {
+      "id": "tank0",
+      "type": "stock",
+      "kind": "Tank",
+      "at": [800, 840],
+      "yaw": 2
+    },
+    {
+      "id": "crawler1",
+      "type": "stock",
+      "kind": "Crawler",
+      "at": [955, 840],
+      "yaw": 2
+    },
+    {
+      "id": "tank2",
+      "type": "stock",
+      "kind": "Tank",
+      "at": [1086, 840],
+      "yaw": 2
+    },
+    {
+      "id": "eclipse3",
+      "type": "instance",
+      "recipe": "eclipse/eclipse-facets.json",
+      "asset": "eclipse",
+      "at": [850, 700],
+      "yaw": 2
+    },
+    {
+      "id": "strider4",
+      "type": "stock",
+      "kind": "Strider",
+      "at": [985, 702],
+      "yaw": 2
+    },
+    {
+      "id": "turrett15",
+      "type": "stock",
+      "kind": "TurretT1",
+      "at": [764, 718],
+      "yaw": 2
+    },
+    {
+      "id": "turrett26",
+      "type": "stock",
+      "kind": "TurretT2",
+      "at": [689, 718],
+      "yaw": 2
+    },
+    {
+      "id": "stvor7",
+      "type": "instance",
+      "recipe": "stvor/stvor-facets.json",
+      "asset": "stvor-t3",
+      "at": [736, 980],
+      "yaw": 2
+    },
+    {
+      "id": "spider8",
+      "type": "stock",
+      "kind": "Spider",
+      "at": [1100, 1015],
+      "yaw": 2
+    }
+  ]
+}

@@ -24,6 +24,7 @@ try:
     import asset_studio_sections as sections
     import asset_studio_wrap as wrap
     import asset_studio_pipeline as pipeline
+    import asset_studio_terrain as maps
 except ModuleNotFoundError:
     from scripts import asset_studio_raster as raster
     from scripts import asset_studio_grid as grid
@@ -34,6 +35,7 @@ except ModuleNotFoundError:
     from scripts import asset_studio_sections as sections
     from scripts import asset_studio_wrap as wrap
     from scripts import asset_studio_pipeline as pipeline
+    from scripts import asset_studio_terrain as maps
 
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
@@ -119,6 +121,31 @@ def read_body_rgb(path, n, height=None, *, native_size=None):
         if not all(native_size):
             raise ValueError(f"{path.name}: empty PNG")
     return read_rgb(path, n, height, native_size=native_size)
+
+
+def cut_plane(spec, size):
+    """Retain the half-space below a local index. Integer cuts are horizontal."""
+    cut = spec.get("cut", size[1])
+    if not isinstance(cut, dict):
+        return 1, integer(cut, 1, size[1], "cut")
+    fields(cut, ("axis", "at"))
+    if cut["axis"] not in ("x", "y", "z"):
+        raise ValueError("cut axis must be x, y or z")
+    axis = "xyz".index(cut["axis"])
+    return axis, integer(cut["at"], 1, size[axis], "cut position")
+
+
+def cut_layout(layout, target, axis, at):
+    """Apply a temporary inspection plane only to the selected instance."""
+    hits = [a for a in layout.get("assets", []) if a.get("id") == target]
+    if len(hits) != 1 or "raster" not in hits[0]:
+        raise ValueError("--cut needs one raster unit or building ID")
+    asset = hits[0]
+    if "cut" in asset["raster"]:
+        raise ValueError("the recipe already sets a cut")
+    plane = dict(axis=axis, at=int(at))
+    cut_plane(dict(cut=plane), asset["size"])
+    asset["raster"]["cut"] = plane
 
 
 def raster_body(spec, directory, size, core_size, mobile, micro=None, comparisons=None, metrics=None):
@@ -210,7 +237,7 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
             panel = integer(level["panel"], 0, 3, "deck panel")
             dims = (hi[0] - lo[0], hi[2] - lo[2])
             decks.append((lo, hi, read_plan(pixels, panel, dims)))
-    cut = integer(spec["cut"], 1, size[1], "cut") if "cut" in spec else None
+    cut = cut_plane(spec, size) if "cut" in spec else None
     paint_views = None
     boxes = []
     if "paint" in spec:
@@ -275,8 +302,9 @@ def raster_body(spec, directory, size, core_size, mobile, micro=None, comparison
         ramps = normals.bevels(depth, shell, vectors, sides if "radial" in spec else ())
         print(spec["normal"], "normal IoU", " ".join(f"{n/d:.1%}" for n, d in overlap))
     if "wrap" in spec:
-        fields(spec["wrap"], ("atlas","bands"))
-        strips = wrap.read_strips(local_raster(spec["wrap"]["atlas"]), read_body_rgb)
+        fields(spec["wrap"], ("atlas", "bands"), ("team_rgb",))
+        strips = wrap.read_strips(local_raster(spec["wrap"]["atlas"]), read_body_rgb,
+                                   spec["wrap"].get("team_rgb"))
         lining, decals = wrap.coat(geometry, size, base, spec["wrap"]["bands"], strips)
         print("wrap", len(lining), "cells")
     volume, fuel = raster.reconstruction(
@@ -326,8 +354,9 @@ def inspection_body(asset, volume):
             count -= length
     spec = asset.get("raster", {})
     levels = spec.get("interior", {}).get("decks", [])
-    decks = [min(d["max"][1] - 1, spec.get("cut", asset["size"][1])) for d in levels
-             if d["min"][1] < spec.get("cut", asset["size"][1])]
+    axis, at = cut_plane(spec, asset["size"])
+    top = at if axis == 1 else asset["size"][1]
+    decks = [min(d["max"][1] - 1, top) for d in levels if d["min"][axis] < at]
     return {"id": asset["id"], "size": asset["size"], "mm": asset.get("cell_mm", 100),
             "decks": sorted(set(decks)), "runs": base64.b64encode(runs).decode("ascii")}
 
@@ -395,7 +424,7 @@ def body_ron(asset, kind, directory, inspection=None):
         raise ValueError("a body requires 1..48 cuboids")
     lines = []
     for part in asset["parts"]:
-        fields(part, ("min", "max", "role"), ("finish",))
+        fields(part, ("min", "max", "role"), ("finish", "cuts"))
         lo, hi = cuboid(part, size)
         role = part["role"]
         if role not in ROLES:
@@ -415,6 +444,11 @@ def body_ron(asset, kind, directory, inspection=None):
         lo, hi = cuboid(path, size)
         barrel = f",barrel:Some(({ron_tuple(lo)},{ron_tuple(hi)},0))"
     fuel = f",fuel:Some({ron_tuple(point(asset['fuel'], 3, 0, 63))})" if kind == "Tank" else ""
+    if "paint" not in asset and any("cuts" in part for part in asset["parts"]):
+        volume, _ = cuboids.encode(cuboids.volume_of(asset["parts"]), size, {})
+        if inspection is not None:
+            inspection.append(dict(inspection_body(asset, volume), comparisons=[], micro=0))
+        return f'(size:{ron_tuple(size)},core_size:{core},voxels:Some("{volume.hex()}"){barrel}{fuel}{cell})'
     if "paint" in asset:
         paint = asset["paint"]
         source, groups = paint_inputs(paint, directory)
@@ -440,7 +474,83 @@ def body_ron(asset, kind, directory, inspection=None):
     return f"(size:{ron_tuple(size)},core_size:{core},parts:{ron_list(lines)}{barrel}{fuel}{cell})"
 
 
-def compile_baked_map(spec, directory):
+def place_assets(spec, side, ceiling, elevation, directory, inspection):
+    blocks, units, bodies, yaws = [], [], [], []
+    assets = spec.get("assets", [])
+    if not isinstance(assets, list) or len(assets) > 24:
+        raise ValueError("assets must be a list of at most 24 placements")
+    names = set()
+    for asset in assets:
+        kind = asset["type"]
+        if kind not in ("unit", "building", "object", "stock"):
+            raise ValueError(f"unknown asset type {kind}")
+        is_body = kind != "object"
+        from_raster = is_body and "raster" in asset
+        required = ("type", "id", "at", "raster" if from_raster else "parts")
+        if kind == "unit" and not from_raster:
+            required += ("fuel",)
+        optional = ("yaw", "allied", "cell_mm") if is_body else ("scale",)
+        if is_body and not from_raster:
+            optional += ("barrel", "paint")
+        if kind == "unit" and not from_raster:
+            optional += ("loadout",)
+        if kind == "stock":
+            fields(asset, ("type", "id", "at", "kind"), ("allied", "yaw"))
+        else:
+            fields(asset, required + (("size", "core_size") if is_body else ()), optional)
+        name = asset["id"]
+        if not isinstance(name, str) or not name or name in names:
+            raise ValueError("asset ids must be unique non-empty strings")
+        names.add(name)
+        x, z = point(asset["at"], 2, 32, side - 33)
+        height = elevation(x, z)
+        if is_body:
+            stock_kind = "Tank" if kind == "unit" else "Base"
+            if kind == "stock":
+                stock_kind = asset["kind"]
+                # RangeLayout resolves the current roster. Never emit raw RON.
+                if not isinstance(stock_kind, str) or not re.fullmatch(r"[A-Z][A-Za-z0-9]{0,47}", stock_kind):
+                    raise ValueError("use a stock RangeUnitKind name")
+            allied = asset.get("allied", True)
+            if type(allied) is not bool:
+                raise ValueError("allied must be a boolean")
+            loadout = ""
+            if "loadout" in asset:
+                if asset["loadout"] not in LOADOUTS:
+                    raise ValueError(f"unknown unit loadout {asset['loadout']}")
+                loadout = f", weapon:Some({asset['loadout']})"
+            units.append(f"(kind:{stock_kind}, at:({x},{height},{z}), allied:{str(allied).lower()}{loadout})")
+            yaws.append(integer(asset.get("yaw", 0), 0, 3, "yaw"))
+            if kind != "stock":
+                bodies.append(f"{len(units)-1}: {body_ron(asset, stock_kind, directory, inspection)}")
+        else:
+            scale = integer(asset.get("scale", 1), 1, 8, "object scale")
+            if not asset["parts"]:
+                raise ValueError("an object requires at least one cuboid")
+            for part in asset["parts"]:
+                fields(part, ("min", "max", "material"))
+                lo, hi = cuboid(part, (64, 64, 64))
+                lo = tuple(base + v * scale for base, v in zip((x, height, z), lo))
+                hi = tuple(base + v * scale for base, v in zip((x, height, z), hi))
+                if hi[0] > side or hi[1] > ceiling or hi[2] > side:
+                    raise ValueError(f"object {name} extends outside the scene")
+                mat = SOLIDS[part["material"]]
+                blocks.append(f"(min:{ron_tuple(lo)},max:{ron_tuple(hi)},material:{mat})")
+    if len(blocks) > 384 or len(bodies) > 8:
+        raise ValueError("the scene supports at most 384 blocks and 8 authored bodies")
+    return blocks, units, bodies, yaws
+
+
+def unit_fields(units, bodies, yaws):
+    joined = ",\n        ".join(bodies)
+    return f"""units: {ron_list(units)},
+    unit_yaws: [{",".join(map(str, yaws))}],
+    unit_bodies: {{
+        {joined}
+    }},"""
+
+
+def compile_baked_map(spec, directory, *, layout=None, samples=None, inspection=None):
     fields(spec, ("version", "terrain", "focus", "ground", "ceiling"),
            ("prompt", "blocks", "zones", "subsoil"))
     terrain = spec["terrain"]
@@ -454,14 +564,7 @@ def compile_baked_map(spec, directory):
         raise ValueError("side, ceiling and ground datum must align to the world grid")
     subsoil = {"soil": 1, "rock": 6}[spec.get("subsoil", "soil")]
 
-    def layer(filename, count):
-        source = (directory / filename).resolve()
-        if not source.is_relative_to(directory.resolve()) or source.stat().st_size != count:
-            raise ValueError(f"{filename}: layer must be in the recipe directory and have {count} bytes")
-        return source.read_bytes()
-
-    raw_heights = layer(terrain["elevation"], 2 * n * n)
-    materials = layer(terrain["materials"], n * n)
+    raw_heights, materials = samples if samples is not None else maps.layers(spec, directory)
     if set(materials) - set(SURFACES.values()):
         raise ValueError("invalid surface material ID")
     heights = [h for (h,) in struct.iter_unpack("<H", raw_heights)]
@@ -483,13 +586,34 @@ def compile_baked_map(spec, directory):
         at = ron_tuple(point(zone["at"], 3, 0, max(side, ceiling)))
         name = json.dumps(zone["name"], ensure_ascii=False)
         zones.append(f"(name:{name},min:{lo},max:{hi},spawn:{at},target:{at})")
+    battle, placements = "battle: false,", "units: [],"
+    if layout is not None:
+        def elevation(x, z):
+            height = maps.height_at(heights, n, cell, x, z)
+            # Ground-level pavements count as support. Never silently place an
+            # asset on top of a building or across a gap in its walls.
+            for part in spec.get("blocks", []):
+                a, b = part["min"], part["max"]
+                if a[0] <= x < b[0] and a[2] <= z < b[2] and b[1] > height:
+                    if b[1] - height > 4 or a[1] > height:
+                        raise ValueError(f"placement {(x, z)} intersects a map structure")
+                    height = b[1]
+            return height
+
+        extra, units, bodies, yaws = place_assets(layout, side, ceiling, elevation, directory, inspection)
+        blocks.extend(extra)
+        if units:
+            battle = "battle: true, endless_battle: true, idle_enemies: true,"
+            placements = unit_fields(units, bodies, yaws)
+        x, z = point(layout.get("focus", spec["focus"]), 2, 32, side-33)
+        focus = ron_tuple((x, maps.height_at(heights, n, cell, x, z), z))
     if len(blocks) > 384 or len(zones) > 16:
         raise ValueError("the scene supports at most 384 blocks and 16 named areas")
     return f"""(
     size: ({side},{ceiling},{side}),
     ground_level: {ground},
     subsoil_material: {subsoil},
-    battle: false,
+    {battle}
     gun_point: true,
     gun: {focus},
     target: {focus},
@@ -503,7 +627,7 @@ def compile_baked_map(spec, directory):
         origin: (0,0), cell: {cell}, size: ({n},{n}),
         packed: "{packed}",
     )),
-    units: [],
+    {placements}
     zones: {ron_list(zones)},
     blocks: {ron_list(blocks)},
     power_milli: [1000],
@@ -518,65 +642,23 @@ def compile_scene(spec, directory=ROOT, inspection=None):
         return compile_baked_map(spec, directory)
     fields(spec, ("version",), ("prompt", "terrain", "assets", "focus"))
     integer(spec["version"], 1, 1, "recipe version")
+    terrain = spec.get("terrain", {})
+    if isinstance(terrain, dict) and "map" in terrain:
+        fields(terrain, ("map", "window"))
+        path = pipeline.image_path(directory, terrain["map"])
+        source = load_json(path)
+        if source.get("version") != 2:
+            raise ValueError("use a local version 2 map for a terrain window")
+        compile_baked_map(source, path.parent)
+        local, samples = maps.crop(source, path.parent, point(terrain["window"], 3, 0, 1414))
+        return compile_baked_map(local, directory, layout=spec, samples=samples, inspection=inspection)
     cell, rows = terrain_cells(spec.get("terrain", {
         "cell": 32, "rows": ["." * 16] * 16, "legend": {".": [80, "grass"]},
     }))
     n = len(rows)
     side, ceiling = n * cell, 384
-    blocks, units, bodies, yaws = [], [], [], []
-    assets = spec.get("assets", [])
-    if not isinstance(assets, list) or len(assets) > 24:
-        raise ValueError("assets must be a list of at most 24 placements")
-    names = set()
-    for asset in assets:
-        kind = asset["type"]
-        if kind not in ("unit", "building", "object"):
-            raise ValueError(f"unknown asset type {kind}")
-        is_body = kind != "object"
-        from_raster = is_body and "raster" in asset
-        required = ("type", "id", "at", "raster" if from_raster else "parts")
-        if kind == "unit" and not from_raster:
-            required += ("fuel",)
-        optional = ("yaw", "allied", "cell_mm") if is_body else ("scale",)
-        if is_body and not from_raster:
-            optional += ("barrel", "paint")
-        if kind == "unit" and not from_raster:
-            optional += ("loadout",)
-        fields(asset, required + (("size", "core_size") if is_body else ()), optional)
-        name = asset["id"]
-        if not isinstance(name, str) or not name or name in names:
-            raise ValueError("asset ids must be unique non-empty strings")
-        names.add(name)
-        x, z = point(asset["at"], 2, 32, side - 33)
-        height = rows[z // cell][x // cell][0]
-        if is_body:
-            stock_kind = "Tank" if kind == "unit" else "Base"
-            allied = asset.get("allied", True)
-            if type(allied) is not bool:
-                raise ValueError("allied must be a boolean")
-            loadout = ""
-            if "loadout" in asset:
-                if asset["loadout"] not in LOADOUTS:
-                    raise ValueError(f"unknown unit loadout {asset['loadout']}")
-                loadout = f", weapon:Some({asset['loadout']})"
-            units.append(f"(kind:{stock_kind}, at:({x},{height},{z}), allied:{str(allied).lower()}{loadout})")
-            yaws.append(integer(asset.get("yaw", 0), 0, 3, "yaw"))
-            bodies.append(f"{len(units)-1}: {body_ron(asset, stock_kind, directory, inspection)}")
-        else:
-            scale = integer(asset.get("scale", 1), 1, 8, "object scale")
-            if not asset["parts"]:
-                raise ValueError("an object requires at least one cuboid")
-            for part in asset["parts"]:
-                fields(part, ("min", "max", "material"))
-                lo, hi = cuboid(part, (64, 64, 64))
-                lo = tuple(base + v * scale for base, v in zip((x, height, z), lo))
-                hi = tuple(base + v * scale for base, v in zip((x, height, z), hi))
-                if hi[0] > side or hi[1] > ceiling or hi[2] > side:
-                    raise ValueError(f"object {name} extends outside the scene")
-                mat = SOLIDS[part["material"]]
-                blocks.append(f"(min:{ron_tuple(lo)},max:{ron_tuple(hi)},material:{mat})")
-    if len(blocks) > 384 or len(bodies) > 8:
-        raise ValueError("the scene supports at most 384 blocks and 8 authored bodies")
+    blocks, units, bodies, yaws = place_assets(
+        spec, side, ceiling, lambda x, z: rows[z // cell][x // cell][0], directory, inspection)
     if "focus" in spec:
         x, z = point(spec["focus"], 2, 32, side - 33)
     else:
@@ -585,8 +667,6 @@ def compile_scene(spec, directory=ROOT, inspection=None):
     heights = ",\n".join("        " + ",".join(str(h) for h, _ in row) for row in rows)
     materials = ",\n".join("        " + ",".join(str(SURFACES[m]) for _, m in row) for row in rows)
     battle = "true" if units else "false"
-    joined_bodies = ",\n        ".join(bodies)
-    yaw_list = ",".join(map(str, yaws))
     return f"""(
     size: ({side},{ceiling},{side}),
     ground_level: 80,
@@ -611,16 +691,58 @@ def compile_scene(spec, directory=ROOT, inspection=None):
 {materials}
         ],
     )),
-    units: {ron_list(units)},
-    unit_yaws: [{yaw_list}],
-    unit_bodies: {{
-        {joined_bodies}
-    }},
+    {unit_fields(units, bodies, yaws)}
     blocks: {ron_list(blocks)},
     power_milli: [1000],
     unit_resistance: 180,
 )
 """
+
+
+def load_layout(path):
+    """Resolve a single level of local placements, without copying source maps."""
+    scene = load_json(path)
+    sources = {}
+    if scene.get("version") != 1:
+        return scene, sources
+    directory = path.resolve().parent
+    if isinstance(scene.get("terrain"), dict) and "map" in scene["terrain"]:
+        name = scene["terrain"]["map"]
+        source = pipeline.image_path(directory, name)
+        terrain = load_json(source)
+        if terrain.get("version") != 2:
+            raise ValueError("expected a version 2 map")
+        sources[name] = cloud.digest(source)
+        for key in ("elevation", "materials"):
+            layer = pipeline.image_path(source.parent, terrain["terrain"][key])
+            if layer.stat().st_size > 4*1024*1024:
+                raise ValueError("oversized map layer")
+            sources[layer.relative_to(directory).as_posix()] = cloud.digest(layer)
+    assets = scene.get("assets", [])
+    if not isinstance(assets, list) or len(assets) > 24:
+        raise ValueError("assets must be a list of at most 24 placements")
+    for i, placement in enumerate(assets):
+        if placement.get("type") != "instance":
+            continue
+        fields(placement, ("type", "id", "at", "recipe", "asset"), ("allied", "yaw"))
+        name = placement["recipe"]
+        source = pipeline.image_path(directory, name)
+        if source.suffix.lower() != ".json" or source == path.resolve():
+            raise ValueError("use a separate local JSON recipe")
+        template = load_json(source)
+        matches = [a for a in template.get("assets", []) if a.get("id") == placement["asset"]]
+        if (template.get("version") != 1 or len(matches) != 1 or
+                matches[0].get("type") not in ("unit", "building")):
+            raise ValueError("choose a single unit or building from a version 1 recipe")
+        body = matches[0]
+        sources[name] = cloud.digest(source)
+        for key in ("id", "at", "allied", "yaw"):
+            if key in placement:
+                body[key] = placement[key]
+        for spec, key, file in cloud.sources(source, {"assets": [body]}):
+            spec[key] = file.relative_to(directory).as_posix()
+        assets[i] = body
+    return scene, sources
 
 
 def load_json(path):
@@ -789,6 +911,13 @@ def main():
     styles.add_argument("--json", action="store_true", help="include recipe, preview and code paths")
     studio = subs.add_parser("studio", help="prepare the next art pass or validate a finished recipe")
     studio.add_argument("recipe", type=Path)
+    view = studio.add_mutually_exclusive_group()
+    view.add_argument("--cut", nargs=3, metavar=("ID", "AXIS", "AT"),
+                      help="keep coordinates below AT on x, y or z in a diagnostic copy")
+    studio.add_argument("--fit-ground", type=int, choices=range(1, 5), metavar="DM",
+                        help="raise each intersecting body by the minimum needed, up to 1..4 dm")
+    view.add_argument("--window", nargs=3, type=int, metavar=("X", "Z", "N"),
+                        help="inspect a version 2 square at original density, in sample coordinates")
     studio.add_argument("--out", type=Path, required=True)
     studio.add_argument("--checker", type=Path, default=ROOT / f"target/sim-test/asset-studio-check{EXE}")
     request = subs.add_parser("cloud-pass", help="prepare reference PNGs and a prompt for an image provider")
@@ -826,9 +955,11 @@ def main():
     plans = subs.add_parser("deck-guide", help="export deck grids for one interior atlas")
     plans.add_argument("recipe", type=Path)
     plans.add_argument("--out", type=Path, required=True)
-    patch = subs.add_parser("patch-map", help="copy terrain samples inside a binary mask")
+    patch = subs.add_parser("patch-map", help="copy selected terrain samples (v1 output JSON, v2 new directory)")
     for arg in ("base", "candidate", "mask"):
         patch.add_argument(arg, type=Path)
+    patch.add_argument("--origin", nargs=2, type=int, metavar=("X", "Z"),
+                       help="place a version 2 candidate window at this source sample")
     patch.add_argument("--out", type=Path, required=True)
     raster = subs.add_parser("raster-map", help="convert top-down height and material rasters to a recipe")
     raster.add_argument("height", type=Path)
@@ -853,8 +984,12 @@ def main():
                 if not matches:
                     print("No matching styles. Run styles without a query to list all.")
         elif args.action == "studio":
-            pipeline.run(args.recipe, load_json(args.recipe), args.out, args.checker.resolve(),
-                         read_body_rgb, compile_scene, inspection_page, publish, body_ron)
+            layout, sources = load_layout(args.recipe)
+            if args.cut:
+                cut_layout(layout, *args.cut)
+            pipeline.run(args.recipe, layout, args.out, args.checker.resolve(),
+                         read_body_rgb, compile_scene, inspection_page, publish, body_ron,
+                         paint_inputs, sources, args.window, args.fit_ground)
         elif args.action == "cloud-pass":
             if args.run_agy and args.provider != "antigravity" or args.agy and not args.run_agy:
                 raise ValueError("--run-agy needs --provider antigravity, --agy requires --run-agy")
@@ -885,7 +1020,8 @@ def main():
             if args.out.suffix.lower() != ".png" or args.out.resolve() in (
                     source, *(p for p, *_ in groups)):
                 raise ValueError("choose a separate PNG for the template")
-            body_ron(asset, "Tank" if asset["type"] == "unit" else "Base", args.recipe.parent)
+            body_ron({k: v for k, v in asset.items() if k != "paint"},
+                     "Tank" if asset["type"] == "unit" else "Base", args.recipe.parent)
             if args.group is None:
                 body, dims = cuboids.volume_of(asset["parts"]), asset["size"]
             else:
@@ -937,7 +1073,7 @@ def main():
                 ):
                     raise ValueError("--inspect needs a separate .html path")
                 inspection = []
-            scene = compile_scene(load_json(args.recipe), args.recipe.resolve().parent, inspection)
+            scene = compile_scene(load_layout(args.recipe)[0], args.recipe.resolve().parent, inspection)
             if args.inspect:
                 page = inspection_page(inspection)
             publish(args.out, scene, args.checker.resolve())
@@ -955,7 +1091,13 @@ def main():
                         start_new_session=os.name != "nt",
                         creationflags=subprocess.DETACHED_PROCESS if os.name == "nt" else 0)
                 print(f"Started blast PID {game.pid} | {log_path}")
+        elif args.action == "patch-map" and load_json(args.base).get("version") == 2:
+            counts = maps.patch(args.base, args.candidate, args.mask, args.out, load_json,
+                                compile_scene, args.origin)
+            print(args.out / "recipe.json", counts)
         else:
+            if args.action == "patch-map" and args.origin is not None:
+                raise ValueError("--origin requires a version 2 base map")
             recipe = (mask_terrain(load_json(args.base), load_json(args.candidate), load_json(args.mask))
                       if args.action == "patch-map" else raster_terrain(
                           args.height, args.materials, args.samples, args.cell, args.low, args.high))
