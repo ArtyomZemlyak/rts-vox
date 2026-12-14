@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voxel Studio · От эскиза до игры</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#f5f4ed;background:#0b131e;font:16px/1.45 'Segoe UI',sans-serif}main{max-width:1260px;margin:auto;padding:3vh 4% 2vh}
+header,nav,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row{justify-content:space-between}small{font:600 16px Consolas,monospace;letter-spacing:1px;color:#84f1d8}
+h1{font-size:clamp(28px,4.2vw,52px);margin:7px 0 16px;letter-spacing:-.04em}
+button{color:#d8e6ea;cursor:pointer;background:#162434;border:1px solid #345060;border-radius:8px;font:600 16px 'Segoe UI';padding:9px 16px}button:hover{border-color:#84f1d8}button[aria-pressed=true]{color:#10202a;background:#84f1d8;border-color:#84f1d8}
+a{color:#84f1d8;text-underline-offset:4px}p{color:#b6c8d1;margin:8px 0;max-width:80ch}nav{gap:7px}article{display:grid;grid-template-columns:1fr 214px;gap:22px;margin-top:18px}aside{display:flex;flex-direction:column;align-items:start;gap:10px}img,video{display:block;width:100%;height:auto}video{aspect-ratio:1.6}aside img{border:1px solid #345060}h2{font-size:20px;margin:0}#gif{aspect-ratio:1.6}footer{margin-top:19px;border-top:1px solid #2e414e;font-size:14px}#open{display:block;width:100%}[hidden]{display:none}
+@media(max-width:850px){article{display:block}aside{margin-top:18px}aside img{max-width:330px}button{padding:7px 10px;font-size:14px}}
+</style>
+<main><header><small>VOXEL STUDIO</small><a href="layers.html">Покрутить модели и снять слои ↗</a></header>
+<h1>От эскиза до игры</h1><nav id="tabs"></nav>
+<article><div><video controls playsinline id="movie" src="Voxel-Studio.mp4" preload="auto"></video><img id="gif" hidden alt=""><div class="row"><p id="caption"></p><a id="direct" href="Voxel-Studio.mp4">Открыть MP4</a></div></div>
+<aside><h2 id="heading">Общая схема</h2><a id="open" href="overview.png"><img alt="Этапы создания модели" id="sheet" src="overview.png"></a><a id="full" href="overview.png">Развернуть схему ↗</a><p id="note"></p></aside></article>
+<footer><p>Промежуточные модели построены по данным проекта. В схемах упрощено освещение, высота гор увеличена вдвое. Финальные кадры сняты в игре.</p></footer></main>
+<script>
+const chapters=[
+['overview','Весь фильм','Пять глав за 1 минуту 36 секунд.','Нажмите на картинку, чтобы прочитать подписи. В каждой главе есть своя подробная схема.'],
+['eclipse','Затмение','Обсерватория · от силуэта к двум этажам','Посмотрите, как кольцо соединяет две башни и как внутри них разместились комнаты.'],
+['nautilus','Наутилус','Краулер · от корпуса до повреждений','Срез движется от борта к центру. Внутри видна галерея с оборудованием.'],
+['kil','Киль','Завод · от первого цеха до четвёртого уровня','Когда крыша исчезнет, обратите внимание на свободный проезд между опорами.'],
+['kamenets','Каменец','Карта 1 × 1 км · от высот до города','Светлые области на карте высот превращаются в вершины, тёмные — в долины.'],
+['sections','Разрезы','Три модели послойно','В интерактивном просмотрщике вы можете сами выбрать высоту или глубину среза.']
+];
+const $=id=>document.getElementById(id);
+function choose(i){
+ const [id,title,caption,note]=chapters[i];$('movie').hidden=!!i;$('gif').hidden=!i;
+ if(i){$('movie').pause();$('gif').src=id+'.gif';$('gif').alt=title}else $('gif').removeAttribute('src');
+ $('sheet').src=$('open').href=$('full').href=id+'.png';$('sheet').alt=i?title+' по шагам':'Общая схема';
+ $('direct').href=i?id+'.gif':'Voxel-Studio.mp4';$('direct').textContent=i?'Открыть GIF':'Открыть MP4';
+ $('caption').textContent=caption;$('note').textContent=note;$('heading').textContent=i?title:'Общая схема';
+ Array.from($('tabs').children).forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)))
+}
+chapters.forEach(([id,label],i)=>{let b=document.createElement('button');b.textContent=label;b.onclick=()=>choose(i);$('tabs').append(b)});choose(0)
+</script></html>

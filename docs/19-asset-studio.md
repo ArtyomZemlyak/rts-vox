@@ -9,6 +9,24 @@
 содержит команды повторной сборки, правила масок и примеры расстановки на «Каменце».
 [В галерее](../data/asset-studio/facets/index.html) можно сравнить один ракурс до и после правки.
 
+## От эскиза до игры
+
+[Общая схема](voxel-studio/overview.png) и [фильм на 1 минуту 36 секунд](voxel-studio/Voxel-Studio.mp4)
+показывают, как из рисунков и карт высот получаются объекты и рельеф в игре.
+Для просмотра без сети откройте [галерею](voxel-studio/index.html) в браузере из локальной копии репозитория.
+В [интерактивных разрезах](voxel-studio/layers.html) можно вращать модели и снимать слои ползунком.
+
+| Объект | Анимация | Схема |
+| --- | --- | --- |
+| Обсерватория «Затмение» | [GIF](voxel-studio/eclipse.gif) | [PNG](voxel-studio/eclipse.png) |
+| Краулер «Наутилус» | [GIF](voxel-studio/nautilus.gif) | [PNG](voxel-studio/nautilus.png) |
+| Завод «Киль» | [GIF](voxel-studio/kil.gif) | [PNG](voxel-studio/kil.png) |
+| Карта «Каменец» | [GIF](voxel-studio/kamenets.gif) | [PNG](voxel-studio/kamenets.png) |
+| Разрезы трёх моделей | [GIF](voxel-studio/sections.gif) | [PNG](voxel-studio/sections.png) |
+
+В промежуточных схемах упрощено освещение, а высота рельефа увеличена вдвое.
+Финальные кадры сняты в игре.
+
 ## Поэтапная сборка юнитов и зданий
 
 [«Затмение»](../data/asset-studio/eclipse/README.md) показывает весь путь от трёх эскизов
