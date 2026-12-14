@@ -8,19 +8,22 @@
 собрана разрушаемая модель. Её проекции образуют `guide.png`, по которому
 ImageGen нарисовал `art.png`. Рядом сохранены запросы к модели.
 
-Чтобы обновить окраску из корня проекта в PowerShell, выполните команды ниже.
-При переопределённом `CARGO_TARGET_DIR` поправьте путь к stock-surface.
+Выполните из корня проекта в PowerShell. Для чтения PNG нужен FFmpeg или
+Windows PowerShell. Последняя команда заменит `t1.bin` … `t4.bin` в этом каталоге.
 
 ```powershell
 New-Item out/kil -ItemType Directory -Force | Out-Null
-cargo build --offline --profile sim-test -j 2 -p render --example stock-surface
 foreach ($t in 1..4) {
-    & target/sim-test/examples/stock-surface.exe "KilFactoryT$t" "out/kil/t$t.jsonl"
+    cargo run --locked --profile sim-test -j 2 -p render --example stock-surface -- "KilFactoryT$t" "out/kil/t$t.jsonl"
+    if ($LASTEXITCODE) { throw "Ошибка экспорта Т$t" }
 }
 python scripts/asset-studio-skin.py out/kil/t1.jsonl --ivory --guide out/kil/guide.png
 python scripts/asset-studio-skin.py out/kil/t1.jsonl --ivory --art data/asset-studio/kil/art.png --out out/kil/base.bin
 python scripts/asset-studio-kil.py out/kil
 ```
+
+Для проверки пересоберите клиент и откройте нужную сцену, например
+`cargo run --locked --release -j 2 -p render --bin blast -- --range data/asset-studio/kil/t1.ron --skip-menu --paused --view exposed --fps-limit 200`.
 
 После изменения силуэта сравните новую развёртку с исходной перед переносом
 окраски. Скрипт переносит рисунок крыши по координатам XZ на верхние светлые

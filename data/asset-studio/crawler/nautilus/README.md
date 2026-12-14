@@ -12,20 +12,22 @@
 
 ## Как повторить сборку
 
-Из корня репозитория в PowerShell с доступным FFmpeg
+Выполните из корня проекта в PowerShell. Для чтения PNG нужен FFmpeg или Windows PowerShell. Сборка заменит `surface.bin` и `tiles.txt` в этом каталоге.
 
 ```powershell
 New-Item -ItemType Directory -Force out/nautilus | Out-Null
-cargo run --offline --profile sim-test -j 2 -p render --example stock-surface -- Crawler out/nautilus/stock.jsonl
+cargo run --locked --profile sim-test -j 2 -p render --example stock-surface -- Crawler out/nautilus/stock.jsonl
+if ($LASTEXITCODE) { throw "Ошибка экспорта краулера" }
 python scripts/asset-studio-crawler.py out/nautilus/stock.jsonl --guide out/nautilus/guide.png
 python scripts/asset-studio-crawler.py out/nautilus/stock.jsonl
-cargo build --offline --release -j 2 -p render --bin blast
-target/release/blast.exe --range data/asset-studio/crawler/nautilus/demo.ron --skip-menu --paused --view exposed --zoom 1.3 --fps-limit 200
+cargo run --locked --release -j 2 -p render --bin blast -- --range data/asset-studio/crawler/nautilus/demo.ron --skip-menu --paused --view exposed --zoom 1.3 --fps-limit 200
 ```
 
 [Исходная развёртка](guide.png) предшествует доработке ходовой и люка. Для следующей итерации используйте свежую развёртку и [задание на окраску](art.txt). Сохраните результат в `art.png`. Верхняя проекция отвечает за борт, нижняя за половину крыши. При сборке рисунок зеркалится на другую сторону с учётом направления граней. Для окраски доступны только светлые панели. Расхождение с маской более 4% останавливает сборку. Двоичные данные модели и микроплитки встраиваются в клиент при компиляции.
 
 ## Как проверить работу
+
+Сначала выполните сборку выше. Если задан `CARGO_TARGET_DIR`, замените `target` в путях к клиенту.
 
 ```powershell
 $env:VOX_CRAWLER_CAPTURES = "$PWD/out/nautilus"

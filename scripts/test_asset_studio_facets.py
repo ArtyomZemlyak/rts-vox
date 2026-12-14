@@ -220,7 +220,28 @@ class Repaint(unittest.TestCase):
                 skin["review"](folder, b"", [(key, 1)], {key: bytes([6]*4)}, (1,), [], set())
             self.assertFalse(folder.exists())
 
-    def test_installed_hubs_are_mirrored_on_outward_faces(self):
+    def test_nautilus_samples_source_pairs_before_classifying_paint(self):
+        crawler = runpy.run_path(str(HERE / "asset-studio-crawler.py"))
+        path = crawler["DIR"] / "art.png"
+
+        def decode(source, width, rows, *, native_size):
+            self.assertEqual(source, path)
+            self.assertEqual((width, rows, native_size), (1548, 168, (1548, 1016)))
+            rgb = [(255, 0, 255)] * (width * rows)
+            # Two real samples that cross team/orange thresholds only with
+            # the original paired chroma. The centre can be odd or even.
+            rgb[13*width+365], rgb[13*width+364] = (34, 41, 48), (39, 47, 58)
+            rgb[24*width+408], rgb[24*width+409] = (227, 177, 137), (228, 171, 124)
+            return rgb
+
+        with patch.object(crawler["grid"], "check_canvas", return_value=(1548, 1016)):
+            pixels = crawler["sample_livery"](path, decode)
+        self.assertEqual(len(pixels), 256*168)
+        self.assertEqual(pixels[13*256+60], (33, 41, 50))
+        self.assertEqual(pixels[24*256+67], (230, 176, 133))
+        self.assertEqual(pixels[24*256+68], (255, 0, 255))
+
+    def test_legacy_hubs_are_mirrored_on_outward_faces(self):
         raw = (HERE.parent/"data/asset-studio/crawler/paint.bin").read_bytes()
         hubs = {tuple(raw[i+1:i+5]): raw[i+5:i+9] for i in range(0, len(raw), 9) if raw[i+2] < 14
                 and 41 <= raw[i+1] < 139}

@@ -5,7 +5,10 @@ import math
 import runpy
 from pathlib import Path
 
-import asset_studio_grid as grid
+try:
+    import asset_studio_grid as grid
+except ModuleNotFoundError:
+    from scripts import asset_studio_grid as grid
 
 
 NX, NY, NZ = 184, 52, 80
@@ -294,9 +297,29 @@ def guide(body, path):
     path.write_bytes(grid.png(rows, 128*pitch, 84*pitch))
 
 
+def sample_livery(path, read):
+    # Decode the original rows first. The approved FFmpeg downscale shared
+    # chroma across horizontal pairs, while Windows sampled one RGB pixel.
+    # Keep centre luma and pair chroma explicitly, in integer BT.601 weights.
+    width, height = grid.check_canvas(path, 32, 21)
+    if width < 512:
+        return read(path, 256, 168, native_size=(width, height))
+    rows = read(path, width, 168, native_size=(width, height))
+    centres = [(2*x+1)*width//512 for x in range(256)]
+    pixels = []
+    for y in range(168):
+        for x in centres:
+            p = rows[y*width + x]
+            q = rows[y*width + (x ^ 1)]
+            dy = sum((a-b)*weight for a, b, weight in zip(p, q, (299, 587, 114)))
+            pixels.append(tuple(max(0, min(255, ((a+b)*1000+dy+1000)//2000))
+                                for a, b in zip(p, q)))
+    return pixels
+
+
 def bake(body, path):
     read = runpy.run_path(str(Path(__file__).with_name('asset-studio.py')))['read_rgb']
-    pixels = read(path, 256, 168)
+    pixels = sample_livery(path, read)
     tiles = {}
     seen = set()
     mask = set()

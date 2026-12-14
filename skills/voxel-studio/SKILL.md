@@ -45,6 +45,8 @@ For small or obscured assemblies add disjoint `paint.groups` with `grid` and zer
 
 If the user wants a visual upgrade of an existing stock unit, start with its actual template. Read the [T1 example](../../data/asset-studio/tank-t1/README.md). Preserve its simulation body, movement, attachments and team identity.
 
+For the [Nautilus crawler](../../data/asset-studio/crawler/nautilus/README.md), rebuild the registered shell with `scripts/asset-studio-crawler.py`. The client reads `surface.bin` and `tiles.txt`. The crawler masks below illustrate the retired paint workflow. For the [KIL factory](../../data/asset-studio/kil/README.md), export all four tiers and project the T1 livery with `scripts/asset-studio-kil.py`.
+
 1. Run `python scripts/asset-studio-skin.py --unit Tank --guide out/t1/guide.png` with the requested stock kind. For an existing skin include `--base path/to/paint.bin` to project the current paint into the next guide.
 2. Use ImageGen to edit this six-view guide in place. Preserve each silhouette, common pitch, gaps, magenta and view alignment. Request flat albedo, clear clusters and a readable team-colour region in dark petrol blue. Keep seams and repeats aligned to the physical panels.
 3. Run `python scripts/asset-studio-skin.py --unit Tank --art out/t1/art.png --out out/t1/new.bin`. To edit only named volumes, supply the existing `--base` and repeat `--layer N` for each one. Zero is the root body. Check unchanged records elsewhere. Reject poor overlap and rerun the art pass on the same guide.
