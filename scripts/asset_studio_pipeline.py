@@ -26,8 +26,11 @@ except ModuleNotFoundError:
 
 
 def image_path(directory, value):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("use relative image paths inside the recipe folder")
     path = (directory / value).resolve()
-    if Path(value).is_absolute() or not path.is_relative_to(directory.resolve()):
+    base = directory.resolve()
+    if Path(value).is_absolute() or path == base or not path.is_relative_to(base):
         raise ValueError("use relative image paths inside the recipe folder")
     return path
 

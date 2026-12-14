@@ -589,15 +589,21 @@ def compile_baked_map(spec, directory, *, layout=None, samples=None, inspection=
     battle, placements = "battle: false,", "units: [],"
     if layout is not None:
         def elevation(x, z):
-            height = maps.height_at(heights, n, cell, x, z)
+            base = maps.height_at(heights, n, cell, x, z)
+            height = base
             # Ground-level pavements count as support. Never silently place an
             # asset on top of a building or across a gap in its walls.
-            for part in spec.get("blocks", []):
-                a, b = part["min"], part["max"]
-                if a[0] <= x < b[0] and a[2] <= z < b[2] and b[1] > height:
-                    if b[1] - height > 4 or a[1] > height:
-                        raise ValueError(f"placement {(x, z)} intersects a map structure")
-                    height = b[1]
+            spans = sorted(
+                (part["min"][1], part["max"][1])
+                for part in spec.get("blocks", [])
+                if part["min"][0] <= x < part["max"][0]
+                and part["min"][2] <= z < part["max"][2]
+                and part["max"][1] > base
+            )
+            for low, high in spans:
+                if high - base > 4 or low > height:
+                    raise ValueError(f"placement {(x, z)} intersects a map structure")
+                height = max(height, high)
             return height
 
         extra, units, bodies, yaws = place_assets(layout, side, ceiling, elevation, directory, inspection)
@@ -646,8 +652,10 @@ def compile_scene(spec, directory=ROOT, inspection=None):
     if isinstance(terrain, dict) and "map" in terrain:
         fields(terrain, ("map", "window"))
         path = pipeline.image_path(directory, terrain["map"])
+        if path.suffix.lower() != ".json":
+            raise ValueError("use a local version 2 JSON map for a terrain window")
         source = load_json(path)
-        if source.get("version") != 2:
+        if not isinstance(source, dict) or source.get("version") != 2:
             raise ValueError("use a local version 2 map for a terrain window")
         compile_baked_map(source, path.parent)
         local, samples = maps.crop(source, path.parent, point(terrain["window"], 3, 0, 1414))
@@ -702,6 +710,8 @@ def compile_scene(spec, directory=ROOT, inspection=None):
 def load_layout(path):
     """Resolve a single level of local placements, without copying source maps."""
     scene = load_json(path)
+    if not isinstance(scene, dict):
+        raise ValueError("expected a recipe object")
     sources = {}
     if scene.get("version") != 1:
         return scene, sources
@@ -709,19 +719,26 @@ def load_layout(path):
     if isinstance(scene.get("terrain"), dict) and "map" in scene["terrain"]:
         name = scene["terrain"]["map"]
         source = pipeline.image_path(directory, name)
+        if source.suffix.lower() != ".json":
+            raise ValueError("expected a version 2 JSON map")
         terrain = load_json(source)
-        if terrain.get("version") != 2:
+        if (not isinstance(terrain, dict) or terrain.get("version") != 2
+                or not isinstance(terrain.get("terrain"), dict)):
             raise ValueError("expected a version 2 map")
         sources[name] = cloud.digest(source)
         for key in ("elevation", "materials"):
+            if key not in terrain["terrain"]:
+                raise ValueError(f"missing terrain {key} layer")
             layer = pipeline.image_path(source.parent, terrain["terrain"][key])
-            if layer.stat().st_size > 4*1024*1024:
-                raise ValueError("oversized map layer")
+            if not layer.is_file() or layer.stat().st_size > 4*1024*1024:
+                raise ValueError("oversized or missing map layer")
             sources[layer.relative_to(directory).as_posix()] = cloud.digest(layer)
     assets = scene.get("assets", [])
     if not isinstance(assets, list) or len(assets) > 24:
         raise ValueError("assets must be a list of at most 24 placements")
     for i, placement in enumerate(assets):
+        if not isinstance(placement, dict):
+            raise ValueError("expected an asset placement object")
         if placement.get("type") != "instance":
             continue
         fields(placement, ("type", "id", "at", "recipe", "asset"), ("allied", "yaw"))
@@ -730,11 +747,15 @@ def load_layout(path):
         if source.suffix.lower() != ".json" or source == path.resolve():
             raise ValueError("use a separate local JSON recipe")
         template = load_json(source)
-        matches = [a for a in template.get("assets", []) if a.get("id") == placement["asset"]]
+        if not isinstance(template, dict) or not isinstance(template.get("assets", []), list):
+            raise ValueError("choose a single unit or building from a version 1 recipe")
+        matches = [a for a in template.get("assets", []) if isinstance(a, dict) and a.get("id") == placement["asset"]]
         if (template.get("version") != 1 or len(matches) != 1 or
                 matches[0].get("type") not in ("unit", "building")):
             raise ValueError("choose a single unit or building from a version 1 recipe")
-        body = matches[0]
+        body = dict(matches[0])
+        body.pop("allied", None)
+        body.pop("yaw", None)
         sources[name] = cloud.digest(source)
         for key in ("id", "at", "allied", "yaw"):
             if key in placement:
@@ -748,8 +769,8 @@ def load_layout(path):
 
 
 def load_json(path):
-    if path.stat().st_size > 512 * 1024:
-        raise ValueError(f"{path} exceeds the recipe size limit")
+    if not path.is_file() or path.stat().st_size > 512 * 1024:
+        raise ValueError(f"{path} must be a JSON file within the recipe size limit")
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 

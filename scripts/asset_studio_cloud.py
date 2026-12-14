@@ -44,9 +44,16 @@ def digest(path):
 
 def sources(recipe, scene, *, allow_missing=False):
     # Only follow fields defined by the raster and cuboid importers.
+    if not isinstance(scene, dict) or not isinstance(scene.get("assets", []), list):
+        raise ValueError("expected a scene object with an assets list")
+
     def walk(spec):
+        if not isinstance(spec, dict):
+            raise ValueError("expected a raster or paint object")
         for key in ("grid", "sheet", "blueprint", "detail", "reverse", "normal", "depth", "atlas"):
             if key in spec:
+                if not isinstance(spec[key], str) or not spec[key].strip():
+                    raise ValueError("use relative raster files inside the recipe folder")
                 path = (recipe.parent / spec[key]).resolve()
                 if (Path(spec[key]).is_absolute() or not path.is_relative_to(recipe.parent.resolve())
                         or path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".bmp", ".ppm", ".pgm")):
@@ -58,10 +65,15 @@ def sources(recipe, scene, *, allow_missing=False):
         for child in ("interior", "paint", "sections", "wrap"):
             if child in spec:
                 yield from walk(spec[child])
-        for group in spec.get("groups", []):
+        groups = spec.get("groups", [])
+        if not isinstance(groups, list):
+            raise ValueError("groups must be a list")
+        for group in groups:
             yield from walk(group)
 
-    for asset in scene["assets"]:
+    for asset in scene.get("assets", []):
+        if not isinstance(asset, dict):
+            raise ValueError("expected an asset object")
         for name in ("raster", "paint"):
             if name in asset:
                 yield from walk(asset[name])

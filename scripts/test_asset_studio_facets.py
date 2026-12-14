@@ -420,6 +420,27 @@ class Map(unittest.TestCase):
         self.base.write_text(json.dumps(source))
         with self.assertRaisesRegex(ValueError, "structure"):
             studio["compile_scene"](layout, self.folder)
+        # Order-independent pavement slabs <= 4 dm above terrain succeed, while
+        # stacked plinths climbing > 4 dm above terrain are rejected in any order.
+        for slabs in (
+            [dict(min=[0, 89, 0], max=[200, 91, 200], material="concrete"),
+             dict(min=[0, 91, 0], max=[200, 93, 200], material="concrete")],
+            [dict(min=[0, 91, 0], max=[200, 93, 200], material="concrete"),
+             dict(min=[0, 89, 0], max=[200, 91, 200], material="concrete")],
+        ):
+            source["blocks"] = slabs
+            self.base.write_text(json.dumps(source))
+            self.assertIn("kind:Strider, at:(128,93,128)", studio["compile_scene"](layout, self.folder))
+        for stacked in (
+            [dict(min=[0, 89, 0], max=[200, 92, 200], material="concrete"),
+             dict(min=[0, 92, 0], max=[200, 95, 200], material="concrete")],
+            [dict(min=[0, 92, 0], max=[200, 95, 200], material="concrete"),
+             dict(min=[0, 89, 0], max=[200, 92, 200], material="concrete")],
+        ):
+            source["blocks"] = stacked
+            self.base.write_text(json.dumps(source))
+            with self.assertRaisesRegex(ValueError, "structure"):
+                studio["compile_scene"](layout, self.folder)
 
     def test_instance_stages_missing_art_inside_the_model_folder_only(self):
         model = dict(id="library", type="building", size=[8, 6, 4], core_size=1,
@@ -447,24 +468,39 @@ class Map(unittest.TestCase):
 
     def test_resolve_local_model_once_and_limit_instance_overrides(self):
         model = dict(id="library", type="building", size=[8, 6, 4], core_size=1,
-                     at=[156, 256], parts=[PART], paint=dict(grid="art.png"))
+                     at=[156, 256], allied=False, yaw=3, parts=[PART], paint=dict(grid="art.png"))
         (self.base.parent/"art.png").write_bytes(b"placeholder")
         self.base.write_text(json.dumps(dict(version=1, assets=[model])))
         instance = dict(id="a", type="instance", at=[64, 64], recipe="base/map.json", asset="library")
         scene = self.folder/"layout.json"
-        scene.write_text(json.dumps(dict(version=1, assets=[instance, dict(instance, id="b", at=[112, 256])])))
+        scene.write_text(json.dumps(dict(
+            version=1,
+            assets=[instance, dict(instance, id="b", at=[112, 256], allied=False, yaw=2)],
+        )))
         resolved, hashes = studio["load_layout"](scene)
         a, b = resolved["assets"]
         self.assertEqual(a["paint"]["grid"], "base/art.png")
         self.assertEqual(b["paint"]["grid"], "base/art.png")
         self.assertEqual(a["at"], [64, 64])
         self.assertEqual(b["at"], [112, 256])
+        self.assertNotIn("allied", a)
+        self.assertNotIn("yaw", a)
+        self.assertEqual((b["allied"], b["yaw"]), (False, 2))
         self.assertEqual(list(hashes), ["base/map.json"])
         for bad in (dict(instance, recipe="../other.json"), dict(instance, recipe="layout.json"),
+                    dict(instance, recipe="base"), dict(instance, recipe=""),
                     dict(instance, parts=[]), dict(instance, asset="other")):
             scene.write_text(json.dumps(dict(version=1, assets=[bad])))
             with self.assertRaises(ValueError):
                 studio["load_layout"](scene)
+        for bad_path in ("", ".", "   ", 7, None):
+            with self.assertRaises(ValueError):
+                pipe.image_path(self.folder, bad_path)
+        for bad_scene in (None, dict(assets="bad"), dict(assets=[dict(paint="bad")]),
+                          dict(assets=[dict(paint=dict(grid=7))]),
+                          dict(assets=[dict(paint=dict(groups="bad"))])):
+            with self.assertRaises(ValueError):
+                list(studio["cloud"].sources(self.base, bad_scene))
         with self.assertRaises(ValueError):
             studio["compile_scene"](dict(version=1, assets=[
                 dict(id="bad", type="stock", kind="Tank,allied:false", at=[80, 80])]))
