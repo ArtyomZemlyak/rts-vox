@@ -321,11 +321,32 @@ impl Workshop {
             self.selected = self.controlled.map(Selection::Unit);
         }
     }
+    fn range_source(&self) -> Option<&RangeLayout> {
+        let current = self.layout.as_ref()?;
+        if current.battle { self.range_before_battle.as_ref() } else { Some(current) }
+    }
+    // Stock rosters assume a kilometre of flat terrain. Restore edits to
+    // that range without carrying over the active battle's blocks or datum.
+    fn kilometre_base(&self) -> Result<RangeLayout, String> {
+        self.layout.as_ref().ok_or("No range layout")?;
+        match self.range_source() {
+            Some(base) if base.size[0] == 10_000 && base.size[2] == 10_000
+                && base.heightfield.is_none() => Ok(base.clone()),
+            _ => battle_maps::FIELDS[0].layout(),
+        }
+    }
+    fn leave_studio(&mut self) {
+        self.studio.active = false;
+        self.studio_stroke = None;
+        if matches!(self.tool, Tool::Studio(_)) {
+            self.tool = Tool::Select;
+        }
+    }
     pub fn battle_preset(&mut self, config: ExplosionConfig) -> Result<(), String> {
         let mut tuning = modding::range_battle::Tuning::from_ron(include_str!(
             "../../../../../data/range-battle.ron"
         ))?;
-        let mut layout = self.layout.clone().ok_or("No range layout")?;
+        let mut layout = self.kilometre_base()?;
         let dy = layout.ground_level - sim_core::blast::FLOOR;
         for u in &mut tuning.units {
             u.at[1] += dy;
@@ -342,6 +363,7 @@ impl Workshop {
         layout.battle = true;
         layout.idle_enemies = false;
         layout.units = tuning.units;
+        layout.unit_bodies.clear();
         layout.unit_yaws.clear();
         layout.gun = tuning.zone.spawn;
         layout.target = tuning.zone.target;
@@ -354,7 +376,7 @@ impl Workshop {
             layout.zones.push(tuning.zone);
             layout.zones.len() - 1
         };
-        self.commit(layout, config)?;
+        self.commit_inner(layout, config, false)?;
         self.zone = zone;
         self.editing = true;
         self.selected = None;
@@ -397,8 +419,14 @@ impl Workshop {
             .iter()
             .position(|z| z.name == stock_zone)
             .ok_or("Нет боевого участка")?;
-        let layout = preset.apply_to(stock)?;
-        self.commit(layout, config)?;
+        // Apply the authored units and blocks at FLOOR, then translate the
+        // whole scene once. Raising only the empty map buries the roster.
+        let level = match self.range_source() {
+            Some(layout) if layout.heightfield.is_none() => layout.ground_level,
+            _ => battle_maps::FIELDS[0].layout()?.ground_level,
+        };
+        let layout = preset.apply_to(stock)?.with_ground_level(level)?;
+        self.commit_inner(layout, config, false)?;
         self.zone = if preset.world_side.is_some() { 0 } else { zone };
         self.editing = true;
         self.selected = Some(Selection::Unit(0));
@@ -465,7 +493,7 @@ impl Workshop {
         let mut preset = modding::range_skirmish::WorldBattle::from_ron(include_str!(
             "../../../../../data/battle-world.ron"
         ))?;
-        let mut layout = self.layout.clone().ok_or("No range layout")?;
+        let mut layout = self.kilometre_base()?;
         let dy = layout.ground_level - sim_core::blast::FLOOR;
         for u in &mut preset.units {
             u.at[1] += dy;
@@ -478,6 +506,7 @@ impl Workshop {
         layout.battle = true;
         layout.idle_enemies = false;
         layout.units = preset.units;
+        layout.unit_bodies.clear();
         layout.unit_yaws.clear();
         layout.blocks.extend(preset.blocks);
         let yard =
@@ -509,7 +538,7 @@ impl Workshop {
             .units
             .iter()
             .position(|u| u.allied && !u.kind.emplacement());
-        self.commit(layout, config)?;
+        self.commit_inner(layout, config, false)?;
         self.editing = true;
         self.allied = true;
         self.controlled = controlled;
@@ -541,6 +570,9 @@ impl Workshop {
         // A newly selected battlefield owns its elevation datum. Translating
         // it to match the previous session can bury the bottom of quarries.
         self.commit_inner(layout, config, !stock_map)?;
+        if stock_map {
+            self.leave_studio();
+        }
         self.initial_commander_focus = Some(focus);
         self.editing = false;
         self.allied = true;
@@ -576,16 +608,11 @@ impl Workshop {
         Ok(())
     }
     pub fn range_mode(&mut self, config: ExplosionConfig) -> Result<(), String> {
-        let current = self.layout.as_ref().ok_or("No range layout")?;
-        // A battle roster is placed with reversed enemy mounts and its own
-        // fortifications. It cannot simply become a non-battle range roster.
-        let mut layout = if current.battle {
-            match &self.range_before_battle {
-                Some(before) => before.clone(),
-                None => RangeLayout::from_ron(include_str!("../../../../../data/range-km.ron"))?,
-            }
-        } else {
-            current.clone()
+        self.layout.as_ref().ok_or("No range layout")?;
+        // Never translate the saved range to the elevation of the active battle.
+        let mut layout = match self.range_source() {
+            Some(before) => before.clone(),
+            None => battle_maps::FIELDS[0].layout()?,
         };
         layout.battle = false;
         layout.idle_enemies = false;
@@ -594,7 +621,7 @@ impl Workshop {
             .iter()
             .position(|z| z.spawn == layout.gun)
             .unwrap_or(0);
-        self.commit(layout, config)?;
+        self.commit_inner(layout, config, false)?;
         self.range_before_battle = None;
         self.controlled = None;
         self.selected_units.clear();
@@ -823,6 +850,9 @@ impl Workshop {
             self.history.push(old);
         }
         self.redo.clear();
+        if self.layout.as_ref().is_none_or(|l| l.heightfield.is_none()) {
+            self.leave_studio();
+        }
         self.pending = Some((config, self.layout.as_ref().unwrap().clone()));
         Ok(())
     }

@@ -238,7 +238,12 @@ impl Action {
     fn is_room_option(self) -> bool {
         matches!(
             self,
-            Self::RoomMap | Self::RoomPosition | Self::RoomPlayerStock | Self::RoomEnemyStock | Self::RoomSpectator
+            Self::RoomMap
+                | Self::RoomBack(_)
+                | Self::RoomPosition
+                | Self::RoomPlayerStock
+                | Self::RoomEnemyStock
+                | Self::RoomSpectator
         )
     }
 }
@@ -1940,6 +1945,92 @@ mod tests {
         assert_eq!(layout.units[1].at, [2480,256,4640]);
         assert_eq!(layout.ready.as_ref().unwrap().enemy_commander_stock,Some(selected.enemy_stock));
         assert!(app.world().resource::<panel::Panel>().battle_auto);
+    }
+
+    #[test]
+    fn battle_room_back_arrows_share_option_styling() {
+        let mut app = app(true);
+        app.add_systems(PostUpdate, sync);
+        let [back, next] = [Action::RoomBack(4), Action::RoomMap].map(|action| {
+            app.world_mut().spawn((
+                Button, action, Interaction::None,
+                BackgroundColor::default(), BorderColor::all(Color::NONE),
+            )).id()
+        });
+        click(&mut app, Action::Start(Destination::Battle));
+        let rest = BorderColor::all(panel::theme::CYAN.with_alpha(0.34));
+        assert_eq!(*app.world().get::<BorderColor>(back).unwrap(), rest);
+        assert_eq!(*app.world().get::<BorderColor>(next).unwrap(), rest);
+
+        *app.world_mut().get_mut::<Interaction>(back).unwrap() = Interaction::Hovered;
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .reset_all();
+        assert_eq!(
+            *app.world().get::<BorderColor>(back).unwrap(),
+            BorderColor::all(panel::theme::CYAN.with_alpha(0.90))
+        );
+        assert_eq!(
+            app.world().resource::<Menu>().battle_setup().map,
+            battle_maps::FIELDS.len() - 1
+        );
+    }
+
+    #[test]
+    fn battle_room_returns_to_range_and_spectate_on_their_own_map() {
+        let mut app = app(true);
+        let range = battle_maps::FIELDS[0].layout().unwrap();
+        app.insert_resource(Workshop::new(Some(range.clone()), false));
+        // Acknowledge the queued layout without allocating a kilometre simulation.
+        let transition = |app: &mut App| {
+            let (_, layout) = app.world_mut().resource_mut::<Workshop>().pending.take().unwrap();
+            app.world_mut().resource_mut::<Scene>().generation += 1;
+            app.update();
+            assert!(!app.world().resource::<Menu>().shown());
+            click(app, Action::Menu);
+            layout
+        };
+        for destination in [Destination::Range, Destination::Spectate] {
+            click(&mut app, Action::Start(Destination::Battle));
+            if app.world().resource::<Menu>().battle_setup().map == 0 {
+                click(&mut app, Action::RoomMap);
+            }
+            click(&mut app, Action::StartPreparedBattle);
+            let kamenets = transition(&mut app);
+            assert_eq!(kamenets.ground_level, 256);
+            assert!(kamenets.heightfield.is_some());
+
+            click(&mut app, Action::Start(destination));
+            let next = transition(&mut app);
+            assert_eq!(next.ground_level, range.ground_level);
+            assert!(next.heightfield.is_none());
+            assert_eq!(next.battle, destination == Destination::Spectate);
+            if next.battle {
+                assert_eq!(next.units.len(), 64);
+            } else {
+                assert_eq!(next, range);
+            }
+        }
+    }
+
+    #[test]
+    fn battle_room_leaves_studio_before_switching_to_stock_scenarios() {
+        let cfg = config(false, false);
+        let mut studio_edit = Workshop::new(None, false);
+        studio_edit.new_studio(false, cfg).unwrap();
+        assert!(studio_edit.studio.active);
+        studio_edit
+            .commander_battle_with_setup(cfg, BattleSetup { map: 1, ..default() }, true)
+            .unwrap();
+        assert!(!studio_edit.studio.active);
+        studio_edit.skirmish(0, cfg).unwrap();
+        assert_eq!(studio_edit.layout.as_ref().unwrap().ground_level, 80);
+        studio_edit.battle_preset(cfg).unwrap();
+        assert_eq!(studio_edit.layout.as_ref().unwrap().ground_level, 80);
     }
 
     #[test]
