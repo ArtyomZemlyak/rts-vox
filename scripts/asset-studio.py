@@ -152,11 +152,12 @@ def cut_layout(layout, target, axis, at):
 
 def raster_body(spec, directory, size, core_size, mobile, micro=None, comparisons=None, metrics=None):
     if isinstance(spec, dict) and "ai_sheet" in spec:
-        fields(spec, ("ai_sheet",), ("ai_depth", "ai_profile"))
+        fields(spec, ("ai_sheet",), ("ai_depth", "ai_profile", "ai_layers"))
         depth = pipeline.image_path(directory, spec["ai_depth"]) if "ai_depth" in spec else None
         source = pipeline.image_path(directory, spec["ai_sheet"])
+        layers = pipeline.image_path(directory, spec["ai_layers"]) if "ai_layers" in spec else None
         return image_unit.compile_body(source, read_body_rgb, size, core_size, mobile,
-                                       micro, comparisons, metrics, depth, spec.get("ai_profile", "classic"))
+                                       micro, comparisons, metrics, depth, spec.get("ai_profile", "classic"), layers=layers)
     fields(spec, (), ("sheet", "detail", "reverse", "grid", "blueprint", "sections", "wrap", "depth", "normal", "radial", "paint", "interior", "cut"))
     locked = "grid" in spec
     if "radial" in spec and "depth" not in spec:
@@ -943,6 +944,7 @@ def main():
     unit = subs.add_parser("image-unit", help="compile a generated 2x2 sheet without a shape recipe")
     unit.add_argument("sheet", type=Path)
     unit.add_argument("--profile", choices=("hybrid", "classic"), default="hybrid")
+    unit.add_argument("--layers", type=Path, help="four registered horizontal colour cuts, bottom to top")
     unit.add_argument("--depth", type=Path, help="registered grayscale 2x2 relief sheet")
     unit.add_argument("--out", type=Path, required=True)
     unit.add_argument("--checker", type=Path, default=ROOT / f"target/sim-test/asset-studio-check{EXE}")
@@ -1049,7 +1051,8 @@ def main():
 
                 source = copy_image(args.sheet, "source")
                 depth = copy_image(args.depth, "depth") if args.depth else None
-                layout = image_unit.recipe(source, read_body_rgb, depth, args.profile)
+                layers = copy_image(args.layers, "layers") if args.layers else None
+                layout = image_unit.recipe(source, read_body_rgb, depth, args.profile, layers)
                 recipe = folder / "recipe.json"
                 publish(recipe, json.dumps(layout, indent=2) + "\n")
                 pipeline.run(recipe, layout, args.out, args.checker.resolve(), read_body_rgb,

@@ -114,11 +114,79 @@ def read_sheet(path, read_rgb, *, register=None):
     return size, masks, colors, boxes
 
 
-def recipe(path, read_rgb, depth=None, profile="hybrid"):
+def read_layers(path, read_rgb, size, top):
+    """Four top plans, in reading order from lowest to highest. Black means air."""
+    nx, _, nz = size
+    pixels = read_rgb(path, EDGE, EDGE)
+    foreground = bytes(not (r > 140 and b > 130 and min(r,b)-g > 85) for r,g,b in pixels)
+    views = bounds(foreground, EDGE)
+    # Leave room for near-black compression noise without losing finish 4 (23,23,26).
+    material = bytes(hit and max(rgb) > 16 for hit,rgb in zip(foreground,pixels))
+    match = paint.matcher(PALETTE)
+    layers, stats = [], []
+    for key in ("top", "side", "front", "section"):
+        box = views[key]
+        x0,y0,x1,y1 = box
+        ratio = (x1-x0)*nz / ((y1-y0)*nx)
+        if not 0.8 <= ratio <= 1.25:
+            raise ValueError(f"layer {len(layers)+1} aspect ratio mismatch ({ratio:.2f})")
+        footprint, _ = sample(pixels, foreground, box, nx, nz)
+        common = sum(a & b for a,b in zip(top,footprint))
+        iou = common / (sum(top)+sum(footprint)-common)
+        if iou < 0.90:
+            raise ValueError(f"layer {len(layers)+1} footprint mismatch ({iou:.2%})")
+        mask, raw = sample(pixels, material, box, nx, nz)
+        # Binary masks can quantise into several greys at antialiased edges.
+        # Check each panel before palette conversion, excluding voids and key.
+        samples = [p for p in zip(raw[::3],raw[1::3],raw[2::3]) if p != KEY]
+        if sum(max(p)-min(p) >= 36 for p in samples)*20 < len(samples):
+            raise ValueError(f"layer {len(layers)+1} needs coloured material samples")
+        codes = appearance(raw, nx, nz, match)
+        layer = bytes(c if a and b else 0 for a,b,c in zip(top,mask,codes))
+        fill = sum(map(bool, layer))/sum(top)
+        if not any(layer):
+            raise ValueError(f"layer {len(layers)+1} has no visible material")
+        layers.append(layer)
+        stats.append(dict(iou=round(iou,4),fill=round(fill,4)))
+    if len(set(layers)) == 1:
+        raise ValueError("all four layers are identical")
+    if len({c for layer in layers for c in layer if c}) < 2:
+        raise ValueError("layers need more than one material")
+    return layers, stats
+
+
+def apply_layers(size, volume, layers, shell):
+    """Use the nearest measured plane with a sample, keeping the exterior verbatim."""
+    nx, ny, nz = size
+    result = bytearray(volume)
+    painted = 0
+    for i, cell in enumerate(volume):
+        if (cell & 15) != raster.ARMOUR or shell[i]:
+            continue
+        z, r = divmod(i, nx*ny)
+        y, x = divmod(r, nx)
+        # Compare distances to the longitudinal midplane and to each horizontal
+        # plane. Ties favour the midplane, then the lower layer.
+        j = x + nx*z
+        limit = 4*abs(2*z+1-nz)
+        best = cell >> 4
+        for k, plane in enumerate(layers):
+            distance = abs(4*(2*y+1) - (2*k+1)*ny)
+            if distance < limit and plane[j]:
+                best = plane[j]
+                limit = distance
+        result[i] = (best << 4) | (cell & 15)
+        painted += result[i] != cell
+    return bytes(result), painted
+
+
+def recipe(path, read_rgb, depth=None, profile="hybrid", layers=None):
     size, *_ = read_sheet(path, read_rgb)
     spec = {"ai_sheet": path.name, "ai_profile": profile}
     if depth:
         spec["ai_depth"] = depth.name
+    if layers is not None:
+        spec["ai_layers"] = layers.name
     return {"version": 1, "assets": [{
         "id": "image-unit", "type": "unit", "at": [256, 256], "size": list(size),
         "core_size": 2, "raster": spec
@@ -211,7 +279,7 @@ def measure_color(panels, source):
                 edge_pairs=edges, true_edge_recall=round(kept/edges, 6) if edges else None)
 
 
-def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, metrics, depth=None, profile="classic"):
+def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, metrics, depth=None, profile="classic", *, layers=None):
     if __package__:
         from .asset_studio_image_relief import relief
         from . import asset_studio_visual_hull as hull
@@ -224,6 +292,8 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
     if profile not in ("classic", "hybrid"):
         raise ValueError("ai_profile must be classic or hybrid")
     hybrid = profile == "hybrid"
+    if layers is not None and not hybrid:
+        raise ValueError("ai_layers requires the hybrid profile")
     measured, masks, colors, boxes = read_sheet(path, read_rgb)
     if tuple(size) != measured:
         raise ValueError(f"AI sheet determines the grid {measured}, rebuild with image-unit")
@@ -277,6 +347,11 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
         volume, encoded = fit_tiles(tiles, volume, size)
     else:
         encoded = ron_tiles(tiles, volume, size)
+    if layers is not None:
+        plans, layer_stats = read_layers(layers, read_rgb, size, masks["top"])
+        exterior = sections._exterior_air_mask(*size, body)
+        skin = sections._exterior_shell_mask(*size, body, exterior)
+        volume, painted = apply_layers(size, volume, plans, skin)
     if micro is not None:
         micro.append(encoded)
     if metrics is not None:
@@ -286,6 +361,8 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
                                      hull=fit, final_iou=final_fit, section=cuts, section_fit=round(overlap, 5),
                                      paint=detail, raw_cells=raw_cells, depth=depth_stats, removed=raw_cells-len(solid),
                                      mask_sha256={k: hashlib.sha256(v).hexdigest() for k,v in masks.items()})
+        if layers is not None:
+            metrics["image_unit"]["layers"] = dict(planes=layer_stats, recoloured=painted)
     if comparisons is not None or metrics is not None:
         # Compare with the four original samples, before the panel filter.
         views, reference = [], []

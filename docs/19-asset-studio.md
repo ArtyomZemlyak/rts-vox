@@ -19,17 +19,27 @@
 ```sh
 python scripts/asset-studio.py image-unit sheet.png --out out/my-unit
 python scripts/asset-studio.py image-unit sheet.png --depth depth.png --out out/my-unit-relief
-python scripts/asset-studio.py studio out/my-unit/recipe.json --out out/recheck
+python scripts/asset-studio.py image-unit sheet.png --layers cuts.png --out out/my-unit-interior
+python scripts/asset-studio.py studio out/my-unit-interior/recipe.json --out out/recheck
 ```
 
 Команда сохраняет оригиналы, рецепт размещения, отчёт с хешами, просмотрщик и проверенную
 игровую сцену. Каталог результата должен быть новым. Для новых импортов
-`image-unit` записывает `raster.ai_sheet`, `raster.ai_profile` и при наличии `raster.ai_depth`.
+`image-unit` записывает `raster.ai_sheet`, `raster.ai_profile` и при наличии `raster.ai_depth` и `raster.ai_layers`.
 По умолчанию профиль `hybrid` бережно усредняет близкие оттенки в пределах маски и совместно
 выбирает основной материал и рисунок одной грани. Начните без карты глубины. Добавляйте
 `--depth` для локальных выемок на один воксель. Оба борта проверяются до вырезания,
 чтобы сохранить тонкую стенку. Несовместимая карта вызывает ошибку. Для старого алгоритма
 укажите `--profile classic`. Рецепты без `ai_profile` воспроизводятся как `classic`.
+
+У профиля `hybrid` есть дополнительный источник цвета внутри корпуса. Параметр
+`--layers` принимает один лист с четырьмя горизонтальными срезами. Совмещать его с
+`--depth` можно. Оба изображения получают из одной исходной генерации. Компилятор
+сохраняет файл слоёв рядом с рецептом и записывает хеш. Для каждой внутренней
+ячейки он выбирает ближайшую плоскость с цветом. Продольный разрез выигрывает
+при равном расстоянии. Внешняя поверхность и игровые роли защищены. Пропуски
+цвета сохраняют исходную геометрию. В `bodies[].image_unit.layers` записаны
+совпадение контуров, заполнение каждой плоскости и число перекрашенных ячеек.
 
 В `report.json` раздел `bodies[].image_unit.color` сравнивает пробу исходника до фильтрации
 с материалами итоговой сцены до освещения. В [примерах](../data/asset-studio/image-units/README.md)

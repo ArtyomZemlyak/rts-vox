@@ -102,6 +102,88 @@ class ImageUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unknown image-unit finish"):
                 unit.fit_tiles(tiles, bytes([bad*16+1]), (1,1,1))
 
+    def test_layers_use_nearest_sample_in_model_coordinates(self):
+        size = nx,ny,nz = (3,8,9)
+        index = lambda x,y,z: x+nx*(y+ny*z)
+        body = bytearray([0x61])*(nx*ny*nz)
+        plans = [bytearray([code])*(nx*nz) for code in (2,4,8,10)]
+        plans[2][1+nx] = 0
+        plans[1][1+nx] = 12
+        body[index(1,2,1)] = 0x62
+        body[index(2,2,1)] = 0
+        skin = bytearray(len(body))
+        skin[index(1,3,1)] = 1
+        result, changed = unit.apply_layers(size,bytes(body),plans,skin)
+        self.assertEqual(changed, sum(a!=b for a,b in zip(body,result)))
+        self.assertEqual([result[index(0,y,1)]>>4 for y in range(ny)], [2,2,4,4,8,8,10,10])
+        self.assertEqual(result[index(1,4,1)], 0xc1)
+        self.assertEqual(result[index(1,5,1)], 0xa1)
+        for i in [index(1,2,1),index(1,3,1),index(2,2,1),index(0,5,4)]:
+            self.assertEqual(result[i],body[i])
+        self.assertEqual([b&15 for b in result],[b&15 for b in body])
+
+    def test_layers_only_touch_enclosed_finishes(self):
+        n = 9
+        size = (n,)*3
+        masks = dict.fromkeys((*unit.VIEWS,"section"), bytes([1])*n**2)
+        colors = dict.fromkeys(masks, bytes(unit.PALETTE[6])*4*n**2)
+        cuts = [bytes([v])*n**2 for v in (2,4,8,10)]
+        def compile_one(path):
+            stats, micro = {}, []
+            with patch.object(unit,"read_sheet",return_value=(size,masks,colors.copy(),{})), \
+                 patch.object(unit,"read_layers",return_value=(cuts,[])):
+                body, fuel = unit.compile_body(None,None,size,2,True,micro,None,stats,
+                                               profile="hybrid",layers=path)
+            return body,fuel,micro,stats["image_unit"]
+        before,anchor,detail,old = compile_one(None)
+        after,fuel,micro,new = compile_one("cuts.png")
+        self.assertEqual((fuel,micro,new["color"]),(anchor,detail,old["color"]))
+        self.assertNotIn("layers",old)
+        self.assertGreater(new["layers"]["recoloured"],0)
+        for i,(a,b) in enumerate(zip(before,after)):
+            self.assertEqual(a&15,b&15)
+            if a&15!=1 or any(v in (0,n-1) for v in (i%n,i//n%n,i//n//n)):
+                self.assertEqual(a,b)
+
+    def test_layer_decoder_distinguishes_dark_finish_from_void_before_resizing(self):
+        # Four 4x4 panels, each sampled to a 2x2 material plane.
+        boxes = dict(zip(("top","side","front","section"),
+                         [(0,0,4,4),(4,0,8,4),(0,4,4,8),(4,4,8,8)]))
+        pixels = []
+        for y in range(8):
+            for x in range(8):
+                if y%4 < 2:
+                    pixels.append(unit.PALETTE[4] if x%4 < 2 else (0,0,0))
+                else:
+                    pixels.append(unit.PALETTE[(7,9,10,12)[x//4+2*(y//4)]])
+        with patch.object(unit,"EDGE",8),patch.object(unit,"bounds",return_value=boxes):
+            layers,_ = unit.read_layers(None,lambda *args:pixels,(2,4,2),bytes([1])*4)
+            self.assertEqual(layers,[bytes([4,0,k,k]) for k in (7,9,10,12)])
+            with self.assertRaisesRegex(ValueError, "aspect ratio mismatch"):
+                unit.read_layers(None,lambda *args:pixels,(2,4,4),bytes([1])*8)
+
+    def test_layers_reject_mismatch_and_duplicate_images(self):
+        top = bytes([1])*16
+        read = lambda *args: [(25,60,150)]*64
+        views = dict.fromkeys((*unit.VIEWS, "section"),(0,0,8,8))
+        with patch.object(unit,"EDGE",8),patch.object(unit,"bounds",return_value=views):
+            with self.assertRaisesRegex(ValueError, "footprint mismatch"):
+                unit.read_layers(None,read,(4,4,4),bytes(16))
+            with self.assertRaisesRegex(ValueError, "identical"):
+                unit.read_layers(None,read,(4,4,4),top)
+            greys = [(v,v,v) for v in (80,130,180,220) for _ in range(16)]
+            boxes = dict(zip(views,[(0,0,4,4),(4,0,8,4),(0,4,4,8),(4,4,8,8)]))
+            with patch.object(unit,"bounds",return_value=boxes),patch.object(unit,"EDGE",8):
+                mixed = [(25,60,150) if i//8 < 4 or i%8 < 4 else p
+                         for i,p in enumerate(greys)]
+                with self.assertRaisesRegex(ValueError, "layer 4 needs coloured"):
+                    unit.read_layers(None,lambda *args:mixed,(2,2,2),bytes([1])*4)
+        with self.assertRaisesRegex(ValueError, "hybrid"):
+            unit.compile_body(None,None,(4,4,4),2,True,[],None,None,layers="l.png")
+        with self.assertRaises(ValueError):
+            studio["raster_body"]({"ai_sheet":"a.png","ai_layers":"../l.png"},
+                                  ROOT,(6,6,6),2,True)
+
     def test_legacy_replay_and_unknown_profile(self):
         with patch.object(unit, "compile_body") as compiler:
             studio["raster_body"]({"ai_sheet":"a.png"}, ROOT, (6,6,6), 2, True)

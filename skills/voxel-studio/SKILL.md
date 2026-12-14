@@ -38,7 +38,15 @@ a local model or paid fallback.
    Do not substitute independent horizontal slices for the original silhouettes.
    Iterate by regenerating source passes. Use `--profile classic` for comparison
    with earlier imports. Replaying a recipe without ai_profile keeps classic.
-4. Deliver the validated scene, prompts, source sheets and report. This creates a
+4. For detailed interiors, request [four colour cuts](../../data/asset-studio/image-units/layers.txt)
+   as an edit of the same original sheet. Run the hybrid import with
+   `--layers cuts.png`, optionally combined with `--depth depth.png`. Treat black
+   as missing colour, never as an instruction to remove material. Reject binary
+   masks, misregistration and repeated levels. Check the horizontal plans at
+   12.5%, 37.5%, 62.5% and 87.5% height in inspect.html. Compare the layered
+   and unlayered reports for the same depth input. Occupancy and roles must
+   match. Preserve the longitudinal cutaway for geometry and central detail.
+5. Deliver the validated scene, prompts, source sheets and report. This creates a
    playable range body with existing mechanics. Roster, production, original
    behaviour and moving segments are separate integration work. Disclose that
    thickness, occluded faces and cavities are estimates. For other tasks and
