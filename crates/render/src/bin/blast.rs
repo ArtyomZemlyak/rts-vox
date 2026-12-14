@@ -1458,6 +1458,7 @@ fn main() {
                         moving::crawler_mechanisms,
                         moving::skoba_thrusters,
                         moving::pryaha::animate,
+                        moving::kupel::animate,
                         laboratory::section_clip_units,
                         laboratory::section_unit_caps,
                     )
@@ -1974,6 +1975,7 @@ fn setup(
             SkinBindings::new(&voxel::unit::power_plant_t2()),
             SkinBindings::new(&voxel::unit::power_plant_t3()),
             SkinBindings::new(&voxel::unit::pryaha()),
+            SkinBindings::new(&voxel::unit::kupel()),
         ]),
         pristine: Arc::new([
             voxel::unit::tank(),
@@ -2003,6 +2005,7 @@ fn setup(
             voxel::unit::power_plant_t2(),
             voxel::unit::power_plant_t3(),
             voxel::unit::pryaha(),
+            voxel::unit::kupel(),
         ]),
         seen: Vec::new(),
         pending: Vec::new(),
@@ -3969,10 +3972,14 @@ fn framing(
                         .get(id)
                         .map_or(centre, |u| Vec3::from(u.at.map(|v| v as f32)))
                         + Vec3::Y * (unit_top / 2).max(14) as f32;
-                    // Keep both apertures visible in the wide loom's close-up.
+                    // Keep both apertures visible in the wide loom's close-up, and look
+                    // down into Kupel T4's sunken step-well amphitheatre and four bells.
                     offset = if scene.sim.units.get(id).is_some_and(|u|
                         u.kind == modding::range::RangeUnitKind::PryahaT4) {
                         Vec3::new(340.0, 117.0, 112.0)
+                    } else if scene.sim.units.get(id).is_some_and(|u|
+                        u.kind == modding::range::RangeUnitKind::KupelT4) {
+                        Vec3::new(225.0, 196.0, 210.0)
                     } else {
                         Vec3::new(if id == 1 { 190.0 } else { -190.0 }, 170.0, 245.0)
                     };

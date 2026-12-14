@@ -154,6 +154,7 @@ fn passable(t: Terrain, kind: RangeUnitKind, eighth: i32) -> bool {
         | RangeUnitKind::Crawler
         | RangeUnitKind::LightningTank
         | RangeUnitKind::PryahaT4
+        | RangeUnitKind::KupelT4
         | RangeUnitKind::EidolonTank
         | RangeUnitKind::Artillery
         | RangeUnitKind::ArtilleryT2
@@ -232,6 +233,7 @@ fn run(t: Terrain, kind: RangeUnitKind, heading: i32, back: bool) -> Run {
         RangeUnitKind::PowerPlantT1 => voxel::unit::power_plant_t1(),
         RangeUnitKind::PowerPlantT2 => voxel::unit::power_plant_t2(),
         RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
+        RangeUnitKind::KupelT4 => voxel::unit::kupel(),
         RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
         RangeUnitKind::LightningTank => voxel::unit::lightning_tank(),
         RangeUnitKind::EidolonTank => voxel::unit::eidolon_tank(),
@@ -368,6 +370,7 @@ fn probe_poses_along_the_run() {
             RangeUnitKind::PowerPlantT1 => voxel::unit::power_plant_t1(),
             RangeUnitKind::PowerPlantT2 => voxel::unit::power_plant_t2(),
             RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
+            RangeUnitKind::KupelT4 => voxel::unit::kupel(),
         RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
             RangeUnitKind::LightningTank => voxel::unit::lightning_tank(),
             RangeUnitKind::EidolonTank => voxel::unit::eidolon_tank(),

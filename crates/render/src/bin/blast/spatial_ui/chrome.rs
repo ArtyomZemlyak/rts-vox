@@ -137,6 +137,7 @@ pub(super) fn rasterize_icon(
         // Expose the turret on the tank, the broad upper hull on Skat, and the full gun in profile.
         RangeUnitKind::Tank => Some((31.0_f32, 17.0_f32)),
         RangeUnitKind::EidolonTank => Some((49.0, 33.0)),
+        RangeUnitKind::KupelT4 if !pure_silhouette => Some((36.0, 26.0)),
         RangeUnitKind::Artillery => Some((5.0, 6.0)),
         _ => None,
     };

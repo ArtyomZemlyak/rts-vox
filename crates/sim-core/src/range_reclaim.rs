@@ -554,6 +554,13 @@ pub(super) fn reclaim(
 }
 
 impl Reclaim {
+    /// Resting debris piece IDs currently claimed by an active digger's reclaim work.
+    pub(super) fn claimed_piece_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.work.iter().filter_map(|w| match w {
+            Some(Work::Piece { id, .. }) => Some(*id),
+            _ => None,
+        })
+    }
     /// Slots whose work is a dead producer's blank.
     pub(crate) fn blank_work(&self) -> impl Iterator<Item = usize> + '_ {
         self.work.iter().filter_map(|w| match w {

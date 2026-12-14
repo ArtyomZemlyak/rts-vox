@@ -1232,29 +1232,60 @@ fn legacy_crawler() -> UnitBody {
     large
 }
 
-/// Twin induction looms. The same bytes back the workshop, collision
-/// volume, fragments and damage masks. Paint lives separately in render.
+/// Voxel Studio bakes these mobile bodies at 200 mm with a six-cell core.
+/// Index order matches UnitBody. Zero is air, high nibble is a physical
+/// part and the low nibble selects the substrate underneath the paint.
+fn studio_body([nx, ny, nz]: [u8; 3], data: &[u8]) -> UnitBody {
+    let mut body = UnitBody::new_scaled(nx, ny, nz, 6, 200);
+    let [w, h, d] = [nx, ny, nz].map(usize::from);
+    assert_eq!(data.len(), w * h * d);
+    for (i, &v) in data.iter().enumerate() {
+        if v == 0 {
+            continue;
+        }
+        let part = match v >> 4 {
+            0 => Part::Armour,
+            1 => Part::Core,
+            2 => Part::Engine,
+            4 => Part::Sensor,
+            _ => panic!("invalid studio body part at {i}"),
+        };
+        let (x, y, z) = (i % w, i / w % h, i / (w * h));
+        body.set(x, y, z, part);
+        body.set_finish(x, y, z, v & 15);
+    }
+    assert!(body.seat_core());
+    body.turret_y = body.vol.ny;
+    body
+}
+
+/// Twin induction looms. Paint lives separately in render.
 pub fn pryaha() -> UnitBody {
     static TEMPLATE: std::sync::OnceLock<UnitBody> = std::sync::OnceLock::new();
     TEMPLATE.get_or_init(|| {
-        let data: &[u8; 56*50*84] = include_bytes!("../../../data/asset-studio/pryaha/body.bin");
-        let mut u = UnitBody::new_scaled(56, 50, 84, 6, 200);
-        for (i, &v) in data.iter().enumerate() {
-            if v == 0 { continue; }
-            let part = match v >> 4 {
-                0 => Part::Armour,
-                1 => Part::Core,
-                2 => Part::Engine,
-                4 => Part::Sensor,
-                _ => unreachable!("invalid loom part"),
-            };
-            let (x, y, z) = (i % 56, i / 56 % 50, i / (56 * 50));
-            u.set(x, y, z, part);
-            u.set_finish(x, y, z, v & 15);
-        }
-        assert!(u.seat_core());
-        u.turret_y = u.vol.ny;
-        u
+        let data = include_bytes!("../../../data/asset-studio/pryaha/body.bin");
+        studio_body([56, 50, 84], data)
+    }).clone()
+}
+
+/// Bounding boxes `(min, max)` of the four suspended acoustic resonator bells
+/// in [`kupel`]'s 200 mm root volume (fore-port, fore-starboard, aft-port, aft-starboard).
+pub const KUPEL_BELLS: [([usize; 3], [usize; 3]); 4] = [
+    ([23, 42, 23], [28, 48, 28]),
+    ([23, 42, 40], [28, 48, 45]),
+    ([48, 42, 23], [53, 48, 28]),
+    ([48, 42, 40], [53, 48, 45]),
+];
+
+/// «Купель» Т4: mobile octagonal acoustic sintering amphitheatre and zero-loss
+/// field crucible on four corner tracked pontoons, with a five-tier open sunken
+/// step-well, glazed perimeter walk-around gallery, subterranean smelting hall,
+/// three tuning-fork belfry arches and four destructible resonator bells.
+pub fn kupel() -> UnitBody {
+    static TEMPLATE: std::sync::OnceLock<UnitBody> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let data = include_bytes!("../../../data/asset-studio/kupel/body.bin");
+        studio_body([76, 58, 68], data)
     }).clone()
 }
 
@@ -5560,5 +5591,56 @@ mod spider_tests {
         assert_eq!(body.part_at(44, 33, 40), Part::Core);
         let status = body.status(&mut CoreBufs::new());
         assert!(status.alive && status.engine && status.weapon);
+    }
+
+    #[test]
+    fn kupel_has_connected_amphitheatre_open_step_well_interior_rooms_and_four_bells() {
+        let mut body = kupel();
+        assert_eq!((body.vol.nx, body.vol.ny, body.vol.nz), (76, 58, 68));
+        assert_eq!(body.mm, 200);
+        assert_eq!(body.core_size, 6);
+        assert_eq!(body.extent_mm(), (15_200, 11_600, 13_600));
+        assert!(body.segments.is_empty() && body.legs.is_empty());
+        assert_eq!(body.part_at(15, 7, 14), Part::Engine, "fuel anchor must lie inside engine");
+
+        let mut bufs = CoreBufs::new();
+        let status = body.status(&mut bufs);
+        assert!(status.alive && status.engine && status.sensor && !status.weapon, "{status:?}");
+        assert_eq!(status.detached, 0, "pristine kupel has detached voxels");
+
+        // Cruciform under-hull archways, hollow subterranean vault, hollow gallery, and open skywell.
+        assert!(!body.vol.get(38, 6, 34), "under-hull central archway must be open");
+        assert!(!body.vol.get(30, 18, 25), "subterranean smelting vault aisle must be hollow");
+        assert!(!body.vol.get(38, 29, 12), "perimeter walk-around gallery must be hollow");
+        for y in 25..53 {
+            assert!(!body.vol.get(38, y, 34), "step-well skywell blocked at y={y}");
+        }
+        assert!(body.vol.get(38, 24, 34), "crucible grate floor must close the step-well bottom");
+
+        // Each of the 4 bells hangs free with an internal air cavity around its glowing clapper,
+        // and severing Bell 0's yoke (y=48..52) detaches only that bell without killing the hull.
+        for &([bx0, _, bz0], [bx1, _, bz1]) in &KUPEL_BELLS {
+            assert!(body.vol.get(bx0 + 2, 42, bz0 + 2), "bell clapper tip missing");
+            assert!(!body.vol.get(bx0 + 1, 44, bz0 + 2), "bell mouth must be hollow");
+            let mut count = 0;
+            for y in 42..48 {
+                for z in bz0..bz1 {
+                    for x in bx0..bx1 {
+                        count += usize::from(body.vol.get(x, y, z));
+                    }
+                }
+            }
+            assert!(count >= 40, "bell volume too small: {count}");
+        }
+        for y in 48..52 {
+            for z in 24..27 {
+                for x in 24..27 {
+                    body.remove(x, y, z);
+                }
+            }
+        }
+        let after = body.status(&mut bufs);
+        assert!(after.alive && after.engine && after.sensor && !after.weapon);
+        assert!(after.detached >= 40, "severed bell should become detached chunk: {after:?}");
     }
 }

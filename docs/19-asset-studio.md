@@ -14,6 +14,8 @@
 [Общая схема](voxel-studio/overview.png) и [фильм на 1 минуту 36 секунд](voxel-studio/Voxel-Studio.mp4)
 показывают, как из рисунков и карт высот получаются объекты и рельеф в игре.
 Для просмотра без сети откройте [галерею](voxel-studio/index.html) в браузере из локальной копии репозитория.
+У [«Купели» Т4](../data/asset-studio/kupel/README.md) один рецепт задаёт и игровой объём, и маски для трёх проекций. В галерее можно посмотреть [сборку](voxel-studio/index.html#kupel), [разрез](voxel-studio/index.html#kupel-cut), [схему снабжения](voxel-studio/index.html#kupel-sinter), [ремонт четырёх машин](voxel-studio/index.html#kupel-repair), [выезд с завода](voxel-studio/kupel-launch.gif) и [снять слои до ядра](voxel-studio/layers.html#kupel).
+
 Для [«Пряхи» Т4](../data/asset-studio/pryaha/README.md) есть [три показа](voxel-studio/index.html#pryaha) с переносом окраски на грани, разрезами машинного зала и работой генератора в строю. Отдельно снят [выезд с завода](voxel-studio/pryaha-launch.gif).
 В [интерактивных разрезах](voxel-studio/layers.html) можно вращать модели и снимать слои ползунком.
 

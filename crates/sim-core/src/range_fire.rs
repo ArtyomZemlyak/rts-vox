@@ -29,6 +29,8 @@ fn fuel_cell(u: &RangeUnit, at: [u8; 3]) -> [u8; 3] {
         [37, 30, 40]
     } else if kind == modding::range::RangeUnitKind::PryahaT4 {
         [13, 7, 42]
+    } else if kind == modding::range::RangeUnitKind::KupelT4 {
+        [15, 7, 14]
     } else if kind == modding::range::RangeUnitKind::SkobaDrone {
         [120, 16, 31]
     } else {

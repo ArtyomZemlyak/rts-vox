@@ -354,6 +354,7 @@ mod tests {
                             | RangeUnitKind::PowerPlantT2
                             | RangeUnitKind::PowerPlantT3
                             | RangeUnitKind::PryahaT4
+                            | RangeUnitKind::KupelT4
                             | RangeUnitKind::Crawler
                             | RangeUnitKind::GrebenStorage
                             | RangeUnitKind::KilFactoryT1
@@ -395,6 +396,7 @@ mod tests {
                 kind,
                 RangeUnitKind::Commander
                     | RangeUnitKind::PryahaT4
+                    | RangeUnitKind::KupelT4
                     | RangeUnitKind::Crawler
                     | RangeUnitKind::Walker04
                     | RangeUnitKind::RazlomT3
@@ -460,6 +462,7 @@ mod tests {
                     RangeUnitKind::Commander
                         | RangeUnitKind::NuclearSilo
                         | RangeUnitKind::PryahaT4
+                        | RangeUnitKind::KupelT4
                         | RangeUnitKind::Crawler
                         | RangeUnitKind::LightningTank
                         | RangeUnitKind::EidolonTank

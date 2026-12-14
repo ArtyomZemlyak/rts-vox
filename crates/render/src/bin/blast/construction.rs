@@ -521,7 +521,7 @@ pub fn tier(kind: RangeUnitKind) -> u8 {
         | PowerPlantT2 => 2,
         Spider | Walker04 | ArtilleryTurretT3 | NuclearSilo | RazlomT3 | KilFactoryT3
         | PowerPlantT3 => 3,
-        KilFactoryT4 | PryahaT4 => 4,
+        KilFactoryT4 | PryahaT4 | KupelT4 => 4,
         _ => 1,
     }
 }
@@ -915,6 +915,7 @@ fn role_subtitle(kind: RangeUnitKind) -> &'static str {
     match kind {
         Tank => "Линейный бронетанк прорыва",
         PryahaT4 => "Генератор · союзные машины по обоим бортам в 60 м",
+        KupelT4 => "Ремонт до 4 союзников в радиусе 52 м · переработка лома",
         EidolonTank => "Манёвренная машина огневой поддержки",
         LightningTank => "Разрядный танк энергетического контура",
         Strider => "Двуногий шагоход пересечённой местности",

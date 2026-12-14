@@ -15,6 +15,7 @@ pub struct Paint {
 pub fn stock_paint(kind: RangeUnitKind, segment: Option<usize>) -> Option<Paint> {
     let bytes: &[u8] = match kind {
         RangeUnitKind::PryahaT4 => include_bytes!("../../../../data/asset-studio/pryaha/paint.bin"),
+        RangeUnitKind::KupelT4 => include_bytes!("../../../../data/asset-studio/kupel/paint.bin"),
         RangeUnitKind::Strider => include_bytes!("../../../../data/asset-studio/strider/paint.bin"),
         RangeUnitKind::Tank => {
             include_bytes!("../../../../data/asset-studio/tank-t1/facets/paint.bin")
@@ -74,6 +75,7 @@ mod tests {
     fn stock_paint_has_only_exterior_keys_and_valid_palette_codes() {
         for (kind, root) in [
             (RangeUnitKind::PryahaT4, voxel::unit::pryaha()),
+            (RangeUnitKind::KupelT4, voxel::unit::kupel()),
             (RangeUnitKind::Tank, voxel::unit::tank()),
             (RangeUnitKind::Strider, voxel::unit::strider()),
             (RangeUnitKind::Spider, voxel::unit::spider()),
@@ -182,6 +184,7 @@ mod tests {
     fn stock_paint_keeps_all_rest_pose_layers_and_reports_mesh_cost() {
         for (kind, root) in [
             (RangeUnitKind::PryahaT4, voxel::unit::pryaha()),
+            (RangeUnitKind::KupelT4, voxel::unit::kupel()),
             (RangeUnitKind::Tank, voxel::unit::tank()),
             (RangeUnitKind::Strider, voxel::unit::strider()),
             (RangeUnitKind::Spider, voxel::unit::spider()),

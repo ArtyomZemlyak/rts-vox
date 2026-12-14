@@ -1533,6 +1533,7 @@ impl RangeUnit {
                 | RangeUnitKind::LightningTank
                 | RangeUnitKind::EidolonTank
                 | RangeUnitKind::PryahaT4
+                | RangeUnitKind::KupelT4
                 | RangeUnitKind::Crawler
                 | RangeUnitKind::Artillery
                 | RangeUnitKind::ArtilleryT2
@@ -1599,6 +1600,7 @@ impl RangeUnit {
                 EIDOLON_TANK.get_or_init(voxel::unit::eidolon_tank).clone()
             }
             RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
+            RangeUnitKind::KupelT4 => voxel::unit::kupel(),
             RangeUnitKind::Crawler => CRAWLER.get_or_init(voxel::unit::crawler).clone(),
             RangeUnitKind::Artillery => ARTILLERY.get_or_init(voxel::unit::artillery).clone(),
             RangeUnitKind::ArtilleryT2 => {

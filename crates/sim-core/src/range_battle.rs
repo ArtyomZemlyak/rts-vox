@@ -382,6 +382,7 @@ pub(super) fn effective_weapon(
             | RangeUnitKind::PowerPlantT1
             | RangeUnitKind::PowerPlantT2
             | RangeUnitKind::PryahaT4
+            | RangeUnitKind::KupelT4
             | RangeUnitKind::PowerPlantT3
             | RangeUnitKind::Crawler
             | RangeUnitKind::GrebenStorage
@@ -3368,6 +3369,7 @@ impl BlastRange {
                             | RangeUnitKind::PowerPlantT1
                             | RangeUnitKind::PowerPlantT2
                             | RangeUnitKind::PryahaT4
+                            | RangeUnitKind::KupelT4
                             | RangeUnitKind::PowerPlantT3
                             | RangeUnitKind::GrebenStorage
                             | RangeUnitKind::KilFactoryT1

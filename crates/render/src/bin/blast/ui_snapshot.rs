@@ -18,6 +18,7 @@ pub(super) struct UiSnapshot {
     pub base_cargo: Vec<Option<(u64, u64)>>,
     pub electric_support: Vec<u32>,
     pub loom: Vec<(usize, usize, u64)>,
+    pub crucible: Vec<(u8, u8, u16, bool)>,
     pub energy_total: (u64, u64),
     pub matter_total: Option<(u64, u64)>,
     pub matter_rate_per_sec: Option<i64>,
@@ -196,6 +197,17 @@ pub(super) fn publish(
         if u.kind != modding::range::RangeUnitKind::PryahaT4 { return (0, 0, 0); }
         let [a, b] = scene.sim.pryaha_links(i);
         (a.len(), b.len(), scene.sim.unit_energy_generation(i))
+    }));
+    output.crucible.clear();
+    output.crucible.extend(scene.sim.units.iter().enumerate().map(|(i, u)| {
+        if u.kind != modding::range::RangeUnitKind::KupelT4 {
+            return (0, 0, 0, false);
+        }
+        let bells = scene.sim.kupel_bells(i).into_iter().filter(|&b| b).count() as u8;
+        let targets = scene.sim.kupel_targets(i).len() as u8;
+        let (scrap, crawlers, feed) = scene.sim.kupel_sources(i);
+        let sources = (scrap + crawlers).min(u16::MAX as usize) as u16;
+        (bells, targets, sources, feed)
     }));
     output.electric_support.clear();
     output

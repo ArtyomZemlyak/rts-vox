@@ -137,6 +137,7 @@ fn clean_callsign(kind: RangeUnitKind, compact: bool) -> &'static str {
         ArtilleryTurretT3 => if compact { "ОСАДА" } else { "ОСАДНАЯ БАШНЯ" },
         NuclearSilo => if compact { "ШАХТА" } else { "ЯДЕРНАЯ ШАХТА" },
         PryahaT4 => "ПРЯХА Т4",
+        KupelT4 => "КУПЕЛЬ Т4",
         Crawler => "КРАУЛЕР",
         LightningTank => if compact { "Э-ТАНК" } else { "ЭЛЕКТРОТАНК" },
         EidolonTank => "СКАТ",
@@ -167,6 +168,7 @@ fn line_item_name(kind: RangeUnitKind) -> &'static str {
         ArtilleryTurretT3 => "Осадная",
         NuclearSilo => "Шахта",
         PryahaT4 => "Пряха Т4",
+        KupelT4 => "Купель Т4",
         Crawler => "Краулер",
         LightningTank => "Электротанк",
         EidolonTank => "Скат",
@@ -625,6 +627,22 @@ fn format_local_status(
         }
         let power = economy_display::energy(scene.sim.unit_energy_generation(id));
         return format!("Борта {} · {}  /  +{power}", a.len(), b.len());
+    }
+    if kind == RangeUnitKind::KupelT4 {
+        let bells = scene.sim.kupel_bells(id).into_iter().filter(|&b| b).count();
+        let targets = scene.sim.kupel_targets(id).len();
+        let (scrap, crawlers, feed) = scene.sim.kupel_sources(id);
+        if bells == 0 {
+            return "Резонаторы отключены".into();
+        }
+        if targets == 0 && scrap == 0 && crawlers == 0 {
+            return format!("Колокола {bells}/4 · ожидание · радиус 52 м");
+        }
+        let feed_note = if targets > 0 && !feed { " · нет массы" } else { "" };
+        return format!(
+            "Колокола {bells}/4 · целей ремонта {targets} · сырьё {}{feed_note}",
+            scrap + crawlers
+        );
     }
     let power_suffix = |short: bool| -> String {
         snapshot

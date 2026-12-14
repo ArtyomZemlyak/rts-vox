@@ -506,6 +506,347 @@ fn pryaha_is_exclusive_to_t4_and_restores_during_physical_exit() {
     assert!(r.matter.economy.ledger.balanced());
 }
 
+fn chip_checkerboard_armour(
+    r: &mut BlastRange,
+    uid: usize,
+    want: usize,
+    drop_scrap_at: Option<[i32; 3]>,
+) -> Amount {
+    let quantum = r.matter.body_quantum(uid, 0);
+    let body_id = r.matter.body_container(uid);
+    let (nx, ny, nz) = (
+        usize::from(r.units[uid].body.vol.nx),
+        usize::from(r.units[uid].body.vol.ny),
+        usize::from(r.units[uid].body.vol.nz),
+    );
+    let mut taken = 0usize;
+    'columns: for z in 1..nz.saturating_sub(1) {
+        for x in 1..nx.saturating_sub(1) {
+            if (x + z) % 2 != 0 {
+                continue;
+            }
+            for y in (2..ny).rev() {
+                if !r.units[uid].body.vol.get(x, y, z) {
+                    continue;
+                }
+                if r.units[uid].body.vol.get(x, y - 1, z)
+                    && r.units[uid].body.part_at(x, y, z) == voxel::unit::Part::Armour
+                {
+                    assert!(r.units[uid].body.remove(x, y, z));
+                    r.units[uid].removed.push([x as u8, y as u8, z as u8]);
+                    taken += 1;
+                    if taken == want {
+                        break 'columns;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    assert_eq!(taken, want, "unit {uid} did not expose {want} top armour cells");
+    r.units[uid].refresh_damage(uid);
+    let amount = quantum * taken as u64;
+    if let Some([fx, fy, fz]) = drop_scrap_at {
+        let held = r
+            .matter
+            .economy
+            .ledger
+            .create(crate::matter::Kind::Debris, 0, u64::MAX);
+        assert_eq!(
+            r.matter.economy.ledger.transfer(body_id, held, amount),
+            amount
+        );
+        r.matter.debris.next_id += 1;
+        r.matter.debris.fragments.push(crate::burst::Fragment {
+            id: r.matter.debris.next_id,
+            position: phys::V3::new(
+                fx::Fx::from_int(fx),
+                fx::Fx::from_int(fy),
+                fx::Fx::from_int(fz),
+            ),
+            velocity: phys::V3::ZERO,
+            material: 3,
+            paint: None,
+            mm: voxel::unit::WORLD_MM,
+            basis: crate::burst::IDENTITY,
+            mass_g: 1200 * taken as u64,
+            count: taken as u32,
+            shape: 1,
+            side: 1,
+            chunk: None,
+            held,
+            resting: false,
+        });
+        r.matter.debris.bump_render_seq();
+    } else {
+        assert_eq!(
+            r.matter
+                .economy
+                .ledger
+                .sink(body_id, amount, Sink::Pulverised),
+            amount
+        );
+    }
+    amount
+}
+
+// Use identical targets for the power comparison and keep the bank empty so
+// the debris test cannot fund repairs from an unrelated starting inventory.
+fn kupel_fixture() -> RangeLayout {
+    let mut l = RangeLayout::from_ron(include_str!("../../../data/asset-studio/kupel/demo.ron")).unwrap();
+    l.ready = None;
+    let mut e = RangeEconomy::stock();
+    e.bank.as_mut().unwrap().base_store = 150_000_000;
+    l.economy = Some(e);
+    l.units = [
+        (RangeUnitKind::KupelT4, 512, 512),
+        (RangeUnitKind::Tank, 680, 350),
+        (RangeUnitKind::Tank, 680, 674),
+        (RangeUnitKind::Tank, 344, 350),
+        (RangeUnitKind::Tank, 344, 674),
+        (RangeUnitKind::Crawler, 250, 512),
+    ].into_iter().map(|(kind,x,z)| RangeUnitDef {
+        kind, allied: true, at: [x,16,z], weapon: None,
+    }).collect();
+    l
+}
+
+#[test]
+fn kupel_melts_scrap_without_loss_sinters_four_allies_and_restores() {
+    let l = kupel_fixture();
+    let mut r = range(l);
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+    assert_eq!(r.battle_weapon(0), None);
+    assert_eq!(r.unit_energy_generation(0), 0);
+    assert_eq!(r.kupel_bells(0), [true; 4]);
+
+    assert_eq!(r.side_store(true).unwrap().0, 0);
+    assert_eq!(r.tank_held(5), Some(0));
+
+    // Chip 1 voxel off each of the 4 surrounding allies into real falling fragments near Kupel.
+    for uid in 1..=4 {
+        let spot = [740 + (uid as i32) * 18, 18, 500];
+        chip_checkerboard_armour(&mut r, uid, 1, Some(spot));
+    }
+
+    // Disable Kupel's sensor while the 4 fragments settle onto the ground.
+    r.units[0].status.sensor = false;
+    for _ in 0..15 {
+        r.step();
+    }
+    assert_eq!(r.matter.debris.fragments.len(), 4);
+    assert!(r.matter.debris.fragments.iter().all(|f| f.resting));
+    assert_eq!(r.kupel_bells(0), [false; 4]);
+    assert!(r.kupel_targets(0).is_empty());
+
+    // Re-enable sensor: all 4 resonator bells wake, see 4 damaged targets and 4 resting scrap pieces.
+    r.units[0].status.sensor = true;
+    assert_eq!(r.kupel_bells(0), [true; 4]);
+    assert_eq!(r.kupel_targets(0).len(), 4);
+    assert_eq!(r.kupel_sources(0), (4, 0, true));
+
+    let mut copy = BlastRange::restore(r.config, &r.snapshot()).expect("restore kupel mid-crucible");
+    copy.set_physics_workers(1);
+    copy.set_navigation_workers(1);
+    assert_eq!(r.state_hash(), copy.state_hash());
+
+    for _ in 0..40 {
+        r.step();
+        copy.step();
+    }
+    assert_eq!(r.state_hash(), copy.state_hash());
+    assert!(r.matter.debris.fragments.is_empty(), "all 4 scrap pieces melted");
+    assert_eq!(
+        r.matter.economy.ledger.sunk(Sink::RefiningLoss),
+        0,
+        "crucible scrap melting must incur 0% refining loss"
+    );
+    for uid in 1..=4 {
+        assert!(
+            r.units[uid].removed.is_empty(),
+            "ally {uid} was not fully sintered back"
+        );
+    }
+    assert!(r.matter.economy.ledger.balanced());
+
+    // Severing the 4th suspended bronze resonator bell drops active channels 4 -> 3.
+    let ([x0, y0, z0], [x1, y1, z1]) = voxel::unit::KUPEL_BELLS[3];
+    let q0 = r.matter.body_quantum(0, 0);
+    let body0 = r.matter.body_container(0);
+    let mut removed_bell = 0u64;
+    for z in z0..z1 {
+        for y in y0..y1 + 4 {
+            for x in x0..x1 {
+                if r.units[0].body.remove(x, y, z) {
+                    r.units[0].removed.push([x as u8, y as u8, z as u8]);
+                    removed_bell += 1;
+                }
+            }
+        }
+    }
+    assert!(removed_bell >= 60);
+    assert_eq!(
+        r.matter
+            .economy
+            .ledger
+            .sink(body0, removed_bell * q0, Sink::Pulverised),
+        removed_bell * q0
+    );
+    r.units[0].refresh_damage(0);
+    assert_eq!(r.kupel_bells(0), [true, true, true, false]);
+    for uid in 1..=4 {
+        chip_checkerboard_armour(&mut r, uid, 1, None);
+    }
+    assert_eq!(r.kupel_targets(0).len(), 3);
+    let restored = BlastRange::restore(r.config, &r.snapshot()).expect("restore damaged kupel");
+    assert_eq!(restored.kupel_bells(0), [true, true, true, false]);
+    assert_eq!(restored.state_hash(), r.state_hash());
+}
+
+#[test]
+fn kupel_refines_frontline_crawler_without_loss_and_supercharges_with_grid_power() {
+    let mut l = kupel_fixture();
+    // Close enemy inside 52 m must never be sintered.
+    l.units.push(RangeUnitDef {
+        kind: RangeUnitKind::Tank,
+        allied: false,
+        at: [830, 16, 512],
+        weapon: None,
+    });
+    let mut r = range(l.clone());
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+
+    let store = r.mining().unwrap().haul().unwrap().store(true);
+    let held = r.matter.economy.ledger.held(store);
+    if held > 0 {
+        r.matter.economy.ledger.sink(store, held, Sink::Pulverised);
+    }
+    let crawler_tank = r.mining().unwrap().tank(5).unwrap();
+    let raw = 1_600_000;
+    r.matter.economy.ledger.reveal(r.matter.economy.ground, raw);
+    assert_eq!(
+        r.matter
+            .economy
+            .ledger
+            .transfer(r.matter.economy.ground, crawler_tank, raw),
+        raw
+    );
+
+    // Chip enemy tank (slot 6) -> never enters kupel_targets(0).
+    chip_checkerboard_armour(&mut r, 6, 2, None);
+    assert!(r.kupel_targets(0).is_empty());
+    assert_eq!(r.kupel_sources(0), (0, 1, true));
+
+    for _ in 0..30 {
+        r.step();
+        if r.tank_held(5) == Some(0) {
+            break;
+        }
+    }
+    assert_eq!(r.tank_held(5), Some(0));
+    assert_eq!(r.side_store(true).unwrap().0, raw);
+    assert_eq!(
+        r.matter.economy.ledger.sunk(Sink::RefiningLoss),
+        0,
+        "frontline crawler refining within 36 m must have 0% loss"
+    );
+
+    // Compare 4-target sintering rate: autonomous 1x furnace vs grid-supercharged 4x with PowerPlantT3.
+    let mut l_powered = l.clone();
+    l_powered.units.push(RangeUnitDef {
+        kind: RangeUnitKind::PowerPlantT3,
+        allied: true,
+        at: [510, 16, 860],
+        weapon: None,
+    });
+    let mut solo = range(l);
+    let mut grid = range(l_powered);
+    for sim in [&mut solo, &mut grid] {
+        sim.set_physics_workers(1);
+        sim.set_navigation_workers(1);
+        seed(sim, true, 80_000_000);
+        for uid in 1..=4 {
+            chip_checkerboard_armour(sim, uid, 12, None);
+        }
+    }
+    assert_eq!(
+        solo.construction_energy(true).1,
+        solo.economic_rules().repair_power * 3
+    );
+    // A longer interval lets both configurations finish, hiding the shortfall.
+    solo.step();
+    grid.step();
+    let rem_solo: usize = (1..=4).map(|u| solo.units[u].removed.len()).sum();
+    let rem_grid: usize = (1..=4).map(|u| grid.units[u].removed.len()).sum();
+    assert!(rem_solo < 48, "autonomous furnace must still sinter without grid");
+    assert!(
+        rem_grid < rem_solo,
+        "connected grid power must supercharge 4-bell parallel sintering ({rem_grid} vs {rem_solo} remaining)"
+    );
+}
+
+#[test]
+fn kupel_is_exclusive_to_t4_and_restores_during_physical_exit() {
+    use RangeUnitKind::{KilFactoryT1, KilFactoryT2, KilFactoryT3, KilFactoryT4, KupelT4};
+    let mut e = RangeEconomy::stock();
+    for kind in [KilFactoryT1, KilFactoryT2, KilFactoryT3, KilFactoryT4] {
+        assert_eq!(e.products(kind).contains(&KupelT4), kind == KilFactoryT4);
+    }
+    let mut l = modding::laboratory::Definition::stock().layout;
+    l.size = [1792, 384, 1536];
+    l.clear_max = [1791, 1535];
+    l.battle = true;
+    l.units = vec![RangeUnitDef {
+        kind: KilFactoryT4,
+        allied: true,
+        at: [1000, 16, 800],
+        weapon: None,
+    }];
+    e.balance = None;
+    e.bank.as_mut().unwrap().base_store = 1 << 40;
+    e.kind_mut(KupelT4).unwrap().build_secs = 1;
+    let prod = e.production.as_mut().unwrap();
+    prod.supply_radius = 0;
+    prod.pipeline_cost_per_cell = 0;
+    prod.producers = vec![Producer {
+        kind: KilFactoryT4,
+        produces: vec![KupelT4],
+    }];
+    l.economy = Some(e);
+    let mut r = range(l);
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+    let cost = r.production_cost(KupelT4).unwrap();
+    assert!(cost > 50_000_000);
+    assert_eq!(cost, r.matter.kind_matter(KupelT4));
+    seed(&mut r, true, cost);
+    assert_eq!(r.enqueue_product(0, KupelT4, true), Outcome::Applied);
+    for _ in 0..BUILD {
+        r.production_phase();
+    }
+    assert_eq!(r.factory_exiting_unit(0), Some(1));
+    assert_eq!(r.units[1].kind, KupelT4);
+    for _ in 0..8 {
+        r.step();
+    }
+    let mut saved = BlastRange::restore(r.config, &r.snapshot()).expect("restore kupel in gate");
+    saved.set_physics_workers(1);
+    saved.set_navigation_workers(1);
+    for _ in 0..400 {
+        r.step();
+        saved.step();
+        if r.factory_exiting_unit(0).is_none() {
+            break;
+        }
+    }
+    assert_eq!(r.state_hash(), saved.state_hash());
+    assert_eq!(r.factory_exiting_unit(0), None);
+    assert!(r.units[1].bounds().1[0] <= r.units[0].bounds().0[0] - super::LAUNCH_CLEARANCE);
+    assert!(r.matter.economy.ledger.balanced());
+}
+
 #[test]
 fn kil_mixed_queue_keeps_the_next_corridor_clear_and_honours_the_last_rally() {
     use RangeUnitKind::{Crawler, KilFactoryT1, Tank};

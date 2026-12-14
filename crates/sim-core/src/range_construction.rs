@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, VecDeque};
 #[path = "range_construction_tests.rs"]
 mod tests;
 #[cfg(test)]
+#[path = "range_kupel_demo_tests.rs"]
+mod kupel_demo_tests;
+#[cfg(test)]
 #[path = "range_economy_followup_tests.rs"]
 mod economy_followup_tests;
 
@@ -37,6 +40,10 @@ pub fn commander_build_energy_estimate(matter: Amount) -> u64 {
 // Local supply keeps a small working buffer in the commander's tank; it
 // does not teleport a side's complete stock into a mobile unit.
 pub const COMMANDER_SUPPLY_REACH: i64 = 400;
+/// Acoustic sintering and resting-scrap crucible reach (52 m = 520 world units).
+pub const KUPEL_SINTER_REACH: i64 = 520;
+/// Frontline zero-loss crawler cargo refining reach (36 m = 360 world units).
+pub const KUPEL_REFINE_REACH: i64 = 360;
 
 
 /// Distribute sub-voxel work over simulation ticks. Flooring each tick on
@@ -1143,6 +1150,158 @@ impl BlastRange {
         output.saturating_mul(a.len().min(b.len()) as u64) / 2
     }
 
+    /// Intact, core-connected acoustic resonator bells on a living Kupel T4.
+    /// Severing a bell's suspension yoke or disabling engine/sensor drops its channel.
+    pub fn kupel_bells(&self, id: usize) -> [bool; 4] {
+        let Some(u) = self.units.get(id) else { return [false; 4]; };
+        if u.kind != RangeUnitKind::KupelT4 || !u.status.alive || !u.status.engine
+            || !u.status.sensor || self.unit_under_construction(id)
+        {
+            return [false; 4];
+        }
+        let reached = u.connectivity.reached_cols();
+        let ny = usize::from(u.body.vol.ny);
+        let words = usize::from(u.body.vol.words);
+        std::array::from_fn(|bell| {
+            let (lo, hi) = voxel::unit::KUPEL_BELLS[bell];
+            let mut connected = 0usize;
+            for z in lo[2]..hi[2] {
+                for y in lo[1]..hi[1] {
+                    let row = (z * ny + y) * words;
+                    for x in lo[0]..hi[0] {
+                        if u.body.vol.get(x, y, z)
+                            && (reached.is_empty() || reached[row + x / 64] & (1u64 << (x % 64)) != 0)
+                        {
+                            connected += 1;
+                        }
+                    }
+                }
+            }
+            connected >= 24
+        })
+    }
+
+    fn can_kupel_sinter_target(&self, kupel: usize, target: usize) -> bool {
+        if kupel == target || self.allied(kupel) != self.allied(target)
+            || self.unit_under_construction(target) || self.factory_upgrading(target)
+        {
+            return false;
+        }
+        let Some(u) = self.units.get(target) else { return false; };
+        if !u.status.alive || u.section.is_some() || u.seg_sections.iter().any(Option::is_some) {
+            return false;
+        }
+        let has_missing = !u.removed.is_empty()
+            || u.seg_removed.iter().any(|(s, _)| !u.seg_gone[usize::from(*s)]);
+        if !has_missing {
+            return false;
+        }
+        let density = self.matter.body_min_quantum(target);
+        density > 0 && self.matter.economy.ledger.room(self.matter.body_container(target)) >= density
+    }
+
+    /// Up to four nearest damaged allied units within 52 m, capped by intact bells.
+    /// Derived deterministically from integer positions and slot indices.
+    pub fn kupel_targets(&self, id: usize) -> Vec<usize> {
+        let bells = self.kupel_bells(id);
+        let channels = bells.into_iter().filter(|&b| b).count();
+        if channels == 0 {
+            return Vec::new();
+        }
+        let p = self.units[id].motion.pos.map(Fx::to_int_trunc);
+        let mut candidates = Vec::new();
+        for other in 0..self.units.len() {
+            if !self.can_kupel_sinter_target(id, other) {
+                continue;
+            }
+            let q = self.units[other].motion.pos.map(Fx::to_int_trunc);
+            let dx = i64::from(q[0] - p[0]);
+            let dz = i64::from(q[2] - p[2]);
+            let d2 = dx * dx + dz * dz;
+            if d2 <= KUPEL_SINTER_REACH * KUPEL_SINTER_REACH {
+                candidates.push((d2, other));
+            }
+        }
+        candidates.sort_unstable();
+        candidates.into_iter().take(channels).map(|(_, other)| other).collect()
+    }
+
+    /// `(resting_scrap_in_52m, raw_crawlers_in_36m, has_matter_for_sinter)` for UI and power demand.
+    pub fn kupel_sources(&self, id: usize) -> (usize, usize, bool) {
+        let bells = self.kupel_bells(id);
+        if !bells.into_iter().any(|b| b) {
+            return (0, 0, false);
+        }
+        let side = self.allied(id);
+        let p = self.units[id].motion.pos.map(Fx::to_int_trunc);
+        let min_need = self.kupel_targets(id)
+            .into_iter()
+            .map(|t| self.matter.body_min_quantum(t))
+            .filter(|&q| q > 0)
+            .min()
+            .unwrap_or(1);
+        let store_id = self.mining.as_ref().and_then(|m| m.haul()).map(|h| h.store(side));
+        let store_held = store_id.map_or(0, |s| self.matter.economy.ledger.held(s));
+        let store_room = store_id.map_or(0, |s| self.matter.economy.ledger.room(s));
+        let mut max_crawler_room = 0;
+        let mut has_crawler_donor = false;
+        let mut raw_crawlers = 0usize;
+        if let Some(m) = self.mining.as_ref() {
+            for (other, u) in self.units.iter().enumerate() {
+                if u.kind != RangeUnitKind::Crawler || !u.status.alive
+                    || self.allied(other) != side || self.unit_under_construction(other)
+                {
+                    continue;
+                }
+                let Some(tank) = m.tank(other) else { continue; };
+                let q = u.motion.pos.map(Fx::to_int_trunc);
+                let dx = i64::from(q[0] - p[0]);
+                let dz = i64::from(q[2] - p[2]);
+                let d2 = dx * dx + dz * dz;
+                if d2 <= KUPEL_SINTER_REACH * KUPEL_SINTER_REACH {
+                    let held = self.matter.economy.ledger.held(tank);
+                    if held >= min_need {
+                        has_crawler_donor = true;
+                    }
+                    let room = self.matter.economy.ledger.room(tank).saturating_sub(m.reserved(other));
+                    max_crawler_room = max_crawler_room.max(room);
+                    if held > 0 && d2 <= KUPEL_REFINE_REACH * KUPEL_REFINE_REACH {
+                        raw_crawlers += 1;
+                    }
+                }
+            }
+        }
+        let max_melt_room = store_room.max(max_crawler_room);
+        let claimed: std::collections::BTreeSet<u64> = self.mining.as_ref()
+            .and_then(|m| m.reclaim.as_ref())
+            .into_iter()
+            .flat_map(|rc| rc.claimed_piece_ids())
+            .collect();
+        let mut scrap = 0usize;
+        let mut has_scrap_donor = false;
+        for f in &self.matter.debris.fragments {
+            if !f.resting || claimed.contains(&f.id) {
+                continue;
+            }
+            let held = self.matter.economy.ledger.held(f.held);
+            if held == 0 {
+                continue;
+            }
+            let fp = [f.position.x, f.position.y, f.position.z].map(Fx::to_int_trunc);
+            let dx = i64::from(fp[0] - p[0]);
+            let dy = i64::from(fp[1] - p[1]);
+            let dz = i64::from(fp[2] - p[2]);
+            if dx * dx + dz * dz <= KUPEL_SINTER_REACH * KUPEL_SINTER_REACH && dy.abs() <= 240 {
+                scrap += 1;
+                if held <= max_melt_room && store_held.saturating_add(held) >= min_need {
+                    has_scrap_donor = true;
+                }
+            }
+        }
+        let has_feed = store_held >= min_need || has_crawler_donor || has_scrap_donor;
+        (scrap, raw_crawlers, has_feed)
+    }
+
     /// Production and requested construction power for a side, per tick.
     /// Only alive, finished generators and builders currently able to work
     /// participate. Recomputed from authoritative state, so saves need no
@@ -1282,6 +1441,17 @@ impl BlastRange {
                 if self.units[id].status.alive && drone.leg != Leg::Idle { requests[id] = rules.drone_power; }
             }
         }
+        for id in 0..n {
+            if !self.units[id].status.alive || self.units[id].kind != RangeUnitKind::KupelT4
+                || self.unit_under_construction(id)
+            {
+                continue;
+            }
+            let targets = self.kupel_targets(id);
+            if targets.len() > 1 && self.kupel_sources(id).2 {
+                requests[id] = rules.repair_power.saturating_mul((targets.len() - 1) as u64);
+            }
+        }
         requests
     }
     fn commander_tool_in_reach(&self, id: usize, at: [i32; 3]) -> bool {
@@ -1342,11 +1512,8 @@ impl BlastRange {
     /// Pay for a bounded number of original cells from the commander's tank.
     /// Detached segments and in-flight fracture jobs stay under damage control.
     fn commander_repair_step(&mut self, commander: usize, target: usize) -> Amount {
-
-        const SCAN_PER_TICK: usize = 512;
         if !self.can_commander_repair(commander, target) { return 0; }
         let Some(source) = self.mining.as_ref().and_then(|m| m.tank(commander)) else { return 0; };
-        let body_id = self.matter.body_container(target);
         let density = self.matter.body_min_quantum(target);
         if density == 0 { return 0; }
         let (generation, demand) = self.economic_power.as_ref().and_then(|(_, p)| p.get(commander)).copied().flatten().unwrap_or((0, 0));
@@ -1354,6 +1521,18 @@ impl BlastRange {
         let budget = if rules.repair_power == 0 { 32 * density } else {
             powered_work(per_second_rate(rules.repair_per_second, self.tick), generation, demand, density, self.tick)
         };
+        self.repair_from_source(target, source, budget, Some(commander))
+    }
+
+    /// Commanders and mobile foundries must pay the same per-part cost and restore
+    /// the same attached cells. Only a commander has a printer tool to trace.
+    fn repair_from_source(
+        &mut self, target: usize, source: ContainerId, budget: Amount, printer: Option<usize>,
+    ) -> Amount {
+        const SCAN_PER_TICK: usize = 512;
+        let body_id = self.matter.body_container(target);
+        let density = self.matter.body_min_quantum(target);
+        if density == 0 || !self.units[target].status.alive { return 0; }
         let limit = (budget.min(self.matter.economy.ledger.held(source)) / density)
             .min(self.matter.economy.ledger.room(body_id) / density)
             .min(SCAN_PER_TICK as u64) as usize;
@@ -1375,7 +1554,7 @@ impl BlastRange {
                     if v < 0 || v >= size[axis] as i32 { return false; }
                     q[axis] = v as usize;
                     let word = (q[2] * size[1] + q[1]) * usize::from(u.body.vol.words) + q[0] / 64;
-                    reached[word] & (1u64 << (q[0] % 64)) != 0
+                    reached.is_empty() || reached[word] & (1u64 << (q[0] % 64)) != 0
                 });
                 if linked { root.push(i); if root.len() == limit { break; } }
             }
@@ -1467,8 +1646,8 @@ impl BlastRange {
             }
         }
         u.revision += 1;
-        if let Some(c) = self.mining.as_mut().and_then(|m| m.construction.as_mut()) {
-            c.print_traces.push(PrintTrace { actor: commander, impact: [impact.x, impact.y, impact.z] });
+        if let (Some(actor), Some(c)) = (printer, self.mining.as_mut().and_then(|m| m.construction.as_mut())) {
+            c.print_traces.push(PrintTrace { actor, impact: [impact.x, impact.y, impact.z] });
         }
         paid
     }
@@ -1964,6 +2143,219 @@ impl BlastRange {
                     || work_requests.get(id).is_some_and(|demand|*demand>0))
                     && self.units[id].commander_arm_ready(1,at) {
                     self.commander_repair_step(id, target);
+                }
+            }
+        }
+        self.kupel_sinter_phase(&work_requests, &power);
+    }
+
+    fn kupel_sinter_phase(&mut self, work_requests: &[u64], power: &[Option<(u64, u64)>]) {
+        if !matches!(self.battle.phase, battle::Phase::Setup | battle::Phase::Fighting) {
+            return;
+        }
+        let mut active = Vec::new();
+        for id in 0..self.units.len() {
+            let channels = self.kupel_bells(id).into_iter().filter(|&b| b).count();
+            if channels > 0 {
+                active.push((id, channels));
+            }
+        }
+        if active.is_empty() {
+            return;
+        }
+        let repair_rate = self.economic_rules().repair_per_second;
+        let repair_power = self.economic_rules().repair_power;
+
+        // 1. Zero-loss crucible melting of resting debris fragments within 52 m.
+        //    Fragments are transferred whole and retired immediately so ledger
+        //    fragment mass/count invariants remain exact and RefiningLoss stays 0.
+        let mut claimed_pieces: std::collections::BTreeSet<u64> = self.mining.as_ref()
+            .and_then(|m| m.reclaim.as_ref())
+            .into_iter()
+            .flat_map(|rc| rc.claimed_piece_ids())
+            .collect();
+        let mut taken_containers: std::collections::BTreeSet<ContainerId> = std::collections::BTreeSet::new();
+        for &(kupel, channels) in &active {
+            let side = self.allied(kupel);
+            let p = self.units[kupel].motion.pos.map(Fx::to_int_trunc);
+            let store_id = self.mining.as_ref().and_then(|m| m.haul()).map(|h| h.store(side));
+            let mut crawlers = Vec::new();
+            if let Some(m) = self.mining.as_ref() {
+                for (cid, cu) in self.units.iter().enumerate() {
+                    if cu.kind != RangeUnitKind::Crawler || !cu.status.alive
+                        || self.allied(cid) != side || self.unit_under_construction(cid)
+                    {
+                        continue;
+                    }
+                    let Some(tank) = m.tank(cid) else { continue; };
+                    let q = cu.motion.pos.map(Fx::to_int_trunc);
+                    let dx = i64::from(q[0] - p[0]);
+                    let dz = i64::from(q[2] - p[2]);
+                    let d2 = dx * dx + dz * dz;
+                    if d2 <= KUPEL_SINTER_REACH * KUPEL_SINTER_REACH {
+                        crawlers.push((d2, cid, tank, m.reserved(cid)));
+                    }
+                }
+            }
+            crawlers.sort_unstable();
+            let mut candidates = Vec::new();
+            for (fi, f) in self.matter.debris.fragments.iter().enumerate() {
+                if !f.resting || claimed_pieces.contains(&f.id) {
+                    continue;
+                }
+                let held = self.matter.economy.ledger.held(f.held);
+                if held == 0 {
+                    continue;
+                }
+                let fp = [f.position.x, f.position.y, f.position.z].map(Fx::to_int_trunc);
+                let dx = i64::from(fp[0] - p[0]);
+                let dy = i64::from(fp[1] - p[1]);
+                let dz = i64::from(fp[2] - p[2]);
+                let d2_xz = dx * dx + dz * dz;
+                if d2_xz <= KUPEL_SINTER_REACH * KUPEL_SINTER_REACH && dy.abs() <= 240 {
+                    candidates.push((d2_xz + dy * dy, f.id, fi));
+                }
+            }
+            candidates.sort_unstable();
+            let mut melted = 0usize;
+            for (_, fid, fi) in candidates {
+                if melted >= channels {
+                    break;
+                }
+                let f_held = self.matter.debris.fragments[fi].held;
+                let held = self.matter.economy.ledger.held(f_held);
+                if held == 0 {
+                    continue;
+                }
+                let dst = if let Some(s) = store_id.filter(|&s| self.matter.economy.ledger.room(s) >= held) {
+                    Some(s)
+                } else {
+                    crawlers.iter().find_map(|&(_, _, tank, res)| {
+                        (self.matter.economy.ledger.room(tank).saturating_sub(res) >= held).then_some(tank)
+                    })
+                };
+                if let Some(dst) = dst {
+                    assert_eq!(self.matter.economy.ledger.transfer(f_held, dst, held), held);
+                    claimed_pieces.insert(fid);
+                    taken_containers.insert(f_held);
+                    melted += 1;
+                }
+            }
+        }
+        if !taken_containers.is_empty() {
+            self.matter
+                .debris
+                .retire_reclaimed(&mut self.matter.economy, &taken_containers);
+        }
+
+        // 2. Zero-loss frontline Crawler cargo refining within 36 m (0% RefiningLoss).
+        for &(kupel, channels) in &active {
+            let side = self.allied(kupel);
+            let Some(store_id) = self.mining.as_ref().and_then(|m| m.haul()).map(|h| h.store(side)) else {
+                continue;
+            };
+            let mut budget = per_second_rate(repair_rate.saturating_mul(channels as u64), self.tick);
+            if budget == 0 || self.matter.economy.ledger.room(store_id) == 0 {
+                continue;
+            }
+            let p = self.units[kupel].motion.pos.map(Fx::to_int_trunc);
+            let mut crawlers = Vec::new();
+            if let Some(m) = self.mining.as_ref() {
+                for (cid, cu) in self.units.iter().enumerate() {
+                    if cu.kind != RangeUnitKind::Crawler || !cu.status.alive
+                        || self.allied(cid) != side || self.unit_under_construction(cid)
+                    {
+                        continue;
+                    }
+                    let Some(tank) = m.tank(cid) else { continue; };
+                    if self.matter.economy.ledger.held(tank) == 0 {
+                        continue;
+                    }
+                    let q = cu.motion.pos.map(Fx::to_int_trunc);
+                    let dx = i64::from(q[0] - p[0]);
+                    let dz = i64::from(q[2] - p[2]);
+                    let d2 = dx * dx + dz * dz;
+                    if d2 <= KUPEL_REFINE_REACH * KUPEL_REFINE_REACH {
+                        crawlers.push((d2, cid, tank));
+                    }
+                }
+            }
+            crawlers.sort_unstable();
+            for (_, _, tank) in crawlers {
+                if budget == 0 {
+                    break;
+                }
+                let room = self.matter.economy.ledger.room(store_id);
+                let held = self.matter.economy.ledger.held(tank);
+                let xfer = budget.min(room).min(held);
+                if xfer > 0 {
+                    let moved = self.matter.economy.ledger.transfer(tank, store_id, xfer);
+                    budget = budget.saturating_sub(moved);
+                }
+            }
+        }
+
+        // 3. Multi-target acoustic voxel sintering across up to 4 damaged allies within 52 m.
+        for &(kupel, _) in &active {
+            let targets = self.kupel_targets(kupel);
+            if targets.is_empty() {
+                continue;
+            }
+            let side = self.allied(kupel);
+            let p = self.units[kupel].motion.pos.map(Fx::to_int_trunc);
+            let store_id = self.mining.as_ref().and_then(|m| m.haul()).map(|h| h.store(side));
+            let mut crawlers = Vec::new();
+            if let Some(m) = self.mining.as_ref() {
+                for (cid, cu) in self.units.iter().enumerate() {
+                    if cu.kind != RangeUnitKind::Crawler || !cu.status.alive
+                        || self.allied(cid) != side || self.unit_under_construction(cid)
+                    {
+                        continue;
+                    }
+                    let Some(tank) = m.tank(cid) else { continue; };
+                    let q = cu.motion.pos.map(Fx::to_int_trunc);
+                    let dx = i64::from(q[0] - p[0]);
+                    let dz = i64::from(q[2] - p[2]);
+                    let d2 = dx * dx + dz * dz;
+                    if d2 <= KUPEL_SINTER_REACH * KUPEL_SINTER_REACH {
+                        crawlers.push((d2, cid, tank));
+                    }
+                }
+            }
+            crawlers.sort_unstable();
+            let extra_requested = work_requests.get(kupel).copied().unwrap_or(0);
+            let (grid_gen, grid_demand) = power.get(kupel).copied().flatten().unwrap_or((0, 0));
+            let grid_share = if extra_requested > 0 && grid_demand > 0 {
+                (u128::from(extra_requested) * u128::from(grid_gen.min(grid_demand))
+                    / u128::from(grid_demand)) as u64
+            } else {
+                0
+            };
+            let total_demand = repair_power.saturating_mul(targets.len() as u64);
+            let eff_gen = repair_power.saturating_add(grid_share).min(total_demand);
+            let tick_work = per_second_rate(repair_rate, self.tick);
+            for target in targets {
+                let density = self.matter.body_min_quantum(target);
+                if density == 0 {
+                    continue;
+                }
+                let budget = if repair_power == 0 {
+                    tick_work
+                } else {
+                    powered_work(tick_work, eff_gen, total_demand, density, self.tick)
+                };
+                if budget < density {
+                    continue;
+                }
+                let donor = if let Some(s) = store_id.filter(|&s| self.matter.economy.ledger.held(s) >= density) {
+                    Some(s)
+                } else {
+                    crawlers.iter().find_map(|&(_, _, tank)| {
+                        (self.matter.economy.ledger.held(tank) >= density).then_some(tank)
+                    })
+                };
+                if let Some(donor) = donor {
+                    self.repair_from_source(target, donor, budget, None);
                 }
             }
         }

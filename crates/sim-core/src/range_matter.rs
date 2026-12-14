@@ -2726,6 +2726,7 @@ impl Matter {
                     modding::range::RangeUnitKind::PowerPlantT2 => voxel::unit::power_plant_t2(),
                     modding::range::RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
                     modding::range::RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
+                    modding::range::RangeUnitKind::KupelT4 => voxel::unit::kupel(),
                     modding::range::RangeUnitKind::RazlomT3 => voxel::unit::razlom_t3(),
                     modding::range::RangeUnitKind::GrebenStorage => {
                         if u.full_greben() { voxel::unit::greben_storage() }

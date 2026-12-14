@@ -2596,6 +2596,22 @@ pub fn refresh(
                         let power = economy_display::energy(value);
                         return format!("ПРЯХА Т4   {a} / {b}   +{power}   ·   союзники по бортам в 60 м");
                     }
+                    if u.kind == RangeUnitKind::KupelT4 {
+                        let (bells, targets, sources, feed) =
+                            scene.crucible.get(id).copied().unwrap_or_default();
+                        let state = if !u.status.alive {
+                            "УНИЧТОЖЕНА"
+                        } else if bells == 0 {
+                            "РЕЗОНАТОРЫ ОТКЛЮЧЕНЫ"
+                        } else if targets > 0 && !feed {
+                            "НУЖНА МАССА"
+                        } else {
+                            "В СТРОЮ"
+                        };
+                        return format!(
+                            "КУПЕЛЬ Т4 · {state}\nКолокола {bells}/4 · целей ремонта {targets} · источников сырья {sources}"
+                        );
+                    }
                     if matches!(
                         u.kind,
                         RangeUnitKind::PowerPlantT1
@@ -2801,6 +2817,9 @@ pub fn refresh(
                         selected.map_or_else(
                             || "Выберите танк или артиллерию для смены боеприпаса".into(),
                             |(_, u)| {
+                                if u.kind == RangeUnitKind::KupelT4 {
+                                    return "Без вооружения · рабочая зона 52 м / 36 м\nПлавка лома и груза краулера 0% потерь · 4 колокола спекания".into();
+                                }
                                 format!(
                                     "{} · дальность {} м\n{}",
                                     if u.kind == RangeUnitKind::RazlomT3 {

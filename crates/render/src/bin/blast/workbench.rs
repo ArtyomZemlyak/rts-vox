@@ -50,6 +50,7 @@ pub enum Tool {
     LightningTank,
     EidolonTank,
     PryahaT4,
+    KupelT4,
     Artillery,
     ArtilleryT2,
     ArtilleryTurretT2,
@@ -923,6 +924,7 @@ impl Workshop {
             | Tool::Spider
             | Tool::LightningTank
             | Tool::PryahaT4
+            | Tool::KupelT4
             | Tool::EidolonTank
             | Tool::Artillery
             | Tool::ArtilleryT2
@@ -943,6 +945,8 @@ impl Workshop {
                         RangeUnitKind::LightningTank
                     } else if self.tool == Tool::PryahaT4 {
                         RangeUnitKind::PryahaT4
+                    } else if self.tool == Tool::KupelT4 {
+                        RangeUnitKind::KupelT4
                     } else if self.tool == Tool::EidolonTank {
                         RangeUnitKind::EidolonTank
                     } else if self.tool == Tool::NuclearSilo {
@@ -3619,6 +3623,13 @@ pub fn overlay(
                     && scene.sim.supply_radius() > 0 {
                     ground_range(&mut giz, &scene.sim, [u.at[0], u.at[2]],
                         scene.sim.supply_radius() as i32, Color::srgba(0.3, 1.0, 0.45, 0.55));
+                }
+                if panel.ranges && scene.sim.allied(i) && u.kind == RangeUnitKind::KupelT4 {
+                    use sim_core::blast::economy::construction::{KUPEL_REFINE_REACH, KUPEL_SINTER_REACH};
+                    ground_range(&mut giz, &scene.sim, [u.at[0], u.at[2]],
+                        KUPEL_SINTER_REACH as i32, Color::srgba(1.0, 0.76, 0.28, 0.50));
+                    ground_range(&mut giz, &scene.sim, [u.at[0], u.at[2]],
+                        KUPEL_REFINE_REACH as i32, Color::srgba(0.36, 0.96, 0.88, 0.34));
                 }
             }
             if selected && scene.sim.allied(i) {

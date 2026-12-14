@@ -158,6 +158,7 @@ mod tests {
             voxel::unit::power_plant_t2(),
             voxel::unit::power_plant_t3(),
             voxel::unit::pryaha(),
+            voxel::unit::kupel(),
         ];
         let bindings = templates.each_ref().map(SkinBindings::new);
         let lost: Vec<u32> = range
@@ -192,6 +193,7 @@ mod tests {
                     modding::range::RangeUnitKind::PowerPlantT2 => 24,
                     modding::range::RangeUnitKind::PowerPlantT3 => 25,
                     modding::range::RangeUnitKind::PryahaT4 => 26,
+                    modding::range::RangeUnitKind::KupelT4 => 27,
                 };
                 let pristine = &templates[kind];
                 pristine

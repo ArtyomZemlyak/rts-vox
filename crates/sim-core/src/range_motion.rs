@@ -2058,6 +2058,7 @@ impl Motion {
             modding::range::RangeUnitKind::Tank
             | modding::range::RangeUnitKind::LightningTank
             | modding::range::RangeUnitKind::PryahaT4
+            | modding::range::RangeUnitKind::KupelT4
             | modding::range::RangeUnitKind::EidolonTank
             | modding::range::RangeUnitKind::Crawler
             | modding::range::RangeUnitKind::Artillery
@@ -2198,6 +2199,7 @@ impl Motion {
                 modding::range::RangeUnitKind::Tank
                     | modding::range::RangeUnitKind::LightningTank
                     | modding::range::RangeUnitKind::PryahaT4
+                    | modding::range::RangeUnitKind::KupelT4
                     | modding::range::RangeUnitKind::EidolonTank
                     | modding::range::RangeUnitKind::Crawler
                     | modding::range::RangeUnitKind::Artillery
@@ -2212,6 +2214,7 @@ impl Motion {
                 modding::range::RangeUnitKind::Tank
                     | modding::range::RangeUnitKind::LightningTank
                     | modding::range::RangeUnitKind::PryahaT4
+                    | modding::range::RangeUnitKind::KupelT4
                     | modding::range::RangeUnitKind::EidolonTank
                     | modding::range::RangeUnitKind::Crawler
                     | modding::range::RangeUnitKind::Artillery
@@ -2226,6 +2229,7 @@ impl Motion {
                 modding::range::RangeUnitKind::Tank
                     | modding::range::RangeUnitKind::LightningTank
                     | modding::range::RangeUnitKind::PryahaT4
+                    | modding::range::RangeUnitKind::KupelT4
                     | modding::range::RangeUnitKind::EidolonTank
                     | modding::range::RangeUnitKind::Crawler
                     | modding::range::RangeUnitKind::Artillery
@@ -15820,6 +15824,7 @@ mod tests {
                 RangeUnitKind::PowerPlantT1 => voxel::unit::power_plant_t1(),
                 RangeUnitKind::PowerPlantT2 => voxel::unit::power_plant_t2(),
                 RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
+                RangeUnitKind::KupelT4 => voxel::unit::kupel(),
                 RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
             };
             let mut m = Motion::new([300, 16, 300], kind, &body);
@@ -16129,6 +16134,7 @@ mod tests {
                 RangeUnitKind::PowerPlantT1 => voxel::unit::power_plant_t1(),
                 RangeUnitKind::PowerPlantT2 => voxel::unit::power_plant_t2(),
                 RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
+                RangeUnitKind::KupelT4 => voxel::unit::kupel(),
                 RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
             };
             for axis in [0, 1] {
@@ -17088,6 +17094,7 @@ mod tests {
                         RangeUnitKind::PowerPlantT1 => voxel::unit::power_plant_t1(),
                         RangeUnitKind::PowerPlantT2 => voxel::unit::power_plant_t2(),
                         RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
+                        RangeUnitKind::KupelT4 => voxel::unit::kupel(),
                         RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
                     };
                     let (start, end) = if reverse { (410, 230) } else { (230, 410) };
