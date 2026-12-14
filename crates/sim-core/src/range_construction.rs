@@ -1099,6 +1099,50 @@ impl BlastRange {
             self.matter.economy.ledger.generate(tank, rate.min(room));
         }
     }
+    /// Up to three paired induction channels. Use the actual facing and
+    /// integer world positions so a restored game needs no saved link graph.
+    pub fn pryaha_links(&self, id: usize) -> [Vec<usize>; 2] {
+        let mut sides = [Vec::new(), Vec::new()];
+        let Some(u) = self.units.get(id) else { return sides; };
+        if u.kind != RangeUnitKind::PryahaT4 || !u.status.alive || !u.status.engine
+            || !u.status.sensor || self.unit_under_construction(id) { return sides; }
+        let p = u.motion.pos.map(Fx::to_int_trunc);
+        let head = u.motion.drive.head;
+        let (c, s) = (fx::angle::cos(head), fx::angle::sin(head));
+        let mut by_distance = [Vec::new(), Vec::new()];
+        for (i, other) in self.units.iter().enumerate() {
+            if !other.status.alive || other.kind.emplacement()
+                || matches!(other.kind, RangeUnitKind::PryahaT4 | RangeUnitKind::SkobaDrone)
+                || self.allied(i) != self.allied(id) || self.unit_under_construction(i) {
+                continue;
+            }
+            let dx = other.motion.pos[0].to_int_trunc() - p[0];
+            let dz = other.motion.pos[2].to_int_trunc() - p[2];
+            let d2 = i64::from(dx).pow(2) + i64::from(dz).pow(2);
+            if d2 > 600 * 600 { continue; }
+            let lateral = c.mul(Fx::from_int(dz)).sub(s.mul(Fx::from_int(dx)));
+            // Exclude the central strip occupied by the loom itself.
+            if lateral.abs() < Fx::from_int(84) { continue; }
+            by_distance[usize::from(lateral > Fx::ZERO)].push((d2, i));
+        }
+        for (side, list) in by_distance.iter_mut().enumerate() {
+            let z = [20, 63][side];
+            // Taking out a spool breaks its half of the circuit.
+            if !(24..32).any(|x| u.body.vol.get(x, 18, z)) { continue; }
+            list.sort_unstable();
+            sides[side].extend(list.iter().take(3).map(|&(_, i)| i));
+        }
+        sides
+    }
+
+    /// One, two and three pairs deliver half, full and 1.5 times the
+    /// scenario's T3 station output, shared with the local power island.
+    fn pryaha_generation(&self, id: usize) -> u64 {
+        let [a,b] = self.pryaha_links(id);
+        let output = self.economic_rules().generation(RangeUnitKind::PowerPlantT3);
+        output.saturating_mul(a.len().min(b.len()) as u64) / 2
+    }
+
     /// Production and requested construction power for a side, per tick.
     /// Only alive, finished generators and builders currently able to work
     /// participate. Recomputed from authoritative state, so saves need no
@@ -1106,7 +1150,7 @@ impl BlastRange {
     pub fn construction_energy(&self, allied: bool) -> (u64, u64) {
         let generation = self.units.iter().enumerate().filter(|(id, u)| u.status.alive
             && self.allied(*id) == allied && !self.unit_under_construction(*id))
-            .map(|(_, u)| active_generation(u, self.economic_rules())).sum();
+            .map(|(id, _)| self.unit_energy_generation(id)).sum();
         let demand = self.economic_requests().iter().enumerate().filter(|(id, _)| self.allied(*id) == allied)
             .map(|(_, &p)| p).sum();
         (generation, demand)
@@ -1130,9 +1174,10 @@ impl BlastRange {
                 d * d
             }).sum()
         };
+        let generation: Vec<_> = (0..n).map(|i| self.unit_energy_generation(i)).collect();
         let mut sources = Vec::new();
         for id in 0..n {
-            if active(id) && active_generation(&self.units[id], self.economic_rules()) > 0 { sources.push(id); }
+            if active(id) && generation[id] > 0 { sources.push(id); }
         }
         for (i, &a) in sources.iter().enumerate() {
             for &b in &sources[..i] {
@@ -1145,7 +1190,7 @@ impl BlastRange {
             }
         }
         for id in 0..n {
-            if !active(id) || active_generation(&self.units[id], self.economic_rules()) > 0 { continue; }
+            if !active(id) || generation[id] > 0 { continue; }
             if let Some((_, source)) = sources.iter().copied().filter(|&source| self.allied(id) == self.allied(source))
                 .filter_map(|source| { let d = dist2(id, source); (d <= i64::from(self.economic_rules().power_link_reach).pow(2)).then_some((d, source)) }).min() {
                 roots[id] = source;
@@ -1156,7 +1201,7 @@ impl BlastRange {
             if !active(id) { continue; }
             let mut root = id;
             while roots[root] != root { root = roots[root]; }
-            if active_generation(&self.units[root], self.economic_rules()) > 0 { assigned[id] = Some(root); }
+            if generation[root] > 0 { assigned[id] = Some(root); }
         }
         // Drone thrusters and the carried printer are supplied by the home
         // station. Flying beyond the cable radius must not strand the craft.
@@ -1171,7 +1216,7 @@ impl BlastRange {
         let mut totals = vec![(0u64, 0u64); n];
         for id in 0..n {
             if let Some(root) = assigned[id] {
-                totals[root].0 = totals[root].0.saturating_add(active_generation(&self.units[id], self.economic_rules()));
+                totals[root].0 = totals[root].0.saturating_add(generation[id]);
             }
         }
         for (id, &demand) in requests.iter().enumerate() {
@@ -1188,7 +1233,10 @@ impl BlastRange {
         self.mining.as_ref().and_then(|m| m.data().balance.as_ref()).unwrap_or_else(|| Balance::legacy())
     }
     pub fn unit_energy_generation(&self, id: usize) -> u64 {
-        self.units.get(id).filter(|u| u.status.alive).map_or(0, |u| active_generation(u, self.economic_rules()))
+        self.units.get(id).filter(|u| u.status.alive).map_or(0, |u| {
+            if u.kind == RangeUnitKind::PryahaT4 { self.pryaha_generation(id) }
+            else { active_generation(u, self.economic_rules()) }
+        })
     }
     fn economic_requests(&self) -> Vec<u64> {
         let n = self.units.len();

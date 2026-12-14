@@ -136,6 +136,7 @@ fn clean_callsign(kind: RangeUnitKind, compact: bool) -> &'static str {
         ArtilleryTurretT2 => if compact { "БАШНЯ" } else { "АРТБАШНЯ" },
         ArtilleryTurretT3 => if compact { "ОСАДА" } else { "ОСАДНАЯ БАШНЯ" },
         NuclearSilo => if compact { "ШАХТА" } else { "ЯДЕРНАЯ ШАХТА" },
+        PryahaT4 => "ПРЯХА Т4",
         Crawler => "КРАУЛЕР",
         LightningTank => if compact { "Э-ТАНК" } else { "ЭЛЕКТРОТАНК" },
         EidolonTank => "СКАТ",
@@ -165,6 +166,7 @@ fn line_item_name(kind: RangeUnitKind) -> &'static str {
         ArtilleryTurretT2 => "Артбашня",
         ArtilleryTurretT3 => "Осадная",
         NuclearSilo => "Шахта",
+        PryahaT4 => "Пряха Т4",
         Crawler => "Краулер",
         LightningTank => "Электротанк",
         EidolonTank => "Скат",
@@ -616,6 +618,14 @@ fn format_local_status(
 ) -> String {
     let unit = &scene.sim.units[id];
     let kind = unit.kind;
+    if kind == RangeUnitKind::PryahaT4 {
+        let [a,b] = scene.sim.pryaha_links(id);
+        if a.is_empty() || b.is_empty() {
+            return format!("Борта {} · {}  /  нужны союзники в 60 м", a.len(), b.len());
+        }
+        let power = economy_display::energy(scene.sim.unit_energy_generation(id));
+        return format!("Борта {} · {}  /  +{power}", a.len(), b.len());
+    }
     let power_suffix = |short: bool| -> String {
         snapshot
             .energy_local

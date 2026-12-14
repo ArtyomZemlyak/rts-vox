@@ -353,6 +353,7 @@ mod tests {
                             | RangeUnitKind::PowerPlantT1
                             | RangeUnitKind::PowerPlantT2
                             | RangeUnitKind::PowerPlantT3
+                            | RangeUnitKind::PryahaT4
                             | RangeUnitKind::Crawler
                             | RangeUnitKind::GrebenStorage
                             | RangeUnitKind::KilFactoryT1
@@ -393,6 +394,7 @@ mod tests {
             .filter(|kind| !matches!(
                 kind,
                 RangeUnitKind::Commander
+                    | RangeUnitKind::PryahaT4
                     | RangeUnitKind::Crawler
                     | RangeUnitKind::Walker04
                     | RangeUnitKind::RazlomT3
@@ -457,6 +459,7 @@ mod tests {
                     k,
                     RangeUnitKind::Commander
                         | RangeUnitKind::NuclearSilo
+                        | RangeUnitKind::PryahaT4
                         | RangeUnitKind::Crawler
                         | RangeUnitKind::LightningTank
                         | RangeUnitKind::EidolonTank

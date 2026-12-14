@@ -105,11 +105,12 @@ pub enum RangeUnitKind {
     PowerPlantT1,
     PowerPlantT2,
     PowerPlantT3,
+    PryahaT4,
 }
 
 impl RangeUnitKind {
     /// Canonical order for kind-indexed capability tables.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Tank,
         Self::Strider,
         Self::Spider,
@@ -136,6 +137,7 @@ impl RangeUnitKind {
         Self::PowerPlantT1,
         Self::PowerPlantT2,
         Self::PowerPlantT3,
+        Self::PryahaT4,
     ];
     pub const COUNT: usize = Self::ALL.len();
     pub const fn index(self) -> usize {
@@ -166,6 +168,7 @@ impl RangeUnitKind {
             Self::PowerPlantT1 => 23,
             Self::PowerPlantT2 => 24,
             Self::PowerPlantT3 => 25,
+            Self::PryahaT4 => 26,
         }
     }
 

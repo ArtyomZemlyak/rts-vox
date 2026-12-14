@@ -416,6 +416,97 @@ fn kil_tank_drives_out_front_first_at_every_factory_rotation() {
 }
 
 #[test]
+fn pryaha_induction_needs_both_sides_and_intact_looms() {
+    let l = RangeLayout::from_ron(include_str!("../../../data/asset-studio/pryaha/demo.ron")).unwrap();
+    let mut r = range(l);
+    let station = r.economic_rules().generation(RangeUnitKind::PowerPlantT3);
+    assert_eq!(r.battle_weapon(0), None);
+    assert_eq!(r.pryaha_links(0), [vec![1, 3], vec![2, 4]]);
+    assert_eq!(r.unit_energy_generation(0), station);
+    assert_eq!(r.construction_energy(true).0, station);
+    assert_eq!(r.construction_power_networks()[1].unwrap().0, station);
+    let copy = BlastRange::restore(r.config, &r.snapshot()).unwrap();
+    assert_eq!(r.state_hash(), copy.state_hash());
+    assert_eq!(r.pryaha_links(0), copy.pryaha_links(0));
+    // Both nearest vehicles are now in the central strip.
+    r.units[0].motion.drive.head = fx::angle::FULL / 4;
+    assert_eq!(r.unit_energy_generation(0), 0);
+    r.units[0].motion.drive.head = 0;
+    r.units[1].status.alive = false;
+    assert_eq!(r.unit_energy_generation(0), station / 2);
+    for x in 24..32 {
+        assert!(r.units[0].body.remove(x, 18, 63));
+    }
+    assert!(r.pryaha_links(0)[1].is_empty());
+    assert_eq!(r.unit_energy_generation(0), 0);
+    assert!(r.construction_power_networks()[1].is_none());
+}
+
+#[test]
+fn pryaha_limits_pairs_and_excludes_enemies_and_out_of_range_vehicles() {
+    let mut l = RangeLayout::from_ron(include_str!("../../../data/asset-studio/pryaha/demo.ron")).unwrap();
+    // Two extra vehicles on each side, then a closer enemy in the same sector.
+    for (x, z, allied) in [(715, 256, true), (715, 768, true), (891, 256, true),
+                          (891, 768, true), (512, 390, false)] {
+        l.units.push(RangeUnitDef { kind: RangeUnitKind::Tank, allied, at: [x, 16, z], weapon: None });
+    }
+    let mut r = range(l);
+    let station = r.economic_rules().generation(RangeUnitKind::PowerPlantT3);
+    assert_eq!(r.pryaha_links(0), [vec![1, 3, 5], vec![2, 4, 6]]);
+    assert_eq!(r.unit_energy_generation(0), station * 3 / 2);
+    r.units[7].status.alive = false;
+    r.units[5].motion.pos[0] = fx::Fx::from_int(1090);
+    assert_eq!(r.unit_energy_generation(0), station);
+    r.units[0].status.sensor = false;
+    assert_eq!(r.unit_energy_generation(0), 0);
+}
+
+#[test]
+fn pryaha_is_exclusive_to_t4_and_restores_during_physical_exit() {
+    use RangeUnitKind::{KilFactoryT1, KilFactoryT2, KilFactoryT3, KilFactoryT4, PryahaT4};
+    let mut e = RangeEconomy::stock();
+    for kind in [KilFactoryT1, KilFactoryT2, KilFactoryT3, KilFactoryT4] {
+        assert_eq!(e.products(kind).contains(&PryahaT4), kind == KilFactoryT4);
+    }
+    let mut l = modding::laboratory::Definition::stock().layout;
+    l.size = [1792, 384, 1536];
+    l.clear_max = [1791, 1535];
+    l.battle = true;
+    l.units = vec![RangeUnitDef { kind: KilFactoryT4, allied: true, at: [1000, 16, 800], weapon: None }];
+    e.balance = None;
+    e.bank.as_mut().unwrap().base_store = 1 << 40;
+    e.kind_mut(PryahaT4).unwrap().build_secs = 1;
+    let prod = e.production.as_mut().unwrap();
+    prod.supply_radius = 0;
+    prod.pipeline_cost_per_cell = 0;
+    prod.producers = vec![Producer { kind: KilFactoryT4, produces: vec![PryahaT4] }];
+    l.economy = Some(e);
+    let mut r = range(l);
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+    let cost = r.production_cost(PryahaT4).unwrap();
+    assert_eq!(cost, 125_858_880);
+    seed(&mut r, true, cost);
+    assert_eq!(r.enqueue_product(0, PryahaT4, true), Outcome::Applied);
+    for _ in 0..BUILD { r.production_phase(); }
+    assert_eq!(r.factory_exiting_unit(0), Some(1));
+    assert_eq!(r.units[1].kind, PryahaT4);
+    for _ in 0..8 { r.step(); }
+    let mut saved = BlastRange::restore(r.config, &r.snapshot()).expect("restore loom in gate");
+    saved.set_physics_workers(1);
+    saved.set_navigation_workers(1);
+    for _ in 0..400 {
+        r.step();
+        saved.step();
+        if r.factory_exiting_unit(0).is_none() { break; }
+    }
+    assert_eq!(r.state_hash(), saved.state_hash());
+    assert_eq!(r.factory_exiting_unit(0), None);
+    assert!(r.units[1].bounds().1[0] <= r.units[0].bounds().0[0] - super::LAUNCH_CLEARANCE);
+    assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
 fn kil_mixed_queue_keeps_the_next_corridor_clear_and_honours_the_last_rally() {
     use RangeUnitKind::{Crawler, KilFactoryT1, Tank};
     let mut l = modding::laboratory::Definition::stock().layout;

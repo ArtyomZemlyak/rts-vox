@@ -73,7 +73,7 @@ fn priority_rank(kind: RangeUnitKind, allied: bool, selected: bool) -> u8 {
         2
     } else if kind == SkobaDrone {
         5
-    } else if kind == Crawler {
+    } else if matches!(kind, Crawler | PryahaT4) {
         4
     } else {
         3

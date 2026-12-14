@@ -1030,6 +1030,7 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
                     ("Паук", Action::Tool(Tool::Spider)),
                     ("Электротанк T2", Action::Tool(Tool::LightningTank)),
                     ("Скат · эйдолоны", Action::Tool(Tool::EidolonTank)),
+                    ("Пряха Т4 · энергия", Action::Tool(Tool::PryahaT4)),
                 ],
             ),
             (
@@ -2160,7 +2161,7 @@ pub fn actions(
                         RangeUnitKind::Strider => 4,
                         RangeUnitKind::Spider | RangeUnitKind::Walker04 => 6,
                         RangeUnitKind::RazlomT3 => 0,
-                        RangeUnitKind::Crawler => 0,
+                        RangeUnitKind::Crawler | RangeUnitKind::PryahaT4 => 0,
                         RangeUnitKind::Tank => 5,
                         RangeUnitKind::LightningTank => 6,
                         RangeUnitKind::EidolonTank => 5,

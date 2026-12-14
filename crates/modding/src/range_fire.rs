@@ -45,6 +45,7 @@ impl Tuning {
             crate::range::RangeUnitKind::Tank
             | crate::range::RangeUnitKind::LightningTank
             | crate::range::RangeUnitKind::EidolonTank
+            | crate::range::RangeUnitKind::PryahaT4
             | crate::range::RangeUnitKind::Crawler
             | crate::range::RangeUnitKind::Artillery
             | crate::range::RangeUnitKind::ArtilleryT2 => &self.tank,

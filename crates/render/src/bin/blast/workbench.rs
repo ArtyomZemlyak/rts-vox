@@ -49,6 +49,7 @@ pub enum Tool {
     Spider,
     LightningTank,
     EidolonTank,
+    PryahaT4,
     Artillery,
     ArtilleryT2,
     ArtilleryTurretT2,
@@ -921,6 +922,7 @@ impl Workshop {
             | Tool::Strider
             | Tool::Spider
             | Tool::LightningTank
+            | Tool::PryahaT4
             | Tool::EidolonTank
             | Tool::Artillery
             | Tool::ArtilleryT2
@@ -939,6 +941,8 @@ impl Workshop {
                         RangeUnitKind::Spider
                     } else if self.tool == Tool::LightningTank {
                         RangeUnitKind::LightningTank
+                    } else if self.tool == Tool::PryahaT4 {
+                        RangeUnitKind::PryahaT4
                     } else if self.tool == Tool::EidolonTank {
                         RangeUnitKind::EidolonTank
                     } else if self.tool == Tool::NuclearSilo {

@@ -25,6 +25,7 @@ pub const fn names(kind: RangeUnitKind) -> UnitNames {
         NuclearSilo => UnitNames { full: "Ядерная шахта", short: "ШАХТА", code: "ШАХТА" },
         Crawler => UnitNames { full: "Краулер", short: "КРАУЛЕР", code: "КРЛ" },
         LightningTank => UnitNames { full: "Электротанк", short: "Э-ТАНК", code: "ЭТК" },
+        PryahaT4 => UnitNames { full: "Пряха Т4", short: "Пряха", code: "ПРЯ·4" },
         EidolonTank => UnitNames { full: "Скат", short: "СКАТ", code: "СКАТ" },
         Walker04 => UnitNames { full: "Тяжёлый шагоход", short: "ШАГ Т3", code: "ШАГ·3" },
         RazlomT3 => UnitNames { full: "Разлом", short: "РАЗЛОМ", code: "РЗЛ·3" },

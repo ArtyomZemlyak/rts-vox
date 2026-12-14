@@ -29,6 +29,7 @@ impl Tuning {
             Tank|EidolonTank|Artillery=>100,
             LightningTank|ArtilleryT2=>self.tier2_speed_pct,
             Crawler=>self.tier2_speed_pct,
+            PryahaT4=>self.crawler_speed_pct,
             _=>return None,
         };
         let speed=baseline*self.speed_multiplier*pct/100;

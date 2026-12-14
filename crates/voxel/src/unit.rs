@@ -1232,6 +1232,32 @@ fn legacy_crawler() -> UnitBody {
     large
 }
 
+/// Twin induction looms. The same bytes back the workshop, collision
+/// volume, fragments and damage masks. Paint lives separately in render.
+pub fn pryaha() -> UnitBody {
+    static TEMPLATE: std::sync::OnceLock<UnitBody> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let data: &[u8; 56*50*84] = include_bytes!("../../../data/asset-studio/pryaha/body.bin");
+        let mut u = UnitBody::new_scaled(56, 50, 84, 6, 200);
+        for (i, &v) in data.iter().enumerate() {
+            if v == 0 { continue; }
+            let part = match v >> 4 {
+                0 => Part::Armour,
+                1 => Part::Core,
+                2 => Part::Engine,
+                4 => Part::Sensor,
+                _ => unreachable!("invalid loom part"),
+            };
+            let (x, y, z) = (i % 56, i / 56 % 50, i / (56 * 50));
+            u.set(x, y, z, part);
+            u.set_finish(x, y, z, v & 15);
+        }
+        assert!(u.seat_core());
+        u.turret_y = u.vol.ny;
+        u
+    }).clone()
+}
+
 /// «Старатель»: closed bunker, four track pods and one shield cutting head.
 pub fn crawler() -> UnitBody {
     let mut u = UnitBody::new_scaled(184, 52, 80, 8, BODY_MM);

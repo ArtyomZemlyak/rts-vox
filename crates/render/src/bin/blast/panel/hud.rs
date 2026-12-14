@@ -2416,7 +2416,7 @@ pub fn refresh(
                         theme::TEXT.with_alpha(0.74)
                     })
                 }
-                n if (200..226).contains(&n) => {
+                n if (200..200 + RangeUnitKind::COUNT as u8).contains(&n) => {
                     let idx = (n - 200) as usize;
                     Some(if kind_selected.get(idx).copied().unwrap_or(false) {
                         Color::WHITE
@@ -2537,7 +2537,7 @@ pub fn refresh(
                     format!("{} {:02}", crate::unit_names::names(u.kind).short, unit_id + 1)
                 })
             }
-            n if (170..196).contains(&n) => {
+            n if (170..170 + RangeUnitKind::COUNT as u8).contains(&n) => {
                 let idx = (n - 170) as usize;
                 let count = kind_counts.get(idx).copied().unwrap_or(0);
                 if battle && count > 0 {
@@ -2546,7 +2546,7 @@ pub fn refresh(
                     String::new()
                 }
             }
-            n if (200..226).contains(&n) => {
+            n if (200..200 + RangeUnitKind::COUNT as u8).contains(&n) => {
                 let idx = (n - 200) as usize;
                 RangeUnitKind::ALL
                     .get(idx)
@@ -2591,6 +2591,11 @@ pub fn refresh(
             1 => selected.map_or_else(
                 || "Выберите свой юнит".into(),
                 |(id, u)| {
+                    if u.kind == RangeUnitKind::PryahaT4 {
+                        let (a,b,value) = scene.loom.get(id).copied().unwrap_or_default();
+                        let power = economy_display::energy(value);
+                        return format!("ПРЯХА Т4   {a} / {b}   +{power}   ·   союзники по бортам в 60 м");
+                    }
                     if matches!(
                         u.kind,
                         RangeUnitKind::PowerPlantT1

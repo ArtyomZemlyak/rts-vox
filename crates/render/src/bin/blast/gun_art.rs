@@ -121,6 +121,7 @@ pub fn emitters(
         RangeUnitKind::Tank | RangeUnitKind::LightningTank | RangeUnitKind::EidolonTank => 3.0,
         RangeUnitKind::Spider => 12.0,
         RangeUnitKind::Walker04 | RangeUnitKind::Commander => 15.0,
+        RangeUnitKind::PryahaT4 => 10.0,
         RangeUnitKind::Crawler => 8.0,
         RangeUnitKind::RazlomT3 => 8.0,
         RangeUnitKind::Artillery => 3.0,

@@ -521,7 +521,7 @@ pub fn tier(kind: RangeUnitKind) -> u8 {
         | PowerPlantT2 => 2,
         Spider | Walker04 | ArtilleryTurretT3 | NuclearSilo | RazlomT3 | KilFactoryT3
         | PowerPlantT3 => 3,
-        KilFactoryT4 => 4,
+        KilFactoryT4 | PryahaT4 => 4,
         _ => 1,
     }
 }
@@ -914,6 +914,7 @@ fn role_subtitle(kind: RangeUnitKind) -> &'static str {
     use RangeUnitKind::*;
     match kind {
         Tank => "Линейный бронетанк прорыва",
+        PryahaT4 => "Генератор · союзные машины по обоим бортам в 60 м",
         EidolonTank => "Манёвренная машина огневой поддержки",
         LightningTank => "Разрядный танк энергетического контура",
         Strider => "Двуногий шагоход пересечённой местности",

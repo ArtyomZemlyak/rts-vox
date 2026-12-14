@@ -220,6 +220,8 @@ pub fn skoba_thrusters(
 
 #[path = "moving/buildings.rs"]
 pub(crate) mod buildings;
+#[path = "moving/pryaha.rs"]
+pub(crate) mod pryaha;
 
 fn gate_open(active: bool, elapsed: f32) -> f32 {
     if active {
@@ -545,6 +547,7 @@ fn template_rigs() -> &'static [Vec<LegRig>] {
             voxel::unit::power_plant_t1(),
             voxel::unit::power_plant_t2(),
             voxel::unit::power_plant_t3(),
+            voxel::unit::pryaha(),
         ];
         templates
             .iter()

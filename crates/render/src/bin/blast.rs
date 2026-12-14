@@ -1457,6 +1457,7 @@ fn main() {
                         moving::buildings::animate,
                         moving::crawler_mechanisms,
                         moving::skoba_thrusters,
+                        moving::pryaha::animate,
                         laboratory::section_clip_units,
                         laboratory::section_unit_caps,
                     )
@@ -1972,6 +1973,7 @@ fn setup(
             SkinBindings::new(&voxel::unit::power_plant_t1()),
             SkinBindings::new(&voxel::unit::power_plant_t2()),
             SkinBindings::new(&voxel::unit::power_plant_t3()),
+            SkinBindings::new(&voxel::unit::pryaha()),
         ]),
         pristine: Arc::new([
             voxel::unit::tank(),
@@ -2000,6 +2002,7 @@ fn setup(
             voxel::unit::power_plant_t1(),
             voxel::unit::power_plant_t2(),
             voxel::unit::power_plant_t3(),
+            voxel::unit::pryaha(),
         ]),
         seen: Vec::new(),
         pending: Vec::new(),
@@ -3966,7 +3969,13 @@ fn framing(
                         .get(id)
                         .map_or(centre, |u| Vec3::from(u.at.map(|v| v as f32)))
                         + Vec3::Y * (unit_top / 2).max(14) as f32;
-                    offset = Vec3::new(if id == 1 { 190.0 } else { -190.0 }, 170.0, 245.0);
+                    // Keep both apertures visible in the wide loom's close-up.
+                    offset = if scene.sim.units.get(id).is_some_and(|u|
+                        u.kind == modding::range::RangeUnitKind::PryahaT4) {
+                        Vec3::new(340.0, 117.0, 112.0)
+                    } else {
+                        Vec3::new(if id == 1 { 190.0 } else { -190.0 }, 170.0, 245.0)
+                    };
                     height = (unit_top + 30).max(100) as f32;
                 } else if scene.view == 0 {
                     let v = ((age - 2.1) / 2.4).clamp(0.0, 1.0);

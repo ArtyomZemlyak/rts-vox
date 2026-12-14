@@ -17,6 +17,7 @@ pub(super) struct UiSnapshot {
     pub crawler_cargo: Vec<Option<(u64, u64, bool, bool, u64, u64, &'static str)>>,
     pub base_cargo: Vec<Option<(u64, u64)>>,
     pub electric_support: Vec<u32>,
+    pub loom: Vec<(usize, usize, u64)>,
     pub energy_total: (u64, u64),
     pub matter_total: Option<(u64, u64)>,
     pub matter_rate_per_sec: Option<i64>,
@@ -190,6 +191,12 @@ pub(super) fn publish(
             .then(|| scene.sim.side_store(scene.sim.allied(i)))
             .flatten()
         }));
+    output.loom.clear();
+    output.loom.extend(scene.sim.units.iter().enumerate().map(|(i, u)| {
+        if u.kind != modding::range::RangeUnitKind::PryahaT4 { return (0, 0, 0); }
+        let [a, b] = scene.sim.pryaha_links(i);
+        (a.len(), b.len(), scene.sim.unit_energy_generation(i))
+    }));
     output.electric_support.clear();
     output
         .electric_support
