@@ -228,3 +228,47 @@ fn raster_cut_marks_only_the_newly_exposed_side() {
     }
     assert_eq!(marked, 1);
 }
+
+#[test]
+fn detached_segment_preserves_cuts_dents_and_shared_edges_across_finishes() {
+    for (kind, root) in [
+        (RangeUnitKind::Tank, voxel::unit::tank()),
+        (RangeUnitKind::Strider, voxel::unit::strider()),
+    ] {
+        let i = root.legs.first().map_or(0, |leg| leg.thigh as usize);
+        let mut damaged = root.segments[i].body.clone();
+        let mark = [2, 0, 0];
+        assert!(damaged.remove(3, 0, 0));
+        let part = loose(&damaged).in_segment(i as u8);
+        let dented = part.clone().with_dents([(mark, 40)].into_iter().collect());
+        assert_eq!(dented.geom_hash(), part.geom_hash());
+        assert_ne!(dented.hash(), part.hash());
+        let build = |chunk| section_with_art(&root, chunk, [0.2; 3], SectionArt::Stock(kind));
+        let baseline = build(&part);
+        let mesh = build(&dented);
+        let mut shared = std::collections::BTreeMap::new();
+        let mut moved = false;
+        let mut cut = false;
+        let mut dent = false;
+        for ((f, old), (g, new)) in baseline.iter().zip(&mesh) {
+            assert_eq!(f, g);
+            assert_eq!(old.idx, new.idx);
+            assert_eq!(old.pos.len(), new.pos.len());
+            moved |= old.pos != new.pos;
+            for (span, depth) in &new.scars {
+                assert!(span.end <= new.pos.len());
+                cut |= *depth == 0.;
+                dent |= *depth > 0.;
+            }
+            for (u, v) in old.pos.iter().zip(&new.pos) {
+                let key = u.map(f32::to_bits);
+                assert_eq!(shared.entry(key).or_insert(*v), v);
+            }
+            for t in new.pos.chunks_exact(3) {
+                let [a, b, c] = [t[0], t[1], t[2]].map(Vec3::from);
+                assert!((b - a).cross(c - a).length_squared() > 1e-12);
+            }
+        }
+        assert!(moved && cut && dent, "{kind:?}");
+    }
+}

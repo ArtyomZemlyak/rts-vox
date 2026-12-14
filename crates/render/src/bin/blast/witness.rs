@@ -337,7 +337,29 @@ fn build_body(
         } else {
             None
         };
-        let owners = if let Some(micro) = raster {
+        let damaged_part = segment.filter(|&s| s != 255 && unit.revision.damage > 0);
+        let owners = if let Some(seg) = damaged_part {
+            // A segment cell belongs to this part, regardless of its pose,
+            // bevel normal or the location of a neighbouring hull panel.
+            render::model::segment_to_mesh(
+                body, &pristine.segments[seg].body, body_tint(unit.allied, id), pivot, &mut bufs,
+                if stock { render::model::stock_paint(unit.revision.kind, segment) } else { None },
+                |cell| {
+                    let direct = unit.segment_dents.get(&(seg as u8, cell)).map_or(0., |&work| {
+                        let cost = sim_core::blast::unit_work(body, cell.map(usize::from), config);
+                        work as f32 / cost.max(1) as f32
+                    });
+                    let backing = skins.owner(pristine, seg, cell)
+                        .and_then(|p| unit.dents.get(&p).map(|&work| (p, work)))
+                        .map_or(0., |(p, work)| {
+                            let cost = sim_core::blast::unit_work(&unit.body, p.map(usize::from), config);
+                            work as f32 / cost.max(1) as f32
+                        });
+                    direct.max(backing)
+                },
+            );
+            None
+        } else if let Some(micro) = raster {
             // Imported volumes are rigid, with one full-height root layer.
             if rows.0 == rows.1 {
                 return;
@@ -372,7 +394,7 @@ fn build_body(
                 siege_steel(buf);
             }
             weather(buf, k);
-            if unit.revision.damage > 0 {
+            if unit.revision.damage > 0 && damaged_part.is_none() {
                 for j in 0..buf.pos.len() {
                     let normal = Vec3::from(buf.nrm[j]);
                     let local = Vec3::from(buf.pos[j]) + Vec3::from(pivot) - normal * 0.08;
@@ -383,13 +405,7 @@ fn build_body(
                         cell.z as u8,
                     ]);
                     let face = owners.as_ref().map(|cells| cells[k][j / 4]);
-                    let owner = if let Some(face) = face {
-                        Some(face.cell)
-                    } else if let Some(seg) = segment.filter(|&seg| seg != 255) {
-                        local_cell.and_then(|cell| skins.owner(pristine, seg, cell))
-                    } else {
-                        local_cell
-                    };
+                    let owner = face.map(|f| f.cell).or(local_cell);
                     let mut severity = 0.0_f32;
                     if let Some(owner) = owner {
                         let work = unit.dents.get(&owner).copied().unwrap_or(0);
@@ -400,21 +416,6 @@ fn build_body(
                                 config,
                             );
                             severity = (work as f32 / cost as f32).clamp(0.0, 1.0);
-                        }
-                    }
-                    if let (Some(seg), Some(cell)) = (segment.filter(|&seg| seg != 255), local_cell) {
-                        let work = unit
-                            .segment_dents
-                            .get(&(seg as u8, cell))
-                            .copied()
-                            .unwrap_or(0);
-                        if work > 0 {
-                            let cost = sim_core::blast::unit_work(
-                                &unit.body.segments[seg].body,
-                                cell.map(usize::from),
-                                config,
-                            );
-                            severity = severity.max((work as f32 / cost as f32).clamp(0.0, 1.0));
                         }
                     }
                     if severity > 0.0 {
@@ -466,6 +467,8 @@ fn build_body(
             }
             if unit.revision.dead {
                 wreck::charred(buf, k);
+            } else {
+                render::model::finish_damage(buf, false);
             }
             let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
             for p in &mut buf.pos {
@@ -827,6 +830,48 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn dead_moving_parts_retain_local_holes_and_dents_without_repainting_neighbours() {
+        for kind in [RangeUnitKind::Tank, RangeUnitKind::Strider] {
+            let sim = single(kind);
+            let pristine = &sim.units[0].body;
+            let skins = SkinBindings::new(pristine);
+            let mut snap = snapshot(&sim, 0);
+            let seg = pristine.legs.first().map_or(0, |leg| leg.thigh as usize);
+            let part = &mut snap.body.segments[seg].body;
+            let cell = [2, 0, 0];
+            assert!(part.remove(3, 0, 0));
+            let cost = sim_core::blast::unit_work(part, cell.map(usize::from), &snap.config);
+            snap.revision.damage += 1;
+            snap.revision.dead = true;
+            let hole = build(&snap, pristine, &skins);
+            snap.segment_dents.insert((seg as u8, cell), cost / 2);
+            snap.revision.damage += 1;
+            let dead = build(&snap, pristine, &skins);
+            snap.revision.dead = false;
+            let live = build(&snap, pristine, &skins);
+            assert_eq!(dead.len(), live.len());
+            assert_eq!(dead.len(), hole.len());
+            let mut changed = (false, false);
+            for ((before, after), alive) in hole.iter().zip(&dead).zip(&live) {
+                let position = Mesh::ATTRIBUTE_POSITION;
+                let color = Mesh::ATTRIBUTE_COLOR;
+                assert_eq!(after.mesh.attribute(position), alive.mesh.attribute(position));
+                let moved = before.mesh.attribute(position) != after.mesh.attribute(position);
+                let marked = before.mesh.attribute(color) != after.mesh.attribute(color);
+                if after.segment == Some(seg) {
+                    changed.0 |= moved;
+                    changed.1 |= marked;
+                } else {
+                    assert!(!moved && !marked, "{kind:?} changed a different part");
+                }
+            }
+            assert_eq!(changed, (true, true), "{kind:?}");
+            snap.seg_gone[seg] = true;
+            assert!(build(&snap, pristine, &skins).iter().all(|p| p.segment != Some(seg)));
+        }
+    }
+
     #[test]
     fn damaged_tank_plate_changes_its_own_visible_mesh() {
         let pristine = voxel::unit::tank();

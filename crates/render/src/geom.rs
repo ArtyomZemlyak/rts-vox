@@ -24,6 +24,9 @@ pub struct MeshBuf {
     pub pos: Vec<[f32; 3]>,
     pub nrm: Vec<[f32; 3]>,
     pub idx: Vec<u32>,
+    /// Sparse CPU-only spans of damaged bevel vertices. Zero depth is a
+    /// newly exposed cut. Positive depth is the fraction of work absorbed.
+    pub scars: Vec<(std::ops::Range<usize>, f32)>,
     /// Цвет вершины. У юнитов несёт роль воксела (ADR-172), у рельефа —
     /// материал (ADR-175). Пуст только у неокрашенного разворота.
     pub col: Vec<[f32; 4]>,
@@ -45,6 +48,7 @@ impl MeshBuf {
         self.pos.clear();
         self.nrm.clear();
         self.idx.clear();
+        self.scars.clear();
         self.col.clear();
         self.uv.clear();
         self.tan.clear();

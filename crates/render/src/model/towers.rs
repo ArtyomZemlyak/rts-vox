@@ -136,7 +136,7 @@ pub(super) fn detached(
     kind: RangeUnitKind,
     template: &UnitBody,
     cells: impl Iterator<Item = Cell>,
-) -> Option<(Vec<(Cell, Part, u8)>, &'static str)> {
+) -> Option<(Vec<(Cell, Part, u8)>, &'static str, impl Fn(Cell) -> Cell)> {
     let art = shell(kind)?;
     if dimensions(template) != art.dims || template.turret_y != art.split {
         return None;
@@ -155,7 +155,7 @@ pub(super) fn detached(
             cursor = art.next[i];
         }
     }
-    Some((visible, art.tiles))
+    Some((visible, art.tiles, move |p| art.owners[index(p, art.dims)]))
 }
 
 /// Render each half separately so both contact surfaces remain closed when rotated.

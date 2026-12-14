@@ -64,6 +64,7 @@ type Tile = Option<(u8, [u8; 4])>;
 
 /// Mesh only the bounding box of a loose piece. Keep the source pivot and
 /// original tile addresses, including face orientation at newly opened cuts.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn detached_mesh(
     source: &UnitBody,
     cells: &[([u8; 3], voxel::Part, u8)],
@@ -71,9 +72,11 @@ pub(super) fn detached_mesh(
     centre: [f32; 3],
     outs: &mut [MeshBuf; FINISHES],
     micro: &str,
-) {
+    owner: impl Fn([u8; 3]) -> [u8; 3],
+    dent: impl Fn([u8; 3]) -> f32,
+) -> Owners {
     if cells.is_empty() {
-        return;
+        return std::array::from_fn(|_| Vec::new());
     }
     let mut lo = [u8::MAX; 3];
     let mut hi = [0; 3];
@@ -103,7 +106,14 @@ pub(super) fn detached_mesh(
         }
     }
     let pivot = std::array::from_fn(|a| centre[a] - f32::from(lo[a]));
-    mesh_tiles(Grid::whole(&part, tiles), tint, pivot, outs, |_| 0.0);
+    let source_cell = |p: [u8; 3]| owner(std::array::from_fn(|a| p[a] + lo[a]));
+    let mut faces = mesh_tiles(Grid::whole(&part, tiles), tint, pivot, outs, |p| {
+        dent(source_cell(p))
+    });
+    for face in faces.iter_mut().flatten() {
+        face.cell = source_cell(face.cell);
+    }
+    faces
 }
 
 /// Direction is that of the source cell face, even on a fitted plane.

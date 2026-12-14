@@ -127,6 +127,13 @@ impl View {
         if metadata.revision != Revision::of(unit, &world.config) || metadata.anchor != unit.at {
             return None;
         }
+        // Lost support and transfer to debris are distinct events. During
+        // a budgeted split the segment body still contains exactly the
+        // cells not emitted as fragments, including their local wear.
+        let mut hidden = unit.seg_gone.clone();
+        for &seg in unit.segment_shed_pending() {
+            hidden[usize::from(seg)] = false;
+        }
         Some(Mesh {
             generation,
             tick: world.tick,
@@ -135,7 +142,7 @@ impl View {
             body: unit.body.clone(),
             dents: unit.dents.clone(),
             segment_dents: unit.segment_dents().clone(),
-            seg_gone: unit.seg_gone.clone(),
+            seg_gone: hidden,
             allied: world.battle_mode().then(|| world.allied(id)),
             config: world.config,
         })
@@ -160,6 +167,7 @@ pub struct Mesh {
     pub body: UnitBody,
     pub dents: BTreeMap<[u8; 3], u32>,
     pub segment_dents: BTreeMap<(u8, [u8; 3]), u32>,
+    /// Hidden only once transfer is complete. Physics stops support immediately.
     pub seg_gone: Vec<bool>,
     pub allied: Option<bool>,
     pub config: ExplosionConfig,

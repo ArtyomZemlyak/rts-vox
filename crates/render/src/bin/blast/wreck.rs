@@ -43,4 +43,5 @@ pub fn charred(buf: &mut MeshBuf, finish: usize) {
         let c = (substrate + ash * (deposit + bevel * 0.047)).min(0.14);
         buf.col[i] = [c, c * 0.91, c * 0.78, 1.0];
     }
+    render::model::finish_damage(buf, true);
 }

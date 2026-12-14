@@ -87,6 +87,7 @@ pub struct PublishedUnit {
     seg_removed: Vec<(u8, [u8; 3])>,
     seg_dents: BTreeMap<(u8, [u8; 3]), u32>,
     seg_gone: Vec<bool>,
+    seg_shed: Vec<u8>,
 }
 
 impl PublishedUnit {
@@ -139,6 +140,7 @@ impl PublishedUnit {
             seg_removed: src.seg_removed.clone(),
             seg_dents: src.seg_dents.clone(),
             seg_gone: src.seg_gone.clone(),
+            seg_shed: src.seg_shed.clone(),
         }
     }
 
@@ -162,6 +164,8 @@ impl PublishedUnit {
         self.skoba_form = src.skoba_form;
         self.legacy_commander = src.legacy_commander;
         self.seg_detached = src.seg_detached;
+        // The shedding queue can advance independently of the cached body.
+        self.seg_shed.clone_from(&src.seg_shed);
 
         let key = Self::key_of(src);
         if self.body_key != Some(key) || self.body.is_none() {
@@ -210,6 +214,7 @@ impl PublishedUnit {
         dst.skoba_form = self.skoba_form;
         dst.legacy_commander = self.legacy_commander;
         dst.seg_detached = self.seg_detached;
+        dst.seg_shed.clone_from(&self.seg_shed);
     }
 }
 

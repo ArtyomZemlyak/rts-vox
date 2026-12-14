@@ -8,6 +8,9 @@ mod blast_source;
 #[path = "range_capture.rs"]
 mod capture;
 #[cfg(test)]
+#[path = "range_segment_tests.rs"]
+mod range_segment_tests;
+#[cfg(test)]
 #[path = "range_crowd_tests.rs"]
 mod crowd_tests;
 #[path = "range_debris_tuning.rs"]
@@ -16716,6 +16719,13 @@ mod tests {
         let leg = a.units[0].body.legs[0];
         let thigh = leg.thigh as usize;
         let shin = leg.shin as usize;
+        // A scratch belongs to the leg, even after it leaves the unit.
+        let vol = &a.units[0].body.segments[shin].body.vol;
+        let mark = (0..vol.nz).find_map(|z| (0..vol.ny).find_map(|y| {
+            (0..vol.nx).find(|&x| vol.get(x as usize, y as usize, z as usize))
+                .map(|x| [x, y, z])
+        })).unwrap();
+        a.units[0].seg_dents.insert((shin as u8, mark), 37);
         let mounts = a.units[0].segment_mounts(thigh).to_vec();
         assert!(!mounts.is_empty(), "the thigh has no mount");
         let leg_cells: u32 = a.units[0]
@@ -16768,6 +16778,17 @@ mod tests {
         );
         let b = BlastRange::restore(a.config, &a.snapshot()).unwrap();
         assert_eq!(a.state_hash(), b.state_hash());
+        for world in [&a, &b] {
+            assert!(!world.units[0].seg_dents.contains_key(&(shin as u8, mark)));
+            let marked: Vec<_> = world.matter.debris.fragments[fragments..].iter()
+                .filter_map(|f| f.chunk.as_ref())
+                .filter(|chunk| !chunk.dents.is_empty())
+                .collect();
+            assert_eq!(marked.len(), 1);
+            assert_eq!(marked[0].segment, Some(shin as u8));
+            assert_eq!(marked[0].dents.get(&mark), Some(&37));
+            assert!(marked[0].cells.contains(&mark));
+        }
         assert_eq!(b.units[0].seg_gone, a.units[0].seg_gone);
     }
     /// A leg that fell off carries nothing (ADR-280): the walker stands on

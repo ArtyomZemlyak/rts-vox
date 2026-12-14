@@ -56,7 +56,7 @@ fn section_mesh(
     } else {
         (stock, SectionArt::Stock(unit.kind))
     };
-    render::model::section_with_art(source, chunk, tint, art)
+    render::model::range_section(source, chunk, tint, art, &scene.sim.config)
 }
 /// The cube colour of a range material, shared with falling bodies.
 pub fn material_colour(material: u16) -> [f32; 4] {

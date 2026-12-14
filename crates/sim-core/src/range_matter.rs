@@ -2269,10 +2269,15 @@ impl Matter {
                     if velocity.len_sq() > vmax.mul(vmax) {
                         velocity = velocity.scale(vmax.div(velocity.len_sq().sqrt()));
                     }
-                    for c in &chunk.cells {
-                        u.seg_dents.remove(&(seg as u8, *c));
-                        u.seg_removed.push((seg as u8, *c));
+                    let mut dents = voxel::impact::Dents::new();
+                    for &cell in &chunk.cells {
+                        let key = (seg as u8, cell);
+                        if let Some(work) = u.seg_dents.remove(&key) {
+                            dents.insert(cell, u64::from(work));
+                        }
+                        u.seg_removed.push(key);
                     }
+                    let chunk = chunk.with_dents(dents);
                     self.debris.emit_section(Fragment {
                         id: 0,
                         position: chunk.centre,
@@ -2388,9 +2393,10 @@ impl Matter {
                     part.shape,
                 )
                 .with_turret_y(u.body.turret_y);
-                for c in &chunk.cells {
-                    u.dents.remove(c);
-                }
+                let dents = chunk.cells.iter().filter_map(|c| {
+                    u.dents.remove(c).map(|work| (*c, u64::from(work)))
+                }).collect();
+                let chunk = chunk.with_dents(dents);
                 u.removed.extend_from_slice(&chunk.cells);
                 u.detached += count as usize;
                 u.revision += u64::from(count);

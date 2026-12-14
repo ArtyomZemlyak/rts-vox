@@ -236,25 +236,54 @@ impl Chunk {
         for f in self.frames {
             crate::body_wave::save_frame(b, f);
         }
-        b.bool(self.body.is_some());
+        // Tags 0 and 1 retain the exact legacy bytes. Only marked loose
+        // pieces need the extended record (2), after their ordered cells.
         if let Some(body) = &self.body {
+            b.u8(1);
             b.u64s(&body.vol.cols);
-            b.u32(self.dents.len() as u32);
-            for (c, e) in &self.dents {
+        } else {
+            b.u8(if self.dents.is_empty() { 0 } else { 2 });
+            b.u32(self.cells.len() as u32);
+            for c in &self.cells {
                 for v in c {
                     b.u8(*v);
                 }
-                b.u64(*e);
             }
-            return;
+            if self.dents.is_empty() {
+                return;
+            }
         }
-        b.u32(self.cells.len() as u32);
-        for c in &self.cells {
+        b.u32(self.dents.len() as u32);
+        for (c, e) in &self.dents {
             for v in c {
                 b.u8(*v);
             }
+            b.u64(*e);
         }
     }
+
+    fn load_dents(s: &mut Scan, count: u32, vol: &voxel::topo::unit::UnitVol) -> Option<Dents> {
+        let n = s.list(11);
+        if n > count as usize {
+            return None;
+        }
+        let mut dents = Dents::new();
+        for _ in 0..n {
+            let c = [s.u8(), s.u8(), s.u8()];
+            let energy = s.u64();
+            if c[0] >= vol.nx
+                || c[1] >= vol.ny
+                || c[2] >= vol.nz
+                || energy == 0
+                || !vol.get(c[0] as usize, c[1] as usize, c[2] as usize)
+                || dents.insert(c, energy).is_some()
+            {
+                return None;
+            }
+        }
+        s.ok().then_some(dents)
+    }
+
     pub(super) fn load(s: &mut Scan, bodies: Option<&Bodies>, mm: u16, count: u32) -> Option<Self> {
         let template = s.u16();
         let owner = s.u8();
@@ -299,7 +328,11 @@ impl Chunk {
         {
             return None;
         }
-        if s.bool() {
+        let tag = s.u8();
+        if tag > 2 {
+            return None;
+        }
+        if tag == 1 {
             let cols = s.u64s();
             if cols.len() != body.vol.cols.len()
                 || cols.iter().zip(&body.vol.cols).any(|(a, b)| a & !b != 0)
@@ -328,26 +361,7 @@ impl Chunk {
                     gone &= gone - 1;
                 }
             }
-            let n = s.list(11);
-            if n > count as usize {
-                return None;
-            }
-            let mut dents = Dents::new();
-            for _ in 0..n {
-                let c = [s.u8(), s.u8(), s.u8()];
-                let energy = s.u64();
-                if c[0] >= body.vol.nx
-                    || c[1] >= body.vol.ny
-                    || c[2] >= body.vol.nz
-                    || energy == 0
-                    || !geometry
-                        .vol
-                        .get(c[0] as usize, c[1] as usize, c[2] as usize)
-                    || dents.insert(c, energy).is_some()
-                {
-                    return None;
-                }
-            }
+            let dents = Self::load_dents(s, count, &geometry.vol)?;
             return s.ok().then(|| {
                 let chunk =
                     Self::from_body(template, owner, geometry, frames, shape).with_dents(dents);
@@ -380,9 +394,17 @@ impl Chunk {
             shape.add(c, body.turret_y);
             cells.push(c);
         }
-        s.ok().then(|| match segment {
+        let chunk = match segment {
             Some(i) => Self::new(template, owner, cells, frames, shape).in_segment(i),
             None => Self::new(template, owner, cells, frames, shape).with_turret_y(body.turret_y),
-        })
+        };
+        if tag == 2 {
+            let dents = Self::load_dents(s, count, &seen)?;
+            if dents.is_empty() || dents.values().any(|&v| v > u64::from(u32::MAX)) {
+                return None;
+            }
+            return Some(chunk.with_dents(dents));
+        }
+        s.ok().then_some(chunk)
     }
 }
