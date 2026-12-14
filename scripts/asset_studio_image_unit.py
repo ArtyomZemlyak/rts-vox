@@ -6,8 +6,10 @@ from math import prod
 
 if __package__:
     from . import asset_studio_raster as raster
+    from . import asset_studio_image_paint as paint
 else:
     import asset_studio_raster as raster
+    import asset_studio_image_paint as paint
 
 # Common sampling grid for the square provider sheet, including JPEG outputs.
 EDGE = 1024
@@ -112,11 +114,14 @@ def read_sheet(path, read_rgb, *, register=None):
     return size, masks, colors, boxes
 
 
-def recipe(path, read_rgb, depth=None):
+def recipe(path, read_rgb, depth=None, profile="hybrid"):
     size, *_ = read_sheet(path, read_rgb)
+    spec = {"ai_sheet": path.name, "ai_profile": profile}
+    if depth:
+        spec["ai_depth"] = depth.name
     return {"version": 1, "assets": [{
         "id": "image-unit", "type": "unit", "at": [256, 256], "size": list(size),
-        "core_size": 2, "raster": {"ai_sheet": path.name, **({"ai_depth": depth.name} if depth else {})}
+        "core_size": 2, "raster": spec
     }]}
 
 
@@ -133,19 +138,21 @@ def appearance(raw, w, h, match):
     return codes
 
 
-def ron_tiles(tiles, volume, size):
-    # Authored RON stores only one detailed face per cell. Prefer texture
-    # variation, then the roof for equal scores at RTS camera distance.
+def face_samples(tiles, size):
     nx, ny, _ = size
-    records = {}
     # Invert model::others into model/raster.rs scanline order.
     order = ((1, 3, 0, 2), (0, 2, 1, 3), (2, 3, 0, 1))
     for pos in range(0, len(tiles), 9):
         _, x, y, z, face, *codes = tiles[pos:pos+9]
         i = x + nx*(y+ny*z)
-        codes = [codes[j] for j in order[face//2]]
-        base = volume[i] >> 4
-        if codes == [base]*4:
+        yield i, face, tuple(codes[j] for j in order[face//2])
+
+
+def ron_tiles(tiles, volume, size):
+    # Preserve the original material assignment for unversioned recipes.
+    records = {}
+    for i, face, codes in face_samples(tiles, size):
+        if codes == (volume[i] >> 4,)*4:
             continue
         score = (len(set(codes)), face == 2, face in (4, 5), -face)
         if i not in records or score > records[i][0]:
@@ -153,18 +160,70 @@ def ron_tiles(tiles, volume, size):
     return "".join(records[i][1] for i in sorted(records))
 
 
-def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, metrics, depth=None):
+def fit_tiles(tiles, volume, size):
+    distance = {(a,b): sum((x-y)**2 for x,y in zip(c,d))
+                for a,c in PALETTE.items() for b,d in PALETTE.items()}
+    groups = {}
+    for i, face, codes in face_samples(tiles, size):
+        groups.setdefault(i, []).append((face, codes))
+    body, records = bytearray(volume), []
+    for i, faces in sorted(groups.items()):
+        if volume[i] >> 4 not in PALETTE or any(c not in PALETTE for _, block in faces for c in block):
+            raise ValueError(f"unknown image-unit finish at cell {i}")
+        base, face, codes = paint.fit_faces(faces, volume[i] >> 4, distance)
+        body[i] = (base << 4) | (volume[i] & 15)
+        if codes != (base,)*4:
+            records.append(f"{i:05x}{face}" + "".join(f"{c:x}" for c in codes))
+    return bytes(body), "".join(records)
+
+
+def measure_color(panels, source):
+    """Compare rendered 2x sample codes to raw input before filtering or lighting."""
+    squared = count = flat = changed = edges = kept = 0
+    for key, (w, h, _, result) in zip(VIEWS, panels):
+        raw = source[key]
+        previous = {}
+        for y in range(2*h):
+            for x in range(2*w):
+                p = y*2*w + x
+                rgb = tuple(raw[3*p:3*p+3])
+                pair = result[(y//2*w+x//2)*2 + y%2]
+                code = pair & 15 if x%2 else pair >> 4
+                if rgb == KEY or code == 0:
+                    continue
+                count += 1
+                color = PALETTE[code]
+                squared += sum((a-b)**2 for a,b in zip(rgb, color))
+                for neighbor in ((x-1, y), (x, y-1)):
+                    if neighbor not in previous:
+                        continue
+                    src, dst = previous[neighbor]
+                    delta = tuple(a-b for a,b in zip(rgb, src))
+                    if sum(v*v for v in delta) < 28**2:
+                        flat += 1
+                        changed += color != dst
+                    else:
+                        edges += 1
+                        kept += sum(v*(a-b) for v,a,b in zip(delta, color, dst)) > 0
+                previous[x,y] = rgb, color
+    return dict(samples=count, rgb_rmse=round((squared / (3*count))**0.5, 4) if count else None,
+                flat_pairs=flat, flat_false_edge_rate=round(changed/flat, 6) if flat else None,
+                edge_pairs=edges, true_edge_recall=round(kept/edges, 6) if edges else None)
+
+
+def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, metrics, depth=None, profile="classic"):
     if __package__:
         from .asset_studio_image_relief import relief
         from . import asset_studio_visual_hull as hull
         from . import asset_studio_image_sections as sections
-        from . import asset_studio_image_paint as paint
     else:
         from asset_studio_image_relief import relief
         import asset_studio_visual_hull as hull
         import asset_studio_image_sections as sections
-        import asset_studio_image_paint as paint
 
+    if profile not in ("classic", "hybrid"):
+        raise ValueError("ai_profile must be classic or hybrid")
+    hybrid = profile == "hybrid"
     measured, masks, colors, boxes = read_sheet(path, read_rgb)
     if tuple(size) != measured:
         raise ValueError(f"AI sheet determines the grid {measured}, rebuild with image-unit")
@@ -179,7 +238,7 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
     depth_stats = None
     if depth is not None:
         _, dm, dc, _ = read_sheet(depth, read_rgb, register=size)
-        shell, depth_stats = relief(size, shell, masks, dm, dc)
+        shell, depth_stats = relief(size, shell, masks, dm, dc, coherent=hybrid)
     body, cuts = sections.carve(size, shell, masks["section"])
     solid = {(p % nx, p//nx % ny, p//(nx*ny)) for p,v in enumerate(body) if v}
     if not cuts["connected"]:
@@ -199,6 +258,10 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
 
     # Transfer section materials only inside. The nearest exterior ray hit wins.
     shapes = [(nz, ny), (nx, ny), (nx, nz)]
+    source_colors = colors.copy()
+    if hybrid:
+        colors = {k: paint.clean_panel(buf, 2*(nz if k == "front" else nx), masks[k])
+                  for k, buf in colors.items()}
     match = paint.matcher(PALETTE)
     front, side, top = [appearance(colors[k], *dim, match) for k,dim in zip(VIEWS, shapes)]
     section = appearance(colors.pop("section"), nx, ny, match)
@@ -210,21 +273,32 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
     volume, fuel = raster.encode_body(size, solid, finishes, core_size, mobile)
     stock = bytes(((c & 15)-1)*16 + (c >> 4) if c else 0 for c in volume)
     tiles, detail = paint.bake(size, stock, colors, PALETTE)
-    encoded = ron_tiles(tiles, volume, size)
+    if hybrid:
+        volume, encoded = fit_tiles(tiles, volume, size)
+    else:
+        encoded = ron_tiles(tiles, volume, size)
     if micro is not None:
         micro.append(encoded)
     if metrics is not None:
-        metrics["image_unit"] = dict(grid=size, boxes=boxes, sampling_edge=EDGE,
+        metrics["image_unit"] = dict(grid=size, boxes=boxes, sampling_edge=EDGE, profile=profile,
                                      fill_fraction=len(solid)/prod(size),
                                      review_detached=fit["removed"] > 0.05*fit["intersection"],
                                      hull=fit, final_iou=final_fit, section=cuts, section_fit=round(overlap, 5),
                                      paint=detail, raw_cells=raw_cells, depth=depth_stats, removed=raw_cells-len(solid),
                                      mask_sha256={k: hashlib.sha256(v).hexdigest() for k,v in masks.items()})
+    if comparisons is not None or metrics is not None:
+        # Compare with the four original samples, before the panel filter.
+        views, reference = [], []
+        for k, (w,h) in zip(VIEWS, shapes):
+            views.append([bytes(w)]*h)
+            if comparisons is not None:
+                reference.append({(x,y): paint.block_codes(source_colors[k], 2*w, x, y, match)
+                                  for y in range(h) for x in range(w) if masks[k][y*w+x]})
+        panels = list(raster.compare_views(size, volume, encoded, views, reference, positive_side=True))
+        if metrics is not None:
+            metrics["image_unit"]["color"] = measure_color(panels, source_colors)
     if comparisons is not None:
-        views = []
-        for k, panel, (w,h) in zip(VIEWS, (front,side,top), shapes):
-            views.append([[panel[y*w+x] * masks[k][y*w+x] for x in range(w)] for y in range(h)])
-        for k, (w,h,src,dst) in zip(VIEWS, raster.compare_views(size, volume, encoded, views, None)):
+        for k, (w,h,src,dst) in zip(VIEWS, panels):
             comparisons.append(dict(w=w, h=h, sheet=base64.b64encode(src).decode(),
                                     body=base64.b64encode(dst).decode(), raw=[final_fit[k], 1]))
     return volume, fuel

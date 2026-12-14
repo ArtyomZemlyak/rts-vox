@@ -128,7 +128,7 @@ def _count_art_pixels(buf: bytes) -> int:
     return count
 
 
-def _block_codes(
+def block_codes(
     buf: bytes,
     width_2x: int,
     u: int,
@@ -248,7 +248,7 @@ def bake(
                 continue
             x_front = len(trimmed) - 1
             x_back = len(trimmed) - len(trimmed.lstrip(b"\x00"))
-            block = _block_codes(front_buf, front_w2, z, ny - 1 - y, match)
+            block = block_codes(front_buf, front_w2, z, ny - 1 - y, match)
             front_raw["ray_hits"] += 1
             front_raw["intersection_pixels"] += (
                 (block[0] != 0) + (block[1] != 0) + (block[2] != 0) + (block[3] != 0)
@@ -270,7 +270,7 @@ def bake(
                 continue
             z_pos = len(trimmed) - 1
             z_neg = len(trimmed) - len(trimmed.lstrip(b"\x00"))
-            block = _block_codes(side_buf, side_w2, x, v, match)
+            block = block_codes(side_buf, side_w2, x, v, match)
             side_raw["ray_hits"] += 1
             side_raw["intersection_pixels"] += (
                 (block[0] != 0) + (block[1] != 0) + (block[2] != 0) + (block[3] != 0)
@@ -291,7 +291,7 @@ def bake(
             if not trimmed:
                 continue
             y_top = len(trimmed) - 1
-            block = _block_codes(top_buf, top_w2, x, z, match)
+            block = block_codes(top_buf, top_w2, x, z, match)
             top_raw["ray_hits"] += 1
             top_raw["intersection_pixels"] += (
                 (block[0] != 0) + (block[1] != 0) + (block[2] != 0) + (block[3] != 0)
@@ -321,3 +321,52 @@ def bake(
         "views": view_metrics,
     }
     return tiles, metrics
+
+
+def clean_panel(raw, width, mask):
+    """Average only near-identical axial neighbours before palette quantisation.
+
+    Read the original samples throughout. Never spread a colour through the key,
+    across a row boundary, or across a high-contrast feature.
+    """
+    pixels = list(zip(raw[::3], raw[1::3], raw[2::3]))
+    out = bytearray(raw)
+    active = [mask[(i//width//2)*(width//2) + (i%width)//2] and p != BACKGROUND
+              for i,p in enumerate(pixels)]
+    for i, pixel in enumerate(pixels):
+        if not active[i]:
+            continue
+        r, g, b = pixel
+        near = [pixel]
+        for j in (i-width, i-1, i+1, i+width):
+            if not 0 <= j < len(pixels) or (i//width != j//width and i%width != j%width):
+                continue
+            x, y, z = pixels[j]
+            if active[j] and (r-x)**2 + (g-y)**2 + (b-z)**2 < 28**2:
+                near.append(pixels[j])
+        if len(near) > 1:
+            color = bytes((sum(channel) + len(near)//2)//len(near) for channel in zip(*near))
+            if color != bytes(BACKGROUND):
+                out[3*i:3*i+3] = color
+    return bytes(out)
+
+
+def fit_faces(faces, base, distance):
+    """Fit one substrate plus one detailed face to a cell's visible samples.
+
+    The detailed face is reproduced exactly, so for each possible substrate
+    assign it to the face with the highest residual. Restrict candidates to
+    colours observed here, keeping the previous base on ties.
+    """
+    if len(faces) == 1:
+        face, block = faces[0]
+        return (block[0] if len(set(block)) == 1 else base), face, block
+    choices = {base, *(v for _, block in faces for v in block)}
+    best = None
+    for bg in sorted(choices):
+        costs = [sum(distance[v, bg] for v in block) for _, block in faces]
+        target = max(range(len(faces)), key=lambda j: (costs[j], faces[j][0] == 2))
+        score = (sum(costs) - costs[target], distance[bg,base], -costs[target], bg)
+        if best is None or score < best:
+            best, chosen, detail = score, bg, faces[target]
+    return chosen, *detail

@@ -227,7 +227,7 @@ def tile_at(tiles, size, i, u, v):
 FACE = (0, 5, 2, 1, 4, 3)
 
 
-def compare_views(size, volume, micro, views, tiles):
+def compare_views(size, volume, micro, views, tiles, *, positive_side=False):
     """Match the compiled surface to each registered image, before lighting."""
     nx, ny, nz = size
     marks = {}
@@ -239,20 +239,21 @@ def compare_views(size, volume, micro, views, tiles):
         width, height = len(grid[0]), len(grid)
         # One closest material in each direction, in common model coordinates.
         depth = (nx, nz, ny)[i % 3]
-        step = (-1, nx*ny, -nx, 1, -nx*ny, nx)[i]
+        view = 4 if i == 1 and positive_side else i
+        step = (-1, nx*ny, -nx, 1, -nx*ny, nx)[view]
         source, result = bytearray(), bytearray()
         for v, row in enumerate(grid):
             for u, code in enumerate(row):
                 start = ((u*ny + ny-1-v)*nx + nx-1, (ny-1-v)*nx + u,
                          (v*ny + ny-1)*nx + u, (u*ny + ny-1-v)*nx,
-                         ((nz-1)*ny + ny-1-v)*nx + u, v*ny*nx + u)[i]
+                         ((nz-1)*ny + ny-1-v)*nx + u, v*ny*nx + u)[view]
                 end = start + step*depth
                 hit = next((p for p in range(start, end, step) if volume[p]), None)
                 face, samples = marks.get(hit, (None, None))
                 main = volume[hit] >> 4 if hit is not None else 0
                 expected = tile_at(tiles, size, i, u, v) if tiles else None
                 for buf, codes in ((source, expected or (code,)*4),
-                                   (result, samples if face == FACE[i] else (main,)*4)):
+                                   (result, samples if face == FACE[view] else (main,)*4)):
                     buf.extend((codes[0]*16 + codes[1], codes[2]*16 + codes[3]))
         yield width, height, source, result
 

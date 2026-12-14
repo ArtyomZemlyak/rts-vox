@@ -21,16 +21,23 @@ a local model or paid fallback.
    below. Nose right except front. The fourth view must show air in magenta.
    Preview it. Reject mismatched objects, perspective, clipped views, text or
    disconnected designs. Regenerate the art when it fails.
-2. For final quality edit that sheet in the image model using the
+2. Start with `python scripts/asset-studio.py image-unit sheet.png --out out/<id>`.
+   Use a new directory and an optimized asset-studio-check. The default hybrid
+   profile fits the base material and fine face detail together. Prefer this
+   version for clean panels at RTS scale. The compiler measures the grid,
+   protects silhouettes and connectivity, then labels existing cells for
+   simulation. No per-unit geometry code or coordinates.
+3. To test real recesses, edit the original sheet in the image model using the
    [registered relief prompt](../../data/asset-studio/image-units/depth.txt).
-   Keep the exact four exterior silhouettes. Save both outputs unchanged.
-3. Run `python scripts/asset-studio.py image-unit sheet.png --depth depth.png --out out/<id>`.
-   Use a new directory and an optimized asset-studio-check. A draft can omit
-   --depth. The compiler measures the grid, requires image evidence for each
-   occupied cell, protects silhouettes and connectivity, then labels existing
-   cells for simulation. No per-unit geometry code or coordinates. Review
-   report.json, inspect.html and a native blast capture. Compare the cut and
-   both sides with source art. Iterate by regenerating source passes.
+   Keep silhouettes aligned. Save both outputs unchanged. Compile a second
+   version with `--depth depth.png` in a fresh directory. Reject a misaligned
+   pass. Compare both sides and the cut in inspect.html and native blast captures
+   at identical zoom. Review image_unit.color in report.json, silhouette fit,
+   connectivity and occupied count. Colour scores measure three visible views
+   before lighting. They cannot choose hidden geometry or validate gameplay.
+   Do not substitute independent horizontal slices for the original silhouettes.
+   Iterate by regenerating source passes. Use `--profile classic` for comparison
+   with earlier imports. Replaying a recipe without ai_profile keeps classic.
 4. Deliver the validated scene, prompts, source sheets and report. This creates a
    playable range body with existing mechanics. Roster, production, original
    behaviour and moving segments are separate integration work. Disclose that
