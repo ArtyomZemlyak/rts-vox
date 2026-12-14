@@ -283,7 +283,10 @@ fn balance_factory_tiers_accelerate_paid_production_and_capture_their_rules() {
 fn balance_finished_product_retries_exit_without_demanding_work_power_again() {
     let mut r=balance_scene(false);
     r.units[1].motion.pos=[1400,16,1900].map(fx::Fx::from_int); r.units[1].update_pose(0);
-    let blocker=r.place_sandbox_unit(RangeUnitKind::Tank,true,[1000,16,1200],0).unwrap();
+    // The first tank-length is free. The next tank blocks the final
+    // stretch of the automatic departure, beyond the exterior probe.
+    let x = r.units[0].bounds().0[0] - 130;
+    let blocker=r.place_sandbox_unit(RangeUnitKind::Tank,true,[x,16,1200],0).unwrap();
     assert!(r.free_spot(0,RangeUnitKind::Tank,true).is_none());
     let cost=r.production_cost(RangeUnitKind::Tank).unwrap();
     let store=r.mining().unwrap().haul().unwrap().store(true);
@@ -381,13 +384,15 @@ fn balance_one_powered_drone_completes_a_nearby_turret_within_twenty_seconds() {
     l.units=vec![
         RangeUnitDef{kind:RangeUnitKind::GrebenStorage,allied:true,at:[500,16,800],weapon:None},
         RangeUnitDef{kind:RangeUnitKind::Base,allied:true,at:[500,16,1400],weapon:None},
-        RangeUnitDef{kind:RangeUnitKind::SkobaDrone,allied:true,at:[500,150,800],weapon:None},
+        // Start above the Greben roof (16 + 104 × 2 dm).
+        RangeUnitDef{kind:RangeUnitKind::SkobaDrone,allied:true,at:[500,240,800],weapon:None},
     ];
     let mut r=BlastRange::with_saved_layout(base.config,l).unwrap();
     let store=r.mining.as_ref().unwrap().haul().unwrap().store(true);
     let cost=r.construction_cost(RangeUnitKind::TurretT1).unwrap();
     r.matter.economy.ledger.generate(store,cost);
-    let site=r.create_construction_site(RangeUnitKind::TurretT1,true,[800,16,800]).unwrap();
+    // Same 30 m separation, on the side facing the loading pads.
+    let site=r.create_construction_site(RangeUnitKind::TurretT1,true,[200,16,800]).unwrap();
     r.set_construction_quota(site,0);
     assert!(r.battle_order(2,Order::Build(site),None));
     let mut finished=None;

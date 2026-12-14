@@ -176,7 +176,15 @@ fn run(
 }
 
 fn version(bytes: &[u8]) -> u32 {
-    u32::from_le_bytes(bytes[8..12].try_into().unwrap())
+    let mut scan = fx::blob::Scan::new(&bytes[8..]);
+    // A wreck adds the structure baseline outside the economy snapshot.
+    let outer = scan.u32();
+    if outer == 90 {
+        nav::vehicle::support::Structures::load_baseline(&mut scan).unwrap();
+        scan.u32()
+    } else {
+        outer
+    }
 }
 
 #[test]
@@ -278,6 +286,29 @@ fn kil_production_progress_and_exit_use_its_front_gate() {
         let (lo, hi) = r.units[0].bounds();
         let axis = if yaw % 2 == 0 { 0 } else { 2 };
         assert_eq!(if yaw < 2 { lo[axis] - b[axis] } else { a[axis] - hi[axis] }, 1);
+        // A whole tank fits at the first exterior position. Its nose
+        // still needs to pass this point before control can leave Pilot.
+        let mut pile = [at[0], at[2]];
+        pile[axis / 2] = if yaw < 2 { a[axis] - 30 } else { b[axis] + 30 };
+        assert!(r.rubble.insert(pile, 60).is_none());
+        assert!(r.free_spot(0, RangeUnitKind::Tank, true).is_none(), "blocked sweep yaw={yaw}");
+        r.rubble.remove(&pile);
+        r.world.begin_tick();
+        r.world.queue_edit(voxel::world::Edit::put(pile[0] as u32, 20, pile[1] as u32, 1));
+        r.world.flush();
+        assert!(r.free_spot(0, RangeUnitKind::Tank, true).is_none(), "rock in sweep yaw={yaw}");
+        r.world.begin_tick();
+        r.world.queue_edit(voxel::world::Edit::dig(pile[0] as u32, 20, pile[1] as u32));
+        r.world.flush();
+        assert_eq!(r.free_spot(0, RangeUnitKind::Tank, true), Some(at));
+
+        // Move the gate so the world frame cuts across the same sweep.
+        let edge = if yaw < 2 { 0 } else { r.size[axis] as i32 };
+        r.units[0].motion.pos[axis] = fx::Fx::from_int(800 + edge - pile[axis / 2]);
+        r.units[0].update_pose(head);
+        assert!(r.free_spot(0, RangeUnitKind::Tank, true).is_none(), "short runway yaw={yaw}");
+        r.units[0].motion.pos[axis] = fx::Fx::from_int(800);
+        r.units[0].update_pose(head);
         match yaw {
             0 => assert!(offset[0] < 0 && offset[1] == 0),
             1 => assert!(offset[1] < 0 && offset[0] == 0),
@@ -382,6 +413,59 @@ fn kil_tank_drives_out_front_first_at_every_factory_rotation() {
         assert!(along > fx::Fx::ZERO, "yaw {yaw}: no forward motion: {:?}", r.units[id].at);
         assert!(fx::angle::diff(r.battle.actors[id].turret.angle, r.units[id].motion.drive.head).abs() < fx::angle::FULL / 180);
     }
+}
+
+#[test]
+fn kil_mixed_queue_keeps_the_next_corridor_clear_and_honours_the_last_rally() {
+    use RangeUnitKind::{Crawler, KilFactoryT1, Tank};
+    let mut l = modding::laboratory::Definition::stock().layout;
+    l.size = [2048, 256, 1536];
+    l.clear_max = [2047, 1535];
+    l.battle = true;
+    l.units = vec![RangeUnitDef { kind: KilFactoryT1, allied: true, at: [1200, 16, 800], weapon: None }];
+    let mut e = economy();
+    e.kind_mut(Crawler).unwrap().build_secs = 1;
+    let production = e.production.as_mut().unwrap();
+    production.queue = 4;
+    production.supply_radius = 0;
+    production.pipeline_cost_per_cell = 0;
+    production.producers = vec![Producer { kind: KilFactoryT1, produces: vec![Tank, Crawler] }];
+    l.economy = Some(e);
+    let mut r = range(l);
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+    let cost = 2 * r.production_cost(Tank).unwrap() + 2 * r.production_cost(Crawler).unwrap();
+    seed(&mut r, true, cost);
+    for kind in [Tank, Crawler, Tank, Crawler] {
+        assert_eq!(r.enqueue_product(0, kind, true), Outcome::Applied);
+    }
+    // No manual movement, teleport or change of orders for the first three.
+    for _ in 0..1000 {
+        r.step();
+        if r.factory_exiting_unit(0) == Some(4) { break; }
+    }
+    assert_eq!(r.factory_exiting_unit(0), Some(4), "queue {:?}, actors {:?}",
+        r.production_queue(0), r.units.iter().map(|u| (u.at, u.motion.destination, u.motion.blocked)).collect::<Vec<_>>());
+    assert_eq!(r.units[1].kind, Tank);
+    assert_eq!(r.units[2].kind, Crawler);
+    assert_eq!(r.units[3].kind, Tank);
+    assert_eq!(r.units[4].kind, Crawler);
+    assert!(r.production_queue(0).is_none());
+    // The chosen point is valid for a tank but would put the crawler's
+    // nose over the frame. Only its own destination is clamped.
+    let rally = [40, 420];
+    assert!(r.set_factory_rally(0, rally));
+    let safe_x = r.units[4].at[0] - r.units[4].bounds().0[0] + 1;
+    assert!(safe_x > rally[0]);
+    assert_eq!(r.factory_departure_goal(0, 4, false), [safe_x, rally[1]]);
+    assert_eq!(r.factory_rally(0), Some(rally));
+    r.units[0].status.alive = false;
+    for _ in 0..400 {
+        r.step();
+        if r.factory_exiting_unit(0).is_none() { break; }
+    }
+    assert_eq!(r.units[4].motion.destination, Some([safe_x, rally[1]]));
+    assert!(r.matter.economy.ledger.balanced());
 }
 
 #[test]

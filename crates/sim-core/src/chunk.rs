@@ -13,6 +13,8 @@ pub struct Chunk {
     /// A whole segment of the template rather than a piece of its root:
     /// cells and shape are in the segment's own volume (ADR-278).
     pub segment: Option<u8>,
+    /// Factory upgrades change the unit in place, not its loose panels.
+    prior_kil: u8,
     pub turret_y: u8,
     pub cells: Vec<Cell>,
     pub body: Option<Arc<UnitBody>>,
@@ -175,6 +177,7 @@ impl Chunk {
             template,
             owner,
             segment: None,
+            prior_kil: 0,
             turret_y: 0,
             cells,
             body: None,
@@ -224,7 +227,22 @@ impl Chunk {
         self
     }
     pub fn hash(&self) -> u64 {
-        self.fingerprint
+        // A panel can be tagged before or after its dents are restored.
+        // Always salt the appearance last and leave the geometry key alone.
+        let mut key = self.fingerprint;
+        if self.prior_kil != 0 {
+            mix(&mut key, 2000 + u64::from(self.prior_kil));
+        }
+        key
+    }
+    pub fn prior_kil(&self) -> u8 {
+        self.prior_kil
+    }
+    pub(crate) fn retain_kil(&mut self, tier: u8) {
+        if self.prior_kil == 0 && tier != 0 {
+            debug_assert!((1..=3).contains(&tier) && self.body.is_none() && self.segment.is_none());
+            self.prior_kil = tier;
+        }
     }
     pub fn geom_hash(&self) -> u64 {
         self.geom_fingerprint
@@ -242,7 +260,8 @@ impl Chunk {
             b.u8(1);
             b.u64s(&body.vol.cols);
         } else {
-            b.u8(if self.dents.is_empty() { 0 } else { 2 });
+            // Bits 2..3 retain the old KIL tier only after an upgrade.
+            b.u8(self.prior_kil << 2 | if self.dents.is_empty() { 0 } else { 2 });
             b.u32(self.cells.len() as u32);
             for c in &self.cells {
                 for v in c {
@@ -284,7 +303,13 @@ impl Chunk {
         s.ok().then_some(dents)
     }
 
-    pub(super) fn load(s: &mut Scan, bodies: Option<&Bodies>, mm: u16, count: u32) -> Option<Self> {
+    pub(super) fn load(
+        s: &mut Scan,
+        bodies: Option<&Bodies>,
+        mm: u16,
+        count: u32,
+        previous: &mut dyn FnMut(usize, u8) -> Option<Arc<UnitBody>>,
+    ) -> Option<Self> {
         let template = s.u16();
         let owner = s.u8();
         let segment = s.u8();
@@ -328,8 +353,10 @@ impl Chunk {
         {
             return None;
         }
-        let tag = s.u8();
-        if tag > 2 {
+        let record = s.u8();
+        let tag = record & 3;
+        let mut tier = record >> 2;
+        if tag > 2 || tier > 3 || (tier != 0 && (tag == 1 || segment.is_some())) {
             return None;
         }
         if tag == 1 {
@@ -375,26 +402,49 @@ impl Chunk {
         if n == 0 || n != count as usize || n > body.solid_count() as usize {
             return None;
         }
+        let mut cells = Vec::with_capacity(n);
+        for _ in 0..n {
+            cells.push([s.u8(), s.u8(), s.u8()]);
+        }
+        let fits = |candidate: &UnitBody| cells.iter().all(|&c| {
+            let [x, y, z] = c.map(usize::from);
+            let v = &candidate.vol;
+            x < v.nx as usize && y < v.ny as usize && z < v.nz as usize && v.get(x, y, z)
+        });
+        // All KIL tiers share cell size and pivot. Before the tier was saved,
+        // prefer the current template and only migrate incompatible old panels.
+        let prior;
+        let body = if tier != 0 {
+            prior = previous(usize::from(template), tier)?;
+            if !fits(&prior) {
+                return None;
+            }
+            &prior
+        } else if fits(body) {
+            body
+        } else if segment.is_none() {
+            // Legacy fragments have no origin tag. Prefer the most recent
+            // compatible predecessor if several tiers share these cells.
+            (tier, prior) = (1..=3).rev().find_map(|t| {
+                let old = previous(usize::from(template), t)?;
+                fits(&old).then_some((t, old))
+            })?;
+            &prior
+        } else {
+            return None;
+        };
         let mut seen = body.vol.clone();
         seen.cols.fill(0);
-        let mut cells = Vec::with_capacity(n);
         let mut shape = Shape::default();
-        for _ in 0..n {
-            let c = [s.u8(), s.u8(), s.u8()];
+        for &c in &cells {
             let [x, y, z] = c.map(|v| v as usize);
-            if x >= body.vol.nx as usize
-                || y >= body.vol.ny as usize
-                || z >= body.vol.nz as usize
-                || !body.vol.get(x, y, z)
-                || seen.get(x, y, z)
-            {
+            if seen.get(x, y, z) {
                 return None;
             }
             seen.set(x, y, z, true);
             shape.add(c, body.turret_y);
-            cells.push(c);
         }
-        let chunk = match segment {
+        let mut chunk = match segment {
             Some(i) => Self::new(template, owner, cells, frames, shape).in_segment(i),
             None => Self::new(template, owner, cells, frames, shape).with_turret_y(body.turret_y),
         };
@@ -403,8 +453,9 @@ impl Chunk {
             if dents.is_empty() || dents.values().any(|&v| v > u64::from(u32::MAX)) {
                 return None;
             }
-            return Some(chunk.with_dents(dents));
+            chunk = chunk.with_dents(dents);
         }
+        chunk.retain_kil(tier);
         s.ok().then_some(chunk)
     }
 }

@@ -37,6 +37,18 @@ pub struct Cache {
     batches: batches::Batches,
     instancer: instancer::Instancer,
 }
+fn section_kind(
+    chunk: &sim_core::burst::chunk::Chunk,
+    current: modding::range::RangeUnitKind,
+) -> modding::range::RangeUnitKind {
+    use modding::range::RangeUnitKind::*;
+    match chunk.prior_kil() {
+        1 => KilFactoryT1,
+        2 => KilFactoryT2,
+        3 => KilFactoryT3,
+        _ => current,
+    }
+}
 /// Drawing and hit testing must agree, including after a saved game is loaded.
 fn section_mesh(
     scene: &Scene,
@@ -54,7 +66,7 @@ fn section_mesh(
             .map_or(SectionArt::Plain, |b| SectionArt::Raster(&b.micro));
         (body.as_ref(), art)
     } else {
-        (stock, SectionArt::Stock(unit.kind))
+        (stock, SectionArt::Stock(section_kind(chunk, unit.kind)))
     };
     render::model::range_section(source, chunk, tint, art, &scene.sim.config)
 }
@@ -354,7 +366,7 @@ pub fn draw(
             section_work += mesh_work;
             let unit = &scene.sim.units[chunk.template as usize];
             let dead = !unit.status.alive;
-            let kind = unit.kind;
+            let kind = section_kind(chunk, unit.kind);
             let template = &art.pristine[kind.index()];
             let tint = witness::body_tint(
                 scene

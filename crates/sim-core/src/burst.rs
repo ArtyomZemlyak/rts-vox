@@ -10197,6 +10197,22 @@ impl Bursts {
         two_cell_masks: bool,
         claim_materials: bool,
     ) -> Option<Self> {
+        Self::load_material_with_history(
+            s, world, t, bodies, units, two_cell_masks, claim_materials, &mut |_, _| None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn load_material_with_history(
+        s: &mut Scan,
+        world: Option<&voxel::World>,
+        t: &Blast,
+        bodies: Option<&crate::damage::Bodies>,
+        units: usize,
+        two_cell_masks: bool,
+        claim_materials: bool,
+        previous: &mut dyn FnMut(usize, u8) -> Option<std::sync::Arc<voxel::UnitBody>>,
+    ) -> Option<Self> {
         let mut out = Self {
             next_id: s.u64(),
             removed: s.u64(),
@@ -10364,7 +10380,7 @@ impl Bursts {
                 resting: s.bool(),
             };
             if s.bool() {
-                f.chunk = Some(Box::new(chunk::Chunk::load(s, bodies, f.mm, f.count)?));
+                f.chunk = Some(Box::new(chunk::Chunk::load(s, bodies, f.mm, f.count, previous)?));
             }
             if f.id == 0
                 || f.id > out.next_id

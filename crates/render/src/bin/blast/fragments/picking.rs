@@ -87,9 +87,10 @@ pub fn pick(scene: &Scene, ray: Ray3d, limit: f32) -> Option<Hit> {
             let Some(unit) = scene.sim.units.get(c.template as usize) else {
                 continue;
             };
+            let kind = section_kind(c, unit.kind);
             let template = templates
-                .entry(unit.kind.index())
-                .or_insert_with(|| sim_core::blast::RangeUnit::of_kind(unit.kind, [0, 0, 0]).body);
+                .entry(kind.index())
+                .or_insert_with(|| sim_core::blast::RangeUnit::of_kind(kind, [0, 0, 0]).body);
             section_mesh(scene, c, template, [1.0; 3])
                 .into_iter()
                 .map(|(_, b)| b)
@@ -126,7 +127,7 @@ pub fn surface(scene: &Scene, f: &Fragment) -> Vec<render::geom::MeshBuf> {
         let Some(unit) = scene.sim.units.get(c.template as usize) else {
             return Vec::new();
         };
-        let template = sim_core::blast::RangeUnit::of_kind(unit.kind, [0, 0, 0]).body;
+        let template = sim_core::blast::RangeUnit::of_kind(section_kind(c, unit.kind), [0, 0, 0]).body;
         section_mesh(scene, c, &template, [1.0; 3])
             .into_iter()
             .map(|(_, b)| b)

@@ -549,6 +549,24 @@ impl Matter {
     pub(super) fn replace_body_tables(&mut self, id: usize, u: &RangeUnit) {
         let (q, m)=self.body_tables(u); self.body_quanta[id]=q; self.body_masses[id]=m;
     }
+    pub(super) fn retain_factory_panels(&mut self, id: usize, kind: modding::range::RangeUnitKind) {
+        let Some(tier) = super::economy::produce::kil_tier(kind) else { return };
+        let mut slots = Vec::new();
+        self.debris.for_each_chunk_fragment(|slot, f| {
+            if f.chunk.as_ref().is_some_and(|c| {
+                usize::from(c.template) == id && c.prior_kil() == 0
+                    && c.segment.is_none() && c.body.is_none()
+            }) {
+                slots.push(slot);
+            }
+        });
+        if !slots.is_empty() {
+            for slot in slots {
+                self.debris.fragments[slot].chunk.as_mut().unwrap().retain_kil(tier);
+            }
+            self.debris.bump_render_seq();
+        }
+    }
     /// Body container of each unit slot.
     pub(super) fn body_of(&self, id: usize) -> Option<crate::matter::ContainerId> {
         self.bodies.get(id).copied()
@@ -2688,6 +2706,7 @@ impl Matter {
             units
                 .iter()
                 .map(|u| match u.kind {
+                    _ if u.authored_template().is_some() => (**u.authored_template().unwrap()).clone(),
                     modding::range::RangeUnitKind::Tank => voxel::unit::tank(),
                     modding::range::RangeUnitKind::Crawler => voxel::unit::crawler(),
                     modding::range::RangeUnitKind::Artillery => voxel::unit::artillery(),
@@ -2731,7 +2750,10 @@ impl Matter {
                 .collect(),
         );
         let next_render_seq = self.debris.render_seq().wrapping_add(1);
-        self.debris = Bursts::load_material(
+        // Old panels keep their original tier even when the owner upgrades
+        // repeatedly. Build at most one template per tier across all pieces.
+        let mut history: [Option<std::sync::Arc<voxel::UnitBody>>; 3] = Default::default();
+        self.debris = Bursts::load_material_with_history(
             s,
             Some(w),
             &self.tuning,
@@ -2739,6 +2761,16 @@ impl Matter {
             0,
             false,
             claim_materials,
+            &mut |id, tier| {
+                let owner = units.get(id)?;
+                if owner.authored_template().is_some()
+                    || tier >= super::economy::produce::kil_tier(owner.kind)?
+                {
+                    return None;
+                }
+                let slot = &mut history[usize::from(tier - 1)];
+                Some(slot.get_or_insert_with(|| std::sync::Arc::new(voxel::unit::kil_factory(tier))).clone())
+            },
         )?;
         self.debris.set_render_seq(next_render_seq);
         let n = s.usize();

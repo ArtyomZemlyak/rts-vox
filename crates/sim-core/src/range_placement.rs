@@ -24,6 +24,8 @@ impl std::fmt::Display for Rejection {
 }
 
 struct Footprint {
+    // Include empty margins and articulated parts used by motion.bounds().
+    span_x: i32,
     cell: i32,
     columns: BTreeMap<[i32; 2], Vec<i32>>,
     min: [i32; 3],
@@ -39,6 +41,8 @@ impl Footprint {
         unit.motion.pos[1] = fx::Fx::from_int(GUN[1]);
         unit.motion.drive.head = head;
         unit.update_pose(head);
+        let (lo, hi) = unit.bounds();
+        let span_x = hi[0] - lo[0];
         let mut columns = BTreeMap::new();
         let mut min = [i32::MAX; 3];
         let mut max = [i32::MIN; 3];
@@ -72,6 +76,7 @@ impl Footprint {
                 }
             }
             return Self {
+                span_x,
                 cell,
                 columns,
                 min,
@@ -133,6 +138,7 @@ impl Footprint {
             ys.dedup();
         }
         Self {
+            span_x,
             cell: 1,
             columns,
             min,
@@ -348,6 +354,10 @@ impl Validator {
         for yaw in 0..4 {
             self.footprint_yaw(kind, yaw);
         }
+    }
+
+    pub(super) fn product_length(&self, kind: RangeUnitKind) -> i32 {
+        self.footprint_yaw(kind, 0).span_x
     }
 
     /// Exact body-cell collision against the current world. The producer's
@@ -625,6 +635,7 @@ mod tests {
                     assert!(unit.solid(std::array::from_fn(|a| q[a] + GUN[a])));
                     assert!(f.contains(q), "yaw={yaw} cell={q:?}");
                     let point = Footprint {
+                        span_x: 1,
                         cell: 1,
                         columns: BTreeMap::from([([q[0], q[2]], vec![q[1]])]),
                         min: q,

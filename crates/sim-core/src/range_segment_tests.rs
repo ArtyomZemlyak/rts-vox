@@ -1,5 +1,91 @@
 use super::*;
 
+#[test]
+fn kil_panel_keeps_original_tier_and_custom_panels_restore_on_their_own_grid() {
+    use crate::burst::{chunk::{Chunk, Shape}, Fragment, IDENTITY};
+    use fx::blob::{Blob, Scan};
+    use modding::range::RangeUnitKind::{Base, KilFactoryT1, KilFactoryT2, KilFactoryT3};
+
+    struct Air;
+    impl voxel::Generator for Air {
+        fn material(&self, _: u32, _: u32, _: u32) -> u16 { 0 }
+    }
+
+    let world = voxel::World::new(1024, 256, 1024, 4096, Box::new(Air));
+    let at = [256, 80, 256];
+    let old = RangeUnit::of_kind(KilFactoryT1, at);
+    let layout = RangeLayout::from_ron(include_str!("../../../data/asset-studio/eclipse/eclipse.ron")).unwrap();
+    let body = RangeUnit::authored_body(Base, layout.unit_bodies.get(&0).unwrap()).unwrap();
+    let mut custom = RangeUnit::with_body(Base, at, body);
+    custom.authored_template = Some(std::sync::Arc::new(custom.body.clone()));
+    let units = [RangeUnit::of_kind(KilFactoryT3, at), custom];
+    let mut matter = matter::Matter::new(&units);
+    let roof = [24, 19, 30];
+    assert!(old.body.vol.get(24, 19, 30));
+    assert!(!units[0].body.vol.get(24, 19, 30));
+    let v = &units[1].body.vol;
+    let custom_cell = (0..v.nz).find_map(|z| (0..v.ny).find_map(|y| {
+        (0..v.nx).find(|&x| v.get(x as usize, y as usize, z as usize)).map(|x| [x, y, z])
+    })).unwrap();
+    for (id, unit, cell) in [(0, &old, roof), (1, &units[1], custom_cell)] {
+        let frame = unit.root_frame(usize::from(cell[1]));
+        let mut shape = Shape::default();
+        shape.add(cell, unit.body.turret_y);
+        let make_panel = || Chunk::new(id, 1, vec![cell], [frame; 2], shape.clone())
+            .with_turret_y(unit.body.turret_y);
+        let chunk = make_panel().with_dents([(cell, 37)].into_iter().collect());
+        if id == 0 {
+            let mut first = make_panel();
+            first.retain_kil(1);
+            let first = first.with_dents(chunk.dents.clone());
+            let mut last = make_panel().with_dents(chunk.dents.clone());
+            last.retain_kil(1);
+            assert_eq!(first.hash(), last.hash());
+            assert_eq!(first.geom_hash(), chunk.geom_hash());
+        }
+        let amount = matter.economy.per_voxel(3);
+        let held = matter.economy.ledger.create(crate::matter::Kind::Debris, amount, u64::MAX);
+        matter.debris.emit_section(Fragment {
+            id: 0, position: chunk.centre, velocity: phys::V3::ZERO, material: 3,
+            paint: Some([1, 0, 0]), mm: unit.body.mm, basis: IDENTITY, mass_g: 1,
+            count: 1, shape: 1, side: 2, chunk: Some(Box::new(chunk)), held, resting: false,
+        });
+    }
+    let load = |bytes: &[u8]| {
+        let mut copy = matter::Matter::new(&units);
+        copy.load(&mut Scan::new(bytes), &world, &units)?;
+        Some(copy)
+    };
+    let mut untagged = Blob::new();
+    matter.save(&mut untagged);
+    let before = matter.debris.hash();
+    matter.retain_factory_panels(0, KilFactoryT1);
+    assert_ne!(before, matter.debris.hash());
+    let once = matter.debris.hash();
+    matter.retain_factory_panels(0, KilFactoryT2);
+    assert_eq!(once, matter.debris.hash());
+    let mut tagged = Blob::new();
+    matter.save(&mut tagged);
+    for bytes in [&untagged.v, &tagged.v] {
+        let copy = load(bytes).unwrap();
+        assert_eq!(copy.debris.hash(), once);
+        let panel = copy.debris.fragments[0].chunk.as_ref().unwrap();
+        assert_eq!(panel.prior_kil(), 1);
+        assert_eq!(panel.dents.get(&roof), Some(&37));
+        assert_eq!(copy.debris.fragments[1].chunk.as_ref().unwrap().prior_kil(), 0);
+        let mut saved = Blob::new();
+        copy.save(&mut saved);
+        assert_eq!(saved.v, tagged.v);
+    }
+    let changes: Vec<_> = tagged.v.iter().zip(&untagged.v).enumerate()
+        .filter_map(|(i, (a, b))| (a != b).then_some(i)).collect();
+    assert_eq!(changes.len(), 1);
+    for bad in [3, 5, 10, 14, 18, 255] {
+        tagged.v[changes[0]] = bad;
+        assert!(load(&tagged.v).is_none(), "accepted invalid panel tag {bad}");
+    }
+}
+
 // Deterministic damage fixture: edit through the normal cell work and
 // ledger APIs so the same local scars can be compared before and after
 // death, without debris obscuring the exact area being checked.
