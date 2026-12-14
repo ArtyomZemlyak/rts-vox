@@ -65,6 +65,11 @@ pub(super) fn fit(nodes: &mut [Corner], links: &[[usize; 6]]) -> Vec<Vec3> {
         }
     }
     if counts.iter().any(|&count| count != 0) {
+        // Keep the original riser votes immutable. A secondary fit must
+        // never seed another fit farther down the row in traversal order.
+        for (offset, &count) in offsets.iter_mut().zip(&counts) {
+            *offset /= f32::from(count.max(1));
+        }
         // Estimate a common cutting plane for compound stairs from the local
         // exposed area. This is a vote over original face directions, never a
         // movement of lattice corners or a blend of output vertex normals.
@@ -110,14 +115,13 @@ pub(super) fn fit(nodes: &mut [Corner], links: &[[usize; 6]]) -> Vec<Vec3> {
                 sum += axis(dir).dot(normal);
             }
             if stairs && count >= 3 {
-                counts[i] = 1;
                 nodes[i].normal = normal;
                 offsets[i] = normal * (sum * 0.75 / count as f32);
             }
         }
     }
     for (i, node) in nodes.iter_mut().enumerate() {
-        let mut delta = offsets[i] / f32::from(counts[i].max(1));
+        let mut delta = offsets[i];
         node.normal = node.normal.normalize_or_zero();
         if node.dent > 0.0 && !contact(node.faces) {
             let mut outward = Vec3::ZERO;
@@ -126,7 +130,7 @@ pub(super) fn fit(nodes: &mut [Corner], links: &[[usize; 6]]) -> Vec<Vec3> {
                     outward += axis(k);
                 }
             }
-            delta -= node.normal.normalize_or(outward.normalize_or_zero()) * (0.13 * node.dent);
+            delta -= node.normal.normalize_or(outward.normalize_or_zero()) * (super::DENT_DEPTH * node.dent);
         }
         offsets[i] = node.origin + delta.clamp_length_max(MAX_OFFSET);
     }

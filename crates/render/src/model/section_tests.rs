@@ -120,3 +120,111 @@ fn loose_stock_segments_keep_paint_while_custom_bodies_stay_plain() {
         );
     }
 }
+
+#[test]
+fn dented_corpses_keep_shared_corners_closed_and_mark_overhanging_tower_owners() {
+    for (kind, mut template) in [
+        (RangeUnitKind::Tank, voxel::unit::tank()),
+        (RangeUnitKind::TurretT1, voxel::unit::turret_t1()),
+        (RangeUnitKind::TurretT2, voxel::unit::turret_t2()),
+    ] {
+        // Test the root hull/turret buffers directly without trailing barrel segments.
+        template.segments.clear();
+        let piece = loose(&template);
+        let mut live = std::array::from_fn(|_| MeshBuf::default());
+        let pivot = root_centre(&template);
+        let upper = kind != RangeUnitKind::Tank;
+        let owners = tower_mesh(kind, &template, upper, [0.3; 3], &mut live, |_| 0.0)
+            .or_else(|| {
+                unit_to_mesh(
+                    &template,
+                    [0.3; 3],
+                    (0, template.turret_y as usize),
+                    pivot,
+                    &mut live,
+                    stock_paint(kind, None),
+                    |_| 0.0,
+                )
+            })
+            .unwrap();
+        // Exercise a visible plate whose position alone cannot identify its owner.
+        let (finish, face, target) = owners
+            .iter()
+            .enumerate()
+            .find_map(|(k, group)| {
+                group.iter().enumerate().find_map(|(j, owner)| {
+                    let [x, y, z] = owner.cell.map(usize::from);
+                    let centre = Vec3::from(owner.cell.map(f32::from)) + Vec3::splat(0.5);
+                    let vertex = Vec3::from(live[k].pos[4 * j]) + Vec3::from(pivot);
+                    (template.part_at(x, y, z) != voxel::Part::Core
+                        && (kind == RangeUnitKind::Tank || vertex.distance(centre) > 2.0))
+                        .then_some((k, j, owner.cell))
+                })
+            })
+            .unwrap_or_else(|| panic!("{kind:?} visible plate"));
+        let clean = Chunk::from_body(
+            0,
+            0,
+            std::sync::Arc::new(template.clone()),
+            piece.frames,
+            Shape::from_body(&template),
+        );
+        let mut dents = voxel::impact::Dents::new();
+        dents.insert(target, 100);
+        let dented = clean.clone().with_dents(dents);
+        let before = section_with_art(&template, &clean, [0.3; 3], SectionArt::Stock(kind));
+        let after = section_with_art(&template, &dented, [0.3; 3], SectionArt::Stock(kind));
+        assert_eq!(before.len(), after.len());
+        let mut corners = std::collections::BTreeMap::new();
+        let mut moved = false;
+        let marked = |mesh: &[(usize, MeshBuf)]| {
+            let mut group = mesh.iter().filter(|(k, _)| *k == finish);
+            let buf = &if upper {
+                group.next_back()
+            } else {
+                group.next()
+            }
+            .unwrap()
+            .1;
+            buf.col[4 * face..4 * face + 4].to_vec()
+        };
+        assert_ne!(
+            marked(&before),
+            marked(&after),
+            "{kind:?} missing owner mark"
+        );
+        for ((_, a), (_, b)) in before.iter().zip(&after) {
+            assert_eq!(a.pos.len(), b.pos.len());
+            moved |= a.pos != b.pos;
+            for (u, v) in a.pos.iter().zip(&b.pos) {
+                let key = u.map(f32::to_bits);
+                let slot = corners.entry(key).or_insert(*v);
+                assert!(
+                    Vec3::from(*slot).abs_diff_eq(Vec3::from(*v), 1e-5),
+                    "{kind:?} split shared corner at {key:?}: {slot:?} vs {v:?}"
+                );
+            }
+        }
+        assert!(moved, "{kind:?} missing dent");
+    }
+}
+
+#[test]
+fn raster_cut_marks_only_the_newly_exposed_side() {
+    let mut body = UnitBody::new(4, 4, 4, 1);
+    body.set(0, 0, 0, voxel::Part::Armour);
+    let mut buffers = std::array::from_fn(|_| MeshBuf::default());
+    let owners = raster_body_to_mesh(&body, [0.3; 3], [0.; 3], &mut buffers, "", |_| 0.);
+    let removed = [[1, 0, 0]].into_iter().collect();
+    let mut marked = 0;
+    for (buf, faces) in buffers.iter_mut().zip(owners) {
+        let clean = buf.col.clone();
+        owned_damage_marks(buf, &faces, &body, &Default::default(), &removed);
+        for (i, face) in faces.iter().enumerate() {
+            let changed = buf.col[4 * i..4 * i + 4] != clean[4 * i..4 * i + 4];
+            assert_eq!(changed, face.outward() == Vec3::X);
+            marked += usize::from(changed);
+        }
+    }
+    assert_eq!(marked, 1);
+}

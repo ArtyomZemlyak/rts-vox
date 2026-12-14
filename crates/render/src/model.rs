@@ -507,6 +507,7 @@ pub fn section_with_art(
 
 /// A surface can be empty when an interior owner separates. It must not
 /// reveal the old collision hull just because it had no exterior decoration.
+#[allow(clippy::too_many_arguments)]
 fn section_surface(
     art: SectionArt<'_>,
     source: &UnitBody,
@@ -515,46 +516,56 @@ fn section_surface(
     centre: [f32; 3],
     tint: [f32; 3],
     buffers: &mut [MeshBuf; crate::look::FINISHES],
-) -> bool {
+    dent: impl Fn([u8; 3]) -> f32,
+) -> (bool, Option<Owners>) {
+    let dims = [source.vol.nx, source.vol.ny, source.vol.nz];
     let cells = chunk
         .cells
         .iter()
         .copied()
         .filter(|c| usize::from(source.turret_y > 0 && c[1] >= source.turret_y) == layer);
-    match art {
-        SectionArt::Plain => return false,
+    let owners = match art {
+        SectionArt::Plain => return (false, None),
         SectionArt::Stock(kind) if chunk.body.is_some() => {
-            if tower_mesh(kind, source, layer == 1, tint, buffers, |_| 0.0).is_none() {
-                return false;
-            }
+            let Some(owners) = tower_mesh(kind, source, layer == 1, tint, buffers, dent) else {
+                return (false, None);
+            };
             let shift = Vec3::from(root_centre(source)) - Vec3::from(centre);
             for p in buffers.iter_mut().flat_map(|b| &mut b.pos) {
                 *p = (Vec3::from(*p) + shift).to_array();
             }
+            Some(owners)
         }
         SectionArt::Stock(kind) => {
             let Some((visible, tiles)) = towers::detached(kind, source, cells) else {
-                return false;
+                return (false, None);
             };
             raster::detached_mesh(source, &visible, tint, centre, buffers, tiles);
+            None
         }
         SectionArt::Raster(tiles) if chunk.body.is_some() => {
             // Imported rasters have one rigid root frame.
             if layer == 0 {
-                raster_body_to_mesh(source, tint, centre, buffers, tiles, |_| 0.0);
+                Some(raster_body_to_mesh(
+                    source, tint, centre, buffers, tiles, dent,
+                ))
+            } else {
+                None
             }
         }
         SectionArt::Raster(tiles) => {
             let visible: Vec<_> = cells
+                .filter(|c| (0..3).all(|a| c[a] < dims[a]))
                 .map(|p| {
                     let [x, y, z] = p.map(usize::from);
                     (p, source.part_at(x, y, z), source.finish_at(x, y, z))
                 })
                 .collect();
             raster::detached_mesh(source, &visible, tint, centre, buffers, tiles);
+            None
         }
-    }
-    true
+    };
+    (true, owners)
 }
 
 fn section_to_mesh_impl<const BOUNDED: bool>(
@@ -648,8 +659,23 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
             .centre
             .map(|v| v.raw() as f32 / fx::ONE_RAW as f32);
         let scale = source.mm as f32 / voxel::unit::WORLD_MM as f32;
-        let surfaced = chunk.segment.is_none()
-            && section_surface(art, source, chunk, layer, centre, tint, &mut buffers);
+        let dent = |cell: [u8; 3]| {
+            let [x, y, z] = cell.map(usize::from);
+            if corpse.is_some()
+                && chunk.dents.get(&cell).copied().unwrap_or(0) > 0
+                && source.part_at(x, y, z) != voxel::Part::Core
+            {
+                // Preserve the old 0.08-cell indentation at the shared corner.
+                0.08 / raster::DENT_DEPTH
+            } else {
+                0.0
+            }
+        };
+        let (surfaced, mut owners) = if chunk.segment.is_none() {
+            section_surface(art, source, chunk, layer, centre, tint, &mut buffers, dent)
+        } else {
+            (false, None)
+        };
         if surfaced {
             for p in buffers.iter_mut().flat_map(|b| &mut b.pos) {
                 *p = p.map(|v| v * scale);
@@ -672,7 +698,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 }
             }
             let selected = |x, y, z| mask.get(x - region.0[0], y - region.0[1], z - region.0[2]);
-            unit_region(
+            owners = unit_region(
                 source,
                 tint,
                 scale,
@@ -701,7 +727,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                     }
                 }
             }
-            unit_region(
+            owners = unit_region(
                 &part,
                 tint,
                 scale,
@@ -710,7 +736,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 region,
                 paint,
                 |x, y, z| part.vol.get(x, y, z),
-                |_| 0.0,
+                dent,
             );
         }
         for (finish, mut buf) in buffers.into_iter().enumerate() {
@@ -718,8 +744,12 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 continue;
             }
             weather(&mut buf, finish);
-            if corpse.is_some() {
-                damage_marks(&mut buf, source, &chunk.dents, &removed, scale, centre);
+            if corpse.is_some() && !(chunk.dents.is_empty() && removed.is_empty()) {
+                if let Some(ref faces) = owners {
+                    owned_damage_marks(&mut buf, &faces[finish], source, &chunk.dents, &removed);
+                } else {
+                    damage_marks(&mut buf, source, &chunk.dents, &removed, scale, centre);
+                }
             }
             transform(&mut buf, basis, offset);
             out.push((finish, buf));
@@ -1141,21 +1171,54 @@ pub fn damage_marks(
         if body.part_at(x, y, z) == voxel::Part::Core {
             continue;
         }
-        let grain = ((p.x * 13.7 + p.y * 29.1 + p.z * 7.3).sin() * 127.3)
-            .fract()
-            .abs();
-        let steel = if cut {
-            0.075 + grain * 0.08
-        } else {
-            0.025 + grain * 0.035
-        };
-        for a in 0..3 {
-            buf.col[i][a] = buf.col[i][a] * 0.2 + steel * 0.8;
-        }
+        scuff(&mut buf.col[i], p, cut);
         if dent {
             for a in 0..3 {
                 buf.pos[i][a] -= buf.nrm[i][a] * scale * 0.08;
             }
+        }
+    }
+}
+
+fn scuff(col: &mut [f32; 4], p: Vec3, cut: bool) {
+    let grain = ((p.x * 13.7 + p.y * 29.1 + p.z * 7.3).sin() * 127.3)
+        .fract()
+        .abs();
+    let steel = if cut {
+        0.075 + grain * 0.08
+    } else {
+        0.025 + grain * 0.035
+    };
+    for c in &mut col[..3] {
+        *c = *c * 0.2 + steel * 0.8;
+    }
+}
+
+/// Faceted panels and overhanging tower shells already displaced shared corners
+/// together during fitting; darken quads by their authoritative owning cell.
+fn owned_damage_marks(
+    buf: &mut MeshBuf,
+    faces: &[FaceOwner],
+    body: &UnitBody,
+    dents: &voxel::impact::Dents,
+    removed: &std::collections::BTreeSet<voxel::impact::Cell>,
+) {
+    debug_assert_eq!(buf.col.len(), faces.len() * 4);
+    for (quad, &face) in buf.col.chunks_exact_mut(4).zip(faces) {
+        let c = face.cell;
+        let [x, y, z] = c.map(usize::from);
+        if body.part_at(x, y, z) == voxel::Part::Core {
+            continue;
+        }
+        let dent = dents.get(&c).copied().unwrap_or(0) > 0;
+        // Only a missing neighbour on this side exposes the cut surface.
+        let cut = !removed.is_empty() && face.neighbour().is_some_and(|p| removed.contains(&p));
+        if !dent && !cut {
+            continue;
+        }
+        let p = Vec3::from(c.map(f32::from)) + Vec3::splat(0.5);
+        for col in quad {
+            scuff(col, p, cut);
         }
     }
 }

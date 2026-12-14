@@ -144,6 +144,9 @@ pub(super) fn detached(
     let [nx, ny, _] = art.dims.map(usize::from);
     let mut visible = Vec::new();
     for cell in cells {
+        if !(0..3).all(|a| cell[a] < art.dims[a]) {
+            continue;
+        }
         let mut cursor = art.first[index(cell, art.dims)];
         while cursor != u32::MAX {
             let i = cursor as usize;

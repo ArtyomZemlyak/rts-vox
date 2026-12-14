@@ -23,6 +23,8 @@ struct Quad {
 #[path = "facets.rs"]
 mod facets;
 
+pub(super) const DENT_DEPTH: f32 = 0.13;
+
 // A diagonal through the shorter span usually gives the quieter shading.
 // Require both triangles to retain a positive projected area first.
 fn triangles(p: [Vec3; 4], axis: Vec3) -> [u32; 6] {
@@ -113,6 +115,13 @@ pub struct FaceOwner {
 }
 
 impl FaceOwner {
+    pub(super) fn neighbour(self) -> Option<[u8; 3]> {
+        let (_, axis, plus) = SIDES[self.side as usize];
+        let mut cell = self.cell;
+        cell[axis] = cell[axis].checked_add_signed(if plus { 1 } else { -1 })?;
+        Some(cell)
+    }
+
     pub fn outward(self) -> Vec3 {
         Vec3::from_array(SIDES[self.side as usize].0.map(|x| x as f32))
     }
@@ -582,6 +591,34 @@ mod tests {
                     }
                 }
                 assert!(count.is_empty(), "{kind:?} stray paint");
+            }
+        }
+    }
+
+    #[test]
+    fn fitting_compound_steps_preserves_mirror_symmetry() {
+        let mut body = UnitBody::new(8, 8, 8, 1);
+        for x in 0..8 {
+            for z in 0..8 {
+                let height = 1 + x.min(7 - x) + z.min(7 - z);
+                for y in 0..height {
+                    body.set(x, y, z, Part::Armour);
+                }
+            }
+        }
+        let corners: BTreeMap<_, _> = check(&body, 0.0)
+            .into_iter()
+            .flat_map(|buf| buf.pos)
+            .map(Vec3::from_array)
+            .map(|p| (p.round().as_ivec3().to_array(), p))
+            .collect();
+        for (&key, &p) in &corners {
+            for axis in [0, 2] {
+                let mut other = key;
+                other[axis] = 8 - key[axis];
+                let mut reflected = p;
+                reflected[axis] = 8.0 - p[axis];
+                assert!(corners[&other].abs_diff_eq(reflected, 1e-5), "{key:?}");
             }
         }
     }
