@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 try:
+    import asset_studio_image_unit as image_unit
     import asset_studio_raster as raster
     import asset_studio_grid as grid
     import asset_studio_cuboids as cuboids
@@ -26,6 +27,7 @@ try:
     import asset_studio_pipeline as pipeline
     import asset_studio_terrain as maps
 except ModuleNotFoundError:
+    from scripts import asset_studio_image_unit as image_unit
     from scripts import asset_studio_raster as raster
     from scripts import asset_studio_grid as grid
     from scripts import asset_studio_cuboids as cuboids
@@ -149,6 +151,12 @@ def cut_layout(layout, target, axis, at):
 
 
 def raster_body(spec, directory, size, core_size, mobile, micro=None, comparisons=None, metrics=None):
+    if isinstance(spec, dict) and "ai_sheet" in spec:
+        fields(spec, ("ai_sheet",), ("ai_depth",))
+        depth = pipeline.image_path(directory, spec["ai_depth"]) if "ai_depth" in spec else None
+        source = pipeline.image_path(directory, spec["ai_sheet"])
+        return image_unit.compile_body(source, read_body_rgb, size, core_size, mobile,
+                                       micro, comparisons, metrics, depth)
     fields(spec, (), ("sheet", "detail", "reverse", "grid", "blueprint", "sections", "wrap", "depth", "normal", "radial", "paint", "interior", "cut"))
     locked = "grid" in spec
     if "radial" in spec and "depth" not in spec:
@@ -932,6 +940,11 @@ def main():
     styles = subs.add_parser("styles", help="find local visual references by form, surface, light or motion")
     styles.add_argument("query", nargs="*", help="style id or visual keywords")
     styles.add_argument("--json", action="store_true", help="include recipe, preview and code paths")
+    unit = subs.add_parser("image-unit", help="compile a generated 2x2 sheet without a shape recipe")
+    unit.add_argument("sheet", type=Path)
+    unit.add_argument("--depth", type=Path, help="registered grayscale 2x2 relief sheet")
+    unit.add_argument("--out", type=Path, required=True)
+    unit.add_argument("--checker", type=Path, default=ROOT / f"target/sim-test/asset-studio-check{EXE}")
     studio = subs.add_parser("studio", help="prepare the next art pass or validate a finished recipe")
     studio.add_argument("recipe", type=Path)
     view = studio.add_mutually_exclusive_group()
@@ -1006,6 +1019,41 @@ def main():
                     print(f"  {item['source']}  {item['entry']}()  ·  data/asset-studio/{item['check']}")
                 if not matches:
                     print("No matching styles. Run styles without a query to list all.")
+        elif args.action == "image-unit":
+            # Keep source, recipe, inspect and validated scene together. Publish only after QA.
+            if args.out.exists():
+                raise ValueError("choose a new image-unit output directory")
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
+                folder = Path(tmp)
+                inputs = []
+
+                def copy_image(path, label):
+                    target = folder / (label + path.suffix.lower())
+                    if path.stat().st_size > 24 * 1024**2:
+                        raise ValueError("raster input exceeds 24 MiB")
+                    shutil.copyfile(path, target)
+                    inputs.append(target)
+                    if target.suffix in (".jpeg", ".jpg"):
+                        # JPEG decoders disagree at chroma edges. Freeze the exact
+                        # RGB samples consumed by the compiler for portable replay.
+                        n = image_unit.EDGE
+                        rgb = read_body_rgb(target, n, n)
+                        target = target.with_suffix(".png")
+                        rows = (bytes(v for pixel in rgb[i:i+n] for v in pixel)
+                                for i in range(0, n*n, n))
+                        target.write_bytes(grid.png(rows, n, n))
+                        inputs.append(target)
+                    return target
+
+                source = copy_image(args.sheet, "source")
+                depth = copy_image(args.depth, "depth") if args.depth else None
+                layout = image_unit.recipe(source, read_body_rgb, depth)
+                recipe = folder / "recipe.json"
+                publish(recipe, json.dumps(layout, indent=2) + "\n")
+                pipeline.run(recipe, layout, args.out, args.checker.resolve(), read_body_rgb,
+                             compile_scene, inspection_page, publish, body_ron, paint_inputs,
+                             bundle=(recipe, *inputs))
         elif args.action == "studio":
             layout, sources = load_layout(args.recipe)
             if args.cut:

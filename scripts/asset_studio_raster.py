@@ -820,6 +820,12 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
             records = "".join(sorted(entries))
         if micro is not None:
             micro.append(records)
+    return encode_body(size, solid, finishes, core_size, mobile, machinery)
+
+
+def encode_body(size, solid, finishes, core_size, mobile, machinery=None):
+    """Assign simulation roles to existing cells, never grow a body to fit them."""
+    nx, ny, nz = size
     roles = {}
     core = seats(solid, core_size, (nx // 2, ny // 3, nz // 2))
     roles.update(dict.fromkeys(core, CORE))

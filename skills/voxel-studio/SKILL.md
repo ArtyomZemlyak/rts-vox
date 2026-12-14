@@ -7,16 +7,48 @@ description: Turn a prompt or concept image into an rts-vox scenario containing 
 
 Work from the repository root. Read `docs/19-asset-studio.md` for the recipe format and commands. Use `data/asset-studio/quarry.json` as a working example.
 
-For a new design, search the [local style cards](../../data/asset-studio/styles.md) with `python scripts/asset-studio.py styles "VISUAL CLUES" --json`. Use a few concrete shape, surface, lighting or motion cues. Inspect the preview and the indicated source function. Transfer the chosen technique to the new subject. Record the original inputs and compare alternatives at the same camera and scale. For a from-scratch stock redesign, use the [two tower studies](../../data/asset-studio/turrets/README.md) as an example. Keep the simulation authoritative, verify the visual attachment across moving sections and disclose any difference in outlines.
+## New units from scratch — image-unit (default)
 
-1. Pick a distinct asset id and a recipe under `out/asset-studio/`. Translate the user's prompt into the recipe. For generated units and buildings, use the multipass workflow below. For cuboid recipes, explicitly assign physical roles and materials. For supplied top-down height and material rasters use `raster-map`.
+For a new unit, the model owns the shape. Do not start with a programmed solid, an
+existing body, a hand-drawn mask, a box recipe, or generated guide geometry. The
+first generation uses only a text brief. Keep original files and prompts. Choose
+ImageGen or Nano Banana via an available authorized provider. Do not silently use
+a local model or paid fallback.
+
+1. Use [the sheet prompt](../../data/asset-studio/image-units/kintsugi.txt) as a
+   layout contract. Replace the subject, purpose and style. Require a square
+   magenta 2×2 sheet with roof and side above, front and longitudinal cutaway
+   below. Nose right except front. The fourth view must show air in magenta.
+   Preview it. Reject mismatched objects, perspective, clipped views, text or
+   disconnected designs. Regenerate the art when it fails.
+2. For final quality edit that sheet in the image model using the
+   [registered relief prompt](../../data/asset-studio/image-units/depth.txt).
+   Keep the exact four exterior silhouettes. Save both outputs unchanged.
+3. Run `python scripts/asset-studio.py image-unit sheet.png --depth depth.png --out out/<id>`.
+   Use a new directory and an optimized asset-studio-check. A draft can omit
+   --depth. The compiler measures the grid, requires image evidence for each
+   occupied cell, protects silhouettes and connectivity, then labels existing
+   cells for simulation. No per-unit geometry code or coordinates. Review
+   report.json, inspect.html and a native blast capture. Compare the cut and
+   both sides with source art. Iterate by regenerating source passes.
+4. Deliver the validated scene, prompts, source sheets and report. This creates a
+   playable range body with existing mechanics. Roster, production, original
+   behaviour and moving segments are separate integration work. Disclose that
+   thickness, occluded faces and cavities are estimates. For other tasks and
+   maintenance of existing models the older workflows below remain available.
+
+## Other assets and existing recipes
+
+For a new design in those workflows, search the [local style cards](../../data/asset-studio/styles.md) with `python scripts/asset-studio.py styles "VISUAL CLUES" --json`. Use a few concrete shape, surface, lighting or motion cues. Inspect the preview and the indicated source function. Transfer the chosen technique to the new subject. Record the original inputs and compare alternatives at the same camera and scale. For a from-scratch stock redesign, use the [two tower studies](../../data/asset-studio/turrets/README.md) as an example. Keep the simulation authoritative, verify the visual attachment across moving sections and disclose any difference in outlines.
+
+1. Pick a distinct asset id and a recipe under `out/asset-studio/`. Translate the user's prompt into the recipe. For existing unit recipes and buildings, use the multipass workflow below. For cuboid recipes, explicitly assign physical roles and materials. For supplied top-down height and material rasters use `raster-map`.
 2. Keep the requested silhouette and physical role. Footprints need clear, level pads. A tracked body needs a connected core, engine, sensor, and fuel anchor. A building uses the static Base chassis. For a terrain edit with a protected area, keep the exact grid and use `patch-map` with a binary mask.
    For a large vehicle, use 200 mm cells when the default 100 mm cells cannot hold the full silhouette. Choose `finish` per cuboid for the visible materials and use `loadout` for an existing weapon preset. Validate the role on a scene with suitable targets and a clear driving lane.
    For detailed or kilometre-scale maps, prepare one orthographic elevation master and a registered material pass. Record the actual dimensions of the generated files. For additional detail passes, check alignment and height changes before mixing in local detail. Bake the resulting elevation and material IDs into a version 2 recipe as described in the guide. Keep the provider outputs, the bake inputs and the world-space sampling interval with the scene.
 3. Compile with `python scripts/asset-studio.py build RECIPE --out SCENE`. Build the optimized checker once if it is missing. Resolve any placement, shape, or snapshot errors in the recipe and rerun. Keep the recipe and scene so the user can iterate.
 4. Open the validated scene with `blast --range SCENE --skip-menu --realtime --view overview --fps-limit 200` when the user asks to see it in the game. For visual acceptance, use the current game build and inspect a native capture via `scripts/image-preview.py`. Return the scene, source recipe, and results actually verified.
 
-## Start generated bodies with a staged recipe
+## Legacy bodies and buildings with a staged recipe
 
 Use the [Eclipse comparisons](../../data/asset-studio/eclipse/index.html) and [recipe](../../data/asset-studio/eclipse/eclipse.json) for the workflow. Choose a shape method for the subject. Generate distinct original silhouettes in one study sheet, inspect previews at game scale and retain a short reason for the choice. Record the selected style, dimensions, protected openings, room bounds and source images. Keep the approved baseline separate.
 

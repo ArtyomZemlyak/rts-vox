@@ -236,6 +236,8 @@ def review(asset, body):
             round(a / b, 5) for view in body["comparisons"] if "raw" in view for a, b in [view["raw"]]
         ],
     }
+    if "image_unit" in body:
+        report["image_unit"] = body["image_unit"]
     if report["raw_overlap"]:
         report["min_overlap"] = min(report["raw_overlap"])
     if "parts" in asset:
@@ -313,7 +315,7 @@ def fit_ground(text, scene, checker, stage, limit):
     return fitted if any(lifts) else text, dict(zip(names, lifts))
 
 
-def run(recipe, scene, out, checker, read_rgb, compile_scene, inspection_page, publish, body_ron, paint_inputs=None, linked=None, window=None, fit_dm=None):
+def run(recipe, scene, out, checker, read_rgb, compile_scene, inspection_page, publish, body_ron, paint_inputs=None, linked=None, window=None, fit_dm=None, bundle=()):
     if out.exists():
         raise ValueError("choose a new studio output directory")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -366,9 +368,13 @@ def run(recipe, scene, out, checker, read_rgb, compile_scene, inspection_page, p
             publish(stage / "scene.ron", text, checker)
         if linked:
             report["linked_recipes"] = linked
+        if bundle:
+            report["inputs"] = {p.name: cloud.digest(p) for p in bundle if p != recipe}
         report["recipe_sha256"] = cloud.digest(recipe)
         (stage / "report.json").write_text(
             json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
+        for source in bundle:
+            source.rename(stage / source.name)
         stage.rename(out)
     print(report["status"], out / "report.json", job["target"] if job else out / "scene.ron")

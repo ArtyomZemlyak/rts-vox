@@ -50,7 +50,7 @@ def sources(recipe, scene, *, allow_missing=False):
     def walk(spec):
         if not isinstance(spec, dict):
             raise ValueError("expected a raster or paint object")
-        for key in ("grid", "sheet", "blueprint", "detail", "reverse", "normal", "depth", "atlas"):
+        for key in ("ai_sheet", "ai_depth", "grid", "sheet", "blueprint", "detail", "reverse", "normal", "depth", "atlas"):
             if key in spec:
                 if not isinstance(spec[key], str) or not spec[key].strip():
                     raise ValueError("use relative raster files inside the recipe folder")

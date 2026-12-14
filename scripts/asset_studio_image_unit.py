@@ -1,0 +1,230 @@
+"""Compile original orthographic art without a model-specific guide or solid primitives."""
+
+import base64
+import hashlib
+from math import prod
+
+if __package__:
+    from . import asset_studio_raster as raster
+else:
+    import asset_studio_raster as raster
+
+# Common sampling grid for the square provider sheet, including JPEG outputs.
+EDGE = 1024
+KEY = (255, 0, 255)
+VIEWS = ("front", "side", "top")
+# Rounded render::look::finish_srgb finishes. Team tint varies, so it is excluded.
+PALETTE = {n: tuple(bytes.fromhex(c)) for n, c in enumerate((
+    "", "", "2e2e33", "e0ebf5", "17171a", "ffd438", "85878c", "14e0a8",
+    "d9cfb8", "ff6e0b", "d4632b", "0b4f69", "33d1fc", "c2c7cf", "4a5969"
+)) if c}
+
+
+def split_at(counts):
+    # Views needn't be centred. Find a real gutter, never cut through a subject.
+    mid = len(counts) // 2
+    for d in range(mid // 3):
+        for i in (mid - d, mid + d):
+            if not any(counts[i-2:i+3]):
+                return i
+    raise ValueError("AI sheet needs four separate orthographic views on magenta")
+
+
+def bounds(mask, edge):
+    def counts(y0, y1):
+        return [sum(mask[y0*edge+x:y1*edge:edge]) for x in range(edge)]
+
+    def span(line):
+        indices = [i for i, n in enumerate(line) if n >= 2]
+        if len(indices) < edge // 12:
+            raise ValueError("missing or tiny view on AI sheet")
+        return indices[0], indices[-1] + 1
+
+    across = split_at([sum(mask[i:i+edge]) for i in range(0, edge**2, edge)])
+    boxes = {}
+    for lo, hi, names in ((0, across, ("top", "side")), (across, edge, ("front", "section"))):
+        cols = counts(lo, hi)
+        down = split_at(cols)
+        for left, right, name in ((0, down, names[0]), (down, edge, names[1])):
+            a, b = span(cols[left:right])
+            x0, x1 = a + left, b + left
+            c, d = span([sum(mask[i*edge+x0:i*edge+x1]) for i in range(lo, hi)])
+            if x0 == 0 or x1 == edge or lo+c == 0 or lo+d == edge:
+                raise ValueError(f"{name} touches the sheet edge")
+            boxes[name] = (x0, lo+c, x1, lo+d)
+    return boxes
+
+
+def dimensions(boxes):
+    # Solve the three aspect ratios in log space with equal view weights.
+    ratios = {k: (b-a)/(d-c) for k, (a, c, b, d) in boxes.items()}
+    xy, xz, zy = (ratios[k] for k in ("side", "top", "front"))
+    error = xy / (xz * zy)
+    section = ratios["section"] / xy
+    if not 0.6 <= error <= 1.67 or not 0.8 <= section <= 1.25:
+        raise ValueError("inconsistent aspect ratios across AI views")
+    ratio = (xy / error**(1/3), 1, zy * error**(1/3))
+    for longest in range(128, 7, -1):
+        size = tuple(round(longest * n / max(ratio)) for n in ratio)
+        if prod(size) <= 64**3 and min(size) >= 8:
+            return size
+    raise ValueError("unsupported AI sheet proportions")
+
+
+def sample(pixels, mask, box, w, h, flip=False):
+    """Vote on coverage and average only foreground colours, ignoring key fringes."""
+    x0, y0, x1, y1 = box
+    rgb, shape = bytearray(w*h*12), bytearray()
+    for v in range(h):
+        ya, yb = (y0 + (y1-y0)*t//h for t in (v, v+1))
+        for col in range(w):
+            u = w-1-col if flip else col
+            xa, xb = (x0 + (x1-x0)*t//w for t in (u, u+1))
+            hits = total = 0
+            for j in range(2):
+                for i in range(2):
+                    a, b = (xa+(xb-xa)*t//2 for t in (i, i+1))
+                    c, d = (ya+(yb-ya)*t//2 for t in (j, j+1))
+                    data = [pixels[p] for y in range(c, max(c+1, d))
+                            for p in range(y*EDGE+a, y*EDGE+max(a+1, b)) if mask[p]]
+                    count = max(1, b-a)*max(1, d-c)
+                    hits += len(data)
+                    total += count
+                    color = tuple(sum(channel)//len(data) for channel in zip(*data)) if 2*len(data) >= count else KEY
+                    # Supply scanline order even though we vote per voxel.
+                    pos = ((2*v+j)*2*w + 2*col + (1-i if flip else i))*3
+                    rgb[pos:pos+3] = bytes(color)
+            shape.append(int(2*hits >= total))
+    return bytes(shape), bytes(rgb)
+
+
+def read_sheet(path, read_rgb, *, register=None):
+    pixels = read_rgb(path, EDGE, EDGE)
+    mask = bytes(int(not (r > 140 and b > 130 and min(r,b)-g > 85)) for r,g,b in pixels)
+    boxes = bounds(mask, EDGE)
+    nx, ny, nz = size = register or dimensions(boxes)
+    masks, colors = {}, {}
+    for key, w, h in (("front", nz, ny), ("side", nx, ny), ("top", nx, nz), ("section", nx, ny)):
+        # With +X at screen right on the side, the camera facing the nose sees -Z to its right.
+        masks[key], colors[key] = sample(pixels, mask, boxes[key], w, h, flip=key == "front")
+        if sum(masks[key]) < w*h//10:
+            raise ValueError(f"{key} view is too sparse")
+    return size, masks, colors, boxes
+
+
+def recipe(path, read_rgb, depth=None):
+    size, *_ = read_sheet(path, read_rgb)
+    return {"version": 1, "assets": [{
+        "id": "image-unit", "type": "unit", "at": [256, 256], "size": list(size),
+        "core_size": 2, "raster": {"ai_sheet": path.name, **({"ai_depth": depth.name} if depth else {})}
+    }]}
+
+
+def appearance(raw, w, h, match):
+    """Mean non-key colour mapped to a material per cell for uncovered faces and section walls."""
+    codes = bytearray()
+    for v in range(h):
+        for u in range(w):
+            start = (v*4*w + 2*u)*3
+            samples = [tuple(raw[k:k+3]) for k in (start, start+3, start+6*w, start+6*w+3)]
+            colors = [c for c in samples if c != KEY]
+            color = tuple(sum(ch)//len(colors) for ch in zip(*colors)) if colors else KEY
+            codes.append(match(*color))
+    return codes
+
+
+def ron_tiles(tiles, volume, size):
+    # Authored RON stores only one detailed face per cell. Prefer texture
+    # variation, then the roof for equal scores at RTS camera distance.
+    nx, ny, _ = size
+    records = {}
+    # Invert model::others into model/raster.rs scanline order.
+    order = ((1, 3, 0, 2), (0, 2, 1, 3), (2, 3, 0, 1))
+    for pos in range(0, len(tiles), 9):
+        _, x, y, z, face, *codes = tiles[pos:pos+9]
+        i = x + nx*(y+ny*z)
+        codes = [codes[j] for j in order[face//2]]
+        base = volume[i] >> 4
+        if codes == [base]*4:
+            continue
+        score = (len(set(codes)), face == 2, face in (4, 5), -face)
+        if i not in records or score > records[i][0]:
+            records[i] = score, f"{i:05x}{face}" + "".join(f"{c:x}" for c in codes)
+    return "".join(records[i][1] for i in sorted(records))
+
+
+def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, metrics, depth=None):
+    if __package__:
+        from .asset_studio_image_relief import relief
+        from . import asset_studio_visual_hull as hull
+        from . import asset_studio_image_sections as sections
+        from . import asset_studio_image_paint as paint
+    else:
+        from asset_studio_image_relief import relief
+        import asset_studio_visual_hull as hull
+        import asset_studio_image_sections as sections
+        import asset_studio_image_paint as paint
+
+    measured, masks, colors, boxes = read_sheet(path, read_rgb)
+    if tuple(size) != measured:
+        raise ValueError(f"AI sheet determines the grid {measured}, rebuild with image-unit")
+    nx, ny, nz = measured
+    shell, fit = hull.reconstruct(size, *(masks[k] for k in VIEWS))
+    if min(fit["iou"].values()) < 0.90:
+        raise ValueError(f"AI sheet silhouette overlap below 90%: {fit['iou']}")
+    overlap = sum(a & b for a,b in zip(masks["side"], masks["section"])) / sum(masks["section"])
+    if overlap < 0.80:
+        raise ValueError("cutaway disagrees with side view")
+    raw_cells = sum(shell)
+    depth_stats = None
+    if depth is not None:
+        _, dm, dc, _ = read_sheet(depth, read_rgb, register=size)
+        shell, depth_stats = relief(size, shell, masks, dm, dc)
+    body, cuts = sections.carve(size, shell, masks["section"])
+    solid = {(p % nx, p//nx % ny, p//(nx*ny)) for p,v in enumerate(body) if v}
+    if not cuts["connected"]:
+        raise ValueError("AI section disconnected the body")
+    # Verify the exact post-carve occupancy, not just the intermediate hull.
+    final_fit = {}
+    for axis, key in enumerate(VIEWS):
+        w = nz if key == "front" else nx
+        projected = {raster.project(*p, ny)[axis] for p in solid}
+        if any(not masks[key][v*w + u] for u,v in projected):
+            raise ValueError(f"unobserved voxel on {key} projection")
+        final_fit[key] = len(projected)/sum(masks[key])
+        if final_fit[key] != fit["iou"][key]:
+            raise ValueError(f"{key} lost too much of its silhouette")
+    if not any(y == 0 for x,y,z in solid):
+        raise ValueError("AI unit has no ground contact")
+
+    # Transfer section materials only inside. The nearest exterior ray hit wins.
+    shapes = [(nz, ny), (nx, ny), (nx, nz)]
+    match = paint.matcher(PALETTE)
+    front, side, top = [appearance(colors[k], *dim, match) for k,dim in zip(VIEWS, shapes)]
+    section = appearance(colors.pop("section"), nx, ny, match)
+    finishes = {(x,y,z): section[(ny-1-y)*nx+x] or raster.STEEL for x,y,z in solid}
+    planes = ((front,nz), (side,nx), (top,nx))
+    for cell, (_, _, i, u, v) in raster.surface_map(solid, ny, 5).items():
+        panel, stride = planes[i % 3]
+        finishes[cell] = panel[v*stride+u] or finishes[cell]
+    volume, fuel = raster.encode_body(size, solid, finishes, core_size, mobile)
+    stock = bytes(((c & 15)-1)*16 + (c >> 4) if c else 0 for c in volume)
+    tiles, detail = paint.bake(size, stock, colors, PALETTE)
+    encoded = ron_tiles(tiles, volume, size)
+    if micro is not None:
+        micro.append(encoded)
+    if metrics is not None:
+        metrics["image_unit"] = dict(grid=size, boxes=boxes, sampling_edge=EDGE,
+                                     fill_fraction=len(solid)/prod(size),
+                                     review_detached=fit["removed"] > 0.05*fit["intersection"],
+                                     hull=fit, final_iou=final_fit, section=cuts, section_fit=round(overlap, 5),
+                                     paint=detail, raw_cells=raw_cells, depth=depth_stats, removed=raw_cells-len(solid),
+                                     mask_sha256={k: hashlib.sha256(v).hexdigest() for k,v in masks.items()})
+    if comparisons is not None:
+        views = []
+        for k, panel, (w,h) in zip(VIEWS, (front,side,top), shapes):
+            views.append([[panel[y*w+x] * masks[k][y*w+x] for x in range(w)] for y in range(h)])
+        for k, (w,h,src,dst) in zip(VIEWS, raster.compare_views(size, volume, encoded, views, None)):
+            comparisons.append(dict(w=w, h=h, sheet=base64.b64encode(src).decode(),
+                                    body=base64.b64encode(dst).decode(), raw=[final_fit[k], 1]))
+    return volume, fuel
