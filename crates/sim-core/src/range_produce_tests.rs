@@ -270,6 +270,14 @@ fn kil_production_progress_and_exit_use_its_front_gate() {
         r.units[0].update_pose(head);
         let at = r.free_spot(0, RangeUnitKind::Tank, true).expect("clear gate");
         let offset = [at[0] - 800, at[2] - 800];
+        // The probe must fit immediately past the gate for every heading.
+        let mut probe = crate::blast::RangeUnit::of_kind(RangeUnitKind::Tank, at);
+        probe.motion.drive.head = (head + fx::angle::FULL / 2) % fx::angle::FULL;
+        probe.update_pose(probe.motion.drive.head);
+        let (a, b) = probe.bounds();
+        let (lo, hi) = r.units[0].bounds();
+        let axis = if yaw % 2 == 0 { 0 } else { 2 };
+        assert_eq!(if yaw < 2 { lo[axis] - b[axis] } else { a[axis] - hi[axis] }, 1);
         match yaw {
             0 => assert!(offset[0] < 0 && offset[1] == 0),
             1 => assert!(offset[1] < 0 && offset[0] == 0),
@@ -293,10 +301,13 @@ fn kil_production_progress_and_exit_use_its_front_gate() {
         }
     }
     let (product, born) = r.production_exit(0).expect("exit cue");
+    if let Some(dir) = std::env::var_os("VOX_KIL_CAPTURE") {
+        std::fs::write(std::path::PathBuf::from(dir).join("launch.bin"), r.snapshot()).unwrap();
+    }
     assert_eq!(born, BUILD);
     assert_eq!(r.production_queue(0), None);
     let at = r.units[product].at;
-    assert_eq!(at, [640, 16, 800], "new unit must start inside the actual gate");
+    assert_eq!(at, [752, 16, 800], "new unit must start inside the actual gate");
     assert_eq!(r.units[product].motion.drive.head, fx::angle::FULL / 2);
     assert_eq!(r.battle.actors[product].turret.angle, fx::angle::FULL / 2);
     assert_eq!(r.factory_exiting_unit(0), Some(product));

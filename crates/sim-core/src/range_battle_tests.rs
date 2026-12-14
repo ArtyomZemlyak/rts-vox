@@ -1454,6 +1454,9 @@ fn kil_produces_a_tank_and_upgrades_to_t4_without_losing_its_queue() {
     // Leave room for a physical tank to clear the gate and free the lane.
     layout.units[0].at = [800, 16, 800];
     let mut economy = modding::range_economy::RangeEconomy::stock();
+    // Immediate upgrades can preserve an active queue. The modern timed
+    // mode requires an empty line and has a separate paid-upgrade test.
+    economy.balance = None;
     economy.bank.as_mut().unwrap().base_store = 1 << 40;
     // This queue/upgrade test has no warehouse; use the same isolated
     // supply configuration as the factory production fixture.
@@ -1514,6 +1517,8 @@ fn kil_produces_a_tank_and_upgrades_to_t4_without_losing_its_queue() {
     }
     assert_eq!(r.units.len(), 4, "first pos {:?}, blocked {}, order {:?}, phase {:?}, queue {:?}, progress {:?}", r.units[2].at, r.units[2].motion.blocked, r.battle.actors[2].order, r.battle.phase, r.production_queue(0), r.production_progress(0));
     assert_eq!(r.units[3].kind, RangeUnitKind::Tank);
+    assert!(r.units[3].bounds().1[0] <= r.units[0].bounds().0[0],
+        "second tank did not clear the gate: {:?}, first: {:?}", r.units[3].bounds(), r.units[2].bounds());
     assert!(r.matter.economy.ledger.balanced());
 }
 

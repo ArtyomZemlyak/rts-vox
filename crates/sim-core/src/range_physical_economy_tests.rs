@@ -348,9 +348,7 @@ fn balance_factory_upgrade_is_timed_paid_and_preserves_body_value() {
     let back=balance_restore(&r);
     assert_eq!(r.state_hash(),back.state_hash());
     for step in 100..ticks {
-        // The local store holds 1650 M, less than this upgrade's 1763 M.
-        // A real mine must resupply it during the job; do not assume an
-        // over-cap generate() secretly filled a bigger store.
+        // Exercise mid-job resupply independently of the current body cost.
         if step==200 { assert_eq!(r.matter.economy.ledger.generate(store,15_000_000),15_000_000); }
         r.tick+=1; r.production_phase();
     }
@@ -361,7 +359,8 @@ fn balance_factory_upgrade_is_timed_paid_and_preserves_body_value() {
         r.units[0].bounds(),r.units[1].bounds());
     let body=r.matter.body_container(0);
     assert_eq!(r.matter.economy.ledger.held(body),r.matter.template_matter(&r.units[0]));
-    assert_eq!(r.matter.body_quantum(0,0),12_288);
+    // T2 density times the volume of a single factory cell in dm3.
+    assert_eq!(r.matter.body_quantum(0,0), 24 * (voxel::unit::kil::CELL as u64).pow(3));
     assert!(r.production_queue(0).is_none());
     assert!(r.matter.economy.ledger.balanced());
     let back=balance_restore(&r);

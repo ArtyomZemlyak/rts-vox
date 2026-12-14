@@ -70,8 +70,19 @@ pub struct Pipeline {
     pub container: ContainerId,
 }
 
+/// Physical opening shared by placement, production and the animated shutters.
+pub fn kil_plan(kind: RangeUnitKind) -> Option<voxel::unit::kil::Plan> {
+    Some(voxel::unit::kil::Plan::new(match kind {
+        RangeUnitKind::KilFactoryT1 => 1,
+        RangeUnitKind::KilFactoryT2 => 2,
+        RangeUnitKind::KilFactoryT3 => 3,
+        RangeUnitKind::KilFactoryT4 => 4,
+        _ => return None,
+    }))
+}
+
 fn is_factory(kind: RangeUnitKind) -> bool {
-    matches!(kind, RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2 | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4)
+    kil_plan(kind).is_some()
 }
 
 fn next_factory(kind: RangeUnitKind) -> Option<RangeUnitKind> {
@@ -1265,17 +1276,16 @@ impl BlastRange {
                 let (lo, hi) = probe.bounds();
                 let width = if yaw % 2 == 0 { hi[2] - lo[2] } else { hi[0] - lo[0] };
                 let height = hi[1] - lo[1];
-                let (gate_width, gate_height) = match f.kind {
-                    RangeUnitKind::KilFactoryT1 => (80, 56), RangeUnitKind::KilFactoryT2 => (96, 80),
-                    RangeUnitKind::KilFactoryT3 => (144, 112), _ => (224, 176),
-                };
+                let length = if yaw % 2 == 0 { hi[0] - lo[0] } else { hi[2] - lo[2] };
+                let (gate_width, gate_height) = kil_plan(f.kind).unwrap().opening();
                 width <= gate_width && height <= gate_height
+                    && length <= (voxel::unit::kil::BAY * voxel::unit::kil::CELL) as i32
             } else { false };
             let spawn_at = if physical_exit {
                 let f = &self.units[slot];
                 let pos = f.motion.pos.map(Fx::to_int_trunc);
-                [pos[0] - f.pose.x.x.mul(Fx::from_int(160)).to_int_trunc(), pos[1],
-                 pos[2] - f.pose.x.z.mul(Fx::from_int(160)).to_int_trunc()]
+                [pos[0] - f.pose.x.x.mul(Fx::from_int(voxel::unit::kil::BIRTH_OFFSET)).to_int_trunc(), pos[1],
+                 pos[2] - f.pose.x.z.mul(Fx::from_int(voxel::unit::kil::BIRTH_OFFSET)).to_int_trunc()]
             } else { at };
             let product = self.spawn(kind, allied, spawn_at, blank);
             if matches!(self.units[slot].kind, RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2 | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4) {
@@ -1351,24 +1361,21 @@ impl BlastRange {
         let battle = self.layout.as_ref().is_some_and(|l| l.battle);
         let p = &self.units[producer];
         let c = p.motion.pos.map(|v| v.to_int_trunc());
-        let factory = matches!(p.kind, RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2 | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4);
-        if factory && self.factory_exiting_unit(producer).is_some() { return None; }
-        if factory {
-            // Do not place a new product on an interrupted or manually
-            // controlled unit still physically inside the gate.
-            let (width, height) = match p.kind {
-                RangeUnitKind::KilFactoryT1 => (80, 56), RangeUnitKind::KilFactoryT2 => (96, 80),
-                RangeUnitKind::KilFactoryT3 => (144, 112), _ => (224, 176),
-            };
+        let plan = kil_plan(p.kind);
+        let factory = plan.is_some();
+        if let Some(plan) = plan {
+            if self.factory_exiting_unit(producer).is_some() { return None; }
+            // Reserve the entire open bay, including the space behind the
+            // product centre. A manual stop cancels the launch marker.
+            use voxel::unit::kil::{BAY_END, HALF_LENGTH};
+            let (width, height) = plan.opening();
             let direction = p.motion.drive.head.rem_euclid(fx::angle::FULL) / (fx::angle::FULL / 4);
             let (mut lo, mut hi) = ([c[0] - width / 2, c[1], c[2] - width / 2],
-                [c[0] + width / 2, c[1] + height + 16, c[2] + width / 2]);
-            match direction {
-                0 => { lo[0] = c[0] - 320; hi[0] = c[0] - 110; }
-                1 => { lo[2] = c[2] - 320; hi[2] = c[2] - 110; }
-                2 => { lo[0] = c[0] + 110; hi[0] = c[0] + 320; }
-                _ => { lo[2] = c[2] + 110; hi[2] = c[2] + 320; }
-            }
+                [c[0] + width / 2, c[1] + height, c[2] + width / 2]);
+            let axis = if direction % 2 == 0 { 0 } else { 2 };
+            let (start, end) = if direction < 2 { (-HALF_LENGTH, BAY_END) } else { (-BAY_END, HALF_LENGTH) };
+            lo[axis] = c[axis] + start;
+            hi[axis] = c[axis] + end;
             if self.units.iter().enumerate().any(|(other, unit)| {
                 if other == producer { return false; }
                 let (a, b) = unit.bounds();
@@ -1401,6 +1408,17 @@ impl BlastRange {
         let fx = p.pose.x.x.raw();
         let fz = p.pose.x.z.raw();
         if factory {
+            // Try the first whole hull just outside the gate. Rounding up to
+            // a multiple of the product length can waste almost a full hull
+            // of clear lane and stall the queue behind a departed unit.
+            let axis = if fx.abs() >= fz.abs() { 0 } else { 2 };
+            let mut off = [0; 2];
+            off[axis / 2] = if [fx, fz][axis / 2] > 0 {
+                plo[axis] - hi[axis] - 1
+            } else {
+                phi[axis] - lo[axis] + 1
+            };
+            grid.push((0, -1, off));
             grid.retain(|g| {
                 let [x, z] = g.2;
                 if fx.abs() >= fz.abs() { z == 0 && i64::from(x) * fx < 0 } else { x == 0 && i64::from(z) * fz < 0 }

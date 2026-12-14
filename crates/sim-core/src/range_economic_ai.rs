@@ -636,8 +636,12 @@ mod tests {
     #[test]
     fn commander_clears_factory_gate_after_order_is_fully_paid() {
         let mut r = battle();
-        let factory = r.place_sandbox_unit(RangeUnitKind::KilFactoryT1, true, [1340, 16, 1600], 0).unwrap();
-        r.units[0].motion.pos[0] = fx::Fx::from_int(1000);
+        // Keep the commander outside the enemy's alert radius and place the
+        // gate 2 m behind it, independent of the current hall length.
+        let x = 1000;
+        let centre = x + 20 + voxel::unit::kil::HALF_LENGTH;
+        let factory = r.place_sandbox_unit(RangeUnitKind::KilFactoryT1, true, [centre, 16, 1600], 0).unwrap();
+        r.units[0].motion.pos[0] = fx::Fx::from_int(x);
         let head = r.units[0].motion.drive.head;
         r.units[0].update_pose(head);
         let cost = r.production_cost(RangeUnitKind::Tank).unwrap();

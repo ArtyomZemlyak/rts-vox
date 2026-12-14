@@ -22,32 +22,23 @@ fn join(mesh: &mut Mesh, part: Mesh) {
 
 impl BuildingArt {
     pub(crate) fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Self {
-        // The factory door faces -X; the louvres fit inside its swept volume.
-        let mut door = panel(
-            Vec3::new(0.65, 1.0, 1.0),
-            Vec3::new(0.175, 0.0, 0.0),
-            Finish::Gun,
-        );
-        for row in 0..4 {
-            let y = -0.36 + 0.24 * row as f32;
-            join(
-                &mut door,
-                panel(
-                    Vec3::new(0.30, 0.19, 0.86),
-                    Vec3::new(-0.29, y, 0.0),
-                    Finish::Steel,
-                ),
-            );
+        // Telescoping shutters retract into the jambs. Even a wide T4
+        // opening must stay inside the common construction footprint.
+        let mut door = panel(Vec3::new(0.52, 1.0, 1.0), Vec3::ZERO, Finish::Gun);
+        for row in 0..8 {
+            let y = -0.4375 + 0.125 * row as f32;
+            join(&mut door, panel(
+                Vec3::new(0.22, 0.104, 0.94), Vec3::new(-0.33, y, 0.0),
+                if row == 1 { Finish::Enamel } else { Finish::Slate },
+            ));
         }
-        for z in [-0.37, 0.37] {
-            join(
-                &mut door,
-                panel(
-                    Vec3::new(0.16, 0.13, 0.12),
-                    Vec3::new(-0.42, 0.36, z),
-                    Finish::Ivory,
-                ),
-            );
+        for z in [-0.42, 0.42] {
+            join(&mut door, panel(
+                Vec3::new(0.2, 0.97, 0.07), Vec3::new(-0.48, 0.0, z), Finish::Steel,
+            ));
+            join(&mut door, panel(
+                Vec3::new(0.16, 0.2, 0.075), Vec3::new(-0.54, 0.23, z), Finish::Display,
+            ));
         }
 
         // Fixed yoke and tilted receive tiles turn together on the roof sensor.
@@ -104,13 +95,8 @@ pub(crate) struct Roster {
 }
 
 fn door_size(kind: RangeUnitKind) -> Option<(f32, f32)> {
-    match kind {
-        RangeUnitKind::KilFactoryT1 => Some((80.0, 56.0)),
-        RangeUnitKind::KilFactoryT2 => Some((96.0, 80.0)),
-        RangeUnitKind::KilFactoryT3 => Some((144.0, 112.0)),
-        RangeUnitKind::KilFactoryT4 => Some((224.0, 176.0)),
-        _ => None,
-    }
+    let (width, height) = sim_core::blast::economy::produce::kil_plan(kind)?.opening();
+    Some((width as f32, height as f32))
 }
 
 pub(crate) fn animate(
@@ -142,7 +128,7 @@ pub(crate) fn animate(
         let kind = unit.kind;
         if kind == RangeUnitKind::Base && unit.authored_template().is_none() {
             spawn(&art.scanner, Fitting::Scanner { unit: id });
-        } else if door_size(kind).is_some() {
+        } else if door_size(kind).is_some() && unit.authored_template().is_none() {
             for side in [-1.0, 1.0] {
                 spawn(&art.door, Fitting::Door { unit: id, side });
             }
@@ -192,14 +178,21 @@ pub(crate) fn animate(
                     .map(|(_, tick)| scene.sim.tick.saturating_sub(tick) as f32 / tps as f32)
                     .unwrap_or(f32::INFINITY);
                 let open = gate_open(scene.sim.factory_exiting_unit(id).is_some(), elapsed);
+                use voxel::unit::kil::{CELL, DOOR, HALF_LENGTH, WIDTH};
+                let mount = if side < 0.0 { WIDTH / 2 - 1 } else { WIDTH / 2 };
+                if open >= 1.0 || !u.body.vol.get(DOOR, height as usize / CELL, mount) {
+                    *visibility = Visibility::Hidden;
+                    continue;
+                }
+                let span = width * 0.5 * (1.0 - open);
                 let local = Vec3::new(
-                    -312.0,
-                    16.0 + height * 0.5,
-                    side * width * (0.25 + open * 0.5),
+                    (DOOR * CELL) as f32 - HALF_LENGTH as f32,
+                    height * 0.5,
+                    side * (width - span) * 0.5,
                 );
                 Transform::from_translation(pose.pos + rotation * local)
                     .with_rotation(rotation)
-                    .with_scale(Vec3::new(8.0, height, width * 0.5))
+                    .with_scale(Vec3::new(CELL as f32, height, span))
             }
         };
         *visibility = Visibility::Visible;

@@ -20,6 +20,10 @@ pub fn stock_paint(kind: RangeUnitKind, segment: Option<usize>) -> Option<Paint>
         }
         RangeUnitKind::Spider => include_bytes!("../../../../data/asset-studio/spider/paint.bin"),
         RangeUnitKind::Crawler => include_bytes!("../../../../data/asset-studio/crawler/paint.bin"),
+        RangeUnitKind::KilFactoryT1 => include_bytes!("../../../../data/asset-studio/kil/t1.bin"),
+        RangeUnitKind::KilFactoryT2 => include_bytes!("../../../../data/asset-studio/kil/t2.bin"),
+        RangeUnitKind::KilFactoryT3 => include_bytes!("../../../../data/asset-studio/kil/t3.bin"),
+        RangeUnitKind::KilFactoryT4 => include_bytes!("../../../../data/asset-studio/kil/t4.bin"),
         _ => return None,
     };
     let layer = match segment {
