@@ -81,6 +81,31 @@ pub fn kil_plan(kind: RangeUnitKind) -> Option<voxel::unit::kil::Plan> {
     }))
 }
 
+fn factory_birth(f: &RangeUnit) -> [i32; 3] {
+    let pos = f.motion.pos.map(Fx::to_int_trunc);
+    let offset = Fx::from_int(voxel::unit::kil::BIRTH_OFFSET);
+    [
+        pos[0] - f.pose.x.x.mul(offset).to_int_trunc(),
+        pos[1],
+        pos[2] - f.pose.x.z.mul(offset).to_int_trunc(),
+    ]
+}
+
+/// The open bay includes the space behind the product centre.
+fn factory_bay(p: &RangeUnit, plan: voxel::unit::kil::Plan) -> ([i32; 3], [i32; 3]) {
+    let c = p.motion.pos.map(Fx::to_int_trunc);
+    use voxel::unit::kil::{BAY_END, HALF_LENGTH};
+    let (width, height) = plan.opening();
+    let direction = p.motion.drive.head.rem_euclid(fx::angle::FULL) / (fx::angle::FULL / 4);
+    let (mut lo, mut hi) = ([c[0] - width / 2, c[1], c[2] - width / 2],
+        [c[0] + width / 2, c[1] + height, c[2] + width / 2]);
+    let axis = if direction % 2 == 0 { 0 } else { 2 };
+    let (start, end) = if direction < 2 { (-HALF_LENGTH, BAY_END) } else { (-BAY_END, HALF_LENGTH) };
+    lo[axis] = c[axis] + start;
+    hi[axis] = c[axis] + end;
+    (lo, hi)
+}
+
 fn is_factory(kind: RangeUnitKind) -> bool {
     kil_plan(kind).is_some()
 }
@@ -654,6 +679,27 @@ impl BlastRange {
             }
         })
     }
+    /// Stopping or losing a unit cancels its pilot order, but the
+    /// shutters must still clear its hull, including after a restore.
+    pub fn factory_gate_active(&self, id: usize) -> bool {
+        let Some(f) = self.units.get(id) else { return false; };
+        let Some(plan) = kil_plan(f.kind) else { return false; };
+        if self.factory_exiting_unit(id).is_some() { return true; }
+        let (lo, hi) = factory_bay(f, plan);
+        self.units.iter().enumerate().any(|(other, u)| {
+            if other == id { return false; }
+            // Avoid transforming the hull and every articulated segment
+            // of distant units just to animate the shutters.
+            let (x, y, z) = u.body.extent_mm();
+            let radius = ((x + y + z) / u32::from(voxel::unit::WORLD_MM)) as i32 + 2;
+            if [0, 2].iter().any(|&a| u.at[a] + radius < lo[a] || u.at[a] - radius > hi[a]) {
+                return false;
+            }
+            let (a, b) = u.bounds();
+            (0..3).all(|axis| a[axis] < hi[axis] && lo[axis] < b[axis])
+        })
+    }
+
     pub(crate) fn factory_launch_owner(&self, id: usize) -> Option<usize> {
         if id < self.authored_units() { return None; }
         self.factory_launch_for_order(id, self.battle.actors.get(id)?.order)
@@ -1274,18 +1320,20 @@ impl BlastRange {
                 probe.motion.drive.head = yaw * quarter;
                 probe.update_pose(probe.motion.drive.head);
                 let (lo, hi) = probe.bounds();
-                let width = if yaw % 2 == 0 { hi[2] - lo[2] } else { hi[0] - lo[0] };
-                let height = hi[1] - lo[1];
-                let length = if yaw % 2 == 0 { hi[0] - lo[0] } else { hi[2] - lo[2] };
-                let (gate_width, gate_height) = kil_plan(f.kind).unwrap().opening();
-                width <= gate_width && height <= gate_height
-                    && length <= (voxel::unit::kil::BAY * voxel::unit::kil::CELL) as i32
+                let (bay_lo, bay_hi) = factory_bay(f, kil_plan(f.kind).unwrap());
+                let birth = factory_birth(f);
+                // A centred width/length check can admit an asymmetric body
+                // that clips one jamb or the rear wall. Ignore only the
+                // lower contact padding where tracks meet the ground.
+                (0..3).all(|axis| {
+                    let shift = birth[axis] - at[axis];
+                    (axis == 1 || lo[axis] + shift >= bay_lo[axis])
+                        && hi[axis] + shift <= bay_hi[axis]
+                })
             } else { false };
             let spawn_at = if physical_exit {
                 let f = &self.units[slot];
-                let pos = f.motion.pos.map(Fx::to_int_trunc);
-                [pos[0] - f.pose.x.x.mul(Fx::from_int(voxel::unit::kil::BIRTH_OFFSET)).to_int_trunc(), pos[1],
-                 pos[2] - f.pose.x.z.mul(Fx::from_int(voxel::unit::kil::BIRTH_OFFSET)).to_int_trunc()]
+                factory_birth(f)
             } else { at };
             let product = self.spawn(kind, allied, spawn_at, blank);
             if matches!(self.units[slot].kind, RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2 | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4) {
@@ -1305,7 +1353,16 @@ impl BlastRange {
                     let goal = self.factory_rally(slot).unwrap_or_else(|| [
                         p[0] + fx::angle::cos(head).mul(Fx::from_int(120)).to_int_trunc(),
                         p[2] + fx::angle::sin(head).mul(Fx::from_int(120)).to_int_trunc()]);
-                    let goal = [goal[0].clamp(1, self.size[0] as i32 - 2), goal[1].clamp(1, self.size[2] as i32 - 2)];
+                    // An oversized exterior product still needs enough room
+                    // for the whole hull when the default move nears an edge.
+                    let (lo, hi) = self.units[product].bounds();
+                    let goal = if self.factory_rally(slot).is_some() { goal } else {
+                        [0, 2].map(|axis| {
+                            let min = p[axis] - lo[axis] + 1;
+                            let max = self.size[axis] as i32 - 2 - (hi[axis] - p[axis]);
+                            goal[axis / 2].clamp(min.min(p[axis]), max.max(p[axis]))
+                        })
+                    };
                     let _ = self.execute_order_continuation(battle::commands::Command::Order {
                         actor: product,
                         order: battle::Order::Move,
@@ -1363,25 +1420,7 @@ impl BlastRange {
         let c = p.motion.pos.map(|v| v.to_int_trunc());
         let plan = kil_plan(p.kind);
         let factory = plan.is_some();
-        if let Some(plan) = plan {
-            if self.factory_exiting_unit(producer).is_some() { return None; }
-            // Reserve the entire open bay, including the space behind the
-            // product centre. A manual stop cancels the launch marker.
-            use voxel::unit::kil::{BAY_END, HALF_LENGTH};
-            let (width, height) = plan.opening();
-            let direction = p.motion.drive.head.rem_euclid(fx::angle::FULL) / (fx::angle::FULL / 4);
-            let (mut lo, mut hi) = ([c[0] - width / 2, c[1], c[2] - width / 2],
-                [c[0] + width / 2, c[1] + height, c[2] + width / 2]);
-            let axis = if direction % 2 == 0 { 0 } else { 2 };
-            let (start, end) = if direction < 2 { (-HALF_LENGTH, BAY_END) } else { (-BAY_END, HALF_LENGTH) };
-            lo[axis] = c[axis] + start;
-            hi[axis] = c[axis] + end;
-            if self.units.iter().enumerate().any(|(other, unit)| {
-                if other == producer { return false; }
-                let (a, b) = unit.bounds();
-                (0..3).all(|axis| a[axis] < hi[axis] && lo[axis] < b[axis])
-            }) { return None; }
-        }
+        if factory && self.factory_exiting_unit(producer).is_some() { return None; }
         let yaw = if factory {
             ((p.motion.drive.head + fx::angle::FULL / 2).rem_euclid(fx::angle::FULL) / (fx::angle::FULL / 4)) as u8
         } else if battle && !allied { 2 } else { 0 };
@@ -1438,6 +1477,30 @@ impl BlastRange {
             .collect();
         self.append_large_debris_bounds(&mut boxes);
         let size = self.size.map(|v| v as i32);
+        if let Some(plan) = plan {
+            // Reserve the entire open bay, including the space behind the
+            // launch point. The same blockers apply here and outside.
+            let (mut bay_lo, bay_hi) = factory_bay(p, plan);
+            if boxes.iter().enumerate().any(|(index, (a, b))| {
+                index != producer && (0..3).all(|k| a[k] < bay_hi[k] && bay_lo[k] < b[k])
+            }) {
+                return None;
+            }
+            // Several small fragments can form an impassable pile even
+            // when no individual piece qualifies as a large obstacle.
+            let fresh = self.replica_mode.then(|| self.current_rubble());
+            let rubble = fresh.as_ref().unwrap_or(&self.rubble);
+            let top = rubble.upper_in([bay_lo[0], bay_lo[2]], [bay_hi[0] - 1, bay_hi[2] - 1]);
+            if i32::from(top) > bay_lo[1] + super::super::motion::tracked_step_height() {
+                return None;
+            }
+            bay_lo[1] += 1; // Allow the same ground contact as the exit lane.
+            if (0..3).any(|k| bay_lo[k] < 0 || bay_hi[k] > size[k])
+                || self.world.any_solid_box(bay_lo.map(|v| v as u32), bay_hi.map(|v| (v - 1) as u32))
+            {
+                return None;
+            }
+        }
         let placement = &self.mining.as_ref()?.production.as_ref()?.placement;
         'spots: for (_, _, off) in grid {
             let shift = [off[0], 0, off[1]];

@@ -247,6 +247,17 @@ fn detached_segment_preserves_cuts_dents_and_shared_edges_across_finishes() {
         let build = |chunk| section_with_art(&root, chunk, [0.2; 3], SectionArt::Stock(kind));
         let baseline = build(&part);
         let mesh = build(&dented);
+        let mut config = modding::explosion::ExplosionConfig::from_ron(include_str!(
+            "../../../../data/explosion.ron"
+        )).unwrap();
+        config.unit_ablation_resistance = 180; // Same as the crawler field scenario.
+        let depth = |work| {
+            let piece = part.clone().with_dents([(mark, work)].into_iter().collect());
+            range_section(&root, &piece, [0.2; 3], SectionArt::Stock(kind), &config)
+                .iter().flat_map(|(_, b)| b.scars.iter().map(|(_, d)| *d))
+                .fold(0.0_f32, f32::max)
+        };
+        assert!(depth(1) > 0. && depth(1) < depth(40), "{kind:?}");
         let mut shared = std::collections::BTreeMap::new();
         let mut moved = false;
         let mut cut = false;

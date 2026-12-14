@@ -92,6 +92,38 @@ pub(crate) enum Fitting {
 pub(crate) struct Roster {
     generation: Option<u64>,
     count: usize,
+    shutters: std::collections::BTreeMap<usize, Shutter>,
+}
+
+#[derive(Default)]
+struct Shutter {
+    sampled: Option<u32>,
+    fraction: f32,
+}
+
+impl Shutter {
+    fn sample(&mut self, tick: u32, tps: u32, active: bool, launch: Option<u32>) {
+        let elapsed = launch.map(|t| tick.saturating_sub(t) as f32 / tps as f32)
+            .unwrap_or(f32::INFINITY);
+        self.fraction = match self.sampled.filter(|&old| old <= tick) {
+            // On restore or rewind reconstruct from the authoritative state.
+            None if active => gate_open(true, elapsed),
+            None => 0.,
+            Some(old) => {
+                // Reverse from the current span. A new launch cue should
+                // never close a door that is already partly open.
+                let delta = (tick - old) as f32 / tps as f32;
+                let travel = gate_open(true, delta);
+                if active {
+                    let opening = gate_open(true, elapsed);
+                    (self.fraction + travel.min(opening)).min(1.)
+                } else {
+                    (self.fraction - travel).max(0.)
+                }
+            }
+        };
+        self.sampled = Some(tick);
+    }
 }
 
 fn door_size(kind: RangeUnitKind) -> Option<(f32, f32)> {
@@ -113,6 +145,7 @@ pub(crate) fn animate(
         }
         roster.generation = Some(scene.generation);
         roster.count = 0;
+        roster.shutters.clear();
     }
     for id in roster.count..scene.sim.units.len() {
         let mut spawn = |mesh: &Handle<Mesh>, part| {
@@ -172,15 +205,19 @@ pub(crate) fn animate(
                     *visibility = Visibility::Hidden;
                     continue;
                 };
-                let elapsed = scene
-                    .sim
-                    .production_exit(id)
-                    .map(|(_, tick)| scene.sim.tick.saturating_sub(tick) as f32 / tps as f32)
-                    .unwrap_or(f32::INFINITY);
-                let open = gate_open(scene.sim.factory_exiting_unit(id).is_some(), elapsed);
+                let shutter = roster.shutters.entry(id).or_default();
+                if shutter.sampled != Some(scene.sim.tick) {
+                    shutter.sample(
+                        scene.sim.tick,
+                        tps,
+                        scene.sim.factory_gate_active(id),
+                        scene.sim.production_exit(id).map(|(_, tick)| tick),
+                    );
+                }
+                let open = shutter.fraction;
                 use voxel::unit::kil::{CELL, DOOR, HALF_LENGTH, WIDTH};
                 let mount = if side < 0.0 { WIDTH / 2 - 1 } else { WIDTH / 2 };
-                if open >= 1.0 || !u.body.vol.get(DOOR, height as usize / CELL, mount) {
+                if open >= 0.999 || !u.body.vol.get(DOOR, height as usize / CELL, mount) {
                     *visibility = Visibility::Hidden;
                     continue;
                 }
@@ -197,4 +234,28 @@ pub(crate) fn animate(
         };
         *visibility = Visibility::Visible;
     }
+}
+
+#[test]
+fn factory_shutter_follows_occupancy_after_restore_and_ignores_outside_spawns() {
+    let mut shutter = Shutter::default();
+    shutter.sample(30, 20, false, Some(30));
+    assert_eq!(shutter.fraction, 0.);
+    shutter.sample(100, 20, true, None);
+    assert_eq!(shutter.fraction, 1.);
+    shutter.sample(101, 20, false, None);
+    assert!(shutter.fraction > 0. && shutter.fraction < 1.);
+    let closing = shutter.fraction;
+    shutter.sample(102, 20, true, Some(102));
+    assert_eq!(shutter.fraction, closing);
+    shutter.sample(103, 20, true, Some(102));
+    assert!(shutter.fraction > closing);
+    shutter.sample(107, 20, true, Some(102));
+    assert_eq!(shutter.fraction, 1.);
+    shutter.sample(112, 20, false, None);
+    assert_eq!(shutter.fraction, 0.);
+    shutter.sample(50, 20, true, None);
+    assert_eq!(shutter.fraction, 1.);
+    shutter.sample(40, 20, false, None);
+    assert_eq!(shutter.fraction, 0.);
 }

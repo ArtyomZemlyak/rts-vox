@@ -808,11 +808,11 @@ impl BlastRange {
                 .as_ref()
                 .and_then(|m| m.data.kind(u.kind))
                 .map_or(0, |k| k.dig_reach);
-            return Some(self.crawler_dig_standoff(id, face, reach));
+            return self.crawler_dig_standoff(id, face, reach);
         }
         Some([face[0], face[2]])
     }
-    fn crawler_dig_standoff(&self, id: usize, face: [i32; 3], reach: u32) -> [i32; 2] {
+    fn crawler_dig_standoff(&self, id: usize, face: [i32; 3], reach: u32) -> Option<[i32; 2]> {
         let u = &self.units[id];
         let pos = u.motion.pos.map(fx::Fx::to_int_trunc);
         let dx = i64::from(face[0] - pos[0]);
@@ -825,7 +825,7 @@ impl BlastRange {
             face[2] - (dz * legacy_back / dist) as i32,
         ];
         if reach_i <= 32 {
-            return legacy;
+            return Some(legacy);
         }
         let mut others: Vec<_> = self
             .units
@@ -846,33 +846,49 @@ impl BlastRange {
         let reach2 = i64::from(reach) * i64::from(reach);
         let fresh_rubble = self.replica_mode.then(|| self.current_rubble());
         let rubble = fresh_rubble.as_ref().unwrap_or(&self.rubble);
-        for r in [r_mid, r_outer, r_inner] {
-            for step in [0i32, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8] {
-                let ang = fx::angle::norm(base_ang + step * (fx::angle::FULL / 16));
-                let rf = fx::Fx::from_int(r);
-                let cand = [
-                    face[0] + fx::angle::cos(ang).mul(rf).to_int_trunc(),
-                    face[2] + fx::angle::sin(ang).mul(rf).to_int_trunc(),
-                ];
-                let cdx = i64::from(face[0] - cand[0]);
-                let cdz = i64::from(face[2] - cand[1]);
-                if cdx * cdx + cdz * cdz > reach2 {
-                    continue;
-                }
-                let face_head = fx::angle::atan2(cdz << 16, cdx << 16);
-                if u.motion.standable_pose_clear(
-                    &self.world,
-                    rubble,
-                    &u.body,
-                    &others,
-                    cand,
-                    face_head,
-                ) {
-                    return cand;
+        // The articulated drill can reach sideways. If the nose would
+        // overlap the rock at every head-on stop, try a clear arrival pose
+        // along the direction of travel. Wait for space if neither fits.
+        let find_stop = |side_on: bool| {
+            for r in [r_mid, r_outer, r_inner] {
+                for step in [0i32, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8] {
+                    let ang = fx::angle::norm(base_ang + step * (fx::angle::FULL / 16));
+                    let rf = fx::Fx::from_int(r);
+                    let cand = [
+                        face[0] + fx::angle::cos(ang).mul(rf).to_int_trunc(),
+                        face[2] + fx::angle::sin(ang).mul(rf).to_int_trunc(),
+                    ];
+                    let cdx = i64::from(face[0] - cand[0]);
+                    let cdz = i64::from(face[2] - cand[1]);
+                    if cdx * cdx + cdz * cdz > reach2 {
+                        continue;
+                    }
+                    let head = if side_on {
+                        let travel_x = i64::from(cand[0] - pos[0]);
+                        let travel_z = i64::from(cand[1] - pos[2]);
+                        // dig_approach already excluded origins within reach;
+                        // every candidate is inside that ring. A zero-length
+                        // approach is impossible. Prefer the near side.
+                        if travel_x * cdx + travel_z * cdz < 0 { continue; }
+                        fx::angle::atan2(travel_z << 16, travel_x << 16)
+                    } else {
+                        fx::angle::atan2(cdz << 16, cdx << 16)
+                    };
+                    if u.motion.standable_pose_clear(
+                        &self.world,
+                        rubble,
+                        &u.body,
+                        &others,
+                        cand,
+                        head,
+                    ) {
+                        return Some(cand);
+                    }
                 }
             }
-        }
-        legacy
+            None
+        };
+        find_stop(false).or_else(|| find_stop(true))
     }
     pub(super) fn reclaim_approach(&self, id: usize, face: [i32; 3]) -> Option<[i32; 2]> {
         let unit = &self.units[id];

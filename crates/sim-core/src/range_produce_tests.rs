@@ -287,6 +287,21 @@ fn kil_production_progress_and_exit_use_its_front_gate() {
     }
     r.units[0].motion.drive.head = 0;
     r.units[0].update_pose(0);
+    // Free ground outside the door is not enough if the spawn is buried.
+    let rock = [752, 20, 800];
+    r.world.begin_tick();
+    r.world.queue_edit(voxel::world::Edit::put(rock[0], rock[1], rock[2], 1));
+    r.world.flush();
+    assert!(r.free_spot(0, RangeUnitKind::Tank, true).is_none());
+    r.world.begin_tick();
+    r.world.queue_edit(voxel::world::Edit::dig(rock[0], rock[1], rock[2]));
+    r.world.flush();
+    assert!(r.free_spot(0, RangeUnitKind::Tank, true).is_some());
+    let pile = [752, 800];
+    assert!(r.rubble.insert(pile, 60).is_none());
+    assert!(r.free_spot(0, RangeUnitKind::Tank, true).is_none());
+    r.rubble.remove(&pile);
+    assert!(r.free_spot(0, RangeUnitKind::Tank, true).is_some());
     let cost = r.production_cost(RangeUnitKind::Tank).unwrap();
     seed(&mut r, true, cost * 2);
     assert_eq!(r.enqueue_product(0, RangeUnitKind::Tank, true), Outcome::Applied);
@@ -316,6 +331,10 @@ fn kil_production_progress_and_exit_use_its_front_gate() {
     let launch = r.battle.actors[product].order;
     r.battle.actors[product].order = Order::Hold;
     assert!(r.free_spot(0, RangeUnitKind::Tank, true).is_none(), "manual stop inside the gate must still block the next product");
+    assert!(r.factory_exiting_unit(0).is_none());
+    assert!(r.factory_gate_active(0), "shutters must not close on a stopped tank");
+    let parked = BlastRange::restore(config(), &r.snapshot()).expect("restore stopped tank");
+    assert!(parked.factory_gate_active(0), "parked tank keeps shutters open after load");
     r.battle.actors[product].order = launch;
     assert_eq!(r.enqueue_product(0, RangeUnitKind::Tank, true), Outcome::Applied);
     for _ in 0..BUILD + 2 { r.tick += 1; r.production_phase(); }
@@ -324,6 +343,7 @@ fn kil_production_progress_and_exit_use_its_front_gate() {
     r.units[product].motion.pos[2] = fx::Fx::from_int(1200);
     r.units[product].update_pose(fx::angle::FULL / 2);
     r.finish_factory_launches();
+    assert!(!r.factory_gate_active(0), "empty hall must close");
     r.tick += 1;
     r.production_phase();
     assert_eq!(r.units.len(), 3, "production resumes after the corridor clears");

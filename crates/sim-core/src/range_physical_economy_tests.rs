@@ -336,8 +336,11 @@ fn balance_factory_upgrade_is_timed_paid_and_preserves_body_value() {
     r.units[1].motion.pos=[1400,16,1900].map(fx::Fx::from_int);
     r.units[1].update_pose(0);
     let store=r.mining.as_ref().unwrap().haul().unwrap().store(true);
-    r.matter.economy.ledger.generate(store,300_000_000);
     let original=r.matter.economy.ledger.held(r.matter.body_container(0));
+    let price=r.production_cost(RangeUnitKind::KilFactoryT2).unwrap()-original;
+    // Force a real supply stall even when the entire upgrade fits in storage.
+    assert_eq!(r.matter.economy.ledger.held(store), 0);
+    assert_eq!(r.matter.economy.ledger.generate(store,price/2),price/2);
     assert!(r.upgrade_kil(0));
     assert_eq!(r.units[0].kind,RangeUnitKind::KilFactoryT1);
     let (_,ticks,_,delta)=r.production_progress(0).unwrap();
@@ -347,11 +350,14 @@ fn balance_factory_upgrade_is_timed_paid_and_preserves_body_value() {
     assert!(r.production_paid(0).unwrap()>0 && r.units[0].kind==RangeUnitKind::KilFactoryT1);
     let back=balance_restore(&r);
     assert_eq!(r.state_hash(),back.state_hash());
-    for step in 100..ticks {
-        // Exercise mid-job resupply independently of the current body cost.
-        if step==200 { assert_eq!(r.matter.economy.ledger.generate(store,15_000_000),15_000_000); }
-        r.tick+=1; r.production_phase();
-    }
+    for _ in 100..ticks { r.tick+=1; r.production_phase(); }
+    assert_eq!(r.units[0].kind,RangeUnitKind::KilFactoryT1);
+    let (progress,_,paid,_)=r.production_progress(0).unwrap();
+    assert!(progress<ticks);
+    assert_eq!(paid,price/2);
+    let missing=price-paid;
+    assert_eq!(r.matter.economy.ledger.generate(store,missing),missing);
+    for _ in progress..ticks { r.tick+=1; r.production_phase(); }
     assert_eq!(r.units[0].kind,RangeUnitKind::KilFactoryT2,
         "progress={:?}, blocked={}, placement={:?}, factory={:?}, base={:?}",
         r.production_progress(0),r.mining.as_ref().unwrap().production().unwrap().blocked,

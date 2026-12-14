@@ -535,7 +535,10 @@ mod tests {
             (Tank, voxel::unit::tank()),
             (Strider, voxel::unit::strider()),
             (Spider, voxel::unit::spider()),
-            (Crawler, voxel::unit::crawler()),
+            (KilFactoryT1, voxel::unit::kil_factory(1)),
+            (KilFactoryT2, voxel::unit::kil_factory(2)),
+            (KilFactoryT3, voxel::unit::kil_factory(3)),
+            (KilFactoryT4, voxel::unit::kil_factory(4)),
         ] {
             let paint = stock_paint(kind, None);
             let split = body.turret_y;

@@ -22,6 +22,8 @@ impl Damage<'_> {
 /// Equal work on a plate sinks it evenly. At edges, the face normals
 /// vote for one inward direction instead of opening a crack.
 pub(super) fn deform(outs: &mut [MeshBuf; FINISHES], starts: [usize; FINISHES], scale: f32) {
+    // Signed zero is the same point on either side of a pivot plane.
+    let key_of = |p: [f32; 3]| p.map(|v| if v == 0. { 0 } else { v.to_bits() });
     let mut shared = BTreeMap::new();
     for (buf, start) in outs.iter().zip(starts) {
         for (span, depth) in &buf.scars {
@@ -29,7 +31,7 @@ pub(super) fn deform(outs: &mut [MeshBuf; FINISHES], starts: [usize; FINISHES], 
                 continue;
             }
             for i in span.clone() {
-                let key = buf.pos[i].map(f32::to_bits);
+                let key = key_of(buf.pos[i]);
                 let (n, strength) = shared.entry(key).or_insert((Vec3::ZERO, 0.0_f32));
                 *n += Vec3::from(buf.nrm[i]);
                 *strength = strength.max(*depth);
@@ -42,7 +44,7 @@ pub(super) fn deform(outs: &mut [MeshBuf; FINISHES], starts: [usize; FINISHES], 
     for (buf, start) in outs.iter_mut().zip(starts) {
         let mut changed = false;
         for p in &mut buf.pos[start..] {
-            if let Some((n, strength)) = shared.get(&p.map(f32::to_bits)) {
+            if let Some((n, strength)) = shared.get(&key_of(*p)) {
                 let delta = n.normalize_or_zero() * (0.055 * scale * strength);
                 *p = (Vec3::from(*p) - delta).to_array();
                 changed = true;
@@ -56,19 +58,39 @@ pub(super) fn deform(outs: &mut [MeshBuf; FINISHES], starts: [usize; FINISHES], 
 
 /// Keep exposed metal distinguishable from the soot on a cold wreck.
 pub fn finish_damage(buf: &mut MeshBuf, dead: bool) {
-    for (span, depth) in &buf.scars {
-        let c = match (dead, *depth > 0.) {
-            (true, true) => 0.030 - depth * 0.02,
-            (true, false) => 0.134,
-            (false, true) => 0.135 - depth * 0.107,
-            (false, false) => 0.103,
-        };
-        for col in &mut buf.col[span.clone()] {
-            *col = if dead {
-                [c, c * 0.91, c * 0.78, 1.]
-            } else {
-                [c * 0.87, c * 0.95, c, 1.]
+    // A cut face may also belong to a dented cell. Colour the cell first
+    // and leave its exposed cross-section readable at every depth.
+    for cut in [false, true] {
+        for (span, depth) in &buf.scars {
+            if (*depth == 0.) != cut { continue; }
+            let c = match (dead, cut) {
+                (true, false) => 0.030 - depth * 0.02,
+                (true, true) => 0.134,
+                (false, false) => 0.135 - depth * 0.107,
+                (false, true) => 0.103,
             };
+            for col in &mut buf.col[span.clone()] {
+                if dead {
+                    *col = [c, c * 0.91, c * 0.78, 1.];
+                } else {
+                    let wear = if cut { 1. } else { (depth * 4.).min(1.) };
+                    for (dst, target) in col[..3].iter_mut().zip([c * 0.87, c * 0.95, c]) {
+                        *dst += (target - *dst) * wear;
+                    }
+                }
+            }
         }
     }
+}
+
+#[test]
+fn small_dents_keep_paint_and_cuts_win_on_the_same_cell() {
+    let mut mesh = MeshBuf::default();
+    mesh.col = vec![[0.8, 0.4, 0.1, 1.]; 2];
+    mesh.scars = vec![(1..2, 0.), (0..2, 0.001)];
+    finish_damage(&mut mesh, false);
+    assert!((0.79..0.8).contains(&mesh.col[0][0]));
+    assert!((mesh.col[1][2] - 0.103).abs() < 1e-6);
+    finish_damage(&mut mesh, true);
+    assert_eq!(mesh.col[1][0], 0.134);
 }

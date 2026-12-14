@@ -19,7 +19,6 @@ pub fn stock_paint(kind: RangeUnitKind, segment: Option<usize>) -> Option<Paint>
             include_bytes!("../../../../data/asset-studio/tank-t1/facets/paint.bin")
         }
         RangeUnitKind::Spider => include_bytes!("../../../../data/asset-studio/spider/paint.bin"),
-        RangeUnitKind::Crawler => include_bytes!("../../../../data/asset-studio/crawler/paint.bin"),
         RangeUnitKind::KilFactoryT1 => include_bytes!("../../../../data/asset-studio/kil/t1.bin"),
         RangeUnitKind::KilFactoryT2 => include_bytes!("../../../../data/asset-studio/kil/t2.bin"),
         RangeUnitKind::KilFactoryT3 => include_bytes!("../../../../data/asset-studio/kil/t3.bin"),
@@ -76,7 +75,10 @@ mod tests {
             (RangeUnitKind::Tank, voxel::unit::tank()),
             (RangeUnitKind::Strider, voxel::unit::strider()),
             (RangeUnitKind::Spider, voxel::unit::spider()),
-            (RangeUnitKind::Crawler, voxel::unit::crawler()),
+            (RangeUnitKind::KilFactoryT1, voxel::unit::kil_factory(1)),
+            (RangeUnitKind::KilFactoryT2, voxel::unit::kil_factory(2)),
+            (RangeUnitKind::KilFactoryT3, voxel::unit::kil_factory(3)),
+            (RangeUnitKind::KilFactoryT4, voxel::unit::kil_factory(4)),
         ] {
             let mut count = 0;
             for layer in 0..=root.segments.len() {
@@ -113,9 +115,16 @@ mod tests {
                     count += 1;
                 }
             }
-            assert!(count > 2000);
+            let minimum = match kind {
+                RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2
+                | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4 => 1000,
+                _ => 2000,
+            };
+            assert!(count > minimum, "{kind:?}: {count} painted faces");
         }
         assert!(stock_paint(RangeUnitKind::Base, None).is_none());
+        // Nautilus is a registered shell. Do not mix in the retired livery.
+        assert!(stock_paint(RangeUnitKind::Crawler, None).is_none());
         assert!(stock_paint(RangeUnitKind::Tank, Some(255)).is_none());
     }
 
@@ -173,7 +182,10 @@ mod tests {
             (RangeUnitKind::Tank, voxel::unit::tank()),
             (RangeUnitKind::Strider, voxel::unit::strider()),
             (RangeUnitKind::Spider, voxel::unit::spider()),
-            (RangeUnitKind::Crawler, voxel::unit::crawler()),
+            (RangeUnitKind::KilFactoryT1, voxel::unit::kil_factory(1)),
+            (RangeUnitKind::KilFactoryT2, voxel::unit::kil_factory(2)),
+            (RangeUnitKind::KilFactoryT3, voxel::unit::kil_factory(3)),
+            (RangeUnitKind::KilFactoryT4, voxel::unit::kil_factory(4)),
         ] {
             let mut totals = [0; 2];
             let mut check = |body: &voxel::unit::UnitBody, pivot, rows, segment| {

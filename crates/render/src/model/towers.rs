@@ -312,6 +312,10 @@ mod tests {
     #[test]
     fn crawler_has_registered_galleries_and_drill_owners() {
         let kind = RangeUnitKind::Crawler;
+        let demo = modding::range::RangeLayout::from_ron(include_str!(
+            "../../../../data/asset-studio/crawler/nautilus/demo.ron"
+        )).unwrap();
+        assert!(demo.units.iter().any(|u| u.kind == kind));
         let art = shell(kind).unwrap();
         let body = voxel::unit::crawler();
         assert_eq!(dimensions(&body), art.dims);
