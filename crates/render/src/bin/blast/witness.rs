@@ -158,6 +158,9 @@ fn split_crawler_cutter(
         8,
         body.mm,
     );
+    // Both pictures retain the template frame. Their complementary masks
+    // assign each visible detail to either the rotor or the fixed housing.
+    head.turret_y = body.turret_y;
     for x in 150..174 {
         for y in 0..usize::from(body.vol.ny) {
             for z in 0..usize::from(body.vol.nz) {
@@ -189,7 +192,7 @@ fn build_pristine(
                     rows: (usize, usize),
                     turret: bool| {
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
-        if segment.is_some()
+        if !matches!(segment, None | Some(255))
             || render::model::tower_mesh(kind, body, turret, tint, &mut bufs, |_| 0.0).is_none()
         {
             render::model::unit_to_mesh(
@@ -330,7 +333,7 @@ fn build_body(
             let cost = sim_core::blast::unit_work(body, cell.map(usize::from), config);
             (work as f32 / cost as f32).clamp(0.0, 1.0)
         };
-        let tower = if stock && segment.is_none() && raster.is_none() {
+        let tower = if stock && matches!(segment, None | Some(255)) && raster.is_none() {
             render::model::tower_mesh(
                 unit.revision.kind, body, turret, body_tint(unit.allied, id), &mut bufs, dent,
             )

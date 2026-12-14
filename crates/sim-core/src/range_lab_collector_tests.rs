@@ -1265,3 +1265,76 @@ fn crawler_reclaims_destroyed_crawler_chunk_by_driving_to_its_edge() {
     assert!(r.matter.economy.ledger.balanced());
     eprintln!("selected wreck: work began tick {work_tick:?}, collected {amount} IU at {:?}",r.units[0].at);
 }
+
+// The service galleries are visual. Losing an outer plate must leave the
+// stock drive, drilling schedule and yield intact, including after reload.
+#[test]
+fn crawler_side_cut_keeps_drilling_after_restore() {
+    fn open_side(sim: &mut BlastRange, far: bool) {
+        let u = &mut sim.units[0];
+        let before = u.removed.len();
+        for x in 33..102 {
+            for y in 18..44 {
+                for depth in 7..16 {
+                    let z = if far { 79 - depth } else { depth };
+                    u.receive_cell([x, y, z], u32::MAX, &sim.config);
+                }
+            }
+        }
+        assert!(u.removed.len() > before);
+        sim.matter.annihilate_removed(0, u, before, 0);
+        u.refresh_damage(0);
+        assert!(u.status.alive && u.status.engine && u.status.weapon);
+        assert!(sim.matter.economy.ledger.balanced());
+    }
+
+    let mut pristine = drill_range(6);
+    let mut cut = drill_range(6);
+    open_side(&mut cut, false);
+    let mut restored = BlastRange::restore(cut.config, &cut.snapshot()).unwrap();
+    restored.set_physics_workers(1);
+    restored.set_navigation_workers(1);
+    assert_eq!(restored.state_hash(), cut.state_hash());
+    let captures = std::env::var_os("VOX_CRAWLER_CAPTURES").map(std::path::PathBuf::from);
+    for step in 1..=40 {
+        pristine.step();
+        restored.step();
+        assert_eq!(pristine.crawler_bore_cutting(0), restored.crawler_bore_cutting(0));
+        assert_eq!(pristine.crawler_bore_position(0), restored.crawler_bore_position(0));
+        assert_eq!(pristine.mining().unwrap().cells, restored.mining().unwrap().cells);
+        assert!(restored.matter.economy.ledger.balanced());
+        if let Some(dir) = &captures {
+            if matches!(step, 1 | 10 | 24 | 40) {
+                std::fs::write(dir.join(format!("dig-{step}.bin")), pristine.snapshot()).unwrap();
+            }
+        }
+    }
+    assert!(restored.mining().unwrap().cells > 0);
+    if let Some(dir) = captures {
+        use super::super::battle::Order;
+        let mut forward = drill_range(6);
+        let tip = forward.units[0].world_pos(voxel::unit::CRAWLER_BORE_TIP);
+        assert!(forward.battle_order(0, Order::Dig([tip[0], 8, tip[2]]), None));
+        for step in 1..=28 {
+            forward.step();
+            if matches!(step, 1 | 28) {
+                std::fs::write(dir.join(format!("front-{step}.bin")), forward.snapshot()).unwrap();
+            }
+        }
+        assert!(forward.crawler_bore_cutting(0));
+
+        let scene = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/asset-studio/crawler/nautilus/demo.ron");
+        let text = std::fs::read_to_string(scene).unwrap();
+        let layout = modding::range::RangeLayout::from_ron(&text).unwrap();
+        for far in [false, true] {
+            let mut sim = BlastRange::with_layout(pristine.config, layout.clone()).unwrap();
+            open_side(&mut sim, far);
+            let name = if far { "far.bin" } else { "near.bin" };
+            let bytes = sim.snapshot();
+            let saved = BlastRange::restore(sim.config, &bytes).unwrap();
+            assert_eq!(sim.state_hash(), saved.state_hash());
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    }
+}

@@ -27,6 +27,7 @@ fn detached_towers_match_live_halves_with_a_cut_and_overhanging_trim() {
     for (kind, template) in [
         (RangeUnitKind::TurretT1, voxel::unit::turret_t1()),
         (RangeUnitKind::TurretT2, voxel::unit::turret_t2()),
+        (RangeUnitKind::Crawler, voxel::unit::crawler()),
     ] {
         let mut damaged = template.clone();
         for z in 0..damaged.vol.nz {

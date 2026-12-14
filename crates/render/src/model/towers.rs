@@ -1,4 +1,4 @@
-//! Alternate exterior volumes for the two stock sentries. The simulation owns
+//! Alternate volumes for the stock sentries and mining crawler. The simulation owns
 //! the original grid. Bind overhanging trim to the nearest occupied cell on
 //! the same side of the turntable, once per template.
 use super::{raster_body_to_mesh, root_centre, MeshBuf, UnitBody};
@@ -108,7 +108,15 @@ impl Shell {
 fn shell(kind: RangeUnitKind) -> Option<&'static Shell> {
     static T1: OnceLock<Shell> = OnceLock::new();
     static T2: OnceLock<Shell> = OnceLock::new();
+    static CRAWLER: OnceLock<Shell> = OnceLock::new();
     match kind {
+        RangeUnitKind::Crawler => Some(CRAWLER.get_or_init(|| {
+            Shell::new(
+                voxel::unit::crawler(),
+                include_bytes!("../../../../data/asset-studio/crawler/nautilus/surface.bin"),
+                include_str!("../../../../data/asset-studio/crawler/nautilus/tiles.txt"),
+            )
+        })),
         RangeUnitKind::TurretT1 => Some(T1.get_or_init(|| {
             Shell::new(
                 voxel::unit::turret_t1(),
@@ -171,6 +179,9 @@ pub fn tower_mesh(
     let dims @ [nx, ny, nz] = dimensions(current);
     if dims != art.dims || current.turret_y != art.split {
         return None;
+    }
+    if upper && art.split == ny {
+        return Some(std::array::from_fn(|_| Vec::new()));
     }
     let mut visual = UnitBody::new_scaled(nx, ny, nz, 1, current.mm);
     let rows = if upper {
@@ -296,5 +307,52 @@ mod tests {
             assert!(team_vertices > 500);
             eprintln!("{kind:?}: {triangles} triangles and {team_vertices} team vertices");
         }
+    }
+
+    #[test]
+    fn crawler_has_registered_galleries_and_drill_owners() {
+        let kind = RangeUnitKind::Crawler;
+        let art = shell(kind).unwrap();
+        let body = voxel::unit::crawler();
+        assert_eq!(dimensions(&body), art.dims);
+        assert_eq!(body.turret_y, art.dims[1]);
+        let mut tiles = 0;
+        let mut next = 0;
+        for tile in modding::range::RangeBody::micro_tiles(art.tiles) {
+            let (i, face, _) = tile.unwrap();
+            assert!(i >= next && art.surface[i] != 0 && matches!(face, 2 | 4 | 5));
+            next = i + 1;
+            tiles += 1;
+        }
+        assert!(tiles > 1000);
+        let mut rotor = 0;
+        for (i, &finish) in art.surface.iter().enumerate() {
+            if finish == 0 {
+                continue;
+            }
+            assert!(finish <= FINISHES as u8);
+            let owner = art.owners[i];
+            assert!(occupied(&body, owner));
+            let [x, y, z] = owner.map(usize::from);
+            if body.part_at(x, y, z) == Part::Weapon {
+                // In particular, no projecting fork detail may rotate with the disk.
+                assert_eq!(index(owner, art.dims), i);
+                rotor += 1;
+            }
+        }
+        assert!(rotor > 20_000);
+        // The gallery is hollow in the artwork only. Its wall, air gap and
+        // coolant cell have separate damage owners in the solid stock body.
+        for z in [10, 15, 18] {
+            let p = [43, 35, z];
+            assert!(occupied(&body, p));
+            assert_eq!(art.owners[index(p, art.dims)], p);
+        }
+        assert_ne!(art.surface[index([43, 35, 10], art.dims)], 0);
+        assert_eq!(art.surface[index([43, 35, 15], art.dims)], 0);
+        assert_eq!(
+            art.surface[index([43, 35, 18], art.dims)],
+            voxel::unit::FINISH_DISPLAY
+        );
     }
 }

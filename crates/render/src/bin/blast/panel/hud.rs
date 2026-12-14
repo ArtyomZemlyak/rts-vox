@@ -3710,6 +3710,9 @@ pub(crate) mod tests {
             .pending
             .take()
             .unwrap();
+        // The authored salvage point is two cells above the ground.
+        // A selected map can add subsoil when the menu commits the layout.
+        let reclaim = [1102, layout.ground_level + 2, 2362];
         app.world_mut().resource_mut::<Scene>().sim =
             BlastRange::with_layout(config, layout).unwrap();
         app.update();
@@ -3717,7 +3720,7 @@ pub(crate) mod tests {
         assert!(scene.sim.battle_mode() && scene.sim.player && !scene.paused);
         assert_eq!(
             scene.sim.battle.actors[0].order,
-            sim_core::blast::battle::Order::Reclaim([1102, 18, 2362])
+            sim_core::blast::battle::Order::Reclaim(reclaim)
         );
         assert_eq!(app.world().resource::<Workshop>().controlled, Some(0));
         assert!(!app.world().resource::<Panel>().free_launch);
