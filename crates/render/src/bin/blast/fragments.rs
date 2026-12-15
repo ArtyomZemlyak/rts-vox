@@ -59,11 +59,16 @@ fn section_mesh(
     use render::model::SectionArt;
     let id = usize::from(chunk.template);
     let unit = &scene.sim.units[id];
+    let local;
     let (source, art) = if let Some(body) = unit.authored_template() {
         let art = scene.sim.layout.as_ref()
             .and_then(|l| l.unit_bodies.get(&id))
             .filter(|b| b.voxels.is_some())
             .map_or(SectionArt::Plain, |b| SectionArt::Raster(&b.micro));
+        let art = if let (Some(seg), SectionArt::Raster(micro)) = (chunk.segment, &art) {
+            local = render::model::segment_micro(body,usize::from(seg),micro);
+            SectionArt::Raster(&local)
+        } else {art};
         (body.as_ref(), art)
     } else {
         (stock, SectionArt::Stock(section_kind(chunk, unit.kind)))

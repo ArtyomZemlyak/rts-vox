@@ -152,12 +152,15 @@ def cut_layout(layout, target, axis, at):
 
 def raster_body(spec, directory, size, core_size, mobile, micro=None, comparisons=None, metrics=None):
     if isinstance(spec, dict) and "ai_sheet" in spec:
-        fields(spec, ("ai_sheet",), ("ai_depth", "ai_profile", "ai_layers"))
+        fields(spec, ("ai_sheet",), ("ai_depth", "ai_profile", "ai_layers", "ai_voids", "ai_width", "ai_contour_fit", "ai_max_edge"))
         depth = pipeline.image_path(directory, spec["ai_depth"]) if "ai_depth" in spec else None
         source = pipeline.image_path(directory, spec["ai_sheet"])
         layers = pipeline.image_path(directory, spec["ai_layers"]) if "ai_layers" in spec else None
+        width = pipeline.image_path(directory, spec["ai_width"]) if "ai_width" in spec else None
+        voids = pipeline.image_path(directory, spec["ai_voids"]) if "ai_voids" in spec else None
         return image_unit.compile_body(source, read_body_rgb, size, core_size, mobile,
-                                       micro, comparisons, metrics, depth, spec.get("ai_profile", "classic"), layers=layers)
+                                       micro, comparisons, metrics, depth, spec.get("ai_profile", "classic"), layers=layers, voids=voids, width=width,
+                                       fit_contours=spec.get("ai_contour_fit", False), max_edge=spec.get("ai_max_edge",128))
     fields(spec, (), ("sheet", "detail", "reverse", "grid", "blueprint", "sections", "wrap", "depth", "normal", "radial", "paint", "interior", "cut"))
     locked = "grid" in spec
     if "radial" in spec and "depth" not in spec:
@@ -421,14 +424,20 @@ def body_ron(asset, kind, directory, inspection=None):
         comparisons = [] if inspection is not None else None
         metrics = {}
         volume, anchor = raster_body(
-            asset["raster"], directory, size, core, kind == "Tank", micro, comparisons, metrics
+            asset["raster"], directory, size, core, kind in ("Tank","Strider"), micro, comparisons, metrics
         )
+        shapes = metrics.pop("cuts", "")
         if inspection is not None:
             inspection.append(dict(inspection_body(asset, volume), comparisons=comparisons,
                                    **metrics, wrapped="wrap" in asset["raster"], micro=len(micro[0]) // 10 if micro else 0))
         fuel = f",fuel:Some({ron_tuple(anchor)})" if anchor is not None else ""
         detail = f',micro:"{micro[0]}"' if micro and micro[0] else ""
-        return f'(size:{ron_tuple(size)},core_size:{core},voxels:Some("{volume.hex()}"){detail}{fuel}{cell})'
+        planes = f',cuts:"{shapes}"' if shapes else ""
+        mode = asset.get("mobility")
+        if mode is not None and (mode not in ("Wheels","Walk","Hybrid") or "ai_sheet" not in asset["raster"]):
+            raise ValueError("mobility needs an image-unit and Wheels, Walk or Hybrid")
+        drive = f",mobility:Some({mode})" if mode else ""
+        return f'(size:{ron_tuple(size)},core_size:{core},voxels:Some("{volume.hex()}"){detail}{planes}{fuel}{cell}{drive})'
     if not 1 <= len(asset["parts"]) <= 48:
         raise ValueError("a body requires 1..48 cuboids")
     lines = []
@@ -499,6 +508,8 @@ def place_assets(spec, side, ceiling, elevation, directory, inspection):
         if kind == "unit" and not from_raster:
             required += ("fuel",)
         optional = ("yaw", "allied", "cell_mm") if is_body else ("scale",)
+        if kind == "unit" and from_raster:
+            optional += ("mobility",)
         if is_body and not from_raster:
             optional += ("barrel", "paint")
         if kind == "unit" and not from_raster:
@@ -515,6 +526,8 @@ def place_assets(spec, side, ceiling, elevation, directory, inspection):
         height = elevation(x, z)
         if is_body:
             stock_kind = "Tank" if kind == "unit" else "Base"
+            if asset.get("mobility") in ("Walk", "Hybrid"):
+                stock_kind = "Strider"
             if kind == "stock":
                 stock_kind = asset["kind"]
                 # RangeLayout resolves the current roster. Never emit raw RON.
@@ -942,8 +955,15 @@ def main():
     styles.add_argument("query", nargs="*", help="style id or visual keywords")
     styles.add_argument("--json", action="store_true", help="include recipe, preview and code paths")
     unit = subs.add_parser("image-unit", help="compile a generated 2x2 sheet without a shape recipe")
+    unit.add_argument("--mobility", choices=("Wheels","Walk","Hybrid"), help="derive four moving supports from the imported volume")
+    unit.add_argument("--max-edge", type=int, default=128, help="cap the longest grid edge in voxels")
+    unit.add_argument("--cell-mm", type=int, choices=(100,200))
     unit.add_argument("sheet", type=Path)
-    unit.add_argument("--profile", choices=("hybrid", "classic"), default="hybrid")
+    unit.add_argument("--profile", choices=("auto", "studio", "hybrid", "classic"), default="auto", help="auto discovers NAME-depth.png and NAME-cuts.png beside NAME.png")
+    unit.add_argument("--require-complete", action="store_true", help="require studio geometry, depth, layer colours and air plans")
+    unit.add_argument("--fit-contours", action="store_true", help="fit diagonal runs and carry exterior finishes around recessed sides")
+    unit.add_argument("--width", type=Path, help="registered grayscale atlas of centered lateral widths")
+    unit.add_argument("--voids", type=Path, help="carve enclosed black regions from four registered colour cuts")
     unit.add_argument("--layers", type=Path, help="four registered horizontal colour cuts, bottom to top")
     unit.add_argument("--depth", type=Path, help="registered grayscale 2x2 relief sheet")
     unit.add_argument("--out", type=Path, required=True)
@@ -1032,7 +1052,7 @@ def main():
                 inputs = []
 
                 def copy_image(path, label):
-                    target = folder / (label + path.suffix.lower())
+                    target = folder / (label + image_unit.image_suffix(path))
                     if path.stat().st_size > 24 * 1024**2:
                         raise ValueError("raster input exceeds 24 MiB")
                     shutil.copyfile(path, target)
@@ -1049,10 +1069,24 @@ def main():
                         inputs.append(target)
                     return target
 
+                if args.profile == "auto":
+                    args.fit_contours = True
+                if args.profile == "auto" and args.width is None:
+                    args.width = image_unit.companion(args.sheet, "-width")
+                args.profile, args.depth, args.layers, args.voids = image_unit.resolve_inputs(
+                    args.sheet, args.profile, args.depth, args.layers, args.voids, args.require_complete)
                 source = copy_image(args.sheet, "source")
                 depth = copy_image(args.depth, "depth") if args.depth else None
                 layers = copy_image(args.layers, "layers") if args.layers else None
-                layout = image_unit.recipe(source, read_body_rgb, depth, args.profile, layers)
+                voids = None
+                if args.voids:
+                    voids = layers if args.layers and args.voids.samefile(args.layers) else copy_image(args.voids, "voids")
+                width = copy_image(args.width, "width") if args.width else None
+                layout = image_unit.recipe(source, read_body_rgb, depth, args.profile, layers, voids, width, args.fit_contours, args.max_edge)
+                if args.mobility:
+                    layout["assets"][0]["mobility"] = args.mobility
+                if args.cell_mm:
+                    layout["assets"][0]["cell_mm"] = args.cell_mm
                 recipe = folder / "recipe.json"
                 publish(recipe, json.dumps(layout, indent=2) + "\n")
                 pipeline.run(recipe, layout, args.out, args.checker.resolve(), read_body_rgb,

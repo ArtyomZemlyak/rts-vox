@@ -329,7 +329,11 @@ fn build_body(
                     turret: bool| {
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
         let dent = |cell: [u8; 3]| {
-            let Some(&work) = unit.dents.get(&cell) else { return 0.0 };
+            let work = match segment {
+                Some(seg) if raster.is_some() => unit.segment_dents.get(&(seg as u8,cell)),
+                _ => unit.dents.get(&cell),
+            };
+            let Some(&work) = work else { return 0.0 };
             let cost = sim_core::blast::unit_work(body, cell.map(usize::from), config);
             (work as f32 / cost as f32).clamp(0.0, 1.0)
         };
@@ -340,7 +344,7 @@ fn build_body(
         } else {
             None
         };
-        let damaged_part = segment.filter(|&s| s != 255 && unit.revision.damage > 0);
+        let damaged_part = segment.filter(|&s| raster.is_none() && s != 255 && unit.revision.damage > 0);
         let owners = if let Some(seg) = damaged_part {
             // A segment cell belongs to this part, regardless of its pose,
             // bevel normal or the location of a neighbouring hull panel.
@@ -363,7 +367,8 @@ fn build_body(
             );
             None
         } else if let Some(micro) = raster {
-            // Imported volumes are rigid, with one full-height root layer.
+            let local = segment.map(|seg| render::model::segment_micro(pristine,seg,micro));
+            let micro = local.as_deref().unwrap_or(micro);
             if rows.0 == rows.1 {
                 return;
             }

@@ -1,6 +1,6 @@
 ---
 name: voxel-studio
-description: Turn a prompt or concept image into an rts-vox scenario containing terrain, a rigid tracked unit, a static building, or destructible props. Use for generation, voxel import, and masked terrain revisions in this repository.
+description: Turn a prompt or concept image into an rts-vox scenario containing terrain, a rigid, wheeled, walking or wheel-legged unit, a static building, or destructible props. Use for generation, voxel import, and masked terrain revisions in this repository.
 ---
 
 # Voxel Studio
@@ -21,34 +21,61 @@ a local model or paid fallback.
    below. Nose right except front. The fourth view must show air in magenta.
    Preview it. Reject mismatched objects, perspective, clipped views, text or
    disconnected designs. Regenerate the art when it fails.
-2. Start with `python scripts/asset-studio.py image-unit sheet.png --out out/<id>`.
-   Use a new directory and an optimized asset-studio-check. The default hybrid
-   profile fits the base material and fine face detail together. Prefer this
-   version for clean panels at RTS scale. The compiler measures the grid,
-   protects silhouettes and connectivity, then labels existing cells for
-   simulation. No per-unit geometry code or coordinates.
-3. To test real recesses, edit the original sheet in the image model using the
-   [registered relief prompt](../../data/asset-studio/image-units/depth.txt).
-   Keep silhouettes aligned. Save both outputs unchanged. Compile a second
-   version with `--depth depth.png` in a fresh directory. Reject a misaligned
-   pass. Compare both sides and the cut in inspect.html and native blast captures
-   at identical zoom. Review image_unit.color in report.json, silhouette fit,
-   connectivity and occupied count. Colour scores measure three visible views
-   before lighting. They cannot choose hidden geometry or validate gameplay.
-   Do not substitute independent horizontal slices for the original silhouettes.
-   Iterate by regenerating source passes. Use `--profile classic` for comparison
-   with earlier imports. Replaying a recipe without ai_profile keeps classic.
-4. For detailed interiors, request [four colour cuts](../../data/asset-studio/image-units/layers.txt)
-   as an edit of the same original sheet. Run the hybrid import with
-   `--layers cuts.png`, optionally combined with `--depth depth.png`. Treat black
-   as missing colour, never as an instruction to remove material. Reject binary
-   masks, misregistration and repeated levels. Check the horizontal plans at
-   12.5%, 37.5%, 62.5% and 87.5% height in inspect.html. Compare the layered
-   and unlayered reports for the same depth input. Occupancy and roles must
-   match. Preserve the longitudinal cutaway for geometry and central detail.
-5. Deliver the validated scene, prompts, source sheets and report. This creates a
+2. Give the generator [the cell vocabulary](../../data/asset-studio/image-units/blocks.txt)
+   with the brief. Retain the concept as the visual target. Check one oblique
+   view against the result at the same yaw and scale. Do not mix a perspective
+   view into the orthographic intersection. If the opposite flank or underside
+   matters, ask for a separate verification sheet and record any disagreement.
+3. Request two registered edits from the same original. Save
+   [discrete depth](../../data/asset-studio/image-units/depth.txt) as
+   `NAME-depth.png` and [colour and air plans](../../data/asset-studio/image-units/layers.txt)
+   as `NAME-cuts.png` beside `NAME.png` or `NAME.jpg`. Colour identifies material,
+   solid black marks interior air and magenta is exterior. Preserve direction,
+   spacing and the original footprint. Never paint missing evidence by hand.
+   When one view hides another part or a fin gets extruded across the full
+   body, request a registered width edit of the depth sheet. Save it as
+   `NAME-width.png`. In the side panel, gray 0 to 255 represents centered
+   thickness from zero to full width. Use this only for centered features.
+   Check the opposite angle, section, and original silhouette after import.
+   See [Solstice](../../docs/voxel-studio/solstice.md) for a worked example.
+4. Run `python scripts/asset-studio.py image-unit NAME.png --require-complete --out out/<id>`.
+   Auto fits contour runs and discovers the companion sheets and writes an explicit studio recipe.
+   Missing inputs stop the complete import. Omit --require-complete only for a labelled preview and request the missing edit. For
+   nonstandard filenames use `--profile studio --fit-contours --depth D.png --layers C.png --voids C.png`. Add `--width W.png` when available.
+   Inspect the source aspect ratios, silhouette overlap, shell, connectivity,
+   amount removed by each pass, colour and shape counts in report.json.
+   For four separate ground contacts, one per quadrant, try `--mobility Wheels`
+   (outboard wheels), `Walk` (four legs with distinct feet) or `Hybrid`
+   (a wheel at the end of each leg). For a Hybrid, keep a continuous patch of
+   tread at ground level under each axle. Check the single-unit Tide fixture
+   with studio-destruction --drive and --course in separate new directories.
+   Require rolling on the flat, stepping across the ledge, then rolling again.
+   Use `--max-edge` to cap the longest
+   dimension in cells and `--cell-mm 100` or `--cell-mm 200` for the pitch.
+   Keep the deck attached above the clear gap between the supports. Reject
+   sheets with extra feet or floating panels. Preserve original JPEGs even
+   when a generator mislabels the extension. Companions may be JPEG or PNG.
+   Review the roof, both flanks, the underside, the longitudinal section and
+   the plans at 12.5%, 37.5%, 62.5% and 87.5%. Reject incompatible passes.
+   Compare against the same profile with one input removed at a time.
+   Regenerate a failing pass from the original, keeping accepted inputs.
+5. Keep the approved physical grid and render mesh together through damage,
+   detached pieces, wrecks, save and restore. Verify a native capture and
+   the checker, including gameplay roles and price on stock integration.
+   Exercise the stock simulation through the destruction fixture using
+   `cargo run -j 2 --profile sim-test -p sim-cli --example studio-destruction -- out/<id>/scene.ron out/<id>-break`.
+   For a fixture like Solstice that transfers an intact shaped remnant to
+   debris within six ticks and leaves it undisturbed, append `--expect-transfer`.
+   It compares the surviving cells against detached pieces through tick +180.
+   For articulated imports run the same example separately with a new
+   output directory and `--drive`. Check the moving snapshots in the native
+   client for sliding feet, clipped arches and panels attached to a wheel.
+   Inspect the live, breaking and settled snapshots in the native client.
+   Preserve older profile replay and repaint-only workflows. See the
+   [requirements audit](../../docs/voxel-studio/audit.md) before changing defaults.
+6. Deliver the validated scene, prompts, source sheets and report. This creates a
    playable range body with existing mechanics. Roster, production, original
-   behaviour and moving segments are separate integration work. Disclose that
+   behaviour and custom joint layouts are separate integration work. Disclose that
    thickness, occluded faces and cavities are estimates. For other tasks and
    maintenance of existing models the older workflows below remain available.
 

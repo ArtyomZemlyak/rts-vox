@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "loom",
+      "type": "unit",
+      "at": [
+        236,
+        236
+      ],
+      "size": [
+        65,
+        64,
+        61
+      ],
+      "core_size": 2,
+      "raster": {
+        "ai_sheet": "loom.jpg",
+        "ai_profile": "studio",
+        "ai_contour_fit": true,
+        "ai_depth": "loom-depth.jpg",
+        "ai_layers": "loom-cuts.jpg",
+        "ai_voids": "loom-cuts.jpg"
+      },
+      "mobility": "Walk"
+    },
+    {
+      "id": "kite",
+      "type": "unit",
+      "at": [
+        114,
+        114
+      ],
+      "size": [
+        52,
+        42,
+        47
+      ],
+      "core_size": 2,
+      "raster": {
+        "ai_sheet": "kite.jpg",
+        "ai_profile": "studio",
+        "ai_max_edge": 52,
+        "ai_contour_fit": true,
+        "ai_depth": "kite-depth.jpg",
+        "ai_layers": "kite-cuts.jpg",
+        "ai_voids": "kite-cuts.jpg"
+      },
+      "mobility": "Wheels"
+    },
+    {
+      "id": "tide",
+      "type": "unit",
+      "at": [
+        339,
+        339
+      ],
+      "size": [
+        64,
+        65,
+        63
+      ],
+      "core_size": 2,
+      "raster": {
+        "ai_sheet": "tide.jpg",
+        "ai_profile": "studio",
+        "ai_contour_fit": true,
+        "ai_depth": "tide-depth.jpg",
+        "ai_layers": "tide-cuts.jpg",
+        "ai_voids": "tide-cuts.jpg"
+      },
+      "mobility": "Hybrid",
+      "cell_mm": 200
+    }
+  ]
+}

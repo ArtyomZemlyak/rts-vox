@@ -219,7 +219,7 @@ impl BlastRange {
                 |body: &UnitBody, frame: &Frame, part: u8, rows: std::ops::Range<u8>| {
                     let (a, b) = (frame.local(vec(from)), frame.local(vec(to)));
                     for at in ray_cells([body.vol.nx, body.vol.ny, body.vol.nz], a, b) {
-                        if !rows.contains(&at[1]) {
+                        if !rows.contains(&at[1]) || (body.has_cuts() && body.cut_entry(at,a,b).is_none()) {
                             continue;
                         }
                         let p = Cell {

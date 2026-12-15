@@ -1,4 +1,4 @@
-"""Sculpt the two cosmetic tower families and project registered ImageGen paint."""
+"""Build the two physical tower families and project registered ImageGen paint."""
 import argparse
 import math
 from pathlib import Path
@@ -128,7 +128,7 @@ def manta(x, y, z, heavy):
     return color
 
 
-def sculpt(tier, style):
+def sculpt(tier, style, *, uncut=False):
     heavy = tier == 2
     wing = style == "manta"
     w, h, split = (48, 42, 17) if heavy else (36, 30, 13)
@@ -162,6 +162,11 @@ def sculpt(tier, style):
                 if color:
                     for j in (k, w-1-k):
                         body[i, y, j] = color << 4 | 1
+    if tier == 1 and style == "dome" and not uncut:
+        mask = (ROOT / "t1/voids.bin").read_bytes()
+        if len(mask) != w*h*w:
+            raise ValueError("rebuild tower cuts")
+        body = {p:v for p,v in body.items() if not mask[p[0]+w*(p[1]+h*p[2])]}
     return body, size
 
 
@@ -222,7 +227,7 @@ def main():
     for tier in (1, 2):
         folder = args.out / f"t{tier}"
         style = ("dome" if tier == 1 else "manta") if args.style == "pair" else args.style
-        body, size = sculpt(tier, style)
+        body, size = sculpt(tier, style, uncut=True)
         staged[folder / "guide.png"] = cuboids.template(body, size)
         samples = {}
         if args.paint:
@@ -230,9 +235,19 @@ def main():
             samples, _ = cuboids.read_paint(body, size, path, studio["read_rgb"])
             samples = register(body, size, samples)
         volume, micro = cuboids.encode(body, size, samples)
+        if args.paint and tier == 1:
+            roles = (ROOT / "t1/roles.locked").read_bytes()
+            if len(roles)!=len(volume):
+                raise ValueError("update protected gameplay roles from studio-volume")
+            locked = bytes(v | 2 if r and v else v for v,r in zip(volume,roles))
+            voids, info = studio["image_unit"].registered_air(
+                ROOT/"t1/cuts.png", studio["read_body_rgb"], size, locked, 13)
+            print("ImageGen cuts", info["removed"], "cells", [p["iou"] for p in info["planes"]])
+            staged[folder / "voids.bin"] = voids
+            volume = bytes(0 if hole else v for v,hole in zip(volume,voids))
         staged[folder / "surface.bin"] = bytes(v >> 4 for v in volume)
         staged[folder / "tiles.txt"] = micro.encode("ascii")
-        print(tier, len(body), "cells", len(micro)//10, "tiles")
+        print(tier, sum(map(bool,volume)), "cells", len(micro)//10, "tiles")
     # Validate both sheets before replacing either tier.
     for path, data in staged.items():
         path.parent.mkdir(parents=True, exist_ok=True)

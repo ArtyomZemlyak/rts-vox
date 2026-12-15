@@ -21,6 +21,9 @@
 //! по построению. Форма обломка живёт в мировой сетке, содержимое —
 //! количество материи; реклейм — та же операция, что копка (ADR-017).
 
+mod cuts;
+pub use cuts::cut_plane;
+
 use crate::shape::{
     ball, carve, crate_box, cyl, cyl_f, disc, exhaust, fill, fill_f, hatch, headlight, lid, link,
     link_pivot, mark, mark_ball, mark_cyl, mount, pack, plated_turret, ring, rod, running_gear,
@@ -151,6 +154,7 @@ pub struct UnitBody {
     /// (ADR-231). Хранится как роль: копия на запись, у неповреждённых
     /// тел одного типа — общая.
     finish: std::sync::Arc<Vec<u8>>,
+    cuts: Option<std::sync::Arc<Vec<u8>>>,
     /// Повёрнутые части тела: наклонный лист, звено ноги, ствол
     /// под углом. У каждой свой осевой том в своей системе координат
     /// и крепление к родителю — поэтому наклонная плита это плита,
@@ -165,6 +169,8 @@ pub struct UnitBody {
     /// на пол (ADR-279) и роняет её целиком, когда уходит её бедро
     /// (ADR-278); рендер общей партии ставит ногу сам.
     pub legs: Vec<Leg>,
+    /// Radius measured in template cells for imported rolling segments.
+    pub wheel_radius: u8,
     /// Слой, с которого начинается **вращающаяся часть** тела: всё
     /// от него и выше смотрит в цель, а не по движению.
     ///
@@ -371,8 +377,10 @@ impl UnitBody {
             core_size: core_size.max(1),
             mm,
             finish: std::sync::Arc::new(vec![FINISH_BY_PART; n]),
+            cuts: None,
             segments: Vec::new(),
             legs: Vec::new(),
+            wheel_radius: 0,
             turret_y: 0,
             weapon_paths: std::sync::Arc::new(Vec::new()),
             load_paths: std::sync::Arc::new(Vec::new()),
@@ -1289,8 +1297,33 @@ pub fn kupel() -> UnitBody {
     }).clone()
 }
 
-/// «Старатель»: closed bunker, four track pods and one shield cutting head.
+/// The studio sheet is authoritative for occupancy, including internal air.
+/// Retain gameplay roles only at surviving cells. Build a fresh grid so vacant
+/// cells cannot inherit stale part, finish or subsystem data from the role map.
+fn studio_grid(roles: UnitBody, surface: &[u8]) -> UnitBody {
+    let (nx, ny, nz) = (roles.vol.nx, roles.vol.ny, roles.vol.nz);
+    let mut body = UnitBody::new_scaled(nx, ny, nz, roles.core_size, roles.mm);
+    let [w, h, d] = [nx, ny, nz].map(usize::from);
+    assert_eq!(surface.len(), w * h * d);
+    for (i, &finish) in surface.iter().enumerate() {
+        if finish == 0 {
+            continue;
+        }
+        let (x, y, z) = (i % w, i / w % h, i / (w * h));
+        let role = if roles.vol.get(x,y,z) { roles.part_at(x, y, z) } else { Part::Armour };
+        body.set(x, y, z, role);
+        body.set_finish(x, y, z, finish);
+    }
+    body
+}
+
+/// «Наутилус» uses the same physical grid for mining, rendering and salvage.
 pub fn crawler() -> UnitBody {
+    static TEMPLATE: std::sync::OnceLock<UnitBody> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(build_crawler).clone()
+}
+
+fn build_crawler() -> UnitBody {
     let mut u = UnitBody::new_scaled(184, 52, 80, 8, BODY_MM);
     let a = Part::Armour;
 
@@ -1428,6 +1461,7 @@ pub fn crawler() -> UnitBody {
         mark(&mut u, (x, x + 2), (43, 51), (36, 44), FINISH_STEEL);
     }
 
+    let u = studio_grid(u, include_bytes!("../../../data/asset-studio/crawler/nautilus/surface.bin"));
     let mut u = seat(u, "краулер Старатель");
     u.turret_y = u.vol.ny;
     u
@@ -2916,6 +2950,11 @@ pub use kil::factory as kil_factory;
 /// T1 point-defence turret: a low armoured socket and one conventional gun.
 /// The base stays fixed; only the upper voxels traverse toward a target.
 pub fn turret_t1() -> UnitBody {
+    static TEMPLATE: std::sync::OnceLock<UnitBody> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(build_turret_t1).clone()
+}
+
+fn build_turret_t1() -> UnitBody {
     let mut u = UnitBody::new_scaled(36, 30, 36, 3, BODY_MM);
     let a = Part::Armour;
     fill_f(&mut u, (2, 34), (1, 5), (2, 34), a, FINISH_STEEL);
@@ -2961,6 +3000,7 @@ pub fn turret_t1() -> UnitBody {
         mark(&mut u, (10, 23), (24, 25), z, FINISH_IVORY);
     }
     mark(&mut u, (33, 35), (18, 23), (15, 21), FINISH_GUN);
+    let u = studio_grid(u, include_bytes!("../../../data/asset-studio/turrets/t1/surface.bin"));
     let mut u = seat(u, "турель T1");
     u.turret_y = 13;
     u.push_weapon_path(WeaponPath {
@@ -2973,6 +3013,11 @@ pub fn turret_t1() -> UnitBody {
 
 /// T2 emplacement: a reinforced socket and a single energy cannon.
 pub fn turret_t2() -> UnitBody {
+    static TEMPLATE: std::sync::OnceLock<UnitBody> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(build_turret_t2).clone()
+}
+
+fn build_turret_t2() -> UnitBody {
     let mut u = UnitBody::new_scaled(48, 42, 48, 14, BODY_MM);
     let a = Part::Armour;
     fill_f(&mut u, (2, 46), (1, 6), (2, 46), a, FINISH_STEEL);
@@ -3038,6 +3083,7 @@ pub fn turret_t2() -> UnitBody {
         mark(&mut u, (14, 33), (33, 34), z, FINISH_IVORY);
         mark(&mut u, (22, 25), (33, 34), z, FINISH_PLATE);
     }
+    let u = studio_grid(u, include_bytes!("../../../data/asset-studio/turrets/t2/surface.bin"));
     let mut u = seat(u, "турель T2");
     u.turret_y = 17;
     u.push_weapon_path(WeaponPath {

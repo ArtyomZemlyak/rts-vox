@@ -127,7 +127,7 @@ mod tests {
             assert!(count > minimum, "{kind:?}: {count} painted faces");
         }
         assert!(stock_paint(RangeUnitKind::Base, None).is_none());
-        // Nautilus is a registered shell. Do not mix in the retired livery.
+        // Nautilus uses its own studio material grid. Do not mix in the retired livery.
         assert!(stock_paint(RangeUnitKind::Crawler, None).is_none());
         assert!(stock_paint(RangeUnitKind::Tank, Some(255)).is_none());
     }

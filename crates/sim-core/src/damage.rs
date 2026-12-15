@@ -213,6 +213,12 @@ pub fn first_hit_layers(
         if !body.vol.get(x, y, z) {
             continue;
         }
+        if body.cut_at(x, y, z) != 0 {
+            if let Some(t) = body.cut_entry(cell, from, to) {
+                return Some((t, cell));
+            }
+            continue;
+        }
         let mut enter = Fx::ZERO;
         for a in 0..3 {
             let d = to[a].sub(from[a]);

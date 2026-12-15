@@ -112,7 +112,16 @@ pub struct ImpactStep {
 impl Penetration {
     pub fn new(body: &UnitBody, from: [Fx; 3], to: [Fx; 3], energy_mj: u64) -> Self {
         Self {
-            cells: ray_cells([body.vol.nx, body.vol.ny, body.vol.nz], from, to),
+            cells: {
+                let mut cells = ray_cells([body.vol.nx, body.vol.ny, body.vol.nz], from, to);
+                if body.has_cuts() {
+                    cells.retain(|&p| {
+                        let [x,y,z] = p.map(usize::from);
+                        body.cut_at(x,y,z)==0 || body.cut_entry(p,from,to).is_some()
+                    });
+                }
+                cells
+            },
             cursor: 0,
             remaining_mj: energy_mj,
             initial_mj: energy_mj,

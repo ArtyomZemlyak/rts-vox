@@ -18,10 +18,13 @@ struct Quad {
     cell: [u8; 3],
     side: usize,
     finish: usize,
+    adjacent: Option<u8>,
 }
 
 #[path = "facets.rs"]
 mod facets;
+#[path = "planes.rs"]
+mod planes;
 
 pub(super) const DENT_DEPTH: f32 = 0.13;
 
@@ -40,6 +43,34 @@ fn triangles(p: [Vec3; 4], axis: Vec3) -> [u32; 6] {
     }
 }
 
+/// Rebase a sheet's face samples onto an axis-aligned imported part.
+/// Parent offsets are local to the preceding joint, not the root.
+pub fn segment_micro(root: &UnitBody, index: usize, micro: &str) -> String {
+    use std::fmt::Write;
+    let mut origin = [0i32;3];
+    let mut j=index;
+    loop {
+        let a=&root.segments[j].attach;
+        let at=[a.at.0,a.at.1,a.at.2];
+        let pivot=[a.pivot.0,a.pivot.1,a.pivot.2];
+        for i in 0..3 {origin[i]+=i32::from(at[i])-i32::from(pivot[i])}
+        if a.parent==0 {break}
+        j=usize::from(a.parent)-1;
+    }
+    let b=&root.segments[index].body;
+    let [nx,ny]=[root.vol.nx,root.vol.ny].map(usize::from);
+    let [w,h,d]=[b.vol.nx,b.vol.ny,b.vol.nz].map(usize::from);
+    let mut out=String::new();
+    for (pos,side,c) in modding::range::RangeBody::micro_tiles(micro).flatten(){
+        let src=[pos%nx,pos/nx%ny,pos/(nx*ny)];
+        let [x,y,z]=std::array::from_fn(|i|(src[i] as i32-origin[i]) as usize);
+        if x<w && y<h && z<d && b.vol.get(x,y,z) {
+            write!(out,"{:05x}{:x}{:x}{:x}{:x}{:x}",x+w*(y+h*z),side,c[0],c[1],c[2],c[3]).unwrap();
+        }
+    }
+    out
+}
+
 /// Root mesh in local voxel units. The returned array maps each group of
 /// four output vertices to its exact source cell, including after damage.
 pub fn raster_body_to_mesh(
@@ -50,6 +81,18 @@ pub fn raster_body_to_mesh(
     micro: &str,
     dent: impl Fn([u8; 3]) -> f32,
 ) -> Owners {
+    layer_mesh(body, tint, centre, outs, micro, 0..body.vol.ny, dent)
+}
+
+pub(super) fn layer_mesh(
+    body: &UnitBody,
+    tint: [f32; 3],
+    centre: [f32; 3],
+    outs: &mut [MeshBuf; FINISHES],
+    micro: &str,
+    rows: std::ops::Range<u8>,
+    dent: impl Fn([u8; 3]) -> f32,
+) -> Owners {
     let size = [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from);
     let mut tiles = vec![None; size.iter().product()];
     for (index, side, codes) in modding::range::RangeBody::micro_tiles(micro).flatten() {
@@ -57,7 +100,10 @@ pub fn raster_body_to_mesh(
             *slot = Some((side, codes));
         }
     }
-    mesh_tiles(Grid::whole(body, tiles), tint, centre, outs, dent)
+    let mut grid = Grid::whole(body, tiles);
+    grid.lo[1] = rows.start.into();
+    grid.hi[1] = rows.end.into();
+    mesh_tiles(grid, tint, centre, outs, dent)
 }
 
 type Tile = Option<(u8, [u8; 4])>;
@@ -92,6 +138,11 @@ pub(super) fn detached_mesh(
         let [x, y, z] = std::array::from_fn(|a| usize::from(p[a] - lo[a]));
         part.set(x, y, z, role);
         part.set_finish(x, y, z, code);
+        let [sx, sy, sz] = p.map(usize::from);
+        let cut = source.cut_at(sx, sy, sz);
+        if cut != 0 {
+            part.set_cut(x, y, z, cut);
+        }
     }
     let [w, h, d] = [nx, ny, nz].map(usize::from);
     let [sx, sy] = [source.vol.nx, source.vol.ny].map(usize::from);
@@ -107,9 +158,11 @@ pub(super) fn detached_mesh(
     }
     let pivot = std::array::from_fn(|a| centre[a] - f32::from(lo[a]));
     let source_cell = |p: [u8; 3]| owner(std::array::from_fn(|a| p[a] + lo[a]));
-    let mut faces = mesh_tiles(Grid::whole(&part, tiles), tint, pivot, outs, |p| {
-        dent(source_cell(p))
-    });
+    // A piece from the middle of a shaped model can contain only full
+    // cubes. Keep the parent meshing rule even if no roof cell detached.
+    let mut grid = Grid::whole(&part, tiles);
+    grid.explicit_planes = source.has_cuts();
+    let mut faces = mesh_tiles(grid, tint, pivot, outs, |p| dent(source_cell(p)));
     for face in faces.iter_mut().flatten() {
         face.cell = source_cell(face.cell);
     }
@@ -140,6 +193,7 @@ impl FaceOwner {
 pub type Owners = [Vec<FaceOwner>; FINISHES];
 
 struct Grid<'a> {
+    explicit_planes: bool,
     body: &'a UnitBody,
     lo: [usize; 3],
     hi: [usize; 3],
@@ -154,6 +208,7 @@ impl<'a> Grid<'a> {
             body,
             lo: [0; 3],
             hi: [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from),
+            explicit_planes: body.has_cuts(),
             occupied: None,
             tiles,
             paint: None,
@@ -187,6 +242,7 @@ pub(super) fn panel_mesh(
             body,
             lo,
             hi,
+            explicit_planes: body.has_cuts(),
             occupied: Some(occupied),
             tiles: Vec::new(),
             paint: Some(paint),
@@ -229,9 +285,24 @@ fn mesh_tiles(
                     } else {
                         q[axis].wrapping_sub(1)
                     };
-                    if (grid.lo[axis]..grid.hi[axis]).contains(&q[axis]) && grid.solid(q) {
-                        continue;
-                    }
+                    let adjacent =
+                        if (grid.lo[axis]..grid.hi[axis]).contains(&q[axis]) && grid.solid(q) {
+                            let other = body.cut_at(q[0], q[1], q[2]);
+                            if axis == 1 {
+                                // Only a full lower cell seals a vertical interface.
+                                let lower = if plus { body.cut_at(x, y, z) } else { other };
+                                if lower == 0 {
+                                    continue;
+                                }
+                                None
+                            } else if other == 0 {
+                                continue;
+                            } else {
+                                Some(other)
+                            }
+                        } else {
+                            None
+                        };
                     let f = look::finish_of(body.finish_at(x, y, z), body.part_at(x, y, z));
                     let u = (axis + if plus { 1 } else { 2 }) % 3;
                     let v = 3 - axis - u;
@@ -264,6 +335,7 @@ fn mesh_tiles(
                         cell,
                         side,
                         finish: f as usize,
+                        adjacent,
                     });
                 }
             }
@@ -282,18 +354,62 @@ fn mesh_tiles(
             })
         })
         .collect();
-    let pos = facets::fit(&mut nodes, &links);
+    let pos = if grid.explicit_planes {
+        nodes.iter().map(|n| n.origin).collect()
+    } else {
+        facets::fit(&mut nodes, &links)
+    };
     let mut owners: Owners = std::array::from_fn(|_| Vec::new());
     let colours = look::FINISH_ALL.map(|f| look::to_linear(look::finish_srgb(f, tint)));
     for f in faces {
-        let points = f.corners.map(|i| pos[i] - Vec3::from_array(centre));
+        let mut points = f.corners.map(|i| pos[i]);
+        if grid.explicit_planes {
+            let [x, y, z] = f.cell.map(usize::from);
+            let (_, axis, plus) = SIDES[f.side];
+            let Some(clipped) = planes::clip(
+                points,
+                Vec3::from(f.cell.map(f32::from)),
+                axis,
+                plus,
+                body.cut_at(x, y, z),
+                f.adjacent,
+            ) else {
+                continue;
+            };
+            points = clipped;
+        }
+        let centre = Vec3::from_array(centre);
+        // Keep explicit cuts in lattice coordinates through subdivision.
+        let points = if grid.explicit_planes {
+            points
+        } else {
+            points.map(|v| v - centre)
+        };
         let axis = Vec3::from_array(SIDES[f.side].0.map(|x| x as f32));
         let flat = (points[2] - points[0])
             .cross(points[3] - points[1])
             .normalize_or(axis);
-        let normal = facets::direction(&nodes, f.corners, flat, axis);
+        let normal = if grid.explicit_planes {
+            flat
+        } else {
+            facets::direction(&nodes, f.corners, flat, axis)
+        };
         let shade = f.corners.map(|i| facets::tone(&nodes[i], f.side));
         let mut emit = |points: [Vec3; 4], finish: usize, colour: [f32; 4], tones: [f32; 4]| {
+            // Keep the 4-vertex / 6-index owner contract for triangular
+            // end caps by putting the spare vertex on an existing edge.
+            let mut points = points;
+            let mut tones = tones;
+            if grid.explicit_planes {
+                if let Some(i) = (0..4).find(|&j| points[j] == points[(j + 1) % 4]) {
+                    let prev = (i + 3) % 4;
+                    let apex = (i + 1) % 4;
+                    tones[apex] = (tones[i] + tones[apex]) * 0.5;
+                    points[i] = (points[i] + points[prev]) * 0.5;
+                    tones[i] = (tones[apex] + tones[prev]) * 0.5;
+                }
+                points = points.map(|v| v - centre);
+            }
             let out = &mut outs[finish];
             owners[finish].push(FaceOwner {
                 cell: f.cell,
@@ -311,7 +427,7 @@ fn mesh_tiles(
         let [x, y, z] = f.cell.map(usize::from);
         let tile = grid
             .tiles
-            .get((z * size[1] + y) * size[0] + x)
+            .get((z * usize::from(body.vol.ny) + y) * usize::from(body.vol.nx) + x)
             .copied()
             .flatten();
         let base = f.cell.map(i32::from);
@@ -340,7 +456,30 @@ fn mesh_tiles(
                     let (u, v) = super::others(f.side / 2);
                     (f.finish, ink.unwrap()[d[u] + 2 * d[v]])
                 };
-                emit(quarter(points, k), finish, colour, quarter(shade, k));
+                let (_, axis, plus) = SIDES[f.side];
+                let patch = if grid.explicit_planes
+                    && axis != 1
+                    && (body.cut_at(x, y, z) != 0 || f.adjacent.is_some())
+                {
+                    // Clip each *original* painted quadrant independently.
+                    // Subdividing the clipped face would squeeze hidden paint
+                    // into the visible band and mix sides of a triangular tip.
+                    let lattice = f.corners.map(|i| nodes[i].origin);
+                    let Some(patch) = planes::clip(
+                        quarter(lattice, k),
+                        Vec3::from(f.cell.map(f32::from)),
+                        axis,
+                        plus,
+                        body.cut_at(x, y, z),
+                        f.adjacent,
+                    ) else {
+                        continue;
+                    };
+                    patch
+                } else {
+                    quarter(points, k)
+                };
+                emit(patch, finish, colour, quarter(shade, k));
             }
         } else {
             emit(points, f.finish, colours[f.finish], shade);
@@ -370,6 +509,103 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use voxel::unit::{Part, FINISH_ENAMEL, FINISH_IVORY};
+
+    #[test]
+    fn detached_cubes_keep_the_shape_rule_of_their_source() {
+        let mut b = UnitBody::new(4, 3, 3, 1);
+        let mut cells = Vec::new();
+        for x in 0..3 {
+            for y in 0..3 {
+                for z in 0..3 {
+                    b.set(x, y, z, Part::Armour);
+                    cells.push(([x as u8, y as u8, z as u8], Part::Armour, FINISH_IVORY));
+                }
+            }
+        }
+        b.set(3, 0, 0, Part::Armour);
+        b.set_cut(3, 0, 0, 1);
+        let mut out = std::array::from_fn(|_| MeshBuf::default());
+        let faces = detached_mesh(&b, &cells, [1.; 3], [0.; 3], &mut out, "", |p| p, |_| 0.);
+        assert_eq!(faces.iter().map(Vec::len).sum::<usize>(), 54);
+        for p in out.iter().flat_map(|mesh| mesh.pos.iter()).flatten() {
+            assert_eq!(p.fract(), 0.);
+        }
+    }
+
+    #[test]
+    fn slab_hides_bottom_paint_instead_of_rescaling_the_tile() {
+        let mut b = UnitBody::new(2, 1, 1, 1);
+        b.set(0, 0, 0, Part::Armour);
+        b.set(1, 0, 0, Part::Armour);
+        b.set_cut(1, 0, 0, 1);
+        let mut out = std::array::from_fn(|_| MeshBuf::default());
+        let owners = raster_body_to_mesh(&b, [1.; 3], [0.2; 3], &mut out, "0000009abc", |_| 0.);
+        let mut codes = Vec::new();
+        for (i, faces) in owners.iter().enumerate() {
+            for (j, owner) in faces.iter().enumerate() {
+                if owner.cell == [0, 0, 0] && owner.side == 0 {
+                    codes.push(i + 1);
+                    assert!(out[i].pos[j * 4..j * 4 + 4].iter().all(|p| p[1] >= 0.3));
+                }
+            }
+        }
+        assert_eq!(codes, [9, 10]);
+    }
+
+    #[test]
+    fn clipped_cells_have_exact_volume_and_no_degenerate_faces() {
+        for first in 0..=5 {
+            for second in 0..=5 {
+                for axis in 0..3 {
+                    let mut dims = [1; 3];
+                    dims[axis] = 2;
+                    let mut b = UnitBody::new(dims[0], dims[1], dims[2], 1);
+                    for (i, c) in [first, second].into_iter().enumerate() {
+                        let mut cell = [0; 3];
+                        cell[axis] = i;
+                        let [x, y, z] = cell;
+                        b.set(x, y, z, Part::Armour);
+                        if c != 0 {
+                            b.set_cut(x, y, z, c);
+                        }
+                    }
+                    let mut out = std::array::from_fn(|_| MeshBuf::default());
+                    let owners = raster_body_to_mesh(
+                        &b,
+                        [1.; 3],
+                        [0.; 3],
+                        &mut out,
+                        &format!("00000{}9abc00001{}9abc", 2 * axis, 2 * axis + 1),
+                        |_| 0.,
+                    );
+                    let mut volume = 0.;
+                    for (mesh, group) in out.iter().zip(&owners) {
+                        assert_eq!(mesh.idx.len(), 6 * group.len());
+                        for (face, owner) in mesh.idx.chunks_exact(6).zip(group) {
+                            for tri in face.chunks_exact(3) {
+                                let [a, b, c] = [tri[0], tri[1], tri[2]]
+                                    .map(|i| Vec3::from_array(mesh.pos[i as usize]));
+                                let n = (b - a).cross(c - a);
+                                assert!(
+                                    n.dot(owner.outward()) > 1e-6,
+                                    "{first}/{second}: {a:?} {b:?} {c:?}"
+                                );
+                                volume += a.dot(n) / 6.;
+                            }
+                        }
+                    }
+                    let expected = [first, second]
+                        .into_iter()
+                        .map(|k| if k == 0 { 1. } else { 0.5 })
+                        .sum::<f32>();
+                    assert!(
+                        (volume - expected).abs() < 0.0001,
+                        "{axis} {first}/{second}: {volume}"
+                    );
+                }
+            }
+        }
+    }
 
     fn check(body: &UnitBody, dent: f32) -> [MeshBuf; FINISHES] {
         let mut out = std::array::from_fn(|_| MeshBuf::default());

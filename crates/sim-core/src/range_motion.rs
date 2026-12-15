@@ -1181,6 +1181,8 @@ pub struct Motion {
     pub drive: Drive,
     pub hull: Chassis,
     pub phase: i32,
+    // Only the studio wheel-legged chassis has two independent rotations.
+    hybrid_wheel_phase: Option<i32>,
     pub path: Vec<[i32; 2]>,
     pub cursor: usize,
     pub destination: Option<[i32; 2]>,
@@ -2178,6 +2180,7 @@ impl Motion {
             },
             hull: Chassis::resting(init_y, &r),
             phase: 0,
+            hybrid_wheel_phase: (body.wheel_radius > 0 && !rigs.is_empty()).then_some(0),
             path: Vec::new(),
             cursor: 0,
             destination: None,
@@ -3448,6 +3451,113 @@ impl Motion {
     #[inline]
     fn has_damaged_legs(&self) -> bool {
         self.legs_lost.iter().any(|v| *v) || self.legs_buckled.iter().any(|v| *v)
+    }
+
+    /// A rolling stance is admitted as a set. No leg may be lost, suspended
+    /// above a rut, or planted on an invalid support. Fall back to the normal
+    /// walking solver without modifying any contact if one wheel fails.
+    fn try_rolling_stance(
+        &mut self,
+        world: &World,
+        rubble: &nav::vehicle::Rubble,
+        body: &UnitBody,
+    ) -> bool {
+        if self.rigs.len() != 4 || !self.hull.grounded() || self.shove != V3::ZERO
+            || self.has_damaged_legs()
+            || self.feet.iter().any(|f| f.contact.is_some() && !f.planted())
+        {
+            return false;
+        }
+        let root = self.frame(body);
+        let ceiling = self.foot_ceiling(&root);
+        let profile = self.terrain_capability();
+        let head = self.drive.head;
+        let probe = std::cell::RefCell::new(
+            nav::vehicle::Probe::for_search(world, &self.yielding, std::mem::take(&mut self.terrain_columns))
+                .with_rubble(rubble)
+                .without_structure_opt(self.excluded_wreck_structure),
+        );
+        let mut next = std::array::from_fn::<_, 4, _>(|_| crate::gait::Foot::default());
+        let ok = with_motor_scratch(|scratch| {
+            let surface = ScratchSurface { scratch, probe: &probe };
+            let floor = |x: Fx, z: Fx| {
+                scratch.floor_at(x, z, || probe.borrow_mut().foot_floor_cell(x, z, ceiling))
+            };
+            for (rig, foot) in self.rigs.iter().zip(&mut next) {
+                let centre = root.base.add(root.x.scale(rig.ankle.x))
+                    .add(root.y.scale(rig.ankle.y)).add(root.z.scale(rig.ankle.z));
+                let contact = rig.sole.contact(centre, head, &floor);
+                if rig.sole_world_probes(&contact).iter().any(|p| floor(p.x, p.z) != self.floors[0]) {
+                    return false;
+                }
+                foot.set_planted_touchdown(&root, head, contact);
+                foot.assess_support_memo(rig, &root, head, &surface, &floor, profile, Fx::ZERO,
+                    false, None, None);
+                if !foot.ready() {
+                    return false;
+                }
+            }
+            true
+        });
+        self.terrain_columns = probe.into_inner().take_columns();
+        if ok {
+            self.feet.clone_from_slice(&next);
+            self.prepared_feet = None;
+            self.cut_feet(world, body);
+        }
+        ok
+    }
+
+    pub fn wheel_phase(&self) -> i32 {
+        self.hybrid_wheel_phase.unwrap_or(self.phase)
+    }
+
+    // Divide the approach into half-radius intervals. Use the same signed
+    // motion and braking budget as steering, including reverse travel.
+    fn hybrid_approach_speed(
+        &self,
+        b: &UnitBody,
+        ground: &mut nav::vehicle::Probe<'_>,
+        speed: Fx,
+        brake: Fx,
+    ) -> Fx {
+        let radius = Self::wheel_radius(b);
+        // Allow one second per radius for the legs to cross an edge.
+        if speed.abs() <= radius {
+            return speed;
+        }
+        let root = self.frame(b);
+        let ceiling = self.foot_ceiling(&root);
+        let direction = if speed < Fx::ZERO { root.x.scale(Fx::ONE.neg()) } else { root.x };
+        let mut limit = speed.abs();
+        let mut reference = None;
+        for rig in &self.rigs {
+            let at = root.base.add(root.x.scale(rig.ankle.x))
+                .add(root.y.scale(rig.ankle.y)).add(root.z.scale(rig.ankle.z));
+            for step in 0..=8 {
+                let distance = radius.mul(Fx::from_ratio(step, 2));
+                let p = at.add(direction.scale(distance));
+                let y = ground.foot_floor_cell(p.x, p.z, ceiling);
+                if y != *reference.get_or_insert(y) {
+                    let room = distance.sub(radius);
+                    limit = drive::stopping_speed_to(room, brake, TICKS, limit, radius);
+                    break;
+                }
+            }
+        }
+        if speed < Fx::ZERO { limit.neg() } else { limit }
+    }
+
+    fn wheel_radius(b: &UnitBody) -> Fx {
+        Fx::from_ratio(i32::from(b.wheel_radius) * i32::from(b.mm), i32::from(voxel::unit::WORLD_MM))
+    }
+
+    fn wheel_advance(&self, b: &UnitBody, old_pos: [Fx; 3]) -> i32 {
+        // Use the accepted displacement along the axle's rolling direction.
+        let (c, s) = crate::ride::heading_of(self.drive.head);
+        let travel = self.pos[0].sub(old_pos[0]).mul(c).add(self.pos[2].sub(old_pos[2]).mul(s));
+        let radius = Self::wheel_radius(b);
+        travel.div(radius).mul(Fx::from_ratio(angle::FULL * 113, 710)).to_int_trunc()
     }
 
     fn step_feet(
@@ -11852,6 +11962,9 @@ impl Motion {
         );
         let uneven = max_floor.sub(min_floor) > Fx::from_int(self.terrain_detail);
         speed=self.surface_speed(speed,current.crush>0,uneven);
+        if self.hybrid_wheel_phase.is_some() {
+            speed = self.hybrid_approach_speed(b, &mut ground, speed, brake);
+        }
         self.last_window_rejections = 0;
         self.last_window_reason = None;
         let (tick_ml_summary, limp_plan) = {
@@ -13619,6 +13732,8 @@ impl Motion {
             let yaw = angle::diff(self.drive.head, old.head);
             advanced = self.walking_advance(c,b,path,yaw).max(if allowed {support_advance} else {0});
             self.phase = angle::norm(self.phase.wrapping_add(advanced));
+        } else if b.wheel_radius > 0 {
+            self.phase = angle::norm(self.phase.wrapping_add(self.wheel_advance(b, old_pos)));
         }
         if let Some(t)=self.anchor_trace.as_deref_mut() {
             let row=t.motor_step.get_or_insert([0;5]);
@@ -13765,6 +13880,18 @@ impl Motion {
             .y
             .sub(crate::ride::ride_of(&self.chassis).clearance);
         completed("ride");
+        if let Some(wheel) = self.hybrid_wheel_phase {
+            let level = base_floors.iter().all(|&y| y == base_floors[0])
+                && ahead_raw.is_none_or(|a| a.iter().all(|&y| y == base_floors[0]));
+            if alive && engine && level && self.drive.head == old.head
+                && self.try_rolling_stance(w, rubble, b)
+            {
+                self.phase = angle::norm(self.phase.wrapping_sub(advanced));
+                self.hybrid_wheel_phase = Some(angle::norm(wheel.wrapping_add(self.wheel_advance(b, old_pos))));
+                completed("feet");
+                return;
+            }
+        }
         let feet_linear=if support_window && allowed {requested_step}else{
             V3::new(self.pos[0].sub(old_pos[0]),self.pos[1].sub(old_pos[1]),self.pos[2].sub(old_pos[2]))};
         let feet_yaw=if support_window && allowed {requested_yaw}else{angle::diff(self.drive.head,old.head)};
@@ -13793,7 +13920,12 @@ impl Motion {
         ] {
             b.fx(v);
         }
-        b.i32(self.phase);
+        // Each angle occupies 16 bits. Keep the existing snapshot width
+        // and preserve every non-hybrid phase byte for byte.
+        b.i32(match self.hybrid_wheel_phase {
+            Some(wheel) => angle::norm(self.phase) | (wheel << 16),
+            None => self.phase,
+        });
         b.usize(self.cursor);
         b.bool(self.destination.is_some());
         if let Some(p) = self.destination {
@@ -13893,6 +14025,10 @@ impl Motion {
             load: s.fx(),
         };
         self.phase = s.i32();
+        if let Some(wheel) = &mut self.hybrid_wheel_phase {
+            *wheel = angle::norm(self.phase >> 16);
+            self.phase = angle::norm(self.phase);
+        }
         self.cursor = s.usize();
         self.destination = s.bool().then(|| [s.i32(), s.i32()]);
         self.waypoint = s.usize();

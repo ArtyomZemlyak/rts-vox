@@ -64,16 +64,10 @@ pub fn pick(scene: &Scene, ray: Ray3d, limit: f32) -> Option<Hit> {
     for f in &scene.sim.matter.debris.fragments {
         let centre = pos([f.position.x, f.position.y, f.position.z]);
         let (lo, hi) = f.bounds();
-        // Physical bounds omit cosmetic trim carried by these owners.
-        let margin = f
-            .chunk
-            .as_ref()
-            .and_then(|c| scene.sim.units.get(usize::from(c.template)))
-            .map_or(0.0, |unit| render::model::tower_overhang(unit.kind));
         if super::super::laboratory::tools::entry(
             ray,
-            centre + pos(lo) - Vec3::splat(margin + 0.001),
-            centre + pos(hi) + Vec3::splat(margin + 0.001),
+            centre + pos(lo) - Vec3::splat(0.001),
+            centre + pos(hi) + Vec3::splat(0.001),
         )
         .is_none_or(|(t, _)| t > end)
         {

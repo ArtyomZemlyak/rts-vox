@@ -251,6 +251,11 @@ pub struct RangeBody {
     /// direction (+X,-X,+Y,-Y,+Z,-Z), then four finish codes in UV row order.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub micro: String,
+    /// Sorted records: five hex digits for the index, one for a roof shape.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cuts: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobility: Option<StudioDrive>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub barrel: Option<([u8; 3], [u8; 3], u8)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,6 +284,9 @@ pub enum RangeBodyFinish {
     Ivory,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum StudioDrive { Wheels, Walk, Hybrid }
+
 impl RangeBody {
     pub fn voxel_codes(&self) -> impl Iterator<Item = Option<u8>> + '_ {
         self.voxels.as_deref().unwrap_or("").as_bytes().chunks_exact(2).map(|pair| {
@@ -303,6 +311,32 @@ impl RangeBody {
         })
     }
 
+    pub fn cut_cells(&self) -> impl Iterator<Item = Option<(usize, u8)>> + '_ {
+        self.cuts.as_bytes().chunks_exact(6).map(|row| {
+            if !row.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            let n = u32::from_str_radix(std::str::from_utf8(row).ok()?, 16).ok()?;
+            let code = (n & 15) as u8;
+            (1..=5).contains(&code).then_some(((n >> 4) as usize, code))
+        })
+    }
+
+    fn valid_cuts(&self, voxels: &str) -> bool {
+        let [nx, ny, _] = self.size.map(usize::from);
+        let mut next = 0;
+        self.cuts.len().is_multiple_of(6)
+            && self.cuts.len() <= 3 * voxels.len()
+            && self.cut_cells().all(|rec| {
+                let Some((i, _)) = rec else { return false };
+                if i < next || i >= voxels.len() / 2 || voxels.as_bytes()[2 * i + 1] != b'1' {
+                    return false;
+                }
+                next = i + 1;
+                i / nx % ny + 1 == ny || &voxels.as_bytes()[2 * (i + nx)..2 * (i + nx + 1)] == b"00"
+            })
+    }
+
     fn valid_micro(&self, voxels: &str) -> bool {
         if self.micro.len() > voxels.len() * 5 || !self.micro.len().is_multiple_of(10) {
             return false;
@@ -322,7 +356,11 @@ impl RangeBody {
         let inside = |min: &[u8; 3], max: &[u8; 3]| {
             (0..3).all(|a| min[a] < max[a] && max[a] <= self.size[a])
         };
-        matches!(kind, RangeUnitKind::Tank | RangeUnitKind::Base)
+        (match self.mobility {
+            None => matches!(kind, RangeUnitKind::Tank | RangeUnitKind::Base),
+            Some(StudioDrive::Wheels) => kind == RangeUnitKind::Tank && self.voxels.is_some(),
+            Some(StudioDrive::Walk | StudioDrive::Hybrid) => kind == RangeUnitKind::Strider && self.voxels.is_some(),
+        })
             && (1..=8).contains(&self.core_size)
             && matches!(self.cell_mm, None | Some(100 | 200))
             && match &self.voxels {
@@ -331,15 +369,16 @@ impl RangeBody {
                     && voxels.len() <= 2 * 64usize.pow(3)
                     && voxels.len() == 2 * self.size.iter().map(|&n| usize::from(n)).product::<usize>()
                     && self.valid_micro(voxels)
+                    && self.valid_cuts(voxels)
                     && self.voxel_codes().all(|code| {
                         code.is_some_and(|code| code == 0 || code >> 4 <= 14 && (1..=5).contains(&(code & 15)))
                     }),
-                None => self.micro.is_empty() && self.size.iter().all(|n| (1..=64).contains(n))
+                None => self.micro.is_empty() && self.cuts.is_empty() && self.size.iter().all(|n| (1..=64).contains(n))
                     && (1..=48).contains(&self.parts.len())
                     && self.parts.iter().all(|p| inside(&p.min, &p.max)),
             }
             && match self.fuel {
-                Some(at) => kind == RangeUnitKind::Tank && (0..3).all(|a| at[a] < self.size[a]),
+                Some(at) => matches!(kind, RangeUnitKind::Tank | RangeUnitKind::Strider) && (0..3).all(|a| at[a] < self.size[a]),
                 None => kind == RangeUnitKind::Base,
             }
             && self.barrel.is_none_or(|(min, max, axis)| {
@@ -1513,6 +1552,8 @@ mod tests {
             parts: Vec::new(),
             voxels: Some("82".repeat(90)),
             micro: String::new(),
+            cuts: String::new(),
+            mobility: None,
             barrel: None,
             fuel: None,
         };

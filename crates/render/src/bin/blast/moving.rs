@@ -418,6 +418,11 @@ impl ActorFrame {
                 - Vec3::Y * self.cutter_depth + self.cutter_offset)
                 .with_rotation(self.hull * rotation);
         }
+        if matches!(self.kind, k if k==RangeUnitKind::Tank.index() || k==RangeUnitKind::Strider.index()) {
+            if let Some(tr) = witness.2.and_then(|index| self.walker_segments.get(index)) {
+                return *tr;
+            }
+        }
         if ((self.kind == RangeUnitKind::Walker04.index() || self.kind == RangeUnitKind::Commander.index())
             && witness.2.is_some_and(|segment| segment >= 10))
             || (self.kind == RangeUnitKind::ArtilleryTurretT3.index() && witness.2 == Some(0))
@@ -1845,8 +1850,9 @@ pub fn animate(
         let crawler_depth = cutter_depths[i].to_bits();
         let crawler_offset = cutter_offsets[i].to_array().map(f32::to_bits);
 
+        let studio = u.authored_template().is_some() && !u.seg_frames.is_empty();
         let arms_interpolating =
-            if matches!(u.kind, RangeUnitKind::Walker04 | RangeUnitKind::Commander) {
+            if studio || matches!(u.kind, RangeUnitKind::Walker04 | RangeUnitKind::Commander) {
                 if cache.seg_kind != Some(u.kind) || cache.seg_frames != u.seg_frames {
                     cache.seg_kind = Some(u.kind);
                     cache.seg_frames.clone_from(&u.seg_frames);
@@ -1913,7 +1919,7 @@ pub fn animate(
                 | RangeUnitKind::TurretT1
                 | RangeUnitKind::TurretT2
                 | RangeUnitKind::Base
-        ) && !rigs[kind_idx].is_empty();
+        ) && !studio && !rigs[kind_idx].is_empty();
         let feet_interpolating = if !has_legs {
             if !cache.sim_feet.is_empty() {
                 cache.sim_feet.clear();
@@ -2101,6 +2107,17 @@ pub fn animate(
             frame.cutter_offset = Vec3::ZERO;
         }
         frame.walker_segments.clear();
+        if studio {
+            // Imported rigs have their own hinges. Never borrow stock leg
+            // lengths by unit kind. Keep the simulation's local joint pose.
+            let delta = frame.hull * render::realtime::hull_rotation(cur_pose.up, cur_pose.yaw).inverse();
+            frame.walker_segments.extend(u.seg_frames.iter().map(|f| {
+                let mut tr=segment_picture(f);
+                tr.translation=frame.pos+delta*(tr.translation-cur_pose.pos);
+                tr.rotation=delta*tr.rotation;
+                tr
+            }));
+        }
         if u.articulated_siege() {
             frame.walker_segments.push(siege_barrel_picture(
                 u,

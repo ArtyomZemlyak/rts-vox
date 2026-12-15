@@ -5,6 +5,8 @@
 use fx::Fx;
 #[path = "range_blast_source.rs"]
 mod blast_source;
+#[path = "studio_rig.rs"]
+mod studio_rig;
 #[path = "range_capture.rs"]
 mod capture;
 #[cfg(test)]
@@ -853,6 +855,15 @@ impl RangeUnit {
                 body.set_finish(x, y, z, code >> 4);
             }
         }
+        for entry in def.cut_cells() {
+            let (index, shape) = entry.ok_or("invalid studio shape")?;
+            body.set_cut(
+                index % width,
+                index / width % height,
+                index / (width * height),
+                shape,
+            );
+        }
         for cuboid in &def.parts {
             let part = match cuboid.role {
                 PartTag::Armour => Part::Armour,
@@ -883,6 +894,9 @@ impl RangeUnit {
                 }
             }
         }
+        if let Some(mode) = def.mobility {
+            studio_rig::split(&mut body, mode)?;
+        }
         if !body.seat_core() {
             return Err("body requires a complete core cube".into());
         }
@@ -891,7 +905,7 @@ impl RangeUnit {
         if !status.alive || status.detached > 0 {
             return Err("all body voxels must be connected to the core".into());
         }
-        if kind == RangeUnitKind::Tank && (!status.engine || !status.sensor) {
+        if kind != RangeUnitKind::Base && (!status.engine || !status.sensor) {
             return Err("a custom Tank requires a connected Engine and Sensor".into());
         }
         if let Some([x, y, z]) = def.fuel.map(|p| p.map(usize::from)) {
@@ -1858,6 +1872,9 @@ impl RangeUnit {
             if let Some(c) = &foot.contact {
                 crate::gait::leg_frames(rig, &self.pose, c, &mut self.seg_frames);
             }
+        }
+        if self.body.wheel_radius > 0 {
+            studio_rig::roll(&self.body, self.motion.wheel_phase(), &mut self.seg_frames);
         }
         self.aim_walker_arms(turret_yaw);
         if self.articulated_siege() {

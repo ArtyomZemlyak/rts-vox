@@ -57,7 +57,9 @@ def bounds(mask, edge):
     return boxes
 
 
-def dimensions(boxes):
+def dimensions(boxes, max_edge=128):
+    if type(max_edge) is not int or not 12 <= max_edge <= 128:
+        raise ValueError("max_edge must be an integer from 12 to 128")
     # Solve the three aspect ratios in log space with equal view weights.
     ratios = {k: (b-a)/(d-c) for k, (a, c, b, d) in boxes.items()}
     xy, xz, zy = (ratios[k] for k in ("side", "top", "front"))
@@ -66,7 +68,7 @@ def dimensions(boxes):
     if not 0.6 <= error <= 1.67 or not 0.8 <= section <= 1.25:
         raise ValueError("inconsistent aspect ratios across AI views")
     ratio = (xy / error**(1/3), 1, zy * error**(1/3))
-    for longest in range(128, 7, -1):
+    for longest in range(max_edge, 7, -1):
         size = tuple(round(longest * n / max(ratio)) for n in ratio)
         if prod(size) <= 64**3 and min(size) >= 8:
             return size
@@ -100,11 +102,37 @@ def sample(pixels, mask, box, w, h, flip=False):
     return bytes(shape), bytes(rgb)
 
 
-def read_sheet(path, read_rgb, *, register=None):
+def crop_ground_line(mask, box, edge):
+    """Exclude a drawing baseline only when it extends beyond BOTH feet."""
+    x0,y0,x1,y1 = box
+    w = x1-x0
+    y = y1
+    # JPEG antialiasing can leave a partial row below the baseline.
+    if sum(mask[(y-1)*edge+x0:(y-1)*edge+x1])*10 < 9*w:
+        y -= 1
+    end = y
+    while y>y0 and sum(mask[(y-1)*edge+x0:(y-1)*edge+x1])*10 >= 9*w:
+        y -= 1
+    if not 0 < end-y <= max(2,(y1-y0)//100) or y==y0:
+        return box
+    rows = mask[(y-1)*edge+x0:(y-1)*edge+x1]
+    if sum(rows)*4>3*w or sum(rows)<2 or not (rows[:w//2].count(1) and rows[w//2:].count(1)):
+        return box
+    cols = [i for i in range(x0,x1) if sum(mask[y0*edge+i:y*edge+i:edge])>=2]
+    line = mask[y*edge+x0:y*edge+x1]
+    if (not cols or rows.find(b"\1")-line.find(b"\1") < max(2,w//40)
+            or line.rfind(b"\1")-rows.rfind(b"\1") < max(2,w//40)) :
+        return box
+    return cols[0],y0,cols[-1]+1,y
+
+
+def read_sheet(path, read_rgb, *, register=None, max_edge=128):
     pixels = read_rgb(path, EDGE, EDGE)
     mask = bytes(int(not (r > 140 and b > 130 and min(r,b)-g > 85)) for r,g,b in pixels)
     boxes = bounds(mask, EDGE)
-    nx, ny, nz = size = register or dimensions(boxes)
+    for name in ("front", "side", "section"):
+        boxes[name] = crop_ground_line(mask, boxes[name], EDGE)
+    nx, ny, nz = size = register or dimensions(boxes,max_edge)
     masks, colors = {}, {}
     for key, w, h in (("front", nz, ny), ("side", nx, ny), ("top", nx, nz), ("section", nx, ny)):
         # With +X at screen right on the side, the camera facing the nose sees -Z to its right.
@@ -114,7 +142,7 @@ def read_sheet(path, read_rgb, *, register=None):
     return size, masks, colors, boxes
 
 
-def read_layers(path, read_rgb, size, top):
+def read_layers(path, read_rgb, size, top, *, air=None):
     """Four top plans, in reading order from lowest to highest. Black means air."""
     nx, _, nz = size
     pixels = read_rgb(path, EDGE, EDGE)
@@ -122,6 +150,8 @@ def read_layers(path, read_rgb, size, top):
     views = bounds(foreground, EDGE)
     # Leave room for near-black compression noise without losing finish 4 (23,23,26).
     material = bytes(hit and max(rgb) > 16 for hit,rgb in zip(foreground,pixels))
+    if air is not None:
+        black = bytes(max(rgb) <= 12 for rgb in pixels)
     match = paint.matcher(PALETTE)
     layers, stats = [], []
     for key in ("top", "side", "front", "section"):
@@ -146,8 +176,21 @@ def read_layers(path, read_rgb, size, top):
         fill = sum(map(bool, layer))/sum(top)
         if not any(layer):
             raise ValueError(f"layer {len(layers)+1} has no visible material")
+        if air is not None:
+            # Missing foreground (magenta), navy paint and antialiasing are
+            # different from explicit, nearly pure black across a whole cell.
+            _, samples = sample(pixels, black, box, nx, nz)
+            # Two scanlines per voxel, each spans the full width of the plan.
+            def solid_black(j):
+                z, x = divmod(j, nx)
+                row = (2*z*nx+x)*6
+                return all(255 not in samples[p:p+6] for p in (row, row+6*nx))
+            air.append(bytes(int(a and b and not c and solid_black(j))
+                             for j,(a,b,c) in enumerate(zip(top,footprint,mask))))
         layers.append(layer)
         stats.append(dict(iou=round(iou,4),fill=round(fill,4)))
+    if air is not None and len(set(layers)) != 4:
+        raise ValueError("void plans must be four distinct layers")
     if len(set(layers)) == 1:
         raise ValueError("all four layers are identical")
     if len({c for layer in layers for c in layer if c}) < 2:
@@ -180,13 +223,149 @@ def apply_layers(size, volume, layers, shell):
     return bytes(result), painted
 
 
-def recipe(path, read_rgb, depth=None, profile="hybrid", layers=None):
-    size, *_ = read_sheet(path, read_rgb)
+def carve_plans(size, volume, air, skin, *, cuts=""):
+    """Use only measured empty interior samples. Never refill existing air."""
+    if __package__:
+        from . import asset_studio_image_sections as sections
+    else:
+        import asset_studio_image_sections as sections
+
+    nx, ny, nz = size
+    if len(air) != 4 or any(len(m) != nx*nz for m in air):
+        raise ValueError("expected four registered air plans")
+    # A ramp beneath a bridge can border sealed air. The exterior skin
+    # then covers neither the shaped cell itself nor its backing.
+    protected = bytearray(skin)
+    for offset in range(0, len(cuts), 6):
+        i = int(cuts[offset:offset+5], 16)
+        protected[i] = protected[i-nx] = 1
+    # Keep one-pixel contour lines, seams and isolated speckle solid. A cut
+    # requires evidence on both horizontal axes, never an inferred dark colour.
+    supported = []
+    for plane in air:
+        mask = bytearray(nx*nz)
+        for z in range(1, nz-1):
+            for j in range(z*nx+1, z*nx+nx-1):
+                mask[j] = plane[j] and (plane[j-1]+plane[j+1]+plane[j-nx]+plane[j+nx] >= 3)
+        supported.append(mask)
+    filled = bytearray(map(bool, volume))
+    carved = bytearray(len(volume))
+    by_plane = [0]*4
+    for i, cell in enumerate(volume):
+        if (cell & 15) != raster.ARMOUR or protected[i]:
+            continue
+        z, r = divmod(i, nx*ny)
+        y, x = divmod(r, nx)
+        j = x + z*nx
+        # The longitudinal cut already supplied a measurement here. Only
+        # carve if the horizontal sample is closer, never through that plane.
+        k = (4*y+2)//ny
+        distance = abs(4*(2*y+1) - (2*k+1)*ny)
+        if supported[k][j] and distance < 4*abs(2*z+1-nz):
+            filled[i] = 0
+            carved[i] = 1
+            by_plane[k] += 1
+    restored, count = sections._restore_connectivity(nx, ny, nz, filled, carved)
+    if count != 1:
+        raise ValueError("interior cuts disconnected the model")
+    result = bytes(cell if filled[i] else 0 for i,cell in enumerate(volume))
+    removed = sum(carved)
+    if not removed:
+        raise ValueError("no enclosed voids supported by plans, retry without --voids")
+    return result, dict(candidates=by_plane, restored=restored, removed=removed,
+                        components=count, mask_sha256=hashlib.sha256(carved).hexdigest())
+
+
+
+
+def registered_air(path, read_rgb, size, volume, split, mirror=True):
+    """Align AI plans to *occupied* pixels, preserving the original pivot."""
+    if __package__:
+        from . import asset_studio_image_sections as sections
+    else:
+        import asset_studio_image_sections as sections
+    w, h, d = size
+    top = bytes(any(volume[x+w*(y+h*z)] for y in range(h)) for z in range(d) for x in range(w))
+    xs = [i%w for i,v in enumerate(top) if v]
+    zs = [i//w for i,v in enumerate(top) if v]
+    x0,z0 = min(xs),min(zs)
+    ww,dd = max(xs)-x0+1,max(zs)-z0+1
+    cropped = bytes(top[x+x0+w*(z+z0)] for z in range(dd) for x in range(ww))
+    air = []
+    _, stats = read_layers(path, read_rgb, (ww,h,dd), cropped, air=air)
+    def registered(a,x,z):
+        if not (x0<=x<x0+ww and z0<=z<z0+dd):
+            return 0
+        return a[x-x0+ww*(z-z0)]
+    planes = [bytes(registered(a,x,z) and (not mirror or registered(a,x,d-1-z))
+                    for z in range(d) for x in range(w)) for a in air]
+    occ = bytes(map(bool,volume))
+    skin = sections._exterior_shell_mask(*size, occ, sections._exterior_air_mask(*size,occ))
+    # Both sides of the joint become exterior as soon as the head rotates.
+    for i in range(len(volume)):
+        if i//w%h in (split-1,split):
+            skin[i] = 1
+    result, report = carve_plans(size, volume, planes, skin)
+    for lower,upper in [(0,split),(split,h)]:
+        half = bytes(v if lower<=i//w%h<upper else 0 for i,v in enumerate(result))
+        if any(half) and len(sections._label_components(*size,half)[1])!=1:
+            raise ValueError("cuts separate a moving section")
+    report.update(planes=stats)
+    return bytes(a!=b for a,b in zip(result,volume)),report
+
+
+
+def image_suffix(path):
+    # Some image services name JPEG attachments ".png". Keep their bytes,
+    # then use the regular JPEG freeze step for portable recipe playback.
+    with path.open("rb") as stream:
+        header = stream.read(8)
+    if header.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if header == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    return path.suffix.lower()
+
+
+def companion(sheet, suffix):
+    for extension in (".png", ".jpg", ".jpeg"):
+        path = sheet.with_name(sheet.stem + suffix + extension)
+        if path.is_file():
+            return path
+    return None
+
+
+def resolve_inputs(sheet, profile="auto", depth=None, layers=None, voids=None, require_complete=False):
+    """Discover siblings only on initial import. A recipe never depends on discovery."""
+    auto = profile == "auto"
+    if auto:
+        profile = "studio"
+        depth = depth or companion(sheet, "-depth")
+        if layers is None and voids is None:
+            layers = voids = companion(sheet, "-cuts")
+    missing = [name for name, value in (("depth", depth), ("layers", layers), ("voids", voids)) if not value]
+    if require_complete and (profile != "studio" or missing):
+        raise ValueError("complete import requires studio profile, missing passes: " + ", ".join(missing))
+    if auto and missing:
+        print("Review: preview only, missing passes: " + ", ".join(missing))
+    return profile, depth, layers, voids
+
+
+def recipe(path, read_rgb, depth=None, profile="hybrid", layers=None, voids=None, width=None, fit_contours=False, max_edge=128):
+    size, *_ = read_sheet(path, read_rgb, max_edge=max_edge)
     spec = {"ai_sheet": path.name, "ai_profile": profile}
+    if max_edge!=128:
+        spec["ai_max_edge"] = max_edge
+    if fit_contours:
+        spec["ai_contour_fit"] = True
+    if width:
+        spec["ai_width"] = width.name
     if depth:
         spec["ai_depth"] = depth.name
     if layers is not None:
         spec["ai_layers"] = layers.name
+    if voids is not None:
+        spec["ai_voids"] = voids.name
     return {"version": 1, "assets": [{
         "id": "image-unit", "type": "unit", "at": [256, 256], "size": list(size),
         "core_size": 2, "raster": spec
@@ -279,7 +458,267 @@ def measure_color(panels, source):
                 edge_pairs=edges, true_edge_recall=round(kept/edges, 6) if edges else None)
 
 
-def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, metrics, depth=None, profile="classic", *, layers=None):
+def depth_registration(boxes, depth_boxes):
+    """Check original boxes before resampling can hide a stretched camera."""
+    def aspect(box):
+        x0,y0,x1,y1 = box
+        return (x1-x0)/(y1-y0)
+    ratios = {}
+    for key in VIEWS:
+        ratio = aspect(depth_boxes[key])/aspect(boxes[key])
+        if not 1/1.10 <= ratio <= 1.10:
+            raise ValueError(f"{key} depth aspect ratio mismatch before resampling ({ratio:.3f})")
+        ratios[key] = round(ratio,4)
+    return ratios
+
+
+def constrain_width(size, shell, side_mask, registered, colors):
+    """Constrain ambiguous lateral extrusions from a centered width atlas.
+
+    Grey is the fraction of total vehicle width at a side pixel. The widest
+    region at an elevation is the witness for the front projection. Never
+    trim it, a disjoint side ray, or the sole witness for a roof pixel.
+    """
+    if __package__:
+        from . import asset_studio_image_sections as sections
+    else:
+        import asset_studio_image_sections as sections
+    nx, ny, nz = size
+    common = sum(a & b for a,b in zip(side_mask, registered))
+    iou = common / max(1, sum(side_mask)+sum(registered)-common)
+    if iou < 0.94:
+        raise ValueError(f"width silhouette mismatch ({iou:.2%})")
+    widths = {}
+    for j, valid in enumerate(side_mask):
+        if not (valid and registered[j]):
+            continue
+        row, x = divmod(j, nx)
+        start = (2*row*nx+x)*6
+        pixels = [colors[p:p+3] for p in (start, start+3, start+6*nx, start+6*nx+3)]
+        gray = sorted(sum(p)//3 for p in pixels if tuple(p)!=KEY and max(p)-min(p)<24)
+        if gray:
+            widths[(ny-1-row)*nx+x] = gray[len(gray)//2]
+    if len(widths)<0.90*common or not widths or max(widths.values())-min(widths.values())<90:
+        raise ValueError("width sheet needs registered, contrasting grayscale data")
+    # A one-pixel registration gap on a fin otherwise creates a full
+    # lateral wall. Only interpolate within the original side contour,
+    # from independently supported narrow widths on two axes. Do not
+    # propagate interpolated values into any further samples.
+    inferred = {}
+    for j, valid in enumerate(side_mask):
+        row, x = divmod(j, nx)
+        i = (ny-1-row)*nx+x
+        if not valid or i in widths:
+            continue
+        across = [widths[k] for k in (i-1,i+1) if k in widths and k//nx==i//nx]
+        vertical = [widths[k] for k in (i-nx,i+nx) if k in widths]
+        if across and vertical and max(across+vertical)<80:
+            inferred[i] = max(across+vertical)
+    widths.update(inferred)
+    body = bytearray(shell)
+    carved = bytearray(len(body))
+    counts = [0]*(nx*nz)
+    for i, cell in enumerate(shell):
+        if cell:
+            counts[i%nx+nx*(i//(nx*ny))] += 1
+    stride = nx*ny
+    for y in range(ny):
+        base = y*nx
+        row = [widths.get(base+x,0) for x in range(nx)]
+        widest = max(row)
+        for x, level in enumerate(row):
+            i = base+x
+            if i not in widths or level+24 >= widest or level >= 128:
+                continue
+            ray = [z for z in range(nz) if shell[i+z*stride]]
+            if not ray:
+                continue
+            # Isolated samples at a depth discontinuity must not force the
+            # entire central span to stay solid. Preserve separate structures
+            # with substantial spans and never remove the last roof witness.
+            spurs = []
+            if ray[-1]-ray[0]+1!=len(ray):
+                if nz//2 not in ray:
+                    continue
+                a = b = nz//2
+                while a-1 in ray:
+                    a -= 1
+                while b+1 in ray:
+                    b += 1
+                spurs = [z for z in ray if not a<=z<=b]
+                # A shallow stair at the edge of a different projection
+                # can leave two detached strips beside a much narrower
+                # centre. Require the registered sheet to confirm a thin
+                # span on both axes before discarding such strips.
+                if len(spurs)>2 or len(spurs)*5>len(ray):
+                    vertical = min(widths.get(k,255) for k in (i-nx,i+nx))
+                    across = min((widths.get(base+other,255) for other in (x-1,x+1)
+                                  if 0<=other<nx), default=255)
+                    if max(level,vertical,across)>=80 or 2*len(spurs)>len(ray):
+                        continue
+                ray = list(range(a,b+1))
+            # A centered thickness signal cannot locate an off-centre part.
+            if abs(ray[0]+ray[-1]+1-nz)>max(2,nz//12):
+                continue
+            target = max(3,round(nz*level/255))
+            if level < 64:
+                # The narrow top of an isolated spike can be thinner than
+                # the grey level quantisation. Bound by its visible span.
+                left = right = x
+                while left and side_mask[(ny-1-y)*nx+left-1]:
+                    left -= 1
+                while right+1<nx and side_mask[(ny-1-y)*nx+right+1]:
+                    right += 1
+                target = min(target,max(3,right-left+1))
+            # Measure the entire ray before discarding isolated ends.
+            # Do not clip below the target or pick a side on a tied pair.
+            extra = len(ray)+len(spurs)-target
+            for z in sorted(spurs, key=lambda z: -abs(2*z+1-nz)):
+                if extra <= 0:
+                    break
+                mirror = nz-1-z
+                pair = mirror in spurs and mirror != z
+                if pair and z > mirror:
+                    continue
+                ends = (z,mirror) if pair else (z,)
+                if len(ends)>extra or any(counts[x+nx*p]<2 for p in ends):
+                    continue
+                for p in ends:
+                    extra -= 1
+                    counts[x+nx*p] -= 1
+                    body[i+stride*p] = 0
+                    carved[i+stride*p] = 1
+            for k in range(max(0,(len(ray)-target)//2)):
+                ends = (ray[k],ray[-1-k])
+                if any(counts[x+nx*z]<2 for z in ends):
+                    break
+                for z in ends:
+                    counts[x+nx*z] -= 1
+                    body[i+stride*z] = 0
+                    carved[i+stride*z] = 1
+    # Retain complete original spans where the measured thickness would
+    # erase a front pixel. This also keeps disjoint support rails intact.
+    for y in range(ny):
+        for z in range(nz):
+            j = (z*ny+y)*nx
+            if any(shell[j:j+nx]) and not any(body[j:j+nx]):
+                for i in range(y*nx,(y+1)*nx):
+                    if carved[i+z*stride]:
+                        for a in range(i,len(body),stride):
+                            body[a] = shell[a]
+                            carved[a] = 0
+    restored, components = sections._restore_connectivity(nx,ny,nz,body,carved)
+    if components != 1:
+        raise ValueError("width sheet disconnected the body")
+    return bytes(body), dict(removed=sum(carved), restored=restored, side_iou=iou, interpolated=len(inferred))
+
+
+def slope_runs(size, volume, shapes, sources):
+    """Match actual one-rise-per-cell edges, including open roofs below bridges."""
+    nx,ny,nz = size
+    plane = nx*ny
+    for i,c in enumerate(volume):
+        if c&15 != raster.ARMOUR:
+            continue
+        z,r = divmod(i,plane)
+        y,x = divmod(r,nx)
+        if not 0 < y < ny-1 or not volume[i-nx] or volume[i+nx]:
+            continue
+        options = []
+        for u,w,step,code in ((x,nx,1,2),(z,nz,plane,4)):
+            if not 0<u<w-1:
+                continue
+            for sign in (-1,1):
+                up,down=i+sign*step,i-sign*step
+                if volume[down] or not volume[down-nx]:
+                    continue
+                if not volume[up] or not volume[up+nx] or (y+2 < ny and volume[up+2*nx]):
+                    continue
+                options.append(code+int(sign<0))
+        if len(options)==1 and i not in shapes:
+            shapes[i]=options[0]
+            sources["run"]+=1
+
+
+def roof_shapes(size, volume, colors, depth, *, runs=False):
+    """Select a finite block shape from measured silhouettes and depth.
+
+    Only exposed top cells with full backing are eligible. A ramp falls toward
+    an adjacent lower column. No displacement or colour-dependent fitting.
+    """
+    nx,ny,nz = size
+    def samples(raw, w, u, v):
+        origin = 6*(v*2*w+u)
+        for di in (0,3,w*6,w*6+3):
+            yield tuple(raw[origin+di:origin+di+3])
+    heights = [-1]*(nx*nz)
+    levels = [-1]*(nx*nz)
+    for i, cell in enumerate(volume):
+        if cell:
+            z,r = divmod(i,nx*ny)
+            y,x = divmod(r,nx)
+            heights[x+nx*z] = y
+    if depth is not None:
+        for i in range(len(heights)):
+            values = [sum(rgb)//3 for rgb in samples(depth["top"],nx,i%nx,i//nx) if rgb!=KEY]
+            if values:
+                levels[i] = sum(values)//len(values)
+    shapes = {}
+    sources = {"silhouette":0, "depth":0}
+    for j,y in enumerate(heights):
+        if y<=0:
+            continue
+        z,x = divmod(j,nx)
+        i = x+nx*(y+ny*z)
+        if volume[i]&15 != raster.ARMOUR or not volume[i-nx]:
+            continue
+        # A visible edge seen by the side or front camera carries two
+        # sub-samples along that axis. Missing upper half means a slab.
+        votes = []
+        for view,w,u,step,inc in (("side",nx,x,1,2),("front",nz,z,nx,4)):
+            quad = list(samples(colors[view], w, u, ny-1-y))
+            cover = [p!=KEY for p in quad]
+            if cover==[False,False,True,True]:
+                votes.append(1)
+            elif cover==[False,True,True,True] and u and heights[j-step]==y-1:
+                votes.append(inc)
+            elif cover==[True,False,True,True] and u+1<w and heights[j+step]==y-1:
+                votes.append(inc+1)
+        if votes and len(set(votes))==1:
+            shapes[i]=votes[0]
+            sources["silhouette"]+=1
+            continue
+        if levels[j]<0 or votes:
+            continue
+        # Use the dominant measured gradient across a one-cell stair. Require
+        # a higher or equal shoulder opposite the edge, so rails stay square.
+        choices=[]
+        for u,w,step,inc in ((x,nx,1,2),(z,nz,nx,4)):
+            if not 0<u<w-1:
+                continue
+            for sign in (-1,1):
+                low,high = j+sign*step,j-sign*step
+                if heights[low]!=y-1 or heights[high]<y or min(levels[low],levels[high])<0:
+                    continue
+                gradient = levels[high]-levels[low]
+                if gradient>=12 and levels[low]-4<=levels[j]<=levels[high]+4:
+                    choices.append((gradient,inc+int(sign>0)))
+        choices.sort(reverse=True)
+        if choices and (len(choices)==1 or choices[0][0]-choices[1][0]>=8):
+            shapes[i]=choices[0][1]
+            sources["depth"]+=1
+    if runs:
+        sources["run"] = 0
+        slope_runs(size, volume, shapes, sources)
+    packed = "".join(f"{i:05x}{shapes[i]}" for i in sorted(shapes))
+    slabs=sum(code==1 for code in shapes.values())
+    return packed, dict(slabs=slabs, wedges=len(shapes)-slabs, source=sources,
+                        sha256=hashlib.sha256(packed.encode("ascii")).hexdigest())
+
+
+
+
+def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, metrics, depth=None, profile="classic", *, layers=None, voids=None, width=None, fit_contours=False, max_edge=128):
     if __package__:
         from .asset_studio_image_relief import relief
         from . import asset_studio_visual_hull as hull
@@ -289,12 +728,16 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
         import asset_studio_visual_hull as hull
         import asset_studio_image_sections as sections
 
-    if profile not in ("classic", "hybrid"):
-        raise ValueError("ai_profile must be classic or hybrid")
-    hybrid = profile == "hybrid"
+    if profile not in ("classic", "hybrid", "studio"):
+        raise ValueError("ai_profile must be classic, hybrid or studio")
+    if type(fit_contours) is not bool or (fit_contours and profile != "studio"):
+        raise ValueError("ai_contour_fit needs studio profile and a boolean")
+    hybrid = profile != "classic"
+    if voids is not None and not hybrid:
+        raise ValueError("ai_voids requires the hybrid or studio profile")
     if layers is not None and not hybrid:
-        raise ValueError("ai_layers requires the hybrid profile")
-    measured, masks, colors, boxes = read_sheet(path, read_rgb)
+        raise ValueError("ai_layers requires the hybrid or studio profile")
+    measured, masks, colors, boxes = read_sheet(path, read_rgb, max_edge=max_edge)
     if tuple(size) != measured:
         raise ValueError(f"AI sheet determines the grid {measured}, rebuild with image-unit")
     nx, ny, nz = measured
@@ -305,10 +748,20 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
     if overlap < 0.80:
         raise ValueError("cutaway disagrees with side view")
     raw_cells = sum(shell)
-    depth_stats = None
+    depth_stats = dc = None
     if depth is not None:
-        _, dm, dc, _ = read_sheet(depth, read_rgb, register=size)
+        _, dm, dc, db = read_sheet(depth, read_rgb, register=size)
+        ratios = depth_registration(boxes, db) if hybrid else None
         shell, depth_stats = relief(size, shell, masks, dm, dc, coherent=hybrid)
+        if hybrid:
+            depth_stats["source_aspect_ratio"] = ratios
+    if width is not None:
+        if profile != "studio":
+            raise ValueError("ai_width requires studio profile")
+        _, wm, wc, wb = read_sheet(width, read_rgb, register=size)
+        ratios = depth_registration(boxes, wb)
+        shell, width_stats = constrain_width(size, shell, masks["side"], wm["side"], wc["side"])
+        width_stats["source_aspect_ratio"] = ratios
     body, cuts = sections.carve(size, shell, masks["section"])
     solid = {(p % nx, p//nx % ny, p//(nx*ny)) for p,v in enumerate(body) if v}
     if not cuts["connected"]:
@@ -337,6 +790,22 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
     section = appearance(colors.pop("section"), nx, ny, match)
     finishes = {(x,y,z): section[(ny-1-y)*nx+x] or raster.STEEL for x,y,z in solid}
     planes = ((front,nz), (side,nx), (top,nx))
+    if fit_contours:
+        # External surfaces occluded from all three cameras (e.g. the
+        # inside of a loop) must not display the cutaway's interior stripes.
+        outer = sections._exterior_shell_mask(*size, body, sections._exterior_air_mask(*size, body))
+        for x,y,z in solid:
+            if outer[x+nx*(y+ny*z)]:
+                # The corresponding elevation preserves detail across the
+                # thickness of a lintel. Fall back to the side at its rim.
+                f = front[(ny-1-y)*nz+z]
+                s = side[(ny-1-y)*nx+x]
+                along_x = (x-1,y,z) not in solid or (x+1,y,z) not in solid
+                along_z = (x,y,z-1) not in solid or (x,y,z+1) not in solid
+                # Emissive material in the side projection must wrap its
+                # narrow features instead of inheriting a distant plate.
+                wrap = along_x and not along_z and s not in (5, 7, 9, 12)
+                finishes[x,y,z] = (f if wrap else s) or finishes[x,y,z]
     for cell, (_, _, i, u, v) in raster.surface_map(solid, ny, 5).items():
         panel, stride = planes[i % 3]
         finishes[cell] = panel[v*stride+u] or finishes[cell]
@@ -347,10 +816,27 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
         volume, encoded = fit_tiles(tiles, volume, size)
     else:
         encoded = ron_tiles(tiles, volume, size)
-    if layers is not None:
-        plans, layer_stats = read_layers(layers, read_rgb, size, masks["top"])
+    # Measure roof geometry before either interior pass. Keep the solid
+    # backing of every selected shape, even when called without a report.
+    if profile == "studio":
+        packed, shape_stats = roof_shapes(size, volume, source_colors, dc, runs=fit_contours)
+    if layers is not None or voids is not None:
         exterior = sections._exterior_air_mask(*size, body)
         skin = sections._exterior_shell_mask(*size, body, exterior)
+    if voids is not None:
+        air = []
+        plans, layer_stats = read_layers(voids, read_rgb, size, masks["top"], air=air)
+        volume, void_stats = carve_plans(size, volume, air, skin,
+                                         cuts=packed if profile == "studio" else "")
+        void_stats["planes"] = layer_stats
+        # Preserve *all six* first hits and all painted faces, not just
+        # a count of the silhouette pixels from the three reference views.
+        if any(skin[i] and not v for i,v in enumerate(volume)):
+            raise ValueError("voids changed an exterior cell")
+        solid = {(x,y,z) for x,y,z in solid if volume[x+nx*(y+ny*z)]}
+    if layers is not None:
+        if layers != voids:
+            plans, layer_stats = read_layers(layers, read_rgb, size, masks["top"])
         volume, painted = apply_layers(size, volume, plans, skin)
     if micro is not None:
         micro.append(encoded)
@@ -361,6 +847,12 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
                                      hull=fit, final_iou=final_fit, section=cuts, section_fit=round(overlap, 5),
                                      paint=detail, raw_cells=raw_cells, depth=depth_stats, removed=raw_cells-len(solid),
                                      mask_sha256={k: hashlib.sha256(v).hexdigest() for k,v in masks.items()})
+        if profile == "studio":
+            metrics["cuts"], metrics["image_unit"]["shapes"] = packed, shape_stats
+        if width is not None:
+            metrics["image_unit"]["width"] = width_stats
+        if voids is not None:
+            metrics["image_unit"]["voids"] = void_stats
         if layers is not None:
             metrics["image_unit"]["layers"] = dict(planes=layer_stats, recoloured=painted)
     if comparisons is not None or metrics is not None:

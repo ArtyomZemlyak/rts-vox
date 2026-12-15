@@ -286,6 +286,10 @@ impl Sole {
     /// grid over its footprint, the renderer's choice (ADR-251); ties go
     /// to the first cell in scan order.
     pub fn of(segment: &Segment) -> Sole {
+        Self::from_segment(segment, false)
+    }
+
+    fn from_segment(segment: &Segment, wheel: bool) -> Sole {
         let b = &segment.body;
         let k = Fx::from_ratio(i32::from(b.mm), i32::from(voxel::unit::WORLD_MM));
         let a = &segment.attach;
@@ -305,6 +309,14 @@ impl Sole {
                         Fx::from_int(z as i32).add(half).sub(pivot.z).mul(k),
                     ));
                 }
+            }
+        }
+        // The curved toe and heel of a tire are above ground even on a
+        // perfect road. Spread the normal nine probes across the actual
+        // tread patch, preserving the same support threshold as for a foot.
+        if wheel {
+            if let Some(y) = bottom.iter().map(|p| p.y).min() {
+                bottom.retain(|p| p.y == y);
             }
         }
         let Some(first) = bottom.first().copied() else {
@@ -1423,7 +1435,9 @@ pub fn rigs_of(b: &UnitBody) -> Vec<LegRig> {
                 sole: l
                     .foot
                     .and_then(|i| b.segments.get(usize::from(i)))
-                    .map_or_else(|| Sole::point(ankle.y), Sole::of),
+                    .map_or_else(|| Sole::point(ankle.y), |s| {
+                        Sole::from_segment(s, b.wheel_radius > 0)
+                    }),
                 min_swing_ticks: 1,
                 max_swing_ticks: 80,
                 ds_min_ticks: 0,
@@ -7210,6 +7224,24 @@ mod tests {
         };
         assert_eq!(foot.step(&r, &s), planted);
     }
+    #[test]
+    fn rolling_probes_cover_only_the_grounded_tread() {
+        let mut root = UnitBody::new(8, 8, 8, 1);
+        let mut tire = UnitBody::new(7, 5, 3, 1);
+        for z in 0..3 {
+            for x in 0..7 {
+                let y = if (2..=4).contains(&x) { 0 } else { 1 };
+                tire.set(x, y, z, voxel::Part::Armour);
+            }
+        }
+        root.push_segment(voxel::unit::Attach::flat((3, 2, 1), (3, 2, 1)), tire);
+        let part = &root.segments[0];
+        let wheel = Sole::from_segment(part, true);
+        assert_eq!(wheel.probes().len(), 9);
+        assert!(wheel.probes().iter().all(|p| p.y == wheel.min_y()));
+        assert!(Sole::of(part).probes().iter().any(|p| p.y > wheel.min_y()));
+    }
+
     #[test]
     fn starting_inside_swing_does_not_pop_the_foot_into_the_air() {
         let r = rig(); let g = gait(); let root = hull(V3::ZERO, 0);

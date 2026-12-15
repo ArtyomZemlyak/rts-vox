@@ -29,7 +29,7 @@ fn check(path: &Path, probe: Option<Probe>, save: Option<&Path>) -> Result<(), S
         .unit_bodies
         .keys()
         .copied()
-        .find(|&id| layout.units[id].allied && layout.units[id].kind == RangeUnitKind::Tank);
+        .find(|&id| layout.units[id].allied && matches!(layout.units[id].kind, RangeUnitKind::Tank | RangeUnitKind::Strider));
     let config = ExplosionConfig::from_ron(include_str!("../../../../data/explosion.ron"))?;
     let mut scene = BlastRange::with_layout(config.clone(), layout)?;
     if let Some(Probe::Drive(target)) = probe {
@@ -38,7 +38,7 @@ fn check(path: &Path, probe: Option<Probe>, save: Option<&Path>) -> Result<(), S
         if x < 0 || x >= width as i32 || z < 0 || z >= depth as i32 {
             return Err("drive target is outside the scene".into());
         }
-        let id = mobile.ok_or("drive probe requires an allied authored Tank")?;
+        let id = mobile.ok_or("drive probe requires an allied authored mobile unit")?;
         let [x, _, z] = scene.units[id].at;
         if !scene.battle_order(id, Order::Move, Some(target)) {
             return Err("drive probe order was rejected".into());
@@ -49,12 +49,12 @@ fn check(path: &Path, probe: Option<Probe>, save: Option<&Path>) -> Result<(), S
         let [tx, _, tz] = scene.units[id].at;
         if (tx - target[0]).abs().max((tz - target[1]).abs()) > 8 || (tx, tz) == (x, z) {
             return Err(format!(
-                "authored Tank failed to reach {target:?}, stopped at [{tx}, {tz}]"
+                "authored mobile unit failed to reach {target:?}, stopped at [{tx}, {tz}]"
             ));
         }
-        println!("OK | authored Tank moved from [{x}, {z}] to [{tx}, {tz}]");
+        println!("OK | authored mobile unit moved from [{x}, {z}] to [{tx}, {tz}]");
     } else if let Some(Probe::Clear(target)) = probe {
-        let id = mobile.ok_or("clear probe requires an allied authored Tank")?;
+        let id = mobile.ok_or("clear probe requires an allied authored mobile unit")?;
         if scene.battle_weapon(id) != Some(Weapon::Annihilation) {
             return Err("clear probe requires the Annihilation loadout".into());
         }
@@ -75,7 +75,7 @@ fn check(path: &Path, probe: Option<Probe>, save: Option<&Path>) -> Result<(), S
             return Err(format!("the probe failed to clear voxel {target:?}"));
         }
         println!(
-            "OK | authored Tank cleared voxel {target:?} on tick {}",
+            "OK | authored mobile unit cleared voxel {target:?} on tick {}",
             scene.tick
         );
         if !scene.battle_order(id, Order::Hold, None) {

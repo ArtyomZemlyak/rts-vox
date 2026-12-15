@@ -65,12 +65,12 @@ mod paint;
 pub use paint::{stock_paint, Paint};
 
 mod towers;
-pub use towers::{tower_mesh, tower_overhang};
+pub use towers::tower_mesh;
 
 mod raster;
 mod scars;
 pub use scars::finish_damage;
-pub use raster::{raster_body_to_mesh, FaceOwner, Owners};
+pub use raster::{raster_body_to_mesh, segment_micro, FaceOwner, Owners};
 
 #[path = "model/rubble.rs"]
 mod rubble;
@@ -585,11 +585,18 @@ fn section_surface(
             Some(owners)
         }
         SectionArt::Stock(kind) => {
-            let Some((visible, tiles, owner)) = towers::detached(kind, source, cells) else {
+            let Some(tiles) = towers::tiles(kind, source) else {
                 return (false, None);
             };
+            let visible: Vec<_> = cells
+                .filter(|c| (0..3).all(|a| c[a] < dims[a]))
+                .map(|p| {
+                    let [x, y, z] = p.map(usize::from);
+                    (p, source.part_at(x, y, z), source.finish_at(x, y, z))
+                })
+                .collect();
             Some(raster::detached_mesh(
-                source, &visible, tint, centre, buffers, tiles, owner, dent,
+                source, &visible, tint, centre, buffers, tiles, |p| p, dent,
             ))
         }
         SectionArt::Raster(tiles) if chunk.body.is_some() => {
@@ -1248,7 +1255,7 @@ fn scuff(col: &mut [f32; 4], p: Vec3, cut: bool) {
     }
 }
 
-/// Faceted panels and overhanging tower shells already displaced shared corners
+/// Faceted panels and studio bodies already displaced shared corners
 /// together during fitting; darken quads by their authoritative owning cell.
 fn owned_damage_marks(
     buf: &mut MeshBuf,

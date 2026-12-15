@@ -1,9 +1,61 @@
 """Independent contract checks across AI masks, simulation bytes and renderer quadrants."""
 
 import runpy
+import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
+
+class DiscoveryTests(unittest.TestCase):
+    def test_jpeg_in_png_and_jpeg_companions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src,depth,cuts=(Path(tmp)/name for name in ("unit.png","unit-depth.jpg","unit-cuts.jpeg"))
+            src.write_bytes(b"\xff\xd8\xff\xe0")
+            self.assertEqual(unit.image_suffix(src),".jpg")
+            depth.touch()
+            cuts.touch()
+            self.assertEqual(unit.resolve_inputs(src,require_complete=True),("studio",depth,cuts,cuts))
+            src.write_bytes(b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(unit.image_suffix(src),".png")
+
+    def test_crop_only_thin_extended_floor(self):
+        edge=100
+        mask=bytearray(edge*edge)
+        for y in range(10,90):
+            for x in (20,65):
+                mask[y*edge+x:y*edge+x+15]=bytes([1])*15
+        box=(10,10,90,90)
+        mask[89*edge+10:89*edge+90]=bytes([1])*80
+        self.assertEqual(unit.crop_ground_line(bytes(mask),box,edge),(20,10,80,89))
+        for y in (87,88):
+            mask[y*edge+10:y*edge+90]=bytes([1])*80
+        self.assertEqual(unit.crop_ground_line(bytes(mask),box,edge),box)
+
+    def test_size_cap_preserves_proportions(self):
+        boxes={k:(0,0,100,100) for k in (*unit.VIEWS,"section")}
+        self.assertEqual(unit.dimensions(boxes,48),(48,)*3)
+        for bad in (1,129,False,23.5):
+            with self.assertRaises(ValueError):
+                unit.dimensions(boxes,bad)
+
+    def test_require_complete_rejects_lost_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, depth, cuts = (Path(tmp)/name for name in ("unit.jpg", "unit-depth.png", "unit-cuts.png"))
+            src.touch()
+            with self.assertRaisesRegex(ValueError, "depth, layers, voids"):
+                unit.resolve_inputs(src, require_complete=True)
+            depth.touch()
+            with self.assertRaisesRegex(ValueError, "layers, voids"):
+                unit.resolve_inputs(src, require_complete=True)
+            cuts.touch()
+            self.assertEqual(unit.resolve_inputs(src, require_complete=True), ("studio", depth, cuts, cuts))
+            self.assertEqual(unit.resolve_inputs(src, "hybrid"), ("hybrid", None, None, None))
+            self.assertEqual(unit.resolve_inputs(src, "studio"), ("studio", None, None, None))
+            with self.assertRaisesRegex(ValueError, "voids"):
+                unit.resolve_inputs(src, layers=cuts, require_complete=True)
+            with self.assertRaisesRegex(ValueError, "layers"):
+                unit.resolve_inputs(src, voids=cuts, require_complete=True)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 studio = runpy.run_path(str(ROOT / "scripts/asset-studio.py"))
@@ -145,6 +197,73 @@ class ImageUnitTests(unittest.TestCase):
             if a&15!=1 or any(v in (0,n-1) for v in (i%n,i//n%n,i//n//n)):
                 self.assertEqual(a,b)
 
+    def test_sealed_ramp_survives_horizontal_carving(self):
+        n = 15
+        size = (n,)*3
+        i = 6+n*(5+n*3)
+        body = bytearray([0x61])*n**3
+        for hole in (i-1, i+n, i+1+2*n):
+            body[hole] = 0
+        shapes = {}
+        unit.slope_runs(size, body, shapes, {"run":0})
+        self.assertEqual(shapes[i],2)
+        skin = bytes(int(min(x,y,z)==0 or max(x,y,z)==n-1)
+                     for z in range(n) for y in range(n) for x in range(n))
+        air = [bytes([1])*n**2]*4
+        raw,_ = unit.carve_plans(size,body,air,skin)
+        self.assertEqual((raw[i],raw[i-n]),(0,0))
+        result,_ = unit.carve_plans(size,body,air,skin,cuts=f"{i:05x}2")
+        self.assertEqual((result[i],result[i-n],result[i+n]),(0x61,0x61,0))
+
+    def test_horizontal_voids_require_structure_and_protect_role_and_hull(self):
+        n = 15
+        size = (n,)*3
+        idx = lambda x,y,z: x+n*(y+n*z)
+        skin = bytes(int(min(x,y,z)==0 or max(x,y,z)==n-1)
+                     for z in range(n) for y in range(n) for x in range(n))
+        body = bytearray([0x61])*n**3
+        body[idx(6,5,3)] = 0x52
+        body[idx(7,5,3)] = 0x23
+        body[idx(5,5,3)] = 0
+        air = [bytearray(n*n) for _ in range(4)]
+        for z in range(1,9):
+            for x in range(1,10):
+                air[1][x+n*z] = 1
+        for x in range(1,13):
+            air[1][x+n*12] = 1
+        result, stats = unit.carve_plans(size,bytes(body),air,skin)
+        self.assertGreater(stats["removed"],0)
+        self.assertEqual(stats["removed"],sum(a!=b for a,b in zip(body,result)))
+        self.assertEqual(result[idx(4,5,3)],0)
+        for i in [idx(6,5,3),idx(7,5,3),idx(5,5,3),idx(4,5,7),idx(4,5,12),idx(4,12,3)]:
+            self.assertEqual(result[i],body[i])
+        self.assertTrue(all(a==b for a,b,s in zip(body,result,skin) if s))
+        self.assertEqual(stats["components"],1)
+
+    def test_thin_black_outlines_do_not_excavate_rooms(self):
+        n = 9
+        seam = bytes(int(i//n==3) for i in range(n*n))
+        with self.assertRaisesRegex(ValueError,"no enclosed voids"):
+            unit.carve_plans((n,)*3,b"\x61"*n**3,[seam]*4,bytes(n**3))
+
+    def test_void_masks_preserve_connectivity_across_a_critical_bridge(self):
+        n=15
+        idx = lambda x,y,z: x+n*(y+n*z)
+        air = [bytearray(n*n) for _ in range(4)]
+        for x in range(3,10):
+            for z in range(1,6):
+                air[1][x+n*z]=1
+        body=bytearray([0x61])*n**3
+        skin=bytearray(n**3)
+        skin[idx(6,5,3)]=1
+        result,stats=unit.carve_plans((n,)*3,body,air,skin)
+        self.assertGreater(stats["restored"],0)
+        self.assertEqual(result[idx(6,5,3)],0x61)
+        self.assertEqual(stats["components"],1)
+        self.assertEqual(stats["removed"]+stats["restored"],sum(stats["candidates"]))
+
+
+
     def test_layer_decoder_distinguishes_dark_finish_from_void_before_resizing(self):
         # Four 4x4 panels, each sampled to a 2x2 material plane.
         boxes = dict(zip(("top","side","front","section"),
@@ -157,7 +276,9 @@ class ImageUnitTests(unittest.TestCase):
                 else:
                     pixels.append(unit.PALETTE[(7,9,10,12)[x//4+2*(y//4)]])
         with patch.object(unit,"EDGE",8),patch.object(unit,"bounds",return_value=boxes):
-            layers,_ = unit.read_layers(None,lambda *args:pixels,(2,4,2),bytes([1])*4)
+            air = []
+            layers,_ = unit.read_layers(None,lambda *args:pixels,(2,4,2),bytes([1])*4,air=air)
+            self.assertEqual(air,[bytes([0,1,0,0])]*4)
             self.assertEqual(layers,[bytes([4,0,k,k]) for k in (7,9,10,12)])
             with self.assertRaisesRegex(ValueError, "aspect ratio mismatch"):
                 unit.read_layers(None,lambda *args:pixels,(2,4,4),bytes([1])*8)
@@ -183,6 +304,114 @@ class ImageUnitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             studio["raster_body"]({"ai_sheet":"a.png","ai_layers":"../l.png"},
                                   ROOT,(6,6,6),2,True)
+
+    def test_width_evidence_trims_center_only_and_keeps_projected_support(self):
+        size = nx,ny,nz = 5,3,12
+        body = bytes([1])*(nx*ny*nz)
+        mask = bytes([1])*(nx*ny)
+        rows = [240,240,40,240,240]
+        raw = bytes(v for v in rows for _ in range(6))*(ny*2)
+        out, report = unit.constrain_width(size,body,mask,mask,raw)
+        self.assertGreater(report["removed"],0)
+        self.assertEqual(sum(out)+report["removed"],sum(body))
+        for x in range(nx):
+            for z in range(nz):
+                self.assertTrue(any(out[x+nx*(y+ny*z)] for y in range(ny)))
+            for y in range(ny):
+                row = out[x+nx*y::nx*ny]
+                self.assertTrue(any(row))
+                self.assertEqual(row,row[::-1])
+                if x!=2:
+                    self.assertTrue(all(row))
+        with self.assertRaisesRegex(ValueError,"width silhouette"):
+            unit.constrain_width(size,body,mask,bytes(len(mask)),raw)
+        with self.assertRaisesRegex(ValueError,"contrasting grayscale"):
+            unit.constrain_width(size,body,mask,mask,bytes([128])*len(raw))
+
+    def test_width_one_sample_gap_requires_confirmation_on_two_axes(self):
+        size = nx,ny,nz = 5,5,12
+        body = bytes([1])*(nx*ny*nz)
+        mask = bytes([1])*(nx*ny)
+        registered = bytearray(mask)
+        registered[12] = 0
+        for rows, inferred in (([240,40,40,40,240],1), ([240,240,40,240,240],0)):
+            raw = bytes(v for v in rows for _ in range(6))*(ny*2)
+            out, report = unit.constrain_width(size,body,mask,registered,raw)
+            self.assertEqual(report["interpolated"],inferred)
+            self.assertEqual(sum(out[12::nx*ny])<nz,bool(inferred))
+
+    def test_top_step_has_no_phantom_ceiling_or_next_slice(self):
+        # The next slice starts solid. It cannot cover the higher shoulder.
+        layer = bytes([0x61]*6+[0,0x61,0x61]+[0,0,0x61])
+        shapes, sources = {}, {"run":0}
+        unit.slope_runs((3,4,3),layer*3,shapes,sources)
+        self.assertEqual(shapes,{7:2,19:2,31:2})
+
+    def test_width_spurs_count_towards_target(self):
+        size = nx,ny,nz = 5,3,24
+        mask = bytes([1])*(nx*ny)
+        body = bytearray([1])*(nx*ny*nz)
+        i = 2+nx
+        body[i::nx*ny] = bytes(z in (0,11,12,13,23) for z in range(nz))
+        for level,expected in ((32,[11,12,13]),(43,[0,11,12,13,23]),(55,[0,11,12,13,23])):
+            raw = bytes(v for v in [240,level,level,level,240] for _ in range(6))*(ny*2)
+            result,_ = unit.constrain_width(size,body,mask,mask,raw)
+            self.assertEqual([z for z,v in enumerate(result[i::nx*ny]) if v],expected)
+
+    def test_contour_below_overhang_uses_real_supported_diagonal(self):
+        cells = bytes([0x61]*3+[0,0x61,0x61]+[0,0,0x61]+[0]*3+[0x61]*3)
+        shapes, sources = {}, {"run":0}
+        unit.slope_runs((3,5,1), cells, shapes, sources)
+        self.assertEqual(shapes, {4:2})
+        self.assertEqual(sources["run"],1)
+        for override in (0x62,0):
+            shapes.clear()
+            unit.slope_runs((3,5,1),cells[:4]+bytes([override])+cells[5:],shapes,sources)
+            self.assertNotIn(4,shapes)
+
+    def test_width_path_cannot_escape_recipe(self):
+        with self.assertRaises(ValueError):
+            studio["raster_body"]({"ai_sheet":"a.png","ai_width":"../w.png"},ROOT,(6,6,6),2,True)
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            studio["raster_body"]({"ai_sheet":"a.png","ai_contour_fit":"true"},ROOT,(6,6,6),2,True)
+
+    def test_depth_camera_stretch_checked_before_resizing(self):
+        boxes = {k:(10,20,110,120) for k in unit.VIEWS}
+        self.assertEqual(unit.depth_registration(boxes,boxes),dict.fromkeys(unit.VIEWS,1))
+        with self.assertRaisesRegex(ValueError,"side depth aspect"):
+            unit.depth_registration(boxes,dict(boxes,side=(0,0,180,100)))
+
+    def test_measured_roof_slab_and_depth_direction(self):
+        size = nx,ny,nz = 3,3,1
+        color = bytes([80,90,120])
+        side = bytearray(color*4*nx*ny)
+        front = color*4*ny
+        volume = bytes([0x61]*6+[0,0x61,0x61])
+        panels = {"side":side,"front":front}
+        depth = {"top":b"".join(bytes([v]*6) for v in [10,100,200]*2)}
+        cuts,stats=unit.roof_shapes(size,volume,panels,depth)
+        self.assertEqual(cuts,"000072")
+        self.assertEqual(stats["wedges"],1)
+        side[6:12]=bytes(unit.KEY)*2
+        cuts,stats=unit.roof_shapes(size,volume,panels,depth)
+        self.assertEqual(cuts,"000071")
+        self.assertEqual(stats["slabs"],1)
+        self.assertEqual(unit.roof_shapes(size,volume[:7]+b"\x62\x61",panels,depth)[0],"")
+
+    def test_roof_wedges_cover_all_four_rotations(self):
+        for lo,hi,code in [(3,5,2),(5,3,3),(1,7,4),(7,1,5)]:
+            colors={"side":bytes([90]*108),"front":bytes([90]*108)}
+            volume=bytearray([0x61]*27)
+            volume[lo%3+3*(2+3*(lo//3))]=0
+            depth=bytearray([100]*108)
+            for x in range(6):
+                for z in range(6):
+                    i=z//2*3+x//2
+                    depth[3*(6*z+x):3*(6*z+x+1)]=bytes([10 if i==lo else 200 if i==hi else 100])*3
+            packed,_=unit.roof_shapes((3,3,3),volume,colors,{"top":depth})
+            self.assertIn(f"00010{code}",packed)
+
+
 
     def test_legacy_replay_and_unknown_profile(self):
         with patch.object(unit, "compile_body") as compiler:

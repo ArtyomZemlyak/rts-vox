@@ -5,6 +5,28 @@ use sim_core::{
     damage::{Frame, V3},
 };
 
+#[test]
+fn raster_foot_paint_follows_both_parents_and_disappears_with_its_cell() {
+    use voxel::unit::{Attach, Part};
+    let mut root = UnitBody::new(16, 16, 16, 1);
+    // Rest origins are (4,6,3), (6,3,4), (5,1,6).
+    root.push_segment(Attach::flat((5, 6, 4), (1, 0, 1)), UnitBody::new(5, 5, 5, 1));
+    let mut knee = Attach::flat((2, 1, 1), (0, 4, 0));
+    knee.parent = 1;
+    root.push_segment(knee, UnitBody::new(5, 5, 5, 1));
+    let mut ankle = Attach::flat((1, 0, 2), (2, 2, 0));
+    ankle.parent = 2;
+    let mut foot = UnitBody::new(4, 3, 5, 1);
+    foot.set(1, 1, 1, Part::Armour);
+    root.push_segment(ankle, foot);
+    // Only (6,2,7) is occupied. The first sample is outside the part
+    // and the last lies in an empty cell of its bounding box.
+    let samples = "0000011234007262cde30072748129";
+    assert_eq!(segment_micro(&root, 2, samples), "000112cde3");
+    assert!(root.segments[2].body.remove(1, 1, 1));
+    assert!(segment_micro(&root, 2, samples).is_empty());
+}
+
 fn loose(body: &UnitBody) -> Chunk {
     let frame = Frame::new(body, V3::ZERO, 0, V3::UP);
     let mut cells = Vec::new();
@@ -23,7 +45,7 @@ fn loose(body: &UnitBody) -> Chunk {
 // Compare to the live mesh, not a stored triangle count. A shape redesign
 // must carry through to large pieces and persistently saved wrecks.
 #[test]
-fn detached_towers_match_live_halves_with_a_cut_and_overhanging_trim() {
+fn detached_towers_match_live_halves_with_a_cut_and_registered_trim() {
     for (kind, template) in [
         (RangeUnitKind::TurretT1, voxel::unit::turret_t1()),
         (RangeUnitKind::TurretT2, voxel::unit::turret_t2()),
@@ -123,7 +145,7 @@ fn loose_stock_segments_keep_paint_while_custom_bodies_stay_plain() {
 }
 
 #[test]
-fn dented_corpses_keep_shared_corners_closed_and_mark_overhanging_tower_owners() {
+fn dented_corpses_keep_shared_corners_closed_and_mark_direct_tower_owners() {
     for (kind, mut template) in [
         (RangeUnitKind::Tank, voxel::unit::tank()),
         (RangeUnitKind::TurretT1, voxel::unit::turret_t1()),
@@ -148,7 +170,7 @@ fn dented_corpses_keep_shared_corners_closed_and_mark_overhanging_tower_owners()
                 )
             })
             .unwrap();
-        // Exercise a visible plate whose position alone cannot identify its owner.
+        // Every vertex must stay within the cell half-diagonal plus the facet displacement.
         let (finish, face, target) = owners
             .iter()
             .enumerate()
@@ -157,8 +179,8 @@ fn dented_corpses_keep_shared_corners_closed_and_mark_overhanging_tower_owners()
                     let [x, y, z] = owner.cell.map(usize::from);
                     let centre = Vec3::from(owner.cell.map(f32::from)) + Vec3::splat(0.5);
                     let vertex = Vec3::from(live[k].pos[4 * j]) + Vec3::from(pivot);
-                    (template.part_at(x, y, z) != voxel::Part::Core
-                        && (kind == RangeUnitKind::Tank || vertex.distance(centre) > 2.0))
+                    assert!(vertex.distance(centre) < 1.34);
+                    (template.part_at(x, y, z) != voxel::Part::Core)
                         .then_some((k, j, owner.cell))
                 })
             })
