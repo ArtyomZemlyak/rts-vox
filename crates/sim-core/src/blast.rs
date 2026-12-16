@@ -239,18 +239,26 @@ fn mounts_of(body: &UnitBody) -> Vec<Vec<[u8; 3]>> {
         })
         .collect()
 }
-/// An L1 radius encloses this body's rotated volume about its frame base.
-/// Keep the old small-body fast rejection; large templates must not lose tips.
-fn body_query_radius(body: &UnitBody) -> i32 {
-    let cells = u64::from(body.vol.nx) + 2 * u64::from(body.vol.ny) + u64::from(body.vol.nz);
-    ((cells * u64::from(body.mm)).div_ceil(2 * u64::from(voxel::unit::WORLD_MM)) as i32 + 2).max(80)
+/// Farther endpoint on each local axis, in half cells. Roots normally turn
+/// around their middle, but an articulated part can pivot right at one end.
+/// The sum bounds the horizontal reach in any pose, including a frozen one.
+fn body_query_radius(body: &UnitBody, frame: &crate::damage::Frame) -> i32 {
+    let half_cells: u64 = [body.vol.nx, body.vol.ny, body.vol.nz]
+        .into_iter()
+        .zip(frame.centre)
+        .map(|(size, pivot)| {
+            let far = Fx::from_int(i32::from(size)).sub(pivot);
+            pivot.raw().unsigned_abs().max(far.raw().unsigned_abs()).div_ceil(1 << 31)
+        })
+        .sum();
+    ((half_cells * u64::from(body.mm)).div_ceil(2 * u64::from(voxel::unit::WORLD_MM)) as i32 + 2).max(80)
 }
 /// A world point in a body's own cells through the given frame.
 fn local_in(body: &UnitBody, p: [i32; 3], pose: &crate::damage::Frame) -> Option<[usize; 3]> {
     let distance = (p[0] - pose.base.x.to_int_trunc())
         .abs()
         .max((p[2] - pose.base.z.to_int_trunc()).abs());
-    if distance > 80 && distance > body_query_radius(body) {
+    if distance > 80 && distance > body_query_radius(body, pose) {
         return None;
     }
     let v = p.map(|v| Fx::from_int(v).add(Fx::from_ratio(1, 2)));
@@ -286,7 +294,7 @@ impl LocalMap {
         });
         Self {
             base_xz: [frame.base.x.to_int_trunc(), frame.base.z.to_int_trunc()],
-            radius: body_query_radius(body),
+            radius: body_query_radius(body, frame),
             axes,
             offset,
             scale: frame.scale,
@@ -835,6 +843,7 @@ impl RangeUnit {
         let [nx, ny, nz] = def.size;
         let mm = def.cell_mm.unwrap_or(voxel::unit::BODY_MM);
         let mut body = UnitBody::new_scaled(nx, ny, nz, def.core_size, mm);
+        body.turret_y = def.rotating_at.unwrap_or(0);
         let [width, height, _] = def.size.map(usize::from);
         for (index, code) in def.voxel_codes().enumerate() {
             let code = code.ok_or("invalid authored voxel byte")?;
@@ -850,6 +859,14 @@ impl RangeUnit {
                 _ => return Err("invalid authored voxel role".into()),
             };
             let (x, y, z) = (index % width, index / width % height, index / (width * height));
+            if part == Part::Weapon && y < usize::from(body.turret_y) {
+                return Err("emitter outside the rotating upper assembly".into());
+            }
+            if body.turret_y > 0 && y >= usize::from(body.turret_y)
+                && matches!(part, Part::Core | Part::Engine)
+            {
+                return Err("core and drive must be below the bearing".into());
+            }
             body.set(x, y, z, part);
             if code >> 4 != 0 {
                 body.set_finish(x, y, z, code >> 4);
@@ -917,6 +934,9 @@ impl RangeUnit {
             let path = voxel::unit::WeaponPath { min, max, axis };
             if !body.barrel_connected(&path, connectivity.reached_cols()) {
                 return Err("the barrel path must continuously cross connected Weapon voxels".into());
+            }
+            if body.turret_y != 0 {
+                studio_rig::check_bearing(&body, min, &mut connectivity)?;
             }
             body.push_weapon_path(path);
         } else if status.weapon {
@@ -1031,7 +1051,7 @@ impl RangeUnit {
         }
 
         let ny = usize::from(self.body.vol.ny);
-        let shared = self.turret_delta == 0 && self.turret_pitch == 0;
+        let shared = (self.turret_delta == 0 && self.turret_pitch == 0) || self.rigid_studio_hull();
         let mut combined = if shared {
             vol_occupied_span(&self.body.vol, 0..ny)
                 .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&self.pose, lo, hi))
@@ -1119,7 +1139,7 @@ impl HitFrames {
             })
             .collect();
         let turret = u.aimed_frame(&root, delta, pitch);
-        let shared_root = delta == 0 && pitch == 0;
+        let shared_root = (delta == 0 && pitch == 0) || u.rigid_studio_hull();
         let root_box = if tight_occupied {
             let ny = usize::from(u.body.vol.ny);
             if shared_root {
@@ -1546,6 +1566,8 @@ impl RangeUnit {
             RangeUnitKind::Tank
                 | RangeUnitKind::LightningTank
                 | RangeUnitKind::EidolonTank
+                | RangeUnitKind::Meridian
+                | RangeUnitKind::Fumarole
                 | RangeUnitKind::PryahaT4
                 | RangeUnitKind::KupelT4
                 | RangeUnitKind::Crawler
@@ -1606,6 +1628,9 @@ impl RangeUnit {
         static SKOBA: std::sync::OnceLock<UnitBody> = std::sync::OnceLock::new();
         let body = match kind {
             RangeUnitKind::ArtilleryTurretT3 if !articulated_siege => voxel::unit::artillery_turret_t3_legacy(),
+            RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole => {
+                return studio_rig::vehicle(kind, at);
+            }
             RangeUnitKind::Tank => TANK.get_or_init(voxel::unit::tank).clone(),
             RangeUnitKind::LightningTank => LIGHTNING_TANK
                 .get_or_init(voxel::unit::lightning_tank)
@@ -1873,8 +1898,13 @@ impl RangeUnit {
                 crate::gait::leg_frames(rig, &self.pose, c, &mut self.seg_frames);
             }
         }
+        if self.body.rear_trailer {
+            // The physical pivot stays fixed. The same saved bend drives
+            // picking, drawing and the captured frame of a detached rear.
+            self.seg_frames[0] = crate::damage::turned(&self.seg_frames[0], self.motion.phase, 0);
+        }
         if self.body.wheel_radius > 0 {
-            studio_rig::roll(&self.body, self.motion.wheel_phase(), &mut self.seg_frames);
+            studio_rig::roll(&self.body, self.motion.wheel_angles(), &mut self.seg_frames);
         }
         self.aim_walker_arms(turret_yaw);
         if self.articulated_siege() {
@@ -2014,6 +2044,14 @@ impl RangeUnit {
             .world(p.map(|v| Fx::from_int(v as i32).add(Fx::from_ratio(1, 2))));
         [v.x, v.y, v.z].map(|v| v.to_int_trunc())
     }
+    // Studio imports have one rigid root. Without a turret split the old
+    // y >= turret_y selected the whole chassis, leaving the wheels behind.
+    // Resolve this at the frame boundary for both live and frozen queries.
+    // Aim remains an independent, saved input. Only Studio sets these drives.
+    fn rigid_studio_hull(&self) -> bool {
+        self.body.turret_y == 0
+            && (self.authored_template.is_some() || self.body.wheel_radius > 0 || self.body.rear_trailer)
+    }
     pub fn root_frame(&self, y: usize) -> crate::damage::Frame {
         if y >= usize::from(self.body.turret_y) {
             self.aimed_frame(&self.pose, self.turret_delta, self.turret_pitch)
@@ -2027,6 +2065,7 @@ impl RangeUnit {
         delta: i32,
         pitch: i32,
     ) -> crate::damage::Frame {
+        if self.rigid_studio_hull() { return *pose; }
         if self.articulated_siege() { return crate::damage::turned(pose, delta, 0); }
         crate::damage::elevated(
             &crate::damage::turned(pose, delta, 0),
@@ -2041,7 +2080,7 @@ impl RangeUnit {
         delta: i32,
         pitch: i32,
     ) -> Option<[usize; 3]> {
-        if delta == 0 && pitch == 0 {
+        if (delta == 0 && pitch == 0) || self.rigid_studio_hull() {
             return local_in(&self.body, p, pose);
         }
         if let Some(c) = local_in(&self.body, p, pose) {
@@ -7940,15 +7979,26 @@ impl BlastRange {
             ),
         );
         let mut units: Vec<RangeUnit> = if let Some(r) = &layout {
+            // Cache only pristine construction. Motion, hit history, matter and
+            // the copy-on-write cell arrays are always per live actor.
+            let mut templates = std::collections::BTreeMap::<usize, std::sync::Arc<UnitBody>>::new();
             r.units
                 .iter()
                 .enumerate()
                 .map(|(i, u)| {
-                    let mut unit = if let Some(def) = r.unit_bodies.get(&i) {
-                        let body = RangeUnit::authored_body(u.kind, def).expect("validated body");
-                        let mut unit = RangeUnit::with_body(u.kind, u.at, body);
+                    let mut unit = if let Some(def) = r.unit_body(i) {
+                        let owner = r.unit_body_owner(i);
+                        let mut unit = match templates.get(&owner) {
+                            Some(body) => RangeUnit::with_body(u.kind, u.at, body.as_ref().clone()),
+                            None => {
+                                let body = RangeUnit::authored_body(u.kind, def).expect("validated body");
+                                let unit = RangeUnit::with_body(u.kind, u.at, body);
+                                templates.insert(owner, std::sync::Arc::new(unit.body.clone()));
+                                unit
+                            }
+                        };
                         unit.authored_fuel = def.fuel;
-                        unit.authored_template = Some(std::sync::Arc::new(unit.body.clone()));
+                        unit.authored_template = Some(templates[&owner].clone());
                         unit
                     } else {
                         RangeUnit::placed(u.kind, u.allied, u.at, r.battle)
@@ -15422,6 +15472,24 @@ mod tests {
             assert_eq!(impacts, expected, "{weapon} impact count");
         }
     }
+    #[test]
+    fn capture_local_map_keeps_the_far_end_of_a_large_off_centre_part() {
+        let body = UnitBody::new_scaled(60, 2, 2, 1, 200);
+        let base = phys::V3::new(Fx::from_int(160), Fx::from_int(8), Fx::from_int(160));
+        for heading in [0, 16384, 32768] {
+            for (pivot, x) in [(0, 59), (60, 0)] {
+                let mut frame = crate::damage::Frame::new(&body, base, heading, phys::V3::UP);
+                frame.centre = [Fx::from_int(pivot), Fx::ZERO, Fx::ZERO];
+                let v = frame.world([x, 0, 0].map(|i| Fx::from_ratio(2 * i + 1, 2)));
+                let at = [v.x, v.y, v.z].map(|c| c.to_int_trunc());
+                assert!((at[0] - 160).abs().max((at[2] - 160).abs()) > 115);
+                let expected = Some([x as usize, 0, 0]);
+                assert_eq!(local_in(&body, at, &frame), expected);
+                assert_eq!(LocalMap::new(&frame, &body).local_in(&body, at), expected);
+            }
+        }
+    }
+
     #[test]
     fn capture_local_map_matches_frame_at_integer_voxels() {
         for kind in [RangeUnitKind::Tank, RangeUnitKind::Strider] {

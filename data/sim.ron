@@ -12,6 +12,11 @@
     // Metal tears into connected panels, independently of soil chip sizes.
     // Only actually removed cells join; articulated frames stay separate.
     body_fragment_mm: 4800,
+    // Limit only the blast chips cut out of imported Studio bodies.
+    // Components separated at a joint carry their full surviving shape.
+    studio_panel_mm: 1000,
+    // Physical steering stops on a pair of articulated Studio chassis.
+    studio_joint_deg: 20,
     blast: (
         cell: 2, samples_per_tick: 65536, wave_pops_per_tick: 16384,
         edits_per_tick: 16384, max_pending: 16, max_claims: 4096, max_fragments: 32768, max_flying: 4096, max_resting_fragments: 131072, pile_cell: 32, fragment_box: 4,

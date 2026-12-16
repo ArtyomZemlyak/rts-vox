@@ -428,8 +428,16 @@ mod tests {
         assert!(e.produces(RangeUnitKind::GrebenStorage, RangeUnitKind::SkobaDrone));
         assert_eq!(
             e.products(RangeUnitKind::KilFactoryT1),
-            &[RangeUnitKind::Tank, RangeUnitKind::EidolonTank, RangeUnitKind::Artillery, RangeUnitKind::Crawler, RangeUnitKind::KilFactoryT2]
+            &[RangeUnitKind::Tank, RangeUnitKind::EidolonTank, RangeUnitKind::Meridian,
+              RangeUnitKind::Artillery, RangeUnitKind::Crawler, RangeUnitKind::KilFactoryT2]
         );
+        let lines = [RangeUnitKind::KilFactoryT1,RangeUnitKind::KilFactoryT2,
+                     RangeUnitKind::KilFactoryT3,RangeUnitKind::KilFactoryT4];
+        for (i, line) in lines.into_iter().enumerate() {
+            assert!(e.produces(line, RangeUnitKind::Meridian));
+            assert_eq!(e.produces(line, RangeUnitKind::Iris), i >= 1);
+            assert_eq!(e.produces(line, RangeUnitKind::Fumarole), i >= 2);
+        }
         for producer in &e.production.as_ref().unwrap().producers {
             for &kind in &producer.produces {
                 assert!(e.kind(kind).is_some_and(|k| k.build_secs > 0), "{kind:?} has no production time");

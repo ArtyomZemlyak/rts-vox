@@ -556,6 +556,9 @@ fn template_rigs() -> &'static [Vec<LegRig>] {
             voxel::unit::power_plant_t3(),
             voxel::unit::pryaha(),
             voxel::unit::kupel(),
+            RangeUnit::of_kind(RangeUnitKind::Meridian, [0; 3]).body,
+            RangeUnit::of_kind(RangeUnitKind::Iris, [0; 3]).body,
+            RangeUnit::of_kind(RangeUnitKind::Fumarole, [0; 3]).body,
         ];
         templates
             .iter()

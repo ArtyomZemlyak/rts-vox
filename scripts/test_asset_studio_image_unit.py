@@ -7,6 +7,31 @@ from unittest.mock import patch
 from pathlib import Path
 
 class DiscoveryTests(unittest.TestCase):
+    def test_cli_discovers_rooms_only_with_colour_and_void_plans(self):
+        import contextlib
+        import io
+        import sys
+        api = runpy.run_path(str(Path(__file__).with_name("asset-studio.py")))
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "unit.png"
+            for name in ("unit.png", "unit-depth.png", "unit-rooms.png"):
+                (Path(tmp) / name).write_bytes(b"\\x89PNG\\r\\n\\x1a\\n")
+            def invoke(*extra):
+                argv = ["asset-studio", "image-unit", str(src), "--out", str(Path(tmp) / "out"), *extra]
+                with patch.object(sys, "argv", argv), \
+                     patch.object(api["image_unit"], "recipe", side_effect=lambda *a: {"assets": [{"raster": {}}]}), \
+                     patch.object(api["pipeline"], "run") as run:
+                    api["main"]()
+                    return run.call_args.args[1]["assets"][0]["raster"]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertNotIn("ai_rooms", invoke())
+                with self.assertRaises(SystemExit) as failure:
+                    invoke("--rooms", str(Path(tmp) / "unit-rooms.png"))
+                self.assertEqual(failure.exception.code, 1)
+                (Path(tmp) / "unit-cuts.png").write_bytes(src.read_bytes())
+                self.assertEqual(invoke()["ai_rooms"], "rooms.png")
+                self.assertNotIn("ai_rooms", invoke("--profile", "hybrid"))
+
     def test_jpeg_in_png_and_jpeg_companions(self):
         with tempfile.TemporaryDirectory() as tmp:
             src,depth,cuts=(Path(tmp)/name for name in ("unit.png","unit-depth.jpg","unit-cuts.jpeg"))
@@ -173,6 +198,35 @@ class ImageUnitTests(unittest.TestCase):
         for i in [index(1,2,1),index(1,3,1),index(2,2,1),index(0,5,4)]:
             self.assertEqual(result[i],body[i])
         self.assertEqual([b&15 for b in result],[b&15 for b in body])
+
+    def test_joint_import_places_roles_before_cutaway_and_deck_voids(self):
+        n = 16
+        size = (n,) * 3
+        masks = dict.fromkeys((*unit.VIEWS, "section"), bytes([1]) * n**2)
+        # A large open service bay occupies most of the front. Placing the
+        # core on the wrong side, then moving it after carving, cannot work.
+        masks["section"] = bytes(
+            not (x >= 9 and 1 <= row <= 13)
+            for row in range(n) for x in range(n)
+        )
+        colors = dict.fromkeys(masks, bytes(unit.PALETTE[6]) * 4 * n**2)
+        def plans(*args, air):
+            air.extend([bytes([1]) * n**2] * 4)
+            return [bytes([6]) * n**2] * 4, {}
+
+        with patch.object(unit, "read_sheet", return_value=(size, masks, colors, {})), \
+             patch.object(unit, "read_layers", side_effect=plans):
+            stats = {}
+            volume, fuel = unit.compile_body(
+                None, None, size, 3, True, [], None, stats,
+                profile="studio", voids="plans.png", mobility="Joint",
+            )
+        functional = [i for i, v in enumerate(volume) if (v & 15) > 1]
+        self.assertEqual(len(functional), 27 + 8 + 1)
+        self.assertTrue(all(i % n >= n // 2 + n // 10 for i in functional))
+        self.assertGreaterEqual(fuel[0], n // 2 + n // 10)
+        self.assertGreater(stats["image_unit"]["section"]["carved_voxels"], 0)
+        self.assertGreater(stats["image_unit"]["voids"]["removed"], 0)
 
     def test_layers_only_touch_enclosed_finishes(self):
         n = 9

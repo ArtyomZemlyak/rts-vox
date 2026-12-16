@@ -9,9 +9,35 @@ pub struct UnitNames {
     pub code: &'static str,
 }
 
+/// Only explicitly bound imports have a label different from their movement class.
+pub fn picture(sim: &sim_core::blast::BlastRange, id: usize) -> Option<&'static render::model::polygon::Pack> {
+    let source = sim.units.get(id)?.authored_template()?;
+    if sim.units[id].kind.studio_chassis() {
+        return render::model::polygon::bound(source);
+    }
+    let def = sim.layout.as_ref()?.unit_body(id)?;
+    if !def.micro.is_empty() || def.voxels.is_none() { return None; }
+    render::model::polygon::bound(source)
+}
+
+/// Detail overlays are a property of the original kind only. An imported
+/// body sharing a locomotion class must never inherit its stock equipment.
+pub fn supports_models(sim: &sim_core::blast::BlastRange, id: usize) -> bool {
+    sim.units.get(id).is_some_and(|u| {
+        if u.authored_template().is_some() {
+            picture(sim, id).is_some()
+        } else {
+            render::model::polygon::series::available(u.kind)
+        }
+    })
+}
+
 pub const fn names(kind: RangeUnitKind) -> UnitNames {
     use RangeUnitKind::*;
     match kind {
+        Meridian => UnitNames { full: "Меридиан", short: "МЕРИД.", code: "МРД" },
+        Iris => UnitNames { full: "Ирис", short: "ИРИС", code: "ИРС" },
+        Fumarole => UnitNames { full: "Фумарола", short: "ФУМАР.", code: "ФМЛ" },
         Tank => UnitNames { full: "Танк", short: "ТАНК", code: "ТАНК" },
         Strider => UnitNames { full: "Шагоход", short: "ШАГ", code: "ШАГ·2" },
         Spider => UnitNames { full: "Паук", short: "ПАУК", code: "ПАУК" },

@@ -47,48 +47,24 @@ function cutFace(verts,off,axis,side,code,adjacent){
     }
   }
 }
-// Sparse displacements come from the game renderer's shared-corner mesh.
-// The key distinguishes even coincident corners on a rotating layer boundary.
-const address=(x,y,z,upper)=>x+(y<<8)+(z<<16)+(upper<<24);
-function displacements(p){
-  const map=new Map();
-  if(!p.geometry||p.cuts)return map;
-  const data=bytes(bundles[p.geometry].facets);
-  const delta=new Int8Array(data.buffer);
-  for(let i=0;i<data.length;i+=7){
-    const id=address(data[i+1],data[i+2],data[i+3],data[i]);
-    map.set(id,[delta[i+4]/256,delta[i+5]/256,delta[i+6]/256]);
-  }
-  return map;
-}
-function fitFaces(p,lists,occupied){
-  if(!p.offsets.size&&!p.shapes)return null;
-  const stride=[1,256,65536];
+// Cuts are explicit data. Whole cells retain the original lattice.
+function fitFaces(p, lists, occupied){
+  if(!p.shapes)return null;
+  const [w,h]=p.size;
   return lists.map((list,s)=>{
-    const axis=s>>1,du=stride[(axis+1)%3],dv=stride[(axis+2)%3];
+    const axis=s>>1,step=[1,w,w*h][axis]*(s&1?-1:1);
     const vertices=new Float32Array(list.length*2);
     const changed=new Uint8Array(list.length/6);
     for(let i=0;i<list.length;i+=6){
-      if(p.shapes){
-        const [w,h]=p.size,x=list[i],y=list[i+1],z=list[i+2];
-        const pos=x+w*(y+h*z),other=[x,y,z][axis]+(s&1?-1:1);
-        const n=pos+[1,w,w*h][axis]*(s&1?-1:1);
-        const adjacent=other>=0&&other<p.size[axis]&&occupied[n]?p.shapes[n]:0;
-        if(p.shapes[pos]||adjacent){
-          cutFace(vertices,i*2,axis,s&1,p.shapes[pos],adjacent);
-          changed[i/6]=1;
-        }
-        continue;
-      }
-      const base=address(list[i],list[i+1],list[i+2],list[i+1]>=p.split)+((s&1)?0:stride[axis]);
-      for(let j=0;j<4;j++){
-        const d=p.offsets.get(base+du*(j&1)+dv*(j>>1));
-        if(d){
-          vertices.set(d,i*2+j*3);changed[i/6]=1;
-        }
+      const pos=list[i]+w*(list[i+1]+h*list[i+2]);
+      const other=list[i+axis]+(s&1?-1:1);
+      const adjacent=other>=0&&other<p.size[axis]&&occupied[pos+step]?p.shapes[pos+step]:0;
+      if(p.shapes[pos]||adjacent){
+        cutFace(vertices,i*2,axis,s&1,p.shapes[pos],adjacent);
+        changed[i/6]=1;
       }
     }
-    return {vertices,changed,clipped:!!p.shapes};
+    return {vertices,changed};
   });
 }
 function triangle(canvas,pts,a,b,c,sgn,tile,baseTone){
@@ -128,7 +104,7 @@ function skew(canvas,fit,i,pts,sx,sy,sz,a,scale,k,sgn,tile,ao,cam){
     pts[p+2]=sz+du*u[2]+dv*v[2]+x*a[0][2]+y*a[1][2]+z*a[2][2];
     // Explicit side planes clip the original painted lattice. Preserve
     // local UVs so hidden quadrants do not stretch over the remaining face.
-    const clipped=fit.clipped && k!==1;
+    const clipped=k!==1;
     pts[p+3]=du+(clipped?(k===0?y:x):0);
     pts[p+4]=dv+(clipped?(k===0?z:y):0);
   }
@@ -150,7 +126,7 @@ function skew(canvas,fit,i,pts,sx,sy,sz,a,scale,k,sgn,tile,ao,cam){
 // Orthographic CPU renderer. All face ownership stays in the source grid.
 // No GPU, CDN, WASM or file fetch is needed, including on file:// URLs.
 const hex=['000000','297ca8','363743','e0ebf5','1c2030','ffd54b','8e959f','20e3ad',
-           'e3dabe','ff7622','ce6334','144e65','45dafe','c1ccd3','526477'];
+           'e3dabe','ff7622','ce6334','144e65','45dafe','c1ccd3','526477','6129ab'];
 const colours=hex.map(c=>[0,2,4].map(i=>parseInt(c.slice(i,i+2),16)));
 const LUT=new Uint32Array(16*256);
 for(let f=0;f<colours.length;f++) for(let i=0;i<256;i++){
@@ -163,7 +139,7 @@ const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 const clamp=(v,l,h)=>Math.max(l,Math.min(v,h));
 function decode(key){
   const src=bundles[key],raw=bytes(src.cells);
-  const parts=src.parts.map(p=>({...p, ink:new Map(),offsets:displacements(p),shapes:shapeGrid(p)}));
+  const parts=src.parts.map(p=>({...p, ink:new Map(),shapes:shapeGrid(p)}));
   // Runs in the packed stream can span multiple adjacent parts.
   let j=0,remaining=0,val=0;
   for(const p of parts){
@@ -274,7 +250,7 @@ function frame(model,cam){
   if(!Number.isFinite(l))return {w:1,h:1,x:0,y:0};
   return {w:r-l+1.6,h:b-t+1.6,x:(l+r)*.5,y:(t+b)*.5};
 }
-function render(canvas,model,{yaw,pitch,zoom=1,paint=true,slopes=true,highlight=false,fr,px=0,py=0}){
+function render(canvas,model,{yaw,pitch,zoom=1,paint=true,clay=false,slopes=true,highlight=false,fr,px=0,py=0}){
   const w=canvas.width,h=canvas.height;
   const cam=camera(yaw,pitch);
   const pts=new Float64Array(20);
@@ -315,7 +291,7 @@ function render(canvas,model,{yaw,pitch,zoom=1,paint=true,slopes=true,highlight=
         const x=list[i],y=list[i+1],z=list[i+2];
         const sx=cx+x*X+y*Y+z*Z,sy=cy+x*A+y*B+z*C,sz=cz+x*dx+y*dy+z*dz;
         const code=highlight?p.shapes?.[x+p.size[0]*(y+p.size[1]*z)]:0;
-        const tile=highlight?(code===1?12:code?5:14)*4369:paint?list[i+4]:list[i+3]*4369;
+        const tile=clay?13*4369:highlight?(code===1?12:code?5:14)*4369:paint?list[i+4]:list[i+3]*4369;
         if(fitted){
           skew(canvas,fit,i,pts,sx,sy,sz,a,scale,k,sgn,tile,list[i+5],cam);
           continue;
@@ -342,4 +318,24 @@ function render(canvas,model,{yaw,pitch,zoom=1,paint=true,slopes=true,highlight=
     }
   }
   ctx.putImageData(canvas.buf,0,0);
+}
+
+// Flood from the six grid boundaries before splitting moving parts. Show only
+// whole empty cells without a face-connected path to the outside.
+function enclosed(model){
+  const p=model.parts[0], [w,h,d]=p.size, plane=w*h;
+  const air=Uint8Array.from(p.data,v=>v?0:12);
+  const stack=[];
+  function visit(i){if(air[i]){air[i]=0;stack.push(i)}}
+  for(let z=0,i=0;z<d;z++)for(let y=0;y<h;y++)for(let x=0;x<w;x++,i++)
+    if(!x||!y||!z||x===w-1||y===h-1||z===d-1)visit(i);
+  while(stack.length){
+    const i=stack.pop(),x=i%w,y=Math.floor(i/w)%h;
+    if(x>0)visit(i-1);if(x+1<w)visit(i+1);
+    if(y>0)visit(i-w);if(y+1<h)visit(i+w);
+    if(i>=plane)visit(i-plane);if(i+plane<air.length)visit(i+plane);
+  }
+  const count=air.reduce((s,v)=>s+Number(v!==0),0);
+  if(count!==bundles[model.key].closed)throw Error('Расхождение объёма полостей');
+  return {...model,count,parts:[{...p,data:air,shapes:null,cuts:'',ink:new Map()}]};
 }

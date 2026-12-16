@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2780 · Внутри корпуса</title>
+<style>
+/*STYLE*/
+article:last-child{border-color:#59c9b0}article:last-child .id{color:var(--mint);background:#193732}
+dd b{color:var(--mint)}.sheet img{width:100%;object-fit:contain;display:block}
+#sheets .screen img{object-fit:cover}.sheet{background:#12191e}
+#intro{padding:10px 0 16px}#pitch{color:var(--mint)}.note{line-height:1.4}
+#study{padding-top:16px}.controls{gap:7px}dialog strong{color:var(--ink)}.sources{margin-top:14px}
+</style>
+<main>
+<header class="small"><span><b>◩ VOXEL STUDIO</b>　/　ЛАБОРАТОРИЯ</span><span>2780　/　04 ПРОЕКТА　/　32 СБОРКИ</span></header>
+<div class="row">
+<nav class="switch" id="series">
+<button data-key="atlas">Пелагос</button><button data-key="link">Сдвиг</button>
+<button data-key="lyra">Лира</button><button data-key="spire">Исток</button>
+</nav>
+<div class="switch" id="study"><button data-tag="b">B · Из проекций</button><button data-tag="c">C · Гибрид</button></div></div>
+<div class="row intro"><h1>Внутри корпуса<mark>.</mark></h1><span id="pitch"></span></div>
+<p id="intro">Четыре способа прочитать один набор разрезов. Вращайте любую модель мышью, меняйте масштаб колесом. Положение камеры общее.</p>
+<div class="controls">
+<button data-mode="air">Только воздух</button><button data-mode="solid">Корпус</button>
+<button data-mode="delta">Новые пустоты</button>　
+<button data-axis="-1">Целиком</button><button data-axis="1">По высоте</button><button data-axis="2">Вдоль</button><button data-axis="0">Поперёк</button>
+<input id="cut" type="range" min="1" max="99" value="50" aria-label="Глубина среза"><output id="pct"></output><button id="reset">↺ Сброс</button>
+</div>
+<div id="grid" class="grid"></div>
+<div class="row hint"><p id="help"></p><span id="legend"></span></div>
+<p class="note">Просвет 3³ — число точек, вокруг которых целиком помещается пустой куб 3 × 3 × 3. Кубы могут пересекаться. Отдельно показан объём крупнейшей связной полости. Все объёмы даны в ячейках.</p>
+<div class="row sources"><h2>Планы и кадры из игры</h2><p id="tick"></p></div>
+<div class="grid" id="sheets"></div>
+</main>
+<dialog id="dialog"><div class="row"><strong></strong><button>Закрыть ×</button></div><img alt=""></dialog>
+<script>
+"use strict";
+const studies=/*STUDIES*/;
+/*RENDER*/
+const $=q=>document.querySelector(q), $$=q=>[...document.querySelectorAll(q)];
+const keys=['base','direct','decks','rooms'], titles=['Исходный','Напрямую','С этажами','С фильтром'];
+const notes=[
+ 'На цветных разрезах только чёрный цвет означает внутренний воздух.',
+ 'Свободное место задано отдельной голубой маской. Этажи могут слиться.',
+ 'Между уровнями сохранены перекрытия. Узкие линии отсечены на плане.',
+ 'Новые полости должны вмещать куб 3³. Прежние пустоты сохраняются.'
+];
+const fmt=v=>v.toLocaleString('ru-RU'),press=(b,v)=>b.setAttribute('aria-pressed',String(v));
+const canvases=keys.map((key,i)=>{
+ const el=document.createElement('article');
+ el.innerHTML='<div class="tag"><span class="id">0'+(i+1)+'</span><h2>'+titles[i]+'</h2></div>'+
+ '<div class="stage"><canvas class="unit" width="640" height="542" tabindex="0" aria-label="'+titles[i]+'"></canvas></div><p class="note">'+notes[i]+'</p><dl></dl>';
+ $('#grid').append(el);
+ return el.querySelector('canvas');
+});
+let fixed,bundles,all,air,extra,models,subject,tag,mode='air',axis=-1,yaw,pitch,zoom,queued=false;
+function home(){yaw=.43;pitch=.47;zoom=.88;update()}
+function update(){if(!queued){queued=true;requestAnimationFrame(draw)}}
+function draw(){
+ queued=false;
+ const fr=frame(fixed,camera(yaw,pitch));
+ models.forEach((m,i)=>render(canvases[i],m,{yaw,pitch,zoom,fr}));
+}
+function refresh(){
+ models=mode==='air'?air:mode==='solid'?all:extra;
+ const percent=Number($('#cut').value);
+ $('#pct').textContent=axis===-1?'—':percent+'%';
+ for(const m of models)surfaces(m,axis<0?1:axis,axis<0?1:percent/100);
+ $$('[data-axis]').forEach(b=>press(b,+b.dataset.axis===axis));
+ $$('[data-mode]').forEach(b=>press(b,b.dataset.mode===mode));
+ $('#legend').textContent=mode==='solid'?'Материалы и скосы из игры':mode==='delta'?'Янтарный · добавленный воздух':'Голубой · закрытые полости';
+ $('#help').textContent=mode==='delta'?'Первое окно пустое по определению. Остальные показывают изменения относительно него.':'Внешняя оболочка и крепления защищены при переносе разрезов.';
+ update();
+}
+function reset(){mode='air';axis=-1;$('#cut').value=50;home();refresh()}
+function load(){
+ const [slug,v]=location.hash.slice(1).split('-');
+ subject=Object.hasOwn(studies,slug)?slug:'atlas';tag=v==='c'?'c':'b';
+ const current=studies[subject],input=current[tag];
+ bundles=input.models;
+ all=keys.map(decode);air=all.map(enclosed);
+ extra=air.map(m=>{
+   const p=m.parts[0],base=air[0].parts[0].data;
+   return {...m,parts:[{...p,data:p.data.map((x,i)=>x&&!base[i]?5:0)}]};
+ });
+ $$('[data-key]').forEach(b=>press(b,b.dataset.key===subject));
+ $$('[data-tag]').forEach(b=>press(b,b.dataset.tag===tag));
+ $$('dl').forEach((el,i)=>{
+   const m=bundles[keys[i]];
+   el.innerHTML='<dt>Воздух</dt><dd>'+fmt(m.closed)+'</dd><dt>Крупнейшая полость</dt><dd>'+fmt(m.largest)+'</dd>'+
+   '<dt>Просвет 3³</dt><dd><b>'+fmt(m.clear3)+'</b></dd><dt>Просвет 5³</dt><dd>'+fmt(m.clear5)+'</dd>';
+ });
+ $('#pitch').textContent='Ячейка '+all[0].mm/10+' см　·　Просвет 3³ от '+3*all[0].mm/10+' см';
+ $('#tick').textContent=subject==='atlas'?'Ядро уцелело · 700-й тик':'Через 180 тиков после разрушения';
+ $('#sheets').replaceChildren();
+ for(const [label,img,screen] of [['Цветные сечения',current.colour],['Воздух и стены',current.mask],['01 · Повреждения',input.before,true],['04 · Повреждения',input.after,true]]){
+   const b=document.createElement('button');b.className=screen?'sheet screen':'sheet';
+   b.innerHTML='<img alt=""><span>'+label+'</span>';b.firstChild.src=img;
+   b.onclick=()=>{$('#dialog img').src=img;$('#dialog strong').textContent=label;$('#dialog').showModal()};
+   $('#sheets').append(b);
+ }
+ fixed=decode('base');surfaces(fixed);reset();
+}
+$('#dialog').onclick=()=>$('#dialog').close();
+$$('[data-key]').forEach(b=>b.onclick=()=>location.hash=b.dataset.key+'-'+tag);
+$$('[data-tag]').forEach(b=>b.onclick=()=>location.hash=subject+'-'+b.dataset.tag);
+$$('[data-axis]').forEach(b=>b.onclick=()=>{axis=+b.dataset.axis;refresh()});
+$$('[data-mode]').forEach(b=>b.onclick=()=>{mode=b.dataset.mode;refresh()});
+$('#reset').onclick=reset;
+$('#cut').oninput=()=>{if(axis<0)axis=1;refresh()};
+for(const c of canvases){
+ let x,y;
+ c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);x=e.clientX;y=e.clientY};
+ c.onpointermove=e=>{if(c.hasPointerCapture(e.pointerId)){yaw+=(e.clientX-x)*.012;pitch=clamp(pitch+(e.clientY-y)*.012,-1.56,1.56);x=e.clientX;y=e.clientY;update()}};
+ c.onwheel=e=>{e.preventDefault();zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.45,3.8);update()};
+ c.onkeydown=e=>{if(!e.key.startsWith('Arrow'))return;e.preventDefault();yaw+=.12*((e.key==='ArrowRight')-(e.key==='ArrowLeft'));pitch=clamp(pitch+.12*((e.key==='ArrowUp')-(e.key==='ArrowDown')),-1.56,1.56);update()};
+}
+addEventListener('hashchange',load);load();
+</script></html>

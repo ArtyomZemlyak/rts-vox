@@ -1,5 +1,6 @@
 //! Damage meshing runs off the frame thread; a bounded job per changed unit.
 use super::*;
+use render::model::polygon;
 use bevy::tasks::{block_on, poll_once, AsyncComputeTaskPool, Task};
 pub(super) use sim_core::blast::read_model::geometry::Revision;
 #[cfg(test)]
@@ -7,6 +8,7 @@ use sim_core::blast::read_model::geometry::View;
 use sim_core::blast::read_model::geometry::{Cursor, Mesh as Snapshot, Sampling};
 pub(super) struct Pending {
     revision: Revision,
+    publish: Option<(ModelKey, u16)>,
     task: Task<Vec<Built>>,
 }
 struct Built {
@@ -49,13 +51,121 @@ pub(super) struct CachedPart {
     pub(super) turret: bool,
 }
 
+// A mixed range can contain different models with the same tint and view.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ModelKey {
+    pack: u8,
+    view: usize,
+    tint: usize,
+}
+
+impl ModelKey {
+    fn new(pack: &render::model::polygon::Pack, polygonal: bool, atlas: bool, tint: u8) -> Self {
+        Self {
+            pack: pack.catalog_index(),
+            view: if !polygonal { 0 } else if atlas { 2 } else { 1 },
+            tint: usize::from(tint),
+        }
+    }
+}
+
+// Root plus up to twelve moving links in the quadruped pack.
+fn group_bit(segment: Option<usize>) -> u16 {
+    match segment {
+        None => 1,
+        Some(i) if i < 15 => 2 << i,
+        _ => 0,
+    }
+}
+
+#[derive(Default)]
+struct ModelParts {
+    ready: u16,
+    parts: Vec<CachedPart>,
+}
+
+impl ModelParts {
+    fn prepare(
+        &mut self, meshes: &Assets<Mesh>, key: ModelKey, snapshot: &Snapshot,
+        template: &voxel::unit::UnitBody,
+    ) -> (u16, Option<(ModelKey, u16)>) {
+        self.validate(meshes);
+        let reusable = reusable_groups(snapshot, template);
+        (reusable & self.ready, (reusable != 0).then_some((key, reusable)))
+    }
+
+    fn validate(&mut self, meshes: &Assets<Mesh>) {
+        if self.parts.iter().any(|p| !meshes.contains(&p.handle)) {
+            *self = Self::default();
+        }
+    }
+
+    /// Keep a full pristine group when it first appears, even on a damaged
+    /// checkpoint. Two simultaneous jobs can finish in either order. The
+    /// first handle wins and other units reuse it without a second upload.
+    fn publish(
+        &mut self,
+        built: Vec<Built>,
+        reusable: u16,
+        meshes: &mut Assets<Mesh>,
+    ) -> Vec<Built> {
+        let mut unique = Vec::new();
+        for mut part in built {
+            let bit = group_bit(part.segment);
+            if reusable & bit == 0 {
+                unique.push(part);
+            } else if self.ready & bit == 0 {
+                part.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                self.parts.push(CachedPart {
+                    handle: meshes.add(part.mesh),
+                    finish: part.finish,
+                    local: part.local,
+                    segment: part.segment,
+                    turret: part.turret,
+                });
+            }
+        }
+        self.ready |= reusable;
+        unique
+    }
+}
+
+// Cold loads admit one new model. On an explicit view change charge
+// individual cache misses by their cell count, including tint variants.
+// Small assets have a minimum charge so a custom catalogue stays bounded.
+struct ImmediateBuilds {
+    available: usize,
+    first: bool,
+}
+
+impl ImmediateBuilds {
+    fn new(switching: bool) -> Self {
+        Self { available: if switching { u16::MAX as usize } else { 0 }, first: true }
+    }
+
+    fn admit(&mut self, n: usize) -> bool {
+        let work = n.max(4096);
+        // A single custom model can be larger than the aggregate allowance.
+        if !self.first && self.available < work {
+            return false;
+        }
+        self.first = false;
+        self.available = self.available.saturating_sub(work);
+        true
+    }
+}
+
 pub(super) struct PristineTemplateCache {
+    polygonal: bool,
+    model_parts: std::collections::BTreeMap<ModelKey, ModelParts>,
     entries: [[Option<Vec<CachedPart>>; TINT_BUCKETS]; RangeUnitKind::COUNT],
 }
 
 impl Default for PristineTemplateCache {
     fn default() -> Self {
         Self {
+            polygonal: false,
+            model_parts: default(),
             entries: std::array::from_fn(|_| std::array::from_fn(|_| None)),
         }
     }
@@ -78,7 +188,7 @@ impl PristineTemplateCache {
             .is_some_and(|parts| parts.iter().all(|p| meshes.contains(&p.handle)));
         if !valid {
             *slot = Some(
-                build_pristine(kind, bucket_idx as u8, pristine, skins)
+                build_pristine(kind, bucket_idx as u8, pristine, skins, self.polygonal)
                     .into_iter()
                     .map(|mut b| {
                         // Section view needs the original vertices in the main world.
@@ -147,7 +257,7 @@ pub(super) fn is_pristine_unit(
         && matches_pristine_body(&unit.body, pristine)
 }
 
-fn split_crawler_cutter(
+pub(super) fn split_crawler_cutter(
     body: &voxel::unit::UnitBody,
 ) -> (voxel::unit::UnitBody, voxel::unit::UnitBody) {
     let mut hull = body.clone();
@@ -180,6 +290,7 @@ fn build_pristine(
     tint_bucket: u8,
     pristine: &voxel::unit::UnitBody,
     skins: &SkinBindings,
+    detailed: bool,
 ) -> Vec<Built> {
     let tint = tint_of_bucket(tint_bucket);
     let centre = Vec3::from(render::model::root_centre(pristine));
@@ -204,6 +315,12 @@ fn build_pristine(
                 render::model::stock_paint(kind, segment),
                 |_| 0.0,
             );
+        }
+        if detailed && rows.0 < rows.1 {
+            polygon::series::draw(kind, body, segment, turret, pivot, tint, &mut bufs,
+                |[x,y,z]| (rows.0..rows.1).contains(&usize::from(y))
+                    && body.vol.get(x.into(), y.into(), z.into()),
+                |_| 0., None);
         }
         let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
         for (k, buf) in bufs.iter_mut().enumerate() {
@@ -293,8 +410,44 @@ pub(super) fn siege_steel(buf: &mut MeshBuf) {
         c[2] = ivory[2];
     }
 }
+#[cfg(test)]
 fn build(unit: &Snapshot, pristine: &voxel::unit::UnitBody, skins: &SkinBindings) -> Vec<Built> {
-    build_body(unit, pristine, skins, None, true)
+    build_body(unit, pristine, skins, None, StockView::Cells, None)
+}
+
+// A damaged bearing does not invalidate the other wheels or the hull.
+// A bit is set only when the exact immutable template handles will be
+// installed together with the newly built parts of this same snapshot.
+fn reusable_groups(snapshot: &Snapshot, pristine: &voxel::unit::UnitBody) -> u16 {
+    if snapshot.revision.dead {
+        return 0;
+    }
+    let body = &snapshot.body;
+    let mut mask = u16::from(snapshot.dents.is_empty() && body.vol.cols == pristine.vol.cols);
+    for (i,(a,b)) in body.segments.iter().zip(&pristine.segments).enumerate() {
+        if i < 15 && !snapshot.seg_gone[i] && a.attach == b.attach
+            && a.body.vol.cols == b.body.vol.cols
+            && !snapshot.segment_dents.keys().any(|&(s,_)| usize::from(s)==i)
+        {
+            mask |= group_bit(Some(i));
+        }
+    }
+    mask
+}
+
+#[derive(Clone, Copy)]
+struct ModelDraw<'a> {
+    pack: &'a polygon::Pack,
+    polygonal: bool,
+    shared: u16,
+    atlas: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StockView {
+    Imported,
+    Cells,
+    Equipped,
 }
 
 fn build_body(
@@ -302,24 +455,16 @@ fn build_body(
     pristine: &voxel::unit::UnitBody,
     skins: &SkinBindings,
     raster: Option<&str>,
-    stock: bool,
+    view: StockView,
+    model: Option<ModelDraw<'_>>,
 ) -> Vec<Built> {
+    let stock = view != StockView::Imported;
     let config = &unit.config;
+    let shared = model.map_or(0, |p| p.shared);
+    // A bound body always uses the same ownership map, including with F3 off.
     let id = unit.id;
     let mut result = Vec::new();
     let centre = Vec3::from(render::model::root_centre(&unit.body));
-    let lost = |v: Vec3| {
-        let q = v.floor().as_ivec3();
-        q.cmpge(IVec3::ZERO).all()
-            && q.cmplt(IVec3::new(
-                pristine.vol.nx as i32,
-                pristine.vol.ny as i32,
-                pristine.vol.nz as i32,
-            ))
-            .all()
-            && pristine.vol.get(q.x as usize, q.y as usize, q.z as usize)
-            && !unit.body.vol.get(q.x as usize, q.y as usize, q.z as usize)
-    };
     let mut draw = |body: &voxel::unit::UnitBody,
                     pivot: [f32; 3],
                     pos: Vec3,
@@ -327,15 +472,39 @@ fn build_body(
                     segment: Option<usize>,
                     rows: (usize, usize),
                     turret: bool| {
+        if shared & group_bit(segment) != 0 || (model.is_some() && rows.0 == rows.1) {
+            return;
+        }
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
+        // Every segment owns local cells. Only the cutter shares the
+        // chassis volume. Root dents can cross through explicit skin links.
+        let local = segment.filter(|&s| s != 255);
+        let (before, now) = match local {
+            Some(s) => (&pristine.segments[s].body.vol, &body.vol),
+            None => (&pristine.vol, &unit.body.vol),
+        };
+        let lost = |v: Vec3| {
+            let [x, y, z] = v.floor().as_ivec3().to_array().map(|q| q as usize);
+            x < before.nx as usize && y < before.ny as usize && z < before.nz as usize
+                && before.get(x, y, z) && !now.get(x, y, z)
+        };
         let dent = |cell: [u8; 3]| {
-            let work = match segment {
-                Some(seg) if raster.is_some() => unit.segment_dents.get(&(seg as u8,cell)),
-                _ => unit.dents.get(&cell),
+            let severity = |body: &voxel::unit::UnitBody, p: [u8; 3], work| {
+                let cost = sim_core::blast::unit_work(body, p.map(usize::from), config);
+                (work as f32 / cost.max(1) as f32).clamp(0.0, 1.0)
             };
-            let Some(&work) = work else { return 0.0 };
-            let cost = sim_core::blast::unit_work(body, cell.map(usize::from), config);
-            (work as f32 / cost as f32).clamp(0.0, 1.0)
+            let Some(seg) = local else {
+                return unit.dents.get(&cell).map_or(0., |&work| severity(body, cell, work));
+            };
+            let direct = unit.segment_dents.get(&(seg as u8, cell))
+                .map_or(0., |&work| severity(body, cell, work));
+            if !stock || unit.dents.is_empty() {
+                return direct;
+            }
+            let backing = skins.owner(pristine, seg, cell)
+                .and_then(|p| unit.dents.get(&p).map(|&work| severity(&unit.body, p, work)))
+                .unwrap_or(0.);
+            direct.max(backing)
         };
         let tower = if stock && matches!(segment, None | Some(255)) && raster.is_none() {
             render::model::tower_mesh(
@@ -345,25 +514,19 @@ fn build_body(
             None
         };
         let damaged_part = segment.filter(|&s| raster.is_none() && s != 255 && unit.revision.damage > 0);
-        let owners = if let Some(seg) = damaged_part {
+        let owners = if let Some(plan) = model {
+            plan.pack.draw(segment, pivot, body_tint(unit.allied, id), &mut bufs,
+                |[x, y, z]| (rows.0..rows.1).contains(&usize::from(y))
+                    && body.vol.get(x as usize, y as usize, z as usize),
+                dent, polygon::View::select(plan.polygonal, plan.atlas));
+            None
+        } else if let Some(seg) = damaged_part {
             // A segment cell belongs to this part, regardless of its pose,
             // bevel normal or the location of a neighbouring hull panel.
             render::model::segment_to_mesh(
                 body, &pristine.segments[seg].body, body_tint(unit.allied, id), pivot, &mut bufs,
                 if stock { render::model::stock_paint(unit.revision.kind, segment) } else { None },
-                |cell| {
-                    let direct = unit.segment_dents.get(&(seg as u8, cell)).map_or(0., |&work| {
-                        let cost = sim_core::blast::unit_work(body, cell.map(usize::from), config);
-                        work as f32 / cost.max(1) as f32
-                    });
-                    let backing = skins.owner(pristine, seg, cell)
-                        .and_then(|p| unit.dents.get(&p).map(|&work| (p, work)))
-                        .map_or(0., |(p, work)| {
-                            let cost = sim_core::blast::unit_work(&unit.body, p.map(usize::from), config);
-                            work as f32 / cost.max(1) as f32
-                        });
-                    direct.max(backing)
-                },
+                dent,
             );
             None
         } else if let Some(micro) = raster {
@@ -372,7 +535,7 @@ fn build_body(
             if rows.0 == rows.1 {
                 return;
             }
-            Some(render::model::raster_body_to_mesh(
+            Some(render::model::imported_body_to_mesh(
                 body, body_tint(unit.allied, id), pivot, &mut bufs, micro, dent,
             ))
         } else if tower.is_some() {
@@ -392,6 +555,14 @@ fn build_body(
                 dent,
             )
         };
+        let base_len = bufs.each_ref().map(|b| b.pos.len());
+        if view == StockView::Equipped && rows.0 < rows.1 {
+            polygon::series::draw(unit.revision.kind, body, segment, turret, pivot,
+                body_tint(unit.allied, id), &mut bufs,
+                |[x,y,z]| (rows.0..rows.1).contains(&usize::from(y)) &&
+                    body.vol.get(x.into(),y.into(),z.into()),dent,None);
+        }
+        let mut batch = model.filter(|p| p.polygonal && p.atlas).map(|_| model_atlas::buffer(bufs.iter()));
         for (k, buf) in bufs.iter_mut().enumerate() {
             if buf.idx.is_empty() {
                 continue;
@@ -401,9 +572,13 @@ fn build_body(
             {
                 siege_steel(buf);
             }
-            weather(buf, k);
-            if unit.revision.damage > 0 && damaged_part.is_none() {
-                for j in 0..buf.pos.len() {
+            if model.is_none() || !unit.revision.dead {
+                weather(buf, k);
+            }
+            if model.is_none() && unit.revision.damage > 0 && damaged_part.is_none() {
+                // Quadrant ownership covers the voxel hull. The continuous
+                // parts already used their own clipped owners and dent depths.
+                for j in 0..base_len[k] {
                     let normal = Vec3::from(buf.nrm[j]);
                     let local = Vec3::from(buf.pos[j]) + Vec3::from(pivot) - normal * 0.08;
                     let cell = local.floor().as_ivec3();
@@ -414,18 +589,7 @@ fn build_body(
                     ]);
                     let face = owners.as_ref().map(|cells| cells[k][j / 4]);
                     let owner = face.map(|f| f.cell).or(local_cell);
-                    let mut severity = 0.0_f32;
-                    if let Some(owner) = owner {
-                        let work = unit.dents.get(&owner).copied().unwrap_or(0);
-                        if work > 0 {
-                            let cost = sim_core::blast::unit_work(
-                                &unit.body,
-                                owner.map(usize::from),
-                                config,
-                            );
-                            severity = (work as f32 / cost as f32).clamp(0.0, 1.0);
-                        }
-                    }
+                    let severity = owner.map_or(0.0, dent);
                     if severity > 0.0 {
                         let mark = owner.or(local_cell).unwrap();
                         let p = Vec3::from(mark.map(|v| v as f32)) + Vec3::splat(0.5);
@@ -438,7 +602,6 @@ fn build_body(
                         buf.col[j] = [col.x, col.y, col.z, 1.0];
                         // Sub-voxel deformation is presentation of the
                         // persisted work, never a second collision body.
-                        // The net already moved shared corners together.
                         if owners.is_none() {
                             buf.pos[j] = (Vec3::from(buf.pos[j]) - normal * severity * 0.13).to_array();
                         }
@@ -482,9 +645,22 @@ fn build_body(
             for p in &mut buf.pos {
                 *p = p.map(|v| v * scale);
             }
+            if let Some(dst) = &mut batch {
+                model_atlas::append(dst,buf);
+            } else {
+                result.push(Built {
+                    mesh: mesh(buf),
+                    finish: k,
+                    local: Transform::from_translation(pos).with_rotation(rot),
+                    segment,
+                    turret,
+                });
+            }
+        }
+        if let Some(buf) = batch.filter(|b| !b.idx.is_empty()) {
             result.push(Built {
-                mesh: mesh(buf),
-                finish: k,
+                mesh: model_atlas::into_mesh(buf),
+                finish: model_atlas::CHANNEL,
                 local: Transform::from_translation(pos).with_rotation(rot),
                 segment,
                 turret,
@@ -493,7 +669,7 @@ fn build_body(
     };
     // The cutter remains authoritative voxels of the hull for damage and
     // mining, but gets its own picture so it can pivot and spin.
-    let (shell, cutter) = if unit.revision.kind == RangeUnitKind::Crawler {
+    let (shell, cutter) = if stock && unit.revision.kind == RangeUnitKind::Crawler {
         let (hull, head) = split_crawler_cutter(&unit.body);
         (Some(hull), Some(head))
     } else {
@@ -506,18 +682,20 @@ fn build_body(
         Vec3::ZERO,
         Quat::IDENTITY,
         None,
-        (0, unit.body.turret_y as usize),
+        (0, if !stock && unit.body.turret_y == 0 { usize::MAX } else { unit.body.turret_y as usize }),
         false,
     );
-    draw(
-        root,
-        centre.to_array(),
-        Vec3::ZERO,
-        Quat::IDENTITY,
-        None,
-        (unit.body.turret_y as usize, usize::MAX),
-        true,
-    );
+    if stock || unit.body.turret_y != 0 {
+        draw(
+            root,
+            centre.to_array(),
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            None,
+            (unit.body.turret_y as usize, usize::MAX),
+            true,
+        );
+    }
     if let Some(head) = &cutter {
         draw(head, centre.to_array(), Vec3::ZERO, Quat::IDENTITY, Some(255), (0, usize::MAX), false);
     }
@@ -531,9 +709,15 @@ fn build_body(
         if unit.seg_gone[seg] {
             continue;
         }
-        let clipped = skins.clipped(pristine, &unit.body, seg);
+        let clipped;
+        let part = if !stock {
+            &segment.body
+        } else {
+            clipped = skins.clipped(pristine, &unit.body, seg);
+            &clipped
+        };
         draw(
-            &clipped,
+            part,
             render::model::pivot_centre(&segment.attach),
             frame.pos,
             frame.rot,
@@ -553,9 +737,37 @@ pub(super) fn update(
     debris_art: Res<Art>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut cache: Local<PristineTemplateCache>,
+    geometry: Option<Res<PolygonModels>>,
+    atlas: Option<Res<model_atlas::Atlas>>,
     mut old: Query<(Entity, &Witness, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
     let art = &mut *art;
+    let polygonal = geometry.is_some_and(|g| g.0);
+    let batched = atlas.is_some();
+    let material = |art: &WitnessArt, finish: usize, dead: bool| {
+        if finish == model_atlas::CHANNEL {
+            let atlas = atlas.as_deref().expect("static model materials");
+            if dead { atlas.burned.clone() } else { atlas.clean.clone() }
+        } else if dead {
+            art.burned_materials[finish].clone()
+        } else {
+            art.materials[finish].clone()
+        }
+    };
+    let switching = cache.polygonal != polygonal
+        && art.generation == scene.generation && !art.seen.is_empty();
+    if cache.polygonal != polygonal {
+        // Keep the previous draw until replacement. Do not rewind the
+        // removal cursor: a display toggle must not replay old debris.
+        cache.polygonal = polygonal;
+        cache.entries = std::array::from_fn(|_| std::array::from_fn(|_| None));
+        for id in 0..scene.sim.units.len() {
+            if unit_names::supports_models(&scene.sim, id) {
+                if let Some(entry) = art.seen.get_mut(id) { *entry = None; }
+                if let Some(job) = art.pending.get_mut(id) { *job = None; }
+            }
+        }
+    }
     if art.generation != scene.generation {
         art.pending.clear();
         art.seen.clear();
@@ -578,7 +790,9 @@ pub(super) fn update(
         if let Some(unit) = art.geometry.units.get(w.0) {
             if unit.revision.dead {
                 // Darken immediately while the bounded mesh worker bakes soot.
-                if let Some(finish) = art.materials.iter().position(|m| *m == material.0) {
+                if let Some(model) = atlas.as_ref().filter(|a| a.clean == material.0) {
+                    material.0 = model.burned.clone();
+                } else if let Some(finish) = art.materials.iter().position(|m| *m == material.0) {
                     material.0 = art.burned_materials[finish].clone();
                 }
             }
@@ -594,6 +808,7 @@ pub(super) fn update(
     let mut active = art.pending.iter().filter(|p| p.is_some()).count();
     let mut removed_cells = art.geometry.removed.iter().peekable();
     let mut replaced: Vec<bool> = Vec::new();
+    let mut immediate = ImmediateBuilds::new(switching);
     let battle_mode = scene.sim.battle_mode();
     for (id, unit) in art.geometry.units.iter().enumerate() {
         let removed = unit.revision.removed;
@@ -619,38 +834,66 @@ pub(super) fn update(
 
         art.emitted[id] = removed;
         let kind_idx = unit.revision.kind.index();
+        let mut custom = None;
         let pristine_ready = art.seen[id] != Some(unit.revision)
             && scene.sim.units.get(id).is_some_and(|live| {
-                live.kind == unit.revision.kind
-                    && live.at == unit.anchor
-                    && live.authored_template().is_none()
-                    && is_pristine_unit(unit.revision, live, &art.pristine[kind_idx])
+                if live.kind != unit.revision.kind || live.at != unit.anchor { return false; }
+                if let Some(body) = live.authored_template() {
+                    let Some(pack) = unit_names::picture(&scene.sim, id) else { return false };
+                    custom = Some((body,pack));
+                    is_pristine_unit(unit.revision, live, body)
+                } else {
+                    is_pristine_unit(unit.revision, live, &art.pristine[kind_idx])
+                }
             });
-        if pristine_ready {
+        // A pristine cold miss may already be building on a worker. Poll
+        // that exact revision below. Cancelling it each frame would both
+        // waste the worker and move the work back to the main thread.
+        let pending_current = art.pending[id].as_ref().is_some_and(|p| p.revision == unit.revision);
+        if pristine_ready && !pending_current {
             if art.pending[id].take().is_some() {
                 active -= 1;
             }
+            let allied = battle_mode.then(|| scene.sim.allied(id));
+            let bucket = tint_bucket(allied, id);
+            let parts = if let Some((template,pack)) = custom {
+                let key = ModelKey::new(pack, polygonal, batched, bucket);
+                let slot = cache.model_parts.entry(key).or_default();
+                slot.validate(&meshes);
+                let all = (0..template.segments.len()).fold(group_bit(None), |mask, i| {
+                    mask | group_bit(Some(i))
+                });
+                if slot.ready != all {
+                    if !immediate.admit(pack.cell_count()) { continue; }
+                    let Some(snapshot) = art.geometry.mesh(&scene.sim, scene.generation, id) else {
+                        continue;
+                    };
+                    let parts = build_body(
+                        &snapshot, template, &SkinBindings::structural(template), Some(""), StockView::Imported,
+                        Some(ModelDraw { pack, polygonal, shared: slot.ready, atlas:batched }),
+                    );
+                    let extra = slot.publish(parts, all, &mut meshes);
+                    debug_assert!(extra.is_empty());
+                }
+                slot.parts.as_slice()
+            } else {
+                pristine_template_parts(
+                    &mut cache, unit.revision.kind, bucket,
+                    &art.pristine[kind_idx], &art.skins[kind_idx], &mut meshes,
+                )
+            };
+            // Only retire a visible unit when this frame installs its replacement.
             if replaced.is_empty() {
                 replaced.resize(count, false);
             }
             replaced[id] = true;
-            let allied = battle_mode.then(|| scene.sim.allied(id));
-            let bucket = tint_bucket(allied, id);
-            let parts = pristine_template_parts(
-                &mut cache,
-                unit.revision.kind,
-                bucket,
-                &art.pristine[kind_idx],
-                &art.skins[kind_idx],
-                &mut meshes,
-            );
             let base = Vec3::from(unit.anchor.map(|v| v as f32));
             for part in parts {
                 let mut transform = part.local;
                 transform.translation += base;
                 commands.spawn((
                     Mesh3d(part.handle.clone()),
-                    MeshMaterial3d(art.materials[part.finish].clone()),
+                    MeshMaterial3d(material(art,part.finish,false)),
                     transform,
                     Witness(id, part.local, part.segment, part.turret),
                 ));
@@ -658,37 +901,72 @@ pub(super) fn update(
             art.seen[id] = Some(unit.revision);
             continue;
         }
-        if let Some(pending) = art.pending[id].as_mut() {
-            if let Some(parts) = block_on(poll_once(&mut pending.task)) {
-                let built_revision = pending.revision;
-                art.pending[id] = None;
-                active -= 1;
-                // A reset invalidates all jobs above. Damage may have advanced
-                // while this job ran: show this completed revision, then build
-                // the latest one; never restart an in-flight job every tick.
-                if replaced.is_empty() {
-                    replaced.resize(count, false);
-                }
-                replaced[id] = true;
-                let base = Vec3::from(unit.anchor.map(|v| v as f32));
-                for mut b in parts {
-                    // Section view needs the original vertices in the main world.
-                    b.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
-                    let mut transform = b.local;
-                    transform.translation += base;
-                    commands.spawn((
-                        Mesh3d(meshes.add(b.mesh)),
-                        MeshMaterial3d(if !unit.revision.dead {
-                            art.materials[b.finish].clone()
-                        } else {
-                            art.burned_materials[b.finish].clone()
-                        }),
-                        transform,
-                        Witness(id, b.local, b.segment, b.turret),
-                    ));
-                }
-                art.seen[id] = Some(built_revision);
+        // A damaged Studio checkpoint cannot use the pristine path. Give
+        // a manual switch the same bounded publication path as an intact
+        // model. Ordinary damage stays on the asynchronous worker queue.
+        let instant = if switching {
+            custom.and_then(|(template, pack)| {
+                let snapshot = art.geometry.mesh(&scene.sim, scene.generation, id)?;
+                if !immediate.admit(pack.cell_count()) { return None; }
+                let key = ModelKey::new(pack, polygonal, batched, tint_bucket(snapshot.allied, id));
+                let (shared, publish) = cache.model_parts.entry(key).or_default()
+                    .prepare(&meshes, key, &snapshot, template);
+                let parts = build_body(
+                    &snapshot, template, &SkinBindings::structural(template), Some(""), StockView::Imported,
+                    Some(ModelDraw { pack, polygonal, shared, atlas:batched }),
+                );
+                Some((snapshot.revision, publish, parts))
+            })
+        } else {
+            None
+        };
+        let ready = instant.or_else(|| {
+            let pending = art.pending[id].as_mut()?;
+            let parts = block_on(poll_once(&mut pending.task))?;
+            Some((pending.revision, pending.publish, parts))
+        });
+        if let Some((built_revision, publish, parts)) = ready {
+            let mut shared = Vec::new();
+            let parts = if let Some((key, reusable)) = publish {
+                let slot = cache.model_parts.entry(key).or_default();
+                let rest = slot.publish(parts, reusable, &mut meshes);
+                shared.extend(slot.parts.iter().filter(|p| reusable & group_bit(p.segment) != 0).cloned());
+                rest
+            } else {
+                parts
+            };
+            if art.pending[id].take().is_some() { active -= 1; }
+            // A reset invalidates all jobs above. Damage may have advanced
+            // while this job ran: show this completed revision, then build
+            // the latest one; never restart an in-flight job every tick.
+            if replaced.is_empty() {
+                replaced.resize(count, false);
             }
+            replaced[id] = true;
+            let base = Vec3::from(unit.anchor.map(|v| v as f32));
+            for part in shared {
+                let mut transform = part.local;
+                transform.translation += base;
+                commands.spawn((
+                    Mesh3d(part.handle),
+                    MeshMaterial3d(material(art,part.finish,unit.revision.dead)),
+                    transform,
+                    Witness(id, part.local, part.segment, part.turret),
+                ));
+            }
+            for mut b in parts {
+                // Section view needs the original vertices in the main world.
+                b.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                let mut transform = b.local;
+                transform.translation += base;
+                commands.spawn((
+                    Mesh3d(meshes.add(b.mesh)),
+                    MeshMaterial3d(material(art,b.finish,unit.revision.dead)),
+                    transform,
+                    Witness(id, b.local, b.segment, b.turret),
+                ));
+            }
+            art.seen[id] = Some(built_revision);
         }
     }
     if !replaced.is_empty() && !old.is_empty() {
@@ -714,14 +992,23 @@ pub(super) fn update(
         art.next_mesh = (id + 1) % count;
         let kind = snapshot.revision.kind.index();
         let raster = scene.sim.layout.as_ref()
-            .and_then(|layout| layout.unit_bodies.get(&id))
+            .and_then(|layout| layout.unit_body(id))
             .filter(|body| body.voxels.is_some())
             .map(|body| body.micro.clone());
         let authored = scene.sim.units.get(id).and_then(|u| u.authored_template()).cloned();
         let pristine = art.pristine.clone();
         let skins = art.skins.clone();
+        let mut publish = None;
+        let model = unit_names::picture(&scene.sim, id).zip(authored.as_ref()).map(|(pack,template)| {
+            let key = ModelKey::new(pack, polygonal, batched, tint_bucket(snapshot.allied, id));
+            let (shared, groups) = cache.model_parts.entry(key).or_default()
+                .prepare(&meshes, key, &snapshot, template);
+            publish = groups;
+            ModelDraw { pack, polygonal, shared, atlas:batched }
+        });
         art.pending[id] = Some(Pending {
             revision,
+            publish,
             task: AsyncComputeTaskPool::get().spawn(async move {
                 if let Some(authored) = authored {
                     build_body(
@@ -729,10 +1016,12 @@ pub(super) fn update(
                         &authored,
                         &SkinBindings::structural(&authored),
                         raster.as_deref(),
-                        false,
+                        StockView::Imported,
+                        model,
                     )
                 } else {
-                    build(&snapshot, &pristine[kind], &skins[kind])
+                    let view = if polygonal { StockView::Equipped } else { StockView::Cells };
+                    build_body(&snapshot, &pristine[kind], &skins[kind], None, view, None)
                 }
             }),
         });
@@ -878,6 +1167,80 @@ mod tests {
             snap.seg_gone[seg] = true;
             assert!(build(&snap, pristine, &skins).iter().all(|p| p.segment != Some(seg)));
         }
+    }
+
+    #[test]
+    fn stock_segment_plates_never_read_an_unrelated_root_dent_at_the_same_index() {
+        let sim = single(RangeUnitKind::Tank);
+        let pristine = &sim.units[0].body;
+        // Suppress explicit backing links so the same coordinate in a
+        // different frame is deliberately unrelated to this plate.
+        let skins = SkinBindings::structural(pristine);
+        let mut snap = snapshot(&sim, 0);
+        snap.revision.damage += 1;
+        let draw = |snapshot: &Snapshot| {
+            build_body(snapshot, pristine, &skins, None, StockView::Equipped, None)
+                .into_iter().filter(|part| matches!(part.segment, Some(0..=254)))
+                .collect::<Vec<_>>()
+        };
+        let intact = draw(&snap);
+        assert!(!intact.is_empty());
+        for part in &pristine.segments {
+            let v = &part.body.vol;
+            for x in 0..v.nx.min(pristine.vol.nx) {
+                for y in 0..v.ny.min(pristine.vol.ny) {
+                    for z in 0..v.nz.min(pristine.vol.nz) {
+                        if v.get(x.into(),y.into(),z.into()) {
+                            snap.dents.insert([x,y,z], 9000);
+                        }
+                    }
+                }
+            }
+        }
+        let marked = draw(&snap);
+        assert_eq!(intact.len(), marked.len());
+        for (a,b) in intact.iter().zip(&marked) {
+            for attr in [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_COLOR] {
+                assert!(a.mesh.attribute(attr) == b.mesh.attribute(attr),
+                    "unrelated body damage moved or repainted group {:?}", a.segment);
+            }
+        }
+    }
+
+    #[test]
+    fn raster_segment_uses_its_own_dents_and_lost_neighbours() {
+        use voxel::unit::{Attach, Part, UnitBody};
+        let mut pristine = UnitBody::new(8, 8, 8, 1);
+        let mut panel = UnitBody::new(3, 2, 2, 1);
+        for x in 0..2 {
+            pristine.set(x, 0, 0, Part::Armour);
+            panel.set(x, 0, 0, Part::Armour);
+        }
+        panel.set_cut(0, 0, 0, 1);
+        pristine.push_segment(Attach::flat((4, 4, 4), (0, 0, 0)), panel);
+        let skins = SkinBindings::structural(&pristine);
+        let mut snap = snapshot(&single(RangeUnitKind::Tank), 0);
+        snap.body = pristine.clone();
+        snap.seg_gone = vec![false];
+        snap.revision.damage = 1;
+        let colours = |s: &Snapshot| {
+            build_body(s, &pristine, &skins, Some(""), StockView::Imported, None)
+                .into_iter()
+                .filter(|b| b.segment == Some(0))
+                .flat_map(|b| {
+                    let Some(bevy::mesh::VertexAttributeValues::Float32x4(v)) =
+                        b.mesh.attribute(Mesh::ATTRIBUTE_COLOR) else { panic!("missing colours") };
+                    v.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        let clean = colours(&snap);
+        assert!(!clean.is_empty());
+        snap.dents.insert([0, 0, 0], 100);
+        assert!(snap.body.remove(1, 0, 0));
+        assert_eq!(colours(&snap), clean);
+        snap.segment_dents.insert((0, [0, 0, 0]), 100);
+        assert_ne!(colours(&snap), clean);
     }
 
     #[test]
@@ -1211,6 +1574,278 @@ mod tests {
             .collect();
         parts.sort_by_key(|(seg, turret, id)| (*seg, *turret, *id));
         parts
+    }
+
+    #[test]
+    fn cold_pristine_miss_does_not_cancel_its_pending_model_every_frame() {
+        let sim = single(RangeUnitKind::Meridian);
+        let revision = snapshot(&sim, 0).revision;
+        let mut app = witness_test_app(sim);
+        // Keep the worker outstanding while this cold miss is first in line
+        // for the main thread. The worker must not be discarded and rebuilt.
+        app.world_mut().resource_mut::<WitnessArt>().pending.push(Some(Pending {
+            revision,
+            publish: None,
+            task: AsyncComputeTaskPool::get().spawn(std::future::pending()),
+        }));
+        for _ in 0..3 {
+            app.update();
+            let art = app.world().resource::<WitnessArt>();
+            assert!(art.pending[0].is_some() && art.seen[0].is_none());
+        }
+        // Switching mode invalidates the outstanding work and installs the
+        // requested geometry immediately without waiting for the old view.
+        app.insert_resource(PolygonModels(true));
+        app.update();
+        assert!(!unit_mesh_ids(app.world_mut(), 0).is_empty());
+        assert!(app.world().resource::<WitnessArt>().pending[0].is_none());
+    }
+
+    #[test]
+    fn immediate_builds_allow_one_cold_model_or_a_bounded_view_switch() {
+        let mut budget = ImmediateBuilds::new(false);
+        assert!(budget.admit(5871));
+        assert!(!budget.admit(5871));
+        let mut budget = ImmediateBuilds::new(true);
+        assert!(budget.admit(5871) && budget.admit(10432) && budget.admit(6896));
+        // A mixed convoy has another copy of the first pack in a different tint.
+        assert!(budget.admit(10432));
+        let mut budget = ImmediateBuilds::new(true);
+        for _ in 0..15 { assert!(budget.admit(1)); }
+        assert!(!budget.admit(1));
+        let mut budget = ImmediateBuilds::new(true);
+        assert!(budget.admit(50022));
+        assert!(!budget.admit(50022));
+        let mut budget = ImmediateBuilds::new(true);
+        assert!(budget.admit(70000));
+        assert!(!budget.admit(1));
+    }
+
+    #[test]
+    fn model_wheel_only_rebuilds_hit_group_and_repair_rejoins_fleet() {
+        let map = RangeLayout::from_ron(include_str!(
+            "../../../../../data/asset-studio/meridian/fleet.ron"
+        )).unwrap();
+        let sim = BlastRange::with_layout(scaled_config(true,false,1000),map).unwrap();
+        let mut app = witness_test_app(sim);
+        let clean = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        let burned = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        app.insert_resource(model_atlas::Atlas { clean, burned });
+        app.insert_resource(model_grid::Grid(true))
+            .add_systems(Update, model_grid::sync.after(update));
+        let mut counts = Vec::new();
+        for enabled in [false,true] {
+            app.insert_resource(PolygonModels(enabled));
+            app.update();
+            let template = unit_mesh_ids(app.world_mut(),0);
+            assert!(!template.is_empty());
+            for id in 1..8 {
+                assert_eq!(unit_mesh_ids(app.world_mut(),id),template);
+            }
+            let assets = app.world().resource::<Assets<Mesh>>();
+            let triangles: usize = template.iter().map(|(_,_,id)|
+                assets.get(*id).unwrap().indices().unwrap().len()/3).sum();
+            let vertices: usize = template.iter().map(|(_,_,id)|
+                assets.get(*id).unwrap().count_vertices()).sum();
+            println!("MODEL enabled={enabled} instances=8 handles={} vertices={vertices} triangles={triangles}",template.len());
+            if enabled { assert_eq!(template.len(),5); }
+            counts.push(triangles);
+            let world = app.world_mut();
+            let mut query = world.query_filtered::<&Mesh3d, With<model_grid::Outline>>();
+            let wires = query.iter(world).map(|p| p.0.id()).collect::<Vec<_>>();
+            assert_eq!(wires.len(), 8 * 5);
+            assert_eq!(wires.into_iter().collect::<std::collections::BTreeSet<_>>().len(), 5);
+        }
+        assert_eq!(counts[1],17_464);
+        let template = unit_mesh_ids(app.world_mut(),0);
+        let settle = |app: &mut App| {
+            for _ in 0..200 {
+                app.update();
+                let art = app.world().resource::<WitnessArt>();
+                if art.seen[0] == Some(art.geometry.units[0].revision) && art.pending[0].is_none() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("wheel meshing did not settle");
+        };
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            let u = &mut scene.sim.units[0];
+            assert!(u.body.segments[1].body.remove(7,12,1));
+            u.seg_removed.push((1,[7,12,1]));
+            u.revision+=1;
+        }
+        settle(&mut app);
+        let changed = unit_mesh_ids(app.world_mut(),0);
+        let unchanged = |&(seg,_,_): &&(Option<usize>,bool,AssetId<Mesh>)| *seg != Some(1);
+        assert!(template.iter().filter(unchanged).eq(changed.iter().filter(unchanged)));
+        let replaced: Vec<_> = changed.iter().filter(|v| v.0==Some(1)).collect();
+        assert!(!replaced.is_empty() && replaced.iter().all(|p| !template.contains(p)));
+        assert_eq!(unit_mesh_ids(app.world_mut(),1),template);
+        // F3 updates the damaged wheel and all clean siblings in the same
+        // frame. Sharing must neither fill the hole nor leak it to unit 1.
+        let mut before = changed;
+        for enabled in [false, true] {
+            app.insert_resource(PolygonModels(enabled));
+            app.update();
+            let art = app.world().resource::<WitnessArt>();
+            assert!(art.pending.iter().all(Option::is_none));
+            assert_eq!(art.seen[0], Some(art.geometry.units[0].revision));
+            let switched = unit_mesh_ids(app.world_mut(), 0);
+            let clean = unit_mesh_ids(app.world_mut(), 1);
+            assert!(!switched.is_empty() && switched.iter().all(|v| !before.contains(v)));
+            assert!(switched.iter().filter(unchanged).eq(clean.iter().filter(unchanged)));
+            assert!(switched.iter().any(|v| v.0 == Some(1) && !clean.contains(v)));
+            before = switched;
+        }
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            let u = &mut scene.sim.units[0];
+            u.body = u.authored_template().unwrap().as_ref().clone();
+            u.seg_removed.clear();
+            u.revision+=1;
+        }
+        settle(&mut app);
+        assert_eq!(unit_mesh_ids(app.world_mut(),0),template);
+    }
+
+    #[test]
+    fn model_rebuilding_one_wheel_matches_a_full_damaged_mesh() {
+        let map = RangeLayout::from_ron(include_str!(
+            "../../../../../data/asset-studio/meridian/scene.ron"
+        )).unwrap();
+        let sim = BlastRange::with_layout(scaled_config(true, false, 1000), map).unwrap();
+        let pristine = sim.units[0].authored_template().unwrap();
+        let pack = polygon::bound(pristine).unwrap();
+        let bindings = SkinBindings::structural(pristine);
+        let clean = snapshot(&sim, 0);
+        let mut damaged = snapshot(&sim, 0);
+        let cell = [7, 12, 1];
+        assert!(damaged.body.segments[1].body.remove(7, 12, 1));
+        damaged.segment_dents.insert((1, [7, 12, 2]), 90);
+        damaged.revision.damage += 1;
+        let shared = reusable_groups(&damaged, pristine);
+        assert_eq!(shared, 0b11011, "changed wheel at {cell:?}");
+        for (polygonal, atlas) in [(false, false), (true, false), (true, true)] {
+            let make = |snap, shared| {
+                let plan = ModelDraw { pack, polygonal, shared, atlas };
+                build_body(snap, pristine, &bindings, Some(""), StockView::Imported, Some(plan))
+            };
+            let reference = make(&damaged, 0);
+            let partial = make(&damaged, shared);
+            let wheel: Vec<_> = reference.iter().filter(|p| p.segment == Some(1)).collect();
+            assert!(!wheel.is_empty());
+            assert_eq!(partial.len(), wheel.len());
+            for (p, q) in partial.iter().zip(wheel) {
+                assert_eq!((p.segment, p.finish, p.local), (q.segment, q.finish, q.local));
+                assert!(p.mesh.indices().unwrap().iter().eq(q.mesh.indices().unwrap().iter()));
+                for attr in [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_COLOR, Mesh::ATTRIBUTE_NORMAL,
+                    Mesh::ATTRIBUTE_TANGENT, Mesh::ATTRIBUTE_UV_0] {
+                    assert_eq!(p.mesh.attribute(attr), q.mesh.attribute(attr));
+                }
+            }
+            // Optional CPU measurement without scheduling, frame limiter or GPU.
+            if std::env::var_os("RTS_VOX_MODEL_BENCH").is_some() {
+                for (case, input, mask) in [
+                    ("clean", &clean, 0), ("full", &damaged, 0), ("wheel", &damaged, shared),
+                ] {
+                    let mut times = Vec::new();
+                    let mut vertices = 0;
+                    for j in 0..110 {
+                        let start = std::time::Instant::now();
+                        let parts = std::hint::black_box(make(input, mask));
+                        let us = start.elapsed().as_micros();
+                        vertices = parts.iter().map(|p| p.mesh.count_vertices()).sum::<usize>();
+                        if j >= 10 { times.push(us); }
+                    }
+                    times.sort_unstable();
+                    println!("MESH bench={case} polygon={polygonal} atlas={atlas} verts={vertices} median_us={} p95_us={}", times[49], times[94]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_first_load_shares_only_the_intact_parts_in_both_views() {
+        assert_eq!(group_bit(Some(11)), 1 << 12);
+        assert_eq!(group_bit(Some(15)), 0);
+        assert_eq!(group_bit(Some(usize::MAX)), 0);
+        let map = RangeLayout::from_ron(include_str!(
+            "../../../../../data/asset-studio/meridian/fleet.ron"
+        )).unwrap();
+        let mut sim = BlastRange::with_layout(scaled_config(true, false, 1000), map).unwrap();
+        for u in &mut sim.units {
+            assert!(u.body.segments[1].body.remove(7, 12, 1));
+            u.seg_removed.push((1, [7, 12, 1]));
+            u.revision += 1;
+        }
+        let mut app = witness_test_app(sim);
+        let clean = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        let burned = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        app.insert_resource(model_atlas::Atlas { clean, burned });
+        for enabled in [false, true, false] {
+            app.insert_resource(PolygonModels(enabled));
+            let mut settled = false;
+            for _ in 0..500 {
+                app.update();
+                let art = app.world().resource::<WitnessArt>();
+                if art.geometry.units.len() == 8 && (0..8).all(|i| {
+                    art.pending[i].is_none() && art.seen[i] == Some(art.geometry.units[i].revision)
+                }) {
+                    settled = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(settled, "damaged fleet did not settle");
+            let first = unit_mesh_ids(app.world_mut(), 0);
+            assert!(first.iter().any(|p| p.0.is_none()));
+            assert!(first.iter().any(|p| p.0 == Some(1)));
+            assert!(first.iter().all(|p| !p.1), "rigid root must not track aim");
+            if enabled { assert_eq!(first.len(), 5); }
+            for id in 1..8 {
+                let other = unit_mesh_ids(app.world_mut(), id);
+                assert_eq!(first.len(), other.len());
+                for part in &other {
+                    assert_eq!(first.contains(part), part.0 != Some(1));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn geometry_button_round_trips_real_template_without_replaying_damage() {
+        let scene = RangeLayout::from_ron(include_str!(
+            "../../../../../data/asset-studio/meridian/scene.ron"
+        )).unwrap();
+        let sim = BlastRange::with_layout(scaled_config(true, false, 1000), scene).unwrap();
+        assert!(polygon::bound(sim.units[0].authored_template().unwrap()).is_some());
+        let mut app = witness_test_app(sim);
+        let capture = |app: &mut App, enabled| {
+            app.insert_resource(PolygonModels(enabled));
+            app.update();
+            let world = app.world_mut();
+            let mut query = world.query::<(&Witness, &Mesh3d)>();
+            let assets = world.resource::<Assets<Mesh>>();
+            let mut positions = Vec::new();
+            for (_, handle) in query.iter(world) {
+                let mesh = assets.get(handle.0.id()).unwrap();
+                let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+                    mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("missing positions") };
+                positions.extend(points.iter().map(|p| p.map(f32::to_bits)));
+            }
+            positions.sort_unstable();
+            assert!(world.resource::<WitnessArt>().pending.iter().all(Option::is_none));
+            assert_eq!(world.query::<&Ejecta>().iter(world).count(), 0);
+            positions
+        };
+        let original = capture(&mut app, false);
+        assert!(!original.is_empty());
+        let polygonal = capture(&mut app, true);
+        assert!(!polygonal.is_empty());
+        assert_ne!(original, polygonal);
+        assert_eq!(original, capture(&mut app, false));
     }
 
     #[test]

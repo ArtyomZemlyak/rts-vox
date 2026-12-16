@@ -12,11 +12,9 @@ pub struct SkinBindings {
 impl SkinBindings {
     /// Structural segments are authoritative on their own and must not be
     /// clipped when an unrelated nearby root cell is removed.
-    pub fn structural(body: &UnitBody) -> Self {
-        Self { cells: body.segments.iter().map(|segment| {
-            let v = &segment.body.vol;
-            vec![None; usize::from(v.nx) * usize::from(v.ny) * usize::from(v.nz)]
-        }).collect() }
+    pub fn structural(_body: &UnitBody) -> Self {
+        // Structural segments have no mapping to the root, at any resolution.
+        Self { cells: Vec::new() }
     }
     pub fn new(body: &UnitBody) -> Self {
         let centre = Vec3::from(render::model::root_centre(body));
@@ -78,10 +76,11 @@ impl SkinBindings {
         if p[0] >= b.vol.nx || p[1] >= b.vol.ny || p[2] >= b.vol.nz {
             return None;
         }
-        self.cells[seg][index(b, p)]
+        self.cells.get(seg)?[index(b, p)]
     }
     pub fn clipped(&self, pristine: &UnitBody, current: &UnitBody, seg: usize) -> UnitBody {
         let mut b = current.segments[seg].body.clone();
+        if self.cells.is_empty() { return b; }
         for z in 0..b.vol.nz {
             for y in 0..b.vol.ny {
                 for x in 0..b.vol.nx {
@@ -130,79 +129,20 @@ mod tests {
         for _ in 0..250 {
             range.step();
         }
-        let templates: [voxel::unit::UnitBody; modding::range::RangeUnitKind::COUNT] = [
-            voxel::unit::tank(),
-            voxel::unit::strider(),
-            voxel::unit::spider(),
-            voxel::unit::artillery(),
-            voxel::unit::turret_t1(),
-            voxel::unit::turret_t2(),
-            voxel::unit::command_base(),
-            voxel::unit::artillery_t2(),
-            voxel::unit::artillery_turret_t2(),
-            voxel::unit::artillery_turret_t3(),
-            voxel::unit::nuclear_silo(),
-            voxel::unit::crawler(),
-            voxel::unit::lightning_tank(),
-            voxel::unit::eidolon_tank(),
-            voxel::unit::walker04(),
-            voxel::unit::razlom_t3(),
-            voxel::unit::greben_storage(),
-            voxel::unit::kil_factory(1),
-            voxel::unit::kil_factory(2),
-            voxel::unit::kil_factory(3),
-            voxel::unit::kil_factory(4),
-            voxel::unit::skoba(),
-            voxel::unit::commander(),
-            voxel::unit::power_plant_t1(),
-            voxel::unit::power_plant_t2(),
-            voxel::unit::power_plant_t3(),
-            voxel::unit::pryaha(),
-            voxel::unit::kupel(),
-        ];
-        let bindings = templates.each_ref().map(SkinBindings::new);
         let lost: Vec<u32> = range
             .units
             .iter()
             .map(|u| {
-                let kind = match u.kind {
-                    modding::range::RangeUnitKind::Tank => 0,
-                    modding::range::RangeUnitKind::Strider => 1,
-                    modding::range::RangeUnitKind::Spider => 2,
-                    modding::range::RangeUnitKind::Artillery => 3,
-                    modding::range::RangeUnitKind::TurretT1 => 4,
-                    modding::range::RangeUnitKind::TurretT2 => 5,
-                    modding::range::RangeUnitKind::Base => 6,
-                    modding::range::RangeUnitKind::ArtilleryT2 => 7,
-                    modding::range::RangeUnitKind::ArtilleryTurretT2 => 8,
-                    modding::range::RangeUnitKind::ArtilleryTurretT3 => 9,
-                    modding::range::RangeUnitKind::NuclearSilo => 10,
-                    modding::range::RangeUnitKind::Crawler => 11,
-                    modding::range::RangeUnitKind::LightningTank => 12,
-                    modding::range::RangeUnitKind::EidolonTank => 13,
-                    modding::range::RangeUnitKind::Walker04 => 14,
-                    modding::range::RangeUnitKind::RazlomT3 => 15,
-                    modding::range::RangeUnitKind::GrebenStorage => 16,
-                    modding::range::RangeUnitKind::KilFactoryT1 => 17,
-                    modding::range::RangeUnitKind::KilFactoryT2 => 18,
-                    modding::range::RangeUnitKind::KilFactoryT3 => 19,
-                    modding::range::RangeUnitKind::KilFactoryT4 => 20,
-                    modding::range::RangeUnitKind::SkobaDrone => 21,
-                    modding::range::RangeUnitKind::Commander => 22,
-                    modding::range::RangeUnitKind::PowerPlantT1 => 23,
-                    modding::range::RangeUnitKind::PowerPlantT2 => 24,
-                    modding::range::RangeUnitKind::PowerPlantT3 => 25,
-                    modding::range::RangeUnitKind::PryahaT4 => 26,
-                    modding::range::RangeUnitKind::KupelT4 => 27,
-                };
-                let pristine = &templates[kind];
+                let reference = sim_core::blast::RangeUnit::of_kind(u.kind, [0; 3]);
+                let pristine = &reference.body;
+                let bindings = SkinBindings::new(pristine);
                 pristine
                     .segments
                     .iter()
                     .enumerate()
                     .map(|(i, s)| {
                         s.body.solid_count()
-                            - bindings[kind].clipped(pristine, &u.body, i).solid_count()
+                            - bindings.clipped(pristine, &u.body, i).solid_count()
                     })
                     .sum()
             })

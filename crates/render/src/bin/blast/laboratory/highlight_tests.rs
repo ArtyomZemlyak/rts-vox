@@ -249,7 +249,7 @@ fn inspector_surface_glow_covers_the_whole_unaligned_voxel_in_its_own_grid() {
     let hit = fragments::picking::pick(scene, ray, 100.0).unwrap();
     let f = &scene.sim.matter.debris.fragments[0];
     let (lo, hi) = hit.cell_bounds(f).unwrap();
-    let source = fragments::picking::surface(scene, f);
+    let source = fragments::picking::surface(scene, f, false);
     let patch = attached_cell(&source, fragments::picking::pose(f), lo, hi, true);
     assert_eq!(
         patch.idx.len(),

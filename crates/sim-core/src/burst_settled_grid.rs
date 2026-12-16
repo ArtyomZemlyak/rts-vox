@@ -649,8 +649,11 @@ fn centre_cell_of(pos: V3) -> [i32; 2] {
 }
 
 #[inline]
-fn needs_settled_shape(f: &Fragment) -> bool {
-    if f.chunk.is_some() || f.shape.count_ones() <= 1 {
+pub(super) fn needs_settled_shape(f: &Fragment) -> bool {
+    if let Some(chunk) = &f.chunk {
+        return chunk.contacts.is_some();
+    }
+    if f.shape.count_ones() <= 1 {
         return false;
     }
     let cells = box_cells(f.side);
@@ -948,6 +951,7 @@ impl SettledIndexState {
 
     fn free_shape(&mut self, shape_idx: u32) {
         if shape_idx != u32::MAX {
+            self.shapes[shape_idx as usize].section = None;
             self.free_shapes.push(shape_idx);
         }
     }
@@ -3372,8 +3376,7 @@ impl<'a> SettledPhaseView<'a> {
                             continue;
                         }
                         let (qlo, qhi) = (e.lo, e.hi);
-                        if from_above.is_some_and(|bottom| qhi[1] > bottom)
-                            || !(0..3).all(|a| lo[a] < qhi[a] && qlo[a] < hi[a])
+                        if !(0..3).all(|a| lo[a] < qhi[a] && qlo[a] < hi[a])
                         {
                             if multi_cell {
                                 seen[seen_cursor] = slot;
@@ -3385,18 +3388,28 @@ impl<'a> SettledPhaseView<'a> {
                         let shape = (e.shape_idx != u32::MAX)
                             .then(|| self.state.shapes.get(e.shape_idx as usize))
                             .flatten();
-                        let intersects = match (shape, moving_shape, shifts) {
-                            (Some(q), Some(m), Some((sl, sh))) => {
-                                let (count, m_lo, m_hi) = *moving_cached
-                                    .get_or_insert_with(|| m.shifted_cells(sl, sh, &mut moving_buf));
-                                q.meets_shifted(lo, hi, &moving_buf[..count], m_lo, m_hi)
+                        let intersects = if shape.is_some_and(|q| q.section.is_some())
+                            || moving_shape.is_some_and(|m| m.section.is_some())
+                        {
+                            section_contact::pair(
+                                moving_shape, shifts, shape, (lo, hi), (qlo, qhi), from_above,
+                            )
+                        } else if from_above.is_some_and(|bottom| qhi[1] > bottom) {
+                            false
+                        } else {
+                            match (shape, moving_shape, shifts) {
+                                (Some(q), Some(m), Some((sl, sh))) => {
+                                    let (count, m_lo, m_hi) = *moving_cached
+                                        .get_or_insert_with(|| m.shifted_cells(sl, sh, &mut moving_buf));
+                                    q.meets_shifted(lo, hi, &moving_buf[..count], m_lo, m_hi)
+                                }
+                                (Some(q), _, _) => q.meets(lo, hi),
+                                (None, Some(m), Some((sl, sh))) => m.meets(
+                                    [0, 1, 2].map(|a| qlo[a].sub(sh[a])),
+                                    [0, 1, 2].map(|a| qhi[a].sub(sl[a])),
+                                ),
+                                _ => true,
                             }
-                            (Some(q), _, _) => q.meets(lo, hi),
-                            (None, Some(m), Some((sl, sh))) => m.meets(
-                                [0, 1, 2].map(|a| qlo[a].sub(sh[a])),
-                                [0, 1, 2].map(|a| qhi[a].sub(sl[a])),
-                            ),
-                            _ => true,
                         };
                         if intersects {
                             return Some(slot);

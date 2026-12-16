@@ -1,0 +1,413 @@
+{
+  "meridian": {
+    "source_sha256": "3096eeb05f81c8f0910639c59ec37a4208aa84ac3c909ef5da87345e9a2df446",
+    "nodes": 5,
+    "solids": 1081,
+    "moving_groups": 6,
+    "crossing_bearing": 0,
+    "separate_bearing": {
+      "contacts": 1898,
+      "across_nodes": 5,
+      "node_pairs": 5,
+      "components_in_nodes": 6,
+      "independent_singletons": 0,
+      "largest_in_node": 291,
+      "components_if_welded": 1
+    },
+    "joints": {
+      "missing": [],
+      "incidental": [],
+      "single_breaks": [
+        {
+          "link": [
+            0,
+            1
+          ],
+          "contacts": 1,
+          "detached": [
+            1
+          ],
+          "solids": 129
+        },
+        {
+          "link": [
+            0,
+            2
+          ],
+          "contacts": 1,
+          "detached": [
+            2
+          ],
+          "solids": 129
+        },
+        {
+          "link": [
+            0,
+            3
+          ],
+          "contacts": 1,
+          "detached": [
+            3
+          ],
+          "solids": 129
+        },
+        {
+          "link": [
+            0,
+            4
+          ],
+          "contacts": 1,
+          "detached": [
+            4
+          ],
+          "solids": 129
+        },
+        {
+          "link": [
+            0,
+            5
+          ],
+          "contacts": 1,
+          "detached": [
+            5
+          ],
+          "solids": 291
+        }
+      ]
+    },
+    "per_node": [
+      565,
+      129,
+      129,
+      129,
+      129
+    ],
+    "sat_mm": {
+      "0.01": {
+        "contacts": 1898,
+        "across_nodes": 4,
+        "node_pairs": 4,
+        "components_in_nodes": 5,
+        "independent_singletons": 0,
+        "largest_in_node": 565,
+        "components_if_welded": 1
+      },
+      "2": {
+        "contacts": 1913,
+        "across_nodes": 4,
+        "node_pairs": 4,
+        "components_in_nodes": 5,
+        "independent_singletons": 0,
+        "largest_in_node": 565,
+        "components_if_welded": 1
+      },
+      "10": {
+        "contacts": 2236,
+        "across_nodes": 4,
+        "node_pairs": 4,
+        "components_in_nodes": 5,
+        "independent_singletons": 0,
+        "largest_in_node": 565,
+        "components_if_welded": 1
+      }
+    }
+  },
+  "iris": {
+    "source_sha256": "47a783705b0cf74742e1c21c663b6d4b0bce049773eb2a469406faff5669f4d8",
+    "nodes": 13,
+    "solids": 968,
+    "moving_groups": 14,
+    "crossing_bearing": 0,
+    "separate_bearing": {
+      "contacts": 2926,
+      "across_nodes": 117,
+      "node_pairs": 13,
+      "components_in_nodes": 14,
+      "independent_singletons": 0,
+      "largest_in_node": 622,
+      "components_if_welded": 1
+    },
+    "joints": {
+      "missing": [],
+      "incidental": [],
+      "single_breaks": [
+        {
+          "link": [
+            0,
+            1
+          ],
+          "contacts": 14,
+          "detached": [
+            1,
+            2,
+            3
+          ],
+          "solids": 64
+        },
+        {
+          "link": [
+            0,
+            4
+          ],
+          "contacts": 12,
+          "detached": [
+            4,
+            5,
+            6
+          ],
+          "solids": 64
+        },
+        {
+          "link": [
+            0,
+            7
+          ],
+          "contacts": 14,
+          "detached": [
+            7,
+            8,
+            9
+          ],
+          "solids": 64
+        },
+        {
+          "link": [
+            0,
+            10
+          ],
+          "contacts": 12,
+          "detached": [
+            10,
+            11,
+            12
+          ],
+          "solids": 64
+        },
+        {
+          "link": [
+            0,
+            13
+          ],
+          "contacts": 1,
+          "detached": [
+            13
+          ],
+          "solids": 90
+        },
+        {
+          "link": [
+            1,
+            2
+          ],
+          "contacts": 15,
+          "detached": [
+            2,
+            3
+          ],
+          "solids": 31
+        },
+        {
+          "link": [
+            2,
+            3
+          ],
+          "contacts": 1,
+          "detached": [
+            3
+          ],
+          "solids": 11
+        },
+        {
+          "link": [
+            4,
+            5
+          ],
+          "contacts": 15,
+          "detached": [
+            5,
+            6
+          ],
+          "solids": 31
+        },
+        {
+          "link": [
+            5,
+            6
+          ],
+          "contacts": 1,
+          "detached": [
+            6
+          ],
+          "solids": 11
+        },
+        {
+          "link": [
+            7,
+            8
+          ],
+          "contacts": 15,
+          "detached": [
+            8,
+            9
+          ],
+          "solids": 31
+        },
+        {
+          "link": [
+            8,
+            9
+          ],
+          "contacts": 1,
+          "detached": [
+            9
+          ],
+          "solids": 11
+        },
+        {
+          "link": [
+            10,
+            11
+          ],
+          "contacts": 15,
+          "detached": [
+            11,
+            12
+          ],
+          "solids": 31
+        },
+        {
+          "link": [
+            11,
+            12
+          ],
+          "contacts": 1,
+          "detached": [
+            12
+          ],
+          "solids": 11
+        }
+      ]
+    },
+    "per_node": [
+      712,
+      33,
+      20,
+      11,
+      33,
+      20,
+      11,
+      33,
+      20,
+      11,
+      33,
+      20,
+      11
+    ],
+    "sat_mm": {
+      "0.01": {
+        "contacts": 2926,
+        "across_nodes": 116,
+        "node_pairs": 12,
+        "components_in_nodes": 13,
+        "independent_singletons": 0,
+        "largest_in_node": 712,
+        "components_if_welded": 1
+      },
+      "2": {
+        "contacts": 2947,
+        "across_nodes": 128,
+        "node_pairs": 12,
+        "components_in_nodes": 13,
+        "independent_singletons": 0,
+        "largest_in_node": 712,
+        "components_if_welded": 1
+      },
+      "10": {
+        "contacts": 3026,
+        "across_nodes": 128,
+        "node_pairs": 12,
+        "components_in_nodes": 13,
+        "independent_singletons": 0,
+        "largest_in_node": 712,
+        "components_if_welded": 1
+      }
+    }
+  },
+  "fumarole": {
+    "source_sha256": "da58fe27e56938f26ddfde67fcb33e218cbfafc74fa80fbc8647ad5dc0429e03",
+    "nodes": 2,
+    "solids": 1567,
+    "moving_groups": 3,
+    "crossing_bearing": 0,
+    "separate_bearing": {
+      "contacts": 4591,
+      "across_nodes": 9,
+      "node_pairs": 2,
+      "components_in_nodes": 3,
+      "independent_singletons": 0,
+      "largest_in_node": 776,
+      "components_if_welded": 1
+    },
+    "joints": {
+      "missing": [],
+      "incidental": [],
+      "single_breaks": [
+        {
+          "link": [
+            0,
+            1
+          ],
+          "contacts": 8,
+          "detached": [
+            1
+          ],
+          "solids": 776
+        },
+        {
+          "link": [
+            0,
+            2
+          ],
+          "contacts": 1,
+          "detached": [
+            2
+          ],
+          "solids": 61
+        }
+      ]
+    },
+    "per_node": [
+      791,
+      776
+    ],
+    "sat_mm": {
+      "0.01": {
+        "contacts": 4591,
+        "across_nodes": 8,
+        "node_pairs": 1,
+        "components_in_nodes": 2,
+        "independent_singletons": 0,
+        "largest_in_node": 791,
+        "components_if_welded": 1
+      },
+      "2": {
+        "contacts": 4762,
+        "across_nodes": 8,
+        "node_pairs": 1,
+        "components_in_nodes": 2,
+        "independent_singletons": 0,
+        "largest_in_node": 791,
+        "components_if_welded": 1
+      },
+      "10": {
+        "contacts": 5262,
+        "across_nodes": 8,
+        "node_pairs": 1,
+        "components_in_nodes": 2,
+        "independent_singletons": 0,
+        "largest_in_node": 791,
+        "components_if_welded": 1
+      }
+    }
+  }
+}

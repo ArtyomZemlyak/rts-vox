@@ -17,6 +17,15 @@ use modding::explosion::{Delivery, ExplosionConfig};
 use modding::range::{RangeLayout, RangeUnitKind};
 use render::gas::{GasCamera, GasInput, GasPlugin, TerrainWindow};
 use render::geom::MeshBuf;
+/// Presentation only. Physical cell inspection remains available with F3.
+#[derive(Resource, Clone, Copy, Default)]
+struct PolygonModels(bool);
+
+#[path = "blast/model_grid.rs"]
+mod model_grid;
+#[path = "blast/model_atlas.rs"]
+mod model_atlas;
+
 use render::model::weather;
 use render::occlusion::OcclusionPlugin;
 use render::recording::Recording;
@@ -453,6 +462,162 @@ fn configure_gas(sim: &BlastRange, energy: bool, anni: bool, gas: &mut GasInput)
     gas.params.weapon.w = look::scene().smoke_extinction;
     gas.params.look.x = look::scene().ground_glow;
 }
+
+#[derive(Resource, Default)]
+struct ModelFeedback {
+    badge: Option<(Entity, f64)>,
+    target: Option<&'static str>,
+    waiting_sections: bool,
+}
+
+impl ModelFeedback {
+    fn resolve(&mut self, waiting_units: bool, now: f64) -> Option<(Entity, &'static str)> {
+        let target = self.target?;
+        let (id, until) = self.badge.as_mut()?;
+        // A very large damaged fleet can span multiple bounded mesh jobs.
+        // Never announce completion while any old part is still visible.
+        if std::mem::take(&mut self.waiting_sections) || waiting_units {
+            *until = now + 1.3;
+            return Some((*id, "Обновление вида…"));
+        }
+        self.target = None;
+        *until = now + 1.3;
+        Some((*id, target))
+    }
+}
+
+fn model_feedback(
+    mut feedback: ResMut<ModelFeedback>,
+    time: Res<Time<Real>>,
+    art: Res<WitnessArt>,
+    scene: Res<Scene>,
+    mut texts: Query<&mut Text>,
+) {
+    if feedback.target.is_none() { return; }
+    let waiting_units = art.seen.iter().enumerate().any(|(i, seen)| {
+        seen.is_none() && unit_names::supports_models(&scene.sim, i)
+    });
+    if let Some((id, message)) = feedback.resolve(waiting_units, time.elapsed_secs_f64()) {
+        if let Ok(mut text) = texts.get_mut(id) {
+            if text.0 != message { text.0 = message.to_owned(); }
+        }
+    }
+}
+
+#[test]
+fn view_badge_waits_for_the_last_unit_and_section_to_change() {
+    let id = Entity::PLACEHOLDER;
+    let mut feedback = ModelFeedback {
+        target: Some("F3"),
+        badge: Some((id, 1.3)),
+        waiting_sections: true,
+    };
+    assert_eq!(feedback.resolve(false, 0.1), Some((id, "Обновление вида…")));
+    assert_eq!(feedback.resolve(true, 0.2), Some((id, "Обновление вида…")));
+    assert_eq!(feedback.resolve(false, 0.3), Some((id, "F3")));
+    assert!(feedback.target.is_none());
+    assert!(feedback.badge.unwrap().1 > 1.5);
+}
+
+/// Short-lived feedback lives on the UI camera and cannot intercept commands.
+fn model_shortcut(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut geometry: ResMut<PolygonModels>,
+    mut grid: ResMut<model_grid::Grid>,
+    scene: Option<Res<Scene>>,
+    mut commands: Commands,
+    cameras: Query<Entity, With<Camera2d>>,
+    fonts: Option<Res<panel::theme::Fonts>>,
+    time: Res<Time<Real>>,
+    mut feedback: ResMut<ModelFeedback>,
+) {
+    let grid_pressed = keys.just_pressed(KeyCode::F4);
+    let pressed = keys.just_pressed(KeyCode::F3) || grid_pressed;
+    if let Some((id, until)) = feedback.badge {
+        if pressed || time.elapsed_secs_f64() >= until {
+            commands.entity(id).try_despawn();
+            *feedback = ModelFeedback::default();
+        }
+    }
+    if !pressed || scene.as_ref().is_some_and(|s| {
+        !(0..s.sim.units.len()).any(|i| unit_names::supports_models(&s.sim, i))
+    }) {
+        return;
+    }
+    let label = if grid_pressed {
+        grid.0 = !grid.0;
+        if grid.0 { "Физическая сетка  /  Вкл" } else { "Физическая сетка  /  Выкл" }
+    } else {
+        geometry.0 = !geometry.0;
+        if geometry.0 { "3D-модель" } else { "Физические воксели" }
+    };
+    info!("{label}");
+    let (Ok(camera), Some(fonts)) = (cameras.single(), fonts) else {
+        return;
+    };
+    let id = commands
+        .spawn((
+            UiTargetCamera(camera),
+            Node {
+                position_type: PositionType::Absolute,
+                top: percent(13.0),
+                right: px(24.0),
+                padding: UiRect::axes(px(14.0), px(8.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.015, 0.06, 0.10, 0.92)),
+            GlobalZIndex(5000),
+            Pickable::IGNORE,
+            Text::new(label),
+            fonts.pixel.clone(),
+            TextColor(panel::theme::TEXT),
+        ))
+        .id();
+    feedback.badge = Some((id, time.elapsed_secs_f64() + 1.3));
+    feedback.target = (!grid_pressed).then_some(label);
+}
+
+#[test]
+fn model_shortcut_toggles_on_pause_and_replaces_then_expires_the_badge() {
+    let mut app = App::new();
+    app.init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<Time<Real>>()
+        .init_resource::<PolygonModels>()
+        .init_resource::<ModelFeedback>()
+        .init_resource::<model_grid::Grid>()
+        .insert_resource(panel::theme::Fonts {
+            pixel: default(),
+            data: default(),
+            optical: default(),
+            service: default(),
+        })
+        .add_systems(Update, model_shortcut);
+    app.world_mut().spawn(Camera2d);
+    let badges = |app: &mut App| {
+        let world = app.world_mut();
+        world.query::<&Text>().iter(world).count()
+    };
+    for (key, mesh, overlay) in [
+        (KeyCode::F3, true, false),
+        (KeyCode::F4, true, true),
+        (KeyCode::F3, false, true),
+        (KeyCode::F4, false, false),
+    ] {
+        let mut keys = ButtonInput::default();
+        keys.press(key);
+        app.insert_resource(keys).update();
+        assert_eq!(app.world().resource::<PolygonModels>().0, mesh);
+        assert_eq!(app.world().resource::<model_grid::Grid>().0, overlay);
+        assert_eq!(badges(&mut app), 1);
+    }
+    app.insert_resource(ButtonInput::<KeyCode>::default());
+    app.world_mut()
+        .resource_mut::<Time<Real>>()
+        .advance_by(std::time::Duration::from_secs(2));
+    app.update();
+    assert_eq!(badges(&mut app), 0);
+}
+
 fn main() {
     let mut fps_limit = 200u32;
     let mut surround_enabled = true;
@@ -492,6 +657,7 @@ fn main() {
     let mut menu_capture_page = None;
     let mut stock_tuning = false;
     let mut layout_file = None;
+    let mut studio_dir = None;
     let mut load_file: Option<String> = None;
     let mut play_recording: Option<String> = None;
     let mut power = 1000;
@@ -778,6 +944,14 @@ fn main() {
                 i += 1;
                 zone = Some(args[i].parse::<usize>().expect("zone number (1-based)"));
             }
+            "--studio" => {
+                i += 1;
+                let Some(dir) = args.get(i).filter(|s| !s.starts_with("--")) else {
+                    eprintln!("--studio DIRECTORY requires a folder with scene.ron and model.vxp");
+                    std::process::exit(2);
+                };
+                studio_dir = Some(std::path::PathBuf::from(dir));
+            }
             "--range" => {
                 i += 1;
                 layout_file = Some(args[i].clone());
@@ -885,6 +1059,15 @@ fn main() {
     if let Some(p) = &out {
         std::fs::create_dir_all(p).expect("capture directory");
     }
+    let requested_pack = studio_dir.map(|dir| {
+        if layout_file.is_none() && load_file.is_none() && play_recording.is_none() {
+            layout_file = Some(dir.join("scene.ron").to_string_lossy().into_owned());
+        }
+        render::model::polygon::preload_pack(&dir.join("model.vxp")).unwrap_or_else(|message| {
+            eprintln!("{message}");
+            std::process::exit(2);
+        })
+    });
     let start_menu = frontend::requested(&args);
     if start_menu {
         drive = true;
@@ -918,7 +1101,10 @@ fn main() {
         !map_studio || (layout_file.is_none() && load_file.is_none() && zone.is_none()),
         "--map-studio excludes --range, --load and --zone"
     );
-    let mut layout = read_layout(layout_file.as_deref()).expect("range file");
+    let mut layout = read_layout(layout_file.as_deref()).unwrap_or_else(|message| {
+        eprintln!("Cannot load {}: {message}", layout_file.as_deref().unwrap_or("range"));
+        std::process::exit(2);
+    });
     if map_studio {
         layout = Some(if studio_bases {
             modding::map_studio::bases(4096, 80).expect("map studio bases template")
@@ -1067,8 +1253,21 @@ fn main() {
             uncovered,
             None,
         )
-        .expect("valid range"),
+        .unwrap_or_else(|message| {
+            eprintln!("Cannot initialise range: {message}");
+            std::process::exit(2);
+        }),
     };
+    if let Some(selected) = requested_pack {
+        let count = (0..sim.units.len()).filter(|&id|
+            unit_names::picture(&sim, id).is_some_and(|p| p.catalog_index() == selected)
+        ).count();
+        if count == 0 {
+            eprintln!("Studio model does not match any physical template in this scene");
+            std::process::exit(2);
+        }
+        println!("STUDIO matched={count}");
+    }
     if ai_vs_ai {
         assert!(sim.battle_mode(), "--ai-vs-ai requires a battle preset");
         assert!(sim.set_ai_vs_ai(true));
@@ -1411,6 +1610,10 @@ fn main() {
             ui_motion::MotionPlugin,
             ui_acceptance::AcceptancePlugin,
         ))
+        .insert_resource(PolygonModels(std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels")))
+        .init_resource::<ModelFeedback>()
+        .insert_resource(model_grid::Grid(std::env::var("RTS_VOX_GRID").as_deref() == Ok("1")))
+        .add_systems(PreUpdate, model_shortcut.after(bevy::input::InputSystems))
         .add_plugins(ui_layout::install)
         .add_systems(Startup, (setup, workbench::setup, panel::setup))
         .add_systems(
@@ -1463,10 +1666,12 @@ fn main() {
                         laboratory::section_unit_caps,
                     )
                         .chain(),
-                    fragments::draw,
+                    (fragments::draw, model_feedback).chain(),
                     bodies::draw,
                     water::draw,
                     (
+                        model_grid::sync,
+                        model_grid::clip,
                         laboratory::section_debris_draw,
                         laboratory::highlight,
                     )
@@ -1941,9 +2146,29 @@ fn setup(
     mut images: ResMut<Assets<Image>>,
     mut mediums: ResMut<Assets<ScatteringMedium>>,
     scene: Res<Scene>,
+    profile: Res<profile::Profile>,
+    models: Res<PolygonModels>,
+    grid: Res<model_grid::Grid>,
 ) {
     frontend::setup_menu_target(&mut commands, &mut images);
     let finishes = render::unit_surface::materials(&mut images, &mut materials);
+    let bound = |&i: &usize| unit_names::picture(&scene.sim, i).is_some();
+    let first = (0..scene.sim.units.len()).find(bound);
+    // A unit can be placed or built after the menu has loaded.
+    let atlas = std::env::var("RTS_VOX_MODEL_ATLAS").as_deref() != Ok("off");
+    if let Some(i) = first.filter(|_| profile.output.is_some()) {
+        let count = (i..scene.sim.units.len()).filter(bound).count();
+        println!(
+            "PROFILE model_match={count} pitch_mm={} mesh={} atlas={} overlay={}",
+            scene.sim.units[i].body.mm, models.0, models.0 && atlas, grid.0
+        );
+    }
+    if atlas {
+        commands.insert_resource(model_atlas::Atlas::from_materials(&mut images, &mut materials, &finishes));
+    }
+    let [meridian, iris, fumarole] =
+        [RangeUnitKind::Meridian, RangeUnitKind::Iris, RangeUnitKind::Fumarole]
+            .map(|kind| sim_core::blast::RangeUnit::of_kind(kind, [0; 3]).body);
     commands.insert_resource(WitnessArt {
         materials: finishes.clone(),
         burned_materials: wreck::materials(&finishes, &mut materials),
@@ -1976,6 +2201,9 @@ fn setup(
             SkinBindings::new(&voxel::unit::power_plant_t3()),
             SkinBindings::new(&voxel::unit::pryaha()),
             SkinBindings::new(&voxel::unit::kupel()),
+            SkinBindings::structural(&meridian),
+            SkinBindings::structural(&iris),
+            SkinBindings::structural(&fumarole),
         ]),
         pristine: Arc::new([
             voxel::unit::tank(),
@@ -2006,6 +2234,7 @@ fn setup(
             voxel::unit::power_plant_t3(),
             voxel::unit::pryaha(),
             voxel::unit::kupel(),
+            meridian, iris, fumarole,
         ]),
         seen: Vec::new(),
         pending: Vec::new(),

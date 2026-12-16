@@ -171,6 +171,8 @@ pub struct UnitBody {
     pub legs: Vec<Leg>,
     /// Radius measured in template cells for imported rolling segments.
     pub wheel_radius: u8,
+    /// A single rear chassis attached at the centre of a Studio vehicle.
+    pub rear_trailer: bool,
     /// Слой, с которого начинается **вращающаяся часть** тела: всё
     /// от него и выше смотрит в цель, а не по движению.
     ///
@@ -228,7 +230,8 @@ pub const FINISH_SMOKED: u8 = 11;
 pub const FINISH_DISPLAY: u8 = 12;
 pub const FINISH_ALLOY: u8 = 13;
 pub const FINISH_SLATE: u8 = 14;
-pub const FINISH_MAX: u8 = FINISH_SLATE;
+pub const FINISH_IRIS: u8 = 15;
+pub const FINISH_MAX: u8 = FINISH_IRIS;
 /// A shallow raised panel on the exposed local +Y face of the backing cell.
 /// The finish and the relief share the same copy-on-write art map.
 pub const RAISED_TOP: u8 = 0x80;
@@ -381,6 +384,7 @@ impl UnitBody {
             segments: Vec::new(),
             legs: Vec::new(),
             wheel_radius: 0,
+            rear_trailer: false,
             turret_y: 0,
             weapon_paths: std::sync::Arc::new(Vec::new()),
             load_paths: std::sync::Arc::new(Vec::new()),

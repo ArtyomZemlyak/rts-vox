@@ -1165,6 +1165,15 @@ pub(crate) struct DamageOpeningDetour {
     pub ticks_elapsed: u32,
 }
 
+/// The second 16-bit phase belongs either to a pair of rolling lanes
+/// or to the feet of a hybrid. The body determines which at load time.
+#[derive(Clone, Copy, Debug)]
+enum Wheels {
+    None,
+    Axles(i32),
+    Hybrid(i32),
+}
+
 #[derive(Clone, Debug)]
 pub struct Motion {
     /// Immutable template capability, reconstructed before loading motion.
@@ -1180,9 +1189,10 @@ pub struct Motion {
     pub pos: [Fx; 3],
     pub drive: Drive,
     pub hull: Chassis,
+    /// One saved angle per locomotion mode: stride, rolling phase, or
+    /// the trailing chassis heading relative to the parent.
     pub phase: i32,
-    // Only the studio wheel-legged chassis has two independent rotations.
-    hybrid_wheel_phase: Option<i32>,
+    wheels: Wheels,
     pub path: Vec<[i32; 2]>,
     pub cursor: usize,
     pub destination: Option<[i32; 2]>,
@@ -2061,6 +2071,8 @@ impl Motion {
             | modding::range::RangeUnitKind::LightningTank
             | modding::range::RangeUnitKind::PryahaT4
             | modding::range::RangeUnitKind::KupelT4
+            | modding::range::RangeUnitKind::Meridian
+            | modding::range::RangeUnitKind::Fumarole
             | modding::range::RangeUnitKind::EidolonTank
             | modding::range::RangeUnitKind::Crawler
             | modding::range::RangeUnitKind::Artillery
@@ -2180,7 +2192,11 @@ impl Motion {
             },
             hull: Chassis::resting(init_y, &r),
             phase: 0,
-            hybrid_wheel_phase: (body.wheel_radius > 0 && !rigs.is_empty()).then_some(0),
+            wheels: match (body.wheel_radius > 0, rigs.is_empty()) {
+                (true, false) => Wheels::Hybrid(0),
+                (true, true) if body.segments.len() == 4 => Wheels::Axles(0),
+                _ => Wheels::None,
+            },
             path: Vec::new(),
             cursor: 0,
             destination: None,
@@ -2203,6 +2219,8 @@ impl Motion {
                     | modding::range::RangeUnitKind::LightningTank
                     | modding::range::RangeUnitKind::PryahaT4
                     | modding::range::RangeUnitKind::KupelT4
+                    | modding::range::RangeUnitKind::Meridian
+                    | modding::range::RangeUnitKind::Fumarole
                     | modding::range::RangeUnitKind::EidolonTank
                     | modding::range::RangeUnitKind::Crawler
                     | modding::range::RangeUnitKind::Artillery
@@ -2218,6 +2236,8 @@ impl Motion {
                     | modding::range::RangeUnitKind::LightningTank
                     | modding::range::RangeUnitKind::PryahaT4
                     | modding::range::RangeUnitKind::KupelT4
+                    | modding::range::RangeUnitKind::Meridian
+                    | modding::range::RangeUnitKind::Fumarole
                     | modding::range::RangeUnitKind::EidolonTank
                     | modding::range::RangeUnitKind::Crawler
                     | modding::range::RangeUnitKind::Artillery
@@ -2233,6 +2253,8 @@ impl Motion {
                     | modding::range::RangeUnitKind::LightningTank
                     | modding::range::RangeUnitKind::PryahaT4
                     | modding::range::RangeUnitKind::KupelT4
+                    | modding::range::RangeUnitKind::Meridian
+                    | modding::range::RangeUnitKind::Fumarole
                     | modding::range::RangeUnitKind::EidolonTank
                     | modding::range::RangeUnitKind::Crawler
                     | modding::range::RangeUnitKind::Artillery
@@ -3509,7 +3531,57 @@ impl Motion {
     }
 
     pub fn wheel_phase(&self) -> i32 {
-        self.hybrid_wheel_phase.unwrap_or(self.phase)
+        match self.wheels {
+            Wheels::Hybrid(angle) => angle,
+            _ => self.phase,
+        }
+    }
+
+    // At a turn the left and right lanes follow different arcs. Project
+    // both actual displacements on the bisector of the old and new axes.
+    // Using the same quantized bases as Frame::world also handles a pivot
+    // in place, reversed steering, and wrapping through zero heading.
+    fn roll_axles(&mut self, b: &UnitBody, old_pos: [Fx; 3], old_head: i32) {
+        let turn = angle::diff(self.drive.head, old_head);
+        if !matches!(self.wheels, Wheels::Axles(_)) {
+            self.phase = angle::norm(self.phase.wrapping_add(self.wheel_advance(b, old_pos)));
+            return;
+        }
+        let (x0, z0) = crate::ride::heading_of(old_head);
+        let (x1, z1) = crate::ride::heading_of(self.drive.head);
+        let (x, z) = crate::ride::heading_of(old_head.wrapping_add(turn / 2));
+        let travel = self.pos[0].sub(old_pos[0]).mul(x).add(self.pos[2].sub(old_pos[2]).mul(z));
+        let scale = Fx::from_ratio(angle::FULL * 113, 710);
+        // Round both signed increments. Always rounding down would leave
+        // a slow drift, even after driving back over exactly the same path.
+        let steps = |radians: Fx| radians.mul(scale).add(Fx::from_ratio(1,2)).to_int_trunc();
+        let forward = steps(travel.div(Self::wheel_radius(b)));
+        self.phase = angle::norm(self.phase.wrapping_add(forward));
+        if turn == 0 {
+            return;
+        }
+        // The wheel pivot is at the inboard edge of its lane. Use the
+        // centre of the original tyre, even if its outside row is gone.
+        let seg = &b.segments[0];
+        let half_track_twice = i32::from(b.vol.nz)
+            - 2 * (i32::from(seg.attach.at.2) - i32::from(seg.attach.pivot.2))
+            - i32::from(seg.body.vol.nz);
+        let lever = Fx::from_ratio(half_track_twice, 2 * i32::from(b.wheel_radius));
+        let sweep = z1.sub(z0).mul(x).sub(x1.sub(x0).mul(z));
+        let delta = steps(lever.mul(sweep));
+        if let Wheels::Axles(split) = &mut self.wheels {
+            *split = angle::norm(split.wrapping_add(delta));
+        }
+    }
+
+    pub(super) fn wheel_angles(&self) -> [i32; 2] {
+        match self.wheels {
+            Wheels::Axles(delta) => [
+                angle::norm(self.phase.wrapping_add(delta)),
+                angle::norm(self.phase.wrapping_sub(delta)),
+            ],
+            _ => [self.wheel_phase(); 2],
+        }
     }
 
     // Divide the approach into half-radius intervals. Use the same signed
@@ -3550,6 +3622,37 @@ impl Motion {
 
     fn wheel_radius(b: &UnitBody) -> Fx {
         Fx::from_ratio(i32::from(b.wheel_radius) * i32::from(b.mm), i32::from(voxel::unit::WORLD_MM))
+    }
+
+    // The aft track pair follows the path taken by the hitch. Its axle is
+    // halfway down the trailing chassis. Recover the previous axle from
+    // the saved bend, then aim it towards the new hitch, respecting stops.
+    // Stationary steering holds its last bend exactly (no angle drift).
+    fn trailer_phase(&self, b: &UnitBody, old_pos: [Fx; 3], old_head: i32) -> i32 {
+        if self.pos[0] == old_pos[0] && self.pos[2] == old_pos[2] && self.drive.head == old_head {
+            return self.phase;
+        }
+        let pivot = &b.segments[0].attach;
+        let unit = Fx::from_ratio(i32::from(b.mm), 2 * i32::from(voxel::unit::WORLD_MM));
+        let dx = unit.mul(Fx::from_int(2 * i32::from(pivot.at.0) - i32::from(b.vol.nx)));
+        let dz = unit.mul(Fx::from_int(2 * i32::from(pivot.at.2) - i32::from(b.vol.nz)));
+        let hitch = |pos: [Fx;3], head| {
+            let (c,s) = crate::ride::heading_of(head);
+            [pos[0].add(dx.mul(c)).sub(dz.mul(s)), pos[2].add(dx.mul(s)).add(dz.mul(c))]
+        };
+        let arm = unit.mul(Fx::from_int(i32::from(pivot.at.0)));
+        let (c,s) = crate::ride::heading_of(old_head.wrapping_add(self.phase));
+        let [a,b] = hitch(old_pos,old_head);
+        let [x,z] = hitch(self.pos,self.drive.head);
+        let x = x.sub(a).add(c.mul(arm));
+        let z = z.sub(b).add(s.mul(arm));
+        let heading = if x == Fx::ZERO && z == Fx::ZERO {
+            old_head.wrapping_add(self.phase)
+        } else {
+            angle::atan2(z.raw(),x.raw())
+        };
+        let limit = angle::FULL * i32::from(stock_packs().sim.studio_joint_deg) / 360;
+        angle::norm(angle::diff(heading,self.drive.head).clamp(-limit,limit))
     }
 
     fn wheel_advance(&self, b: &UnitBody, old_pos: [Fx; 3]) -> i32 {
@@ -11962,7 +12065,7 @@ impl Motion {
         );
         let uneven = max_floor.sub(min_floor) > Fx::from_int(self.terrain_detail);
         speed=self.surface_speed(speed,current.crush>0,uneven);
-        if self.hybrid_wheel_phase.is_some() {
+        if matches!(self.wheels, Wheels::Hybrid(_)) {
             speed = self.hybrid_approach_speed(b, &mut ground, speed, brake);
         }
         self.last_window_rejections = 0;
@@ -13733,7 +13836,9 @@ impl Motion {
             advanced = self.walking_advance(c,b,path,yaw).max(if allowed {support_advance} else {0});
             self.phase = angle::norm(self.phase.wrapping_add(advanced));
         } else if b.wheel_radius > 0 {
-            self.phase = angle::norm(self.phase.wrapping_add(self.wheel_advance(b, old_pos)));
+            self.roll_axles(b, old_pos, old.head);
+        } else if b.rear_trailer {
+            self.phase = self.trailer_phase(b, old_pos, old.head);
         }
         if let Some(t)=self.anchor_trace.as_deref_mut() {
             let row=t.motor_step.get_or_insert([0;5]);
@@ -13821,6 +13926,11 @@ impl Motion {
             let peak = acceleration.x.abs().max(acceleration.z.abs()).max(r.gravity);
             let share = Fx::from_ratio(i32::from(self.chassis.gait.map_or(0, |g| g.body_sway_pct)),100);
             acceleration.scale(if peak > Fx::ZERO { share.mul(r.gravity.div(peak)) } else { Fx::ZERO })
+        } else if self.rigs.is_empty() && (b.wheel_radius > 0 || b.rear_trailer) {
+            // Rigid Studio axles have no independent suspension travel. The
+            // stock sprung-body lean would rotate the contact patches through
+            // level ground. Terrain and external impulses still drive the ride.
+            V3::ZERO
         } else {
             let dv_cap = lim.brake.max(lim.accel).mul(drive_factor);
             let dv = self.drive.vel.sub(old.vel).clamp(dv_cap.neg(), dv_cap);
@@ -13880,14 +13990,14 @@ impl Motion {
             .y
             .sub(crate::ride::ride_of(&self.chassis).clearance);
         completed("ride");
-        if let Some(wheel) = self.hybrid_wheel_phase {
+        if let Wheels::Hybrid(wheel) = self.wheels {
             let level = base_floors.iter().all(|&y| y == base_floors[0])
                 && ahead_raw.is_none_or(|a| a.iter().all(|&y| y == base_floors[0]));
             if alive && engine && level && self.drive.head == old.head
                 && self.try_rolling_stance(w, rubble, b)
             {
                 self.phase = angle::norm(self.phase.wrapping_sub(advanced));
-                self.hybrid_wheel_phase = Some(angle::norm(wheel.wrapping_add(self.wheel_advance(b, old_pos))));
+                self.wheels = Wheels::Hybrid(angle::norm(wheel.wrapping_add(self.wheel_advance(b, old_pos))));
                 completed("feet");
                 return;
             }
@@ -13920,11 +14030,11 @@ impl Motion {
         ] {
             b.fx(v);
         }
-        // Each angle occupies 16 bits. Keep the existing snapshot width
-        // and preserve every non-hybrid phase byte for byte.
-        b.i32(match self.hybrid_wheel_phase {
-            Some(wheel) => angle::norm(self.phase) | (wheel << 16),
-            None => self.phase,
+        // The high half of old rigid-wheel snapshots was always zero.
+        // Loading them starts both lanes at the original common angle.
+        b.i32(match self.wheels {
+            Wheels::Axles(wheel) | Wheels::Hybrid(wheel) => angle::norm(self.phase) | (wheel << 16),
+            Wheels::None => self.phase,
         });
         b.usize(self.cursor);
         b.bool(self.destination.is_some());
@@ -14025,7 +14135,7 @@ impl Motion {
             load: s.fx(),
         };
         self.phase = s.i32();
-        if let Some(wheel) = &mut self.hybrid_wheel_phase {
+        if let Wheels::Axles(wheel) | Wheels::Hybrid(wheel) = &mut self.wheels {
             *wheel = angle::norm(self.phase >> 16);
             self.phase = angle::norm(self.phase);
         }
@@ -15962,6 +16072,9 @@ mod tests {
                 RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
                 RangeUnitKind::KupelT4 => voxel::unit::kupel(),
                 RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
+                RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole => {
+                    crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
+                }
             };
             let mut m = Motion::new([300, 16, 300], kind, &body);
             m.enabled = true;
@@ -16272,6 +16385,9 @@ mod tests {
                 RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
                 RangeUnitKind::KupelT4 => voxel::unit::kupel(),
                 RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
+                RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole => {
+                    crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
+                }
             };
             for axis in [0, 1] {
                 let mut m = Motion::new([590, 16, 590], kind, &body);
@@ -17232,6 +17348,9 @@ mod tests {
                         RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
                         RangeUnitKind::KupelT4 => voxel::unit::kupel(),
                         RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
+                        RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole => {
+                            crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
+                        }
                     };
                     let (start, end) = if reverse { (410, 230) } else { (230, 410) };
                     let mut m = Motion::new([start, 16, 300], kind, &body);

@@ -353,6 +353,7 @@ pub struct Matter {
     batch: Option<fracture::Batch>,
     /// Immutable shared metal-fragment policy from sim.ron.
     body_fragment_mm: u32,
+    studio_panel_mm: u32,
     /// Derived phase-local admission guard, rebuilt from the saved heat field.
     /// It is not additional capacity and never survives a simulation tick.
     thermal_reserve: u32,
@@ -601,6 +602,7 @@ impl Matter {
             density_history: false,
             batch: None,
             body_fragment_mm: t.body_fragment_mm,
+            studio_panel_mm: t.studio_panel_mm,
             thermal_reserve: 0,
             hull_reserve: 0,
             ground_waits: false,
@@ -2018,7 +2020,7 @@ impl Matter {
         pose: &crate::damage::Frame,
         at: [i32; 3],
     ) -> ClaimResult {
-        self.claim_cell(id, 0, &u.body, cell, pose, Some(at))
+        self.claim_cell(id, 0, u, cell, pose, Some(at))
     }
     pub fn body_container(&self, id: usize) -> u32 {
         self.bodies[id]
@@ -2037,7 +2039,7 @@ impl Matter {
         self.claim_cell(
             id,
             seg + 1,
-            &u.body.segments[seg].body,
+            u,
             cell,
             frame,
             Some(at),
@@ -2054,12 +2056,7 @@ impl Matter {
         cell: [usize; 3],
         frame: &crate::damage::Frame,
     ) -> ClaimResult {
-        let body = if part == 0 {
-            &u.body
-        } else {
-            &u.body.segments[part - 1].body
-        };
-        self.claim_cell(id, part, body, cell, frame, None)
+        self.claim_cell(id, part, u, cell, frame, None)
     }
     /// What crushing one body cell costs, millijoules: the fracture
     /// without the share a thrown piece carries (ADR-455).
@@ -2115,11 +2112,12 @@ impl Matter {
         &mut self,
         id: usize,
         part: usize,
-        body: &voxel::unit::UnitBody,
+        u: &RangeUnit,
         cell: [usize; 3],
         frame: &crate::damage::Frame,
         from: Option<[i32; 3]>,
     ) -> ClaimResult {
+        let body = if part == 0 { &u.body } else { &u.body.segments[part - 1].body };
         let (mut cost, mut motion) = self.body_price(body, cell);
         if from.is_none() {
             (cost, motion) = (cost - motion, 0);
@@ -2208,6 +2206,7 @@ impl Matter {
                 self.fragment_box,
                 &self.tuning,
                 body,
+                u.authored_template().is_some(),
             );
         }
         // Component admission already debited (or returned) the exact number
@@ -2295,7 +2294,8 @@ impl Matter {
                         }
                         u.seg_removed.push(key);
                     }
-                    let chunk = chunk.with_dents(dents);
+                    let mut chunk = chunk.with_dents(dents);
+                    chunk.enable_cell_contacts(u.authored_template().is_some());
                     self.debris.emit_section(Fragment {
                         id: 0,
                         position: chunk.centre,
@@ -2407,14 +2407,19 @@ impl Matter {
                     id as u16,
                     1,
                     part.cells,
-                    [u.pose; 2],
+                    if u.authored_template().is_some() && u.body.turret_y != 0 {
+                        [u.pose, u.root_frame(usize::from(u.body.turret_y))]
+                    } else {
+                        [u.pose; 2]
+                    },
                     part.shape,
                 )
                 .with_turret_y(u.body.turret_y);
                 let dents = chunk.cells.iter().filter_map(|c| {
                     u.dents.remove(c).map(|work| (*c, u64::from(work)))
                 }).collect();
-                let chunk = chunk.with_dents(dents);
+                let mut chunk = chunk.with_dents(dents);
+                chunk.enable_cell_contacts(u.authored_template().is_some());
                 u.removed.extend_from_slice(&chunk.cells);
                 u.detached += count as usize;
                 u.revision += u64::from(count);
@@ -2707,6 +2712,9 @@ impl Matter {
                 .iter()
                 .map(|u| match u.kind {
                     _ if u.authored_template().is_some() => (**u.authored_template().unwrap()).clone(),
+                    modding::range::RangeUnitKind::Meridian
+                    | modding::range::RangeUnitKind::Iris
+                    | modding::range::RangeUnitKind::Fumarole => RangeUnit::of_kind(u.kind, u.at).body,
                     modding::range::RangeUnitKind::Tank => voxel::unit::tank(),
                     modding::range::RangeUnitKind::Crawler => voxel::unit::crawler(),
                     modding::range::RangeUnitKind::Artillery => voxel::unit::artillery(),
@@ -2774,6 +2782,13 @@ impl Matter {
                 Some(slot.get_or_insert_with(|| std::sync::Arc::new(voxel::unit::kil_factory(tier))).clone())
             },
         )?;
+        // Recreate the same derived contact tree before building the settled index.
+        for f in &mut self.debris.fragments {
+            if let Some(chunk) = &mut f.chunk {
+                let owner = units.get(usize::from(chunk.template))?;
+                chunk.enable_cell_contacts(owner.authored_template().is_some());
+            }
+        }
         self.debris.set_render_seq(next_render_seq);
         let n = s.usize();
         // An atomic body batch can use up to 64 temporary cell containers for

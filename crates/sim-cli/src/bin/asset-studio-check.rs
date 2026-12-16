@@ -23,12 +23,10 @@ fn check(path: &Path, probe: Option<Probe>, save: Option<&Path>) -> Result<(), S
         modding::range::RangeEditor::from_ron(include_str!("../../../../data/range-editor.ron"))?;
     let ground = layout.ground_level.max(FLOOR + editor.subsoil_units);
     let layout = layout.with_ground_level(ground)?;
-    let bodies = layout.unit_bodies.len();
+    let bodies = layout.unit_bodies.len() + layout.unit_body_refs.len();
     let blocks = layout.blocks.len();
-    let mobile = layout
-        .unit_bodies
-        .keys()
-        .copied()
+    let mobile = (0..layout.units.len())
+        .filter(|&id| layout.unit_body(id).is_some())
         .find(|&id| layout.units[id].allied && matches!(layout.units[id].kind, RangeUnitKind::Tank | RangeUnitKind::Strider));
     let config = ExplosionConfig::from_ron(include_str!("../../../../data/explosion.ron"))?;
     let mut scene = BlastRange::with_layout(config.clone(), layout)?;
@@ -121,8 +119,8 @@ fn fit_ground(mut layout: RangeLayout, limit: i32) -> Result<(RangeLayout, Vec<i
     for i in 0..layout.units.len() {
         probe.units = vec![layout.units[i].clone()];
         probe.unit_yaws = vec![layout.unit_yaw(i)];
-        probe.unit_bodies.clear();
-        if let Some(body) = layout.unit_bodies.get(&i) {
+        probe.clear_unit_bodies();
+        if let Some(body) = layout.unit_body(i) {
             probe.unit_bodies.insert(0, body.clone());
         }
         let mut dy = 0;

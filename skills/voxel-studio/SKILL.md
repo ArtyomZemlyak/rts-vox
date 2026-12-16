@@ -38,6 +38,21 @@ a local model or paid fallback.
    thickness from zero to full width. Use this only for centered features.
    Check the opposite angle, section, and original silhouette after import.
    See [Solstice](../../docs/voxel-studio/solstice.md) for a worked example.
+   If floors read as solid blocks, request an additional edit of the four
+   colour plans using [the room mask example](../../data/asset-studio/era/atlas-v2-rooms.txt).
+   Keep the same level order and footprint. Cyan marks air, white marks
+   structure and magenta marks the exterior. Save as `NAME-rooms.png` for
+   auto discovery or supply `--rooms` with the studio profile and colour cuts.
+   Check the fit and clearances in `image_unit.rooms` and inspect the slices.
+   See [the comparison](../../docs/voxel-studio/rooms.md).
+   To refine shape, compare a baseline with a registered second range pass
+   from the original colour sheet. Use [the range example](../../data/asset-studio/era/link-v2-range.txt)
+   and adapt the object-specific paragraph to the source. Save as `NAME-range.png`.
+   Use `--projection range` for reliable quantitative depth. For a square concept
+   on magenta, try `--projection oblique --concept HERO.png --camera AZ EL 0 0 1000 1000`
+   with measured angles and crop. Compare the unpainted volumes, depth
+   conflicts, joint motion and destruction. The concept used in fitting
+   cannot serve as independent verification. See [the control study](../../docs/voxel-studio/projection.md).
 4. Run `python scripts/asset-studio.py image-unit NAME.png --require-complete --out out/<id>`.
    Auto fits contour runs and discovers the companion sheets and writes an explicit studio recipe.
    Missing inputs stop the complete import. Omit --require-complete only for a labelled preview and request the missing edit. For
@@ -78,6 +93,74 @@ a local model or paid fallback.
    behaviour and custom joint layouts are separate integration work. Disclose that
    thickness, occluded faces and cavities are estimates. For other tasks and
    maintenance of existing models the older workflows below remain available.
+
+## Detailed GLB with voxel physics in the main game
+
+See [main build](../../docs/voxel-studio/fleet.md) and [input format](../../docs/voxel-studio/glb.md).
+Choose the workflow per asset. Preserve auxiliary roles and gameplay ownership.
+
+- For the three standalone drive classes, use the Studio import below. The
+  production sources live in `data/asset-studio/fleet/{meridian,iris,fumarole}`.
+  Keep the earlier, unarmed studies as controls. Inspect both team colours
+  in a mixed scene. Set `asset.extras.studio.team_paint` for accents even on
+  projected panels. Keep exposed cuts and tyres neutral. Maintain a single
+  moving frame per solid, retain explicit joints through carving and check
+  connectivity separately on each side of a moving bearing. Inspect the
+  detached subtree with the contact report, then test F3/F4 and damage after
+  save/load in the client. A gallery pose alone cannot validate a joint.
+- For the existing 28 registered models, first export `studio-volume --fleet`.
+  Edit the GLB with the reference surface, poses and registration intact.
+  Recompile it through `stock_fleet.py --glb-in` and check for loose mounts
+  and cross-frame attachment. Check the original paint, a real puncture,
+  the resting wreck and its grid on both teams. The in-game hull, interiors and mechanics stay
+  on the existing templates. Keep the two GLB profiles distinct.
+- A whole-cell view must show the exact grid. Keep automatic rounding off.
+  Use authored cuts where supported. The alternative sizes in
+  [adaptive grid](../../docs/voxel-studio/adaptive-grid.md) are offline measurements.
+
+Use this path when the task calls for a detailed polygon model with a separate
+physical grid. Start with the completed mesh in metres. Keep the image prompts,
+source and authorship clear. For example, ImageGen supplied the views for
+[Meridian](../../docs/voxel-studio/meridian.md) and an asset script built the GLB
+from measurements and authored parts. For a walking or articulated chassis,
+see [the three-rig field trial](../../docs/voxel-studio/foundry.md). Its
+Nano Banana passes supply outline, depth, cutaway, coloured panels and relief.
+Keep original sheets and prompts. Register the views before measuring them.
+The mechanical assemblies and joints are per-model code. Conversion into
+occupied cells, ownership and fracture surfaces begins at the GLB.
+
+1. Check the supported profile in `scripts/mesh_to_studio.py`. Each rigid node
+   contains closed convex pieces in one rest frame. The converter needs the
+   piece boundaries, role and finish metadata. A skinned mesh or arbitrary
+   open triangle soup needs separate art preparation.
+2. Run `python scripts/mesh_to_studio.py <model.glb> --mm 200 --out <coarse>`
+   and compare a finer grid where supported. The rover has a 100 mm control.
+   Measure rover projections with `scripts/mesh_accuracy.py`. Use the independent
+   `scripts/studio_silhouette.py` measurements in the other two bindings.
+   Inspect real gaps and supported joint patches. Check the maximum owner
+   distance and connected components per rigid group.
+3. Pair each generated `scene.ron` with its own `model.vxp`. Start the main
+   client with `--studio <directory> --view exposed --zoom 1.5 --realtime`. For
+   multiple sources use `RTS_VOX_MODEL_PACK` and `RTS_VOX_MODEL=mesh`.
+   F3 switches representation, F4 overlays physical edges. Check a moving
+   damaged part and its detached fragment, then restore a save and repeat.
+   Compare unpaused frame times with the same scene in both modes.
+   The Windows player also accepts a semicolon-separated list of packs.
+   Mixed scenes select a binding by the pristine shape and complete rig.
+4. Exercise live rigs with `cargo run --locked --profile sim-test -j 2 -p sim-cli
+   --example studio-convoy -- out/check --fleet`. Verify assembly ownership before
+   and after damage and restoration. Run `scripts/fleet_part_contacts.py`
+   after altering rigid mounts and compare both the silhouettes and first
+   contacts with `scripts/fleet_depth.py` on the exported templates.
+5. Regenerate the earlier demonstration with `scripts/meridian-review/fixtures.py`
+   in a new output directory. Its two field rigs are generated by
+   `scripts/field_studio.py`. Run the paired pre-impact, moving and post-impact
+   fixtures through the real player. Compare the physical boundary and
+   segmented parts on a stationary shot before assessing motion. Check
+   empty space, upper/lower controls, the rotation of a local wound,
+   conservation by source cell, and reloading after detachment. Include
+   moving wrecks as well as stationary ones. See the field trial for the
+   actual switch test, media and profiling commands.
 
 ## Other assets and existing recipes
 

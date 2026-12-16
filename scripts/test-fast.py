@@ -97,7 +97,7 @@ def source_hash():
     """Include compile inputs, including include_str/include_bytes assets and untracked Rust/WGSL files."""
     paths = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "scripts/cargo-local.ps1"]
     paths += [ROOT / name for name in ("rust-toolchain", "rust-toolchain.toml") if (ROOT / name).exists()]
-    data_exts = {".ron", ".rgba", ".png", ".svg", ".ttf", ".bin", ".txt"}
+    data_exts = {".ron", ".rgba", ".png", ".svg", ".ttf", ".bin", ".txt", ".vox", ".vxp", ".vxf", ".tile"}
     for folder, extensions in [("crates", {".rs", ".toml", ".wgsl"}),
                                ("data", data_exts), (".cargo", {".toml"})]:
         base = ROOT / folder

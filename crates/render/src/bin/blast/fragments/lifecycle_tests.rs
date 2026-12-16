@@ -1,7 +1,10 @@
 use super::*;
 
 pub(crate) fn app() -> App {
-    let sim = BlastRange::new(config(false, false));
+    fixture(BlastRange::new(config(false, false)), voxel::unit::tank())
+}
+
+fn fixture(sim: BlastRange, template: voxel::unit::UnitBody) -> App {
     let scene = Scene {
         sim,
         generation: 0,
@@ -34,7 +37,7 @@ pub(crate) fn app() -> App {
         skip_delta: true,
         notice: String::new(),
     };
-    let pristine = Arc::new(std::array::from_fn(|_| voxel::unit::tank()));
+    let pristine = Arc::new(std::array::from_fn(|_| template.clone()));
     let art = WitnessArt {
         materials: std::array::from_fn(|_| Handle::default()),
         burned_materials: std::array::from_fn(|_| Handle::default()),
@@ -232,13 +235,15 @@ fn restored_t1_wreck_and_picker_use_the_same_shell_as_the_live_unit() {
     Arc::make_mut(&mut app.world_mut().resource_mut::<WitnessArt>().pristine)[kind.index()] =
         template.clone();
     app.world_mut().resource_mut::<Scene>().sim = restored;
+    app.insert_resource(model_grid::Grid(true))
+        .add_systems(Update, model_grid::sync.after(draw));
     // The draw budget admits at most two large pieces per update.
     for _ in 0..4 {
         app.update();
     }
     let shown = pieces(&mut app);
     let world = app.world_mut();
-    let mut query = world.query::<(&ChildOf, &Mesh3d)>();
+    let mut query = world.query_filtered::<(&ChildOf, &Mesh3d), With<Surface>>();
     let scene = world.resource::<Scene>();
     let assets = world.resource::<Assets<Mesh>>();
     let f = scene
@@ -269,11 +274,57 @@ fn restored_t1_wreck_and_picker_use_the_same_shell_as_the_live_unit() {
         .map(|(_, mesh)| assets.get(&mesh.0).unwrap().count_vertices())
         .sum::<usize>();
     assert_eq!(drawn, expected);
-    let picked = picking::surface(scene, f)
-        .iter()
-        .map(|b| b.pos.len())
-        .sum::<usize>();
-    assert_eq!(picked, expected);
+    let id = f.id;
+    let original = picking::surface(scene, f, false);
+    assert_eq!(original.iter().map(|b| b.pos.len()).sum::<usize>(), expected);
+    // Build the expected equipment from the surviving material only, without
+    // using the section renderer or the picker to derive its vertex count.
+    let mut plates = std::array::from_fn(|_| MeshBuf::default());
+    for upper in [false, true] {
+        render::model::polygon::series::draw(kind, &body, None, upper, [0.;3], [1.;3],
+            &mut plates, |[x,y,z]| (y >= body.turret_y) == upper
+                && body.vol.get(x.into(),y.into(),z.into()),
+            |cell| chunk.dents.get(&cell).map_or(0., |&work| {
+                let cost = sim_core::blast::unit_work(&body, cell.map(usize::from), &scene.sim.config);
+                work as f32 / cost.max(1) as f32
+            }), None);
+    }
+    let equipped = plates.iter().map(|b|b.pos.len()).sum::<usize>();
+    assert!(equipped > 0, "test requires a surviving 3D assembly");
+    for enabled in [true, false] {
+        app.insert_resource(PolygonModels(enabled));
+        for _ in 0..4 {
+            app.update();
+        }
+        let entity = pieces(&mut app)[&id];
+        let world = app.world_mut();
+        let polygonal = world.get::<PolygonSection>(entity).is_some();
+        assert_eq!(polygonal, enabled);
+        let mut lines = world.query_filtered::<&ChildOf, With<model_grid::Outline>>();
+        assert_eq!(lines.iter(world).filter(|p| p.parent() == entity).count(), 1, "T1 F3={enabled}");
+        let scene = world.resource::<Scene>();
+        let f = scene.sim.matter.debris.fragments.iter().find(|f| f.id == id).unwrap();
+        let surface = picking::surface(scene, f, polygonal);
+        if enabled {
+            assert_eq!(surface.iter().map(|b| b.pos.len()).sum::<usize>(), expected + equipped);
+        } else {
+            assert_eq!(surface.len(), original.len());
+            assert!(surface.iter().zip(&original).all(|(a, b)| a.pos == b.pos));
+        }
+        let assets = world.resource::<Assets<Mesh>>();
+        let mut displayed: Vec<_> = query.iter(world)
+            .filter(|(parent, _)| parent.parent() == entity)
+            .flat_map(|(_, handle)| {
+                let mesh = assets.get(&handle.0).unwrap();
+                let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
+                    mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("missing positions") };
+                p.iter().map(|v| v.map(f32::to_bits))
+            }).collect();
+        let mut inspected: Vec<_> = surface.iter().flat_map(|b| b.pos.iter().map(|v| v.map(f32::to_bits))).collect();
+        displayed.sort_unstable();
+        inspected.sort_unstable();
+        assert!(displayed == inspected, "inspector disagrees with visible wreck, F3={enabled}");
+    }
 }
 
 #[test]
@@ -633,6 +684,129 @@ fn dense_parallel_draw_preserves_reordered_and_compacted_pieces() {
             .count(),
         0
     );
+}
+
+#[test]
+fn polygonal_detached_wheel_and_restored_body_switch_without_reintroducing_holes() {
+    use bevy::mesh::VertexAttributeValues::Float32x3;
+    use sim_core::burst::chunk::{Chunk, Shape};
+    let layout = modding::range::RangeLayout::from_ron(include_str!(
+        "../../../../../../data/asset-studio/meridian/scene.ron"
+    ))
+    .unwrap();
+    let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+    let unit = &sim.units[0];
+    let mut body = unit.body.clone();
+    let wheel = &mut body.segments[1].body;
+    let v = &mut wheel.vol;
+    let mut cells = Vec::new();
+    let mut shape = Shape::default();
+    for x in 0..v.nx {
+        for y in 0..v.ny {
+            for z in 0..v.nz {
+                if v.get(x.into(), y.into(), z.into()) && y < v.ny / 2 {
+                    let p = [x, y, z];
+                    cells.push(p);
+                    shape.add(p, 0);
+                    v.set(x.into(), y.into(), z.into(), false);
+                }
+            }
+        }
+    }
+    assert!(cells.len() > 100 && wheel.solid_count() > 100);
+    let detached = Chunk::new(0, 0, cells, [unit.seg_frames[1]; 2], shape).in_segment(1);
+    let shape = Shape::from_body(&body);
+    let corpse = Chunk::from_body(0, 0, Arc::new(body), [unit.root_frame(0); 2], shape);
+    sim.units[0].status.alive = false;
+    sim.matter.debris.fragments = [detached, corpse]
+        .into_iter()
+        .enumerate()
+        .map(|(i, chunk)| {
+            let mut f = piece(i as u64 + 1);
+            f.position = chunk.centre;
+            f.mm = 200;
+            f.chunk = Some(Box::new(chunk));
+            f
+        })
+        .collect();
+    // A one-cell placeholder makes accidental use of the movement class visible.
+    let mut app = fixture(sim, voxel::unit::UnitBody::new_scaled(1, 1, 1, 1, 100));
+    let burned = app
+        .world_mut()
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+    app.insert_resource(model_atlas::Atlas {
+        clean: default(),
+        burned: burned.clone(),
+    })
+    .insert_resource(model_grid::Grid(true))
+    .add_systems(Update, model_grid::sync.after(draw));
+    let mut count_by_mode = Vec::new();
+    let mut grid_by_mode = Vec::new();
+    for enabled in [false, true, false, true] {
+        app.insert_resource(PolygonModels(enabled));
+        app.update();
+        let shown = pieces(&mut app);
+        let world = app.world_mut();
+        let mut query = world.query_filtered::<(&ChildOf, &Mesh3d, &MeshMaterial3d<StandardMaterial>), With<Surface>>();
+        let mut grids = world.query_filtered::<(&ChildOf, &Mesh3d), With<model_grid::Outline>>();
+        let scene = world.resource::<Scene>();
+        let assets = world.resource::<Assets<Mesh>>();
+        let mut counts = Vec::new();
+        let mut edges = Vec::new();
+        for f in &scene.sim.matter.debris.fragments {
+            let entity = shown[&f.id];
+            assert_eq!(world.get::<PolygonSection>(entity).is_some(), enabled);
+            let mut actual = Vec::new();
+            let mut draws = 0;
+            for (_, m, mat) in query.iter(world).filter(|(p, ..)| p.parent() == entity) {
+                draws += 1;
+                if enabled {
+                    assert_eq!(mat.0, burned);
+                }
+                let mesh = assets.get(&m.0).unwrap();
+                let Some(Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+                    panic!()
+                };
+                actual.extend(positions.iter().map(|p| p.map(f32::to_bits)));
+            }
+            if enabled {
+                assert_eq!(draws, 1);
+            }
+            let mut expected = picking::surface(scene, f, enabled)
+                .into_iter()
+                .flat_map(|b| b.pos)
+                .map(|p| p.map(f32::to_bits))
+                .collect::<Vec<_>>();
+            assert!(!expected.is_empty());
+            counts.push(actual.len());
+            actual.sort_unstable();
+            expected.sort_unstable();
+            assert!(actual == expected, "surface and click inspection disagree");
+            let lines = grids
+                .iter(world)
+                .filter(|(p, _)| p.parent() == entity)
+                .map(|(_, m)| assets.get(&m.0).unwrap().count_vertices())
+                .collect::<Vec<_>>();
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0] > 0);
+            edges.push(lines[0]);
+        }
+        grid_by_mode.push(edges);
+        count_by_mode.push(counts);
+    }
+    assert_eq!(grid_by_mode[0], grid_by_mode[1]);
+    assert_eq!(grid_by_mode[1], grid_by_mode[2]);
+    assert_eq!(count_by_mode[0], count_by_mode[2]);
+    assert_eq!(count_by_mode[1], count_by_mode[3]);
+    assert_eq!(grid_by_mode[0], grid_by_mode[3]);
+    for i in 0..2 {
+        assert_ne!(count_by_mode[0][i], count_by_mode[1][i]);
+    }
+    app.insert_resource(model_grid::Grid(false));
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(world.query::<&model_grid::Outline>().iter(world).count(), 0);
 }
 
 #[path = "batches_tests.rs"]

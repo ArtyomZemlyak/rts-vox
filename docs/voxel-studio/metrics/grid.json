@@ -1,0 +1,1523 @@
+{
+  "Artillery": {
+    "grid": {
+      "1000": {
+        "any_extra": 23315,
+        "blocks": 58,
+        "extra": 7940,
+        "functional": 2358,
+        "lost_functional": 676,
+        "missing": 5225,
+        "paint_leaves": 23885,
+        "role_leaves": 22886,
+        "shape_leaves": 21288,
+        "solid": 23885
+      },
+      "400": {
+        "any_extra": 12339,
+        "blocks": 588,
+        "extra": 6072,
+        "functional": 2358,
+        "lost_functional": 154,
+        "missing": 2053,
+        "paint_leaves": 17522,
+        "role_leaves": 16388,
+        "shape_leaves": 14309,
+        "solid": 23885
+      }
+    },
+    "hierarchy": {
+      "merges_2": 2239,
+      "merges_4": 119,
+      "merges_8": 2,
+      "paint_leaves": 9661,
+      "role_leaves": 7365,
+      "shape_leaves": 6315
+    },
+    "masks": {
+      "other": 270,
+      "slab": 477,
+      "wedge": 486
+    },
+    "parts": 2,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 7680,
+      "slots": 57600,
+      "volumes": 1
+    }
+  },
+  "ArtilleryT2": {
+    "grid": {
+      "1000": {
+        "any_extra": 17573,
+        "blocks": 224,
+        "extra": 7334,
+        "functional": 3444,
+        "lost_functional": 398,
+        "missing": 4161,
+        "paint_leaves": 23914,
+        "role_leaves": 22624,
+        "shape_leaves": 20689,
+        "solid": 26563
+      },
+      "400": {
+        "any_extra": 5757,
+        "blocks": 4040,
+        "extra": 3572,
+        "functional": 3444,
+        "lost_functional": 16,
+        "missing": 791,
+        "paint_leaves": 11996,
+        "role_leaves": 9679,
+        "shape_leaves": 8566,
+        "solid": 26563
+      }
+    },
+    "hierarchy": {
+      "merges_2": 2412,
+      "merges_4": 124,
+      "paint_leaves": 11310,
+      "role_leaves": 8811,
+      "shape_leaves": 7390
+    },
+    "masks": {
+      "other": 282,
+      "slab": 688,
+      "wedge": 499
+    },
+    "parts": 2,
+    "steps": [
+      150
+    ],
+    "storage": {
+      "occupancy_bytes": 7680,
+      "slots": 57600,
+      "volumes": 1
+    }
+  },
+  "ArtilleryTurretT2": {
+    "grid": {
+      "1000": {
+        "any_extra": 24535,
+        "blocks": 302,
+        "extra": 7145,
+        "functional": 4224,
+        "lost_functional": 280,
+        "missing": 4498,
+        "paint_leaves": 35815,
+        "role_leaves": 30870,
+        "shape_leaves": 24635,
+        "solid": 38825
+      },
+      "400": {
+        "any_extra": 5591,
+        "blocks": 5552,
+        "extra": 4901,
+        "functional": 4224,
+        "lost_functional": 8,
+        "missing": 222,
+        "paint_leaves": 14304,
+        "role_leaves": 12120,
+        "shape_leaves": 9642,
+        "solid": 38825
+      }
+    },
+    "hierarchy": {
+      "merges_2": 3815,
+      "merges_4": 271,
+      "paint_leaves": 12911,
+      "role_leaves": 10223,
+      "shape_leaves": 7367
+    },
+    "masks": {
+      "other": 41,
+      "slab": 1182,
+      "wedge": 160
+    },
+    "parts": 2,
+    "steps": [
+      150
+    ],
+    "storage": {
+      "occupancy_bytes": 12800,
+      "slots": 96000,
+      "volumes": 1
+    }
+  },
+  "ArtilleryTurretT3": {
+    "grid": {
+      "1000": {
+        "any_extra": 16746,
+        "blocks": 259,
+        "extra": 5472,
+        "functional": 6720,
+        "lost_functional": 360,
+        "missing": 3294,
+        "paint_leaves": 26560,
+        "role_leaves": 23120,
+        "shape_leaves": 19755,
+        "solid": 30422
+      },
+      "400": {
+        "any_extra": 4970,
+        "blocks": 4448,
+        "extra": 3156,
+        "functional": 6720,
+        "lost_functional": 44,
+        "missing": 602,
+        "paint_leaves": 13380,
+        "role_leaves": 8550,
+        "shape_leaves": 7654,
+        "solid": 30422
+      }
+    },
+    "hierarchy": {
+      "merges_2": 3114,
+      "merges_4": 248,
+      "paint_leaves": 12642,
+      "role_leaves": 6888,
+      "shape_leaves": 5880
+    },
+    "masks": {
+      "other": 92,
+      "slab": 678,
+      "wedge": 392
+    },
+    "parts": 3,
+    "steps": [
+      150
+    ],
+    "storage": {
+      "occupancy_bytes": 47488,
+      "slots": 330736,
+      "volumes": 2
+    }
+  },
+  "Base": {
+    "grid": {
+      "1000": {
+        "any_extra": 127472,
+        "blocks": 288,
+        "extra": 23728,
+        "functional": 8292,
+        "lost_functional": 840,
+        "missing": 27056,
+        "paint_leaves": 121364,
+        "role_leaves": 117368,
+        "shape_leaves": 105380,
+        "solid": 157328
+      },
+      "400": {
+        "any_extra": 42288,
+        "blocks": 3120,
+        "extra": 11200,
+        "functional": 8292,
+        "lost_functional": 156,
+        "missing": 9552,
+        "paint_leaves": 84248,
+        "role_leaves": 49220,
+        "shape_leaves": 40400,
+        "solid": 157328
+      }
+    },
+    "hierarchy": {
+      "merges_2": 17186,
+      "merges_4": 1716,
+      "merges_8": 142,
+      "paint_leaves": 36060,
+      "role_leaves": 24020,
+      "shape_leaves": 19036
+    },
+    "masks": {
+      "other": 32,
+      "slab": 3540,
+      "wedge": 460
+    },
+    "parts": 1,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 74240,
+      "slots": 371200,
+      "volumes": 1
+    }
+  },
+  "Commander": {
+    "grid": {
+      "1000": {
+        "any_extra": 145359,
+        "blocks": 356,
+        "extra": 31397,
+        "functional": 6433,
+        "lost_functional": 562,
+        "missing": 30272,
+        "paint_leaves": 128843,
+        "role_leaves": 110216,
+        "shape_leaves": 108218,
+        "solid": 131237
+      },
+      "400": {
+        "any_extra": 51971,
+        "blocks": 3106,
+        "extra": 18055,
+        "functional": 6433,
+        "lost_functional": 172,
+        "missing": 10360,
+        "paint_leaves": 86313,
+        "role_leaves": 57070,
+        "shape_leaves": 51085,
+        "solid": 131237
+      }
+    },
+    "hierarchy": {
+      "merges_2": 13820,
+      "merges_4": 1085,
+      "merges_8": 34,
+      "paint_leaves": 41476,
+      "role_leaves": 26664,
+      "shape_leaves": 23367
+    },
+    "masks": {
+      "corner": 12,
+      "other": 189,
+      "slab": 3094,
+      "wedge": 1102
+    },
+    "parts": 28,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 358216,
+      "slots": 2029244,
+      "volumes": 27
+    }
+  },
+  "Crawler": {
+    "grid": {
+      "1000": {
+        "any_extra": 249038,
+        "blocks": 518,
+        "extra": 64820,
+        "functional": 39814,
+        "lost_functional": 14632,
+        "missing": 63582,
+        "paint_leaves": 243362,
+        "role_leaves": 204604,
+        "shape_leaves": 188620,
+        "solid": 243362
+      },
+      "400": {
+        "any_extra": 113054,
+        "blocks": 5569,
+        "extra": 41864,
+        "functional": 39814,
+        "lost_functional": 3210,
+        "missing": 26090,
+        "paint_leaves": 206507,
+        "role_leaves": 123977,
+        "shape_leaves": 119315,
+        "solid": 243362
+      }
+    },
+    "hierarchy": {
+      "merges_2": 25281,
+      "merges_4": 1895,
+      "merges_8": 88,
+      "paint_leaves": 126217,
+      "role_leaves": 52514,
+      "shape_leaves": 51835
+    },
+    "masks": {
+      "corner": 68,
+      "other": 772,
+      "slab": 5158,
+      "wedge": 4238
+    },
+    "parts": 2,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 99840,
+      "slots": 765440,
+      "volumes": 1
+    }
+  },
+  "EidolonTank": {
+    "grid": {
+      "1000": {
+        "any_extra": 48867,
+        "blocks": 99,
+        "extra": 8545,
+        "functional": 3558,
+        "lost_functional": 2212,
+        "missing": 7998,
+        "paint_leaves": 21573,
+        "role_leaves": 21573,
+        "shape_leaves": 21174,
+        "solid": 21573
+      },
+      "400": {
+        "any_extra": 13851,
+        "blocks": 582,
+        "extra": 4019,
+        "functional": 3558,
+        "lost_functional": 640,
+        "missing": 2680,
+        "paint_leaves": 15413,
+        "role_leaves": 14027,
+        "shape_leaves": 11633,
+        "solid": 21573
+      }
+    },
+    "hierarchy": {
+      "merges_2": 1949,
+      "merges_4": 106,
+      "paint_leaves": 8630,
+      "role_leaves": 7188,
+      "shape_leaves": 5599
+    },
+    "masks": {
+      "other": 45,
+      "slab": 764,
+      "wedge": 326
+    },
+    "parts": 2,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 24192,
+      "slots": 108864,
+      "volumes": 1
+    }
+  },
+  "Fumarole": {
+    "grid": {
+      "1000": {
+        "any_extra": 15067,
+        "blocks": 226,
+        "extra": 2905,
+        "functional": 250,
+        "lost_functional": 80,
+        "missing": 3713,
+        "paint_leaves": 11008,
+        "role_leaves": 11008,
+        "shape_leaves": 11008,
+        "solid": 11008
+      },
+      "400": {
+        "any_extra": 6188,
+        "blocks": 2168,
+        "extra": 3320,
+        "functional": 250,
+        "lost_functional": 18,
+        "missing": 892,
+        "paint_leaves": 8596,
+        "role_leaves": 6833,
+        "shape_leaves": 6658,
+        "solid": 11008
+      }
+    },
+    "hierarchy": {
+      "merges_2": 587,
+      "merges_4": 12,
+      "paint_leaves": 8607,
+      "role_leaves": 6815,
+      "shape_leaves": 6633
+    },
+    "masks": {
+      "corner": 9,
+      "other": 388,
+      "slab": 583,
+      "wedge": 539
+    },
+    "parts": 3,
+    "steps": [
+      200
+    ],
+    "storage": {
+      "occupancy_bytes": 15808,
+      "slots": 77900,
+      "volumes": 2
+    }
+  },
+  "GrebenStorage": {
+    "grid": {
+      "1000": {
+        "any_extra": 242050,
+        "blocks": 10323,
+        "extra": 12693,
+        "functional": 832,
+        "lost_functional": 40,
+        "missing": 60043,
+        "paint_leaves": 266760,
+        "role_leaves": 113404,
+        "shape_leaves": 112412,
+        "solid": 998980
+      },
+      "400": {
+        "any_extra": 7868,
+        "blocks": 125856,
+        "extra": 6418,
+        "functional": 832,
+        "lost_functional": 0,
+        "missing": 486,
+        "paint_leaves": 214532,
+        "role_leaves": 131190,
+        "shape_leaves": 131190,
+        "solid": 998980
+      }
+    },
+    "hierarchy": {
+      "merges_2": 123970,
+      "merges_4": 15376,
+      "paint_leaves": 130350,
+      "role_leaves": 23558,
+      "shape_leaves": 23502
+    },
+    "masks": {
+      "other": 16,
+      "slab": 1558,
+      "wedge": 312
+    },
+    "parts": 3,
+    "steps": [
+      200
+    ],
+    "storage": {
+      "occupancy_bytes": 225024,
+      "slots": 1565696,
+      "volumes": 3
+    }
+  },
+  "Iris": {
+    "grid": {
+      "1000": {
+        "any_extra": 14742,
+        "blocks": 194,
+        "extra": 1453,
+        "functional": 295,
+        "lost_functional": 87,
+        "missing": 3632,
+        "paint_leaves": 6117,
+        "role_leaves": 6117,
+        "shape_leaves": 6117,
+        "solid": 6117
+      },
+      "400": {
+        "any_extra": 5015,
+        "blocks": 1431,
+        "extra": 2199,
+        "functional": 295,
+        "lost_functional": 31,
+        "missing": 864,
+        "paint_leaves": 5493,
+        "role_leaves": 4563,
+        "shape_leaves": 4507,
+        "solid": 6117
+      }
+    },
+    "hierarchy": {
+      "merges_2": 213,
+      "paint_leaves": 5550,
+      "role_leaves": 4626,
+      "shape_leaves": 4570
+    },
+    "masks": {
+      "corner": 44,
+      "other": 477,
+      "slab": 339,
+      "wedge": 271
+    },
+    "parts": 14,
+    "steps": [
+      200
+    ],
+    "storage": {
+      "occupancy_bytes": 19824,
+      "slots": 83964,
+      "volumes": 13
+    }
+  },
+  "KilFactoryT1": {
+    "grid": {
+      "1000": {
+        "any_extra": 11854,
+        "blocks": 9039,
+        "extra": 9090,
+        "functional": 1385,
+        "lost_functional": 0,
+        "missing": 852,
+        "paint_leaves": 30372,
+        "role_leaves": 19333,
+        "shape_leaves": 18591,
+        "solid": 60458
+      },
+      "400": {
+        "any_extra": 0,
+        "blocks": 60458,
+        "extra": 0,
+        "functional": 1385,
+        "paint_leaves": 60458,
+        "role_leaves": 60458,
+        "shape_leaves": 60458,
+        "solid": 60458
+      }
+    },
+    "hierarchy": {
+      "merges_2": 5875,
+      "paint_leaves": 30372,
+      "role_leaves": 19333,
+      "shape_leaves": 18591
+    },
+    "masks": {
+      "other": 132,
+      "slab": 1936,
+      "wedge": 990
+    },
+    "parts": 1,
+    "steps": [
+      400
+    ],
+    "storage": {
+      "occupancy_bytes": 24960,
+      "slots": 124800,
+      "volumes": 1
+    }
+  },
+  "KilFactoryT2": {
+    "grid": {
+      "1000": {
+        "any_extra": 10486,
+        "blocks": 10153,
+        "extra": 8174,
+        "functional": 1385,
+        "lost_functional": 0,
+        "missing": 728,
+        "paint_leaves": 34216,
+        "role_leaves": 19477,
+        "shape_leaves": 18735,
+        "solid": 70290
+      },
+      "400": {
+        "any_extra": 0,
+        "blocks": 70290,
+        "extra": 0,
+        "functional": 1385,
+        "paint_leaves": 70290,
+        "role_leaves": 70290,
+        "shape_leaves": 70290,
+        "solid": 70290
+      }
+    },
+    "hierarchy": {
+      "merges_2": 7223,
+      "paint_leaves": 34324,
+      "role_leaves": 19729,
+      "shape_leaves": 18987
+    },
+    "masks": {
+      "other": 150,
+      "slab": 1724,
+      "wedge": 838
+    },
+    "parts": 1,
+    "steps": [
+      400
+    ],
+    "storage": {
+      "occupancy_bytes": 29760,
+      "slots": 148800,
+      "volumes": 1
+    }
+  },
+  "KilFactoryT3": {
+    "grid": {
+      "1000": {
+        "any_extra": 14104,
+        "blocks": 11819,
+        "extra": 9368,
+        "functional": 1385,
+        "lost_functional": 0,
+        "missing": 1520,
+        "paint_leaves": 39678,
+        "role_leaves": 22823,
+        "shape_leaves": 22081,
+        "solid": 80288
+      },
+      "400": {
+        "any_extra": 0,
+        "blocks": 80288,
+        "extra": 0,
+        "functional": 1385,
+        "paint_leaves": 80288,
+        "role_leaves": 80288,
+        "shape_leaves": 80288,
+        "solid": 80288
+      }
+    },
+    "hierarchy": {
+      "merges_2": 8199,
+      "paint_leaves": 39702,
+      "role_leaves": 22895,
+      "shape_leaves": 22153
+    },
+    "masks": {
+      "other": 222,
+      "slab": 1960,
+      "wedge": 1292
+    },
+    "parts": 1,
+    "steps": [
+      400
+    ],
+    "storage": {
+      "occupancy_bytes": 43200,
+      "slots": 216000,
+      "volumes": 1
+    }
+  },
+  "KilFactoryT4": {
+    "grid": {
+      "1000": {
+        "any_extra": 10936,
+        "blocks": 12471,
+        "extra": 7666,
+        "functional": 1385,
+        "lost_functional": 0,
+        "missing": 1018,
+        "paint_leaves": 40726,
+        "role_leaves": 21645,
+        "shape_leaves": 20903,
+        "solid": 88672
+      },
+      "400": {
+        "any_extra": 0,
+        "blocks": 88672,
+        "extra": 0,
+        "functional": 1385,
+        "paint_leaves": 88672,
+        "role_leaves": 88672,
+        "shape_leaves": 88672,
+        "solid": 88672
+      }
+    },
+    "hierarchy": {
+      "merges_2": 9565,
+      "paint_leaves": 40750,
+      "role_leaves": 21717,
+      "shape_leaves": 20975
+    },
+    "masks": {
+      "other": 186,
+      "slab": 1592,
+      "wedge": 982
+    },
+    "parts": 1,
+    "steps": [
+      400
+    ],
+    "storage": {
+      "occupancy_bytes": 52800,
+      "slots": 264000,
+      "volumes": 1
+    }
+  },
+  "KupelT4": {
+    "grid": {
+      "1000": {
+        "any_extra": 62189,
+        "blocks": 1049,
+        "extra": 13588,
+        "functional": 3184,
+        "lost_functional": 390,
+        "missing": 16099,
+        "paint_leaves": 67088,
+        "role_leaves": 58284,
+        "shape_leaves": 56052,
+        "solid": 67336
+      },
+      "400": {
+        "any_extra": 17112,
+        "blocks": 10556,
+        "extra": 11104,
+        "functional": 3184,
+        "lost_functional": 16,
+        "missing": 1960,
+        "paint_leaves": 55478,
+        "role_leaves": 25084,
+        "shape_leaves": 23292,
+        "solid": 67336
+      }
+    },
+    "hierarchy": {
+      "merges_2": 6036,
+      "merges_4": 255,
+      "paint_leaves": 55443,
+      "role_leaves": 23299,
+      "shape_leaves": 21059
+    },
+    "masks": {
+      "corner": 32,
+      "other": 400,
+      "slab": 2244,
+      "wedge": 1588
+    },
+    "parts": 1,
+    "steps": [
+      200
+    ],
+    "storage": {
+      "occupancy_bytes": 63104,
+      "slots": 299744,
+      "volumes": 1
+    }
+  },
+  "LightningTank": {
+    "grid": {
+      "1000": {
+        "any_extra": 79769,
+        "blocks": 238,
+        "extra": 19513,
+        "functional": 14400,
+        "lost_functional": 3624,
+        "missing": 15224,
+        "paint_leaves": 90715,
+        "role_leaves": 86560,
+        "shape_leaves": 77569,
+        "solid": 100591
+      },
+      "400": {
+        "any_extra": 35009,
+        "blocks": 2173,
+        "extra": 11609,
+        "functional": 14400,
+        "lost_functional": 1934,
+        "missing": 7192,
+        "paint_leaves": 50652,
+        "role_leaves": 43977,
+        "shape_leaves": 35598,
+        "solid": 100591
+      }
+    },
+    "hierarchy": {
+      "merges_2": 10689,
+      "merges_4": 839,
+      "merges_8": 38,
+      "paint_leaves": 26048,
+      "role_leaves": 19629,
+      "shape_leaves": 17137
+    },
+    "masks": {
+      "corner": 2,
+      "other": 117,
+      "slab": 2114,
+      "wedge": 738
+    },
+    "parts": 6,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 53280,
+      "slots": 314640,
+      "volumes": 5
+    }
+  },
+  "Meridian": {
+    "grid": {
+      "1000": {
+        "any_extra": 10774,
+        "blocks": 176,
+        "extra": 2214,
+        "functional": 424,
+        "lost_functional": 52,
+        "missing": 2721,
+        "paint_leaves": 7272,
+        "role_leaves": 7024,
+        "shape_leaves": 7024,
+        "solid": 7272
+      },
+      "400": {
+        "any_extra": 4304,
+        "blocks": 1447,
+        "extra": 2620,
+        "functional": 424,
+        "lost_functional": 6,
+        "missing": 604,
+        "paint_leaves": 5662,
+        "role_leaves": 4864,
+        "shape_leaves": 4605,
+        "solid": 7272
+      }
+    },
+    "hierarchy": {
+      "merges_2": 344,
+      "merges_4": 1,
+      "paint_leaves": 5662,
+      "role_leaves": 4857,
+      "shape_leaves": 4577
+    },
+    "masks": {
+      "other": 242,
+      "slab": 494,
+      "wedge": 330
+    },
+    "parts": 6,
+    "steps": [
+      200
+    ],
+    "storage": {
+      "occupancy_bytes": 8512,
+      "slots": 35056,
+      "volumes": 5
+    }
+  },
+  "NuclearSilo": {
+    "grid": {
+      "1000": {
+        "any_extra": 34734,
+        "blocks": 555,
+        "extra": 14122,
+        "functional": 22022,
+        "lost_functional": 3366,
+        "missing": 8452,
+        "paint_leaves": 67191,
+        "role_leaves": 53431,
+        "shape_leaves": 48056,
+        "solid": 82026
+      },
+      "400": {
+        "any_extra": 7526,
+        "blocks": 11194,
+        "extra": 7382,
+        "functional": 22022,
+        "lost_functional": 0,
+        "missing": 48,
+        "paint_leaves": 22918,
+        "role_leaves": 17598,
+        "shape_leaves": 17108,
+        "solid": 82026
+      }
+    },
+    "hierarchy": {
+      "merges_2": 9204,
+      "merges_4": 901,
+      "paint_leaves": 18298,
+      "role_leaves": 11291,
+      "shape_leaves": 10542
+    },
+    "masks": {
+      "other": 4,
+      "slab": 1793,
+      "wedge": 123
+    },
+    "parts": 1,
+    "steps": [
+      150
+    ],
+    "storage": {
+      "occupancy_bytes": 36864,
+      "slots": 294912,
+      "volumes": 1
+    }
+  },
+  "PowerPlantT1": {
+    "grid": {
+      "1000": {
+        "any_extra": 113200,
+        "blocks": 228,
+        "extra": 40400,
+        "functional": 1690,
+        "lost_functional": 200,
+        "missing": 21200,
+        "paint_leaves": 114800,
+        "role_leaves": 82832,
+        "shape_leaves": 74840,
+        "solid": 114800
+      },
+      "400": {
+        "any_extra": 55184,
+        "blocks": 2658,
+        "extra": 11929,
+        "functional": 1690,
+        "lost_functional": 0,
+        "missing": 11849,
+        "paint_leaves": 77441,
+        "role_leaves": 40271,
+        "shape_leaves": 35987,
+        "solid": 114800
+      }
+    },
+    "hierarchy": {
+      "merges_2": 12243,
+      "merges_4": 1183,
+      "merges_8": 110,
+      "paint_leaves": 42357,
+      "role_leaves": 20048,
+      "shape_leaves": 18277
+    },
+    "masks": {
+      "other": 50,
+      "slab": 3226,
+      "wedge": 611
+    },
+    "parts": 1,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 86400,
+      "slots": 576000,
+      "volumes": 1
+    }
+  },
+  "PowerPlantT2": {
+    "grid": {
+      "1000": {
+        "any_extra": 641050,
+        "blocks": 1177,
+        "extra": 60879,
+        "functional": 6588,
+        "lost_functional": 0,
+        "missing": 179829,
+        "paint_leaves": 531954,
+        "role_leaves": 352134,
+        "shape_leaves": 336150,
+        "solid": 535950
+      },
+      "400": {
+        "any_extra": 185522,
+        "blocks": 11273,
+        "extra": 46663,
+        "functional": 6588,
+        "lost_functional": 0,
+        "missing": 37781,
+        "paint_leaves": 289998,
+        "role_leaves": 137853,
+        "shape_leaves": 126009,
+        "solid": 535950
+      }
+    },
+    "hierarchy": {
+      "merges_2": 60468,
+      "merges_4": 6319,
+      "merges_8": 426,
+      "paint_leaves": 114557,
+      "role_leaves": 65459,
+      "shape_leaves": 59957
+    },
+    "masks": {
+      "other": 176,
+      "slab": 10502,
+      "wedge": 1814
+    },
+    "parts": 1,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 691200,
+      "slots": 5184000,
+      "volumes": 1
+    }
+  },
+  "PowerPlantT3": {
+    "grid": {
+      "1000": {
+        "any_extra": 921132,
+        "blocks": 1878,
+        "extra": 96065,
+        "functional": 7200,
+        "lost_functional": 0,
+        "missing": 214933,
+        "paint_leaves": 879945,
+        "role_leaves": 477348,
+        "shape_leaves": 465360,
+        "solid": 956868
+      },
+      "400": {
+        "any_extra": 266876,
+        "blocks": 19121,
+        "extra": 105973,
+        "functional": 7200,
+        "lost_functional": 208,
+        "missing": 46713,
+        "paint_leaves": 524184,
+        "role_leaves": 241629,
+        "shape_leaves": 234573,
+        "solid": 956868
+      }
+    },
+    "hierarchy": {
+      "merges_2": 111250,
+      "merges_4": 11353,
+      "merges_8": 818,
+      "paint_leaves": 239753,
+      "role_leaves": 92921,
+      "shape_leaves": 89953
+    },
+    "masks": {
+      "other": 218,
+      "slab": 14609,
+      "wedge": 1849
+    },
+    "parts": 1,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 1216000,
+      "slots": 7600000,
+      "volumes": 1
+    }
+  },
+  "PryahaT4": {
+    "grid": {
+      "1000": {
+        "any_extra": 47899,
+        "blocks": 738,
+        "extra": 8543,
+        "functional": 1376,
+        "lost_functional": 125,
+        "missing": 10169,
+        "paint_leaves": 43577,
+        "role_leaves": 36287,
+        "shape_leaves": 34303,
+        "solid": 43701
+      },
+      "400": {
+        "any_extra": 12787,
+        "blocks": 7061,
+        "extra": 6992,
+        "functional": 1376,
+        "lost_functional": 0,
+        "missing": 1797,
+        "paint_leaves": 29365,
+        "role_leaves": 17297,
+        "shape_leaves": 15631,
+        "solid": 43701
+      }
+    },
+    "hierarchy": {
+      "merges_2": 3772,
+      "merges_4": 143,
+      "paint_leaves": 29323,
+      "role_leaves": 16296,
+      "shape_leaves": 14350
+    },
+    "masks": {
+      "corner": 10,
+      "other": 367,
+      "slab": 1348,
+      "wedge": 1326
+    },
+    "parts": 1,
+    "steps": [
+      200
+    ],
+    "storage": {
+      "occupancy_bytes": 33600,
+      "slots": 235200,
+      "volumes": 1
+    }
+  },
+  "RazlomT3": {
+    "grid": {
+      "1000": {
+        "any_extra": 6251,
+        "blocks": 828,
+        "extra": 1481,
+        "functional": 884,
+        "lost_functional": 30,
+        "missing": 2034,
+        "paint_leaves": 11321,
+        "role_leaves": 7265,
+        "shape_leaves": 5965,
+        "solid": 16105
+      },
+      "400": {
+        "any_extra": 0,
+        "blocks": 16105,
+        "extra": 0,
+        "functional": 884,
+        "paint_leaves": 16105,
+        "role_leaves": 16105,
+        "shape_leaves": 16105,
+        "solid": 16105
+      }
+    },
+    "hierarchy": {
+      "merges_2": 1554,
+      "paint_leaves": 6781,
+      "role_leaves": 5227,
+      "shape_leaves": 4968
+    },
+    "masks": {
+      "corner": 12,
+      "other": 27,
+      "slab": 513,
+      "wedge": 204
+    },
+    "parts": 2,
+    "steps": [
+      300
+    ],
+    "storage": {
+      "occupancy_bytes": 9216,
+      "slots": 55296,
+      "volumes": 1
+    }
+  },
+  "SkobaDrone": {
+    "grid": {
+      "1000": {
+        "any_extra": 111268,
+        "blocks": 21,
+        "functional": 240,
+        "lost_functional": 240,
+        "missing": 7132,
+        "paint_leaves": 7132,
+        "role_leaves": 7132,
+        "shape_leaves": 7132,
+        "solid": 7132
+      },
+      "400": {
+        "any_extra": 38180,
+        "blocks": 94,
+        "functional": 240,
+        "lost_functional": 240,
+        "missing": 7132,
+        "paint_leaves": 7132,
+        "role_leaves": 7132,
+        "shape_leaves": 7132,
+        "solid": 7132
+      }
+    },
+    "hierarchy": {
+      "merges_2": 534,
+      "merges_4": 14,
+      "paint_leaves": 4157,
+      "role_leaves": 3296,
+      "shape_leaves": 3177
+    },
+    "masks": {
+      "slab": 640,
+      "wedge": 34
+    },
+    "parts": 1,
+    "steps": [
+      50
+    ],
+    "storage": {
+      "occupancy_bytes": 23808,
+      "slots": 190464,
+      "volumes": 1
+    }
+  },
+  "Spider": {
+    "grid": {
+      "1000": {
+        "any_extra": 22771,
+        "blocks": 930,
+        "extra": 7218,
+        "functional": 8254,
+        "lost_functional": 553,
+        "missing": 5258,
+        "paint_leaves": 59087,
+        "role_leaves": 36125,
+        "shape_leaves": 26329,
+        "solid": 64069
+      },
+      "400": {
+        "any_extra": 9379,
+        "blocks": 9501,
+        "extra": 5576,
+        "functional": 8254,
+        "lost_functional": 112,
+        "missing": 1229,
+        "paint_leaves": 32129,
+        "role_leaves": 18359,
+        "shape_leaves": 15958,
+        "solid": 64069
+      }
+    },
+    "hierarchy": {
+      "merges_2": 6372,
+      "merges_4": 442,
+      "paint_leaves": 32149,
+      "role_leaves": 16371,
+      "shape_leaves": 13340
+    },
+    "masks": {
+      "corner": 10,
+      "other": 410,
+      "slab": 1088,
+      "wedge": 672
+    },
+    "parts": 46,
+    "steps": [
+      200
+    ],
+    "storage": {
+      "occupancy_bytes": 81280,
+      "slots": 388160,
+      "volumes": 45
+    }
+  },
+  "Strider": {
+    "grid": {
+      "1000": {
+        "any_extra": 27031,
+        "blocks": 82,
+        "extra": 4321,
+        "functional": 2245,
+        "lost_functional": 1167,
+        "missing": 5690,
+        "paint_leaves": 19639,
+        "role_leaves": 14883,
+        "shape_leaves": 14883,
+        "solid": 20721
+      },
+      "400": {
+        "any_extra": 11507,
+        "blocks": 641,
+        "extra": 3148,
+        "functional": 2245,
+        "lost_functional": 426,
+        "missing": 2405,
+        "paint_leaves": 16019,
+        "role_leaves": 11011,
+        "shape_leaves": 9814,
+        "solid": 20721
+      }
+    },
+    "hierarchy": {
+      "merges_2": 1905,
+      "merges_4": 113,
+      "merges_8": 5,
+      "paint_leaves": 9941,
+      "role_leaves": 6560,
+      "shape_leaves": 5769
+    },
+    "masks": {
+      "corner": 25,
+      "other": 319,
+      "slab": 173,
+      "wedge": 436
+    },
+    "parts": 28,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 25632,
+      "slots": 92552,
+      "volumes": 27
+    }
+  },
+  "Tank": {
+    "grid": {
+      "1000": {
+        "any_extra": 18795,
+        "blocks": 80,
+        "extra": 8716,
+        "functional": 3487,
+        "lost_functional": 306,
+        "missing": 3105,
+        "paint_leaves": 27243,
+        "role_leaves": 26409,
+        "shape_leaves": 24611,
+        "solid": 28293
+      },
+      "400": {
+        "any_extra": 12299,
+        "blocks": 747,
+        "extra": 4938,
+        "functional": 3487,
+        "lost_functional": 252,
+        "missing": 2335,
+        "paint_leaves": 18323,
+        "role_leaves": 16481,
+        "shape_leaves": 14528,
+        "solid": 28293
+      }
+    },
+    "hierarchy": {
+      "merges_2": 2630,
+      "merges_4": 148,
+      "merges_8": 3,
+      "paint_leaves": 11717,
+      "role_leaves": 8826,
+      "shape_leaves": 7979
+    },
+    "masks": {
+      "corner": 2,
+      "other": 318,
+      "slab": 538,
+      "wedge": 635
+    },
+    "parts": 15,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 9488,
+      "slots": 56288,
+      "volumes": 14
+    }
+  },
+  "TurretT1": {
+    "grid": {
+      "1000": {
+        "any_extra": 18634,
+        "blocks": 43,
+        "extra": 3701,
+        "functional": 930,
+        "lost_functional": 156,
+        "missing": 3567,
+        "paint_leaves": 12866,
+        "role_leaves": 12866,
+        "shape_leaves": 12866,
+        "solid": 12866
+      },
+      "400": {
+        "any_extra": 8990,
+        "blocks": 367,
+        "extra": 2462,
+        "functional": 930,
+        "lost_functional": 74,
+        "missing": 1920,
+        "paint_leaves": 12836,
+        "role_leaves": 9875,
+        "shape_leaves": 9188,
+        "solid": 12866
+      }
+    },
+    "hierarchy": {
+      "merges_2": 962,
+      "merges_4": 47,
+      "paint_leaves": 9828,
+      "role_leaves": 5803,
+      "shape_leaves": 5502
+    },
+    "masks": {
+      "other": 118,
+      "slab": 390,
+      "wedge": 520
+    },
+    "parts": 2,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 8640,
+      "slots": 38880,
+      "volumes": 1
+    }
+  },
+  "TurretT2": {
+    "grid": {
+      "1000": {
+        "any_extra": 44500,
+        "blocks": 93,
+        "extra": 5070,
+        "functional": 4664,
+        "lost_functional": 348,
+        "missing": 8338,
+        "paint_leaves": 31068,
+        "role_leaves": 29370,
+        "shape_leaves": 27372,
+        "solid": 31068
+      },
+      "400": {
+        "any_extra": 16228,
+        "blocks": 772,
+        "extra": 4108,
+        "functional": 4664,
+        "lost_functional": 32,
+        "missing": 3080,
+        "paint_leaves": 29382,
+        "role_leaves": 16476,
+        "shape_leaves": 14838,
+        "solid": 31068
+      }
+    },
+    "hierarchy": {
+      "merges_2": 2996,
+      "merges_4": 224,
+      "merges_8": 6,
+      "paint_leaves": 22290,
+      "role_leaves": 8486,
+      "shape_leaves": 7114
+    },
+    "masks": {
+      "corner": 8,
+      "other": 246,
+      "slab": 684,
+      "wedge": 506
+    },
+    "parts": 2,
+    "steps": [
+      100
+    ],
+    "storage": {
+      "occupancy_bytes": 16128,
+      "slots": 96768,
+      "volumes": 1
+    }
+  },
+  "Walker04": {
+    "grid": {
+      "1000": {
+        "any_extra": 8448,
+        "blocks": 4089,
+        "extra": 4643,
+        "functional": 888,
+        "lost_functional": 10,
+        "missing": 1227,
+        "paint_leaves": 13997,
+        "role_leaves": 9851,
+        "shape_leaves": 9277,
+        "solid": 23072
+      },
+      "400": {
+        "any_extra": 0,
+        "blocks": 23072,
+        "extra": 0,
+        "functional": 888,
+        "paint_leaves": 23072,
+        "role_leaves": 23072,
+        "shape_leaves": 23072,
+        "solid": 23072
+      }
+    },
+    "hierarchy": {
+      "merges_2": 1807,
+      "paint_leaves": 14413,
+      "role_leaves": 10423,
+      "shape_leaves": 9849
+    },
+    "masks": {
+      "corner": 9,
+      "other": 418,
+      "slab": 907,
+      "wedge": 572
+    },
+    "parts": 31,
+    "steps": [
+      500
+    ],
+    "storage": {
+      "occupancy_bytes": 116480,
+      "slots": 546418,
+      "volumes": 31
+    }
+  }
+}

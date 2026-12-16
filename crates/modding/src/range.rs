@@ -107,11 +107,14 @@ pub enum RangeUnitKind {
     PowerPlantT3,
     PryahaT4,
     KupelT4,
+    Meridian,
+    Iris,
+    Fumarole,
 }
 
 impl RangeUnitKind {
     /// Canonical order for kind-indexed capability tables.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 31] = [
         Self::Tank,
         Self::Strider,
         Self::Spider,
@@ -140,6 +143,9 @@ impl RangeUnitKind {
         Self::PowerPlantT3,
         Self::PryahaT4,
         Self::KupelT4,
+        Self::Meridian,
+        Self::Iris,
+        Self::Fumarole,
     ];
     pub const COUNT: usize = Self::ALL.len();
     pub const fn index(self) -> usize {
@@ -172,7 +178,29 @@ impl RangeUnitKind {
             Self::PowerPlantT3 => 25,
             Self::PryahaT4 => 26,
             Self::KupelT4 => 27,
+            Self::Meridian => 28,
+            Self::Iris => 29,
+            Self::Fumarole => 30,
         }
+    }
+
+    /// The built-in polygon chassis also carry an immutable physical template.
+    pub const fn studio_chassis(self) -> bool {
+        matches!(self, Self::Meridian | Self::Iris | Self::Fumarole)
+    }
+
+    /// Physical blueprints are part of the ruleset. Loading a visual pack
+    /// cannot change placement, collision, ammunition or replay state.
+    pub fn studio_blueprint(self) -> Option<RangeBody> {
+        let data = match self {
+            Self::Meridian => include_str!("../../../data/asset-studio/fleet/meridian/body.ron"),
+            Self::Iris => include_str!("../../../data/asset-studio/fleet/iris/body.ron"),
+            Self::Fumarole => include_str!("../../../data/asset-studio/fleet/fumarole/body.ron"),
+            _ => return None,
+        };
+        let def: RangeBody = ron::from_str(data).expect("shipped 3D chassis");
+        assert!(def.valid(self));
+        Some(def)
     }
 
     pub const fn emplacement(self) -> bool {
@@ -230,7 +258,7 @@ pub struct RangeUnitDef {
     pub weapon: Option<RangeLoadout>,
 }
 
-/// A rigid authored body for a placed Tank or Base.
+/// An authored rigid body or registered drive, optionally with a rotating upper group.
 /// Coordinates are local X, up Y, Z, with half-open cuboids in paint order.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -256,6 +284,9 @@ pub struct RangeBody {
     pub cuts: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mobility: Option<StudioDrive>,
+    /// First Y row of a separately aimed upper assembly. Omitted on historical rigs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotating_at: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub barrel: Option<([u8; 3], [u8; 3], u8)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,7 +316,7 @@ pub enum RangeBodyFinish {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub enum StudioDrive { Wheels, Walk, Hybrid }
+pub enum StudioDrive { Wheels, Walk, Hybrid, Joint }
 
 impl RangeBody {
     pub fn voxel_codes(&self) -> impl Iterator<Item = Option<u8>> + '_ {
@@ -306,7 +337,7 @@ impl RangeBody {
             let index = (packed >> 20) as usize;
             let side = ((packed >> 16) & 15) as u8;
             let codes = [12, 8, 4, 0].map(|shift| ((packed >> shift) & 15u64) as u8);
-            (side < 6 && codes.iter().all(|c| (1..=14).contains(c)))
+            (side < 6 && codes.iter().all(|c| (1..=15).contains(c)))
                 .then_some((index, side, codes))
         })
     }
@@ -353,12 +384,32 @@ impl RangeBody {
     }
 
     fn valid(&self, kind: RangeUnitKind) -> bool {
+        // Locomotion and the head split are part of the rules, never inferred
+        // from the picture. Do not reinterpret a historical rigid scene.
+        let kind = match kind {
+            RangeUnitKind::Meridian if self.mobility == Some(StudioDrive::Wheels)
+                && self.rotating_at.is_some() => RangeUnitKind::Tank,
+            RangeUnitKind::Fumarole if self.mobility == Some(StudioDrive::Joint)
+                && self.rotating_at.is_some() => RangeUnitKind::Tank,
+            RangeUnitKind::Iris if self.mobility == Some(StudioDrive::Walk)
+                && self.rotating_at.is_some() => RangeUnitKind::Strider,
+            _ if kind.studio_chassis() => return false,
+            _ => kind,
+        };
+        if let Some(y) = self.rotating_at {
+            if y == 0 || y >= self.size[1] || self.voxels.is_none()
+                || !self.micro.is_empty() || !self.cuts.is_empty()
+                || self.barrel.is_none_or(|(lo, _, _)| lo[1] < y)
+            {
+                return false;
+            }
+        }
         let inside = |min: &[u8; 3], max: &[u8; 3]| {
             (0..3).all(|a| min[a] < max[a] && max[a] <= self.size[a])
         };
         (match self.mobility {
             None => matches!(kind, RangeUnitKind::Tank | RangeUnitKind::Base),
-            Some(StudioDrive::Wheels) => kind == RangeUnitKind::Tank && self.voxels.is_some(),
+            Some(StudioDrive::Wheels | StudioDrive::Joint) => kind == RangeUnitKind::Tank && self.voxels.is_some(),
             Some(StudioDrive::Walk | StudioDrive::Hybrid) => kind == RangeUnitKind::Strider && self.voxels.is_some(),
         })
             && (1..=8).contains(&self.core_size)
@@ -371,7 +422,7 @@ impl RangeBody {
                     && self.valid_micro(voxels)
                     && self.valid_cuts(voxels)
                     && self.voxel_codes().all(|code| {
-                        code.is_some_and(|code| code == 0 || code >> 4 <= 14 && (1..=5).contains(&(code & 15)))
+                        code.is_some_and(|code| code == 0 || (1..=5).contains(&(code & 15)))
                     }),
                 None => self.micro.is_empty() && self.cuts.is_empty() && self.size.iter().all(|n| (1..=64).contains(n))
                     && (1..=48).contains(&self.parts.len())
@@ -382,7 +433,7 @@ impl RangeBody {
                 None => kind == RangeUnitKind::Base,
             }
             && self.barrel.is_none_or(|(min, max, axis)| {
-                kind == RangeUnitKind::Tank && axis == 0 && inside(&min, &max)
+                matches!(kind, RangeUnitKind::Tank | RangeUnitKind::Strider) && axis == 0 && inside(&min, &max)
             })
     }
 }
@@ -983,6 +1034,9 @@ pub struct RangeLayout {
     /// Optional scene-local bodies by index in the initial roster.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unit_bodies: BTreeMap<usize, RangeBody>,
+    /// Repeated Studio bodies. Keys and values are initial roster indices.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unit_body_refs: BTreeMap<usize, usize>,
     /// Later blocks override earlier blocks, allowing cladding and cutouts.
     pub blocks: Vec<RangeBlock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1115,10 +1169,41 @@ pub const fn stock_size() -> [u32; 3] {
     [640, 192, 640]
 }
 impl RangeLayout {
+    /// One hop only. Each copy owns live damage and uses the original
+    /// immutable template, even if its owner is already a wreck at runtime.
+    pub fn unit_body(&self, index: usize) -> Option<&RangeBody> {
+        self.unit_bodies.get(&self.unit_body_owner(index))
+    }
+
+    pub fn unit_body_owner(&self, index: usize) -> usize {
+        self.unit_body_refs.get(&index).copied().unwrap_or(index)
+    }
+
+    pub fn clear_unit_bodies(&mut self) {
+        self.unit_bodies.clear();
+        self.unit_body_refs.clear();
+    }
+
     pub fn remove_unit_body(&mut self, index: usize) {
-        self.unit_bodies.remove(&index);
-        let later = self.unit_bodies.split_off(&(index + 1));
-        self.unit_bodies.extend(later.into_iter().map(|(i, body)| (i - 1, body)));
+        self.unit_body_refs.remove(&index);
+        if let Some(body) = self.unit_bodies.remove(&index) {
+            // The editor can delete the first copy. Promote the lowest
+            // surviving roster index and update its siblings before shifting.
+            let next = self.unit_body_refs.iter()
+                .find_map(|(&i, &source)| (source == index).then_some(i));
+            if let Some(next) = next {
+                self.unit_body_refs.remove(&next);
+                self.unit_bodies.insert(next, body);
+                for source in self.unit_body_refs.values_mut() {
+                    if *source == index { *source = next; }
+                }
+            }
+        }
+        let smaller = |id| if id > index { id - 1 } else { id };
+        self.unit_bodies = std::mem::take(&mut self.unit_bodies).into_iter()
+            .map(|(i, def)| (smaller(i), def)).collect();
+        self.unit_body_refs = std::mem::take(&mut self.unit_body_refs).into_iter()
+            .map(|(i, source)| (smaller(i), smaller(source))).collect();
     }
 
     pub fn unit_yaw(&self, index: usize) -> u8 {
@@ -1237,9 +1322,31 @@ impl RangeLayout {
         if r.unit_bodies.len() > 8 {
             return Err("at most eight authored unit bodies per range".into());
         }
+        let volume = |body: &RangeBody| body.size.iter().map(|&n| usize::from(n)).product::<usize>();
+        let mut slots = 0;
         for (&i, body) in &r.unit_bodies {
             if !r.units.get(i).is_some_and(|u| body.valid(u.kind)) {
                 return Err(format!("invalid authored body for unit {i}"));
+            }
+            slots += volume(body);
+        }
+        if r.unit_body_refs.len() > MAX_RANGE_UNITS {
+            return Err("too many authored body references".into());
+        }
+        for (&id, &source) in &r.unit_body_refs {
+            let Some(template) = r.unit_bodies.get(&source) else {
+                return Err(format!("missing body definition for unit {id}"));
+            };
+            if r.unit_bodies.contains_key(&id)
+                || !r.units.get(id).is_some_and(|u| u.kind == r.units[source].kind)
+            {
+                return Err(format!("invalid authored body reference for unit {id}"));
+            }
+            // Keep the original worst-case live volume for eight 64³ grids.
+            // A short reference must not turn a small file into 128 huge bodies.
+            slots += volume(template);
+            if slots > 8 * 64usize.pow(3) {
+                return Err("authored instance volume exceeds the range budget".into());
             }
         }
         let size = r.size.map(|v| v as i32);
@@ -1544,6 +1651,70 @@ impl RangeLayout {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn studio_rotating_templates_require_consistent_chassis_and_mounts() {
+        use RangeUnitKind::*;
+        for kind in [Meridian, Iris, Fumarole] {
+            let def = kind.studio_blueprint().unwrap();
+            assert!(def.valid(kind));
+            for other in [Meridian, Iris, Fumarole] {
+                assert_eq!(def.valid(other), other == kind);
+            }
+            for bad in [None, Some(0), Some(def.size[1]), Some(def.barrel.unwrap().0[1] + 1)] {
+                assert!(!RangeBody { rotating_at: bad, ..def.clone() }.valid(kind));
+            }
+            assert!(!RangeBody { mobility: None, ..def.clone() }.valid(kind));
+            assert!(!RangeBody { barrel: None, ..def.clone() }.valid(kind));
+            assert!(!RangeBody { micro: "0000001111".into(), ..def.clone() }.valid(kind));
+            assert!(!RangeBody { cuts: "000001".into(), ..def }.valid(kind));
+        }
+    }
+
+    #[test]
+    fn studio_body_references_survive_removing_a_copy_and_promoting_the_owner() {
+        let mut r = RangeLayout::from_ron(include_str!(
+            "../../../data/asset-studio/meridian/scene.ron"
+        )).unwrap();
+        assert!(!r.to_ron().unwrap().contains("unit_body_refs"));
+        let original = r.unit_bodies[&0].clone();
+        for i in 1..5 {
+            r.units.push(r.units[0].clone());
+            r.unit_body_refs.insert(i, 0);
+        }
+        let mut r = RangeLayout::from_ron(&r.to_ron().unwrap()).unwrap();
+        for id in [2,0,0,1] {
+            r.units.remove(id);
+            r.remove_unit_body(id);
+            assert_eq!(r.unit_bodies.len(),1);
+            assert_eq!(r.unit_body_refs.len()+1,r.units.len());
+            assert!((0..r.units.len()).all(|i| r.unit_body(i)==Some(&original)));
+            r.validate().unwrap();
+        }
+        assert!(!r.to_ron().unwrap().contains("unit_body_refs"));
+        r.clear_unit_bodies();
+        assert!(r.unit_body(0).is_none());
+    }
+
+    #[test]
+    fn studio_body_references_require_direct_compatible_and_bounded_sources() {
+        let mut r = RangeLayout::from_ron(include_str!(
+            "../../../data/asset-studio/meridian/scene.ron"
+        )).unwrap();
+        r.units.resize(3,r.units[0].clone());
+        for refs in [[(1,2),(2,1)],[(1,0),(2,1)],[(0,0),(2,0)],[(1,3),(2,0)],[(3,0),(2,0)]] {
+            r.unit_body_refs = refs.into_iter().collect();
+            assert!(r.validate().is_err());
+        }
+        r.unit_body_refs = [(1,0),(2,0)].into_iter().collect();
+        r.units[1].kind=RangeUnitKind::Base;
+        assert!(r.validate().is_err());
+        r.units[1].kind=RangeUnitKind::Tank;
+        r.validate().unwrap();
+        r.units.resize(MAX_RANGE_UNITS, r.units[0].clone());
+        r.unit_body_refs=(1..MAX_RANGE_UNITS).map(|i|(i,0)).collect();
+        assert!(r.validate().unwrap_err().contains("instance volume"));
+    }
+
+    #[test]
     fn raster_body_validates_volume_size_and_codes() {
         let mut body = RangeBody {
             size: [90, 1, 1],
@@ -1554,6 +1725,7 @@ mod tests {
             micro: String::new(),
             cuts: String::new(),
             mobility: None,
+            rotating_at: None,
             barrel: None,
             fuel: None,
         };
@@ -1561,12 +1733,18 @@ mod tests {
         assert_eq!(body.voxel_codes().next(), Some(Some(0x82)));
         body.micro = "000000888e0005912345".into();
         assert!(body.valid(RangeUnitKind::Base));
-        for bad in ["0", "0000061111", "0000010000", "000001111f", "0005a11111", "00000011110000011111"] {
+        body.micro = "000001111f".into();
+        assert!(body.valid(RangeUnitKind::Base));
+        assert_eq!(RangeBody::micro_tiles(&body.micro).next(), Some(Some((0, 1, [1, 1, 1, 15]))));
+        for bad in ["0", "0000061111", "0000010000", "000001111g", "0005a11111", "00000011110000011111"] {
             body.micro = bad.into();
             assert!(!body.valid(RangeUnitKind::Base), "{bad}");
         }
         body.micro.clear();
         body.voxels.as_mut().unwrap().replace_range(..2, "f1");
+        assert!(body.valid(RangeUnitKind::Base));
+        assert_eq!(body.voxel_codes().next(), Some(Some(0xf1)));
+        body.voxels.as_mut().unwrap().replace_range(..2, "f6");
         assert!(!body.valid(RangeUnitKind::Base));
         body.voxels = Some("82".repeat(89));
         assert!(!body.valid(RangeUnitKind::Base));

@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Меридиан · RTS VOX</title>
+  <link href="media/meridian.css" rel="stylesheet">
+</head>
+<body>
+<header>
+  <a class="wordmark" href="#model"><svg width="35" height="32" viewBox="0 0 35 32" aria-hidden="true">
+    <path d="M2 25V15a12 12 0 0 1 24 0v10m-18 0v-8a12 12 0 0 1 24 0v8M0 29h34" fill="none" stroke="currentColor" stroke-width="2.7"/>
+  </svg>RTS VOX</a>
+  <nav aria-label="Разделы"><a href="#model">Осмотр</a><a href="#game">Игра</a><a href="#speed">Замеры</a></nav>
+  <a class="source" href="source/meridian.glb" download>Модель GLB ↓</a>
+</header>
+<main>
+<section id="model" aria-label="Интерактивная модель">
+  <div class="stage">
+    <div class="badge"><span class="dot"></span><span id="object">Ровер</span> <b>/</b> <span id="stage-mode">3D</span></div>
+    <canvas id="viewport" aria-label="Трёхмерная модель ровера. Для вращения перетащите её, для изменения масштаба используйте колесо мыши." tabindex="0"></canvas>
+    <div id="fallback" hidden role="alert"></div>
+    <div class="actions">
+      <div class="angles" role="group" aria-label="Положение камеры">
+        <button id="rest" aria-label="Исходный ракурс">Общий</button><button id="side">Сбоку</button><button id="top">Сверху</button>
+      </div>
+      <div class="angles magnify" role="group" aria-label="Приближение камеры">
+        <button id="minus" aria-label="Отдалить">−</button><button id="plus" aria-label="Приблизить">+</button>
+      </div>
+    </div>
+  </div>
+  <aside>
+    <small>Экспериментальная сборка</small>
+    <h1>Меридиан</h1>
+    <p>Сначала собрали полную 3D-модель. По её объёму рассчитали ячейки, которые принимают удар и могут оторваться.</p>
+    <fieldset><legend>Показать</legend>
+      <div data-control="mode"><button data-val="mesh">Модель</button><button data-val="grid">С сеткой</button><button data-val="voxels">Воксели</button></div>
+    </fieldset>
+    <fieldset><legend>Узел</legend>
+      <div data-control="part"><button data-val="all">Целиком</button><button data-val="wheel">Колесо</button><button data-val="hull">Корпус</button></div>
+    </fieldset>
+    <fieldset><legend>Ячейки физики <output id="cells"></output></legend>
+      <div data-control="pitch"><button data-val="200">20 см</button><button data-val="100">10 см</button></div>
+    </fieldset>
+    <fieldset><legend>Состояние после удара</legend>
+      <div data-control="damage">
+        <button data-val="intact">Целый</button><button data-val="dent">Вмятина</button><button data-val="chip">Скол</button>
+        <button data-val="breach">Пробоина</button><button data-val="rim">Удар снизу</button><button data-val="upper">Удар сверху</button>
+      </div>
+    </fieldset>
+    <label class="meter" for="slice">Разрез по ячейкам <output id="depth">0 см</output></label>
+    <input id="slice" type="range" min="0" max="27" value="0">
+    <label class="meter" for="spin">Поворот колёс <output id="rotation">0°</output></label>
+    <input id="spin" type="range" min="0" max="360" value="0">
+    <p class="feedback" aria-live="polite" id="feedback">Загрузка модели…</p>
+  </aside>
+</section>
+<div class="under">
+  <span>Мышь вращает модель, колесо меняет масштаб. Можно использовать стрелки и клавиши + / −.</span>
+  <span class="key cyan">Корпус</span><span class="key amber">Колёса</span>
+</div>
+<section id="game">
+  <div class="number">01</div><div class="section-title"><h2>В игре</h2><p>Кадры из RTS VOX. В окне игры F3 переключает модель и воксели, F4 накладывает сетку. В сценах на паузе пробел запускает движение.</p></div>
+  <div class="films">
+    <video id="film" controls muted loop playsinline preload="none" aria-label="Ровер и его разрушение в игре"></video>
+    <div class="notes">
+      <h3>С чего начать</h3>
+      <div><code>01-Meridian.cmd</code><span>Свободное управление ровером</span></div>
+      <div><code>02-Grid.cmd</code><span>Модель и физическая сетка</span></div>
+      <div><code>03-Rim.cmd</code><span>Отрыв части обода по пробелу</span></div>
+      <div><code>04-Drive.cmd</code><span>Проезд после повреждения</span></div>
+      <div><code>05-Wreck.cmd</code><span>Разрушение корпуса и обломки</span></div>
+      <div><code>06-Fleet.cmd</code><span>Восемь машин на полигоне</span></div>
+      <p>Файлы запуска находятся рядом с этой страницей. Для запуска из архива сначала распакуйте всю папку.</p>
+    </div>
+  </div>
+  <div class="shots" id="shots"></div>
+</section>
+<section id="speed">
+  <div class="number">02</div><div class="section-title"><h2>Время кадра</h2><p id="method"></p></div>
+  <div id="results"></div>
+  <div class="comment" id="limitations"></div>
+</section>
+<section id="accuracy">
+  <div class="number">03</div><div class="section-title"><h2>Где расходятся силуэты</h2>
+    <p>Проверяем проекцию целой машины лучами с шагом 1 см. Каждый луч может встретить поверхность исходного GLB, занятую ячейку или обе сразу. На схеме видны просветы, которые физика закрыла, и тонкие детали без собственной ячейки.</p></div>
+  <div class="match">
+    <div class="angles" role="group" aria-label="Проекция">
+      <button data-plane="rim" aria-pressed="true">Колесо</button>
+      <button data-plane="side">Сбоку</button>
+      <button data-plane="front">Спереди</button>
+      <button data-plane="roof">Сверху</button>
+    </div>
+    <div class="legend"><span>Совпали</span><span>Только 3D</span><span>Только физика</span></div>
+  </div>
+  <div class="silhouettes">
+    <figure><figcaption>Ячейка 20 см <output id="score200"></output></figcaption><canvas id="mask200" role="img" aria-label="Силуэт с шагом 20 см"></canvas></figure>
+    <figure><figcaption>Ячейка 10 см <output id="score100"></output></figcaption><canvas id="mask100" role="img" aria-label="Силуэт с шагом 10 см"></canvas></figure>
+  </div>
+  <p class="comment">Процент показывает площадь пересечения, делённую на площадь объединения силуэтов. Он помогает сравнить геометрию. Вероятность попадания зависит ещё и от направления, глубины и позы машины.</p>
+</section>
+<section id="source">
+  <div class="number">04</div><div class="section-title"><h2>От рисунка до удара</h2><p>ImageGen задал пропорции, арки и раскраску. Художественную геометрию по рисунку собрали программно. Затем отдельный конвертер получил модель в метрах и сам построил физику.</p></div>
+  <div class="art">
+    <a href="source/meridian.png"><img alt="Лист проекций из ImageGen" loading="lazy" src="source/meridian.preview.jpg"></a>
+    <a href="source/hero.png"><img alt="Художественное изображение ровера из ImageGen" loading="lazy" src="source/hero.preview.jpg"></a>
+    <div><h3>Что можно проверить</h3>
+      <p>Переключите шаг сетки на целом ровере. Силуэт остаётся тем же. В режиме «С сеткой» видно, насколько точно ячейки огибают обод и где они перекрывают просветы.</p>
+      <p>Выберите «Колесо» и «Удар снизу». На старте пробоина у земли. Поверните колесо на 180°. Пробоина поднялась вместе со спицами. Сбросьте угол и выберите «Удар сверху» для сравнения.</p>
+      <p>Здесь показана локальная форма из игрового пакета и сохранённые данные повреждений. Положение для осмотра, освещение и разрез задаёт просмотрщик. Динамика обломков видна на записи игры.</p>
+      <div class="links"><a href="source/meridian.glb" download>GLB</a><a href="source/concept.txt">Запрос 1</a><a href="source/hero.txt">Запрос 2</a><a href="source/binding.json">Привязка</a></div>
+    </div>
+  </div>
+</section>
+</main>
+<footer>RTS VOX <b> / </b> Меридиан <b> / </b> Исследовательский ровер</footer>
+<script src="media/pack.js"></script><script src="media/geometry.js"></script><script src="media/orbit.js"></script><script src="media/inspect.js"></script>
+</body></html>

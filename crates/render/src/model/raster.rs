@@ -1,16 +1,31 @@
 //! One face normal per exposed cell side, with optional quadrant art.
-//! Faces and finishes share exact corners, including on fitted stair runs.
+//! Uncut cells stay on the lattice. Only explicit cuts and recorded impact
+//! dents can move a corner. Paint and material changes never change the shape.
 use super::{MeshBuf, UnitBody, Vec3, SIDES};
 use crate::look::{self, FINISHES};
 
 #[derive(Default)]
 struct Corner {
     origin: Vec3,
-    edges: u8,
     faces: u8,
-    normal: Vec3,
-    area: Vec3,
     dent: f32,
+}
+
+impl Corner {
+    // Deform the same corner once for every finish meeting at it. Opposing
+    // faces touch at thin sheets and diagonal contacts, which must stay put.
+    fn dented(&self) -> Vec3 {
+        if self.dent <= 0. || self.faces & (self.faces >> 1) & 0b010101 != 0 {
+            return self.origin;
+        }
+        let mut outward = Vec3::ZERO;
+        for (i, (axis, _, _)) in SIDES.iter().enumerate() {
+            if self.faces & (1 << i) != 0 {
+                outward += Vec3::from_array(axis.map(|x| x as f32));
+            }
+        }
+        self.origin - outward.normalize_or_zero() * (DENT_DEPTH * self.dent.min(1.))
+    }
 }
 
 struct Quad {
@@ -21,8 +36,6 @@ struct Quad {
     adjacent: Option<u8>,
 }
 
-#[path = "facets.rs"]
-mod facets;
 #[path = "planes.rs"]
 mod planes;
 
@@ -82,6 +95,26 @@ pub fn raster_body_to_mesh(
     dent: impl Fn([u8; 3]) -> f32,
 ) -> Owners {
     layer_mesh(body, tint, centre, outs, micro, 0..body.vol.ny, dent)
+}
+
+/// Missing or rejected polygon packs leave a plain physical import. Keep
+/// its full cells on the lattice. Authored planes are still real cuts, and
+/// an actual micro-paint sheet retains its original raster meshing rules.
+pub fn imported_body_to_mesh(
+    body: &UnitBody,
+    tint: [f32; 3],
+    centre: [f32; 3],
+    outs: &mut [MeshBuf; FINISHES],
+    micro: &str,
+    dent: impl Fn([u8; 3]) -> f32,
+) -> Owners {
+    if !micro.is_empty() {
+        return raster_body_to_mesh(body, tint, centre, outs, micro, dent);
+    }
+    let size = [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from);
+    let mut grid = Grid::whole(body, vec![None; size.iter().product()]);
+    grid.explicit_planes = true;
+    mesh_tiles(grid, tint, centre, outs, dent)
 }
 
 pub(super) fn layer_mesh(
@@ -161,7 +194,7 @@ pub(super) fn detached_mesh(
     // A piece from the middle of a shaped model can contain only full
     // cubes. Keep the parent meshing rule even if no roof cell detached.
     let mut grid = Grid::whole(&part, tiles);
-    grid.explicit_planes = source.has_cuts();
+    grid.explicit_planes = source.has_cuts() || micro.is_empty();
     let mut faces = mesh_tiles(grid, tint, pivot, outs, |p| dent(source_cell(p)));
     for face in faces.iter_mut().flatten() {
         face.cell = source_cell(face.cell);
@@ -231,13 +264,16 @@ pub(super) fn panel_mesh(
     body: &UnitBody,
     tint: [f32; 3],
     centre: [f32; 3],
+    scale: f32,
     outs: &mut [MeshBuf; FINISHES],
-    paint: super::Paint,
+    paint: Option<super::Paint>,
     (lo, hi): ([usize; 3], [usize; 3]),
     occupied: &dyn Fn(usize, usize, usize) -> bool,
     dent: impl Fn([u8; 3]) -> f32,
+    original: Option<&UnitBody>,
 ) -> Owners {
-    mesh_tiles(
+    let starts = outs.each_ref().map(|b| b.pos.len());
+    let owners = mesh_tiles(
         Grid {
             body,
             lo,
@@ -245,13 +281,42 @@ pub(super) fn panel_mesh(
             explicit_planes: body.has_cuts(),
             occupied: Some(occupied),
             tiles: Vec::new(),
-            paint: Some(paint),
+            paint,
         },
         tint,
         centre,
         outs,
-        dent,
-    )
+        &dent,
+    );
+    for ((buf, start), faces) in outs.iter_mut().zip(starts).zip(&owners) {
+        if scale != 1. {
+            for p in &mut buf.pos[start..] {
+                *p = p.map(|x| x * scale);
+            }
+        }
+        // Keep authored planes fixed. A visible band beside a shorter
+        // neighbour is not a newly exposed scar unless that cell is gone.
+        if let Some(original) = original {
+            let v = &original.vol;
+            for (i, face) in faces.iter().enumerate() {
+                let from = start + 4 * i;
+                let depth = dent(face.cell);
+                if face.neighbour().is_some_and(|p| {
+                    let [x, y, z] = p.map(usize::from);
+                    x < v.nx as usize && y < v.ny as usize && z < v.nz as usize
+                        && super::scars::same_frame(face.cell[1], p[1], original.turret_y)
+                        && v.get(x, y, z)
+                        && (!(0..3).all(|a| (lo[a]..hi[a]).contains(&usize::from(p[a])))
+                            || !occupied(x, y, z))
+                }) {
+                    buf.scars.push((from..from + 4, 0.));
+                } else if depth > 0. {
+                    buf.scars.push((from..from + 4, depth.min(1.)));
+                }
+            }
+        }
+    }
+    owners
 }
 
 fn mesh_tiles(
@@ -268,7 +333,6 @@ fn mesh_tiles(
     let strides = [1, size[0] + 1, (size[0] + 1) * (size[1] + 1)];
     let mut index = vec![usize::MAX; strides[2] * (size[2] + 1)];
     let mut nodes = Vec::<Corner>::new();
-    let mut keys = Vec::new();
     let mut faces = Vec::new();
     for z in grid.lo[2]..grid.hi[2] {
         for y in grid.lo[1]..grid.hi[1] {
@@ -317,16 +381,13 @@ fn mesh_tiles(
                             + (p[2] - grid.lo[2]) * strides[2];
                         if index[key] == usize::MAX {
                             index[key] = nodes.len();
-                            keys.push(key);
                             nodes.push(Corner {
                                 origin: Vec3::from_array(p.map(|a| a as f32)),
                                 ..Default::default()
                             });
                         }
                         let n = &mut nodes[index[key]];
-                        n.edges |= (1 << (u * 2 + i)) | (1 << (v * 2 + j));
                         n.faces |= 1 << side;
-                        n.area[axis] += if plus { 1.0 } else { -1.0 };
                         n.dent = n.dent.max(strength);
                         index[key]
                     });
@@ -341,28 +402,10 @@ fn mesh_tiles(
             }
         }
     }
-    let links: Vec<_> = keys
-        .iter()
-        .zip(&nodes)
-        .map(|(&key, n)| {
-            std::array::from_fn(|i| {
-                if n.edges & (1 << i) == 0 {
-                    return usize::MAX;
-                }
-                let d = strides[i / 2];
-                index[if i % 2 == 0 { key + d } else { key - d }]
-            })
-        })
-        .collect();
-    let pos = if grid.explicit_planes {
-        nodes.iter().map(|n| n.origin).collect()
-    } else {
-        facets::fit(&mut nodes, &links)
-    };
     let mut owners: Owners = std::array::from_fn(|_| Vec::new());
     let colours = look::FINISH_ALL.map(|f| look::to_linear(look::finish_srgb(f, tint)));
     for f in faces {
-        let mut points = f.corners.map(|i| pos[i]);
+        let mut points = f.corners.map(|i| nodes[i].origin);
         if grid.explicit_planes {
             let [x, y, z] = f.cell.map(usize::from);
             let (_, axis, plus) = SIDES[f.side];
@@ -383,30 +426,20 @@ fn mesh_tiles(
         let points = if grid.explicit_planes {
             points
         } else {
-            points.map(|v| v - centre)
+            f.corners.map(|i| nodes[i].dented() - centre)
         };
         let axis = Vec3::from_array(SIDES[f.side].0.map(|x| x as f32));
-        let flat = (points[2] - points[0])
+        let normal = (points[2] - points[0])
             .cross(points[3] - points[1])
             .normalize_or(axis);
-        let normal = if grid.explicit_planes {
-            flat
-        } else {
-            facets::direction(&nodes, f.corners, flat, axis)
-        };
-        let shade = f.corners.map(|i| facets::tone(&nodes[i], f.side));
-        let mut emit = |points: [Vec3; 4], finish: usize, colour: [f32; 4], tones: [f32; 4]| {
+        let mut emit = |points: [Vec3; 4], finish: usize, colour: [f32; 4]| {
             // Keep the 4-vertex / 6-index owner contract for triangular
             // end caps by putting the spare vertex on an existing edge.
             let mut points = points;
-            let mut tones = tones;
             if grid.explicit_planes {
                 if let Some(i) = (0..4).find(|&j| points[j] == points[(j + 1) % 4]) {
                     let prev = (i + 3) % 4;
-                    let apex = (i + 1) % 4;
-                    tones[apex] = (tones[i] + tones[apex]) * 0.5;
                     points[i] = (points[i] + points[prev]) * 0.5;
-                    tones[i] = (tones[apex] + tones[prev]) * 0.5;
                 }
                 points = points.map(|v| v - centre);
             }
@@ -416,11 +449,10 @@ fn mesh_tiles(
                 side: f.side as u8,
             });
             let base = out.pos.len() as u32;
-            for (p, t) in points.into_iter().zip(tones) {
+            for p in points {
                 out.pos.push(p.to_array());
                 out.nrm.push(normal.to_array());
-                out.col
-                    .push([colour[0] * t, colour[1] * t, colour[2] * t, colour[3]]);
+                out.col.push(colour);
             }
             out.idx.extend(triangles(points, axis).map(|j| base + j));
         };
@@ -436,7 +468,7 @@ fn mesh_tiles(
             .and_then(|paint| paint.tile(base, f.side, &colours));
         let raster = tile.filter(|(side, _)| usize::from(*side) == f.side);
         if let Some(t) = ink.filter(|t| *t == [t[0]; 4]) {
-            emit(points, f.finish, t[0], shade);
+            emit(points, f.finish, t[0]);
         } else if raster.is_some() || ink.is_some() {
             // Use lattice coordinates for paint so a cut never inherits the
             // wrong face. Stock ink retains the substrate's physical finish.
@@ -479,10 +511,10 @@ fn mesh_tiles(
                 } else {
                     quarter(points, k)
                 };
-                emit(patch, finish, colour, quarter(shade, k));
+                emit(patch, finish, colour);
             }
         } else {
-            emit(points, f.finish, colours[f.finish], shade);
+            emit(points, f.finish, colours[f.finish]);
         }
     }
     for (start, buf) in starts.into_iter().zip(outs) {
@@ -492,10 +524,7 @@ fn mesh_tiles(
 }
 
 // Shared midpoints maintain continuous positions along material boundaries.
-fn quarter<T: Copy + std::ops::Add<Output = T> + std::ops::Mul<f32, Output = T>>(
-    p: [T; 4],
-    k: usize,
-) -> [T; 4] {
+fn quarter(p: [Vec3; 4], k: usize) -> [Vec3; 4] {
     [
         p[k],
         (p[k] + p[(k + 1) % 4]) * 0.5,
@@ -625,7 +654,10 @@ mod tests {
             for (j, point) in buf.pos.iter().enumerate() {
                 let p = Vec3::from_array(*point);
                 let node = p.round();
-                assert!(node.distance(p) <= 0.46001);
+                assert!(node.distance(p) <= DENT_DEPTH * dent + 0.00001);
+                if dent == 0. {
+                    assert_eq!(p, node, "an intact corner left the cell grid");
+                }
                 let old = shared.entry(node.as_ivec3().to_array()).or_insert(*point);
                 assert_eq!(*old, *point, "split in shared corner");
                 let n = Vec3::from_array(buf.nrm[j]);
@@ -636,6 +668,11 @@ mod tests {
             }
             for quad in buf.nrm.chunks_exact(4) {
                 assert!(quad.iter().all(|n| n == &quad[0]), "rounded an edge");
+            }
+            if dent == 0. {
+                for (quad, face) in buf.nrm.chunks_exact(4).zip(&owners[k]) {
+                    assert!(quad.iter().all(|n| Vec3::from(*n) == face.outward()));
+                }
             }
             for (face, owner) in buf.idx.chunks_exact(6).zip(&owners[k]) {
                 let [x, y, z] = owner.cell.map(usize::from);
@@ -689,7 +726,7 @@ mod tests {
     }
 
     #[test]
-    fn sideways_and_inverted_steps_keep_the_real_cut_direction() {
+    fn sideways_and_inverted_steps_keep_their_own_axis_normals() {
         for run in 1..=4 {
             let mut body = UnitBody::new(14, 18, 34, 1);
             for z in 0..34 {
@@ -703,14 +740,13 @@ mod tests {
             }
             let mut out = std::array::from_fn(|_| MeshBuf::default());
             let owners = raster_body_to_mesh(&body, [1.; 3], [0.; 3], &mut out, "", |_| 0.);
-            let slope = Vec3::new(-(run as f32), 0., -1.).normalize();
             let mut directions = [0; 2];
             for (buf, cells) in out.iter().zip(owners) {
                 for (quad, source) in buf.nrm.chunks_exact(4).zip(cells) {
                     let [x, y, z] = source.cell.map(usize::from);
                     if (6..12).contains(&y) && (3..=6).contains(&x) && x + z / run == 10 {
                         assert!(
-                            slope.dot(Vec3::from_array(quad[0])) > 0.995,
+                            quad.iter().all(|n| Vec3::from(*n) == source.outward()),
                             "{run} {source:?} {quad:?}"
                         );
                         let outward = source.outward();
@@ -845,7 +881,7 @@ mod tests {
     }
 
     #[test]
-    fn fitting_compound_steps_preserves_mirror_symmetry() {
+    fn compound_steps_preserve_mirror_symmetry() {
         let mut body = UnitBody::new(8, 8, 8, 1);
         for x in 0..8 {
             for z in 0..8 {
@@ -873,7 +909,32 @@ mod tests {
     }
 
     #[test]
-    fn raster_net_slope_follows_one_plane_across_two_finishes() {
+    fn missing_polygon_pack_keeps_unpainted_stairs_and_loose_parts_on_the_grid() {
+        let mut b = UnitBody::new(13, 13, 6, 1);
+        let mut cells = Vec::new();
+        for x in 0..13 {
+            for y in 0..=x {
+                for z in 0..6 {
+                    b.set(x, y, z, Part::Armour);
+                    cells.push(([x as u8,y as u8,z as u8],Part::Armour,0));
+                }
+            }
+        }
+        let mut whole = std::array::from_fn(|_| MeshBuf::default());
+        let mut part = std::array::from_fn(|_| MeshBuf::default());
+        imported_body_to_mesh(&b, [1.;3], [0.;3], &mut whole, "", |_|1.);
+        detached_mesh(&b, &cells, [1.;3], [0.;3], &mut part, "", |p| p, |_|1.);
+        for buffers in [whole, part] {
+            assert!(buffers.iter().any(|b| !b.idx.is_empty()));
+            for buf in buffers {
+                assert!(buf.pos.iter().flatten().all(|v| v.fract() == 0.));
+                assert!(buf.nrm.iter().all(|n| n.iter().map(|v|v.abs()).sum::<f32>() == 1.));
+            }
+        }
+    }
+
+    #[test]
+    fn raster_staircase_preserves_both_sides_of_each_step_across_two_finishes() {
         let mut body = UnitBody::new(26, 26, 12, 1);
         for x in 0..26 {
             for y in 0..=x {
@@ -884,21 +945,27 @@ mod tests {
             }
         }
         let out = check(&body, 0.0);
-        let mut count = 0;
+        let mut materials = 0;
         for buf in out {
+            let mut steps = [0; 2];
             for (p, n) in buf.pos.iter().zip(&buf.nrm) {
                 if (7.0..19.0).contains(&p[0]) && p[1] > 5.0 && (4.0..8.0).contains(&p[2]) {
-                    assert!((p[1] - p[0] - 0.5).abs() < 0.03, "step left at {p:?}");
-                    assert!(Vec3::from_array(*n).dot(Vec3::new(-1., 1., 0.).normalize()) > 0.999);
-                    count += 1;
+                    assert!([0., 1.].contains(&(p[1] - p[0])));
+                    let n = Vec3::from_array(*n);
+                    assert!(n == Vec3::NEG_X || n == Vec3::Y);
+                    steps[usize::from(n == Vec3::Y)] += 1;
                 }
             }
+            if steps != [0; 2] {
+                assert!(steps.iter().all(|&n| n >= 40));
+                materials += 1;
+            }
         }
-        assert!(count > 120);
+        assert_eq!(materials, 2);
     }
 
     #[test]
-    fn raster_net_shallow_glass_has_stable_reflections() {
+    fn shallow_steps_keep_flat_treads_and_vertical_risers() {
         for run in [2, 3, 4] {
             let mut body = UnitBody::new(54, 34, 14, 1);
             for x in 0..54 {
@@ -909,25 +976,23 @@ mod tests {
                 }
             }
             let out = check(&body, 0.0);
-            let slope = Vec3::new(-1., run as f32, 0.).normalize();
-            let mut worst = 1.0_f32;
-            let mut rms = 0.0;
-            let mut count = 0;
+            let mut treads = 0;
+            let mut risers = 0;
             for buf in out {
                 for (p, n) in buf.pos.iter().zip(&buf.nrm) {
                     if (10.0..43.0).contains(&p[0]) && p[1] > 4.0 && (5.0..9.0).contains(&p[2]) {
-                        let dot = Vec3::from_array(*n).dot(slope);
-                        worst = worst.min(dot);
-                        rms += 1.0 - dot;
-                        count += 1;
+                        let n = Vec3::from_array(*n);
+                        if n == Vec3::Y {
+                            treads += 1;
+                        } else {
+                            assert_eq!(n, Vec3::NEG_X);
+                            assert_eq!(p[0] % run as f32, 0.);
+                            risers += 1;
+                        }
                     }
                 }
             }
-            eprintln!(
-                "1/{run} minimum dot={worst}, mean loss={}",
-                rms / count as f32
-            );
-            assert!(count > 120 && worst > 0.995);
+            assert!(treads > 120 && risers > 40);
         }
     }
 

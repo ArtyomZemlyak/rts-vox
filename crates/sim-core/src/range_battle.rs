@@ -373,7 +373,13 @@ pub(super) fn effective_weapon(
     if kind == RangeUnitKind::NuclearSilo {
         return Some(Weapon::Nuclear);
     }
-    if kind == RangeUnitKind::Commander {
+    if kind == RangeUnitKind::Meridian {
+        return Some(Weapon::Kinetic);
+    }
+    if kind == RangeUnitKind::Fumarole {
+        return Some(Weapon::Blast);
+    }
+    if matches!(kind, RangeUnitKind::Commander | RangeUnitKind::Iris) {
         return Some(Weapon::Energy);
     }
     if matches!(
@@ -432,6 +438,9 @@ pub(super) fn effective_weapon(
                 _,
                 Some(
                     RangeUnitKind::Tank
+                    | RangeUnitKind::Meridian
+                    | RangeUnitKind::Iris
+                    | RangeUnitKind::Fumarole
                     | RangeUnitKind::EidolonTank
                     | RangeUnitKind::LightningTank
                     | RangeUnitKind::Artillery
@@ -3379,7 +3388,9 @@ impl BlastRange {
                             | RangeUnitKind::SkobaDrone => None,
                             RangeUnitKind::Spider => Some(Weapon::Laser),
                             RangeUnitKind::LightningTank => Some(Weapon::Lightning),
-                            RangeUnitKind::EidolonTank => Some(Weapon::Kinetic),
+                            RangeUnitKind::EidolonTank | RangeUnitKind::Meridian => Some(Weapon::Kinetic),
+                            RangeUnitKind::Iris => Some(Weapon::Energy),
+                            RangeUnitKind::Fumarole => Some(Weapon::Blast),
                             RangeUnitKind::Strider => Some(Weapon::MachineGun),
                             RangeUnitKind::TurretT1 => Some(Weapon::Kinetic),
                             RangeUnitKind::TurretT2 => Some(Weapon::Energy),
@@ -4868,7 +4879,9 @@ impl BlastRange {
                 }
                 continue;
             }
-            let shell = matches!(
+            // The three articulated designs fire discrete rounds. Treating
+            // them as a continuous stream skips their firing arc and cooldown.
+            let shell = kind.studio_chassis() || matches!(
                 kind,
                 RangeUnitKind::Tank
                     | RangeUnitKind::EidolonTank

@@ -56,7 +56,7 @@ fn sample(f: Finish, u: f32, v: f32) -> Sample {
             grain * 0.09 - scratch * 0.20,
         ),
         Finish::Rubber => (0.78 + grain * 0.16, 0.90 + grain * 0.08, 0.0, grain * 0.22),
-        Finish::Enamel => (
+        Finish::Iris | Finish::Enamel => (
             0.97 - worn * 0.32, 0.32 + grain * 0.08 + worn * 0.24,
             0.13 + worn * 0.85, grain * 0.035 - worn * 0.28,
         ),

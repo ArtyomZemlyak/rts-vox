@@ -138,6 +138,9 @@ fn clean_callsign(kind: RangeUnitKind, compact: bool) -> &'static str {
         NuclearSilo => if compact { "ШАХТА" } else { "ЯДЕРНАЯ ШАХТА" },
         PryahaT4 => "ПРЯХА Т4",
         KupelT4 => "КУПЕЛЬ Т4",
+        Meridian => "МЕРИДИАН",
+        Iris => "ИРИС",
+        Fumarole => "ФУМАРОЛА",
         Crawler => "КРАУЛЕР",
         LightningTank => if compact { "Э-ТАНК" } else { "ЭЛЕКТРОТАНК" },
         EidolonTank => "СКАТ",
@@ -169,6 +172,9 @@ fn line_item_name(kind: RangeUnitKind) -> &'static str {
         NuclearSilo => "Шахта",
         PryahaT4 => "Пряха Т4",
         KupelT4 => "Купель Т4",
+        Meridian => "Меридиан",
+        Iris => "Ирис",
+        Fumarole => "Фумарола",
         Crawler => "Краулер",
         LightningTank => "Электротанк",
         EidolonTank => "Скат",
@@ -213,6 +219,9 @@ fn combat_weapon_label(
                 "Электроразряд".into()
             }
         }
+        RangeUnitKind::Meridian => "Импульсный проектор".into(),
+        RangeUnitKind::Iris => "Энергетический излучатель".into(),
+        RangeUnitKind::Fumarole => "Фугасный проектор".into(),
         RangeUnitKind::EidolonTank => "Лучевое орудие".into(),
         RangeUnitKind::Strider => "Спарка пулемётов".into(),
         RangeUnitKind::Spider => "Импульсный лазер".into(),
@@ -1186,7 +1195,10 @@ pub fn update(
             Caption::Title => selected_id.filter(|_| card_shown).map_or_else(String::new, |id| {
                 format!(
                     "{} {:02}",
-                    clean_callsign(scene.sim.units[id].kind, compact_dock),
+                    super::unit_names::picture(&scene.sim, id).map_or_else(
+                        || clean_callsign(scene.sim.units[id].kind, compact_dock),
+                        |model| model.title.as_ref(),
+                    ),
                     id + 1
                 )
             }),
@@ -1707,7 +1719,7 @@ mod tests {
         }
         assert_eq!(title, "КИЛЬ 01");
         assert_eq!(tier, "T1");
-        assert!(status.starts_with("Линия свободна"));
+        assert_eq!(status, "Свободен · ожидает заказа");
         assert!(!status.contains("М "));
 
         // Verify factory rally button is visible and toggles rally_mode cleanly.
@@ -1755,10 +1767,7 @@ mod tests {
             .iter(app.world())
             .find_map(|(c, t)| (*c == Caption::Status).then_some(t.0.clone()))
             .unwrap();
-        assert!(
-            active_status.starts_with("Линия: Танк"),
-            "factory status must reflect active production line, got {active_status:?}"
-        );
+        assert_eq!(active_status, "В производстве: Танк");
     }
 
     #[test]

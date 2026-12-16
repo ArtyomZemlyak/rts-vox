@@ -67,10 +67,11 @@ pub use paint::{stock_paint, Paint};
 mod towers;
 pub use towers::tower_mesh;
 
+pub mod polygon;
 mod raster;
 mod scars;
 pub use scars::finish_damage;
-pub use raster::{raster_body_to_mesh, segment_micro, FaceOwner, Owners};
+pub use raster::{imported_body_to_mesh, raster_body_to_mesh, segment_micro, FaceOwner, Owners};
 
 #[path = "model/rubble.rs"]
 mod rubble;
@@ -294,17 +295,10 @@ fn unit_region(
     dent: impl Fn([u8; 3]) -> f32,
     original: Option<&UnitBody>,
 ) -> Option<Owners> {
-    if let Some(ink) = paint.filter(|p| p.root()) {
-        let starts = outs.each_ref().map(|b| b.pos.len());
-        let owners = raster::panel_mesh(body, tint, centre, outs, ink, region, &occupied, dent);
-        if scale != 1. {
-            for (start, b) in starts.into_iter().zip(outs) {
-                for p in &mut b.pos[start..] {
-                    *p = p.map(|v| v * scale);
-                }
-            }
-        }
-        Some(owners)
+    if body.has_cuts() || paint.is_some_and(|p| p.root()) {
+        Some(raster::panel_mesh(
+            body, tint, centre, scale, outs, paint, region, &occupied, dent, original,
+        ))
     } else {
         body_to_mesh_region(
             body,
@@ -364,6 +358,23 @@ fn body_to_mesh_region(
     });
     let starts = outs.each_ref().map(|buf| buf.pos.len());
     let (nx, ny, nz) = (b.vol.nx as usize, b.vol.ny as usize, b.vol.nz as usize);
+    // Plain renderers (including inspection and attached wreck parts) also
+    // need the exact cell planes, regardless of whether there is a paint map.
+    if b.has_cuts() {
+        let mut lo = region.0;
+        let mut hi = region.1;
+        hi = [hi[0].min(nx), hi[1].min(ny).min(layers.1), hi[2].min(nz)];
+        lo[1] = lo[1].max(layers.0);
+        if (0..3).any(|axis| lo[axis] >= hi[axis]) {
+            return;
+        }
+        let dent = |cell| damage.as_ref().map_or(0., |d| (d.dent)(cell));
+        raster::panel_mesh(
+            b, tint, centre, scale, outs, paint, (lo, hi), &occupied, dent,
+            damage.as_ref().map(|d| d.original),
+        );
+        return;
+    }
     let bevel = bevel.clamp(0.0, 0.5);
     let half = centre;
     let lo = [region.0[0], layers.0.max(region.0[1]), region.0[2]];
@@ -421,7 +432,7 @@ fn body_to_mesh_region(
                         .and_then(|(p, colours)| p.tile(at, side, colours));
                     let face_start = out.pos.len();
                     face(axis, positive, bevel, c, tile, &free, &put, out);
-                    if damage.as_ref().is_some_and(|d| d.was_solid(neighbour)) {
+                    if damage.as_ref().is_some_and(|d| d.was_solid(y as u8, neighbour)) {
                         out.scars.push((face_start..out.pos.len(), 0.));
                     }
                 }
@@ -531,6 +542,7 @@ pub fn section_to_mesh_tinted(
 pub enum SectionArt<'a> {
     Plain,
     Stock(modding::range::RangeUnitKind),
+    Equipped(modding::range::RangeUnitKind),
     Raster(&'a str),
 }
 
@@ -550,7 +562,26 @@ pub fn range_section(
     art: SectionArt<'_>,
     config: &modding::explosion::ExplosionConfig,
 ) -> Vec<(usize, MeshBuf)> {
-    section_to_mesh_impl::<true>(template, chunk, tint, art, Some(config))
+    range_section_geometry(template, chunk, tint, art, config, None)
+}
+
+#[derive(Clone, Copy)]
+pub struct SectionModel<'a> {
+    pub pack: &'a polygon::Pack,
+    pub view: polygon::View,
+    /// The caller applies soot and the fracture pass after the local transform.
+    pub charred: bool,
+}
+
+pub fn range_section_geometry(
+    template: &UnitBody,
+    chunk: &sim_core::burst::chunk::Chunk,
+    tint: [f32; 3],
+    art: SectionArt<'_>,
+    config: &modding::explosion::ExplosionConfig,
+    model: Option<SectionModel<'_>>,
+) -> Vec<(usize, MeshBuf)> {
+    section_to_mesh_impl::<true>(template, chunk, tint, art, Some((config, model)))
 }
 
 /// A surface can be empty when an interior owner separates. It must not
@@ -574,7 +605,7 @@ fn section_surface(
         .filter(|c| usize::from(source.turret_y > 0 && c[1] >= source.turret_y) == layer);
     let owners = match art {
         SectionArt::Plain => return (false, None),
-        SectionArt::Stock(kind) if chunk.body.is_some() => {
+        SectionArt::Stock(kind) | SectionArt::Equipped(kind) if chunk.body.is_some() => {
             let Some(owners) = tower_mesh(kind, source, layer == 1, tint, buffers, dent) else {
                 return (false, None);
             };
@@ -584,7 +615,7 @@ fn section_surface(
             }
             Some(owners)
         }
-        SectionArt::Stock(kind) => {
+        SectionArt::Stock(kind) | SectionArt::Equipped(kind) => {
             let Some(tiles) = towers::tiles(kind, source) else {
                 return (false, None);
             };
@@ -602,7 +633,7 @@ fn section_surface(
         SectionArt::Raster(tiles) if chunk.body.is_some() => {
             // Imported rasters have one rigid root frame.
             if layer == 0 {
-                Some(raster_body_to_mesh(
+                Some(imported_body_to_mesh(
                     source, tint, centre, buffers, tiles, dent,
                 ))
             } else {
@@ -625,19 +656,51 @@ fn section_surface(
     (true, owners)
 }
 
+/// Local frames frozen at separation, shared by surfaces and their physics overlays.
+pub fn section_frames(chunk: &sim_core::burst::chunk::Chunk) -> [(bevy::math::Mat3, Vec3); 2] {
+    let v = |p: sim_core::damage::V3| {
+        Vec3::from_array([p.x, p.y, p.z].map(|n| n.raw() as f32 / fx::ONE_RAW as f32))
+    };
+    chunk.frames.map(|frame| {
+        let basis = bevy::math::Mat3::from_cols(v(frame.x), v(frame.y), v(frame.z));
+        (basis, v(frame.base.sub(chunk.centre)))
+    })
+}
+
+/// Share the same attachment visibility rule with inspection outlines.
+pub fn attached_section_frames<'a>(
+    template: &'a UnitBody,
+    source: &'a UnitBody,
+) -> impl Iterator<Item = (usize, SegFrame)> + 'a {
+    segment_frames(source, 1.0 / voxel::unit::WORLD_MM as f32)
+        .into_iter()
+        .enumerate()
+        .filter(move |(_, sg)| {
+            let at = (sg.pos * (voxel::unit::WORLD_MM as f32 / source.mm as f32)
+                + Vec3::from(root_centre(source)))
+            .floor()
+            .as_ivec3();
+            let [x, y, z] = at.to_array().map(|v| v as usize);
+            let v = &source.vol;
+            x >= v.nx as usize || y >= v.ny as usize || z >= v.nz as usize
+                || !template.vol.get(x, y, z) || v.get(x, y, z)
+        })
+}
+
 fn section_to_mesh_impl<const BOUNDED: bool>(
     template: &UnitBody,
     chunk: &sim_core::burst::chunk::Chunk,
     tint: [f32; 3],
     art: SectionArt<'_>,
-    config: Option<&modding::explosion::ExplosionConfig>,
+    range: Option<(&modding::explosion::ExplosionConfig, Option<SectionModel<'_>>)>,
 ) -> Vec<(usize, MeshBuf)> {
+    let model = range.and_then(|(_, pack)| pack);
+    let config = range.map(|(config, _)| config);
     let stock = match art {
-        SectionArt::Stock(kind) => Some(kind),
+        SectionArt::Stock(kind) | SectionArt::Equipped(kind) => Some(kind),
         _ => None,
     };
     let paint = stock.and_then(|kind| stock_paint(kind, chunk.segment.map(usize::from)));
-    let f32v = |v: [fx::Fx; 3]| Vec3::from_array(v.map(|v| v.raw() as f32 / fx::ONE_RAW as f32));
     let mut out = Vec::new();
     // A shed segment's cells live in the segment's own volume (ADR-278).
     let template = chunk
@@ -646,7 +709,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
     let corpse = chunk.body.as_deref();
     let source = corpse.unwrap_or(template);
     let mut removed = std::collections::BTreeSet::new();
-    if corpse.is_some() {
+    if corpse.is_some() && model.is_none() {
         for z in 0..source.vol.nz {
             for y in 0..source.vol.ny {
                 for x in 0..source.vol.nx {
@@ -659,15 +722,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
             }
         }
     }
-    let frame_parts = chunk.frames.map(|frame| {
-        let basis = bevy::math::Mat3::from_cols(
-            f32v([frame.x.x, frame.x.y, frame.x.z]),
-            f32v([frame.y.x, frame.y.y, frame.y.z]),
-            f32v([frame.z.x, frame.z.y, frame.z.z]),
-        );
-        let d = frame.base.sub(chunk.centre);
-        (basis, f32v([d.x, d.y, d.z]))
-    });
+    let frame_parts = section_frames(chunk);
     let transform = |buf: &mut MeshBuf, basis: bevy::math::Mat3, offset: Vec3| {
         for p in &mut buf.pos {
             *p = (basis * Vec3::from_array(*p) + offset).to_array();
@@ -683,6 +738,8 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
         }
     };
     for (layer, &(basis, offset)) in frame_parts.iter().enumerate() {
+        // The rotating layer has its own frozen frame even on a full GLB.
+        if layer != 0 && model.is_some() && template.turret_y == 0 { continue; }
         // Only skip empty iteration space. Neighbour occupancy, original
         // coordinates, surface mapping and vertex emission order stay exact.
         let region = if BOUNDED && corpse.is_none() {
@@ -729,18 +786,18 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 0.
             }
         };
-        let (surfaced, mut owners) = if chunk.segment.is_none() {
+        // The caller has already rebased imported face samples onto the segment.
+        // Stock tower artwork, in contrast, is valid only on the root.
+        let (surfaced, mut owners) = if model.is_some() {
+            (true, None)
+        } else if chunk.segment.is_none() || matches!(art, SectionArt::Raster(_)) {
             section_surface(art, source, chunk, layer, centre, tint, &mut buffers, dent)
         } else {
             (false, None)
         };
-        if surfaced {
-            for p in buffers.iter_mut().flat_map(|b| &mut b.pos) {
-                *p = p.map(|v| v * scale);
-            }
-        } else if BOUNDED && corpse.is_none() {
-            // A panel needs only its own occupancy; keep source coordinates
-            // for finish/role/surface mapping without cloning the whole unit.
+        // Wrecks already own a full occupancy volume.
+        let raster_part = model.is_none() && surfaced && chunk.segment.is_some();
+        let selected_cells = (corpse.is_none() && (model.is_some() || raster_part || matches!(art, SectionArt::Equipped(_)) || (BOUNDED && !surfaced))).then(|| {
             let dims: [u8; 3] =
                 std::array::from_fn(|a| u8::try_from(region.1[a] - region.0[a]).unwrap());
             let mut mask = voxel::topo::unit::UnitVol::new(dims[0], dims[1], dims[2]);
@@ -755,6 +812,55 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                     );
                 }
             }
+            mask
+        });
+        let present = |cell: [u8; 3]| {
+                if usize::from(template.turret_y > 0 && cell[1] >= template.turret_y) != layer {
+                    return false;
+                }
+                let p = cell.map(usize::from);
+                if let Some(mask) = selected_cells.as_ref() {
+                    (0..3).all(|a| (region.0[a]..region.1[a]).contains(&p[a]))
+                        && mask.get(p[0] - region.0[0], p[1] - region.0[1], p[2] - region.0[2])
+                } else {
+                    source.vol.get(p[0], p[1], p[2])
+                }
+        };
+        if let Some(model) = model {
+            model.pack.draw_selected(
+                chunk.segment.map(usize::from), centre, tint, &mut buffers, present, dent, model.view,
+                corpse.is_none().then_some(chunk.cells.as_slice()),
+            );
+        }
+        // A detached segment has no corpse removal journal. Only mark an
+        // exposed neighbour that was occupied in this part's own template.
+        // Clipped faces next to still-present half cells are not fractures.
+        if raster_part {
+            if let (Some(faces), Some(mask)) = (&owners, &selected_cells) {
+                for neighbour in faces.iter().flatten().filter_map(|face| face.neighbour()) {
+                    let [x, y, z] = neighbour.map(usize::from);
+                    let v = &source.vol;
+                    if x >= v.nx as usize || y >= v.ny as usize || z >= v.nz as usize
+                        || !v.get(x, y, z)
+                    {
+                        continue;
+                    }
+                    if !(0..3).all(|a| (region.0[a]..region.1[a]).contains(&usize::from(neighbour[a])))
+                        || !mask.get(x - region.0[0], y - region.0[1], z - region.0[2])
+                    {
+                        removed.insert(neighbour);
+                    }
+                }
+            }
+        }
+        if surfaced {
+            for p in buffers.iter_mut().flat_map(|b| &mut b.pos) {
+                *p = p.map(|v| v * scale);
+            }
+        } else if BOUNDED && corpse.is_none() {
+            // A panel needs only its own occupancy; keep source coordinates
+            // for finish/role/surface mapping without cloning the whole unit.
+            let mask = selected_cells.as_ref().unwrap();
             let selected = |x, y, z| mask.get(x - region.0[0], y - region.0[1], z - region.0[2]);
             owners = unit_region(
                 source,
@@ -799,18 +905,42 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 chunk.segment.map(|_| template),
             );
         }
-        for (finish, mut buf) in buffers.into_iter().enumerate() {
-            if buf.is_empty() {
+        // The surface's logical owners are separate from the hull's quad
+        // array. Apply their damage before joining the per-finish batches.
+        let mut equipment: [MeshBuf; crate::look::FINISHES] = std::array::from_fn(|_| MeshBuf::default());
+        if let SectionArt::Equipped(kind) = art {
+            polygon::series::draw(kind, source, chunk.segment.map(usize::from), layer == 1,
+                centre, tint, &mut equipment, present, dent,
+                corpse.is_none().then_some(chunk.cells.as_slice()));
+        }
+        for (finish, (mut buf, mut extra)) in buffers.into_iter().zip(equipment).enumerate() {
+            if !extra.is_empty() {
+                weather(&mut extra, finish);
+                finish_damage(&mut extra, false);
+                for p in &mut extra.pos { *p = p.map(|x| x * scale); }
+            }
+            if buf.is_empty() && extra.is_empty() {
                 continue;
             }
-            weather(&mut buf, finish);
-            finish_damage(&mut buf, false);
-            if chunk.segment.is_none() && !(chunk.dents.is_empty() && removed.is_empty()) {
+            if !model.is_some_and(|m| m.charred) {
+                weather(&mut buf, finish);
+                finish_damage(&mut buf, false);
+            }
+            if model.is_none() && (chunk.segment.is_none() || surfaced) && !(chunk.dents.is_empty() && removed.is_empty()) {
                 if let Some(ref faces) = owners {
                     owned_damage_marks(&mut buf, &faces[finish], source, &chunk.dents, &removed);
                 } else {
                     damage_marks(&mut buf, source, &chunk.dents, &removed, scale, centre);
                 }
+            }
+            if !extra.is_empty() {
+                let base = buf.pos.len() as u32;
+                buf.idx.extend(extra.idx.into_iter().map(|i| i + base));
+                buf.pos.extend(extra.pos);
+                buf.nrm.extend(extra.nrm);
+                buf.col.extend(extra.col);
+                buf.uv.extend(extra.uv);
+                buf.tan.extend(extra.tan);
             }
             transform(&mut buf, basis, offset);
             out.push((finish, buf));
@@ -819,35 +949,46 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
     // Static attached volumes keep the original model silhouette. Articulated
     // locomotion poses are not authoritative yet; these use attachment frames.
     if corpse.is_some() {
-        let segments = segment_frames(source, 1.0 / voxel::unit::WORLD_MM as f32);
-        for (i, (segment, sg)) in source.segments.iter().zip(segments).enumerate() {
-            let anchor = (sg.pos * (voxel::unit::WORLD_MM as f32 / source.mm as f32)
-                + Vec3::from(root_centre(source)))
-            .floor()
-            .as_ivec3();
-            let [x, y, z] = anchor.to_array();
-            if x >= 0
-                && y >= 0
-                && z >= 0
-                && x < source.vol.nx as i32
-                && y < source.vol.ny as i32
-                && z < source.vol.nz as i32
-                && removed.contains(&[x as u8, y as u8, z as u8])
-            {
-                continue;
-            }
+        for (i, sg) in attached_section_frames(template, source) {
+            let segment = &source.segments[i];
             let mut buffers: [MeshBuf; crate::look::FINISHES] =
                 std::array::from_fn(|_| MeshBuf::default());
-            painted_body_to_mesh(
-                &segment.body,
-                tint,
-                segment.body.mm as f32 / voxel::unit::WORLD_MM as f32,
-                (0, segment.body.vol.ny as usize),
-                EDGE_CUT,
-                pivot_centre(&segment.attach),
-                &mut buffers,
-                stock.and_then(|kind| stock_paint(kind, Some(i))),
-            );
+            if let Some(model) = model {
+                // A whole-body snapshot can still own attached parts. Never
+                // synthesize a block surface over a separated wheel's holes.
+                let v = &segment.body.vol;
+                model.pack.draw(
+                    Some(i), pivot_centre(&segment.attach), tint, &mut buffers,
+                    |[x, y, z]| v.get(x.into(), y.into(), z.into()),
+                    |_| 0., model.view,
+                );
+                let scale = segment.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+                for p in buffers.iter_mut().flat_map(|b| &mut b.pos) {
+                    *p = p.map(|v| v * scale);
+                }
+            } else {
+                painted_body_to_mesh(
+                    &segment.body,
+                    tint,
+                    segment.body.mm as f32 / voxel::unit::WORLD_MM as f32,
+                    (0, segment.body.vol.ny as usize),
+                    EDGE_CUT,
+                    pivot_centre(&segment.attach),
+                    &mut buffers,
+                    stock.and_then(|kind| stock_paint(kind, Some(i))),
+                );
+            }
+            if let SectionArt::Equipped(kind) = art {
+                let starts = buffers.each_ref().map(|b| b.pos.len());
+                let b = &segment.body;
+                polygon::series::draw(kind, b, Some(i), false,
+                    pivot_centre(&segment.attach), tint, &mut buffers,
+                    |[x,y,z]| b.vol.get(x.into(),y.into(),z.into()), |_|0., None);
+                let scale = b.mm as f32 / voxel::unit::WORLD_MM as f32;
+                for (buf, start) in buffers.iter_mut().zip(starts) {
+                    for p in &mut buf.pos[start..] { *p = p.map(|x| x * scale); }
+                }
+            }
             let (parent, offset) = frame_parts[usize::from(sg.turret)];
             let basis = parent * bevy::math::Mat3::from_quat(sg.rot);
             let offset = offset + parent * sg.pos;
@@ -855,7 +996,10 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 if buf.is_empty() {
                     continue;
                 }
-                weather(&mut buf, finish);
+                if !model.is_some_and(|m| m.charred) {
+                    weather(&mut buf, finish);
+                    finish_damage(&mut buf, false);
+                }
                 transform(&mut buf, basis, offset);
                 out.push((finish, buf));
             }
@@ -1219,7 +1363,9 @@ pub fn damage_marks(
         let dent = dents.contains_key(&c);
         let cut = SIDES.iter().any(|(d, _, _)| {
             let n = std::array::from_fn::<_, 3, _>(|a| at[a] + d[a]);
-            n.iter().all(|v| *v >= 0 && *v <= 254) && removed.contains(&n.map(|v| v as u8))
+            n.iter().all(|v| *v >= 0 && *v <= 254)
+                && scars::same_frame(c[1], n[1] as u8, body.turret_y)
+                && removed.contains(&n.map(|v| v as u8))
         });
         if !dent && !cut {
             continue;
@@ -1273,12 +1419,14 @@ fn owned_damage_marks(
         }
         let dent = dents.get(&c).copied().unwrap_or(0) > 0;
         // Only a missing neighbour on this side exposes the cut surface.
-        let cut = !removed.is_empty() && face.neighbour().is_some_and(|p| removed.contains(&p));
+        let cut = !removed.is_empty() && face.neighbour().is_some_and(|p| {
+            scars::same_frame(c[1], p[1], body.turret_y) && removed.contains(&p)
+        });
         if !dent && !cut {
             continue;
         }
         let p = Vec3::from(c.map(f32::from)) + Vec3::splat(0.5);
-        buf.scars.push((4 * i..4 * i + 4, if dent { 1. } else { 0. }));
+        buf.scars.push((4 * i..4 * i + 4, if cut { 0. } else { 1. }));
         for col in quad {
             scuff(col, p, cut);
         }

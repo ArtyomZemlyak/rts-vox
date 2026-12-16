@@ -517,9 +517,9 @@ fn queue_actor(context: Context, sim: &BlastRange) -> Option<usize> {
 pub fn tier(kind: RangeUnitKind) -> u8 {
     use RangeUnitKind::*;
     match kind {
-        Strider | TurretT2 | ArtilleryT2 | ArtilleryTurretT2 | LightningTank | KilFactoryT2
+        Strider | Iris | TurretT2 | ArtilleryT2 | ArtilleryTurretT2 | LightningTank | KilFactoryT2
         | PowerPlantT2 => 2,
-        Spider | Walker04 | ArtilleryTurretT3 | NuclearSilo | RazlomT3 | KilFactoryT3
+        Spider | Fumarole | Walker04 | ArtilleryTurretT3 | NuclearSilo | RazlomT3 | KilFactoryT3
         | PowerPlantT3 => 3,
         KilFactoryT4 | PryahaT4 | KupelT4 => 4,
         _ => 1,
@@ -621,7 +621,12 @@ fn choices(c: &Catalog, sim: &BlastRange) -> Vec<RangeUnitKind> {
         .into_iter()
         .filter(|k| {
             (c.tier == 0 || tier(*k) == c.tier)
-                && (c.category == 0 || (*k).emplacement() == (c.category == 2))
+                && match c.category {
+                    1 => !k.emplacement(),
+                    2 => k.emplacement(),
+                    3 => k.studio_chassis(),
+                    _ => true,
+                }
         })
         .collect()
 }
@@ -914,6 +919,9 @@ fn role_subtitle(kind: RangeUnitKind) -> &'static str {
     use RangeUnitKind::*;
     match kind {
         Tank => "Линейный бронетанк прорыва",
+        Meridian => "Колёсный разведчик · импульсный проектор",
+        Iris => "Четырёхопорный шагоход · энергоизлучатель",
+        Fumarole => "Сочленённая гусеничная машина · фугасный проектор",
         PryahaT4 => "Генератор · союзные машины по обоим бортам в 60 м",
         KupelT4 => "Ремонт до 4 союзников в радиусе 52 м · переработка лома",
         EidolonTank => "Манёвренная машина огневой поддержки",
@@ -2297,7 +2305,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                         }
                     });
                 });
-                for (cat_id, cat_name) in [(0u8, "Все"), (1, "Техника"), (2, "Постройки")] {
+                for (cat_id, cat_name) in [(0u8, "Все"), (1, "Техника"), (2, "Постройки"), (3, "Новые")] {
                     p.spawn((
                         Button,
                         theme::Style::Pixel,
@@ -3660,6 +3668,14 @@ pub fn refresh(
         }
 
         if let Some(&CategoryTab(cat)) = cat_tab {
+            if cat == 3 {
+                let display = if matches!(c.context, Context::Sandbox | Context::Factory(_)) {
+                    Display::Flex
+                } else {
+                    Display::None
+                };
+                if node.display != display { node.display = display; }
+            }
             let active = c.category == cat;
             if let Some(mut tgt) = motion_target {
                 if tgt.active != Some(active) {

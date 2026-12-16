@@ -1,0 +1,798 @@
+{
+  "Meridian": {
+    "native": {
+      "boxes": 7272,
+      "top": {
+        "iou": 0.96609,
+        "hits": 90550,
+        "missed": 1928,
+        "extra": 1250,
+        "p95_mm": 294,
+        "mean_mm": 105.13
+      },
+      "side": {
+        "iou": 0.89903,
+        "hits": 58839,
+        "missed": 2347,
+        "extra": 4261,
+        "p95_mm": 731,
+        "mean_mm": 96.43
+      },
+      "front": {
+        "iou": 0.93608,
+        "hits": 46321,
+        "missed": 1684,
+        "extra": 1479,
+        "p95_mm": 326,
+        "mean_mm": 126.32
+      },
+      "all": {
+        "iou": 0.93794,
+        "hits": 195710,
+        "missed": 5959,
+        "extra": 6990,
+        "p95_mm": 340,
+        "mean_mm": 107.53
+      }
+    },
+    "mixed": {
+      "boxes": 4857,
+      "top": {
+        "iou": 0.96609,
+        "hits": 90550,
+        "missed": 1928,
+        "extra": 1250,
+        "p95_mm": 294,
+        "mean_mm": 105.13
+      },
+      "side": {
+        "iou": 0.89903,
+        "hits": 58839,
+        "missed": 2347,
+        "extra": 4261,
+        "p95_mm": 731,
+        "mean_mm": 96.43
+      },
+      "front": {
+        "iou": 0.93608,
+        "hits": 46321,
+        "missed": 1684,
+        "extra": 1479,
+        "p95_mm": 326,
+        "mean_mm": 126.32
+      },
+      "all": {
+        "iou": 0.93794,
+        "hits": 195710,
+        "missed": 5959,
+        "extra": 6990,
+        "p95_mm": 340,
+        "mean_mm": 107.53
+      }
+    },
+    "400": {
+      "boxes": 1161,
+      "top": {
+        "iou": 0.94709,
+        "hits": 91678,
+        "missed": 800,
+        "extra": 4322,
+        "p95_mm": 700,
+        "mean_mm": 210.87
+      },
+      "side": {
+        "iou": 0.7981,
+        "hits": 56630,
+        "missed": 4556,
+        "extra": 9770,
+        "p95_mm": 1018,
+        "mean_mm": 207.17
+      },
+      "front": {
+        "iou": 0.90553,
+        "hits": 46383,
+        "missed": 1622,
+        "extra": 3217,
+        "p95_mm": 1412,
+        "mean_mm": 273.8
+      },
+      "all": {
+        "iou": 0.88909,
+        "hits": 194691,
+        "missed": 6978,
+        "extra": 17309,
+        "p95_mm": 945,
+        "mean_mm": 224.78
+      }
+    },
+    "1000": {
+      "boxes": 70,
+      "top": {
+        "iou": 0.85156,
+        "hits": 79969,
+        "missed": 12509,
+        "extra": 1431,
+        "p95_mm": 1389,
+        "mean_mm": 418.99
+      },
+      "side": {
+        "iou": 0.59287,
+        "hits": 43431,
+        "missed": 17755,
+        "extra": 12069,
+        "p95_mm": 1492,
+        "mean_mm": 387.4
+      },
+      "front": {
+        "iou": 0.7177,
+        "hits": 37105,
+        "missed": 10900,
+        "extra": 3695,
+        "p95_mm": 2049,
+        "mean_mm": 648.0
+      },
+      "all": {
+        "iou": 0.73335,
+        "hits": 160505,
+        "missed": 41164,
+        "extra": 17195,
+        "p95_mm": 1615,
+        "mean_mm": 463.39
+      }
+    },
+    "100": {
+      "boxes": 20596,
+      "occupied": 52866,
+      "discarded": 4,
+      "shared": 0,
+      "leaves_by_mm": {
+        "100": 17154,
+        "200": 3296,
+        "400": 146
+      },
+      "top": {
+        "iou": 0.9855,
+        "hits": 91640,
+        "missed": 838,
+        "extra": 510,
+        "p95_mm": 136,
+        "mean_mm": 60.2
+      },
+      "side": {
+        "iou": 0.9414,
+        "hits": 59734,
+        "missed": 1452,
+        "extra": 2266,
+        "p95_mm": 85,
+        "mean_mm": 57.96
+      },
+      "front": {
+        "iou": 0.9575,
+        "hits": 47425,
+        "missed": 580,
+        "extra": 1525,
+        "p95_mm": 135,
+        "mean_mm": 75.23
+      },
+      "all": {
+        "iou": 0.96518,
+        "hits": 198799,
+        "missed": 2870,
+        "extra": 4301,
+        "p95_mm": 118,
+        "mean_mm": 63.11
+      }
+    },
+    "mask": {
+      "boxes": 15432,
+      "changed": 2342,
+      "missing_sample": 0,
+      "broken_faces": 23,
+      "disconnected": 0,
+      "removed_children": 8234,
+      "top": {
+        "iou": 0.97318,
+        "hits": 90418,
+        "missed": 2060,
+        "extra": 432,
+        "p95_mm": 162,
+        "mean_mm": 69.19
+      },
+      "side": {
+        "iou": 0.92438,
+        "hits": 58344,
+        "missed": 2842,
+        "extra": 1931,
+        "p95_mm": 171,
+        "mean_mm": 72.1
+      },
+      "front": {
+        "iou": 0.9473,
+        "hits": 45998,
+        "missed": 2007,
+        "extra": 552,
+        "p95_mm": 173,
+        "mean_mm": 84.17
+      },
+      "all": {
+        "iou": 0.95198,
+        "hits": 194760,
+        "missed": 6909,
+        "extra": 2915,
+        "p95_mm": 167,
+        "mean_mm": 73.6
+      }
+    },
+    "guarded": {
+      "boxes": 15362,
+      "changed": 2316,
+      "missing_sample": 0,
+      "broken_faces": 0,
+      "disconnected": 0,
+      "removed_children": 8122,
+      "top": {
+        "iou": 0.97318,
+        "hits": 90418,
+        "missed": 2060,
+        "extra": 432,
+        "p95_mm": 162,
+        "mean_mm": 69.87
+      },
+      "side": {
+        "iou": 0.92438,
+        "hits": 58344,
+        "missed": 2842,
+        "extra": 1931,
+        "p95_mm": 171,
+        "mean_mm": 72.1
+      },
+      "front": {
+        "iou": 0.9473,
+        "hits": 45998,
+        "missed": 2007,
+        "extra": 552,
+        "p95_mm": 180,
+        "mean_mm": 87.24
+      },
+      "all": {
+        "iou": 0.95198,
+        "hits": 194760,
+        "missed": 6909,
+        "extra": 2915,
+        "p95_mm": 169,
+        "mean_mm": 74.64
+      }
+    }
+  },
+  "Iris": {
+    "native": {
+      "boxes": 6117,
+      "top": {
+        "iou": 0.9422,
+        "hits": 89111,
+        "missed": 1778,
+        "extra": 3689,
+        "p95_mm": 329,
+        "mean_mm": 107.17
+      },
+      "side": {
+        "iou": 0.93238,
+        "hits": 75369,
+        "missed": 2835,
+        "extra": 2631,
+        "p95_mm": 203,
+        "mean_mm": 81.14
+      },
+      "front": {
+        "iou": 0.937,
+        "hits": 65674,
+        "missed": 2490,
+        "extra": 1926,
+        "p95_mm": 279,
+        "mean_mm": 112.05
+      },
+      "all": {
+        "iou": 0.93748,
+        "hits": 230154,
+        "missed": 7103,
+        "extra": 8246,
+        "p95_mm": 252,
+        "mean_mm": 100.04
+      }
+    },
+    "mixed": {
+      "boxes": 4626,
+      "top": {
+        "iou": 0.9422,
+        "hits": 89111,
+        "missed": 1778,
+        "extra": 3689,
+        "p95_mm": 329,
+        "mean_mm": 107.17
+      },
+      "side": {
+        "iou": 0.93238,
+        "hits": 75369,
+        "missed": 2835,
+        "extra": 2631,
+        "p95_mm": 203,
+        "mean_mm": 81.14
+      },
+      "front": {
+        "iou": 0.937,
+        "hits": 65674,
+        "missed": 2490,
+        "extra": 1926,
+        "p95_mm": 279,
+        "mean_mm": 112.05
+      },
+      "all": {
+        "iou": 0.93748,
+        "hits": 230154,
+        "missed": 7103,
+        "extra": 8246,
+        "p95_mm": 252,
+        "mean_mm": 100.04
+      }
+    },
+    "400": {
+      "boxes": 952,
+      "top": {
+        "iou": 0.89147,
+        "hits": 86339,
+        "missed": 4550,
+        "extra": 5961,
+        "p95_mm": 1035,
+        "mean_mm": 240.43
+      },
+      "side": {
+        "iou": 0.85991,
+        "hits": 73375,
+        "missed": 4829,
+        "extra": 7125,
+        "p95_mm": 484,
+        "mean_mm": 191.1
+      },
+      "front": {
+        "iou": 0.86904,
+        "hits": 64474,
+        "missed": 3690,
+        "extra": 6026,
+        "p95_mm": 620,
+        "mean_mm": 231.9
+      },
+      "all": {
+        "iou": 0.87447,
+        "hits": 224188,
+        "missed": 13069,
+        "extra": 19112,
+        "p95_mm": 684,
+        "mean_mm": 221.83
+      }
+    },
+    "1000": {
+      "boxes": 43,
+      "top": {
+        "iou": 0.73153,
+        "hits": 70760,
+        "missed": 20129,
+        "extra": 5840,
+        "p95_mm": 2831,
+        "mean_mm": 885.2
+      },
+      "side": {
+        "iou": 0.46932,
+        "hits": 38299,
+        "missed": 39905,
+        "extra": 3401,
+        "p95_mm": 1546,
+        "mean_mm": 585.43
+      },
+      "front": {
+        "iou": 0.45772,
+        "hits": 32142,
+        "missed": 36022,
+        "extra": 2058,
+        "p95_mm": 2100,
+        "mean_mm": 723.95
+      },
+      "all": {
+        "iou": 0.56809,
+        "hits": 141201,
+        "missed": 96056,
+        "extra": 11299,
+        "p95_mm": 2745,
+        "mean_mm": 767.19
+      }
+    },
+    "100": {
+      "boxes": 22228,
+      "occupied": 48548,
+      "discarded": 24,
+      "shared": 0,
+      "leaves_by_mm": {
+        "100": 18964,
+        "200": 3202,
+        "400": 62
+      },
+      "top": {
+        "iou": 0.97051,
+        "hits": 89768,
+        "missed": 1121,
+        "extra": 1607,
+        "p95_mm": 119,
+        "mean_mm": 56.25
+      },
+      "side": {
+        "iou": 0.96373,
+        "hits": 76598,
+        "missed": 1606,
+        "extra": 1277,
+        "p95_mm": 99,
+        "mean_mm": 43.03
+      },
+      "front": {
+        "iou": 0.96323,
+        "hits": 66586,
+        "missed": 1578,
+        "extra": 964,
+        "p95_mm": 143,
+        "mean_mm": 57.85
+      },
+      "all": {
+        "iou": 0.96618,
+        "hits": 232952,
+        "missed": 4305,
+        "extra": 3848,
+        "p95_mm": 121,
+        "mean_mm": 52.36
+      }
+    },
+    "mask": {
+      "boxes": 15509,
+      "changed": 2179,
+      "missing_sample": 0,
+      "broken_faces": 30,
+      "disconnected": 0,
+      "removed_children": 5861,
+      "top": {
+        "iou": 0.96177,
+        "hits": 88633,
+        "missed": 2256,
+        "extra": 1267,
+        "p95_mm": 215,
+        "mean_mm": 81.69
+      },
+      "side": {
+        "iou": 0.94347,
+        "hits": 74580,
+        "missed": 3624,
+        "extra": 845,
+        "p95_mm": 149,
+        "mean_mm": 55.99
+      },
+      "front": {
+        "iou": 0.94487,
+        "hits": 64962,
+        "missed": 3202,
+        "extra": 588,
+        "p95_mm": 200,
+        "mean_mm": 79.9
+      },
+      "all": {
+        "iou": 0.9509,
+        "hits": 228175,
+        "missed": 9082,
+        "extra": 2700,
+        "p95_mm": 181,
+        "mean_mm": 72.78
+      }
+    },
+    "guarded": {
+      "boxes": 15373,
+      "changed": 2135,
+      "missing_sample": 0,
+      "broken_faces": 0,
+      "disconnected": 0,
+      "removed_children": 5689,
+      "top": {
+        "iou": 0.96168,
+        "hits": 88653,
+        "missed": 2236,
+        "extra": 1297,
+        "p95_mm": 217,
+        "mean_mm": 82.48
+      },
+      "side": {
+        "iou": 0.94271,
+        "hits": 74622,
+        "missed": 3582,
+        "extra": 953,
+        "p95_mm": 150,
+        "mean_mm": 56.17
+      },
+      "front": {
+        "iou": 0.94487,
+        "hits": 64962,
+        "missed": 3202,
+        "extra": 588,
+        "p95_mm": 201,
+        "mean_mm": 79.41
+      },
+      "all": {
+        "iou": 0.95061,
+        "hits": 228237,
+        "missed": 9020,
+        "extra": 2838,
+        "p95_mm": 183,
+        "mean_mm": 73.0
+      }
+    }
+  },
+  "Fumarole": {
+    "native": {
+      "boxes": 11008,
+      "top": {
+        "iou": 0.94935,
+        "hits": 142025,
+        "missed": 1602,
+        "extra": 5975,
+        "p95_mm": 184,
+        "mean_mm": 97.61
+      },
+      "side": {
+        "iou": 0.94933,
+        "hits": 85523,
+        "missed": 1588,
+        "extra": 2977,
+        "p95_mm": 252,
+        "mean_mm": 115.18
+      },
+      "front": {
+        "iou": 0.94552,
+        "hits": 53594,
+        "missed": 682,
+        "extra": 2406,
+        "p95_mm": 460,
+        "mean_mm": 162.18
+      },
+      "all": {
+        "iou": 0.94861,
+        "hits": 281142,
+        "missed": 3872,
+        "extra": 11358,
+        "p95_mm": 252,
+        "mean_mm": 115.26
+      }
+    },
+    "mixed": {
+      "boxes": 6815,
+      "top": {
+        "iou": 0.94935,
+        "hits": 142025,
+        "missed": 1602,
+        "extra": 5975,
+        "p95_mm": 184,
+        "mean_mm": 97.61
+      },
+      "side": {
+        "iou": 0.94933,
+        "hits": 85523,
+        "missed": 1588,
+        "extra": 2977,
+        "p95_mm": 252,
+        "mean_mm": 115.18
+      },
+      "front": {
+        "iou": 0.94552,
+        "hits": 53594,
+        "missed": 682,
+        "extra": 2406,
+        "p95_mm": 460,
+        "mean_mm": 162.18
+      },
+      "all": {
+        "iou": 0.94861,
+        "hits": 281142,
+        "missed": 3872,
+        "extra": 11358,
+        "p95_mm": 252,
+        "mean_mm": 115.26
+      }
+    },
+    "400": {
+      "boxes": 1694,
+      "top": {
+        "iou": 0.91958,
+        "hits": 139896,
+        "missed": 3731,
+        "extra": 8504,
+        "p95_mm": 490,
+        "mean_mm": 216.54
+      },
+      "side": {
+        "iou": 0.89411,
+        "hits": 85210,
+        "missed": 1901,
+        "extra": 8190,
+        "p95_mm": 755,
+        "mean_mm": 215.32
+      },
+      "front": {
+        "iou": 0.87463,
+        "hits": 53130,
+        "missed": 1146,
+        "extra": 6470,
+        "p95_mm": 957,
+        "mean_mm": 287.01
+      },
+      "all": {
+        "iou": 0.90284,
+        "hits": 278236,
+        "missed": 6778,
+        "extra": 23164,
+        "p95_mm": 700,
+        "mean_mm": 229.62
+      }
+    },
+    "1000": {
+      "boxes": 89,
+      "top": {
+        "iou": 0.74937,
+        "hits": 112500,
+        "missed": 31127,
+        "extra": 6500,
+        "p95_mm": 1293,
+        "mean_mm": 375.47
+      },
+      "side": {
+        "iou": 0.74711,
+        "hits": 69109,
+        "missed": 18002,
+        "extra": 5391,
+        "p95_mm": 2003,
+        "mean_mm": 522.22
+      },
+      "front": {
+        "iou": 0.80362,
+        "hits": 47575,
+        "missed": 6701,
+        "extra": 4925,
+        "p95_mm": 3700,
+        "mean_mm": 765.58
+      },
+      "all": {
+        "iou": 0.75931,
+        "hits": 229184,
+        "missed": 55830,
+        "extra": 16816,
+        "p95_mm": 2052,
+        "mean_mm": 500.7
+      }
+    },
+    "100": {
+      "boxes": 30636,
+      "occupied": 80126,
+      "discarded": 268,
+      "shared": 0,
+      "leaves_by_mm": {
+        "100": 26190,
+        "200": 4182,
+        "400": 256,
+        "800": 8
+      },
+      "top": {
+        "iou": 0.9751,
+        "hits": 141519,
+        "missed": 2108,
+        "extra": 1506,
+        "p95_mm": 84,
+        "mean_mm": 40.78
+      },
+      "side": {
+        "iou": 0.97697,
+        "hits": 86276,
+        "missed": 835,
+        "extra": 1199,
+        "p95_mm": 96,
+        "mean_mm": 54.0
+      },
+      "front": {
+        "iou": 0.97086,
+        "hits": 53436,
+        "missed": 840,
+        "extra": 764,
+        "p95_mm": 200,
+        "mean_mm": 81.47
+      },
+      "all": {
+        "iou": 0.97486,
+        "hits": 281231,
+        "missed": 3783,
+        "extra": 3469,
+        "p95_mm": 116,
+        "mean_mm": 52.57
+      }
+    },
+    "mask": {
+      "boxes": 24708,
+      "changed": 3802,
+      "missing_sample": 20,
+      "broken_faces": 61,
+      "disconnected": 17,
+      "removed_children": 12914,
+      "top": {
+        "iou": 0.97035,
+        "hits": 140381,
+        "missed": 3246,
+        "extra": 1044,
+        "p95_mm": 140,
+        "mean_mm": 52.15
+      },
+      "side": {
+        "iou": 0.96889,
+        "hits": 85188,
+        "missed": 1923,
+        "extra": 812,
+        "p95_mm": 153,
+        "mean_mm": 73.18
+      },
+      "front": {
+        "iou": 0.96642,
+        "hits": 53066,
+        "missed": 1210,
+        "extra": 634,
+        "p95_mm": 275,
+        "mean_mm": 104.67
+      },
+      "all": {
+        "iou": 0.96915,
+        "hits": 278635,
+        "missed": 6379,
+        "extra": 2490,
+        "p95_mm": 167,
+        "mean_mm": 68.58
+      }
+    },
+    "guarded": {
+      "boxes": 24354,
+      "changed": 3698,
+      "missing_sample": 20,
+      "broken_faces": 0,
+      "disconnected": 0,
+      "removed_children": 12540,
+      "top": {
+        "iou": 0.96972,
+        "hits": 140483,
+        "missed": 3144,
+        "extra": 1242,
+        "p95_mm": 144,
+        "mean_mm": 53.0
+      },
+      "side": {
+        "iou": 0.96861,
+        "hits": 85200,
+        "missed": 1911,
+        "extra": 850,
+        "p95_mm": 153,
+        "mean_mm": 73.53
+      },
+      "front": {
+        "iou": 0.96523,
+        "hits": 53082,
+        "missed": 1194,
+        "extra": 718,
+        "p95_mm": 275,
+        "mean_mm": 105.93
+      },
+      "all": {
+        "iou": 0.96853,
+        "hits": 278765,
+        "missed": 6249,
+        "extra": 2810,
+        "p95_mm": 170,
+        "mean_mm": 69.35
+      }
+    }
+  }
+}

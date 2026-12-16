@@ -2167,7 +2167,9 @@ pub fn actions(
                         | RangeUnitKind::KupelT4 => 0,
                         RangeUnitKind::Tank => 5,
                         RangeUnitKind::LightningTank => 6,
-                        RangeUnitKind::EidolonTank => 5,
+                        RangeUnitKind::EidolonTank | RangeUnitKind::Meridian => 5,
+                        RangeUnitKind::Iris => 1,
+                        RangeUnitKind::Fumarole => 0,
                         RangeUnitKind::Artillery => 0,
                         RangeUnitKind::ArtilleryT2
                         | RangeUnitKind::ArtilleryTurretT2

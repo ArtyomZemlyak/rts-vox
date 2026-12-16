@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 type Key = (usize, usize, [u32; 3], u8, [i64; 16]);
 type PanelKey = (usize, usize, u8, u8, u8, [i64; 16]);
-type PanelCells = (Frame, u16, u8, Vec<(voxel::impact::Cell, usize)>);
+type PanelCells = (Frame, u16, u8, Vec<(voxel::impact::Cell, usize)>, bool);
+
 #[derive(Default)]
 pub(super) struct Batch {
     groups: BTreeMap<Key, (Frame, Vec<(u32, usize)>)>,
@@ -124,6 +125,7 @@ impl Batch {
         side: u8,
         tuning: &modding::tuning::Blast,
         body: &voxel::unit::UnitBody,
+        studio: bool,
     ) {
         let layer = u8::from(body.turret_y > 0 && cell[1] >= usize::from(body.turret_y));
         let (key, bit) = Self::location(
@@ -144,7 +146,7 @@ impl Batch {
                     side,
                     key.4,
                 ))
-                .or_insert_with(|| (frame, body.mm, body.turret_y, Vec::new()))
+                .or_insert_with(|| (frame, body.mm, body.turret_y, Vec::new(), studio))
                 .3
                 .push((cell.map(|v| v as u8), index));
             return;
@@ -266,16 +268,22 @@ impl Matter {
         use crate::burst::body_fragments::{components, set_geometry, span_cells};
         let mut removed = BTreeSet::new();
         let mut count = 0;
-        for ((unit, part, _, _, quantum, _), (frame, mm, turret_y, cells)) in batch.panels {
-            for piece in components(cells, span_cells(mm, batch.span_mm, quantum)) {
+        for ((unit, part, _, _, quantum, _), (frame, mm, turret_y, cells, studio)) in batch.panels {
+            // The smaller bound is only for blast chips. Whole detached
+            // sections never pass through this grouping. Aligning with the
+            // fracture box avoids spending any unreserved fragment slots.
+            let span = if studio { batch.span_mm.min(self.studio_panel_mm) } else { batch.span_mm };
+            for piece in components(cells, span_cells(mm, span, quantum)) {
                 count += 1;
-                if piece.len() < 2 {
+                // Even a single Studio cell can own a spoke, a lens or a
+                // portion of a plate. Preserve that exact section and frame.
+                if !studio && piece.len() < 2 {
                     continue;
                 }
                 let first = piece[0].1;
                 let held = self.debris.fragments[first].held;
                 let paint = self.debris.fragments[first].paint;
-                let preserve_finishes = piece
+                let preserve_finishes = studio || piece
                     .iter()
                     .any(|&(_, i)| self.debris.fragments[i].paint != paint);
                 let mut velocity = V3::ZERO;
@@ -309,6 +317,9 @@ impl Matter {
                     turret_y,
                     preserve_finishes,
                 );
+                if let Some(chunk) = &mut f.chunk {
+                    chunk.enable_cell_contacts(studio);
+                }
                 self.debris.body_motion_mj = self
                     .debris
                     .body_motion_mj
@@ -348,6 +359,199 @@ impl Matter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn studio_shards_passing_under_a_live_body_never_jump_to_the_side_of_its_box() {
+        use crate::blast::{BlastRange, SnapshotLimits};
+        use modding::{explosion::ExplosionConfig, range::RangeLayout};
+        let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+        let layout = RangeLayout::from_ron(include_str!(
+            "../../../data/asset-studio/meridian/scene.ron"
+        )).unwrap();
+        let mut range = BlastRange::with_layout(config.clone(), layout).unwrap();
+        for _ in 0..31 {
+            range.step();
+        }
+        let at = range.units[0].world_pos([10, 14, 13]);
+        assert!(range.scenario_charge(at, 20000));
+        let limit = Fx::from_ratio(
+            range.matter.tuning.max_speed_mm_s as i32,
+            crate::TICKS_PER_SECOND * 100,
+        ).add(Fx::from_ratio(1, 1000));
+        let mut last = std::collections::BTreeMap::new();
+        for t in 1..=26 {
+            // Previously the piece moved by 1.68 m at step 19 with only
+            // 8 mm of horizontal velocity. Also exercise the restored BVH.
+            if t == 18 {
+                range = BlastRange::restore_with_limits(
+                    config.clone(), &range.snapshot(), SnapshotLimits::DEFAULT,
+                ).unwrap();
+            }
+            range.step();
+            for f in &range.matter.debris.fragments {
+                let Some(c) = &f.chunk else { continue };
+                let before = last.insert(f.id, f.position).unwrap_or(c.centre);
+                assert!(
+                    f.position.sub(before).len_sq() <= limit.mul(limit),
+                    "fragment {} step {t}", f.id
+                );
+            }
+        }
+        assert!(range.units[0].status.alive && last.len() >= 80);
+    }
+
+    #[test]
+    fn fleet_chassis_root_shards_keep_their_cells_when_turned_and_reloaded() {
+        use crate::blast::{BlastRange, SnapshotLimits};
+        use modding::{explosion::ExplosionConfig, range::RangeLayout};
+        let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+        for src in [
+            include_str!("../../../data/asset-studio/fleet/meridian/scene.ron"),
+            include_str!("../../../data/asset-studio/fleet/iris/scene.ron"),
+            include_str!("../../../data/asset-studio/fleet/fumarole/scene.ron"),
+        ] {
+            let layout = RangeLayout::from_ron(src).unwrap();
+            let mut r = BlastRange::with_layout(config.clone(), layout).unwrap();
+            for _ in 0..31 { r.step(); }
+            let u = &mut r.units[0];
+            let kind = u.kind;
+            // The battle controller stores yaw. These chassis traverse in
+            // the horizontal plane, so their legal elevation stays zero.
+            let turn = fx::angle::norm(u.motion.drive.head + fx::angle::QUARTER);
+            r.battle.actors[0].turret.angle = turn;
+            u.update_pose(turn);
+            assert!(u.root_frame(0) != u.root_frame(usize::from(u.body.turret_y)));
+            let mut core = Vec::new();
+            for x in 0..usize::from(u.body.vol.nx) {
+                for y in 0..usize::from(u.body.vol.ny) {
+                    for z in 0..usize::from(u.body.vol.nz) {
+                        if u.body.vol.get(x, y, z) && u.body.part_at(x,y,z) == voxel::unit::Part::Core {
+                            core.push(u.world_pos([x,y,z]));
+                        }
+                    }
+                }
+            }
+            assert!(r.scenario_charge(core[core.len()/2], 9800));
+            let limit = Fx::from_ratio(r.matter.tuning.max_speed_mm_s as i32, crate::TICKS_PER_SECOND * 100)
+                .add(Fx::from_ratio(1,1000));
+            let mut seen = std::collections::BTreeMap::new();
+            let mut halves = [false; 2];
+            for t in 0..52 {
+                r.step();
+                if t == 28 {
+                    let recovered = BlastRange::restore_with_limits(
+                        config.clone(), &r.snapshot(), SnapshotLimits::DEFAULT,
+                    ).unwrap();
+                    assert_eq!(r.state_hash(), recovered.state_hash());
+                    r = recovered;
+                }
+                for f in &r.matter.debris.fragments {
+                    let Some(c) = &f.chunk else { continue };
+                    assert!(c.uses_cell_contacts(), "{kind:?} fragment {} tick {t}", f.id);
+                    if c.segment.is_none() {
+                        for cell in &c.cells {
+                            halves[usize::from(cell[1] >= c.turret_y)] = true;
+                        }
+                    }
+                    let prior = seen.insert(f.id, f.position).unwrap_or(c.centre);
+                    assert!(f.position.sub(prior).len_sq() <= limit.mul(limit),
+                        "{kind:?} fragment {} jumped at tick {t}", f.id);
+                }
+            }
+            assert_eq!(halves, [true; 2], "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn studio_body_references_share_the_pristine_rig_but_never_damage_or_debris() {
+        use crate::blast::{BlastRange, SnapshotLimits};
+        use modding::{explosion::ExplosionConfig, range::RangeLayout};
+        let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+        let mut layout = RangeLayout::from_ron(include_str!(
+            "../../../data/asset-studio/meridian/scene.ron"
+        )).unwrap();
+        let mut sibling = layout.units[0].clone();
+        sibling.at[0] += 150;
+        layout.units.push(sibling);
+        // Resolve a forward reference too. The damaged vehicle is the
+        // instance. Its fragments must still use its own template index.
+        let original = layout.unit_bodies.remove(&0).unwrap();
+        layout.unit_bodies.insert(1, original);
+        layout.unit_body_refs.insert(0, 1);
+        // Heading is per instance, independent of the shared body. First
+        // check the default heading and then align both for the damage test.
+        let mut rotated = BlastRange::with_layout(config.clone(), layout.clone()).unwrap();
+        for _ in 0..31 { rotated.step(); }
+        assert_eq!(rotated.units[1].hit([334, 82, 283]), Some((3, [7, 1, 3])));
+        layout.unit_yaws.push(layout.unit_yaws[0]);
+        let mut range = BlastRange::with_layout(config.clone(), layout).unwrap();
+        for _ in 0..31 { range.step(); }
+        let at = [184, 82, 283];
+        let contact = Some((2, [6, 1, 0]));
+        assert_eq!(range.units[0].hit(at), contact);
+        assert_eq!(range.units[1].hit([334, 82, 283]), contact);
+        assert!(range.scenario_charge(at, 80));
+        for _ in 0..6 { range.step(); }
+        let copy = BlastRange::restore_with_limits(
+            config, &range.snapshot(), SnapshotLimits::DEFAULT,
+        ).unwrap();
+        assert_eq!(copy.state_hash(), range.state_hash());
+        for sim in [&range, &copy] {
+            let a = &sim.units[0];
+            let b = &sim.units[1];
+            let template = a.authored_template().unwrap();
+            assert!(std::sync::Arc::ptr_eq(template, b.authored_template().unwrap()));
+            assert!(template.segments[1].body.vol.get(6,1,0));
+            assert!(!a.body.segments[1].body.vol.get(6,1,0));
+            assert!(b.body.segments[1].body.vol.get(6,1,0));
+            assert!(b.removed.is_empty());
+            assert_eq!(b.hit([334,82,283]), contact);
+            let origins: Vec<_> = sim.matter.debris.fragments.iter()
+                .filter_map(|f| f.chunk.as_deref().map(|p| p.template)).collect();
+            assert_eq!(origins, [0]);
+        }
+    }
+
+    #[test]
+    fn one_studio_chip_keeps_the_struck_wheel_cell_through_flight_and_reload() {
+        use crate::blast::{BlastRange, SnapshotLimits};
+        use modding::{explosion::ExplosionConfig, range::RangeLayout};
+        let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+        let layout = RangeLayout::from_ron(include_str!(
+            "../../../data/asset-studio/meridian/scene.ron"
+        )).unwrap();
+        let mut range = BlastRange::with_layout(config.clone(), layout).unwrap();
+        for _ in 0..31 {
+            range.step();
+        }
+        let at = [184, 82, 283];
+        let cell = [6, 1, 0];
+        let frame = range.units[0].seg_frames[1];
+        assert_eq!(range.units[0].hit(at), Some((2, cell)));
+        assert!(range.scenario_charge(at, 80));
+        for _ in 0..6 {
+            range.step();
+        }
+        let mut copy = BlastRange::restore_with_limits(
+            config, &range.snapshot(), SnapshotLimits::DEFAULT,
+        ).unwrap();
+        for _ in 0..46 {
+            range.step();
+            copy.step();
+        }
+        assert_eq!(copy.state_hash(), range.state_hash());
+        for sim in [&range, &copy] {
+            let parts: Vec<_> = sim.matter.debris.fragments.iter()
+                .filter_map(|f| f.chunk.as_deref()).collect();
+            assert_eq!(parts.len(), 1);
+            let one = parts[0];
+            assert_eq!(one.template, 0);
+            assert_eq!(one.segment, Some(1));
+            assert_eq!(one.frames[0], frame);
+            assert_eq!(one.cells.as_slice(), &[cell.map(|v| v as u8)]);
+            assert!(!sim.units[0].body.segments[1].body.vol.get(6, 1, 0));
+        }
+    }
+
     #[test]
     fn reservations_follow_face_components_without_crossing_fracture_boundaries() {
         let tuning = crate::Tuning::from_ron(include_str!("../../../data/sim.ron")).unwrap();

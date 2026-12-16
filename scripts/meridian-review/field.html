@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Испытания шасси · RTS VOX</title>
+  <link rel="stylesheet" href="media/field/field.css">
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <a class="word" href="#range" aria-label="RTS VOX, полигон">
+      <svg viewBox="0 0 42 36" width="38" height="32" fill="none" aria-hidden="true">
+        <path d="M2 5h16l8 13-4 7L13 11H2zM13 31 5 17h7l8 14zM22 5h18L25 31h-3l-2-4 10-16h-5z" fill="currentColor"/>
+      </svg>RTS VOX</a>
+    <nav aria-label="Инструменты">
+      <a href="#range">Полигон</a><a href="#inside">Разрез</a><a href="#source">Исходники</a><a href="index.html#speed">Замеры</a>
+    </nav>
+    <a class="film" href="media/field/foundry.mp4"><span aria-hidden="true">▶</span> Смотреть фильм</a>
+  </div>
+</header>
+<main class="wrap" id="range">
+  <div class="pageTitle">
+    <div><p class="kicker">Нативная запись · 20 тактов в секунду</p><h1>Испытания шасси</h1></div>
+    <div class="rigs" role="group" aria-label="Выбор шасси">
+      <button data-rig="iris"><small>01</small>Ирис</button>
+      <button data-rig="fumarole"><small>02</small>Фумарола</button>
+      <button data-rig="meridian"><small>03</small>Меридиан</button>
+    </div>
+  </div>
+  <section class="primary" aria-label="Сравнение модели с физикой">
+    <div class="compare">
+      <div id="viewport" class="view">
+        <canvas id="pair" width="1440" height="810" aria-label="Снимок игры. Слева 3D-модель, справа слой физических ячеек"></canvas>
+        <span id="leftTag">3D</span><span id="rightTag">F3 · физика</span>
+        <i id="rule"><b aria-hidden="true">‹ ›</b></i>
+        <input id="wipe" aria-label="Доля 3D-модели" type="range" min="0" max="100" step="1" value="52">
+        <span id="loading" role="status">Загружаю запись…</span>
+      </div>
+      <div id="switches" role="group" aria-label="Режим сравнения">
+        <button data-wipe="100">3D</button><button data-wipe="50">Сравнить</button><button data-wipe="0">Физика</button>
+        <span class="tip">Потяните границу на кадре</span>
+      </div>
+      <div id="transport" hidden>
+        <button id="play" aria-label="Смотреть">▶</button>
+        <button id="prev" aria-label="На один такт назад">‹</button>
+        <input id="time" type="range" value="0" min="0" max="1" step="1" aria-label="Такт записи">
+        <button id="next" aria-label="На один такт вперёд">›</button>
+        <output id="clock" for="time"></output>
+        <button id="speed" title="Скорость воспроизведения" aria-label="Скорость воспроизведения">1×</button>
+      </div>
+    </div>
+    <aside aria-label="Выбранная машина">
+      <p class="kicker" id="class"></p>
+      <h2 id="name"></h2>
+      <div id="meta"></div>
+      <div id="stages" role="group" aria-label="Состояние"></div>
+      <p id="note" aria-live="polite"></p>
+      <div id="wheel" role="group" aria-label="Состояния колеса" hidden>
+        <button data-stage="low">Удар снизу</button><button data-stage="high">Удар сверху</button>
+        <button data-stage="dent">До движения</button><button data-stage="roll">Через 6 тактов</button>
+      </div>
+      <p class="launch">В игре <code id="launch"></code></p>
+      <p class="hint"><kbd>F3</kbd> Вид <kbd>F4</kbd> Сетка <kbd>Пробел</kbd> Пауза</p>
+    </aside>
+  </section>
+  <section id="inside" aria-label="Объёмный разрез">
+    <div class="heading">
+      <div><p class="kicker">Интерактивная модель</p><h2>Разрез <span class="modelName"></span></h2></div>
+      <div class="seg" role="group" aria-label="Отображение разреза"><button data-mode="mesh">3D</button><button data-mode="grid">Сетка</button><button data-mode="voxels">Ячейки</button></div>
+    </div>
+    <div class="primary">
+      <div class="orbit"><canvas id="volume" tabindex="0" aria-label="Поверните модель мышью или стрелками. Колесо меняет масштаб"></canvas>
+        <div class="corners" aria-hidden="true"></div>
+        <div class="orbitTools"><button id="far" aria-label="Отдалить">−</button><button id="near" aria-label="Приблизить">+</button>
+        <button id="center">Сбросить</button></div>
+        <div id="error" role="alert" hidden></div></div>
+      <aside class="sectionControl">
+        <p class="kicker">Снять слой</p>
+        <div class="seg" role="group" aria-label="Направление разреза">
+          <button data-axis="2">Сбоку</button><button data-axis="1">Сверху</button><button data-axis="0">С торца</button>
+        </div>
+        <div class="depth"><label for="cut">Глубина</label><output id="depth" for="cut"></output></div>
+        <input id="cut" type="range" min="0" max="1" step="1" value="0" aria-label="Глубина среза">
+        <div class="seg" role="group" aria-label="Быстрый выбор глубины"><button id="whole">Целиком</button><button id="half">Половина</button><button id="bay">Узлы</button></div>
+        <p id="sectionHelp"></p>
+        <p class="hint">Поверните модель мышью. Колесо меняет масштаб. Здесь показаны базовые материалы GLB. Полная окраска видна на записи игры.</p>
+        <div class="more"><a id="download" download>Скачать GLB ↓</a><a id="binding">Привязка</a></div>
+      </aside>
+    </div>
+    <details id="parts" hidden>
+      <summary>Откуда взялся обломок</summary>
+      <div class="debris">
+        <div>
+          <label for="event">Событие</label><select id="event"></select>
+          <label for="piece">Часть машины</label><select id="piece"></select>
+          <div class="depth"><label for="age">Такт</label><output id="ageNow" for="age"></output></div>
+          <input id="age" type="range" min="0" max="192" step="1">
+          <p id="where"></p><a id="rawTrace" download>Траектории и номера ячеек ↓</a>
+        </div>
+        <div><canvas id="origin" width="880" height="420" aria-label="Ячейки выбранной детали на корпусе сверху и сбоку"></canvas>
+          <p class="hint">Оранжевым выделены исходные ячейки детали в позе сборки. Слева вид сверху, справа вид сбоку. Перемещение центра дано относительно места отрыва.</p></div>
+      </div>
+    </details>
+  </section>
+  <section id="fit" aria-label="Где расходятся контуры">
+    <div class="heading"><div><p class="kicker">Сравнение в исходной позе</p><h2><span id="fitTitle">Силуэты</span> <span class="modelName"></span></h2></div>
+      <div class="legend"><span>Совпадают</span><span>Только 3D</span><span>Только ячейки</span></div>
+    </div>
+    <div class="seg" role="group" aria-label="Сравнить поверхность"><button data-ray="outline" aria-pressed="true">Силуэт</button><button data-ray="near">Глубина</button><button data-ray="far">С обратной стороны</button></div>
+    <div id="projections"></div>
+    <p id="contacts" hidden></p>
+    <p class="hint" id="depthHint" hidden>Цвет показывает, какую поверхность луч встретит первой. Порог — 10 см. Если луч проходит через щель только в одном режиме, он может дойти до дальней стенки. Под проекцией указана разница по глубине, в которую укладываются 95% лучей, встретивших обе поверхности. Шаг проверки 2,5 см.</p>
+    <p class="hint" id="contourHint">Процент показывает площадь пересечения, делённую на площадь объединения двух силуэтов. Шаг проверки 2,5 см. Проекции показывают расхождения по контуру и в сквозных проёмах. Скрытые полости проверяйте на разрезе.</p>
+    <div id="calibration" hidden>
+      <div><p class="kicker">Точность до и после подгонки</p>
+        <p>Разница глубины для 95% лучей, встретивших обе поверхности. Наклонные виды служат отдельной проверкой.</p>
+        <a href="source/angles.json" download>Результаты измерений ↓</a>
+      </div>
+      <div><span>6 прямых видов</span><strong id="principal"></strong></div>
+      <div><span>24 наклонных вида</span><strong id="diagonal"></strong></div>
+    </div>
+  </section>
+  <section id="source">
+    <div class="heading"><div><p class="kicker" id="provider"></p><h2>Исходники <span class="modelName"></span></h2></div></div>
+    <div class="primary">
+      <div class="sheet"><a id="fullSheet" target="_blank" rel="noopener"><img id="sheet" alt=""></a></div>
+      <aside>
+        <div id="passes" role="group" aria-label="Этап подготовки"></div>
+        <p id="why"></p>
+        <p id="limits" class="hint"></p>
+        <div class="more"><a id="prompt">Запрос к модели</a><a id="pieces">Части остова ↓</a></div>
+      </aside>
+    </div>
+  </section>
+</main>
+<footer class="wrap">RTS VOX <span>Экспериментальная сборка</span><a href="#range">Наверх ↑</a></footer>
+<script src="media/field/rigs.js"></script>
+<script src="media/geometry.js"></script>
+<script src="media/orbit.js"></script>
+<script src="media/field/rays.js"></script>
+<script src="media/field/field.js"></script>
+</body>
+</html>

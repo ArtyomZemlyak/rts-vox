@@ -106,6 +106,137 @@ fn detached_towers_match_live_halves_with_a_cut_and_registered_trim() {
 }
 
 #[test]
+fn loose_piece_and_saved_wreck_keep_the_same_breach_and_cut() {
+    let mut template = UnitBody::new_scaled(12, 9, 10, 1, 200);
+    for x in 3..10 {
+        for y in 2..7 {
+            for z in 3..6 {
+                template.set(x,y,z,voxel::Part::Armour);
+            }
+        }
+    }
+    template.set_cut(3,6,3,2);
+    let mut damaged = template.clone();
+    for z in 3..6 {
+        assert!(damaged.remove(5,4,z));
+    }
+    let piece = loose(&damaged);
+    let saved = Chunk::from_body(
+        0, 0, std::sync::Arc::new(damaged.clone()), piece.frames, Shape::from_body(&damaged),
+    );
+    let config = modding::explosion::ExplosionConfig::from_ron(include_str!(
+        "../../../../data/explosion.ron"
+    )).unwrap();
+    let build = |chunk| range_section(&template, chunk, [0.2;3], SectionArt::Plain, &config);
+    let flat = section_with_art(&template, &piece, [0.2;3], SectionArt::Plain);
+    let moved = build(&piece);
+    let wreck = build(&saved);
+    assert!(!moved.is_empty());
+    assert_eq!(moved.len(), wreck.len());
+    assert_eq!(moved.len(), flat.len());
+    for (((f,a),(g,b)),(_,original)) in moved.iter().zip(&wreck).zip(&flat) {
+        assert_eq!(f,g);
+        assert_eq!(a.idx,original.idx);
+        assert_eq!(a.idx,b.idx);
+        assert_eq!(a.pos.len(),b.pos.len());
+        assert_eq!(a.pos, original.pos);
+        for (p,q) in a.pos.iter().zip(&b.pos) {
+            assert!(Vec3::from(*p).distance(Vec3::from(*q)) < 0.0001, "{p:?} {q:?}");
+        }
+    }
+}
+
+#[test]
+fn plain_and_cut_scars_respect_the_bearing() {
+    let mut body = UnitBody::new(8, 8, 8, 1);
+    body.turret_y = 4;
+    for y in 3..=4 {
+        for x in 2..=4 {
+            body.set(x, y, 3, voxel::Part::Armour);
+        }
+    }
+    for cut in [false, true] {
+        if cut {
+            body.set_cut(2, 4, 3, 1);
+        }
+        for rows in [(0, 4), (4, 8)] {
+            let draw = |missing: bool, depth: f32| {
+                let mut buffers = std::array::from_fn(|_| MeshBuf::default());
+                body_to_mesh_region(
+                    &body, [0.2; 3], 1., rows, 0., [0.; 3], &mut buffers,
+                    ([0; 3], [8; 3]), None,
+                    |x, y, z| body.vol.get(x, y, z) && !(missing && x == 3),
+                    Some(scars::Damage { original: &body, dent: &|_| depth }),
+                );
+                buffers
+            };
+            let intact = draw(false, 0.);
+            assert!(intact.iter().any(|b| !b.pos.is_empty()));
+            assert!(intact.iter().all(|b| b.scars.is_empty()), "{cut} {rows:?}");
+            let damaged = draw(true, 0.5);
+            let mut exposed = 0;
+            for b in &damaged {
+                if cut {
+                    assert_eq!(b.scars.len() * 4, b.pos.len());
+                }
+                for (span, depth) in &b.scars {
+                    if *depth == 0. {
+                        // Dents can tilt a face slightly on the uncut path.
+                        assert!(b.nrm[span.start][0].abs() > 0.99);
+                        exposed += 1;
+                    }
+                }
+            }
+            assert_eq!(exposed, 2);
+        }
+    }
+}
+
+#[test]
+fn detached_raster_segment_preserves_physical_half_and_its_four_paint_tiles() {
+    use voxel::unit::{Attach, Part};
+    let mut root = UnitBody::new_scaled(10, 10, 10, 1, 200);
+    let mut plate = UnitBody::new_scaled(4, 3, 5, 1, 200);
+    plate.set(1, 1, 1, Part::Armour);
+    plate.set_cut(1, 1, 1, 1);
+    let piece = loose(&plate).in_segment(0);
+    // A neighbouring half cell belongs to the original, not the loose piece.
+    plate.set(2, 1, 1, Part::Armour);
+    plate.set_cut(2, 1, 1, 1);
+    root.push_segment(Attach::flat((4, 4, 4), (1, 1, 1)), plate);
+    let tiles = segment_micro(&root, 0, "001bc21234"); // (4,4,4), +Y
+    assert_eq!(tiles, "0001121234");
+    let config = modding::explosion::ExplosionConfig::from_ron(include_str!(
+        "../../../../data/explosion.ron"
+    )).unwrap();
+    for art in [SectionArt::Plain, SectionArt::Raster(&tiles)] {
+        let mesh = range_section(&root, &piece, [0.2; 3], art, &config);
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = -min;
+        let mut roof = Vec::new();
+        for (finish, buf) in &mesh {
+            for (p, n) in buf.pos.iter().zip(&buf.nrm) {
+                min = min.min(Vec3::from(*p));
+                max = max.max(Vec3::from(*p));
+                if n[1] > 0.99 {
+                    roof.push(*finish);
+                }
+            }
+        }
+        assert!((max - min).abs_diff_eq(Vec3::new(2., 1., 2.), 1e-5), "{min:?} {max:?}");
+        let scars: Vec<_> = mesh.iter().flat_map(|(_, b)| b.scars.iter().map(|(s, depth)| {
+            assert_eq!(*depth, 0.);
+            Vec3::from(b.nrm[s.start])
+        })).collect();
+        assert_eq!(scars, vec![Vec3::X]);
+        if matches!(art, SectionArt::Raster(_)) {
+            roof.sort_unstable();
+            assert_eq!(roof, (0..4).flat_map(|i| [i; 4]).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
 fn detached_raster_keeps_original_tile_address_and_world_scale() {
     let mut body = UnitBody::new_scaled(12, 8, 10, 1, 200);
     body.set(8, 3, 5, voxel::Part::Armour);

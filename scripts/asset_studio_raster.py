@@ -16,7 +16,7 @@ PALETTE = (
 ARMOUR, CORE, ENGINE, SENSOR = 1, 2, 3, 5
 
 
-# Higher-resolution sheets cover both sides and use authored finishes 9..14.
+# Higher-resolution sheets cover both sides and use authored finishes 9..15.
 RUBBER, STEEL, IVORY = 4, 6, 8
 ENAMEL, COPPER, SMOKED, DISPLAY, ALLOY, SLATE = range(9, 15)
 DETAIL_PANEL = 720
@@ -227,13 +227,43 @@ def tile_at(tiles, size, i, u, v):
 FACE = (0, 5, 2, 1, 4, 3)
 
 
+def packed_records(text, stride, volume):
+    """Match RangeBody's sorted ASCII hex records before indexing cell arrays."""
+    if (stride not in (6, 10) or not isinstance(text, str) or len(text) % stride
+            or len(text) > len(volume) * stride):
+        raise ValueError("invalid shape or paint record length")
+    previous = -1
+    for offset in range(0, len(text), stride):
+        record = text[offset:offset + stride]
+        if any(c not in "0123456789abcdefABCDEF" for c in record):
+            raise ValueError("invalid hex record")
+        i = int(record[:5], 16)
+        if i <= previous or i >= len(volume) or not volume[i]:
+            raise ValueError("unordered, duplicate or unoccupied cell record")
+        if stride == 6:
+            if record[5] not in "12345":
+                raise ValueError("invalid cut record")
+        elif record[5] not in "012345" or "0" in record[6:]:
+            raise ValueError("invalid paint record")
+        previous = i
+        yield i, record[5:]
+
+
+def protect_shapes(size, volume, cuts, protected):
+    """Protect both a slope and its support during each interior pass."""
+    nx, ny, _ = size
+    for i, _ in packed_records(cuts, 6, volume):
+        if (i // nx) % ny == 0 or not volume[i - nx]:
+            raise ValueError("unsupported slope")
+        protected[i] = protected[i - nx] = 1
+
+
 def compare_views(size, volume, micro, views, tiles, *, positive_side=False):
     """Match the compiled surface to each registered image, before lighting."""
     nx, ny, nz = size
     marks = {}
-    for j in range(0, len(micro), 10):
-        index = int(micro[j:j+5], 16)
-        marks[index] = (int(micro[j+5]), tuple(int(c, 16) for c in micro[j+6:j+10]))
+    for index, tile in packed_records(micro, 10, volume):
+        marks[index] = (int(tile[0]), tuple(int(c, 16) for c in tile[1:]))
 
     for i, grid in enumerate(views):
         width, height = len(grid[0]), len(grid)
@@ -822,6 +852,21 @@ def reconstruction(size, views, core_size, mobile, paint=None, boxes=(), *,
         if micro is not None:
             micro.append(records)
     return encode_body(size, solid, finishes, core_size, mobile, machinery)
+
+
+def front_roles(size, v, core_size):
+    # Assign all functional cells in the fixed half without altering occupancy or paint.
+    nx, ny, _ = size
+    front = {}
+    for i, c in enumerate(v):
+        j, x = divmod(i, nx)
+        z, y = divmod(j, ny)
+        if c and x >= nx // 2 + nx // 10:
+            front[x, y, z] = c >> 4
+    roles, fuel = encode_body(size, set(front), front, core_size, True)
+    result = bytes(r or ((c & 240) | ARMOUR if c else 0) for c, r in zip(v, roles))
+    assert all(c >> 4 == r >> 4 for c, r in zip(v, result))
+    return result, fuel
 
 
 def encode_body(size, solid, finishes, core_size, mobile, machinery=None):

@@ -151,6 +151,8 @@ fn passable(t: Terrain, kind: RangeUnitKind, eighth: i32) -> bool {
     // tan of the tilt limits in sim.ron: 91 % and 84 % of up.
     let grade_pct = match kind {
         RangeUnitKind::Tank
+        | RangeUnitKind::Meridian
+        | RangeUnitKind::Fumarole
         | RangeUnitKind::Crawler
         | RangeUnitKind::LightningTank
         | RangeUnitKind::PryahaT4
@@ -161,6 +163,7 @@ fn passable(t: Terrain, kind: RangeUnitKind, eighth: i32) -> bool {
         | RangeUnitKind::TurretT1
         | RangeUnitKind::TurretT2 => 45,
         RangeUnitKind::Strider
+        | RangeUnitKind::Iris
         | RangeUnitKind::Spider
         | RangeUnitKind::Commander
         | RangeUnitKind::Walker04
@@ -217,36 +220,7 @@ struct Run {
 }
 fn run(t: Terrain, kind: RangeUnitKind, heading: i32, back: bool) -> Run {
     let w = World::new(640, 64, 640, 100, Box::new(Ground(t)));
-    let body = match kind {
-        RangeUnitKind::Tank => voxel::unit::tank(),
-        RangeUnitKind::Crawler => voxel::unit::crawler(),
-        RangeUnitKind::Strider => voxel::unit::strider(),
-        RangeUnitKind::Spider => voxel::unit::spider(),
-        RangeUnitKind::Artillery => voxel::unit::artillery(),
-        RangeUnitKind::ArtilleryT2 => voxel::unit::artillery_t2(),
-        RangeUnitKind::ArtilleryTurretT2 => voxel::unit::artillery_turret_t2(),
-        RangeUnitKind::ArtilleryTurretT3 => voxel::unit::artillery_turret_t3(),
-        RangeUnitKind::NuclearSilo => voxel::unit::nuclear_silo(),
-        RangeUnitKind::TurretT1 => voxel::unit::turret_t1(),
-        RangeUnitKind::TurretT2 => voxel::unit::turret_t2(),
-        RangeUnitKind::Base => voxel::unit::command_base(),
-        RangeUnitKind::PowerPlantT1 => voxel::unit::power_plant_t1(),
-        RangeUnitKind::PowerPlantT2 => voxel::unit::power_plant_t2(),
-        RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
-        RangeUnitKind::KupelT4 => voxel::unit::kupel(),
-        RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
-        RangeUnitKind::LightningTank => voxel::unit::lightning_tank(),
-        RangeUnitKind::EidolonTank => voxel::unit::eidolon_tank(),
-        RangeUnitKind::Walker04 => voxel::unit::walker04(),
-        RangeUnitKind::Commander => voxel::unit::commander(),
-        RangeUnitKind::RazlomT3 => voxel::unit::razlom_t3(),
-        RangeUnitKind::GrebenStorage => voxel::unit::greben_storage(),
-        RangeUnitKind::KilFactoryT1 => voxel::unit::kil_factory(1),
-        RangeUnitKind::KilFactoryT2 => voxel::unit::kil_factory(2),
-        RangeUnitKind::KilFactoryT3 => voxel::unit::kil_factory(3),
-        RangeUnitKind::KilFactoryT4 => voxel::unit::kil_factory(4),
-        RangeUnitKind::SkobaDrone => voxel::unit::skoba(),
-    };
+    let body = sim_core::blast::RangeUnit::of_kind(kind, [0; 3]).body;
     let yaw = angle::norm(heading + if back { angle::FULL / 2 } else { 0 });
     let dir = [angle::cos(yaw), angle::sin(yaw)];
     let along = |k: i32| {
@@ -354,36 +328,7 @@ fn probe_poses_along_the_run() {
         ),
     ] {
         let w = World::new(640, 64, 640, 100, Box::new(Ground(t)));
-        let body = match kind {
-            RangeUnitKind::Tank => voxel::unit::tank(),
-            RangeUnitKind::Crawler => voxel::unit::crawler(),
-            RangeUnitKind::Strider => voxel::unit::strider(),
-            RangeUnitKind::Spider => voxel::unit::spider(),
-            RangeUnitKind::Artillery => voxel::unit::artillery(),
-            RangeUnitKind::ArtilleryT2 => voxel::unit::artillery_t2(),
-            RangeUnitKind::ArtilleryTurretT2 => voxel::unit::artillery_turret_t2(),
-            RangeUnitKind::ArtilleryTurretT3 => voxel::unit::artillery_turret_t3(),
-            RangeUnitKind::NuclearSilo => voxel::unit::nuclear_silo(),
-            RangeUnitKind::TurretT1 => voxel::unit::turret_t1(),
-            RangeUnitKind::TurretT2 => voxel::unit::turret_t2(),
-            RangeUnitKind::Base => voxel::unit::command_base(),
-            RangeUnitKind::PowerPlantT1 => voxel::unit::power_plant_t1(),
-            RangeUnitKind::PowerPlantT2 => voxel::unit::power_plant_t2(),
-            RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
-            RangeUnitKind::KupelT4 => voxel::unit::kupel(),
-        RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
-            RangeUnitKind::LightningTank => voxel::unit::lightning_tank(),
-            RangeUnitKind::EidolonTank => voxel::unit::eidolon_tank(),
-            RangeUnitKind::Walker04 => voxel::unit::walker04(),
-            RangeUnitKind::Commander => voxel::unit::commander(),
-            RangeUnitKind::RazlomT3 => voxel::unit::razlom_t3(),
-            RangeUnitKind::GrebenStorage => voxel::unit::greben_storage(),
-            RangeUnitKind::KilFactoryT1 => voxel::unit::kil_factory(1),
-            RangeUnitKind::KilFactoryT2 => voxel::unit::kil_factory(2),
-            RangeUnitKind::KilFactoryT3 => voxel::unit::kil_factory(3),
-            RangeUnitKind::KilFactoryT4 => voxel::unit::kil_factory(4),
-            RangeUnitKind::SkobaDrone => voxel::unit::skoba(),
-        };
+        let body = sim_core::blast::RangeUnit::of_kind(kind, [0; 3]).body;
         let m = Motion::new([210, settle(t, [210, 320]), 320], kind, &body);
         let shape = m.probe_shape(&body);
         let mut probe = nav::vehicle::Probe::new(&w);

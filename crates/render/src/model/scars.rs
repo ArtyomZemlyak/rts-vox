@@ -10,11 +10,18 @@ pub(super) struct Damage<'a> {
     pub dent: &'a dyn Fn([u8; 3]) -> f32,
 }
 
+/// Adjacent cells across the yaw bearing move independently. Exposing
+/// the other side while drawing just one layer is never a fracture.
+pub(super) fn same_frame(a: u8, b: u8, split: u8) -> bool {
+    (a < split) == (b < split)
+}
+
 impl Damage<'_> {
-    pub fn was_solid(&self, at: [i32; 3]) -> bool {
+    pub fn was_solid(&self, from_y: u8, at: [i32; 3]) -> bool {
         let v = &self.original.vol;
         let [x, y, z] = at.map(|a| a as usize);
-        x < v.nx as usize && y < v.ny as usize && z < v.nz as usize && v.get(x, y, z)
+        x < v.nx as usize && y < v.ny as usize && z < v.nz as usize
+            && same_frame(from_y, y as u8, self.original.turret_y) && v.get(x, y, z)
     }
 }
 

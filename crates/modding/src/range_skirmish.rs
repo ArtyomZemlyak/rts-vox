@@ -363,6 +363,9 @@ mod tests {
                             | RangeUnitKind::KilFactoryT4
                             | RangeUnitKind::SkobaDrone => 0,
                             RangeUnitKind::Tank
+                            | RangeUnitKind::Meridian
+                            | RangeUnitKind::Iris
+                            | RangeUnitKind::Fumarole
                             | RangeUnitKind::LightningTank
                             | RangeUnitKind::EidolonTank
                             | RangeUnitKind::TurretT1
@@ -395,6 +398,9 @@ mod tests {
             .filter(|kind| !matches!(
                 kind,
                 RangeUnitKind::Commander
+                    | RangeUnitKind::Meridian
+                    | RangeUnitKind::Iris
+                    | RangeUnitKind::Fumarole
                     | RangeUnitKind::PryahaT4
                     | RangeUnitKind::KupelT4
                     | RangeUnitKind::Crawler
@@ -460,6 +466,9 @@ mod tests {
                 !matches!(
                     k,
                     RangeUnitKind::Commander
+                        | RangeUnitKind::Meridian
+                        | RangeUnitKind::Iris
+                        | RangeUnitKind::Fumarole
                         | RangeUnitKind::NuclearSilo
                         | RangeUnitKind::PryahaT4
                         | RangeUnitKind::KupelT4

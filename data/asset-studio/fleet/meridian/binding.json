@@ -1,0 +1,55 @@
+{
+  "kind": "meridian",
+  "grid": [
+    38,
+    30,
+    28
+  ],
+  "rotating_at": 18,
+  "weapon_cells": 74,
+  "cells": 7272,
+  "source_sha256": "3096eeb05f81c8f0910639c59ec37a4208aa84ac3c909ef5da87345e9a2df446",
+  "pack_sha256": "7d5e663b30a2692dd74f532c9110b7f3c75e8631b3a610310478fed6e0652338",
+  "groups": [
+    {
+      "cells": 5520,
+      "evaluated": 7804,
+      "disconnected": 0,
+      "max_offset_cells": 2.236,
+      "max_volume_error": 2.264e-07,
+      "pristine_triangles": 12596
+    },
+    {
+      "cells": 438,
+      "evaluated": 664,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 1.61e-08,
+      "pristine_triangles": 1980
+    },
+    {
+      "cells": 438,
+      "evaluated": 664,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 1.61e-08,
+      "pristine_triangles": 1980
+    },
+    {
+      "cells": 438,
+      "evaluated": 664,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 1.61e-08,
+      "pristine_triangles": 1980
+    },
+    {
+      "cells": 438,
+      "evaluated": 664,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 1.61e-08,
+      "pristine_triangles": 1980
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "source_hash": "7083bfa3cc85906427d544c4f32fb379b791f6a6c6c602f41165d64877b9a10e",
+  "pitch_mm": 200,
+  "size": [
+    38,
+    30,
+    28
+  ],
+  "coverage": 0.38,
+  "cells": 6896,
+  "groups": [
+    {
+      "cells": 5144,
+      "evaluated": 7240,
+      "disconnected": 0,
+      "max_offset_cells": 2.236,
+      "max_volume_error": 2.264e-07,
+      "pristine_triangles": 9544
+    },
+    {
+      "cells": 438,
+      "evaluated": 664,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 1.61e-08,
+      "pristine_triangles": 1980
+    },
+    {
+      "cells": 438,
+      "evaluated": 664,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 1.61e-08,
+      "pristine_triangles": 1980
+    },
+    {
+      "cells": 438,
+      "evaluated": 664,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 1.61e-08,
+      "pristine_triangles": 1980
+    },
+    {
+      "cells": 438,
+      "evaluated": 664,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 1.61e-08,
+      "pristine_triangles": 1980
+    }
+  ],
+  "pack_hash": "dcbc2ae9c97b1783fc1f68dd0c343e25e166cafd1d006360086440bfbb4198fa"
+}

@@ -191,6 +191,7 @@ pub fn requested(args: &[String]) -> bool {
         matches!(
             a.as_str(),
             "--skip-menu"
+                | "--studio"
                 | "--capture"
                 | "--shots"
                 | "--profile"
@@ -1793,6 +1794,7 @@ mod tests {
             "--shots",
             "--profile",
             "--skip-menu",
+            "--studio",
             "--skirmish",
             "--load",
         ] {

@@ -56,7 +56,17 @@ fn triangle(origin: Vec3, direction: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<
     let t = ac.dot(q) / det;
     (t >= 0.0).then_some(t)
 }
+#[cfg(test)]
 pub fn pick(scene: &Scene, ray: Ray3d, limit: f32) -> Option<Hit> {
+    pick_with(scene, ray, limit, |_| false)
+}
+
+pub fn pick_visible(scene: &Scene, ray: Ray3d, limit: f32, sections: &Query<&PolygonSection>) -> Option<Hit> {
+    let ids: std::collections::BTreeSet<_> = sections.iter().map(|s| s.0).collect();
+    pick_with(scene, ray, limit, |id| ids.contains(&id))
+}
+
+pub(super) fn pick_with(scene: &Scene, ray: Ray3d, limit: f32, polygonal: impl Fn(u64) -> bool) -> Option<Hit> {
     let mut end = limit;
     let mut best = None;
     let mut templates = BTreeMap::new();
@@ -64,10 +74,18 @@ pub fn pick(scene: &Scene, ray: Ray3d, limit: f32) -> Option<Hit> {
     for f in &scene.sim.matter.debris.fragments {
         let centre = pos([f.position.x, f.position.y, f.position.z]);
         let (lo, hi) = f.bounds();
+        let polygonal = f.chunk.is_some() && polygonal(f.id);
+        // A detail can inherit an owner up to four cells away on each
+        // axis. Cover the rotated diagonal. The triangle test stays exact.
+        let margin = Vec3::splat(if polygonal {
+            0.001 + 4.0 * 3.0_f32.sqrt() * f.mm as f32 / voxel::unit::WORLD_MM as f32
+        } else {
+            0.001
+        });
         if super::super::laboratory::tools::entry(
             ray,
-            centre + pos(lo) - Vec3::splat(0.001),
-            centre + pos(hi) + Vec3::splat(0.001),
+            centre + pos(lo) - margin,
+            centre + pos(hi) + margin,
         )
         .is_none_or(|(t, _)| t > end)
         {
@@ -82,10 +100,11 @@ pub fn pick(scene: &Scene, ray: Ray3d, limit: f32) -> Option<Hit> {
                 continue;
             };
             let kind = section_kind(c, unit.kind);
-            let template = templates
-                .entry(kind.index())
-                .or_insert_with(|| sim_core::blast::RangeUnit::of_kind(kind, [0, 0, 0]).body);
-            section_mesh(scene, c, template, [1.0; 3])
+            let template = unit.authored_template().map(|t| t.as_ref()).unwrap_or_else(|| {
+                templates.entry(kind.index())
+                    .or_insert_with(|| sim_core::blast::RangeUnit::of_kind(kind, [0, 0, 0]).body)
+            });
+            section_geometry(scene, c, template, [1.0; 3], polygonal, false)
                 .into_iter()
                 .map(|(_, b)| b)
                 .collect::<Vec<_>>()
@@ -116,13 +135,19 @@ pub fn pick(scene: &Scene, ray: Ray3d, limit: f32) -> Option<Hit> {
 }
 
 /// Geometry is identical for individual draws and presentation batches.
-pub fn surface(scene: &Scene, f: &Fragment) -> Vec<render::geom::MeshBuf> {
+pub fn surface(scene: &Scene, f: &Fragment, polygonal: bool) -> Vec<render::geom::MeshBuf> {
     if let Some(c) = &f.chunk {
         let Some(unit) = scene.sim.units.get(c.template as usize) else {
             return Vec::new();
         };
-        let template = sim_core::blast::RangeUnit::of_kind(section_kind(c, unit.kind), [0, 0, 0]).body;
-        section_mesh(scene, c, &template, [1.0; 3])
+        let stock;
+        let template = if let Some(imported) = unit.authored_template() {
+            imported.as_ref()
+        } else {
+            stock = sim_core::blast::RangeUnit::of_kind(section_kind(c, unit.kind), [0, 0, 0]).body;
+            &stock
+        };
+        section_geometry(scene, c, template, [1.0; 3], polygonal, false)
             .into_iter()
             .map(|(_, b)| b)
             .collect()

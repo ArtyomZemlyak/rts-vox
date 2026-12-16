@@ -37,7 +37,7 @@ pub struct Cache {
     batches: batches::Batches,
     instancer: instancer::Instancer,
 }
-fn section_kind(
+pub(super) fn section_kind(
     chunk: &sim_core::burst::chunk::Chunk,
     current: modding::range::RangeUnitKind,
 ) -> modding::range::RangeUnitKind {
@@ -49,21 +49,27 @@ fn section_kind(
         _ => current,
     }
 }
-/// Drawing and hit testing must agree, including after a saved game is loaded.
-fn section_mesh(
+// A delayed replacement still shows the previous geometry. The inspector
+// must query the mode of the displayed section, not the global F3 request.
+#[derive(Component)]
+pub struct PolygonSection(pub u64);
+
+fn section_geometry(
     scene: &Scene,
     chunk: &sim_core::burst::chunk::Chunk,
     stock: &voxel::unit::UnitBody,
     tint: [f32; 3],
+    polygonal: bool,
+    atlas: bool,
 ) -> Vec<(usize, MeshBuf)> {
-    use render::model::SectionArt;
+    use render::model::{SectionArt, SectionModel};
     let id = usize::from(chunk.template);
-    let unit = &scene.sim.units[id];
+    let Some(unit) = scene.sim.units.get(id) else { return Vec::new() };
     let local;
     let (source, art) = if let Some(body) = unit.authored_template() {
         let art = scene.sim.layout.as_ref()
-            .and_then(|l| l.unit_bodies.get(&id))
-            .filter(|b| b.voxels.is_some())
+            .and_then(|l| l.unit_body(id))
+            .filter(|b| b.voxels.is_some() && !polygonal)
             .map_or(SectionArt::Plain, |b| SectionArt::Raster(&b.micro));
         let art = if let (Some(seg), SectionArt::Raster(micro)) = (chunk.segment, &art) {
             local = render::model::segment_micro(body,usize::from(seg),micro);
@@ -71,9 +77,14 @@ fn section_mesh(
         } else {art};
         (body.as_ref(), art)
     } else {
-        (stock, SectionArt::Stock(section_kind(chunk, unit.kind)))
+        let kind = section_kind(chunk, unit.kind);
+        (stock, if polygonal { SectionArt::Equipped(kind) } else { SectionArt::Stock(kind) })
     };
-    render::model::range_section(source, chunk, tint, art, &scene.sim.config)
+    let model = unit_names::picture(&scene.sim, id).map(|pack| SectionModel {
+        pack, view: render::model::polygon::View::select(polygonal, atlas),
+        charred: !unit.status.alive,
+    });
+    render::model::range_section_geometry(source, chunk, tint, art, &scene.sim.config, model)
 }
 /// The cube colour of a range material, shared with falling bodies.
 pub fn material_colour(material: u16) -> [f32; 4] {
@@ -147,6 +158,89 @@ fn piece_material(
         })
         .clone()
 }
+// Handoff has a separate bounded reserve. The previous hull disappears in
+// the same tick, often *after* scores of small pieces in the physical array.
+// Never let those pieces consume the budget for its replacement.
+#[derive(Default)]
+struct SectionBudget {
+    work: usize,
+    transfers: usize,
+    cells: usize,
+    swap_work: usize,
+}
+
+impl SectionBudget {
+    // A user switching F3 on an existing wreck should see its pieces
+    // change with the badge, even when the main section is last in the array.
+    // Account for small sections with the same minimum work as a cold
+    // mesh. An unrelated piece-count ceiling would leave the last wheel
+    // or foot in the previous view despite unused capacity.
+    fn swap(&mut self, cells: usize) -> bool {
+        let work = cells.max(64);
+        if work > u16::MAX as usize - self.swap_work {
+            return false;
+        }
+        self.swap_work += work;
+        true
+    }
+
+    fn admit(&mut self, work: usize, handoff: Option<usize>) -> bool {
+        if let Some(n) = handoff {
+            // At least one rig, up to 13 groups and one u16 cell index space.
+            if self.transfers < 13 && self.cells + n <= u16::MAX as usize {
+                self.transfers += 1;
+                self.cells += n;
+                return true;
+            }
+        }
+        if self.work + work > 1024 {
+            return false;
+        }
+        self.work += work;
+        true
+    }
+}
+
+#[test]
+fn view_swap_covers_the_fine_wreck_once_and_does_not_consume_birth_work() {
+    let mut budget = SectionBudget::default();
+    for _ in 0..135 { assert!(budget.swap(100)); }
+    assert!(budget.swap(50022 - 13500));
+    assert!(!budget.swap(50022));
+    let remaining = (u16::MAX as usize - 50022) / 64;
+    for _ in 0..remaining { assert!(budget.swap(1)); }
+    assert!(!budget.swap(1));
+    assert!(budget.admit(512, Some(50022)));
+    assert!(budget.admit(512, None));
+    assert!(budget.admit(512, None));
+    assert!(!budget.admit(64, None));
+}
+
+#[test]
+fn mixed_section_swap_keeps_the_last_rigid_group_in_the_same_frame() {
+    let mut budget = SectionBudget::default();
+    // A conservative upper bound for the three simultaneous wrecks.
+    for _ in 0..279 { assert!(budget.swap(1)); }
+    for cells in [5871, 10432, 6896] { assert!(budget.swap(cells)); }
+    assert!(!budget.swap(u16::MAX as usize));
+}
+
+#[cfg(test)]
+#[test]
+fn handoff_survives_saturated_panel_work_without_an_unbounded_burst() {
+    for rig in [
+        vec![4262, 402, 438, 419, 438],
+        vec![3544, 5894],
+        vec![3408, 288, 133, 98, 288, 133, 98, 288, 133, 98, 288, 133, 98],
+    ] {
+        let mut budget = SectionBudget::default();
+        for _ in 0..16 { assert!(budget.admit(64, None)); }
+        assert!(!budget.admit(64, None));
+        for n in rig { assert!(budget.admit(n.min(512), Some(n))); }
+        assert!(!budget.admit(512, Some(65535)));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     mut commands: Commands,
@@ -162,15 +256,16 @@ pub fn draw(
     lab: Option<Res<laboratory::Laboratory>>,
     batch_entities: Query<Entity, With<batches::RestingBatch>>,
     mut metric_log: Local<Option<(u64,u8,u32)>>,
+    geometry: Option<Res<PolygonModels>>,
+    atlas: Option<Res<model_atlas::Atlas>>,
+    mut feedback: Option<ResMut<ModelFeedback>>,
 ) {
+    let use_models = geometry.is_some_and(|g| g.0);
     let mode = lab.as_ref().map_or(0, |l| l.metric_mode());
     let diagnostic = mode > 0;
     let fragments = &scene.sim.matter.debris.fragments;
     let alpha = scene.visual_fraction();
-    // Preserve the former two-large-section ceiling, while allowing several
-    // cheap panels through one bounded frame instead of delaying their birth.
-    const SECTION_WORK: usize = 1024;
-    let mut section_work = 0;
+    let mut section_budget = SectionBudget::default();
 
     let use_gpu = gpu_input.is_some();
     if let Some(mut gpu) = gpu_input {
@@ -270,6 +365,19 @@ pub fn draw(
         } else {
             &fragments[entry_idx]
         };
+        // Grid ownership survives a voxel-mode birth or a switch from 3D.
+        // On unchanged voxel frames keep the fast path without repolling
+        // registrations for all debris.
+        let binding = f.chunk.as_ref()
+            .filter(|_| use_models || matches!(entry.prepared, dense::Prepared::Replace(..))
+                || entry.slot.as_ref().is_some_and(|s| s.appearance.as_ref().is_some_and(|a| a.polygonal)));
+        let picture = binding.and_then(|c| unit_names::picture(&scene.sim, c.template as usize));
+        let equipped = binding.is_some_and(|chunk| {
+            let Some(unit) = scene.sim.units.get(usize::from(chunk.template)) else { return false };
+            unit.authored_template().is_none()
+                && render::model::polygon::series::available(section_kind(chunk, unit.kind))
+        });
+        let polygonal = use_models && (picture.is_some() || equipped);
         let colour_key = diagnostic.then(|| laboratory::metric_quantize(laboratory::fragment_metric_colour(f, &scene.sim, mode)));
         let diagnostic_material = colour_key.map(|key| laboratory::fragment_metric_material(key, metric_materials, &mut materials));
         // A view change must not wait behind physical section mesh work. These
@@ -302,8 +410,15 @@ pub fn draw(
                 }
             }
         }
+        let mut reskin = None;
+        let mut switch = false;
         if let Some(slot) = &entry.slot {
-            if slot.diagnostic != diagnostic && matches!(entry.prepared, dense::Prepared::Existing(_)) {
+            switch = slot.appearance.as_ref().is_some_and(|a| a.polygonal != polygonal);
+            if (slot.diagnostic != diagnostic || switch)
+                && matches!(entry.prepared, dense::Prepared::Existing(_)) {
+                // Entry::prepare already sampled this tick. Preserve both the
+                // interpolated pose and its history across a mesh-only swap.
+                reskin = Some(slot.sampled_pose());
                 entry.prepared = dense::Prepared::Replace(slot.key, dense::transform(f));
             }
         }
@@ -342,7 +457,10 @@ pub fn draw(
         let previous = (!f.resting)
             .then(|| visual.fragments.get(&f.id).copied())
             .flatten();
-        let transform = slots::interpolate(current, previous, alpha);
+        let transform = reskin.map_or_else(
+            || slots::interpolate(current, previous, alpha),
+            |(shown, _)| shown,
+        );
         let mesh_work = f.chunk.as_ref().map_or(0, |c| {
             if c.body.is_some() {
                 512
@@ -352,7 +470,17 @@ pub fn draw(
         });
         // A pending charred/rebuilt section keeps its current mesh and follows
         // physics until the bounded mesh builder can replace it atomically.
-        if f.chunk.is_some() && section_work + mesh_work > SECTION_WORK {
+        let handoff = f.chunk.as_ref().zip(picture).and_then(|(c, pack)| {
+            ((entry.slot.is_none() || switch) && pack.carries_rigid(c.segment, c.cells.len()))
+                .then_some(c.cells.len())
+        });
+        let swapping = switch && f.chunk.as_ref().is_some_and(|c| section_budget.swap(c.cells.len()));
+        if !swapping && f.chunk.is_some() && !section_budget.admit(mesh_work, handoff) {
+            if switch {
+                if let Some(status) = feedback.as_deref_mut().filter(|s| s.target.is_some()) {
+                    status.waiting_sections = true;
+                }
+            }
             if let Some(slot) = &entry.slot {
                 if let Ok((_, _, mut tr)) = old.get_mut(slot.entity) {
                     tr.set_if_neq(transform);
@@ -368,8 +496,7 @@ pub fn draw(
             chunks.remove(&f.id);
         }
         if let Some(chunk) = &f.chunk {
-            section_work += mesh_work;
-            let unit = &scene.sim.units[chunk.template as usize];
+            let Some(unit) = scene.sim.units.get(usize::from(chunk.template)) else { continue };
             let dead = !unit.status.alive;
             let kind = section_kind(chunk, unit.kind);
             let template = &art.pristine[kind.index()];
@@ -382,7 +509,7 @@ pub fn draw(
             );
             let mut handles = Vec::new();
             let mut children = Vec::new();
-            let mut appearance = slots::Appearance { colours: Vec::new(), materials: Vec::new() };
+            let mut appearance = slots::Appearance { polygonal, colours: Vec::new(), materials: Vec::new() };
             let entity = commands
                 .spawn((
                     Piece(f.id, chunk.hash(), dead),
@@ -390,17 +517,45 @@ pub fn draw(
                     Visibility::default(),
                 ))
                 .with_children(|parent| {
-                    for (finish, mut buf) in section_mesh(&scene, chunk, template, tint) {
-                        if dead {
-                            wreck::charred(&mut buf, finish);
+                    // Keep the paint and damage per finish, then issue one
+                    // surface for this independently moving section.
+                    let batch = atlas.as_deref().filter(|_| polygonal && picture.is_some());
+                    let mut surfaces = section_geometry(
+                        &scene, chunk, template, tint, polygonal, batch.is_some(),
+                    );
+                    if dead {
+                        for (finish, buf) in &mut surfaces {
+                            wreck::charred(buf, *finish);
                         }
+                    }
+                    if batch.is_some() && surfaces.len() > 1 {
+                        let mut merged = model_atlas::buffer(surfaces.iter().map(|(_,b)| b));
+                        for (_, buf) in &mut surfaces {
+                            model_atlas::append(&mut merged, buf);
+                        }
+                        surfaces.clear();
+                        surfaces.push((0, merged));
+                    }
+                    for (finish, mut buf) in surfaces {
                         let original = diagnostic.then(|| {
                             std::mem::replace(&mut buf.col, vec![[1.0; 4]; buf.pos.len()])
                         });
-                        let handle = meshes.add(retained_mesh(&buf));
+                        let handle = if batch.is_some() {
+                            let mut mesh = model_atlas::into_mesh(buf);
+                            mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                            meshes.add(mesh)
+                        } else {
+                            meshes.add(retained_mesh(&buf))
+                        };
                         if let Some(original) = original { appearance.colours.push((handle.clone(), original)); }
                         handles.push(handle.clone());
-                        let original_material = if dead { art.burned_materials[finish].clone() } else { art.materials[finish].clone() };
+                        let original_material = if let Some(atlas) = batch {
+                            if dead { atlas.burned.clone() } else { atlas.clean.clone() }
+                        } else if dead {
+                            art.burned_materials[finish].clone()
+                        } else {
+                            art.materials[finish].clone()
+                        };
                         appearance.materials.push(original_material.clone());
                         let child = parent.spawn((
                             Surface,
@@ -413,9 +568,18 @@ pub fn draw(
                 })
                 .id();
             let mut slot = slots::Slot::new(entity, piece_key, f, current, transform);
+            if let Some((_, previous_rotation)) = reskin {
+                slot.resume_rotation(previous_rotation);
+            }
             slot.diagnostic = diagnostic; slot.colour = colour_key; slot.children = children;
             slot.appearance = Some(Box::new(appearance));
             entry.slot = Some(slot);
+            if polygonal {
+                commands.entity(entity).insert(PolygonSection(f.id));
+            }
+            if picture.is_some() || equipped {
+                commands.entity(entity).insert(model_grid::Section(f.id));
+            }
             chunks.insert(f.id, handles);
             continue;
         }

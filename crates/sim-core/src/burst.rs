@@ -59,6 +59,8 @@ pub(crate) mod molten;
 mod rebake;
 #[path = "chunk.rs"]
 pub mod chunk;
+#[path = "burst_section_contact.rs"]
+mod section_contact;
 #[path = "hull_queries.rs"]
 mod hull_queries;
 pub use hull_queries::HullQueries;
@@ -10610,7 +10612,7 @@ fn supported_with_queries<S: settled_grid::SettledRead>(
     let mut p = arr(f.position);
     p[1] = p[1].sub(Fx::from_ratio(1, 2));
     fragment_contact(f, world, p, low, high, [world.nx, world.ny, world.nz])
-        || hull_queries.hit(p, low, high, 0).is_some()
+        || section_contact::hull(f, p, low, high, |q, a, b| hull_queries.hit(q, a, b, 0).is_some())
         || settled.supports(arr(f.position), low, high, skip)
 }
 /// Canonical maxima in X/Z order. A dense gather scatters once by X, then
@@ -10870,8 +10872,9 @@ fn shape_axes_and_radius(f: &Fragment) -> ([[V3; 4]; 3], [Fx; 3]) {
     (axes, radius)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct SettledShape {
+    section: Option<std::sync::Arc<section_contact::Placed>>,
     pos: V3,
     basis: [V3; 3],
     centre: [Fx; 3],
@@ -10892,6 +10895,7 @@ impl SettledShape {
                 .mul(half)
         });
         Self {
+            section: section_contact::Placed::new(f, f.position).map(std::sync::Arc::new),
             pos: f.position,
             basis: f.basis,
             centre: arr(shape_centre(f.shape, f.side)),
@@ -10922,6 +10926,9 @@ impl SettledShape {
         }
     }
     fn meets(&self, lo: [Fx; 3], hi: [Fx; 3]) -> bool {
+        if let Some(section) = &self.section {
+            return section.meets((lo, hi));
+        }
         let axes = self.axes();
         let mut bits = self.shape & self.bit_mask();
         while bits != 0 {
@@ -12972,20 +12979,7 @@ impl Settled {
             shape_index.resize(fragments.len(), u32::MAX);
             for (i, entry) in selected.iter().enumerate() {
                 let f = &fragments[i];
-                if (entry.is_none() && !asks(i, f))
-                    || f.chunk.is_some()
-                    || f.shape.count_ones() <= 1
-                {
-                    continue;
-                }
-                let cells = box_cells(f.side);
-                let full = if cells == 64 {
-                    u64::MAX
-                } else {
-                    (1u64 << cells) - 1
-                };
-                // An axis-aligned full box has no empty corners to refine.
-                if !(f.basis == IDENTITY && f.shape == full) {
+                if (entry.is_some() || asks(i, f)) && settled_grid::needs_settled_shape(f) {
                     shape_index[i] = shapes.len() as u32;
                     shapes.push(SettledShape::new(f));
                 }
@@ -13067,8 +13061,7 @@ impl Settled {
                         // Support is a top face reached from above, not
                         // an existing overlap. Otherwise two intersecting
                         // pieces can hold each other in mid-air forever.
-                        if from_above.is_some_and(|bottom| qhi[1] > bottom)
-                            || !(0..3).all(|a| lo[a] < qhi[a] && qlo[a] < hi[a])
+                        if !(0..3).all(|a| lo[a] < qhi[a] && qlo[a] < hi[a])
                         {
                             if multi_cell {
                                 seen[seen_cursor] = i;
@@ -13081,18 +13074,28 @@ impl Settled {
                             .shape_index
                             .get(i as usize)
                             .and_then(|&n| self.shapes.get(n as usize));
-                        let intersects = match (shape, moving, shifts) {
-                            (Some(q), Some(m), Some((sl, sh))) => {
-                                let (count, m_lo, m_hi) = *moving_cached
-                                    .get_or_insert_with(|| m.shifted_cells(sl, sh, &mut moving_buf));
-                                q.meets_shifted(lo, hi, &moving_buf[..count], m_lo, m_hi)
+                        let intersects = if shape.is_some_and(|q| q.section.is_some())
+                            || moving.is_some_and(|m| m.section.is_some())
+                        {
+                            section_contact::pair(
+                                moving, shifts, shape, (lo, hi), (qlo, qhi), from_above,
+                            )
+                        } else if from_above.is_some_and(|bottom| qhi[1] > bottom) {
+                            false
+                        } else {
+                            match (shape, moving, shifts) {
+                                (Some(q), Some(m), Some((sl, sh))) => {
+                                    let (count, m_lo, m_hi) = *moving_cached
+                                        .get_or_insert_with(|| m.shifted_cells(sl, sh, &mut moving_buf));
+                                    q.meets_shifted(lo, hi, &moving_buf[..count], m_lo, m_hi)
+                                }
+                                (Some(q), _, _) => q.meets(lo, hi),
+                                (None, Some(m), Some((sl, sh))) => m.meets(
+                                    [0, 1, 2].map(|a| qlo[a].sub(sh[a])),
+                                    [0, 1, 2].map(|a| qhi[a].sub(sl[a])),
+                                ),
+                                _ => true,
                             }
-                            (Some(q), _, _) => q.meets(lo, hi),
-                            (None, Some(m), Some((sl, sh))) => m.meets(
-                                [0, 1, 2].map(|a| qlo[a].sub(sh[a])),
-                                [0, 1, 2].map(|a| qhi[a].sub(sl[a])),
-                            ),
-                            _ => true,
                         };
                         if intersects {
                             return true;
@@ -13305,6 +13308,10 @@ fn advance_fragment_with_queries<S: settled_grid::SettledRead>(
     let delta = arr(f.velocity.scale(Fx::from_ratio(1, steps as i32)));
     let mut supported = false;
     let (low, high) = settled.fragment_bounds(skip, f);
+    // Studio sections already have cell-level hull contacts. The legacy
+    // soil correction can teleport a whole section through a nearby wall,
+    // beyond even the maximum travel per tick. Only push loose debris.
+    let evict_under = !motion.liquid && !f.chunk.as_ref().is_some_and(|c| c.contacts.is_some());
     // A piece in a live hull's box and under its voxels — born there, from
     // a cell dug under the hull — leaves by the nearest side before it
     // flies (ADR-302, ADR-469): the blast throws it out from under the
@@ -13324,10 +13331,10 @@ fn advance_fragment_with_queries<S: settled_grid::SettledRead>(
             if !hull_box_overlap(start, reach, bottom, top, h) {
                 continue;
             }
-            if !motion.liquid && h.shelters(bottom, f.position) {
+            if evict_under && h.shelters(bottom, f.position) {
                 under.set(i);
                 inside.set(i);
-            } else if h.meets_piece(start, low, high) {
+            } else if section_contact::hull(f, start, low, high, |q, a, b| h.meets_piece(q, a, b)) {
                 inside.set(i);
             }
         }
@@ -13336,10 +13343,10 @@ fn advance_fragment_with_queries<S: settled_grid::SettledRead>(
             if !hull_box_overlap(start, reach, bottom, top, h) {
                 continue;
             }
-            if !motion.liquid && h.shelters(bottom, f.position) {
+            if evict_under && h.shelters(bottom, f.position) {
                 under.set(i);
                 inside.set(i);
-            } else if h.meets_piece(start, low, high) {
+            } else if section_contact::hull(f, start, low, high, |q, a, b| h.meets_piece(q, a, b)) {
                 inside.set(i);
             }
         }
@@ -13385,13 +13392,19 @@ fn advance_fragment_with_queries<S: settled_grid::SettledRead>(
             let (low, high) = f.bounds();
             let p = arr(f.position);
             if fragment_contact(f, world, p, low, high, bounds)
-                || hull_queries.hit_mask(p, low, high, &inside).is_some()
-                || settled.hit(
-                    [0, 1, 2].map(|a| p[a].add(low[a])),
-                    [0, 1, 2].map(|a| p[a].add(high[a])),
-                    skip,
-                    None,
-                )
+                || section_contact::hull(f, p, low, high, |q, a, b| {
+                    hull_queries.hit_mask(q, a, b, &inside).is_some()
+                })
+                // The settled index still holds our pre-tumble pose. Probe
+                // with cells in the trial pose and refine the obstacle only.
+                || section_contact::hull(f, p, low, high, |q, a, b| {
+                    settled.hit(
+                        [0, 1, 2].map(|i| q[i].add(a[i])),
+                        [0, 1, 2].map(|i| q[i].add(b[i])),
+                        skip,
+                        None,
+                    )
+                })
             {
                 f.basis = basis;
             }
@@ -13548,7 +13561,11 @@ fn substeps<S: settled_grid::SettledRead>(
                 fragment_contact(f, world, p, low, high, bounds)
             };
             let hit_hull = !world_contact
-                && apart.is_some_and(|mask| hull_queries.hit_mask(p, low, high, mask).is_some());
+                && apart.is_some_and(|mask| {
+                    section_contact::hull(f, p, low, high, |q, a, b| {
+                        hull_queries.hit_mask(q, a, b, mask).is_some()
+                    })
+                });
             let qlo = [0, 1, 2].map(|a| p[a].add(low[a]));
             let qhi = [0, 1, 2].map(|a| p[a].add(high[a]));
             let hit_settled = !world_contact
@@ -13556,7 +13573,11 @@ fn substeps<S: settled_grid::SettledRead>(
                 && if axis == 1 && delta[axis] < Fx::ZERO {
                     settled.hit_refined(qlo, qhi, skip, Some(f.position.y.add(low[1])))
                 } else {
-                    settled.hit(qlo, qhi, skip, None)
+                    if f.chunk.as_ref().is_some_and(|c| c.contacts.is_some()) {
+                        settled.hit_refined(qlo, qhi, skip, None)
+                    } else {
+                        settled.hit(qlo, qhi, skip, None)
+                    }
                 };
             let blocked = world_contact || hit_hull || hit_settled;
             if blocked {
@@ -13723,6 +13744,10 @@ fn fragment_contact(
     if !box_contact(world, p, low, high, bounds) {
         return false;
     }
+    if let Some(section) = section_contact::Placed::new(f, v3(p)) {
+        let overlaps = |(a, b)| box_contact(world, [Fx::ZERO; 3], a, b, bounds);
+        return section.any(overlaps, overlaps);
+    }
     if f.chunk.is_some() || f.shape.count_ones() == 1 {
         return true;
     }
@@ -13806,6 +13831,12 @@ fn fragment_motion_contact(
         }
         true
     };
+    if let Some(section) = section_contact::Placed::new(f, V3::ZERO) {
+        return section.any(
+            |(a, b)| box_contact(world, p, a, b, bounds),
+            |(a, b)| !separates([Fx::ZERO; 3], a, b),
+        );
+    }
     if f.chunk.is_some() || f.shape.count_ones() == 1 {
         return !separates([Fx::ZERO; 3], low, high);
     }

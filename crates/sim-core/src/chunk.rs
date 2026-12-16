@@ -17,6 +17,7 @@ pub struct Chunk {
     prior_kil: u8,
     pub turret_y: u8,
     pub cells: Vec<Cell>,
+    pub(super) contacts: Option<Arc<super::section_contact::Grid>>,
     pub body: Option<Arc<UnitBody>>,
     pub dents: Dents,
     pub frames: [Frame; 2],
@@ -180,6 +181,7 @@ impl Chunk {
             prior_kil: 0,
             turret_y: 0,
             cells,
+            contacts: None,
             body: None,
             dents: Dents::new(),
             frames,
@@ -189,6 +191,21 @@ impl Chunk {
             geom_fingerprint: fingerprint,
         }
     }
+    // A derived acceleration structure. No extra snapshot fields or cell reordering.
+    pub(crate) fn enable_cell_contacts(&mut self, studio: bool) {
+        self.contacts = (studio && !self.cells.is_empty()).then(|| {
+            // A whole section can span both captured poses. An explosion
+            // panel, even from the upper half, may already use one pose.
+            let split = if self.frames[0] == self.frames[1] { 0 } else { self.turret_y };
+            Arc::new(super::section_contact::Grid::build(&self.cells, split))
+        });
+    }
+
+    /// The broad box of this fragment is refined against its occupied cells.
+    pub fn uses_cell_contacts(&self) -> bool {
+        self.contacts.is_some()
+    }
+
     pub fn from_body(
         template: u16,
         owner: u8,

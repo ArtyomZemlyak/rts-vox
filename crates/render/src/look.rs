@@ -857,6 +857,7 @@ pub enum Finish {
     Display = 11,
     Alloy = 12,
     Slate = 13,
+    Iris = 14,
 }
 
 /// Сколько отделок — столько мешей на тело и столько материалов.
@@ -879,6 +880,7 @@ pub const FINISH_ALL: [Finish; FINISHES] = [
     Finish::Display,
     Finish::Alloy,
     Finish::Slate,
+    Finish::Iris,
 ];
 
 /// Отделка воксела: явный код тела, а если его нет — по роли.
@@ -904,6 +906,7 @@ pub fn finish_srgb(f: Finish, tint: [f32; 3]) -> [f32; 3] {
         Finish::Display => [0.20, 0.82, 0.99],
         Finish::Alloy => [0.76, 0.78, 0.81],
         Finish::Slate => [0.29, 0.35, 0.41],
+        Finish::Iris => [0.38, 0.16, 0.67],
         Finish::Gun => [0.18, 0.18, 0.20],
         Finish::Optic => [0.88, 0.92, 0.96],
         // Резина чуть теплее стали и заметно темнее краски: трак
@@ -997,6 +1000,7 @@ pub fn finish_surface_of(l: Look, f: Finish) -> (f32, f32) {
         (_, Finish::Display) => (0.18, 0.0),
         (_, Finish::Alloy) => (0.39, 0.87),
         (_, Finish::Slate) => (0.63, 0.34),
+        (_, Finish::Iris) => (0.28, 0.20),
         (_, Finish::Energy) => (0.32, 0.00),
         (_, Finish::Ivory) => (0.52, 0.65),
     }
@@ -2552,7 +2556,7 @@ mod tests {
         for (code, finish) in [
             (FINISH_ENAMEL, Finish::Enamel), (FINISH_COPPER, Finish::Copper),
             (FINISH_SMOKED, Finish::Smoked), (FINISH_DISPLAY, Finish::Display),
-            (FINISH_ALLOY, Finish::Alloy), (FINISH_SLATE, Finish::Slate),
+            (FINISH_ALLOY, Finish::Alloy), (FINISH_SLATE, Finish::Slate), (FINISH_IRIS, Finish::Iris),
         ] {
             assert_eq!(finish_of(code, Part::Armour), finish);
         }
@@ -2643,7 +2647,7 @@ mod tests {
                         FINISH_ALL[k],
                         Finish::Steel | Finish::Energy | Finish::Ivory
                             | Finish::Enamel | Finish::Copper | Finish::Smoked
-                            | Finish::Display | Finish::Alloy | Finish::Slate
+                            | Finish::Display | Finish::Alloy | Finish::Slate | Finish::Iris
                     ),
                     "отделка {k} без роли — лишний материал"
                 );

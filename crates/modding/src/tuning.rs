@@ -264,6 +264,10 @@ pub struct Tuning {
     /// Target span of connected metal body fragments in millimetres.
     /// Zero retains the legacy weapon-sized chips.
     pub body_fragment_mm: u32,
+    /// Maximum target span for grouping shattered Studio body cells.
+    pub studio_panel_mm: u32,
+    /// Maximum absolute deflection of a Studio trailer at its pivot.
+    pub studio_joint_deg: u16,
     /// Урона за воксель высоты падения (ADR-036). Первый воксель
     /// бесплатен — это правило, а не число, и живёт в коде (ADR-139).
     pub fall_damage_per_voxel: u16,
@@ -438,7 +442,10 @@ impl Tuning {
     /// и загрузчик.
     pub fn from_ron(s: &str) -> Result<Tuning, TuningError> {
         let t: Tuning = ron::from_str(s).map_err(|e| TuningError::Ron(e.to_string()))?;
-        if t.body_fragment_mm > u16::MAX as u32 {
+        if !(1..=90).contains(&t.studio_joint_deg) {
+            return Err(TuningError::Ron("invalid trailer deflection".into()));
+        }
+        if !(1..=u16::MAX as u32).contains(&t.studio_panel_mm) || t.body_fragment_mm > u16::MAX as u32 {
             return Err(TuningError::Ron("invalid body fragment span".into()));
         }
         if t.engagement_pct[0] == 0

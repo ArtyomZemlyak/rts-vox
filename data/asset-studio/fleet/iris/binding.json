@@ -1,0 +1,145 @@
+{
+  "kind": "iris",
+  "grid": [
+    42,
+    43,
+    42
+  ],
+  "rotating_at": 35,
+  "weapon_cells": 62,
+  "cells": 6117,
+  "source_sha256": "47a783705b0cf74742e1c21c663b6d4b0bce049773eb2a469406faff5669f4d8",
+  "pack_sha256": "fc167e84bf3ddae78743898c2f90aba3b10a5018fca4847ea93a26ad7b4396cb",
+  "groups": [
+    {
+      "cells": 4093,
+      "evaluated": 6858,
+      "disconnected": 0,
+      "max_offset_cells": 1.732,
+      "max_volume_error": 3.9239e-06,
+      "surface_added": 8,
+      "surface_removed": 74,
+      "pristine_triangles": 16748
+    },
+    {
+      "cells": 272,
+      "evaluated": 484,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 2.79192e-05,
+      "surface_added": 2,
+      "surface_removed": 20,
+      "pristine_triangles": 1084
+    },
+    {
+      "cells": 135,
+      "evaluated": 245,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 4.52375e-05,
+      "surface_added": 2,
+      "surface_removed": 2,
+      "pristine_triangles": 554
+    },
+    {
+      "cells": 98,
+      "evaluated": 157,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 9.6052e-06,
+      "surface_added": 0,
+      "surface_removed": 0,
+      "pristine_triangles": 246
+    },
+    {
+      "cells": 274,
+      "evaluated": 484,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 2.77283e-05,
+      "surface_added": 5,
+      "surface_removed": 21,
+      "pristine_triangles": 1084
+    },
+    {
+      "cells": 135,
+      "evaluated": 245,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 4.52777e-05,
+      "surface_added": 2,
+      "surface_removed": 2,
+      "pristine_triangles": 554
+    },
+    {
+      "cells": 98,
+      "evaluated": 157,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 9.388e-06,
+      "surface_added": 0,
+      "surface_removed": 0,
+      "pristine_triangles": 246
+    },
+    {
+      "cells": 272,
+      "evaluated": 484,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 2.77286e-05,
+      "surface_added": 2,
+      "surface_removed": 20,
+      "pristine_triangles": 1084
+    },
+    {
+      "cells": 135,
+      "evaluated": 245,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 4.52768e-05,
+      "surface_added": 2,
+      "surface_removed": 2,
+      "pristine_triangles": 554
+    },
+    {
+      "cells": 98,
+      "evaluated": 157,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 9.3881e-06,
+      "surface_added": 0,
+      "surface_removed": 0,
+      "pristine_triangles": 246
+    },
+    {
+      "cells": 274,
+      "evaluated": 484,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 2.79189e-05,
+      "surface_added": 5,
+      "surface_removed": 21,
+      "pristine_triangles": 1084
+    },
+    {
+      "cells": 135,
+      "evaluated": 245,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 4.52388e-05,
+      "surface_added": 2,
+      "surface_removed": 2,
+      "pristine_triangles": 554
+    },
+    {
+      "cells": 98,
+      "evaluated": 157,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 9.6051e-06,
+      "surface_added": 0,
+      "surface_removed": 0,
+      "pristine_triangles": 246
+    }
+  ]
+}

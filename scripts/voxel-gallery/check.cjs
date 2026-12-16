@@ -153,10 +153,12 @@ const url=require('node:url');
       assert.ok(await p.evaluate(async()=>{
         await new Promise(requestAnimationFrame);
         const before=view.out.slice(),n=volume.visible;
+        const shaped=volume.parts.some(p=>!!p.shapes);
+        if($('slopes').parentElement.hidden===shaped)return false;
         $('slopes').click();await new Promise(requestAnimationFrame);
         const changed=view.out.some((v,i)=>v!==before[i]);
         $('slopes').click();await new Promise(requestAnimationFrame);
-        return changed&&n===volume.visible&&view.out.every((v,i)=>v===before[i]);
+        return changed===shaped&&n===volume.visible&&view.out.every((v,i)=>v===before[i]);
       }),key+' facets');
       await p.click('#inside');
       assert.ok(await p.evaluate(()=>volume.visible>0&&volume.visible<volume.count),key);

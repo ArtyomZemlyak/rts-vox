@@ -1116,6 +1116,7 @@ pub fn actions(
         mut gas,
         mut sim_worker,
         mut runtime_log,
+        sections,
     ): (
         ResMut<knobs::Overrides>,
         ResMut<pilot::Pilot>,
@@ -1126,6 +1127,7 @@ pub fn actions(
         ResMut<GasInput>,
         Option<ResMut<super::sim_worker::SimWorkerClient>>,
         Option<ResMut<super::RuntimeLog>>,
+        Query<&fragments::PolygonSection>,
     ),
     _main_thread: bevy::ecs::system::NonSendMarker,
     inputs: Query<(&LabAction, &Interaction), Changed<Interaction>>,
@@ -1788,10 +1790,11 @@ pub fn actions(
                     );
                     let origin = centre + Vec3::new(5.0, 4.0, 7.0);
                     let direction = (centre - origin).normalize();
-                    let hit = fragments::picking::pick(
+                    let hit = fragments::picking::pick_visible(
                         &scene,
                         Ray3d::new(origin, Dir3::new(direction).unwrap()),
                         f32::INFINITY,
+                        &sections,
                     )
                     .expect("steel fragment probe");
                     let at = centre.floor().to_array().map(|v| v as i32);

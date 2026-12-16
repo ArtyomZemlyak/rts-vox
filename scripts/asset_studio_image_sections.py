@@ -324,7 +324,7 @@ def _restore_connectivity(
 
 
 def carve(
-    size: tuple[int, int, int], hull: bytes, section: bytes
+    size: tuple[int, int, int], hull: bytes, section: bytes, *, protected=None
 ) -> tuple[bytes, dict]:
     """Carve enclosed interior voids along Z rays where longitudinal section is air.
 
@@ -333,6 +333,7 @@ def carve(
         hull: Flat 0/1 occupancy of length nx*ny*nz at index x + nx*(y + ny*z).
         section: Row-major 0/1 cutaway image (width nx, height ny, x right, y up;
             0 = air, 1 = matter).
+        protected: Optional mask of occupied cells that must remain attached.
 
     Returns:
         (new_occupancy_bytes, json_metrics_dict).
@@ -340,6 +341,11 @@ def carve(
     nx, ny, nz, hull_bytes, section_bytes = _validate_inputs(size, hull, section)
     total = nx * ny * nz
     sz = nx * ny
+
+    if protected is not None and (
+        len(protected) != total or any(keep and not cell for keep, cell in zip(protected, hull_bytes))
+    ):
+        raise ValueError("protected section cell outside hull")
 
     hull_voxels = hull_bytes.count(b"\x01")
     ext_air = _exterior_air_mask(nx, ny, nz, hull_bytes)
@@ -371,7 +377,7 @@ def carve(
                 idx = base + z * sz
                 if hull_bytes[idx]:
                     ray_hit_hull = True
-                    if not shell[idx]:
+                    if not shell[idx] and not (protected is not None and protected[idx]):
                         candidate_carve_voxels += 1
                         if hull_components == 1:
                             out[idx] = 0

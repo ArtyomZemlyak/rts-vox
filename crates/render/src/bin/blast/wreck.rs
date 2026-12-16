@@ -6,15 +6,18 @@ pub fn materials(
     assets: &mut Assets<StandardMaterial>,
 ) -> [Handle<StandardMaterial>; look::FINISHES] {
     clean.clone().map(|handle| {
-        let mut material = assets.get(&handle).unwrap().clone();
-        material.base_color = Color::linear_rgb(0.45, 0.45, 0.45);
-        material.metallic = 0.04;
-        material.perceptual_roughness = 0.96;
-        material.metallic_roughness_texture = None;
-        material.emissive = LinearRgba::BLACK;
-        material.emissive_texture = None;
-        assets.add(material)
+        assets.add(cool(assets.get(&handle).unwrap().clone()))
     })
+}
+
+pub fn cool(mut material: StandardMaterial) -> StandardMaterial {
+    material.base_color = Color::linear_rgb(0.45, 0.45, 0.45);
+    material.metallic = 0.04;
+    material.perceptual_roughness = 0.96;
+    material.metallic_roughness_texture = None;
+    material.emissive = LinearRgba::BLACK;
+    material.emissive_texture = None;
+    material
 }
 
 /// Soot, ash and exposed heat-darkened edges retain the cubic form and maps.
@@ -27,7 +30,7 @@ pub fn charred(buf: &mut MeshBuf, finish: usize) {
         Optic | Energy | Core | Display | Smoked => (0.008, 0.13),
         Rubber | Gun | Slate => (0.014, 0.43),
         Steel | Alloy | Copper => (0.050, 0.78),
-        Ivory | Enamel => (0.056, 1.0),
+        Ivory | Enamel | Iris => (0.056, 1.0),
         Plate => (0.031, 0.87),
     };
     for i in 0..buf.pos.len() {

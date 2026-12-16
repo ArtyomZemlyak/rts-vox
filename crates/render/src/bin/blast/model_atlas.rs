@@ -1,0 +1,226 @@
+//! A single PBR atlas for all finishes of a moving imported surface.
+//! Reuse the game's actual texture mips, without extra work in ordinary maps.
+use super::*;
+
+pub const CHANNEL: usize = look::FINISHES;
+const SIDE: usize = 4;
+const WIDTH: usize = 256;
+const COLUMNS: usize = SIDE + 3;
+const PIXELS: usize = (4 * WIDTH * WIDTH - 1) / 3;
+const LIVERY: &[u8; PIXELS * 5 * 10] =
+    include_bytes!("../../../../../data/asset-studio/foundry/livery.tile");
+
+// The last three columns hold ten painted panels, including the two
+// rear plates, without another material or draw.
+fn atlas_image(tile: look::Tile, srgb: bool) -> Image {
+    let width = tile.size * COLUMNS as u32 / SIDE as u32;
+    let mut image = render::tex::tile_image(tile, srgb);
+    image.texture_descriptor.size.width = width;
+    image
+}
+
+#[derive(Resource)]
+pub struct Atlas {
+    pub clean: Handle<StandardMaterial>,
+    pub burned: Handle<StandardMaterial>,
+}
+
+impl Atlas {
+    pub fn from_materials(
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+        bank: &[Handle<StandardMaterial>; look::FINISHES],
+    ) -> Self {
+        let sources = bank.each_ref().map(|h| materials.get(h).unwrap());
+        let build = |channel: fn(&StandardMaterial) -> Option<&Handle<Image>>, slot: Channel| {
+            let tiles = sources.map(|m| images.get(channel(m).unwrap()).unwrap());
+            let pixels = tiles.map(|t| t.data.as_deref().unwrap());
+            atlas_image(join(&pixels, slot), matches!(slot, Channel::Colour))
+        };
+        let colour = build(|m| m.base_color_texture.as_ref(), Channel::Colour);
+        let props = build(|m| m.metallic_roughness_texture.as_ref(), Channel::Props);
+        let normal = build(|m| m.normal_map_texture.as_ref(), Channel::Normal);
+        // Use the same UVs with one texel per finish and no interpolation.
+        let glows = look::FINISH_ALL.map(look::finish_glow);
+        let peak = glows.iter().flatten().copied().fold(1_f32, f32::max);
+        let mut rgba = vec![0u8; SIDE * COLUMNS * 4];
+        for (i, g) in glows.into_iter().enumerate() {
+            let at = (i / SIDE * COLUMNS + i % SIDE) * 4;
+            let c = &mut rgba[at..at + 4];
+            c[..3].copy_from_slice(&g.map(|v| (v / peak * 255.).round() as u8));
+            c[3] = 255;
+        }
+        let mut glow = atlas_image(
+            look::Tile {
+                size: SIDE as u32,
+                mips: 1,
+                rgba,
+            },
+            false,
+        );
+        glow.sampler = bevy::image::ImageSampler::nearest();
+        let live = StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(images.add(colour)),
+            metallic: 1.,
+            perceptual_roughness: 1.,
+            metallic_roughness_texture: Some(images.add(props)),
+            normal_map_texture: Some(images.add(normal)),
+            emissive: LinearRgba::rgb(peak, peak, peak),
+            emissive_texture: Some(images.add(glow)),
+            ..default()
+        };
+        let burned = materials.add(wreck::cool(live.clone()));
+        let clean = materials.add(live);
+        Self { clean, burned }
+    }
+}
+
+// The last (16th) tile carries four ceramic patterns, sharing the same
+// draw and mip chain as the other fifteen finishes. Packed offline as
+// luminance (sRGB), tangent normal X, Y, one triplet per mip texel.
+const CERAMIC: &[u8; WIDTH * WIDTH * 4 - 1] =
+    include_bytes!("../../../../../data/asset-studio/foundry/ceramic.tile");
+
+#[derive(Clone, Copy)]
+enum Channel {
+    Colour,
+    Normal,
+    Props,
+}
+
+impl Channel {
+    fn panel(self, texel: &[u8]) -> [u8; 4] {
+        let c = texel[0];
+        let (x, y) = (texel[texel.len() - 2], texel[texel.len() - 1]);
+        match self {
+            Self::Colour if texel.len() == 5 => [c, texel[1], texel[2], 255],
+            Self::Colour => [c, c, c, 255],
+            Self::Normal => {
+                let v = Vec2::new(f32::from(x), f32::from(y)) / 127.5 - Vec2::ONE;
+                let nz = (1. - v.length_squared()).max(0.).sqrt();
+                [x, y, (127.5 * (1. + nz)).round() as u8, 255]
+            }
+            Self::Props => [255, 104, 108, 255],
+        }
+    }
+}
+
+// Stopping the atlas at 7×4 gives each finish its own last mip. Building the
+// mips first is essential: downsampling the finished sheet mixes neighbours.
+fn join(tiles: &[&[u8]; look::FINISHES], slot: Channel) -> look::Tile {
+    let source = look::TILE as usize;
+    const { assert!(look::FINISHES + 1 == SIDE * SIDE && WIDTH <= look::TILE as usize) };
+    let mut panel_start = 0;
+    let mut mip_offset = 0;
+    let mut offset = 0;
+    let mut w = source;
+    while w > WIDTH {
+        offset += 4 * w * w;
+        w /= 2;
+    }
+    let mut rgba = Vec::with_capacity(SIDE * COLUMNS * PIXELS * 4);
+    let mut mips = 0;
+    while w > 0 {
+        for y in 0..SIDE {
+            for row in 0..w {
+                let start = offset + row * w * 4;
+                for x in 0..SIDE {
+                    if let Some(tile) = tiles.get(y * SIDE + x) {
+                        rgba.extend_from_slice(&tile[start..start + 4 * w]);
+                    } else {
+                        let end = panel_start + 3 * w;
+                        for pixel in CERAMIC[panel_start..end].chunks_exact(3) {
+                            rgba.extend_from_slice(&slot.panel(pixel));
+                        }
+                        panel_start = end;
+                    }
+                }
+                for x in 0..COLUMNS - SIDE {
+                    let tile = if x < 2 { y * 2 + x } else { 8 + y % 2 };
+                    let i = tile * PIXELS + mip_offset + row * w;
+                    for p in LIVERY[5 * i..5 * (i + w)].chunks_exact(5) {
+                        rgba.extend_from_slice(&slot.panel(p));
+                    }
+                }
+            }
+        }
+        mip_offset += w * w;
+        offset += w * w * 4;
+        w /= 2;
+        mips += 1;
+    }
+    debug_assert_eq!(panel_start, CERAMIC.len());
+    look::Tile {
+        size: (WIDTH * SIDE) as u32,
+        mips,
+        rgba,
+    }
+}
+
+/// The per-finish streams already know the final size. Reserve once so an
+/// impact does not repeatedly grow six large buffers.
+pub fn buffer<'a>(parts: impl Iterator<Item = &'a MeshBuf>) -> MeshBuf {
+    let (verts, indices) = parts.fold((0, 0), |(v, i), b| (v + b.pos.len(), i + b.idx.len()));
+    MeshBuf {
+        pos: Vec::with_capacity(verts),
+        nrm: Vec::with_capacity(verts),
+        uv: Vec::with_capacity(verts),
+        tan: Vec::with_capacity(verts),
+        col: Vec::with_capacity(verts),
+        idx: Vec::with_capacity(indices),
+        ..default()
+    }
+}
+
+/// Append vertex streams without rebuilding any triangles or recalculating UVs.
+pub fn append(dst: &mut MeshBuf, src: &mut MeshBuf) {
+    let offset = dst.pos.len() as u32;
+    dst.pos.append(&mut src.pos);
+    dst.nrm.append(&mut src.nrm);
+    dst.uv.append(&mut src.uv);
+    dst.tan.append(&mut src.tan);
+    dst.col.append(&mut src.col);
+    dst.idx.extend(src.idx.drain(..).map(|k| k + offset));
+}
+
+pub fn into_mesh(mut b: MeshBuf) -> Mesh {
+    for uv in &mut b.uv {
+        uv[0] *= SIDE as f32 / COLUMNS as f32;
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, b.pos)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, b.nrm)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, b.col)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, b.uv)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, b.tan)
+    .with_inserted_indices(Indices::U32(b.idx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_texel_of_each_painted_panel_comes_from_its_own_mip_pyramid() {
+        let w = look::TILE as usize;
+        let zeros = vec![0; ((4 * w * w - 1) / 3) * 4];
+        let t = join(&[zeros.as_slice(); look::FINISHES], Channel::Colour);
+        assert_eq!(t.size, (SIDE * WIDTH) as u32);
+        assert_eq!(t.rgba.len(), PIXELS * SIDE * COLUMNS * 4);
+        let last = &t.rgba[t.rgba.len() - SIDE * COLUMNS * 4..];
+        for index in 0..10 {
+            let (x, y) = if index < 8 {
+                (SIDE + index % 2, index / 2)
+            } else {
+                (SIDE + 2, index - 8)
+            };
+            let source = ((index + 1) * PIXELS - 1) * 5;
+            let at = (y * COLUMNS + x) * 4;
+            assert_eq!(last[at..at + 3], LIVERY[source..source + 3]);
+        }
+    }
+}

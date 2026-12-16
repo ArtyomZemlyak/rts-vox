@@ -5,7 +5,7 @@ use render::geom::MeshBuf;
 pub struct Highlight;
 #[derive(Clone, PartialEq)]
 enum Key {
-    Fragment(fragments::picking::Hit),
+    Fragment(fragments::picking::Hit, bool),
     Falling(u64, u64, [u16; 3]),
     World(u64, u32, [i32; 3]),
 }
@@ -230,6 +230,7 @@ pub fn update(
     lab: Res<Laboratory>,
     scene: Res<Scene>,
     visual: Res<moving::Visual>,
+    sections: Query<&fragments::PolygonSection>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut cache: Local<Cache>,
@@ -275,7 +276,7 @@ pub fn update(
                 .unwrap_or(pose.translation)
                 .lerp(pose.translation, alpha);
         }
-        (Key::Fragment(hit), pose)
+        (Key::Fragment(hit, f.chunk.is_some() && sections.iter().any(|s| s.0 == f.id)), pose)
     } else if let Some((id, local)) = lab.tools.falling {
         let Some(b) = scene.sim.bodies.list.iter().find(|b| b.id == id) else {
             hide(&cache, &mut query);
@@ -294,9 +295,9 @@ pub fn update(
     };
     if cache.key.as_ref() != Some(&key) || cache.mesh.is_none() {
         let buf = match key {
-            Key::Fragment(hit) => {
+            Key::Fragment(hit, polygonal) => {
                 let f = &scene.sim.matter.debris.fragments[cache.fragment_slot];
-                let source = fragments::picking::surface(&scene, f);
+                let source = fragments::picking::surface(&scene, f, polygonal);
                 let pose = fragments::picking::pose(f);
                 if let Some((lo, hi)) = hit.cell_bounds(f) {
                     attached_cell(&source, pose, lo, hi, true)

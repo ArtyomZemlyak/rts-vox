@@ -16,6 +16,7 @@ import tempfile
 
 try:
     import asset_studio_image_unit as image_unit
+    import asset_studio_rooms as rooms
     import asset_studio_raster as raster
     import asset_studio_grid as grid
     import asset_studio_cuboids as cuboids
@@ -28,6 +29,7 @@ try:
     import asset_studio_terrain as maps
 except ModuleNotFoundError:
     from scripts import asset_studio_image_unit as image_unit
+    from scripts import asset_studio_rooms as rooms
     from scripts import asset_studio_raster as raster
     from scripts import asset_studio_grid as grid
     from scripts import asset_studio_cuboids as cuboids
@@ -150,17 +152,28 @@ def cut_layout(layout, target, axis, at):
     asset["raster"]["cut"] = plane
 
 
-def raster_body(spec, directory, size, core_size, mobile, micro=None, comparisons=None, metrics=None):
+def raster_body(spec, directory, size, core_size, mobile, micro=None, comparisons=None, metrics=None, *, mobility=None, section_depth=None):
     if isinstance(spec, dict) and "ai_sheet" in spec:
-        fields(spec, ("ai_sheet",), ("ai_depth", "ai_profile", "ai_layers", "ai_voids", "ai_width", "ai_contour_fit", "ai_max_edge"))
+        fields(spec, ("ai_sheet",), ("ai_depth", "ai_profile", "ai_layers", "ai_voids", "ai_rooms", "ai_width", "ai_projection", "ai_range", "ai_concept", "ai_camera", "ai_contour_fit", "ai_max_edge"))
         depth = pipeline.image_path(directory, spec["ai_depth"]) if "ai_depth" in spec else None
         source = pipeline.image_path(directory, spec["ai_sheet"])
         layers = pipeline.image_path(directory, spec["ai_layers"]) if "ai_layers" in spec else None
         width = pipeline.image_path(directory, spec["ai_width"]) if "ai_width" in spec else None
         voids = pipeline.image_path(directory, spec["ai_voids"]) if "ai_voids" in spec else None
+        method = spec.get("ai_projection")
+        if method not in (None, "facets", "range", "oblique"):
+            raise ValueError("ai_projection must be facets, range or oblique")
+        if ("ai_range" in spec) != (method in ("range", "oblique")):
+            raise ValueError("ai_range required only for range and oblique projection")
+        if any((field in spec) != (method == "oblique") for field in ("ai_concept","ai_camera")):
+            raise ValueError("ai_concept and ai_camera required only for oblique projection")
+        range_sheet = pipeline.image_path(directory, spec["ai_range"]) if "ai_range" in spec else None
+        concept = pipeline.image_path(directory, spec["ai_concept"]) if "ai_concept" in spec else None
         return image_unit.compile_body(source, read_body_rgb, size, core_size, mobile,
                                        micro, comparisons, metrics, depth, spec.get("ai_profile", "classic"), layers=layers, voids=voids, width=width,
-                                       fit_contours=spec.get("ai_contour_fit", False), max_edge=spec.get("ai_max_edge",128))
+                                       fit_contours=spec.get("ai_contour_fit", False), max_edge=spec.get("ai_max_edge",128),
+                                       projection=method, range_sheet=range_sheet, section_depth=section_depth,
+                                       mobility=mobility, concept=concept, camera=spec.get("ai_camera"))
     fields(spec, (), ("sheet", "detail", "reverse", "grid", "blueprint", "sections", "wrap", "depth", "normal", "radial", "paint", "interior", "cut"))
     locked = "grid" in spec
     if "radial" in spec and "depth" not in spec:
@@ -423,10 +436,27 @@ def body_ron(asset, kind, directory, inspection=None):
         micro = []
         comparisons = [] if inspection is not None else None
         metrics = {}
+        section_depth = []
         volume, anchor = raster_body(
-            asset["raster"], directory, size, core, kind in ("Tank","Strider"), micro, comparisons, metrics
+            asset["raster"], directory, size, core, kind in ("Tank","Strider"), micro, comparisons, metrics,
+            mobility=asset.get("mobility"), section_depth=section_depth
         )
         shapes = metrics.pop("cuts", "")
+        if "ai_rooms" in asset["raster"]:
+            spec = asset["raster"]
+            if spec.get("ai_profile") != "studio" or not spec.get("ai_layers") or not spec.get("ai_voids"):
+                raise ValueError("ai_rooms needs studio profile and colour and void plans")
+            sheet = pipeline.image_path(directory, spec["ai_sheet"])
+            path = pipeline.image_path(directory, spec["ai_rooms"])
+            top = image_unit.read_sheet(sheet, read_body_rgb, register=size)[1]["top"]
+            planes, registration = rooms.read_rooms(path, read_body_rgb, size, top)
+            volume, report = rooms.refine(size, volume, planes, cuts=shapes,
+                                          micro=micro[0] if micro else "", mobility=asset.get("mobility"),
+                                          section_depth=section_depth or None)
+            m = metrics["image_unit"]
+            m["rooms"] = dict(report, planes=registration)
+            m["removed"] += report["removed"]
+            m["fill_fraction"] = sum(map(bool, volume)) / len(volume)
         if inspection is not None:
             inspection.append(dict(inspection_body(asset, volume), comparisons=comparisons,
                                    **metrics, wrapped="wrap" in asset["raster"], micro=len(micro[0]) // 10 if micro else 0))
@@ -434,8 +464,8 @@ def body_ron(asset, kind, directory, inspection=None):
         detail = f',micro:"{micro[0]}"' if micro and micro[0] else ""
         planes = f',cuts:"{shapes}"' if shapes else ""
         mode = asset.get("mobility")
-        if mode is not None and (mode not in ("Wheels","Walk","Hybrid") or "ai_sheet" not in asset["raster"]):
-            raise ValueError("mobility needs an image-unit and Wheels, Walk or Hybrid")
+        if mode is not None and (mode not in ("Wheels","Walk","Hybrid","Joint") or "ai_sheet" not in asset["raster"]):
+            raise ValueError("mobility needs an image-unit and Wheels, Walk, Hybrid or Joint")
         drive = f",mobility:Some({mode})" if mode else ""
         return f'(size:{ron_tuple(size)},core_size:{core},voxels:Some("{volume.hex()}"){detail}{planes}{fuel}{cell}{drive})'
     if not 1 <= len(asset["parts"]) <= 48:
@@ -955,7 +985,7 @@ def main():
     styles.add_argument("query", nargs="*", help="style id or visual keywords")
     styles.add_argument("--json", action="store_true", help="include recipe, preview and code paths")
     unit = subs.add_parser("image-unit", help="compile a generated 2x2 sheet without a shape recipe")
-    unit.add_argument("--mobility", choices=("Wheels","Walk","Hybrid"), help="derive four moving supports from the imported volume")
+    unit.add_argument("--mobility", choices=("Wheels","Walk","Hybrid","Joint"), help="derive four supports or a central hinge from the imported volume")
     unit.add_argument("--max-edge", type=int, default=128, help="cap the longest grid edge in voxels")
     unit.add_argument("--cell-mm", type=int, choices=(100,200))
     unit.add_argument("sheet", type=Path)
@@ -963,6 +993,11 @@ def main():
     unit.add_argument("--require-complete", action="store_true", help="require studio geometry, depth, layer colours and air plans")
     unit.add_argument("--fit-contours", action="store_true", help="fit diagonal runs and carry exterior finishes around recessed sides")
     unit.add_argument("--width", type=Path, help="registered grayscale atlas of centered lateral widths")
+    unit.add_argument("--projection", choices=("facets", "range", "oblique"), help="optional multi-view reconstruction")
+    unit.add_argument("--range-sheet", type=Path, help="calibrated grayscale atlas, three views and section")
+    unit.add_argument("--concept", type=Path, help="square magenta concept sheet for oblique fit")
+    unit.add_argument("--camera", type=int, nargs=6, metavar=("AZ","EL","LEFT","TOP","RIGHT","BOTTOM"), help="angles in degrees, crop in thousandths")
+    unit.add_argument("--rooms", type=Path, help="four cyan air / white structure plans on magenta, additional to colour cuts")
     unit.add_argument("--voids", type=Path, help="carve enclosed black regions from four registered colour cuts")
     unit.add_argument("--layers", type=Path, help="four registered horizontal colour cuts, bottom to top")
     unit.add_argument("--depth", type=Path, help="registered grayscale 2x2 relief sheet")
@@ -1069,12 +1104,18 @@ def main():
                         inputs.append(target)
                     return target
 
-                if args.profile == "auto":
+                auto = args.profile == "auto"
+                if auto:
                     args.fit_contours = True
-                if args.profile == "auto" and args.width is None:
-                    args.width = image_unit.companion(args.sheet, "-width")
+                    if args.width is None:
+                        args.width = image_unit.companion(args.sheet, "-width")
                 args.profile, args.depth, args.layers, args.voids = image_unit.resolve_inputs(
                     args.sheet, args.profile, args.depth, args.layers, args.voids, args.require_complete)
+                can_use_rooms = args.profile == "studio" and args.layers and args.voids
+                if args.rooms is not None and not can_use_rooms:
+                    raise ValueError("--rooms needs studio profile and colour and void plans")
+                if auto and can_use_rooms and args.rooms is None:
+                    args.rooms = image_unit.companion(args.sheet, "-rooms")
                 source = copy_image(args.sheet, "source")
                 depth = copy_image(args.depth, "depth") if args.depth else None
                 layers = copy_image(args.layers, "layers") if args.layers else None
@@ -1083,6 +1124,19 @@ def main():
                     voids = layers if args.layers and args.voids.samefile(args.layers) else copy_image(args.voids, "voids")
                 width = copy_image(args.width, "width") if args.width else None
                 layout = image_unit.recipe(source, read_body_rgb, depth, args.profile, layers, voids, width, args.fit_contours, args.max_edge)
+                spec = layout["assets"][0]["raster"]
+                if args.projection:
+                    spec["ai_projection"] = args.projection
+                if args.projection in ("range","oblique") and args.range_sheet is None:
+                    args.range_sheet = image_unit.companion(args.sheet, "-range")
+                if args.range_sheet:
+                    spec["ai_range"] = copy_image(args.range_sheet, "range").name
+                if args.concept:
+                    spec["ai_concept"] = copy_image(args.concept, "concept").name
+                if args.camera:
+                    spec["ai_camera"] = args.camera
+                if args.rooms:
+                    layout["assets"][0]["raster"]["ai_rooms"] = copy_image(args.rooms, "rooms").name
                 if args.mobility:
                     layout["assets"][0]["mobility"] = args.mobility
                 if args.cell_mm:

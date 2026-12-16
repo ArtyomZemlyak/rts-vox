@@ -43,6 +43,8 @@ impl Tuning {
     pub fn reservoir(&self, kind: crate::range::RangeUnitKind) -> &Reservoir {
         match kind {
             crate::range::RangeUnitKind::Tank
+            | crate::range::RangeUnitKind::Meridian
+            | crate::range::RangeUnitKind::Fumarole
             | crate::range::RangeUnitKind::LightningTank
             | crate::range::RangeUnitKind::EidolonTank
             | crate::range::RangeUnitKind::PryahaT4
@@ -51,6 +53,7 @@ impl Tuning {
             | crate::range::RangeUnitKind::Artillery
             | crate::range::RangeUnitKind::ArtilleryT2 => &self.tank,
             crate::range::RangeUnitKind::Strider
+            | crate::range::RangeUnitKind::Iris
             | crate::range::RangeUnitKind::Walker04
             | crate::range::RangeUnitKind::Commander
             | crate::range::RangeUnitKind::SkobaDrone => &self.walker,

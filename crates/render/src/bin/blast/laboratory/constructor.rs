@@ -894,6 +894,7 @@ impl Constructor {
 }
 #[allow(clippy::too_many_arguments)]
 pub fn pointer(
+    sections: Query<&fragments::PolygonSection>,
     mut lab: ResMut<Laboratory>,
     scene: Res<Scene>,
     windows: Query<&Window>,
@@ -1047,7 +1048,7 @@ pub fn pointer(
         return;
     };
     let mode = lab.constructor.mode;
-    if tools::pointer(&mut lab, &scene, ray, &mouse, &mut gizmos) {
+    if tools::pointer(&sections, &mut lab, &scene, ray, &mouse, &mut gizmos) {
         return;
     }
     match mode {

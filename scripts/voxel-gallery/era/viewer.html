@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2780 · Четыре проекта будущего</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--ink:#f6f1e7;--dim:#a6b0b6;--line:#354047;--orange:#ffa660;--mint:#69dfc8}
+body{margin:0;background:#101519;color:var(--ink);font:15px/1.48 'Segoe UI',sans-serif}
+main{width:min(96%,1800px);margin:0 auto;padding:24px 0 42px}
+header,.row,.switch,.controls,.tag,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,.row,footer{justify-content:space-between}
+.small,output,dt,.id{font:600 12px/1.5 Consolas,monospace;text-transform:uppercase;letter-spacing:1.35px}
+header{color:var(--dim);padding:0 2px 15px;border-bottom:1px solid var(--line)}
+mark,.small b{color:var(--orange);background:none}h1,h2,p,dl{margin:0}
+h1{font-size:clamp(34px,3.8vw,64px);letter-spacing:-.04em;line-height:1.05;font-weight:650}
+h2{font-size:21px;letter-spacing:-.02em}p{color:var(--dim)}
+.intro{padding:24px 0 20px;align-items:end}.intro p{margin:8px 0 2px;font-size:16px}
+button,input{font:inherit;cursor:pointer;accent-color:var(--orange)}
+button{border:1px solid var(--line);border-radius:8px;color:#c5cdd1;background:#1b2227;padding:8px 14px;font-weight:550}
+button:hover{border-color:var(--orange);color:white}button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#161e23}
+button:disabled,input:disabled{opacity:.42;cursor:default}
+.controls{padding:11px 0 14px;border-top:1px solid var(--line);gap:10px;font-size:14px}
+input{width:125px;max-width:36vw}output{color:var(--orange);min-width:42px}
+#reset{margin-left:auto}#slopes[aria-pressed=true]{background:#263a3a;color:var(--mint);border-color:#46746b}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px}
+article{border:1px solid var(--line);background:#192025;border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.tag{height:60px;padding:12px 16px;flex-wrap:nowrap}
+.id{display:inline-grid;place-items:center;min-width:31px;height:31px;font-size:15px;color:var(--orange);background:#3e3029;border-radius:7px}
+#ref .id{color:var(--dim);background:var(--line)}
+.stage{position:relative;display:grid;place-items:center;aspect-ratio:1.18;background:radial-gradient(ellipse at 50% 47%,#37434a66,transparent 71%),radial-gradient(#41505a 0.6px,transparent 1px) 0 0/17px 17px,#12191e;overflow:hidden}
+canvas,.shot{display:block;width:100%;height:auto}.unit{touch-action:none;cursor:grab}.unit:active{cursor:grabbing}#original,.shot,.sheet{cursor:zoom-in}
+.shot{object-fit:contain;position:absolute;inset:0;height:100%;background:#101519}
+.note{padding:14px 16px;color:#c2cacc;flex:1}
+dl{margin:0 16px 14px;display:grid;grid-template-columns:1fr auto;align-items:center;border-top:1px solid var(--line);padding-top:10px;gap:3px}
+dt{letter-spacing:0;text-transform:none;font:14px 'Segoe UI',sans-serif;color:var(--dim)}
+dd{margin:0;text-align:right;font:14px Consolas,monospace;font-variant-numeric:tabular-nums}
+.hint{padding:12px 0;font-size:14px}#legend{color:var(--mint)}
+aside{border-left:3px solid var(--orange);padding:6px 17px;margin:12px 0 24px;font-size:16px;max-width:1140px}
+.sources{padding-top:19px;border-top:1px solid var(--line)}
+#sheets{display:grid;grid-template-columns:repeat(6,1fr);gap:13px;margin:13px 0}
+.sheet{padding:0;text-align:left;background:#192025;overflow:hidden}
+.sheet img{display:block;width:100%;aspect-ratio:1;object-fit:contain}.sheet span{display:block;padding:9px 10px}
+dialog{background:#12191e;max-width:97vw;max-height:97vh;border:1px solid var(--line);border-radius:12px;padding:10px}dialog::backdrop{background:#070c10de}
+dialog img{max-width:90vw;max-height:82vh;display:block;margin:auto}dialog .row{padding-bottom:8px}
+[hidden]{display:none!important}
+@media(max-width:1100px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}#sheets{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:590px){.grid{grid-template-columns:1fr}#sheets{grid-template-columns:repeat(2,1fr)}.tag{height:50px}main{width:94%}button{padding:7px 10px}.intro{gap:16px}.controls{gap:5px}}
+#series{padding-top:16px}#series [aria-pressed=true]{background:var(--orange);border-color:var(--orange)}.intro{padding:15px 0}.intro h1{font-size:clamp(34px,3vw,48px)}
+#sheets{grid-template-columns:repeat(4,1fr)}.sheet img{aspect-ratio:1.55}.shot{object-fit:cover}.note{font-size:14px}#bend{display:inline-flex;align-items:center;color:var(--orange)}
+@media(max-width:750px){#sheets{grid-template-columns:1fr 1fr}#series{display:grid;grid-template-columns:repeat(2,1fr)}#series button{font-size:13px}}
+@media(min-width:1450px){body.lab #grid{grid-template-columns:repeat(6,minmax(0,1fr))}}
+@media(min-width:850px) and (max-width:1449px){body.lab #grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+body.lab #grid h2{font-size:16px}body.lab #grid dl{margin:0 10px 12px}body.lab #grid .note{font-size:13px}body.lab #grid dt,body.lab #grid dd{font-size:12px}
+body.lab #sheets~p{display:none}
+</style>
+<main>
+<header class="small"><span><b>◩ VOXEL STUDIO</b>　/　ЛАБОРАТОРИЯ</span><span>2780　/　03 ФРАКЦИИ　/　12 СБОРОК</span></header>
+<nav class="switch" id="series">
+<button data-key="lyra">01　Лира · Шагоход</button>
+<button data-key="atlas">02　Пелагос · Мегаполис</button>
+<button data-key="spire">03　Исток · Здание</button>
+<button data-key="link">04　Сдвиг · Четыре гусеницы</button>
+</nav>
+<div class="row intro">
+<div><h1></h1><p id="subtitle"></p></div>
+<div class="switch" id="modes">
+<button data-mode="model" aria-pressed="true">3D-модели</button><button data-mode="diff">Контуры</button><button data-mode="live">В игре</button><button data-mode="drive">На ходу</button><button data-mode="damage">Повреждения</button><button id="native">Вместе ↗</button>
+</div></div>
+<div class="controls" id="tools">
+<button data-axis="-1" aria-pressed="true">Целиком</button><button data-axis="2">Вдоль</button><button data-axis="1">По высоте</button><button data-axis="0">Поперёк</button>
+<input type="range" min="2" max="99" id="cut" value="50" aria-label="Глубина среза"><output id="pct">50%</output>
+<button id="clay" hidden aria-pressed="false">Без окраски</button><button id="air" aria-pressed="false">Только полости</button><button id="slopes" aria-pressed="false">Показать скосы</button><button id="paint" aria-pressed="true">Микродетали</button>
+<label id="bend" hidden>Шарнир<input id="joint" type="range" min="-20" max="20" value="0"><output id="deg">0°</output></label><button id="reset">↺ К референсу</button>
+</div>
+<div class="grid" id="grid">
+<article id="ref">
+<div class="tag"><span class="id">◎</span><h2>Референс</h2></div>
+<div class="stage"><canvas id="original" width="720" height="610" tabindex="0" role="button" aria-label="Открыть исходный рисунок"></canvas></div>
+<p class="note" id="brief"></p>
+<dl><dt>Источник</dt><dd>ImageGen</dd><dt>Год</dt><dd>2780</dd><dt>Размер ячейки</dt><dd id="pitch"></dd><dt>Габарит по X</dt><dd id="size"></dd></dl>
+</article>
+</div>
+<div class="row hint"><p id="help"></p><span id="legend"></span></div>
+<div id="metrics" hidden>
+<div class="row"><h2 id="overlap"></h2><p><span style="color:var(--mint)">■ Только на рисунке</span>　<mark>■ Только на модели</mark>　■ Общая часть</p></div>
+<p>Доля общей площади двух силуэтов в их объединении (IoU). Совмещены центры габаритных рамок и ширина. Ракурс фиксирован, высота не подгонялась. Одно изображение не позволяет измерить точность всей формы и внутренних деталей.</p>
+</div>
+<p class="note">Фасад, бок и верх показывают совпадение занятых ячеек с проекциями ImageGen по размерам каждой сетки. Эти рисунки использованы при сборке B. Отдельное сравнение с первым концептом доступно во вкладке «Контуры».</p>
+<aside></aside>
+<div class="sources row"><h2>Как рисунок стал объёмом</h2><p>Откройте любой лист для просмотра исходника</p></div>
+<div id="sheets"></div>
+<p>У каждого объекта один концепт ImageGen. В A агент построил модель кодом. В B три проекции, глубина и разрезы ImageGen определили геометрию, пустоты и материалы. В C те же цветовые проекции и планы из B перенесены на зафиксированный внешний корпус A. Совпадение силуэта A и C проверяется по внешним ячейкам.</p>
+<p style="margin-top:12px">Число вырезанных ячеек учитывает внутренние разрезы и планы. У B исходная заготовка другой формы. Числа показывают объём работы над моделью, а не рейтинг качества. 3D-просмотр использует сетку игры со своим освещением. В игровых вкладках — кадры игрового клиента.</p>
+</main>
+<dialog id="zoomed"><div class="row"><strong></strong><button>Закрыть ×</button></div><img alt=""></dialog>
+<script>
+"use strict";
+const studies=/*STUDIES*/;
+const meta={"lyra":["Лира","Садовники · Четырёхопорный инкубатор","Семя держится между двумя дугами. Четыре опоры расходятся от общей платформы.","У A проще считываются опоры. B передал прожилки скорлупы, но утолстил дугу. У C открытый просвет и узор на ногах сохранились вместе.","C","Верхние части ног и голени вращаются. Подошвы держатся горизонтально. Снимок на 12-м тике."],"atlas":["Пелагос","Земная сеть · Передвижной город","Белые жилые террасы, сады и две солнечные башни. Четыре колеса диаметром почти пять метров.","В B крыша и окна хорошо показывают масштаб, но плоскости местами сливаются. У C отчётливо видны обе башни и границы ярусов.","C","Четыре отдельных колеса. Заезд на 180 тиков с проверкой сохранений. На кадре показан 12-й тик."],"spire":["Исток","Садовники · Дом проращивания","Восемь граней основания, каскад галерей и два светлых рога вокруг растущего кристалла.","В C сохранились открытая корона и восьмигранный цоколь. У B выразительнее внутренние галереи, но вершина стала слишком массивной.","C",""],"link":["Сдвиг","Вольная дуга · Сочленённый геодезический вездеход","Две соединённые секции, четыре гусеницы и один центральный шарнир. Свечение показывает рабочие швы.","B нарастил лишний объём между радиаторами. У C проще увидеть зазор над шарниром и раздельные опоры. В A лучше всего читаются полосы.","C","Поворот в симуляции. Задняя секция отклоняется до 20° вокруг центрального шарнира. На полигоне шарнир следует за скоростью поворота ведущей секции."]};
+const selected=Object.hasOwn(meta,location.hash.slice(1))?location.hash.slice(1):'lyra';
+const {models:bundles,art,pitch:mm}=studies[selected];
+art.hero=/*HERO*/;
+const info=meta[selected],lab=!!art.range;
+
+/*RENDER*/
+const $=q=>document.querySelector(q), $$=q=>[...document.querySelectorAll(q)];
+const dialog=$('#zoomed');
+$('h1').innerHTML=info[0]+'<mark>.</mark>';
+$('#subtitle').textContent=info[1];
+$('#brief').textContent=info[2];
+$('#pitch').textContent=mm/10+' см';
+$('#size').textContent=[...new Set(Object.values(bundles).map(m=>m.parts[0].size[0]*mm/1000))].sort((a,b)=>a-b).join(' – ')+' м';
+$('aside').innerHTML='<mark>Мой выбор — '+info[4]+'.</mark> '+info[3];
+$('#native').onclick=()=>enlarge('group',info[0]+' · Слева направо A, B и C');
+$('[data-mode=drive]').hidden=selected==='spire';
+if(selected==='link')$('[data-mode=drive]').textContent='В повороте';
+$$('[data-key]').forEach(b=>{toggle(b,b.dataset.key===selected);b.onclick=()=>{location.hash=b.dataset.key}});
+addEventListener('hashchange',()=>location.reload());
+
+function enlarge(name,title){
+  dialog.querySelector('img').src=art[name];
+  dialog.querySelector('strong').textContent=title;
+  dialog.showModal();
+}
+dialog.onclick=()=>dialog.close();
+const orig=$('#original'),ctx=orig.getContext('2d'),ref=new Image();
+orig.onclick=()=>enlarge('hero','Общий референс');
+orig.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();orig.click()}};
+ref.onload=()=>{
+  // Use normalized quadrants of the original contact sheet, including
+  // the wider last vehicle. Centre on foreground, preserving proportions.
+  const [l,t,r,b]={lyra:[0,0,.499,.493],atlas:[.5,0,1,.49],spire:[0,.5,.452,1],link:[.452,.5,1,1]}[selected];
+  const temp=document.createElement('canvas'),sw=temp.width=Math.floor((r-l)*ref.width),sh=temp.height=Math.floor((b-t)*ref.height);
+  const tc=temp.getContext('2d');tc.drawImage(ref,-Math.floor(l*ref.width),-Math.floor(t*ref.height));
+  const buffer=tc.getImageData(0,0,sw,sh),p=buffer.data;
+  let left=sw,right=0,top=sh,bottom=0;
+  for(let i=0;i<p.length;i+=4){
+    if(Math.min(p[i],p[i+2])-p[i+1]>85){p[i+3]=0;continue}
+    const x=(i/4)%sw,y=Math.floor(i/4/sw);
+    left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+  }
+  tc.putImageData(buffer,0,0);
+  const w=right-left+1,h=bottom-top+1,k=.88*Math.min(orig.width/w,orig.height/h);
+  ctx.drawImage(temp,left,top,w,h,(orig.width-w*k)/2,(orig.height-h*k)/2,w*k,h*k);
+  orig.dataset.ready='true';
+  if(mode==='diff')compareOutlines();
+};
+ref.src=art.hero;
+if(lab){
+ document.body.classList.add('lab');
+ document.title='2780 · Точность проекций';
+ $('header span:last-child').textContent='05 МЕТОДОВ　/　20 СБОРОК';
+ $('#subtitle').textContent='Геометрия из проекций ImageGen';
+ $('#native').textContent='5 · В игре ↗';
+ $('#native').onclick=()=>enlarge('model',info[0]+' · С концептом');
+ const damage=document.createElement('button');
+ damage.textContent='5 · Повреждения ↗';damage.id='after';
+ damage.onclick=()=>enlarge('damage',info[0]+' · После повреждений');
+ $('#modes').append(damage);
+ $('#clay').hidden=false;
+ for(const id of ['live','damage','drive'])$('[data-mode='+id+']').hidden=!art[id+'1'];
+ $('aside').textContent=studies[selected].verdict;
+ $('#metrics + p').textContent='Все пять моделей собраны по одним цветным проекциям. Три ортографических силуэта фиксированы. Метод 5 использовал контур концепта при сборке, поэтому для него сравнение с этим рисунком показывает точность подгонки.';
+}
+const titles=lab?['Исходный','Грани','Глубина','Совмещение','С концептом']:['Агент','Из проекций','Гибрид'];
+const notes=lab?[
+ 'Исходная глубина с отступом до одной ячейки.',
+ 'Форма углов по толщине пересекающихся участков силуэтов.',
+ 'Дополнительная глубина сверху, спереди и сбоку. Предел до четверти сплошного участка.',
+ 'Грани и уточнение глубины вблизи рёбер. Проверка соседних ячеек.',
+ 'Исходный концепт задаёт дополнительный силуэт под углом. Три прямых вида защищены.'
+]:[
+ 'Агент задал форму, материалы и внутренние каналы кодом по одному рисунку.',
+ 'ImageGen нарисовал проекции, глубину и сечения. Алгоритм восстановил объём.',
+ 'Форма агента из A. Рисунок, материалы и внутренние полости от ImageGen из B.'
+];
+const keys=Object.keys(bundles),whole=keys.map(decode),models=keys.map(decode);
+const fmt=n=>n.toLocaleString('ru-RU');
+const cavities=whole.map(enclosed);
+const movable=[...models,...whole,...cavities];
+if(selected==='link'){
+  $('#bend').hidden=false;
+  for(const m of movable){
+    const p=m.parts[0],nx=p.size[0],mid=Math.floor(nx/2);
+    const rear={...p,data:p.data.slice()};
+    for(let i=0;i<p.data.length;i++)(i%nx<mid?p:rear).data[i]=0;
+    m.parts.push(rear);
+  }
+}
+function steer(){
+  const angle=Number($('#joint').value);
+  $('#deg').textContent=angle+'°';
+  if(selected!=='link')return;
+  for(const m of movable){
+    const rear=m.parts[1],[x,z]=bundles[m.key].pivot;
+    const c=Math.cos(angle*Math.PI/180),s=Math.sin(angle*Math.PI/180);
+    rear.axes=[[c,0,s],[0,1,0],[-s,0,c]];
+    rear.origin=[x*(1-c)+s*z,0,z*(1-c)-s*x];
+  }
+}
+$('#joint').oninput=()=>{steer();update()};
+const canvases=models.map((m,i)=>{
+  surfaces(whole[i]);surfaces(m);
+  const card=document.createElement('article');
+  const p=m.parts[0], k=m.key;
+  card.innerHTML='<div class="tag"><span class="id">'+k.toUpperCase()+'</span><h2>'+titles[i]+'</h2></div>'+
+    '<div class="stage"><canvas class="unit" width="720" height="610" tabindex="0" aria-label="'+titles[i]+'. Вращение стрелками"></canvas>'+
+    '<img class="shot" alt="Игровой кадр" hidden></div><p class="note">'+notes[i]+'</p>'+
+    '<dl><dt>Занято ячеек</dt><dd>'+fmt(m.count)+'</dd><dt>Скосы и полублоки</dt><dd>'+fmt(p.cuts.length/6)+'</dd>'+
+    '<dt>Граней с узором 2×2</dt><dd>'+fmt(m.detail)+'</dd><dt>Воздух внутри</dt><dd>'+fmt(bundles[k].closed)+'</dd>'+
+    '<dt title="Совпадение заполненных ячеек с масками ImageGen после приведения к размерам сетки">Фасад / бок / верх</dt><dd>'+Object.values(bundles[k].fit).map(v=>Math.round(1000*v)/10+'%').join(' / ')+'</dd></dl>';
+  $('#grid').append(card);
+  const shot=card.querySelector('.shot');
+  shot.onclick=()=>enlarge(mode+k,titles[i]+' · '+$('#modes [aria-pressed=true]').textContent);
+  return card.querySelector('canvas');
+});
+let clay=false,yaw,pitch,zoom,axis=-1,mode='model',airOnly=false,highlight=false,paint=true,queued=false;
+function draw(){
+  queued=false;
+  if(mode!=='model')return;
+  const frames=whole.map(m=>frame(m,camera(yaw,pitch)));
+  const w=Math.max(...frames.map(f=>f.w)),h=Math.max(...frames.map(f=>f.h));
+  (airOnly?cavities:models).forEach((m,i)=>render(canvases[i],m,{yaw,pitch,zoom,paint,clay:clay&&!highlight&&!airOnly,highlight:highlight&&!airOnly,fr:{...frames[i],w,h}}));
+}
+function update(){if(!queued){queued=true;requestAnimationFrame(draw)}}
+// One reference angle per original concept, shared by every construction.
+const [azimuth,elevation]={link:[24,16],atlas:[37,21],lyra:[38,24],spire:[46,21]}[selected];
+const rest={yaw:azimuth*Math.PI/180,pitch:elevation*Math.PI/180,zoom:.88};
+function home(){yaw=rest.yaw;pitch=rest.pitch;zoom=rest.zoom;update()}
+function turn(a,b){yaw+=a;pitch=clamp(pitch+b,-1.56,1.56);update()}
+function toggle(btn,state){btn.setAttribute('aria-pressed',String(state))}
+function slice(n){
+  axis=n;
+  $$('[data-axis]').forEach(b=>toggle(b,+b.dataset.axis===axis));
+  const pct=+$('#cut').value;
+  $('#pct').textContent=axis===-1?'—':pct+'%';
+  const current=airOnly?cavities:models;
+  if(selected==='link')for(const m of current){
+    m.parts[1].axes=m.parts[0].axes;m.parts[1].origin=m.parts[0].origin;
+  }
+  current.forEach(m=>surfaces(m,axis<0?1:axis,axis<0?1:pct/100));
+  steer();update();
+}
+// Compare just one fixed orthographic view. Registration only centers and
+// scales to equal width. There is no independent height fit or angle search.
+function boundsOfMask(pixels,w,h){
+  let x0=w,x1=-1,y0=h,y1=-1;
+  for(let i=0;i<pixels.length;i++){
+    if(!(pixels[i]>>>24))continue;
+    const x=i%w,y=Math.floor(i/w);
+    x0=Math.min(x,x0);x1=Math.max(x,x1);y0=Math.min(y,y0);y1=Math.max(y,y1);
+  }
+  if(x1<x0)throw Error('Пустой силуэт');
+  return {pixels,x:(x0+x1+1)/2,y:(y0+y1+1)/2,width:x1+1-x0,height:y1+1-y0};
+}
+function registerMasks(images,w,h){
+  const boxes=images.map(pixels=>boundsOfMask(pixels,w,h));
+  // A single width must fit even the tallest silhouette. Never clip a tip
+  // or foot when comparing the projected areas.
+  const width=.87*Math.min(w,...boxes.map(b=>h*b.width/b.height));
+  return boxes.map(b=>{
+    const scale=b.width/width,result=new Uint8Array(w*h);
+    for(let i=0;i<result.length;i++){
+      const x=Math.floor(b.x+(i%w+.5-w/2)*scale);
+      const y=Math.floor(b.y+(Math.floor(i/w)+.5-h/2)*scale);
+      result[i]=Number(x>=0&&y>=0&&x<w&&y<h&&(b.pixels[x+y*w]>>>24)>0);
+    }
+    return result;
+  });
+}
+function outlineMasks(angle){
+  const {width:w,height:h}=orig;
+  const target=new Uint32Array(ctx.getImageData(0,0,w,h).data.buffer);
+  const buffer=document.createElement('canvas');
+  buffer.width=w;buffer.height=h;
+  const images=whole.map(m=>{render(buffer,m,angle);return buffer.out.slice()});
+  return registerMasks([target,...images],w,h);
+}
+function compareOutlines(){
+  const {width:w,height:h}=orig;
+  const [target,...masks]=outlineMasks(rest);
+  const results=masks.map((mask,i)=>{
+    const dst=canvases[i].getContext('2d');
+    const diff=dst.createImageData(w,h);
+    let common=0,union=0;
+    for(let n=0;n<mask.length;n++){
+      if(!mask[n]&&!target[n])continue;
+      union++;
+      const both=mask[n]&&target[n];
+      if(both)common++;
+      diff.data.set(both?[95,112,119,255]:mask[n]?[255,166,96,255]:[105,223,200,255],n*4);
+    }
+    dst.putImageData(diff,0,0);
+    const pct=(100*common/union).toFixed(1).replace('.',',')+'%';
+    return keys[i].toUpperCase()+' · '+pct;
+  });
+  $('#overlap').textContent=results.join('　');
+}
+
+
+function choose(next){
+  if(next==='diff'){$('#joint').value=0;steer()}
+  mode=next;
+  $$('[data-mode]').forEach(b=>toggle(b,b.dataset.mode===mode));
+  $('#tools').hidden=mode!=='model';
+  $('#metrics').hidden=mode!=='diff';
+  if(mode==='diff'&&orig.dataset.ready)compareOutlines();
+  $$('.shot').forEach((img,i)=>{
+    img.hidden=mode==='model'||mode==='diff';
+    canvases[i].hidden=!img.hidden;
+    canvases[i].style.cursor=mode==='diff'?'default':'';
+    canvases[i].style.touchAction=mode==='diff'?'auto':'';
+    if(!img.hidden)img.src=art[mode+keys[i]];
+  });
+  $('#legend').hidden=mode!=='model'||!highlight||airOnly;
+  $('#help').textContent={
+    model:airOnly?'Голубым показан воздух в закрытых полостях исходного корпуса. Пустоты проверены до движения и повреждений.':'Тяните любую модель для общего вращения. Колесо мыши меняет масштаб.',
+    diff:'Общий ракурс · азимут '+azimuth+'°, подъём '+elevation+'°',
+    live:'Полигон игры · Стартовая позиция. Нажмите на кадр для увеличения.',
+    damage:selected==='atlas'?'Все три города сохранили ядро. Кадры на 700-м тике после повреждения колёс.':'Через 180 тиков после разрушения ядра. Нажмите на кадр, чтобы рассмотреть остатки.',
+    drive:info[5]
+  }[mode];
+  update();
+}
+$$('[data-mode]').forEach(b=>b.onclick=()=>choose(b.dataset.mode));
+$$('[data-axis]').forEach(b=>b.onclick=()=>slice(+b.dataset.axis));
+$('#cut').oninput=()=>slice(axis<0?2:axis);
+$('#paint').onclick=e=>{paint=!paint;toggle(e.currentTarget,paint);update()};
+$('#legend').textContent='Жёлтый — скос, голубой — полублок';
+$('#slopes').onclick=e=>{highlight=!highlight;toggle(e.currentTarget,highlight);$('#legend').hidden=!highlight;update()};
+$('#air').onclick=e=>{
+  airOnly=!airOnly;toggle(e.currentTarget,airOnly);
+  $('#paint').disabled=$('#slopes').disabled=airOnly;
+  slice(axis);choose('model');
+};
+$('#clay').onclick=e=>{clay=!clay;toggle(e.currentTarget,clay);update()};
+$('#reset').onclick=()=>{
+  if(clay)$('#clay').click();
+  if(airOnly)$('#air').click();
+  if(highlight)$('#slopes').click();if(!paint)$('#paint').click();
+  $('#joint').value=0;steer();$('#cut').value='50';slice(-1);home();
+};
+for(const c of canvases){
+  let x,y;
+  c.onpointerdown=e=>{if(mode!=='model')return;c.setPointerCapture(e.pointerId);x=e.clientX;y=e.clientY};
+  c.onpointermove=e=>{
+    if(!c.hasPointerCapture(e.pointerId))return;
+    turn((e.clientX-x)*.012,(e.clientY-y)*.012);x=e.clientX;y=e.clientY;
+  };
+  c.onwheel=e=>{if(mode!=='model')return;e.preventDefault();zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.45,3.8);update()};
+  c.ondblclick=home;
+  c.onkeydown=e=>{
+    const d={ArrowLeft:[-.12,0],ArrowRight:[.12,0],ArrowUp:[0,.12],ArrowDown:[0,-.12]}[e.key];
+    if(d){e.preventDefault();turn(...d)}
+  };
+}
+for(const [key,title] of Object.entries(lab?{auto:'Проекции',depth:'Первая глубина',range:'Вторая глубина',plans:'Маски полостей'}:{auto:'Три вида и разрез',depth:'Карта глубины',plans:'Планы полостей',group:'Полигон игры'})){
+  const b=document.createElement('button');b.className='sheet';
+  b.innerHTML='<img alt=""><span>'+title+'</span>';b.firstChild.src=art[key];
+  b.onclick=()=>enlarge(key,title);
+  $('#sheets').append(b);
+}
+home();slice(-1);choose('model');
+</script>
+</html>

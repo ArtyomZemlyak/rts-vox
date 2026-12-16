@@ -175,22 +175,78 @@ fn check_replay(dir: &Path, config: &ExplosionConfig, from: &str, end: &BlastRan
 fn count_lost(r: &BlastRange, start: u32) -> bool {
     r.units[0].body.solid_count() * 100 < start * 85
 }
+// Reconstruct the packed source from physical cells. Counts alone miss a wrong
+// pivot, a duplicated cell replacing a hole, and finishes lost in a moving part.
+fn verify_import(def: &modding::range::RangeBody, r: &BlastRange) {
+    if def.voxels.is_none() {
+        return;
+    }
+    let body = &r.units[0].body;
+    let size = def.size.map(usize::from);
+    let mut codes = vec![0u8; size.iter().product()];
+    let mut shapes = vec![0u8; codes.len()];
+    let mut offsets = vec![[0i32; 3]];
+    for seg in &body.segments {
+        let a = &seg.attach;
+        let parent = offsets[usize::from(a.parent)];
+        offsets.push([
+            parent[0] + i32::from(a.at.0) - i32::from(a.pivot.0),
+            parent[1] + i32::from(a.at.1) - i32::from(a.pivot.1),
+            parent[2] + i32::from(a.at.2) - i32::from(a.pivot.2),
+        ]);
+    }
+    let parts = std::iter::once(body).chain(body.segments.iter().map(|s| &s.body));
+    for (part, off) in parts.zip(offsets) {
+        assert_eq!(part.mm, body.mm);
+        for z in 0..usize::from(part.vol.nz) {
+            for y in 0..usize::from(part.vol.ny) {
+                for x in 0..usize::from(part.vol.nx) {
+                    if !part.vol.get(x, y, z) {
+                        continue;
+                    }
+                    let mut p = [x, y, z];
+                    for i in 0..3 {
+                        p[i] = p[i].checked_add_signed(off[i] as isize).unwrap();
+                        assert!(p[i] < size[i], "outside grid {p:?}");
+                    }
+                    let index = p[0] + size[0] * (p[1] + size[1] * p[2]);
+                    assert_eq!(codes[index], 0, "overlap at {p:?}");
+                    codes[index] = (part.finish_at(x, y, z) << 4) | (part.part_at(x, y, z) as u8 + 1);
+                    shapes[index] = part.cut_at(x, y, z);
+                }
+            }
+        }
+    }
+    let mut cuts = vec![0; codes.len()];
+    for (i, code) in def.cut_cells().map(Option::unwrap) {
+        cuts[i] = code;
+    }
+    for (i, src) in def.voxel_codes().map(Option::unwrap).enumerate() {
+        assert_eq!(codes[i], src, "cell {i}: occupancy, role or finish");
+        assert_eq!(shapes[i], cuts[i], "cell {i}: slope or slab");
+    }
+    println!("physical grid checked: {} cells, {} parts", codes.len(), body.segments.len() + 1);
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     let expect_transfer = args.len() == 4 && args[3] == "--expect-transfer";
+    let expect_survival = args.len() == 4 && args[3] == "--expect-survival";
     let course = args.len() == 4 && args[3] == "--course";
-    let drive = course || (args.len() == 4 && args[3] == "--drive");
+    let mirrored = args.len() == 4 && args[3] == "--drive-mirrored";
+    let drive = mirrored || course || (args.len() == 4 && args[3] == "--drive");
     assert!(
-        args.len() == 3 || expect_transfer || drive,
-        "expected scene.ron and a new snapshot directory [--expect-transfer | --drive | --course]"
+        args.len() == 3 || expect_transfer || expect_survival || drive,
+        "expected scene.ron and a new snapshot directory [--expect-transfer | --expect-survival | --drive | --drive-mirrored | --course]"
     );
     let dir = Path::new(&args[2]);
     fs::create_dir(dir).unwrap();
     let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
     let mut scene = RangeLayout::from_ron(&fs::read_to_string(&args[1]).unwrap()).unwrap();
     assert_eq!(scene.units.len(), 1);
+    let source = scene.unit_bodies[&0].clone();
     if drive {
-        let def = &scene.unit_bodies[&0];
+        let def = &source;
         let drive = def.mobility.expect("expected a mobile raster");
         if course {
             assert_eq!(drive, StudioDrive::Hybrid);
@@ -203,6 +259,7 @@ fn main() {
         }
         let count = def.voxel_codes().flatten().filter(|v| *v != 0).count();
         let mut r = BlastRange::with_layout(config.clone(), scene).unwrap();
+        verify_import(&source, &r);
         let u = &r.units[0];
         let total = u
             .body
@@ -218,11 +275,15 @@ fn main() {
         let mut previous = initial.clone();
         let mut max_ankle_step = fx::Fx::ZERO;
         let mut turns = vec![false; initial.len()];
-        assert_eq!(turns.len(), if drive == StudioDrive::Wheels { 4 } else { 12 });
+        let joint = drive == StudioDrive::Joint;
+        assert!(!mirrored || joint, "mirrored course requires a hinged body");
+        let sign = if mirrored { -1 } else { 1 };
+        let mut bent = false;
+        assert_eq!(turns.len(), if joint { 1 } else if drive == StudioDrive::Wheels { 4 } else { 12 });
         let distance = if course { 232 } else { 120 };
         let mut last = (u.motion.phase, u.motion.wheel_phase());
         let mut runs: Vec<(&str, usize)> = Vec::new();
-        assert!(r.battle_order(0, Order::Move, Some([start[0] + distance, start[2]])));
+        assert!(r.battle_order(0, Order::Move, Some([start[0] + distance, start[2] + if joint { sign * 108 } else { 0 }])));
         save(&r, &config, dir, "start");
         let duration = if course { 300 } else { 180 };
         for i in 1..=duration {
@@ -254,6 +315,19 @@ fn main() {
             for (j, f) in u.seg_frames.iter().enumerate() {
                 turns[j] |= f.x != initial[j].x || f.y != initial[j].y;
             }
+            if joint {
+                let axis = u.seg_frames[0].x;
+                assert!(axis.dot(u.pose.x) >= fx::Fx::from_ratio(93, 100), "hinge beyond stop");
+                if u.motion.drive.yaw_rate == 0 {
+                    assert_eq!(axis, u.pose.x, "trailer failed to straighten");
+                }
+            }
+            if joint && !bent && u.seg_frames[0].x.dot(u.pose.x) < fx::Fx::from_ratio(98,100) {
+                let side = u.seg_frames[0].x.dot(u.pose.z);
+                assert!(if mirrored { side > fx::Fx::ZERO } else { side < fx::Fx::ZERO });
+                bent = true;
+                save(&r, &config, dir, "bend");
+            }
             if matches!(i, 12 | 25 | 50 | 90 | 180) {
                 save(&r, &config, dir, &format!("move-{i}"));
             }
@@ -265,7 +339,11 @@ fn main() {
             phases.len(),
             u.seg_gone
         );
-        assert!(u.at[0] - start[0] > 50 && phases.len() > 5);
+        assert!(u.at[0] - start[0] > 50 && (joint || phases.len() > 5));
+        if joint {
+            assert!(bent && sign * (u.at[2] - start[2]) > 45);
+            check_replay(dir, &config, "bend", &r);
+        }
         for (i, &turned) in turns.iter().enumerate() {
             // Walking soles follow the ankle but stay level on this flat course.
             let sole = u.body.legs.iter().any(|leg| leg.foot == Some(i as u8));
@@ -305,12 +383,16 @@ fn main() {
     scene.units.push(other);
     scene.unit_yaws.push(2);
     let mut r = BlastRange::with_layout(config.clone(), scene).unwrap();
+    verify_import(&source, &r);
     r.start_battle().unwrap();
     let at = r.units[0].at;
     assert!(r.battle_order(1, Order::Ground([at[0], at[1] + 35, at[2] + 3]), None));
 
     save(&r, &config, dir, "before");
     let start = r.units[0].body.solid_count();
+    let limb_cells = |r: &BlastRange| r.units[0].body.segments.iter()
+        .map(|s| s.body.solid_count()).sum::<u32>();
+    let original_limbs = limb_cells(&r);
     let mut hit = false;
     let mut partial = false;
     let mut resume = "before";
@@ -329,6 +411,7 @@ fn main() {
             resume = "active";
         }
         if !u.status.alive && (count_lost(&r, start) || k > 350) {
+            assert!(!expect_survival, "expected a damaged live chassis");
             let before = save(&r, &config, dir, "break");
             check_replay(dir, &config, resume, &r);
             fs::copy(dir.join(format!("{resume}.bin")), dir.join("resume.bin")).unwrap();
@@ -360,6 +443,7 @@ fn main() {
                     }
                 }
             }
+            check_replay(dir, &config, "after-6", &r);
             return;
         }
         let count = u.body.solid_count();
@@ -373,5 +457,12 @@ fn main() {
         }
     }
     save(&r, &config, dir, "end");
+    if expect_survival {
+        assert!(partial && r.units[0].status.alive, "expected at least 5% chassis loss and a surviving core");
+        assert!(limb_cells(&r) < original_limbs, "expected damaged moving segments");
+        println!("segments {} -> {} gone {:?}", original_limbs, limb_cells(&r), r.units[0].seg_gone);
+        check_replay(dir, &config, resume, &r);
+        return;
+    }
     panic!("subject survived the fixture");
 }

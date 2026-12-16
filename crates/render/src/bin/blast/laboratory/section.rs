@@ -318,6 +318,7 @@ pub fn clip_units(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut metric_material: Local<Option<Handle<StandardMaterial>>>,
     art: Option<Res<WitnessArt>>,
+    atlas: Option<Res<model_atlas::Atlas>>,
     mut query: Query<
         (
             Entity,
@@ -352,7 +353,11 @@ pub fn clip_units(
         }
         if let (Some(c), Some(w), Some(art)) = (clipped.as_mut(), witness, art.as_ref()) {
             if scene.sim.units.get(w.0).is_some_and(|u| !u.status.alive) {
-                burned_source(&mut c.material, &art.materials, &art.burned_materials);
+                if let Some(atlas) = atlas.as_ref().filter(|a| c.material.as_ref() == Some(&a.clean)) {
+                    c.material = Some(atlas.burned.clone());
+                } else {
+                    burned_source(&mut c.material, &art.materials, &art.burned_materials);
+                }
             }
         }
         if plane.is_none() && mode == 0 {

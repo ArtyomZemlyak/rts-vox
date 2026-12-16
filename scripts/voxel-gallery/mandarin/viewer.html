@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мандарин · Три способа собрать один юнит</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--ink:#f6f1e7;--dim:#a6b0b6;--line:#354047;--orange:#ffa660;--mint:#69dfc8}
+body{margin:0;background:#101519;color:var(--ink);font:15px/1.48 'Segoe UI',sans-serif}
+main{width:min(96%,1800px);margin:0 auto;padding:24px 0 42px}
+header,.row,.switch,.controls,.tag,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,.row,footer{justify-content:space-between}
+.small,output,dt,.id{font:600 12px/1.5 Consolas,monospace;text-transform:uppercase;letter-spacing:1.35px}
+header{color:var(--dim);padding:0 2px 15px;border-bottom:1px solid var(--line)}
+mark,.small b{color:var(--orange);background:none}h1,h2,p,dl{margin:0}
+h1{font-size:clamp(34px,3.8vw,64px);letter-spacing:-.04em;line-height:1.05;font-weight:650}
+h2{font-size:21px;letter-spacing:-.02em}p{color:var(--dim)}
+.intro{padding:24px 0 20px;align-items:end}.intro p{margin:8px 0 2px;font-size:16px}
+button,input{font:inherit;cursor:pointer;accent-color:var(--orange)}
+button{border:1px solid var(--line);border-radius:8px;color:#c5cdd1;background:#1b2227;padding:8px 14px;font-weight:550}
+button:hover{border-color:var(--orange);color:white}button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#161e23}
+button:disabled,input:disabled{opacity:.42;cursor:default}
+.controls{padding:11px 0 14px;border-top:1px solid var(--line);gap:10px;font-size:14px}
+input{width:125px;max-width:36vw}output{color:var(--orange);min-width:42px}
+#reset{margin-left:auto}#slopes[aria-pressed=true]{background:#263a3a;color:var(--mint);border-color:#46746b}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px}
+article{border:1px solid var(--line);background:#192025;border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.tag{height:60px;padding:12px 16px;flex-wrap:nowrap}
+.id{display:inline-grid;place-items:center;min-width:31px;height:31px;font-size:15px;color:var(--orange);background:#3e3029;border-radius:7px}
+#ref .id{color:var(--dim);background:var(--line)}
+.stage{position:relative;display:grid;place-items:center;aspect-ratio:1.18;background:radial-gradient(ellipse at 50% 47%,#37434a66,transparent 71%),radial-gradient(#41505a 0.6px,transparent 1px) 0 0/17px 17px,#12191e;overflow:hidden}
+canvas,.shot{display:block;width:100%;height:auto}.unit{touch-action:none;cursor:grab}.unit:active{cursor:grabbing}#original,.shot,.sheet{cursor:zoom-in}
+.shot{object-fit:contain;position:absolute;inset:0;height:100%;background:#101519}
+.note{padding:14px 16px;color:#c2cacc;flex:1}
+dl{margin:0 16px 14px;display:grid;grid-template-columns:1fr auto;align-items:center;border-top:1px solid var(--line);padding-top:10px;gap:3px}
+dt{letter-spacing:0;text-transform:none;font:14px 'Segoe UI',sans-serif;color:var(--dim)}
+dd{margin:0;text-align:right;font:14px Consolas,monospace;font-variant-numeric:tabular-nums}
+.hint{padding:12px 0;font-size:14px}#legend{color:var(--mint)}
+aside{border-left:3px solid var(--orange);padding:6px 17px;margin:12px 0 24px;font-size:16px;max-width:1140px}
+.sources{padding-top:19px;border-top:1px solid var(--line)}
+#sheets{display:grid;grid-template-columns:repeat(6,1fr);gap:13px;margin:13px 0}
+.sheet{padding:0;text-align:left;background:#192025;overflow:hidden}
+.sheet img{display:block;width:100%;aspect-ratio:1;object-fit:contain}.sheet span{display:block;padding:9px 10px}
+dialog{background:#12191e;max-width:97vw;max-height:97vh;border:1px solid var(--line);border-radius:12px;padding:10px}dialog::backdrop{background:#070c10de}
+dialog img{max-width:90vw;max-height:82vh;display:block;margin:auto}dialog .row{padding-bottom:8px}
+[hidden]{display:none!important}
+@media(max-width:1100px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}#sheets{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:590px){.grid{grid-template-columns:1fr}#sheets{grid-template-columns:repeat(2,1fr)}.tag{height:50px}main{width:94%}button{padding:7px 10px}.intro{gap:16px}.controls{gap:5px}}
+</style>
+<main>
+<header class="small"><span><b>◩ VOXEL STUDIO</b>　/　ЛАБОРАТОРИЯ</span><span>01 РЕФЕРЕНС　·　03 СБОРКИ　·　10 СМ / ЯЧЕЙКА</span></header>
+<div class="row intro">
+<div><h1>Мандарин<mark>.</mark></h1><p>Одна мобильная печь для обжига керамики. Три способа собрать её по рисунку.</p></div>
+<div class="switch" id="modes">
+<button data-mode="model" aria-pressed="true">3D-модели</button><button data-mode="diff">Контуры</button><button data-mode="live">В игре</button><button data-mode="drive">На ходу</button><button data-mode="damage">После взрыва</button>
+</div></div>
+<div class="controls" id="tools">
+<button data-axis="-1" aria-pressed="true">Целиком</button><button data-axis="2">Вдоль</button><button data-axis="1">По высоте</button><button data-axis="0">Поперёк</button>
+<input type="range" min="2" max="99" id="cut" value="50" aria-label="Глубина среза"><output id="pct">50%</output>
+<button id="slopes" aria-pressed="false">Показать скосы</button><button id="paint" aria-pressed="true">Микродетали</button>
+<button id="reset">↺ К референсу</button>
+</div>
+<div class="grid" id="grid">
+<article id="ref">
+<div class="tag"><span class="id">◎</span><h2>Референс</h2></div>
+<div class="stage"><canvas id="original" width="720" height="610" tabindex="0" role="button" aria-label="Открыть исходный рисунок"></canvas></div>
+<p class="note">Nano Banana задала восьмигранную печь, светлые крылья, кабину со скосом и два радиатора сзади.</p>
+<dl><dt>Источник</dt><dd>Nano Banana</dd><dt>Ракурс</dt><dd>¾ сверху</dd><dt>Длина в игре</dt><dd>6 м</dd><dt>Общий ориентир</dt><dd>60 ячеек</dd></dl>
+</article>
+</div>
+<div class="row hint"><p id="help"></p><span id="legend"></span></div>
+<div id="metrics" hidden>
+<div class="row"><h2 id="overlap"></h2><p><span style="color:var(--mint)">■ Только на рисунке</span>　<mark>■ Только на модели</mark>　■ Общая часть</p></div>
+<p>Доля общей площади двух силуэтов в их объединении (IoU). Совмещены центры габаритных рамок и ширина. Ракурс фиксирован, высота не подгонялась. Одно изображение не позволяет измерить точность всей формы и внутренних деталей.</p>
+</div>
+<aside><mark>Мой выбор — C.</mark> У гибрида сохранились объёмные грани печи и трубы, на панелях появились стыки и блики. Для чистого контура колёс лучше A. У B выразительнее кабина, но печь стала прямоугольной.</aside>
+<div class="sources row"><h2>Как рисунок стал объёмом</h2><p>Откройте любой лист для просмотра исходника</p></div>
+<div id="sheets"></div>
+<p>У B три силуэта задают объём, глубина уточняет рельеф, сечения задают полости и материалы. У C серый шаблон снят с геометрии A. Nano Banana получила его вместе с референсом и нарисовала новые материалы и разрезы. Внешние ячейки заблокированы.</p>
+<p style="margin-top:12px">Число вырезанных ячеек учитывает внутренние разрезы и планы. У B исходная заготовка другой формы. Числа показывают объём работы над моделью, а не рейтинг качества. 3D-просмотр использует сетку игры со своим освещением. В игровых вкладках — кадры игрового клиента.</p>
+</main>
+<dialog id="zoomed"><div class="row"><strong></strong><button>Закрыть ×</button></div><img alt=""></dialog>
+<script>
+"use strict";
+const bundles=/*MODELS*/,art=/*ART*/;
+/*RENDER*/
+const $=q=>document.querySelector(q), $$=q=>[...document.querySelectorAll(q)];
+const dialog=$('#zoomed');
+function enlarge(name,title){
+  dialog.querySelector('img').src=art[name];
+  dialog.querySelector('strong').textContent=title;
+  dialog.showModal();
+}
+dialog.onclick=()=>dialog.close();
+const orig=$('#original'),ctx=orig.getContext('2d'),ref=new Image();
+orig.onclick=()=>enlarge('hero','Общий референс');
+orig.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();orig.click()}};
+ref.onload=()=>{
+  const size=720;
+  ctx.drawImage(ref,0,(orig.height-size)/2,size,size);
+  const buffer=ctx.getImageData(0,0,size,orig.height),p=buffer.data;
+  for(let i=0;i<p.length;i+=4)if(Math.min(p[i],p[i+2])-p[i+1]>85)p[i+3]=0;
+  ctx.putImageData(buffer,0,0);
+  orig.dataset.ready='true';
+  if(mode==='diff')compareOutlines();
+};
+ref.src=art.hero;
+const titles=['Агент','Из проекций','Гибрид'];
+const notes=[
+ 'Агент задал форму, раскраску и полости кодом. Чёткий обод и рёбра радиаторов, крупные однотонные панели.',
+ 'Nano Banana нарисовала проекции, глубину и сечения. Алгоритм собрал весь объём без ручного каркаса.',
+ 'Агент задал наружную форму. Nano Banana нарисовала обшивку, внутренние слои и пустоты под эту геометрию.'
+];
+const keys=['a','b','c'],whole=keys.map(decode),models=keys.map(decode);
+const fmt=n=>n.toLocaleString('ru-RU');
+const canvases=models.map((m,i)=>{
+  surfaces(whole[i]);surfaces(m);
+  const card=document.createElement('article');
+  const p=m.parts[0], k=m.key;
+  card.innerHTML='<div class="tag"><span class="id">'+k.toUpperCase()+'</span><h2>'+titles[i]+'</h2></div>'+
+    '<div class="stage"><canvas class="unit" width="720" height="610" tabindex="0" aria-label="'+titles[i]+'. Вращение стрелками"></canvas>'+
+    '<img class="shot" alt="Игровой кадр" hidden></div><p class="note">'+notes[i]+'</p>'+
+    '<dl><dt>Занято ячеек</dt><dd>'+fmt(m.count)+'</dd><dt>Скосы и полублоки</dt><dd>'+fmt(p.cuts.length/6)+'</dd>'+
+    '<dt>Граней с узором 2×2</dt><dd>'+fmt(m.detail)+'</dd><dt>Вырезано внутри</dt><dd>'+fmt(bundles[k].voids)+'</dd></dl>';
+  $('#grid').append(card);
+  const shot=card.querySelector('.shot');
+  shot.onclick=()=>enlarge(mode+k,titles[i]+' · '+$('#modes [aria-pressed=true]').textContent);
+  return card.querySelector('canvas');
+});
+let yaw,pitch,zoom,axis=-1,mode='model',highlight=false,paint=true,queued=false;
+function draw(){
+  queued=false;
+  if(mode!=='model')return;
+  const frames=whole.map(m=>frame(m,camera(yaw,pitch)));
+  const w=Math.max(...frames.map(f=>f.w)),h=Math.max(...frames.map(f=>f.h));
+  models.forEach((m,i)=>render(canvases[i],m,{yaw,pitch,zoom,paint,highlight,fr:{...frames[i],w,h}}));
+}
+function update(){if(!queued){queued=true;requestAnimationFrame(draw)}}
+function home(){yaw=Math.PI/4;pitch=Math.PI/6;zoom=.88;update()}
+function turn(a,b){yaw+=a;pitch=clamp(pitch+b,-1.56,1.56);update()}
+function toggle(btn,state){btn.setAttribute('aria-pressed',String(state))}
+function slice(n){
+  axis=n;
+  $$('[data-axis]').forEach(b=>toggle(b,+b.dataset.axis===axis));
+  const pct=+$('#cut').value;
+  $('#pct').textContent=axis===-1?'—':pct+'%';
+  models.forEach(m=>surfaces(m,axis<0?1:axis,axis<0?1:pct/100));
+  update();
+}
+// Compare just one fixed orthographic view. Registration only centers and
+// scales to equal width. There is no independent height fit or angle search.
+function silhouette(pixels,w,h){
+  let x0=w,x1=-1,y0=h,y1=-1;
+  for(let i=0;i<pixels.length;i++){
+    if(!(pixels[i]>>>24))continue;
+    const x=i%w,y=Math.floor(i/w);
+    x0=Math.min(x,x0);x1=Math.max(x,x1);y0=Math.min(y,y0);y1=Math.max(y,y1);
+  }
+  if(x1<x0)throw Error('Пустой силуэт');
+  const scale=(x1+1-x0)/(w*.87), result=new Uint8Array(w*h);
+  for(let i=0;i<result.length;i++){
+    const x=Math.floor((x0+x1+1)/2+(i%w+.5-w/2)*scale);
+    const y=Math.floor((y0+y1+1)/2+(Math.floor(i/w)+.5-h/2)*scale);
+    result[i]=Number(x>=0&&y>=0&&x<w&&y<h&&(pixels[x+y*w]>>>24)>0);
+  }
+  return result;
+}
+function compareOutlines(){
+  const {width:w,height:h}=orig;
+  const target=silhouette(new Uint32Array(ctx.getImageData(0,0,w,h).data.buffer),w,h);
+  const buffer=document.createElement('canvas');
+  buffer.width=w;buffer.height=h;
+  const results=whole.map((m,i)=>{
+    render(buffer,m,{yaw:Math.PI/4,pitch:Math.PI/6,zoom:.88});
+    const mask=silhouette(buffer.out,w,h),dst=canvases[i].getContext('2d');
+    const diff=dst.createImageData(w,h);
+    let common=0,union=0;
+    for(let n=0;n<mask.length;n++){
+      if(!mask[n]&&!target[n])continue;
+      union++;
+      const both=mask[n]&&target[n];
+      if(both)common++;
+      diff.data.set(both?[95,112,119,255]:mask[n]?[255,166,96,255]:[105,223,200,255],n*4);
+    }
+    dst.putImageData(diff,0,0);
+    const pct=(100*common/union).toFixed(1).replace('.',',')+'%';
+    return keys[i].toUpperCase()+' · '+pct;
+  });
+  $('#overlap').textContent=results.join('　');
+}
+
+
+function choose(next){
+  mode=next;
+  $$('[data-mode]').forEach(b=>toggle(b,b.dataset.mode===mode));
+  $('#tools').hidden=mode!=='model';
+  $('#metrics').hidden=mode!=='diff';
+  if(mode==='diff'&&orig.dataset.ready)compareOutlines();
+  $$('.shot').forEach((img,i)=>{
+    img.hidden=mode==='model'||mode==='diff';
+    canvases[i].hidden=!img.hidden;
+    canvases[i].style.cursor=mode==='diff'?'default':'';
+    canvases[i].style.touchAction=mode==='diff'?'auto':'';
+    if(!img.hidden)img.src=art[mode+keys[i]];
+  });
+  $('#legend').hidden=mode!=='model'||!highlight;
+  $('#help').textContent={
+    model:'Тяните любую модель для вращения всех трёх. Колесо мыши меняет масштаб.',
+    diff:'Силуэты с ракурса референса · азимут 45°, подъём 30°',
+    live:'Полигон игры · Стартовая позиция. Нажмите на кадр для увеличения.',
+    drive:'Полигон игры · 12-й тик движения. За 180 тиков все три машины сместились на 11,9 м по горизонтали.',
+    damage:'Полигон игры · Через 180 тиков после разрушения. На месте машин остались воронки и обломки.'
+  }[mode];
+  update();
+}
+$$('[data-mode]').forEach(b=>b.onclick=()=>choose(b.dataset.mode));
+$$('[data-axis]').forEach(b=>b.onclick=()=>slice(+b.dataset.axis));
+$('#cut').oninput=()=>slice(axis<0?2:axis);
+$('#paint').onclick=e=>{paint=!paint;toggle(e.currentTarget,paint);update()};
+$('#legend').textContent='Жёлтый — скос, голубой — полублок';
+$('#slopes').onclick=e=>{highlight=!highlight;toggle(e.currentTarget,highlight);$('#legend').hidden=!highlight;update()};
+$('#reset').onclick=()=>{
+  if(highlight)$('#slopes').click();if(!paint)$('#paint').click();
+  $('#cut').value='50';slice(-1);home();
+};
+for(const c of canvases){
+  let x,y;
+  c.onpointerdown=e=>{if(mode!=='model')return;c.setPointerCapture(e.pointerId);x=e.clientX;y=e.clientY};
+  c.onpointermove=e=>{
+    if(!c.hasPointerCapture(e.pointerId))return;
+    turn((e.clientX-x)*.012,(e.clientY-y)*.012);x=e.clientX;y=e.clientY;
+  };
+  c.onwheel=e=>{if(mode!=='model')return;e.preventDefault();zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.45,3.8);update()};
+  c.ondblclick=home;
+  c.onkeydown=e=>{
+    const d={ArrowLeft:[-.12,0],ArrowRight:[.12,0],ArrowUp:[0,.12],ArrowDown:[0,-.12]}[e.key];
+    if(d){e.preventDefault();turn(...d)}
+  };
+}
+for(const [key,title] of Object.entries({auto:'B · Проекции','auto-depth':'B · Глубина','auto-cuts':'B · Планы',guide:'C · Шаблон',wrap:'C · Материалы','wrap-cuts':'C · Планы'})){
+  const b=document.createElement('button');b.className='sheet';
+  b.innerHTML='<img alt=""><span>'+title+'</span>';b.firstChild.src=art[key];
+  b.onclick=()=>enlarge(key,title);
+  $('#sheets').append(b);
+}
+home();slice(-1);choose('model');
+</script>
+</html>

@@ -27,26 +27,44 @@ impl Templates {
     }
 }
 
+#[cfg(test)]
 fn template(body: &voxel::UnitBody) -> MeshBuf {
+    placement_surface(body, None, None)
+}
+
+/// Placement, thumbnails and tactical cards use the same rest transforms as
+/// the live model. Bounds and placement validation stay in simulation space.
+fn placement_surface(
+    body: &voxel::UnitBody,
+    kind: Option<RangeUnitKind>,
+    model: Option<&render::model::polygon::Pack>,
+) -> MeshBuf {
+    use render::model::polygon;
     let mut out = MeshBuf::default();
-    let mut add = |b: &voxel::UnitBody, centre, pos: Vec3, rot: Quat| {
+    let mut add = |b: &voxel::UnitBody, centre, pos: Vec3, rot: Quat, segment: Option<usize>| {
         let mut parts = std::array::from_fn(|_| MeshBuf::default());
-        render::model::body_to_mesh(
-            b,
-            [1.0; 3],
-            b.mm as f32 / voxel::unit::WORLD_MM as f32,
-            (0, usize::MAX),
-            0.0,
-            centre,
-            &mut parts,
-        );
+        let present = |[x,y,z]:[u8;3]| b.vol.get(x.into(),y.into(),z.into());
+        if let Some(pack) = model {
+            pack.draw(segment,centre,[1.;3],&mut parts,present,|_|0.,polygon::View::Mesh);
+        } else {
+            render::model::body_to_mesh(
+                b,[1.;3],1.,(0, usize::MAX),0.,centre,&mut parts,
+            );
+            if let Some(k) = kind {
+                polygon::series::draw(k,b,segment,false,centre,[1.;3],&mut parts,present,|_|0.,None);
+                if segment.is_none() && b.turret_y>0 && b.turret_y<b.vol.ny {
+                    polygon::series::draw(k,b,segment,true,centre,[1.;3],&mut parts,present,|_|0.,None);
+                }
+            }
+        }
+        let scale = b.mm as f32 / voxel::unit::WORLD_MM as f32;
         for part in parts {
             let start = out.pos.len() as u32;
             out.idx.extend(part.idx.iter().map(|i| i + start));
             out.pos.extend(
                 part.pos
                     .iter()
-                    .map(|p| (pos + rot * Vec3::from(*p)).to_array()),
+                    .map(|p| (pos + rot * (Vec3::from(*p) * scale)).to_array()),
             );
             out.nrm
                 .extend(part.nrm.iter().map(|n| (rot * Vec3::from(*n)).to_array()));
@@ -57,14 +75,16 @@ fn template(body: &voxel::UnitBody) -> MeshBuf {
         render::model::root_centre(body),
         Vec3::ZERO,
         Quat::IDENTITY,
+        None,
     );
     let frames = render::model::segment_frames(body, 1.0 / voxel::unit::WORLD_MM as f32);
-    for (s, f) in body.segments.iter().zip(frames) {
+    for (i,(s, f)) in body.segments.iter().zip(frames).enumerate() {
         add(
             &s.body,
             render::model::pivot_centre(&s.attach),
             f.pos,
             f.rot,
+            Some(i),
         );
     }
     out.col = vec![[1.0; 4]; out.pos.len()];
@@ -92,8 +112,9 @@ pub fn setup(
     );
     let mut templates = Templates::default();
     for kind in RangeUnitKind::ALL {
-        let body = sim_core::blast::RangeUnit::of_kind(kind, [0; 3]).body;
-        let geometry = std::sync::Arc::new(template(&body));
+        let unit = sim_core::blast::RangeUnit::of_kind(kind, [0; 3]);
+        let model = unit.authored_template().and_then(render::model::polygon::bound);
+        let geometry = std::sync::Arc::new(placement_surface(&unit.body,Some(kind),model));
         let handle = meshes.add(mesh(&geometry));
         templates.2.push((kind,handle.clone()));
         let mut lo = Vec3::splat(f32::INFINITY);

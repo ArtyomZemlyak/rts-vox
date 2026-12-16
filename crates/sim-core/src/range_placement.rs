@@ -402,13 +402,16 @@ impl Validator {
     pub(super) fn prepare(&self, layout: &RangeLayout) -> Result<RangeTerrain, Rejection> {
         layout.validate().map_err(Rejection::Layout)?;
         let mut authored = BTreeMap::new();
-        for (&i, def) in &layout.unit_bodies {
+        for i in layout.unit_bodies.keys().chain(layout.unit_body_refs.keys()).copied() {
+            let key = (layout.unit_body_owner(i), layout.unit_yaw(i));
+            if authored.contains_key(&key) { continue; }
+            let def = &layout.unit_bodies[&key.0];
             let kind = layout.units[i].kind;
             let body = RangeUnit::authored_body(kind, def)
                 .map_err(|error| Rejection::Layout(format!("unit {i}: {error}")))?;
             let unit = RangeUnit::with_body(kind, GUN, body);
             let head = i32::from(layout.unit_yaw(i)) * fx::angle::FULL / 4;
-            authored.insert(i, Footprint::of_unit(unit, head));
+            authored.insert(key, Footprint::of_unit(unit, head));
         }
         let terrain = RangeTerrain::new(true, Some(layout.clone()));
         let mut units = vec![(self.footprint(layout.gun_kind, false), layout.gun)];
@@ -421,7 +424,7 @@ impl Validator {
                 .iter()
                 .enumerate()
                 .map(|(i, u)| {
-                    let shape = authored.get(&i)
+                    let shape = authored.get(&(layout.unit_body_owner(i), layout.unit_yaw(i)))
                         .unwrap_or_else(|| self.footprint_yaw(u.kind, layout.unit_yaw(i)));
                     (shape, u.at)
                 }),

@@ -263,6 +263,26 @@ fn explicit_group_assigns_all_selected_drones_and_warehouse_resumes_automatic_di
 }
 
 #[test]
+fn fleet_catalog_keeps_the_three_rigs_in_sandbox_and_in_their_factory_tiers() {
+    use RangeUnitKind::{Meridian, Iris, Fumarole};
+    let (sim, _) = fixture();
+    let mut c = Catalog { context: Context::Sandbox, category: 3, ..default() };
+    assert_eq!(choices(&c, &sim), [Meridian, Iris, Fumarole]);
+    for (t, kind) in [(1, Meridian), (2, Iris), (3, Fumarole)] {
+        c.tier = t;
+        c.context = Context::Sandbox;
+        assert_eq!(choices(&c, &sim), [kind]);
+        c.context = Context::Factory(1);
+        assert_eq!(choices(&c, &sim), [kind]);
+        assert_eq!(required_factory_tier(&sim, 1, kind), (t > 1).then_some(t));
+    }
+    c.tier = 0;
+    assert_eq!(choices(&c, &sim), [Meridian]);
+    c.context = Context::Engineer(0);
+    assert!(choices(&c, &sim).is_empty());
+}
+
+#[test]
 fn catalogue_modes_gate_engineer_factory_enemy_and_sandbox() {
     let mut app = app();
     for (id, expected) in [

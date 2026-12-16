@@ -365,7 +365,7 @@ impl Workshop {
         layout.battle = true;
         layout.idle_enemies = false;
         layout.units = tuning.units;
-        layout.unit_bodies.clear();
+        layout.clear_unit_bodies();
         layout.unit_yaws.clear();
         layout.gun = tuning.zone.spawn;
         layout.target = tuning.zone.target;
@@ -508,7 +508,7 @@ impl Workshop {
         layout.battle = true;
         layout.idle_enemies = false;
         layout.units = preset.units;
-        layout.unit_bodies.clear();
+        layout.clear_unit_bodies();
         layout.unit_yaws.clear();
         layout.blocks.extend(preset.blocks);
         let yard =
@@ -2350,6 +2350,7 @@ pub fn input(
     streaming: Option<Res<streaming::Streaming>>,
     laboratory: Option<Res<laboratory::Laboratory>>,
     catalog: Option<Res<construction::Catalog>>,
+    sections: Query<&fragments::PolygonSection>,
     (mut commands, time, menu, mut groups, mut group_state): (
         Commands,
         Option<Res<Time>>,
@@ -3074,7 +3075,7 @@ pub fn input(
                                         let limit = Vec3::from(hit.map(|v| v as f32))
                                             .distance(ray.origin)
                                             + 1.0;
-                                        fragments::picking::pick(&scene, ray, limit)
+                                        fragments::picking::pick_visible(&scene, ray, limit, &sections)
                                             .and_then(|picked| {
                                                 scene
                                                     .sim
@@ -5112,6 +5113,39 @@ mod tests {
         remove(&mut next, Selection::Block(1));
         assert!(next.blocks.is_empty());
     }
+    #[test]
+    fn studio_mouse_ray_picks_the_lower_tread_and_then_looks_through_the_hole() {
+        use super::*;
+        let layout = RangeLayout::from_ron(include_str!(
+            "../../../../../data/asset-studio/meridian/scene.ron"
+        )).unwrap();
+        let config = ExplosionConfig::from_ron(include_str!(
+            "../../../../../data/explosion.ron"
+        )).unwrap();
+        let mut sim = BlastRange::with_layout(config, layout).unwrap();
+        for _ in 0..31 { sim.step(); }
+        let ray = |y: i32| Ray3d::new(Vec3::new(184.5, y as f32 + 0.5, 343.5), Dir3::NEG_Z);
+        for (height, row) in [(82, 1), (106, 13)] {
+            let (at, selected) = pick(&sim, ray(height)).unwrap();
+            assert!(matches!(selected, Some(Selection::Unit(0))));
+            assert_eq!(at, [184, height, 283]);
+            assert_eq!(sim.units[0].hit(at), Some((2, [6, row, 0])));
+        }
+        let contact = pick(&sim, ray(82)).unwrap().0;
+        assert!(sim.scenario_charge(contact, 1000));
+        for _ in 0..52 { sim.step(); }
+        assert!(sim.units[0].status.alive);
+        assert!(sim.units[0].hit(contact).is_none());
+        let (inner, target) = pick(&sim, ray(82)).unwrap();
+        assert!(matches!(target, Some(Selection::Unit(0))));
+        assert_eq!(inner, [184, 82, 277]);
+        assert_eq!(sim.units[0].hit(inner), Some((2, [6, 0, 3])));
+        // One row higher the hole is open and both tyres have empty space.
+        assert!((188..284).all(|z| !sim.units[0].solid([184, 84, z])));
+        assert!(pick(&sim, ray(84)).is_none_or(|(p, _)| p[2] < 188));
+        assert!(matches!(pick(&sim, ray(106)), Some((_, Some(Selection::Unit(0))))));
+    }
+
     #[test]
     fn pick_ray_skips_distant_air_and_visits_crossed_cells_once() {
         let mut cells = Vec::new();

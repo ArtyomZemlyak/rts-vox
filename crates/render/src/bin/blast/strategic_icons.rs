@@ -195,6 +195,7 @@ fn spawn_construction_bar(commands: &mut Commands, camera: Entity) -> (Entity, [
 #[derive(Clone)]
 struct Cluster {
     id: usize,
+    label: &'static str,
     kind: RangeUnitKind,
     allied: bool,
     selected: bool,
@@ -446,7 +447,10 @@ pub fn update(
             };
             let selected = edit.selected_units.contains(&id)
                 || (edit.selected_units.is_empty() && edit.controlled == Some(id));
-            let base_code = badge_name(kind, selected);
+            let base_code = super::unit_names::picture(&scene.sim, id)
+                .map_or_else(|| badge_name(kind, selected), |m| {
+                    if selected { m.title.as_ref() } else { m.callsign.as_ref() }
+                });
             let id_digits = (id + 1).ilog10().max(1) + 1;
             let single_w = estimate_badge_width(base_code)
                 + if selected { (1 + id_digits) as f32 * 6.8 } else { 0.0 };
@@ -463,7 +467,7 @@ pub fn update(
                 continue;
             }
             if let Some(lead) = clusters.iter_mut().find(|cl| {
-                if cl.kind != kind || cl.allied != allied || cl.selected != selected {
+                if cl.kind != kind || cl.allied != allied || cl.selected != selected || cl.label != base_code {
                     return false;
                 }
                 let cl_w = if cl.count == 1 {
@@ -488,6 +492,7 @@ pub fn update(
             }
             clusters.push(Cluster {
                 id,
+                label: base_code,
                 kind,
                 allied,
                 selected,
@@ -511,7 +516,7 @@ pub fn update(
         let dense = clusters.len() > 8;
         let mut named = [[false; RangeUnitKind::ALL.len()]; 2];
         for cl in clusters {
-            let base_name = badge_name(cl.kind, cl.selected);
+            let base_name = cl.label;
             let key = (usize::from(cl.allied), cl.kind.index());
             let near_marker = cursor.is_some_and(|p|
                 (p.x - cl.pixel.x).abs() <= 18. && (cl.pixel.y - p.y - 8.).abs() <= 16.);

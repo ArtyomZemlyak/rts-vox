@@ -4,5 +4,15 @@
 *.rgba binary
 *.r16 binary
 *.u8 binary
+*.glb binary
+*.vxp binary
+*.vxf binary
+*.tile binary
+# Generated galleries have embedded data. Keep LF for reproducible HTML.
+docs/voxel-studio/atlas.html -diff
+docs/voxel-studio/era.html -diff
+docs/voxel-studio/mandarin.html -diff
+docs/voxel-studio/projection.html -diff
+docs/voxel-studio/rooms.html -diff
 # Preserve the upstream font license verbatim, including its whitespace.
 data/ui/menu/OFL-Oswald.txt -whitespace

@@ -2037,6 +2037,187 @@ fn lightning_mission_places_the_electric_vehicle() {
 }
 
 #[test]
+fn fleet_chassis_external_scene_shares_the_stock_geometry_and_restores_its_heading() {
+    use RangeUnitKind::*;
+    let config =
+        ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+    for (kind, scene) in [
+        (Meridian, include_str!("../../../data/asset-studio/fleet/meridian/scene.ron")),
+        (Iris, include_str!("../../../data/asset-studio/fleet/iris/scene.ron")),
+        (Fumarole, include_str!("../../../data/asset-studio/fleet/fumarole/scene.ron")),
+    ] {
+        let layout = RangeLayout::from_ron(scene).expect("studio scene");
+        assert_eq!(layout.units[0].kind, kind);
+        assert!(layout.unit_body(0) == kind.studio_blueprint().as_ref(), "{kind:?}");
+        let mut r = BlastRange::with_layout(config, layout).unwrap();
+        let u = &mut r.units[0];
+        let stock = RangeUnit::of_kind(kind, u.at);
+        assert_eq!(u.geometry_fingerprint(), stock.geometry_fingerprint(), "{kind:?}");
+        assert_eq!(u.authored_fuel, stock.authored_fuel);
+        assert!(u.authored_template().is_some() && u.barrel_connected(0));
+        let turn = fx::angle::QUARTER;
+        assert_ne!(weapons::muzzles(u, 0), weapons::muzzles(u, turn));
+        u.update_pose(turn);
+        let fingerprint = u.geometry_fingerprint();
+        let restored = BlastRange::restore(r.config, &r.snapshot()).unwrap();
+        assert_eq!(r.state_hash(), restored.state_hash(), "{kind:?}");
+        assert_eq!(fingerprint, restored.units[0].geometry_fingerprint());
+        assert_eq!(weapons::muzzles(&r.units[0], turn), weapons::muzzles(&restored.units[0], turn));
+    }
+}
+
+#[test]
+fn fleet_chassis_factory_and_sandbox_keep_the_full_rig_and_battle_role() {
+    for (factory, kind, expected) in [
+        (RangeUnitKind::KilFactoryT1,RangeUnitKind::Meridian,Weapon::Kinetic),
+        (RangeUnitKind::KilFactoryT2,RangeUnitKind::Iris,Weapon::Energy),
+        (RangeUnitKind::KilFactoryT3,RangeUnitKind::Fumarole,Weapon::Blast),
+    ] {
+        let mut layout = arena_of([factory, RangeUnitKind::Tank]).layout.unwrap();
+        layout.idle_enemies = true;
+        layout.endless_battle = true;
+        layout.units[0].at = [800,16,800];
+        layout.units[1].kind = RangeUnitKind::Base;
+        layout.units[1].at = [1420,16,1420];
+        layout.units.push(RangeUnitDef {
+            kind: RangeUnitKind::PowerPlantT1, allied:true, at:[340,16,1200], weapon:None,
+        });
+        let mut economy=modding::range_economy::RangeEconomy::stock();
+        economy.bank.as_mut().unwrap().base_store = 1 << 40;
+        // Test a factory in isolation. Keep actual prices, times, tier and output gate.
+        let production=economy.production.as_mut().unwrap();
+        production.supply_radius=0;
+        production.pipeline_cost_per_cell=0;
+        layout.economy=Some(economy);
+        let mut r=BlastRange::with_layout(
+            ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap(),
+            layout,
+        ).unwrap();
+        r.set_physics_workers(1);
+        r.set_navigation_workers(1);
+        let store=r.mining().unwrap().haul().unwrap().store(true);
+        let economy=&mut r.matter.economy;
+        let seed=1<<30;
+        assert_eq!(economy.ledger.reveal(economy.ground,seed),seed);
+        assert_eq!(economy.ledger.transfer(economy.ground,store,seed),seed);
+        let placed=r.place_sandbox_unit(kind,true,[380,16,350],1).expect("free placement");
+        assert!(r.units[placed].authored_template().is_some(), "{kind:?} in sandbox");
+        r.start_battle().unwrap();
+        assert!(r.battle_order(placed, Order::Hold, None));
+        assert_eq!(r.execute_battle_command(battle::commands::Command::Produce { actor:0,kind }),
+                   battle::commands::Outcome::Applied,"{factory:?} did not accept {kind:?}");
+        let next=r.units.len();
+        for _ in 0..1300 {
+            r.step();
+            if r.units.len()>next { break; }
+        }
+        assert_eq!(r.units.len(),next+1,"{factory:?} failed to dispatch {kind:?}, progress {:?}, queue {:?}, phase {:?}",r.production_progress(0),r.production_queue(0),r.battle.phase);
+        let standard=RangeUnit::of_kind(kind,[0;3]);
+        for id in [placed,next] {
+            let unit=&r.units[id];
+            assert_eq!(unit.kind,kind);
+            assert!(unit.status.alive && unit.status.weapon && unit.barrel_connected(0),"{kind:?} {id}");
+            assert!(unit.authored_template().is_some(),"{kind:?} {id}");
+            assert_eq!(unit.body.turret_y,standard.body.turret_y);
+            assert_eq!(unit.body.segments.len(),standard.body.segments.len());
+            assert_eq!(r.battle_weapon(id),Some(expected));
+        }
+        assert!(r.matter.economy.ledger.balanced());
+        let restored=BlastRange::restore(r.config,&r.snapshot()).expect("restore produced rig");
+        assert_eq!(restored.state_hash(),r.state_hash(),"{kind:?}");
+        assert_eq!(restored.battle_weapon(next),Some(expected));
+    }
+}
+
+#[test]
+fn fleet_chassis_roles_cover_the_full_roster_without_arming_support_machines() {
+    let r=arena_of([RangeUnitKind::Tank,RangeUnitKind::Tank]);
+    for kind in RangeUnitKind::ALL {
+        let civilian=matches!(kind,RangeUnitKind::PryahaT4 | RangeUnitKind::KupelT4
+            | RangeUnitKind::Crawler | RangeUnitKind::SkobaDrone | RangeUnitKind::Base
+            | RangeUnitKind::GrebenStorage | RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2
+            | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4 | RangeUnitKind::PowerPlantT1
+            | RangeUnitKind::PowerPlantT2 | RangeUnitKind::PowerPlantT3);
+        let active=effective_weapon(kind, None, false, Some(RangeUnitKind::Tank), &r.battle.tuning);
+        assert_eq!(active.is_none(),civilian,"{kind:?}");
+        if active.is_some() {
+            let u=RangeUnit::of_kind(kind,[0;3]);
+            assert!(u.status.alive && u.status.weapon, "{kind:?} has no functional emitter");
+        }
+    }
+}
+
+#[test]
+fn fleet_chassis_damaged_emitter_stays_disabled_on_turning_hull() {
+    for kind in [RangeUnitKind::Meridian, RangeUnitKind::Iris, RangeUnitKind::Fumarole] {
+        let mut u = RangeUnit::of_kind(kind, [256, 16, 256]);
+        let rest = u.pose;
+        let old = weapons::muzzles(&u,0);
+        assert_eq!(old.len(),1);
+        let turn = fx::angle::QUARTER;
+        u.update_pose(turn);
+        assert_eq!(u.pose, rest);
+        assert_ne!(weapons::muzzles(&u,turn),old);
+        let p = *u.weapon_path(0).unwrap();
+        for y in p.min[1]..p.max[1] {
+            for z in p.min[2]..p.max[2] {
+                let x = p.max[0]-1;
+                u.body.remove(x.into(),y.into(),z.into());
+                u.removed.push([x,y,z]);
+            }
+        }
+        u.update_response();
+        u.update_pose(-turn);
+        assert!(u.status.alive && !u.status.weapon, "{kind:?}");
+        assert!(weapons::muzzles(&u,-turn).is_empty(),"{kind:?}");
+        assert!(RangeUnit::of_kind(kind,[0;3]).barrel_connected(0));
+    }
+}
+
+#[test]
+fn fleet_chassis_fire_in_battle_and_keep_the_same_damage_after_restore() {
+    for (kind, weapon) in [
+        (RangeUnitKind::Meridian, Weapon::Kinetic),
+        (RangeUnitKind::Iris, Weapon::Energy),
+        (RangeUnitKind::Fumarole, Weapon::Blast),
+    ] {
+        let mut r = arena_of([kind, RangeUnitKind::Tank]);
+        r.set_physics_workers(1);
+        r.set_navigation_workers(1);
+        let unit = &r.units[0];
+        let status = &unit.status;
+        assert!(status.alive && status.engine && status.sensor && status.weapon, "{kind:?}");
+        assert!(unit.authored_template().is_some() && unit.barrel_connected(0), "{kind:?}");
+        assert!(unit.body.turret_y > 0);
+        r.start_battle().unwrap();
+        r.battle.actors[1].order = Order::Hold;
+        assert_eq!(r.battle_weapon(0), Some(weapon));
+        assert!(r.battle_order(0, Order::Attack(1), None), "{kind:?}");
+        let mut launched = false;
+        let mut impacts = Vec::new();
+        let damage = |u: &RangeUnit| u.removed.len() + u.dents.len() + u.seg_removed.len() + u.seg_dents.len();
+        for _ in 0..300 {
+            r.battle.ai.next_tick = r.tick + r.battle.ai.tuning.decision_ticks;
+            r.step();
+            launched |= r.battle.rounds.iter().any(|round| round.owner == 0 && round.weapon == weapon);
+            impacts.extend(r.battle.impacts.iter().filter(|i| i.weapon == weapon).map(|i| i.at));
+            if !impacts.is_empty() && damage(&r.units[1]) > 0 { break; }
+        }
+        assert!(launched && !impacts.is_empty() && damage(&r.units[1]) > 0,
+            "{kind:?} launched={launched} contacts={impacts:?} target={:?} self damage={} ticks={} waves={}",
+            r.units[1].at, damage(&r.units[0]), r.tick, r.battle.waves.len());
+        let mut restored = BlastRange::restore(r.config, &r.snapshot()).expect("restore fleet");
+        assert_eq!(r.state_hash(), restored.state_hash(), "{kind:?}");
+        for _ in 0..3 {
+            r.step();
+            restored.step();
+            assert_eq!(r.state_hash(), restored.state_hash(), "{kind:?}");
+        }
+        assert!(r.matter.economy.ledger.balanced(), "{kind:?}");
+    }
+}
+
+#[test]
 fn eidolon_tank_has_working_systems_and_fires_a_real_armour_piercing_round() {
     let mut layout = arena_of([RangeUnitKind::EidolonTank, RangeUnitKind::Tank])
         .layout
@@ -3973,6 +4154,9 @@ fn every_battle_chassis_can_fire_during_a_move_order() {
         RangeUnitKind::Tank,
         RangeUnitKind::Strider,
         RangeUnitKind::Spider,
+        RangeUnitKind::Meridian,
+        RangeUnitKind::Iris,
+        RangeUnitKind::Fumarole,
     ] {
         let mut r = arena_of([kind, RangeUnitKind::Tank]);
         r.start_battle().unwrap();
@@ -4016,6 +4200,9 @@ fn enemy_ai_move_orders_keep_firing_for_every_chassis() {
         RangeUnitKind::Tank,
         RangeUnitKind::Strider,
         RangeUnitKind::Spider,
+        RangeUnitKind::Meridian,
+        RangeUnitKind::Iris,
+        RangeUnitKind::Fumarole,
     ] {
         let mut r = arena_of([RangeUnitKind::Tank, kind]);
         r.start_battle().unwrap();

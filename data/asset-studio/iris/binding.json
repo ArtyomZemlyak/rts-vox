@@ -1,0 +1,418 @@
+{
+  "title": "Ирис",
+  "drive": "Walk",
+  "size": [
+    42,
+    36,
+    42
+  ],
+  "pitch_mm": 200,
+  "coverage": 0.38,
+  "surface_fit": "six-views-v1",
+  "cells": 5737,
+  "groups": [
+    {
+      "cells": 3713,
+      "evaluated": 6256,
+      "disconnected": 0,
+      "max_offset_cells": 1.732,
+      "max_volume_error": 3.9239e-06,
+      "surface_added": 6,
+      "surface_removed": 72,
+      "pristine_triangles": 14084
+    },
+    {
+      "cells": 272,
+      "evaluated": 484,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 2.79192e-05,
+      "surface_added": 2,
+      "surface_removed": 20,
+      "pristine_triangles": 1084
+    },
+    {
+      "cells": 135,
+      "evaluated": 245,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 4.52375e-05,
+      "surface_added": 2,
+      "surface_removed": 2,
+      "pristine_triangles": 554
+    },
+    {
+      "cells": 98,
+      "evaluated": 157,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 9.6052e-06,
+      "surface_added": 0,
+      "surface_removed": 0,
+      "pristine_triangles": 246
+    },
+    {
+      "cells": 274,
+      "evaluated": 484,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 2.77283e-05,
+      "surface_added": 5,
+      "surface_removed": 21,
+      "pristine_triangles": 1084
+    },
+    {
+      "cells": 135,
+      "evaluated": 245,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 4.52777e-05,
+      "surface_added": 2,
+      "surface_removed": 2,
+      "pristine_triangles": 554
+    },
+    {
+      "cells": 98,
+      "evaluated": 157,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 9.388e-06,
+      "surface_added": 0,
+      "surface_removed": 0,
+      "pristine_triangles": 246
+    },
+    {
+      "cells": 272,
+      "evaluated": 484,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 2.77286e-05,
+      "surface_added": 2,
+      "surface_removed": 20,
+      "pristine_triangles": 1084
+    },
+    {
+      "cells": 135,
+      "evaluated": 245,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 4.52768e-05,
+      "surface_added": 2,
+      "surface_removed": 2,
+      "pristine_triangles": 554
+    },
+    {
+      "cells": 98,
+      "evaluated": 157,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 9.3881e-06,
+      "surface_added": 0,
+      "surface_removed": 0,
+      "pristine_triangles": 246
+    },
+    {
+      "cells": 274,
+      "evaluated": 484,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 2.79189e-05,
+      "surface_added": 5,
+      "surface_removed": 21,
+      "pristine_triangles": 1084
+    },
+    {
+      "cells": 135,
+      "evaluated": 245,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 4.52388e-05,
+      "surface_added": 2,
+      "surface_removed": 2,
+      "pristine_triangles": 554
+    },
+    {
+      "cells": 98,
+      "evaluated": 157,
+      "disconnected": 0,
+      "max_offset_cells": 1.414,
+      "max_volume_error": 9.6051e-06,
+      "surface_added": 0,
+      "surface_removed": 0,
+      "pristine_triangles": 246
+    }
+  ],
+  "source_hash": "fe73542aba91cb3fe8618c7f36bfe0aad86d464caef86b572d7d9cd330b17160",
+  "pack_hash": "33983f55ca789603e19af6bdca83a86abc4e28c4ecf1212595ca8c285cc40d7a",
+  "comparison": {
+    "pitch_mm": 200,
+    "silhouette_samples_per_axis": 8,
+    "silhouettes": {
+      "top": {
+        "iou": 0.94274,
+        "visual_covered": 0.98038,
+        "solid_covered": 0.96087
+      },
+      "side": {
+        "iou": 0.93369,
+        "visual_covered": 0.96529,
+        "solid_covered": 0.96613
+      },
+      "front": {
+        "iou": 0.93724,
+        "visual_covered": 0.96337,
+        "solid_covered": 0.97187
+      }
+    },
+    "bays": {
+      "occupied": 546,
+      "empty": 2378,
+      "section_open": 9,
+      "preserved_open": 9
+    }
+  },
+  "images": {
+    "source": {
+      "concept": "099b5c3aa0e7bcc305c9453ee7ee921696134ca54c776d8e458cc2438b6c100b",
+      "interior": "08bb8254101619fae6f3ad94db2a2339b3ae7bcbc2c477ea17635d45d48ddca6",
+      "depth": "80a8fa223c52cf4eb9930ac7a051e688909870b994735888a57b95fb1a46b7d4",
+      "livery": "bb9a184f14128469f1b932c60a3247e1bcfaeca92ee1dbba9fffc1cee3a1ae84",
+      "relief": "15e0f7581c0beea4f452d12ea9db2fcc2153a175838165be9acaee3daea93997"
+    },
+    "profiles": [
+      [
+        9,
+        12.0,
+        51.0,
+        0.5
+      ],
+      [
+        17,
+        16.0,
+        55.5,
+        1.25
+      ],
+      [
+        28,
+        22.0,
+        56.0,
+        1.5
+      ],
+      [
+        34,
+        23.75,
+        56.0,
+        1.5
+      ],
+      [
+        43,
+        23.75,
+        56.0,
+        1.5
+      ],
+      [
+        51,
+        21.25,
+        54.0,
+        1.25
+      ],
+      [
+        61,
+        15.25,
+        48.75,
+        1.0
+      ],
+      [
+        69,
+        10.0,
+        44.25,
+        0.75
+      ],
+      [
+        75,
+        7.0,
+        41.0,
+        0.25
+      ]
+    ],
+    "paint": {
+      "Ceramic": {
+        "sample": [
+          289,
+          168,
+          325,
+          206
+        ],
+        "rgb": [
+          91,
+          142,
+          131
+        ]
+      },
+      "Ivory": {
+        "sample": [
+          222,
+          130,
+          258,
+          150
+        ],
+        "rgb": [
+          236,
+          233,
+          218
+        ]
+      },
+      "Copper": {
+        "sample": [
+          150,
+          208,
+          182,
+          251
+        ],
+        "rgb": [
+          147,
+          109,
+          70
+        ]
+      },
+      "Core": {
+        "sample": [
+          194,
+          223,
+          218,
+          252
+        ],
+        "rgb": [
+          253,
+          246,
+          157
+        ]
+      },
+      "Slate": {
+        "sample": [
+          117,
+          124,
+          138,
+          152
+        ],
+        "rgb": [
+          83,
+          147,
+          146
+        ]
+      },
+      "Lens": {
+        "sample": [
+          183,
+          218,
+          225,
+          257
+        ],
+        "rgb": [
+          248,
+          232,
+          113
+        ]
+      },
+      "Enamel": {
+        "sample": [
+          183,
+          218,
+          225,
+          257
+        ],
+        "rgb": [
+          245,
+          194,
+          79
+        ]
+      }
+    },
+    "pockets": [
+      [
+        17,
+        0.0
+      ],
+      [
+        28,
+        0.0
+      ],
+      [
+        34,
+        0.0
+      ],
+      [
+        43,
+        0.0
+      ],
+      [
+        51,
+        0.0
+      ],
+      [
+        61,
+        0.0
+      ],
+      [
+        69,
+        0.0
+      ]
+    ],
+    "depth_silhouette_iou": {
+      "top": 0.98091,
+      "side": 0.97093,
+      "front": 0.96725
+    },
+    "measured_half_width_px": [
+      [
+        91,
+        57.0
+      ],
+      [
+        123,
+        74.0
+      ],
+      [
+        181,
+        105.0
+      ],
+      [
+        207,
+        113.5
+      ],
+      [
+        262,
+        113.0
+      ],
+      [
+        299,
+        97.0
+      ],
+      [
+        345,
+        68.0
+      ],
+      [
+        381,
+        43.0
+      ],
+      [
+        400,
+        33.0
+      ]
+    ],
+    "compute_core_x": 54.5,
+    "crown_x": 33.0,
+    "rear_panel": {
+      "hash": "b28ba85a114c2e3f370c476e2314a1c5a34774657cbe77959b50d087a374e949",
+      "depth_iou": 0.99399,
+      "corner": 0.125,
+      "bezel": 0.1855,
+      "relief": 0.8353
+    },
+    "clearance": {
+      "regions": 8,
+      "trimmed_solids": 0
+    }
+  }
+}

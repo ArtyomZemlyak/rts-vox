@@ -117,6 +117,9 @@ pub fn emitters(
     let centre = render::model::root_centre(body);
     let origin = Vec3::from(GUN.map(|v| v as f32));
     let radius = match scene.sim.gun.kind {
+        RangeUnitKind::Meridian => 4.,
+        RangeUnitKind::Iris => 5.,
+        RangeUnitKind::Fumarole => 6.,
         RangeUnitKind::Strider => 2.35,
         RangeUnitKind::Tank | RangeUnitKind::LightningTank | RangeUnitKind::EidolonTank => 3.0,
         RangeUnitKind::Spider => 12.0,

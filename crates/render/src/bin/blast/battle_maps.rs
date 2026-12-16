@@ -84,7 +84,7 @@ pub fn prepare(
     layout.endless_battle = false;
     layout.idle_enemies = false;
     layout.units.clear();
-    layout.unit_bodies.clear();
+    layout.clear_unit_bodies();
     layout.unit_yaws.clear();
     if let Some(course) = &mut layout.course {
         course.patrols.clear();

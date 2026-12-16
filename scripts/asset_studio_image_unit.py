@@ -142,6 +142,28 @@ def read_sheet(path, read_rgb, *, register=None, max_edge=128):
     return size, masks, colors, boxes
 
 
+def _outline_overlap(top, footprint, width, height):
+    """Ignore fully enclosed key-colour holes for registration only."""
+    from collections import deque
+    def filled(mask):
+        result = bytearray(mask)
+        queue = deque(i for i,v in enumerate(mask) if not v and (
+            i//width in (0,height-1) or i%width in (0,width-1)))
+        while queue:
+            i = queue.popleft()
+            if result[i]:
+                continue
+            result[i]=2
+            for j in (i-width,i+width,i-1,i+1):
+                if (0 <= j < len(mask) and not result[j]
+                        and (i//width==j//width or i%width==j%width)):
+                    queue.append(j)
+        return bytes(x != 2 for x in result)
+    a,b=filled(top),filled(footprint)
+    shared=sum(x & y for x,y in zip(a,b))
+    return shared / max(1,sum(a)+sum(b)-shared)
+
+
 def read_layers(path, read_rgb, size, top, *, air=None):
     """Four top plans, in reading order from lowest to highest. Black means air."""
     nx, _, nz = size
@@ -158,12 +180,16 @@ def read_layers(path, read_rgb, size, top, *, air=None):
         box = views[key]
         x0,y0,x1,y1 = box
         ratio = (x1-x0)*nz / ((y1-y0)*nx)
-        if not 0.8 <= ratio <= 1.25:
+        if not 0.75 <= ratio <= 4/3:
             raise ValueError(f"layer {len(layers)+1} aspect ratio mismatch ({ratio:.2f})")
         footprint, _ = sample(pixels, foreground, box, nx, nz)
         common = sum(a & b for a,b in zip(top,footprint))
         iou = common / (sum(top)+sum(footprint)-common)
-        if iou < 0.90:
+        # Small nonuniform stretches are acceptable only if resampling
+        # reproduces the roof outline with higher confidence. Missing colour
+        # inside an enclosed contour never becomes evidence for a void.
+        minimum = 0.90 if 0.80 <= ratio <= 1.25 else 0.93
+        if iou < minimum and (iou < 0.82 or _outline_overlap(top, footprint, nx, nz) < minimum):
             raise ValueError(f"layer {len(layers)+1} footprint mismatch ({iou:.2%})")
         mask, raw = sample(pixels, material, box, nx, nz)
         # Binary masks can quantise into several greys at antialiased edges.
@@ -236,9 +262,7 @@ def carve_plans(size, volume, air, skin, *, cuts=""):
     # A ramp beneath a bridge can border sealed air. The exterior skin
     # then covers neither the shaped cell itself nor its backing.
     protected = bytearray(skin)
-    for offset in range(0, len(cuts), 6):
-        i = int(cuts[offset:offset+5], 16)
-        protected[i] = protected[i-nx] = 1
+    raster.protect_shapes(size, volume, cuts, protected)
     # Keep one-pixel contour lines, seams and isolated speckle solid. A cut
     # requires evidence on both horizontal axes, never an inferred dark colour.
     supported = []
@@ -718,7 +742,7 @@ def roof_shapes(size, volume, colors, depth, *, runs=False):
 
 
 
-def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, metrics, depth=None, profile="classic", *, layers=None, voids=None, width=None, fit_contours=False, max_edge=128):
+def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, metrics, depth=None, profile="classic", *, layers=None, voids=None, width=None, fit_contours=False, max_edge=128, projection=None, range_sheet=None, section_depth=None, mobility=None, concept=None, camera=None):
     if __package__:
         from .asset_studio_image_relief import relief
         from . import asset_studio_visual_hull as hull
@@ -762,7 +786,43 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
         ratios = depth_registration(boxes, wb)
         shell, width_stats = constrain_width(size, shell, masks["side"], wm["side"], wc["side"])
         width_stats["source_aspect_ratio"] = ratios
-    body, cuts = sections.carve(size, shell, masks["section"])
+    if projection is not None:
+        if profile != "studio" or depth is None:
+            raise ValueError("projection fit requires studio profile and depth")
+        if __package__:
+            from . import asset_studio_projection as projector
+        else:
+            import asset_studio_projection as projector
+        levels = None
+        registration = {}
+        if projection != "facets":
+            if range_sheet is None:
+                raise ValueError("projection fit needs a registered range atlas")
+            _, rm, rc, rb = read_sheet(range_sheet, read_rgb, register=size)
+            depth_registration(boxes, rb)
+            levels, registration = projector.read_maps(size, masks, rm, rc)
+            ax,ay,bx,by=boxes["section"]
+            cx,cy,dx,dy=rb["section"]
+            ratio=(dx-cx)*(by-ay)/((dy-cy)*(bx-ax))
+            registration["section"]["aspect"]=round(ratio,4)
+            if not 1/1.1<=ratio<=1.1:
+                registration["section"]["accepted"]=False
+            if section_depth is not None and registration["section"]["accepted"]:
+                section_depth.extend(levels["section"])
+        guide = None
+        if projection == "oblique":
+            if not concept:
+                raise ValueError("missing concept for oblique projection")
+            guide = projector.oblique(size, shell, read_rgb(concept, EDGE, EDGE), EDGE, camera)
+        shell, projection_stats = projector.fit(size, shell, levels, projection, mobile, mobility, guide)
+        projection_stats["registration"] = registration
+    # The rear trailer moves independently. Reserve the functional seats
+    # on the fixed half while the original measured structure is available.
+    reserved = protected = None
+    if mobility == "Joint":
+        reserved, fuel = raster.front_roles(size, shell, core_size)
+        protected = bytes((c & 15) > raster.ARMOUR for c in reserved)
+    body, cuts = sections.carve(size, shell, masks["section"], protected=protected)
     solid = {(p % nx, p//nx % ny, p//(nx*ny)) for p,v in enumerate(body) if v}
     if not cuts["connected"]:
         raise ValueError("AI section disconnected the body")
@@ -809,7 +869,14 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
     for cell, (_, _, i, u, v) in raster.surface_map(solid, ny, 5).items():
         panel, stride = planes[i % 3]
         finishes[cell] = panel[v*stride+u] or finishes[cell]
-    volume, fuel = raster.encode_body(size, solid, finishes, core_size, mobile)
+    if reserved is None:
+        volume, fuel = raster.encode_body(size, solid, finishes, core_size, mobile)
+    else:
+        marked = bytearray(len(body))
+        for x, y, z in solid:
+            i = x + nx * (y + ny * z)
+            marked[i] = (finishes[x, y, z] << 4) | (reserved[i] & 15)
+        volume = bytes(marked)
     stock = bytes(((c & 15)-1)*16 + (c >> 4) if c else 0 for c in volume)
     tiles, detail = paint.bake(size, stock, colors, PALETTE)
     if hybrid:
@@ -847,6 +914,8 @@ def compile_body(path, read_rgb, size, core_size, mobile, micro, comparisons, me
                                      hull=fit, final_iou=final_fit, section=cuts, section_fit=round(overlap, 5),
                                      paint=detail, raw_cells=raw_cells, depth=depth_stats, removed=raw_cells-len(solid),
                                      mask_sha256={k: hashlib.sha256(v).hexdigest() for k,v in masks.items()})
+        if projection is not None:
+            metrics["image_unit"]["projection"] = projection_stats
         if profile == "studio":
             metrics["cuts"], metrics["image_unit"]["shapes"] = packed, shape_stats
         if width is not None:

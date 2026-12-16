@@ -72,7 +72,7 @@ function showVariant(reset=false){
   const shaped=volume.parts.some(p=>!!p.shapes);
   $('highlight').hidden=!shaped;
   if(reset||!shaped)setHighlight(false);
-  slopes.parentElement.lastChild.textContent=shaped?'Форма ячеек':'Скосы';
+  slopes.parentElement.hidden=!shaped;
   $('note').dataset.normal=item.ai?
     'Полублоки — '+src.shapes.slabs+' · Клинья — '+src.shapes.wedges+' · Убрано ячеек по глубине — '+fmt(src.depthRemoved)+
     (src.widthRemoved?' · По ширине — '+fmt(src.widthRemoved):'')+' · По разрезу — '+fmt(src.sectionRemoved)+

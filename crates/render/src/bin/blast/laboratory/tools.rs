@@ -325,6 +325,7 @@ fn falling_probe(
     best
 }
 pub fn pointer(
+    sections: &Query<&fragments::PolygonSection>,
     lab: &mut Laboratory,
     scene: &Scene,
     ray: Ray3d,
@@ -368,7 +369,7 @@ pub fn pointer(
             .map_or(f32::INFINITY, |v| v.0 + 0.01);
         let falling = falling_probe(scene, ray, limit);
         let fragment =
-            fragments::picking::pick(scene, ray, falling.as_ref().map_or(limit, |h| h.0));
+            fragments::picking::pick_visible(scene, ray, falling.as_ref().map_or(limit, |h| h.0), sections);
         if let Some(hit) = fragment {
             let f = scene
                 .sim

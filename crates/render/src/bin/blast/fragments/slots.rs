@@ -23,6 +23,7 @@ impl Stamp {
 }
 
 pub(super) struct Appearance {
+    pub polygonal: bool,
     pub colours: Vec<(Handle<Mesh>, Vec<[f32; 4]>)>,
     pub materials: Vec<Handle<StandardMaterial>>,
 }
@@ -60,6 +61,12 @@ impl Slot {
             current,
             shown,
         }
+    }
+    pub fn sampled_pose(&self) -> (Transform, Quat) {
+        (self.shown, self.prev_rot)
+    }
+    pub fn resume_rotation(&mut self, previous: Quat) {
+        self.prev_rot = previous;
     }
     pub fn matches(&self, key: (u64, bool), f: &Fragment) -> bool {
         self.key == key && self.mesh == mesh_key(f)
@@ -299,6 +306,16 @@ mod tests {
             .sample(&f, Some(start.translation), 0.5, || end)
             .expect("interpolated section frame");
         assert!((mid.translation - Vec3::new(2.0, 10.0, 0.0)).length() < 1e-5);
+        // F3 replaces the entity midway through this tick. Rendering the
+        // next subframe must continue the original short arc.
+        let (shown, previous_rotation) = s.sampled_pose();
+        assert_eq!(shown, mid);
+        let mut replacement = Slot::new(Entity::from_bits(8), s.key, &f, end, shown);
+        replacement.resume_rotation(previous_rotation);
+        assert_eq!(
+            replacement.sample(&f, Some(start.translation), 0.75, || panic!("pose changed")),
+            s.sample(&f, Some(start.translation), 0.75, || panic!("pose changed"))
+        );
         let expected_mid = Quat::from_rotation_y(std::f32::consts::FRAC_PI_6);
         assert!(
             mid.rotation.dot(expected_mid).abs() > 0.999,

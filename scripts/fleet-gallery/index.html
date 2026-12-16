@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Периметр · Модели</title>
+<style>/*STYLES*/</style>
+</head>
+<body>
+<header>
+  <div class="brand"><svg viewBox="0 0 42 38" aria-hidden="true"><path fill="currentColor" d="M5 8 21 0l16 8-7 4-9-5-9 5zM2 12l7 4v10l9 5v7L2 30zm38 0v18l-16 8v-7l9-5V16z"/><path fill="#f3a761" d="m21 12 7 4v8l-7 4-7-4v-8z"/></svg> ПЕРИМЕТР</div>
+  <span>Каталог моделей</span>
+  <span class="index" id="index"></span>
+</header>
+<div class="layout">
+  <aside>
+    <input type="search" id="find" placeholder="Поиск по названию" aria-label="Поиск по названию">
+    <nav id="list" aria-label="Каталог"></nav>
+    <div id="empty" hidden>Совпадений нет</div>
+  </aside>
+  <main>
+    <div class="toolbar">
+      <select id="compact" aria-label="Модель"></select>
+      <div class="group" id="modes" aria-label="Представление" role="group">
+        <button data-mode="model" aria-pressed="true">3D-модель</button>
+        <button data-mode="cells" aria-pressed="false">Ячейки</button>
+        <button data-mode="roles" aria-pressed="false">Системы</button>
+      </div>
+      <div class="group" id="teams" aria-label="Сторона" role="group">
+        <button data-team="blue" aria-pressed="true"><i></i>Свои</button>
+        <button data-team="red" aria-pressed="false"><i></i>Враги</button>
+      </div>
+    </div>
+    <div class="stage">
+      <div class="caption">
+        <p id="category"></p>
+        <h1 id="name"></h1>
+        <p class="metrics" id="metrics"></p>
+      </div>
+      <canvas id="canvas" aria-label="Модель в покое. Для поворота перетаскивайте указатель, для масштаба используйте колесо."></canvas>
+      <div id="busy" role="status">Загружаем модель…</div>
+      <div id="error" role="alert" hidden></div>
+      <div class="direction" aria-label="Вид" role="group">
+        <button id="reset" data-view="iso">Общий</button>
+        <button data-view="top">Сверху</button>
+        <button data-view="side">Сбоку</button>
+        <button data-view="front">Спереди</button>
+      </div>
+      <div class="roam" role="group" aria-label="Камера">
+        <button data-action="minus" aria-label="Отдалить">−</button>
+        <button data-action="plus" aria-label="Приблизить">+</button>
+        <button data-action="left" aria-label="Повернуть влево">↶</button>
+        <button data-action="right" aria-label="Повернуть вправо">↷</button>
+      </div>
+      <div id="legend" hidden>
+        <span><i></i>Оболочка</span><span><i></i>Ядро</span><span><i></i>Привод</span>
+        <span><i></i>Рабочий узел</span><span><i></i>Сенсор</span>
+      </div>
+    </div>
+    <div class="controls">
+      <label id="scrub" for="level">Разнести узлы</label>
+      <select id="joint" aria-label="Разборка по соединениям" hidden></select>
+      <div class="group" id="axes" aria-label="Ось разреза" role="group" hidden>
+        <button data-axis="0">X</button><button data-axis="1" aria-pressed="true">Y</button><button data-axis="2">Z</button>
+      </div>
+      <input id="level" type="range" min="0" max="100" step="1" value="0">
+      <output for="level" id="number">0%</output>
+    </div>
+    <footer>
+      <span id="description"></span>
+      <span id="launcher"></span>
+    </footer>
+  </main>
+</div>
+<script id="assets" type="application/json">/*DATA*/</script>
+<script>/*VIEWER*/</script>
+</body>
+</html>

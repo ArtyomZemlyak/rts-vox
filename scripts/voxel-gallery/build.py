@@ -20,27 +20,18 @@ VOLUMES = {"Tank":"tank-t1/facets/paint", "Strider":"strider/paint", "Spider":"s
            "TurretT1":"turrets/t1","TurretT2":"turrets/t2",
            **{f"KilFactoryT{i}":f"kil/t{i}" for i in range(1,5)}}
 bundles, images = {}, {}
-jobs = {}
 def enc(data):
     return base64.b64encode(data).decode()
 
 def save(name, parts, cells, paint):
-    assert len(cells)==sum(prod(p["size"]) for p in parts) and max(cells)<=14
+    assert len(cells)==sum(prod(p["size"]) for p in parts) and max(cells)<=15
     assert len(paint)%9==0
     for part,x,y,z,side,*tile in zip(*(iter(paint),)*9):
         nx,ny,nz=parts[part]["size"]
-        assert x<nx and y<ny and z<nz and side<6 and 1<=min(tile)<=max(tile)<=14
-    # Fit the physical root using the renderer. Keep turntable layers
-    # separate, as in the actual game. Paint-only variants reuse their mesh.
+        assert x<nx and y<ny and z<nz and side<6 and 1<=min(tile)<=max(tile)<=15
+    # Preserve a seam at an authored rotating boundary, without displacing corners.
     p = parts[0]
-    nx,ny,nz = p["size"]
-    split = p.get("split") or ny
-    p["split"] = split
-    shape = bytes([nx,ny,nz,split])+bytes(map(bool,cells[:nx*ny*nz]))
-    if shape not in jobs:
-        jobs[shape] = name
-        (VOL/(name+".grid")).write_bytes(shape)
-    p["geometry"] = jobs[shape]
+    p["split"] = p.get("split") or p["size"][1]
     # A two-byte run is sufficient even for long empty stretches.
     runs=bytearray()
     for c in cells:
@@ -175,15 +166,6 @@ def generated():
                     assert bundles[base]["paint"]==bundles[key]["paint"]
                     assert bundles[base]["parts"][0].get("cuts")==bundles[key]["parts"][0].get("cuts"), key
 
-def fit():
-    (VOL/"jobs.txt").write_text("\n".join(jobs.values()),encoding="ascii")
-    subprocess.run(["cargo","run","-j","2","--locked","--profile","sim-test","-p","render",
-                    "--example","studio-volume","--",VOL,"--facets"],check=True)
-    for name in jobs.values():
-        raw=(VOL/(name+".planes")).read_bytes()
-        assert len(raw)%7 == 0
-        bundles[name]["facets"]=enc(raw)
-
 def art():
     sources={
         "KupelT4":"kupel/study.png","PryahaT4":"pryaha/study.png","Tank":"tank-t1/facets/art.png",
@@ -247,7 +229,6 @@ if __name__=="__main__":
     if "--page" not in sys.argv:
         stock()
         generated()
-        fit()
         art()
         (CACHE/"contents.json").write_text(json.dumps([bundles,images],separators=(',',':')),encoding="utf-8")
         print("Exported",len(bundles),"variants")

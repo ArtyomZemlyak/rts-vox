@@ -69,6 +69,100 @@ mod tests {
     }
 
     #[test]
+    fn stock_cells_stay_on_their_own_planes_with_flat_light_and_quarter_paint() {
+        use super::super::{raster::detached_mesh, Owners};
+        use bevy::math::Vec3;
+        let mut bad = [0_usize; 3];
+        for (kind, body) in models()
+            .into_iter()
+            .chain([(RangeUnitKind::Crawler, voxel::unit::crawler())])
+        {
+            assert!(!body.has_cuts());
+            let centre = root_centre(&body);
+            let mut verify = |mesh: &[MeshBuf; FINISHES], owners: &Owners| {
+                let mut counts = [0_usize; 3];
+                let mut quarters = 0;
+                for (buf, group) in mesh.iter().zip(owners) {
+                    assert_eq!(buf.pos.len(), 4 * group.len());
+                    for (i, face) in group.iter().enumerate() {
+                        assert!(occupied(&body, face.cell));
+                        let outward = face.outward();
+                        let cell = Vec3::from(face.cell.map(f32::from));
+                        let mut off_grid = false;
+                        for j in i * 4..i * 4 + 4 {
+                            let p = Vec3::from(buf.pos[j]) + Vec3::from(centre) - cell;
+                            let q = p * 2.;
+                            off_grid |= q.round() != q
+                                || p.min_element() < 0.
+                                || p.max_element() > 1.
+                                || (p - Vec3::splat(0.5)).dot(outward) != 0.5;
+                            quarters += usize::from(p.round() != p);
+                        }
+                        counts[0] += usize::from(off_grid);
+                        counts[1] += usize::from(
+                            buf.nrm[4 * i..4 * i + 4]
+                                .iter()
+                                .any(|n| Vec3::from(*n) != outward),
+                        );
+                        counts[2] += usize::from(
+                            buf.col[4 * i..4 * i + 4]
+                                .iter()
+                                .any(|c| *c != buf.col[4 * i]),
+                        );
+                    }
+                }
+                eprintln!("{kind:?} off-grid / tilted / gradient {counts:?}");
+                for (sum, n) in bad.iter_mut().zip(counts) {
+                    *sum += n;
+                }
+                quarters
+            };
+            for upper in [false, true] {
+                if upper && body.turret_y == body.vol.ny {
+                    continue;
+                }
+                let mut intact = std::array::from_fn(|_| MeshBuf::default());
+                let faces = tower_mesh(kind, &body, upper, [0.4; 3], &mut intact, |_| 0.).unwrap();
+                assert!(
+                    verify(&intact, &faces) > 0,
+                    "missing quadrant art on {kind:?}"
+                );
+                let mut opened = body.clone();
+                let [x, y, z] = faces.iter().flatten().next().unwrap().cell.map(usize::from);
+                assert!(opened.remove(x, y, z));
+                let mut damaged = std::array::from_fn(|_| MeshBuf::default());
+                let rem = tower_mesh(kind, &opened, upper, [0.4; 3], &mut damaged, |_| 0.).unwrap();
+                verify(&damaged, &rem);
+                // Detached pieces have a smaller temporary grid and their own pivot.
+                let cells = faces
+                    .iter()
+                    .flatten()
+                    .map(|f| f.cell)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .map(|p| {
+                        let [x, y, z] = p.map(usize::from);
+                        (p, body.part_at(x, y, z), body.finish_at(x, y, z))
+                    })
+                    .collect::<Vec<_>>();
+                let mut loose = std::array::from_fn(|_| MeshBuf::default());
+                let cut = detached_mesh(
+                    &body,
+                    &cells,
+                    [0.4; 3],
+                    centre,
+                    &mut loose,
+                    tiles(kind, &body).unwrap(),
+                    |p| p,
+                    |_| 0.,
+                );
+                verify(&loose, &cut);
+            }
+        }
+        assert_eq!(bad, [0; 3], "shifted, tilted, gradient-shaded cell faces");
+    }
+
+    #[test]
     fn studio_grid_matches_the_physical_volume_including_air() {
         for (kind, body, surface) in [
             (
