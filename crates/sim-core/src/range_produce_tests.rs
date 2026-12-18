@@ -485,7 +485,13 @@ fn pryaha_is_exclusive_to_t4_and_restores_during_physical_exit() {
     r.set_physics_workers(1);
     r.set_navigation_workers(1);
     let cost = r.production_cost(PryahaT4).unwrap();
-    assert_eq!(cost, 125_858_880);
+    // Foundry Pryaha T4 raster hull has fewer solid cells than the classic body.
+    let expected = if cfg!(feature = "foundry") {
+        103_752_000
+    } else {
+        125_858_880
+    };
+    assert_eq!(cost, expected);
     seed(&mut r, true, cost);
     assert_eq!(r.enqueue_product(0, PryahaT4, true), Outcome::Applied);
     for _ in 0..BUILD { r.production_phase(); }

@@ -93,6 +93,15 @@ impl UnitComponents {
         self.queue.push(c);
     }
     pub fn advance(&mut self, budget: &mut u32) -> Vec<Vec<Cell>> {
+        self.advance_joined(budget, |_, _, _| true)
+    }
+    /// The same gates as the support flood. A neighbouring cell across an
+    /// unbolted seam must not become welded again as a section is staged.
+    pub fn advance_joined(
+        &mut self,
+        budget: &mut u32,
+        joins: impl Fn(Cell, Cell, usize) -> bool,
+    ) -> Vec<Vec<Cell>> {
         let mut out = Vec::new();
         let dims = self.dims();
         while *budget > 0 && !self.finished() {
@@ -111,6 +120,7 @@ impl UnitComponents {
                         if self
                             .remaining
                             .get(q[0] as usize, q[1] as usize, q[2] as usize)
+                            && joins(c, q, axis)
                         {
                             self.take(q);
                         }

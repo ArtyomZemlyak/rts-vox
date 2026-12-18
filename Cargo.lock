@@ -3361,6 +3361,7 @@ dependencies = [
  "fx",
  "ron",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

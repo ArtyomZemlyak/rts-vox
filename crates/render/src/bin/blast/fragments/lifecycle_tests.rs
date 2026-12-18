@@ -209,6 +209,20 @@ fn restored_t1_wreck_and_picker_use_the_same_shell_as_the_live_unit() {
     .unwrap();
     let config = config(false, false);
     let mut sim = BlastRange::with_layout(config.clone(), layout).unwrap();
+    let kind = RangeUnitKind::TurretT1;
+    #[cfg(feature = "foundry")]
+    let custom_body = sim.layout.as_ref().and_then(|l| l.unit_body(0)).is_some();
+    #[cfg(feature = "foundry")]
+    if !custom_body && sim_core::blast::foundry::registered(kind) {
+        let live = sim.units[0]
+            .authored_template()
+            .expect("live foundry TurretT1 must bind authored_template");
+        assert_eq!(
+            sim_core::blast::foundry::kind_of(live),
+            Some(kind),
+            "live foundry TurretT1 must share exact cached Arc"
+        );
+    }
     let mut at = sim.units[0].at;
     at[1] += 2;
     sim.matter
@@ -229,9 +243,26 @@ fn restored_t1_wreck_and_picker_use_the_same_shell_as_the_live_unit() {
     assert_eq!(sim.state_hash(), restored.state_hash());
     drop(sim);
     assert!(!restored.units[0].status.alive);
+    #[cfg(feature = "foundry")]
+    if !custom_body && sim_core::blast::foundry::registered(kind) {
+        let tpl = restored.units[0]
+            .authored_template()
+            .expect("restored foundry TurretT1 must preserve authored_template");
+        assert_eq!(
+            sim_core::blast::foundry::kind_of(tpl),
+            Some(kind),
+            "restored foundry TurretT1 must preserve exact cached Arc"
+        );
+        assert!(
+            crate::unit_names::picture(&restored, 0).is_some(),
+            "restored foundry TurretT1 must resolve its VXM1 pack"
+        );
+    }
+    let template = restored.units[0]
+        .authored_template()
+        .map_or_else(voxel::unit::turret_t1, |tpl| (**tpl).clone());
+    let pack = crate::unit_names::picture(&restored, 0);
     let mut app = app();
-    let template = voxel::unit::turret_t1();
-    let kind = RangeUnitKind::TurretT1;
     Arc::make_mut(&mut app.world_mut().resource_mut::<WitnessArt>().pristine)[kind.index()] =
         template.clone();
     app.world_mut().resource_mut::<Scene>().sim = restored;
@@ -261,13 +292,68 @@ fn restored_t1_wreck_and_picker_use_the_same_shell_as_the_live_unit() {
     for &[x, y, z] in &chunk.cells {
         body.vol.set(x.into(), y.into(), z.into(), true);
     }
-    let mut expected = 0;
-    for upper in [false, true] {
-        let mut buffers = std::array::from_fn(|_| MeshBuf::default());
-        render::model::tower_mesh(kind, &body, upper, [1.0; 3], &mut buffers, |_| 0.0).unwrap();
-        expected += buffers.iter().map(|b| b.pos.len()).sum::<usize>();
+    let expected;
+    let expected_polygonal;
+    if let Some(pack) = pack {
+        let build_pack = |view: render::model::polygon::View| -> usize {
+            let mut total = 0;
+            for upper in [false, true] {
+                let mut buffers = std::array::from_fn(|_| MeshBuf::default());
+                pack.draw(
+                    None,
+                    [0.; 3],
+                    [1.; 3],
+                    &mut buffers,
+                    |[x, y, z]| {
+                        (y >= body.turret_y) == upper
+                            && body.vol.get(x.into(), y.into(), z.into())
+                    },
+                    |cell| {
+                        chunk.dents.get(&cell).map_or(0., |&work| {
+                            let cost = sim_core::blast::unit_work(
+                                &body,
+                                cell.map(usize::from),
+                                &scene.sim.config,
+                            );
+                            work as f32 / cost.max(1) as f32
+                        })
+                    },
+                    view,
+                );
+                total += buffers.iter().map(|b| b.pos.len()).sum::<usize>();
+            }
+            total
+        };
+        expected = build_pack(render::model::polygon::View::Cells);
+        expected_polygonal = build_pack(render::model::polygon::View::Mesh);
+        assert!(expected > 0);
+        assert!(expected_polygonal > 0, "test requires a surviving 3D assembly");
+        assert_ne!(expected_polygonal, expected);
+    } else {
+        let mut base = 0;
+        for upper in [false, true] {
+            let mut buffers = std::array::from_fn(|_| MeshBuf::default());
+            render::model::tower_mesh(kind, &body, upper, [1.0; 3], &mut buffers, |_| 0.0).unwrap();
+            base += buffers.iter().map(|b| b.pos.len()).sum::<usize>();
+        }
+        expected = base;
+        assert!(expected > 0);
+        // Build the expected equipment from the surviving material only, without
+        // using the section renderer or the picker to derive its vertex count.
+        let mut plates = std::array::from_fn(|_| MeshBuf::default());
+        for upper in [false, true] {
+            render::model::polygon::series::draw(kind, &body, None, upper, [0.;3], [1.;3],
+                &mut plates, |[x,y,z]| (y >= body.turret_y) == upper
+                    && body.vol.get(x.into(),y.into(),z.into()),
+                |cell| chunk.dents.get(&cell).map_or(0., |&work| {
+                    let cost = sim_core::blast::unit_work(&body, cell.map(usize::from), &scene.sim.config);
+                    work as f32 / cost.max(1) as f32
+                }), None);
+        }
+        let equipped = plates.iter().map(|b|b.pos.len()).sum::<usize>();
+        assert!(equipped > 0, "test requires a surviving 3D assembly");
+        expected_polygonal = expected + equipped;
     }
-    assert!(expected > 0);
     let drawn = query
         .iter(world)
         .filter(|(parent, _)| parent.parent() == shown[&f.id])
@@ -277,20 +363,6 @@ fn restored_t1_wreck_and_picker_use_the_same_shell_as_the_live_unit() {
     let id = f.id;
     let original = picking::surface(scene, f, false);
     assert_eq!(original.iter().map(|b| b.pos.len()).sum::<usize>(), expected);
-    // Build the expected equipment from the surviving material only, without
-    // using the section renderer or the picker to derive its vertex count.
-    let mut plates = std::array::from_fn(|_| MeshBuf::default());
-    for upper in [false, true] {
-        render::model::polygon::series::draw(kind, &body, None, upper, [0.;3], [1.;3],
-            &mut plates, |[x,y,z]| (y >= body.turret_y) == upper
-                && body.vol.get(x.into(),y.into(),z.into()),
-            |cell| chunk.dents.get(&cell).map_or(0., |&work| {
-                let cost = sim_core::blast::unit_work(&body, cell.map(usize::from), &scene.sim.config);
-                work as f32 / cost.max(1) as f32
-            }), None);
-    }
-    let equipped = plates.iter().map(|b|b.pos.len()).sum::<usize>();
-    assert!(equipped > 0, "test requires a surviving 3D assembly");
     for enabled in [true, false] {
         app.insert_resource(PolygonModels(enabled));
         for _ in 0..4 {
@@ -306,7 +378,7 @@ fn restored_t1_wreck_and_picker_use_the_same_shell_as_the_live_unit() {
         let f = scene.sim.matter.debris.fragments.iter().find(|f| f.id == id).unwrap();
         let surface = picking::surface(scene, f, polygonal);
         if enabled {
-            assert_eq!(surface.iter().map(|b| b.pos.len()).sum::<usize>(), expected + equipped);
+            assert_eq!(surface.iter().map(|b| b.pos.len()).sum::<usize>(), expected_polygonal);
         } else {
             assert_eq!(surface.len(), original.len());
             assert!(surface.iter().zip(&original).all(|(a, b)| a.pos == b.pos));
@@ -333,8 +405,28 @@ fn metal_panels_keep_the_source_teams_paint_instead_of_the_neutral_owner_tint() 
         burst::chunk::{Chunk, Shape},
         damage::{Frame, V3},
     };
-    let mut app = app();
-    let template = voxel::unit::tank();
+    let units: Vec<_> = (0..2)
+        .map(|_| {
+            sim_core::blast::RangeUnit::of_kind(modding::range::RangeUnitKind::Tank, [0, 16, 0])
+        })
+        .collect();
+    #[cfg(feature = "foundry")]
+    if sim_core::blast::foundry::registered(RangeUnitKind::Tank) {
+        for unit in &units {
+            let tpl = unit
+                .authored_template()
+                .expect("foundry tank must bind authored_template");
+            assert_eq!(
+                sim_core::blast::foundry::kind_of(tpl),
+                Some(RangeUnitKind::Tank),
+                "foundry tank must share exact cached Arc"
+            );
+        }
+    }
+    let template = units[0]
+        .authored_template()
+        .map_or_else(|| units[0].body.clone(), |tpl| (**tpl).clone());
+    let mut app = fixture(BlastRange::new(config(false, false)), template.clone());
     let mut cell = None;
     'cells: for z in 0..template.vol.nz {
         for y in 0..template.vol.ny {
@@ -370,6 +462,7 @@ fn metal_panels_keep_the_source_teams_paint_instead_of_the_neutral_owner_tint() 
         let chunk = Chunk::new(id, 1, vec![cell], [frame; 2], shape);
         let mut f = piece(u64::from(id) + 1);
         f.position = chunk.centre;
+        f.mm = template.mm;
         f.paint = Some([1, 0, 0]);
         f.chunk = Some(Box::new(chunk));
         fragments.push(f);
@@ -377,12 +470,13 @@ fn metal_panels_keep_the_source_teams_paint_instead_of_the_neutral_owner_tint() 
     {
         let mut scene = app.world_mut().resource_mut::<Scene>();
         scene.sim.layout = Some(layout);
-        scene.sim.units = (0..2)
-            .map(|_| {
-                sim_core::blast::RangeUnit::of_kind(modding::range::RangeUnitKind::Tank, [0, 16, 0])
-            })
-            .collect();
+        scene.sim.units = units;
         scene.sim.matter.debris.fragments = fragments;
+        #[cfg(feature = "foundry")]
+        if sim_core::blast::foundry::registered(RangeUnitKind::Tank) {
+            assert!(crate::unit_names::picture(&scene.sim, 0).is_some());
+            assert!(crate::unit_names::picture(&scene.sim, 1).is_some());
+        }
     }
     app.update();
     let shown = pieces(&mut app);
@@ -420,12 +514,15 @@ fn queued_section_replacements_remain_visible_and_follow_physics() {
         burst::chunk::{Chunk, Shape},
         damage::{Frame, V3},
     };
-    let mut app = app();
-    app.world_mut().resource_mut::<Scene>().sim.units = vec![sim_core::blast::RangeUnit::of_kind(
+    let unit = sim_core::blast::RangeUnit::of_kind(
         modding::range::RangeUnitKind::Tank,
         [0, 16, 0],
-    )];
-    let template = voxel::unit::tank();
+    );
+    let template = unit
+        .authored_template()
+        .map_or_else(|| unit.body.clone(), |tpl| (**tpl).clone());
+    let mut app = fixture(BlastRange::new(config(false, false)), template.clone());
+    app.world_mut().resource_mut::<Scene>().sim.units = vec![unit];
     let cell = [template.core.0, template.core.1, template.core.2];
     let frame = Frame::new(&template, V3::ZERO, 0, V3::UP);
     let fragments = (1..=48)
@@ -435,6 +532,7 @@ fn queued_section_replacements_remain_visible_and_follow_physics() {
             let chunk = Chunk::new(0, 1, vec![cell], [frame; 2], shape);
             let mut f = piece(id);
             f.position = chunk.centre;
+            f.mm = template.mm;
             f.paint = Some([1, 0, 0]);
             f.chunk = Some(Box::new(chunk));
             f

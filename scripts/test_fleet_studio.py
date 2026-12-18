@@ -312,11 +312,17 @@ class PortableClient(unittest.TestCase):
             note.write_text("untouched", encoding="utf-8")
             argv = ["fleet_import.py", str(source), "--build-only"]
             with patch.object(fleet_import, "ROOT", root), patch("sys.argv", argv):
-                with patch.object(fleet_import, "compile_model", return_value=2):
+                with patch.object(
+                    fleet_import, "compile_model", return_value=2
+                ) as compile_mock:
                     self.assertEqual(fleet_import.main(), 2)
+                self.assertIsNone(compile_mock.call_args.args[3])
                 self.assertEqual(list(previous.parent.iterdir()), [previous])
 
-                def partial(model, out, mm):
+                def partial(model, out, mm, assembly):
+                    self.assertEqual(model, source.resolve())
+                    self.assertEqual(mm, 200)
+                    self.assertIsNone(assembly)
                     (out / "diagnostics.txt").write_text("keep", encoding="utf-8")
                     return 2
 
@@ -326,6 +332,43 @@ class PortableClient(unittest.TestCase):
                 self.assertEqual(len(records), 1)
                 self.assertEqual(records[0].read_text(encoding="utf-8"), "keep")
                 self.assertEqual(note.read_text(encoding="utf-8"), "untouched")
+
+    def test_import_forwards_assembly_option_from_cli_to_compile_model(self):
+        with tempfile.TemporaryDirectory() as top:
+            root = Path(top)
+            source = root / "input.glb"
+            source.write_bytes(b"glb")
+            recipe = root / "recipe.json"
+            recipe.write_text("{}", encoding="utf-8")
+            out = root / "pack"
+            for option, expected in (
+                ("legacy", "legacy"),
+                (str(recipe), str(recipe.resolve())),
+            ):
+                argv = [
+                    "fleet_import.py",
+                    str(source),
+                    "--build-only",
+                    "--assembly",
+                    option,
+                ]
+                with (
+                    patch.object(fleet_import, "ROOT", root),
+                    patch("sys.argv", argv),
+                    patch.object(
+                        fleet_import, "compile_model", return_value=2
+                    ) as compile_mock,
+                ):
+                    self.assertEqual(fleet_import.main(), 2)
+                self.assertEqual(compile_mock.call_args.args[3], option)
+                self.assertEqual(list((root / "imports").iterdir()), [])
+                with (
+                    patch.object(fleet_import, "ROOT", root),
+                    patch.object(fleet_import.subprocess, "run") as invoke,
+                ):
+                    fleet_import.compile_model(source, out, 200, option)
+                cmd = invoke.call_args.args[0]
+                self.assertEqual(cmd[cmd.index("--assembly") + 1], expected)
 
     def test_portable_import_offers_a_duel_only_for_combat_models(self):
         with tempfile.TemporaryDirectory() as root:

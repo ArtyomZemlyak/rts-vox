@@ -949,6 +949,14 @@ impl Obstacle {
             || (self.pos[1] < y.add(height) && y < self.pos[1].add(self.height))
     }
     #[inline]
+    fn is_spider_footprint(&self, include_effective: bool) -> bool {
+        (self.half[0] == Fx::from_int(88)
+            && (self.half[1] == Fx::from_int(80) || self.half[1] == Fx::from_int(84)))
+            || (include_effective
+                && self.half[0] == Fx::from_int(56)
+                && self.half[1] == Fx::from_int(56))
+    }
+    #[inline]
     fn walker_cross_caps(&self) -> (Fx, Fx) {
         let cm_per_unit = (i32::from(voxel::unit::WORLD_MM) / 10).max(1);
         let wt = &stock_packs().walking_terrain;
@@ -959,9 +967,7 @@ impl Obstacle {
                 Fx::from_int((wt.biped.max_step_cm / cm_per_unit).max(1)),
                 Fx::from_int(11),
             )
-        } else if (self.half[0] == Fx::from_int(88) && self.half[1] == Fx::from_int(80))
-            || (self.half[0] == Fx::from_int(56) && self.half[1] == Fx::from_int(56))
-        {
+        } else if self.is_spider_footprint(true) {
             (
                 Fx::from_int(spider_tuning().step.max(1)),
                 Fx::from_int(54),
@@ -1045,8 +1051,7 @@ impl Obstacle {
         {
             [Fx::from_int(24), Fx::from_int(24)]
         } else if (self.wreck || (self.height >= Fx::from_int(85) && self.height <= Fx::from_int(115)))
-            && self.half[0] == Fx::from_int(88)
-            && self.half[1] == Fx::from_int(80)
+            && self.is_spider_footprint(false)
         {
             if vs_giant {
                 [Fx::from_int(42), Fx::from_int(42)]
@@ -3015,7 +3020,12 @@ impl Motion {
         );
         let floors = [f[3], f[1], f[2], f[0]];
         self.floors = floors;
-        let nominal = crate::ride::supports_of(&self.chassis);
+        let rigid_axle = self.rigs.is_empty() && (b.wheel_radius > 0 || b.rear_trailer);
+        let nominal = if rigid_axle {
+            Self::rigid_axle_supports(b, shape.half)
+        } else {
+            crate::ride::supports_of(&self.chassis)
+        };
         let legs = self.leg_supports(&nominal, &floors);
         let (support, ground) = legs
             .as_ref()
@@ -3057,6 +3067,9 @@ impl Motion {
             if self.hull.y > pre_step_y && pre_step_y >= floor_top {
                 self.hull.y = pre_step_y;
             }
+        }
+        if rigid_axle {
+            self.clamp_rigid_axle_floors(b, shape.half, floors);
         }
         self.pos[1] = self
             .hull
@@ -3661,6 +3674,105 @@ impl Motion {
         let travel = self.pos[0].sub(old_pos[0]).mul(c).add(self.pos[2].sub(old_pos[2]).mul(s));
         let radius = Self::wheel_radius(b);
         travel.div(radius).mul(Fx::from_ratio(angle::FULL * 113, 710)).to_int_trunc()
+    }
+
+    fn rigid_axle_half(b: &UnitBody, shape_half: [i32; 2]) -> [Fx; 2] {
+        let body_x = Fx::from_ratio(
+            i32::from(b.vol.nx) * i32::from(b.mm),
+            2 * i32::from(voxel::unit::WORLD_MM),
+        );
+        let body_z = Fx::from_ratio(
+            i32::from(b.vol.nz) * i32::from(b.mm),
+            2 * i32::from(voxel::unit::WORLD_MM),
+        );
+        [
+            Fx::from_int(shape_half[0]).max(body_x),
+            Fx::from_int(shape_half[1]).max(body_z),
+        ]
+    }
+
+    fn rigid_axle_supports(b: &UnitBody, shape_half: [i32; 2]) -> [phys::Support; 4] {
+        let [hx, hz] = Self::rigid_axle_half(b, shape_half);
+        [
+            phys::Support::new(hx, hz),
+            phys::Support::new(hx, hz.neg()),
+            phys::Support::new(hx.neg(), hz),
+            phys::Support::new(hx.neg(), hz.neg()),
+        ]
+    }
+
+    fn clamp_rigid_axle_floors(&mut self, b: &UnitBody, shape_half: [i32; 2], base_floors: [Fx; 4]) {
+        let clearance = crate::ride::ride_of(&self.chassis).clearance;
+        let base_y = self.hull.y.sub(clearance);
+        let frame = crate::damage::Frame::new(
+            b,
+            V3::new(self.pos[0], base_y, self.pos[2]),
+            self.drive.head,
+            self.hull.up,
+        );
+        let [half_x, half_z] = Self::rigid_axle_half(b, shape_half);
+        let hx = half_x.max(frame.centre[0].div(frame.scale));
+        let hz = half_z.max(frame.centre[2].div(frame.scale));
+        let corners = [
+            (hx, hz),
+            (hx, hz.neg()),
+            (hx.neg(), hz),
+            (hx.neg(), hz.neg()),
+        ];
+        let mut max_sink = Fx::ZERO;
+        let mut clamped = 0i32;
+        for ((sx, sz), floor) in corners.into_iter().zip(base_floors) {
+            let corner_y = base_y.add(frame.x.y.mul(sx)).add(frame.z.y.mul(sz));
+            let sink = floor.sub(corner_y);
+            if sink > Fx::ZERO {
+                clamped += 1;
+                if sink > max_sink {
+                    max_sink = sink;
+                }
+            }
+        }
+        if b.rear_trailer
+            && self.phase != 0
+            && !b.segments.is_empty()
+            && hx > Fx::ZERO
+            && hz > Fx::ZERO
+        {
+            let pivot = &b.segments[0].attach;
+            let unit = Fx::from_ratio(i32::from(b.mm), 2 * i32::from(voxel::unit::WORLD_MM));
+            let hitch_x = unit.mul(Fx::from_int(2 * i32::from(pivot.at.0) - i32::from(b.vol.nx)));
+            let hitch_z = unit.mul(Fx::from_int(2 * i32::from(pivot.at.2) - i32::from(b.vol.nz)));
+            let (cp, sp) = crate::ride::heading_of(self.phase);
+            let two = Fx::from_int(2);
+            let front_mean = base_floors[0].add(base_floors[1]).div(two);
+            let rear_mean = base_floors[2].add(base_floors[3]).div(two);
+            let right_mean = base_floors[0].add(base_floors[2]).div(two);
+            let left_mean = base_floors[1].add(base_floors[3]).div(two);
+            let g0 = front_mean.add(rear_mean).div(two);
+            let gx = front_mean.sub(rear_mean).div(hx.add(hx));
+            let gz = right_mean.sub(left_mean).div(hz.add(hz));
+            for (dz_corner, floor_cap) in [(hz, base_floors[2]), (hz.neg(), base_floors[3])] {
+                let dx = hx.neg().sub(hitch_x);
+                let dz = dz_corner.sub(hitch_z);
+                let tx = hitch_x.add(dx.mul(cp)).sub(dz.mul(sp));
+                let tz = hitch_z.add(dx.mul(sp)).add(dz.mul(cp));
+                let floor = g0.add(gx.mul(tx)).add(gz.mul(tz)).min(floor_cap);
+                let corner_y = base_y.add(frame.x.y.mul(tx)).add(frame.z.y.mul(tz));
+                let sink = floor.sub(corner_y);
+                if sink > Fx::ZERO {
+                    clamped += 1;
+                    if sink > max_sink {
+                        max_sink = sink;
+                    }
+                }
+            }
+        }
+        if max_sink > Fx::ZERO {
+            self.hull.y = self.hull.y.add(max_sink);
+            if self.hull.vy < Fx::ZERO {
+                self.hull.vy = Fx::ZERO;
+            }
+            self.hull.load = self.hull.load.max(Fx::from_ratio(clamped.min(4), 4));
+        }
     }
 
     fn step_feet(
@@ -13845,7 +13957,12 @@ impl Motion {
             row[1]=i64::from(support_advance);row[2]=i64::from(advanced);
             row[3]=i64::from(allowed);row[4]=i64::from(support_alternative);
         }
-        let nominal = crate::ride::supports_of(&self.chassis);
+        let rigid_axle = self.rigs.is_empty() && (b.wheel_radius > 0 || b.rear_trailer);
+        let nominal = if rigid_axle {
+            Self::rigid_axle_supports(b, shape.half)
+        } else {
+            crate::ride::supports_of(&self.chassis)
+        };
         let (hc, hs) = crate::ride::heading_of(self.drive.head);
         let accepted_vel = V3::new(
             self.pos[0].sub(old_pos[0]),
@@ -13926,7 +14043,7 @@ impl Motion {
             let peak = acceleration.x.abs().max(acceleration.z.abs()).max(r.gravity);
             let share = Fx::from_ratio(i32::from(self.chassis.gait.map_or(0, |g| g.body_sway_pct)),100);
             acceleration.scale(if peak > Fx::ZERO { share.mul(r.gravity.div(peak)) } else { Fx::ZERO })
-        } else if self.rigs.is_empty() && (b.wheel_radius > 0 || b.rear_trailer) {
+        } else if rigid_axle {
             // Rigid Studio axles have no independent suspension travel. The
             // stock sprung-body lean would rotate the contact patches through
             // level ground. Terrain and external impulses still drive the ride.
@@ -13984,6 +14101,9 @@ impl Motion {
             if self.hull.y > pre_step_y && pre_step_y >= floor_top {
                 self.hull.y = pre_step_y;
             }
+        }
+        if rigid_axle {
+            self.clamp_rigid_axle_floors(b, shape.half, base_floors);
         }
         self.pos[1] = self
             .hull
@@ -16038,6 +16158,212 @@ mod tests {
             restored.save(&mut b);
             assert_eq!(a.v, b.v);
         }
+    }
+    #[test]
+    fn rigid_axle_blast_and_tilt_never_penetrate_support_floors() {
+        for kind in [RangeUnitKind::Fumarole, RangeUnitKind::Meridian] {
+            let w = ground(0);
+            let body = crate::blast::RangeUnit::of_kind(kind, [0; 3]).body;
+            let mut m = Motion::new([300, 16, 300], kind, &body);
+            m.enabled = true;
+            if body.rear_trailer {
+                m.phase = angle::FULL / 18;
+            }
+            for tick in 0..4 {
+                step(&mut m, &w, &body, &[], tick);
+            }
+            assert!(m.floors.iter().all(|h| *h == Fx::from_int(16)));
+
+            m.impulse(&body, [300, 32, 300], 25_600);
+            m.hull.vy = m.hull.vy.min(Fx::from_int(-40));
+            m.hull.w = V3::new(Fx::from_ratio(1, 2), Fx::ZERO, Fx::from_int(2));
+
+            let nx = Fx::from_int(i32::from(body.vol.nx));
+            let nz = Fx::from_int(i32::from(body.vol.nz));
+            let corners = [
+                [nx, Fx::ZERO, nz],
+                [nx, Fx::ZERO, Fx::ZERO],
+                [Fx::ZERO, Fx::ZERO, nz],
+                [Fx::ZERO, Fx::ZERO, Fx::ZERO],
+            ];
+            for tick in 4..100 {
+                step(&mut m, &w, &body, &[], tick);
+                let frame = m.frame(&body);
+                for (local, floor) in corners.into_iter().zip(m.floors) {
+                    let y = frame.world(local).y;
+                    assert!(
+                        y >= floor,
+                        "{kind:?} tick {tick}: corner {local:?} penetrated floor {floor:?} at y={y:?}"
+                    );
+                }
+                if body.rear_trailer && !body.segments.is_empty() {
+                    let pivot = &body.segments[0].attach;
+                    let unit = Fx::from_ratio(i32::from(body.mm), 2 * i32::from(voxel::unit::WORLD_MM));
+                    let hx = frame.centre[0].div(frame.scale);
+                    let hz = frame.centre[2].div(frame.scale);
+                    let hitch_x = unit.mul(Fx::from_int(2 * i32::from(pivot.at.0) - i32::from(body.vol.nx)));
+                    let hitch_z = unit.mul(Fx::from_int(2 * i32::from(pivot.at.2) - i32::from(body.vol.nz)));
+                    let (cp, sp) = crate::ride::heading_of(m.phase);
+                    for (dz_corner, floor) in [(hz, m.floors[2]), (hz.neg(), m.floors[3])] {
+                        let dx = hx.neg().sub(hitch_x);
+                        let dz = dz_corner.sub(hitch_z);
+                        let tx = hitch_x.add(dx.mul(cp)).sub(dz.mul(sp));
+                        let tz = hitch_z.add(dx.mul(sp)).add(dz.mul(cp));
+                        let y = frame.base.y.add(frame.x.y.mul(tx)).add(frame.z.y.mul(tz));
+                        assert!(
+                            y >= floor,
+                            "{kind:?} tick {tick}: trailer corner penetrated floor {floor:?} at y={y:?}"
+                        );
+                    }
+                }
+            }
+            assert!(
+                m.hull.up.y > Fx::from_ratio(99, 100),
+                "{kind:?} failed to recover level after tilt: up={:?}",
+                m.hull.up
+            );
+            assert!(
+                m.pos[1] >= Fx::from_int(16) && m.pos[1] < Fx::from_int(17),
+                "{kind:?} did not settle cleanly on flat floor: pos_y={:?}",
+                m.pos[1]
+            );
+        }
+    }
+    #[test]
+    fn rigid_axle_preserves_upward_velocity_and_falls_over_destroyed_support() {
+        let mut w = ground(0);
+        let body = crate::blast::RangeUnit::of_kind(RangeUnitKind::Fumarole, [0; 3]).body;
+        let mut m = Motion::new([300, 16, 300], RangeUnitKind::Fumarole, &body);
+        m.enabled = true;
+        for tick in 0..4 {
+            step(&mut m, &w, &body, &[], tick);
+        }
+
+        let (ct, st) = crate::ride::heading_of(angle::FULL / 64);
+        m.hull.up = V3::new(st.neg(), ct, Fx::ZERO);
+        m.hull.vy = Fx::from_int(30);
+        step(&mut m, &w, &body, &[], 4);
+        assert!(
+            m.hull.vy > Fx::ZERO,
+            "upward velocity was unexpectedly zeroed: vy={:?}",
+            m.hull.vy
+        );
+        let nx = Fx::from_int(i32::from(body.vol.nx));
+        let nz = Fx::from_int(i32::from(body.vol.nz));
+        let corners = [
+            [nx, Fx::ZERO, nz],
+            [nx, Fx::ZERO, Fx::ZERO],
+            [Fx::ZERO, Fx::ZERO, nz],
+            [Fx::ZERO, Fx::ZERO, Fx::ZERO],
+        ];
+        let frame = m.frame(&body);
+        for (local, floor) in corners.into_iter().zip(m.floors) {
+            assert!(frame.world(local).y >= floor);
+        }
+
+        for tick in 5..80 {
+            step(&mut m, &w, &body, &[], tick);
+        }
+        assert!(m.pos[1] >= Fx::from_int(16) && m.pos[1] < Fx::from_int(17));
+
+        for x in 240..360 {
+            for z in 240..360 {
+                for y in 8..16 {
+                    w.queue_dig(x, y, z);
+                }
+            }
+        }
+        while w.queued() > 0 {
+            w.flush();
+        }
+        m.step(
+            &w,
+            &body,
+            true,
+            true,
+            crate::mobility::Mobility::intact(true),
+            &[],
+            80,
+            98,
+            &nav::vehicle::Rubble::new(),
+            &nav::vehicle::Changed::everywhere(),
+        );
+        assert!(m.floors.iter().all(|h| *h == Fx::from_int(8)));
+        assert!(
+            m.hull.vy < Fx::ZERO,
+            "ungrounded rigid axle failed to fall when support disappeared"
+        );
+        for tick in 81..160 {
+            step(&mut m, &w, &body, &[], tick);
+            let frame = m.frame(&body);
+            for (local, floor) in corners.into_iter().zip(m.floors) {
+                assert!(frame.world(local).y >= floor);
+            }
+        }
+        assert!(
+            m.pos[1] >= Fx::from_int(8) && m.pos[1] < Fx::from_int(9),
+            "rigid axle did not land cleanly on lowered floor: pos_y={:?}",
+            m.pos[1]
+        );
+    }
+    #[test]
+    fn rigid_axle_respects_slope_and_leaves_stock_tank_unchanged() {
+        let body = crate::blast::RangeUnit::of_kind(RangeUnitKind::Fumarole, [0; 3]).body;
+        let mut m = Motion::new([300, 16, 300], RangeUnitKind::Fumarole, &body);
+        m.phase = angle::FULL / 18;
+        let shape = m.shape(&body);
+        let [hx, _] = Motion::rigid_axle_half(&body, shape.half);
+        let rise = hx.div(Fx::from_int(10));
+        let base_floors = [
+            Fx::from_int(16).add(rise),
+            Fx::from_int(16).add(rise),
+            Fx::from_int(16).sub(rise),
+            Fx::from_int(16).sub(rise),
+        ];
+        let raw_up = V3::new(Fx::from_ratio(-1, 10), Fx::ONE, Fx::ZERO);
+        m.hull.up = raw_up.scale(Fx::ONE.div(raw_up.len_sq().sqrt()));
+        let pre_y = m.hull.y;
+        m.clamp_rigid_axle_floors(&body, shape.half, base_floors);
+        let lift = m.hull.y.sub(pre_y);
+        assert!(
+            lift < Fx::from_ratio(1, 2),
+            "aligned rigid axle was over-lifted on true slope: lift={lift:?}"
+        );
+        let clearance = crate::ride::ride_of(&m.chassis).clearance;
+        m.pos[1] = m.hull.y.sub(clearance);
+        let frame = m.frame(&body);
+        let nx = Fx::from_int(i32::from(body.vol.nx));
+        let nz = Fx::from_int(i32::from(body.vol.nz));
+        for (local, floor) in [
+            [nx, Fx::ZERO, nz],
+            [nx, Fx::ZERO, Fx::ZERO],
+            [Fx::ZERO, Fx::ZERO, nz],
+            [Fx::ZERO, Fx::ZERO, Fx::ZERO],
+        ]
+        .into_iter()
+        .zip(base_floors)
+        {
+            assert!(frame.world(local).y >= floor);
+        }
+
+        let w = ground(0);
+        let tank = voxel::unit::tank();
+        assert_eq!(tank.wheel_radius, 0);
+        assert!(!tank.rear_trailer);
+        let mut tm = Motion::new([300, 16, 300], RangeUnitKind::Tank, &tank);
+        tm.enabled = true;
+        for tick in 0..4 {
+            step(&mut tm, &w, &tank, &[], tick);
+        }
+        let (ct, st) = crate::ride::heading_of(angle::FULL / 64);
+        tm.hull.up = V3::new(st.neg(), ct, Fx::ZERO);
+        step(&mut tm, &w, &tank, &[], 4);
+        let tank_frame = tm.frame(&tank);
+        let rear_y = tank_frame.world([Fx::ZERO, Fx::ZERO, Fx::ZERO]).y;
+        assert!(
+            rear_y < Fx::from_int(16),
+            "stock sprung tank should keep spring stroke under tilt: rear_y={rear_y:?}"
+        );
     }
     #[test]
     fn stationary_clearance_still_observes_destroyed_support_next_tick() {

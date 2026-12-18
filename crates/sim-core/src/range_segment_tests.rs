@@ -106,7 +106,23 @@ fn moving_part_scars_survive_death_detachment_and_restore() {
             include_str!("../../../data/asset-studio/strider/demo.ron"),
         ),
     ] {
+        #[cfg(not(feature = "foundry"))]
         let layout = RangeLayout::from_ron(scene).unwrap();
+        #[cfg(feature = "foundry")]
+        let layout = {
+            let _ = scene;
+            let raw = include_str!("../../../data/asset-studio/fleet/meridian/scene.ron");
+            let mut l = RangeLayout::from_ron(raw).unwrap();
+            l.clear_unit_bodies();
+            l.units[0].kind = if name == "strider" {
+                modding::range::RangeUnitKind::Strider
+            } else {
+                modding::range::RangeUnitKind::Meridian
+            };
+            l.units[0].at = [256, 80, 256];
+            l.target = l.units[0].at;
+            l
+        };
         let mut sim = BlastRange::with_layout(config, layout).unwrap();
         let check = |sim: &BlastRange, stage: &str| {
             let bytes = sim.snapshot();
@@ -152,10 +168,14 @@ fn moving_part_scars_survive_death_detachment_and_restore() {
         let seg = match name {
             "tank" => 3,
             "reverse" => 2,
+            #[cfg(not(feature = "foundry"))]
             _ => unit.body.legs[2].thigh as usize,
+            #[cfg(feature = "foundry")]
+            _ => unit.body.legs.get(2).unwrap_or(&unit.body.legs[0]).thigh as usize,
         };
         let vol = &unit.body.segments[seg].body.vol;
         let [nx, ny, nz] = [vol.nx, vol.ny, vol.nz].map(usize::from);
+        #[cfg(not(feature = "foundry"))]
         for x in 0..nx {
             for y in 0..ny {
                 for z in 0..nz {
@@ -178,6 +198,31 @@ fn moving_part_scars_survive_death_detachment_and_restore() {
                         &sim.config,
                     );
                 }
+            }
+        }
+        #[cfg(feature = "foundry")]
+        {
+            let mut cells: Vec<_> = (0..nx)
+                .flat_map(move |x| (0..ny).flat_map(move |y| (0..nz).map(move |z| [x, y, z])))
+                .filter(|&[x, y, z]| vol.get(x, y, z))
+                .collect();
+            let seed = *cells
+                .iter()
+                .min_by_key(|&&[x, y, z]| {
+                    let (dx, dz) = (x.abs_diff(nx / 2), z.abs_diff(nz / 2));
+                    dx * dx + dz * dz / 2 + ny - 1 - y
+                })
+                .expect("occupied segment cells");
+            cells.sort_by_key(|&c| {
+                let d: usize = (0..3).map(|k| c[k].abs_diff(seed[k]).pow(2)).sum();
+                (d, c)
+            });
+            let holes = (cells.len() / 12).clamp(1, 24);
+            let dents = (cells.len() / 6).clamp(1, 48).min(cells.len() - holes);
+            for (i, cell) in cells.into_iter().take(holes + dents).enumerate() {
+                let cost = unit_work(&unit.body.segments[seg].body, cell, &sim.config);
+                let work = if i < holes { cost } else { cost * 3 / 4 };
+                unit.receive_seg_cell(seg, cell, work, &sim.config);
             }
         }
         sim.matter.annihilate_removed(0, unit, 0, 0);

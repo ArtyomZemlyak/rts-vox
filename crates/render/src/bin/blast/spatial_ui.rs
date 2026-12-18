@@ -156,6 +156,16 @@ fn clean_callsign(kind: RangeUnitKind, compact: bool) -> &'static str {
     }
 }
 
+fn inspector_callsign(sim: &BlastRange, id: usize, compact: bool) -> &'static str {
+    if let Some(model) = crate::unit_names::custom_picture(sim, id) {
+        let title: &'static str = model.title.as_ref();
+        if !title.is_empty() {
+            return title;
+        }
+    }
+    clean_callsign(sim.units[id].kind, compact)
+}
+
 fn line_item_name(kind: RangeUnitKind) -> &'static str {
     use RangeUnitKind::*;
     match kind {
@@ -1195,10 +1205,7 @@ pub fn update(
             Caption::Title => selected_id.filter(|_| card_shown).map_or_else(String::new, |id| {
                 format!(
                     "{} {:02}",
-                    super::unit_names::picture(&scene.sim, id).map_or_else(
-                        || clean_callsign(scene.sim.units[id].kind, compact_dock),
-                        |model| model.title.as_ref(),
-                    ),
+                    inspector_callsign(&scene.sim, id, compact_dock),
                     id + 1
                 )
             }),
@@ -1908,5 +1915,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn foundry_bodies_keep_localized_russian_inspector_callsigns() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/fixture-drive.ron")).unwrap();
+        layout.size = [512, 128, 512];
+        layout.gun = [64, 16, 64];
+        layout.target = [400, 16, 400];
+        layout.clear_min = [1, 1];
+        layout.clear_max = [511, 511];
+        layout.idle_enemies = true;
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::KilFactoryT1,
+                allied: true,
+                at: [160, 16, 160],
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [360, 16, 360],
+                weapon: None,
+            },
+        ];
+        layout.blocks = vec![
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [512, 128, 512],
+                material: 0,
+            },
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [512, 16, 512],
+                material: 1,
+            },
+        ];
+        layout.ready = None;
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        for (id, kind) in [(0, RangeUnitKind::KilFactoryT1), (1, RangeUnitKind::Tank)] {
+            assert!(sim_core::blast::foundry::registered(kind));
+            assert!(crate::unit_names::picture(&sim, id).is_some());
+            assert!(crate::unit_names::custom_picture(&sim, id).is_none());
+            assert_eq!(
+                inspector_callsign(&sim, id, false),
+                clean_callsign(kind, false)
+            );
+            assert_eq!(
+                inspector_callsign(&sim, id, true),
+                clean_callsign(kind, true)
+            );
+        }
+        assert_eq!(inspector_callsign(&sim, 0, false), "КИЛЬ");
     }
 }

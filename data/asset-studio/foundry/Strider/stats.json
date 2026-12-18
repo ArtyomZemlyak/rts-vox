@@ -1,0 +1,1845 @@
+{
+  "compile": {
+    "core_exposed_faces": 9,
+    "exposure_mismatch": 236,
+    "fallback_frames": 0,
+    "frame_count": 13,
+    "frames": [
+      {
+        "barrels": 2,
+        "base": "chassis",
+        "cells": 1373,
+        "core_exposed_faces": 9,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 1715,
+        "exposure_mismatch": 190,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 0,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 1.408e-07,
+        "members": 7,
+        "mesh_only_cells": [
+          [
+            2,
+            11,
+            9
+          ],
+          [
+            2,
+            11,
+            10
+          ],
+          [
+            2,
+            12,
+            8
+          ],
+          [
+            2,
+            12,
+            11
+          ],
+          [
+            2,
+            13,
+            8
+          ],
+          [
+            2,
+            13,
+            11
+          ],
+          [
+            2,
+            14,
+            9
+          ],
+          [
+            2,
+            14,
+            10
+          ],
+          [
+            3,
+            11,
+            8
+          ],
+          [
+            3,
+            11,
+            11
+          ],
+          [
+            3,
+            14,
+            8
+          ],
+          [
+            3,
+            14,
+            11
+          ],
+          [
+            4,
+            11,
+            8
+          ],
+          [
+            4,
+            11,
+            11
+          ],
+          [
+            4,
+            12,
+            5
+          ],
+          [
+            4,
+            12,
+            7
+          ],
+          [
+            4,
+            12,
+            12
+          ],
+          [
+            4,
+            13,
+            7
+          ],
+          [
+            4,
+            13,
+            12
+          ],
+          [
+            4,
+            14,
+            8
+          ],
+          [
+            4,
+            14,
+            11
+          ],
+          [
+            5,
+            11,
+            8
+          ],
+          [
+            5,
+            11,
+            10
+          ],
+          [
+            5,
+            12,
+            9
+          ],
+          [
+            5,
+            12,
+            10
+          ],
+          [
+            5,
+            13,
+            6
+          ],
+          [
+            5,
+            13,
+            9
+          ],
+          [
+            5,
+            13,
+            10
+          ],
+          [
+            5,
+            13,
+            13
+          ],
+          [
+            5,
+            14,
+            6
+          ],
+          [
+            5,
+            14,
+            9
+          ],
+          [
+            5,
+            14,
+            11
+          ],
+          [
+            5,
+            14,
+            13
+          ],
+          [
+            6,
+            11,
+            9
+          ],
+          [
+            6,
+            14,
+            10
+          ],
+          [
+            6,
+            15,
+            9
+          ],
+          [
+            6,
+            15,
+            10
+          ],
+          [
+            7,
+            12,
+            4
+          ],
+          [
+            7,
+            12,
+            5
+          ],
+          [
+            7,
+            12,
+            6
+          ],
+          [
+            7,
+            12,
+            13
+          ],
+          [
+            7,
+            12,
+            14
+          ],
+          [
+            7,
+            13,
+            5
+          ],
+          [
+            7,
+            13,
+            14
+          ],
+          [
+            7,
+            14,
+            9
+          ],
+          [
+            7,
+            14,
+            10
+          ],
+          [
+            7,
+            14,
+            11
+          ],
+          [
+            7,
+            15,
+            8
+          ],
+          [
+            7,
+            15,
+            9
+          ],
+          [
+            7,
+            15,
+            10
+          ],
+          [
+            7,
+            15,
+            11
+          ],
+          [
+            7,
+            18,
+            7
+          ],
+          [
+            7,
+            18,
+            12
+          ],
+          [
+            8,
+            9,
+            8
+          ],
+          [
+            8,
+            9,
+            9
+          ],
+          [
+            8,
+            9,
+            10
+          ],
+          [
+            8,
+            9,
+            11
+          ],
+          [
+            8,
+            9,
+            12
+          ],
+          [
+            8,
+            11,
+            8
+          ],
+          [
+            8,
+            11,
+            9
+          ],
+          [
+            8,
+            11,
+            10
+          ],
+          [
+            8,
+            11,
+            11
+          ],
+          [
+            8,
+            11,
+            12
+          ],
+          [
+            8,
+            12,
+            4
+          ],
+          [
+            8,
+            12,
+            15
+          ],
+          [
+            8,
+            13,
+            4
+          ],
+          [
+            8,
+            13,
+            5
+          ],
+          [
+            8,
+            13,
+            14
+          ],
+          [
+            8,
+            13,
+            15
+          ],
+          [
+            8,
+            14,
+            8
+          ],
+          [
+            8,
+            14,
+            12
+          ],
+          [
+            8,
+            15,
+            9
+          ],
+          [
+            8,
+            15,
+            10
+          ],
+          [
+            8,
+            15,
+            11
+          ],
+          [
+            9,
+            9,
+            8
+          ],
+          [
+            9,
+            9,
+            9
+          ],
+          [
+            9,
+            9,
+            10
+          ],
+          [
+            9,
+            9,
+            11
+          ],
+          [
+            9,
+            9,
+            12
+          ],
+          [
+            9,
+            10,
+            10
+          ],
+          [
+            9,
+            10,
+            11
+          ],
+          [
+            9,
+            11,
+            9
+          ],
+          [
+            9,
+            11,
+            10
+          ],
+          [
+            9,
+            11,
+            11
+          ],
+          [
+            9,
+            11,
+            12
+          ],
+          [
+            9,
+            12,
+            4
+          ],
+          [
+            9,
+            12,
+            15
+          ],
+          [
+            9,
+            13,
+            4
+          ],
+          [
+            9,
+            13,
+            5
+          ],
+          [
+            9,
+            13,
+            14
+          ],
+          [
+            9,
+            13,
+            15
+          ],
+          [
+            9,
+            14,
+            4
+          ],
+          [
+            9,
+            14,
+            15
+          ],
+          [
+            9,
+            20,
+            6
+          ],
+          [
+            10,
+            9,
+            8
+          ],
+          [
+            10,
+            9,
+            9
+          ],
+          [
+            10,
+            9,
+            10
+          ],
+          [
+            10,
+            9,
+            11
+          ],
+          [
+            10,
+            9,
+            12
+          ],
+          [
+            10,
+            10,
+            9
+          ],
+          [
+            10,
+            10,
+            10
+          ],
+          [
+            10,
+            10,
+            11
+          ],
+          [
+            10,
+            11,
+            9
+          ],
+          [
+            10,
+            11,
+            11
+          ],
+          [
+            10,
+            11,
+            12
+          ],
+          [
+            10,
+            12,
+            4
+          ],
+          [
+            10,
+            12,
+            5
+          ],
+          [
+            10,
+            12,
+            14
+          ],
+          [
+            10,
+            12,
+            15
+          ],
+          [
+            10,
+            13,
+            4
+          ],
+          [
+            10,
+            13,
+            5
+          ],
+          [
+            10,
+            13,
+            14
+          ],
+          [
+            10,
+            13,
+            15
+          ],
+          [
+            10,
+            14,
+            4
+          ],
+          [
+            10,
+            14,
+            15
+          ],
+          [
+            10,
+            20,
+            6
+          ],
+          [
+            11,
+            9,
+            8
+          ],
+          [
+            11,
+            9,
+            9
+          ],
+          [
+            11,
+            9,
+            10
+          ],
+          [
+            11,
+            9,
+            11
+          ],
+          [
+            11,
+            9,
+            12
+          ],
+          [
+            11,
+            10,
+            9
+          ],
+          [
+            11,
+            10,
+            10
+          ],
+          [
+            11,
+            11,
+            9
+          ],
+          [
+            11,
+            11,
+            10
+          ],
+          [
+            11,
+            11,
+            11
+          ],
+          [
+            11,
+            11,
+            12
+          ],
+          [
+            11,
+            12,
+            3
+          ],
+          [
+            11,
+            12,
+            4
+          ],
+          [
+            11,
+            12,
+            15
+          ],
+          [
+            11,
+            12,
+            16
+          ],
+          [
+            11,
+            13,
+            4
+          ],
+          [
+            11,
+            13,
+            15
+          ],
+          [
+            11,
+            18,
+            7
+          ],
+          [
+            11,
+            18,
+            8
+          ],
+          [
+            11,
+            18,
+            9
+          ],
+          [
+            11,
+            18,
+            10
+          ],
+          [
+            11,
+            18,
+            11
+          ],
+          [
+            11,
+            18,
+            12
+          ],
+          [
+            11,
+            20,
+            6
+          ],
+          [
+            11,
+            20,
+            12
+          ],
+          [
+            12,
+            9,
+            8
+          ],
+          [
+            12,
+            9,
+            9
+          ],
+          [
+            12,
+            9,
+            10
+          ],
+          [
+            12,
+            9,
+            11
+          ],
+          [
+            12,
+            9,
+            12
+          ],
+          [
+            12,
+            11,
+            8
+          ],
+          [
+            12,
+            11,
+            9
+          ],
+          [
+            12,
+            11,
+            10
+          ],
+          [
+            12,
+            11,
+            11
+          ],
+          [
+            12,
+            11,
+            12
+          ],
+          [
+            12,
+            12,
+            5
+          ],
+          [
+            12,
+            12,
+            14
+          ],
+          [
+            12,
+            13,
+            4
+          ],
+          [
+            12,
+            13,
+            5
+          ],
+          [
+            12,
+            13,
+            14
+          ],
+          [
+            12,
+            13,
+            15
+          ],
+          [
+            12,
+            14,
+            8
+          ],
+          [
+            12,
+            14,
+            12
+          ],
+          [
+            12,
+            15,
+            8
+          ],
+          [
+            12,
+            19,
+            7
+          ],
+          [
+            12,
+            19,
+            8
+          ],
+          [
+            12,
+            19,
+            9
+          ],
+          [
+            12,
+            19,
+            10
+          ],
+          [
+            12,
+            19,
+            11
+          ],
+          [
+            12,
+            19,
+            12
+          ],
+          [
+            12,
+            20,
+            6
+          ],
+          [
+            12,
+            20,
+            12
+          ],
+          [
+            12,
+            21,
+            9
+          ],
+          [
+            12,
+            21,
+            10
+          ],
+          [
+            13,
+            14,
+            7
+          ],
+          [
+            13,
+            14,
+            12
+          ],
+          [
+            13,
+            20,
+            6
+          ],
+          [
+            13,
+            20,
+            12
+          ],
+          [
+            13,
+            21,
+            7
+          ],
+          [
+            13,
+            21,
+            11
+          ],
+          [
+            13,
+            22,
+            8
+          ],
+          [
+            13,
+            22,
+            9
+          ],
+          [
+            13,
+            22,
+            10
+          ],
+          [
+            13,
+            22,
+            11
+          ],
+          [
+            14,
+            22,
+            11
+          ],
+          [
+            15,
+            22,
+            11
+          ],
+          [
+            18,
+            20,
+            6
+          ],
+          [
+            18,
+            20,
+            7
+          ],
+          [
+            18,
+            20,
+            11
+          ],
+          [
+            18,
+            20,
+            12
+          ],
+          [
+            18,
+            21,
+            6
+          ],
+          [
+            18,
+            21,
+            7
+          ],
+          [
+            18,
+            21,
+            11
+          ],
+          [
+            18,
+            21,
+            12
+          ]
+        ],
+        "mesh_only_exposed": 190,
+        "non_live": 342,
+        "pins": 52,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 143,
+        "threshold": 0.18,
+        "triangles": 5224,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      },
+      {
+        "barrels": 0,
+        "base": "ForePortThigh",
+        "cells": 76,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 137,
+        "exposure_mismatch": 7,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 1,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 2.1559e-06,
+        "members": 1,
+        "mesh_only_cells": [
+          [
+            13,
+            12,
+            3
+          ],
+          [
+            13,
+            12,
+            4
+          ],
+          [
+            13,
+            13,
+            3
+          ],
+          [
+            14,
+            12,
+            4
+          ],
+          [
+            14,
+            13,
+            3
+          ],
+          [
+            15,
+            9,
+            2
+          ],
+          [
+            16,
+            8,
+            1
+          ]
+        ],
+        "mesh_only_exposed": 7,
+        "non_live": 61,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 23,
+        "threshold": 0.18,
+        "triangles": 533,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      },
+      {
+        "barrels": 0,
+        "base": "ForePortShin",
+        "cells": 56,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 132,
+        "exposure_mismatch": 3,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 2,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 3.417e-07,
+        "members": 1,
+        "mesh_only_cells": [
+          [
+            15,
+            2,
+            1
+          ],
+          [
+            16,
+            5,
+            1
+          ]
+        ],
+        "mesh_only_exposed": 2,
+        "non_live": 76,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 23,
+        "threshold": 0.18,
+        "triangles": 552,
+        "voxel_only_cells": [
+          [
+            15,
+            3,
+            1
+          ]
+        ],
+        "voxel_only_exposed": 1
+      },
+      {
+        "barrels": 0,
+        "base": "ForePortFoot",
+        "cells": 32,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 64,
+        "exposure_mismatch": 2,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 3,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 3.9e-09,
+        "members": 1,
+        "mesh_only_cells": [
+          [
+            16,
+            1,
+            1
+          ],
+          [
+            16,
+            1,
+            2
+          ]
+        ],
+        "mesh_only_exposed": 2,
+        "non_live": 32,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 16,
+        "threshold": 0.18,
+        "triangles": 452,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      },
+      {
+        "barrels": 0,
+        "base": "ForeStarboardThigh",
+        "cells": 76,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 141,
+        "exposure_mismatch": 9,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 4,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 1.3246e-06,
+        "members": 1,
+        "mesh_only_cells": [
+          [
+            13,
+            13,
+            15
+          ],
+          [
+            13,
+            13,
+            16
+          ],
+          [
+            13,
+            14,
+            16
+          ],
+          [
+            14,
+            13,
+            15
+          ],
+          [
+            14,
+            14,
+            16
+          ],
+          [
+            15,
+            11,
+            16
+          ],
+          [
+            16,
+            11,
+            17
+          ],
+          [
+            17,
+            9,
+            18
+          ],
+          [
+            17,
+            10,
+            17
+          ]
+        ],
+        "mesh_only_exposed": 9,
+        "non_live": 65,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 23,
+        "threshold": 0.18,
+        "triangles": 534,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      },
+      {
+        "barrels": 0,
+        "base": "ForeStarboardShin",
+        "cells": 56,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 132,
+        "exposure_mismatch": 3,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 5,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 3.051e-07,
+        "members": 1,
+        "mesh_only_cells": [
+          [
+            16,
+            3,
+            18
+          ],
+          [
+            17,
+            6,
+            18
+          ]
+        ],
+        "mesh_only_exposed": 2,
+        "non_live": 76,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 23,
+        "threshold": 0.18,
+        "triangles": 552,
+        "voxel_only_cells": [
+          [
+            17,
+            7,
+            17
+          ]
+        ],
+        "voxel_only_exposed": 1
+      },
+      {
+        "barrels": 0,
+        "base": "ForeStarboardFoot",
+        "cells": 40,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 84,
+        "exposure_mismatch": 0,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 6,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 2.72e-08,
+        "members": 1,
+        "mesh_only_cells": [],
+        "mesh_only_exposed": 0,
+        "non_live": 44,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 16,
+        "threshold": 0.18,
+        "triangles": 458,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      },
+      {
+        "barrels": 0,
+        "base": "RearPortThigh",
+        "cells": 76,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 137,
+        "exposure_mismatch": 7,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 7,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 5.4092e-06,
+        "members": 1,
+        "mesh_only_cells": [
+          [
+            2,
+            8,
+            1
+          ],
+          [
+            3,
+            9,
+            2
+          ],
+          [
+            4,
+            12,
+            4
+          ],
+          [
+            4,
+            13,
+            3
+          ],
+          [
+            5,
+            12,
+            3
+          ],
+          [
+            5,
+            12,
+            4
+          ],
+          [
+            5,
+            13,
+            3
+          ]
+        ],
+        "mesh_only_exposed": 7,
+        "non_live": 61,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 23,
+        "threshold": 0.18,
+        "triangles": 522,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      },
+      {
+        "barrels": 0,
+        "base": "RearPortShin",
+        "cells": 57,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 136,
+        "exposure_mismatch": 4,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 8,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 6.396e-07,
+        "members": 1,
+        "mesh_only_cells": [
+          [
+            2,
+            6,
+            1
+          ],
+          [
+            3,
+            4,
+            1
+          ],
+          [
+            3,
+            5,
+            1
+          ],
+          [
+            4,
+            2,
+            1
+          ]
+        ],
+        "mesh_only_exposed": 4,
+        "non_live": 79,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 23,
+        "threshold": 0.18,
+        "triangles": 565,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      },
+      {
+        "barrels": 0,
+        "base": "RearPortFoot",
+        "cells": 32,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 64,
+        "exposure_mismatch": 2,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 9,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 3.9e-09,
+        "members": 1,
+        "mesh_only_cells": [
+          [
+            6,
+            1,
+            1
+          ],
+          [
+            6,
+            1,
+            2
+          ]
+        ],
+        "mesh_only_exposed": 2,
+        "non_live": 32,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 16,
+        "threshold": 0.18,
+        "triangles": 452,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      },
+      {
+        "barrels": 0,
+        "base": "RearStarboardThigh",
+        "cells": 87,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 145,
+        "exposure_mismatch": 7,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 10,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 5.3175e-06,
+        "members": 1,
+        "mesh_only_cells": [
+          [
+            3,
+            7,
+            18
+          ],
+          [
+            3,
+            10,
+            17
+          ],
+          [
+            4,
+            10,
+            16
+          ],
+          [
+            4,
+            13,
+            15
+          ],
+          [
+            4,
+            14,
+            16
+          ],
+          [
+            5,
+            13,
+            15
+          ],
+          [
+            5,
+            14,
+            16
+          ]
+        ],
+        "mesh_only_exposed": 7,
+        "non_live": 58,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 23,
+        "threshold": 0.18,
+        "triangles": 524,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      },
+      {
+        "barrels": 0,
+        "base": "RearStarboardShin",
+        "cells": 49,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 128,
+        "exposure_mismatch": 0,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 11,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 1.0805e-06,
+        "members": 1,
+        "mesh_only_cells": [],
+        "mesh_only_exposed": 0,
+        "non_live": 79,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 23,
+        "threshold": 0.18,
+        "triangles": 566,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      },
+      {
+        "barrels": 0,
+        "base": "RearStarboardFoot",
+        "cells": 32,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.18,
+        "evaluated": 64,
+        "exposure_mismatch": 2,
+        "fallback": false,
+        "fallback_reason": null,
+        "index": 12,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 3.9e-09,
+        "members": 1,
+        "mesh_only_cells": [
+          [
+            7,
+            1,
+            17
+          ],
+          [
+            7,
+            1,
+            18
+          ]
+        ],
+        "mesh_only_exposed": 2,
+        "non_live": 32,
+        "pins": 0,
+        "size": [
+          20,
+          25,
+          20
+        ],
+        "solids": 16,
+        "threshold": 0.18,
+        "triangles": 452,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      }
+    ],
+    "kind": "Strider",
+    "max_offset_cells": 1.414,
+    "max_volume_error": 5.4092e-06,
+    "mesh_only_exposed": 234,
+    "total_cells": 2042,
+    "total_disconnected": 0,
+    "total_evaluated": 3079,
+    "total_non_live": 1037,
+    "total_solids": 391,
+    "total_triangles": 11386,
+    "voxel_only_exposed": 2,
+    "vxm_bytes": 737591
+  },
+  "envelope_m": {
+    "max": [
+      4.0,
+      4.82964,
+      3.90452
+    ],
+    "min": [
+      0.158519,
+      0.0,
+      0.09548
+    ],
+    "size": [
+      3.841481,
+      4.82964,
+      3.80904
+    ]
+  },
+  "files": {
+    "body.json": {
+      "bytes": 269039,
+      "sha256": "da2db4c1ef89e48cab07cdac9430e422ab08327e5a15e016f6edd133e8087aaf"
+    },
+    "model.glb": {
+      "bytes": 953944,
+      "sha256": "94c40c71e47f1520f332ec564c43c37f1888505d3a14d7385e068abf5d8d0213"
+    },
+    "model.vxm": {
+      "bytes": 737591,
+      "sha256": "e716124015e99e19f2d3e9432f83b8bbe5e6645437227889c9ffba0b794826be"
+    }
+  },
+  "geometry": {
+    "frames": 13,
+    "solids": 391,
+    "triangles": 15100
+  },
+  "kind": "Strider",
+  "mm": 200,
+  "semantic_members": {
+    "all": [
+      "chassis",
+      "keel",
+      "powerplant",
+      "port_cowl",
+      "starboard_cowl",
+      "crown",
+      "optic_yoke",
+      "ForePortThigh",
+      "ForePortShin",
+      "ForePortFoot",
+      "ForeStarboardThigh",
+      "ForeStarboardShin",
+      "ForeStarboardFoot",
+      "RearPortThigh",
+      "RearPortShin",
+      "RearPortFoot",
+      "RearStarboardThigh",
+      "RearStarboardShin",
+      "RearStarboardFoot"
+    ],
+    "by_frame": [
+      {
+        "base": "chassis",
+        "drive": [],
+        "frame": 0,
+        "names": [
+          "chassis",
+          "keel",
+          "powerplant",
+          "port_cowl",
+          "starboard_cowl",
+          "crown",
+          "optic_yoke"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "ForePortThigh",
+        "drive": [],
+        "frame": 1,
+        "names": [
+          "ForePortThigh"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "ForePortShin",
+        "drive": [],
+        "frame": 2,
+        "names": [
+          "ForePortShin"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "ForePortFoot",
+        "drive": [],
+        "frame": 3,
+        "names": [
+          "ForePortFoot"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "ForeStarboardThigh",
+        "drive": [],
+        "frame": 4,
+        "names": [
+          "ForeStarboardThigh"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "ForeStarboardShin",
+        "drive": [],
+        "frame": 5,
+        "names": [
+          "ForeStarboardShin"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "ForeStarboardFoot",
+        "drive": [],
+        "frame": 6,
+        "names": [
+          "ForeStarboardFoot"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "RearPortThigh",
+        "drive": [],
+        "frame": 7,
+        "names": [
+          "RearPortThigh"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "RearPortShin",
+        "drive": [],
+        "frame": 8,
+        "names": [
+          "RearPortShin"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "RearPortFoot",
+        "drive": [],
+        "frame": 9,
+        "names": [
+          "RearPortFoot"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "RearStarboardThigh",
+        "drive": [],
+        "frame": 10,
+        "names": [
+          "RearStarboardThigh"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "RearStarboardShin",
+        "drive": [],
+        "frame": 11,
+        "names": [
+          "RearStarboardShin"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      },
+      {
+        "base": "RearStarboardFoot",
+        "drive": [],
+        "frame": 12,
+        "names": [
+          "RearStarboardFoot"
+        ],
+        "size": [
+          20,
+          25,
+          20
+        ]
+      }
+    ]
+  },
+  "source": "authored",
+  "threshold": 0.18
+}

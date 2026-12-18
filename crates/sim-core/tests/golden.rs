@@ -179,7 +179,11 @@ use sim_core::blast::BlastRange;
 // molten droplet superheat, `Thermals` scaled `work_limit` & dead-wreck pressure shedding,
 // autonomous settled overflow weathering, and non-FIRE `release_nuclear_crowns`
 // (`0x2181_277d_d62d_7060`, bit-exact across all 600 ticks on workers 1/2/4/8 and 300+300 save/load).
-const GOLDEN_600: u64 = 0x2181_277d_d62d_7060;
+// Authored physical assembly joints (`linked_parts` default on stock rigs, thresholded pin retention,
+// conserved blast impulse release envelopes `95`, bounded section-on-chip wake/push in `COMPACT_WAKE`,
+// and rigid-axle floor support clamping) intentionally change post-impact detachment and motion
+// (`0x0398_3231_6a49_1022`, bit-exact across all 600 ticks on workers 1/2/4/8 and 300+300 save/load).
+const GOLDEN_600: u64 = 0x0398_3231_6a49_1022;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

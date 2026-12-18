@@ -10,3 +10,6 @@ fx = { path = "../fx" }
 # Числа тика читаются из данных (ADR-140); `sim-core` файлов не знает.
 modding = { path = "../modding" }
 sim-core = { path = "../sim-core" }
+
+[features]
+foundry = ["sim-core/foundry", "modding/foundry"]

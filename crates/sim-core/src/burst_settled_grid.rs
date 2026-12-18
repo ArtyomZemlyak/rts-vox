@@ -3159,6 +3159,119 @@ impl SettledIndexState {
         (slot != NO_SLOT).then_some(slot)
     }
 
+    pub(crate) fn phase_moving_box(&self, mover_idx: u32) -> Option<([Fx; 3], [Fx; 3])> {
+        let info = self.get_phase_moving(mover_idx)?;
+        info.shape.as_ref()?.section.as_ref()?;
+        Some((info.old_lo, info.old_hi))
+    }
+
+    pub(super) fn section_sweep_meets_slot(
+        &self,
+        mover_idx: u32,
+        slot: u32,
+        sweep: &section_contact::SweepMotion,
+        allow_axis_escape: bool,
+    ) -> bool {
+        let Some(tree) = self
+            .get_phase_moving(mover_idx)
+            .and_then(|info| info.shape.as_ref())
+            .and_then(|s| s.section.as_ref())
+        else {
+            return false;
+        };
+        let e = &self.entries[slot as usize];
+        let obstacle = (e.shape_idx != u32::MAX)
+            .then(|| self.shapes.get(e.shape_idx as usize))
+            .flatten();
+        section_contact::sweep_meets_chip(
+            tree,
+            sweep.sweep_bounds,
+            sweep.sub_delta,
+            sweep.sweep_vel,
+            allow_axis_escape,
+            obstacle,
+            (e.lo, e.hi),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn collect_section_push_candidates(
+        &self,
+        fragments: &[Fragment],
+        mover_idx: u32,
+        mover_mass_g: u64,
+        sweep_lo: [Fx; 3],
+        sweep_hi: [Fx; 3],
+        parked_end: usize,
+        is_molten: impl Fn(u64) -> bool,
+        out: &mut Vec<(u64, u32, u32)>,
+    ) {
+        out.clear();
+        if self.cells.is_empty() {
+            return;
+        }
+        let (c0, c1) = settled_cells(sweep_lo, sweep_hi);
+        let span = (i64::from(c1[0]) - i64::from(c0[0]) + 1)
+            .saturating_mul(i64::from(c1[1]) - i64::from(c0[1]) + 1)
+            .saturating_mul(i64::from(c1[2]) - i64::from(c0[2]) + 1);
+        if span <= 0 || span > section_contact::SECTION_PUSH_MAX_CELLS {
+            return;
+        }
+        let max_cands = section_contact::SECTION_PUSH_MAX_CANDIDATES;
+        let mut max_kept: Option<(u64, u32)> = None;
+        for z in c0[2]..=c1[2] {
+            for x in c0[0]..=c1[0] {
+                if !xz_col_occupied(&self.xz_tiles, self.oob_cols, x, z) {
+                    continue;
+                }
+                for y in c0[1]..=c1[1] {
+                    let Some(list) = self.cells.get(&[x, y, z]) else {
+                        continue;
+                    };
+                    for &slot in list {
+                        let e = &self.entries[slot as usize];
+                        if !e.is_published() || e.frag_idx == mover_idx {
+                            continue;
+                        }
+                        let carried = self
+                            .phase_carried_words
+                            .get(slot as usize / 64)
+                            .is_some_and(|&w| w & (1u64 << (slot % 64)) != 0);
+                        if carried
+                            || !(0..3).all(|a| sweep_lo[a] < e.hi[a] && e.lo[a] < sweep_hi[a])
+                        {
+                            continue;
+                        }
+                        let fi = e.frag_idx as usize;
+                        if self.frag_meta.get(fi).map_or(true, |m| m.settled_slot != slot) {
+                            continue;
+                        }
+                        let chip = &fragments[fi];
+                        if !chip.resting
+                            || chip.chunk.is_some()
+                            || (fi < parked_end && chip.parkable())
+                            || chip.mass_g == 0
+                            || chip.mass_g.saturating_mul(section_contact::SECTION_PUSH_MASS_RATIO)
+                                > mover_mass_g
+                            || is_molten(chip.id)
+                        {
+                            continue;
+                        }
+                        section_contact::insert_bounded_candidate(
+                            out,
+                            max_cands,
+                            &mut max_kept,
+                            (chip.id, e.frag_idx, slot),
+                        );
+                    }
+                }
+            }
+        }
+        if out.len() < max_cands {
+            out.sort_unstable_by_key(|&(id, idx, _)| (id, idx));
+        }
+    }
+
     /// Visit every published settled slot (other than `skip_frag_idx`) whose shape
     /// intersects world voxel `p` (`[p .. p + 1]`). Caller must have called `ensure_synced`.
     pub(crate) fn for_each_settled_hitting_cell(

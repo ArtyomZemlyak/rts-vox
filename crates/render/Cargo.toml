@@ -29,6 +29,8 @@ fx = { path = "../fx" }
 render-tasks = ["bevy/detailed_trace", "bevy/debug"]
 # A validated candidate has a distinct filename; the player launcher ignores it.
 candidate-bin = []
+# Opt-in portable foundry unit bodies and meshes.
+foundry = ["sim-core/foundry", "modding/foundry"]
 
 [[bin]]
 name = "blast"

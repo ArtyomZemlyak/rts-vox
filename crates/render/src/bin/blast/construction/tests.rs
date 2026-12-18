@@ -87,7 +87,7 @@ fn fixture_with_store(store: u64) -> (BlastRange, Workshop) {
         (RangeUnitKind::Tank, true, [1200, 16, 2800]),
         (RangeUnitKind::Tank, false, [3600, 16, 2800]),
         (RangeUnitKind::PowerPlantT1, true, [2500, 16, 1600]),
-        (RangeUnitKind::PowerPlantT1, true, [2700, 16, 1800]),
+        (RangeUnitKind::PowerPlantT1, true, [2950, 16, 1500]),
         (RangeUnitKind::PowerPlantT1, true, [900, 16, 1500]),
     ]
     .map(|(kind, allied, at)| RangeUnitDef {

@@ -44,6 +44,8 @@ fn claimable(w: &World, p: [i32; 3]) -> bool {
 
 #[path = "range_fracture.rs"]
 mod fracture;
+#[path = "range_release.rs"]
+pub(super) mod release;
 
 #[path = "range_felling_front.rs"]
 mod felling_front;
@@ -351,6 +353,7 @@ pub struct Matter {
     prices: [Option<FracturePrice>; 8],
     body_prices: [Option<BodyFracturePrice>; 16],
     batch: Option<fracture::Batch>,
+    pub(super) releases: release::Releases,
     /// Immutable shared metal-fragment policy from sim.ron.
     body_fragment_mm: u32,
     studio_panel_mm: u32,
@@ -510,6 +513,9 @@ impl Matter {
     /// the fixed pack's density of body material — what a produced unit
     /// costs (ADR-675) and what a placed unit's body holds.
     pub(super) fn template_matter(&self, u: &RangeUnit) -> crate::matter::Amount {
+        if u.kind == modding::range::RangeUnitKind::SkobaDrone && u.skoba_form != 0 {
+            return self.kind_matter(u.kind);
+        }
         let density = self.body_densities[u.kind.index()];
         std::iter::once(&u.body).chain(u.body.segments.iter().map(|s| &s.body))
             .map(|b| u64::from(b.solid_count()) * self.quantum(density, b.mm)).sum()
@@ -534,12 +540,24 @@ impl Matter {
     pub(super) fn body_quantum(&self, id: usize, part: usize) -> u64 { self.body_quanta[id][part] }
     pub(super) fn body_min_quantum(&self, id: usize) -> u64 { self.body_quanta[id].iter().copied().min().unwrap_or(1) }
     fn body_mass(&self, id: usize, part: usize) -> u64 { self.body_masses[id][part] }
+    fn checked_remaining_body_matter(&self, id: usize, u: &RangeUnit) -> Option<u64> {
+        if u.kind == modding::range::RangeUnitKind::SkobaDrone && u.skoba_form != 0 {
+            if u.skoba_form > 2 || !u.body.segments.is_empty() {
+                return None;
+            }
+            let missing = (u.original_shape.count() as u64)
+                .checked_sub(u64::from(u.body.solid_count()))?;
+            let lost = missing.checked_mul(self.body_quantum(id, 0))?;
+            return self.kind_matter(u.kind).checked_sub(lost);
+        }
+        let root = u64::from(u.body.solid_count()).checked_mul(self.body_quantum(id, 0))?;
+        u.body.segments.iter().enumerate().try_fold(root, |acc, (p, s)| {
+            let seg = u64::from(s.body.solid_count()).checked_mul(self.body_quantum(id, p + 1))?;
+            acc.checked_add(seg)
+        })
+    }
     fn remaining_body_matter(&self, id: usize, u: &RangeUnit) -> u64 {
-        let root = if u.kind == modding::range::RangeUnitKind::SkobaDrone {
-            (u.original_shape.count() as u64).saturating_sub(u.removed.len() as u64)
-        } else { u64::from(u.body.solid_count()) };
-        root * self.body_quantum(id, 0) + u.body.segments.iter().enumerate()
-            .map(|(p, s)| u64::from(s.body.solid_count()) * self.body_quantum(id, p + 1)).sum::<u64>()
+        self.checked_remaining_body_matter(id, u).unwrap_or(0)
     }
     /// The body container of a unit appended to the roster (ADR-675).
     pub(super) fn push_body(&mut self, id: crate::matter::ContainerId, u: &RangeUnit) {
@@ -601,6 +619,7 @@ impl Matter {
             source_densities,
             density_history: false,
             batch: None,
+            releases: Default::default(),
             body_fragment_mm: t.body_fragment_mm,
             studio_panel_mm: t.studio_panel_mm,
             thermal_reserve: 0,
@@ -2133,7 +2152,7 @@ impl Matter {
         let admitted = if reserved_component {
             self.batch.as_mut().unwrap().reserve(
                 id,
-                part * 2 + usize::from(body.turret_y > 0 && cell[1] >= usize::from(body.turret_y)),
+                fracture::fracture_group(body, part, cell),
                 cell,
                 *frame,
                 self.fragment_box,
@@ -2196,6 +2215,11 @@ impl Matter {
             motion,
             &self.tuning,
         );
+        if let Some(at) = from.filter(|_| u.body.joints.is_some()) {
+            let chip = self.debris.fragments.last().expect("emitted chip");
+            let used = release::work_mj(V3::ZERO, chip.velocity, mass_g);
+            self.releases.credit(id, at, motion.saturating_sub(used));
+        }
         if let Some(batch) = &mut self.batch {
             batch.record(
                 self.debris.fragments.len() - 1,
@@ -2207,6 +2231,7 @@ impl Matter {
                 &self.tuning,
                 body,
                 u.authored_template().is_some(),
+                u.body.joints.is_some(),
             );
         }
         // Component admission already debited (or returned) the exact number
@@ -2225,7 +2250,9 @@ impl Matter {
         self.shed_segments_budget(units, self.section_work);
     }
     pub fn shed_segments_budget(&mut self, units: &mut [RangeUnit], budget: u32) {
+        self.releases.prepare(units, &self.body_masses);
         self.shed_segments_in(units, budget, &mut SectionRoom::default());
+        self.releases.finish();
     }
     fn shed_segments_in(
         &mut self,
@@ -2295,7 +2322,9 @@ impl Matter {
                         u.seg_removed.push(key);
                     }
                     let mut chunk = chunk.with_dents(dents);
-                    chunk.enable_cell_contacts(u.authored_template().is_some());
+                    chunk.enable_cell_contacts(u.authored_template().is_some() || u.body.joints.is_some());
+                    let mass_g = self.body_mass(id, seg + 1) * u64::from(count);
+                    let velocity = self.launch_section(id, mass_g, chunk.centre, velocity);
                     self.debris.emit_section(Fragment {
                         id: 0,
                         position: chunk.centre,
@@ -2307,7 +2336,7 @@ impl Matter {
                         // the basis is the turn since it left (ADR-468), and
                         // the frame's axes here turned it twice.
                         basis: crate::burst::IDENTITY,
-                        mass_g: self.body_mass(id, seg + 1) * u64::from(count),
+                        mass_g,
                         count,
                         shape: 1,
                         side: 2,
@@ -2356,13 +2385,18 @@ impl Matter {
     /// pieces sheds as many of them per tick as work and room allow, so the
     /// wave never waits a tick per piece.
     pub fn step_sections(&mut self, units: &mut [RangeUnit]) -> u32 {
-        self.step_sections_in(units, &mut SectionRoom::default())
+        self.releases.prepare(units, &self.body_masses);
+        let left = self.step_sections_in(units, &mut SectionRoom::default());
+        self.releases.finish();
+        left
     }
     /// One lazy capacity scan for root chunks followed by detached limbs.
     pub(super) fn step_unit_sections(&mut self, units: &mut [RangeUnit]) {
+        self.releases.prepare(units, &self.body_masses);
         let mut room = SectionRoom::default();
         let work = self.step_sections_in(units, &mut room);
         self.shed_segments_in(units, work, &mut room);
+        self.releases.finish();
     }
     fn step_sections_in(&mut self, units: &mut [RangeUnit], room: &mut SectionRoom) -> u32 {
         let n = units.len();
@@ -2407,7 +2441,7 @@ impl Matter {
                     id as u16,
                     1,
                     part.cells,
-                    if u.authored_template().is_some() && u.body.turret_y != 0 {
+                    if (u.authored_template().is_some() || u.body.joints.is_some()) && u.body.turret_y != 0 {
                         [u.pose, u.root_frame(usize::from(u.body.turret_y))]
                     } else {
                         [u.pose; 2]
@@ -2419,7 +2453,7 @@ impl Matter {
                     u.dents.remove(c).map(|work| (*c, u64::from(work)))
                 }).collect();
                 let mut chunk = chunk.with_dents(dents);
-                chunk.enable_cell_contacts(u.authored_template().is_some());
+                chunk.enable_cell_contacts(u.authored_template().is_some() || u.body.joints.is_some());
                 u.removed.extend_from_slice(&chunk.cells);
                 u.detached += count as usize;
                 u.revision += u64::from(count);
@@ -2442,6 +2476,8 @@ impl Matter {
                 if velocity.len_sq() > vmax.mul(vmax) {
                     velocity = velocity.scale(vmax.div(velocity.len_sq().sqrt()));
                 }
+                let mass_g = self.body_mass(id, 0) * u64::from(count);
+                let velocity = self.launch_section(id, mass_g, chunk.centre, velocity);
                 self.debris.emit_section(Fragment {
                     id: 0,
                     position: chunk.centre,
@@ -2454,7 +2490,7 @@ impl Matter {
                         V3::new(Fx::ZERO, Fx::ONE, Fx::ZERO),
                         V3::new(Fx::ZERO, Fx::ZERO, Fx::ONE),
                     ],
-                    mass_g: self.body_mass(id, 0) * u64::from(count),
+                    mass_g,
                     count,
                     shape: 1,
                     side: 2,
@@ -2773,9 +2809,32 @@ impl Matter {
             claim_materials,
             &mut |id, tier| {
                 let owner = units.get(id)?;
-                if owner.authored_template().is_some()
-                    || tier >= super::economy::produce::kil_tier(owner.kind)?
-                {
+                let current = super::economy::produce::kil_tier(owner.kind)?;
+                if tier == 0 || tier >= current {
+                    return None;
+                }
+                if let Some(authored) = owner.authored_template() {
+                    #[cfg(feature = "foundry")]
+                    if super::foundry::kind_of(authored) == Some(owner.kind) {
+                        let prior_kind = match tier {
+                            1 => modding::range::RangeUnitKind::KilFactoryT1,
+                            2 => modding::range::RangeUnitKind::KilFactoryT2,
+                            3 => modding::range::RangeUnitKind::KilFactoryT3,
+                            _ => return None,
+                        };
+                        if let Some(prior) = super::foundry::template(prior_kind) {
+                            return Some(std::sync::Arc::clone(prior));
+                        }
+                        let slot = &mut history[usize::from(tier - 1)];
+                        return Some(
+                            slot.get_or_insert_with(|| {
+                                std::sync::Arc::new(voxel::unit::kil_factory(tier))
+                            })
+                            .clone(),
+                        );
+                    }
+                    #[cfg(not(feature = "foundry"))]
+                    let _ = authored;
                     return None;
                 }
                 let slot = &mut history[usize::from(tier - 1)];
@@ -2786,7 +2845,7 @@ impl Matter {
         for f in &mut self.debris.fragments {
             if let Some(chunk) = &mut f.chunk {
                 let owner = units.get(usize::from(chunk.template))?;
-                chunk.enable_cell_contacts(owner.authored_template().is_some());
+                chunk.enable_cell_contacts(owner.authored_template().is_some() || owner.body.joints.is_some());
             }
         }
         self.debris.set_render_seq(next_render_seq);
@@ -2834,10 +2893,8 @@ impl Matter {
             let c = l.try_get(*id)?;
             // The delivered material has its own container. Changing Skoba's
             // depiction must not create or revalue intrinsic hull stock.
-            if !c.alive
-                || c.kind != Kind::Body
-                || c.held != self.remaining_body_matter(slot, u)
-            {
+            let expected = self.checked_remaining_body_matter(slot, u)?;
+            if !c.alive || c.kind != Kind::Body || c.held != expected {
                 return None;
             }
         }

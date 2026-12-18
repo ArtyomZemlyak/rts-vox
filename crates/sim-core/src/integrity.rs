@@ -218,12 +218,57 @@ pub struct Model {
     organ: Option<CoreOrgan>,
     engine: u32,
     paths: Vec<(WeaponPath, Vec<u32>)>,
-    /// Cells of each leg's thigh and shin in the template (ADR-281).
-    legs: Vec<u32>,
+    /// Per-leg baseline cell count and cached link endpoint test (ADR-281, ADR-304).
+    legs: Vec<LegModel>,
+}
+
+struct LegModel {
+    cells: u32,
+    links: [LinkEnd; 2],
+}
+
+enum LinkEnd {
+    /// Classic X-aligned link whose intact template connects `x = 0` to `x = nx - 1`.
+    XSpan { intact_cells: Option<u32> },
+    /// Oblique or padded link with fixed template contact pads nearest each joint.
+    Pads {
+        intact_cells: Option<u32>,
+        dims: [usize; 3],
+        a: Vec<(u16, u16, u16)>,
+        b: Vec<(u16, u16, u16)>,
+    },
+}
+
+impl LinkEnd {
+    fn severed(&self, b: &UnitBody) -> bool {
+        match self {
+            Self::XSpan { intact_cells } => {
+                if *intact_cells == Some(b.solid_count()) {
+                    return false;
+                }
+                severed(b)
+            }
+            Self::Pads {
+                intact_cells,
+                dims,
+                a,
+                b: pad_b,
+            } => {
+                let cur = [b.vol.nx as usize, b.vol.ny as usize, b.vol.nz as usize];
+                if cur != *dims || a.is_empty() || pad_b.is_empty() {
+                    return true;
+                }
+                if *intact_cells == Some(b.solid_count()) {
+                    return false;
+                }
+                !pads_connected(b, a, pad_b)
+            }
+        }
+    }
 }
 
 /// Whether a link's solid cells no longer join its two ends along its
-/// length — the x axis of a leg's link (ADR-304). A link cut through
+/// length -- the x axis of a leg's link (ADR-304). A link cut through
 /// anywhere is severed, however many cells stand on either side of the
 /// cut; a link with no cell at its hip end is severed too.
 fn severed(b: &UnitBody) -> bool {
@@ -231,47 +276,266 @@ fn severed(b: &UnitBody) -> bool {
     if nx == 0 || ny == 0 || nz == 0 {
         return true;
     }
-    let idx = |x: usize, y: usize, z: usize| x + nx * (y + ny * z);
-    let mut seen = vec![false; nx * ny * nz];
+    let mut seen = vec![0u64; (nx * ny * nz).div_ceil(64)];
     let mut stack = Vec::new();
     for z in 0..nz {
         for y in 0..ny {
             if b.vol.get(0, y, z) {
-                seen[idx(0, y, z)] = true;
+                if nx == 1 {
+                    return false;
+                }
+                let i = nx * (y + ny * z);
+                seen[i >> 6] |= 1u64 << (i & 63);
                 stack.push((0usize, y, z));
             }
         }
     }
     while let Some((x, y, z)) = stack.pop() {
-        if x + 1 == nx {
-            return false;
-        }
-        let mut next = Vec::with_capacity(6);
-        if x > 0 {
-            next.push((x - 1, y, z));
-        }
-        next.push((x + 1, y, z));
-        if y > 0 {
-            next.push((x, y - 1, z));
-        }
-        if y + 1 < ny {
-            next.push((x, y + 1, z));
-        }
-        if z > 0 {
-            next.push((x, y, z - 1));
-        }
-        if z + 1 < nz {
-            next.push((x, y, z + 1));
-        }
-        for (qx, qy, qz) in next {
-            let i = idx(qx, qy, qz);
-            if !seen[i] && b.vol.get(qx, qy, qz) {
-                seen[i] = true;
+        let mut push = |qx: usize, qy: usize, qz: usize| {
+            let i = qx + nx * (qy + ny * qz);
+            let bit = 1u64 << (i & 63);
+            if seen[i >> 6] & bit == 0 && b.vol.get(qx, qy, qz) {
+                if qx + 1 == nx {
+                    return true;
+                }
+                seen[i >> 6] |= bit;
                 stack.push((qx, qy, qz));
             }
+            false
+        };
+        if (x > 0 && push(x - 1, y, z))
+            || (y > 0 && push(x, y - 1, z))
+            || (y + 1 < ny && push(x, y + 1, z))
+            || (z > 0 && push(x, y, z - 1))
+            || (z + 1 < nz && push(x, y, z + 1))
+            || (x + 1 < nx && push(x + 1, y, z))
+        {
+            return false;
         }
     }
     true
+}
+
+fn pads_connected(b: &UnitBody, pad_a: &[(u16, u16, u16)], pad_b: &[(u16, u16, u16)]) -> bool {
+    let (nx, ny, nz) = (b.vol.nx as usize, b.vol.ny as usize, b.vol.nz as usize);
+    if nx == 0 || ny == 0 || nz == 0 {
+        return false;
+    }
+    if !pad_a
+        .iter()
+        .any(|&(x, y, z)| b.vol.get(x as usize, y as usize, z as usize))
+        || !pad_b
+            .iter()
+            .any(|&(x, y, z)| b.vol.get(x as usize, y as usize, z as usize))
+    {
+        return false;
+    }
+    // 2 bits per cell: bit 0 = visited, bit 1 = goal.
+    let mut state = vec![0u64; (nx * ny * nz).div_ceil(32)];
+    for &(x, y, z) in pad_b {
+        let (x, y, z) = (x as usize, y as usize, z as usize);
+        if b.vol.get(x, y, z) {
+            let i = x + nx * (y + ny * z);
+            state[i >> 5] |= 2u64 << ((i & 31) * 2);
+        }
+    }
+    let mut stack = Vec::new();
+    for &(x, y, z) in pad_a {
+        let (x, y, z) = (x as usize, y as usize, z as usize);
+        if b.vol.get(x, y, z) {
+            let i = x + nx * (y + ny * z);
+            let sh = (i & 31) * 2;
+            if state[i >> 5] & (2u64 << sh) != 0 {
+                return true;
+            }
+            if state[i >> 5] & (1u64 << sh) == 0 {
+                state[i >> 5] |= 1u64 << sh;
+                stack.push((x, y, z));
+            }
+        }
+    }
+    while let Some((x, y, z)) = stack.pop() {
+        let mut push = |qx: usize, qy: usize, qz: usize| {
+            let i = qx + nx * (qy + ny * qz);
+            let sh = (i & 31) * 2;
+            let w = state[i >> 5];
+            if w & (1u64 << sh) == 0 && b.vol.get(qx, qy, qz) {
+                if w & (2u64 << sh) != 0 {
+                    return true;
+                }
+                state[i >> 5] = w | (1u64 << sh);
+                stack.push((qx, qy, qz));
+            }
+            false
+        };
+        if (x > 0 && push(x - 1, y, z))
+            || (x + 1 < nx && push(x + 1, y, z))
+            || (y > 0 && push(x, y - 1, z))
+            || (y + 1 < ny && push(x, y + 1, z))
+            || (z > 0 && push(x, y, z - 1))
+            || (z + 1 < nz && push(x, y, z + 1))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn fx_round(v: Fx) -> i64 {
+    v.raw().saturating_add(fx::ONE_RAW / 2).div_euclid(fx::ONE_RAW)
+}
+
+fn joint_half(
+    root: &crate::damage::Frame,
+    seg: &crate::damage::Frame,
+    p: (i16, i16, i16),
+) -> [i64; 3] {
+    let local = seg.local(root.world([
+        Fx::from_int(i32::from(p.0)),
+        Fx::from_int(i32::from(p.1)),
+        Fx::from_int(i32::from(p.2)),
+    ]));
+    let two = Fx::from_int(2);
+    [
+        fx_round(local[0].mul(two)),
+        fx_round(local[1].mul(two)),
+        fx_round(local[2].mul(two)),
+    ]
+}
+
+fn sq_dist(a: [i64; 3], b: [i64; 3]) -> i64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    dx * dx + dy * dy + dz * dz
+}
+
+fn build_link_end(
+    template: &UnitBody,
+    seg_idx: u8,
+    end_a: (i16, i16, i16),
+    end_b: (i16, i16, i16),
+    frames: &mut Option<(crate::damage::Frame, Vec<crate::damage::Frame>)>,
+) -> LinkEnd {
+    let Some(seg) = template.segments.get(usize::from(seg_idx)) else {
+        return LinkEnd::XSpan { intact_cells: None };
+    };
+    let body = &seg.body;
+    if !severed(body) {
+        return LinkEnd::XSpan {
+            intact_cells: Some(body.solid_count()),
+        };
+    }
+    let (nx, ny, nz) = (body.vol.nx as usize, body.vol.ny as usize, body.vol.nz as usize);
+    if nx == 0 || ny == 0 || nz == 0 {
+        return LinkEnd::XSpan { intact_cells: None };
+    }
+    let (root, seg_frames) = frames.get_or_insert_with(|| {
+        let root = crate::damage::Frame::new(
+            template,
+            crate::damage::V3::new(Fx::ZERO, Fx::ZERO, Fx::ZERO),
+            0,
+            crate::damage::V3::UP,
+        );
+        let segs = crate::damage::segment_frames(&root, template, 0, 0);
+        (root, segs)
+    });
+    let seg_frame = &seg_frames[usize::from(seg_idx)];
+    let a = joint_half(root, seg_frame, end_a);
+    let b_pt = joint_half(root, seg_frame, end_b);
+    let d = [b_pt[0] - a[0], b_pt[1] - a[1], b_pt[2] - a[2]];
+    let len_sq = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if len_sq == 0 {
+        return LinkEnd::XSpan { intact_cells: None };
+    }
+    let mut best_a: Option<(i64, i64)> = None;
+    let mut best_b: Option<(i64, i64)> = None;
+    for z in 0..nz {
+        let pz = (z as i64) * 2 + 1;
+        for y in 0..ny {
+            let py = (y as i64) * 2 + 1;
+            for x in 0..nx {
+                if !body.vol.get(x, y, z) {
+                    continue;
+                }
+                let p = [(x as i64) * 2 + 1, py, pz];
+                let proj = (p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] + (p[2] - a[2]) * d[2];
+                let da = sq_dist(p, a);
+                let db = sq_dist(p, b_pt);
+                if best_a.is_none_or(|cur| (da, proj) < cur) {
+                    best_a = Some((da, proj));
+                }
+                if best_b.is_none_or(|cur| (db, -proj) < cur) {
+                    best_b = Some((db, -proj));
+                }
+            }
+        }
+    }
+    let (Some((min_da2, pa)), Some((min_db2, neg_pb))) = (best_a, best_b) else {
+        return LinkEnd::XSpan { intact_cells: None };
+    };
+    let pb = -neg_pb;
+    let span = pb - pa;
+    if span <= 0 {
+        return LinkEnd::XSpan { intact_cells: None };
+    }
+    let max_da = min_da2.isqrt() + 3;
+    let max_db = min_db2.isqrt() + 3;
+    let (max_da2, max_db2) = (max_da * max_da, max_db * max_db);
+    let mut pad_a = Vec::new();
+    let mut pad_b = Vec::new();
+    for z in 0..nz {
+        let pz = (z as i64) * 2 + 1;
+        for y in 0..ny {
+            let py = (y as i64) * 2 + 1;
+            for x in 0..nx {
+                if !body.vol.get(x, y, z) {
+                    continue;
+                }
+                let p = [(x as i64) * 2 + 1, py, pz];
+                let proj = (p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] + (p[2] - a[2]) * d[2];
+                let cell = (x as u16, y as u16, z as u16);
+                if sq_dist(p, a) <= max_da2 && (proj - pa) * 5 <= span {
+                    pad_a.push(cell);
+                }
+                if sq_dist(p, b_pt) <= max_db2 && (pb - proj) * 5 <= span {
+                    pad_b.push(cell);
+                }
+            }
+        }
+    }
+    let intact_cells = pads_connected(body, &pad_a, &pad_b).then(|| body.solid_count());
+    LinkEnd::Pads {
+        intact_cells,
+        dims: [nx, ny, nz],
+        a: pad_a,
+        b: pad_b,
+    }
+}
+
+fn build_legs(template: &UnitBody) -> Vec<LegModel> {
+    let mut frames = None;
+    template
+        .legs
+        .iter()
+        .map(|l| LegModel {
+            cells: leg_cells(template, l),
+            links: [
+                build_link_end(template, l.thigh, l.hip, l.knee, &mut frames),
+                build_link_end(template, l.shin, l.knee, l.ankle, &mut frames),
+            ],
+        })
+        .collect()
+}
+
+fn leg_severed(body: &UnitBody, leg: &voxel::unit::Leg, links: &[LinkEnd; 2]) -> bool {
+    [(leg.thigh, &links[0]), (leg.shin, &links[1])]
+        .iter()
+        .any(|(idx, end)| {
+            body.segments
+                .get(usize::from(*idx))
+                .is_some_and(|s| end.severed(&s.body))
+        })
 }
 
 /// Cells of a leg's thigh and shin in a body.
@@ -318,10 +582,14 @@ impl Model {
     pub fn severed_legs(&self, body: &UnitBody) -> Vec<bool> {
         body.legs
             .iter()
-            .map(|leg| {
-                [leg.thigh, leg.shin]
-                    .iter()
-                    .any(|i| severed(&body.segments[usize::from(*i)].body))
+            .enumerate()
+            .map(|(i, leg)| match self.legs.get(i) {
+                Some(m) => leg_severed(body, leg, &m.links),
+                None => [leg.thigh, leg.shin].iter().any(|idx| {
+                    body.segments
+                        .get(usize::from(*idx))
+                        .is_some_and(|s| severed(&s.body))
+                }),
             })
             .collect()
     }
@@ -338,11 +606,7 @@ impl Model {
                 .iter()
                 .map(|p| (*p, sections(template, *p, &template.vol.cols)))
                 .collect(),
-            legs: template
-                .legs
-                .iter()
-                .map(|l| leg_cells(template, l))
-                .collect(),
+            legs: build_legs(template),
         }
     }
 
@@ -357,18 +621,47 @@ impl Model {
         body.legs
             .iter()
             .zip(&self.legs)
-            .map(|(leg, original)| {
-                let lost = original.saturating_sub(leg_cells(body, leg));
-                let cut = [leg.thigh, leg.shin]
-                    .iter()
-                    .filter_map(|i| body.segments.get(usize::from(*i)))
-                    .any(|s| severed(&s.body));
-                *original > 0
+            .map(|(leg, m)| {
+                let lost = m.cells.saturating_sub(leg_cells(body, leg));
+                let cut = leg_severed(body, leg, &m.links);
+                m.cells > 0
                     && (cut
                         || lost as u64 * 100
-                            > u64::from(*original) * self.rules.leg_buckle_pct as u64)
+                            > u64::from(m.cells) * self.rules.leg_buckle_pct as u64)
             })
             .collect()
+    }
+
+    pub fn score_drive(&self, counts: &[(u32, u32)]) -> ([Fx; 8], u8, Fx) {
+        let min_share = Fx::from_ratio(self.rules.gear_section_pct, 100);
+        let mut gears = [Fx::ZERO; 8];
+        let mut count = 0usize;
+        let mut working = 0usize;
+        let mut sum = Fx::ZERO;
+        for &(connected, total) in counts.iter().take(8) {
+            let share = fraction(connected, total);
+            if share >= min_share {
+                gears[count] = share;
+                working += 1;
+                sum = sum.add(share);
+            }
+            count += 1;
+        }
+        let drive = if count == 0 {
+            Fx::ONE
+        } else if working * 100 >= count * self.rules.required_gears_pct as usize {
+            sum.div(Fx::from_int(count as i32))
+        } else {
+            Fx::ZERO
+        };
+        (gears, count as u8, drive)
+    }
+
+    pub fn apply_linked_drive(&self, report: &mut Report, counts: &[(u32, u32)]) {
+        if !self.paths.is_empty() || counts.is_empty() {
+            return;
+        }
+        (report.gears, report.gear_count, report.drive) = self.score_drive(counts);
     }
 
     pub fn evaluate(&self, body: &UnitBody, scratch: &mut CoreBufs) -> (Status, Report) {
@@ -474,29 +767,41 @@ impl Model {
             status.alive && engine >= Fx::from_ratio(self.rules.engine_volume_pct, 100);
         status.weapon &= status.alive;
         status.sensor &= status.alive;
-        let mut gears = [Fx::ZERO; 8];
-        let mut working = 0;
-        let mut sum = Fx::ZERO;
-        for (i, (path, baseline)) in self.paths.iter().enumerate() {
-            let current = sections(body, *path, scratch.reached_cols());
-            let weakest = current
-                .iter()
-                .zip(baseline)
-                .map(|(a, b)| fraction(*a, *b))
-                .min()
-                .unwrap_or(Fx::ZERO);
-            if weakest >= Fx::from_ratio(self.rules.gear_section_pct, 100) {
-                gears[i] = weakest;
-                working += 1;
-                sum = sum.add(weakest);
+        let (gears, gear_count, drive) = if !self.paths.is_empty() {
+            let mut gears = [Fx::ZERO; 8];
+            let mut working = 0;
+            let mut sum = Fx::ZERO;
+            for (i, (path, baseline)) in self.paths.iter().enumerate() {
+                let current = sections(body, *path, scratch.reached_cols());
+                let weakest = current
+                    .iter()
+                    .zip(baseline)
+                    .map(|(a, b)| fraction(*a, *b))
+                    .min()
+                    .unwrap_or(Fx::ZERO);
+                if weakest >= Fx::from_ratio(self.rules.gear_section_pct, 100) {
+                    gears[i] = weakest;
+                    working += 1;
+                    sum = sum.add(weakest);
+                }
             }
-        }
-        let drive = if self.paths.is_empty() {
-            Fx::ONE
-        } else if working * 100 >= self.paths.len() * self.rules.required_gears_pct as usize {
-            sum.div(Fx::from_int(self.paths.len() as i32))
+            let drive = if working * 100 >= self.paths.len() * self.rules.required_gears_pct as usize
+            {
+                sum.div(Fx::from_int(self.paths.len() as i32))
+            } else {
+                Fx::ZERO
+            };
+            (gears, self.paths.len() as u8, drive)
+        } else if let Some(j) = body.joints.as_deref().filter(|j| !j.drive().is_empty()) {
+            let mut counts = [(0u32, 0u32); 8];
+            let mut len = 0usize;
+            for g in j.drive().iter().take(8) {
+                counts[len] = (g.count(scratch.reached_cols()), g.total());
+                len += 1;
+            }
+            self.score_drive(&counts[..len])
         } else {
-            Fx::ZERO
+            ([Fx::ZERO; 8], 0, Fx::ONE)
         };
         (
             status,
@@ -504,7 +809,7 @@ impl Model {
                 core,
                 engine,
                 gears,
-                gear_count: self.paths.len() as u8,
+                gear_count,
                 drive,
             },
         )
@@ -523,6 +828,83 @@ mod tests {
                 for x in min[0]..max[0] {
                     body.remove(x as usize, y as usize, z as usize);
                 }
+            }
+        }
+    }
+    #[cfg(feature = "foundry")]
+    fn cut_mid_plane(
+        body: &mut UnitBody,
+        seg_idx: u8,
+        end_a: (i16, i16, i16),
+        end_b: (i16, i16, i16),
+    ) -> u32 {
+        let root = crate::damage::Frame::new(
+            body,
+            crate::damage::V3::new(Fx::ZERO, Fx::ZERO, Fx::ZERO),
+            0,
+            crate::damage::V3::UP,
+        );
+        let frames = crate::damage::segment_frames(&root, body, 0, 0);
+        let idx = usize::from(seg_idx);
+        let a = joint_half(&root, &frames[idx], end_a);
+        let b = joint_half(&root, &frames[idx], end_b);
+        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let axis = (0..3).max_by_key(|&k| d[k].abs()).unwrap();
+        let mid = ((a[axis] + b[axis]) / 4).max(0) as usize;
+        let seg = &mut body.segments[idx].body;
+        let (nx, ny, nz) = (seg.vol.nx as usize, seg.vol.ny as usize, seg.vol.nz as usize);
+        let mut removed = 0u32;
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    if [x, y, z][axis] == mid && seg.vol.get(x, y, z) {
+                        seg.remove(x, y, z);
+                        removed += 1;
+                    }
+                }
+            }
+        }
+        removed
+    }
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn oblique_foundry_legs_are_intact_and_sever_on_valid_plane_cut() {
+        use modding::range::RangeUnitKind;
+        let kinds = [
+            RangeUnitKind::Strider,
+            RangeUnitKind::Spider,
+            RangeUnitKind::Iris,
+            RangeUnitKind::Walker04,
+            RangeUnitKind::Commander,
+        ];
+        for kind in kinds {
+            let tmpl = crate::blast::foundry::template(kind).expect("foundry template");
+            let model = Model::new(tmpl);
+            assert!(!tmpl.legs.is_empty(), "{kind:?} must have legs");
+            assert!(
+                model.severed_legs(tmpl).iter().all(|&s| !s),
+                "{kind:?} intact legs must not be severed"
+            );
+            assert!(
+                model.buckled(tmpl).iter().all(|&b| !b),
+                "{kind:?} intact legs must not be buckled"
+            );
+            let leg = &tmpl.legs[0];
+            for (seg_idx, end_a, end_b) in [
+                (leg.thigh, leg.hip, leg.knee),
+                (leg.shin, leg.knee, leg.ankle),
+            ] {
+                let mut cut = (**tmpl).clone();
+                let removed = cut_mid_plane(&mut cut, seg_idx, end_a, end_b);
+                assert!(removed > 0, "{kind:?} cut plane missed link {seg_idx}");
+                let severed = model.severed_legs(&cut);
+                let buckled = model.buckled(&cut);
+                assert!(severed[0], "{kind:?} cut link {seg_idx} must sever leg 0");
+                assert!(
+                    severed[1..].iter().all(|&s| !s),
+                    "{kind:?} other legs must stay intact"
+                );
+                assert_eq!(buckled, severed, "{kind:?} buckled and severed must agree");
             }
         }
     }

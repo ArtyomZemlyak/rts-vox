@@ -84,7 +84,7 @@ fn dock_position(u: &RangeUnit) -> [i32; 2] {
     if u.kind == modding::range::RangeUnitKind::GrebenStorage {
         // The mouth is authored in local coordinates. Transform it with the
         // building so that its smaller model and every facing share a dock.
-        let mouth = u.world_pos([0, 8, voxel::unit::GREBEN_CRAWLER_SOCKET_Z[0]]);
+        let mouth = u.greben_crawler_mouth(0);
         [mouth[0], mouth[2]]
     } else {
         [at[0], at[2]]
@@ -97,8 +97,8 @@ const CRAWLER_DOCK_REACH: i64 = 12;
 const CRAWLER_DOCK_ANGLE: i32 = fx::angle::FULL * 10 / 360;
 
 fn greben_bays(dock: &RangeUnit) -> [[i32; 2]; 2] {
-    voxel::unit::GREBEN_CRAWLER_SOCKET_Z.map(|z| {
-        let mouth = dock.world_pos([0, 8, z]);
+    [0, 1].map(|bay| {
+        let mouth = dock.greben_crawler_mouth(bay);
         let offset = fx::Fx::from_int(108);
         [mouth[0] - dock.pose.x.x.mul(offset).to_int_trunc(),
          mouth[2] - dock.pose.x.z.mul(offset).to_int_trunc()]

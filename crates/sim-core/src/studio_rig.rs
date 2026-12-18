@@ -383,6 +383,7 @@ mod tests {
         use modding::range::RangeBody;
         let check = |bytes: &str, fuel| {
             let def = RangeBody {
+                assembly: None,
                 size: [3, 2, 1],
                 core_size: 1,
                 cell_mm: Some(200),

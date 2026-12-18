@@ -1,0 +1,7 @@
+// For bodies with a mechanical assembly only. The normal debris speed
+// limit still applies. These caps can only dissipate already paid work.
+(
+    transfer_pct: 40,
+    per_section_mj: 650000000,
+    max_speed_mm_s: 10800,
+)

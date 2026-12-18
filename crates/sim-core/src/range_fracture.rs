@@ -6,8 +6,19 @@ use crate::damage::Frame;
 use std::collections::BTreeMap;
 
 type Key = (usize, usize, [u32; 3], u8, [i64; 16]);
-type PanelKey = (usize, usize, u8, u8, u8, [i64; 16]);
-type PanelCells = (Frame, u16, u8, Vec<(voxel::impact::Cell, usize)>, bool);
+type PanelKey = (usize, usize, u8, u8, u8, u8, [i64; 16]);
+type PanelCells = (Frame, u16, u8, Vec<(voxel::impact::Cell, usize)>, bool, bool);
+
+fn member(body: &voxel::unit::UnitBody, cell: [usize; 3]) -> u8 {
+    body.joints.as_deref().map_or(0, |j| j.owner(cell.map(|v| v as u8)))
+}
+
+/// The reservation and commit use the same subpart boundary. The prefix
+/// still distinguishes every segment and the independently rotating head.
+pub(super) fn fracture_group(body: &voxel::unit::UnitBody, part: usize, cell: [usize; 3]) -> usize {
+    let layer = usize::from(body.turret_y > 0 && cell[1] >= usize::from(body.turret_y));
+    ((part * 2 + layer) << 8) | usize::from(member(body, cell))
+}
 
 #[derive(Default)]
 pub(super) struct Batch {
@@ -126,11 +137,12 @@ impl Batch {
         tuning: &modding::tuning::Blast,
         body: &voxel::unit::UnitBody,
         studio: bool,
+        linked: bool,
     ) {
         let layer = u8::from(body.turret_y > 0 && cell[1] >= usize::from(body.turret_y));
         let (key, bit) = Self::location(
             unit,
-            part * 2 + usize::from(layer),
+            fracture_group(body, part, cell),
             cell,
             frame,
             side,
@@ -142,11 +154,12 @@ impl Batch {
                     unit,
                     part,
                     layer,
+                    member(body, cell),
                     body.part_at(cell[0], cell[1], cell[2]) as u8,
                     side,
                     key.4,
                 ))
-                .or_insert_with(|| (frame, body.mm, body.turret_y, Vec::new(), studio))
+                .or_insert_with(|| (frame, body.mm, body.turret_y, Vec::new(), studio, linked))
                 .3
                 .push((cell.map(|v| v as u8), index));
             return;
@@ -268,7 +281,7 @@ impl Matter {
         use crate::burst::body_fragments::{components, set_geometry, span_cells};
         let mut removed = BTreeSet::new();
         let mut count = 0;
-        for ((unit, part, _, _, quantum, _), (frame, mm, turret_y, cells, studio)) in batch.panels {
+        for ((unit, part, _, _, _, quantum, _), (frame, mm, turret_y, cells, studio, linked)) in batch.panels {
             // The smaller bound is only for blast chips. Whole detached
             // sections never pass through this grouping. Aligning with the
             // fracture box avoids spending any unreserved fragment slots.
@@ -277,13 +290,13 @@ impl Matter {
                 count += 1;
                 // Even a single Studio cell can own a spoke, a lens or a
                 // portion of a plate. Preserve that exact section and frame.
-                if !studio && piece.len() < 2 {
+                if !studio && !linked && piece.len() < 2 {
                     continue;
                 }
                 let first = piece[0].1;
                 let held = self.debris.fragments[first].held;
                 let paint = self.debris.fragments[first].paint;
-                let preserve_finishes = studio || piece
+                let preserve_finishes = studio || linked || piece
                     .iter()
                     .any(|&(_, i)| self.debris.fragments[i].paint != paint);
                 let mut velocity = V3::ZERO;
@@ -318,7 +331,7 @@ impl Matter {
                     preserve_finishes,
                 );
                 if let Some(chunk) = &mut f.chunk {
-                    chunk.enable_cell_contacts(studio);
+                    chunk.enable_cell_contacts(studio || linked);
                 }
                 self.debris.body_motion_mj = self
                     .debris
@@ -792,37 +805,107 @@ mod tests {
         let mut r = crate::blast::BlastRange::with_layout(config, layout).unwrap();
         let u = &r.units[0];
         let b = &u.body;
-        let mut cells = None;
-        'boxes: for z in (0..usize::from(b.vol.nz).saturating_sub(3)).step_by(4) {
-            for y in (0..usize::from(b.vol.ny).saturating_sub(3)).step_by(4) {
-                for x in (0..usize::from(b.vol.nx).saturating_sub(3)).step_by(4) {
-                    let group: Vec<_> = (z..z + 4)
-                        .flat_map(|z| {
-                            (y..y + 4).flat_map(move |y| (x..x + 4).map(move |x| [x, y, z]))
-                        })
-                        .collect();
-                    if group.iter().all(|&[x, y, z]| {
-                        b.vol.get(x, y, z) && b.part_at(x, y, z) == voxel::Part::Armour
-                    }) {
-                        cells = Some(group);
-                        break 'boxes;
+        let frame_key = |y: usize| {
+            let frame = u.root_frame(y);
+            (frame.x, frame.y, frame.z, frame.world([Fx::ZERO; 3]))
+        };
+        let nx = usize::from(b.vol.nx);
+        let ny = usize::from(b.vol.ny);
+        let nz = usize::from(b.vol.nz);
+        let mut cells = Vec::new();
+        'boxes: for bz in (0..nz).step_by(4) {
+            let z_end = (bz + 4).min(nz);
+            for by in (0..ny).step_by(4) {
+                let y_end = (by + 4).min(ny);
+                for bx in (0..nx).step_by(4) {
+                    let x_end = (bx + 4).min(nx);
+                    let mut visited = [[[false; 4]; 4]; 4];
+                    for cz in bz..z_end {
+                        for cy in by..y_end {
+                            for cx in bx..x_end {
+                                if visited[cz - bz][cy - by][cx - bx]
+                                    || !b.vol.get(cx, cy, cz)
+                                    || b.part_at(cx, cy, cz) != voxel::Part::Armour
+                                {
+                                    continue;
+                                }
+                                let group_id = fracture_group(b, 0, [cx, cy, cz]);
+                                let fkey = frame_key(cy);
+                                let mut queue = std::collections::VecDeque::new();
+                                let mut comp = Vec::new();
+                                visited[cz - bz][cy - by][cx - bx] = true;
+                                queue.push_back([cx, cy, cz]);
+                                while let Some([x, y, z]) = queue.pop_front() {
+                                    comp.push([x, y, z]);
+                                    for [dx, dy, dz] in [
+                                        [1isize, 0, 0],
+                                        [-1, 0, 0],
+                                        [0, 1, 0],
+                                        [0, -1, 0],
+                                        [0, 0, 1],
+                                        [0, 0, -1],
+                                    ] {
+                                        let Some(nx_c) = x.checked_add_signed(dx) else {
+                                            continue;
+                                        };
+                                        let Some(ny_c) = y.checked_add_signed(dy) else {
+                                            continue;
+                                        };
+                                        let Some(nz_c) = z.checked_add_signed(dz) else {
+                                            continue;
+                                        };
+                                        if nx_c < bx
+                                            || nx_c >= x_end
+                                            || ny_c < by
+                                            || ny_c >= y_end
+                                            || nz_c < bz
+                                            || nz_c >= z_end
+                                        {
+                                            continue;
+                                        }
+                                        if visited[nz_c - bz][ny_c - by][nx_c - bx]
+                                            || !b.vol.get(nx_c, ny_c, nz_c)
+                                            || b.part_at(nx_c, ny_c, nz_c) != voxel::Part::Armour
+                                            || fracture_group(b, 0, [nx_c, ny_c, nz_c]) != group_id
+                                            || frame_key(ny_c) != fkey
+                                        {
+                                            continue;
+                                        }
+                                        visited[nz_c - bz][ny_c - by][nx_c - bx] = true;
+                                        queue.push_back([nx_c, ny_c, nz_c]);
+                                    }
+                                }
+                                if comp.len() > cells.len() {
+                                    cells = comp;
+                                    if cells.len() == 64 {
+                                        break 'boxes;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        let cells = cells.expect("fixture has a full armour fracture box");
+        assert!(
+            cells.len() >= 8,
+            "fixture has a contiguous multi-cell armour fracture group"
+        );
+        #[cfg(not(feature = "foundry"))]
+        assert_eq!(cells.len(), 64);
         let m = &mut r.matter;
         // Four old settled pieces plus ONE free slot must admit the whole
-        // connected 64-cell plate without changing its exact final geometry.
+        // connected armour plate without changing its exact final geometry.
         m.tuning.max_fragments = 5;
         m.tuning.max_flying = 1;
         m.begin(u32::MAX, 4);
         // Existing settled pieces must keep their positions, shape, order
         // and ledger owners when only the new suffix is compacted.
         let mut prefix_cells = Vec::new();
-        'prefix: for z in 0..usize::from(b.vol.nz) {
-            for y in 0..usize::from(b.vol.ny) {
-                for x in 0..usize::from(b.vol.nx) {
+        let before_prefix = m.economy.ledger.held(m.body_container(0));
+        'prefix: for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
                     if !b.vol.get(x, y, z) || cells.contains(&[x, y, z]) {
                         continue;
                     }
@@ -840,6 +923,15 @@ mod tests {
                 }
             }
         }
+        assert_eq!(prefix_cells.len(), 4);
+        let quantum = m.economy.ledger.held(m.debris.fragments[0].held);
+        assert!(quantum > 0);
+        assert_eq!(
+            before_prefix - m.economy.ledger.held(m.body_container(0)),
+            4 * quantum
+        );
+        #[cfg(not(feature = "foundry"))]
+        assert_eq!(quantum, m.economy.per_voxel(3));
         let signature = |f: &Fragment| {
             (
                 f.id, f.held, f.position, f.velocity, f.basis, f.shape, f.side, f.count, f.mass_g,
@@ -867,9 +959,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             prefix
         );
-        assert_eq!(m.admission.body, [68, 0, 0]);
+        let total = 4 + cells.len();
+        assert_eq!(m.admission.body, [total.try_into().unwrap(), 0, 0]);
         assert_eq!(m.debris.fragments.len(), 5);
-        assert_eq!(m.debris.fragments.iter().map(|f| f.count).sum::<u32>(), 68);
+        assert_eq!(
+            m.debris.fragments.iter().map(|f| f.count).sum::<u32>(),
+            total as u32
+        );
         let mut restored = BTreeSet::new();
         for f in &m.debris.fragments[4..] {
             if let Some(chunk) = &f.chunk {
@@ -915,8 +1011,12 @@ mod tests {
             expected_mass
         );
         assert_eq!(
+            m.economy.ledger.held(m.debris.fragments[4].held),
+            cells.len() as u64 * quantum
+        );
+        assert_eq!(
             body_before - m.economy.ledger.held(m.body_container(0)),
-            64 * m.economy.per_voxel(3)
+            cells.len() as u64 * quantum
         );
         assert!(m.economy.ledger.balanced());
         assert!(m

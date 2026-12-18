@@ -44,6 +44,20 @@ fn designation(kind: RangeUnitKind) -> &'static str {
     crate::unit_names::names(kind).code
 }
 
+fn badge_label(sim: &BlastRange, id: usize, kind: RangeUnitKind, selected: bool) -> &'static str {
+    if let Some(model) = crate::unit_names::custom_picture(sim, id) {
+        let custom: &'static str = if selected {
+            model.title.as_ref()
+        } else {
+            model.callsign.as_ref()
+        };
+        if !custom.is_empty() {
+            return custom;
+        }
+    }
+    badge_name(kind, selected)
+}
+
 const BADGE_HEIGHT: f32 = 18.0;
 const DECONFLICT_GAP: f32 = 4.0;
 
@@ -447,10 +461,7 @@ pub fn update(
             };
             let selected = edit.selected_units.contains(&id)
                 || (edit.selected_units.is_empty() && edit.controlled == Some(id));
-            let base_code = super::unit_names::picture(&scene.sim, id)
-                .map_or_else(|| badge_name(kind, selected), |m| {
-                    if selected { m.title.as_ref() } else { m.callsign.as_ref() }
-                });
+            let base_code = badge_label(&scene.sim, id, kind, selected);
             let id_digits = (id + 1).ilog10().max(1) + 1;
             let single_w = estimate_badge_width(base_code)
                 + if selected { (1 + id_digits) as f32 * 6.8 } else { 0.0 };
@@ -870,6 +881,11 @@ mod tests {
                 (px(expected.x - half_w), px(expected.y - 20.)),
                 "unit badge at UI scale {ui_scale}"
             );
+            assert_eq!(
+                app.world().get::<Text>(icons.entries[0].label).unwrap().0,
+                designation(RangeUnitKind::Tank),
+                "unit badge label at UI scale {ui_scale}"
+            );
             let label_font = app.world().get::<TextFont>(icons.entries[0].label).unwrap();
             assert_eq!(label_font.font_size, FontSize::Px(12.0));
             let enemy_accent = app
@@ -1026,5 +1042,53 @@ mod tests {
             .unwrap()
             .0
             .is_empty());
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn foundry_bodies_keep_localized_strategic_badge_labels() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/fixture-drive.ron")).unwrap();
+        layout.size = [768, 256, 768];
+        layout.gun = [64, 16, 64];
+        layout.target = [400, 16, 400];
+        layout.clear_min = [1, 1];
+        layout.clear_max = [767, 767];
+        layout.idle_enemies = true;
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [160, 16, 160],
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::KilFactoryT1,
+                allied: true,
+                at: [480, 16, 480],
+                weapon: None,
+            },
+        ];
+        layout.blocks = vec![
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [768, 256, 768],
+                material: 0,
+            },
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [768, 16, 768],
+                material: 1,
+            },
+        ];
+        layout.ready = None;
+        let sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        for (id, kind) in [(0, RangeUnitKind::Tank), (1, RangeUnitKind::KilFactoryT1)] {
+            assert!(sim_core::blast::foundry::registered(kind));
+            assert!(crate::unit_names::picture(&sim, id).is_some());
+            assert!(crate::unit_names::custom_picture(&sim, id).is_none());
+            assert_eq!(badge_label(&sim, id, kind, false), badge_name(kind, false));
+            assert_eq!(badge_label(&sim, id, kind, true), badge_name(kind, true));
+        }
     }
 }

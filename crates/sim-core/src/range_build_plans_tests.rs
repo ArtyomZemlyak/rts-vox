@@ -263,6 +263,34 @@ fn movement_can_be_queued_between_buildings_and_new_orders_replace_the_queue() {
 }
 
 #[test]
+fn skoba_save_load_preserves_base_matter_across_alternate_poses() {
+    let original = scene();
+    let cfg = original.config;
+    let mut layout = original.layout.clone().unwrap();
+    drop(original);
+    let skoba_id = layout.units.len();
+    layout.units.push(RangeUnitDef {
+        kind: RangeUnitKind::SkobaDrone,
+        allied: true,
+        at: [800, 120, 1100],
+        weapon: None,
+    });
+    let mut r = BlastRange::with_saved_layout(cfg, layout).unwrap();
+    r.set_physics_workers(1);
+    assert_eq!(r.units[skoba_id].kind, RangeUnitKind::SkobaDrone);
+    let base = r.matter.kind_matter(RangeUnitKind::SkobaDrone);
+    let initial = r.matter.economy.ledger.initial();
+    for form in [1u8, 2, 0] {
+        r.units[skoba_id].restore_skoba_form(form);
+        assert_eq!(r.units[skoba_id].skoba_form, form);
+        assert_eq!(r.matter.template_matter(&r.units[skoba_id]), base);
+        assert_eq!(r.matter.economy.ledger.initial(), initial);
+        assert!(r.matter.economy.ledger.balanced());
+        restore(&r);
+    }
+}
+
+#[test]
 fn greben_plans_wait_their_turn_and_cancelling_loaded_drones_returns_all_material() {
     let original = scene();
     let cfg = original.config;

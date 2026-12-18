@@ -1,0 +1,913 @@
+//! Complete per-unit VXM1 meshes bound to Foundry templates.
+//!
+//! Each registered kind embeds its own immutable VXM1 byte stream and is
+//! decoded lazily once on first bind. No legacy VXP gallery or VXF overlay
+//! data is consulted or mixed for Foundry templates.
+use super::{Cell, Pack, Portion, Reader, Rigid, UnitBody, MAX_BYTES, OUTSIDE};
+use crate::look;
+use modding::range::RangeUnitKind;
+use std::sync::OnceLock;
+
+/// Reserved catalog index range (`160..191`) disjoint from legacy VXP packs.
+pub const INDEX_BASE: u8 = 160;
+/// Reserved catalog index base (`192..`) for Foundry variant packs, disjoint from `160..=190`.
+pub const VARIANT_INDEX_BASE: u8 = 192;
+const Q: u16 = 64;
+
+static PACKS: [OnceLock<Option<Pack>>; RangeUnitKind::COUNT] =
+    [const { OnceLock::new() }; RangeUnitKind::COUNT];
+static SKOBA_PACKS: [OnceLock<Option<Pack>>; 2] = [const { OnceLock::new() }; 2];
+
+fn raw(kind: RangeUnitKind) -> Option<&'static [u8]> {
+    macro_rules! foundry_models {
+        ($($unit:ident),* $(,)?) => {
+            #[allow(unreachable_patterns)]
+            match kind {
+                $(
+                    RangeUnitKind::$unit => Some(
+                        include_bytes!(concat!(
+                            env!("CARGO_MANIFEST_DIR"),
+                            "/../../data/asset-studio/foundry/",
+                            stringify!($unit),
+                            "/model.vxm"
+                        ))
+                        .as_slice(),
+                    ),
+                )*
+                _ => None,
+            }
+        };
+    }
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/asset-studio/foundry/catalog.in"
+    ))
+}
+
+fn raw_skoba_variants() -> Option<[&'static [u8]; 2]> {
+    macro_rules! pick_skoba {
+        () => {
+            None
+        };
+        (SkobaDrone $(, $rest:ident)*) => {
+            Some([
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../data/asset-studio/foundry/SkobaDrone/compact/model.vxm"
+                ))
+                .as_slice(),
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../data/asset-studio/foundry/SkobaDrone/cargo/model.vxm"
+                ))
+                .as_slice(),
+            ])
+        };
+        ($other:ident $(, $rest:ident)*) => {
+            pick_skoba!($($rest),*)
+        };
+    }
+    macro_rules! foundry_models {
+        ($($unit:ident),* $(,)?) => {
+            pick_skoba!($($unit),*)
+        };
+    }
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/asset-studio/foundry/catalog.in"
+    ))
+}
+
+fn raw_skoba_variant(form: u8) -> Option<&'static [u8]> {
+    let [compact, cargo] = raw_skoba_variants()?;
+    match form {
+        1 => Some(compact),
+        2 => Some(cargo),
+        _ => None,
+    }
+}
+
+pub fn available(kind: RangeUnitKind) -> bool {
+    raw(kind).is_some()
+}
+
+pub fn available_variant(kind: RangeUnitKind, variant: u8) -> bool {
+    match (kind, variant) {
+        (_, 0) => raw(kind).is_some(),
+        (RangeUnitKind::SkobaDrone, 1 | 2) => raw_skoba_variant(variant).is_some(),
+        _ => false,
+    }
+}
+
+pub fn variant_index(kind: RangeUnitKind, variant: u8) -> Option<u8> {
+    match (kind, variant) {
+        (_, 0) => INDEX_BASE.checked_add(u8::try_from(kind.index()).ok()?),
+        (RangeUnitKind::SkobaDrone, 1) => Some(VARIANT_INDEX_BASE),
+        (RangeUnitKind::SkobaDrone, 2) => VARIANT_INDEX_BASE.checked_add(1),
+        _ => None,
+    }
+}
+
+pub(super) fn is_foundry(pack: &Pack) -> bool {
+    pack.data.get(..4) == Some(b"VXM1")
+}
+
+fn labels(kind: RangeUnitKind) -> (&'static str, &'static str) {
+    match kind {
+        RangeUnitKind::Tank => ("Tank", "TNK-1"),
+        RangeUnitKind::Strider => ("Strider", "STR-1"),
+        RangeUnitKind::Spider => ("Spider", "SPD-1"),
+        RangeUnitKind::Artillery => ("Artillery", "ART-1"),
+        RangeUnitKind::TurretT1 => ("Turret T1", "TUR-1"),
+        RangeUnitKind::TurretT2 => ("Turret T2", "TUR-2"),
+        RangeUnitKind::Base => ("Base", "BASE"),
+        RangeUnitKind::ArtilleryT2 => ("Artillery T2", "ART-2"),
+        RangeUnitKind::ArtilleryTurretT2 => ("Artillery Turret T2", "ATUR-2"),
+        RangeUnitKind::ArtilleryTurretT3 => ("Artillery Turret T3", "ATUR-3"),
+        RangeUnitKind::NuclearSilo => ("Nuclear Silo", "SILO"),
+        RangeUnitKind::Crawler => ("Crawler", "CRW-1"),
+        RangeUnitKind::LightningTank => ("Lightning Tank", "LTNK"),
+        RangeUnitKind::EidolonTank => ("Eidolon Tank", "EID-1"),
+        RangeUnitKind::Walker04 => ("Walker 04", "WLK-4"),
+        RangeUnitKind::RazlomT3 => ("Razlom T3", "RZL-3"),
+        RangeUnitKind::GrebenStorage => ("Greben Storage", "GRB-S"),
+        RangeUnitKind::KilFactoryT1 => ("Kil Factory T1", "KIL-1"),
+        RangeUnitKind::KilFactoryT2 => ("Kil Factory T2", "KIL-2"),
+        RangeUnitKind::KilFactoryT3 => ("Kil Factory T3", "KIL-3"),
+        RangeUnitKind::KilFactoryT4 => ("Kil Factory T4", "KIL-4"),
+        RangeUnitKind::SkobaDrone => ("Skoba Drone", "SKB-D"),
+        RangeUnitKind::Commander => ("Commander", "CMD-1"),
+        RangeUnitKind::PowerPlantT1 => ("Power Plant T1", "PWR-1"),
+        RangeUnitKind::PowerPlantT2 => ("Power Plant T2", "PWR-2"),
+        RangeUnitKind::PowerPlantT3 => ("Power Plant T3", "PWR-3"),
+        RangeUnitKind::PryahaT4 => ("Pryaha T4", "PRY-4"),
+        RangeUnitKind::KupelT4 => ("Kupel T4", "KPL-4"),
+        RangeUnitKind::Meridian => ("Meridian", "MRD-1"),
+        RangeUnitKind::Iris => ("Iris", "IRS-1"),
+        RangeUnitKind::Fumarole => ("Fumarole", "FMR-1"),
+    }
+}
+
+fn parse_group(r: &mut Reader<'_>, size: Cell, split: u8) -> Option<Rigid> {
+    let [nx, ny, nz] = size.map(usize::from);
+    let volume = nx.checked_mul(ny)?.checked_mul(nz)?;
+    let count = r.short()?;
+    if count == 0 || count == OUTSIDE || usize::from(count) > volume {
+        return None;
+    }
+    let mut cells = Vec::with_capacity(usize::from(count));
+    let mut lookup = Vec::with_capacity(usize::from(count));
+    let mut frame_cells = [0usize; 2];
+    for id in 0..count {
+        let i = r.number()?;
+        let code = r.byte()?;
+        let finish = code >> 4;
+        let role = code & 15;
+        if i >= volume
+            || finish == 0
+            || usize::from(finish) > look::FINISHES
+            || !matches!(role, 1..=5)
+        {
+            return None;
+        }
+        let p = [
+            (i % nx) as u8,
+            (i / nx % ny) as u8,
+            (i / (nx * ny)) as u8,
+        ];
+        frame_cells[usize::from(p[1] < split)] += 1;
+        cells.push((p, code));
+        lookup.push((p, id));
+    }
+    lookup.sort_unstable();
+    if lookup.windows(2).any(|w| w[0].0 == w[1].0) {
+        return None;
+    }
+    let total = r.number()?;
+    if total == 0 || total > usize::from(u16::MAX) {
+        return None;
+    }
+    let mut solids = Vec::with_capacity(total);
+    let mut incident = Vec::new();
+    for index in 0..total {
+        let solid = r.solid(size, [0; 3], Q, count, false)?;
+        if split != 0 {
+            let below = |p: &Portion| cells[usize::from(p.owner)].0[1] < split;
+            let fixed = below(&solid.portions[0]);
+            if solid.portions.iter().any(|p| below(p) != fixed)
+                || solid.vertices.iter().any(|v| {
+                    let dy = v.y - f32::from(split);
+                    (fixed && dy > 0.) || (!fixed && dy < 0.)
+                })
+            {
+                return None;
+            }
+        }
+        incident.extend(solid.portions.iter().map(|p| (p.owner, index as u16)));
+        solids.push(solid);
+    }
+    incident.sort_unstable();
+    let neighbours = cells
+        .iter()
+        .map(|&(p, _)| {
+            super::super::SIDES.map(|(_, axis, positive)| {
+                let mut q = p;
+                q[axis] = if positive {
+                    match q[axis].checked_add(1) {
+                        Some(v) if v < size[axis] => v,
+                        _ => return OUTSIDE,
+                    }
+                } else {
+                    match q[axis].checked_sub(1) {
+                        Some(v) => v,
+                        None => return OUTSIDE,
+                    }
+                };
+                lookup
+                    .binary_search_by_key(&q, |v| v.0)
+                    .map_or(OUTSIDE, |k| lookup[k].1)
+            })
+        })
+        .collect();
+    // VXM1 has no rest-pose origins; store the frame's local dims in `origin`
+    // so `matches` validates every segment without changing `Rigid`'s layout.
+    Some(Rigid {
+        origin: size,
+        frame_cells,
+        neighbours,
+        lookup,
+        incident,
+        cells,
+        solids,
+    })
+}
+
+#[allow(dead_code)]
+pub(super) fn parse(bytes: &[u8], kind: RangeUnitKind) -> Option<Pack> {
+    parse_variant(bytes, kind, 0)
+}
+
+pub(super) fn parse_variant(bytes: &[u8], kind: RangeUnitKind, variant: u8) -> Option<Pack> {
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let index = variant_index(kind, variant)?;
+    let mut r = Reader { data: bytes, at: 0 };
+    if r.take(4)? != b"VXM1" {
+        return None;
+    }
+    let mm = r.short()?;
+    let turret_y = r.byte()?;
+    let frame_count = r.byte()?;
+    if mm == 0 || frame_count == 0 {
+        return None;
+    }
+    let mut size = [0; 3];
+    let mut groups = Vec::with_capacity(usize::from(frame_count));
+    for frame in 0..usize::from(frame_count) {
+        let dims: Cell = r.take(3)?.try_into().ok()?;
+        if dims.contains(&0) {
+            return None;
+        }
+        if frame == 0 {
+            size = dims;
+            if turret_y != 0 && turret_y >= dims[1] {
+                return None;
+            }
+        }
+        let split = if frame == 0 { turret_y } else { 0 };
+        groups.push(parse_group(&mut r, dims, split)?);
+    }
+    if r.at != bytes.len() {
+        return None;
+    }
+    let (title, callsign) = labels(kind);
+    Some(Pack {
+        index,
+        turret_y,
+        paint: None,
+        team_paint: [0; look::FINISHES],
+        size,
+        mm,
+        title: title.into(),
+        callsign: callsign.into(),
+        groups,
+        data: bytes.into(),
+    })
+}
+
+pub(super) fn matches(pack: &Pack, body: &UnitBody) -> bool {
+    if !is_foundry(pack)
+        || body.mm != pack.mm
+        || body.turret_y != pack.turret_y
+        || pack.size != [body.vol.nx, body.vol.ny, body.vol.nz]
+        || body.segments.len() + 1 != pack.groups.len()
+    {
+        return false;
+    }
+    for (i, rigid) in pack.groups.iter().enumerate() {
+        let part = if i == 0 {
+            body
+        } else {
+            let seg = &body.segments[i - 1].body;
+            if seg.turret_y != 0 {
+                return false;
+            }
+            seg
+        };
+        let v = &part.vol;
+        if part.mm != pack.mm
+            || rigid.origin != [v.nx, v.ny, v.nz]
+            || part.solid_count() as usize != rigid.cells.len()
+        {
+            return false;
+        }
+        for &(p, code) in &rigid.cells {
+            if p[0] >= v.nx || p[1] >= v.ny || p[2] >= v.nz {
+                return false;
+            }
+            let [x, y, z] = p.map(usize::from);
+            if !v.get(x, y, z)
+                || part.finish_at(x, y, z) != code >> 4
+                || part.part_at(x, y, z) as u8 + 1 != code & 15
+                || part.cut_at(x, y, z) != 0
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn load_variant(kind: RangeUnitKind, variant: u8, template: &UnitBody) -> Option<Pack> {
+    let bytes = match (kind, variant) {
+        (_, 0) => raw(kind)?,
+        (RangeUnitKind::SkobaDrone, 1 | 2) => raw_skoba_variant(variant)?,
+        _ => return None,
+    };
+    let pack = parse_variant(bytes, kind, variant)?;
+    matches(&pack, template).then_some(pack)
+}
+
+#[allow(dead_code)]
+pub(super) fn bound(kind: RangeUnitKind, template: &UnitBody) -> Option<&'static Pack> {
+    bound_variant(kind, 0, template)
+}
+
+pub(super) fn bound_variant(
+    kind: RangeUnitKind,
+    variant: u8,
+    template: &UnitBody,
+) -> Option<&'static Pack> {
+    let slot = match (kind, variant) {
+        (_, 0) => &PACKS[kind.index()],
+        (RangeUnitKind::SkobaDrone, 1) => &SKOBA_PACKS[0],
+        (RangeUnitKind::SkobaDrone, 2) => &SKOBA_PACKS[1],
+        _ => return None,
+    };
+    slot.get_or_init(|| load_variant(kind, variant, template))
+        .as_ref()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VxmReport {
+    pub frames: usize,
+    pub cells: usize,
+    pub solids: usize,
+    pub portions: usize,
+}
+
+/// Validate an arbitrary VXM1 stream against a preflighted `UnitBody` without touching caches.
+pub fn verify(kind: RangeUnitKind, template: &UnitBody, bytes: &[u8]) -> Result<VxmReport, String> {
+    verify_variant(kind, 0, template, bytes)
+}
+
+/// Validate an arbitrary VXM1 stream for a specific Foundry variant (`0` = base, `1` = compact, `2` = cargo).
+pub fn verify_variant(
+    kind: RangeUnitKind,
+    variant: u8,
+    template: &UnitBody,
+    bytes: &[u8],
+) -> Result<VxmReport, String> {
+    if variant_index(kind, variant).is_none() {
+        return Err(format!("{kind:?}: unsupported foundry variant {variant}"));
+    }
+    let pack = parse_variant(bytes, kind, variant).ok_or_else(|| diagnose_parse(kind, bytes))?;
+    if !matches(&pack, template) {
+        return Err(diagnose_match(kind, &pack, template));
+    }
+    let (cells, solids, portions) = pack.groups.iter().fold((0, 0, 0), |(c, s, p), g| {
+        (c + g.cells.len(), s + g.solids.len(), p + g.solids.iter().map(|x| x.portions.len()).sum::<usize>())
+    });
+    Ok(VxmReport { frames: pack.groups.len(), cells, solids, portions })
+}
+
+#[cfg(test)]
+mod skoba_variant_tests {
+    use super::*;
+
+    #[test]
+    fn variant_indices_stay_in_192_plus_without_colliding_with_base_range() {
+        assert!(
+            usize::from(INDEX_BASE) + RangeUnitKind::COUNT <= usize::from(VARIANT_INDEX_BASE)
+        );
+        let mut base_indices = Vec::with_capacity(RangeUnitKind::COUNT);
+        for kind in RangeUnitKind::ALL {
+            let idx = variant_index(kind, 0).expect("base foundry index");
+            assert!(idx >= INDEX_BASE && idx < VARIANT_INDEX_BASE);
+            assert!(!base_indices.contains(&idx));
+            base_indices.push(idx);
+            if kind != RangeUnitKind::SkobaDrone {
+                assert_eq!(variant_index(kind, 1), None);
+                assert_eq!(variant_index(kind, 2), None);
+            }
+        }
+        let compact = variant_index(RangeUnitKind::SkobaDrone, 1).expect("compact index");
+        let cargo = variant_index(RangeUnitKind::SkobaDrone, 2).expect("cargo index");
+        assert_eq!(compact, VARIANT_INDEX_BASE);
+        assert_eq!(cargo, VARIANT_INDEX_BASE + 1);
+        assert_eq!(variant_index(RangeUnitKind::SkobaDrone, 3), None);
+        assert!(!base_indices.contains(&compact));
+        assert!(!base_indices.contains(&cargo));
+    }
+
+    #[test]
+    fn skoba_variant_packs_follow_catalog_availability_and_indices() {
+        for kind in RangeUnitKind::ALL {
+            assert_eq!(available_variant(kind, 0), available(kind));
+            if kind != RangeUnitKind::SkobaDrone {
+                assert!(!available_variant(kind, 1));
+                assert!(!available_variant(kind, 2));
+            }
+        }
+        assert!(verify_variant(RangeUnitKind::Tank, 1, &UnitBody::new(4, 4, 4, 1), b"VXM1").is_err());
+
+        if available(RangeUnitKind::SkobaDrone) {
+            assert!(available_variant(RangeUnitKind::SkobaDrone, 1));
+            assert!(available_variant(RangeUnitKind::SkobaDrone, 2));
+            let p0 = parse_variant(
+                raw(RangeUnitKind::SkobaDrone).unwrap(),
+                RangeUnitKind::SkobaDrone,
+                0,
+            )
+            .expect("SkobaDrone base VXM");
+            let p1 = parse_variant(
+                raw_skoba_variant(1).unwrap(),
+                RangeUnitKind::SkobaDrone,
+                1,
+            )
+            .expect("SkobaDrone compact VXM");
+            let p2 = parse_variant(
+                raw_skoba_variant(2).unwrap(),
+                RangeUnitKind::SkobaDrone,
+                2,
+            )
+            .expect("SkobaDrone cargo VXM");
+            assert!(is_foundry(&p0) && is_foundry(&p1) && is_foundry(&p2));
+            assert_eq!(
+                p0.index,
+                variant_index(RangeUnitKind::SkobaDrone, 0).unwrap()
+            );
+            assert_eq!(p1.index, VARIANT_INDEX_BASE);
+            assert_eq!(p2.index, VARIANT_INDEX_BASE + 1);
+            assert_ne!(p0.index, p1.index);
+            assert_ne!(p0.index, p2.index);
+            assert_ne!(p1.index, p2.index);
+        } else {
+            assert!(!available_variant(RangeUnitKind::SkobaDrone, 1));
+            assert!(!available_variant(RangeUnitKind::SkobaDrone, 2));
+            if let Some(sample) = RangeUnitKind::ALL.into_iter().find_map(raw) {
+                let p1 = parse_variant(sample, RangeUnitKind::SkobaDrone, 1)
+                    .expect("variant 1 parse");
+                let p2 = parse_variant(sample, RangeUnitKind::SkobaDrone, 2)
+                    .expect("variant 2 parse");
+                assert!(is_foundry(&p1) && is_foundry(&p2));
+                assert_eq!(p1.index, VARIANT_INDEX_BASE);
+                assert_eq!(p2.index, VARIANT_INDEX_BASE + 1);
+            }
+        }
+    }
+}
+
+fn diagnose_parse(kind: RangeUnitKind, bytes: &[u8]) -> String {
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        return format!("{kind:?}: vxm size {} out of 1..={MAX_BYTES}", bytes.len());
+    }
+    let mut r = Reader { data: bytes, at: 0 };
+    if r.take(4) != Some(b"VXM1".as_slice()) {
+        return format!("{kind:?}: invalid vxm magic");
+    }
+    let (Some(mm), Some(ty), Some(frames)) = (r.short(), r.byte(), r.byte()) else {
+        return format!("{kind:?}: truncated vxm header");
+    };
+    if mm == 0 || frames == 0 {
+        return format!("{kind:?}: invalid vxm header mm={mm} frames={frames}");
+    }
+    for f in 0..usize::from(frames) {
+        let Some(d) = r.take(3) else { return format!("{kind:?}: frame {f}: truncated dims at {}", r.at); };
+        let dims: Cell = [d[0], d[1], d[2]];
+        if dims.contains(&0) || (f == 0 && ty != 0 && ty >= dims[1]) {
+            return format!("{kind:?}: frame {f}: bad dims {dims:?} turret_y={ty}");
+        }
+        let start = r.at;
+        if parse_group(&mut r, dims, if f == 0 { ty } else { 0 }).is_none() {
+            return format!("{kind:?}: frame {f}: bad group dims={dims:?} bytes={start}..{}", r.at);
+        }
+    }
+    format!("{kind:?}: vxm parse failed (parsed {}/{})", r.at, bytes.len())
+}
+
+fn diagnose_match(kind: RangeUnitKind, pack: &Pack, body: &UnitBody) -> String {
+    let root = [body.vol.nx, body.vol.ny, body.vol.nz];
+    if body.mm != pack.mm || body.turret_y != pack.turret_y || pack.size != root || body.segments.len() + 1 != pack.groups.len() {
+        return format!("{kind:?}: header body=(mm={},split={},size={root:?},frames={}) vxm=(mm={},split={},size={:?},frames={})", body.mm, body.turret_y, body.segments.len() + 1, pack.mm, pack.turret_y, pack.size, pack.groups.len());
+    }
+    for (i, rigid) in pack.groups.iter().enumerate() {
+        let part = if i == 0 { body } else { &body.segments[i - 1].body };
+        let (v, dims) = (&part.vol, [part.vol.nx, part.vol.ny, part.vol.nz]);
+        if (i > 0 && part.turret_y != 0) || part.mm != pack.mm || rigid.origin != dims || part.solid_count() as usize != rigid.cells.len() {
+            return format!("{kind:?}: frame {i}: body=(mm={},split={},dims={dims:?},cells={}) vxm=(mm={},dims={:?},cells={})", part.mm, part.turret_y, part.solid_count(), pack.mm, rigid.origin, rigid.cells.len());
+        }
+        for &(p, code) in &rigid.cells {
+            let [x, y, z] = p.map(usize::from);
+            if p[0] >= v.nx || p[1] >= v.ny || p[2] >= v.nz || !v.get(x, y, z) {
+                return format!("{kind:?}: frame {i}: cell {p:?} empty in body");
+            }
+            if part.finish_at(x, y, z) != code >> 4 || part.part_at(x, y, z) as u8 + 1 != code & 15 || part.cut_at(x, y, z) != 0 {
+                return format!("{kind:?}: frame {i}: cell {p:?} body=(f={},r={},cut={}) vxm=(f={},r={})", part.finish_at(x, y, z), part.part_at(x, y, z) as u8 + 1, part.cut_at(x, y, z), code >> 4, code & 15);
+            }
+        }
+    }
+    format!("{kind:?}: vxm mismatch")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::View;
+    use super::*;
+    use crate::geom::MeshBuf;
+    use bevy::math::Vec3;
+    use sim_core::blast::RangeUnit;
+
+    fn push_bar(out: &mut Vec<u8>, y0: u16, y1: u16, mat: u8, owners: [u16; 2]) {
+        out.push(mat);
+        let step = 4 * Q;
+        out.extend_from_slice(&12u16.to_le_bytes());
+        let verts = [
+            [0, y0, 0],
+            [1, y0, 0],
+            [2, y0, 0],
+            [0, y1, 0],
+            [1, y1, 0],
+            [2, y1, 0],
+            [0, y0, 1],
+            [1, y0, 1],
+            [2, y0, 1],
+            [0, y1, 1],
+            [1, y1, 1],
+            [2, y1, 1],
+        ];
+        for v in verts {
+            for c in v {
+                out.extend_from_slice(&(c * step).to_le_bytes());
+            }
+        }
+        let orig: [[u16; 4]; 6] = [
+            [0, 3, 5, 2],
+            [6, 8, 11, 9],
+            [0, 2, 8, 6],
+            [3, 9, 11, 5],
+            [0, 6, 9, 3],
+            [2, 5, 11, 8],
+        ];
+        out.extend_from_slice(&(orig.len() as u16).to_le_bytes());
+        for f in orig {
+            out.push(4);
+            for ix in f {
+                out.extend_from_slice(&ix.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&2u16.to_le_bytes());
+        let p0: [(u16, [u16; 4]); 6] = [
+            (OUTSIDE, [0, 3, 4, 1]),
+            (OUTSIDE, [6, 7, 10, 9]),
+            (OUTSIDE, [0, 1, 7, 6]),
+            (OUTSIDE, [3, 9, 10, 4]),
+            (OUTSIDE, [0, 6, 9, 3]),
+            (owners[1], [1, 4, 10, 7]),
+        ];
+        out.extend_from_slice(&owners[0].to_le_bytes());
+        out.extend_from_slice(&(p0.len() as u16).to_le_bytes());
+        for (across, f) in p0 {
+            out.extend_from_slice(&across.to_le_bytes());
+            out.push(4);
+            for ix in f {
+                out.extend_from_slice(&ix.to_le_bytes());
+            }
+        }
+        let p1: [(u16, [u16; 4]); 6] = [
+            (OUTSIDE, [1, 4, 5, 2]),
+            (OUTSIDE, [7, 8, 11, 10]),
+            (OUTSIDE, [1, 2, 8, 7]),
+            (OUTSIDE, [4, 10, 11, 5]),
+            (owners[0], [1, 7, 10, 4]),
+            (OUTSIDE, [2, 5, 11, 8]),
+        ];
+        out.extend_from_slice(&owners[1].to_le_bytes());
+        out.extend_from_slice(&(p1.len() as u16).to_le_bytes());
+        for (across, f) in p1 {
+            out.extend_from_slice(&across.to_le_bytes());
+            out.push(4);
+            for ix in f {
+                out.extend_from_slice(&ix.to_le_bytes());
+            }
+        }
+    }
+
+    fn sample_vxm(mm: u16, split: u8, cross_split: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"VXM1");
+        out.extend_from_slice(&mm.to_le_bytes());
+        out.push(split);
+        out.push(2);
+        // Frame 0 (root): 2x2x1 with lower and upper bars.
+        out.extend_from_slice(&[2, 2, 1]);
+        out.extend_from_slice(&4u16.to_le_bytes());
+        for (idx, code) in [
+            (0u32, (1u8 << 4) | 2),
+            (1u32, (1u8 << 4) | 1),
+            (2u32, (2u8 << 4) | 4),
+            (3u32, (2u8 << 4) | 1),
+        ] {
+            out.extend_from_slice(&idx.to_le_bytes());
+            out.push(code);
+        }
+        out.extend_from_slice(&2u32.to_le_bytes());
+        push_bar(&mut out, 0, if cross_split { 2 } else { 1 }, 1, [0, 1]);
+        push_bar(&mut out, 1, 2, 2, [2, 3]);
+        // Frame 1 (segment 0): 2x1x1 bar.
+        out.extend_from_slice(&[2, 1, 1]);
+        out.extend_from_slice(&2u16.to_le_bytes());
+        for idx in 0u32..2 {
+            out.extend_from_slice(&idx.to_le_bytes());
+            out.push((6u8 << 4) | 1);
+        }
+        out.extend_from_slice(&1u32.to_le_bytes());
+        push_bar(&mut out, 0, 1, 6, [0, 1]);
+        out
+    }
+
+    fn check_buffers(bufs: &[MeshBuf; look::FINISHES]) {
+        for b in bufs {
+            assert_eq!(b.nrm.len(), b.pos.len());
+            assert_eq!(b.col.len(), b.pos.len());
+            assert_eq!(b.uv.len(), b.pos.len());
+            assert_eq!(b.tan.len(), b.pos.len());
+            assert_eq!(b.idx.len() % 3, 0);
+            assert!(b.idx.iter().all(|&i| (i as usize) < b.pos.len()));
+            assert!(b.pos.iter().flatten().all(|v| v.is_finite()));
+            assert!(b.nrm.iter().all(|&n| Vec3::from(n).is_normalized()));
+        }
+    }
+
+    #[test]
+    fn vxm_synthetic_intact_split_and_damaged_rendering() {
+        let bytes = sample_vxm(100, 1, false);
+        let pack = parse(&bytes, RangeUnitKind::Tank).expect("valid vxm");
+        assert!(is_foundry(&pack));
+        assert_eq!(
+            pack.catalog_index(),
+            INDEX_BASE + RangeUnitKind::Tank.index() as u8
+        );
+        assert_eq!(pack.cell_count(), 6);
+        assert!(pack.carries_rigid(None, 2));
+        assert!(!pack.carries_rigid(None, 1));
+        assert!(pack.carries_rigid(Some(0), 1));
+        assert!(!pack.carries_rigid(Some(0), 0));
+
+        // Intact root and segment across all three inspection views.
+        for view in [View::Mesh, View::Atlas, View::Cells] {
+            for seg in [None, Some(0)] {
+                let mut bufs = std::array::from_fn(|_| MeshBuf::default());
+                pack.draw(seg, [0.; 3], [0.3, 0.5, 0.7], &mut bufs, |_| true, |_| 0., view);
+                check_buffers(&bufs);
+                assert!(bufs.iter().any(|b| !b.idx.is_empty()));
+                assert!(bufs.iter().all(|b| b.scars.is_empty()));
+            }
+        }
+
+        // Split draws isolate hull (y < 1) and turret (y >= 1) without cross-plane caps.
+        let mut hull = std::array::from_fn(|_| MeshBuf::default());
+        pack.draw(
+            None,
+            [0.; 3],
+            [0.3, 0.5, 0.7],
+            &mut hull,
+            |p| p[1] < 1,
+            |_| 0.,
+            View::Mesh,
+        );
+        check_buffers(&hull);
+        assert!(hull.iter().any(|b| !b.idx.is_empty()));
+        assert!(hull.iter().all(|b| b.scars.is_empty()));
+        assert!(hull.iter().flat_map(|b| &b.pos).all(|p| p[1] <= 1.0));
+
+        let mut turret = std::array::from_fn(|_| MeshBuf::default());
+        pack.draw(
+            None,
+            [0.; 3],
+            [0.3, 0.5, 0.7],
+            &mut turret,
+            |p| p[1] >= 1,
+            |_| 0.,
+            View::Mesh,
+        );
+        check_buffers(&turret);
+        assert!(turret.iter().any(|b| !b.idx.is_empty()));
+        assert!(turret.iter().all(|b| b.scars.is_empty()));
+        assert!(turret.iter().flat_map(|b| &b.pos).all(|p| p[1] >= 1.0));
+
+        // Damaged model: removing (1, 0, 0) exposes a steel cut cap and denting
+        // (0, 0, 0) insets its outer faces and records scars.
+        let mut damaged = std::array::from_fn(|_| MeshBuf::default());
+        pack.draw(
+            None,
+            [0.; 3],
+            [0.3, 0.5, 0.7],
+            &mut damaged,
+            |p| p != [1, 0, 0],
+            |p| if p == [0, 0, 0] { 0.5 } else { 0. },
+            View::Mesh,
+        );
+        check_buffers(&damaged);
+        assert!(!damaged[look::Finish::Plate as usize].scars.is_empty());
+        assert!(!damaged[look::Finish::Steel as usize].idx.is_empty());
+        assert!(!damaged[look::Finish::Steel as usize].scars.is_empty());
+
+        // Damaged View::Cells exposes the interior neighbour face with a scar.
+        let mut cells_dmg = std::array::from_fn(|_| MeshBuf::default());
+        pack.draw(
+            None,
+            [0.; 3],
+            [0.3, 0.5, 0.7],
+            &mut cells_dmg,
+            |p| p != [1, 0, 0],
+            |_| 0.,
+            View::Cells,
+        );
+        check_buffers(&cells_dmg);
+        assert!(!cells_dmg[look::Finish::Plate as usize].scars.is_empty());
+
+        // Empty occupancy draws nothing.
+        let mut gone = std::array::from_fn(|_| MeshBuf::default());
+        pack.draw(
+            None,
+            [0.; 3],
+            [0.3, 0.5, 0.7],
+            &mut gone,
+            |_| false,
+            |_| 0.,
+            View::Mesh,
+        );
+        assert!(gone.iter().all(|b| b.pos.is_empty() && b.idx.is_empty()));
+    }
+
+    #[test]
+    fn vxm_malformed_streams_are_rejected() {
+        let valid = sample_vxm(100, 1, false);
+        for n in [0, 1, 4, 5, 7, 8, 11, valid.len() / 2, valid.len() - 1] {
+            assert!(parse(&valid[..n], RangeUnitKind::Tank).is_none());
+        }
+        let mut trailing = valid.clone();
+        trailing.push(0);
+        assert!(parse(&trailing, RangeUnitKind::Tank).is_none());
+
+        let mut bad_magic = valid.clone();
+        bad_magic[3] = b'2';
+        assert!(parse(&bad_magic, RangeUnitKind::Tank).is_none());
+
+        assert!(parse(&sample_vxm(0, 0, false), RangeUnitKind::Tank).is_none());
+        assert!(parse(&sample_vxm(100, 2, false), RangeUnitKind::Tank).is_none());
+        assert!(parse(&sample_vxm(100, 1, true), RangeUnitKind::Tank).is_none());
+
+        let mut zero_frames = valid.clone();
+        zero_frames[7] = 0;
+        assert!(parse(&zero_frames, RangeUnitKind::Tank).is_none());
+
+        let mut zero_dim = valid.clone();
+        zero_dim[8] = 0;
+        assert!(parse(&zero_dim, RangeUnitKind::Tank).is_none());
+
+        // Duplicate cell index in frame 0 (cell 1 set to index 0).
+        let mut dup_cell = valid.clone();
+        dup_cell[18] = 0;
+        assert!(parse(&dup_cell, RangeUnitKind::Tank).is_none());
+
+        // Invalid role nibble (0) on cell 0.
+        let mut bad_role = valid.clone();
+        bad_role[17] = 1 << 4;
+        assert!(parse(&bad_role, RangeUnitKind::Tank).is_none());
+
+        // Invalid finish nibble (0) on cell 0.
+        let mut bad_finish = valid.clone();
+        bad_finish[17] = 1;
+        assert!(parse(&bad_finish, RangeUnitKind::Tank).is_none());
+    }
+
+    #[test]
+    fn registered_foundry_models_bind_validate_and_render_damaged() {
+        for kind in RangeUnitKind::ALL {
+            assert_eq!(
+                available(kind),
+                sim_core::blast::foundry::registered(kind),
+                "catalog mismatch for {kind:?}"
+            );
+            if !available(kind) {
+                continue;
+            }
+            let unit = RangeUnit::of_kind(kind, [0; 3]);
+            let source = unit
+                .authored_template()
+                .expect("foundry unit missing authored_template");
+            assert_eq!(sim_core::blast::foundry::kind_of(source), Some(kind));
+            let pack = super::super::bound(source).expect("foundry pack failed to bind");
+            let pack2 = super::super::bound(source).expect("foundry pack failed second bind");
+            assert!(std::ptr::eq(pack, pack2));
+            assert!(is_foundry(pack));
+            assert_eq!(pack.catalog_index(), INDEX_BASE + kind.index() as u8);
+            assert!(pack.matches(&unit.body), "{kind:?} pack mismatch");
+            assert!(!pack.title.is_empty() && !pack.callsign.is_empty());
+
+            // Verify every frame renders intact, damaged, and as a sparse fragment.
+            for frame in 0..pack.groups.len() {
+                let seg = frame.checked_sub(1);
+                let rigid = &pack.groups[frame];
+                let sample = rigid.cells[rigid.cells.len() / 2].0;
+
+                let mut intact = std::array::from_fn(|_| MeshBuf::default());
+                pack.draw(
+                    seg,
+                    [0.; 3],
+                    [0.2, 0.4, 0.8],
+                    &mut intact,
+                    |_| true,
+                    |_| 0.,
+                    View::Mesh,
+                );
+                check_buffers(&intact);
+                assert!(intact.iter().any(|b| !b.idx.is_empty()), "{kind:?} frame {frame}");
+
+                let mut damaged = std::array::from_fn(|_| MeshBuf::default());
+                pack.draw(
+                    seg,
+                    [0.; 3],
+                    [0.2, 0.4, 0.8],
+                    &mut damaged,
+                    |p| p != sample,
+                    |p| if p[0] == sample[0] { 0.35 } else { 0. },
+                    View::Mesh,
+                );
+                check_buffers(&damaged);
+
+                let mut dense_frag = std::array::from_fn(|_| MeshBuf::default());
+                let mut sparse_frag = std::array::from_fn(|_| MeshBuf::default());
+                pack.draw_selected(
+                    seg,
+                    [0.; 3],
+                    [0.2, 0.4, 0.8],
+                    &mut dense_frag,
+                    |p| p == sample,
+                    |_| 0.25,
+                    View::Mesh,
+                    None,
+                );
+                pack.draw_selected(
+                    seg,
+                    [0.; 3],
+                    [0.2, 0.4, 0.8],
+                    &mut sparse_frag,
+                    |p| p == sample,
+                    |_| 0.25,
+                    View::Mesh,
+                    Some(&[sample]),
+                );
+                check_buffers(&dense_frag);
+                for (a, b) in dense_frag.iter().zip(sparse_frag.iter()) {
+                    assert_eq!(a.idx, b.idx);
+                    assert_eq!(a.pos, b.pos);
+                }
+            }
+
+            // Confirm mismatching metadata is rejected by matches().
+            let mut mutated = parse(raw(kind).unwrap(), kind).unwrap();
+            mutated.mm = mutated.mm.wrapping_add(1).max(1);
+            assert!(!mutated.matches(&unit.body));
+            mutated.mm = unit.body.mm;
+            mutated.turret_y = if unit.body.turret_y == 0 { 1 } else { 0 };
+            assert!(!mutated.matches(&unit.body));
+            mutated.turret_y = unit.body.turret_y;
+            mutated.groups[0].cells[0].1 ^= 0x10;
+            assert!(!mutated.matches(&unit.body));
+        }
+    }
+}

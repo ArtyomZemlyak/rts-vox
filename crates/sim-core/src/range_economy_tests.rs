@@ -38,7 +38,7 @@ fn balance_pacing_crawler_excavates_faster_without_raising_the_shared_edit_ceili
         let at = if old {[500,208,500]} else {[1100,208,1100]};
         r.units[0].motion.pos = at.map(fx::Fx::from_int);
         r.units[0].motion.drive.head = 0; r.units[0].update_pose(0);
-        let tip = r.units[0].world_pos(voxel::unit::CRAWLER_BORE_TIP);
+        let tip = r.units[0].world_pos(r.units[0].crawler_bore_tip());
         let face = [tip[0],207,tip[2]];
         assert!(r.battle_order(0,Order::Dig(face),None));
         r.battle.actors[0].pursuit = 1;

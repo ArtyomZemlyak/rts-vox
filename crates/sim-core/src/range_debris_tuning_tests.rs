@@ -244,7 +244,7 @@ fn debris_storage_ceiling_loads_before_fragment_validation_and_lower_flying_cap_
             .0
             .iter()
             .map(|c| c.held)
-            .sum()
+            .sum::<u64>()
     );
     // A reader using stock caps would refuse precisely this same physical body.
     let at = prefix(&bytes);

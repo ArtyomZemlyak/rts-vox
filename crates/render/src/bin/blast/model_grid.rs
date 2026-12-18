@@ -259,20 +259,31 @@ pub(super) fn sync(
         if !unit_names::supports_models(&scene.sim, id) {
             continue;
         }
+        let authored = unit.authored_template().is_some();
+        let foundry_drum = unit.kind == RangeUnitKind::Crawler
+            && unit
+                .authored_template()
+                .and_then(witness::foundry_crawler_drum)
+                .is_some();
         let cutter;
-        let (body, pivot) =
-            if unit.kind == RangeUnitKind::Crawler && matches!(seg, None | Some(255)) {
+        let (body, pivot) = match crawler_grid_mode(unit.kind, authored, foundry_drum, seg) {
+            CrawlerGridMode::SkipFoundryDrum => continue,
+            CrawlerGridMode::StockSplit => {
                 let (hull, head) = witness::split_crawler_cutter(&unit.body);
                 cutter = if seg.is_some() { head } else { hull };
                 (&cutter, render::model::root_centre(&unit.body))
-            } else if let Some(i) = seg {
-                let Some(s) = unit.body.segments.get(i) else {
-                    continue;
-                };
-                (&s.body, render::model::pivot_centre(&s.attach))
-            } else {
-                (&unit.body, render::model::root_centre(&unit.body))
-            };
+            }
+            CrawlerGridMode::Normal => {
+                if let Some(i) = seg {
+                    let Some(s) = unit.body.segments.get(i) else {
+                        continue;
+                    };
+                    (&s.body, render::model::pivot_centre(&s.attach))
+                } else {
+                    (&unit.body, render::model::root_centre(&unit.body))
+                }
+            }
+        };
         let handle = wires
             .entry(source)
             .or_insert_with(|| meshes.add(wire(body, pivot, seg.is_none().then_some(upper))));
@@ -284,6 +295,61 @@ pub(super) fn sync(
             NotShadowCaster,
             Outline(None),
         ));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CrawlerGridMode {
+    Normal,
+    StockSplit,
+    SkipFoundryDrum,
+}
+
+fn crawler_grid_mode(
+    kind: RangeUnitKind,
+    authored: bool,
+    foundry_drum: bool,
+    seg: Option<usize>,
+) -> CrawlerGridMode {
+    if foundry_drum {
+        if seg == Some(255) {
+            CrawlerGridMode::SkipFoundryDrum
+        } else {
+            CrawlerGridMode::Normal
+        }
+    } else if !authored && kind == RangeUnitKind::Crawler && matches!(seg, None | Some(255)) {
+        CrawlerGridMode::StockSplit
+    } else {
+        CrawlerGridMode::Normal
+    }
+}
+
+#[cfg(test)]
+mod foundry_crawler_drum_grid_tests {
+    use super::*;
+
+    #[test]
+    fn crawler_overlay_keeps_foundry_and_foreign_studio_whole() {
+        assert_eq!(
+            crawler_grid_mode(RangeUnitKind::Crawler, true, true, Some(255)),
+            CrawlerGridMode::SkipFoundryDrum
+        );
+        assert_eq!(
+            crawler_grid_mode(RangeUnitKind::Crawler, true, true, None),
+            CrawlerGridMode::Normal
+        );
+        assert_eq!(
+            crawler_grid_mode(RangeUnitKind::Crawler, true, false, None),
+            CrawlerGridMode::Normal
+        );
+        assert_eq!(
+            crawler_grid_mode(RangeUnitKind::Crawler, false, false, None),
+            CrawlerGridMode::StockSplit
+        );
+        assert_eq!(
+            crawler_grid_mode(RangeUnitKind::Crawler, false, false, Some(255)),
+            CrawlerGridMode::StockSplit
+        );
     }
 }
 

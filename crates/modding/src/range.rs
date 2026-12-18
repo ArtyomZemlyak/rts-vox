@@ -263,6 +263,9 @@ pub struct RangeUnitDef {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RangeBody {
+    /// Optional physical seams baked for these exact local grids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assembly: Option<Box<crate::assembly::Assembly>>,
     pub size: [u8; 3],
     pub core_size: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -384,6 +387,7 @@ impl RangeBody {
     }
 
     fn valid(&self, kind: RangeUnitKind) -> bool {
+        if self.assembly.as_ref().is_some_and(|a| !a.valid()) { return false; }
         // Locomotion and the head split are part of the rules, never inferred
         // from the picture. Do not reinterpret a historical rigid scene.
         let kind = match kind {
@@ -981,8 +985,23 @@ pub struct RangeReady {
 
 fn is_zero_u64(v: &u64) -> bool { *v == 0 }
 
+/// Default mechanical joint activation when a layout omits `linked_parts`.
+#[cfg(feature = "foundry")]
+pub const fn default_linked_parts() -> bool { true }
+
+/// Default mechanical joint activation when a layout omits `linked_parts`.
+#[cfg(not(feature = "foundry"))]
+pub const fn default_linked_parts() -> bool { false }
+
+fn is_default_linked_parts(v: &bool) -> bool { *v == default_linked_parts() }
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct RangeLayout {
+    /// Experimental mechanical joints on registered templates.
+    /// Defaults to true under `foundry` and false without it; only explicit
+    /// overrides relative to the active default are serialized.
+    #[serde(default = "default_linked_parts", skip_serializing_if = "is_default_linked_parts")]
+    pub linked_parts: bool,
     /// Battle actors are the placed roster; the test gun is parked off-scene.
     #[serde(default)]
     pub battle: bool,
@@ -1168,6 +1187,86 @@ fn default_walker_terrain_approach_pct() -> i32 {
 pub const fn stock_size() -> [u32; 3] {
     [640, 192, 640]
 }
+
+#[cfg(test)]
+mod linked_parts_tests {
+    use super::*;
+
+    fn with_explicit_linked_parts(clean_ron: &str, value: bool) -> String {
+        let open = clean_ron.find('(').expect("RON struct open paren");
+        let mut out = String::with_capacity(clean_ron.len() + 24);
+        out.push_str(&clean_ron[..=open]);
+        out.push_str(if value {
+            "linked_parts:true,"
+        } else {
+            "linked_parts:false,"
+        });
+        out.push_str(&clean_ron[open + 1..]);
+        out
+    }
+
+    #[test]
+    fn linked_parts_default_and_explicit_roundtrip() {
+        let stock_ron = include_str!("../../../data/asset-studio/fleet/meridian/scene.ron");
+        assert!(
+            !stock_ron.contains("linked_parts"),
+            "stock layout fixture should omit linked_parts"
+        );
+        let stock = RangeLayout::from_ron(stock_ron).unwrap();
+        assert_eq!(stock.linked_parts, default_linked_parts());
+        #[cfg(feature = "foundry")]
+        assert!(stock.linked_parts);
+        #[cfg(not(feature = "foundry"))]
+        assert!(!stock.linked_parts);
+
+        let mut off = stock.clone();
+        off.linked_parts = false;
+        let off_ron = ron::to_string(&off).unwrap();
+        let off_back = RangeLayout::from_ron(&off_ron).unwrap();
+        assert!(!off_back.linked_parts);
+        assert_eq!(off_back, off);
+
+        let mut on = stock.clone();
+        on.linked_parts = true;
+        let on_ron = ron::to_string(&on).unwrap();
+        let on_back = RangeLayout::from_ron(&on_ron).unwrap();
+        assert!(on_back.linked_parts);
+        assert_eq!(on_back, on);
+
+        assert_ne!(off_ron, on_ron);
+        #[cfg(feature = "foundry")]
+        {
+            assert!(off_ron.contains("linked_parts"));
+            assert!(!on_ron.contains("linked_parts"));
+            assert!(
+                RangeLayout::from_ron(&with_explicit_linked_parts(&on_ron, true))
+                    .unwrap()
+                    .linked_parts
+            );
+            assert!(
+                !RangeLayout::from_ron(&with_explicit_linked_parts(&on_ron, false))
+                    .unwrap()
+                    .linked_parts
+            );
+        }
+        #[cfg(not(feature = "foundry"))]
+        {
+            assert!(!off_ron.contains("linked_parts"));
+            assert!(on_ron.contains("linked_parts"));
+            assert!(
+                RangeLayout::from_ron(&with_explicit_linked_parts(&off_ron, true))
+                    .unwrap()
+                    .linked_parts
+            );
+            assert!(
+                !RangeLayout::from_ron(&with_explicit_linked_parts(&off_ron, false))
+                    .unwrap()
+                    .linked_parts
+            );
+        }
+    }
+}
+
 impl RangeLayout {
     /// One hop only. Each copy owns live damage and uses the original
     /// immutable template, even if its owner is already a wreck at runtime.
@@ -1717,6 +1816,7 @@ mod tests {
     #[test]
     fn raster_body_validates_volume_size_and_codes() {
         let mut body = RangeBody {
+            assembly: None,
             size: [90, 1, 1],
             core_size: 1,
             cell_mm: Some(100),

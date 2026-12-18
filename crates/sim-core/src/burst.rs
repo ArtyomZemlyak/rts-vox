@@ -8115,6 +8115,143 @@ impl Bursts {
                     self.index.sync_flying_fragment(i, f);
                 }
             }
+            let flight_reserve = section_contact::flight_reserve(t.max_flying as usize);
+            let mut section_woken_slots: Vec<u32> = Vec::new();
+            if room > flight_reserve && !self.index.active_flying.is_empty() {
+                let mut movers: Vec<(u64, u32)> = Vec::new();
+                let min_sq = section_contact::min_push_speed_sq();
+                for &idx32 in &self.index.active_flying {
+                    let f = &self.fragments[idx32 as usize];
+                    if !f.resting
+                        && f.chunk.as_ref().is_some_and(|c| c.contacts.is_some())
+                        && f.mass_g >= section_contact::SECTION_PUSH_MIN_MASS_G
+                        && f.velocity.len_sq() >= min_sq
+                        && !(has_molten && self.molten.cells.contains_key(&f.id))
+                    {
+                        movers.push((f.id, idx32));
+                    }
+                }
+                if !movers.is_empty() {
+                    movers.sort_unstable_by_key(|&(id, idx)| (id, idx));
+                    movers.truncate(section_contact::SECTION_PUSH_MAX_MOVERS);
+                    let world_bounds = [world.nx, world.ny, world.nz];
+                    let mut cand_slots: Vec<(u64, u32, u32)> = Vec::new();
+                    let mut tick_wakes = 0usize;
+                    for &(_, mover_idx) in &movers {
+                        if room <= flight_reserve
+                            || tick_wakes >= section_contact::SECTION_PUSH_MAX_WAKES_PER_TICK
+                        {
+                            break;
+                        }
+                        let Some((old_lo, old_hi)) = self.index.phase_moving_box(mover_idx) else {
+                            continue;
+                        };
+                        let mi = mover_idx as usize;
+                        let (mover_pos, mover_vel, mover_mass_g) = {
+                            let m = &self.fragments[mi];
+                            (m.position, m.velocity, m.mass_g)
+                        };
+                        let Some(sweep) = section_contact::sweep_motion(
+                            mover_vel,
+                            gravity,
+                            motion.drag,
+                            motion.max_speed,
+                        ) else {
+                            continue;
+                        };
+                        let Some(mut budget) =
+                            section_contact::SectionEnergyBudget::new(mover_mass_g, mover_vel)
+                        else {
+                            continue;
+                        };
+                        let sweep_lo = [0, 1, 2].map(|a| old_lo[a].add(sweep.sweep_bounds.0[a]));
+                        let sweep_hi = [0, 1, 2].map(|a| old_hi[a].add(sweep.sweep_bounds.1[a]));
+                        let molten_cells = &self.molten.cells;
+                        self.index.collect_section_push_candidates(
+                            &self.fragments,
+                            mover_idx,
+                            mover_mass_g,
+                            sweep_lo,
+                            sweep_hi,
+                            parked_end,
+                            |id| has_molten && molten_cells.contains_key(&id),
+                            &mut cand_slots,
+                        );
+                        if cand_slots.is_empty() {
+                            continue;
+                        }
+                        let p = arr(mover_pos);
+                        let low = [0, 1, 2].map(|a| old_lo[a].sub(p[a]));
+                        let high = [0, 1, 2].map(|a| old_hi[a].sub(p[a]));
+                        let allow_axis_escape = fragment_contact(
+                            &self.fragments[mi],
+                            world,
+                            p,
+                            low,
+                            high,
+                            world_bounds,
+                        );
+                        let mut mover_wakes = 0usize;
+                        for &(_, chip_idx, slot) in &cand_slots {
+                            if room <= flight_reserve
+                                || mover_wakes >= section_contact::SECTION_PUSH_MAX_WAKES_PER_MOVER
+                                || tick_wakes >= section_contact::SECTION_PUSH_MAX_WAKES_PER_TICK
+                            {
+                                break;
+                            }
+                            let ci = chip_idx as usize;
+                            if self.index.frag_meta[ci].settled_slot != slot {
+                                continue;
+                            }
+                            let (chip_resting, chip_pos, chip_id, chip_mass_g) = {
+                                let c = &self.fragments[ci];
+                                (c.resting, c.position, c.id, c.mass_g)
+                            };
+                            if !chip_resting || !budget.can_push_mass(mover_mass_g, chip_mass_g) {
+                                continue;
+                            }
+                            if !self.index.section_sweep_meets_slot(
+                                mover_idx,
+                                slot,
+                                &sweep,
+                                allow_axis_escape,
+                            ) {
+                                continue;
+                            }
+                            let push_vel = section_contact::chip_push_velocity(
+                                mover_pos,
+                                sweep.step_vel,
+                                chip_pos,
+                                chip_id,
+                                motion.max_speed,
+                            );
+                            if !budget.try_pay(chip_mass_g, push_vel) {
+                                continue;
+                            }
+                            let was_due = support_due(chip_id, tick, t, damage_waiting);
+                            {
+                                let chip = &mut self.fragments[ci];
+                                chip.resting = false;
+                                chip.velocity = push_vel;
+                                stale_wrecks.insert(chip.held);
+                            }
+                            self.wakeups += 1;
+                            room -= 1;
+                            motion_pending = true;
+                            mover_wakes += 1;
+                            tick_wakes += 1;
+                            newly_woken.push(chip_idx);
+                            section_woken_slots.push(slot);
+                            self.index.record_wake(ci, &self.fragments[ci], was_due, t);
+                        }
+                        if mover_wakes > 0 {
+                            let scale = budget.remaining_speed_scale();
+                            self.fragments[mi].velocity = self.fragments[mi].velocity.scale(scale);
+                            self.index.sync_flying_fragment(mi, &self.fragments[mi]);
+                        }
+                    }
+                }
+            }
             completed("debris_wake");
 
             let mut all_flying = std::mem::take(&mut self.index.active_flying);
@@ -8148,6 +8285,16 @@ impl Bursts {
                 for &idx32 in &all_flying {
                     let f = std::mem::replace(&mut self.fragments[idx32 as usize], placeholder());
                     work.push((idx32, f));
+                }
+                let prev_carried_len = self.index.phase_carried_words.len();
+                if !section_woken_slots.is_empty() {
+                    for &slot in &section_woken_slots {
+                        let word = slot as usize / 64;
+                        if word >= self.index.phase_carried_words.len() {
+                            self.index.phase_carried_words.resize(word + 1, 0);
+                        }
+                        self.index.phase_carried_words[word] |= 1u64 << (slot % 64);
+                    }
                 }
                 let molten_cells = &self.molten.cells;
                 let settled_view = settled_grid::SettledPhaseView {
@@ -8224,6 +8371,13 @@ impl Bursts {
                     if let Some(w) = w_opt {
                         wrecks.push(w);
                     }
+                }
+                if !section_woken_slots.is_empty() {
+                    for &slot in &section_woken_slots {
+                        self.index.phase_carried_words[slot as usize / 64] &=
+                            !(1u64 << (slot % 64));
+                    }
+                    self.index.phase_carried_words.truncate(prev_carried_len);
                 }
                 self.index
                     .finish_translate(&self.fragments, next_flying, &landed_indices);

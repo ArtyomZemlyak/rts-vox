@@ -19,6 +19,8 @@ pub mod clock;
 pub mod data;
 pub mod explosion;
 pub mod foundation;
+#[cfg(feature = "foundry")]
+pub mod foundry;
 pub mod granular;
 pub mod heat;
 pub mod integrity;
@@ -30,6 +32,7 @@ pub mod ml_gpu;
 pub mod navigation;
 pub mod tracked_motion;
 pub mod terrain_motion;
+pub mod assembly;
 pub mod range;
 pub mod range_battle;
 pub mod range_economy;

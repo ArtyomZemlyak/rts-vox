@@ -7,6 +7,11 @@ use fx::Fx;
 mod blast_source;
 #[path = "studio_rig.rs"]
 mod studio_rig;
+#[cfg(feature = "foundry")]
+#[path = "foundry.rs"]
+pub mod foundry;
+#[path = "range_assembly.rs"]
+mod assembly;
 #[path = "range_capture.rs"]
 mod capture;
 #[cfg(test)]
@@ -917,6 +922,9 @@ impl RangeUnit {
         if !body.seat_core() {
             return Err("body requires a complete core cube".into());
         }
+        if let Some(graph) = def.assembly.as_deref() {
+            assembly::imported(&mut body, graph)?;
+        }
         let mut connectivity = CoreBufs::new();
         let status = body.status(&mut connectivity);
         if !status.alive || status.detached > 0 {
@@ -1505,7 +1513,52 @@ impl crate::burst::Voxels for UnitVoxels<'_> {
 }
 impl RangeUnit {
     pub fn full_greben(&self) -> bool {
-        self.kind == RangeUnitKind::GrebenStorage && self.body.vol.nx == 176
+        const GREBEN_GRID_MM: u16 = 200;
+        const GREBEN_FULL_WIDTH_MM: usize = 176 * GREBEN_GRID_MM as usize;
+        self.kind == RangeUnitKind::GrebenStorage
+            && self.body.mm >= GREBEN_GRID_MM
+            && self.body.mm % GREBEN_GRID_MM == 0
+            && usize::from(self.body.vol.nx).checked_mul(usize::from(self.body.mm))
+                == Some(GREBEN_FULL_WIDTH_MM)
+    }
+    /// Pitch divisor of a Greben body relative to the 200 mm authoring grid
+    /// (1 for 200 mm, 2 for 400 mm).
+    pub fn greben_pitch_div(&self) -> usize {
+        const GREBEN_GRID_MM: u16 = 200;
+        if self.body.mm >= GREBEN_GRID_MM && self.body.mm % GREBEN_GRID_MM == 0 {
+            usize::from(self.body.mm / GREBEN_GRID_MM)
+        } else {
+            1
+        }
+    }
+    /// Convert a Greben interface point authored on the 200 mm grid into this
+    /// body's local voxel grid.
+    pub fn greben_local_point(&self, point_200mm: [usize; 3]) -> [usize; 3] {
+        let div = self.greben_pitch_div();
+        point_200mm.map(|v| v / div)
+    }
+    /// World coordinates of a Greben interface point authored on the 200 mm grid.
+    pub fn greben_world_pos(&self, point_200mm: [usize; 3]) -> [i32; 3] {
+        self.world_pos(self.greben_local_point(point_200mm))
+    }
+    /// World position of Greben drone pad `slot` (0..8).
+    pub fn greben_drone_pad(&self, slot: usize) -> [i32; 3] {
+        let pads = voxel::unit::GREBEN_DRONE_PADS;
+        let point = pads[slot % pads.len()];
+        if self.full_greben() && self.greben_pitch_div() > 1 {
+            let local = self.greben_local_point(point);
+            let v = self
+                .root_frame(local[1])
+                .world(local.map(|c| Fx::from_int(c as i32)));
+            [v.x, v.y, v.z].map(|c| c.to_int_trunc())
+        } else {
+            self.greben_world_pos(point)
+        }
+    }
+    /// World position of Greben crawler unloading port `bay` (0..2).
+    pub fn greben_crawler_mouth(&self, bay: usize) -> [i32; 3] {
+        let sockets = voxel::unit::GREBEN_CRAWLER_SOCKET_Z;
+        self.greben_world_pos([0, 14, sockets[bay % sockets.len()]])
     }
     pub fn articulated_siege(&self) -> bool {
         self.kind == RangeUnitKind::ArtilleryTurretT3 && !self.body.segments.is_empty()
@@ -1592,10 +1645,22 @@ impl RangeUnit {
     pub fn of_kind(kind: RangeUnitKind, at: [i32; 3]) -> Self {
         Self::of_kind_model(kind, at, true)
     }
+    /// Spawns a unit with its classic original voxel body, bypassing foundry
+    /// authored overrides for legacy baked appearance editor A/B and tests.
+    pub fn original_kind(kind: RangeUnitKind, at: [i32; 3]) -> Self {
+        Self::of_kind_original_geometry(kind, at, true, true)
+    }
     fn of_kind_model(kind: RangeUnitKind, at: [i32; 3], articulated_siege: bool) -> Self {
         Self::of_kind_geometry(kind, at, articulated_siege, true)
     }
     fn of_kind_geometry(kind: RangeUnitKind, at: [i32; 3], articulated_siege: bool, full_greben: bool) -> Self {
+        #[cfg(feature = "foundry")]
+        if let Some(unit) = foundry::spawn(kind, at) {
+            return unit;
+        }
+        Self::of_kind_original_geometry(kind, at, articulated_siege, full_greben)
+    }
+    fn of_kind_original_geometry(kind: RangeUnitKind, at: [i32; 3], articulated_siege: bool, full_greben: bool) -> Self {
         // Stock range bodies are immutable templates until a shot damages an
         // instance. Copy their prepared voxel data instead of redrawing the
         // same shapes for every placement and battle reset.
@@ -1762,14 +1827,14 @@ impl RangeUnit {
         unit
     }
     fn refresh_damage(&mut self, id: usize) {
-        self.update_response();
+        self.evaluate_root();
         for (li, severed) in self
             .integrity_model
             .severed_legs(&self.body)
             .into_iter()
             .enumerate()
         {
-            if severed {
+            if severed && !self.socketed(self.body.legs[li].shin as usize) {
                 self.shed(self.body.legs[li].thigh as usize);
             }
         }
@@ -1799,6 +1864,7 @@ impl RangeUnit {
         // everything hanging from it goes with it (ADR-278).
         for i in 0..self.body.segments.len() {
             if self.seg_gone[i]
+                || self.socketed(i)
                 || self.seg_mounts[i].is_empty()
                 || self.seg_mounts[i].iter().any(|m| {
                     let word = (usize::from(m[2]) * usize::from(self.body.vol.ny)
@@ -1812,20 +1878,36 @@ impl RangeUnit {
             }
             self.shed(i);
         }
-        if self.status.detached > 0 && self.section.is_none() {
+        let release_base = self.status.attached == 0 && self.body.joints.as_ref().is_some_and(|j| j.release_base);
+        // If the final physical core cell goes during a partial extraction,
+        // re-stage the remaining occupied cells under the new open seams once.
+        if self.status.detached > 0 && self.section.as_ref().is_none_or(|job| job.release_base != release_base) {
             let mut mask = self.body.vol.clone();
             for (w, r) in mask.cols.iter_mut().zip(self.connectivity.reached_cols()) {
                 *w &= !r;
             }
-            self.section = Some(crate::damage::SectionJob::new(id as u32, 0, mask));
+            let mut job = crate::damage::SectionJob::new(id as u32, 0, mask);
+            job.release_base = release_base;
+            self.section = Some(job);
         }
         self.refresh_segment_sections(id);
+        self.update_mobility();
     }
-    fn update_response(&mut self) {
+    fn has_segment_drive(&self) -> bool {
+        self.body
+            .segments
+            .iter()
+            .any(|s| s.body.joints.as_deref().is_some_and(|j| !j.drive().is_empty()))
+    }
+    fn evaluate_root(&mut self) {
         (self.status, self.integrity) = self
             .integrity_model
             .evaluate(&self.body, &mut self.connectivity);
-        if self.articulated_siege() && !self.barrel_connected(0) { self.status.weapon = false; }
+        if self.articulated_siege() && !self.barrel_connected(0) {
+            self.status.weapon = false;
+        }
+    }
+    fn update_mobility(&mut self) {
         let engine = if self.status.alive && self.status.engine {
             self.integrity.engine
         } else {
@@ -1839,6 +1921,11 @@ impl RangeUnit {
         )
         .with_traction(self.integrity.drive);
     }
+    fn update_response(&mut self) {
+        self.evaluate_root();
+        self.refresh_segment_drive();
+        self.update_mobility();
+    }
     /// Mark a segment as detached, with its descendants and, for a leg
     /// part, the rest of the leg: the links are mounted on the root
     /// separately and only the kinematic description ties them. Debris
@@ -1850,12 +1937,20 @@ impl RangeUnit {
                 continue;
             }
             self.seg_gone[i] = true;
-            self.seg_shed.push(i as u8);
-            if self.kind == RangeUnitKind::Walker04 && (26..30).contains(&i) {
-                stack.push(10 + (i - 26) * 4);
+            if self.body.segments[i].body.solid_count() != 0 {
+                self.seg_shed.push(i as u8);
             }
-            for (j, other) in self.body.segments.iter().enumerate() {
-                if other.attach.parent as usize == i + 1 && !self.seg_gone[j] {
+            if self.kind == RangeUnitKind::Walker04 && (26..30).contains(&i) {
+                let arm = 10 + (i - 26) * 4;
+                if arm < self.body.segments.len()
+                    && !self.seg_gone[arm]
+                    && self.support_parent(arm) == 0
+                {
+                    stack.push(arm);
+                }
+            }
+            for j in 0..self.body.segments.len() {
+                if !self.seg_gone[j] && self.support_parent(j) == i + 1 {
                     stack.push(j);
                 }
             }
@@ -1868,9 +1963,21 @@ impl RangeUnit {
                     leg.foot,
                 ];
                 if parts.contains(&Some(i as u8)) {
+                    let socketed = self.socketed(i);
+                    let carries =
+                        [Some(leg.thigh), Some(leg.shin), leg.foot].contains(&Some(i as u8));
+                    // Socketed decorative caps do not carry the leg.
+                    if socketed && !carries {
+                        continue;
+                    }
                     // The leg is gone: it neither steps nor carries (ADR-280).
                     if let Some(lost) = self.motion.legs_lost.get_mut(li) {
                         *lost = true;
+                    }
+                    // An explicit chain carries only the descendants of a
+                    // broken hinge. The remaining links no longer carry weight.
+                    if socketed {
+                        continue;
                     }
                     for part in parts.into_iter().flatten() {
                         if !self.seg_gone[part as usize] {
@@ -2727,6 +2834,41 @@ fn road_contains(x: u32, z: u32, a: [i32; 2], b: [i32; 2], radius: i128) -> bool
 }
 
 impl RangeTerrain {
+    fn uniform_subsoil(&self, min: [u32; 3], max: [u32; 3]) -> Option<u16> {
+        // Natural terrain, roads and courses never cut below the base plane.
+        // Stay below its surface material and reject every authored overlap.
+        if max[1] > (self.ground_level() - 1) as u32 {
+            return None;
+        }
+        let overlaps = |b: &modding::range::RangeBlock| {
+            (0..3).all(|a| (min[a] as i32) < b.max[a] && (max[a] as i32) > b.min[a])
+        };
+        // Inspect each touched tile once. A bounded explosion cell touches
+        // at most four tiles; larger callers retain the same exact proof.
+        let tile = range_index::TILE as u32;
+        for z in min[2] / tile..=(max[2] - 1) / tile {
+            for x in min[0] / tile..=(max[0] - 1) / tile {
+                let bin = self.index.at(x * tile, z * tile);
+                if !bin.canyons.is_empty()
+                    || !bin.canyon_ramps.is_empty()
+                    || bin.zones.iter().any(|&i| {
+                        self.layout.as_ref().is_some_and(|l| l.zones[i].level.is_some())
+                    })
+                    || bin
+                        .foundations
+                        .iter()
+                        .any(|&i| overlaps(&self.index.foundations[i]))
+                    || self
+                        .layout
+                        .as_ref()
+                        .is_some_and(|l| bin.blocks.iter().any(|&i| overlaps(&l.blocks[i])))
+                {
+                    return None;
+                }
+            }
+        }
+        Some(self.subsoil())
+    }
     fn ground_level(&self) -> i32 {
         self.layout.as_ref().map_or(FLOOR, |l| l.ground_level)
     }
@@ -3476,39 +3618,32 @@ impl Generator for RangeTerrain {
         if self.layout.as_ref().is_some_and(|r| r.heightfield.is_some()) {
             return None;
         }
-        // Natural terrain, roads and courses never cut below the base plane.
-        // Stay below its surface material and reject every authored overlap.
-        if max[1] > (self.ground_level() - 1) as u32 {
-            return None;
-        }
-        let overlaps = |b: &modding::range::RangeBlock| {
-            (0..3).all(|a| (min[a] as i32) < b.max[a] && (max[a] as i32) > b.min[a])
-        };
-        // Inspect each touched tile once. A bounded explosion cell touches
-        // at most four tiles; larger callers retain the same exact proof.
-        let tile = range_index::TILE as u32;
-        for z in min[2] / tile..=(max[2] - 1) / tile {
-            for x in min[0] / tile..=(max[0] - 1) / tile {
-                let bin = self.index.at(x * tile, z * tile);
-                if !bin.canyons.is_empty()
-                    || !bin.canyon_ramps.is_empty()
-                    || bin.zones.iter().any(|&i| {
-                        self.layout.as_ref().is_some_and(|l| l.zones[i].level.is_some())
-                    })
-                    || bin
-                        .foundations
-                        .iter()
-                        .any(|&i| overlaps(&self.index.foundations[i]))
-                    || self
-                        .layout
-                        .as_ref()
-                        .is_some_and(|l| bin.blocks.iter().any(|&i| overlaps(&l.blocks[i])))
+        self.uniform_subsoil(min, max)
+    }
+    fn uniform_chunk(&self, min: [u32; 3], max: [u32; 3]) -> Option<u16> {
+        let material = self.uniform_subsoil(min, max)?;
+        if let Some(field) = self.layout.as_ref().and_then(|l| l.heightfield.as_ref()) {
+            // Include the neighbours used by the bilinear filter. Outside
+            // the field the base plane, checked above, is a lower bound.
+            let span = |world: usize, axis: usize| {
+                let edge = |coord: u32| (coord as i32 - field.origin[axis]).div_euclid(field.cell);
+                let pad = i32::from(field.interpolated);
+                let end = field.size[axis] as i32;
+                (edge(min[world]) - pad).clamp(0, end) as usize
+                    ..(edge(max[world] - 1) + 1 + pad).clamp(0, end) as usize
+            };
+            let xs = span(0, 0);
+            for z in span(2, 1) {
+                let row = z * field.size[0] as usize;
+                if field.heights[row + xs.start..row + xs.end]
+                    .iter()
+                    .any(|&h| h <= max[1] as i32)
                 {
                     return None;
                 }
             }
         }
-        Some(self.subsoil())
+        Some(material)
     }
     fn soil_height(&self, x: u32, z: u32) -> Option<u32> {
         let c = self.column_of(x, z);
@@ -8001,7 +8136,9 @@ impl BlastRange {
                         unit.authored_template = Some(templates[&owner].clone());
                         unit
                     } else {
-                        RangeUnit::placed(u.kind, u.allied, u.at, r.battle)
+                        let mut stock = RangeUnit::placed(u.kind, u.allied, u.at, r.battle);
+                        if r.linked_parts { stock.link_stock(); }
+                        stock
                     };
                     let head = i32::from(r.unit_yaw(i)) * fx::angle::FULL / 4;
                     if unit.motion.drive.head != head {
@@ -8841,6 +8978,12 @@ impl BlastRange {
         // also identifies the clock used by velocities and deadlines.
         b.u32(67);
         b.u32(crate::TICKS_PER_SECOND as u32);
+        #[cfg(feature = "foundry")]
+        {
+            b.u32(96);
+            b.u64(crate::blast::foundry::catalog_fingerprint());
+        }
+        self.matter.releases.save(&mut b);
         if let Some(gate) = self.plate_retry_gate {
             b.u32(94);
             b.u64(gate.crumb_room as u64);
@@ -9558,9 +9701,27 @@ impl BlastRange {
                 return None;
             }
             version = s.u32();
-        } else if crate::TICKS_PER_SECOND != modding::clock::STREAM_HZ as i32 {
+        } else if cfg!(feature = "foundry")
+            || crate::TICKS_PER_SECOND != modding::clock::STREAM_HZ as i32
+        {
             return None;
         }
+        #[cfg(feature = "foundry")]
+        {
+            if version != 96 || s.u64() != crate::blast::foundry::catalog_fingerprint() {
+                return None;
+            }
+            version = s.u32();
+        }
+        #[cfg(not(feature = "foundry"))]
+        if version == 96 {
+            return None;
+        }
+        let releases = if version == 95 {
+            let pending = matter::release::Releases::read(&mut s)?;
+            version = s.u32();
+            Some(pending)
+        } else { None };
         let plate_retry_gate = if version == 94 {
             let gate = PlateRetryGate {
                 crumb_room: usize::try_from(s.u64()).ok()?,
@@ -10220,8 +10381,10 @@ impl BlastRange {
                 }
             }
             u.seg_detached = s.usize();
-            if u.articulated_siege() { u.update_response(); }
-            // A lost leg is a shed thigh, and the motion's own record of it
+            if u.articulated_siege() || u.has_segment_drive() {
+                u.update_response();
+            }
+            // A lost leg has a shed thigh or broken socket; the motion's record
             // must agree; a buckled leg is one whose links lost the buckling
             // share, unless it is gone altogether.
             // A dead body folds every leg (`refresh_damage`, ADR-304), so
@@ -10231,7 +10394,7 @@ impl BlastRange {
             observe("unit_legs", bytes.len() - s.left(), Some(id));
             let buckled = u.integrity_model.buckled(&u.body);
             for (li, leg) in u.body.legs.iter().enumerate() {
-                let lost = u.seg_gone[leg.thigh as usize];
+                let lost = u.leg_gone(leg);
                 if u.motion.legs_lost.get(li).copied() != Some(lost) {
                     return None;
                 }
@@ -10687,6 +10850,7 @@ impl BlastRange {
             }
         }
         r.sync_ground_admission();
+        if let Some(launches) = releases { launches.install(&mut r.matter, &r.units, r.size)?; }
         if let Some(rc) = rebake_cursor_id {
             if r.matter.debris.fragments.is_empty() || rc == 0 || rc > r.matter.debris.next_id {
                 return None;
@@ -15860,6 +16024,82 @@ mod tests {
         wrong[4..8].copy_from_slice(&(crate::TICKS_PER_SECOND as u32 + 1).to_le_bytes());
         assert!(BlastRange::restore(r.config, &wrong).is_none());
         assert!(BlastRange::restore(r.config, &bytes[8..]).is_none());
+    }
+    #[test]
+    fn snapshots_enforce_foundry_envelope_and_fingerprint() {
+        let r = auto_range();
+        let bytes = r.snapshot();
+        assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 67);
+        assert_eq!(
+            u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+            crate::TICKS_PER_SECOND as u32
+        );
+        let restored = BlastRange::restore(r.config, &bytes).unwrap();
+        assert_eq!(restored.state_hash(), r.state_hash());
+
+        #[cfg(feature = "foundry")]
+        {
+            let fp = crate::blast::foundry::catalog_fingerprint();
+            assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 96);
+            assert_eq!(u64::from_le_bytes(bytes[12..20].try_into().unwrap()), fp);
+
+            let mut tampered = bytes.clone();
+            tampered[12..20].copy_from_slice(&(fp ^ 1).to_le_bytes());
+            assert!(BlastRange::restore(r.config, &tampered).is_none());
+
+            let mut wrong_tag = bytes.clone();
+            wrong_tag[8..12].copy_from_slice(&97u32.to_le_bytes());
+            assert!(BlastRange::restore(r.config, &wrong_tag).is_none());
+
+            let mut legacy = Vec::with_capacity(bytes.len() - 12);
+            legacy.extend_from_slice(&bytes[..8]);
+            legacy.extend_from_slice(&bytes[20..]);
+            assert!(BlastRange::restore(r.config, &legacy).is_none());
+        }
+
+        #[cfg(not(feature = "foundry"))]
+        {
+            assert_ne!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 96);
+            let mut experimental = Vec::with_capacity(bytes.len() + 12);
+            experimental.extend_from_slice(&bytes[..8]);
+            experimental.extend_from_slice(&96u32.to_le_bytes());
+            experimental.extend_from_slice(&0x1234_5678_9abc_def0_u64.to_le_bytes());
+            experimental.extend_from_slice(&bytes[8..]);
+            assert!(BlastRange::restore(r.config, &experimental).is_none());
+        }
+    }
+    #[test]
+    fn linked_parts_explicit_off_and_on_replay_equivalence() {
+        let cfg = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+        let stock = RangeLayout::from_ron(include_str!(
+            "../../../data/asset-studio/fleet/meridian/scene.ron"
+        ))
+        .unwrap();
+        #[cfg(feature = "foundry")]
+        assert!(stock.linked_parts);
+        #[cfg(not(feature = "foundry"))]
+        assert!(!stock.linked_parts);
+
+        let mut off_layout = stock.clone();
+        off_layout.clear_unit_bodies();
+        off_layout.linked_parts = false;
+        let off = BlastRange::with_layout(cfg, off_layout).unwrap();
+        let off_bytes = off.snapshot();
+        let off_restored = BlastRange::restore(off.config, &off_bytes).unwrap();
+        assert_eq!(off_restored.state_hash(), off.state_hash());
+        assert!(!off_restored.layout.as_ref().unwrap().linked_parts);
+
+        let mut on_layout = stock;
+        on_layout.clear_unit_bodies();
+        on_layout.linked_parts = true;
+        let on = BlastRange::with_layout(cfg, on_layout).unwrap();
+        let on_bytes = on.snapshot();
+        let on_restored = BlastRange::restore(on.config, &on_bytes).unwrap();
+        assert_eq!(on_restored.state_hash(), on.state_hash());
+        assert!(on_restored.layout.as_ref().unwrap().linked_parts);
+
+        assert_ne!(off.state_hash(), on.state_hash());
+        assert_ne!(off_bytes, on_bytes);
     }
     #[test]
     fn range_engine_damage_uses_the_shared_physical_mobility_response() {

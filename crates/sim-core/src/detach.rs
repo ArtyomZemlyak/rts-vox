@@ -21,6 +21,7 @@ pub(crate) struct Job {
     /// Cells reserved for whole sections. Only the job removes them; every
     /// other cell of the body stays open to ordinary damage meanwhile.
     domain: UnitVol,
+    pub(crate) release_base: bool,
 }
 impl Job {
     pub(crate) fn new(unit: u32, generation: u32, mask: UnitVol) -> Self {
@@ -28,6 +29,7 @@ impl Job {
             unit,
             generation,
             domain: mask.clone(),
+            release_base: false,
             scan: UnitComponents::new(mask),
             cells: Vec::new(),
             cursor: 0,
@@ -35,6 +37,7 @@ impl Job {
         }
     }
 
+    pub(crate) fn held_cells(&self) -> u32 { self.domain.solid_count() }
     /// Shared bounded extraction. Staging only accumulates the section's
     /// statistics; the cut itself is taken from the source as it is at commit,
     /// so damage outside the domain applied meanwhile is never undone.
@@ -42,7 +45,12 @@ impl Job {
         while *budget > 0 {
             if self.cells.is_empty() {
                 let mut token = 1;
-                let found = self.scan.advance(&mut token);
+                let found = match source.joints.as_deref().filter(|j| j.has_seams()) {
+                    Some(j) => self.scan.advance_joined(&mut token, |p, q, a| {
+                        j.joins(p, q, a) && (!self.release_base || (j.owner(p) == 0) == (j.owner(q) == 0))
+                    }),
+                    None => self.scan.advance(&mut token),
+                };
                 *budget -= 1;
                 if let Some(cells) = found.into_iter().next() {
                     self.cells = cells;
@@ -105,12 +113,14 @@ impl Job {
         source: &UnitBody,
         core: &mut CoreBufs,
     ) -> Option<Self> {
-        source.status(core);
+        let status = source.status(core);
         let mut allowed = source.vol.clone();
         for (w, r) in allowed.cols.iter_mut().zip(core.reached_cols()) {
             *w &= !r;
         }
-        Self::load_domain(unit, generation, s, source, &allowed)
+        let mut job = Self::load_domain(unit, generation, s, source, &allowed)?;
+        job.release_base = status.attached == 0 && source.joints.as_ref().is_some_and(|j|j.release_base);
+        Some(job)
     }
     pub(crate) fn load_domain(
         unit: u32,
@@ -141,6 +151,7 @@ impl Job {
             cursor,
             shape: crate::burst::chunk::Shape::default(),
             domain,
+            release_base: false,
         };
         let mut cells = BTreeSet::new();
         for i in 0..count {

@@ -729,7 +729,7 @@ mod tests {
         layout.size=[640,192,640];layout.course=None;layout.blocks.clear();layout.shields.clear();
         layout.clear_min=[16,16];layout.clear_max=[624,624];layout.battle=true;
         layout.units=vec![
-            RangeUnitDef{kind:RangeUnitKind::Spider,allied:true,at:[160,16,160],weapon:None},
+            RangeUnitDef{kind:RangeUnitKind::Spider,allied:true,at:[420,16,320],weapon:None},
             RangeUnitDef{kind:RangeUnitKind::ArtilleryTurretT3,allied:false,at:[164,16,160],weapon:None},
         ];
         let mut live=BlastRange::with_layout(c,layout).unwrap();live.start_battle().unwrap();

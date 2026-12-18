@@ -386,7 +386,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
             continue;
         };
         let hold = if unit.kind == RangeUnitKind::Crawler {
-            [90, 30, 40]
+            unit.crawler_hold_local()
         } else {
             [180, 20, 56]
         };
@@ -398,7 +398,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
             noise(flight.seed.wrapping_add(17)) - 0.5,
         );
         let mouth = if unit.kind == RangeUnitKind::Crawler {
-            Vec3::from(unit.world_pos(voxel::unit::CRAWLER_DRILL_TIP).map(|v| v as f32))
+            Vec3::from(unit.world_pos(unit.crawler_drill_tip()).map(|v| v as f32))
         } else { end };
         let at = if t < 0.7 {
             flight.from.lerp(mouth, smooth01(t / 0.7))

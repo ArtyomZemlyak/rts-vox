@@ -16,6 +16,8 @@
 //! покрупнее» (ADR-179).
 
 use crate::topo::stage_a::Adjacency;
+use crate::topo::joints::Joints;
+use crate::impact::Cell;
 
 /// Том юнита. Колонка по X занимает `words` слов подряд:
 /// `cols[(z * ny + y) * words + x / 64]`, бит `x % 64`.
@@ -146,6 +148,9 @@ pub struct CoreBufs {
     head: usize,
     /// Слов в колонке у тома, который считается сейчас.
     words: usize,
+    // Sparse-cleared dynamic stop overlay for weak thresholded seams.
+    extra_stops: [Vec<u64>; 3],
+    dirty_stops: Vec<(u8, u32)>,
 }
 
 impl Default for CoreBufs {
@@ -161,6 +166,25 @@ impl CoreBufs {
             queue: Vec::with_capacity(1024),
             head: 0,
             words: 1,
+            extra_stops: [Vec::new(), Vec::new(), Vec::new()],
+            dirty_stops: Vec::new(),
+        }
+    }
+
+    fn load_extra_stops(&mut self, v: &UnitVol, joints: &Joints, weak: u64) {
+        self.clear_extra_stops();
+        let len = v.cols.len();
+        for axis in 0..3 {
+            if self.extra_stops[axis].len() < len {
+                self.extra_stops[axis].resize(len, 0);
+            }
+        }
+        joints.add_weak_stops(v, weak, &mut self.extra_stops, &mut self.dirty_stops);
+    }
+
+    fn clear_extra_stops(&mut self) {
+        for (axis, w) in self.dirty_stops.drain(..) {
+            self.extra_stops[usize::from(axis)][w as usize] = 0;
         }
     }
 
@@ -249,18 +273,101 @@ pub fn core_connectivity(
     core_size: u8,
 ) -> CoreReport {
     match v.words {
-        1 => flood::<1>(v, b, core, core_size),
-        2 => flood::<2>(v, b, core, core_size),
-        3 => flood::<3>(v, b, core, core_size),
-        _ => flood::<4>(v, b, core, core_size),
+        1 => flood::<1, false, false>(v, b, core, core_size, &[], None),
+        2 => flood::<2, false, false>(v, b, core, core_size, &[], None),
+        3 => flood::<3, false, false>(v, b, core, core_size, &[], None),
+        _ => flood::<4, false, false>(v, b, core, core_size, &[], None),
     }
 }
 
-fn flood<const W: usize>(
+/// As for the native core, with optional exact child sockets. A zero
+/// core size means only the listed, still occupied sockets can seed it.
+pub fn joint_connectivity(
     v: &UnitVol,
     b: &mut CoreBufs,
     core: (u8, u8, u8),
     core_size: u8,
+    sockets: &[Cell],
+    joints: &Joints,
+) -> CoreReport {
+    assert!(joints.matches(v));
+    let gates = joints.has_seams().then_some(joints);
+    let weak = if gates.is_some() {
+        joints.weak_seams(v)
+    } else {
+        0
+    };
+    if weak == 0 {
+        return match v.words {
+            1 => flood::<1, true, false>(v, b, core, core_size, sockets, gates),
+            2 => flood::<2, true, false>(v, b, core, core_size, sockets, gates),
+            3 => flood::<3, true, false>(v, b, core, core_size, sockets, gates),
+            _ => flood::<4, true, false>(v, b, core, core_size, sockets, gates),
+        };
+    }
+    b.load_extra_stops(v, joints, weak);
+    if b.dirty_stops.is_empty() {
+        return match v.words {
+            1 => flood::<1, true, false>(v, b, core, core_size, sockets, gates),
+            2 => flood::<2, true, false>(v, b, core, core_size, sockets, gates),
+            3 => flood::<3, true, false>(v, b, core, core_size, sockets, gates),
+            _ => flood::<4, true, false>(v, b, core, core_size, sockets, gates),
+        };
+    }
+    let report = match v.words {
+        1 => flood::<1, true, true>(v, b, core, core_size, sockets, gates),
+        2 => flood::<2, true, true>(v, b, core, core_size, sockets, gates),
+        3 => flood::<3, true, true>(v, b, core, core_size, sockets, gates),
+        _ => flood::<4, true, true>(v, b, core, core_size, sockets, gates),
+    };
+    b.clear_extra_stops();
+    report
+}
+
+#[inline]
+fn spread<const W: usize, const LINKED: bool, const DYNAMIC: bool>(
+    dst: &mut [u64; W],
+    v: &UnitVol,
+    sb: usize,
+    joints: Option<&Joints>,
+    extra_stops: &[Vec<u64>; 3],
+) {
+    let solid = &v.cols[sb..sb + W];
+    let Some(j) = joints.filter(|_| LINKED) else {
+        return saturate(dst, solid);
+    };
+    let exits: [u64; W] = std::array::from_fn(|i| {
+        let mut s = j.stops(0, sb + i);
+        if DYNAMIC {
+            s |= extra_stops[0][sb + i];
+        }
+        !s
+    });
+    if exits.iter().all(|&x| x == !0) {
+        return saturate(dst, solid);
+    }
+    loop {
+        let mut changed = false;
+        for i in 0..W {
+            let from_lo = if i > 0 { (dst[i - 1] & exits[i - 1]) >> 63 } else { 0 };
+            let from_hi = if i + 1 < W { dst[i + 1] << 63 } else { 0 };
+            let left = ((dst[i] & exits[i]) << 1) | from_lo;
+            let right = ((dst[i] >> 1) | from_hi) & exits[i];
+            let after = dst[i] | ((left | right) & solid[i]);
+            changed |= after != dst[i];
+            dst[i] = after;
+        }
+        if !changed { break; }
+    }
+}
+
+fn flood<const W: usize, const LINKED: bool, const DYNAMIC: bool>(
+    v: &UnitVol,
+    b: &mut CoreBufs,
+    core: (u8, u8, u8),
+    core_size: u8,
+    sockets: &[Cell],
+    joints: Option<&Joints>,
 ) -> CoreReport {
     debug_assert_eq!(v.words as usize, W);
     let (ny, nz) = (v.ny as usize, v.nz as usize);
@@ -275,7 +382,7 @@ fn flood<const W: usize>(
     let (cx, cy, cz) = (core.0 as usize, core.1 as usize, core.2 as usize);
     let last = v.nx as usize - 1;
     let lo = cx.min(last);
-    let hi = (cx + cs - 1).min(last);
+    let hi = (cx + cs.saturating_sub(1)).min(last);
     // Рабочие колонки на стеке: ширина известна типу, выделять нечего.
     let mut band = [0u64; W];
     let mut grown = [0u64; W];
@@ -312,7 +419,7 @@ fn flood<const W: usize>(
                 continue;
             }
             core_mask_any = true;
-            saturate(&mut grown, &v.cols[sb..sb + W]);
+            spread::<W, LINKED, DYNAMIC>(&mut grown, v, sb, joints, &b.extra_stops);
             let mut changed = false;
             for (i, g) in grown.iter().enumerate() {
                 let after = b.reached[sb + i] | g;
@@ -322,6 +429,23 @@ fn flood<const W: usize>(
             if changed {
                 b.queue.push((z * ny + y) as u32);
             }
+        }
+    }
+    if LINKED {
+        for &c in sockets {
+            let [x, y, z] = c.map(usize::from);
+            if x >= v.nx as usize || y >= ny || z >= nz { continue; }
+            let col = z * ny + y;
+            let sb = col * W;
+            let bit = 1u64 << (x % 64);
+            let word = sb + x / 64;
+            if v.cols[word] & !b.reached[word] & bit == 0 { continue; }
+            core_mask_any = true;
+            grown.fill(0);
+            grown[x / 64] = bit;
+            spread::<W, LINKED, DYNAMIC>(&mut grown, v, sb, joints, &b.extra_stops);
+            for (i, &g) in grown.iter().enumerate() { b.reached[sb+i] |= g; }
+            b.queue.push(col as u32);
         }
     }
     if !core_mask_any {
@@ -356,12 +480,25 @@ fn flood<const W: usize>(
             let mut any = false;
             for (i, g) in grown.iter_mut().enumerate() {
                 *g = v.cols[sb + i] & mine[i];
+                if LINKED {
+                    if let Some(j) = joints {
+                        let axis = if az == z { 1 } else { 2 };
+                        let w = ci.min(cj) * W + i;
+                        let mut stops = j.stops(axis, w);
+                        if DYNAMIC {
+                            stops |= b.extra_stops[axis][w];
+                        }
+                        *g &= !stops;
+                    }
+                    // A saturated row never needs to propagate the same input twice.
+                    *g &= !b.reached[sb + i];
+                }
                 any |= *g != 0;
             }
             if !any {
                 continue;
             }
-            saturate(&mut grown, &v.cols[sb..sb + W]);
+            spread::<W, LINKED, DYNAMIC>(&mut grown, v, sb, joints, &b.extra_stops);
             let mut changed = false;
             for (i, g) in grown.iter().enumerate() {
                 let after = b.reached[sb + i] | g;

@@ -60,7 +60,10 @@ fn kupel_demo_pays_exactly_for_four_parallel_repairs_and_resumes_mid_cast() {
     let initial = stock(&r);
     // Full-width damage on the T1 roof also disconnects a mount. Here we
     // want four connected bodies eligible in the very first tick.
+    #[cfg(not(feature = "foundry"))]
     let counts = [76, 5, 490, 490];
+    #[cfg(feature = "foundry")]
+    let counts = [4, 3, 7, 9];
     let mut cost = 0;
     for (i, &n) in counts.iter().enumerate() {
         remove_roof(&mut r, i + 1, n);
@@ -69,8 +72,27 @@ fn kupel_demo_pays_exactly_for_four_parallel_repairs_and_resumes_mid_cast() {
     let balance = material(&r);
     assert_eq!(r.kupel_targets(0).len(), 4);
     r.step();
+    #[cfg(feature = "foundry")]
+    {
+        // Strider's 34,744 quantum exceeds one legacy tick (502,400 / 20 = 25,120),
+        // so its first legal coarse cell lands on tick 2 without free speed.
+        assert_eq!(r.units[1].removed.len(), counts[0]);
+        r.step();
+    }
+    #[cfg(not(feature = "foundry"))]
+    let first_tick = 1usize;
+    #[cfg(feature = "foundry")]
+    let first_tick = 2usize;
     for (i, &n) in counts.iter().enumerate() {
-        assert!(r.units[i + 1].removed.len() < n);
+        let id = i + 1;
+        let u = &r.units[id];
+        assert!(
+            u.removed.len() < n,
+            "unit {id} did not repair on tick {first_tick}: removed={}/{n}, min_q={}, stock={}",
+            u.removed.len(),
+            r.matter.body_min_quantum(id),
+            stock(&r),
+        );
     }
     let mut copy = BlastRange::restore(r.config, &r.snapshot()).unwrap();
     copy.set_physics_workers(1);
@@ -91,13 +113,45 @@ fn kupel_demo_pays_exactly_for_four_parallel_repairs_and_resumes_mid_cast() {
 #[test]
 fn kupel_reclaims_loose_matter_once_and_never_reprints_a_lost_segment() {
     let mut r = demo();
+    #[cfg(not(feature = "foundry"))]
     remove_roof(&mut r, 1, 490);
+    #[cfg(feature = "foundry")]
+    {
+        remove_roof(&mut r, 1, 4);
+        let config = r.config;
+        let u = &mut r.units[1];
+        let leg = u.body.legs[0];
+        let seg = usize::from(leg.thigh);
+        let y = usize::try_from((leg.hip.1 + leg.knee.1) / 2).unwrap();
+        let vol = &u.body.segments[seg].body.vol;
+        let (nx, nz) = (usize::from(vol.nx), usize::from(vol.nz));
+        let (root_before, seg_before) = (u.removed.len(), u.seg_removed.len());
+        let mut cut = 0;
+        for x in 0..nx {
+            for z in 0..nz {
+                if u.body.segments[seg].body.vol.get(x, y, z) {
+                    u.receive_seg_cell(seg, [x, y, z], u32::MAX, &config);
+                    cut += 1;
+                }
+            }
+        }
+        assert!(cut > 0);
+        assert_eq!(u.seg_removed.len() - seg_before, cut);
+        r.matter.annihilate_removed(1, u, root_before, seg_before);
+        u.refresh_damage(1);
+    }
     let balance = material(&r);
     for _ in 0..160 {
         r.step();
     }
     let walker = &r.units[1];
-    assert!(walker.removed.is_empty());
+    assert!(
+        walker.removed.is_empty(),
+        "walker root still damaged after 160 ticks: removed={}, min_q={}, stock={}",
+        walker.removed.len(),
+        r.matter.body_min_quantum(1),
+        stock(&r),
+    );
     assert!(!walker.seg_removed.is_empty());
     assert!(walker
         .seg_removed
@@ -105,4 +159,56 @@ fn kupel_reclaims_loose_matter_once_and_never_reprints_a_lost_segment() {
         .all(|(i, _)| walker.seg_gone[*i as usize]));
     assert!(r.kupel_targets(0).is_empty());
     assert_eq!(material(&r), balance);
+}
+
+#[test]
+fn unpowered_work_conserves_coarse_and_non_divisible_rates() {
+    let hz = crate::TICKS_PER_SECOND as u64;
+    assert_eq!(super::unpowered_work(0, 34_744, 0), 0);
+    assert_eq!(super::unpowered_work(502_400, 0, 0), 0);
+
+    // Strider coarse cell (34,744) at legacy 502,400/s: tick 0 yields 0, tick 1 yields 1 cell.
+    assert_eq!(super::unpowered_work(502_400, 34_744, 0), 0);
+    assert_eq!(super::unpowered_work(502_400, 34_744, 1), 34_744);
+
+    // Fine cells keep identical per_second_rate budgets, divisible or not.
+    for &(rate, density) in &[(502_400u64, 1_000u64), (201, 10)] {
+        let mut sum = 0u64;
+        for t in 0..hz as u32 {
+            let w = super::unpowered_work(rate, density, t);
+            assert_eq!(w, super::per_second_rate(rate, t));
+            sum += w;
+        }
+        assert_eq!(sum, rate);
+    }
+
+    // Coarse cells conserve exact cumulative work across ticks, including rates
+    // not divisible by Hz and boundary rates where tick_work alternates density - 1 / density.
+    for &(rate, density, ticks) in &[
+        (502_400u64, 34_744u64, 1_000u32),
+        (502_407, 34_744, 1_000),
+        (37, 10, (hz * 10) as u32),
+        (181, 10, (hz * 10) as u32),
+        (185, 10, (hz * 10) as u32),
+        (195, 10, (hz * 10) as u32),
+        (199, 10, (hz * 10) as u32),
+    ] {
+        let denom = u128::from(hz) * u128::from(density);
+        let mut total = 0u64;
+        for t in 0..ticks {
+            let w = super::unpowered_work(rate, density, t);
+            assert_eq!(w % density, 0);
+            assert!(w <= density);
+            total += w;
+            let expected = (u128::from(t + 1) * u128::from(rate) / denom) as u64 * density;
+            assert_eq!(total, expected, "rate={rate}, density={density}, tick={t}");
+        }
+        if u64::from(ticks) == hz * density {
+            assert_eq!(total, rate * density);
+        }
+    }
+
+    // High tick values stay overflow-free in u128.
+    let high = super::unpowered_work(502_400, 34_744, u32::MAX);
+    assert!(high == 0 || high == 34_744);
 }

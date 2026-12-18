@@ -49,6 +49,66 @@ pub(super) fn section_kind(
         _ => current,
     }
 }
+#[cfg(feature = "foundry")]
+fn kil_tier(kind: modding::range::RangeUnitKind) -> Option<u8> {
+    use modding::range::RangeUnitKind::*;
+    match kind {
+        KilFactoryT1 => Some(1),
+        KilFactoryT2 => Some(2),
+        KilFactoryT3 => Some(3),
+        KilFactoryT4 => Some(4),
+        _ => None,
+    }
+}
+
+fn prior_authored<'a>(
+    unit: &'a sim_core::blast::RangeUnit,
+    prior_kil: u8,
+) -> Option<&'a std::sync::Arc<voxel::unit::UnitBody>> {
+    let body = unit.authored_template()?;
+    #[cfg(feature = "foundry")]
+    if prior_kil != 0
+        && kil_tier(unit.kind).is_some_and(|current| prior_kil < current)
+        && sim_core::blast::foundry::kind_of(body) == Some(unit.kind)
+    {
+        let kind = match prior_kil {
+            1 => modding::range::RangeUnitKind::KilFactoryT1,
+            2 => modding::range::RangeUnitKind::KilFactoryT2,
+            3 => modding::range::RangeUnitKind::KilFactoryT3,
+            _ => unit.kind,
+        };
+        return sim_core::blast::foundry::template(kind);
+    }
+    #[cfg(not(feature = "foundry"))]
+    let _ = prior_kil;
+    Some(body)
+}
+
+pub(super) fn section_authored<'a>(
+    unit: &'a sim_core::blast::RangeUnit,
+    chunk: &sim_core::burst::chunk::Chunk,
+) -> Option<&'a std::sync::Arc<voxel::unit::UnitBody>> {
+    prior_authored(unit, chunk.prior_kil())
+}
+
+fn section_picture(
+    sim: &sim_core::blast::BlastRange,
+    chunk: &sim_core::burst::chunk::Chunk,
+) -> Option<&'static render::model::polygon::Pack> {
+    let id = usize::from(chunk.template);
+    #[cfg(feature = "foundry")]
+    if chunk.prior_kil() != 0 {
+        let unit = sim.units.get(id)?;
+        if let Some(current) = unit.authored_template() {
+            if sim_core::blast::foundry::kind_of(current) == Some(unit.kind) {
+                let prior = section_authored(unit, chunk)?;
+                return render::model::polygon::bound(prior);
+            }
+        }
+    }
+    unit_names::picture(sim, id)
+}
+
 // A delayed replacement still shows the previous geometry. The inspector
 // must query the mode of the displayed section, not the global F3 request.
 #[derive(Component)]
@@ -66,11 +126,18 @@ fn section_geometry(
     let id = usize::from(chunk.template);
     let Some(unit) = scene.sim.units.get(id) else { return Vec::new() };
     let local;
-    let (source, art) = if let Some(body) = unit.authored_template() {
-        let art = scene.sim.layout.as_ref()
-            .and_then(|l| l.unit_body(id))
-            .filter(|b| b.voxels.is_some() && !polygonal)
-            .map_or(SectionArt::Plain, |b| SectionArt::Raster(&b.micro));
+    let (source, art) = if let Some(body) = section_authored(unit, chunk) {
+        let is_prior = unit
+            .authored_template()
+            .is_some_and(|cur| !std::sync::Arc::ptr_eq(cur, body));
+        let art = if is_prior {
+            SectionArt::Plain
+        } else {
+            scene.sim.layout.as_ref()
+                .and_then(|l| l.unit_body(id))
+                .filter(|b| b.voxels.is_some() && !polygonal)
+                .map_or(SectionArt::Plain, |b| SectionArt::Raster(&b.micro))
+        };
         let art = if let (Some(seg), SectionArt::Raster(micro)) = (chunk.segment, &art) {
             local = render::model::segment_micro(body,usize::from(seg),micro);
             SectionArt::Raster(&local)
@@ -80,11 +147,53 @@ fn section_geometry(
         let kind = section_kind(chunk, unit.kind);
         (stock, if polygonal { SectionArt::Equipped(kind) } else { SectionArt::Stock(kind) })
     };
-    let model = unit_names::picture(&scene.sim, id).map(|pack| SectionModel {
+    let model = section_picture(&scene.sim, chunk).map(|pack| SectionModel {
         pack, view: render::model::polygon::View::select(polygonal, atlas),
         charred: !unit.status.alive,
     });
     render::model::range_section_geometry(source, chunk, tint, art, &scene.sim.config, model)
+}
+
+#[cfg(test)]
+mod prior_kil_tests {
+    use super::*;
+
+    #[test]
+    fn prior_kil_resolves_registered_template_and_pack() {
+        use modding::range::RangeUnitKind::{Base, KilFactoryT1, KilFactoryT2, KilFactoryT3};
+        let t1 = sim_core::blast::RangeUnit::of_kind(KilFactoryT1, [0, 0, 0]);
+        let t2 = sim_core::blast::RangeUnit::of_kind(KilFactoryT2, [0, 0, 0]);
+        let t3 = sim_core::blast::RangeUnit::of_kind(KilFactoryT3, [0, 0, 0]);
+        let base = sim_core::blast::RangeUnit::of_kind(Base, [0, 0, 0]);
+        #[cfg(feature = "foundry")]
+        {
+            let t1_arc = t1.authored_template().expect("foundry T1 template");
+            let t2_arc = t2.authored_template().expect("foundry T2 template");
+            let t3_arc = t3.authored_template().expect("foundry T3 template");
+            let base_arc = base.authored_template().expect("foundry Base template");
+            let prior1 = prior_authored(&t3, 1).expect("prior T1 template");
+            let prior2 = prior_authored(&t3, 2).expect("prior T2 template");
+            assert!(std::sync::Arc::ptr_eq(prior1, t1_arc));
+            assert!(std::sync::Arc::ptr_eq(prior2, t2_arc));
+            assert!(std::sync::Arc::ptr_eq(prior_authored(&t3, 0).unwrap(), t3_arc));
+            assert!(std::sync::Arc::ptr_eq(prior_authored(&t3, 3).unwrap(), t3_arc));
+            assert!(std::sync::Arc::ptr_eq(prior_authored(&base, 1).unwrap(), base_arc));
+            if let (Some(t1_pack), Some(t3_pack)) = (
+                render::model::polygon::bound(t1_arc),
+                render::model::polygon::bound(t3_arc),
+            ) {
+                let prior_pack = render::model::polygon::bound(prior1).expect("prior T1 pack");
+                assert!(std::ptr::eq(prior_pack, t1_pack));
+                assert!(!std::ptr::eq(prior_pack, t3_pack));
+            }
+        }
+        #[cfg(not(feature = "foundry"))]
+        {
+            let _ = (t1, t2, base);
+            assert!(t3.authored_template().is_none());
+            assert!(prior_authored(&t3, 1).is_none());
+        }
+    }
 }
 /// The cube colour of a range material, shared with falling bodies.
 pub fn material_colour(material: u16) -> [f32; 4] {
@@ -371,10 +480,10 @@ pub fn draw(
         let binding = f.chunk.as_ref()
             .filter(|_| use_models || matches!(entry.prepared, dense::Prepared::Replace(..))
                 || entry.slot.as_ref().is_some_and(|s| s.appearance.as_ref().is_some_and(|a| a.polygonal)));
-        let picture = binding.and_then(|c| unit_names::picture(&scene.sim, c.template as usize));
+        let picture = binding.and_then(|c| section_picture(&scene.sim, c));
         let equipped = binding.is_some_and(|chunk| {
             let Some(unit) = scene.sim.units.get(usize::from(chunk.template)) else { return false };
-            unit.authored_template().is_none()
+            section_authored(unit, chunk).is_none()
                 && render::model::polygon::series::available(section_kind(chunk, unit.kind))
         });
         let polygonal = use_models && (picture.is_some() || equipped);

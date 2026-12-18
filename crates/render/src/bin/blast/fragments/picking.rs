@@ -100,7 +100,7 @@ pub(super) fn pick_with(scene: &Scene, ray: Ray3d, limit: f32, polygonal: impl F
                 continue;
             };
             let kind = section_kind(c, unit.kind);
-            let template = unit.authored_template().map(|t| t.as_ref()).unwrap_or_else(|| {
+            let template = super::section_authored(unit, c).map(|t| t.as_ref()).unwrap_or_else(|| {
                 templates.entry(kind.index())
                     .or_insert_with(|| sim_core::blast::RangeUnit::of_kind(kind, [0, 0, 0]).body)
             });
@@ -141,7 +141,7 @@ pub fn surface(scene: &Scene, f: &Fragment, polygonal: bool) -> Vec<render::geom
             return Vec::new();
         };
         let stock;
-        let template = if let Some(imported) = unit.authored_template() {
+        let template = if let Some(imported) = super::section_authored(unit, c) {
             imported.as_ref()
         } else {
             stock = sim_core::blast::RangeUnit::of_kind(section_kind(c, unit.kind), [0, 0, 0]).body;

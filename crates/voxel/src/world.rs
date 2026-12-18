@@ -154,6 +154,13 @@ pub trait Generator: Send + Sync {
         None
     }
 
+    /// A pristine, full chunk about to become editable. Implementations may
+    /// do more work to certify it here than in a per-query uniform_box.
+    /// Must be bit-exact for the entire half-open box, or return None.
+    fn uniform_chunk(&self, min: [u32; 3], max: [u32; 3]) -> Option<Mat> {
+        self.uniform_box(min, max)
+    }
+
     /// Optional conservative material set for a nonempty half-open box.
     /// Every point material must occur in the set; extra IDs are permitted.
     /// Unknown generators keep the exact ordinary reader via None.
@@ -3226,6 +3233,13 @@ impl World {
         let b = ((ci as u32) / self.cx) % self.cy;
         let c = (ci as u32) / (self.cx * self.cy);
         let (ox, oy, oz) = (a * CS as u32, b * CS as u32, c * CS as u32);
+        let lo = [ox, oy, oz];
+        let hi = lo.map(|a| a + CS as u32);
+        if hi[0] <= self.nx && hi[1] <= self.ny && hi[2] <= self.nz {
+            if let Some(material) = self.gen.uniform_chunk(lo, hi) {
+                return Paletted::uniform(material);
+            }
+        }
         let mut p = Paletted::new();
         // Обход колоночный, а не послойный: всё, что зависит только от
         // `(x, z)`, генератор считает один раз на колонку вместо `CS` раз

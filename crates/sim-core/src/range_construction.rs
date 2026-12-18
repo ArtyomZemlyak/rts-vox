@@ -56,6 +56,25 @@ fn powered_work(work: Amount, generation: u64, demand: u64, density: Amount, tic
     let cells = (at + 1) * numerator / denominator - at * numerator / denominator;
     (cells as Amount).saturating_mul(density)
 }
+
+/// Carry fractional unpowered repair work across ticks when a single voxel
+/// exceeds one tick's budget, keeping `tick_work` identical whenever
+/// `tick_work >= density`.
+fn unpowered_work(rate: Amount, density: Amount, tick: u32) -> Amount {
+    if density == 0 {
+        return 0;
+    }
+    let tick_work = per_second_rate(rate, tick);
+    if tick_work >= density {
+        return tick_work;
+    }
+    let hz = crate::TICKS_PER_SECOND as u64;
+    let denom = u128::from(hz) * u128::from(density);
+    let at = u128::from(tick);
+    let r = u128::from(rate);
+    let cells = (at + 1) * r / denom - at * r / denom;
+    (cells as Amount).saturating_mul(density)
+}
 const FLY_SPEED: i32 = 8;
 const FLY_COMPACT_SPEED: i32 = 12;
 const STEEL: u16 = 3;
@@ -935,7 +954,7 @@ fn home_target(units: &[RangeUnit], home: usize) -> [i32; 3] {
     };
     let at = u.motion.pos.map(Fx::to_int_trunc);
     if u.kind == RangeUnitKind::GrebenStorage {
-        let entrance = u.world_pos([0, 8, 20]);
+        let entrance = u.greben_world_pos([0, 8, 20]);
         [entrance[0], entrance[1] + 20, entrance[2]]
     } else {
         [at[0], at[1] + 100, at[2]]
@@ -944,7 +963,7 @@ fn home_target(units: &[RangeUnit], home: usize) -> [i32; 3] {
 
 fn drone_home_point(units: &[RangeUnit], home: usize, id: u16, size: [u32; 3]) -> [i32; 3] {
     let mut point = if let Some(station) = units.get(home).filter(|u| u.kind == RangeUnitKind::GrebenStorage) {
-        station.world_pos(voxel::unit::GREBEN_DRONE_PADS[usize::from(id % 8)])
+        station.greben_drone_pad(usize::from(id))
     } else {
         return drone_work_point(home_target(units, home), id, size);
     };
@@ -962,29 +981,39 @@ fn drone_work_point(mut target: [i32; 3], id: u16, size: [u32; 3]) -> [i32; 3] {
     target
 }
 
+fn skoba_physically_damaged(u: &RangeUnit) -> bool {
+    !u.removed.is_empty()
+        || !u.dents.is_empty()
+        || u.detached != 0
+        || !u.seg_removed.is_empty()
+        || !u.seg_dents.is_empty()
+        || u.seg_detached != 0
+        || u.seg_gone.iter().any(|&gone| gone)
+}
+
 fn set_skoba_loaded(u: &mut RangeUnit, id: usize) {
-    if u.kind != RangeUnitKind::SkobaDrone || !u.status.alive || !u.removed.is_empty() {
+    if u.kind != RangeUnitKind::SkobaDrone
+        || !u.status.alive
+        || skoba_physically_damaged(u)
+        || u.skoba_form == 2
+    {
         return;
     }
     u.restore_skoba_form(2);
-    let head = u.motion.drive.head;
-    u.update_pose(head);
     u.refresh_damage(id);
     u.revision += 1;
 }
 
 fn set_skoba_pose(u: &mut RangeUnit, id: usize, compact: bool) {
-    if u.kind != RangeUnitKind::SkobaDrone || !u.removed.is_empty() {
+    if u.kind != RangeUnitKind::SkobaDrone || skoba_physically_damaged(u) {
         return;
     }
-    let is_compact = u.body.vol.get(64, 16, 26) && !u.body.vol.get(64, 16, 5);
-    if compact == is_compact && !u.body.vol.get(70, 4, 31) {
+    let target = u8::from(compact);
+    if u.skoba_form == target {
         return;
     }
     let alive = u.status.alive;
-    u.restore_skoba_form(u8::from(compact));
-    let head = u.motion.drive.head;
-    u.update_pose(head);
+    u.restore_skoba_form(target);
     u.refresh_damage(id);
     u.status.alive = alive;
     u.revision += 1;
@@ -992,17 +1021,618 @@ fn set_skoba_pose(u: &mut RangeUnit, id: usize, compact: bool) {
 
 impl RangeUnit {
     pub(in crate::blast) fn restore_skoba_form(&mut self, form: u8) {
-        let mut body = match form {
+        if form > 2 {
+            unreachable!("validated Skoba form");
+        }
+        #[cfg(feature = "foundry")]
+        if let Some((template, fuel, plan)) = crate::blast::foundry::skoba_variant(form) {
+            self.apply_skoba_body(
+                form,
+                (**template).clone(),
+                Some(std::sync::Arc::clone(template)),
+                fuel,
+                Some(plan),
+            );
+            return;
+        }
+        self.restore_classic_skoba_form(form);
+    }
+
+    fn restore_classic_skoba_form(&mut self, form: u8) {
+        let body = match form {
             0 => voxel::unit::skoba(),
             1 => voxel::unit::skoba_drone(true),
             2 => voxel::unit::skoba_with_cargo(),
             _ => unreachable!("validated Skoba form"),
         };
+        let plan = crate::blast::assembly::classic_skoba_plan(form);
+        self.apply_skoba_body(form, body, None, None, plan);
+    }
+
+    fn apply_skoba_body(
+        &mut self,
+        form: u8,
+        mut body: voxel::unit::UnitBody,
+        template: Option<std::sync::Arc<voxel::unit::UnitBody>>,
+        fuel: Option<[u8; 3]>,
+        plan: Option<&[(usize, std::sync::Arc<voxel::topo::joints::Joints>)]>,
+    ) {
+        let was_linked = self.body.joints.is_some();
+        let was_alive = self.status.alive;
         body.ablation_milli = self.body.ablation_milli;
         body.fracture_milli = self.body.fracture_milli;
+        for segment in &mut body.segments {
+            segment.body.ablation_milli = self.body.ablation_milli;
+            segment.body.fracture_milli = self.body.fracture_milli;
+        }
+        if was_linked {
+            if let Some(plan) = plan {
+                for &(frame, ref joints) in plan {
+                    let local = if frame == 0 {
+                        &mut body
+                    } else {
+                        &mut body.segments[frame - 1].body
+                    };
+                    local.joints = Some(std::sync::Arc::clone(joints));
+                }
+            }
+        }
         self.body = body;
-        self.geom_rev = self.geom_rev.wrapping_add(1);
+        self.authored_template = template;
+        self.authored_fuel = fuel;
         self.skoba_form = form;
+        self.geom_rev = self.geom_rev.wrapping_add(1);
+        self.section = None;
+        self.wreck_top_memo = Default::default();
+        self.original_shape = crate::burst::chunk::Shape::from_body(&self.body);
+        self.integrity_model = crate::integrity::Model::new(&self.body);
+        self.evaluate_root();
+        self.status.alive = self.status.alive && was_alive;
+        self.refresh_segment_drive();
+        self.update_mobility();
+        let head = self.motion.drive.head;
+        self.update_pose(head);
+    }
+}
+
+#[cfg(test)]
+mod skoba_variant_tests {
+    use super::*;
+    use std::sync::Arc;
+    use voxel::topo::joints::Joints;
+    use voxel::topo::unit::CoreBufs;
+    use voxel::unit::{Part, UnitBody};
+
+    fn synthetic_skoba_body(engines: usize, cargo: bool) -> UnitBody {
+        let mut body = UnitBody::new_scaled(8, 8, 8, 2, 50);
+        for dz in 0..2 {
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    body.set(3 + dx, 3 + dy, 3 + dz, Part::Core);
+                }
+            }
+        }
+        body.core = (3, 3, 3);
+        let engine_cells = [(2, 3, 3), (2, 4, 3), (2, 3, 4)];
+        for &(x, y, z) in engine_cells.iter().take(engines) {
+            body.set(x, y, z, Part::Engine);
+        }
+        body.set(5, 3, 3, Part::Armour);
+        if cargo {
+            body.set(6, 3, 3, Part::Armour);
+            body.set(6, 4, 3, Part::Armour);
+        }
+        body
+    }
+
+    fn bind_root_joints(body: &UnitBody, name: &str) -> Arc<Joints> {
+        Arc::new(
+            Joints::bind(
+                &body.vol,
+                vec![name.into()],
+                vec![0; body.vol.voxels()],
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect("synthetic skoba joints"),
+        )
+    }
+
+    fn live_engine_cells(body: &UnitBody) -> usize {
+        let mut count = 0;
+        for z in 0..body.vol.nz {
+            for y in 0..body.vol.ny {
+                for x in 0..body.vol.nx {
+                    let (ux, uy, uz) = (usize::from(x), usize::from(y), usize::from(z));
+                    if body.vol.get(ux, uy, uz) && body.part_at(ux, uy, uz) == Part::Engine {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    fn first_exclusive_cell(a: &UnitBody, b: &UnitBody) -> Option<[u8; 3]> {
+        for z in 0..a.vol.nz {
+            for y in 0..a.vol.ny {
+                for x in 0..a.vol.nx {
+                    let occupied_a = a.vol.get(usize::from(x), usize::from(y), usize::from(z));
+                    if !occupied_a {
+                        continue;
+                    }
+                    let occupied_b = x < b.vol.nx
+                        && y < b.vol.ny
+                        && z < b.vol.nz
+                        && b.vol.get(usize::from(x), usize::from(y), usize::from(z));
+                    if !occupied_b {
+                        return Some([x as u8, y as u8, z as u8]);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn apply_skoba_body_retains_dents_and_detached_damage() {
+        let mut u = RangeUnit::with_body(
+            RangeUnitKind::SkobaDrone,
+            [0, 0, 0],
+            synthetic_skoba_body(2, false),
+        );
+        assert_eq!(live_engine_cells(&u.body), 2);
+        assert!(u.status.alive);
+        assert!(u.status.engine);
+        let core = [u.body.core.0 as u8, u.body.core.1 as u8, u.body.core.2 as u8];
+        u.dents.insert(core, 77);
+        u.detached = 4;
+
+        let next = synthetic_skoba_body(3, true);
+        u.apply_skoba_body(2, next, None, Some([3, 3, 3]), None);
+
+        assert_eq!(u.skoba_form, 2);
+        assert_eq!(u.dents.get(&core), Some(&77));
+        assert_eq!(u.detached, 4);
+        assert_eq!(u.authored_fuel, Some([3, 3, 3]));
+        assert_eq!(live_engine_cells(&u.body), 3);
+        assert!(u.status.alive);
+        assert!(u.status.engine);
+
+        // Dented/detached synthetic drone refuses pose swaps.
+        let rev_before = u.revision;
+        let geom_before = u.geom_rev;
+        set_skoba_pose(&mut u, 0, false);
+        assert_eq!(u.skoba_form, 2);
+        assert_eq!(u.revision, rev_before);
+        assert_eq!(u.geom_rev, geom_before);
+        assert_eq!(u.dents.get(&core), Some(&77));
+        assert_eq!(u.detached, 4);
+        assert_eq!(live_engine_cells(&u.body), 3);
+    }
+
+    #[test]
+    fn damaged_skoba_holds_pose_and_loaded_state_for_dents_removed_and_detached() {
+        for legacy in [false, true] {
+            for damage_kind in 0u8..3 {
+                let mut u = RangeUnit::with_body(
+                    RangeUnitKind::SkobaDrone,
+                    [0, 0, 0],
+                    voxel::unit::skoba(),
+                );
+                if !legacy {
+                    u.restore_skoba_form(0);
+                }
+                let cell = [u.body.core.0 as u8, u.body.core.1 as u8, u.body.core.2 as u8];
+                match damage_kind {
+                    0 => {
+                        u.dents.insert(cell, 15);
+                    }
+                    1 => {
+                        u.removed.push(cell);
+                    }
+                    2 => {
+                        u.detached = 1;
+                    }
+                    _ => unreachable!(),
+                }
+                let form_before = u.skoba_form;
+                let rev_before = u.revision;
+                let geom_before = u.geom_rev;
+                let shape_before = u.body.vol.solid_and_hash();
+
+                set_skoba_loaded(&mut u, 0);
+                assert_eq!(u.skoba_form, form_before);
+                assert_eq!(u.revision, rev_before);
+                assert_eq!(u.geom_rev, geom_before);
+                assert_eq!(u.body.vol.solid_and_hash(), shape_before);
+
+                set_skoba_pose(&mut u, 0, true);
+                assert_eq!(u.skoba_form, form_before);
+                assert_eq!(u.revision, rev_before);
+                assert_eq!(u.geom_rev, geom_before);
+                assert_eq!(u.body.vol.solid_and_hash(), shape_before);
+                if damage_kind == 0 {
+                    assert_eq!(u.dents.get(&cell), Some(&15));
+                } else if damage_kind == 1 {
+                    assert_eq!(u.removed, vec![cell]);
+                } else {
+                    assert_eq!(u.detached, 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dented_cargo_skoba_preserves_form_and_dents_for_snapshot_restore() {
+        // Classic cargo-only dent holds form 2 and stays valid after form restore.
+        let open_classic = voxel::unit::skoba();
+        let mut classic = RangeUnit::with_body(
+            RangeUnitKind::SkobaDrone,
+            [0, 0, 0],
+            open_classic.clone(),
+        );
+        classic.restore_classic_skoba_form(2);
+        let cargo_only = first_exclusive_cell(&classic.body, &open_classic)
+            .expect("classic cargo variant must have cargo-only cells");
+        classic.dents.insert(cargo_only, 25);
+        set_skoba_pose(&mut classic, 0, false);
+        set_skoba_pose(&mut classic, 0, true);
+        assert_eq!(classic.skoba_form, 2);
+        assert_eq!(classic.dents.get(&cargo_only), Some(&25));
+
+        let mut restored_classic = RangeUnit::with_body(
+            RangeUnitKind::SkobaDrone,
+            [0, 0, 0],
+            open_classic,
+        );
+        restored_classic.restore_classic_skoba_form(classic.skoba_form);
+        assert!(restored_classic.body.vol.get(
+            usize::from(cargo_only[0]),
+            usize::from(cargo_only[1]),
+            usize::from(cargo_only[2]),
+        ));
+        restored_classic.dents = classic.dents.clone();
+        assert_eq!(restored_classic.dents.get(&cargo_only), Some(&25));
+
+        // Active (Foundry if registered, else classic) cargo dent holds form 2.
+        let mut active = RangeUnit::with_body(
+            RangeUnitKind::SkobaDrone,
+            [0, 0, 0],
+            voxel::unit::skoba(),
+        );
+        active.restore_skoba_form(0);
+        let open_active = active.body.clone();
+        set_skoba_loaded(&mut active, 0);
+        assert_eq!(active.skoba_form, 2);
+        let active_cell = first_exclusive_cell(&active.body, &open_active).unwrap_or([
+            active.body.core.0 as u8,
+            active.body.core.1 as u8,
+            active.body.core.2 as u8,
+        ]);
+        active.dents.insert(active_cell, 31);
+        set_skoba_pose(&mut active, 0, false);
+        set_skoba_pose(&mut active, 0, true);
+        assert_eq!(active.skoba_form, 2);
+        assert_eq!(active.dents.get(&active_cell), Some(&31));
+
+        let mut restored_active = RangeUnit::with_body(
+            RangeUnitKind::SkobaDrone,
+            [0, 0, 0],
+            voxel::unit::skoba(),
+        );
+        restored_active.restore_skoba_form(active.skoba_form);
+        assert!(restored_active.body.vol.get(
+            usize::from(active_cell[0]),
+            usize::from(active_cell[1]),
+            usize::from(active_cell[2]),
+        ));
+        restored_active.dents = active.dents.clone();
+        assert_eq!(restored_active.dents.get(&active_cell), Some(&31));
+    }
+
+    #[test]
+    fn intact_skoba_swap_and_hold_are_consistent_and_idempotent() {
+        let mut u = RangeUnit::with_body(
+            RangeUnitKind::SkobaDrone,
+            [0, 0, 0],
+            voxel::unit::skoba(),
+        );
+        u.restore_skoba_form(0);
+        u.link_stock();
+        let hash0 = u.body.vol.solid_and_hash();
+        let rev0 = u.revision;
+        let geom0 = u.geom_rev;
+
+        set_skoba_loaded(&mut u, 0);
+        assert_eq!(u.skoba_form, 2);
+        assert_eq!(u.revision, rev0 + 1);
+        assert_eq!(u.geom_rev, geom0 + 1);
+        assert_ne!(u.body.vol.solid_and_hash(), hash0);
+        assert!(u.status.alive);
+
+        // Idempotent repeat hold when already loaded.
+        let rev2 = u.revision;
+        let geom2 = u.geom_rev;
+        set_skoba_loaded(&mut u, 0);
+        assert_eq!(u.revision, rev2);
+        assert_eq!(u.geom_rev, geom2);
+
+        set_skoba_pose(&mut u, 0, true);
+        assert_eq!(u.skoba_form, 1);
+        assert_ne!(u.body.vol.solid_and_hash(), hash0);
+        assert!(u.status.alive);
+
+        // Idempotent repeat hold when already compact.
+        let rev1 = u.revision;
+        let geom1 = u.geom_rev;
+        set_skoba_pose(&mut u, 0, true);
+        assert_eq!(u.revision, rev1);
+        assert_eq!(u.geom_rev, geom1);
+
+        set_skoba_pose(&mut u, 0, false);
+        assert_eq!(u.skoba_form, 0);
+        assert_eq!(u.body.vol.solid_and_hash(), hash0);
+        assert!(u.status.alive);
+    }
+
+    #[test]
+    fn classic_linked_skoba_preserves_valid_joints_across_form_swaps() {
+        let open_hash = voxel::unit::skoba().vol.solid_and_hash();
+        let compact_hash = voxel::unit::skoba_drone(true).vol.solid_and_hash();
+        let cargo_hash = voxel::unit::skoba_with_cargo().vol.solid_and_hash();
+
+        // Unlinked classic drone stays unlinked across all swaps.
+        let mut unlinked = RangeUnit::with_body(
+            RangeUnitKind::SkobaDrone,
+            [0, 0, 0],
+            voxel::unit::skoba(),
+        );
+        assert!(unlinked.body.joints.is_none());
+        unlinked.restore_classic_skoba_form(1);
+        assert!(unlinked.body.joints.is_none());
+        assert_eq!(unlinked.body.vol.solid_and_hash(), compact_hash);
+        assert!(unlinked.authored_template.is_none());
+        assert!(unlinked.authored_fuel.is_none());
+        unlinked.restore_classic_skoba_form(2);
+        assert!(unlinked.body.joints.is_none());
+        assert_eq!(unlinked.body.vol.solid_and_hash(), cargo_hash);
+        unlinked.restore_classic_skoba_form(0);
+        assert!(unlinked.body.joints.is_none());
+        assert_eq!(unlinked.body.vol.solid_and_hash(), open_hash);
+
+        // Linked classic drone gets variant-appropriate joints on 0 -> 1 -> 2 -> 0
+        // without applying open joints to compact/cargo or losing open joints on return.
+        if let Some(open_plan) = crate::blast::assembly::classic_skoba_plan(0) {
+            let compact_plan =
+                crate::blast::assembly::classic_skoba_plan(1).expect("classic compact plan");
+            let cargo_plan =
+                crate::blast::assembly::classic_skoba_plan(2).expect("classic cargo plan");
+            let mut linked = RangeUnit::with_body(
+                RangeUnitKind::SkobaDrone,
+                [0, 0, 0],
+                voxel::unit::skoba(),
+            );
+            linked.body.joints = Some(Arc::clone(&open_plan[0].1));
+
+            linked.restore_classic_skoba_form(1);
+            let j1 = linked.body.joints.as_ref().expect("compact joints kept");
+            assert!(!Arc::ptr_eq(&open_plan[0].1, j1));
+            assert!(Arc::ptr_eq(&compact_plan[0].1, j1));
+
+            linked.restore_classic_skoba_form(2);
+            let j2 = linked.body.joints.as_ref().expect("cargo joints kept");
+            assert!(!Arc::ptr_eq(&open_plan[0].1, j2));
+            assert!(Arc::ptr_eq(&cargo_plan[0].1, j2));
+
+            linked.restore_classic_skoba_form(0);
+            let j0 = linked.body.joints.as_ref().expect("open joints restored");
+            assert!(Arc::ptr_eq(&open_plan[0].1, j0));
+        }
+    }
+
+    #[test]
+    fn skoba_body_update_preserves_tuning_stats_link_state_and_refreshes_caches() {
+        let t0 = Arc::new(synthetic_skoba_body(1, false));
+        let t1 = Arc::new(synthetic_skoba_body(2, false));
+        let t2 = Arc::new(synthetic_skoba_body(3, true));
+        let j0 = bind_root_joints(&t0, "skoba_open");
+        let j1 = bind_root_joints(&t1, "skoba_compact");
+        let j2 = bind_root_joints(&t2, "skoba_cargo");
+
+        let e0 = live_engine_cells(&t0);
+        let e1 = live_engine_cells(&t1);
+        let e2 = live_engine_cells(&t2);
+        assert_eq!((e0, e1, e2), (1, 2, 3));
+        assert!(e0 < e1 && e1 < e2);
+        assert!(t0.status(&mut CoreBufs::new()).engine);
+        assert!(t1.status(&mut CoreBufs::new()).engine);
+        assert!(t2.status(&mut CoreBufs::new()).engine);
+
+        let mut unit = RangeUnit::of_kind(RangeUnitKind::SkobaDrone, [12, 0, 18]);
+        unit.body.ablation_milli = [701, 702, 703, 704, 705];
+        unit.body.fracture_milli = [801, 802, 803, 804, 805];
+        unit.motion.pos = [Fx::from_int(25), Fx::from_int(14), Fx::from_int(31)];
+        unit.motion.drive.head = fx::angle::FULL / 4;
+        let saved_pos = unit.motion.pos;
+        let saved_head = unit.motion.drive.head;
+        let saved_speed = unit.motion.speed;
+        let saved_step = unit.motion.step;
+        let saved_arrival = unit.motion.arrival;
+        let saved_alignment = unit.motion.alignment;
+        let saved_replan = unit.motion.replan;
+
+        // Unlinked unit stays unlinked across variant swaps and refreshes derived state.
+        let p0 = [(0usize, Arc::clone(&j0))];
+        let p1 = [(0usize, Arc::clone(&j1))];
+        let p2 = [(0usize, Arc::clone(&j2))];
+        unit.body.joints = None;
+        unit.apply_skoba_body(0, (*t0).clone(), Some(Arc::clone(&t0)), Some([3, 3, 3]), Some(&p0));
+        assert_eq!(unit.skoba_form, 0);
+        assert!(unit.body.joints.is_none());
+        assert_eq!(live_engine_cells(&unit.body), e0);
+        assert!(unit.status.alive);
+        assert!(unit.status.engine);
+        assert!(Arc::ptr_eq(unit.authored_template.as_ref().unwrap(), &t0));
+        assert_eq!(unit.authored_fuel, Some([3, 3, 3]));
+
+        // set_skoba_pose uses skoba_form rather than hardcoded classic voxel coordinates.
+        let rev_before = unit.revision;
+        let geom_before = unit.geom_rev;
+        set_skoba_pose(&mut unit, 0, false);
+        assert_eq!(unit.revision, rev_before);
+        assert_eq!(unit.geom_rev, geom_before);
+
+        unit.apply_skoba_body(1, (*t1).clone(), Some(Arc::clone(&t1)), Some([4, 3, 3]), Some(&p1));
+        assert_eq!(unit.skoba_form, 1);
+        assert!(unit.body.joints.is_none());
+        assert_eq!(live_engine_cells(&unit.body), e1);
+        assert!(unit.status.alive);
+        assert!(unit.status.engine);
+        assert!(Arc::ptr_eq(unit.authored_template.as_ref().unwrap(), &t1));
+        assert_eq!(unit.authored_fuel, Some([4, 3, 3]));
+        assert_eq!(unit.body.ablation_milli, [701, 702, 703, 704, 705]);
+        assert_eq!(unit.body.fracture_milli, [801, 802, 803, 804, 805]);
+        assert_eq!(unit.motion.pos, saved_pos);
+        assert_eq!(unit.motion.drive.head, saved_head);
+        assert_eq!(unit.motion.speed, saved_speed);
+        assert_eq!(unit.motion.step, saved_step);
+        assert_eq!(unit.motion.arrival, saved_arrival);
+        assert_eq!(unit.motion.alignment, saved_alignment);
+        assert_eq!(unit.motion.replan, saved_replan);
+        assert!(unit.section.is_none());
+        assert!(unit.dents.is_empty());
+
+        // Linked unit rebinds the target form's joints on every transition.
+        unit.body.joints = Some(Arc::clone(&j1));
+        unit.apply_skoba_body(2, (*t2).clone(), Some(Arc::clone(&t2)), None, Some(&p2));
+        assert_eq!(unit.skoba_form, 2);
+        assert!(Arc::ptr_eq(unit.body.joints.as_ref().unwrap(), &j2));
+        assert!(Arc::ptr_eq(unit.authored_template.as_ref().unwrap(), &t2));
+        assert_eq!(unit.authored_fuel, None);
+        assert_eq!(live_engine_cells(&unit.body), e2);
+        assert!(unit.status.alive);
+        assert!(unit.status.engine);
+
+        unit.apply_skoba_body(0, (*t0).clone(), Some(Arc::clone(&t0)), Some([3, 3, 3]), Some(&p0));
+        assert_eq!(unit.skoba_form, 0);
+        assert!(Arc::ptr_eq(unit.body.joints.as_ref().unwrap(), &j0));
+        assert!(Arc::ptr_eq(unit.authored_template.as_ref().unwrap(), &t0));
+        assert_eq!(live_engine_cells(&unit.body), e0);
+        assert!(unit.status.alive);
+        assert!(unit.status.engine);
+
+        // Dead intact drone remains dead across body updates and refuses cargo load.
+        unit.status.alive = false;
+        unit.apply_skoba_body(1, (*t1).clone(), Some(Arc::clone(&t1)), None, Some(&p1));
+        assert!(!unit.status.alive);
+        assert!(unit.status.engine);
+        assert_eq!(live_engine_cells(&unit.body), e1);
+        assert!(Arc::ptr_eq(unit.body.joints.as_ref().unwrap(), &j1));
+        let dead_rev = unit.revision;
+        let dead_geom = unit.geom_rev;
+        set_skoba_loaded(&mut unit, 0);
+        assert_eq!(unit.skoba_form, 1);
+        assert_eq!(unit.revision, dead_rev);
+        assert_eq!(unit.geom_rev, dead_geom);
+        assert!(!unit.status.alive);
+    }
+
+    #[test]
+    fn skoba_form_transitions_preserve_classic_or_foundry_variants_and_link_stock() {
+        let mut unit = RangeUnit::of_kind(RangeUnitKind::SkobaDrone, [0, 0, 0]);
+        assert_eq!(unit.skoba_form, 0);
+
+        #[cfg(feature = "foundry")]
+        if crate::blast::foundry::registered(RangeUnitKind::SkobaDrone) {
+            let t0 = crate::blast::foundry::skoba_template(0).expect("form 0 template");
+            let t1 = crate::blast::foundry::skoba_template(1).expect("form 1 template");
+            let t2 = crate::blast::foundry::skoba_template(2).expect("form 2 template");
+            let p0 = crate::blast::foundry::skoba_plan(0).expect("form 0 plan");
+            let p1 = crate::blast::foundry::skoba_plan(1).expect("form 1 plan");
+            let p2 = crate::blast::foundry::skoba_plan(2).expect("form 2 plan");
+
+            assert!(unit.body.joints.is_none());
+            assert!(Arc::ptr_eq(unit.authored_template.as_ref().unwrap(), t0));
+
+            set_skoba_pose(&mut unit, 0, true);
+            assert_eq!(unit.skoba_form, 1);
+            assert!(unit.body.joints.is_none());
+            assert!(Arc::ptr_eq(unit.authored_template.as_ref().unwrap(), t1));
+
+            set_skoba_loaded(&mut unit, 0);
+            assert_eq!(unit.skoba_form, 2);
+            assert!(unit.body.joints.is_none());
+            assert!(Arc::ptr_eq(unit.authored_template.as_ref().unwrap(), t2));
+
+            set_skoba_pose(&mut unit, 0, false);
+            assert_eq!(unit.skoba_form, 0);
+            assert!(unit.body.joints.is_none());
+            assert!(Arc::ptr_eq(unit.authored_template.as_ref().unwrap(), t0));
+
+            unit.link_stock();
+            assert!(Arc::ptr_eq(unit.body.joints.as_ref().unwrap(), &p0[0].1));
+
+            set_skoba_pose(&mut unit, 0, true);
+            assert!(Arc::ptr_eq(unit.body.joints.as_ref().unwrap(), &p1[0].1));
+
+            set_skoba_loaded(&mut unit, 0);
+            assert!(Arc::ptr_eq(unit.body.joints.as_ref().unwrap(), &p2[0].1));
+
+            set_skoba_pose(&mut unit, 0, false);
+            assert!(Arc::ptr_eq(unit.body.joints.as_ref().unwrap(), &p0[0].1));
+
+            // Linking after restoring a saved compact or cargo form picks that form's joints.
+            let mut saved_compact = RangeUnit::of_kind(RangeUnitKind::SkobaDrone, [0, 0, 0]);
+            saved_compact.restore_skoba_form(1);
+            saved_compact.link_stock();
+            assert!(Arc::ptr_eq(
+                saved_compact.body.joints.as_ref().unwrap(),
+                &p1[0].1
+            ));
+
+            let mut saved_cargo = RangeUnit::of_kind(RangeUnitKind::SkobaDrone, [0, 0, 0]);
+            saved_cargo.restore_skoba_form(2);
+            saved_cargo.link_stock();
+            assert!(Arc::ptr_eq(
+                saved_cargo.body.joints.as_ref().unwrap(),
+                &p2[0].1
+            ));
+            return;
+        }
+
+        // Classic fallback when foundry is disabled or SkobaDrone is unregistered.
+        assert!(unit.authored_template.is_none());
+        let rev0 = unit.revision;
+        set_skoba_pose(&mut unit, 0, false);
+        assert_eq!(unit.revision, rev0);
+
+        set_skoba_pose(&mut unit, 0, true);
+        assert_eq!(unit.skoba_form, 1);
+        assert!(unit.authored_template.is_none());
+        assert_eq!(
+            unit.body.solid_count(),
+            voxel::unit::skoba_drone(true).solid_count()
+        );
+        let rev1 = unit.revision;
+        set_skoba_pose(&mut unit, 0, true);
+        assert_eq!(unit.revision, rev1);
+
+        set_skoba_loaded(&mut unit, 0);
+        assert_eq!(unit.skoba_form, 2);
+        assert!(unit.authored_template.is_none());
+        assert_eq!(
+            unit.body.solid_count(),
+            voxel::unit::skoba_with_cargo().solid_count()
+        );
+        let rev2 = unit.revision;
+        set_skoba_loaded(&mut unit, 0);
+        assert_eq!(unit.revision, rev2);
+
+        set_skoba_pose(&mut unit, 0, false);
+        assert_eq!(unit.skoba_form, 0);
+        assert!(unit.authored_template.is_none());
+        assert_eq!(unit.body.solid_count(), voxel::unit::skoba().solid_count());
     }
 }
 
@@ -1526,7 +2156,7 @@ impl BlastRange {
 
     /// Commanders and mobile foundries must pay the same per-part cost and restore
     /// the same attached cells. Only a commander has a printer tool to trace.
-    fn repair_from_source(
+    pub(in crate::blast) fn repair_from_source(
         &mut self, target: usize, source: ContainerId, budget: Amount, printer: Option<usize>,
     ) -> Amount {
         const SCAN_PER_TICK: usize = 512;
@@ -1545,6 +2175,7 @@ impl BlastRange {
             let start = (u64::from(self.tick) * SCAN_PER_TICK as u64 % n as u64) as usize;
             let reached = u.connectivity.reached_cols();
             let size = [usize::from(u.body.vol.nx), usize::from(u.body.vol.ny), usize::from(u.body.vol.nz)];
+            let weak = u.body.joints.as_ref().map_or(0, |j| j.weak_seams(&u.body.vol));
             for j in 0..n.min(SCAN_PER_TICK) {
                 let i = (start + j) % n;
                 let p = u.removed[i].map(usize::from);
@@ -1553,6 +2184,7 @@ impl BlastRange {
                     let v = p[axis] as i32 + sign;
                     if v < 0 || v >= size[axis] as i32 { return false; }
                     q[axis] = v as usize;
+                    if u.body.joints.as_ref().is_some_and(|j| !j.joins_in(&u.body.vol, weak, u.removed[i], q.map(|v| v as u8), axis)) { return false; }
                     let word = (q[2] * size[1] + q[1]) * usize::from(u.body.vol.words) + q[0] / 64;
                     reached.is_empty() || reached[word] & (1u64 << (q[0] % 64)) != 0
                 });
@@ -1563,20 +2195,30 @@ impl BlastRange {
         if root.len() < limit {
             let n = u.seg_removed.len();
             let start = if n == 0 { 0 } else { (u64::from(self.tick) * SCAN_PER_TICK as u64 % n as u64) as usize };
+            let mut seg_weak = Vec::new();
             for j in 0..n.min(SCAN_PER_TICK) {
                 let i = (start + j) % n;
-                let (seg, p) = &u.seg_removed[i];
-                let body = &u.body.segments[usize::from(*seg)].body;
-                let p = p.map(usize::from);
+                let (seg, cell) = u.seg_removed[i];
+                let seg = usize::from(seg);
+                if u.seg_gone[seg] { continue; }
+                let body = &u.body.segments[seg].body;
+                let weak = body.joints.as_ref().map_or(0, |j| {
+                    if seg_weak.is_empty() {
+                        seg_weak.resize(u.body.segments.len(), None);
+                    }
+                    *seg_weak[seg].get_or_insert_with(|| j.weak_seams(&body.vol))
+                });
+                let p = cell.map(usize::from);
                 let size = [usize::from(body.vol.nx), usize::from(body.vol.ny), usize::from(body.vol.nz)];
                 let linked = [(0, -1), (0, 1), (1, -1), (1, 1), (2, -1), (2, 1)].into_iter().any(|(axis, sign)| {
                     let mut q = p;
                     let v = p[axis] as i32 + sign;
                     if v < 0 || v >= size[axis] as i32 { return false; }
                     q[axis] = v as usize;
+                    if body.joints.as_ref().is_some_and(|j| !j.joins_in(&body.vol, weak, cell, q.map(|v| v as u8), axis)) { return false; }
                     body.vol.get(q[0], q[1], q[2])
                 });
-                if !u.seg_gone[usize::from(*seg)] && linked {
+                if linked {
                     segments.push(i);
                     if root.len() + segments.len() == limit { break; }
                 }
@@ -1630,7 +2272,7 @@ impl BlastRange {
             let buckled = u.integrity_model.buckled(&u.body);
             let mut unbuckled_any = false;
             for (li, leg) in u.body.legs.iter().enumerate() {
-                if !u.seg_gone[leg.thigh as usize] {
+                if !u.leg_gone(leg) {
                     if let (Some(flag), Some(&want)) =
                         (u.motion.legs_buckled.get_mut(li), buckled.get(li))
                     {
@@ -2340,7 +2982,7 @@ impl BlastRange {
                     continue;
                 }
                 let budget = if repair_power == 0 {
-                    tick_work
+                    unpowered_work(repair_rate, density, self.tick)
                 } else {
                     powered_work(tick_work, eff_gen, total_demand, density, self.tick)
                 };

@@ -1,0 +1,323 @@
+{
+  "compile": {
+    "core_exposed_faces": 0,
+    "exposure_mismatch": 40,
+    "fallback_frames": 1,
+    "frame_count": 1,
+    "frames": [
+      {
+        "barrels": 0,
+        "base": "chassis",
+        "cells": 670,
+        "core_exposed_faces": 0,
+        "disconnected": 0,
+        "effective_threshold": 0.08,
+        "evaluated": 910,
+        "exposure_mismatch": 40,
+        "fallback": true,
+        "fallback_reason": "frame 0 (chassis): detached sensor (role=5) member 'shuttle_eye' at cell (0, 4, 7) (12 detached functional cell(s))",
+        "index": 0,
+        "max_offset_cells": 1.414,
+        "max_volume_error": 2.31e-08,
+        "members": 6,
+        "mesh_only_cells": [
+          [
+            9,
+            4,
+            4
+          ],
+          [
+            9,
+            4,
+            11
+          ],
+          [
+            11,
+            3,
+            4
+          ],
+          [
+            11,
+            3,
+            11
+          ],
+          [
+            12,
+            3,
+            4
+          ],
+          [
+            12,
+            3,
+            11
+          ],
+          [
+            12,
+            4,
+            7
+          ],
+          [
+            12,
+            4,
+            8
+          ],
+          [
+            13,
+            3,
+            4
+          ],
+          [
+            13,
+            3,
+            11
+          ],
+          [
+            13,
+            4,
+            6
+          ],
+          [
+            13,
+            4,
+            9
+          ],
+          [
+            14,
+            4,
+            6
+          ],
+          [
+            14,
+            4,
+            7
+          ],
+          [
+            14,
+            4,
+            8
+          ],
+          [
+            14,
+            4,
+            9
+          ],
+          [
+            15,
+            4,
+            6
+          ],
+          [
+            15,
+            4,
+            7
+          ],
+          [
+            15,
+            4,
+            8
+          ],
+          [
+            15,
+            4,
+            9
+          ],
+          [
+            16,
+            4,
+            6
+          ],
+          [
+            16,
+            4,
+            7
+          ],
+          [
+            16,
+            4,
+            8
+          ],
+          [
+            16,
+            4,
+            9
+          ],
+          [
+            17,
+            4,
+            6
+          ],
+          [
+            17,
+            4,
+            9
+          ],
+          [
+            18,
+            4,
+            6
+          ],
+          [
+            18,
+            4,
+            9
+          ],
+          [
+            19,
+            3,
+            4
+          ],
+          [
+            19,
+            3,
+            11
+          ],
+          [
+            19,
+            4,
+            6
+          ],
+          [
+            19,
+            4,
+            9
+          ],
+          [
+            20,
+            3,
+            4
+          ],
+          [
+            20,
+            3,
+            11
+          ],
+          [
+            21,
+            3,
+            4
+          ],
+          [
+            21,
+            3,
+            11
+          ],
+          [
+            22,
+            3,
+            4
+          ],
+          [
+            22,
+            3,
+            11
+          ],
+          [
+            24,
+            4,
+            7
+          ],
+          [
+            24,
+            4,
+            8
+          ]
+        ],
+        "mesh_only_exposed": 40,
+        "non_live": 240,
+        "pins": 22,
+        "size": [
+          32,
+          6,
+          16
+        ],
+        "solids": 205,
+        "threshold": 0.18,
+        "triangles": 9156,
+        "voxel_only_cells": [],
+        "voxel_only_exposed": 0
+      }
+    ],
+    "kind": "SkobaDrone",
+    "max_offset_cells": 1.414,
+    "max_volume_error": 2.31e-08,
+    "mesh_only_exposed": 40,
+    "total_cells": 670,
+    "total_disconnected": 0,
+    "total_evaluated": 910,
+    "total_non_live": 240,
+    "total_solids": 205,
+    "total_triangles": 9156,
+    "voxel_only_exposed": 0,
+    "vxm_bytes": 318744
+  },
+  "envelope_m": {
+    "max": [
+      6.4,
+      1.188,
+      2.8
+    ],
+    "min": [
+      0.072,
+      0.0,
+      0.4
+    ],
+    "size": [
+      6.328,
+      1.188,
+      2.4
+    ]
+  },
+  "files": {
+    "body.json": {
+      "bytes": 8177,
+      "sha256": "99628238115ecb7aa0eb149efb2c1e3b1933e0fd250ffa0333af5d45e1ec61cb"
+    },
+    "model.glb": {
+      "bytes": 626992,
+      "sha256": "fa6e46732a3cf66c99f81a6f1a5d8cec1105d5b74eb738b2b157e0bcd4d30414"
+    },
+    "model.vxm": {
+      "bytes": 318744,
+      "sha256": "d458b326c5fc8ed79deda2bd13cea25d344fda135d8fa3f249ebddf11618702a"
+    }
+  },
+  "geometry": {
+    "frames": 1,
+    "solids": 205,
+    "triangles": 10332
+  },
+  "kind": "SkobaDrone",
+  "mm": 200,
+  "semantic_members": {
+    "all": [
+      "chassis",
+      "turbine_port",
+      "turbine_starboard",
+      "shuttle_eye",
+      "prong_port",
+      "prong_starboard"
+    ],
+    "by_frame": [
+      {
+        "base": "chassis",
+        "drive": [],
+        "frame": 0,
+        "names": [
+          "chassis",
+          "turbine_port",
+          "turbine_starboard",
+          "shuttle_eye",
+          "prong_port",
+          "prong_starboard"
+        ],
+        "size": [
+          32,
+          6,
+          16
+        ]
+      }
+    ]
+  },
+  "source": "authored",
+  "threshold": 0.18
+}

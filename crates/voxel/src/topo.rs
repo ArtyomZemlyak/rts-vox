@@ -9,6 +9,7 @@
 //! и это единственная причина, по которой чанк именно 32.
 
 pub mod components;
+pub mod joints;
 pub mod layer;
 pub mod scene;
 pub mod stage_a;

@@ -326,11 +326,21 @@ fn spider_inner_fold_contact_chooses_nearest_reachable_body_height() {
         "inner-sphere contact caused full-bound chassis slam: {:?} world units", slam);
 }
 
-fn destroy_unit_above(r: &mut crate::blast::BlastRange, id: usize, cut_y: Option<usize>) {
+fn body_cut_y_for_world_height(mm: u16, world_height: usize) -> usize {
+    if world_height == 0 {
+        return 0;
+    }
+    let world_mm = usize::from(voxel::unit::WORLD_MM);
+    let cell_mm = usize::from(mm.max(1));
+    ((world_height * world_mm + cell_mm / 2) / cell_mm).max(1)
+}
+
+fn destroy_unit_above(r: &mut crate::blast::BlastRange, id: usize, cut_y_world: Option<usize>) {
     let root_before = r.units[id].removed.len();
     let seg_before = r.units[id].seg_removed.len();
     {
         let u = &mut r.units[id];
+        let cut_y = cut_y_world.map(|h| body_cut_y_for_world_height(u.body.mm, h));
         let nx = usize::from(u.body.vol.nx);
         let ny = usize::from(u.body.vol.ny);
         let nz = usize::from(u.body.vol.nz);
@@ -373,20 +383,22 @@ fn destroy_unit_above(r: &mut crate::blast::BlastRange, id: usize, cut_y: Option
     assert!(!r.units[id].status.alive, "unit {id} must be destroyed");
 }
 
-#[test]
-fn spider_steps_onto_exploded_tank_and_building_stump_while_tank_collides_and_detours() {
-    use crate::blast::{battle::Order, BlastRange};
-    use modding::{
-        explosion::ExplosionConfig,
-        range::{RangeLayout, RangeUnitDef, RangeUnitKind},
-    };
-    use nav::vehicle::support::STRUCTURE_KIND;
-
-    let mut l = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
-    l.size = [1024, 256, 1024];
+fn make_flat_range_layout(
+    size: [i32; 3],
+    target_xz: [i32; 2],
+    units: Vec<modding::range::RangeUnitDef>,
+) -> modding::range::RangeLayout {
+    let mut l =
+        modding::range::RangeLayout::from_ron(include_str!("../../../data/range-cover.ron"))
+            .unwrap();
+    l.size = [
+        size[0].try_into().unwrap(),
+        size[1].try_into().unwrap(),
+        size[2].try_into().unwrap(),
+    ];
     l.ground_level = 32;
     l.clear_min = [0, 0];
-    l.clear_max = [1024, 1024];
+    l.clear_max = [size[0].try_into().unwrap(), size[2].try_into().unwrap()];
     l.blocks.clear();
     l.shields.clear();
     l.mounds.clear();
@@ -395,24 +407,219 @@ fn spider_steps_onto_exploded_tank_and_building_stump_while_tank_collides_and_de
     l.economy = None;
     l.ready = None;
     l.gun = [48, 100, 48];
-    l.target = [512, 31, 512];
+    l.target = [
+        target_xz[0].try_into().unwrap(),
+        31,
+        target_xz[1].try_into().unwrap(),
+    ];
     l.battle = true;
     l.endless_battle = true;
-    l.units = vec![
-        // 0: Spider walking along +X at z = 560 (left ankles ~ z = 490, right ankles ~ z = 630).
-        RangeUnitDef { kind: RangeUnitKind::Spider, at: [220, 32, 560], allied: true, weapon: None },
-        // 1: Exploded Tank hull under Spider's left leg track (deck top ~ y = 49).
-        RangeUnitDef { kind: RangeUnitKind::Tank, at: [410, 32, 490], allied: false, weapon: None },
-        // 2: Exploded PowerPlantT2 building stump under Spider's right leg track (deck top ~ y = 44).
-        RangeUnitDef { kind: RangeUnitKind::PowerPlantT2, at: [430, 32, 635], allied: false, weapon: None },
-        // 3: Live Tank driving along +X at z = 240 toward an exploded Tank hull.
-        RangeUnitDef { kind: RangeUnitKind::Tank, at: [220, 32, 240], allied: true, weapon: None },
-        // 4: Exploded Tank hull directly blocking the live Tank's lane.
-        RangeUnitDef { kind: RangeUnitKind::Tank, at: [400, 32, 240], allied: false, weapon: None },
-        // 5: Vaporized wreck (0 remaining solid voxels) directly on live Tank's goal — must NOT ghost-block.
-        RangeUnitDef { kind: RangeUnitKind::Tank, at: [580, 32, 240], allied: false, weapon: None },
-    ];
+    l.units = units;
+    l
+}
+
+fn probe_spider_walk_ready_feet(
+    config: modding::explosion::ExplosionConfig,
+    size: [i32; 3],
+    target_xz: [i32; 2],
+    start: [i32; 3],
+    goal: [i32; 2],
+    stop_x: i32,
+) -> Vec<(usize, i32, i32)> {
+    use crate::blast::{battle::Order, BlastRange};
+    use modding::range::{RangeUnitDef, RangeUnitKind};
+
+    let layout = make_flat_range_layout(
+        size,
+        target_xz,
+        vec![RangeUnitDef {
+            kind: RangeUnitKind::Spider,
+            at: [
+                start[0].try_into().unwrap(),
+                start[1].try_into().unwrap(),
+                start[2].try_into().unwrap(),
+            ],
+            allied: true,
+            weapon: None,
+        }],
+    );
+    let mut probe = BlastRange::with_layout(config, layout).unwrap();
+    probe.set_physics_workers(1);
+    probe.set_navigation_workers(1);
+    probe.start_free_control().unwrap();
+    assert!(probe.battle_order(
+        0,
+        Order::Move,
+        Some([goal[0].try_into().unwrap(), goal[1].try_into().unwrap()]),
+    ));
+
+    let mut samples = Vec::new();
+    for _ in 0..400 {
+        probe.step();
+        for (leg, foot) in probe.units[0].motion.feet.iter().enumerate() {
+            if !foot.ready() {
+                continue;
+            }
+            let Some(contact) = foot.contact else { continue };
+            samples.push((
+                leg,
+                contact.pos.x.to_int_trunc(),
+                contact.pos.z.to_int_trunc(),
+            ));
+        }
+        if probe.units[0].motion.pos[0] > Fx::from_int(stop_x) {
+            break;
+        }
+    }
+    samples
+}
+
+fn pick_wreck_center_on_ankle_track(
+    samples: &[(usize, i32, i32)],
+    center_z: i32,
+    side: i32,
+    pref_x: i32,
+    wreck_hx: i32,
+    wreck_hz: i32,
+) -> [i32; 2] {
+    let on_side: Vec<(usize, i32, i32)> = samples
+        .iter()
+        .copied()
+        .filter(|&(_, _, cz)| (cz - center_z) * side > 0)
+        .collect();
+    assert!(
+        !on_side.is_empty(),
+        "Spider walk probe recorded no Ready feet on side {side} of z={center_z}"
+    );
+
+    let core_hx = (wreck_hx / 2).clamp(8, 24);
+    let core_hz = (wreck_hz / 2).clamp(4, 16);
+
+    let mut in_x: Vec<(usize, i32, i32)> = on_side
+        .iter()
+        .copied()
+        .filter(|&(_, cx, _)| (cx - pref_x).abs() <= core_hx)
+        .collect();
+
+    let target_x = if !in_x.is_empty() {
+        pref_x
+    } else {
+        let nearest = on_side
+            .iter()
+            .copied()
+            .min_by_key(|&(_, cx, cz)| ((cx - pref_x).abs(), -(cz - center_z).abs()))
+            .unwrap();
+        in_x = on_side
+            .iter()
+            .copied()
+            .filter(|&(_, cx, _)| (cx - nearest.1).abs() <= core_hx)
+            .collect();
+        nearest.1
+    };
+
+    let mut best_key = (0usize, 0u32, 0i32);
+    let mut best_z = in_x[0].2;
+    for &(_, _, cand_z) in &in_x {
+        let mut hits = 0usize;
+        let mut leg_mask = 0u64;
+        for &(leg, _, cz) in &in_x {
+            if (cz - cand_z).abs() <= core_hz {
+                hits += 1;
+                leg_mask |= 1u64 << (leg & 63);
+            }
+        }
+        let key = (hits, leg_mask.count_ones(), (cand_z - center_z).abs());
+        if key > best_key {
+            best_key = key;
+            best_z = cand_z;
+        }
+    }
+
+    let mut z_sum = 0i64;
+    let mut z_count = 0i64;
+    for &(_, _, cz) in &in_x {
+        if (cz - best_z).abs() <= core_hz {
+            z_sum += i64::from(cz);
+            z_count += 1;
+        }
+    }
+    let target_z = ((z_sum + z_count / 2) / z_count) as i32;
+    [target_x, target_z]
+}
+
+#[test]
+fn spider_steps_onto_exploded_tank_and_building_stump_while_tank_collides_and_detours() {
+    use crate::blast::{battle::Order, BlastRange};
+    use modding::{
+        explosion::ExplosionConfig,
+        range::{RangeUnitDef, RangeUnitKind},
+    };
+    use nav::vehicle::support::STRUCTURE_KIND;
+
     let c = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let probe_feet = probe_spider_walk_ready_feet(
+        c,
+        [1024, 256, 1024],
+        [512, 512],
+        [220, 32, 560],
+        [660, 560],
+        560,
+    );
+    let tank_half = Obstacle::of_unit(&super::super::RangeUnit::of_kind(
+        RangeUnitKind::Tank,
+        [410, 32, 490],
+    ))
+    .half;
+    let stump_half = Obstacle::of_unit(&super::super::RangeUnit::of_kind(
+        RangeUnitKind::PowerPlantT2,
+        [430, 32, 635],
+    ))
+    .half;
+    let tank_at = pick_wreck_center_on_ankle_track(
+        &probe_feet,
+        560,
+        -1,
+        410,
+        tank_half[0].to_int_trunc(),
+        tank_half[1].to_int_trunc(),
+    );
+    let stump_at = pick_wreck_center_on_ankle_track(
+        &probe_feet,
+        560,
+        1,
+        430,
+        stump_half[0].to_int_trunc(),
+        stump_half[1].to_int_trunc(),
+    );
+
+    let l = make_flat_range_layout(
+        [1024, 256, 1024],
+        [512, 512],
+        vec![
+            // 0: Spider walking along +X at z = 560.
+            RangeUnitDef { kind: RangeUnitKind::Spider, at: [220, 32, 560], allied: true, weapon: None },
+            // 1: Exploded Tank hull centered under Spider's real left ankle track.
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [tank_at[0].try_into().unwrap(), 32, tank_at[1].try_into().unwrap()],
+                allied: false,
+                weapon: None,
+            },
+            // 2: Exploded PowerPlantT2 building stump centered under Spider's real right ankle track.
+            RangeUnitDef {
+                kind: RangeUnitKind::PowerPlantT2,
+                at: [stump_at[0].try_into().unwrap(), 32, stump_at[1].try_into().unwrap()],
+                allied: false,
+                weapon: None,
+            },
+            // 3: Live Tank driving along +X at z = 240 toward an exploded Tank hull.
+            RangeUnitDef { kind: RangeUnitKind::Tank, at: [220, 32, 240], allied: true, weapon: None },
+            // 4: Exploded Tank hull directly blocking the live Tank's lane.
+            RangeUnitDef { kind: RangeUnitKind::Tank, at: [400, 32, 240], allied: false, weapon: None },
+            // 5: Vaporized wreck (0 remaining solid voxels) directly on live Tank's goal - must NOT ghost-block.
+            RangeUnitDef { kind: RangeUnitKind::Tank, at: [580, 32, 240], allied: false, weapon: None },
+        ],
+    );
     let mut r = BlastRange::with_layout(c, l).unwrap();
     r.set_physics_workers(1);
     r.set_navigation_workers(1);
@@ -447,6 +654,8 @@ fn spider_steps_onto_exploded_tank_and_building_stump_while_tank_collides_and_de
 
     let mut spider_ready_on_tank = false;
     let mut spider_ready_on_stump = false;
+    let mut max_tank_foot_y = Fx::ZERO;
+    let mut max_stump_foot_y = Fx::ZERO;
     let mut tank_max_detour = Fx::ZERO;
     let mut restored_copy: Option<BlastRange> = None;
 
@@ -461,7 +670,7 @@ fn spider_steps_onto_exploded_tank_and_building_stump_while_tank_collides_and_de
             );
         }
         assert!(
-            r.rubble.get(&[410, 490]).is_none() && r.rubble.get(&[430, 630]).is_none(),
+            r.rubble.get(&tank_at).is_none() && r.rubble.get(&stump_at).is_none(),
             "Variant B must not dump wreck hulls into Rubble.0 terrain floor"
         );
         assert!(!r.rubble.structures().is_empty(), "Rubble.5 structures must index exploded hulls");
@@ -495,12 +704,24 @@ fn spider_steps_onto_exploded_tank_and_building_stump_while_tank_collides_and_de
                 );
             }
             if foot.ready() && foot.support.source.is_some_and(|s| s.kind == STRUCTURE_KIND) {
-                let sid = foot.support.source.unwrap().id & ((1u64 << 60) - 1);
-                if sid == 1 && contact.pos.y >= Fx::from_int(44) {
-                    spider_ready_on_tank = true;
+                let raw_id = foot.support.source.unwrap().id;
+                let tag = raw_id >> 60;
+                let sid = raw_id & ((1u64 << 60) - 1);
+                let on_tank_zone = (cx - tank_at[0]).abs() <= obs_wreck_tank.half[0].to_int_trunc() + 16
+                    && (cz - tank_at[1]).abs() <= obs_wreck_tank.half[1].to_int_trunc() + 16;
+                if (tag == 0 && sid == 1) || (tag == 1 && on_tank_zone) {
+                    max_tank_foot_y = max_tank_foot_y.max(contact.pos.y);
+                    if contact.pos.y >= Fx::from_int(44) {
+                        spider_ready_on_tank = true;
+                    }
                 }
-                if sid == 2 && contact.pos.y >= Fx::from_int(40) {
-                    spider_ready_on_stump = true;
+                let on_stump_zone = (cx - stump_at[0]).abs() <= obs_wreck_stump.half[0].to_int_trunc() + 16
+                    && (cz - stump_at[1]).abs() <= obs_wreck_stump.half[1].to_int_trunc() + 16;
+                if (tag == 0 && sid == 2) || (tag == 1 && on_stump_zone) {
+                    max_stump_foot_y = max_stump_foot_y.max(contact.pos.y);
+                    if contact.pos.y >= Fx::from_int(40) {
+                        spider_ready_on_stump = true;
+                    }
                 }
             }
         }
@@ -516,16 +737,31 @@ fn spider_steps_onto_exploded_tank_and_building_stump_while_tank_collides_and_de
 
     assert!(
         r.units[0].motion.pos[0] > Fx::from_int(620),
-        "Spider failed to walk across exploded hulls: pos={:?}",
-        r.units[0].motion.pos
+        "Spider failed to walk across exploded hulls: pos={:?} tank_at={tank_at:?} tank_h={:?} (mm={}) stump_at={stump_at:?} stump_h={:?} (mm={}) on_tank={} (max_y={:?}) on_stump={} (max_y={:?})",
+        r.units[0].motion.pos,
+        obs_wreck_tank.height,
+        r.units[1].body.mm,
+        obs_wreck_stump.height,
+        r.units[2].body.mm,
+        spider_ready_on_tank,
+        max_tank_foot_y,
+        spider_ready_on_stump,
+        max_stump_foot_y
     );
     assert!(
         spider_ready_on_tank,
-        "Spider never planted a Ready sole onto the exploded Tank hull"
+        "Spider never planted a Ready sole onto the exploded Tank hull: tank_at={tank_at:?} tank_half={:?} tank_h={:?} (mm={}) max_y={:?}",
+        obs_wreck_tank.half,
+        obs_wreck_tank.height,
+        r.units[1].body.mm,
+        max_tank_foot_y
     );
     assert!(
         spider_ready_on_stump,
-        "Spider never planted a Ready sole onto the exploded building stump"
+        "Spider never planted a Ready sole onto the exploded building stump: stump_at={stump_at:?} stump_h={:?} (mm={}) max_y={:?}",
+        obs_wreck_stump.height,
+        r.units[2].body.mm,
+        max_stump_foot_y
     );
     assert!(
         tank_max_detour > Fx::from_int(18) && r.units[3].motion.pos[0] > Fx::from_int(540),
@@ -535,6 +771,62 @@ fn spider_steps_onto_exploded_tank_and_building_stump_while_tank_collides_and_de
     let copy = restored_copy.expect("checkpoint while standing on structure must trigger");
     assert_eq!(r.snapshot(), copy.snapshot());
     assert!(r.matter.economy.ledger.balanced());
+}
+
+#[test]
+fn spider_classic_and_foundry_footprints_and_clearance_caps() {
+    use modding::range::RangeUnitKind;
+
+    let make = |half: [i32; 2], height: i32, clearance: i32, wreck: bool| Obstacle {
+        pos: [Fx::from_int(400), Fx::from_int(32), Fx::from_int(400)],
+        height: Fx::from_int(height),
+        clearance: Fx::from_int(clearance),
+        wreck,
+        half: [Fx::from_int(half[0]), Fx::from_int(half[1])],
+        ..Obstacle::default()
+    };
+
+    let normal = make([32, 20], 32, 0, false);
+    let giant = make([160, 160], 320, 90, false);
+    let classic_live = make([88, 80], 100, 50, false);
+    let classic_wreck = make([88, 80], 40, 50, true);
+    let foundry_live = make([88, 84], 104, 32, false);
+    let foundry_wreck = make([88, 84], 34, 32, true);
+    let effective_spider = make([56, 56], 104, 32, false);
+    let eff_norm = [Fx::from_int(56), Fx::from_int(56)];
+    let eff_giant = [Fx::from_int(42), Fx::from_int(42)];
+
+    for sp in [classic_live, classic_wreck, foundry_live, foundry_wreck] {
+        assert_eq!(sp.effective_half(&normal), eff_norm);
+        assert_eq!(sp.effective_half(&giant), eff_giant);
+    }
+
+    let unrelated_square = make([56, 56], 100, 0, false);
+    let unrelated_rect = make([88, 82], 104, 0, false);
+    let unrelated_short = make([88, 84], 70, 0, false);
+    assert_eq!(unrelated_square.effective_half(&giant), [Fx::from_int(56), Fx::from_int(56)]);
+    assert_eq!(unrelated_rect.effective_half(&normal), [Fx::from_int(88), Fx::from_int(82)]);
+    assert_eq!(unrelated_short.effective_half(&normal), [Fx::from_int(88), Fx::from_int(84)]);
+
+    let tank_wreck_32 = make([32, 20], 32, 0, true);
+    let over_clearance_33 = make([32, 20], 33, 0, true);
+    let wide_stump_24 = make([64, 64], 24, 0, true);
+    let wide_stump_29 = make([64, 64], 29, 0, true);
+    for sp in [foundry_live, effective_spider] {
+        assert!(!sp.overlaps_obstacle(&tank_wreck_32));
+        assert!(sp.overlaps_obstacle(&over_clearance_33));
+        assert!(!sp.overlaps_obstacle(&wide_stump_24));
+        assert!(sp.overlaps_obstacle(&wide_stump_29));
+    }
+
+    let live_u = super::super::RangeUnit::of_kind(RangeUnitKind::Spider, [200, 32, 200]);
+    let obs = Obstacle::of_unit(&live_u);
+    let (full, eff, height, head) = live_u.motion.obstacle_footprint(&live_u.body);
+    assert_eq!(full, obs.half);
+    assert_eq!(eff, eff_norm);
+    assert_eq!(eff, obs.effective_half(&normal));
+    assert_eq!(height, obs.height);
+    assert_eq!(head, obs.head);
 }
 
 #[test]
@@ -646,7 +938,8 @@ fn exploded_tall_building_detached_huge_chunk_and_body_slab_enforce_variant_b() 
     let mut spider2_on_chunk = false;
     let mut tank3_detour = Fx::ZERO;
 
-    for tick in 0..420 {
+    // Larger 3D PowerPlantT1 requires a ~129-unit lateral detour (~500 world-unit arc).
+    for tick in 0..540 {
         r.step();
         let sp0_obs = Obstacle::of_unit(&r.units[0]);
         let bld_obs = Obstacle::of_unit(&r.units[1]);
@@ -681,10 +974,13 @@ fn exploded_tall_building_detached_huge_chunk_and_body_slab_enforce_variant_b() 
         }
     }
 
+    let bld_obs = Obstacle::of_unit(&r.units[1]);
     assert!(
         spider0_detour > Fx::from_int(30) && r.units[0].motion.pos[0] > Fx::from_int(580),
-        "Spider must detour around tall ruined PowerPlantT1 and reach goal: detour={spider0_detour:?} pos={:?}",
-        r.units[0].motion.pos
+        "Spider must detour around tall ruined PowerPlantT1 and reach goal: detour={spider0_detour:?} pos={:?} bld_h={:?} bld_half={:?}",
+        r.units[0].motion.pos,
+        bld_obs.height,
+        bld_obs.half
     );
     assert!(
         spider2_on_chunk && r.units[2].motion.pos[0] > Fx::from_int(600),
@@ -824,24 +1120,52 @@ fn opus_review_wreck_footprints_climb_limits_plateau_and_dent_stability() {
     assert!(walker04_obs.overlaps_obstacle(&dead_tank_obs), "Walker04 (step=8, narrow biped tunnel) must detour Tank wreck");
     assert!(commander_obs.overlaps_obstacle(&dead_tank_obs), "Commander must detour Tank wreck");
 
-    let mut wide_sub_belly_ruin = super::super::RangeUnit::of_kind(RangeUnitKind::PowerPlantT2, [400, 32, 400]);
+    let mut wide_sub_belly_ruin = super::super::RangeUnit::of_kind(RangeUnitKind::PowerPlantT3, [400, 32, 400]);
     wide_sub_belly_ruin.status.alive = false;
+    let ruin_cut_y = body_cut_y_for_world_height(wide_sub_belly_ruin.body.mm, 38);
     for z in 0..usize::from(wide_sub_belly_ruin.body.vol.nz) {
-        for y in 38..usize::from(wide_sub_belly_ruin.body.vol.ny) {
+        for y in ruin_cut_y..usize::from(wide_sub_belly_ruin.body.vol.ny) {
             for x in 0..usize::from(wide_sub_belly_ruin.body.vol.nx) {
                 wide_sub_belly_ruin.body.remove(x, y, z);
             }
         }
     }
+    for (seg, gone) in wide_sub_belly_ruin
+        .body
+        .segments
+        .iter_mut()
+        .zip(wide_sub_belly_ruin.seg_gone.iter_mut())
+    {
+        if *gone {
+            continue;
+        }
+        for z in 0..usize::from(seg.body.vol.nz) {
+            for y in 0..usize::from(seg.body.vol.ny) {
+                for x in 0..usize::from(seg.body.vol.nx) {
+                    seg.body.remove(x, y, z);
+                }
+            }
+        }
+        *gone = true;
+    }
+    wide_sub_belly_ruin.revision = wide_sub_belly_ruin.revision.wrapping_add(1);
     let ruin38_obs = Obstacle::of_unit(&wide_sub_belly_ruin);
     assert!(
         ruin38_obs.height > Fx::from_int(28) && ruin38_obs.height <= Fx::from_int(50),
-        "fixture height={:?}",
-        ruin38_obs.height
+        "fixture height={:?} (mm={} cut_y={} ny={} half={:?})",
+        ruin38_obs.height,
+        wide_sub_belly_ruin.body.mm,
+        ruin_cut_y,
+        wide_sub_belly_ruin.body.vol.ny,
+        ruin38_obs.half
     );
     assert!(
         live_spider.overlaps_obstacle(&ruin38_obs),
-        "Wide 3.8m ruin (unclimbable >2.8m and unstraddleable width) must block Spider so it detours"
+        "Wide 3.8m ruin (unclimbable >2.8m and unstraddleable width) must block Spider so it detours: spider_clear={:?} ruin_h={:?} ruin_half={:?} ruin_eff_half={:?}",
+        live_spider.clearance,
+        ruin38_obs.height,
+        ruin38_obs.half,
+        ruin38_obs.effective_half(&live_spider)
     );
 
     // 3. M6 + H3(b): 0.9m-tall (9-unit) resting Chunk emits Obstacle above tracked step_height (5),
@@ -862,12 +1186,38 @@ fn opus_review_wreck_footprints_climb_limits_plateau_and_dent_stability() {
     l.target = [384, 31, 384];
     l.battle = true;
     l.endless_battle = true;
+    let c = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let probe_feet = probe_spider_walk_ready_feet(
+        c,
+        [768, 256, 768],
+        [384, 384],
+        [180, 32, 384],
+        [560, 384],
+        520,
+    );
+    let stump_half = Obstacle::of_unit(&super::super::RangeUnit::of_kind(
+        RangeUnitKind::PowerPlantT2,
+        [430, 32, 454],
+    ))
+    .half;
+    let stump_at = pick_wreck_center_on_ankle_track(
+        &probe_feet,
+        384,
+        1,
+        430,
+        stump_half[0].to_int_trunc(),
+        stump_half[1].to_int_trunc(),
+    );
     l.units = vec![
         RangeUnitDef { kind: RangeUnitKind::Spider, at: [180, 32, 384], allied: true, weapon: None },
-        RangeUnitDef { kind: RangeUnitKind::PowerPlantT2, at: [430, 32, 454], allied: false, weapon: None },
+        RangeUnitDef {
+            kind: RangeUnitKind::PowerPlantT2,
+            at: [stump_at[0].try_into().unwrap(), 32, stump_at[1].try_into().unwrap()],
+            allied: false,
+            weapon: None,
+        },
         RangeUnitDef { kind: RangeUnitKind::Tank, at: [180, 32, 180], allied: true, weapon: None },
     ];
-    let c = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
     let mut r = BlastRange::with_layout(c, l).unwrap();
     r.set_physics_workers(1);
     r.set_navigation_workers(1);

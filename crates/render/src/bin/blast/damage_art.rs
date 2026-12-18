@@ -129,14 +129,19 @@ mod tests {
         for _ in 0..250 {
             range.step();
         }
-        let lost: Vec<u32> = range
+        let (lost, root_lost): (Vec<u32>, Vec<u32>) = range
             .units
             .iter()
             .map(|u| {
-                let reference = sim_core::blast::RangeUnit::of_kind(u.kind, [0; 3]);
-                let pristine = &reference.body;
+                let reference;
+                let pristine = if let Some(tpl) = u.authored_template() {
+                    &**tpl
+                } else {
+                    reference = sim_core::blast::RangeUnit::of_kind(u.kind, [0; 3]);
+                    &reference.body
+                };
                 let bindings = SkinBindings::new(pristine);
-                pristine
+                let skin_lost: u32 = pristine
                     .segments
                     .iter()
                     .enumerate()
@@ -144,15 +149,36 @@ mod tests {
                         s.body.solid_count()
                             - bindings.clipped(pristine, &u.body, i).solid_count()
                     })
-                    .sum()
+                    .sum();
+                let body_lost = pristine.solid_count() - u.body.solid_count();
+                (skin_lost, body_lost)
             })
-            .collect();
-        println!("actual cover: projected skin cells removed={lost:?}");
-        assert!(
-            lost[0] > 20,
-            "actual exposed skins still concealed destroyed root material"
+            .unzip();
+        println!(
+            "actual cover: projected skin cells removed={lost:?}, root cells removed={root_lost:?}"
         );
-        assert_eq!(lost[1], 0);
+        #[cfg(feature = "foundry")]
+        let foundry_segmentless = range.units[0].authored_template().is_some_and(|tpl| {
+            sim_core::blast::foundry::kind_of(tpl) == Some(range.units[0].kind)
+                && tpl.segments.is_empty()
+        });
+        #[cfg(not(feature = "foundry"))]
+        let foundry_segmentless = false;
+        if foundry_segmentless {
+            assert_eq!(lost[0], 0);
+            assert_eq!(lost[1], 0);
+            assert!(
+                root_lost[0] > 20,
+                "actual exposed foundry unit did not lose expected root armour"
+            );
+            assert_eq!(root_lost[1], 0);
+        } else {
+            assert!(
+                lost[0] > 20,
+                "actual exposed skins still concealed destroyed root material"
+            );
+            assert_eq!(lost[1], 0);
+        }
     }
     #[test]
     fn outer_plate_opens_a_local_hole_while_its_mount_survives() {

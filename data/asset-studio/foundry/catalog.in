@@ -1,0 +1,1 @@
+foundry_models!(Tank, LightningTank, EidolonTank, Artillery, ArtilleryT2, Strider, Spider, Walker04, Commander, RazlomT3, PryahaT4, KupelT4, Crawler, SkobaDrone, TurretT1, TurretT2, ArtilleryTurretT2, ArtilleryTurretT3, KilFactoryT1, KilFactoryT2, KilFactoryT3, KilFactoryT4, PowerPlantT1, PowerPlantT2, PowerPlantT3, Base, GrebenStorage, NuclearSilo, Meridian, Fumarole, Iris)

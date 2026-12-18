@@ -598,7 +598,7 @@ fn walker_arm_picture_matches_the_physical_muzzle_after_independent_aiming() {
 fn commander_arm_picture_keeps_joints_connected_through_tool_changes() {
     let mut u = sim_core::blast::RangeUnit::of_kind(RangeUnitKind::Commander, [300,16,300]);
     let old_crown = weapon_picture(&u).0;
-    let old: [Transform;20] = std::array::from_fn(|i| segment_picture(&u.seg_frames[10 + i.min(15)]));
+    let old: [Transform;20] = std::array::from_fn(|i| segment_picture(&u.seg_frames[10 + i.min(7)]));
     for _ in 0..100 { u.set_arm_targets([[800,180,380],[800,180,380],[1,0,0],[0;3]],0); }
     let now = weapon_picture(&u);
     let origin = pose(&u).pos + now.1;

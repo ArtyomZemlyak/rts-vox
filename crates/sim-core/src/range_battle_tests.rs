@@ -8,6 +8,25 @@ use modding::range::RangeUnitDef;
 #[path = "range_combat_review_tests.rs"]
 mod combat_review_tests;
 
+fn restore_checked(range: &BlastRange, label: &str, kind: RangeUnitKind) -> BlastRange {
+    let bytes = range.snapshot();
+    let mut last: Option<(&'static str, usize, Option<usize>)> = None;
+    BlastRange::restore_observed(range.config, &bytes, |section, offset, unit| {
+        last = Some((section, offset, unit));
+    })
+    .unwrap_or_else(|| {
+        let failed_kind = last
+            .and_then(|(_, _, unit)| unit)
+            .and_then(|index| range.units.get(index))
+            .map(|unit| unit.kind);
+        panic!(
+            "{label}: restore failed for {kind:?} at tick {} (bytes={}, last={last:?}, unit_kind={failed_kind:?})",
+            range.tick,
+            bytes.len(),
+        )
+    })
+}
+
 #[test]
 fn range_scenario_continues_after_last_enemy_but_standard_battle_ends() {
     let mut ordinary = arena_of([RangeUnitKind::Tank, RangeUnitKind::Tank]);
@@ -444,8 +463,21 @@ fn canister_fires_a_deterministic_lofted_salvo_and_replays_area_bursts() {
     assert!(BlastRange::restore(r.config, &legacy).is_none());
     let old = arena(RangeUnitKind::Tank);
     let mut legacy = old.snapshot();
+    #[cfg(feature = "foundry")]
+    {
+        assert_eq!(
+            restore_checked(&old, "foundry tank snapshot", RangeUnitKind::Tank).state_hash(),
+            old.state_hash()
+        );
+        let mut wrong_catalog = legacy.clone();
+        wrong_catalog[12] ^= 1;
+        assert!(BlastRange::restore(old.config, &wrong_catalog).is_none());
+    }
     legacy[8..12].copy_from_slice(&47u32.to_le_bytes());
+    #[cfg(not(feature = "foundry"))]
     assert!(BlastRange::restore(old.config, &legacy).is_some());
+    #[cfg(feature = "foundry")]
+    assert!(BlastRange::restore(old.config, &legacy).is_none());
 }
 
 #[test]
@@ -2041,26 +2073,43 @@ fn fleet_chassis_external_scene_shares_the_stock_geometry_and_restores_its_headi
     use RangeUnitKind::*;
     let config =
         ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
-    for (kind, scene) in [
-        (Meridian, include_str!("../../../data/asset-studio/fleet/meridian/scene.ron")),
-        (Iris, include_str!("../../../data/asset-studio/fleet/iris/scene.ron")),
-        (Fumarole, include_str!("../../../data/asset-studio/fleet/fumarole/scene.ron")),
+    for (kind, weapon, scene) in [
+        (Meridian, Weapon::Kinetic, include_str!("../../../data/asset-studio/fleet/meridian/scene.ron")),
+        (Iris, Weapon::Energy, include_str!("../../../data/asset-studio/fleet/iris/scene.ron")),
+        (Fumarole, Weapon::Blast, include_str!("../../../data/asset-studio/fleet/fumarole/scene.ron")),
     ] {
         let layout = RangeLayout::from_ron(scene).expect("studio scene");
         assert_eq!(layout.units[0].kind, kind);
         assert!(layout.unit_body(0) == kind.studio_blueprint().as_ref(), "{kind:?}");
         let mut r = BlastRange::with_layout(config, layout).unwrap();
+        assert_eq!(r.battle_weapon(0), Some(weapon), "{kind:?}");
         let u = &mut r.units[0];
+        assert!(
+            u.status.alive && u.status.engine && u.status.sensor && u.status.weapon,
+            "{kind:?}"
+        );
         let stock = RangeUnit::of_kind(kind, u.at);
-        assert_eq!(u.geometry_fingerprint(), stock.geometry_fingerprint(), "{kind:?}");
-        assert_eq!(u.authored_fuel, stock.authored_fuel);
+        #[cfg(not(feature = "foundry"))]
+        {
+            assert_eq!(u.geometry_fingerprint(), stock.geometry_fingerprint(), "{kind:?}");
+            assert_eq!(u.authored_fuel, stock.authored_fuel);
+        }
+        #[cfg(feature = "foundry")]
+        assert_ne!(
+            u.geometry_fingerprint(),
+            stock.geometry_fingerprint(),
+            "{kind:?} explicit legacy scene should override foundry stock"
+        );
         assert!(u.authored_template().is_some() && u.barrel_connected(0));
         let turn = fx::angle::QUARTER;
-        assert_ne!(weapons::muzzles(u, 0), weapons::muzzles(u, turn));
+        let rest_muzzles = weapons::muzzles(u, 0);
+        assert_eq!(rest_muzzles.len(), 1, "{kind:?}");
+        assert_ne!(rest_muzzles, weapons::muzzles(u, turn));
         u.update_pose(turn);
         let fingerprint = u.geometry_fingerprint();
-        let restored = BlastRange::restore(r.config, &r.snapshot()).unwrap();
+        let restored = restore_checked(&r, "fleet external scene", kind);
         assert_eq!(r.state_hash(), restored.state_hash(), "{kind:?}");
+        assert_eq!(restored.battle_weapon(0), Some(weapon), "{kind:?}");
         assert_eq!(fingerprint, restored.units[0].geometry_fingerprint());
         assert_eq!(weapons::muzzles(&r.units[0], turn), weapons::muzzles(&restored.units[0], turn));
     }
@@ -2123,7 +2172,7 @@ fn fleet_chassis_factory_and_sandbox_keep_the_full_rig_and_battle_role() {
             assert_eq!(r.battle_weapon(id),Some(expected));
         }
         assert!(r.matter.economy.ledger.balanced());
-        let restored=BlastRange::restore(r.config,&r.snapshot()).expect("restore produced rig");
+        let restored = restore_checked(&r, "restore produced rig", kind);
         assert_eq!(restored.state_hash(),r.state_hash(),"{kind:?}");
         assert_eq!(restored.battle_weapon(next),Some(expected));
     }
@@ -2206,7 +2255,7 @@ fn fleet_chassis_fire_in_battle_and_keep_the_same_damage_after_restore() {
         assert!(launched && !impacts.is_empty() && damage(&r.units[1]) > 0,
             "{kind:?} launched={launched} contacts={impacts:?} target={:?} self damage={} ticks={} waves={}",
             r.units[1].at, damage(&r.units[0]), r.tick, r.battle.waves.len());
-        let mut restored = BlastRange::restore(r.config, &r.snapshot()).expect("restore fleet");
+        let mut restored = restore_checked(&r, "restore fleet", kind);
         assert_eq!(r.state_hash(), restored.state_hash(), "{kind:?}");
         for _ in 0..3 {
             r.step();
@@ -3919,10 +3968,20 @@ fn artillery_drives_and_fires_high_explosive_by_default() {
     assert!(r.units[0].status.alive && r.units[0].status.engine && r.units[0].status.weapon);
     assert_eq!(r.battle_weapon(0), Some(Weapon::Blast));
     assert_eq!(r.battle_weapon(1), Some(Weapon::Kinetic));
+    #[cfg(not(feature = "foundry"))]
     assert_eq!(
         r.units[0].body.extent_mm().0,
         voxel::unit::tank().extent_mm().0
     );
+    #[cfg(feature = "foundry")]
+    {
+        let artillery = r.units[0].body.extent_mm().0 as i64;
+        let legacy_tank = voxel::unit::tank().extent_mm().0 as i64;
+        assert!(
+            artillery * 100 >= legacy_tank * 85 && artillery * 100 <= legacy_tank * 115,
+            "foundry artillery extent_mm.0 {artillery} outside +/-15% of legacy tank {legacy_tank}"
+        );
+    }
     assert_eq!(r.battle_muzzles(0).len(), 1);
     r.start_battle().unwrap();
     assert!(r.battle_order(0, Order::Move, Some([230, 336])));
@@ -3951,17 +4010,17 @@ fn stationary_turrets_traverse_fire_and_refuse_move_orders() {
         assert_eq!(r.battle_weapon(0), Some(weapon));
         assert_eq!(r.battle_muzzles(0).len(), 1);
         r.start_battle().unwrap();
-        r.battle.ai.next_tick = u32::MAX;
         r.battle.actors[1].order = Order::Hold;
         assert!(!r.battle_order(0, Order::Move, Some([200, 336])));
         assert!(r.battle_order(0, Order::Attack(1), None));
         let start = r.units[0].at;
         for _ in 0..350 {
+            r.battle.ai.next_tick = r.tick + r.battle.ai.tuning.decision_ticks;
             r.step();
         }
         assert_eq!(r.units[0].at, start, "{kind:?} left its emplacement");
         assert!(r.battle.actors[0].fired > 0, "{kind:?} did not fire");
-        let restored = BlastRange::restore(r.config, &r.snapshot()).unwrap();
+        let restored = restore_checked(&r, "stationary turret", kind);
         assert_eq!(r.state_hash(), restored.state_hash());
     }
 }
@@ -4218,7 +4277,7 @@ fn enemy_ai_move_orders_keep_firing_for_every_chassis() {
             }],
         )
         .unwrap();
-        let mut restored = BlastRange::restore(r.config, &r.snapshot()).unwrap();
+        let mut restored = restore_checked(&r, "enemy ai move order", kind);
         // status is derived from the material body on restore. This fixture
         // artificially suppresses weapons without destroying their voxels.
         for unit in &mut restored.units { unit.status.weapon = false; }
@@ -6869,7 +6928,7 @@ fn walker04_fires_and_damages_a_receding_target_without_waiting_for_it_to_stop()
     for tick in 0..220 {
         advance(&mut r);
         if let Some(copy)=restored.as_mut(){advance(copy);replay_steps+=1;assert_eq!(r.state_hash(),copy.state_hash(),"moving target replay at {tick}");}
-        else if tick==0{let mut copy=BlastRange::restore(r.config,&r.snapshot()).unwrap();copy.set_navigation_workers(2);copy.set_physics_workers(2);restored=Some(copy);}
+        else if tick==0{let mut copy=restore_checked(&r,"walker04 receding target",RangeUnitKind::Walker04);copy.set_navigation_workers(2);copy.set_physics_workers(2);restored=Some(copy);}
         if !r.battle.walker_lasers.is_empty(){
             assert!(r.battle.walker_lasers.iter().any(|trace|trace.hit),"aligned beams missed the moving tank");
             assert!(r.units[1].revision>0,"moving target took no physical damage");

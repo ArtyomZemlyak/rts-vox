@@ -1350,7 +1350,11 @@ fn crawler_upgrade_buy_four_parked_drones_only_once() {
         .units
         .iter()
         .enumerate()
-        .filter(|(_, u)| u.kind == RangeUnitKind::SkobaDrone && u.body.vol.get(64, 16, 26))
+        .filter(|(_, u)| {
+            u.kind == RangeUnitKind::SkobaDrone
+                && u.skoba_form == 1
+                && (cfg!(feature = "foundry") || u.body.vol.get(64, 16, 26))
+        })
         .map(|(id, _)| id)
         .collect();
     assert_eq!(parked.len(), 4);

@@ -9,15 +9,36 @@ pub struct UnitNames {
     pub code: &'static str,
 }
 
-/// Only explicitly bound imports have a label different from their movement class.
+/// Registered foundry bodies and explicitly bound imports resolve to a polygon pack.
 pub fn picture(sim: &sim_core::blast::BlastRange, id: usize) -> Option<&'static render::model::polygon::Pack> {
     let source = sim.units.get(id)?.authored_template()?;
+    #[cfg(feature = "foundry")]
+    if sim_core::blast::foundry::kind_of(source).is_some() {
+        return render::model::polygon::bound(source);
+    }
     if sim.units[id].kind.studio_chassis() {
         return render::model::polygon::bound(source);
     }
     let def = sim.layout.as_ref()?.unit_body(id)?;
     if !def.micro.is_empty() || def.voxels.is_none() { return None; }
     render::model::polygon::bound(source)
+}
+
+/// Custom imported polygon packs only; registered foundry bodies keep canonical display names.
+pub fn custom_picture(
+    sim: &sim_core::blast::BlastRange,
+    id: usize,
+) -> Option<&'static render::model::polygon::Pack> {
+    #[cfg(feature = "foundry")]
+    if sim
+        .units
+        .get(id)
+        .and_then(|u| u.authored_template())
+        .is_some_and(|source| sim_core::blast::foundry::kind_of(source).is_some())
+    {
+        return None;
+    }
+    picture(sim, id)
 }
 
 /// Detail overlays are a property of the original kind only. An imported
@@ -102,5 +123,45 @@ mod tests {
         }
         assert!(!names(RangeUnitKind::Walker04).code.contains('4'));
         assert!(!names(RangeUnitKind::Walker04).short.contains('4'));
+    }
+
+    #[test]
+    fn display_names_do_not_leak_old_studio_names() {
+        let walker = names(RangeUnitKind::Walker04);
+        for field in [walker.full, walker.short, walker.code] {
+            assert!(!field.contains('4'));
+            assert!(!field.to_ascii_lowercase().contains("walker"));
+        }
+        let skate = names(RangeUnitKind::EidolonTank);
+        for field in [skate.full, skate.short, skate.code] {
+            assert!(!field.to_ascii_lowercase().contains("eidolon"));
+            assert!(!field.contains("Эйдолон"));
+            assert!(!field.contains("эйдолон"));
+        }
+        for kind in RangeUnitKind::ALL {
+            let entry = names(kind);
+            for field in [entry.full, entry.short, entry.code] {
+                let lower = field.to_ascii_lowercase();
+                assert!(!lower.contains("studio"), "{kind:?} leaks studio in {field:?}");
+                assert!(!lower.contains("foundry"), "{kind:?} leaks foundry in {field:?}");
+            }
+        }
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn foundry_registered_arc_binds_only_exact_template() {
+        assert!(!RangeUnitKind::Tank.studio_chassis());
+        assert!(sim_core::blast::foundry::registered(RangeUnitKind::Tank));
+        let registered = sim_core::blast::foundry::template(RangeUnitKind::Tank)
+            .expect("registered foundry Tank template");
+        assert_eq!(
+            sim_core::blast::foundry::kind_of(registered),
+            Some(RangeUnitKind::Tank)
+        );
+        assert!(render::model::polygon::bound(registered).is_some());
+
+        let imported = std::sync::Arc::new((**registered).clone());
+        assert_eq!(sim_core::blast::foundry::kind_of(&imported), None);
     }
 }

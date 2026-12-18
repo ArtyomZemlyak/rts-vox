@@ -43,6 +43,128 @@ pub mod reclaim;
 #[path = "range_economy_tests.rs"]
 mod tests;
 
+#[cfg(all(test, feature = "foundry"))]
+mod crawler_foundry_tests {
+    use super::*;
+    use modding::range::RangeUnitKind;
+    use std::sync::Arc;
+
+    #[test]
+    fn foundry_crawler_tips_detach_and_classic_fallback() {
+        let Some((tpl, plan, _)) = crate::blast::foundry::export_joints(RangeUnitKind::Crawler)
+        else {
+            return;
+        };
+        let Some((_, joints)) = plan.iter().find(|(frame, _)| *frame == 0) else {
+            return;
+        };
+        assert_eq!(
+            crate::blast::foundry::kind_of(tpl),
+            Some(RangeUnitKind::Crawler)
+        );
+
+        let names = joints.names();
+        let head_id = names
+            .iter()
+            .position(|n| n == "milling_head")
+            .expect("foundry crawler plan has milling_head");
+        let cargo_id = names.iter().position(|n| n == "cargo_bin");
+
+        let vol = &tpl.vol;
+        let mut head_cells = Vec::new();
+        let mut cargo_min = [usize::MAX; 3];
+        let mut cargo_max = [0usize; 3];
+        let mut cargo_count = 0usize;
+        for z in 0..vol.nz {
+            for y in 0..vol.ny {
+                for x in 0..vol.nx {
+                    let (ux, uy, uz) = (x as usize, y as usize, z as usize);
+                    if !vol.get(ux, uy, uz) {
+                        continue;
+                    }
+                    let owner = usize::from(joints.owner([x, y, z]));
+                    if owner == head_id {
+                        head_cells.push([ux, uy, uz]);
+                    } else if cargo_id == Some(owner) {
+                        let c = [ux, uy, uz];
+                        for i in 0..3 {
+                            cargo_min[i] = cargo_min[i].min(c[i]);
+                            cargo_max[i] = cargo_max[i].max(c[i]);
+                        }
+                        cargo_count += 1;
+                    }
+                }
+            }
+        }
+        assert!(!head_cells.is_empty());
+
+        let at = [200, 20, 200];
+        let mut foundry_unit = RangeUnit::with_body(RangeUnitKind::Crawler, at, (**tpl).clone());
+        foundry_unit.authored_template = Some(Arc::clone(tpl));
+
+        let bore = foundry_unit.crawler_bore_tip();
+        let drill = foundry_unit.crawler_drill_tip();
+        let hold = foundry_unit.crawler_hold_local();
+        let head_min_y = head_cells.iter().map(|c| c[1]).min().unwrap();
+        let head_max_x = head_cells.iter().map(|c| c[0]).max().unwrap();
+        assert!(head_cells.contains(&bore));
+        assert!(head_cells.contains(&drill));
+        assert_eq!(bore[1], head_min_y);
+        assert_eq!(drill[0], head_max_x);
+        assert!(drill[1] > bore[1]);
+        assert!(
+            hold[0] < vol.nx as usize && hold[1] < vol.ny as usize && hold[2] < vol.nz as usize
+        );
+        if cargo_count > 0 {
+            for i in 0..3 {
+                assert!(hold[i] >= cargo_min[i] && hold[i] <= cargo_max[i]);
+            }
+        }
+
+        let bore_world = foundry_unit.world_pos(bore);
+        let drill_world = foundry_unit.world_pos(drill);
+        let old_world = foundry_unit.world_pos(voxel::unit::CRAWLER_BORE_TIP);
+        assert!(drill_world[1] > bore_world[1]);
+        let dist2 = |p: [i32; 3]| {
+            let dx = i64::from(p[0] - at[0]);
+            let dz = i64::from(p[2] - at[2]);
+            dx * dx + dz * dz
+        };
+        assert!(dist2(bore_world) < dist2(old_world));
+
+        // Explicit custom body (no registered template) retains classic fallback.
+        let custom = RangeUnit::with_body(RangeUnitKind::Crawler, at, (**tpl).clone());
+        assert_eq!(custom.crawler_bore_tip(), voxel::unit::CRAWLER_BORE_TIP);
+        assert_eq!(custom.crawler_drill_tip(), voxel::unit::CRAWLER_DRILL_TIP);
+        assert_eq!(custom.crawler_hold_local(), CLASSIC_CRAWLER_HOLD);
+        assert_eq!(custom.crawler_tool_intact(), custom.status.weapon);
+
+        // Loss of weapon status halts the tool.
+        assert!(foundry_unit.status.weapon);
+        assert!(foundry_unit.crawler_tool_intact());
+        foundry_unit.status.weapon = false;
+        assert!(!foundry_unit.crawler_tool_intact());
+        foundry_unit.status.weapon = true;
+        assert!(foundry_unit.crawler_tool_intact());
+
+        // Minor grazing damage keeps the head working; removing all occupied
+        // milling_head cells on the real body halts work even while cutting_drive
+        // keeps status.weapon true.
+        let mut iter = head_cells.into_iter();
+        if let Some([x, y, z]) = iter.next() {
+            assert!(foundry_unit.body.remove(x, y, z));
+        }
+        if foundry_crawler_geom().is_some_and(|g| g.head_probes.len() >= 9) {
+            assert!(foundry_unit.crawler_tool_intact());
+        }
+        for [x, y, z] in iter {
+            assert!(foundry_unit.body.remove(x, y, z));
+        }
+        assert!(foundry_unit.status.weapon);
+        assert!(!foundry_unit.crawler_tool_intact());
+    }
+}
+
 /// Requester tag of a dig edit: this prefix with the digger's slot. Below
 /// the compare-and-remove range (`0xfffe0000`), the fire tag and NOBODY.
 pub const DIG: u32 = 0xfffd_0000;
@@ -738,13 +860,220 @@ fn occupied_row(
 }
 
 
+const CLASSIC_CRAWLER_HOLD: [usize; 3] = [90, 30, 40];
+
+#[cfg(feature = "foundry")]
+struct FoundryCrawlerGeom {
+    bore_tip: [usize; 3],
+    drill_tip: [usize; 3],
+    hold_local: [usize; 3],
+    head_probes: Vec<[usize; 3]>,
+    head_min_probes: usize,
+}
+
+#[cfg(feature = "foundry")]
+fn derive_foundry_crawler_geom() -> Option<FoundryCrawlerGeom> {
+    let (tpl, plan, _) =
+        crate::blast::foundry::export_joints(modding::range::RangeUnitKind::Crawler)?;
+    let (_, joints) = plan.iter().find(|(frame, _)| *frame == 0)?;
+    let names = joints.names();
+    let head_id = names.iter().position(|n| n == "milling_head")?;
+    let cargo_id = names.iter().position(|n| n == "cargo_bin");
+
+    let vol = &tpl.vol;
+    let mut head_cells = Vec::new();
+    let mut cargo_sum = [0usize; 3];
+    let mut cargo_count = 0usize;
+    for z in 0..vol.nz {
+        for y in 0..vol.ny {
+            for x in 0..vol.nx {
+                let (ux, uy, uz) = (x as usize, y as usize, z as usize);
+                if !vol.get(ux, uy, uz) {
+                    continue;
+                }
+                let owner = usize::from(joints.owner([x, y, z]));
+                if owner == head_id {
+                    head_cells.push([ux, uy, uz]);
+                } else if cargo_id == Some(owner) {
+                    cargo_sum[0] += ux;
+                    cargo_sum[1] += uy;
+                    cargo_sum[2] += uz;
+                    cargo_count += 1;
+                }
+            }
+        }
+    }
+    if head_cells.is_empty() {
+        return None;
+    }
+
+    let mut min = head_cells[0];
+    let mut max = head_cells[0];
+    for &c in &head_cells[1..] {
+        for i in 0..3 {
+            min[i] = min[i].min(c[i]);
+            max[i] = max[i].max(c[i]);
+        }
+    }
+    let mid2 = [min[0] + max[0], min[1] + max[1], min[2] + max[2]];
+
+    let bore_tip = head_cells
+        .iter()
+        .copied()
+        .min_by_key(|c| {
+            (
+                c[1],
+                (2 * c[2]).abs_diff(mid2[2]),
+                (2 * c[0]).abs_diff(mid2[0]),
+            )
+        })
+        .unwrap();
+
+    let drill_tip = head_cells
+        .iter()
+        .copied()
+        .min_by_key(|c| {
+            (
+                std::cmp::Reverse(c[0]),
+                (2 * c[2]).abs_diff(mid2[2]),
+                (2 * c[1]).abs_diff(mid2[1]),
+            )
+        })
+        .unwrap();
+
+    let hold_local = if cargo_count > 0 {
+        [
+            (cargo_sum[0] + cargo_count / 2) / cargo_count,
+            (cargo_sum[1] + cargo_count / 2) / cargo_count,
+            (cargo_sum[2] + cargo_count / 2) / cargo_count,
+        ]
+    } else {
+        [
+            vol.nx as usize / 2,
+            vol.ny as usize / 2,
+            vol.nz as usize / 2,
+        ]
+    };
+
+    let count = head_cells.len().min(9);
+    let mut head_probes = Vec::with_capacity(count);
+    for k in 0..count {
+        let start = k * head_cells.len() / count;
+        let end = (k + 1) * head_cells.len() / count;
+        if let Some(cell) = head_cells[start..end]
+            .iter()
+            .copied()
+            .min_by_key(|c| (2 * c[0]).abs_diff(mid2[0]) + (2 * c[1]).abs_diff(mid2[1]))
+        {
+            head_probes.push(cell);
+        }
+    }
+    let head_min_probes = head_probes.len().div_ceil(3);
+
+    Some(FoundryCrawlerGeom {
+        bore_tip,
+        drill_tip,
+        hold_local,
+        head_probes,
+        head_min_probes,
+    })
+}
+
+#[cfg(feature = "foundry")]
+fn foundry_crawler_geom() -> Option<&'static FoundryCrawlerGeom> {
+    static CACHE: std::sync::OnceLock<Option<FoundryCrawlerGeom>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(derive_foundry_crawler_geom).as_ref()
+}
+
+impl RangeUnit {
+    #[cfg(feature = "foundry")]
+    fn foundry_crawler_geom(&self) -> Option<&'static FoundryCrawlerGeom> {
+        let tpl = self.authored_template()?;
+        if crate::blast::foundry::kind_of(tpl) != Some(modding::range::RangeUnitKind::Crawler) {
+            return None;
+        }
+        foundry_crawler_geom()
+    }
+
+    /// Underside of the crawler cutting head in body-local voxels.
+    pub fn crawler_bore_tip(&self) -> [usize; 3] {
+        #[cfg(feature = "foundry")]
+        if let Some(geom) = self.foundry_crawler_geom() {
+            return geom.bore_tip;
+        }
+        voxel::unit::CRAWLER_BORE_TIP
+    }
+
+    /// Front face of the crawler cutting head in body-local voxels.
+    pub fn crawler_drill_tip(&self) -> [usize; 3] {
+        #[cfg(feature = "foundry")]
+        if let Some(geom) = self.foundry_crawler_geom() {
+            return geom.drill_tip;
+        }
+        voxel::unit::CRAWLER_DRILL_TIP
+    }
+
+    /// Hull hopper intake target in body-local voxels for suction particles.
+    pub fn crawler_hold_local(&self) -> [usize; 3] {
+        #[cfg(feature = "foundry")]
+        if let Some(geom) = self.foundry_crawler_geom() {
+            return geom.hold_local;
+        }
+        CLASSIC_CRAWLER_HOLD
+    }
+
+    /// Highest world Y that the crawler bore can clear across its cutting
+    /// footprint. On the Foundry crawler, `crawler_bore_tip` sits at the
+    /// underside of the low-mounted milling head, while the vehicle hull and
+    /// articulated arm clear rock faces up to the crawler's own hull height.
+    fn crawler_bore_cap(&self, world_ny: i32, tip_y: i32) -> i32 {
+        #[cfg(feature = "foundry")]
+        if self.foundry_crawler_geom().is_some() {
+            let bore = self.crawler_bore_tip();
+            let hull_top = self.world_pos([
+                bore[0],
+                (self.body.vol.ny as usize).saturating_sub(1),
+                bore[2],
+            ])[1];
+            return tip_y.max(hull_top).min(world_ny);
+        }
+        let _ = world_ny;
+        tip_y
+    }
+
+    /// Whether the crawler cutting tool is powered and physically intact.
+    /// On the Foundry crawler, cutting_drive shares the weapon role with
+    /// milling_head, so losing the drum halts work with the graph on or off.
+    pub fn crawler_tool_intact(&self) -> bool {
+        if !self.status.weapon {
+            return false;
+        }
+        #[cfg(feature = "foundry")]
+        if let Some(geom) = self.foundry_crawler_geom() {
+            let vol = &self.body.vol;
+            let (nx, ny, nz) = (vol.nx as usize, vol.ny as usize, vol.nz as usize);
+            let mut intact = 0usize;
+            for &[x, y, z] in &geom.head_probes {
+                if x < nx && y < ny && z < nz && vol.get(x, y, z) {
+                    intact += 1;
+                    if intact >= geom.head_min_probes {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        true
+    }
+}
+
 impl BlastRange {
     /// Read-only presentation of a head that can currently work. Movement,
     /// unloading, a full tank and loss of the drive all stop the rotor.
     pub fn crawler_tool_mode(&self, id: usize) -> Option<CrawlerToolMode> {
         let u = self.units.get(id)?;
         if u.kind != modding::range::RangeUnitKind::Crawler || !u.status.alive
-            || !u.status.engine || !u.status.weapon { return None; }
+            || !u.status.engine || !u.crawler_tool_intact() { return None; }
         let mining = self.mining.as_ref()?;
         if mining.hauling(id) { return None; }
         let tank = mining.tank(id)?;
@@ -769,8 +1098,10 @@ impl BlastRange {
         if self.crawler_tool_mode(id) != Some(CrawlerToolMode::Drill) { return None; }
         let battle::Order::Dig(face) = self.battle.actors.get(id)?.order else { return None; };
         if face[0] < 1 || face[2] < 1 || face[0] >= self.world.nx as i32 - 1 || face[2] >= self.world.nz as i32 - 1 { return None; }
-        let tip = self.units.get(id)?.world_pos(voxel::unit::CRAWLER_BORE_TIP);
-        let floor = bore_surface(&self.world, face[0], face[2], voxel::unit::CRAWLER_BORE_RADIUS, tip[1]);
+        let u = self.units.get(id)?;
+        let tip = u.world_pos(u.crawler_bore_tip());
+        let cap = u.crawler_bore_cap(self.world.ny as i32, tip[1]);
+        let floor = bore_surface(&self.world, face[0], face[2], voxel::unit::CRAWLER_BORE_RADIUS, cap);
         Some([face[0], floor, face[2]])
     }
     /// The physical head has reached the ordered column and may cut.
@@ -780,7 +1111,8 @@ impl BlastRange {
     }
     pub fn crawler_bore_depth(&self, id: usize) -> Option<i32> {
         let pos = self.crawler_bore_position(id)?;
-        let tip = self.units.get(id)?.world_pos(voxel::unit::CRAWLER_BORE_TIP);
+        let u = self.units.get(id)?;
+        let tip = u.world_pos(u.crawler_bore_tip());
         Some((tip[1] - pos[1]).max(0))
     }
     pub fn mining(&self) -> Option<&Mining> {
@@ -998,7 +1330,7 @@ impl BlastRange {
             // A hauler is away from its face, even when it drives past it.
             if !u.status.alive || m.hauling(id) || (!within(u, face, k.dig_reach) && !edge_reachable[id])
                 || (u.kind == modding::range::RangeUnitKind::Crawler
-                    && (!u.status.weapon || !u.status.engine)) {
+                    && (!u.crawler_tool_intact() || !u.status.engine)) {
                 if u.kind == modding::range::RangeUnitKind::Crawler && !reclaim_only { actor.pursuit = 0; }
                 continue;
             }
@@ -1012,7 +1344,7 @@ impl BlastRange {
                     // Dig owns the actor: excavation cannot outrun the head's
                     // deployment and travel to the selected column.
                     if actor.pursuit == 0 {
-                        let tip = u.world_pos(voxel::unit::CRAWLER_BORE_TIP);
+                        let tip = u.world_pos(u.crawler_bore_tip());
                         let dx = i64::from(face[0] - tip[0]);
                         let dz = i64::from(face[2] - tip[2]);
                         let horizontal = ((dx * dx + dz * dz) as u64).isqrt();
@@ -1134,7 +1466,7 @@ impl BlastRange {
             // Reclaim can still run above when the drill is damaged, but
             // solid terrain needs both its connected drive and its motor.
             if matches!(k.kind, modding::range::RangeUnitKind::Crawler)
-                && (!units[id].status.weapon || !units[id].status.engine)
+                && (!units[id].crawler_tool_intact() || !units[id].status.engine)
             {
                 if !reclaim_pending && m.inflight[id] == 0 && ledger.held(tank) > 0 {
                     m.mark_full(id);
@@ -1146,11 +1478,12 @@ impl BlastRange {
             let mut face_pending = false;
             let drill_origin = match k.kind {
                 modding::range::RangeUnitKind::Crawler => {
-                    let mut tip = units[id].world_pos(voxel::unit::CRAWLER_BORE_TIP);
+                    let mut tip = units[id].world_pos(units[id].crawler_bore_tip());
+                    let cap = units[id].crawler_bore_cap(world.ny as i32, tip[1]);
                     tip[0] = face[0];
                     tip[2] = face[2];
                     if tip[0] >= 1 && tip[2] >= 1 && tip[0] < world.nx as i32 - 1 && tip[2] < world.nz as i32 - 1 {
-                        tip[1] = bore_surface(world, tip[0], tip[2], voxel::unit::CRAWLER_BORE_RADIUS, tip[1]);
+                        tip[1] = bore_surface(world, tip[0], tip[2], voxel::unit::CRAWLER_BORE_RADIUS, cap);
                     }
                     Some(tip)
                 }

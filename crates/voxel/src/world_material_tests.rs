@@ -559,3 +559,49 @@ fn columns_evaluate_only_pristine_spans_and_merge_adjacent_chunks() {
         }
     }
 }
+
+#[test]
+fn homogeneous_chunk_expansion_is_byte_exact_and_never_extends_partial_edges() {
+    struct Earth(Mat, bool);
+    impl Generator for Earth {
+        fn material(&self, _: u32, _: u32, _: u32) -> Mat {
+            self.0
+        }
+        fn uniform_box(&self, _: [u32; 3], _: [u32; 3]) -> Option<Mat> {
+            self.1.then_some(self.0)
+        }
+    }
+    for m in [AIR, 1, 6, 63, 64, 65535] {
+        let build = |fast| World::new(67, 55, 71, 4096, Box::new(Earth(m, fast)));
+        let (mut reference, mut fast) = (build(false), build(true));
+        for z in [0, 32, 64] {
+            for y in [0, 32] {
+                for x in [0, 32, 64] {
+                    let i = reference.chunk_of(x, y, z).unwrap();
+                    let a = reference.build_chunk(i);
+                    let b = fast.build_chunk(i);
+                    assert_eq!(a.content_hash(), b.content_hash());
+                    assert_eq!(a.bytes(), b.bytes());
+                    let (mut x, mut y) = (fx::blob::Blob::new(), fx::blob::Blob::new());
+                    a.save_rle(&mut x);
+                    b.save_rle(&mut y);
+                    assert_eq!(x.v, y.v);
+                }
+            }
+        }
+        let edit = |w: &mut World| {
+            assert_eq!(w.diff_bytes(), 0);
+            for n in 0..300u32 {
+                w.queue_edit(Edit::put(15 + n % 30, 11 + n / 30, 33, n as u16));
+            }
+            w.queue_edit(Edit::put(65, 53, 69, 3));
+            while w.has_pending_edits() {
+                w.flush();
+            }
+            let mut out = fx::blob::Blob::new();
+            w.save(&mut out);
+            out.v
+        };
+        assert_eq!(edit(&mut reference), edit(&mut fast));
+    }
+}

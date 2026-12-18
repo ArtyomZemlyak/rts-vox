@@ -9,6 +9,9 @@ use bevy::math::{Vec2, Vec3};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use voxel::unit::UnitBody;
 
+#[cfg(feature = "foundry")]
+#[path = "foundry.rs"]
+pub mod foundry;
 #[path = "series.rs"]
 pub mod series;
 
@@ -469,6 +472,10 @@ impl Pack {
     }
 
     pub fn matches(&self, body: &UnitBody) -> bool {
+        #[cfg(feature = "foundry")]
+        if foundry::is_foundry(self) {
+            return foundry::matches(self, body);
+        }
         if body.mm != self.mm
             || self.size != [body.vol.nx, body.vol.ny, body.vol.nz]
             || body.segments.len() + 1 != self.groups.len()
@@ -960,6 +967,10 @@ pub fn preload_pack(path: &std::path::Path) -> Result<u8, String> {
 /// Verify each immutable source once, even when hundreds of loose pieces
 /// share it. Weak references prevent address reuse and keep no scene alive.
 pub fn bound(template: &Arc<UnitBody>) -> Option<&'static Pack> {
+    #[cfg(feature = "foundry")]
+    if let Some((kind, variant)) = sim_core::blast::foundry::variant_of(template) {
+        return foundry::bound_variant(kind, variant, template);
+    }
     type Bindings = Vec<(Weak<UnitBody>, Option<&'static Pack>)>;
     static CHECKED: Mutex<Bindings> = Mutex::new(Vec::new());
     let packs = MODELS.get_or_init(catalog);
@@ -977,6 +988,51 @@ pub fn bound(template: &Arc<UnitBody>) -> Option<&'static Pack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn foundry_skoba_variant_binding_uses_arc_identity_and_distinct_indices() {
+        use modding::range::RangeUnitKind;
+        use sim_core::blast::foundry as sim_foundry;
+
+        if !sim_foundry::registered(RangeUnitKind::SkobaDrone) {
+            assert!(sim_foundry::skoba_template(1).is_none());
+            assert!(sim_foundry::skoba_template(2).is_none());
+            let foreign = Arc::new(UnitBody::new(4, 4, 4, 1));
+            assert_eq!(sim_foundry::variant_of(&foreign), None);
+            assert!(bound(&foreign).is_none());
+            return;
+        }
+
+        let t0 = sim_foundry::skoba_template(0).expect("SkobaDrone form 0 template");
+        let t1 = sim_foundry::skoba_template(1).expect("SkobaDrone compact template");
+        let t2 = sim_foundry::skoba_template(2).expect("SkobaDrone cargo template");
+
+        let p0 = bound(t0).expect("SkobaDrone form 0 pack");
+        let p1 = bound(t1).expect("SkobaDrone compact pack");
+        let p2 = bound(t2).expect("SkobaDrone cargo pack");
+
+        assert_eq!(
+            p0.index,
+            foundry::variant_index(RangeUnitKind::SkobaDrone, 0).unwrap()
+        );
+        assert_eq!(p1.index, foundry::VARIANT_INDEX_BASE);
+        assert_eq!(p2.index, foundry::VARIANT_INDEX_BASE + 1);
+        assert_ne!(p0.index, p1.index);
+        assert_ne!(p0.index, p2.index);
+        assert_ne!(p1.index, p2.index);
+
+        // Debris pieces cloning the variant Arc resolve to the exact cached variant pack.
+        let debris_compact = Arc::clone(t1);
+        let debris_cargo = Arc::clone(t2);
+        assert!(std::ptr::eq(bound(&debris_compact).unwrap(), p1));
+        assert!(std::ptr::eq(bound(&debris_cargo).unwrap(), p2));
+
+        // Structural clones without Foundry Arc identity do not bind Foundry packs.
+        let detached = Arc::new((**t1).clone());
+        assert_eq!(sim_foundry::variant_of(&detached), None);
+        assert!(bound(&detached).is_none());
+    }
     use modding::{explosion::ExplosionConfig, range::RangeLayout};
     use sim_core::blast::BlastRange;
 

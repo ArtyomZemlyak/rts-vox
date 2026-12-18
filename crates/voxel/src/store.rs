@@ -368,6 +368,30 @@ impl Paletted {
     pub(crate) fn material_candidates(&self) -> &[Mat] {
         &self.palette
     }
+    /// Expand a certified homogeneous chunk directly into the normal mutable
+    /// format. No other representation enters the hot read path. Keep AIR at
+    /// palette index zero, exactly like new() followed by 32³ scalar writes.
+    pub(crate) fn uniform(m: Mat) -> Self {
+        if m == AIR {
+            return Self::new();
+        }
+        let fingerprint = || (0..CS * CS * CS).fold(0, |h, i| h ^ Self::cell_hash(i, m));
+        // Pure derived values. Bounded even for saves using arbitrary u16 IDs.
+        static HASH: [std::sync::OnceLock<u64>; 64] = [const { std::sync::OnceLock::new() }; 64];
+        let content_hash = match HASH.get(usize::from(m)) {
+            Some(slot) => *slot.get_or_init(fingerprint),
+            None => fingerprint(),
+        };
+        Self {
+            palette: vec![AIR, m],
+            data: vec![0x1111_1111; CS * CS * CS / 8],
+            bits: 4,
+            widenings: 0,
+            content_hash,
+            rle_cache: std::sync::OnceLock::new(),
+        }
+    }
+
     pub fn new() -> Paletted {
         Paletted {
             palette: vec![AIR],
@@ -549,7 +573,7 @@ impl Paletted {
     }
 
     pub fn bytes(&self) -> usize {
-        self.palette.len() + self.data.len() * 4
+        self.palette.len() * core::mem::size_of::<Mat>() + self.data.len() * 4
     }
 
     fn cell_hash(index: usize, material: Mat) -> u64 {

@@ -428,21 +428,45 @@ pub fn starting_crews(layout: &mut modding::range::RangeLayout) {
             .iter()
             .filter(|u| near(u, RangeUnitKind::SkobaDrone, 1400))
             .count();
-        for _ in drones..8 {
-            if layout.units.len() >= MAX_RANGE_UNITS {
+        let yaw = yaw % 4;
+        let default_yaw = if store.allied { 0 } else { 2 };
+        let start = layout.units.len();
+        let mut need = 8usize.saturating_sub(drones);
+        for step in 0..8 {
+            if need == 0 || layout.units.len() >= MAX_RANGE_UNITS {
                 break;
+            }
+            let mut point = station.greben_drone_pad(start + step);
+            for axis in 0..3 {
+                point[axis] = point[axis].clamp(1, layout.size[axis] as i32 - 2);
+            }
+            let occupied = layout.units[..start].iter().any(|u| {
+                u.kind == RangeUnitKind::SkobaDrone
+                    && (0..3)
+                        .map(|a| {
+                            let d = i64::from(u.at[a] - point[a]);
+                            d * d
+                        })
+                        .sum::<i64>()
+                        <= 16 * 16
+            });
+            if occupied {
+                continue;
+            }
+            if yaw != default_yaw {
+                while layout.unit_yaws.len() < layout.units.len() {
+                    let fill = layout.unit_yaw(layout.unit_yaws.len());
+                    layout.unit_yaws.push(fill);
+                }
+                layout.unit_yaws.push(yaw);
             }
             layout.units.push(RangeUnitDef {
                 allied: store.allied,
                 kind: RangeUnitKind::SkobaDrone,
-                at: {
-                    let id = layout.units.len();
-                    let mut point = station.world_pos(voxel::unit::GREBEN_DRONE_PADS[id % 8]);
-                    for axis in 0..3 { point[axis] = point[axis].clamp(1, layout.size[axis] as i32 - 2); }
-                    point
-                },
+                at: point,
                 weapon: None,
             });
+            need -= 1;
         }
         if !layout
             .units
@@ -460,6 +484,10 @@ pub fn starting_crews(layout: &mut modding::range::RangeLayout) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "range_foundry_upgrade_tests.rs"]
+mod foundry_upgrade_tests;
 
 impl BlastRange {
     /// Explicit sandbox authoring: add initial matter without rebuilding or
@@ -909,6 +937,7 @@ impl BlastRange {
         let id = self.units.len();
         let battle = self.layout.as_ref().is_some_and(|l| l.battle);
         let mut u = RangeUnit::placed_geometry(s.def.kind, s.def.allied, s.def.at, battle, full_greben);
+        if self.layout.as_ref().is_some_and(|l| l.linked_parts) { u.link_stock(); }
         if let Some(c) = self.layout.as_ref().and_then(|l| l.course.as_ref()) {
             u.apply_course(c);
         }
@@ -987,15 +1016,15 @@ impl BlastRange {
             return self.enqueue_product(id,next,true)==battle::commands::Outcome::Applied;
         }
         let at = self.units[id].at;
-        let motion = self.units[id].motion.clone();
-        let replacement = RangeUnit::of_kind(next, at);
-        let yaw = (motion.drive.head.rem_euclid(fx::angle::FULL) / (fx::angle::FULL / 4)) as u8;
+        let yaw = (self.units[id].motion.drive.head.rem_euclid(fx::angle::FULL)
+            / (fx::angle::FULL / 4)) as u8;
         if Validator::default()
             .runtime_except(self, next, at, yaw, Some(id))
             .is_err()
         {
             return false;
         }
+        let replacement = self.upgraded_factory(id, next);
         let price = self.matter.template_matter(&replacement);
         let body = self.matter.body_container(id);
         let held = self.matter.economy.ledger.held(body);
@@ -1021,12 +1050,33 @@ impl BlastRange {
         self.install_factory_upgrade(id, next, replacement);
         true
     }
+    fn upgraded_factory(&self, id: usize, next: RangeUnitKind) -> RangeUnit {
+        let at = self.units[id].at;
+        let battle = self.layout.as_ref().is_some_and(|l| l.battle);
+        let mut replacement = RangeUnit::placed(next, self.allied(id), at, battle);
+        if self.layout.as_ref().is_some_and(|l| l.linked_parts) {
+            replacement.link_stock();
+        }
+        if let Some(c) = self.layout.as_ref().and_then(|l| l.course.as_ref()) {
+            replacement.apply_course(c);
+        }
+        if let Some(ref ml) = self.walking_ml_override {
+            replacement.motion.set_walking_ml_override(Some(ml.clone()));
+        }
+        replacement
+    }
     fn install_factory_upgrade(&mut self, id: usize, next: RangeUnitKind, mut replacement: RangeUnit) {
         self.matter.retain_factory_panels(id, self.units[id].kind);
         let motion = self.units[id].motion.clone();
         let head = motion.drive.head;
+        let revision = self.units[id].revision.wrapping_add(1);
+        if let Some(defaults) = self.motion_defaults.get_mut(id) {
+            *defaults = motion_tuning::values(&replacement.motion);
+        }
         replacement.motion = motion;
         replacement.update_pose(head);
+        replacement.update_response();
+        replacement.revision = revision;
         self.matter.replace_body_tables(id, &replacement);
         self.units[id] = replacement;
         if let Some(def) = self
@@ -1336,7 +1386,7 @@ impl BlastRange {
                 if Validator::default().runtime_except(self,kind,at,yaw,Some(slot)).is_err() {
                     self.production_mut().blocked+=1; continue;
                 }
-                let replacement=RangeUnit::of_kind(kind,at);
+                let replacement = self.upgraded_factory(slot, kind);
                 let body=self.matter.body_container(slot);
                 let amount=self.matter.economy.ledger.held(blank);
                 let full=self.matter.template_matter(&replacement);

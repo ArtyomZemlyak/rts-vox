@@ -26,6 +26,8 @@ DEFAULT_COVERAGE = 0.38
 MAX_PACK_BYTES = 32 * 1024 * 1024
 MAX_GLB_BYTES = 64 * 1024 * 1024
 MAX_SAMPLES = 2_000_000
+LEGACY_MAX_METERS = 16.383
+MAX_DOMAIN_METERS = 128.0
 
 
 def require(ok, why):
@@ -56,12 +58,46 @@ def load_glb(path, metadata=None, *, registration=None):
         raise ValueError(f"invalid GLB structure in {path.name}: {error}") from error
 
 
-def parse_glb(raw, metadata=None, *, registration=None):
+def _validate_domain_bounds(domain_bounds, expected_count):
+    require(
+        isinstance(domain_bounds, (tuple, list)) and len(domain_bounds) == expected_count,
+        "domain_bounds must match registered node count",
+    )
+    validated = []
+    for entry in domain_bounds:
+        require(
+            isinstance(entry, (tuple, list)) and len(entry) == 3,
+            "each domain bound must be a 3-axis metric limit",
+        )
+        axes = []
+        for lim in entry:
+            require(
+                not isinstance(lim, bool)
+                and isinstance(lim, (int, float))
+                and isfinite(lim)
+                and 0.0 < lim <= MAX_DOMAIN_METERS,
+                f"domain bound must be finite and in (0, {MAX_DOMAIN_METERS:g}] m",
+            )
+            axes.append(float(lim))
+        validated.append(tuple(axes))
+    return tuple(validated)
+
+
+def parse_glb(raw, metadata=None, *, registration=None, domain_bounds=None):
     """Read the plain Studio contract, or the exact rig supplied by the compiler.
 
-    Only stock_fleet passes registration. A file cannot opt into this dialect
-    by itself. In it role 0 is the visible, locked old chassis for reference.
+    Only stock_fleet and foundry pass registration. A file cannot opt into this
+    dialect by itself. In it role 0 is the visible, locked old chassis for
+    reference. Legacy callers stay within the 16.383 m domain; foundry passes
+    explicit per-node domain_bounds capped at 128 m.
     """
+    node_bounds = None
+    if domain_bounds is not None:
+        require(
+            isinstance(registration, dict) and isinstance(registration.get("frames"), dict),
+            "explicit large-metric domain requires registration",
+        )
+        node_bounds = _validate_domain_bounds(domain_bounds, len(registration["frames"]))
     require(len(raw) <= MAX_GLB_BYTES, "GLB exceeds 64 MiB")
     require(
         len(raw) >= 28 and struct.unpack_from("<4sII", raw) == (b"glTF", 2, len(raw)),
@@ -91,58 +127,74 @@ def parse_glb(raw, metadata=None, *, registration=None):
         return items[i]
 
     decoded = {}
+    checked_bounds = set()
     remaining = MAX_SAMPLES
 
-    def arrays(i, index=False):
+    def arrays(i, index=False, bounds=None):
         nonlocal remaining
         a = item(doc["accessors"], i)
         if (i, index) in decoded:
-            return decoded[i, index]
-        v = item(doc["bufferViews"], a["bufferView"])
-        ct = a["componentType"]
-        require(
-            v["buffer"] == 0
-            and "sparse" not in a
-            and not a.get("normalized")
-            and (
-                (a["type"] == "SCALAR" and ct in (5121, 5123, 5125))
-                if index
-                else (a["type"] == "VEC3" and ct == 5126)
-            ),
-            "unsupported accessor",
-        )
-        unpack = struct.Struct({5121: "<B", 5123: "<H", 5125: "<I", 5126: "<3f"}[ct])
-        step = v.get("byteStride", unpack.size)
-        start = a.get("byteOffset", 0)
-        origin = v.get("byteOffset", 0)
-        alignment = unpack.size if index else 4
-        require(
-            type(a["count"]) is int
-            and 0 < a["count"] <= remaining
-            and unpack.size <= step <= 252
-            and origin >= 0
-            and start >= 0
-            and (origin + start) % alignment == 0
-            and step % alignment == 0
-            and (not index or "byteStride" not in v)
-            and start + (a["count"] - 1) * step + unpack.size <= v["byteLength"]
-            and origin + v["byteLength"] <= doc["buffers"][0]["byteLength"],
-            "out of bounds accessor",
-        )
-        remaining -= a["count"]
-        rows = (unpack.unpack_from(data, origin + start + j * step) for j in range(a["count"]))
-        if index:
-            result = [value for (value,) in rows]
+            result = decoded[i, index]
         else:
-            result = []
-            for pt in rows:
-                require(
-                    all(isfinite(c) and -0.000001 <= c <= 16.383 for c in pt),
-                    "model outside positive 16.383 m domain",
+            v = item(doc["bufferViews"], a["bufferView"])
+            ct = a["componentType"]
+            require(
+                v["buffer"] == 0
+                and "sparse" not in a
+                and not a.get("normalized")
+                and (
+                    (a["type"] == "SCALAR" and ct in (5121, 5123, 5125))
+                    if index
+                    else (a["type"] == "VEC3" and ct == 5126)
+                ),
+                "unsupported accessor",
+            )
+            unpack = struct.Struct({5121: "<B", 5123: "<H", 5125: "<I", 5126: "<3f"}[ct])
+            step = v.get("byteStride", unpack.size)
+            start = a.get("byteOffset", 0)
+            origin = v.get("byteOffset", 0)
+            alignment = unpack.size if index else 4
+            require(
+                type(a["count"]) is int
+                and 0 < a["count"] <= remaining
+                and unpack.size <= step <= 252
+                and origin >= 0
+                and start >= 0
+                and (origin + start) % alignment == 0
+                and step % alignment == 0
+                and (not index or "byteStride" not in v)
+                and start + (a["count"] - 1) * step + unpack.size <= v["byteLength"]
+                and origin + v["byteLength"] <= doc["buffers"][0]["byteLength"],
+                "out of bounds accessor",
+            )
+            remaining -= a["count"]
+            rows = (
+                unpack.unpack_from(data, origin + start + j * step)
+                for j in range(a["count"])
+            )
+            if index:
+                result = [value for (value,) in rows]
+            else:
+                result = []
+                limit = MAX_DOMAIN_METERS if bounds is not None else LEGACY_MAX_METERS
+                msg = (
+                    f"model outside positive {MAX_DOMAIN_METERS:g} m domain"
+                    if bounds is not None
+                    else f"model outside positive {LEGACY_MAX_METERS:g} m domain"
                 )
-                # Weld duplicate face vertices and absorb float noise at the origin.
-                result.append(tuple(max(0.0, round(x, 6)) for x in pt))
-        decoded[i, index] = result
+                for pt in rows:
+                    require(all(isfinite(c) and -0.000001 <= c <= limit for c in pt), msg)
+                    # Weld duplicate face vertices and absorb float noise at the origin.
+                    result.append(tuple(max(0.0, round(x, 6)) for x in pt))
+            decoded[i, index] = result
+        if not index and bounds is not None and (i, bounds) not in checked_bounds:
+            bx, by, bz = bounds
+            for pt in result:
+                require(
+                    pt[0] <= bx and pt[1] <= by and pt[2] <= bz,
+                    "model outside registered node domain",
+                )
+            checked_bounds.add((i, bounds))
         return result
 
     if metadata is not None:
@@ -190,9 +242,10 @@ def parse_glb(raw, metadata=None, *, registration=None):
         require(
             "weights" not in model and "weights" not in desc, "bake morph targets before export"
         )
+        bounds = None if node_bounds is None else node_bounds[slot]
         for p in model["primitives"]:
             require(p.get("mode", 4) == 4 and not p.get("targets"), "expected indexed triangles")
-            v = arrays(p["attributes"]["POSITION"])
+            v = arrays(p["attributes"]["POSITION"], bounds=bounds)
             ix = arrays(p["indices"], True)
             index_budget -= len(ix)
             require(index_budget >= 0, "GLB repeats too many triangles")
@@ -922,7 +975,7 @@ def bake(groups, mm, threshold, metadata=None, *, fit=False, rotating_at=0, rig_
     return size, core, bytes(physical), bytes(stream), summary
 
 
-def body_definition(size, core, physical, mm, mobility, rotating_at=0):
+def body_definition(size, core, physical, mm, mobility, rotating_at=0, *, assembly=None):
     """Single gameplay registration used by both scene and built-in chassis."""
     nx, ny, _ = size
 
@@ -959,19 +1012,32 @@ def body_definition(size, core, physical, mm, mobility, rotating_at=0):
         mount = f"rotating_at:Some({rotating_at}),"
         path = f"barrel:Some((({start},{y},{z}),({end},{y + 1},{z + 1}),0)),"
     return (
-        f"({mount}size:{size},core_size:{core},cell_mm:Some({mm}),fuel:Some({fuel}),"
+        ("(assembly:Some(" + assembly + ")," if assembly else "(")
+        + f"{mount}size:{size},core_size:{core},cell_mm:Some({mm}),fuel:Some({fuel}),"
         + (f"mobility:Some({mobility})," if mobility else "")
         + f'{path}voxels:Some("{physical.hex()}"))'
     )
 
 
-def scene(size, core, physical, mm, rolling, units, *, rotating_at=0, battle=False, stock_peers=()):
+def scene(
+    size,
+    core,
+    physical,
+    mm,
+    rolling,
+    units,
+    *,
+    rotating_at=0,
+    battle=False,
+    stock_peers=(),
+    assembly=None,
+):
     mobility = ("Wheels" if rolling else None) if isinstance(rolling, bool) else rolling
     require(mobility in DRIVES.values(), "unknown mobility")
     kind = "Strider" if mobility == "Walk" else "Tank"
     if rotating_at:
         kind = {"Wheels": "Meridian", "Walk": "Iris", "Joint": "Fumarole"}.get(mobility, kind)
-    body = body_definition(size, core, physical, mm, mobility, rotating_at)
+    body = body_definition(size, core, physical, mm, mobility, rotating_at, assembly=assembly)
     field = ",".join(["80"] * 256)
     colors = ",".join(["10"] * 256)
     # Only imported units share the external body. Peers of the same kind
@@ -1007,7 +1073,13 @@ def main():
     parser.add_argument("--threshold", type=float, default=DEFAULT_COVERAGE)
     parser.add_argument("--fleet", action="store_true")
     parser.add_argument(
-        "--bearing-mm", type=int, help="Height of the rotating assembly above the rig origin"
+        "--assembly",
+        help="JSON recipe, auto (rig + bearing), or legacy for a comparison without joints",
+    )
+    parser.add_argument(
+        "--bearing-mm",
+        type=int,
+        help="Height of the rotating assembly above the rig origin",
     )
     parser.add_argument(
         "--fit-shell",
@@ -1028,12 +1100,33 @@ def build_pack(
     bearing_mm=None,
     fit_shell=None,
     stock_peers=(),
+    assembly=None,
 ):
     metadata = {}
     groups = load_glb(glb, metadata)
     options = bake_options(metadata, mm, bearing_mm=bearing_mm, fit_shell=fit_shell)
-    size, core, physical, pack, metrics = bake(groups, mm, threshold, metadata, **options)
+    rig = []
+    size, core, physical, pack, metrics = bake(
+        groups, mm, threshold, metadata, rig_out=rig, **options
+    )
     rotating_at = options["rotating_at"]
+    spec = metadata.get("studio", {}).get("assembly")
+    pack_hash = hashlib.sha256(pack).hexdigest()
+    if assembly == "legacy":
+        spec = None
+    elif assembly is not None:
+        spec = "auto" if assembly == "auto" else json.loads(Path(assembly).read_bytes())
+        require(spec is not None, "expected assembly recipe")
+    elif spec is None and mm >= 200 and (len(rig) > 1 or rotating_at):
+        import assembly_catalog
+
+        spec = assembly_catalog.registration(pack_hash) or "auto"
+    graph = None
+    if spec is not None:
+        import assembly_bake
+
+        definition, structural = assembly_bake.from_studio(size, mm, rig, rotating_at, spec)
+        graph = assembly_bake.ron(definition)
 
     # Generate every dependent document before touching a previous good pack.
     def layout(units, *, battle=False, peers=()):
@@ -1047,6 +1140,7 @@ def build_pack(
             rotating_at=rotating_at,
             battle=battle,
             stock_peers=peers,
+            assembly=graph,
         )
 
     outputs = {"scene.ron": layout([(208, 256, True, 2)], peers=stock_peers)}
@@ -1075,8 +1169,12 @@ def build_pack(
         "coverage": threshold,
         "cells": sum(map(bool, physical)),
         "groups": metrics,
-        "pack_hash": hashlib.sha256(pack).hexdigest(),
+        "pack_hash": pack_hash,
     }
+    if graph is not None:
+        report["assembly"] = structural
+        report["assembly_source"] = spec
+        report["assembly_hash"] = hashlib.sha256(graph.encode()).hexdigest()
     if rotating_at:
         report["rotating_at"] = rotating_at
     if options["fit"]:

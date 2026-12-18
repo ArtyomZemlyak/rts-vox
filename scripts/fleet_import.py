@@ -42,7 +42,7 @@ def import_launchers(out):
         )
 
 
-def compile_model(model, out, mm=200):
+def compile_model(model, out, mm=200, assembly=None):
     command = [
         sys.executable,
         str(ROOT / "scripts/mesh_to_studio.py"),
@@ -53,6 +53,9 @@ def compile_model(model, out, mm=200):
         str(mm),
         "--fleet",
     ]
+    if assembly is not None:
+        spec = assembly if assembly in ("auto", "legacy") else str(Path(assembly).resolve())
+        command.extend(("--assembly", spec))
     return subprocess.run(command, cwd=ROOT, check=False).returncode
 
 
@@ -61,6 +64,7 @@ def main():
     parser.add_argument("model", nargs="?")
     parser.add_argument("--mm", choices=(100, 200), type=int, default=200)
     parser.add_argument("--build-only", action="store_true")
+    parser.add_argument("--assembly", help="JSON recipe or auto/legacy")
     args = parser.parse_args()
     file = args.model
     if not file:
@@ -82,7 +86,7 @@ def main():
     out = Path(tempfile.mkdtemp(prefix="studio-", dir=target))
     status = 1
     try:
-        status = compile_model(model, out, args.mm)
+        status = compile_model(model, out, args.mm, args.assembly)
     finally:
         if status:
             # Remove only our empty reservation. Never discard diagnostic

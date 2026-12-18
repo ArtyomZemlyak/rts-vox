@@ -143,7 +143,7 @@ pub fn crawler_mechanisms(
             (distance < 35.0 && heading < fx::angle::FULL * 25 / 360).then_some((frame, distance))
         });
         let Some((frame, distance)) = crawler else { continue; };
-        let mouth = dock.world_pos([0, 14, voxel::unit::GREBEN_CRAWLER_SOCKET_Z[socket.bay]]);
+        let mouth = dock.greben_crawler_mouth(socket.bay);
         let a = Vec3::new(mouth[0] as f32, mouth[1] as f32, mouth[2] as f32);
         let b = frame.pos + frame.hull * Vec3::new(61.0, 28.0, 0.0);
         let end = a.lerp(b, ((35.0 - distance) / 23.0).clamp(0.0, 1.0));
@@ -327,6 +327,8 @@ fn transform_bits(t: Transform) -> TransformBits {
 struct PoseStamp {
     generation: u64,
     kind: RangeUnitKind,
+    studio: bool,
+    articulated_siege: bool,
     prev_pose: Option<PoseBits>,
     cur_pose: PoseBits,
     pose_tangents: Option<(TangentBits, TangentBits)>,
@@ -343,12 +345,15 @@ struct PoseStamp {
     crawler_cutter: [u32; 2],
     crawler_depth: u32,
     crawler_offset: [u32; 3],
+    foundry_drum: bool,
 }
 
 impl PartialEq for PoseStamp {
     fn eq(&self, other: &Self) -> bool {
         self.generation == other.generation
             && self.kind == other.kind
+            && self.studio == other.studio
+            && self.articulated_siege == other.articulated_siege
             && self.prev_pose == other.prev_pose
             && self.cur_pose == other.cur_pose
             && self.pose_tangents == other.pose_tangents
@@ -365,6 +370,7 @@ impl PartialEq for PoseStamp {
             && self.crawler_cutter == other.crawler_cutter
             && self.crawler_depth == other.crawler_depth
             && self.crawler_offset == other.crawler_offset
+            && self.foundry_drum == other.foundry_drum
     }
 }
 
@@ -372,7 +378,7 @@ impl PartialEq for PoseStamp {
 struct UnitPoseCache {
     stamp: Option<PoseStamp>,
     witness_synced: bool,
-    weapon_key: Option<(RangeUnitKind, u8, sim_core::damage::Frame, i32, i32)>,
+    weapon_key: Option<(u64, bool, RangeUnitKind, u8, sim_core::damage::Frame, i32, i32)>,
     now_head: (Quat, Vec3),
     now_head_bits: Option<HeadBits>,
     sim_feet: Vec<(Option<sim_core::gait::Contact>, Option<SimFootSwing>)>,
@@ -385,6 +391,9 @@ struct UnitPoseCache {
     was_foot_vels_bits: Vec<[u32; 3]>,
     was_feet_epoch: u64,
     seg_kind: Option<RangeUnitKind>,
+    seg_studio: bool,
+    seg_generation: u64,
+    seg_turret: Vec<bool>,
     seg_frames: Vec<sim_core::damage::Frame>,
     current_arms_bits: Option<Box<[TransformBits; 20]>>,
     seg_epoch: u64,
@@ -405,11 +414,19 @@ struct ActorFrame {
     cutter: (f32, f32),
     cutter_depth: f32,
     cutter_offset: Vec3,
+    foundry_drum_pivot: Option<Vec3>,
     unchanged: bool,
 }
 impl ActorFrame {
     fn transform(&self, witness: &Witness, rigs: &[Vec<LegRig>]) -> Transform {
         if self.kind == RangeUnitKind::Crawler.index() && witness.2 == Some(255) {
+            if let Some(pivot) = self.foundry_drum_pivot {
+                let rotation = Quat::from_rotation_z(-self.cutter.1);
+                return Transform::from_translation(
+                    self.pos + self.hull * (pivot - rotation * pivot),
+                )
+                .with_rotation(self.hull * rotation);
+            }
             let (deployment, spin) = self.cutter;
             let pivot = Vec3::new(70.0, 26.0, 0.0);
             let rotation = Quat::from_rotation_z(-deployment * std::f32::consts::FRAC_PI_2)
@@ -418,28 +435,26 @@ impl ActorFrame {
                 - Vec3::Y * self.cutter_depth + self.cutter_offset)
                 .with_rotation(self.hull * rotation);
         }
-        if matches!(self.kind, k if k==RangeUnitKind::Tank.index() || k==RangeUnitKind::Strider.index()) {
-            if let Some(tr) = witness.2.and_then(|index| self.walker_segments.get(index)) {
-                return *tr;
-            }
-        }
-        if ((self.kind == RangeUnitKind::Walker04.index() || self.kind == RangeUnitKind::Commander.index())
-            && witness.2.is_some_and(|segment| segment >= 10))
-            || (self.kind == RangeUnitKind::ArtilleryTurretT3.index() && witness.2 == Some(0))
-        {
-            if let Some(frame) = self.walker_segments.get(witness.2.expect("arm segment")) {
-                return *frame;
-            }
-        }
         let rotation = if witness.3 { self.turret } else { self.hull };
         let mut local = witness.1;
         if let Some(segment) = witness.2 {
-            for (rig, leg) in rigs[self.kind].iter().zip(&self.legs) {
-                if let Some(role) = rig.role(segment) {
-                    let part = leg.part(role);
-                    local.translation = part.pos;
-                    local.rotation = part.rot;
-                    break;
+            let mut posed_leg = false;
+            if !self.legs.is_empty() {
+                if let Some(kind_rigs) = rigs.get(self.kind) {
+                    for (rig, leg) in kind_rigs.iter().zip(&self.legs) {
+                        if let Some(role) = rig.role(segment) {
+                            let part = leg.part(role);
+                            local.translation = part.pos;
+                            local.rotation = part.rot;
+                            posed_leg = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !posed_leg {
+                if let Some(tr) = self.walker_segments.get(segment) {
+                    return *tr;
                 }
             }
         }
@@ -452,6 +467,92 @@ impl ActorFrame {
             + rotation * local.translation;
         local.rotation = rotation * local.rotation;
         local
+    }
+}
+
+fn step_foundry_drum_spin(
+    current: f32,
+    dt: f32,
+    intact: bool,
+    mode: Option<sim_core::blast::economy::CrawlerToolMode>,
+) -> (f32, bool) {
+    use sim_core::blast::economy::CrawlerToolMode;
+    if !intact {
+        return (0.0, true);
+    }
+    if dt <= 0.0 {
+        return (current, true);
+    }
+    let Some(mode) = mode else {
+        return (current, true);
+    };
+    let rate = if mode == CrawlerToolMode::Drill {
+        3.6
+    } else {
+        2.4
+    };
+    ((current + dt * rate) % std::f32::consts::TAU, false)
+}
+
+#[cfg(test)]
+mod foundry_crawler_drum_pose_tests {
+    use super::*;
+    use sim_core::blast::economy::CrawlerToolMode;
+
+    #[test]
+    fn foundry_drum_rotates_around_local_z_without_tilt_or_offset() {
+        let pivot = Vec3::new(14.5, 3.25, 0.0);
+        let hull = (Quat::from_rotation_y(0.7) * Quat::from_rotation_x(0.2)).normalize();
+        let mut frame = ActorFrame {
+            pos: Vec3::new(10.0, 2.0, -5.0),
+            hull,
+            kind: RangeUnitKind::Crawler.index(),
+            cutter: (1.0, 0.0),
+            cutter_depth: 12.0,
+            cutter_offset: Vec3::new(3.0, 0.0, 4.0),
+            foundry_drum_pivot: Some(pivot),
+            ..ActorFrame::default()
+        };
+        let witness = Witness(0, Transform::IDENTITY, Some(255), false);
+
+        let rest = frame.transform(&witness, &[]);
+        assert!((rest.translation - frame.pos).length() < 1e-5);
+        assert!(rest.rotation.angle_between(frame.hull) < 1e-5);
+
+        frame.cutter.1 = std::f32::consts::FRAC_PI_2;
+        let spun = frame.transform(&witness, &[]);
+        assert!((spun.transform_point(pivot) - (frame.pos + frame.hull * pivot)).length() < 1e-4);
+        let axle = pivot + Vec3::Z * 5.0;
+        assert!((spun.transform_point(axle) - (frame.pos + frame.hull * axle)).length() < 1e-4);
+        let front = pivot + Vec3::X * 4.0;
+        let down = frame.pos + frame.hull * (pivot - Vec3::Y * 4.0);
+        assert!((spun.transform_point(front) - down).length() < 1e-4);
+
+        frame.foundry_drum_pivot = None;
+        let legacy = frame.transform(&witness, &[]);
+        assert!((legacy.translation - spun.translation).length() > 1.0);
+    }
+
+    #[test]
+    fn foundry_drum_spin_freezes_on_pause_and_resets_on_damage() {
+        let (spin, idle) = step_foundry_drum_spin(0.0, 0.25, true, Some(CrawlerToolMode::Drill));
+        assert!(spin > 0.0 && !idle);
+        let (reclaim, idle) =
+            step_foundry_drum_spin(0.0, 0.25, true, Some(CrawlerToolMode::Reclaim));
+        assert!(reclaim > 0.0 && reclaim < spin && !idle);
+        assert_eq!(
+            step_foundry_drum_spin(spin, 0.0, true, Some(CrawlerToolMode::Drill)),
+            (spin, true)
+        );
+        assert_eq!(step_foundry_drum_spin(spin, 0.25, true, None), (spin, true));
+        assert_eq!(
+            step_foundry_drum_spin(spin, 0.25, false, Some(CrawlerToolMode::Drill)),
+            (0.0, true)
+        );
+        assert_eq!(
+            step_foundry_drum_spin(spin, 0.0, false, Some(CrawlerToolMode::Drill)),
+            (0.0, true)
+        );
     }
 }
 /// Keep the previous shadow cells so replacement actors remove old silhouettes.
@@ -995,7 +1096,7 @@ pub fn before(sim: &BlastRange, v: &mut Visual, window: &render::gas::TerrainWin
     v.previous_driving = cur_driving;
     v.previous_bores = sim.units.iter().enumerate().map(|(id, unit)| {
         let p = sim.crawler_bore_position(id)?;
-        let tip = unit.world_pos(voxel::unit::CRAWLER_BORE_TIP);
+        let tip = unit.world_pos(unit.crawler_bore_tip());
         Some(((tip[1] - p[1]).max(0) as f32,
             Vec3::new((p[0] - tip[0]) as f32, 0.0, (p[2] - tip[2]) as f32)))
     }).collect();
@@ -1769,7 +1870,16 @@ pub fn animate(
             (None, None)
         };
 
-        let w_key = (u.kind, u.body.turret_y, u.pose, u.turret_delta, u.turret_pitch);
+        let studio = u.authored_template().is_some() && !u.seg_frames.is_empty();
+        let w_key = (
+            scene.generation,
+            studio,
+            u.kind,
+            u.body.turret_y,
+            u.pose,
+            u.turret_delta,
+            u.turret_pitch,
+        );
         if cache.weapon_key != Some(w_key) {
             let computed = weapon_picture(u);
             cache.weapon_key = Some(w_key);
@@ -1783,14 +1893,34 @@ pub fn animate(
         let head_interpolating = was_head_bits.is_some_and(|w| w != now_head_bits);
 
         let cur_pitch = u.turret_pitch;
-        let prev_pitch = if u.articulated_siege() {
+        let articulated_siege = u.articulated_siege();
+        let prev_pitch = if articulated_siege {
             previous_siege_pitches.get(i).copied().unwrap_or(cur_pitch)
         } else {
             cur_pitch
         };
         let pitch_interpolating = prev_pitch != cur_pitch;
 
-        let crawler_idle = if u.kind == RangeUnitKind::Crawler {
+        let foundry_drum_pivot = if u.kind == RangeUnitKind::Crawler {
+            u.authored_template()
+                .and_then(crate::witness::foundry_crawler_drum)
+                .map(crate::witness::FoundryCrawlerDrum::pivot)
+        } else {
+            None
+        };
+        let crawler_idle = if foundry_drum_pivot.is_some() {
+            let intact = u.status.alive
+                && u.removed.is_empty()
+                && u.dents.is_empty()
+                && u.seg_removed.is_empty()
+                && u.segment_dents().is_empty();
+            let mode = intact.then(|| scene.sim.crawler_tool_mode(i)).flatten();
+            let (spin, idle) = step_foundry_drum_spin(cutters[i].1, dt, intact, mode);
+            cutters[i] = (0.0, spin);
+            cutter_depths[i] = 0.0;
+            cutter_offsets[i] = Vec3::ZERO;
+            idle
+        } else if u.kind == RangeUnitKind::Crawler && u.authored_template().is_none() {
             use sim_core::blast::economy::CrawlerToolMode;
             let mode = scene.sim.crawler_tool_mode(i);
             let cutting = scene.sim.crawler_bore_cutting(i);
@@ -1816,7 +1946,7 @@ pub fn animate(
                         })
                         % std::f32::consts::TAU;
                 }
-                let tip = u.world_pos(voxel::unit::CRAWLER_BORE_TIP);
+                let tip = u.world_pos(u.crawler_bore_tip());
                 let current_bore = scene.sim.crawler_bore_position(i).map(|p| {
                     (
                         (tip[1] - p[1]).max(0) as f32,
@@ -1853,33 +1983,47 @@ pub fn animate(
         let crawler_depth = cutter_depths[i].to_bits();
         let crawler_offset = cutter_offsets[i].to_array().map(f32::to_bits);
 
-        let studio = u.authored_template().is_some() && !u.seg_frames.is_empty();
-        let arms_interpolating =
-            if studio || matches!(u.kind, RangeUnitKind::Walker04 | RangeUnitKind::Commander) {
-                if cache.seg_kind != Some(u.kind) || cache.seg_frames != u.seg_frames {
-                    cache.seg_kind = Some(u.kind);
-                    cache.seg_frames.clone_from(&u.seg_frames);
-                    let computed = ((u.kind == RangeUnitKind::Walker04 && u.seg_frames.len() >= 30)
-                        || (u.kind == RangeUnitKind::Commander && u.seg_frames.len() >= 18))
-                        .then(|| {
-                            std::array::from_fn(|k| {
-                                let idx = if u.kind == RangeUnitKind::Commander {
-                                    10 + k.min(7)
-                                } else if k < 16 {
-                                    10 + k
-                                } else {
-                                    26 + k - 16
-                                };
-                                transform_bits(segment_picture(&u.seg_frames[idx]))
-                            })
-                        });
-                    cache.current_arms_bits = computed.map(Box::new);
-                    cache.seg_epoch = cache.seg_epoch.wrapping_add(1);
-                }
+        let has_arms = (u.kind == RangeUnitKind::Walker04 && u.seg_frames.len() >= 30)
+            || (u.kind == RangeUnitKind::Commander && u.seg_frames.len() >= 18);
+        let arms_interpolating = if studio || has_arms {
+            let seg_layout_changed = cache.seg_kind != Some(u.kind)
+                || cache.seg_studio != studio
+                || cache.seg_generation != scene.generation
+                || cache.seg_turret.len() != u.body.segments.len();
+            if seg_layout_changed {
+                cache.seg_generation = scene.generation;
+                cache.seg_turret.clear();
+                cache.seg_turret.extend(
+                    render::model::segment_frames(&u.body, 0.01)
+                        .into_iter()
+                        .map(|f| f.turret),
+                );
+            }
+            if seg_layout_changed || cache.seg_frames != u.seg_frames {
+                cache.seg_kind = Some(u.kind);
+                cache.seg_studio = studio;
+                cache.seg_frames.clone_from(&u.seg_frames);
+                let computed = has_arms.then(|| {
+                    std::array::from_fn(|k| {
+                        let idx = if u.kind == RangeUnitKind::Commander {
+                            10 + k.min(7)
+                        } else if k < 16 {
+                            10 + k
+                        } else {
+                            26 + k - 16
+                        };
+                        transform_bits(segment_picture(&u.seg_frames[idx]))
+                    })
+                });
+                cache.current_arms_bits = computed.map(Box::new);
+                cache.seg_epoch = cache.seg_epoch.wrapping_add(1);
+            }
+            if has_arms {
                 match previous_arms.get(i).and_then(Option::as_ref) {
                     None => {
                         if cache.has_prev_arms {
                             cache.has_prev_arms = false;
+                            cache.prev_arms_bits = None;
                             cache.prev_arms_epoch = cache.prev_arms_epoch.wrapping_add(1);
                         }
                     }
@@ -1898,18 +2042,29 @@ pub fn animate(
                 cache.has_prev_arms
                     && (head_interpolating || cache.prev_arms_bits != cache.current_arms_bits)
             } else {
-                if cache.seg_kind.is_some() {
-                    cache.seg_kind = None;
-                    cache.seg_frames.clear();
-                    cache.current_arms_bits = None;
-                    cache.seg_epoch = cache.seg_epoch.wrapping_add(1);
-                }
                 if cache.has_prev_arms {
                     cache.has_prev_arms = false;
+                    cache.prev_arms_bits = None;
                     cache.prev_arms_epoch = cache.prev_arms_epoch.wrapping_add(1);
                 }
                 false
-            };
+            }
+        } else {
+            if cache.seg_kind.is_some() || cache.seg_studio || !cache.seg_turret.is_empty() {
+                cache.seg_kind = None;
+                cache.seg_studio = false;
+                cache.seg_turret.clear();
+                cache.seg_frames.clear();
+                cache.current_arms_bits = None;
+                cache.seg_epoch = cache.seg_epoch.wrapping_add(1);
+            }
+            if cache.has_prev_arms {
+                cache.has_prev_arms = false;
+                cache.prev_arms_bits = None;
+                cache.prev_arms_epoch = cache.prev_arms_epoch.wrapping_add(1);
+            }
+            false
+        };
 
         let has_legs = !matches!(
             u.kind,
@@ -2048,6 +2203,8 @@ pub fn animate(
         let stamp = PoseStamp {
             generation: scene.generation,
             kind: u.kind,
+            studio,
+            articulated_siege,
             prev_pose: prev_pose_bits,
             cur_pose: cur_pose_bits,
             pose_tangents: pose_tangents_bits,
@@ -2064,6 +2221,7 @@ pub fn animate(
             crawler_cutter,
             crawler_depth,
             crawler_offset,
+            foundry_drum: foundry_drum_pivot.is_some(),
         };
         if cache.stamp == Some(stamp) && cache.witness_synced && has_any_witness {
             frame.unchanged = true;
@@ -2100,6 +2258,7 @@ pub fn animate(
             frame.turret_offset = was.1.lerp(now.1, unit_t);
         }
         frame.kind = kind_idx;
+        frame.foundry_drum_pivot = foundry_drum_pivot;
         if u.kind == RangeUnitKind::Crawler {
             frame.cutter = cutters[i];
             frame.cutter_depth = cutter_depths[i];
@@ -2109,57 +2268,25 @@ pub fn animate(
             frame.cutter_depth = 0.0;
             frame.cutter_offset = Vec3::ZERO;
         }
-        frame.walker_segments.clear();
-        if studio {
-            // Imported rigs have their own hinges. Never borrow stock leg
-            // lengths by unit kind. Keep the simulation's local joint pose.
-            let delta = frame.hull * render::realtime::hull_rotation(cur_pose.up, cur_pose.yaw).inverse();
-            frame.walker_segments.extend(u.seg_frames.iter().map(|f| {
-                let mut tr=segment_picture(f);
-                tr.translation=frame.pos+delta*(tr.translation-cur_pose.pos);
-                tr.rotation=delta*tr.rotation;
-                tr
-            }));
-        }
-        if u.articulated_siege() {
-            frame.walker_segments.push(siege_barrel_picture(
-                u,
-                frame.turret,
-                frame.pos + frame.turret_offset,
-                prev_pitch,
-                unit_t,
-            ));
-        }
-        if matches!(u.kind, RangeUnitKind::Walker04 | RangeUnitKind::Commander) {
-            let delta = frame.turret * now.0.inverse();
-            let actual_origin = cur_pose.pos + now.1;
-            let visible_origin = frame.pos + frame.turret_offset;
-            let prev_arm = previous_arms.get(i).and_then(Option::as_ref);
-            frame
-                .walker_segments
-                .extend(u.seg_frames.iter().enumerate().map(|(index, f)| {
-                    let mut tr = segment_picture(f);
-                    if u.kind == RangeUnitKind::Walker04 && index >= 10 {
-                        tr = walker_arm_picture(
-                            u, index, frame.hull, frame.pos, prev_arm, was.0, unit_t,
-                        );
-                    } else if u.kind == RangeUnitKind::Commander && (10..18).contains(&index) {
-                        tr = commander_arm_picture(
-                            u,
-                            index,
-                            frame.turret,
-                            visible_origin,
-                            prev_arm,
-                            was.0,
-                            unit_t,
-                        );
-                    } else {
-                        tr.translation = visible_origin + delta * (tr.translation - actual_origin);
-                        tr.rotation = delta * tr.rotation;
-                    }
-                    tr
-                }));
-        }
+        let cur_hull = render::realtime::hull_rotation(cur_pose.up, cur_pose.yaw);
+        let prev_arm = previous_arms.get(i).and_then(Option::as_ref);
+        populate_walker_segments(
+            &mut frame.walker_segments,
+            u,
+            studio,
+            &cache.seg_turret,
+            cur_pose.pos,
+            cur_hull,
+            now,
+            frame.pos,
+            frame.hull,
+            frame.turret,
+            frame.turret_offset,
+            prev_pitch,
+            prev_arm,
+            was.0,
+            unit_t,
+        );
         frame.legs.clear();
         // The range plants the feet (ADR-279); the picture interpolates
         // their contacts between ticks and poses the links with the same
@@ -2293,25 +2420,143 @@ fn siege_barrel_picture(u: &RangeUnit, deck: Quat, origin: Vec3, previous_pitch:
         .with_rotation(rotation)
 }
 
+/// Populate articulated segment transforms in place for studio rigs, arms and siege barrels.
+#[allow(clippy::too_many_arguments)]
+fn populate_walker_segments(
+    out: &mut Vec<Transform>,
+    u: &RangeUnit,
+    studio: bool,
+    seg_turret: &[bool],
+    cur_pos: Vec3,
+    cur_hull: Quat,
+    now_head: (Quat, Vec3),
+    vis_pos: Vec3,
+    vis_hull: Quat,
+    vis_turret: Quat,
+    vis_turret_offset: Vec3,
+    prev_pitch: i32,
+    prev_arm: Option<&[Transform; 20]>,
+    was_head_rot: Quat,
+    unit_t: f32,
+) {
+    out.clear();
+    let has_walker_arms = u.kind == RangeUnitKind::Walker04 && u.seg_frames.len() >= 30;
+    let has_commander_arms = u.kind == RangeUnitKind::Commander && u.seg_frames.len() >= 18;
+    let visible_origin = vis_pos + vis_turret_offset;
+    if studio || has_walker_arms || has_commander_arms {
+        // Imported rigs keep the simulation's local joint pose (legs, wheels, trailer),
+        // carried by interpolated hull or turret transforms without duplicating segments.
+        let hull_delta = vis_hull * cur_hull.inverse();
+        let turret_delta = vis_turret * now_head.0.inverse();
+        let actual_origin = cur_pos + now_head.1;
+        out.extend(u.seg_frames.iter().enumerate().map(|(index, f)| {
+            if has_walker_arms && (10..30).contains(&index) {
+                return walker_arm_picture(
+                    u,
+                    index,
+                    vis_hull,
+                    vis_pos,
+                    prev_arm,
+                    was_head_rot,
+                    unit_t,
+                );
+            }
+            if has_commander_arms && (10..18).contains(&index) {
+                return commander_arm_picture(
+                    u,
+                    index,
+                    vis_turret,
+                    visible_origin,
+                    prev_arm,
+                    was_head_rot,
+                    unit_t,
+                );
+            }
+            let mut tr = segment_picture(f);
+            if seg_turret.get(index).copied().unwrap_or(false) {
+                tr.translation = visible_origin + turret_delta * (tr.translation - actual_origin);
+                tr.rotation = turret_delta * tr.rotation;
+            } else {
+                tr.translation = vis_pos + hull_delta * (tr.translation - cur_pos);
+                tr.rotation = hull_delta * tr.rotation;
+            }
+            tr
+        }));
+    }
+    if u.articulated_siege() && !u.body.segments.is_empty() {
+        let barrel = siege_barrel_picture(u, vis_turret, visible_origin, prev_pitch, unit_t);
+        if let Some(slot) = out.first_mut() {
+            *slot = barrel;
+        } else {
+            out.push(barrel);
+        }
+    }
+}
+
 /// Player links use the same foot interpolation as target walkers.
 pub fn gun_segments(scene: &Scene, v: &Visual, p: Pose) -> Vec<Transform> {
     let u = &scene.sim.gun;
-    if matches!(
-        u.kind,
-        RangeUnitKind::Tank
-            | RangeUnitKind::Artillery
-            | RangeUnitKind::ArtilleryT2
-            | RangeUnitKind::TurretT1
-            | RangeUnitKind::TurretT2
-            | RangeUnitKind::Base
-    ) {
+    let studio = u.authored_template().is_some() && !u.seg_frames.is_empty();
+    if !studio
+        && matches!(
+            u.kind,
+            RangeUnitKind::Tank
+                | RangeUnitKind::Artillery
+                | RangeUnitKind::ArtilleryT2
+                | RangeUnitKind::TurretT1
+                | RangeUnitKind::TurretT2
+                | RangeUnitKind::Base
+        )
+    {
         return Vec::new();
     }
     let root = render::realtime::hull_rotation(p.up, p.yaw);
     let (weapon, weapon_offset) = visible_gun_frame(scene, v);
+    let gun_t = fraction(scene);
+    if studio {
+        let cur_pose = pose(u);
+        let cur_hull = render::realtime::hull_rotation(cur_pose.up, cur_pose.yaw);
+        let now = weapon_picture(u);
+        let seg_turret: Vec<bool> = render::model::segment_frames(&u.body, 0.01)
+            .into_iter()
+            .map(|f| f.turret)
+            .collect();
+        let mut out = Vec::with_capacity(u.seg_frames.len());
+        populate_walker_segments(
+            &mut out,
+            u,
+            true,
+            &seg_turret,
+            cur_pose.pos,
+            cur_hull,
+            now,
+            p.pos,
+            root,
+            weapon,
+            weapon_offset,
+            v.previous_siege_pitches
+                .get(scene.sim.units.len())
+                .copied()
+                .unwrap_or(u.turret_pitch),
+            v.previous_arms
+                .get(scene.sim.units.len())
+                .and_then(Option::as_ref),
+            v.gun_head.map_or(weapon, |head| head.0),
+            gun_t,
+        );
+        return out;
+    }
     if u.articulated_siege() {
-        return vec![siege_barrel_picture(u, weapon, p.pos + weapon_offset,
-            v.previous_siege_pitches.get(scene.sim.units.len()).copied().unwrap_or(u.turret_pitch), fraction(scene))];
+        return vec![siege_barrel_picture(
+            u,
+            weapon,
+            p.pos + weapon_offset,
+            v.previous_siege_pitches
+                .get(scene.sim.units.len())
+                .copied()
+                .unwrap_or(u.turret_pitch),
+            gun_t,
+        )];
     }
     let frames = render::model::segment_frames(&u.body, 0.01);
     let rigs = gait::rigs_of(&u.body, 0.01, &frames);
@@ -2326,21 +2571,27 @@ pub fn gun_segments(scene: &Scene, v: &Visual, p: Pose) -> Vec<Transform> {
             Transform::from_translation(p.pos + offset + rot * f.pos).with_rotation(rot * f.rot)
         })
         .collect();
-    if u.kind == RangeUnitKind::Walker04 {
+    if u.kind == RangeUnitKind::Walker04 && u.seg_frames.len() >= 30 {
         let old = v.previous_arms.get(scene.sim.units.len()).and_then(Option::as_ref);
         let old_hull = v.gun_head.map_or(weapon, |p| p.0);
-        for index in 10..out.len() {
-            out[index] = walker_arm_picture(u, index, root, p.pos, old, old_hull, fraction(scene));
+        for index in 10..30.min(out.len()) {
+            out[index] = walker_arm_picture(u, index, root, p.pos, old, old_hull, gun_t);
         }
-    } else if u.kind == RangeUnitKind::Commander {
+    } else if u.kind == RangeUnitKind::Commander && u.seg_frames.len() >= 18 {
         let old = v.previous_arms.get(scene.sim.units.len()).and_then(Option::as_ref);
         let old_crown = v.gun_head.map_or(weapon, |p| p.0);
         for index in 10..18.min(out.len()) {
-            out[index] = commander_arm_picture(u, index, weapon, p.pos + weapon_offset,
-                old, old_crown, fraction(scene));
+            out[index] = commander_arm_picture(
+                u,
+                index,
+                weapon,
+                p.pos + weapon_offset,
+                old,
+                old_crown,
+                gun_t,
+            );
         }
     }
-    let gun_t = fraction(scene);
     let gun_cur_pose = pose(u);
     let gun_prev_pose = v.previous.last().copied();
     let gun_live = scene.realtime && !scene.paused;
@@ -2426,6 +2677,297 @@ mod tests {
         assert_eq!(mid.translation, raised.translation);
         assert!((mid.rotation * Vec3::X).y > 0.3);
         assert!((raised.rotation * Vec3::X).y > 0.7);
+    }
+
+    #[test]
+    fn actor_frame_transform_uses_studio_segments_for_all_kinds_and_keeps_crawler_cutter() {
+        let rest = Transform::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        let segments: Vec<Transform> = (0..20)
+            .map(|idx| {
+                Transform::from_translation(Vec3::new(100.0 + idx as f32, 20.0, 50.0))
+                    .with_rotation(Quat::from_rotation_y(0.1 * (idx + 1) as f32))
+            })
+            .collect();
+        for kind in 0..32 {
+            let mut frame = ActorFrame::default();
+            frame.kind = kind;
+            frame.pos = Vec3::new(10.0, 0.0, 10.0);
+            frame.hull = Quat::IDENTITY;
+            frame.turret = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4);
+            frame.turret_offset = Vec3::new(0.0, 3.0, 0.0);
+            frame.walker_segments = segments.clone();
+            for seg in [0usize, 4, 9, 10, 17, 19] {
+                for on_turret in [false, true] {
+                    let witness = Witness(0, rest, Some(seg), on_turret);
+                    assert_eq!(frame.transform(&witness, &[]), segments[seg]);
+                }
+            }
+            let root = frame.transform(&Witness(0, rest, None, false), &[]);
+            assert_eq!(root.translation, frame.pos + rest.translation);
+            let turret_root = frame.transform(&Witness(0, rest, None, true), &[]);
+            assert_eq!(
+                turret_root.translation,
+                frame.pos + frame.turret_offset + frame.turret * rest.translation
+            );
+        }
+        let mut crawler = ActorFrame::default();
+        crawler.kind = RangeUnitKind::Crawler.index();
+        crawler.hull = Quat::IDENTITY;
+        crawler.cutter = (1.0, 0.5);
+        crawler.walker_segments = segments.clone();
+        let cutter = crawler.transform(&Witness(0, Transform::default(), Some(255), false), &[]);
+        assert!((cutter.rotation * Vec3::X - Vec3::NEG_Y).length() < 0.001);
+        assert_eq!(
+            crawler.transform(&Witness(0, rest, Some(0), false), &[]),
+            segments[0]
+        );
+    }
+
+    #[test]
+    fn actor_frame_transform_keeps_classic_leg_rigs_ahead_of_walker_segments() {
+        let mut u = RangeUnit::of_kind(RangeUnitKind::Commander, [200, 16, 200]);
+        u.update_pose(0);
+        let frames = render::model::segment_frames(&u.body, 0.01);
+        let kind_rigs = gait::rigs_of(&u.body, 0.01, &frames);
+        let Some(leg_seg) = (0..u.body.segments.len())
+            .find(|&seg| kind_rigs.iter().any(|rig| rig.role(seg).is_some()))
+        else {
+            return;
+        };
+        let kind_idx = RangeUnitKind::Commander.index();
+        let mut all_rigs = vec![Vec::new(); kind_idx + 1];
+        all_rigs[kind_idx] = kind_rigs;
+        let sentinel = Transform::from_translation(Vec3::new(900.0, 800.0, 700.0));
+        let mut frame = ActorFrame::default();
+        frame.kind = kind_idx;
+        frame.pos = Vec3::new(10.0, 2.0, 20.0);
+        frame.hull = Quat::IDENTITY;
+        frame.walker_segments = vec![sentinel; u.body.segments.len().max(11)];
+        frame.legs = all_rigs[kind_idx]
+            .iter()
+            .map(|rig| rig.solve_contact(Vec3::new(1.0, -1.0, 1.0), frame.hull))
+            .collect();
+        let classic_leg = frame.transform(&Witness(0, Transform::default(), Some(leg_seg), false), &all_rigs);
+        assert!(classic_leg.translation.distance(sentinel.translation) > 100.0);
+        let arm_seg = (0..frame.walker_segments.len())
+            .find(|&seg| all_rigs[kind_idx].iter().all(|rig| rig.role(seg).is_none()))
+            .expect("non-leg segment");
+        assert_eq!(
+            frame.transform(&Witness(0, Transform::default(), Some(arm_seg), false), &all_rigs),
+            sentinel
+        );
+        frame.legs.clear();
+        assert_eq!(
+            frame.transform(&Witness(0, Transform::default(), Some(leg_seg), false), &all_rigs),
+            sentinel
+        );
+    }
+
+    #[test]
+    fn studio_walker_and_commander_arms_populate_in_place_without_duplication() {
+        let prev_arm = [Transform::from_rotation(Quat::from_rotation_y(0.35)); 20];
+        for kind in [RangeUnitKind::Walker04, RangeUnitKind::Commander] {
+            let mut u = RangeUnit::of_kind(kind, [200, 16, 200]);
+            u.update_pose(fx::angle::FULL / 8);
+            let cur_pose = pose(&u);
+            let cur_hull = render::realtime::hull_rotation(cur_pose.up, cur_pose.yaw);
+            let now = weapon_picture(&u);
+            let vis_pos = cur_pose.pos + Vec3::new(2.0, 0.0, -1.0);
+            let vis_hull = Quat::from_rotation_y(0.2) * cur_hull;
+            let vis_turret = Quat::from_rotation_y(0.3) * now.0;
+            let vis_offset = now.1 + Vec3::new(0.0, 1.0, 0.0);
+            let seg_turret: Vec<bool> = render::model::segment_frames(&u.body, 0.01)
+                .into_iter()
+                .map(|f| f.turret)
+                .collect();
+            let mut out = Vec::new();
+            populate_walker_segments(
+                &mut out,
+                &u,
+                true,
+                &seg_turret,
+                cur_pose.pos,
+                cur_hull,
+                now,
+                vis_pos,
+                vis_hull,
+                vis_turret,
+                vis_offset,
+                0,
+                Some(&prev_arm),
+                now.0,
+                0.5,
+            );
+            assert_eq!(out.len(), u.seg_frames.len());
+            if !u.seg_frames.is_empty() && !seg_turret.first().copied().unwrap_or(false) {
+                let hull_delta = vis_hull * cur_hull.inverse();
+                let seg0 = segment_picture(&u.seg_frames[0]);
+                let expected = vis_pos + hull_delta * (seg0.translation - cur_pose.pos);
+                assert!(out[0].translation.distance(expected) < 0.001);
+            }
+            if kind == RangeUnitKind::Walker04 && u.seg_frames.len() >= 30 {
+                let expected_arm =
+                    walker_arm_picture(&u, 10, vis_hull, vis_pos, Some(&prev_arm), now.0, 0.5);
+                let expected_mount =
+                    walker_arm_picture(&u, 26, vis_hull, vis_pos, Some(&prev_arm), now.0, 0.5);
+                assert!(out[10].translation.distance(expected_arm.translation) < 0.001);
+                assert!(out[10].rotation.angle_between(expected_arm.rotation) < 0.001);
+                assert!(out[26].rotation.angle_between(expected_mount.rotation) < 0.001);
+            }
+            if kind == RangeUnitKind::Commander && u.seg_frames.len() >= 18 {
+                let expected_arm = commander_arm_picture(
+                    &u,
+                    10,
+                    vis_turret,
+                    vis_pos + vis_offset,
+                    Some(&prev_arm),
+                    now.0,
+                    0.5,
+                );
+                assert!(out[10].translation.distance(expected_arm.translation) < 0.001);
+                assert!(out[10].rotation.angle_between(expected_arm.rotation) < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn studio_siege_barrel_replaces_index_zero_and_keeps_extra_segments() {
+        let mut u = RangeUnit::of_kind(RangeUnitKind::ArtilleryTurretT3, [200, 16, 200]);
+        u.turret_pitch = fx::angle::FULL / 8;
+        u.update_pose(0);
+        let mut extra = u.pose;
+        extra.base.x = fx::Fx::from_int(212);
+        u.seg_frames.push(extra);
+        let cur_pose = pose(&u);
+        let cur_hull = render::realtime::hull_rotation(cur_pose.up, cur_pose.yaw);
+        let now = weapon_picture(&u);
+        let vis_pos = cur_pose.pos + Vec3::new(3.0, 0.0, 0.0);
+        let mut out = Vec::new();
+        populate_walker_segments(
+            &mut out,
+            &u,
+            true,
+            &[true, false],
+            cur_pose.pos,
+            cur_hull,
+            now,
+            vis_pos,
+            cur_hull,
+            now.0,
+            now.1,
+            0,
+            None,
+            now.0,
+            0.5,
+        );
+        assert_eq!(out.len(), u.seg_frames.len());
+        let expected_barrel = siege_barrel_picture(&u, now.0, vis_pos + now.1, 0, 0.5);
+        assert!(out[0].translation.distance(expected_barrel.translation) < 0.001);
+        assert!(out[0].rotation.angle_between(expected_barrel.rotation) < 0.001);
+        let expected_extra = segment_picture(&extra).translation + Vec3::new(3.0, 0.0, 0.0);
+        assert!(out[1].translation.distance(expected_extra) < 0.001);
+    }
+
+    #[test]
+    fn studio_segments_interpolate_turret_preserve_hull_roll_and_invalidate_stamp() {
+        let mut u = RangeUnit::of_kind(RangeUnitKind::Tank, [200, 16, 200]);
+        u.update_pose(0);
+        let mut wheel_a = u.pose;
+        wheel_a.base.x = fx::Fx::from_int(205);
+        wheel_a.x = sim_core::damage::V3::new(fx::Fx::ZERO, fx::Fx::ONE, fx::Fx::ZERO);
+        wheel_a.y = sim_core::damage::V3::new(fx::Fx::from_int(-1), fx::Fx::ZERO, fx::Fx::ZERO);
+        wheel_a.z = sim_core::damage::V3::new(fx::Fx::ZERO, fx::Fx::ZERO, fx::Fx::ONE);
+        let mut turret_seg = u.pose;
+        turret_seg.base.z = fx::Fx::from_int(208);
+        u.seg_frames = vec![wheel_a, turret_seg];
+        let cur_pose = pose(&u);
+        let cur_hull = render::realtime::hull_rotation(cur_pose.up, cur_pose.yaw);
+        let now = weapon_picture(&u);
+        let vis_turret = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4) * now.0;
+        let vis_offset = now.1 + Vec3::new(0.0, 2.0, 0.0);
+        let mut out = Vec::new();
+        populate_walker_segments(
+            &mut out,
+            &u,
+            true,
+            &[false, true],
+            cur_pose.pos,
+            cur_hull,
+            now,
+            cur_pose.pos,
+            cur_hull,
+            vis_turret,
+            vis_offset,
+            0,
+            None,
+            now.0,
+            0.5,
+        );
+        let wheel_pic = segment_picture(&wheel_a);
+        assert!(out[0].translation.distance(wheel_pic.translation) < 0.001);
+        assert!(out[0].rotation.angle_between(wheel_pic.rotation) < 0.001);
+        let turret_delta = vis_turret * now.0.inverse();
+        let turret_pic = segment_picture(&turret_seg);
+        let expected_turret_pos =
+            cur_pose.pos + vis_offset + turret_delta * (turret_pic.translation - (cur_pose.pos + now.1));
+        assert!(out[1].translation.distance(expected_turret_pos) < 0.001);
+        assert!(out[1].translation.distance(turret_pic.translation) > 1.0);
+        let prev_wheel_rot = out[0].rotation;
+        let mut wheel_b = wheel_a;
+        wheel_b.x = sim_core::damage::V3::new(fx::Fx::from_int(-1), fx::Fx::ZERO, fx::Fx::ZERO);
+        wheel_b.y = sim_core::damage::V3::new(fx::Fx::ZERO, fx::Fx::from_int(-1), fx::Fx::ZERO);
+        u.seg_frames[0] = wheel_b;
+        populate_walker_segments(
+            &mut out,
+            &u,
+            true,
+            &[false, true],
+            cur_pose.pos,
+            cur_hull,
+            now,
+            cur_pose.pos,
+            cur_hull,
+            vis_turret,
+            vis_offset,
+            0,
+            None,
+            now.0,
+            0.5,
+        );
+        assert!(out[0].rotation.angle_between(prev_wheel_rot) > 1.0);
+
+        let base_stamp = PoseStamp {
+            generation: 0,
+            kind: RangeUnitKind::Tank,
+            studio: false,
+            articulated_siege: false,
+            prev_pose: None,
+            cur_pose: pose_bits(cur_pose),
+            pose_tangents: None,
+            was_head: None,
+            now_head: head_bits(now),
+            prev_pitch: 0,
+            cur_pitch: 0,
+            fraction_bits: None,
+            feet_epoch: 0,
+            was_feet_epoch: 0,
+            seg_epoch: 0,
+            prev_arms_epoch: 0,
+            crawler_idle: true,
+            crawler_cutter: [0, 0],
+            crawler_depth: 0,
+            crawler_offset: [0, 0, 0],
+            foundry_drum: false,
+        };
+        let mut studio_stamp = base_stamp;
+        studio_stamp.studio = true;
+        assert_ne!(base_stamp, studio_stamp);
+        let mut siege_stamp = base_stamp;
+        siege_stamp.articulated_siege = true;
+        assert_ne!(base_stamp, siege_stamp);
+        let mut drum_stamp = base_stamp;
+        drum_stamp.foundry_drum = true;
+        assert_ne!(base_stamp, drum_stamp);
     }
 
     #[test]

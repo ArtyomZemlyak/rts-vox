@@ -7,7 +7,39 @@ description: Turn a prompt or concept image into an rts-vox scenario containing 
 
 Work from the repository root. Read `docs/19-asset-studio.md` for the recipe format and commands. Use `data/asset-studio/quarry.json` as a working example.
 
-## New units from scratch — image-unit (default)
+## Full-3D parametric Foundry fleet (default for `--features foundry`)
+
+See [full-3D Foundry guide](../../docs/voxel-studio/full-3d.md) for the Russian reference. For the experimental 31-unit full-3D build (`--features foundry`, not yet pushed as the sole default build), Kimi-authored parametric volumes in `scripts/foundry/*.py` (22 modules) are the default authoring path. Common closed solids produce both the 3D surface mesh (`model.glb`, `model.vxm`) and the physical occupancy grid (`body.json`, `stats.json`) at integer pitch `mm >= 200` (default `200` mm, distinct from classic unit and terrain grids; no NeRF, no arbitrary skinning or mesh deformation). ImageGen and Nano Banana remain optional for concept or reference sheets (none were required or generated in this pass). The classic build and earlier `image-unit` / GLB workflows stay available as viable fallbacks.
+
+- **Fleet scope and identity.** `REGISTRY` in `scripts/foundry_fleet.py` covers 31 fresh Kimi 3D `RangeUnitKind` models plus 2 extra `SkobaDrone` forms (`compact` and `cargo`, 33 compiled bodies across 22 `scripts/foundry` modules), preserving unit roles including support and recognizable silhouettes such as the 8-legged laser `Spider`, `Crawler`, `Meridian`, `Iris`, and `Fumarole`. All 3 `SkobaDrone` forms have exact `670` cells at `200` mm each. Registered kinds embed `data/asset-studio/foundry/catalog.in` and `<Kind>/body.json` at compile time via `crates/sim-core/src/foundry.rs` and guard snapshots with `catalog_fingerprint()`.
+- **Authoring and strict checks.** Use `Model` and `Frame` from `scripts/foundry/form.py`: `core=(x, y, z, side)` auto-places role `2` (`CORE`) on `base` without straddling `split`; `segment(...)` creates motion frames (`parent` for kinematics, `carrier` for physical support, `pads`, `faces`, `hold`, `drive`); `Model.carry(child, parent)` rebinds carriers without cycles; `Model.leg(...)` registers articulated chains. Rest transforms require `rot=(0, 0, 0)` so `crates/sim-core/src/range_foundry_joints.rs` solves integer face (`6`), edge/corner (`20`), and single-voxel quantization-gap (`30`) contacts directly without baked socket tables. Validation checks `mm >= 200`, base connectivity, closed solids (`>= 4` faces), `barrels`, `VXM1`, and `SkobaDrone` `validate_form_set` (enforcing exact `670` solid cells across all 3 forms, matching `200` mm pitch, and no extra segments).
+- **Adding a new kind.** Create or extend a module under `scripts/foundry/`, register the kind in `REGISTRY` in `scripts/foundry_fleet.py`, stage-compile to `--out` before copying into `data/asset-studio/foundry` or committing, verify artifacts and registry, and run focused unit and joint trials (avoid full-world tests). `--from-glb` supports read-only GLB ingestion (incompatible with `--registry-only`).
+- **Staging, verification, sim-shots, capture, and packaging** (`--jobs` bounded to `1..3`, default occupancy `--threshold 0.18`):
+  - Stage and verify:
+    `python scripts/foundry_fleet.py Spider --out out/foundry-stage --jobs 2`,
+    `python scripts/foundry_fleet.py --out out/foundry-stage --jobs 3`,
+    `python scripts/foundry_fleet.py --out out/foundry-stage --verify`,
+    `python scripts/foundry_fleet.py --out out/foundry-stage --registry-only --verify`.
+  - Rust tests and sim-shots:
+    `cargo test --locked --profile sim-test -j 2 --features foundry -p sim-core --lib`,
+    `cargo run --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-joint-trials -- Spider list`,
+    `cargo run --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-joint-trials -- ALL rep --powers 2450,4900,9800 --steps 40`.
+  - Stock baseline before building Foundry (without `--features foundry`, needed for `Refit.html`):
+    `cargo run --locked --profile sim-test -j 2 -p render --example studio-volume -- out/volumes-classic --fleet --joints`,
+    `cargo build --release --locked -j 2 -p render --bin blast`,
+    copy `target/release/blast.exe` to `D:/Classic/blast.exe`.
+  - Foundry build, volume/joint export (BOTH `--fleet` and `--joints` required to generate `out/volumes-foundry/attachments.json`), 11 activation cases (`FOUNDRY_CATALOG`), `Parts.html` (pass `attachments.json` to `--bindings`, not old `assembly-stats.json`), mandatory `Refit.html` before packaging, optional gallery, and portable package (`--root` absolute without spaces, `ffmpeg` on `PATH`):
+    `cargo build --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-assemblies`,
+    `cargo build --release --locked -j 2 --features foundry -p render --bin blast`,
+    `cargo run --locked --profile sim-test -j 2 --features foundry -p render --example studio-volume -- out/volumes-foundry --fleet --joints`,
+    `python scripts/assembly_capture.py --foundry --root D:/ShowFoundry --sim target/sim-test/examples/studio-assemblies.exe --game target/release/blast.exe --resume`,
+    `python scripts/assembly_films.py --manifest D:/ShowFoundry/manifest.json --frames D:/ShowFoundry/frames --out D:/ShowFoundry/video --reel`,
+    `python scripts/assembly_replay.py --manifest D:/ShowFoundry/manifest.json --bindings out/volumes-foundry/attachments.json --out D:/ShowFoundry/Parts.html --embed`,
+    `python scripts/assembly_compare.py --root D:/ShowFoundry --old D:/Classic/blast.exe --new target/release/blast.exe --grid out/volumes-classic --resume`,
+    `python scripts/fleet_gallery.py --grid out/volumes-foundry --out D:/ShowFoundry/Gallery.html --foundry data/asset-studio/foundry`,
+    `python scripts/fleet_release.py --binary target/release/blast.exe --foundry data/asset-studio/foundry --grid out/volumes-foundry --assemblies D:/ShowFoundry --out D:/ReleaseFoundry --zip`.
+
+## New units from scratch — image-unit (classic workflow and concept reference)
 
 For a new unit, the model owns the shape. Do not start with a programmed solid, an
 existing body, a hand-drawn mask, a box recipe, or generated guide geometry. The
@@ -96,7 +128,7 @@ a local model or paid fallback.
 
 ## Detailed GLB with voxel physics in the main game
 
-See [main build](../../docs/voxel-studio/fleet.md) and [input format](../../docs/voxel-studio/glb.md).
+See [main build](../../docs/voxel-studio/fleet.md), [input format](../../docs/voxel-studio/glb.md) and [connected assemblies](../../docs/voxel-studio/assembly.md).
 Choose the workflow per asset. Preserve auxiliary roles and gameplay ownership.
 
 - For the three standalone drive classes, use the Studio import below. The
@@ -133,8 +165,11 @@ occupied cells, ownership and fracture surfaces begins at the GLB.
    contains closed convex pieces in one rest frame. The converter needs the
    piece boundaries, role and finish metadata. A skinned mesh or arbitrary
    open triangle soup needs separate art preparation.
-2. Run `python scripts/mesh_to_studio.py <model.glb> --mm 200 --out <coarse>`
-   and compare a finer grid where supported. The rover has a 100 mm control.
+2. Run `python scripts/mesh_to_studio.py data/asset-studio/fleet/meridian/model.glb --mm 200 --out out/my-meridian`
+   (pass `--assembly out/recipes/Meridian.json`, `auto` or `legacy`, or embed
+   `asset.extras.studio.assembly` in the GLB for the named component graph below)
+   and compare a finer grid where
+   supported. The rover has a 100 mm control.
    Measure rover projections with `scripts/mesh_accuracy.py`. Use the independent
    `scripts/studio_silhouette.py` measurements in the other two bindings.
    Inspect real gaps and supported joint patches. Check the maximum owner
@@ -142,7 +177,7 @@ occupied cells, ownership and fracture surfaces begins at the GLB.
 3. Pair each generated `scene.ron` with its own `model.vxp`. Start the main
    client with `--studio <directory> --view exposed --zoom 1.5 --realtime`. For
    multiple sources use `RTS_VOX_MODEL_PACK` and `RTS_VOX_MODEL=mesh`.
-   F3 switches representation, F4 overlays physical edges. Check a moving
+   F3 toggles voxel display, F4 changes the grid overlay. Check a moving
    damaged part and its detached fragment, then restore a save and repeat.
    Compare unpaused frame times with the same scene in both modes.
    The Windows player also accepts a semicolon-separated list of packs.
@@ -161,6 +196,93 @@ occupied cells, ownership and fracture surfaces begins at the GLB.
    conservation by source cell, and reloading after detachment. Include
    moving wrecks as well as stationary ones. See the field trial for the
    actual switch test, media and profiling commands.
+
+### Connected component assembly graph
+
+Author future Studio models with a detailed named connected component graph
+alongside existing voxel physics, rigs, interiors, roles, weapons and 3D
+surfaces. This graph encodes discrete rest-grid topology (named sub-parts,
+finite face pins and parent sockets) without solving material stress, sheet
+bending or arbitrary cracks across a solid plate. There is no mesh deformation.
+Local punctures, fragmentation, contacts, gameplay rules and old maps stay on
+the authoritative voxel grid. See
+[connected assemblies](../../docs/voxel-studio/assembly.md) for the Russian
+reference and the verified 5-frame `Meridian.json` recipe for
+`data/asset-studio/fleet/meridian/model.glb` (save it to
+`out/recipes/Meridian.json` or generate catalog recipes automatically with
+`--recipes out/recipes`).
+
+- **Name parts before concept generation.** Define meaningful, unique ASCII
+  member names (`[a-zA-Z0-9._-]`, 1..64 chars) before generating concept views
+  or GLB geometry so silhouettes, cutaways and node boundaries align with real
+  subassemblies such as wheel `hub` and `rim`, tracked `bogie`, `tread` and
+  `fairing`, rotating `crown` (`release_base: true`), articulated limb segments
+  (`upper`, `lower`, `foot`) and clear spans such as factory roofs over an open
+  hall (`L.wall`, `R.wall`, `roof`).
+- **Physically aligned parts and finite face mounts.** Recipes classify existing
+  occupied rest-grid cells via non-overlapping half-open local cuboids
+  `[x0, y0, z0, x1, y1, z1]` without adding geometry. Remaining cells in each
+  frame belong to `base`. Every child frame (`frame > 0`) requires a finite
+  `socket` attached to its real parent frame across face-adjacent occupied cells
+  at matching `mm` (Manhattan distance 1, shared corners never count). Internal
+  `links` pick finite pin patches only on real shared faces.
+- **Explicit recipe, auto and legacy modes.** Supply an explicit artist JSON
+  recipe via `--assembly out/recipes/Meridian.json` or GLB
+  `asset.extras.studio.assembly` rather than relying on `--assembly auto`, which
+  only builds a minimal moving skeleton and rejects static single-frame bodies.
+  Use `--assembly legacy` to disable the assembly graph and keep legacy packing
+  and voxel-only fracture. New public Studio models with a jointed assembly
+  graph require an integer pitch `>= 200` mm (default `200` mm). Stock archive
+  dumps from `studio-volume --fleet` preserve their historical physical pitches
+  when baked with `scripts/assembly_bake.py`.
+- **Catalog hash, drive and scope boundaries.** When neither `--assembly` nor
+  `asset.extras.studio.assembly` is given at `mm >= 200` on a multi-frame or
+  rotating rig, `scripts/mesh_to_studio.py` compares `sha256(model.vxp)` against
+  `pack_sha256` in `data/asset-studio/fleet/{meridian,iris,fumarole}/binding.json`
+  and reuses the `scripts/assembly_catalog.py` recipe only on an exact hash
+  match (never by filename). New or edited rigs fall back to `auto`. Optional
+  `drive` members (up to 8 per unit) feed existing mobility thresholds
+  `gear_section_pct` and `required_gears_pct` in `data/unit-integrity.ron`.
+  `data/asset-studio/assemblies/response.ron` configures ejection energy only.
+  In the classic pipeline (without `--features foundry`),
+  `scripts/assembly_catalog.py` and `data/asset-studio/assemblies/fleet.ron`
+  define the assembly graph for all 31 classic registered `RangeUnitKind`
+  types when stock layouts opt in via `RangeLayout` `linked_parts: true`
+  (older maps without that flag keep legacy behavior). Under
+  `--features foundry`, all 31 fresh Foundry `RangeUnitKind` models plus 2
+  extra `SkobaDrone` forms (`compact` and `cargo`) default to linked parts
+  (`linked_parts: false` opts back out). Custom Studio scenes store validated
+  `RangeBody.assembly`, which Rust rechecks for `mm`, occupancy `shape` hash,
+  parent pose, real face contact and connectivity.
+- **Verification commands.** Verify visibility (`model.vxp`) against physics in
+  the native client under real combat damage, detachment, repair and save/load
+  (`F3` toggles voxel display, `F4` changes the grid overlay, inspect PNG
+  captures with `python scripts/image-preview.py`).
+  - **Import and pack (active and legacy).**
+    `python scripts/mesh_to_studio.py data/asset-studio/fleet/meridian/model.glb --mm 200 --out out/my-meridian --fleet --assembly out/recipes/Meridian.json`,
+    `python scripts/fleet_import.py data/asset-studio/fleet/meridian/model.glb --mm 200 --assembly out/recipes/Meridian.json --build-only`,
+    `python scripts/mesh_to_studio.py data/asset-studio/fleet/iris/model.glb --mm 200 --out out/my-iris-auto --fleet --assembly auto`
+    and
+    `python scripts/mesh_to_studio.py data/asset-studio/fleet/iris/model.glb --mm 200 --out out/my-iris-legacy --fleet --assembly legacy`.
+  - **Stock catalog bake and tests.**
+    `cargo run --locked --profile sim-test -j 2 -p render --example studio-volume -- out/volumes --fleet`,
+    `python scripts/assembly_bake.py --volumes out/volumes --out out/assemblies/fleet.ron --stats out/assembly-stats.json --recipes out/recipes`
+    (shipped catalog at `data/asset-studio/assemblies/fleet.ron`) and
+    `cargo test --locked --profile sim-test -j 2 -p sim-core --lib -- blast::assembly::tests`.
+  - **Capture binaries, films and browser inspection.**
+    `cargo build --locked --profile sim-test -j 2 -p sim-cli --example studio-assemblies`,
+    `cargo build --release --locked -j 2 -p render --bin blast`,
+    `python scripts/assembly_capture.py --root D:/Show --sim target/sim-test/examples/studio-assemblies.exe --game target/release/blast.exe --resume`
+    (`--root` must be an absolute path without spaces, add `--foundry` for the
+    11 Foundry activation cases with `--features foundry` binaries, add `--only`
+    to filter by case id),
+    `python scripts/assembly_films.py --manifest D:/Show/manifest.json --frames D:/Show/frames --out D:/Show/video --reel`
+    and
+    `python scripts/assembly_replay.py --manifest D:/Show/manifest.json --bindings out/assembly-stats.json --out D:/Show/Parts.html --embed`
+    (optional `--no-video`, uses `scripts/assembly-replay.html`; for Foundry
+    use `--bindings out/volumes-foundry/attachments.json` from
+    `studio-volume -- out/volumes-foundry --fleet --joints` and run
+    `assembly_compare.py` for `Refit.html` before `fleet_release.py`).
 
 ## Other assets and existing recipes
 

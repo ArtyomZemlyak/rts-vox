@@ -10,3 +10,7 @@ fx = { path = "../fx" }
 # раз при старте партии, дальше живут уже разобранные структуры.
 ron = "=0.12.2"
 serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.151", optional = true }
+
+[features]
+foundry = ["dep:serde_json"]

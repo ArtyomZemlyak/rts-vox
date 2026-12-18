@@ -8,7 +8,7 @@ use sim_core::blast::read_model::geometry::View;
 use sim_core::blast::read_model::geometry::{Cursor, Mesh as Snapshot, Sampling};
 pub(super) struct Pending {
     revision: Revision,
-    publish: Option<(ModelKey, u16)>,
+    publish: Option<(ModelKey, GroupMask)>,
     task: Task<Vec<Built>>,
 }
 struct Built {
@@ -52,7 +52,7 @@ pub(super) struct CachedPart {
 }
 
 // A mixed range can contain different models with the same tint and view.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct ModelKey {
     pack: u8,
     view: usize,
@@ -67,36 +67,140 @@ impl ModelKey {
             tint: usize::from(tint),
         }
     }
+
+    fn is_polygonal(self) -> bool {
+        self.view != 0
+    }
 }
 
-// Root plus up to twelve moving links in the quadruped pack.
-fn group_bit(segment: Option<usize>) -> u16 {
-    match segment {
-        None => 1,
-        Some(i) if i < 15 => 2 << i,
-        _ => 0,
+// Root (bit 0) plus up to 255 moving segments (bits 1..=255), covering the
+// full Foundry VXM1 frame domain without heap allocation. Segment 255 is
+// reserved for the stock crawler cutter sentinel and stays out of range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct GroupMask([u64; 4]);
+
+impl GroupMask {
+    const EMPTY: Self = Self([0; 4]);
+    const MAX_SEGMENTS: usize = 255;
+
+    fn slot(segment: Option<usize>) -> Option<(usize, u64)> {
+        let bit = match segment {
+            None => 0,
+            Some(i) if i < Self::MAX_SEGMENTS => i + 1,
+            _ => return None,
+        };
+        Some((bit / 64, 1u64 << (bit % 64)))
+    }
+
+    fn single(segment: Option<usize>) -> Self {
+        let mut mask = Self::EMPTY;
+        mask.insert(segment);
+        mask
+    }
+
+    fn all_groups(segments: usize) -> Self {
+        let mut mask = Self::single(None);
+        for i in 0..segments.min(Self::MAX_SEGMENTS) {
+            mask.insert(Some(i));
+        }
+        mask
+    }
+
+    fn is_empty(self) -> bool {
+        self.0 == [0; 4]
+    }
+
+    fn contains(self, segment: Option<usize>) -> bool {
+        Self::slot(segment).is_some_and(|(word, bit)| self.0[word] & bit != 0)
+    }
+
+    fn insert(&mut self, segment: Option<usize>) {
+        if let Some((word, bit)) = Self::slot(segment) {
+            self.0[word] |= bit;
+        }
+    }
+}
+
+impl std::ops::BitOr for GroupMask {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        Self([
+            self.0[0] | rhs.0[0],
+            self.0[1] | rhs.0[1],
+            self.0[2] | rhs.0[2],
+            self.0[3] | rhs.0[3],
+        ])
+    }
+}
+
+impl std::ops::BitOrAssign for GroupMask {
+    fn bitor_assign(&mut self, rhs: Self) {
+        for (dst, src) in self.0.iter_mut().zip(rhs.0) {
+            *dst |= src;
+        }
+    }
+}
+
+impl std::ops::BitAnd for GroupMask {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self {
+        Self([
+            self.0[0] & rhs.0[0],
+            self.0[1] & rhs.0[1],
+            self.0[2] & rhs.0[2],
+            self.0[3] & rhs.0[3],
+        ])
     }
 }
 
 #[derive(Default)]
 struct ModelParts {
-    ready: u16,
+    ready: GroupMask,
     parts: Vec<CachedPart>,
+    drum_with_root: bool,
 }
 
 impl ModelParts {
+    #[cfg(test)]
+    fn with_drum_with_root() -> Self {
+        Self {
+            drum_with_root: true,
+            ..Self::default()
+        }
+    }
+
+    fn configure_drum(&mut self, key: ModelKey, template: &voxel::unit::UnitBody) {
+        self.set_drum_with_root(caches_foundry_drum(key, template));
+    }
+
+    fn set_drum_with_root(&mut self, enabled: bool) {
+        if self.drum_with_root != enabled {
+            self.ready = GroupMask::EMPTY;
+            self.parts.clear();
+            self.drum_with_root = enabled;
+        }
+    }
+
+    fn cache_group(&self, segment: Option<usize>) -> Option<usize> {
+        cache_group(segment, self.drum_with_root)
+    }
+
     fn prepare(
         &mut self, meshes: &Assets<Mesh>, key: ModelKey, snapshot: &Snapshot,
         template: &voxel::unit::UnitBody,
-    ) -> (u16, Option<(ModelKey, u16)>) {
+    ) -> (GroupMask, Option<(ModelKey, GroupMask)>) {
         self.validate(meshes);
+        self.configure_drum(key, template);
         let reusable = reusable_groups(snapshot, template);
-        (reusable & self.ready, (reusable != 0).then_some((key, reusable)))
+        (reusable & self.ready, (!reusable.is_empty()).then_some((key, reusable)))
     }
 
     fn validate(&mut self, meshes: &Assets<Mesh>) {
         if self.parts.iter().any(|p| !meshes.contains(&p.handle)) {
-            *self = Self::default();
+            self.ready = GroupMask::EMPTY;
+            self.parts.clear();
         }
     }
 
@@ -106,15 +210,15 @@ impl ModelParts {
     fn publish(
         &mut self,
         built: Vec<Built>,
-        reusable: u16,
+        reusable: GroupMask,
         meshes: &mut Assets<Mesh>,
     ) -> Vec<Built> {
         let mut unique = Vec::new();
         for mut part in built {
-            let bit = group_bit(part.segment);
-            if reusable & bit == 0 {
+            let group = self.cache_group(part.segment);
+            if !reusable.contains(group) {
                 unique.push(part);
-            } else if self.ready & bit == 0 {
+            } else if !self.ready.contains(group) {
                 part.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
                 self.parts.push(CachedPart {
                     handle: meshes.add(part.mesh),
@@ -127,6 +231,320 @@ impl ModelParts {
         }
         self.ready |= reusable;
         unique
+    }
+}
+
+fn cache_group(segment: Option<usize>, drum_with_root: bool) -> Option<usize> {
+    match segment {
+        Some(255) if drum_with_root => None,
+        other => other,
+    }
+}
+
+pub(super) struct FoundryCrawlerDrum {
+    template: &'static std::sync::Arc<voxel::unit::UnitBody>,
+    size: [u8; 3],
+    owner: &'static voxel::topo::joints::Joints,
+    head_id: u8,
+    pivot: Vec3,
+}
+
+impl FoundryCrawlerDrum {
+    #[cfg(feature = "foundry")]
+    fn build() -> Option<Self> {
+        const DRUM_CENTER: [f32; 3] = [71.0, 6.5, 20.0];
+        let (template, plan, _) =
+            sim_core::blast::foundry::export_joints(RangeUnitKind::Crawler)?;
+        if !template.segments.is_empty() || template.turret_y != 0 {
+            return None;
+        }
+        let (_, joints) = plan.iter().find(|(frame, _)| *frame == 0)?;
+        if !joints.has_seams() {
+            return None;
+        }
+        let head_id = u8::try_from(
+            joints
+                .names()
+                .iter()
+                .position(|name| name == "milling_head")?,
+        )
+        .ok()?;
+        let vol = &template.vol;
+        let size = [vol.nx, vol.ny, vol.nz];
+        let has_head = (0..vol.nz).any(|z| {
+            (0..vol.ny).any(|y| {
+                (0..vol.nx).any(|x| {
+                    vol.get(usize::from(x), usize::from(y), usize::from(z))
+                        && joints.owner([x, y, z]) == head_id
+                })
+            })
+        });
+        if !has_head {
+            return None;
+        }
+        let root = render::model::root_centre(template);
+        let scale = template.mm as f32 / voxel::unit::WORLD_MM as f32;
+        let pivot = Vec3::new(
+            (DRUM_CENTER[0] - root[0]) * scale,
+            (DRUM_CENTER[1] - root[1]) * scale,
+            (DRUM_CENTER[2] - root[2]) * scale,
+        );
+        Some(Self {
+            template,
+            size,
+            owner: joints,
+            head_id,
+            pivot,
+        })
+    }
+
+    #[cfg(not(feature = "foundry"))]
+    fn build() -> Option<Self> {
+        None
+    }
+
+    pub(super) fn contains(&self, cell: [u8; 3]) -> bool {
+        cell[0] < self.size[0]
+            && cell[1] < self.size[1]
+            && cell[2] < self.size[2]
+            && self.owner.owner(cell) == self.head_id
+    }
+
+    pub(super) fn pivot(&self) -> Vec3 {
+        self.pivot
+    }
+}
+
+fn cached_foundry_crawler_drum() -> Option<&'static FoundryCrawlerDrum> {
+    static CACHE: std::sync::OnceLock<Option<FoundryCrawlerDrum>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(FoundryCrawlerDrum::build).as_ref()
+}
+
+pub(super) fn foundry_crawler_drum(
+    template: &std::sync::Arc<voxel::unit::UnitBody>,
+) -> Option<&'static FoundryCrawlerDrum> {
+    cached_foundry_crawler_drum().filter(|drum| std::sync::Arc::ptr_eq(template, drum.template))
+}
+
+fn foundry_crawler_drum_ref(
+    template: &voxel::unit::UnitBody,
+) -> Option<&'static FoundryCrawlerDrum> {
+    cached_foundry_crawler_drum()
+        .filter(|drum| std::ptr::eq(template, std::sync::Arc::as_ptr(drum.template)))
+}
+
+fn caches_foundry_drum(key: ModelKey, template: &voxel::unit::UnitBody) -> bool {
+    key.is_polygonal() && foundry_crawler_drum_ref(template).is_some()
+}
+
+fn select_foundry_drum(
+    pristine: &voxel::unit::UnitBody,
+    polygonal: bool,
+    dead: bool,
+    dents_empty: bool,
+    cols_match: bool,
+) -> Option<&'static FoundryCrawlerDrum> {
+    (polygonal && !dead && dents_empty && cols_match)
+        .then(|| foundry_crawler_drum_ref(pristine))
+        .flatten()
+}
+
+#[cfg(test)]
+mod foundry_crawler_drum_tests {
+    use super::*;
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn foundry_crawler_drum_matches_exact_arc_and_joints() {
+        let tpl = sim_core::blast::foundry::template(RangeUnitKind::Crawler)
+            .expect("foundry crawler template");
+        let drum = foundry_crawler_drum(tpl).expect("foundry crawler drum");
+        assert!(foundry_crawler_drum_ref(tpl.as_ref()).is_some());
+
+        let cloned_arc = std::sync::Arc::clone(tpl);
+        assert!(foundry_crawler_drum(&cloned_arc).is_some());
+        assert!(foundry_crawler_drum_ref(cloned_arc.as_ref()).is_some());
+        assert!(caches_foundry_drum(ModelKey { pack: 0, view: 1, tint: 0 }, cloned_arc.as_ref()));
+        assert!(caches_foundry_drum(ModelKey { pack: 0, view: 2, tint: 0 }, cloned_arc.as_ref()));
+        assert!(!caches_foundry_drum(ModelKey { pack: 0, view: 0, tint: 0 }, cloned_arc.as_ref()));
+
+        let foreign = std::sync::Arc::new((**tpl).clone());
+        assert!(foundry_crawler_drum(&foreign).is_none());
+        assert!(foundry_crawler_drum_ref(foreign.as_ref()).is_none());
+        assert!(!caches_foundry_drum(ModelKey { pack: 0, view: 1, tint: 0 }, foreign.as_ref()));
+        assert!(!drum.contains([255, 255, 255]));
+
+        let (_, plan, _) = sim_core::blast::foundry::export_joints(RangeUnitKind::Crawler)
+            .expect("foundry crawler joints");
+        let (_, joints) = plan.iter().find(|(frame, _)| *frame == 0).expect("root");
+        let head_id = joints
+            .names()
+            .iter()
+            .position(|name| name == "milling_head")
+            .expect("milling_head") as u8;
+        let vol = &tpl.vol;
+        let (mut head_cells, mut hull_cells) = (0usize, 0usize);
+        for z in 0..vol.nz {
+            for y in 0..vol.ny {
+                for x in 0..vol.nx {
+                    if !vol.get(usize::from(x), usize::from(y), usize::from(z)) {
+                        continue;
+                    }
+                    let expected = joints.owner([x, y, z]) == head_id;
+                    assert_eq!(drum.contains([x, y, z]), expected);
+                    if expected {
+                        head_cells += 1;
+                    } else {
+                        hull_cells += 1;
+                    }
+                }
+            }
+        }
+        assert!(head_cells > 0 && hull_cells > 0);
+
+        let root = render::model::root_centre(tpl);
+        let scale = tpl.mm as f32 / 100.0;
+        let expected_pivot = Vec3::new(
+            (71.0 - root[0]) * scale,
+            (6.5 - root[1]) * scale,
+            (20.0 - root[2]) * scale,
+        );
+        assert!((drum.pivot() - expected_pivot).length() < 1e-5);
+        assert!(select_foundry_drum(tpl, true, false, true, true).is_some());
+        assert!(select_foundry_drum(tpl, false, false, true, true).is_none());
+        assert!(select_foundry_drum(tpl, true, true, true, true).is_none());
+        assert!(select_foundry_drum(tpl, true, false, false, true).is_none());
+        assert!(select_foundry_drum(tpl, true, false, true, false).is_none());
+        assert!(select_foundry_drum(&foreign, true, false, true, true).is_none());
+    }
+
+    #[test]
+    fn model_parts_caches_drum_sentinel_with_root() {
+        assert_eq!(cache_group(Some(255), true), None);
+        assert_eq!(cache_group(Some(255), false), Some(255));
+        assert_eq!(cache_group(Some(0), true), Some(0));
+        assert_eq!(cache_group(Some(254), true), Some(254));
+        let mut meshes = Assets::<Mesh>::default();
+        let mut slot = ModelParts::with_drum_with_root();
+        let make = |segment| Built {
+            mesh: mesh(&mut MeshBuf::default()),
+            finish: 0,
+            local: Transform::IDENTITY,
+            segment,
+            turret: false,
+        };
+        let all = GroupMask::all_groups(0);
+        assert!(slot.publish(vec![make(None), make(Some(255))], all, &mut meshes).is_empty());
+        assert_eq!(slot.ready, all);
+        assert_eq!(slot.parts.len(), 2);
+        assert!(slot.publish(vec![make(None), make(Some(255))], all, &mut meshes).is_empty());
+        assert_eq!(slot.parts.len(), 2);
+        assert_eq!(slot.publish(vec![make(None)], GroupMask::EMPTY, &mut meshes).len(), 1);
+
+        let drum_handle = slot.parts[1].handle.clone();
+        meshes.remove(&drum_handle);
+        slot.validate(&meshes);
+        assert!(slot.ready.is_empty());
+        assert!(slot.parts.is_empty());
+        assert!(slot.drum_with_root);
+        assert!(slot.publish(vec![make(None), make(Some(255))], all, &mut meshes).is_empty());
+        assert_eq!(slot.parts.len(), 2);
+
+        let mut normal = ModelParts::default();
+        let out = normal.publish(vec![make(None), make(Some(255))], all, &mut meshes);
+        assert_eq!(out.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(255)]);
+        assert_eq!(normal.parts.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![None]);
+    }
+
+    #[test]
+    fn model_parts_separates_valid_254_and_drum_255_slots_without_alias() {
+        let mut meshes = Assets::<Mesh>::default();
+        let make = |segment| Built {
+            mesh: mesh(&mut MeshBuf::default()),
+            finish: 0,
+            local: Transform::IDENTITY,
+            segment,
+            turret: false,
+        };
+
+        let normal_key = ModelKey { pack: 7, view: 2, tint: 0 };
+        let drum_key = ModelKey { pack: 8, view: 2, tint: 0 };
+        let mut slots = std::collections::BTreeMap::new();
+        slots.insert(normal_key, ModelParts::default());
+        slots.insert(drum_key, ModelParts::with_drum_with_root());
+
+        let root_and_254 = GroupMask::single(None) | GroupMask::single(Some(254));
+        {
+            let normal = slots.get_mut(&normal_key).unwrap();
+            let unique = normal.publish(
+                vec![make(None), make(Some(254)), make(Some(255))],
+                root_and_254,
+                &mut meshes,
+            );
+            assert_eq!(unique.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(255)]);
+            assert_eq!(normal.ready, root_and_254);
+            assert_eq!(
+                normal.parts.iter().map(|p| p.segment).collect::<Vec<_>>(),
+                vec![None, Some(254)],
+            );
+            let out = normal.publish(
+                vec![make(Some(255))],
+                GroupMask::all_groups(GroupMask::MAX_SEGMENTS),
+                &mut meshes,
+            );
+            assert_eq!(out.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(255)]);
+        }
+
+        let root_only = GroupMask::single(None);
+        {
+            let drum = slots.get_mut(&drum_key).unwrap();
+            assert!(drum.publish(vec![make(None), make(Some(255))], root_only, &mut meshes).is_empty());
+            assert_eq!(drum.ready, root_only);
+            assert!(!drum.ready.contains(Some(254)));
+            assert_eq!(
+                drum.parts.iter().map(|p| p.segment).collect::<Vec<_>>(),
+                vec![None, Some(255)],
+            );
+            let out_254 = drum.publish(vec![make(Some(254))], root_only, &mut meshes);
+            assert_eq!(out_254.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(254)]);
+        }
+
+        let mut drum_254_only = ModelParts::with_drum_with_root();
+        let out_255 = drum_254_only.publish(
+            vec![make(Some(254)), make(Some(255))],
+            GroupMask::single(Some(254)),
+            &mut meshes,
+        );
+        assert_eq!(out_255.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(255)]);
+        assert_eq!(
+            drum_254_only.parts.iter().map(|p| p.segment).collect::<Vec<_>>(),
+            vec![Some(254)],
+        );
+
+        let normal = &slots[&normal_key];
+        let drum = &slots[&drum_key];
+        let normal_254: Vec<_> = normal
+            .parts
+            .iter()
+            .filter(|p| GroupMask::single(Some(254)).contains(normal.cache_group(p.segment)))
+            .map(|p| p.segment)
+            .collect();
+        let drum_root: Vec<_> = drum
+            .parts
+            .iter()
+            .filter(|p| root_only.contains(drum.cache_group(p.segment)))
+            .map(|p| p.segment)
+            .collect();
+        let drum_254: Vec<_> = drum
+            .parts
+            .iter()
+            .filter(|p| GroupMask::single(Some(254)).contains(drum.cache_group(p.segment)))
+            .map(|p| p.segment)
+            .collect();
+        assert_eq!(normal_254, vec![Some(254)]);
+        assert_eq!(drum_root, vec![None, Some(255)]);
+        assert!(drum_254.is_empty());
+        assert_ne!(normal.parts[1].handle.id(), drum.parts[1].handle.id());
     }
 }
 
@@ -271,7 +689,8 @@ pub(super) fn split_crawler_cutter(
     // Both pictures retain the template frame. Their complementary masks
     // assign each visible detail to either the rotor or the fixed housing.
     head.turret_y = body.turret_y;
-    for x in 150..174 {
+    let x_end = 174usize.min(usize::from(body.vol.nx));
+    for x in 150..x_end {
         for y in 0..usize::from(body.vol.ny) {
             for z in 0..usize::from(body.vol.nz) {
                 if body.vol.get(x, y, z) && body.part_at(x, y, z) == voxel::unit::Part::Weapon {
@@ -418,18 +837,27 @@ fn build(unit: &Snapshot, pristine: &voxel::unit::UnitBody, skins: &SkinBindings
 // A damaged bearing does not invalidate the other wheels or the hull.
 // A bit is set only when the exact immutable template handles will be
 // installed together with the newly built parts of this same snapshot.
-fn reusable_groups(snapshot: &Snapshot, pristine: &voxel::unit::UnitBody) -> u16 {
+fn reusable_groups(snapshot: &Snapshot, pristine: &voxel::unit::UnitBody) -> GroupMask {
     if snapshot.revision.dead {
-        return 0;
+        return GroupMask::EMPTY;
     }
     let body = &snapshot.body;
-    let mut mask = u16::from(snapshot.dents.is_empty() && body.vol.cols == pristine.vol.cols);
-    for (i,(a,b)) in body.segments.iter().zip(&pristine.segments).enumerate() {
-        if i < 15 && !snapshot.seg_gone[i] && a.attach == b.attach
+    let mut mask = GroupMask::EMPTY;
+    if snapshot.dents.is_empty() && body.vol.cols == pristine.vol.cols {
+        mask.insert(None);
+    }
+    let mut dented = GroupMask::EMPTY;
+    for &(s, _) in snapshot.segment_dents.keys() {
+        dented.insert(Some(usize::from(s)));
+    }
+    for (i, (a, b)) in body.segments.iter().zip(&pristine.segments).enumerate() {
+        if i < GroupMask::MAX_SEGMENTS
+            && !snapshot.seg_gone[i]
+            && a.attach == b.attach
             && a.body.vol.cols == b.body.vol.cols
-            && !snapshot.segment_dents.keys().any(|&(s,_)| usize::from(s)==i)
+            && !dented.contains(Some(i))
         {
-            mask |= group_bit(Some(i));
+            mask.insert(Some(i));
         }
     }
     mask
@@ -439,7 +867,7 @@ fn reusable_groups(snapshot: &Snapshot, pristine: &voxel::unit::UnitBody) -> u16
 struct ModelDraw<'a> {
     pack: &'a polygon::Pack,
     polygonal: bool,
-    shared: u16,
+    shared: GroupMask,
     atlas: bool,
 }
 
@@ -460,11 +888,20 @@ fn build_body(
 ) -> Vec<Built> {
     let stock = view != StockView::Imported;
     let config = &unit.config;
-    let shared = model.map_or(0, |p| p.shared);
+    let shared = model.map_or(GroupMask::EMPTY, |p| p.shared);
     // A bound body always uses the same ownership map, including with F3 off.
     let id = unit.id;
     let mut result = Vec::new();
     let centre = Vec3::from(render::model::root_centre(&unit.body));
+    let split_drum = model.and_then(|plan| {
+        select_foundry_drum(
+            pristine,
+            plan.polygonal,
+            unit.revision.dead,
+            unit.dents.is_empty(),
+            unit.body.vol.cols == pristine.vol.cols,
+        )
+    });
     let mut draw = |body: &voxel::unit::UnitBody,
                     pivot: [f32; 3],
                     pos: Vec3,
@@ -472,7 +909,8 @@ fn build_body(
                     segment: Option<usize>,
                     rows: (usize, usize),
                     turret: bool| {
-        if shared & group_bit(segment) != 0 || (model.is_some() && rows.0 == rows.1) {
+        let group = cache_group(segment, split_drum.is_some());
+        if shared.contains(group) || (model.is_some() && rows.0 == rows.1) {
             return;
         }
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
@@ -515,9 +953,14 @@ fn build_body(
         };
         let damaged_part = segment.filter(|&s| raster.is_none() && s != 255 && unit.revision.damage > 0);
         let owners = if let Some(plan) = model {
-            plan.pack.draw(segment, pivot, body_tint(unit.allied, id), &mut bufs,
+            plan.pack.draw(group, pivot, body_tint(unit.allied, id), &mut bufs,
                 |[x, y, z]| (rows.0..rows.1).contains(&usize::from(y))
-                    && body.vol.get(x as usize, y as usize, z as usize),
+                    && body.vol.get(x as usize, y as usize, z as usize)
+                    && split_drum.map_or(true, |drum| match segment {
+                        None => !drum.contains([x, y, z]),
+                        Some(255) => drum.contains([x, y, z]),
+                        Some(_) => true,
+                    }),
                 dent, polygon::View::select(plan.polygonal, plan.atlas));
             None
         } else if let Some(seg) = damaged_part {
@@ -698,6 +1141,8 @@ fn build_body(
     }
     if let Some(head) = &cutter {
         draw(head, centre.to_array(), Vec3::ZERO, Quat::IDENTITY, Some(255), (0, usize::MAX), false);
+    } else if split_drum.is_some() {
+        draw(root, centre.to_array(), Vec3::ZERO, Quat::IDENTITY, Some(255), (0, usize::MAX), false);
     }
     for (seg, (segment, frame)) in unit
         .body
@@ -860,9 +1305,8 @@ pub(super) fn update(
                 let key = ModelKey::new(pack, polygonal, batched, bucket);
                 let slot = cache.model_parts.entry(key).or_default();
                 slot.validate(&meshes);
-                let all = (0..template.segments.len()).fold(group_bit(None), |mask, i| {
-                    mask | group_bit(Some(i))
-                });
+                slot.configure_drum(key, template);
+                let all = GroupMask::all_groups(template.segments.len());
                 if slot.ready != all {
                     if !immediate.admit(pack.cell_count()) { continue; }
                     let Some(snapshot) = art.geometry.mesh(&scene.sim, scene.generation, id) else {
@@ -929,8 +1373,21 @@ pub(super) fn update(
             let mut shared = Vec::new();
             let parts = if let Some((key, reusable)) = publish {
                 let slot = cache.model_parts.entry(key).or_default();
+                if let Some(template) = scene
+                    .sim
+                    .units
+                    .get(id)
+                    .and_then(|live| live.authored_template())
+                {
+                    slot.configure_drum(key, template);
+                }
                 let rest = slot.publish(parts, reusable, &mut meshes);
-                shared.extend(slot.parts.iter().filter(|p| reusable & group_bit(p.segment) != 0).cloned());
+                shared.extend(
+                    slot.parts
+                        .iter()
+                        .filter(|p| reusable.contains(slot.cache_group(p.segment)))
+                        .cloned(),
+                );
                 rest
             } else {
                 parts
@@ -1057,12 +1514,53 @@ mod tests {
         );
         view.mesh(sim, 1, id).unwrap()
     }
+    #[cfg(test)]
+    fn stock_body(kind: RangeUnitKind) -> voxel::unit::UnitBody {
+        match kind {
+            RangeUnitKind::Tank => voxel::unit::tank(),
+            RangeUnitKind::Strider => voxel::unit::strider(),
+            RangeUnitKind::Spider => voxel::unit::spider(),
+            RangeUnitKind::Crawler => voxel::unit::crawler(),
+            RangeUnitKind::Artillery => voxel::unit::artillery(),
+            RangeUnitKind::TurretT1 => voxel::unit::turret_t1(),
+            RangeUnitKind::TurretT2 => voxel::unit::turret_t2(),
+            RangeUnitKind::Base => voxel::unit::command_base(),
+            RangeUnitKind::ArtilleryT2 => voxel::unit::artillery_t2(),
+            RangeUnitKind::ArtilleryTurretT2 => voxel::unit::artillery_turret_t2(),
+            RangeUnitKind::ArtilleryTurretT3 => voxel::unit::artillery_turret_t3(),
+            RangeUnitKind::NuclearSilo => voxel::unit::nuclear_silo(),
+            other => unreachable!("unsupported stock unit kind: {other:?}"),
+        }
+    }
+    #[cfg(test)]
+    fn stock_snapshot(kind: RangeUnitKind) -> (Snapshot, voxel::unit::UnitBody, SkinBindings) {
+        let sim = BlastRange::new(scaled_config(true, false, 1000));
+        let pristine = stock_body(kind);
+        let skins = SkinBindings::new(&pristine);
+        let snap = Snapshot {
+            generation: 1,
+            tick: sim.tick,
+            id: 0,
+            revision: Revision {
+                removed: 0,
+                damage: 0,
+                kind,
+                dead: false,
+                resistance: sim.config.unit_ablation_resistance,
+                role_resistance_milli: sim.config.unit_role_resistance_milli,
+            },
+            body: pristine.clone(),
+            dents: Default::default(),
+            segment_dents: Default::default(),
+            seg_gone: vec![false; pristine.segments.len()],
+            allied: None,
+            config: sim.config,
+        };
+        (snap, pristine, skins)
+    }
     #[test]
     fn crawler_cutter_is_a_separate_damage_aware_picture() {
-        let sim = single(RangeUnitKind::Crawler);
-        let pristine = sim.units[0].body.clone();
-        let skins = SkinBindings::new(&pristine);
-        let mut snap = snapshot(&sim, 0);
+        let (mut snap, pristine, skins) = stock_snapshot(RangeUnitKind::Crawler);
         let clean = build(&snap, &pristine, &skins);
         assert!(clean.iter().any(|part| part.segment == Some(255)));
         assert!(clean.iter().any(|part| part.segment.is_none()));
@@ -1090,10 +1588,7 @@ mod tests {
             RangeUnitKind::ArtilleryTurretT3,
             RangeUnitKind::NuclearSilo,
         ] {
-            let sim = single(kind);
-            let pristine = sim.units[0].body.clone();
-            let skins = SkinBindings::new(&pristine);
-            let clean = snapshot(&sim, 0);
+            let (clean, pristine, skins) = stock_snapshot(kind);
             let mut dead = clean.clone();
             dead.revision.dead = true; // No dent revision: alive state itself invalidates the finish.
             let clean = build(&clean, &pristine, &skins);
@@ -1130,10 +1625,8 @@ mod tests {
     #[test]
     fn dead_moving_parts_retain_local_holes_and_dents_without_repainting_neighbours() {
         for kind in [RangeUnitKind::Tank, RangeUnitKind::Strider] {
-            let sim = single(kind);
-            let pristine = &sim.units[0].body;
-            let skins = SkinBindings::new(pristine);
-            let mut snap = snapshot(&sim, 0);
+            let (mut snap, pristine, skins) = stock_snapshot(kind);
+            let pristine = &pristine;
             let seg = pristine.legs.first().map_or(0, |leg| leg.thigh as usize);
             let part = &mut snap.body.segments[seg].body;
             let cell = [2, 0, 0];
@@ -1171,12 +1664,11 @@ mod tests {
 
     #[test]
     fn stock_segment_plates_never_read_an_unrelated_root_dent_at_the_same_index() {
-        let sim = single(RangeUnitKind::Tank);
-        let pristine = &sim.units[0].body;
+        let (mut snap, pristine, _) = stock_snapshot(RangeUnitKind::Tank);
+        let pristine = &pristine;
         // Suppress explicit backing links so the same coordinate in a
         // different frame is deliberately unrelated to this plate.
         let skins = SkinBindings::structural(pristine);
-        let mut snap = snapshot(&sim, 0);
         snap.revision.damage += 1;
         let draw = |snapshot: &Snapshot| {
             build_body(snapshot, pristine, &skins, None, StockView::Equipped, None)
@@ -1245,10 +1737,7 @@ mod tests {
 
     #[test]
     fn damaged_tank_plate_changes_its_own_visible_mesh() {
-        let pristine = voxel::unit::tank();
-        let skins = SkinBindings::new(&pristine);
-        let sim = single(RangeUnitKind::Tank);
-        let clean = snapshot(&sim, 0);
+        let (clean, pristine, skins) = stock_snapshot(RangeUnitKind::Tank);
         let mut marked = clean.clone();
         let cell = [0, 0, 0];
         assert!(marked.body.segments[0].body.vol.get(0, 0, 0));
@@ -1269,10 +1758,7 @@ mod tests {
     }
     #[test]
     fn isolated_surviving_voxel_of_a_damaged_tank_keeps_wide_flat_faces() {
-        let sim = single(RangeUnitKind::Tank);
-        let pristine = sim.units[0].body.clone();
-        let skins = SkinBindings::new(&pristine);
-        let mut damaged = snapshot(&sim, 0);
+        let (mut damaged, pristine, skins) = stock_snapshot(RangeUnitKind::Tank);
         let (nx, ny, nz) = (
             usize::from(pristine.vol.nx),
             usize::from(pristine.turret_y),
@@ -1424,12 +1910,12 @@ mod tests {
             RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
         let mut sim =
             range_sim(scaled_config(true, false, 1000), Some(&layout), false, None).unwrap();
+        let pristine = Arc::new(sim.units[0].body.clone());
+        let skins = Arc::new(SkinBindings::new(&pristine));
         for _ in 0..250 {
             sim.step();
         }
         assert!(!sim.units[0].removed.is_empty());
-        let pristine = Arc::new(voxel::unit::tank());
-        let skins = Arc::new(SkinBindings::new(&pristine));
         let captured = snapshot(&sim, 0);
         let reference = build(&captured, &pristine, &skins);
         assert!(!reference.is_empty());
@@ -1726,13 +2212,17 @@ mod tests {
         damaged.segment_dents.insert((1, [7, 12, 2]), 90);
         damaged.revision.damage += 1;
         let shared = reusable_groups(&damaged, pristine);
-        assert_eq!(shared, 0b11011, "changed wheel at {cell:?}");
+        let expected = GroupMask::single(None)
+            | GroupMask::single(Some(0))
+            | GroupMask::single(Some(2))
+            | GroupMask::single(Some(3));
+        assert_eq!(shared, expected, "changed wheel at {cell:?}");
         for (polygonal, atlas) in [(false, false), (true, false), (true, true)] {
             let make = |snap, shared| {
                 let plan = ModelDraw { pack, polygonal, shared, atlas };
                 build_body(snap, pristine, &bindings, Some(""), StockView::Imported, Some(plan))
             };
-            let reference = make(&damaged, 0);
+            let reference = make(&damaged, GroupMask::EMPTY);
             let partial = make(&damaged, shared);
             let wheel: Vec<_> = reference.iter().filter(|p| p.segment == Some(1)).collect();
             assert!(!wheel.is_empty());
@@ -1748,7 +2238,9 @@ mod tests {
             // Optional CPU measurement without scheduling, frame limiter or GPU.
             if std::env::var_os("RTS_VOX_MODEL_BENCH").is_some() {
                 for (case, input, mask) in [
-                    ("clean", &clean, 0), ("full", &damaged, 0), ("wheel", &damaged, shared),
+                    ("clean", &clean, GroupMask::EMPTY),
+                    ("full", &damaged, GroupMask::EMPTY),
+                    ("wheel", &damaged, shared),
                 ] {
                     let mut times = Vec::new();
                     let mut vertices = 0;
@@ -1767,10 +2259,204 @@ mod tests {
     }
 
     #[test]
+    fn group_mask_tracks_all_articulated_groups_and_rejects_out_of_range() {
+        assert!(GroupMask::EMPTY.is_empty());
+        assert!(!GroupMask::EMPTY.contains(None));
+        assert!(!GroupMask::EMPTY.contains(Some(0)));
+
+        let mut selected = GroupMask::EMPTY;
+        let samples = [
+            None,
+            Some(0),
+            Some(14),
+            Some(15),
+            Some(23),
+            Some(29),
+            Some(62),
+            Some(63),
+            Some(64),
+            Some(127),
+            Some(191),
+            Some(253),
+            Some(254),
+        ];
+        for &group in &samples {
+            assert!(!selected.contains(group));
+            let single = GroupMask::single(group);
+            assert!(!single.is_empty());
+            assert!(single.contains(group));
+            selected |= single;
+            assert!(selected.contains(group));
+        }
+        assert!(!selected.contains(Some(1)));
+        assert!(!selected.contains(Some(24)));
+        assert!(!selected.contains(Some(65)));
+        assert!(!selected.contains(Some(252)));
+
+        let high = GroupMask::single(Some(23)) | GroupMask::single(Some(254));
+        assert_eq!(selected & high, high);
+        assert!((selected & GroupMask::single(Some(24))).is_empty());
+
+        for count in [24, 30, 254] {
+            let all = GroupMask::all_groups(count);
+            assert!(all.contains(None));
+            for i in 0..count {
+                assert!(all.contains(Some(i)));
+            }
+            assert!(!all.contains(Some(count)));
+        }
+
+        let full = GroupMask::all_groups(GroupMask::MAX_SEGMENTS);
+        for invalid in [Some(255), Some(256), Some(1024), Some(usize::MAX)] {
+            assert!(GroupMask::single(invalid).is_empty());
+            assert!(!full.contains(invalid));
+            let mut copy = selected;
+            copy.insert(invalid);
+            assert_eq!(copy, selected);
+        }
+    }
+
+    #[test]
+    fn high_segment_model_parts_cache_reuses_intact_and_isolates_damaged_legs() {
+        let map = RangeLayout::from_ron(include_str!(
+            "../../../../../data/asset-studio/meridian/scene.ron"
+        )).unwrap();
+        let sim = BlastRange::with_layout(scaled_config(true, false, 1000), map).unwrap();
+        let base = sim.units[0].authored_template().unwrap();
+        let clean_base = snapshot(&sim, 0);
+        let sample_mesh = build(&clean_base, base, &SkinBindings::structural(base))
+            .into_iter()
+            .next()
+            .unwrap()
+            .mesh;
+
+        let mut pristine = base.as_ref().clone();
+        let limb = pristine.segments[1].clone();
+        pristine.segments.resize(30, limb);
+
+        let mut damaged = snapshot(&sim, 0);
+        damaged.body = pristine.clone();
+        let mut gone = vec![false; pristine.segments.len()];
+        gone[29] = true;
+        damaged.seg_gone = gone.into();
+        assert!(damaged.body.segments[23].body.remove(7, 12, 1));
+        damaged.segment_dents.insert((28, [7, 12, 2]), 90);
+        damaged.revision.damage += 1;
+
+        let key = ModelKey { pack: 7, view: 2, tint: 0 };
+        let mut meshes = Assets::<Mesh>::default();
+        let mut slot = ModelParts::default();
+        let (shared, publish) = slot.prepare(&meshes, key, &damaged, &pristine);
+        assert_eq!(shared, GroupMask::EMPTY);
+        let (pub_key, reusable) = publish.unwrap();
+        assert_eq!(pub_key, key);
+        assert!(reusable.contains(None));
+        for i in 0..pristine.segments.len() {
+            assert_eq!(reusable.contains(Some(i)), !matches!(i, 23 | 28 | 29));
+        }
+
+        let make_built = |segment| Built {
+            mesh: sample_mesh.clone(),
+            finish: 0,
+            local: Transform::IDENTITY,
+            segment,
+            turret: false,
+        };
+        let present: Vec<Option<usize>> = std::iter::once(None)
+            .chain((0..29).map(Some))
+            .collect();
+
+        let built: Vec<_> = present
+            .iter()
+            .copied()
+            .filter(|&seg| !shared.contains(seg))
+            .map(&make_built)
+            .collect();
+        assert_eq!(built.len(), 30);
+        let unique = slot.publish(built, reusable, &mut meshes);
+        assert_eq!(
+            unique.iter().map(|p| p.segment).collect::<Vec<_>>(),
+            vec![Some(23), Some(28)],
+        );
+        assert_eq!(slot.ready, reusable);
+        assert_eq!(slot.parts.len(), 28);
+
+        let before_handles: Vec<_> = slot
+            .parts
+            .iter()
+            .map(|p| (p.segment, p.handle.id()))
+            .collect();
+        let (shared2, publish2) = slot.prepare(&meshes, key, &damaged, &pristine);
+        assert_eq!(shared2, reusable);
+        assert_eq!(publish2, Some((key, reusable)));
+        let built2: Vec<_> = present
+            .iter()
+            .copied()
+            .filter(|&seg| !shared2.contains(seg))
+            .map(&make_built)
+            .collect();
+        assert_eq!(
+            built2.iter().map(|p| p.segment).collect::<Vec<_>>(),
+            vec![Some(23), Some(28)],
+        );
+        let unique2 = slot.publish(built2, reusable, &mut meshes);
+        assert_eq!(
+            unique2.iter().map(|p| p.segment).collect::<Vec<_>>(),
+            vec![Some(23), Some(28)],
+        );
+        let after_handles: Vec<_> = slot
+            .parts
+            .iter()
+            .map(|p| (p.segment, p.handle.id()))
+            .collect();
+        assert_eq!(after_handles, before_handles);
+
+        let all = GroupMask::all_groups(pristine.segments.len());
+        assert_ne!(slot.ready, all);
+        let built3: Vec<_> = std::iter::once(None)
+            .chain((0..pristine.segments.len()).map(Some))
+            .filter(|&seg| !slot.ready.contains(seg))
+            .map(&make_built)
+            .collect();
+        assert_eq!(
+            built3.iter().map(|p| p.segment).collect::<Vec<_>>(),
+            vec![Some(23), Some(28), Some(29)],
+        );
+        let extra = slot.publish(built3, all, &mut meshes);
+        assert!(extra.is_empty());
+        assert_eq!(slot.ready, all);
+        assert_eq!(slot.parts.len(), 31);
+        let retained: Vec<_> = slot.parts[..28]
+            .iter()
+            .map(|p| (p.segment, p.handle.id()))
+            .collect();
+        assert_eq!(retained, before_handles);
+
+        damaged.revision.dead = true;
+        assert_eq!(reusable_groups(&damaged, &pristine), GroupMask::EMPTY);
+        assert_eq!(
+            slot.prepare(&meshes, key, &damaged, &pristine),
+            (GroupMask::EMPTY, None),
+        );
+
+        let out = slot.publish(
+            vec![make_built(Some(255)), make_built(Some(usize::MAX))],
+            GroupMask::all_groups(GroupMask::MAX_SEGMENTS),
+            &mut meshes,
+        );
+        assert_eq!(
+            out.iter().map(|p| p.segment).collect::<Vec<_>>(),
+            vec![Some(255), Some(usize::MAX)],
+        );
+    }
+
+    #[test]
     fn damaged_first_load_shares_only_the_intact_parts_in_both_views() {
-        assert_eq!(group_bit(Some(11)), 1 << 12);
-        assert_eq!(group_bit(Some(15)), 0);
-        assert_eq!(group_bit(Some(usize::MAX)), 0);
+        assert!(GroupMask::single(Some(11)).contains(Some(11)));
+        assert!(GroupMask::single(Some(15)).contains(Some(15)));
+        assert!(GroupMask::single(Some(254)).contains(Some(254)));
+        assert!(GroupMask::single(Some(255)).is_empty());
+        assert!(GroupMask::single(Some(usize::MAX)).is_empty());
         let map = RangeLayout::from_ron(include_str!(
             "../../../../../data/asset-studio/meridian/fleet.ron"
         )).unwrap();
@@ -1882,8 +2568,8 @@ mod tests {
             ];
             sim.layout = Some(layout.clone());
             sim.units = vec![
-                RangeUnit::of_kind(RangeUnitKind::Tank, [200, 16, 200]),
-                RangeUnit::of_kind(RangeUnitKind::Tank, [260, 16, 200]),
+                RangeUnit::original_kind(RangeUnitKind::Tank, [200, 16, 200]),
+                RangeUnit::original_kind(RangeUnitKind::Tank, [260, 16, 200]),
             ];
             let snap = snapshot(&sim, id);
             let direct = build(&snap, &pristine, &skins);
@@ -1931,8 +2617,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sixty_four_allied_tanks_and_striders_share_template_handles_in_one_pass_and_cow_split_on_damage() {
+    fn allied_tank_strider_sim(
+        mut make_unit: impl FnMut(RangeUnitKind, [i32; 3]) -> RangeUnit,
+    ) -> BlastRange {
         let mut layout =
             RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
         layout.battle = true;
@@ -1946,7 +2633,7 @@ mod tests {
                 at,
                 allied: true,
             });
-            units.push(RangeUnit::of_kind(RangeUnitKind::Tank, at));
+            units.push(make_unit(RangeUnitKind::Tank, at));
         }
         for i in 0..64 {
             let at = [520 + (i % 8) as i32 * 40, 16, 120 + (i / 8) as i32 * 40];
@@ -1956,15 +2643,72 @@ mod tests {
                 at,
                 allied: true,
             });
-            units.push(RangeUnit::of_kind(RangeUnitKind::Strider, at));
+            units.push(make_unit(RangeUnitKind::Strider, at));
         }
         layout.units = defs;
         let mut sim = BlastRange::new(scaled_config(true, false, 1000));
         sim.layout = Some(layout);
         sim.units = units;
+        sim
+    }
+
+    fn damage_hull_cell(app: &mut App, unit_id: usize) {
+        let mut scene = app.world_mut().resource_mut::<Scene>();
+        let u = &mut scene.sim.units[unit_id];
+        let (nx, ny, ty, nz) = (
+            usize::from(u.body.vol.nx),
+            usize::from(u.body.vol.ny),
+            usize::from(u.body.turret_y),
+            usize::from(u.body.vol.nz),
+        );
+        let cell = (0..nx)
+            .flat_map(|x| (0..ty).flat_map(move |y| (0..nz).map(move |z| [x, y, z])))
+            .find(|p| u.body.vol.get(p[0], p[1], p[2]))
+            .or_else(|| {
+                (0..nx)
+                    .flat_map(|x| (0..ny).flat_map(move |y| (0..nz).map(move |z| [x, y, z])))
+                    .find(|p| u.body.vol.get(p[0], p[1], p[2]))
+            })
+            .expect("hull cell");
+        assert!(u.body.remove(cell[0], cell[1], cell[2]));
+        u.removed.push(cell.map(|v| v as u8));
+        u.revision += 1;
+    }
+
+    fn wait_unit_revision(app: &mut App, unit_id: usize) {
+        let mut settled = false;
+        for _ in 0..2000 {
+            app.update();
+            let done = {
+                let art = app.world().resource::<WitnessArt>();
+                let rev = art.geometry.units[unit_id].revision;
+                art.seen[unit_id] == Some(rev) && art.pending[unit_id].is_none()
+            };
+            if done {
+                settled = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(settled, "unit {unit_id} did not settle to latest revision");
+    }
+
+    #[cfg(feature = "foundry")]
+    fn unit_material_ids(world: &mut World, unit_id: usize) -> Vec<AssetId<StandardMaterial>> {
+        let mut query = world.query::<(&Witness, &MeshMaterial3d<StandardMaterial>)>();
+        query
+            .iter(world)
+            .filter(|(w, _)| w.0 == unit_id)
+            .map(|(_, m)| m.0.id())
+            .collect()
+    }
+
+    #[test]
+    fn sixty_four_allied_tanks_and_striders_share_template_handles_in_one_pass_and_cow_split_on_damage() {
+        let sim = allied_tank_strider_sim(RangeUnit::original_kind);
 
         let mut app = witness_test_app(sim);
-        // One single update pass must spawn all 128 intact units without touching AsyncComputeTaskPool.
+        // One single update pass must spawn all 128 intact classic units without touching AsyncComputeTaskPool.
         app.update();
         {
             let art = app.world().resource::<WitnessArt>();
@@ -2000,34 +2744,8 @@ mod tests {
         }
 
         // Damage Tank #0: COW split builds a distinct Mesh for Tank #0 while Tanks 1..64 keep shared handles.
-        {
-            let mut scene = app.world_mut().resource_mut::<Scene>();
-            let u = &mut scene.sim.units[0];
-            let (nx, ty, nz) = (
-                usize::from(u.body.vol.nx),
-                usize::from(u.body.turret_y),
-                usize::from(u.body.vol.nz),
-            );
-            let cell = (0..nx)
-                .flat_map(|x| (0..ty).flat_map(move |y| (0..nz).map(move |z| [x, y, z])))
-                .find(|p| u.body.vol.get(p[0], p[1], p[2]))
-                .expect("hull cell");
-            assert!(u.body.remove(cell[0], cell[1], cell[2]));
-            u.removed.push(cell.map(|v| v as u8));
-            u.revision += 1;
-        }
-        for _ in 0..200 {
-            app.update();
-            let done = {
-                let art = app.world().resource::<WitnessArt>();
-                let rev = art.geometry.units[0].revision;
-                art.seen[0] == Some(rev) && art.pending[0].is_none()
-            };
-            if done {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        damage_hull_cell(&mut app, 0);
+        wait_unit_revision(&mut app, 0);
         let damaged_tank_0 = unit_mesh_ids(app.world_mut(), 0);
         assert_eq!(damaged_tank_0.len(), tank_template.len());
         assert!(
@@ -2049,18 +2767,7 @@ mod tests {
             let mut scene = app.world_mut().resource_mut::<Scene>();
             scene.sim.units[1].status.alive = false;
         }
-        for _ in 0..200 {
-            app.update();
-            let done = {
-                let art = app.world().resource::<WitnessArt>();
-                let rev = art.geometry.units[1].revision;
-                art.seen[1] == Some(rev) && art.pending[1].is_none()
-            };
-            if done {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        wait_unit_revision(&mut app, 1);
         let dead_tank_1 = unit_mesh_ids(app.world_mut(), 1);
         assert!(dead_tank_1.iter().zip(&tank_template).all(|(a, b)| a.2 != b.2));
         for id in 2..64 {
@@ -2071,12 +2778,175 @@ mod tests {
         {
             let mut scene = app.world_mut().resource_mut::<Scene>();
             scene.generation += 1;
-            scene.sim.units[0] = RangeUnit::of_kind(RangeUnitKind::Tank, scene.sim.units[0].at);
-            scene.sim.units[1] = RangeUnit::of_kind(RangeUnitKind::Tank, scene.sim.units[1].at);
+            scene.sim.units[0] = RangeUnit::original_kind(RangeUnitKind::Tank, scene.sim.units[0].at);
+            scene.sim.units[1] = RangeUnit::original_kind(RangeUnitKind::Tank, scene.sim.units[1].at);
         }
         app.update();
         for id in 0..64 {
             assert_eq!(unit_mesh_ids(app.world_mut(), id), tank_template);
+        }
+        for id in 64..128 {
+            assert_eq!(unit_mesh_ids(app.world_mut(), id), strider_template);
+        }
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn foundry_sixty_four_allied_tanks_and_striders_share_handles_across_bounded_cold_builds_and_isolate_damage() {
+        let sim = allied_tank_strider_sim(RangeUnit::of_kind);
+        assert!(sim.units[0].authored_template().is_some());
+        assert!(sim.units[64].authored_template().is_some());
+        assert!(unit_names::picture(&sim, 0).is_some());
+        assert!(unit_names::picture(&sim, 64).is_some());
+
+        let mut app = witness_test_app(sim);
+        let (clean_mats, burned_mats): (Vec<_>, Vec<_>) = {
+            let art = app.world().resource::<WitnessArt>();
+            (
+                art.materials.iter().map(Handle::id).collect(),
+                art.burned_materials.iter().map(Handle::id).collect(),
+            )
+        };
+
+        // Tick 1: at most one cold Foundry template builds immediately; all 64 Tanks share it while Striders defer.
+        app.update();
+        {
+            let art = app.world().resource::<WitnessArt>();
+            assert_eq!(art.seen.len(), 128);
+            assert!(art.seen[..64].iter().all(Option::is_some));
+            assert!(art.pending[..64].iter().all(Option::is_none));
+            assert!(
+                art.seen[64..].iter().all(Option::is_none),
+                "second cold Foundry template must respect the 1-per-tick cold build budget"
+            );
+            assert!(art.pending[64..].iter().filter(|p| p.is_some()).count() <= 2);
+        }
+        let tank_template = unit_mesh_ids(app.world_mut(), 0);
+        assert!(!tank_template.is_empty());
+        for id in 1..64 {
+            assert_eq!(
+                unit_mesh_ids(app.world_mut(), id),
+                tank_template,
+                "foundry tank {id} did not share allied template handles in tick 1"
+            );
+        }
+
+        // Tick 2: Strider template publishes once and immediately populates all non-pending Striders.
+        app.update();
+        {
+            let art = app.world().resource::<WitnessArt>();
+            assert!(
+                art.seen[66..].iter().all(Option::is_some)
+                    && art.pending[66..].iter().all(Option::is_none),
+                "cached Foundry strider template must populate non-pending striders in tick 2"
+            );
+        }
+        // Let any cold-miss worker queued at the end of tick 1 finish and bind to the shared handles.
+        let mut settled = false;
+        for _ in 0..2000 {
+            let done = {
+                let art = app.world().resource::<WitnessArt>();
+                art.seen.iter().all(Option::is_some) && art.pending.iter().all(Option::is_none)
+            };
+            if done {
+                settled = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            app.update();
+        }
+        assert!(settled, "bounded Foundry cold-miss pass did not settle");
+
+        let strider_template = unit_mesh_ids(app.world_mut(), 64);
+        assert!(!strider_template.is_empty());
+        assert_ne!(tank_template, strider_template);
+        for id in 0..64 {
+            assert_eq!(
+                unit_mesh_ids(app.world_mut(), id),
+                tank_template,
+                "foundry tank {id} did not keep shared template handles"
+            );
+        }
+        for id in 64..128 {
+            assert_eq!(
+                unit_mesh_ids(app.world_mut(), id),
+                strider_template,
+                "foundry strider {id} did not share allied template handles"
+            );
+        }
+        for &(_, _, mesh_id) in tank_template.iter().chain(&strider_template) {
+            let mesh = app
+                .world()
+                .resource::<Assets<Mesh>>()
+                .get(mesh_id)
+                .expect("shared Foundry template mesh must stay live");
+            assert!(mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD));
+        }
+
+        // Damage Tank #0: damaged hull splits onto distinct Mesh AssetIds while Tanks 1..64 keep shared handles.
+        damage_hull_cell(&mut app, 0);
+        wait_unit_revision(&mut app, 0);
+        let damaged_tank_0 = unit_mesh_ids(app.world_mut(), 0);
+        let template_hull_ids: Vec<_> = tank_template
+            .iter()
+            .filter(|(seg, _, _)| seg.is_none())
+            .map(|(_, _, id)| *id)
+            .collect();
+        let damaged_hull_ids: Vec<_> = damaged_tank_0
+            .iter()
+            .filter(|(seg, _, _)| seg.is_none())
+            .map(|(_, _, id)| *id)
+            .collect();
+        assert!(!template_hull_ids.is_empty());
+        assert!(!damaged_hull_ids.is_empty());
+        assert!(
+            damaged_hull_ids
+                .iter()
+                .all(|id| !template_hull_ids.contains(id)),
+            "damaged Foundry tank hull must split onto distinct Mesh AssetIds"
+        );
+        for id in 1..64 {
+            assert_eq!(unit_mesh_ids(app.world_mut(), id), tank_template);
+        }
+        for &(_, _, mesh_id) in &tank_template {
+            assert!(app.world().resource::<Assets<Mesh>>().contains(mesh_id));
+        }
+
+        // Kill Tank #1: Tank #1 switches to burned materials while Tanks 2..64 keep clean shared handles.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.units[1].status.alive = false;
+        }
+        wait_unit_revision(&mut app, 1);
+        let dead_mats = unit_material_ids(app.world_mut(), 1);
+        assert!(!dead_mats.is_empty());
+        assert!(
+            dead_mats.iter().all(|id| burned_mats.contains(id)),
+            "dead Foundry tank must use burned materials"
+        );
+        for id in 2..64 {
+            assert_eq!(unit_mesh_ids(app.world_mut(), id), tank_template);
+            let mats = unit_material_ids(app.world_mut(), id);
+            assert!(!mats.is_empty() && mats.iter().all(|m| clean_mats.contains(m)));
+        }
+
+        // Warm scene generation reset reuses exact cached Foundry handles in 1 pass with zero cold builds.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.generation += 1;
+            scene.sim.units[0] = RangeUnit::of_kind(RangeUnitKind::Tank, scene.sim.units[0].at);
+            scene.sim.units[1] = RangeUnit::of_kind(RangeUnitKind::Tank, scene.sim.units[1].at);
+        }
+        app.update();
+        {
+            let art = app.world().resource::<WitnessArt>();
+            assert!(art.seen.iter().all(Option::is_some));
+            assert!(art.pending.iter().all(Option::is_none));
+        }
+        for id in 0..64 {
+            assert_eq!(unit_mesh_ids(app.world_mut(), id), tank_template);
+            let mats = unit_material_ids(app.world_mut(), id);
+            assert!(!mats.is_empty() && mats.iter().all(|m| clean_mats.contains(m)));
         }
         for id in 64..128 {
             assert_eq!(unit_mesh_ids(app.world_mut(), id), strider_template);

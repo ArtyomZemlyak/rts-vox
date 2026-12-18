@@ -1,0 +1,1439 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Узлы разлома — Perimeter / 01</title>
+<style>
+:root{
+  --bg:#080d16;--panel:#0d1522;--panel2:#121d2e;--stage:#050910;
+  --line:rgba(148,179,214,.14);--line2:rgba(148,179,214,.28);
+  --ink:#e8f0f8;--sub:#96acc6;--muted:#647b96;
+  --mint:#3de0b4;--mint-d:rgba(61,224,180,.13);
+  --warn:#ff7a3d;--warn-d:rgba(255,122,61,.15);
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:ui-monospace,"Cascadia Mono","SFMono-Regular",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:clip}
+button,input{font:inherit;color:inherit}
+button{background:none;border:1px solid var(--line);border-radius:6px;cursor:pointer;transition:border-color .15s,background .15s,color .15s}
+button:hover:not(:disabled){border-color:var(--line2);background:var(--panel2)}
+button:focus-visible{outline:2px solid var(--mint);outline-offset:1px}
+button:disabled{opacity:.4;cursor:not-allowed}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.wrap{max-width:1460px;margin:0 auto;padding:14px 18px 26px;overflow-x:clip}
+
+#topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 14px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}
+#badge{font:600 11px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mint);border:1px solid rgba(61,224,180,.36);background:var(--mint-d);padding:6px 8px;border-radius:4px;white-space:nowrap}
+#title{margin:0;font-size:19px;font-weight:650;letter-spacing:-.01em;overflow-wrap:anywhere}
+#case-tabs{display:flex;flex-wrap:wrap;gap:6px;max-width:100%;min-width:0}
+.case-btn{padding:6px 10px;font-size:12.5px;font-weight:550;line-height:1.25;color:var(--sub);background:var(--panel);max-width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis}
+.case-btn.active,.case-btn.active:hover:not(:disabled){color:var(--ink);border-color:var(--mint);background:var(--mint-d)}
+
+#app-error{margin-top:12px;padding:12px 14px;border:1px solid var(--warn);background:var(--warn-d);border-radius:6px;color:#ffd8c7;display:none}
+#app-error.show{display:block}
+
+#case-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px;padding:14px 0 12px}
+.case-meta{min-width:0;flex:1 1 260px;max-width:100%}
+.case-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+#case-title{margin:0;font-size:22px;font-weight:650;letter-spacing:-.015em;overflow-wrap:anywhere}
+#case-kind{font:600 11px/1 var(--mono);color:var(--sub);border:1px solid var(--line2);padding:4px 7px;border-radius:4px}
+#case-sub{margin:5px 0 0;color:var(--sub);font-size:14px;max-width:74ch;overflow-wrap:anywhere}
+
+#mode-tabs{display:inline-flex;padding:3px;background:var(--panel);border:1px solid var(--line);border-radius:8px;gap:3px;max-width:100%}
+.mode-btn{border:0;padding:8px 14px;font-size:13px;font-weight:600;color:var(--sub);border-radius:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mode-btn:hover:not(:disabled){background:var(--panel2);color:var(--ink)}
+.mode-btn.active,.mode-btn.active:hover:not(:disabled),.mode-btn.active:focus-visible{background:var(--mint);color:#04110e}
+
+#stage-grid{display:grid;grid-template-columns:minmax(0,1fr) 348px;gap:16px;align-items:start}
+#viewport-col{min-width:0;display:flex;flex-direction:column;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0;max-width:100%}
+.hidden{display:none!important}
+
+#video-panel{overflow:hidden}
+.video-stage{position:relative;width:100%;aspect-ratio:16/9;background:var(--stage)}
+#clip-video{width:100%;height:100%;display:block;object-fit:contain;background:var(--stage)}
+#video-error{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:20px;background:rgba(8,13,22,.9);color:#ffd2be}
+#video-error.show{display:flex}
+.video-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 14px;border-top:1px solid var(--line)}
+#video-meta{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--sub)}
+#video-meta b{color:var(--ink);font-weight:600}
+.cta-3d{padding:7px 12px;font-size:12px;font-weight:600;border-color:rgba(61,224,180,.42);color:var(--mint);background:var(--mint-d)}
+
+#gl-panel{overflow:hidden}
+#gl-wrap{position:relative;width:100%;aspect-ratio:16/9;background:var(--bg);overflow:hidden;touch-action:none;user-select:none}
+#gl-canvas{width:100%;height:100%;display:block;cursor:grab}
+#gl-canvas.drag{cursor:grabbing}
+.gl-bar{position:absolute;top:10px;left:10px;right:10px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;pointer-events:none}
+.gl-actions{display:flex;gap:6px;pointer-events:auto}
+.gl-actions button{background:rgba(13,21,34,.84);border-color:var(--line2);padding:5px 10px;font-size:12px;font-weight:550}
+.gl-actions button.on{border-color:var(--mint);color:var(--mint);background:rgba(12,35,34,.88)}
+#gl-hint{font-size:11px;color:var(--sub);background:rgba(8,13,22,.72);padding:4px 8px;border-radius:4px;border:1px solid var(--line)}
+#gl-error{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:22px;background:rgba(8,13,22,.92);color:#ffd2be;font-size:14px}
+#gl-error.show{display:flex}
+
+#controls{padding:12px 14px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:11px}
+.ctrl-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ctrl-row button{padding:6px 10px;font-size:12px;font-weight:600;background:var(--panel2)}
+#btn-play{min-width:78px;border-color:rgba(61,224,180,.45);color:var(--mint)}
+#btn-play.playing{background:var(--mint);color:#04110e;border-color:var(--mint)}
+#btn-loop.on{border-color:var(--mint);color:var(--mint);background:var(--mint-d)}
+#speed-group{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;margin-left:auto}
+#speed-group button{border:0;border-right:1px solid var(--line);border-radius:0;padding:6px 8px;font-size:12px;background:var(--panel)}
+#speed-group button:last-child{border-right:0}
+#speed-group button.on{background:var(--mint-d);color:var(--mint)}
+#time-readout{font-size:12px;color:var(--sub);margin-left:4px}
+
+.slider-box{display:flex;flex-direction:column;gap:5px}
+.slider-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;font-size:12px;color:var(--sub)}
+.slider-head strong{color:var(--ink);font-weight:600}
+.seek-wrap{position:relative;padding:4px 0}
+#event-ticks{position:absolute;left:7px;right:7px;top:0;bottom:0;pointer-events:none}
+.ev-tick{position:absolute;top:2px;bottom:2px;width:2px;background:var(--warn);border-radius:1px;transform:translateX(-1px)}
+input[type=range]{width:100%;margin:0;accent-color:var(--mint);cursor:pointer;height:18px;background:transparent}
+#slice-range{accent-color:var(--mint)}
+
+#inspector{display:flex;flex-direction:column;gap:12px;min-width:0}
+.sec{padding:12px 14px}
+.sec-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.sec-t{margin:0;font-size:12px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--sub)}
+
+.stats-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px 10px;min-width:0;overflow:hidden}
+.stat.wide{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 10px}
+.stat-l{font-size:11px;color:var(--sub)}
+.stat-v{font-size:18px;font-weight:650;color:var(--ink);line-height:1.2;margin-top:2px;overflow-wrap:anywhere}
+.stat.wide .stat-v{margin-top:0;white-space:nowrap}
+.stat.warn .stat-v{color:var(--warn)}
+.stat.mint .stat-v{color:var(--mint)}
+#blast-readout{margin-top:8px;padding:7px 10px;border-radius:6px;font-size:12px;color:var(--sub);background:rgba(255,122,61,.06);border:1px solid rgba(255,122,61,.2);overflow-wrap:anywhere}
+#blast-readout.hot{color:#ffd6c4;background:var(--warn-d);border-color:var(--warn)}
+
+.leg-tools{display:flex;gap:6px}
+.leg-tools button{padding:4px 8px;font-size:11px}
+#part-list{list-style:none;margin:0;padding:0;max-height:290px;overflow:auto;display:flex;flex-direction:column;gap:4px}
+.part-item{display:grid;grid-template-columns:12px minmax(0,1fr) auto;align-items:center;gap:8px;padding:6px 8px;border:1px solid transparent;border-radius:6px;cursor:pointer;background:rgba(18,29,46,.55)}
+.part-item:hover{border-color:var(--line2);background:var(--panel2)}
+.part-item.sel{border-color:var(--mint);background:var(--mint-d)}
+.part-item.dim{opacity:.48}
+.sw{width:11px;height:11px;border-radius:3px;border:1px solid rgba(255,255,255,.22)}
+.p-info{min-width:0}
+.p-name{display:block;font-size:13px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.p-raw{display:block;font:11px/1.2 var(--mono);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.p-meta{text-align:right;font:11px/1.25 var(--mono);color:var(--sub);white-space:nowrap}
+.p-pins{display:block;color:var(--mint)}
+
+#bond-panel{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--sub)}
+.bond-list{display:flex;flex-direction:column;gap:4px;margin-top:6px;max-height:140px;overflow:auto}
+.bond-row{display:flex;justify-content:space-between;gap:8px;padding:4px 6px;border-radius:4px;background:rgba(18,29,46,.5)}
+.bond-row span{min-width:0;overflow-wrap:anywhere}
+.bond-row b{color:var(--mint);font-family:var(--mono);font-weight:600;white-space:nowrap}
+
+#model-note p{margin:0 0 8px;font-size:12.5px;color:var(--sub);line-height:1.5}
+#model-note p:last-child{margin-bottom:0}
+#model-note b{color:var(--ink);font-weight:600}
+
+@media (max-width:1059px){
+  #stage-grid{grid-template-columns:minmax(0,1fr)}
+  #part-list{max-height:240px}
+}
+@media (max-width:600px){
+  .wrap{padding:10px 12px 22px}
+  #topbar{gap:8px}
+  #title{font-size:17px}
+  #case-tabs{width:100%;flex-wrap:wrap;gap:5px}
+  .case-btn{flex:0 1 auto;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;padding:5px 8px;font-size:11.5px}
+  #case-title{font-size:19px}
+  #mode-tabs{width:100%}
+  .mode-btn{flex:1;text-align:center;padding:7px 10px;font-size:12.5px}
+  #gl-wrap{aspect-ratio:4/3;min-height:260px}
+  #gl-hint{display:none}
+  #speed-group{margin-left:0}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header id="topbar">
+    <div class="brand">
+      <span id="badge">Perimeter / 01</span>
+      <h1 id="title">Узлы разлома</h1>
+    </div>
+    <nav id="case-tabs" aria-label="Выбор сцены"></nav>
+  </header>
+
+  <div id="app-error" role="alert"></div>
+
+  <section id="case-head">
+    <div class="case-meta">
+      <div class="case-row">
+        <h2 id="case-title">—</h2>
+        <span id="case-kind">—</span>
+      </div>
+      <p id="case-sub"></p>
+    </div>
+    <div id="mode-tabs" role="tablist" aria-label="Режим просмотра">
+      <button id="mode-video" class="mode-btn active" role="tab" aria-selected="true">Фильм из игры</button>
+      <button id="mode-3d" class="mode-btn" role="tab" aria-selected="false">3D-разбор</button>
+    </div>
+  </section>
+
+  <main id="stage-grid">
+    <section id="viewport-col">
+      <section id="video-panel" class="card">
+        <div class="video-stage">
+          <video id="clip-video" playsinline controls preload="metadata"></video>
+          <div id="video-error"></div>
+        </div>
+        <div class="video-foot">
+          <div id="video-meta"></div>
+          <button id="btn-open-3d" class="cta-3d">Открыть 3D-разбор</button>
+        </div>
+      </section>
+
+      <section id="gl-panel" class="card hidden">
+        <div id="gl-wrap">
+          <canvas id="gl-canvas"></canvas>
+          <div class="gl-bar">
+            <div class="gl-actions">
+              <button id="btn-reset">Сброс вида</button>
+              <button id="btn-iso" disabled>Изоляция</button>
+            </div>
+            <span id="gl-hint">Поворот мышью · Колесо для масштаба</span>
+          </div>
+          <div id="gl-error" role="alert"></div>
+        </div>
+        <div id="controls">
+          <div class="ctrl-row">
+            <button id="btn-play">Старт</button>
+            <button id="btn-prev" title="Шаг назад">−1</button>
+            <button id="btn-next" title="Шаг вперёд">+1</button>
+            <button id="btn-loop" class="on">Цикл</button>
+            <span id="time-readout" class="num">Шаг 0 / 0 · 0.00 с</span>
+            <div id="speed-group" aria-label="Скорость">
+              <button data-spd="0.25">0.25×</button>
+              <button data-spd="0.5">0.5×</button>
+              <button data-spd="1" class="on">1×</button>
+              <button data-spd="2">2×</button>
+            </div>
+          </div>
+          <div class="slider-box">
+            <div class="slider-head"><span>Шкала физики (оранжевые метки обозначают взрывы)</span><strong id="step-pct" class="num">0%</strong></div>
+            <div class="seek-wrap">
+              <div id="event-ticks"></div>
+              <input id="seek-range" type="range" min="0" max="0" value="0" step="1">
+            </div>
+          </div>
+          <div class="slider-box">
+            <div class="slider-head"><span>Горизонтальный срез по высоте Y</span><strong id="slice-readout" class="num">Все слои</strong></div>
+            <input id="slice-range" type="range" min="0" max="100" value="100" step="1">
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <aside id="inspector">
+      <section id="stats-panel" class="card sec">
+        <div class="sec-h">
+          <h3 class="sec-t">Телеметрия шага</h3>
+          <span id="stat-step-tag" class="num" style="font-size:11px;color:var(--muted)">шаг 0</span>
+        </div>
+        <div class="stats-grid">
+          <div class="stat mint"><div class="stat-l">В корпусе</div><div id="stat-live" class="stat-v num">0</div></div>
+          <div class="stat"><div class="stat-l">В обломках</div><div id="stat-cells" class="stat-v num">0</div></div>
+          <div class="stat wide"><span class="stat-l">Всего ячеек</span><span id="stat-total" class="stat-v num">0</span></div>
+          <div class="stat"><div class="stat-l">Обломков</div><div id="stat-parts" class="stat-v num">0</div></div>
+          <div class="stat warn"><div class="stat-l">В движении</div><div id="stat-flying" class="stat-v num">0</div></div>
+          <div class="stat wide"><span class="stat-l">Ячеек в крупнейшем обломке</span><span id="stat-big" class="stat-v num">0</span></div>
+        </div>
+        <div id="blast-readout"></div>
+      </section>
+
+      <section id="legend-panel" class="card sec">
+        <div class="sec-h">
+          <h3 class="sec-t">Секции конструкции</h3>
+          <div class="leg-tools">
+            <button id="btn-clear-part" disabled>Все секции</button>
+          </div>
+        </div>
+        <ul id="part-list"></ul>
+        <div id="bond-panel"></div>
+      </section>
+
+      <section id="model-note" class="card sec">
+        <div class="sec-h"><h3 class="sec-t">Как устроен разбор</h3></div>
+        <p id="note-phys"></p>
+        <p>В 3D показаны только части юнита. Рельеф и обломки под ними видны в фильме из игры. Физическая опора фиксирует контакт без проверки устойчивости к опрокидыванию.</p>
+        <p>При взрыве рвутся контакты между секциями. Оторванные части улетают как жёсткие обломки с сохранением формы сетки.</p>
+        <p><b>В корпусе</b> считает ячейки на уцелевшей основе. <b>В обломках</b> показывает отделившиеся ячейки. <b>Всего ячеек</b> даёт их сумму. <b>Обломков</b> и <b>В движении</b> считают отдельные отколовшиеся фрагменты. <b>Ячеек в крупнейшем обломке</b> отражает размер самого массивного из них.</p>
+      </section>
+    </aside>
+  </main>
+</div>
+
+<script>
+const bundle=/*__BUNDLE__*/null;
+(() => {
+'use strict';
+
+const $ = id => document.getElementById(id);
+const PAL = [
+  [0.24,0.82,0.68],[0.36,0.66,0.96],[0.95,0.58,0.26],[0.88,0.42,0.52],
+  [0.64,0.82,0.34],[0.70,0.56,0.94],[0.94,0.78,0.28],[0.26,0.76,0.88],
+  [0.92,0.46,0.34],[0.46,0.86,0.56],[0.54,0.64,0.94],[0.86,0.64,0.44],
+  [0.78,0.50,0.78],[0.40,0.78,0.76],[0.90,0.68,0.54],[0.62,0.76,0.88]
+];
+const NOUNS = {
+  chassis:'Шасси',crown:'Верхняя секция',carapace:'Панцирь',plinth:'Основание',
+  hall:'Цех',roof:'Крыша',wall:'Стена',rim:'Обод колеса',hub:'Ступица',
+  bogie:'Тележка',tread:'Гусеница',fairing:'Обтекатель',upper:'Верхняя опора',
+  lower:'Нижняя опора',foot:'Опора',fore:'Передняя секция',aft:'Кормовая секция',
+  trim:'Бронепанель'
+};
+const QUAL = {fore:'перед.',aft:'корм.',L:'лев.',R:'прав.'};
+
+function hslRgb(h, s, l) {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const hp = ((h % 360) + 360) % 360 / 60;
+  const x = c * (1 - Math.abs(hp % 2 - 1));
+  const [r, g, b] = hp < 1 ? [c, x, 0] : hp < 2 ? [x, c, 0] : hp < 3 ? [0, c, x]
+    : hp < 4 ? [0, x, c] : hp < 5 ? [x, 0, c] : [c, 0, x];
+  const m = l - c * 0.5;
+  return [r + m, g + m, b + m];
+}
+function isTrimPart(raw) {
+  const s = String(raw || '');
+  return s === 'trim' || /(?:^|\.)trim(?:\.\d+)?$/.test(s);
+}
+function buildPartPalette(names) {
+  const out = [];
+  let mainIdx = 0, trimIdx = 0;
+  for (let i = 0; i < (names || []).length; i++) {
+    if (isTrimPart(names[i])) {
+      const hue = 194 + ((trimIdx * 23) % 52) - 18;
+      const sat = 0.24 + (trimIdx % 3) * 0.08;
+      const lum = 0.48 + ((trimIdx * 5) % 7) * 0.042;
+      out.push(hslRgb(hue, sat, lum));
+      trimIdx++;
+    } else {
+      out.push(mainIdx < PAL.length ? PAL[mainIdx] : hslRgb((mainIdx * 137.508) % 360, 0.56, 0.62));
+      mainIdx++;
+    }
+  }
+  return out;
+}
+function partColor(i) {
+  return (st.palette && st.palette[i]) || PAL[i % PAL.length];
+}
+
+function ruPart(raw) {
+  if (!raw) return 'Секция';
+  const toks = String(raw).split('.');
+  if (toks.length === 1) return NOUNS[toks[0]] || String(raw);
+  let num = '';
+  if (/^\d+$/.test(toks[toks.length - 1])) num = String(parseInt(toks.pop(), 10));
+  const baseKey = toks.pop();
+  const base = NOUNS[baseKey] || baseKey;
+  const qs = toks.map(t => QUAL[t] || t).join(' ');
+  const head = num ? `${base} ${num}` : base;
+  return qs ? `${head} · ${qs}` : head;
+}
+function pl(n, a, b, c) {
+  const k = Math.abs(n) % 100, d = k % 10;
+  return (k > 10 && k < 20) ? c : (d === 1 ? a : (d > 1 && d < 5 ? b : c));
+}
+function rgbCss(c) { return `rgb(${Math.round(c[0]*255)},${Math.round(c[1]*255)},${Math.round(c[2]*255)})`; }
+function fmtInt(n) { return Math.round(n || 0).toLocaleString('ru-RU'); }
+
+function normBonds(c) {
+  const names = c.names || [], out = [];
+  for (const b of (c.bonds || [])) {
+    const a = typeof b[0] === 'number' ? b[0] : names.indexOf(b[0]);
+    const d = typeof b[1] === 'number' ? b[1] : names.indexOf(b[1]);
+    const cnt = Number(b[2]) || 0;
+    if (a >= 0 && a < names.length && d >= 0 && d < names.length && cnt > 0) out.push([a, d, cnt]);
+  }
+  return out;
+}
+
+function b64Bytes(s) {
+  const bin = atob(s);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return u8;
+}
+
+function decodeCase(c) {
+  const nSteps = Math.max(1, (c.steps || []).length);
+  const count = c.count | 0, nt = c.nt | 0;
+  if (count < 0 || nt < 0) throw new Error('Некорректные счётчики ячеек или матриц.');
+  const cellBytes = count ? b64Bytes(c.cells || '') : new Uint8Array(0);
+  if (cellBytes.byteLength < count * 16) throw new Error('Буфер cells короче заявленного числа ячеек.');
+  const frameBytes = (count && nt) ? b64Bytes(c.frames || '') : new Uint8Array(0);
+  if (count && nt && frameBytes.byteLength < nSteps * nt * 64) throw new Error('Буфер frames короче заявленного числа шагов.');
+  const u16 = new Uint16Array(cellBytes.buffer, 0, count * 8);
+  const frames = (count && nt) ? new Float32Array(frameBytes.buffer, 0, nSteps * nt * 16) : new Float32Array(0);
+
+  const partCounts = new Uint32Array(Math.max(1, (c.names || []).length));
+  let minX = 1e9, minY = 1e9, minZ = 1e9, maxX = -1e9, maxY = -1e9, maxZ = -1e9;
+  let valid = 0;
+
+  for (let i = 0; i < count; i++) {
+    const o = i * 8;
+    const x = u16[o], y = u16[o + 1], z = u16[o + 2], pid = u16[o + 3];
+    const m0 = u16[o + 6] === 0 ? u16[o + 5] : u16[o + 4];
+    if (pid < partCounts.length) partCounts[pid]++;
+    if (m0 < nt) {
+      const mo = m0 * 16;
+      const sx2 = frames[mo]*frames[mo] + frames[mo+1]*frames[mo+1] + frames[mo+2]*frames[mo+2];
+      if (sx2 > 1e-12) {
+        const mx = x + 0.5, my = y + 0.5, mz = z + 0.5;
+        const wx = frames[mo]*mx + frames[mo+4]*my + frames[mo+8]*mz + frames[mo+12];
+        const wy = frames[mo+1]*mx + frames[mo+5]*my + frames[mo+9]*mz + frames[mo+13];
+        const wz = frames[mo+2]*mx + frames[mo+6]*my + frames[mo+10]*mz + frames[mo+14];
+        if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+        if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+        if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+        valid++;
+      }
+    }
+  }
+  const pitch = c.scale > 0 ? c.scale : 0.1;
+  const ctr = valid ? [(minX+maxX)/2, (minY+maxY)/2, (minZ+maxZ)/2] : (c.center || [0,0,0]).slice();
+  const floorY = valid ? minY - pitch * 0.5 : ctr[1] - (c.extent || 2) * 0.5;
+  const topY = valid ? maxY + pitch * 0.5 : ctr[1] + (c.extent || 2) * 0.5;
+  const ext = Math.max(c.extent || 0, valid ? Math.max(maxX-minX+pitch, maxY-minY+pitch, maxZ-minZ+pitch) : 2, 0.5);
+  const rx = valid ? Math.max(pitch, (maxX - minX + pitch) * 0.58) : ext * 0.5;
+  const rz = valid ? Math.max(pitch, (maxZ - minZ + pitch) * 0.58) : ext * 0.5;
+
+  return {
+    cellBytes: cellBytes.subarray(0, count * 16), frames, count, nt, nSteps,
+    partCounts, center: ctr, floorY, topY, extent: ext, pitch, shadowRad: [rx, rz]
+  };
+}
+
+// --- Math & Geometry ---
+function mPersp(fovy, asp, n, f) {
+  const k = 1 / Math.tan(fovy * 0.5), nf = 1 / (n - f);
+  return new Float32Array([k/asp,0,0,0, 0,k,0,0, 0,0,(f+n)*nf,-1, 0,0,2*f*n*nf,0]);
+}
+function mLook(e, t) {
+  let zx = e[0]-t[0], zy = e[1]-t[1], zz = e[2]-t[2];
+  let l = Math.hypot(zx, zy, zz) || 1; zx /= l; zy /= l; zz /= l;
+  let xx = zz, xz = -zx; l = Math.hypot(xx, xz) || 1; xx /= l; xz /= l;
+  const yx = zy*xz, yy = zz*xx - zx*xz, yz = -zy*xx;
+  return new Float32Array([
+    xx,yx,zx,0, 0,yy,zy,0, xz,yz,zz,0,
+    -(xx*e[0]+xz*e[2]), -(yx*e[0]+yy*e[1]+yz*e[2]), -(zx*e[0]+zy*e[1]+zz*e[2]), 1
+  ]);
+}
+function mMul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++)
+    for (let r = 0; r < 4; r++)
+      o[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3];
+  return o;
+}
+function cubeGeo() {
+  const faces = [
+    [[1,0,0],[0,0,-1],[0,1,0]], [[-1,0,0],[0,0,1],[0,1,0]],
+    [[0,1,0],[1,0,0],[0,0,-1]], [[0,-1,0],[1,0,0],[0,0,1]],
+    [[0,0,1],[1,0,0],[0,1,0]], [[0,0,-1],[-1,0,0],[0,1,0]]
+  ];
+  const out = [];
+  const pt = (n, u, v, su, sv) => [0.5*(n[0]+su*u[0]+sv*v[0]), 0.5*(n[1]+su*u[1]+sv*v[1]), 0.5*(n[2]+su*u[2]+sv*v[2])];
+  for (const [n, u, v] of faces) {
+    const p = [pt(n,u,v,-1,-1), pt(n,u,v,1,-1), pt(n,u,v,1,1), pt(n,u,v,-1,1)];
+    for (const k of [0,1,2, 0,2,3]) out.push(...p[k], ...n);
+  }
+  return new Float32Array(out);
+}
+function octGeo() {
+  const v = [[0,1,0],[1,0,0],[0,0,1],[-1,0,0],[0,0,-1],[0,-1,0]];
+  const idx = [0,2,1, 0,3,2, 0,4,3, 0,1,4, 5,1,2, 5,2,3, 5,3,4, 5,4,1];
+  const out = [];
+  for (const i of idx) out.push(...v[i]);
+  return new Float32Array(out);
+}
+
+// --- WebGL2 Shaders ---
+const VS_CELL = `#version 300 es
+precision highp float;precision highp int;precision highp sampler2D;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+layout(location=2) in uvec4 aCell;
+layout(location=3) in uvec4 aMeta;
+uniform sampler2D uMats;
+uniform mat4 uVP;
+uniform int uStep,uMpr,uNt;
+uniform float uSliceY;
+uniform vec4 uPartCol[64];
+out vec3 vN,vW;out vec4 vC;out vec2 vUv;out float vFin,vDet;
+void main(){
+  int pid=min(int(aCell.w),63);
+  vec4 col=uPartCol[pid];
+  if(col.a<=0.01){gl_Position=vec4(2.,2.,2.,1.);return;}
+  bool det=(aMeta.z!=65535u)&&(uStep>=int(aMeta.z));
+  int mid=int(det?aMeta.y:aMeta.x);
+  if(mid<0||mid>=uNt){gl_Position=vec4(2.,2.,2.,1.);return;}
+  int r=mid/uMpr,cx=(mid-r*uMpr)*4;
+  mat4 M=mat4(texelFetch(uMats,ivec2(cx,r),0),texelFetch(uMats,ivec2(cx+1,r),0),
+              texelFetch(uMats,ivec2(cx+2,r),0),texelFetch(uMats,ivec2(cx+3,r),0));
+  if(dot(M[0].xyz,M[0].xyz)<1e-12){gl_Position=vec4(2.,2.,2.,1.);return;}
+  vec3 midL=vec3(aCell.xyz)+vec3(0.5);
+  vec3 midW=(M*vec4(midL,1.)).xyz;
+  if(midW.y>uSliceY){gl_Position=vec4(2.,2.,2.,1.);return;}
+  mat3 B=mat3(M);
+  vec3 p=aPos,n=aNorm;
+  if(determinant(B)<0.){p.x=-p.x;n.x=-n.x;}
+  vec4 wp=M*vec4(midL+p,1.);
+  vW=wp.xyz;vN=normalize(B*n);vC=col;
+  vec3 an=abs(n);
+  vUv=(an.x>0.5?p.yz:(an.y>0.5?p.xz:p.xy))+0.5;
+  vFin=float(aMeta.w);vDet=det?1.:0.;
+  gl_Position=uVP*wp;
+}`;
+
+const FS_CELL = `#version 300 es
+precision highp float;precision highp int;
+in vec3 vN,vW;in vec4 vC;in vec2 vUv;in float vFin,vDet;
+uniform vec3 uCam;uniform float uFloorY,uExt,uSliceY;
+out vec4 oCol;
+void main(){
+  vec3 N=normalize(vN),V=normalize(uCam-vW);
+  vec3 L1=normalize(vec3(0.58,0.92,0.48)),L2=normalize(vec3(-0.72,0.36,-0.58));
+  float d1=max(dot(N,L1),0.),d2=max(dot(N,L2),0.),hemi=0.5+0.5*N.y;
+  vec3 base=pow(max(vC.rgb,0.),vec3(2.2));
+  if(vC.a<0.5){float lm=dot(base,vec3(0.3,0.59,0.11));base=mix(vec3(0.03,0.05,0.09),vec3(lm)*0.32,0.4);}
+  else if(vC.a>1.1){base=mix(base,vec3(0.95),0.12);}
+  float f=mod(vFin,4.)/3.;
+  float ss=mix(0.14,0.36,f),sp=mix(18.,48.,f);
+  float spec=pow(max(dot(N,normalize(L1+V)),0.),sp)*ss;
+  float fres=pow(1.-max(dot(N,V),0.),3.)*0.18;
+  float ao=mix(0.72,1.,smoothstep(uFloorY,uFloorY+max(0.2,uExt*0.24),vW.y));
+  float edge=min(min(vUv.x,1.-vUv.x),min(vUv.y,1.-vUv.y));
+  float bev=mix(1.-clamp(1.-length(uCam-vW)/max(2.,uExt*3.6),0.,1.)*0.18,1.,smoothstep(0.02,0.12,edge));
+  vec3 amb=mix(vec3(0.06,0.09,0.16),vec3(0.24,0.35,0.48),hemi);
+  vec3 lit=base*(amb+vec3(1.0,0.96,0.88)*d1*1.12+vec3(0.34,0.58,0.74)*d2*0.42)*ao*bev;
+  lit+=vec3(0.95,0.98,1.)*spec+vec3(0.24,0.88,0.71)*fres*(vC.a>1.1?2.0:0.45);
+  if(uSliceY<1e8&&abs(vW.y-uSliceY)<max(0.05,uExt*0.02)&&N.y>0.7)lit=mix(lit,vec3(0.24,0.88,0.71),0.32);
+  if(vDet>0.5&&vC.a>=0.5)lit+=vec3(0.16,0.06,0.02)*fres*2.4;
+  lit=lit/(lit+vec3(0.62))*1.36;
+  oCol=vec4(pow(max(lit,0.),vec3(1./2.2)),1.);
+}`;
+
+const VS_FLOOR = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 aQ;
+uniform mat4 uVP;uniform vec3 uOrig;uniform float uRad;
+out vec3 vW;
+void main(){vW=uOrig+vec3(aQ.x*uRad,0.,aQ.y*uRad);gl_Position=uVP*vec4(vW,1.);}`;
+
+const FS_FLOOR = `#version 300 es
+precision highp float;
+in vec3 vW;
+uniform vec3 uOrig;uniform float uRad,uStepG,uShadStr;uniform vec2 uShadR;uniform vec4 uBlast;
+out vec4 oCol;
+float gln(vec2 p,float s){vec2 g=abs(fract(p/s-0.5)-0.5)/max(fwidth(p/s),vec2(1e-4));return 1.-min(min(g.x,g.y),1.);}
+void main(){
+  vec2 rel=vW.xz-uOrig.xz;
+  float fade=smoothstep(1.,0.12,length(rel)/uRad);
+  if(fade<=0.002)discard;
+  vec3 bg=vec3(0.031,0.051,0.086),fc=vec3(0.050,0.078,0.125);
+  vec3 col=fc+vec3(0.22,0.40,0.56)*gln(vW.xz,uStepG)*0.22+vec3(0.24,0.88,0.71)*gln(vW.xz,uStepG*5.)*0.22;
+  vec2 sr=rel/max(uShadR,vec2(0.1));
+  col*=1.-exp(-dot(sr,sr)*1.35)*uShadStr;
+  if(uBlast.z>=0.&&uBlast.z<=1.){
+    float bd=length(vW.xz-uBlast.xy),pulse=1.-uBlast.z;
+    float ring=exp(-pow((bd-uBlast.w)/max(0.015,uBlast.w*0.14),2.))*pulse;
+    float dotB=exp(-pow(bd/max(0.015,uBlast.w*0.22),2.))*pulse*pulse;
+    col+=vec3(1.,0.48,0.22)*(ring*0.62+dotB*0.18);
+  }
+  oCol=vec4(mix(bg,col,fade),1.);
+}`;
+
+const VS_BLAST = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aP;
+uniform mat4 uVP;uniform vec3 uPos;uniform float uR;
+out vec3 vP;
+void main(){vP=aP;gl_Position=uVP*vec4(uPos+aP*uR,1.);}`;
+
+const FS_BLAST = `#version 300 es
+precision highp float;
+in vec3 vP;
+uniform float uA;out vec4 oCol;
+void main(){
+  float shade=0.78+0.22*clamp(vP.y*0.5+0.5,0.,1.);
+  oCol=vec4(vec3(1.,0.48,0.20)*shade,uA);
+}`;
+
+// --- App State ---
+const RENDER_MIN_MS = 1000 / 30;
+const st = {
+  idx: 0, mode: 'video', step: 0, playPos: 0, playing: false, loop: true, speed: 1,
+  slicePct: 100, selPart: -1, iso: false, decoded: null, gl: null, palette: [],
+  cam: { yaw: 0.68, pitch: 0.42, dist: 10, tgt: [0, 0, 0] },
+  raf: 0, lastTs: 0, lastRenderTs: 0, dirty: false, vidPrimed: false, ptrs: new Map(), pinch0: 0
+};
+
+function curCase() { return bundle.cases[st.idx]; }
+function showAppErr(msg) { const el = $('app-error'); el.textContent = msg; el.classList.toggle('show', !!msg); }
+function showGLErr(msg) { const el = $('gl-error'); el.textContent = msg; el.classList.toggle('show', !!msg); }
+
+function compileProg(gl, vsSrc, fsSrc) {
+  const mk = (t, src) => {
+    const s = gl.createShader(t);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(s) || 'shader error';
+      gl.deleteShader(s); throw new Error(log);
+    }
+    return s;
+  };
+  const vs = mk(gl.VERTEX_SHADER, vsSrc), fs = mk(gl.FRAGMENT_SHADER, fsSrc);
+  const p = gl.createProgram();
+  gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+  gl.deleteShader(vs); gl.deleteShader(fs);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    const log = gl.getProgramInfoLog(p) || 'link error';
+    gl.deleteProgram(p); throw new Error(log);
+  }
+  return p;
+}
+
+function disposeGL() {
+  if (st.raf) { cancelAnimationFrame(st.raf); st.raf = 0; }
+  const g = st.gl;
+  if (!g) return;
+  const gl = g.ctx;
+  if (gl && !gl.isContextLost()) {
+    for (const b of g.bufs) gl.deleteBuffer(b);
+    for (const v of g.vaos) gl.deleteVertexArray(v);
+    for (const t of g.texs) gl.deleteTexture(t);
+    for (const p of g.progs) gl.deleteProgram(p);
+  }
+  st.gl = null;
+}
+
+function resetCam() {
+  const d = st.decoded, c = curCase();
+  const ext = d ? d.extent : (c.extent || 4);
+  const ctr = d ? d.center : (c.center || [0, 0, 0]);
+  const w = $('gl-wrap').clientWidth || 800, h = $('gl-wrap').clientHeight || 450;
+  const asp = Math.max(0.5, w / Math.max(1, h));
+  const tanH = Math.tan(19 * Math.PI / 180);
+  const tanMin = asp < 1 ? tanH * asp : tanH;
+  st.cam = { yaw: 0.68, pitch: 0.42, dist: (ext * 0.66 / tanMin) * 1.42, tgt: ctr.slice() };
+  requestRender();
+}
+
+function initGL() {
+  disposeGL();
+  showGLErr('');
+  const c = curCase();
+  try {
+    if (!st.decoded) st.decoded = decodeCase(c);
+  } catch (err) {
+    showGLErr(`Ошибка распаковки данных сцены · ${err.message}`);
+    return;
+  }
+  const canvas = $('gl-canvas');
+  const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
+  if (!gl) {
+    showGLErr('Браузер не создал контекст WebGL2. 3D-сцена недоступна, ролик остаётся активным.');
+    return;
+  }
+  try {
+    const d = st.decoded;
+    const pCell = compileProg(gl, VS_CELL, FS_CELL);
+    const pFloor = compileProg(gl, VS_FLOOR, FS_FLOOR);
+    const pBlast = compileProg(gl, VS_BLAST, FS_BLAST);
+
+    const bufs = [], vaos = [], texs = [], progs = [pCell, pFloor, pBlast];
+    const mkBuf = data => {
+      const b = gl.createBuffer(); bufs.push(b);
+      gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      return b;
+    };
+
+    // Cell VAO
+    const vCell = gl.createVertexArray(); vaos.push(vCell);
+    gl.bindVertexArray(vCell);
+    mkBuf(cubeGeo());
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    mkBuf(d.cellBytes);
+    gl.enableVertexAttribArray(2); gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_SHORT, 16, 0); gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3); gl.vertexAttribIPointer(3, 4, gl.UNSIGNED_SHORT, 16, 8); gl.vertexAttribDivisor(3, 1);
+
+    // Floor VAO
+    const vFloor = gl.createVertexArray(); vaos.push(vFloor);
+    gl.bindVertexArray(vFloor);
+    mkBuf(new Float32Array([-1,-1,-1,1,1,1, -1,-1,1,1,1,-1]));
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    // Blast VAO
+    const vBlast = gl.createVertexArray(); vaos.push(vBlast);
+    gl.bindVertexArray(vBlast);
+    mkBuf(octGeo());
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+
+    // Matrix RGBA32F texture (tiled within MAX_TEXTURE_SIZE)
+    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048;
+    const maxMpr = Math.max(1, Math.min(512, Math.floor(maxTex / 4)));
+    const mpr = Math.min(maxMpr, Math.max(1, d.nt));
+    const rows = Math.max(1, Math.ceil(Math.max(1, d.nt) / mpr));
+    if (rows > maxTex) throw new Error('Число матриц превышает предел текстуры WebGL2.');
+    const stage = new Float32Array(mpr * rows * 16);
+    const tex = gl.createTexture(); texs.push(tex);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, mpr * 4, rows, 0, gl.RGBA, gl.FLOAT, stage);
+
+    const u = (p, n) => gl.getUniformLocation(p, n);
+    st.gl = {
+      ctx: gl, bufs, vaos, texs, progs, vCell, vFloor, vBlast, tex, mpr, rows, stage,
+      uploadedStep: -1, partCols: new Float32Array(64 * 4),
+      uc: {
+        mats: u(pCell,'uMats'), vp: u(pCell,'uVP'), step: u(pCell,'uStep'), mpr: u(pCell,'uMpr'),
+        nt: u(pCell,'uNt'), sliceY: u(pCell,'uSliceY'),
+        pCol: u(pCell,'uPartCol'), cam: u(pCell,'uCam'), floorY: u(pCell,'uFloorY'), ext: u(pCell,'uExt')
+      },
+      uf: {
+        vp: u(pFloor,'uVP'), orig: u(pFloor,'uOrig'), rad: u(pFloor,'uRad'),
+        stepG: u(pFloor,'uStepG'), shadR: u(pFloor,'uShadR'), shadStr: u(pFloor,'uShadStr'), blast: u(pFloor,'uBlast')
+      },
+      ub: { vp: u(pBlast,'uVP'), pos: u(pBlast,'uPos'), r: u(pBlast,'uR'), a: u(pBlast,'uA') }
+    };
+    const err = gl.getError();
+    if (err) throw new Error(`WebGL error ${err}`);
+    st.lastRenderTs = 0;
+    resizeGL();
+    updatePartColors();
+    resetCam();
+    renderLegend();
+  } catch (err) {
+    disposeGL();
+    showGLErr(`Сбой инициализации WebGL2 · ${err.message}`);
+  }
+}
+
+function resizeGL() {
+  if (!st.gl) return;
+  const wrap = $('gl-wrap'), cv = $('gl-canvas');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(1, Math.round(wrap.clientWidth * dpr));
+  const h = Math.max(1, Math.round(wrap.clientHeight * dpr));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  requestRender();
+}
+
+function updatePartColors() {
+  if (!st.gl) return;
+  const arr = st.gl.partCols;
+  for (let i = 0; i < 64; i++) {
+    const c = partColor(i);
+    let a = 1.0;
+    if (st.selPart >= 0) a = (i === st.selPart) ? 1.35 : (st.iso ? 0.0 : 0.25);
+    arr[i*4] = c[0]; arr[i*4+1] = c[1]; arr[i*4+2] = c[2]; arr[i*4+3] = a;
+  }
+  requestRender();
+}
+
+function uploadStep(step) {
+  const g = st.gl, d = st.decoded;
+  if (!g || !d || !d.nt || g.uploadedStep === step) return;
+  const stride = d.nt * 16;
+  g.stage.set(d.frames.subarray(step * stride, (step + 1) * stride), 0);
+  const gl = g.ctx;
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, g.tex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, g.mpr * 4, g.rows, gl.RGBA, gl.FLOAT, g.stage);
+  g.uploadedStep = step;
+}
+
+function activeBlast(c, step) {
+  let best = null;
+  for (const ev of (c.events || [])) {
+    const dt = step - ev[0];
+    if (dt >= 0 && dt <= 12 && (!best || dt < best.dt)) best = { ev, dt };
+  }
+  return best;
+}
+
+function renderGL() {
+  const g = st.gl, d = st.decoded;
+  if (!g || !d || st.mode !== '3d') return;
+  const gl = g.ctx;
+  if (gl.isContextLost()) return;
+  const cv = $('gl-canvas');
+  if (!cv.width || !cv.height) return;
+
+  uploadStep(st.step);
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.clearColor(0.031, 0.051, 0.086, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.enable(gl.CULL_FACE);
+
+  const cam = st.cam;
+  const cp = Math.cos(cam.pitch);
+  const eye = [
+    cam.tgt[0] + Math.sin(cam.yaw) * cp * cam.dist,
+    cam.tgt[1] + Math.sin(cam.pitch) * cam.dist,
+    cam.tgt[2] + Math.cos(cam.yaw) * cp * cam.dist
+  ];
+  const vp = mMul(mPersp(38 * Math.PI / 180, cv.width / cv.height, Math.max(0.02, d.extent * 0.01), d.extent * 40), mLook(eye, cam.tgt));
+
+  const c = curCase();
+  const sRow = (c.steps && c.steps[st.step]) || [d.count, 0, 0, 0, 0];
+  const detFrac = d.count ? Math.min(1, (sRow[1] || 0) / d.count) : 0;
+  const blast = activeBlast(c, st.step);
+  const showBlast = !!blast && st.slicePct >= 100 && !(st.selPart >= 0 && st.iso);
+  const bAge = showBlast ? blast.dt / 12 : -1;
+  const bRad = Math.min(d.extent * 0.14, Math.max(d.pitch * 2.4, d.extent * 0.10));
+
+  // 1. Floor grid + contact shadow
+  gl.useProgram(g.progs[1]);
+  gl.bindVertexArray(g.vFloor);
+  gl.uniformMatrix4fv(g.uf.vp, false, vp);
+  gl.uniform3f(g.uf.orig, d.center[0], d.floorY - d.pitch * 0.04, d.center[2]);
+  gl.uniform1f(g.uf.rad, d.extent * 4.2);
+  gl.uniform1f(g.uf.stepG, d.extent > 18 ? 2.0 : (d.extent > 6 ? 1.0 : 0.5));
+  gl.uniform2f(g.uf.shadR, d.shadowRad[0] * (1 + detFrac * 0.35), d.shadowRad[1] * (1 + detFrac * 0.35));
+  gl.uniform1f(g.uf.shadStr, 0.72 * (1 - detFrac * 0.45));
+  gl.uniform4f(g.uf.blast, showBlast ? blast.ev[1] : 0, showBlast ? blast.ev[3] : 0, bAge, bRad);
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+  // 2. Instanced voxel cells
+  if (d.count > 0 && d.nt > 0) {
+    const sliceY = st.slicePct >= 100 ? 1e9 : (d.floorY + d.pitch + (d.topY - d.floorY) * (st.slicePct / 100));
+    gl.useProgram(g.progs[0]);
+    gl.bindVertexArray(g.vCell);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, g.tex);
+    gl.uniform1i(g.uc.mats, 0);
+    gl.uniformMatrix4fv(g.uc.vp, false, vp);
+    gl.uniform1i(g.uc.step, st.step);
+    gl.uniform1i(g.uc.mpr, g.mpr);
+    gl.uniform1i(g.uc.nt, d.nt);
+    gl.uniform1f(g.uc.sliceY, sliceY);
+    gl.uniform4fv(g.uc.pCol, g.partCols);
+    gl.uniform3fv(g.uc.cam, eye);
+    gl.uniform1f(g.uc.floorY, d.floorY);
+    gl.uniform1f(g.uc.ext, d.extent);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, d.count);
+  }
+
+  // 3. Subtle 3D blast origin marker
+  if (showBlast && bAge <= 1) {
+    const pulse = Math.pow(1 - bAge, 1.5);
+    const ptRad = Math.min(d.extent * 0.016, Math.max(d.pitch * 0.7, d.extent * 0.011));
+    gl.useProgram(g.progs[2]);
+    gl.bindVertexArray(g.vBlast);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
+    gl.uniformMatrix4fv(g.ub.vp, false, vp);
+    gl.uniform3f(g.ub.pos, blast.ev[1], blast.ev[2], blast.ev[3]);
+    gl.uniform1f(g.ub.r, ptRad * (0.75 + 0.25 * pulse));
+    gl.uniform1f(g.ub.a, 0.82 * pulse);
+    gl.drawArrays(gl.TRIANGLES, 0, 24);
+    gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+  }
+  gl.bindVertexArray(null);
+}
+
+function tick(ts) {
+  st.raf = 0;
+  if (st.mode !== '3d' || !st.gl) return;
+  if (document.hidden) { st.lastTs = 0; return; }
+  if (st.playing) {
+    let dt = 0;
+    if (st.lastTs) {
+      if (ts > st.lastTs) { dt = (ts - st.lastTs) / 1000; st.lastTs = ts; }
+    } else {
+      st.lastTs = ts;
+    }
+    const nSteps = Math.max(1, (curCase().steps || []).length);
+    st.playPos += dt * (bundle.fps || 20) * st.speed;
+    let ns = Math.floor(st.playPos);
+    if (ns >= nSteps) {
+      if (st.loop) {
+        st.playPos = ((st.playPos % nSteps) + nSteps) % nSteps;
+        ns = Math.floor(st.playPos);
+      } else {
+        ns = nSteps - 1; st.playPos = ns; setPlaying(false);
+      }
+    }
+    if (ns !== st.step) { st.step = ns; updateStepUI(); st.dirty = true; }
+  }
+  const canRender = !st.lastRenderTs || (ts - st.lastRenderTs) >= RENDER_MIN_MS - 1;
+  if (st.dirty && canRender) {
+    st.dirty = false;
+    st.lastRenderTs = ts;
+    renderGL();
+  }
+  if (st.playing || st.dirty) st.raf = requestAnimationFrame(tick);
+}
+
+function requestRender() {
+  if (st.mode !== '3d' || !st.gl) return;
+  st.dirty = true;
+  if (!st.raf && !document.hidden) st.raf = requestAnimationFrame(tick);
+}
+
+function setPlaying(v) {
+  st.playing = v;
+  st.lastTs = v ? performance.now() : 0;
+  const b = $('btn-play');
+  b.textContent = v ? 'Пауза' : 'Старт';
+  b.classList.toggle('playing', v);
+  if (v && st.mode === '3d' && st.gl) {
+    const nSteps = Math.max(1, (curCase().steps || []).length);
+    if (st.step >= nSteps - 1) { st.step = 0; st.playPos = 0; updateStepUI(); st.dirty = true; }
+    if (!st.raf && !document.hidden) st.raf = requestAnimationFrame(tick);
+  }
+}
+
+const VIDEO_FPS = 10;
+const VIDEO_LEAD_HOLD = 9;
+
+function videoTimeToStep(t, c = curCase()) {
+  const nSteps = Math.max(1, (c && c.steps ? c.steps.length : 1));
+  if (!Number.isFinite(t) || t <= 0) return 0;
+  const frame = Math.floor(t * VIDEO_FPS + 1e-3);
+  return Math.max(0, Math.min(nSteps - 1, frame - VIDEO_LEAD_HOLD));
+}
+
+function stepToVideoTime(step, vid, c = curCase()) {
+  const nSteps = Math.max(1, (c && c.steps ? c.steps.length : 1));
+  const s = Math.max(0, Math.min(nSteps - 1, step | 0));
+  let t = s === 0 ? 0.04 : (s + VIDEO_LEAD_HOLD + 0.2) / VIDEO_FPS;
+  if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+    t = s === 0 ? Math.min(0.04, vid.duration * 0.01) : Math.min(t, Math.max(0, vid.duration - 0.02));
+  }
+  return t;
+}
+
+function stopVideoSync() {
+  const vid = $('clip-video');
+  if (st.vidVfc && vid && typeof vid.cancelVideoFrameCallback === 'function') {
+    try { vid.cancelVideoFrameCallback(st.vidVfc); } catch (_) {}
+  }
+  st.vidVfc = 0;
+  if (st.vidRaf) {
+    cancelAnimationFrame(st.vidRaf);
+    st.vidRaf = 0;
+  }
+}
+
+function syncStepFromVideo(mediaTime) {
+  if (st.mode !== 'video' || !st.hasVideo || st.videoFailed || !st.vidReady) return;
+  if (st.pendingVideoStep != null) return;
+  const vid = $('clip-video');
+  if (!vid || vid.readyState < 1) return;
+  const t = Number.isFinite(mediaTime) ? mediaTime : vid.currentTime;
+  const ns = videoTimeToStep(t);
+  if (ns !== st.step) {
+    st.step = ns;
+    st.playPos = ns;
+    updateStepUI();
+  }
+}
+
+function startVideoSync() {
+  stopVideoSync();
+  const vid = $('clip-video');
+  if (st.mode !== 'video' || !st.hasVideo || st.videoFailed || !vid || vid.paused || vid.ended || document.hidden) return;
+  const gen = st.vidGen || 0;
+  if (typeof vid.requestVideoFrameCallback === 'function') {
+    const onFrame = (_now, meta) => {
+      st.vidVfc = 0;
+      if (gen !== (st.vidGen || 0) || st.mode !== 'video' || !st.hasVideo || st.videoFailed) return;
+      syncStepFromVideo(meta && Number.isFinite(meta.mediaTime) ? meta.mediaTime : vid.currentTime);
+      if (!vid.paused && !vid.ended && !document.hidden) {
+        st.vidVfc = vid.requestVideoFrameCallback(onFrame);
+      }
+    };
+    st.vidVfc = vid.requestVideoFrameCallback(onFrame);
+  } else {
+    const onRaf = () => {
+      st.vidRaf = 0;
+      if (gen !== (st.vidGen || 0) || st.mode !== 'video' || !st.hasVideo || st.videoFailed) return;
+      syncStepFromVideo(vid.currentTime);
+      if (!vid.paused && !vid.ended && !document.hidden) {
+        st.vidRaf = requestAnimationFrame(onRaf);
+      }
+    };
+    st.vidRaf = requestAnimationFrame(onRaf);
+  }
+}
+
+function syncVideoToStep(step) {
+  if (!st.hasVideo || st.videoFailed) return;
+  const vid = $('clip-video');
+  const nSteps = Math.max(1, (curCase().steps || []).length);
+  const targetStep = Math.max(0, Math.min(nSteps - 1, step | 0));
+  if (!st.vidReady || !vid || vid.readyState < 1 || !Number.isFinite(vid.duration) || vid.duration <= 0) {
+    st.pendingVideoStep = targetStep;
+    return;
+  }
+  st.pendingVideoStep = null;
+  st.vidPrimed = true;
+  if (videoTimeToStep(vid.currentTime) === targetStep) return;
+  try { vid.currentTime = stepToVideoTime(targetStep, vid); } catch (_) {}
+}
+
+// --- UI Rendering ---
+function updateStepUI() {
+  const c = curCase();
+  const nSteps = Math.max(1, (c.steps || []).length);
+  const fps = bundle.fps || 20;
+  const row = (c.steps && c.steps[st.step]) || [c.count || 0, 0, 0, 0, 0];
+  const live = Number(row[0]) || 0;
+  const detached = Number(row[1]) || 0;
+  $('seek-range').value = String(st.step);
+  $('time-readout').textContent = `Шаг ${st.step} / ${nSteps - 1} · ${(st.step / fps).toFixed(2)} с`;
+  $('step-pct').textContent = `${nSteps > 1 ? Math.round((st.step / (nSteps - 1)) * 100) : 0}%`;
+  const linkedVideo = st.mode === 'video' && st.hasVideo && !st.videoFailed;
+  $('stat-step-tag').textContent = linkedVideo
+    ? `по фильму · шаг ${st.step} / ${nSteps - 1}`
+    : (st.mode === '3d' ? `3D · шаг ${st.step} / ${nSteps - 1}` : `шаг ${st.step} / ${nSteps - 1}`);
+  $('stat-live').textContent = fmtInt(live);
+  $('stat-cells').textContent = fmtInt(detached);
+  $('stat-total').textContent = fmtInt(live + detached);
+  $('stat-parts').textContent = fmtInt(row[2]);
+  $('stat-flying').textContent = fmtInt(row[3]);
+  $('stat-big').textContent = fmtInt(row[4]);
+
+  const br = $('blast-readout');
+  const b = activeBlast(c, st.step);
+  const evs = c.events || [];
+  if (b) {
+    const [es, x, y, z, pwr] = b.ev;
+    br.className = 'hot';
+    br.textContent = `Импульс на шаге ${es} · мощность ${Number(pwr).toFixed(1)} · точка (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}) м`;
+  } else if (evs.length) {
+    br.className = '';
+    br.textContent = `Зафиксировано ${evs.length} ${pl(evs.length,'взрывной импульс','взрывных импульса','взрывных импульсов')} · первый на шаге ${evs[0][0]}`;
+  } else {
+    br.className = '';
+    br.textContent = 'В этом сценарии взрывные импульсы не отмечены.';
+  }
+}
+
+function updateSliceUI() {
+  const d = st.decoded;
+  if (st.slicePct >= 100 || !d) { $('slice-readout').textContent = 'Все слои'; return; }
+  const h = d.pitch + (d.topY - d.floorY) * (st.slicePct / 100);
+  $('slice-readout').textContent = `${h.toFixed(2)} м`;
+}
+
+function renderLegend(keepScroll = false) {
+  const c = curCase(), names = c.names || [], bonds = normBonds(c);
+  const pins = new Int32Array(names.length);
+  for (const [a, b, cnt] of bonds) { pins[a] += cnt; pins[b] += cnt; }
+  const ul = $('part-list');
+  const prevScroll = keepScroll ? ul.scrollTop : 0;
+  ul.textContent = '';
+  const pc = st.decoded ? st.decoded.partCounts : null;
+
+  names.forEach((raw, i) => {
+    const li = document.createElement('li');
+    li.className = 'part-item' + (st.selPart === i ? ' sel' : (st.selPart >= 0 ? ' dim' : ''));
+    li.dataset.pid = String(i);
+    const sw = document.createElement('span');
+    sw.className = 'sw'; sw.style.background = rgbCss(partColor(i));
+    const info = document.createElement('div');
+    info.className = 'p-info';
+    const pName = document.createElement('span');
+    pName.className = 'p-name';
+    pName.textContent = ruPart(raw);
+    const pRaw = document.createElement('span');
+    pRaw.className = 'p-raw';
+    pRaw.textContent = String(raw || '');
+    info.append(pName, pRaw);
+    const meta = document.createElement('div');
+    meta.className = 'p-meta';
+    if (pc) {
+      const cEl = document.createElement('span');
+      cEl.textContent = `${fmtInt(pc[i])} яч.`;
+      meta.appendChild(cEl);
+    }
+    if (pins[i]) {
+      const pEl = document.createElement('span');
+      pEl.className = 'p-pins';
+      pEl.textContent = `${fmtInt(pins[i])} ${pl(pins[i],'контакт','контакта','контактов')}`;
+      meta.appendChild(pEl);
+    }
+    li.append(sw, info, meta);
+    li.addEventListener('click', () => {
+      st.selPart = st.selPart === i ? -1 : i;
+      if (st.selPart < 0) st.iso = false;
+      syncPartControls();
+      renderLegend(true);
+      updatePartColors();
+    });
+    ul.appendChild(li);
+  });
+  ul.scrollTop = prevScroll;
+  renderBonds(bonds);
+}
+
+function renderBonds(bonds) {
+  const c = curCase(), names = c.names || [], box = $('bond-panel');
+  box.textContent = '';
+  if (!bonds.length) {
+    box.textContent = 'Для этой сцены исходные контакты секций не заданы.';
+    return;
+  }
+  const filt = st.selPart >= 0 ? bonds.filter(b => b[0] === st.selPart || b[1] === st.selPart) : bonds;
+  if (!filt.length) {
+    box.textContent = 'У выбранной секции нет прямых исходных контактов.';
+    return;
+  }
+  const total = filt.reduce((s, b) => s + b[2], 0);
+  const hdr = document.createElement('div');
+  hdr.textContent = st.selPart >= 0
+    ? `Исходные контакты секции (до взрыва) · ${fmtInt(total)} ${pl(total,'контакт','контакта','контактов')}`
+    : `Исходные контакты сборки (до взрыва) · ${fmtInt(total)} ${pl(total,'контакт','контакта','контактов')}`;
+  const list = document.createElement('div');
+  list.className = 'bond-list';
+  for (const [a, b, cnt] of filt) {
+    const flip = st.selPart === b;
+    const left = names[flip ? b : a];
+    const right = names[flip ? a : b];
+    const row = document.createElement('div');
+    row.className = 'bond-row';
+    const pair = document.createElement('span');
+    pair.textContent = `${ruPart(left)} ↔ ${ruPart(right)}`;
+    const val = document.createElement('b');
+    val.textContent = `${fmtInt(cnt)} ${pl(cnt,'контакт','контакта','контактов')}`;
+    row.append(pair, val);
+    list.appendChild(row);
+  }
+  box.append(hdr, list);
+}
+
+function syncPartControls() {
+  const has = st.selPart >= 0;
+  $('btn-clear-part').disabled = !has;
+  const iso = $('btn-iso');
+  iso.disabled = !has;
+  iso.classList.toggle('on', has && st.iso);
+}
+
+function setMode(m) {
+  if (st.mode === m) return;
+  const vid = $('clip-video');
+  if (m === '3d') {
+    syncStepFromVideo();
+    stopVideoSync();
+  }
+  st.mode = m;
+  const is3d = m === '3d';
+  $('mode-video').classList.toggle('active', !is3d);
+  $('mode-video').setAttribute('aria-selected', String(!is3d));
+  $('mode-3d').classList.toggle('active', is3d);
+  $('mode-3d').setAttribute('aria-selected', String(is3d));
+  $('video-panel').classList.toggle('hidden', is3d);
+  $('gl-panel').classList.toggle('hidden', !is3d);
+  if (is3d) {
+    vid.pause();
+    initGL();
+    updateStepUI();
+    updateSliceUI();
+    requestRender();
+  } else {
+    setPlaying(false);
+    disposeGL();
+    syncVideoToStep(st.step);
+    updateStepUI();
+  }
+}
+
+function selectCase(idx) {
+  setPlaying(false);
+  stopVideoSync();
+  st.vidGen = (st.vidGen || 0) + 1;
+  st.vidReady = false;
+  st.vidPrimed = false;
+  st.videoFailed = false;
+  st.pendingVideoStep = null;
+  $('clip-video').pause();
+  disposeGL();
+  st.decoded = null;
+  st.idx = idx;
+  st.step = 0; st.playPos = 0; st.slicePct = 100; st.selPart = -1; st.iso = false;
+  const c = curCase();
+  st.palette = buildPartPalette(c.names || []);
+  const btns = document.querySelectorAll('.case-btn');
+  btns.forEach((b, i) => b.classList.toggle('active', i === idx));
+  const tabs = $('case-tabs');
+  if (btns[idx] && tabs.scrollWidth > tabs.clientWidth) {
+    tabs.scrollLeft = Math.max(0, btns[idx].offsetLeft - (tabs.clientWidth - btns[idx].offsetWidth) / 2);
+  }
+
+  $('case-title').textContent = c.title || c.id;
+  $('case-kind').textContent = c.kind || c.id;
+  $('case-sub').textContent = c.sub || '';
+  const sc = c.scale ? `${Number(c.scale).toFixed(3).replace(/0+$/,'').replace(/\.$/,'')} м` : '—';
+  const ex = c.extent ? `${Number(c.extent).toFixed(1)} м` : '—';
+  const nSteps = Math.max(1, (c.steps || []).length);
+  const metaEl = $('video-meta');
+  metaEl.textContent = '';
+  const metaItems = [
+    ['Ячеек', fmtInt(c.count)],
+    ['Секций', fmtInt((c.names || []).length)],
+    ['Шаг сетки', sc],
+    ['Габарит', ex],
+    ['Кадров', fmtInt(nSteps)]
+  ];
+  for (const [label, val] of metaItems) {
+    const sp = document.createElement('span');
+    sp.append(`${label} `);
+    const b = document.createElement('b');
+    b.textContent = val;
+    sp.appendChild(b);
+    metaEl.appendChild(sp);
+  }
+  $('note-phys').textContent = `В 3D-сцене показан физический каркас из жёстких ячеек с шагом ${sc}. Внешняя графика в ролике строится поверх этой же сетки.`;
+
+  // Video setup (visible first real frame via metadata seek)
+  const vid = $('clip-video'), vErr = $('video-error');
+  vErr.classList.remove('show'); vErr.textContent = '';
+  const clip = typeof c.clip === 'string' ? c.clip.trim() : '';
+  st.hasVideo = Boolean(clip && !/^javascript:/i.test(clip));
+  if (st.hasVideo) {
+    vid.src = clip;
+    vid.load();
+  } else {
+    vid.removeAttribute('src'); vid.load();
+    vErr.textContent = 'Ролик для этой сцены не приложен. Откройте 3D-разбор.';
+    vErr.classList.add('show');
+  }
+
+  // Timeline & blast ticks
+  $('seek-range').max = String(Math.max(0, nSteps - 1));
+  $('seek-range').value = '0';
+  $('slice-range').value = '100';
+  const ticks = $('event-ticks');
+  ticks.textContent = '';
+  if (nSteps > 1) {
+    for (const ev of (c.events || [])) {
+      const t = document.createElement('span');
+      t.className = 'ev-tick';
+      t.style.left = `${Math.min(100, Math.max(0, (ev[0] / (nSteps - 1)) * 100))}%`;
+      ticks.appendChild(t);
+    }
+  }
+
+  syncPartControls();
+  updateStepUI();
+  updateSliceUI();
+  renderLegend();
+  if (st.mode === '3d') { initGL(); updateSliceUI(); requestRender(); }
+}
+
+// --- Pointer / Touch Orbit & Pinch ---
+function bindCanvas() {
+  const cv = $('gl-canvas');
+  cv.addEventListener('webglcontextlost', e => {
+    e.preventDefault(); setPlaying(false);
+    showGLErr('Контекст WebGL2 потерян драйвером. Перезагрузите вкладку или выберите сцену снова.');
+  });
+  cv.addEventListener('webglcontextrestored', () => { if (st.mode === '3d') initGL(); });
+
+  const pDist = () => {
+    const a = [...st.ptrs.values()];
+    return a.length < 2 ? 0 : Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y);
+  };
+  cv.addEventListener('pointerdown', e => {
+    cv.setPointerCapture(e.pointerId);
+    st.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    cv.classList.add('drag');
+    if (st.ptrs.size === 2) st.pinch0 = pDist();
+  });
+  cv.addEventListener('pointermove', e => {
+    const prev = st.ptrs.get(e.pointerId);
+    if (!prev || !st.decoded) return;
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    prev.x = e.clientX; prev.y = e.clientY;
+    if (st.ptrs.size === 1) {
+      st.cam.yaw -= dx * 0.0075;
+      st.cam.pitch = Math.max(0.06, Math.min(1.48, st.cam.pitch + dy * 0.0075));
+      requestRender();
+    } else if (st.ptrs.size === 2) {
+      const d1 = pDist();
+      if (d1 > 4 && st.pinch0 > 4) {
+        const ext = st.decoded.extent;
+        st.cam.dist = Math.max(ext * 0.55, Math.min(ext * 6.0, st.cam.dist * (st.pinch0 / d1)));
+        st.pinch0 = d1;
+        requestRender();
+      }
+    }
+  });
+  const endPtr = e => {
+    st.ptrs.delete(e.pointerId);
+    if (!st.ptrs.size) cv.classList.remove('drag');
+    if (st.ptrs.size < 2) st.pinch0 = 0;
+  };
+  cv.addEventListener('pointerup', endPtr);
+  cv.addEventListener('pointercancel', endPtr);
+  cv.addEventListener('dblclick', resetCam);
+  cv.addEventListener('wheel', e => {
+    if (!st.decoded) return;
+    e.preventDefault();
+    const ext = st.decoded.extent;
+    st.cam.dist = Math.max(ext * 0.55, Math.min(ext * 6.0, st.cam.dist * Math.exp(e.deltaY * 0.0012)));
+    requestRender();
+  }, { passive: false });
+}
+
+function boot() {
+  if (!bundle || !Array.isArray(bundle.cases) || !bundle.cases.length) {
+    showAppErr('Данные разбора не встроены в страницу. Соберите файл через assembly_replay.py.');
+    return;
+  }
+  const tabs = $('case-tabs');
+  bundle.cases.forEach((c, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.id = `case-btn-${c.id || i}`;
+    b.className = 'case-btn';
+    b.textContent = c.title || c.id;
+    b.title = c.title || c.id || '';
+    b.addEventListener('click', () => selectCase(i));
+    tabs.appendChild(b);
+  });
+
+  const vid = $('clip-video');
+  vid.addEventListener('loadedmetadata', () => {
+    if (!st.hasVideo || st.videoFailed) return;
+    st.vidReady = true;
+    if (st.pendingVideoStep != null && Number.isFinite(vid.duration) && vid.duration > 0) {
+      const target = stepToVideoTime(st.pendingVideoStep, vid);
+      st.pendingVideoStep = null;
+      st.vidPrimed = true;
+      try { vid.currentTime = target; } catch (_) {}
+    } else if (!st.vidPrimed && vid.paused && Number.isFinite(vid.duration) && vid.duration > 0) {
+      st.vidPrimed = true;
+      if (vid.currentTime < 0.01) {
+        try { vid.currentTime = stepToVideoTime(st.step, vid); } catch (_) {}
+      }
+    }
+    if (st.mode === 'video') {
+      syncStepFromVideo(vid.currentTime);
+      if (!vid.paused && !vid.ended) startVideoSync();
+    }
+  });
+  vid.addEventListener('play', () => {
+    syncStepFromVideo(vid.currentTime);
+    startVideoSync();
+  });
+  vid.addEventListener('pause', () => {
+    stopVideoSync();
+    syncStepFromVideo(vid.currentTime);
+  });
+  vid.addEventListener('ended', () => {
+    stopVideoSync();
+    syncStepFromVideo(vid.currentTime);
+  });
+  vid.addEventListener('seeking', () => syncStepFromVideo(vid.currentTime));
+  vid.addEventListener('seeked', () => syncStepFromVideo(vid.currentTime));
+  vid.addEventListener('timeupdate', () => syncStepFromVideo(vid.currentTime));
+  vid.addEventListener('error', () => {
+    if (!st.hasVideo) return;
+    st.videoFailed = true;
+    st.vidReady = false;
+    st.pendingVideoStep = null;
+    stopVideoSync();
+    const el = $('video-error');
+    el.textContent = 'Видеофайл не загрузился. Проверьте путь к ролику или переключитесь на 3D-разбор.';
+    el.classList.add('show');
+    updateStepUI();
+  });
+
+  $('mode-video').addEventListener('click', () => setMode('video'));
+  $('mode-3d').addEventListener('click', () => setMode('3d'));
+  $('btn-open-3d').addEventListener('click', () => setMode('3d'));
+  $('btn-reset').addEventListener('click', resetCam);
+  $('btn-iso').addEventListener('click', () => {
+    if (st.selPart < 0) return;
+    st.iso = !st.iso; syncPartControls(); updatePartColors();
+  });
+  $('btn-clear-part').addEventListener('click', () => {
+    st.selPart = -1; st.iso = false; syncPartControls(); renderLegend(); updatePartColors();
+  });
+
+  $('btn-play').addEventListener('click', () => setPlaying(!st.playing));
+  const stepBy = d => {
+    setPlaying(false);
+    const n = Math.max(1, (curCase().steps || []).length);
+    st.step = (st.step + d + n) % n; st.playPos = st.step;
+    updateStepUI(); requestRender();
+  };
+  $('btn-prev').addEventListener('click', () => stepBy(-1));
+  $('btn-next').addEventListener('click', () => stepBy(1));
+  $('btn-loop').addEventListener('click', () => {
+    st.loop = !st.loop; $('btn-loop').classList.toggle('on', st.loop);
+  });
+  $('speed-group').addEventListener('click', e => {
+    const b = e.target.closest('button[data-spd]');
+    if (!b) return;
+    if (st.playing && st.lastTs && !document.hidden) {
+      const now = performance.now();
+      if (now > st.lastTs) {
+        st.playPos += ((now - st.lastTs) / 1000) * (bundle.fps || 20) * st.speed;
+        st.lastTs = now;
+      }
+    }
+    st.speed = Number(b.dataset.spd) || 1;
+    $('speed-group').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  });
+  $('seek-range').addEventListener('input', e => {
+    setPlaying(false);
+    st.step = Number(e.target.value) | 0; st.playPos = st.step;
+    updateStepUI(); requestRender();
+  });
+  $('slice-range').addEventListener('input', e => {
+    st.slicePct = Number(e.target.value) | 0;
+    updateSliceUI(); requestRender();
+  });
+
+  bindCanvas();
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(resizeGL).observe($('gl-wrap'));
+  else window.addEventListener('resize', resizeGL);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      st.lastTs = 0;
+      if (st.raf) { cancelAnimationFrame(st.raf); st.raf = 0; }
+      stopVideoSync();
+    } else if (st.mode === '3d' && st.gl && (st.playing || st.dirty)) {
+      st.lastTs = st.playing ? performance.now() : 0;
+      if (!st.raf) st.raf = requestAnimationFrame(tick);
+    } else if (st.mode === 'video' && st.hasVideo && !st.videoFailed) {
+      syncStepFromVideo();
+      if (!vid.paused && !vid.ended) startVideoSync();
+    }
+  });
+
+  selectCase(0);
+}
+
+boot();
+})();
+</script>
+</body>
+</html>

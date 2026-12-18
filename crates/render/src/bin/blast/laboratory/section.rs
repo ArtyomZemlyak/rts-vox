@@ -942,6 +942,11 @@ mod tests {
             Some(metrics::scale(0, 1000))
         );
         let (part, cell) = unit.hit(p).unwrap();
+        let mm = if part == 0 {
+            unit.body.mm
+        } else {
+            unit.body.segments[part - 1].body.mm
+        };
         sim.thermals.deposit(
             sim_core::blast::thermal::Cell {
                 unit: 0,
@@ -951,9 +956,26 @@ mod tests {
             1000,
             &sim.thermal_tuning,
         );
+        let expected_temp = sim_core::blast::thermal::temperature(1000, mm);
+        assert!(expected_temp > 0);
+        if mm as u32 == voxel::unit::WORLD_MM as u32 {
+            assert_eq!(expected_temp, 1000);
+        } else if mm as u32 > voxel::unit::WORLD_MM as u32 {
+            assert!(expected_temp < 1000);
+            assert_ne!(
+                unit_cell_colour(&sim, &unit, 0, p, 1),
+                Some(metrics::scale(1000, 1000))
+            );
+        } else {
+            assert!(expected_temp > 1000);
+        }
         assert_eq!(
             unit_cell_colour(&sim, &unit, 0, p, 1),
-            Some(metrics::scale(1000, 1000))
+            Some(metrics::scale(expected_temp, 1000))
+        );
+        assert_ne!(
+            unit_cell_colour(&sim, &unit, 0, p, 1),
+            Some(metrics::scale(0, 1000))
         );
         assert_eq!(
             unit_cell_colour(&sim, &unit, 0, p, 4),

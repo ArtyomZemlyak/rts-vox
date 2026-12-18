@@ -17,7 +17,7 @@ const DOCK: usize = 3;
 
 #[test]
 fn compact_greben_dock_tracks_its_opening_and_rotation() {
-    let mut u = super::RangeUnit::of_kind(RangeUnitKind::GrebenStorage, [800, 16, 800]);
+    let mut u = super::RangeUnit::original_kind(RangeUnitKind::GrebenStorage, [800, 16, 800]);
     for heading in [0, fx::angle::QUARTER, fx::angle::HALF, 3 * fx::angle::QUARTER] {
         u.motion.drive.head = heading;
         u.update_pose(heading);
@@ -44,6 +44,33 @@ fn compact_greben_dock_tracks_its_opening_and_rotation() {
         }
         assert_eq!(super::crawler_bay(&u, [bays[0][0], 16, bays[0][1]]), bays[0]);
         assert_eq!(super::crawler_bay(&u, [bays[1][0], 16, bays[1][1]]), bays[1]);
+    }
+}
+
+#[cfg(feature = "foundry")]
+#[test]
+fn foundry_greben_open_ports_follow_all_four_facings() {
+    let mut u = super::RangeUnit::of_kind(RangeUnitKind::GrebenStorage, [800, 16, 800]);
+    assert_eq!(u.body.mm, 400);
+    for z in [10, 30] {
+        assert!((0..=4).all(|x| !u.body.vol.get(x, 7, z)), "port lane open z={z}");
+        assert!(u.body.vol.get(0, 11, z), "port lintel solid z={z}");
+        assert!(u.body.vol.get(0, 2, z), "port deck solid z={z}");
+    }
+    let offset = fx::Fx::from_int(108);
+    for heading in [0, fx::angle::QUARTER, fx::angle::HALF, 3 * fx::angle::QUARTER] {
+        u.motion.drive.head = heading;
+        u.update_pose(heading);
+        let bays = super::greben_bays(&u);
+        for (index, (bay, z)) in bays.into_iter().zip([10, 30]).enumerate() {
+            let mouth = u.world_pos([0, 7, z]);
+            assert_eq!(u.greben_crawler_mouth(index), mouth);
+            let want = [
+                mouth[0] - u.pose.x.x.mul(offset).to_int_trunc(),
+                mouth[2] - u.pose.x.z.mul(offset).to_int_trunc(),
+            ];
+            assert_eq!(bay, want);
+        }
     }
 }
 

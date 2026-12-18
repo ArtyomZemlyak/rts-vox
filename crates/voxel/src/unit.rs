@@ -115,6 +115,8 @@ pub struct UnitBody {
     pub ablation_milli: [u32; 5],
     pub fracture_milli: [u32; 5],
     pub vol: UnitVol,
+    /// Optional shared mechanical connections. Deleting a cell cuts its links.
+    pub joints: Option<std::sync::Arc<crate::topo::joints::Joints>>,
     /// Метка на воксель — **разделяемая**.
     ///
     /// После сборки она не меняется: урон снимает воксели (`remove`),
@@ -373,6 +375,7 @@ impl UnitBody {
             ablation_milli: [1000; 5],
             fracture_milli: [1000; 5],
             vol: UnitVol::new(nx, ny, nz),
+            joints: None,
             part: std::sync::Arc::new(vec![Part::Armour as u8; n]),
             masks: vec![0; 3 * ny as usize * nz as usize * words],
             mstride: ny as usize * nz as usize * words,
@@ -836,7 +839,11 @@ impl UnitBody {
     /// маска прикреплённого считается один раз, а подсистемы читаются
     /// её пересечением со своими масками.
     pub fn status(&self, b: &mut CoreBufs) -> Status {
-        let rep = core_connectivity(&self.vol, b, self.core, self.core_size);
+        let rep = if let Some(j) = self.joints.as_deref().filter(|j| j.has_seams()) {
+            crate::topo::unit::joint_connectivity(&self.vol, b, self.core, self.core_size, &[], j)
+        } else {
+            core_connectivity(&self.vol, b, self.core, self.core_size)
+        };
         let reached = b.reached_cols();
         let live = |k: usize| -> bool {
             self.masks[k * self.mstride..(k + 1) * self.mstride]

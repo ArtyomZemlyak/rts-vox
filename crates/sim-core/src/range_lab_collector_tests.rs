@@ -604,18 +604,36 @@ fn crawler_reclaim_mode_processes_destroyed_tank_and_never_digs_ground() {
         .ledger
         .held(r.matter.body_container(target));
     let chosen = piece(&mut r, [340, 16, 292], 2);
+    let wreck_remaining = |r: &BlastRange| {
+        let mut total = r
+            .matter
+            .economy
+            .ledger
+            .held(r.matter.body_container(target));
+        for f in &r.matter.debris.fragments {
+            if f.id != chosen {
+                total += r.matter.economy.ledger.held(f.held);
+            }
+        }
+        total
+    };
+    assert_eq!(wreck_remaining(&r), initial);
     r.step();
     assert!(
         !r.matter.debris.fragments.iter().any(|f| f.id == chosen),
         "clicked fragment must precede the nearby wreck"
     );
     assert_eq!(
-        r.matter
-            .economy
-            .ledger
-            .held(r.matter.body_container(target)),
-        initial
+        r.tank_held(0),
+        Some(240),
+        "clicked fragment must be reclaimed before the nearby wreck"
     );
+    assert_eq!(
+        wreck_remaining(&r),
+        initial,
+        "wreck matter must remain unreclaimed after picking the clicked fragment"
+    );
+    assert!(r.matter.economy.ledger.balanced());
     let ground = r.world.material(340, 15, 292);
     let mut saw_hull_visual = false;
     for _ in 0..100 {
@@ -635,11 +653,7 @@ fn crawler_reclaim_mode_processes_destroyed_tank_and_never_digs_ground() {
         saw_hull_visual,
         "wreck transfer did not emit visual samples"
     );
-    let remaining = r
-        .matter
-        .economy
-        .ledger
-        .held(r.matter.body_container(target));
+    let remaining = wreck_remaining(&r);
     eprintln!("wreck matter before={initial} remaining={remaining}, cargo={:?} fragments={} order={:?} pos={:?} target={:?} status={:?} reclaim={:?}", r.tank_held(0), r.matter.debris.fragments.len(), r.battle.actors[0].order, r.units[0].motion.pos.map(Fx::to_int_trunc), r.units[target].motion.pos.map(Fx::to_int_trunc), r.units[0].status, r.mining().unwrap().reclaim().map(|v| (v.searches,v.reclaimed)));
     assert_eq!(
         remaining, 0,
@@ -690,7 +704,7 @@ fn enlarged_crawler_drill_reaches_rock_from_working_range() {
     assert!(
         r.mining().unwrap().cells > 0,
         "drill failed at {:?}",
-        r.units[0].world_pos(voxel::unit::CRAWLER_DRILL_TIP)
+        r.units[0].world_pos(r.units[0].crawler_drill_tip())
     );
 }
 
@@ -751,17 +765,19 @@ fn drill_range_with_rate(material: u16, rate: u32) -> BlastRange {
     l.gun = [96, 24, 128];
     l.target = [190, 8, 128];
     l.units[0].at = [155, 16, 128];
-    l.units[1].at = [48, 16, 128];
+    l.units[1].at = [48, 16, 207];
     l.blocks[0].min = [180, 1, 120];
     l.blocks[0].max = [202, 16, 136];
     l.blocks[0].material = material;
-    // Capacity must not limit this material comparison.
-    let crawler = l.economy
-        .as_mut()
-        .unwrap()
+    // Capacity and in-flight budget must not artificially throttle configured drill rates.
+    let economy = l.economy.as_mut().unwrap();
+    if (economy.dig_edits_in_flight as u32) < rate {
+        economy.dig_edits_in_flight = rate as _;
+    }
+    let crawler = economy
         .kind_mut(modding::range::RangeUnitKind::Crawler)
         .unwrap();
-    crawler.tank = 900_000;
+    crawler.tank = crawler.tank.max(900_000);
     crawler.dig_edits_per_tick = rate;
     let cfg =
         modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
@@ -770,7 +786,13 @@ fn drill_range_with_rate(material: u16, rate: u32) -> BlastRange {
     r.set_physics_workers(1);
     r.set_navigation_workers(1);
     r.start_free_control().unwrap();
-    assert!(r.battle_order(0, Order::Dig([190, 8, 128]), None));
+    let face = if cfg!(feature = "foundry") {
+        let tip = r.units[0].world_pos(r.units[0].crawler_bore_tip());
+        [tip[0], 8, tip[2]]
+    } else {
+        [190, 8, 128]
+    };
+    assert!(r.battle_order(0, Order::Dig(face), None));
     r
 }
 
@@ -840,7 +862,7 @@ fn bounded_quarry_probe_reports_real_voxel_throughput() {
     l.size = [384, 128, 384];
     l.clear_min = [1, 1]; l.clear_max = [383, 383];
     l.gun = [96, 24, 128]; l.target = [190, 8, 128];
-    l.units[0].at = [155, 16, 128]; l.units[1].at = [48, 16, 128];
+    l.units[0].at = [155, 16, 128]; l.units[1].at = [48, 16, 207];
     l.blocks[0].min = [1, 1, 1]; l.blocks[0].max = [383, 16, 383];
     l.blocks[0].material = 6;
     let e = l.economy.as_mut().unwrap();
@@ -850,7 +872,13 @@ fn bounded_quarry_probe_reports_real_voxel_throughput() {
     let cfg = modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
     let mut r = BlastRange::with_layout(cfg, l).unwrap();
     r.set_physics_workers(1); r.set_navigation_workers(1); r.start_free_control().unwrap();
-    assert!(r.battle_order(0, Order::Dig([190, 8, 128]), None));
+    let face = if cfg!(feature = "foundry") {
+        let tip = r.units[0].world_pos(r.units[0].crawler_bore_tip());
+        [tip[0], 8, tip[2]]
+    } else {
+        [190, 8, 128]
+    };
+    assert!(r.battle_order(0, Order::Dig(face), None));
     let start = std::time::Instant::now();
     for _ in 0..20 {
         r.step();
@@ -871,7 +899,7 @@ fn bounded_quarry_probe_reports_real_voxel_throughput() {
         r.side_store(true), start.elapsed().as_millis());
     eprintln!("order={:?} pos={:?} tip={:?} queued={} inflight={} deferred={} hauling={}",
         r.battle.actors[0].order, r.units[0].motion.pos.map(Fx::to_int_trunc),
-        r.units[0].world_pos(voxel::unit::CRAWLER_DRILL_TIP), r.world.queued(),
+        r.units[0].world_pos(r.units[0].crawler_drill_tip()), r.world.queued(),
         r.mining().unwrap().in_flight(), r.mining().unwrap().deferred, r.hauling(0));
 }
 
@@ -879,7 +907,7 @@ fn bounded_quarry_probe_reports_real_voxel_throughput() {
 fn crawler_bores_below_its_head_when_over_the_ordered_column() {
     use super::super::battle::Order;
     let mut r = drill_range(6);
-    let tip = r.units[0].world_pos(voxel::unit::CRAWLER_BORE_TIP);
+    let tip = r.units[0].world_pos(r.units[0].crawler_bore_tip());
     let cell = [tip[0] as u32, 15, tip[2] as u32];
     r.world.queue_edit(voxel::Edit { x: cell[0], y: cell[1], z: cell[2], mat: 6, by: voxel::NOBODY });
     r.world.flush();
@@ -900,10 +928,54 @@ fn crawler_bores_below_its_head_when_over_the_ordered_column() {
 #[test]
 fn crawler_bore_descends_with_the_real_open_shaft() {
     use super::super::battle::Order;
-    let mut r = drill_range_with_rate(6, 1024);
-    let tip = r.units[0].world_pos(voxel::unit::CRAWLER_BORE_TIP);
+    let mut l = modding::laboratory::experiments::stock()
+        .into_iter()
+        .find(|e| e.id == "crawler-base")
+        .unwrap()
+        .layout;
+    l.size = [256, 128, 256];
+    l.clear_min = [1, 1];
+    l.clear_max = [255, 255];
+    l.gun = [96, 24, 128];
+    l.target = [190, 8, 128];
+    l.units[0].at = [155, 16, 128];
+    l.units[1].at = [48, 16, 207];
+    l.blocks[0].min = [1, 1, 1];
+    l.blocks[0].max = [255, 16, 255];
+    l.blocks[0].material = 6;
+    let e = l.economy.as_mut().unwrap();
+    e.dig_edits_in_flight = 1024;
+    let c = e.kind_mut(modding::range::RangeUnitKind::Crawler).unwrap();
+    c.tank = c.tank.max(4_000_000);
+    c.dig_edits_per_tick = 1024;
+    let cfg =
+        modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
+            .unwrap();
+    let mut r = BlastRange::with_layout(cfg, l).unwrap();
+    r.set_physics_workers(1);
+    r.set_navigation_workers(1);
+    r.start_free_control().unwrap();
+    let tip = r.units[0].world_pos(r.units[0].crawler_bore_tip());
     assert!(r.battle_order(0, Order::Dig([tip[0], 8, tip[2]]), None));
+    let radius = voxel::unit::CRAWLER_BORE_RADIUS;
+    let shaft_floor = |r: &BlastRange| -> i32 {
+        let mut highest = 1i32;
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if dx * dx + dz * dz > radius * radius { continue; }
+                let x = tip[0] + dx;
+                let z = tip[2] + dz;
+                if x <= 0 || z <= 0 || x >= r.world.nx as i32 - 1 || z >= r.world.nz as i32 - 1 {
+                    continue;
+                }
+                let top = r.world.column_ceiling(x as u32, z as u32) as i32;
+                highest = highest.max(top);
+            }
+        }
+        highest
+    };
     let start = r.crawler_bore_depth(0).unwrap();
+    let start_floor = shaft_floor(&r);
     for _ in 0..100 {
         r.dig_phase();
         r.world.flush();
@@ -913,8 +985,12 @@ fn crawler_bore_descends_with_the_real_open_shaft() {
     }
     let depth = r.crawler_bore_depth(0).unwrap();
     assert!(depth >= start + 4, "bore remained stationary: start {start}, now {depth}");
-    let floor = r.world.column_ceiling(tip[0] as u32, tip[2] as u32) as i32;
-    assert_eq!(depth, (tip[1] - floor.max(1)).max(0));
+    let floor = shaft_floor(&r);
+    assert!(
+        floor <= start_floor - 4,
+        "shaft floor did not clear across full bore: start {start_floor}, now {floor}"
+    );
+    assert_eq!(depth, (tip[1] - floor).max(0));
     assert!(r.matter.economy.ledger.balanced());
 }
 
@@ -938,12 +1014,76 @@ fn crawler_reclaim_stops_when_its_shared_cutting_head_is_broken() {
     assert!(r.matter.economy.ledger.balanced());
 }
 
+#[cfg(feature = "foundry")]
+#[test]
+fn crawler_stops_working_when_cutter_drum_is_removed() {
+    use super::super::{battle::Order, economy::CrawlerToolMode};
+    let mut r = drill_range(6);
+    assert!(r.units[0].crawler_tool_intact());
+    assert_eq!(r.crawler_tool_mode(0), Some(CrawlerToolMode::Drill));
+    let face = [185, 17, 128];
+    assert_eq!(r.world.material(185, 17, 128), 0);
+    let id = piece(&mut r, face, 2);
+    assert!(r.battle_order(0, Order::Reclaim(face), None));
+    assert_eq!(r.crawler_tool_mode(0), Some(CrawlerToolMode::Reclaim));
+    let face = if cfg!(feature = "foundry") {
+        let tip = r.units[0].world_pos(r.units[0].crawler_bore_tip());
+        [tip[0], 8, tip[2]]
+    } else {
+        [190, 8, 128]
+    };
+    assert!(r.battle_order(0, Order::Dig(face), None));
+    let (_, plan, _) =
+        crate::blast::foundry::export_joints(modding::range::RangeUnitKind::Crawler).unwrap();
+    let (_, joints) = plan.iter().find(|(frame, _)| *frame == 0).unwrap();
+    let head_id = joints
+        .names()
+        .iter()
+        .position(|n| n == "milling_head")
+        .unwrap();
+    let mut cells = Vec::new();
+    {
+        let vol = &r.units[0].body.vol;
+        let (nx, ny, nz) = (vol.nx as u8, vol.ny as u8, vol.nz as u8);
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let (ux, uy, uz) = (usize::from(x), usize::from(y), usize::from(z));
+                    if vol.get(ux, uy, uz) && usize::from(joints.owner([x, y, z])) == head_id {
+                        cells.push([ux, uy, uz]);
+                    }
+                }
+            }
+        }
+    }
+    assert!(!cells.is_empty());
+    let u = &mut r.units[0];
+    let before = u.removed.len();
+    for cell in cells {
+        u.receive_cell(cell, u32::MAX, &r.config);
+    }
+    assert!(u.removed.len() > before);
+    r.matter.annihilate_removed(0, u, before, 0);
+    u.refresh_damage(0);
+    assert!(u.status.alive && u.status.engine);
+    assert!(!u.crawler_tool_intact());
+    assert_eq!(r.crawler_tool_mode(0), None);
+    r.dig_phase();
+    assert_eq!(r.world.queued(), 0, "removed cutter drum still queued cuts");
+    assert!(r.battle_order(0, Order::Reclaim(face), None));
+    assert_eq!(r.crawler_tool_mode(0), None);
+    r.dig_phase();
+    assert!(r.matter.debris.fragments.iter().any(|f| f.id == id));
+    assert_eq!(r.tank_held(0), Some(0));
+    assert!(r.matter.economy.ledger.balanced());
+}
+
 #[test]
 fn crawler_drill_follows_the_hull_even_if_turret_aim_changes() {
     let mut r = drill_range(6);
     let u = &mut r.units[0];
     u.update_pose(u.motion.drive.head + fx::angle::FULL / 4);
-    let tip = voxel::unit::CRAWLER_DRILL_TIP;
+    let tip = u.crawler_drill_tip();
     let local = tip.map(|v| Fx::from_int(v as i32).add(Fx::from_ratio(1, 2)));
     let expected = u.pose.world(local);
     assert_eq!(
@@ -1017,7 +1157,27 @@ fn crawler_field_collects_then_switches_to_drilling() {
             }
         }
     }
-    assert!(drilled, "crawler did not reach or drill the scenario rock face: position {:?}, cargo {:?}, order {:?}, destination {:?}, status {:?}, mined {}, hauling {}, tip {:?}", r.units[0].at, r.tank_held(0), r.battle.actors[0].order, r.units[0].motion.destination, r.units[0].status, r.mining().unwrap().cells, r.hauling(0), r.units[0].world_pos(voxel::unit::CRAWLER_DRILL_TIP));
+    assert!(
+        drilled,
+        "crawler did not reach or drill the scenario rock face: position {:?}, cargo {:?}, order {:?}, pursuit {}, destination {:?}, status {:?}, tool_intact {}, mined {}, hauling {}, drill_local {:?}, drill_tip {:?}, bore_local {:?}, bore_tip {:?}, bore_pos {:?}, bore_cutting {}, bore_depth {:?}, face_ceil {}",
+        r.units[0].at,
+        r.tank_held(0),
+        r.battle.actors[0].order,
+        r.battle.actors[0].pursuit,
+        r.units[0].motion.destination,
+        r.units[0].status,
+        r.units[0].crawler_tool_intact(),
+        r.mining().unwrap().cells,
+        r.hauling(0),
+        r.units[0].crawler_drill_tip(),
+        r.units[0].world_pos(r.units[0].crawler_drill_tip()),
+        r.units[0].crawler_bore_tip(),
+        r.units[0].world_pos(r.units[0].crawler_bore_tip()),
+        r.crawler_bore_position(0),
+        r.crawler_bore_cutting(0),
+        r.crawler_bore_depth(0),
+        r.world.column_ceiling(rock_face[0] as u32, rock_face[2] as u32)
+    );
     assert!(r.matter.economy.ledger.balanced());
     let restored = BlastRange::restore(r.config, &r.snapshot()).expect("scenario snapshot");
     assert_eq!(r.state_hash(), restored.state_hash());
@@ -1094,7 +1254,7 @@ fn crawler_deploys_before_cutting_and_keeps_deadline_after_restore() {
 fn crawler_head_waits_until_its_entire_footprint_is_clear() {
     use super::super::battle::Order;
     let mut r = drill_range_with_rate(6, 1024);
-    let tip = r.units[0].world_pos(voxel::unit::CRAWLER_BORE_TIP);
+    let tip = r.units[0].world_pos(r.units[0].crawler_bore_tip());
     let face = [tip[0] - 8, 8, tip[2]];
     assert!(r.battle_order(0, Order::Dig(face), None));
     let radius = voxel::unit::CRAWLER_BORE_RADIUS;
@@ -1273,10 +1433,15 @@ fn crawler_side_cut_keeps_drilling_after_restore() {
     fn open_side(sim: &mut BlastRange, far: bool) {
         let u = &mut sim.units[0];
         let before = u.removed.len();
-        for x in 33..102 {
-            for y in 18..44 {
-                for depth in 7..16 {
-                    let z = if far { 79 - depth } else { depth };
+        let (xs, ys, depths, max_z) = if u.body.vol.nz <= 48 {
+            (22..48, 12..19, 7..12, u.body.vol.nz as usize - 1)
+        } else {
+            (33..102, 18..44, 7..16, 79)
+        };
+        for x in xs {
+            for y in ys.clone() {
+                for depth in depths.clone() {
+                    let z = if far { max_z - depth } else { depth };
                     u.receive_cell([x, y, z], u32::MAX, &sim.config);
                 }
             }
@@ -1285,6 +1450,7 @@ fn crawler_side_cut_keeps_drilling_after_restore() {
         sim.matter.annihilate_removed(0, u, before, 0);
         u.refresh_damage(0);
         assert!(u.status.alive && u.status.engine && u.status.weapon);
+        assert!(u.crawler_tool_intact());
         assert!(sim.matter.economy.ledger.balanced());
     }
 
@@ -1295,14 +1461,24 @@ fn crawler_side_cut_keeps_drilling_after_restore() {
     restored.set_physics_workers(1);
     restored.set_navigation_workers(1);
     assert_eq!(restored.state_hash(), cut.state_hash());
+    open_side(&mut cut, true);
+    let mut both = BlastRange::restore(cut.config, &cut.snapshot()).unwrap();
+    both.set_physics_workers(1);
+    both.set_navigation_workers(1);
+    assert_eq!(both.state_hash(), cut.state_hash());
     let captures = std::env::var_os("VOX_CRAWLER_CAPTURES").map(std::path::PathBuf::from);
     for step in 1..=40 {
         pristine.step();
         restored.step();
+        both.step();
         assert_eq!(pristine.crawler_bore_cutting(0), restored.crawler_bore_cutting(0));
         assert_eq!(pristine.crawler_bore_position(0), restored.crawler_bore_position(0));
         assert_eq!(pristine.mining().unwrap().cells, restored.mining().unwrap().cells);
+        assert_eq!(pristine.crawler_bore_cutting(0), both.crawler_bore_cutting(0));
+        assert_eq!(pristine.crawler_bore_position(0), both.crawler_bore_position(0));
+        assert_eq!(pristine.mining().unwrap().cells, both.mining().unwrap().cells);
         assert!(restored.matter.economy.ledger.balanced());
+        assert!(both.matter.economy.ledger.balanced());
         if let Some(dir) = &captures {
             if matches!(step, 1 | 10 | 24 | 40) {
                 std::fs::write(dir.join(format!("dig-{step}.bin")), pristine.snapshot()).unwrap();
@@ -1313,7 +1489,7 @@ fn crawler_side_cut_keeps_drilling_after_restore() {
     if let Some(dir) = captures {
         use super::super::battle::Order;
         let mut forward = drill_range(6);
-        let tip = forward.units[0].world_pos(voxel::unit::CRAWLER_BORE_TIP);
+        let tip = forward.units[0].world_pos(forward.units[0].crawler_bore_tip());
         assert!(forward.battle_order(0, Order::Dig([tip[0], 8, tip[2]]), None));
         for step in 1..=28 {
             forward.step();
