@@ -103,6 +103,14 @@ impl UnitVol {
     }
 
     #[inline(always)]
+    pub fn try_get(&self, x: usize, y: usize, z: usize) -> bool {
+        x < usize::from(self.nx)
+            && y < usize::from(self.ny)
+            && z < usize::from(self.nz)
+            && self.get(x, y, z)
+    }
+
+    #[inline(always)]
     pub fn set(&mut self, x: usize, y: usize, z: usize, v: bool) {
         let i = self.base(y, z) + (x >> 6);
         let bit = 1u64 << (x & 63);

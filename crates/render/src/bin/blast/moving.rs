@@ -160,6 +160,26 @@ pub fn crawler_mechanisms(
 #[derive(Component)]
 pub(super) struct SkobaJet { unit: usize, nozzle: usize, core: bool }
 
+fn skoba_jet_cell(unit: &RangeUnit, nozzle: usize) -> Option<[usize; 3]> {
+    if unit.authored_template().is_some() {
+        let nx = usize::from(unit.body.vol.nx);
+        let ny = usize::from(unit.body.vol.ny);
+        let nz = usize::from(unit.body.vol.nz);
+        if nx == 0 || ny == 0 || nz == 0 { return None; }
+        let xs = [nx / 6, nx / 2, (nx * 5 / 6).min(nx - 1)];
+        let zs = [nz / 4, (nz * 3 / 4).min(nz - 1)];
+        let x = xs[nozzle % 3];
+        let z = zs[nozzle / 3];
+        let y = (0..ny).find(|&y| unit.body.vol.try_get(x, y, z))?;
+        Some([x, y, z])
+    } else {
+        let compact = unit.body.vol.try_get(64, 16, 26) && !unit.body.vol.try_get(64, 16, 5);
+        let z = if compact { [24usize, 38] } else { [2usize, 59] }[nozzle / 3];
+        let x = [18usize, 66, 110][nozzle % 3];
+        unit.body.vol.try_get(x, 12, z).then_some([x, 12, z])
+    }
+}
+
 /// Reusable emissive voxel jets. They contain no physics or per-frame entity
 /// creation; all drones share one mesh and two materials.
 pub fn skoba_thrusters(
@@ -204,11 +224,8 @@ pub fn skoba_thrusters(
         let current = pose(unit);
         if (current.pos - previous.pos).length_squared() < 0.04 { continue; }
         let Some(frame) = visual.frame_poses.get(jet.unit) else { continue; };
-        let compact = unit.body.vol.get(64, 16, 26) && !unit.body.vol.get(64, 16, 5);
-        let z = if compact { [24usize, 38] } else { [2usize, 59] }[jet.nozzle / 3];
-        let x = [18usize, 66, 110][jet.nozzle % 3];
-        if !unit.body.vol.get(x, 12, z) { continue; }
-        let at = Vec3::from(unit.world_pos([x, 12, z]).map(|v| v as f32)) + frame.pos - current.pos;
+        let Some([x, y, z]) = skoba_jet_cell(unit, jet.nozzle) else { continue; };
+        let at = Vec3::from(unit.world_pos([x, y, z]).map(|v| v as f32)) + frame.pos - current.pos;
         let flicker = ((scene.sim.tick as usize + jet.unit * 7 + jet.nozzle * 3) % 5) as f32;
         let length = if jet.core { 3.0 + flicker * 0.25 } else { 6.0 + flicker * 0.5 };
         let width = if jet.core { 1.0 } else { 2.6 };
@@ -5205,5 +5222,22 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<Visual>().pose_rebuilds, settled_rebuilds);
         assert!(app.world().resource::<Visual>().frame_poses[0].unchanged);
+    }
+
+    #[test]
+    fn skoba_jets_handles_moving_default_drone_without_oob() {
+        let drone = RangeUnit::of_kind(RangeUnitKind::SkobaDrone, [200, 30, 200]);
+        let active: Vec<_> = (0..6).filter_map(|n| skoba_jet_cell(&drone, n)).collect();
+        assert!(!active.is_empty(), "default SkobaDrone must resolve at least one thruster cell");
+        for [x, y, z] in active {
+            assert!(drone.body.vol.try_get(x, y, z));
+        }
+        let classic = RangeUnit::with_body(
+            RangeUnitKind::SkobaDrone,
+            [200, 30, 200],
+            voxel::unit::skoba(),
+        );
+        let classic_active: Vec<_> = (0..6).filter_map(|n| skoba_jet_cell(&classic, n)).collect();
+        assert_eq!(classic_active.len(), 6);
     }
 }

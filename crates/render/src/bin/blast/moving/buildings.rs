@@ -190,8 +190,9 @@ pub(crate) fn animate(
             Fitting::Scanner { .. } => {
                 let mount = [40, 54, 40];
                 if u.kind != RangeUnitKind::Base
+                    || u.authored_template().is_some()
                     || !u.status.sensor
-                    || !u.body.vol.get(mount[0], mount[1], mount[2])
+                    || !u.body.vol.try_get(mount[0], mount[1], mount[2])
                 {
                     *visibility = Visibility::Hidden;
                     continue;
@@ -205,6 +206,10 @@ pub(crate) fn animate(
                     *visibility = Visibility::Hidden;
                     continue;
                 };
+                if u.authored_template().is_some() {
+                    *visibility = Visibility::Hidden;
+                    continue;
+                }
                 let shutter = roster.shutters.entry(id).or_default();
                 if shutter.sampled != Some(scene.sim.tick) {
                     shutter.sample(
@@ -217,7 +222,7 @@ pub(crate) fn animate(
                 let open = shutter.fraction;
                 use voxel::unit::kil::{CELL, DOOR, HALF_LENGTH, WIDTH};
                 let mount = if side < 0.0 { WIDTH / 2 - 1 } else { WIDTH / 2 };
-                if open >= 0.999 || !u.body.vol.get(DOOR, height as usize / CELL, mount) {
+                if open >= 0.999 || !u.body.vol.try_get(DOOR, height as usize / CELL, mount) {
                     *visibility = Visibility::Hidden;
                     continue;
                 }

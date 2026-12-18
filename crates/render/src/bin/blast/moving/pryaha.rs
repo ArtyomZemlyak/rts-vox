@@ -25,8 +25,8 @@ pub(crate) fn animate(scene: Res<Scene>, visual: Res<Visual>, mut gizmos: Gizmos
                 let t = i as f32 / (count - 1) as f32;
                 let start = [28, 18, (42. + sign * (17. + t * 9.)) as usize];
                 let end = [28, 44, (42. + sign * (19. + t * 11.)) as usize];
-                if !unit.body.vol.get(start[0], start[1], start[2])
-                    || !unit.body.vol.get(end[0], end[1], end[2]) { continue; }
+                if !unit.body.vol.try_get(start[0], start[1], start[2])
+                    || !unit.body.vol.try_get(end[0], end[1], end[2]) { continue; }
                 let a = point(28., 18.5, start[2] as f32 + 0.5);
                 let b = point(28., 44., end[2] as f32 + 0.5);
                 gizmos.line(a, b, light);

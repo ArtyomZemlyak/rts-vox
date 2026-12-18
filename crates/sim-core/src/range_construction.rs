@@ -1764,7 +1764,7 @@ impl BlastRange {
         for (side, list) in by_distance.iter_mut().enumerate() {
             let z = [20, 63][side];
             // Taking out a spool breaks its half of the circuit.
-            if !(24..32).any(|x| u.body.vol.get(x, 18, z)) { continue; }
+            if !(24..32).any(|x| u.body.vol.try_get(x, 18, z)) { continue; }
             list.sort_unstable();
             sides[side].extend(list.iter().take(3).map(|&(_, i)| i));
         }
@@ -1798,7 +1798,7 @@ impl BlastRange {
                 for y in lo[1]..hi[1] {
                     let row = (z * ny + y) * words;
                     for x in lo[0]..hi[0] {
-                        if u.body.vol.get(x, y, z)
+                        if u.body.vol.try_get(x, y, z)
                             && (reached.is_empty() || reached[row + x / 64] & (1u64 << (x % 64)) != 0)
                         {
                             connected += 1;

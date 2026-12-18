@@ -41,7 +41,7 @@ fn compact(buffer: MeshBuf) -> Option<Mesh> {
 /// Green nested charge frames inside the three physical T3 sockets.
 /// Everything uses the turret's actual damaged, rotating voxel frame.
 fn siege_ports(buf: &mut MeshBuf, unit: &sim_core::blast::RangeUnit, charge: f32) {
-    if charge <= 0.0 {
+    if charge <= 0.0 || unit.authored_template().is_some() {
         return;
     }
     let frame = unit.root_frame(usize::from(unit.body.turret_y));
@@ -52,7 +52,7 @@ fn siege_ports(buf: &mut MeshBuf, unit: &sim_core::blast::RangeUnit, charge: f32
             || !unit
                 .body
                 .vol
-                .get(anchor[0] as usize, anchor[1] as usize, anchor[2] as usize)
+                .try_get(anchor[0] as usize, anchor[1] as usize, anchor[2] as usize)
         {
             continue;
         }
@@ -122,7 +122,7 @@ fn siege_ports(buf: &mut MeshBuf, unit: &sim_core::blast::RangeUnit, charge: f32
     } else { (&unit.body, frame, [0, 0, 0]) };
     let local = std::array::from_fn::<_, 3, _>(|a| anchor[a] - offset[a]);
     if !unit.seg_gone.first().copied().unwrap_or(false)
-        && muzzle_body.vol.get(local[0], local[1], local[2]) {
+        && muzzle_body.vol.try_get(local[0], local[1], local[2]) {
         let points = [
             [1101, 122, 254],
             [1101, 148, 254],
@@ -1829,6 +1829,18 @@ mod tests {
                 times.iter().sum::<u128>() / times.len() as u128,
                 times[198]
             );
+        }
+    }
+
+    #[test]
+    fn siege_ports_handles_default_artillery_turret_t3_without_oob() {
+        let mut buf = MeshBuf::default();
+        let unit = sim_core::blast::RangeUnit::of_kind(RangeUnitKind::ArtilleryTurretT3, [200, 16, 200]);
+        siege_ports(&mut buf, &unit, 0.85);
+        if unit.authored_template().is_some() {
+            assert!(buf.is_empty());
+        } else {
+            assert!(!buf.is_empty());
         }
     }
 }
