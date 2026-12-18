@@ -1753,7 +1753,7 @@ impl RangeUnit {
         unit.legacy_commander = true;
         unit
     }
-    fn with_body(kind: RangeUnitKind, at: [i32; 3], mut body: UnitBody) -> Self {
+    pub fn with_body(kind: RangeUnitKind, at: [i32; 3], mut body: UnitBody) -> Self {
         static ARMOUR: OnceLock<modding::unit_armour::Armour> = OnceLock::new();
         let grade = ARMOUR
             .get_or_init(|| {

@@ -2,6 +2,7 @@ param(
     [string]$LayoutPath = '',
     [switch]$AutoFire,
     [switch]$Build,
+    [switch]$Classic,
     [switch]$Settings,
     [switch]$Battle,
     [switch]$Caldera,
@@ -21,9 +22,15 @@ if ($Caldera) {
 }
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $binary = Join-Path $repoRoot 'target/release/blast.exe'
-if ($Build -or !(Test-Path -LiteralPath $binary)) {
-    Write-Output 'Building the range window (release, local MSVC); a fresh tree takes minutes, an up-to-date one seconds.'
-    & powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'cargo-local.ps1') build --release -p render --bin blast
+if ($Build -or $Classic -or !(Test-Path -LiteralPath $binary)) {
+    $buildArgs = @('build', '--release', '-p', 'render', '--bin', 'blast')
+    if ($Classic) {
+        $buildArgs += '--no-default-features'
+        Write-Output 'Building the range window (release, classic voxel roster, local MSVC)...'
+    } else {
+        Write-Output 'Building the range window (release, 3D Foundry roster by default, local MSVC); a fresh tree takes minutes, an up-to-date one seconds.'
+    }
+    & powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'cargo-local.ps1') @buildArgs
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $binary)) {
         Write-Output 'Build failed; the log is above. Press Enter to close.'
         [void][Console]::ReadLine()

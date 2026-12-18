@@ -235,8 +235,20 @@ mod tests {
     #[test]
     fn fleet_mounts_match_exact_occupied_cells_on_the_correct_rigid_body() {
         for kind in RangeUnitKind::ALL {
-            if kind.studio_chassis() {
-                assert!(!available(kind));
+            let native_foundry = {
+                #[cfg(feature = "foundry")]
+                {
+                    sim_core::blast::foundry::registered(kind)
+                }
+                #[cfg(not(feature = "foundry"))]
+                {
+                    false
+                }
+            };
+            if kind.studio_chassis() || native_foundry {
+                if kind.studio_chassis() {
+                    assert!(!available(kind));
+                }
                 let u = RangeUnit::of_kind(kind, [0; 3]);
                 let source = u.authored_template().expect("native GLB missing template");
                 let pack = super::super::bound(source).expect("native GLB missing binding");

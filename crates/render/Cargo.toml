@@ -25,11 +25,13 @@ modding = { path = "../modding" }
 fx = { path = "../fx" }
 
 [features]
+default = ["foundry"]
 # Opt-in ECS tracing and real system names; only existing Bevy dependencies.
 render-tasks = ["bevy/detailed_trace", "bevy/debug"]
 # A validated candidate has a distinct filename; the player launcher ignores it.
 candidate-bin = []
-# Opt-in portable foundry unit bodies and meshes.
+# Portable foundry 3D unit bodies and meshes (enabled by default; pass
+# --no-default-features to build the classic voxel roster).
 foundry = ["sim-core/foundry", "modding/foundry"]
 
 [[bin]]

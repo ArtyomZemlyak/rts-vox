@@ -3100,6 +3100,7 @@ mod tests {
     pub(super) fn occupancy_roster(count: usize) -> BlastRange {
         let mut layout =
             RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.unit_yaws = vec![0; layout.units.len()];
         layout.battle = true;
         let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
         let kinds = [
@@ -3521,6 +3522,7 @@ mod tests {
     fn battle_occupancy_reuses_unchanged_units_and_invalidates_damage_and_aim() {
         let mut layout =
             RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.unit_yaws = vec![0; layout.units.len()];
         layout.battle = true;
         let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
         let window = TerrainWindow::around(sim.size(), [320, 96, 320], [640, 192, 640], 64);
@@ -3743,7 +3745,8 @@ mod tests {
             .into_iter()
             .filter(|&i| near(i))
             .count();
-        assert!(legs > 500, "only {legs} occupied cells under the walker");
+        let min_legs = if u.body.mm >= 200 { 250 } else { 500 };
+        assert!(legs > min_legs, "only {legs} occupied cells under the walker");
         // The root alone reaches no lower than its belly.
         let root_low = (0..u.body.vol.ny as usize)
             .find(|&y| {
@@ -3751,9 +3754,10 @@ mod tests {
                     .any(|z| (0..u.body.vol.nx as usize).any(|x| u.body.vol.get(x, y, z)))
             })
             .unwrap();
+        let world_low = root_low as i32 * i32::from(u.body.mm) / i32::from(voxel::unit::WORLD_MM);
         assert!(
-            root_low as i32 >= 12,
-            "the root itself reaches y {root_low}"
+            world_low >= 12,
+            "the root itself reaches y {root_low} (world {world_low})"
         );
     }
 
@@ -4136,6 +4140,8 @@ mod tests {
             let c = s.sim.units[1].motion.feet[0].contact.as_mut().unwrap();
             c.pos.x = c.pos.x.add(Fx::from_int(5));
             c.pos.y = c.pos.y.add(Fx::from_int(2));
+            let yaw1 = s.sim.units[1].motion.drive.head;
+            s.sim.units[1].update_pose(yaw1);
         }
         let prior_rebuilds = app.world().resource::<Visual>().pose_rebuilds;
         app.world_mut().clear_trackers();
@@ -4280,7 +4286,11 @@ mod tests {
 
         let mut scene = stationary_test_scene();
         scene.sim.units.truncate(1);
-        scene.sim.units[0] = RangeUnit::of_kind(RangeUnitKind::Strider, [200, 16, 280]);
+        scene.sim.units[0] = RangeUnit::with_body(
+            RangeUnitKind::Strider,
+            [200, 16, 280],
+            voxel::unit::strider(),
+        );
         scene.sim.battle = sim_core::blast::battle::Battle::new(
             &scene.sim.units,
             scene.sim.config.unit_ablation_resistance,
