@@ -82,6 +82,25 @@ SUITES = {
     "docs": [("harness", "test:docs", [""])],
     "architecture": [("harness", "test:architecture", [""])],
     "scenes": [("demo", "test:scenes", ["match"])],
+    "foundry": [
+        ("sim-core", "lib", [
+            "blast::foundry::",
+            "foundry_joints::",
+            "foundry_upgrade_tests::",
+            "snapshots_enforce_foundry_envelope_and_fingerprint",
+            "linked_parts_explicit_off_and_on_replay_equivalence",
+            "oblique_foundry_legs_are_intact_and_sever_on_valid_plane_cut",
+            "kupel_demo_tests::",
+            "a_producer_turns_stock_and_time_into_a_unit",
+            "a_restore_mid_haul_continues_bit_for_bit",
+            "bounded_quarry_probe_reports_real_voxel_throughput",
+            "rigid_axle_",
+        ], ("foundry",)),
+        ("modding", "lib", [
+            "foundry::tests::",
+            "linked_parts_tests::",
+        ], ("foundry",)),
+    ],
 }
 
 
@@ -97,7 +116,7 @@ def source_hash():
     """Include compile inputs, including include_str/include_bytes assets and untracked Rust/WGSL files."""
     paths = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "scripts/cargo-local.ps1"]
     paths += [ROOT / name for name in ("rust-toolchain", "rust-toolchain.toml") if (ROOT / name).exists()]
-    data_exts = {".ron", ".rgba", ".png", ".svg", ".ttf", ".bin", ".txt", ".vox", ".vxp", ".vxf", ".tile"}
+    data_exts = {".ron", ".rgba", ".png", ".svg", ".ttf", ".bin", ".txt", ".vox", ".vxp", ".vxf", ".tile", ".json", ".in"}
     for folder, extensions in [("crates", {".rs", ".toml", ".wgsl"}),
                                ("data", data_exts), (".cargo", {".toml"})]:
         base = ROOT / folder
@@ -172,13 +191,24 @@ def completed_tests(text, names):
     return counts
 
 
+def normalize_entry(entry):
+    if len(entry) == 3:
+        package, target, filters = entry
+        features = ()
+    else:
+        package, target, filters, features = entry
+        features = tuple(sorted(set(features)))
+    return package, target, list(filters), features
+
+
 def suite_entries(suites):
     merged = {}
     for suite in suites or ["smoke"]:
-        for package, target, filters in SUITES[suite]:
-            dest = merged.setdefault((package, target), [])
+        for entry in SUITES[suite]:
+            package, target, filters, features = normalize_entry(entry)
+            dest = merged.setdefault((package, target, features), [])
             dest.extend(f for f in filters if f not in dest)
-    return [(p, t, filters) for (p, t), filters in merged.items()]
+    return [(p, t, filters, feat) for (p, t, feat), filters in merged.items()]
 
 
 WALKING_GATE_SUITES = (
@@ -240,8 +270,8 @@ def reusable_proof(path, binary_sha, environment, names):
         return None
 
 
-def pure_test_selection(package, target, names):
-    if target != "lib":
+def pure_test_selection(package, target, names, features=()):
+    if target != "lib" or features:
         return False
     if package in {"nav", "fx"}:
         return True
@@ -316,6 +346,7 @@ def main():
     parser.add_argument("--suite", choices=SUITES, action="append", help="Repeat to merge suites without duplicate tests")
     parser.add_argument("--package", help="Custom package; requires --filter")
     parser.add_argument("--target", default="lib", help="lib, test:NAME or bin:NAME")
+    parser.add_argument("--features", default="", help="Comma-separated Cargo features for custom --package runs")
     parser.add_argument("--filter", action="append", dest="filters")
     parser.add_argument("--skip", action="append", default=[], metavar="NAME",
                         help="Skip matching tests after selection; report names and reject unmatched filters")
@@ -363,10 +394,14 @@ def execute(args):
     try:
         if any(not pattern or not pattern.strip() for pattern in requested_skips):
             raise ValueError("Empty --skip pattern is not allowed")
-        entries = [(args.package, args.target, args.filters)] if args.package else suite_entries(args.suite)
-        for package, target, filters in entries:
-            tag = f"{package}-{target.replace(':', '-')}"
+        custom_features = tuple(sorted(f.strip() for f in getattr(args, "features", "").split(",") if f.strip()))
+        entries = [(args.package, args.target, args.filters, custom_features)] if args.package else suite_entries(args.suite)
+        for package, target, filters, features in entries:
+            feat_tag = f"-feat-{'-'.join(features)}" if features else ""
+            tag = f"{package}-{target.replace(':', '-')}{feat_tag}"
             record = dict(package=package, target=target, filters=filters)
+            if features:
+                record["features"] = list(features)
             report["results"].append(record)
             stamp = cache / f"{tag}.json"
             if args.no_build:
@@ -376,6 +411,8 @@ def execute(args):
                 record["build_seconds"] = 0
             else:
                 command = ["cargo", "test", "--profile", "sim-test", "--offline", "-p", package]
+                if features:
+                    command += ["--features", ",".join(features)]
                 command += ["--lib"] if target == "lib" else ["--" + target.split(":", 1)[0], target.split(":", 1)[1]]
                 command += ["--no-run", "--message-format=json"]
                 if os.name == "nt":
@@ -420,7 +457,7 @@ def execute(args):
                 raise ValueError("No tests remain after --skip")
             print(f"{tag}: {len(names)} tests selected, {len(skipped)} skipped; build {record['build_seconds']:.2f}s", flush=True)
             if not args.list:
-                can_reuse = pure_test_selection(package, target, names)
+                can_reuse = pure_test_selection(package, target, names, features)
                 proof_path = cache / f"{tag}-passed.json"
                 proof = reusable_proof(proof_path, saved["binary_sha256"], report["build_environment"], names) if args.reuse_passed and can_reuse else None
                 if proof:

@@ -17,6 +17,8 @@ pub mod series;
 
 const OUTSIDE: u16 = u16::MAX;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MISSING: f32 = -1.;
+const OTHER_PARTITION: f32 = -2.;
 type Cell = [u8; 3];
 type Palette = [[f32; 4]; look::FINISHES];
 
@@ -247,6 +249,7 @@ impl Rigid {
                 }
                 b.idx.extend([0, 1, 2, 0, 2, 3].map(|j| j + base as u32));
                 if neighbour != OUTSIDE
+                    && state[usize::from(neighbour)] == MISSING
                     && super::scars::same_frame(
                         p[1],
                         self.cells[usize::from(neighbour)].0[1],
@@ -546,7 +549,35 @@ impl Pack {
         dent: impl Fn(Cell) -> f32,
         view: View,
     ) {
-        self.draw_selected(segment, pivot, tint, buffers, present, dent, view, None);
+        self.draw_inner(segment, pivot, tint, buffers, present, None, dent, view, None);
+    }
+
+    /// Emit one partition of a rigid part (such as a split spinning drum or
+    /// its hull) while treating every cell satisfying `present` as intact when
+    /// deciding pristine covered-face culling and damage scar caps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_partitioned(
+        &self,
+        segment: Option<usize>,
+        pivot: [f32; 3],
+        tint: [f32; 3],
+        buffers: &mut [MeshBuf; look::FINISHES],
+        present: impl Fn(Cell) -> bool,
+        include: impl Fn(Cell) -> bool,
+        dent: impl Fn(Cell) -> f32,
+        view: View,
+    ) {
+        self.draw_inner(
+            segment,
+            pivot,
+            tint,
+            buffers,
+            present,
+            Some(&include),
+            dent,
+            view,
+            None,
+        );
     }
 
     /// The indexed route serves small fragments. Its state and emission
@@ -563,26 +594,45 @@ impl Pack {
         view: View,
         selected: Option<&[Cell]>,
     ) {
+        self.draw_inner(segment, pivot, tint, buffers, present, None, dent, view, selected);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_inner(
+        &self,
+        segment: Option<usize>,
+        pivot: [f32; 3],
+        tint: [f32; 3],
+        buffers: &mut [MeshBuf; look::FINISHES],
+        present: impl Fn(Cell) -> bool,
+        include: Option<&dyn Fn(Cell) -> bool>,
+        dent: impl Fn(Cell) -> f32,
+        view: View,
+        selected: Option<&[Cell]>,
+    ) {
         let rigid = &self.groups[segment.map_or(0, |s| s + 1)];
         let sparse = selected.filter(|p| p.len() < rigid.cells.len() / 16);
         let mut owners = Vec::new();
         let split = if segment.is_none() { self.turret_y } else { 0 };
         let mut present_cells = [0; 2];
         let mut visit = |cell: Cell| {
-            if present(cell) {
-                present_cells[usize::from(cell[1] < split)] += 1;
+            if !present(cell) {
+                return MISSING;
+            }
+            present_cells[usize::from(cell[1] < split)] += 1;
+            if include.is_none_or(|keep| keep(cell)) {
                 dent(cell).clamp(0., 1.)
             } else {
-                -1.
+                OTHER_PARTITION
             }
         };
         let state = if let Some(cells) = sparse {
-            let mut state = vec![-1.; rigid.cells.len()];
+            let mut state = vec![MISSING; rigid.cells.len()];
             owners.reserve(cells.len());
             for &p in cells {
                 if let Ok(i) = rigid.lookup.binary_search_by_key(&p, |v| v.0) {
                     let owner = rigid.lookup[i].1 as usize;
-                    if state[owner] < 0. {
+                    if state[owner] == MISSING {
                         state[owner] = visit(p);
                         if state[owner] >= 0. {
                             owners.push(owner);
@@ -656,8 +706,25 @@ impl Pack {
                 if depth >= 0. {
                     output.emit(s, &s.original, false, depth);
                 }
-            } else if s.portions.iter().all(|p| state[p.owner as usize] == 0.) {
-                output.emit(s, &s.original, false, 0.);
+            } else if s.portions.iter().all(|p| {
+                let v = state[p.owner as usize];
+                v == 0. || v == OTHER_PARTITION
+            }) {
+                // An undamaged solid straddling a partition seam stays whole in
+                // the partition owning the majority of its cells (tie-broken by
+                // its first portion) so covered-face culling holds and neither
+                // partition emits voxel-cut notches or scar caps.
+                let included = s
+                    .portions
+                    .iter()
+                    .filter(|p| state[p.owner as usize] == 0.)
+                    .count();
+                let excluded = s.portions.len() - included;
+                if included > excluded
+                    || (included == excluded && state[s.portions[0].owner as usize] == 0.)
+                {
+                    output.emit(s, &s.original, false, 0.);
+                }
             } else {
                 for piece in &s.portions {
                     let depth = state[piece.owner as usize];
@@ -774,6 +841,7 @@ impl Surface<'_> {
             if cap && self.state[across as usize] >= 0. {
                 continue;
             }
+            let scar_cap = cap && self.state[across as usize] == MISSING;
             let point = |i: usize| {
                 let ix = u16::from_le_bytes([indices[i * 2], indices[i * 2 + 1]]);
                 solid.vertices[usize::from(ix)]
@@ -805,14 +873,14 @@ impl Surface<'_> {
                 None => (t.cross(normal).normalize(), 1.),
             };
             let bitangent = normal.cross(tangent);
-            let finish = if cap && solid.material != look::Finish::Rubber as usize {
+            let finish = if scar_cap && solid.material != look::Finish::Rubber as usize {
                 look::Finish::Steel as usize
             } else {
                 solid.material
             };
             let buf = &mut self.buffers[finish];
             let base = buf.pos.len() as u32;
-            let col = if cap {
+            let col = if scar_cap {
                 self.bare[finish]
             } else if pattern.is_some() && solid.stamp >= 13 {
                 self.projected[finish]
@@ -872,9 +940,11 @@ impl Surface<'_> {
                     buf.idx.extend_from_slice(&[base, base + i - 1, base + i]);
                 }
             }
-            if cap || depth > 0. {
-                buf.scars
-                    .push((base as usize..buf.pos.len(), if cap { 0. } else { depth }));
+            if scar_cap || depth > 0. {
+                buf.scars.push((
+                    base as usize..buf.pos.len(),
+                    if scar_cap { 0. } else { depth },
+                ));
             }
         }
     }
@@ -1634,5 +1704,100 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn partitioned_intact_draw_culls_covered_faces_and_avoids_scar_caps() {
+        let (pack, _) = rover();
+        let split_x = 18u8;
+        let root = &pack.groups[0];
+        let boundary_faces: usize = root
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(i, &(p, _))| {
+                let side = p[0] < split_x;
+                root.neighbours[i]
+                    .iter()
+                    .filter(|&&n| n != OUTSIDE && (root.cells[usize::from(n)].0[0] < split_x) != side)
+                    .count()
+            })
+            .sum();
+        let boundary_tris = boundary_faces * 2;
+        assert!(boundary_tris > 0);
+
+        let count_tris = |bufs: &[MeshBuf; look::FINISHES]| -> usize {
+            bufs.iter().map(|b| b.idx.len() / 3).sum()
+        };
+
+        for view in [View::Mesh, View::Atlas, View::Cells] {
+            let mut unsplit = std::array::from_fn(|_| MeshBuf::default());
+            pack.draw(None, [0.; 3], [0.2; 3], &mut unsplit, |_| true, |_| 0., view);
+            assert!(unsplit.iter().all(|b| b.scars.is_empty()));
+
+            let mut left = std::array::from_fn(|_| MeshBuf::default());
+            pack.draw_partitioned(
+                None,
+                [0.; 3],
+                [0.2; 3],
+                &mut left,
+                |_| true,
+                |p| p[0] < split_x,
+                |_| 0.,
+                view,
+            );
+            let mut right = std::array::from_fn(|_| MeshBuf::default());
+            pack.draw_partitioned(
+                None,
+                [0.; 3],
+                [0.2; 3],
+                &mut right,
+                |_| true,
+                |p| p[0] >= split_x,
+                |_| 0.,
+                view,
+            );
+            assert!(left.iter().all(|b| b.scars.is_empty()));
+            assert!(right.iter().all(|b| b.scars.is_empty()));
+            let (lt, rt, ut) = (count_tris(&left), count_tris(&right), count_tris(&unsplit));
+            assert!(lt > 0 && rt > 0);
+            assert!(
+                lt + rt <= ut + boundary_tris,
+                "view split bloated: left={lt} right={rt} unsplit={ut} boundary={boundary_tris}"
+            );
+            if view == View::Cells {
+                assert_eq!(lt + rt, ut + boundary_tris);
+            } else {
+                assert_eq!(lt + rt, ut);
+            }
+        }
+
+        // Removing a real cell still emits damage scars, unlike an intact partition boundary.
+        let damaged_cell = root
+            .solids
+            .iter()
+            .find_map(|s| {
+                let mut left_cells = s
+                    .portions
+                    .iter()
+                    .map(|p| root.cells[usize::from(p.owner)].0)
+                    .filter(|p| p[0] < split_x);
+                let first = left_cells.next()?;
+                left_cells.next()?;
+                Some(first)
+            })
+            .unwrap();
+        let mut damaged = std::array::from_fn(|_| MeshBuf::default());
+        pack.draw_partitioned(
+            None,
+            [0.; 3],
+            [0.2; 3],
+            &mut damaged,
+            |p| p != damaged_cell,
+            |p| p[0] < split_x,
+            |_| 0.,
+            View::Mesh,
+        );
+        assert!(damaged.iter().any(|b| !b.scars.is_empty()));
     }
 }

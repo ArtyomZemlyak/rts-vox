@@ -17,6 +17,8 @@ const MAX_DRIVE: usize = 8;
 const MAX_BARRELS: usize = 8;
 const MAX_RECORDS: usize = 16_384;
 const MAX_LEGS: usize = 32;
+const MAX_ATTACH_PADS: u8 = 16;
+const MAX_ATTACH_FACES: u8 = 16;
 const MAX_SUPPORTS: u8 = 4;
 const MAX_PHASE: u8 = 100;
 const MAX_COORD: i16 = 16_383;
@@ -149,6 +151,9 @@ fn validate(kind: RangeUnitKind, body: &Body) -> Result<(), String> {
     }
     if body.mm == 0 {
         return Err("mm must be >= 1".into());
+    }
+    if body.wheel_radius > 0 && body.rear_trailer {
+        return Err("wheel_radius > 0 cannot be combined with rear_trailer".into());
     }
     if body.frames.is_empty() || body.frames.len() > MAX_FRAMES {
         return Err(format!(
@@ -513,11 +518,17 @@ fn validate_attachment(
             ));
         }
     }
-    if att.pads == 0 {
-        return Err(format!("frame {frame_idx}: attach pads must be >= 1"));
+    if att.pads == 0 || att.pads > MAX_ATTACH_PADS {
+        return Err(format!(
+            "frame {frame_idx}: attach pads {} out of range 1..={MAX_ATTACH_PADS}",
+            att.pads
+        ));
     }
-    if att.faces == 0 {
-        return Err(format!("frame {frame_idx}: attach faces must be >= 1"));
+    if att.faces == 0 || att.faces > MAX_ATTACH_FACES {
+        return Err(format!(
+            "frame {frame_idx}: attach faces {} out of range 1..={MAX_ATTACH_FACES}",
+            att.faces
+        ));
     }
     if att.hold == Some(0) {
         return Err(format!("frame {frame_idx}: attach hold must be >= 1"));
@@ -917,12 +928,19 @@ mod tests {
     #[test]
     fn allows_legitimate_small_and_large_mm_and_trailer() {
         for mm in [1u16, 20, 50, 150, 2500, 10_000, u16::MAX] {
-            let mut v = tank_json();
-            v["kind"] = json!("Crawler");
-            v["mm"] = json!(mm);
-            v["wheel_radius"] = json!(4);
-            v["rear_trailer"] = json!(true);
-            assert!(parse(RangeUnitKind::Crawler, &v.to_string()).is_ok());
+            let mut wheeled = tank_json();
+            wheeled["kind"] = json!("Crawler");
+            wheeled["mm"] = json!(mm);
+            wheeled["wheel_radius"] = json!(4);
+            wheeled["rear_trailer"] = json!(false);
+            assert!(parse(RangeUnitKind::Crawler, &wheeled.to_string()).is_ok());
+
+            let mut trailer = tank_json();
+            trailer["kind"] = json!("Crawler");
+            trailer["mm"] = json!(mm);
+            trailer["wheel_radius"] = json!(0);
+            trailer["rear_trailer"] = json!(true);
+            assert!(parse(RangeUnitKind::Crawler, &trailer.to_string()).is_ok());
         }
     }
 
@@ -1028,6 +1046,11 @@ mod tests {
         let mut non_core_box = base.clone();
         non_core_box["core"] = json!([0, 0, 0, 1]);
         assert!(parse(RangeUnitKind::Tank, &non_core_box.to_string()).is_err());
+
+        let mut wheeled_trailer = base.clone();
+        wheeled_trailer["wheel_radius"] = json!(4);
+        wheeled_trailer["rear_trailer"] = json!(true);
+        assert!(parse(RangeUnitKind::Tank, &wheeled_trailer.to_string()).is_err());
     }
 
     #[test]
@@ -1176,9 +1199,25 @@ mod tests {
         zero_pads["frames"][1]["attach"]["pads"] = json!(0);
         assert!(parse(RangeUnitKind::Tank, &zero_pads.to_string()).is_err());
 
+        let mut max_pads = base.clone();
+        max_pads["frames"][1]["attach"]["pads"] = json!(MAX_ATTACH_PADS);
+        assert!(parse(RangeUnitKind::Tank, &max_pads.to_string()).is_ok());
+
+        let mut too_many_pads = base.clone();
+        too_many_pads["frames"][1]["attach"]["pads"] = json!(MAX_ATTACH_PADS + 1);
+        assert!(parse(RangeUnitKind::Tank, &too_many_pads.to_string()).is_err());
+
         let mut zero_faces = base.clone();
         zero_faces["frames"][1]["attach"]["faces"] = json!(0);
         assert!(parse(RangeUnitKind::Tank, &zero_faces.to_string()).is_err());
+
+        let mut max_faces = base.clone();
+        max_faces["frames"][1]["attach"]["faces"] = json!(MAX_ATTACH_FACES);
+        assert!(parse(RangeUnitKind::Tank, &max_faces.to_string()).is_ok());
+
+        let mut too_many_faces = base.clone();
+        too_many_faces["frames"][1]["attach"]["faces"] = json!(MAX_ATTACH_FACES + 1);
+        assert!(parse(RangeUnitKind::Tank, &too_many_faces.to_string()).is_err());
 
         let mut zero_hold = base.clone();
         zero_hold["frames"][1]["attach"]["hold"] = json!(0);

@@ -183,7 +183,10 @@ use sim_core::blast::BlastRange;
 // conserved blast impulse release envelopes `95`, bounded section-on-chip wake/push in `COMPACT_WAKE`,
 // and rigid-axle floor support clamping) intentionally change post-impact detachment and motion
 // (`0x0398_3231_6a49_1022`, bit-exact across all 600 ticks on workers 1/2/4/8 and 300+300 save/load).
-const GOLDEN_600: u64 = 0x0398_3231_6a49_1022;
+// Shared compact/dense section-on-chip push (B1), removal of the 512-cell section-push skip (B8),
+// parked resting-chip wake fix (`working_room > 0`), and rigid-axle slope plane alignment (M1)
+// (`0xc17c_4c73_4a67_e869`, bit-exact across all 600 ticks on workers 1/2/4/8 and 300+300 save/load).
+const GOLDEN_600: u64 = 0xc17c_4c73_4a67_e869;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

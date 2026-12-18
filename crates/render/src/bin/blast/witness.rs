@@ -8,7 +8,7 @@ use sim_core::blast::read_model::geometry::View;
 use sim_core::blast::read_model::geometry::{Cursor, Mesh as Snapshot, Sampling};
 pub(super) struct Pending {
     revision: Revision,
-    publish: Option<(ModelKey, GroupMask)>,
+    publish: Option<(ModelKey, GroupMask, u64)>,
     task: Task<Vec<Built>>,
 }
 struct Built {
@@ -157,6 +157,7 @@ impl std::ops::BitAnd for GroupMask {
 
 #[derive(Default)]
 struct ModelParts {
+    epoch: u64,
     ready: GroupMask,
     parts: Vec<CachedPart>,
     drum_with_root: bool,
@@ -171,14 +172,19 @@ impl ModelParts {
         }
     }
 
+    fn clear(&mut self) {
+        self.ready = GroupMask::EMPTY;
+        self.parts.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
     fn configure_drum(&mut self, key: ModelKey, template: &voxel::unit::UnitBody) {
         self.set_drum_with_root(caches_foundry_drum(key, template));
     }
 
     fn set_drum_with_root(&mut self, enabled: bool) {
         if self.drum_with_root != enabled {
-            self.ready = GroupMask::EMPTY;
-            self.parts.clear();
+            self.clear();
             self.drum_with_root = enabled;
         }
     }
@@ -190,29 +196,34 @@ impl ModelParts {
     fn prepare(
         &mut self, meshes: &Assets<Mesh>, key: ModelKey, snapshot: &Snapshot,
         template: &voxel::unit::UnitBody,
-    ) -> (GroupMask, Option<(ModelKey, GroupMask)>) {
+    ) -> (GroupMask, Option<(ModelKey, GroupMask, u64)>) {
         self.validate(meshes);
         self.configure_drum(key, template);
         let reusable = reusable_groups(snapshot, template);
-        (reusable & self.ready, (!reusable.is_empty()).then_some((key, reusable)))
+        (reusable & self.ready, (!reusable.is_empty()).then_some((key, reusable, self.epoch)))
     }
 
     fn validate(&mut self, meshes: &Assets<Mesh>) {
         if self.parts.iter().any(|p| !meshes.contains(&p.handle)) {
-            self.ready = GroupMask::EMPTY;
-            self.parts.clear();
+            self.clear();
         }
     }
 
     /// Keep a full pristine group when it first appears, even on a damaged
     /// checkpoint. Two simultaneous jobs can finish in either order. The
     /// first handle wins and other units reuse it without a second upload.
+    /// Returns `None` if this slot was cleared or invalidated after the job
+    /// started, so a partial build cannot mark `ready` with no parts behind it.
     fn publish(
         &mut self,
         built: Vec<Built>,
         reusable: GroupMask,
+        epoch: u64,
         meshes: &mut Assets<Mesh>,
-    ) -> Vec<Built> {
+    ) -> Option<Vec<Built>> {
+        if epoch != self.epoch {
+            return None;
+        }
         let mut unique = Vec::new();
         for mut part in built {
             let group = self.cache_group(part.segment);
@@ -230,7 +241,7 @@ impl ModelParts {
             }
         }
         self.ready |= reusable;
-        unique
+        Some(unique)
     }
 }
 
@@ -418,6 +429,100 @@ mod foundry_crawler_drum_tests {
         assert!(select_foundry_drum(&foreign, true, false, true, true).is_none());
     }
 
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn foundry_crawler_drum_split_has_no_scars_and_matches_unsplit_budget() {
+        let tpl = sim_core::blast::foundry::template(RangeUnitKind::Crawler)
+            .expect("foundry crawler template");
+        let pack = polygon::bound(tpl).expect("foundry crawler pack");
+        let drum = foundry_crawler_drum(tpl).expect("foundry crawler drum");
+        let vol = &tpl.vol;
+        let present = |[x, y, z]: [u8; 3]| vol.get(usize::from(x), usize::from(y), usize::from(z));
+
+        // Count adjacent hull/drum voxel faces on the partition boundary.
+        let mut boundary_faces = 0usize;
+        for z in 0..vol.nz {
+            for y in 0..vol.ny {
+                for x in 0..vol.nx {
+                    let cell = [x, y, z];
+                    if !present(cell) {
+                        continue;
+                    }
+                    let side = drum.contains(cell);
+                    for [dx, dy, dz] in [
+                        [1i32, 0, 0],
+                        [-1, 0, 0],
+                        [0, 1, 0],
+                        [0, -1, 0],
+                        [0, 0, 1],
+                        [0, 0, -1],
+                    ] {
+                        let (nx, ny, nz) = (i32::from(x) + dx, i32::from(y) + dy, i32::from(z) + dz);
+                        if nx >= 0
+                            && ny >= 0
+                            && nz >= 0
+                            && nx < i32::from(vol.nx)
+                            && ny < i32::from(vol.ny)
+                            && nz < i32::from(vol.nz)
+                        {
+                            let nb = [nx as u8, ny as u8, nz as u8];
+                            if present(nb) && drum.contains(nb) != side {
+                                boundary_faces += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let boundary_tris = boundary_faces * 2;
+        assert!(boundary_tris > 0);
+
+        let centre = render::model::root_centre(tpl);
+        let tint = tint_of_bucket(0);
+        for view in [polygon::View::Mesh, polygon::View::Atlas] {
+            let mut unsplit = std::array::from_fn(|_| MeshBuf::default());
+            pack.draw(None, centre, tint, &mut unsplit, present, |_| 0., view);
+
+            let mut hull = std::array::from_fn(|_| MeshBuf::default());
+            pack.draw_partitioned(
+                None,
+                centre,
+                tint,
+                &mut hull,
+                present,
+                |c| !drum.contains(c),
+                |_| 0.,
+                view,
+            );
+
+            let mut rotor = std::array::from_fn(|_| MeshBuf::default());
+            pack.draw_partitioned(
+                None,
+                centre,
+                tint,
+                &mut rotor,
+                present,
+                |c| drum.contains(c),
+                |_| 0.,
+                view,
+            );
+
+            assert!(unsplit.iter().all(|b| b.scars.is_empty()));
+            assert!(hull.iter().all(|b| b.scars.is_empty()));
+            assert!(rotor.iter().all(|b| b.scars.is_empty()));
+
+            let unsplit_tris: usize = unsplit.iter().map(|b| b.idx.len() / 3).sum();
+            let hull_tris: usize = hull.iter().map(|b| b.idx.len() / 3).sum();
+            let rotor_tris: usize = rotor.iter().map(|b| b.idx.len() / 3).sum();
+            assert!(hull_tris > 0 && rotor_tris > 0);
+            assert!(
+                hull_tris + rotor_tris <= unsplit_tris + boundary_tris,
+                "hull={hull_tris} + drum={rotor_tris} exceeded unsplit={unsplit_tris} + boundary={boundary_tris}"
+            );
+            assert_eq!(hull_tris + rotor_tris, unsplit_tris);
+        }
+    }
+
     #[test]
     fn model_parts_caches_drum_sentinel_with_root() {
         assert_eq!(cache_group(Some(255), true), None);
@@ -434,12 +539,13 @@ mod foundry_crawler_drum_tests {
             turret: false,
         };
         let all = GroupMask::all_groups(0);
-        assert!(slot.publish(vec![make(None), make(Some(255))], all, &mut meshes).is_empty());
+        let e0 = slot.epoch;
+        assert!(slot.publish(vec![make(None), make(Some(255))], all, e0, &mut meshes).unwrap().is_empty());
         assert_eq!(slot.ready, all);
         assert_eq!(slot.parts.len(), 2);
-        assert!(slot.publish(vec![make(None), make(Some(255))], all, &mut meshes).is_empty());
+        assert!(slot.publish(vec![make(None), make(Some(255))], all, e0, &mut meshes).unwrap().is_empty());
         assert_eq!(slot.parts.len(), 2);
-        assert_eq!(slot.publish(vec![make(None)], GroupMask::EMPTY, &mut meshes).len(), 1);
+        assert_eq!(slot.publish(vec![make(None)], GroupMask::EMPTY, e0, &mut meshes).unwrap().len(), 1);
 
         let drum_handle = slot.parts[1].handle.clone();
         meshes.remove(&drum_handle);
@@ -447,13 +553,100 @@ mod foundry_crawler_drum_tests {
         assert!(slot.ready.is_empty());
         assert!(slot.parts.is_empty());
         assert!(slot.drum_with_root);
-        assert!(slot.publish(vec![make(None), make(Some(255))], all, &mut meshes).is_empty());
+        assert_ne!(slot.epoch, e0);
+        let e1 = slot.epoch;
+        assert!(slot.publish(vec![make(None), make(Some(255))], all, e1, &mut meshes).unwrap().is_empty());
         assert_eq!(slot.parts.len(), 2);
 
         let mut normal = ModelParts::default();
-        let out = normal.publish(vec![make(None), make(Some(255))], all, &mut meshes);
+        let ne0 = normal.epoch;
+        let out = normal.publish(vec![make(None), make(Some(255))], all, ne0, &mut meshes).unwrap();
         assert_eq!(out.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(255)]);
         assert_eq!(normal.parts.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![None]);
+    }
+
+    #[test]
+    fn model_parts_rejects_stale_epoch_publish_after_clear_or_invalidation() {
+        let mut meshes = Assets::<Mesh>::default();
+        let make = |segment| Built {
+            mesh: mesh(&mut MeshBuf::default()),
+            finish: 0,
+            local: Transform::IDENTITY,
+            segment,
+            turret: false,
+        };
+        let root_only = GroupMask::single(None);
+        let root_and_seg0 = GroupMask::single(None) | GroupMask::single(Some(0));
+
+        // 1. Mid-flight explicit clear(): in-flight build skipped root (`None`)
+        //    because it was already cached; stale publish must NOT mark root ready.
+        let mut slot = ModelParts::default();
+        let e0 = slot.epoch;
+        assert!(slot.publish(vec![make(None)], root_only, e0, &mut meshes).unwrap().is_empty());
+        assert_eq!(slot.ready, root_only);
+        assert_eq!(slot.parts.len(), 1);
+        let inflight_epoch = slot.epoch;
+
+        slot.clear();
+        assert_eq!(slot.ready, GroupMask::EMPTY);
+        assert!(slot.parts.is_empty());
+        assert_ne!(slot.epoch, inflight_epoch);
+
+        assert!(
+            slot.publish(vec![make(Some(0)), make(Some(1))], root_and_seg0, inflight_epoch, &mut meshes)
+                .is_none()
+        );
+        assert_eq!(slot.ready, GroupMask::EMPTY);
+        assert!(slot.parts.is_empty());
+
+        // 2. Mid-flight validate() invalidation (backing mesh removed from Assets<Mesh>).
+        let e1 = slot.epoch;
+        assert!(slot.publish(vec![make(None)], root_only, e1, &mut meshes).unwrap().is_empty());
+        let stale_before_evict = slot.epoch;
+        let root_handle = slot.parts[0].handle.clone();
+        meshes.remove(&root_handle);
+        slot.validate(&meshes);
+        assert_ne!(slot.epoch, stale_before_evict);
+        assert!(
+            slot.publish(vec![make(Some(0))], root_and_seg0, stale_before_evict, &mut meshes)
+                .is_none()
+        );
+        assert_eq!(slot.ready, GroupMask::EMPTY);
+        assert!(slot.parts.is_empty());
+
+        // Fresh build at the new epoch populates both root and seg0 cleanly.
+        let e2 = slot.epoch;
+        let unique = slot
+            .publish(
+                vec![make(None), make(Some(0)), make(Some(1))],
+                root_and_seg0,
+                e2,
+                &mut meshes,
+            )
+            .unwrap();
+        assert_eq!(unique.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(1)]);
+        assert_eq!(slot.ready, root_and_seg0);
+        assert_eq!(slot.parts.len(), 2);
+
+        // 3. Mid-flight set_drum_with_root() toggle invalidates in-flight epoch.
+        let stale_before_toggle = slot.epoch;
+        slot.set_drum_with_root(true);
+        assert_ne!(slot.epoch, stale_before_toggle);
+        assert!(
+            slot.publish(vec![make(Some(0))], root_and_seg0, stale_before_toggle, &mut meshes)
+                .is_none()
+        );
+        assert_eq!(slot.ready, GroupMask::EMPTY);
+        assert!(slot.parts.is_empty());
+
+        let e3 = slot.epoch;
+        assert!(
+            slot.publish(vec![make(None), make(Some(255))], root_only, e3, &mut meshes)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(slot.ready, root_only);
+        assert_eq!(slot.parts.len(), 2);
     }
 
     #[test]
@@ -476,45 +669,61 @@ mod foundry_crawler_drum_tests {
         let root_and_254 = GroupMask::single(None) | GroupMask::single(Some(254));
         {
             let normal = slots.get_mut(&normal_key).unwrap();
-            let unique = normal.publish(
-                vec![make(None), make(Some(254)), make(Some(255))],
-                root_and_254,
-                &mut meshes,
-            );
+            let epoch = normal.epoch;
+            let unique = normal
+                .publish(
+                    vec![make(None), make(Some(254)), make(Some(255))],
+                    root_and_254,
+                    epoch,
+                    &mut meshes,
+                )
+                .unwrap();
             assert_eq!(unique.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(255)]);
             assert_eq!(normal.ready, root_and_254);
             assert_eq!(
                 normal.parts.iter().map(|p| p.segment).collect::<Vec<_>>(),
                 vec![None, Some(254)],
             );
-            let out = normal.publish(
-                vec![make(Some(255))],
-                GroupMask::all_groups(GroupMask::MAX_SEGMENTS),
-                &mut meshes,
-            );
+            let out = normal
+                .publish(
+                    vec![make(Some(255))],
+                    GroupMask::all_groups(GroupMask::MAX_SEGMENTS),
+                    epoch,
+                    &mut meshes,
+                )
+                .unwrap();
             assert_eq!(out.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(255)]);
         }
 
         let root_only = GroupMask::single(None);
         {
             let drum = slots.get_mut(&drum_key).unwrap();
-            assert!(drum.publish(vec![make(None), make(Some(255))], root_only, &mut meshes).is_empty());
+            let epoch = drum.epoch;
+            assert!(
+                drum.publish(vec![make(None), make(Some(255))], root_only, epoch, &mut meshes)
+                    .unwrap()
+                    .is_empty()
+            );
             assert_eq!(drum.ready, root_only);
             assert!(!drum.ready.contains(Some(254)));
             assert_eq!(
                 drum.parts.iter().map(|p| p.segment).collect::<Vec<_>>(),
                 vec![None, Some(255)],
             );
-            let out_254 = drum.publish(vec![make(Some(254))], root_only, &mut meshes);
+            let out_254 = drum.publish(vec![make(Some(254))], root_only, epoch, &mut meshes).unwrap();
             assert_eq!(out_254.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(254)]);
         }
 
         let mut drum_254_only = ModelParts::with_drum_with_root();
-        let out_255 = drum_254_only.publish(
-            vec![make(Some(254)), make(Some(255))],
-            GroupMask::single(Some(254)),
-            &mut meshes,
-        );
+        let e_254 = drum_254_only.epoch;
+        let out_255 = drum_254_only
+            .publish(
+                vec![make(Some(254)), make(Some(255))],
+                GroupMask::single(Some(254)),
+                e_254,
+                &mut meshes,
+            )
+            .unwrap();
         assert_eq!(out_255.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(255)]);
         assert_eq!(
             drum_254_only.parts.iter().map(|p| p.segment).collect::<Vec<_>>(),
@@ -953,15 +1162,34 @@ fn build_body(
         };
         let damaged_part = segment.filter(|&s| raster.is_none() && s != 255 && unit.revision.damage > 0);
         let owners = if let Some(plan) = model {
-            plan.pack.draw(group, pivot, body_tint(unit.allied, id), &mut bufs,
-                |[x, y, z]| (rows.0..rows.1).contains(&usize::from(y))
+            let present = |[x, y, z]: [u8; 3]| {
+                (rows.0..rows.1).contains(&usize::from(y))
                     && body.vol.get(x as usize, y as usize, z as usize)
-                    && split_drum.map_or(true, |drum| match segment {
-                        None => !drum.contains([x, y, z]),
-                        Some(255) => drum.contains([x, y, z]),
-                        Some(_) => true,
-                    }),
-                dent, polygon::View::select(plan.polygonal, plan.atlas));
+            };
+            let view = polygon::View::select(plan.polygonal, plan.atlas);
+            if let Some(drum) = split_drum.filter(|_| matches!(segment, None | Some(255))) {
+                let want_drum = segment == Some(255);
+                plan.pack.draw_partitioned(
+                    group,
+                    pivot,
+                    body_tint(unit.allied, id),
+                    &mut bufs,
+                    present,
+                    |cell| drum.contains(cell) == want_drum,
+                    dent,
+                    view,
+                );
+            } else {
+                plan.pack.draw(
+                    group,
+                    pivot,
+                    body_tint(unit.allied, id),
+                    &mut bufs,
+                    present,
+                    dent,
+                    view,
+                );
+            }
             None
         } else if let Some(seg) = damaged_part {
             // A segment cell belongs to this part, regardless of its pose,
@@ -1312,12 +1540,13 @@ pub(super) fn update(
                     let Some(snapshot) = art.geometry.mesh(&scene.sim, scene.generation, id) else {
                         continue;
                     };
+                    let epoch = slot.epoch;
                     let parts = build_body(
                         &snapshot, template, &SkinBindings::structural(template), Some(""), StockView::Imported,
                         Some(ModelDraw { pack, polygonal, shared: slot.ready, atlas:batched }),
                     );
-                    let extra = slot.publish(parts, all, &mut meshes);
-                    debug_assert!(extra.is_empty());
+                    let extra = slot.publish(parts, all, epoch, &mut meshes);
+                    debug_assert!(extra.as_ref().is_some_and(Vec::is_empty));
                 }
                 slot.parts.as_slice()
             } else {
@@ -1370,9 +1599,11 @@ pub(super) fn update(
             Some((pending.revision, pending.publish, parts))
         });
         if let Some((built_revision, publish, parts)) = ready {
+            if art.pending[id].take().is_some() { active -= 1; }
             let mut shared = Vec::new();
-            let parts = if let Some((key, reusable)) = publish {
+            let parts = if let Some((key, reusable, epoch)) = publish {
                 let slot = cache.model_parts.entry(key).or_default();
+                slot.validate(&meshes);
                 if let Some(template) = scene
                     .sim
                     .units
@@ -1381,7 +1612,12 @@ pub(super) fn update(
                 {
                     slot.configure_drum(key, template);
                 }
-                let rest = slot.publish(parts, reusable, &mut meshes);
+                let Some(rest) = slot.publish(parts, reusable, epoch, &mut meshes) else {
+                    // Cache slot was cleared/invalidated while this build was
+                    // in flight; discard the stale result so the unit keeps its
+                    // current meshes and re-queues cleanly on the next slot.
+                    continue;
+                };
                 shared.extend(
                     slot.parts
                         .iter()
@@ -1392,7 +1628,6 @@ pub(super) fn update(
             } else {
                 parts
             };
-            if art.pending[id].take().is_some() { active -= 1; }
             // A reset invalidates all jobs above. Damage may have advanced
             // while this job ran: show this completed revision, then build
             // the latest one; never restart an in-flight job every tick.
@@ -2348,8 +2583,9 @@ mod tests {
         let mut slot = ModelParts::default();
         let (shared, publish) = slot.prepare(&meshes, key, &damaged, &pristine);
         assert_eq!(shared, GroupMask::EMPTY);
-        let (pub_key, reusable) = publish.unwrap();
+        let (pub_key, reusable, epoch) = publish.unwrap();
         assert_eq!(pub_key, key);
+        assert_eq!(epoch, slot.epoch);
         assert!(reusable.contains(None));
         for i in 0..pristine.segments.len() {
             assert_eq!(reusable.contains(Some(i)), !matches!(i, 23 | 28 | 29));
@@ -2373,7 +2609,7 @@ mod tests {
             .map(&make_built)
             .collect();
         assert_eq!(built.len(), 30);
-        let unique = slot.publish(built, reusable, &mut meshes);
+        let unique = slot.publish(built, reusable, epoch, &mut meshes).unwrap();
         assert_eq!(
             unique.iter().map(|p| p.segment).collect::<Vec<_>>(),
             vec![Some(23), Some(28)],
@@ -2388,7 +2624,7 @@ mod tests {
             .collect();
         let (shared2, publish2) = slot.prepare(&meshes, key, &damaged, &pristine);
         assert_eq!(shared2, reusable);
-        assert_eq!(publish2, Some((key, reusable)));
+        assert_eq!(publish2, Some((key, reusable, epoch)));
         let built2: Vec<_> = present
             .iter()
             .copied()
@@ -2399,7 +2635,7 @@ mod tests {
             built2.iter().map(|p| p.segment).collect::<Vec<_>>(),
             vec![Some(23), Some(28)],
         );
-        let unique2 = slot.publish(built2, reusable, &mut meshes);
+        let unique2 = slot.publish(built2, reusable, epoch, &mut meshes).unwrap();
         assert_eq!(
             unique2.iter().map(|p| p.segment).collect::<Vec<_>>(),
             vec![Some(23), Some(28)],
@@ -2422,7 +2658,7 @@ mod tests {
             built3.iter().map(|p| p.segment).collect::<Vec<_>>(),
             vec![Some(23), Some(28), Some(29)],
         );
-        let extra = slot.publish(built3, all, &mut meshes);
+        let extra = slot.publish(built3, all, epoch, &mut meshes).unwrap();
         assert!(extra.is_empty());
         assert_eq!(slot.ready, all);
         assert_eq!(slot.parts.len(), 31);
@@ -2439,11 +2675,14 @@ mod tests {
             (GroupMask::EMPTY, None),
         );
 
-        let out = slot.publish(
-            vec![make_built(Some(255)), make_built(Some(usize::MAX))],
-            GroupMask::all_groups(GroupMask::MAX_SEGMENTS),
-            &mut meshes,
-        );
+        let out = slot
+            .publish(
+                vec![make_built(Some(255)), make_built(Some(usize::MAX))],
+                GroupMask::all_groups(GroupMask::MAX_SEGMENTS),
+                epoch,
+                &mut meshes,
+            )
+            .unwrap();
         assert_eq!(
             out.iter().map(|p| p.segment).collect::<Vec<_>>(),
             vec![Some(255), Some(usize::MAX)],

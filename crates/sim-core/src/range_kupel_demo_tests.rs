@@ -171,8 +171,8 @@ fn unpowered_work_conserves_coarse_and_non_divisible_rates() {
     assert_eq!(super::unpowered_work(502_400, 34_744, 0), 0);
     assert_eq!(super::unpowered_work(502_400, 34_744, 1), 34_744);
 
-    // Fine cells keep identical per_second_rate budgets, divisible or not.
-    for &(rate, density) in &[(502_400u64, 1_000u64), (201, 10)] {
+    // Fine cells (rate >= hz * density) keep identical per_second_rate budgets, divisible or not.
+    for &(rate, density) in &[(502_400u64, 1_000u64), (200, 10), (201, 10)] {
         let mut sum = 0u64;
         for t in 0..hz as u32 {
             let w = super::unpowered_work(rate, density, t);
@@ -183,10 +183,12 @@ fn unpowered_work_conserves_coarse_and_non_divisible_rates() {
     }
 
     // Coarse cells conserve exact cumulative work across ticks, including rates
-    // not divisible by Hz and boundary rates where tick_work alternates density - 1 / density.
+    // not divisible by Hz and the density == floor(rate / hz) + 1 boundary where
+    // per_second_rate alternates between density - 1 and density.
     for &(rate, density, ticks) in &[
         (502_400u64, 34_744u64, 1_000u32),
         (502_407, 34_744, 1_000),
+        (502_410, 502_410 / hz + 1, 1_000),
         (37, 10, (hz * 10) as u32),
         (181, 10, (hz * 10) as u32),
         (185, 10, (hz * 10) as u32),

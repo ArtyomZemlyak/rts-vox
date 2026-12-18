@@ -4,6 +4,7 @@
 //! It owns no simulation state and the original cell order stays unchanged.
 use super::{arr, Fragment, SettledShape, V3};
 use fx::Fx;
+use modding::tuning::SectionPush;
 use std::sync::Arc;
 use voxel::impact::Cell;
 
@@ -285,22 +286,21 @@ pub(super) fn hull(
     placed.any(meets, meets)
 }
 
-pub(super) const SECTION_PUSH_MIN_MASS_G: u64 = 100_000;
-pub(super) const SECTION_PUSH_MASS_RATIO: u64 = 16;
-pub(super) const SECTION_PUSH_MAX_MOVERS: usize = 8;
-pub(super) const SECTION_PUSH_MAX_CANDIDATES: usize = 64;
-pub(super) const SECTION_PUSH_MAX_WAKES_PER_MOVER: usize = 12;
-pub(super) const SECTION_PUSH_MAX_WAKES_PER_TICK: usize = 24;
-pub(super) const SECTION_PUSH_MAX_CELLS: i64 = 512;
-
 #[inline]
-pub(super) fn min_push_speed_sq() -> Fx {
-    Fx::from_ratio(1, 1024)
+pub(super) fn min_push_mass_g(sp: &SectionPush) -> u64 {
+    u64::from(sp.min_mass_kg).saturating_mul(1000)
 }
 
 #[inline]
-pub(super) fn flight_reserve(max_flying: usize) -> usize {
-    (max_flying / 16).min(16)
+pub(super) fn min_push_speed_sq(sp: &SectionPush) -> Fx {
+    let v = Fx::from_ratio(sp.min_speed_1024 as i32, 1024);
+    v.mul(v)
+}
+
+#[inline]
+pub(super) fn flight_reserve(max_flying: usize, sp: &SectionPush) -> usize {
+    let div = (sp.flight_reserve_div as usize).max(1);
+    (max_flying / div).min(sp.flight_reserve_max as usize)
 }
 
 pub(super) struct SweepMotion {
@@ -316,8 +316,9 @@ pub(super) fn sweep_motion(
     gravity: Fx,
     drag: Fx,
     max_speed: Fx,
+    sp: &SectionPush,
 ) -> Option<SweepMotion> {
-    let min_sq = min_push_speed_sq();
+    let min_sq = min_push_speed_sq(sp);
     if velocity.len_sq() < min_sq {
         return None;
     }
@@ -463,11 +464,12 @@ pub(super) fn chip_push_velocity(
     chip_pos: V3,
     chip_id: u64,
     max_speed: Fx,
+    sp: &SectionPush,
 ) -> V3 {
     let speed = mover_vel.len_sq().sqrt();
     let sep = chip_pos.sub(mover_pos);
     let sep_sq = sep.len_sq();
-    let out_speed = speed.mul(Fx::from_ratio(1, 4));
+    let out_speed = speed.mul(Fx::from_ratio(sp.scatter_permille as i32, 1000));
     let scatter = if sep_sq > Fx::ZERO {
         sep.scale(out_speed.div(sep_sq.sqrt()))
     } else {
@@ -475,25 +477,32 @@ pub(super) fn chip_push_velocity(
         let sz = if chip_id & 2 == 0 { Fx::ONE } else { Fx::ONE.neg() };
         V3::new(sx, Fx::ZERO, sz).scale(out_speed.mul(Fx::from_ratio(7, 10)))
     };
+    let lift = speed.mul(Fx::from_ratio(sp.lift_permille as i32, 1000));
     let mut out = if mover_vel.y < Fx::ZERO {
         let h_sep = V3::new(sep.x, Fx::ZERO, sep.z);
         let h_sq = h_sep.len_sq();
+        let splash_speed = speed.mul(Fx::from_ratio(sp.splash_permille as i32, 1000));
         let splash = if h_sq > Fx::ZERO {
-            h_sep.scale(speed.mul(Fx::from_ratio(1, 2)).div(h_sq.sqrt()))
+            h_sep.scale(splash_speed.div(h_sq.sqrt()))
+        } else if sp.scatter_permille > 0 {
+            scatter.scale(Fx::from_ratio(
+                sp.splash_permille as i32,
+                sp.scatter_permille as i32,
+            ))
         } else {
-            scatter.scale(Fx::from_int(2))
+            V3::ZERO
         };
         V3::new(
             mover_vel.x.add(splash.x),
-            speed.mul(Fx::from_ratio(1, 8)),
+            lift,
             mover_vel.z.add(splash.z),
         )
     } else {
-        let base = mover_vel.scale(Fx::from_ratio(9, 8)).add(scatter);
-        let lift = speed.mul(Fx::from_ratio(1, 8));
+        let carry = Fx::from_ratio(sp.carry_permille as i32, 1000);
+        let base = mover_vel.scale(carry).add(scatter);
         V3::new(base.x, base.y.max(lift), base.z)
     };
-    let cap = max_speed.min(speed.mul(Fx::from_ratio(3, 2)));
+    let cap = max_speed.min(speed.mul(Fx::from_ratio(sp.speed_cap_permille as i32, 1000)));
     let out_sq = out.len_sq();
     if out_sq > cap.mul(cap) && out_sq > Fx::ZERO {
         out = out.scale(cap.div(out_sq.sqrt()));
@@ -508,36 +517,42 @@ pub(super) struct SectionEnergyBudget {
     e_min: u128,
     max_woken_mass_g: u64,
     woken_mass_g: u64,
+    mass_ratio: u64,
+    energy_cost_pct: u32,
 }
 
 impl SectionEnergyBudget {
-    pub(super) fn new(mover_mass_g: u64, mover_vel: V3) -> Option<Self> {
+    pub(super) fn new(mover_mass_g: u64, mover_vel: V3, sp: &SectionPush) -> Option<Self> {
         let v_sq_raw = mover_vel.len_sq().raw();
-        let min_sq_raw = min_push_speed_sq().raw();
-        if mover_mass_g < SECTION_PUSH_MIN_MASS_G || v_sq_raw < min_sq_raw {
+        let min_sq_raw = min_push_speed_sq(sp).raw();
+        if mover_mass_g < min_push_mass_g(sp) || v_sq_raw < min_sq_raw || sp.mass_ratio == 0 {
             return None;
         }
         let mass_shift = (64 - mover_mass_g.leading_zeros()).saturating_sub(40);
         let mass_scaled = u128::from(mover_mass_g >> mass_shift).max(1);
         let e_init = mass_scaled.checked_mul(v_sq_raw as u128)?;
         let e_min = mass_scaled.checked_mul(min_sq_raw as u128)?;
-        (e_init > e_min).then_some(Self {
+        let max_woken_mass_g =
+            ((u128::from(mover_mass_g) * u128::from(sp.max_woken_mass_pct)) / 100) as u64;
+        (e_init > e_min && max_woken_mass_g > 0).then_some(Self {
             mass_shift,
             e_init,
             e_rem: e_init,
             e_min,
-            max_woken_mass_g: mover_mass_g / 4,
+            max_woken_mass_g,
             woken_mass_g: 0,
+            mass_ratio: u64::from(sp.mass_ratio),
+            energy_cost_pct: sp.energy_cost_pct.max(100),
         })
     }
 
     pub(super) fn can_push_mass(&self, mover_mass_g: u64, chip_mass_g: u64) -> bool {
         chip_mass_g > 0
-            && chip_mass_g.saturating_mul(SECTION_PUSH_MASS_RATIO) <= mover_mass_g
+            && chip_mass_g.saturating_mul(self.mass_ratio) <= mover_mass_g
             && self.woken_mass_g.saturating_add(chip_mass_g) <= self.max_woken_mass_g
     }
 
-    /// Pay 1.25x chip KE from the mover's energy budget; returns false if insufficient.
+    /// Pay `energy_cost_pct`% of chip KE from the mover's energy budget; returns false if insufficient.
     pub(super) fn try_pay(&mut self, chip_mass_g: u64, chip_vel: V3) -> bool {
         let chip_sq_raw = chip_vel.len_sq().raw();
         if chip_sq_raw <= 0 {
@@ -547,7 +562,7 @@ impl SectionEnergyBudget {
         let Some(ke) = chip_m.checked_mul(chip_sq_raw as u128) else {
             return false;
         };
-        let cost = ke.saturating_add(ke / 4).saturating_add(1);
+        let cost = (ke.saturating_mul(u128::from(self.energy_cost_pct)) / 100).saturating_add(1);
         if self.e_rem.saturating_sub(self.e_min) < cost {
             return false;
         }
@@ -577,6 +592,9 @@ pub(super) fn insert_bounded_candidate(
     max_kept: &mut Option<(u64, u32)>,
     cand: (u64, u32, u32),
 ) {
+    if max_cands == 0 {
+        return;
+    }
     let key = (cand.0, cand.1);
     if out.len() == max_cands && max_kept.is_some_and(|mk| key >= mk) {
         return;
@@ -626,19 +644,21 @@ mod section_push_tests {
 
     #[test]
     fn sweep_respects_hollow_well_diagonal_miss_and_embedded_escape() {
+        let sp = SectionPush::default();
+        assert_eq!(min_push_speed_sq(&sp), Fx::from_ratio(1, 1024));
         let ring = unit_placed(&[
             [0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 0, 1],
             [2, 0, 1], [0, 0, 2], [1, 0, 2], [2, 0, 2],
         ]);
-        let up = sweep_motion(V3::new(Fx::ZERO, Fx::from_int(2), Fx::ZERO), Fx::ZERO, Fx::ONE, Fx::from_int(8)).unwrap();
+        let up = sweep_motion(V3::new(Fx::ZERO, Fx::from_int(2), Fx::ZERO), Fx::ZERO, Fx::ONE, Fx::from_int(8), &sp).unwrap();
         assert!(!sweep_meets_chip(&ring, up.sweep_bounds, up.sub_delta, up.sweep_vel, false, None, box3([11, 1, 11], [19, 9, 19], 10)));
         assert!(sweep_meets_chip(&ring, up.sweep_bounds, up.sub_delta, up.sweep_vel, false, None, box3([1, 15, 1], [9, 20, 9], 10)));
 
-        let diag = sweep_motion(V3::new(Fx::from_int(4), Fx::from_int(4), Fx::ZERO), Fx::ZERO, Fx::ONE, Fx::from_int(8)).unwrap();
+        let diag = sweep_motion(V3::new(Fx::from_int(4), Fx::from_int(4), Fx::ZERO), Fx::ZERO, Fx::ONE, Fx::from_int(8), &sp).unwrap();
         assert!(!sweep_meets_chip(&ring, diag.sweep_bounds, diag.sub_delta, diag.sweep_vel, false, None, box3([52, 1, 1], [58, 9, 9], 10)));
 
         let wheel = unit_placed(&[[0, 0, 0]]);
-        let launch = sweep_motion(V3::new(Fx::ONE, Fx::from_int(2), Fx::from_int(4)), Fx::ZERO, Fx::ONE, Fx::from_int(8)).unwrap();
+        let launch = sweep_motion(V3::new(Fx::ONE, Fx::from_int(2), Fx::from_int(4)), Fx::ZERO, Fx::ONE, Fx::from_int(8), &sp).unwrap();
         let top_chip = box3([1, 21, 1], [9, 25, 9], 10);
         assert!(!sweep_meets_chip(&wheel, launch.sweep_bounds, launch.sub_delta, launch.sweep_vel, false, None, top_chip));
         assert!(sweep_meets_chip(&wheel, launch.sweep_bounds, launch.sub_delta, launch.sweep_vel, true, None, top_chip));
@@ -646,18 +666,19 @@ mod section_push_tests {
 
     #[test]
     fn energy_budget_conserves_ke_and_rejects_slow_or_heavy_targets() {
+        let sp = SectionPush::default();
         let slow = V3::new(Fx::ZERO, Fx::from_ratio(-1, 100), Fx::ZERO);
-        assert!(sweep_motion(slow, Fx::ZERO, Fx::ONE, Fx::from_int(8)).is_none());
-        assert!(SectionEnergyBudget::new(93_000_000, slow).is_none());
+        assert!(sweep_motion(slow, Fx::ZERO, Fx::ONE, Fx::from_int(8), &sp).is_none());
+        assert!(SectionEnergyBudget::new(93_000_000, slow, &sp).is_none());
 
         let mass_g = 28_511_200u64;
         let vel = V3::new(Fx::from_ratio(137, 100), Fx::from_ratio(257, 100), Fx::from_ratio(436, 100));
-        let mut budget = SectionEnergyBudget::new(mass_g, vel).unwrap();
+        let mut budget = SectionEnergyBudget::new(mass_g, vel, &sp).unwrap();
         assert!(!budget.can_push_mass(mass_g, 2_000_000));
 
         let mut chip_ke = 0u128;
         for k in 0..5u64 {
-            let v_chip = chip_push_velocity(V3::ZERO, vel, V3::new(Fx::ONE, Fx::ONE, Fx::ZERO), k, Fx::from_int(8));
+            let v_chip = chip_push_velocity(V3::ZERO, vel, V3::new(Fx::ONE, Fx::ONE, Fx::ZERO), k, Fx::from_int(8), &sp);
             assert!(budget.can_push_mass(mass_g, 62_800));
             assert!(budget.try_pay(62_800, v_chip));
             chip_ke += 62_800u128 * (v_chip.len_sq().raw() as u128);
@@ -668,7 +689,7 @@ mod section_push_tests {
         let before_ke = u128::from(mass_g) * (vel.len_sq().raw() as u128);
         assert!(after_ke + chip_ke < before_ke);
 
-        let mut cap_budget = SectionEnergyBudget::new(mass_g, vel).unwrap();
+        let mut cap_budget = SectionEnergyBudget::new(mass_g, vel, &sp).unwrap();
         let mut pushed = 0usize;
         for _ in 0..8 {
             if cap_budget.can_push_mass(mass_g, 1_500_000) && cap_budget.try_pay(1_500_000, vel) {
@@ -680,10 +701,12 @@ mod section_push_tests {
 
     #[test]
     fn flight_reserve_and_bounded_candidates_are_order_invariant() {
-        assert_eq!(flight_reserve(512), 16);
-        assert_eq!(flight_reserve(32), 2);
-        assert_eq!(flight_reserve(16), 1);
-        assert_eq!(flight_reserve(8), 0);
+        let sp = SectionPush::default();
+        let max_cands = sp.max_candidates as usize;
+        assert_eq!(flight_reserve(512, &sp), 16);
+        assert_eq!(flight_reserve(32, &sp), 2);
+        assert_eq!(flight_reserve(16, &sp), 1);
+        assert_eq!(flight_reserve(8, &sp), 0);
 
         let mut items: Vec<(u64, u32, u32)> = (0..96u64).map(|id| (id, id as u32, (id * 7) as u32)).collect();
         items.push((3, 3, 21));
@@ -692,9 +715,9 @@ mod section_push_tests {
             let mut out = Vec::new();
             let mut max_kept = None;
             for &c in seq {
-                insert_bounded_candidate(&mut out, SECTION_PUSH_MAX_CANDIDATES, &mut max_kept, c);
+                insert_bounded_candidate(&mut out, max_cands, &mut max_kept, c);
             }
-            if out.len() < SECTION_PUSH_MAX_CANDIDATES {
+            if out.len() < max_cands {
                 out.sort_unstable_by_key(|&(id, idx, _)| (id, idx));
             }
             out
@@ -703,7 +726,7 @@ mod section_push_tests {
         let rev_in: Vec<_> = items.iter().copied().rev().collect();
         let mut mix_in = items.clone();
         mix_in.sort_unstable_by_key(|&(id, _, _)| id.wrapping_mul(37) % 97);
-        assert_eq!(fwd.len(), SECTION_PUSH_MAX_CANDIDATES);
+        assert_eq!(fwd.len(), max_cands);
         assert_eq!(fwd, collect(&rev_in));
         assert_eq!(fwd, collect(&mix_in));
         assert_eq!(fwd.first().unwrap().0, 0);

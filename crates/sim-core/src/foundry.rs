@@ -57,10 +57,13 @@ fn raw_body(kind: RangeUnitKind) -> Option<&'static str> {
     ))
 }
 
-const CATALOG_FINGERPRINT_VERSION: u32 = 1;
+const CATALOG_FINGERPRINT_VERSION: u32 = 2;
 const CATALOG_FINGERPRINT_DOMAIN: &[u8] = b"rts-vox.foundry.catalog";
+const PLAN_DIGEST_DOMAIN: &[u8] = b"rts-vox.foundry.plan";
 const RECORD_KIND: u8 = 1;
 const RECORD_VARIANT: u8 = 2;
+const RECORD_PLAN: u8 = 3;
+const RECORD_VARIANT_PLAN: u8 = 4;
 const SKOBA_VARIANT_NAMES: [&str; 2] = ["SkobaDrone:compact", "SkobaDrone:cargo"];
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
@@ -68,9 +71,10 @@ const FNV_PRIME: u64 = 0x100000001b3;
 static CATALOG_FINGERPRINT: OnceLock<u64> = OnceLock::new();
 
 /// Deterministic once-per-process domain fingerprint of the compiled Foundry
-/// body catalog (kind names, `body.json` bytes via `raw_body`, and registered
-/// `SkobaDrone` compact/cargo variant bodies), used to guard Foundry snapshot
-/// restore against physically incompatible geometry.
+/// body catalog (kind names, `body.json` bytes via `raw_body`, compiled joint
+/// plan digests, and registered `SkobaDrone` compact/cargo variant bodies and
+/// plans), used to guard Foundry snapshot restore against physically
+/// incompatible geometry or joint-compiler changes.
 pub fn catalog_fingerprint() -> u64 {
     *CATALOG_FINGERPRINT.get_or_init(compute_catalog_fingerprint)
 }
@@ -119,25 +123,106 @@ fn fingerprint_records<'a>(
     fnv_write(h, &count.to_le_bytes())
 }
 
+fn plan_digest(plan: &[(usize, Arc<Joints>)]) -> [u8; 8] {
+    let mut h = fnv_len_bytes(FNV_OFFSET, PLAN_DIGEST_DOMAIN);
+    h = fnv_write(h, &(plan.len() as u64).to_le_bytes());
+    for (frame, j) in plan {
+        h = fnv_write(h, &(*frame as u64).to_le_bytes());
+        h = fnv_write(h, &[u8::from(j.release_base), u8::from(j.has_seams())]);
+        match j.mount_parent {
+            Some(p) => {
+                h = fnv_write(h, &[1, p]);
+            }
+            None => {
+                h = fnv_write(h, &[0]);
+            }
+        }
+        h = fnv_write(h, &j.mount_min.to_le_bytes());
+        let names = j.names();
+        h = fnv_write(h, &(names.len() as u64).to_le_bytes());
+        for name in names {
+            h = fnv_len_bytes(h, name.as_bytes());
+        }
+        let pins = j.pins();
+        h = fnv_write(h, &(pins.len() as u64).to_le_bytes());
+        for &(cell, axis) in pins {
+            h = fnv_write(h, &[cell[0], cell[1], cell[2], axis]);
+        }
+        let mount = j.mount();
+        h = fnv_write(h, &(mount.len() as u64).to_le_bytes());
+        for &(parent_cell, child_cell) in mount {
+            h = fnv_write(
+                h,
+                &[
+                    parent_cell[0],
+                    parent_cell[1],
+                    parent_cell[2],
+                    child_cell[0],
+                    child_cell[1],
+                    child_cell[2],
+                ],
+            );
+        }
+        let drive = j.drive();
+        h = fnv_write(h, &(drive.len() as u64).to_le_bytes());
+        for gear in drive {
+            h = fnv_len_bytes(h, gear.name().as_bytes());
+            h = fnv_write(h, &gear.total().to_le_bytes());
+        }
+    }
+    h.to_le_bytes()
+}
+
 fn compute_catalog_fingerprint() -> u64 {
     compute_catalog_fingerprint_with_variants(raw_skoba_variants())
 }
 
-fn compute_catalog_fingerprint_with_variants<'a>(variants: Option<[&'a str; 2]>) -> u64 {
-    let base = RangeUnitKind::ALL.into_iter().filter_map(|kind| {
-        let name: &'a str = catalog_name(kind)?;
-        let raw: &'a [u8] = raw_body(kind)?.as_bytes();
-        Some((RECORD_KIND, name, raw))
-    });
-    let extra = variants.into_iter().flat_map(
-        |[compact, cargo]| -> [(u8, &'a str, &'a [u8]); 2] {
-            [
-                (RECORD_VARIANT, SKOBA_VARIANT_NAMES[0], compact.as_bytes()),
-                (RECORD_VARIANT, SKOBA_VARIANT_NAMES[1], cargo.as_bytes()),
-            ]
-        },
-    );
-    fingerprint_records(CATALOG_FINGERPRINT_VERSION, base.chain(extra))
+fn compute_catalog_fingerprint_with(
+    variants: Option<[&str; 2]>,
+    variant_plans: Option<[[u8; 8]; 2]>,
+) -> u64 {
+    let mut kind_plans: Vec<(&'static str, [u8; 8])> = Vec::new();
+    let mut records: Vec<(u8, &str, &[u8])> = Vec::new();
+    for kind in RangeUnitKind::ALL {
+        if let (Some(name), Some(raw), Some(compiled)) =
+            (catalog_name(kind), raw_body(kind), plan(kind))
+        {
+            records.push((RECORD_KIND, name, raw.as_bytes()));
+            kind_plans.push((name, plan_digest(compiled)));
+        }
+    }
+    for (name, digest) in &kind_plans {
+        records.push((RECORD_PLAN, name, digest.as_slice()));
+    }
+    if let Some([compact, cargo]) = variants {
+        records.push((RECORD_VARIANT, SKOBA_VARIANT_NAMES[0], compact.as_bytes()));
+        records.push((RECORD_VARIANT, SKOBA_VARIANT_NAMES[1], cargo.as_bytes()));
+    }
+    if let Some([ref compact_plan, ref cargo_plan]) = variant_plans {
+        records.push((
+            RECORD_VARIANT_PLAN,
+            SKOBA_VARIANT_NAMES[0],
+            compact_plan.as_slice(),
+        ));
+        records.push((
+            RECORD_VARIANT_PLAN,
+            SKOBA_VARIANT_NAMES[1],
+            cargo_plan.as_slice(),
+        ));
+    }
+    fingerprint_records(CATALOG_FINGERPRINT_VERSION, records)
+}
+
+fn compute_catalog_fingerprint_with_variants(variants: Option<[&str; 2]>) -> u64 {
+    let variant_plans = if variants.is_some() && variants == raw_skoba_variants() {
+        Some([
+            plan_digest(skoba_plan(1).expect("registered SkobaDrone compact plan")),
+            plan_digest(skoba_plan(2).expect("registered SkobaDrone cargo plan")),
+        ])
+    } else {
+        None
+    };
+    compute_catalog_fingerprint_with(variants, variant_plans)
 }
 
 #[cfg(test)]
@@ -151,25 +236,169 @@ mod fingerprint_tests {
         assert_eq!(first, second);
         assert_eq!(first, compute_catalog_fingerprint());
 
+        let mut kind_plans = Vec::new();
         let mut records = Vec::new();
         for kind in RangeUnitKind::ALL {
             assert_eq!(registered(kind), catalog_name(kind).is_some());
             assert_eq!(registered(kind), raw_body(kind).is_some());
-            if let (Some(name), Some(raw)) = (catalog_name(kind), raw_body(kind)) {
+            if let (Some(name), Some(raw), Some(compiled)) =
+                (catalog_name(kind), raw_body(kind), plan(kind))
+            {
                 records.push((RECORD_KIND, name, raw.as_bytes()));
+                kind_plans.push((name, plan_digest(compiled)));
             }
+        }
+        for (name, digest) in &kind_plans {
+            records.push((RECORD_PLAN, *name, digest.as_slice()));
         }
         assert_eq!(
             registered(RangeUnitKind::SkobaDrone),
             raw_skoba_variants().is_some()
         );
+        let variant_plans = raw_skoba_variants().map(|_| {
+            [
+                plan_digest(skoba_plan(1).expect("compact plan")),
+                plan_digest(skoba_plan(2).expect("cargo plan")),
+            ]
+        });
         if let Some([compact, cargo]) = raw_skoba_variants() {
             records.push((RECORD_VARIANT, SKOBA_VARIANT_NAMES[0], compact.as_bytes()));
             records.push((RECORD_VARIANT, SKOBA_VARIANT_NAMES[1], cargo.as_bytes()));
         }
+        if let Some([ref compact_plan, ref cargo_plan]) = variant_plans {
+            records.push((
+                RECORD_VARIANT_PLAN,
+                SKOBA_VARIANT_NAMES[0],
+                compact_plan.as_slice(),
+            ));
+            records.push((
+                RECORD_VARIANT_PLAN,
+                SKOBA_VARIANT_NAMES[1],
+                cargo_plan.as_slice(),
+            ));
+        }
         assert_eq!(
             first,
             fingerprint_records(CATALOG_FINGERPRINT_VERSION, records.iter().copied())
+        );
+    }
+
+    #[test]
+    fn catalog_fingerprint_plan_digest_tracks_compiled_joints() {
+        let mut v = voxel::topo::unit::UnitVol::new(3, 1, 1);
+        for x in 0..3 {
+            v.set(x, 0, 0, true);
+        }
+        let make = |mount: Vec<([u8; 3], [u8; 3])>,
+                    mount_min: u16,
+                    mount_parent: Option<u8>,
+                    release_base: bool,
+                    pins: Vec<([u8; 3], u8)>,
+                    drive: &[&str]| {
+            let mut j = Joints::bind(
+                &v,
+                vec!["hull".into(), "track".into()],
+                vec![0, 0, 1],
+                pins,
+                mount,
+            )
+            .unwrap();
+            j.mount_min = mount_min;
+            j.mount_parent = mount_parent;
+            j.release_base = release_base;
+            if !drive.is_empty() {
+                let names: Vec<String> = drive.iter().map(|s| (*s).into()).collect();
+                j.bind_drive(&v, &names).unwrap();
+            }
+            plan_digest(&[(1, Arc::new(j))])
+        };
+
+        let base = make(
+            vec![([0, 0, 0], [0, 0, 0])],
+            1,
+            Some(0),
+            false,
+            vec![([1, 0, 0], 0)],
+            &["track"],
+        );
+        assert_ne!(
+            base,
+            make(
+                vec![([0, 0, 0], [1, 0, 0])],
+                1,
+                Some(0),
+                false,
+                vec![([1, 0, 0], 0)],
+                &["track"],
+            )
+        );
+        assert_ne!(
+            base,
+            make(
+                vec![([0, 0, 0], [0, 0, 0])],
+                2,
+                Some(0),
+                false,
+                vec![([1, 0, 0], 0)],
+                &["track"],
+            )
+        );
+        assert_ne!(
+            base,
+            make(
+                vec![([0, 0, 0], [0, 0, 0])],
+                1,
+                Some(1),
+                false,
+                vec![([1, 0, 0], 0)],
+                &["track"],
+            )
+        );
+        assert_ne!(
+            base,
+            make(
+                vec![([0, 0, 0], [0, 0, 0])],
+                1,
+                Some(0),
+                true,
+                vec![([1, 0, 0], 0)],
+                &["track"],
+            )
+        );
+        assert_ne!(
+            base,
+            make(
+                vec![([0, 0, 0], [0, 0, 0])],
+                1,
+                Some(0),
+                false,
+                vec![],
+                &["track"],
+            )
+        );
+        assert_ne!(
+            base,
+            make(
+                vec![([0, 0, 0], [0, 0, 0])],
+                1,
+                Some(0),
+                false,
+                vec![([1, 0, 0], 0)],
+                &[],
+            )
+        );
+
+        let alt = make(
+            vec![([0, 0, 0], [0, 0, 0])],
+            2,
+            Some(0),
+            false,
+            vec![([1, 0, 0], 0)],
+            &["track"],
+        );
+        assert_ne!(
+            compute_catalog_fingerprint_with(None, Some([base, base])),
+            compute_catalog_fingerprint_with(None, Some([alt, base]))
         );
     }
 
@@ -1180,7 +1409,7 @@ mod tests {
             "split": 0,
             "fuel": [1, 0, 0],
             "wheel_radius": 3,
-            "rear_trailer": true,
+            "rear_trailer": false,
             "frames": [
                 {
                     "size": [2, 2, 2],
@@ -1262,7 +1491,19 @@ mod tests {
         assert_eq!(body.core_size, 1);
         assert_eq!(body.turret_y, 0);
         assert_eq!(body.wheel_radius, 3);
-        assert!(body.rear_trailer);
+        assert!(!body.rear_trailer);
+
+        let trailer_json = valid_json
+            .replace("\"wheel_radius\": 3", "\"wheel_radius\": 0")
+            .replace("\"rear_trailer\": false", "\"rear_trailer\": true");
+        let trailer_body =
+            parse_and_build(RangeUnitKind::Spider, &trailer_json).expect("trailer body");
+        assert_eq!(trailer_body.wheel_radius, 0);
+        assert!(trailer_body.rear_trailer);
+
+        let wheeled_trailer =
+            valid_json.replace("\"rear_trailer\": false", "\"rear_trailer\": true");
+        assert!(parse_and_build(RangeUnitKind::Spider, &wheeled_trailer).is_err());
         assert_eq!(body.part_at(0, 0, 0), Part::Core);
         assert_eq!(body.finish_at(0, 0, 0), 5);
         assert_eq!(body.part_at(1, 0, 0), Part::Engine);

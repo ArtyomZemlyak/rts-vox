@@ -86,9 +86,12 @@ impl DebrisField {
 macro_rules! blast_codec {
     ($($field:ident),+ $(,)?) => {
         fn values(t: &Blast) -> [u32; 32] { [$(t.$field),+] }
-        fn from_values(v: [u32; 32]) -> Blast {
+        fn from_values(v: [u32; 32], base: &Blast) -> Blast {
             let [$($field),+] = v;
-            Blast { $($field),+ }
+            Blast {
+                $($field),+,
+                section_push: base.section_push,
+            }
         }
     };
 }
@@ -179,7 +182,7 @@ impl BlastRange {
             }
             *value = saved;
         }
-        let restored = from_values(current);
+        let restored = from_values(current, &self.debris_defaults);
         // Divisors and box geometry must be usable by the next physical step.
         // Admission ceilings may legitimately be zero (a closed pool).
         if !s.ok()

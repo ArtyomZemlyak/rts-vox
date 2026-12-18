@@ -369,6 +369,7 @@ impl RangeUnit {
         // Process parent before child globally (identity fast path for ordered
         // rigs). Store only partial breaks; intact links need no volume copy.
         let mut partial: Vec<(usize, UnitVol)> = Vec::new();
+        let mut shed_any = false;
         for step in 0..order.len() {
             let i = order.get(step);
             let has_drive = want_drive
@@ -396,6 +397,7 @@ impl RangeUnit {
                 let status = self.segment_support(i, loose, &mut scratch, &mut seeds);
                 if section_unit.is_some() && socketed && status.attached == 0 {
                     self.shed(i);
+                    shed_any = true;
                 }
                 if has_drive {
                     let j = self.body.segments[i].body.joints.as_deref().unwrap();
@@ -461,6 +463,10 @@ impl RangeUnit {
             }
         }
         if want_drive {
+            if shed_any {
+                self.refresh_segment_drive();
+                return;
+            }
             if reordered && seg_gear_len > 0 {
                 seg_gears[..seg_gear_len]
                     .sort_unstable_by_key(|&(seg, local, _, _)| (seg, local));

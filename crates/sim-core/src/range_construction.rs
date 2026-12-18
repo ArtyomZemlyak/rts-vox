@@ -58,20 +58,19 @@ fn powered_work(work: Amount, generation: u64, demand: u64, density: Amount, tic
 }
 
 /// Carry fractional unpowered repair work across ticks when a single voxel
-/// exceeds one tick's budget, keeping `tick_work` identical whenever
-/// `tick_work >= density`.
+/// exceeds one tick's budget (`rate < hz * density`), keeping `per_second_rate`
+/// whenever `rate >= hz * density`.
 fn unpowered_work(rate: Amount, density: Amount, tick: u32) -> Amount {
     if density == 0 {
         return 0;
     }
-    let tick_work = per_second_rate(rate, tick);
-    if tick_work >= density {
-        return tick_work;
-    }
     let hz = crate::TICKS_PER_SECOND as u64;
     let denom = u128::from(hz) * u128::from(density);
-    let at = u128::from(tick);
     let r = u128::from(rate);
+    if r >= denom {
+        return per_second_rate(rate, tick);
+    }
+    let at = u128::from(tick);
     let cells = (at + 1) * r / denom - at * r / denom;
     (cells as Amount).saturating_mul(density)
 }

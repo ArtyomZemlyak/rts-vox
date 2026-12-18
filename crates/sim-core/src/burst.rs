@@ -6075,6 +6075,468 @@ mod tests {
         assert_eq!(e.ledger.held(tank), n * e.per_voxel(1));
         assert!(e.balanced());
     }
+
+    #[test]
+    fn section_push_kernel_wakes_chips_conserves_ke_and_matches_oracle_snapshot_and_workers() {
+        let make_scene = |with_chips: bool, extra_flyers: usize| {
+            let mut w = world();
+            w.flush();
+            let t = tuning();
+            let mut e = economy();
+            let mut b = Bursts::default();
+            let (nx, ny, nz) = (6u8, 4u8, 6u8);
+            let mut body = voxel::UnitBody::new_scaled(nx, ny, nz, 1, 100);
+            let mut cells = Vec::new();
+            let mut shape = chunk::Shape::default();
+            for z in 0..nz {
+                for y in 0..ny {
+                    for x in 0..nx {
+                        let part = if (x, y, z) == (3, 2, 3) {
+                            voxel::Part::Core
+                        } else {
+                            voxel::Part::Armour
+                        };
+                        body.set(x as usize, y as usize, z as usize, part);
+                        let p = [x, y, z];
+                        cells.push(p);
+                        shape.add(p, 0);
+                    }
+                }
+            }
+            assert!(body.seat_core());
+            let frame = crate::damage::Frame::new(
+                &body,
+                V3::new(Fx::from_int(30), Fx::from_int(12), Fx::from_int(48)),
+                0,
+                V3::UP,
+            );
+            let count = cells.len() as u32;
+            let mut ch = chunk::Chunk::new(0, 0, cells, [frame; 2], shape);
+            ch.enable_cell_contacts(true);
+            let bodies = crate::damage::Bodies::new(vec![body]);
+
+            let mut next_id = 1u64;
+            let sec_held = e.ledger.create(matter::Kind::Debris, 0, u64::MAX);
+            let sec_amt = u64::from(count) * e.per_voxel(3);
+            e.ledger.reveal(e.ground, sec_amt);
+            e.ledger.transfer(e.ground, sec_held, sec_amt);
+            b.fragments.push(Fragment {
+                id: next_id,
+                position: V3::new(Fx::from_int(30), Fx::from_ratio(29, 2), Fx::from_int(48)),
+                velocity: V3::new(Fx::from_int(3), Fx::from_ratio(1, 2), Fx::ZERO),
+                material: 3,
+                paint: None,
+                mm: 100,
+                basis: IDENTITY,
+                mass_g: 2_000_000,
+                count,
+                shape: 1,
+                side: 1,
+                chunk: Some(Box::new(ch)),
+                held: sec_held,
+                resting: false,
+            });
+
+            if with_chips {
+                for x in 34..42u32 {
+                    for z in [46u32, 48, 50] {
+                        next_id += 1;
+                        let held = e.ledger.create(matter::Kind::Debris, 0, u64::MAX);
+                        let amt = e.per_voxel(2);
+                        e.ledger.reveal(e.ground, amt);
+                        e.ledger.transfer(e.ground, held, amt);
+                        b.fragments.push(Fragment {
+                            id: next_id,
+                            position: centre([x, 12, z]),
+                            velocity: V3::ZERO,
+                            material: 2,
+                            paint: None,
+                            mm: 100,
+                            basis: IDENTITY,
+                            mass_g: 10_000,
+                            count: 1,
+                            shape: 1,
+                            side: 1,
+                            chunk: None,
+                            held,
+                            resting: true,
+                        });
+                        e.wrecks.push(Wreck {
+                            held,
+                            x: x as i32,
+                            y: 12,
+                            z: z as i32,
+                        });
+                    }
+                }
+            }
+
+            for k in 0..extra_flyers {
+                next_id += 1;
+                let held = e.ledger.create(matter::Kind::Debris, 0, u64::MAX);
+                let amt = e.per_voxel(1);
+                e.ledger.reveal(e.ground, amt);
+                e.ledger.transfer(e.ground, held, amt);
+                b.fragments.push(Fragment {
+                    id: next_id,
+                    position: V3::new(
+                        Fx::from_int(70 + (k % 16) as i32),
+                        Fx::from_int(42 + (k / 64) as i32 * 2),
+                        Fx::from_int(70 + ((k / 16) % 4) as i32 * 2),
+                    ),
+                    velocity: V3::new(Fx::from_ratio(1, 4), Fx::ZERO, Fx::ZERO),
+                    material: 1,
+                    paint: None,
+                    mm: 100,
+                    basis: IDENTITY,
+                    mass_g: 2_000,
+                    count: 1,
+                    shape: 1,
+                    side: 1,
+                    chunk: None,
+                    held,
+                    resting: false,
+                });
+            }
+            b.next_id = next_id;
+            (b, e, bodies, w, t)
+        };
+
+        // 1. Verify section wakes resting chips, reduces mover KE vs no-chip control,
+        // keeps ledger balanced, and matches mid-flight snapshot/restore.
+        let (mut ctrl, mut ctrl_e, _, w, t) = make_scene(false, 0);
+        let (mut live, mut live_e, bodies, _, _) = make_scene(true, 0);
+        let gravity = crate::gravity_per_tick(&t);
+
+        ctrl.step_fragments_kernel::<true, true>(
+            &w,
+            &mut ctrl_e,
+            &t.blast,
+            gravity,
+            0,
+            Surroundings::NONE,
+            0,
+            false,
+            |_| {},
+            &|_, _| {},
+        );
+        live.step_fragments_kernel::<true, true>(
+            &w,
+            &mut live_e,
+            &t.blast,
+            gravity,
+            0,
+            Surroundings::NONE,
+            0,
+            false,
+            |_| {},
+            &|_, _| {},
+        );
+        assert!(live.wakeups > 0, "flying section must wake chips in its path");
+        assert!(
+            live.fragments[1..].iter().any(|f| !f.resting && f.velocity != V3::ZERO),
+            "at least one resting chip must launch"
+        );
+        assert!(
+            live.fragments[0].velocity.len_sq() < ctrl.fragments[0].velocity.len_sq(),
+            "mover KE must decrease when pushing chips"
+        );
+        assert!(live_e.balanced());
+
+        // Step one more tick, then take a mid-flight snapshot and verify bit-identical continuation.
+        live.step_fragments_kernel::<true, true>(
+            &w,
+            &mut live_e,
+            &t.blast,
+            gravity,
+            1,
+            Surroundings::NONE,
+            0,
+            false,
+            |_| {},
+            &|_, _| {},
+        );
+        let mut bytes = Blob::new();
+        live.save(&mut bytes);
+        let mut restored = Bursts::load_material(
+            &mut Scan::new(&bytes.v),
+            Some(&w),
+            &t.blast,
+            Some(&bodies),
+            0,
+            false,
+            true,
+        )
+        .expect("mid-flight section-push snapshot must load");
+        for f in &mut restored.fragments {
+            if let Some(c) = &mut f.chunk {
+                c.enable_cell_contacts(true);
+            }
+        }
+        let mut restored_e = live_e.clone();
+        assert_eq!(restored.hash(), live.hash());
+        for tick in 2..8u64 {
+            live.step_fragments_kernel::<true, true>(
+                &w,
+                &mut live_e,
+                &t.blast,
+                gravity,
+                tick,
+                Surroundings::NONE,
+                0,
+                false,
+                |_| {},
+                &|_, _| {},
+            );
+            restored.step_fragments_kernel::<true, true>(
+                &w,
+                &mut restored_e,
+                &t.blast,
+                gravity,
+                tick,
+                Surroundings::NONE,
+                0,
+                false,
+                |_| {},
+                &|_, _| {},
+            );
+            assert_eq!(restored.hash(), live.hash(), "snapshot drift at tick {tick}");
+            assert_eq!(restored_e.hash(), live_e.hash(), "economy drift at tick {tick}");
+            assert!(live_e.balanced() && restored_e.balanced());
+        }
+
+        // 2. Verify compact vs dense oracle parity (<true,true>, <false,false>, <true,false>)
+        // and worker-count invariance across 1 / 2 / 4 Rayon threads (with >=128 flying pieces).
+        let run_mode = |workers: usize, mode: u8| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            let (mut b, mut e, _, w, t) = make_scene(true, 132);
+            let gravity = crate::gravity_per_tick(&t);
+            let mut per_tick = Vec::new();
+            pool.install(|| {
+                for tick in 0..8u64 {
+                    match mode {
+                        0 => b.step_fragments_kernel::<true, true>(
+                            &w,
+                            &mut e,
+                            &t.blast,
+                            gravity,
+                            tick,
+                            Surroundings::NONE,
+                            0,
+                            false,
+                            |_| {},
+                            &|_, _| {},
+                        ),
+                        1 => b.step_fragments_kernel::<false, false>(
+                            &w,
+                            &mut e,
+                            &t.blast,
+                            gravity,
+                            tick,
+                            Surroundings::NONE,
+                            0,
+                            false,
+                            |_| {},
+                            &|_, _| {},
+                        ),
+                        _ => b.step_fragments_kernel::<true, false>(
+                            &w,
+                            &mut e,
+                            &t.blast,
+                            gravity,
+                            tick,
+                            Surroundings::NONE,
+                            0,
+                            false,
+                            |_| {},
+                            &|_, _| {},
+                        ),
+                    }
+                    assert!(e.balanced());
+                    per_tick.push((b.hash(), b.wakeups, e.hash()));
+                }
+            });
+            let wrecks: Vec<_> = e.wrecks.iter().map(|w| (w.held, w.x, w.y, w.z)).collect();
+            (per_tick, wrecks)
+        };
+
+        let baseline = run_mode(1, 0);
+        assert!(baseline.0.last().unwrap().1 > 0);
+        for workers in [1, 2, 4] {
+            for mode in [0u8, 1, 2] {
+                let got = run_mode(workers, mode);
+                assert_eq!(
+                    got, baseline,
+                    "parity mismatch for workers={workers} mode={mode}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn large_section_above_512_settled_cells_still_pushes_chips_in_compact_and_dense() {
+        let build = || {
+            let mut w = world();
+            w.flush();
+            let t = tuning();
+            let mut e = economy();
+            let mut b = Bursts::default();
+            // 4.0m x 1.6m x 4.0m hull frame: swept box spans >512 settled cells.
+            let (nx, ny, nz) = (40u8, 16u8, 40u8);
+            let mut body = voxel::UnitBody::new_scaled(nx, ny, nz, 1, 100);
+            let mut cells = Vec::new();
+            let mut shape = chunk::Shape::default();
+            for y in [0u8, ny - 1] {
+                for z in 0..nz {
+                    for x in 0..nx {
+                        if x != 0 && x != nx - 1 && z != 0 && z != nz - 1 {
+                            continue;
+                        }
+                        let part = if (x, y, z) == (0, 0, 0) {
+                            voxel::Part::Core
+                        } else {
+                            voxel::Part::Armour
+                        };
+                        body.set(x as usize, y as usize, z as usize, part);
+                        let p = [x, y, z];
+                        cells.push(p);
+                        shape.add(p, 0);
+                    }
+                }
+            }
+            assert!(body.seat_core());
+            let frame = crate::damage::Frame::new(
+                &body,
+                V3::new(Fx::from_int(34), Fx::from_int(12), Fx::from_int(48)),
+                0,
+                V3::UP,
+            );
+            let count = cells.len() as u32;
+            let mut ch = chunk::Chunk::new(0, 0, cells, [frame; 2], shape);
+            ch.enable_cell_contacts(true);
+
+            let mut next_id = 1u64;
+            let sec_held = e.ledger.create(matter::Kind::Debris, 0, u64::MAX);
+            let sec_amt = u64::from(count) * e.per_voxel(3);
+            e.ledger.reveal(e.ground, sec_amt);
+            e.ledger.transfer(e.ground, sec_held, sec_amt);
+            let mover = Fragment {
+                id: next_id,
+                position: V3::new(Fx::from_int(34), Fx::from_ratio(41, 2), Fx::from_int(48)),
+                velocity: V3::new(Fx::from_int(4), Fx::ZERO, Fx::ZERO),
+                material: 3,
+                paint: None,
+                mm: 100,
+                basis: IDENTITY,
+                mass_g: 20_000_000,
+                count,
+                shape: 1,
+                side: 1,
+                chunk: Some(Box::new(ch)),
+                held: sec_held,
+                resting: false,
+            };
+            // Confirm the swept box exceeds the old 512-cell limit.
+            let (low, high) = mover.bounds();
+            let p = arr(mover.position);
+            let old_lo = [0, 1, 2].map(|a| p[a].add(low[a]));
+            let old_hi = [0, 1, 2].map(|a| p[a].add(high[a]));
+            let motion = FragmentMotion::new(&t.blast);
+            let sweep = section_contact::sweep_motion(
+                mover.velocity,
+                crate::gravity_per_tick(&t),
+                motion.drag,
+                motion.max_speed,
+                &t.blast.section_push,
+            )
+            .unwrap();
+            let sweep_lo = [0, 1, 2].map(|a| old_lo[a].add(sweep.sweep_bounds.0[a]));
+            let sweep_hi = [0, 1, 2].map(|a| old_hi[a].add(sweep.sweep_bounds.1[a]));
+            let (c0, c1) = settled_cells(sweep_lo, sweep_hi);
+            let cell_span = (i64::from(c1[0]) - i64::from(c0[0]) + 1)
+                * (i64::from(c1[1]) - i64::from(c0[1]) + 1)
+                * (i64::from(c1[2]) - i64::from(c0[2]) + 1);
+            assert!(cell_span > 512, "test must exceed old 512-cell limit, got {cell_span}");
+            b.fragments.push(mover);
+
+            for x in 55..59u32 {
+                for z in [44u32, 46, 48, 50] {
+                    next_id += 1;
+                    let held = e.ledger.create(matter::Kind::Debris, 0, u64::MAX);
+                    let amt = e.per_voxel(2);
+                    e.ledger.reveal(e.ground, amt);
+                    e.ledger.transfer(e.ground, held, amt);
+                    b.fragments.push(Fragment {
+                        id: next_id,
+                        position: centre([x, 12, z]),
+                        velocity: V3::ZERO,
+                        material: 2,
+                        paint: None,
+                        mm: 100,
+                        basis: IDENTITY,
+                        mass_g: 10_000,
+                        count: 1,
+                        shape: 1,
+                        side: 1,
+                        chunk: None,
+                        held,
+                        resting: true,
+                    });
+                    e.wrecks.push(Wreck {
+                        held,
+                        x: x as i32,
+                        y: 12,
+                        z: z as i32,
+                    });
+                }
+            }
+            b.next_id = next_id;
+            (b, e, w, t)
+        };
+
+        let (mut compact, mut ce, w, t) = build();
+        let (mut dense, mut de, _, _) = build();
+        let gravity = crate::gravity_per_tick(&t);
+        let init_v_sq = compact.fragments[0].velocity.len_sq();
+        for tick in 0..4u64 {
+            compact.step_fragments_kernel::<true, true>(
+                &w,
+                &mut ce,
+                &t.blast,
+                gravity,
+                tick,
+                Surroundings::NONE,
+                0,
+                false,
+                |_| {},
+                &|_, _| {},
+            );
+            dense.step_fragments_kernel::<false, false>(
+                &w,
+                &mut de,
+                &t.blast,
+                gravity,
+                tick,
+                Surroundings::NONE,
+                0,
+                false,
+                |_| {},
+                &|_, _| {},
+            );
+            assert_eq!(compact.hash(), dense.hash(), "tick {tick}");
+            assert_eq!(compact.wakeups, dense.wakeups, "tick {tick}");
+            assert_eq!(ce.hash(), de.hash(), "tick {tick}");
+            assert!(ce.balanced() && de.balanced());
+        }
+        assert!(
+            compact.wakeups > 0,
+            "large >2.5m hull section must wake resting chips"
+        );
+        assert!(compact.fragments[0].velocity.len_sq() < init_v_sq);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -8115,140 +8577,40 @@ impl Bursts {
                     self.index.sync_flying_fragment(i, f);
                 }
             }
-            let flight_reserve = section_contact::flight_reserve(t.max_flying as usize);
-            let mut section_woken_slots: Vec<u32> = Vec::new();
+            let flight_reserve =
+                section_contact::flight_reserve(t.max_flying as usize, &t.section_push);
+            let mut section_woken: Vec<(u32, u32)> = Vec::new();
             if room > flight_reserve && !self.index.active_flying.is_empty() {
-                let mut movers: Vec<(u64, u32)> = Vec::new();
-                let min_sq = section_contact::min_push_speed_sq();
-                for &idx32 in &self.index.active_flying {
-                    let f = &self.fragments[idx32 as usize];
-                    if !f.resting
-                        && f.chunk.as_ref().is_some_and(|c| c.contacts.is_some())
-                        && f.mass_g >= section_contact::SECTION_PUSH_MIN_MASS_G
-                        && f.velocity.len_sq() >= min_sq
-                        && !(has_molten && self.molten.cells.contains_key(&f.id))
-                    {
-                        movers.push((f.id, idx32));
-                    }
-                }
+                let molten_cells = &self.molten.cells;
+                let is_molten = |id| has_molten && molten_cells.contains_key(&id);
+                let movers = collect_section_push_movers(
+                    &self.fragments,
+                    self.index.active_flying.iter().copied(),
+                    &t.section_push,
+                    &is_molten,
+                );
                 if !movers.is_empty() {
-                    movers.sort_unstable_by_key(|&(id, idx)| (id, idx));
-                    movers.truncate(section_contact::SECTION_PUSH_MAX_MOVERS);
-                    let world_bounds = [world.nx, world.ny, world.nz];
-                    let mut cand_slots: Vec<(u64, u32, u32)> = Vec::new();
-                    let mut tick_wakes = 0usize;
-                    for &(_, mover_idx) in &movers {
-                        if room <= flight_reserve
-                            || tick_wakes >= section_contact::SECTION_PUSH_MAX_WAKES_PER_TICK
-                        {
-                            break;
-                        }
-                        let Some((old_lo, old_hi)) = self.index.phase_moving_box(mover_idx) else {
-                            continue;
-                        };
-                        let mi = mover_idx as usize;
-                        let (mover_pos, mover_vel, mover_mass_g) = {
-                            let m = &self.fragments[mi];
-                            (m.position, m.velocity, m.mass_g)
-                        };
-                        let Some(sweep) = section_contact::sweep_motion(
-                            mover_vel,
-                            gravity,
-                            motion.drag,
-                            motion.max_speed,
-                        ) else {
-                            continue;
-                        };
-                        let Some(mut budget) =
-                            section_contact::SectionEnergyBudget::new(mover_mass_g, mover_vel)
-                        else {
-                            continue;
-                        };
-                        let sweep_lo = [0, 1, 2].map(|a| old_lo[a].add(sweep.sweep_bounds.0[a]));
-                        let sweep_hi = [0, 1, 2].map(|a| old_hi[a].add(sweep.sweep_bounds.1[a]));
-                        let molten_cells = &self.molten.cells;
-                        self.index.collect_section_push_candidates(
-                            &self.fragments,
-                            mover_idx,
-                            mover_mass_g,
-                            sweep_lo,
-                            sweep_hi,
-                            parked_end,
-                            |id| has_molten && molten_cells.contains_key(&id),
-                            &mut cand_slots,
-                        );
-                        if cand_slots.is_empty() {
-                            continue;
-                        }
-                        let p = arr(mover_pos);
-                        let low = [0, 1, 2].map(|a| old_lo[a].sub(p[a]));
-                        let high = [0, 1, 2].map(|a| old_hi[a].sub(p[a]));
-                        let allow_axis_escape = fragment_contact(
-                            &self.fragments[mi],
-                            world,
-                            p,
-                            low,
-                            high,
-                            world_bounds,
-                        );
-                        let mut mover_wakes = 0usize;
-                        for &(_, chip_idx, slot) in &cand_slots {
-                            if room <= flight_reserve
-                                || mover_wakes >= section_contact::SECTION_PUSH_MAX_WAKES_PER_MOVER
-                                || tick_wakes >= section_contact::SECTION_PUSH_MAX_WAKES_PER_TICK
-                            {
-                                break;
-                            }
-                            let ci = chip_idx as usize;
-                            if self.index.frag_meta[ci].settled_slot != slot {
-                                continue;
-                            }
-                            let (chip_resting, chip_pos, chip_id, chip_mass_g) = {
-                                let c = &self.fragments[ci];
-                                (c.resting, c.position, c.id, c.mass_g)
-                            };
-                            if !chip_resting || !budget.can_push_mass(mover_mass_g, chip_mass_g) {
-                                continue;
-                            }
-                            if !self.index.section_sweep_meets_slot(
-                                mover_idx,
-                                slot,
-                                &sweep,
-                                allow_axis_escape,
-                            ) {
-                                continue;
-                            }
-                            let push_vel = section_contact::chip_push_velocity(
-                                mover_pos,
-                                sweep.step_vel,
-                                chip_pos,
-                                chip_id,
-                                motion.max_speed,
-                            );
-                            if !budget.try_pay(chip_mass_g, push_vel) {
-                                continue;
-                            }
-                            let was_due = support_due(chip_id, tick, t, damage_waiting);
-                            {
-                                let chip = &mut self.fragments[ci];
-                                chip.resting = false;
-                                chip.velocity = push_vel;
-                                stale_wrecks.insert(chip.held);
-                            }
-                            self.wakeups += 1;
-                            room -= 1;
-                            motion_pending = true;
-                            mover_wakes += 1;
-                            tick_wakes += 1;
-                            newly_woken.push(chip_idx);
-                            section_woken_slots.push(slot);
-                            self.index.record_wake(ci, &self.fragments[ci], was_due, t);
-                        }
-                        if mover_wakes > 0 {
-                            let scale = budget.remaining_speed_scale();
-                            self.fragments[mi].velocity = self.fragments[mi].velocity.scale(scale);
-                            self.index.sync_flying_fragment(mi, &self.fragments[mi]);
-                        }
+                    run_section_push(
+                        &mut self.fragments,
+                        &mut self.index,
+                        &movers,
+                        world,
+                        t,
+                        &motion,
+                        gravity,
+                        tick,
+                        damage_waiting,
+                        parked_end,
+                        &is_molten,
+                        &mut room,
+                        &mut working_room,
+                        &mut self.wakeups,
+                        &mut motion_pending,
+                        &mut stale_wrecks,
+                        &mut section_woken,
+                    );
+                    for &(chip_idx, _) in &section_woken {
+                        newly_woken.push(chip_idx);
                     }
                 }
             }
@@ -8287,8 +8649,8 @@ impl Bursts {
                     work.push((idx32, f));
                 }
                 let prev_carried_len = self.index.phase_carried_words.len();
-                if !section_woken_slots.is_empty() {
-                    for &slot in &section_woken_slots {
+                if !section_woken.is_empty() {
+                    for &(_, slot) in &section_woken {
                         let word = slot as usize / 64;
                         if word >= self.index.phase_carried_words.len() {
                             self.index.phase_carried_words.resize(word + 1, 0);
@@ -8372,8 +8734,8 @@ impl Bursts {
                         wrecks.push(w);
                     }
                 }
-                if !section_woken_slots.is_empty() {
-                    for &slot in &section_woken_slots {
+                if !section_woken.is_empty() {
+                    for &(_, slot) in &section_woken {
                         self.index.phase_carried_words[slot as usize / 64] &=
                             !(1u64 << (slot % 64));
                     }
@@ -8577,6 +8939,18 @@ impl Bursts {
             (push, unsupported)
         };
         let mut motion_pending = pool.flying > 0;
+        let flight_reserve =
+            section_contact::flight_reserve(t.max_flying as usize, &t.section_push);
+        let section_movers = if pool.flying > 0 && room > flight_reserve {
+            collect_section_push_movers(
+                &self.fragments,
+                0..self.fragments.len() as u32,
+                &t.section_push,
+                |id| has_molten && self.molten.cells.contains_key(&id),
+            )
+        } else {
+            Vec::new()
+        };
         let wakeups = fragment_wake_queries::<COMPACT_WAKE>(&self.fragments, query, task);
         for (i, (push, unsupported)) in wakeups {
             let f = &mut self.fragments[i];
@@ -8604,47 +8978,81 @@ impl Bursts {
                 stale_wrecks.insert(f.held);
             }
         }
+        let mut section_woken: Vec<(u32, u32)> = Vec::new();
+        if !section_movers.is_empty() && room > flight_reserve {
+            let molten_cells = &self.molten.cells;
+            let is_molten = |id| has_molten && molten_cells.contains_key(&id);
+            run_section_push(
+                &mut self.fragments,
+                &mut settled,
+                &section_movers,
+                world,
+                t,
+                &motion,
+                gravity,
+                tick,
+                damage_waiting,
+                parked_end,
+                &is_molten,
+                &mut room,
+                &mut working_room,
+                &mut self.wakeups,
+                &mut motion_pending,
+                &mut stale_wrecks,
+                &mut section_woken,
+            );
+        }
         completed("debris_wake");
+        for &(_, idx32) in &section_woken {
+            settled.exclude_index(idx32);
+        }
         // All support checks and flying-slot claims above retain fragment
         // order. Translation reads only the frozen world, hulls and settled
         // index; no fragment observes another fragment's new position until
         // the ordered pile/ledger pass below.
-        let translate = |(i, f): (usize, &mut Fragment)| {
-            if f.resting || (!self.molten.cells.is_empty() && self.molten.cells.contains_key(&f.id)) {
-                return None;
-            }
-            advance_fragment(
-                f, world, t, &motion, gravity, hulls, &settled, i as u32, true,
-            )
-            .then(|| {
-                let p = arr(f.position).map(|v| v.to_int_trunc());
-                Wreck {
-                    held: f.held,
-                    x: p[0],
-                    y: p[1],
-                    z: p[2],
+        let mut landed: Vec<Wreck> = {
+            let translate = |(i, f): (usize, &mut Fragment)| {
+                if f.resting
+                    || (!self.molten.cells.is_empty() && self.molten.cells.contains_key(&f.id))
+                {
+                    return None;
                 }
-            })
-        };
-        let mut landed: Vec<Wreck> = if !motion_pending {
-            Vec::new()
-        } else if self.fragments.len() >= 1024 {
-            self.fragments
-                .par_iter_mut()
-                .enumerate()
-                .map_init(
-                    || PhysicsTask::new(task, "physics_translate_begin", "physics_translate_end"),
-                    |_, item| translate(item),
+                advance_fragment(
+                    f, world, t, &motion, gravity, hulls, &settled, i as u32, true,
                 )
-                .filter_map(|landed| landed)
-                .collect()
-        } else {
-            self.fragments
-                .iter_mut()
-                .enumerate()
-                .filter_map(translate)
-                .collect()
+                .then(|| {
+                    let p = arr(f.position).map(|v| v.to_int_trunc());
+                    Wreck {
+                        held: f.held,
+                        x: p[0],
+                        y: p[1],
+                        z: p[2],
+                    }
+                })
+            };
+            if !motion_pending {
+                Vec::new()
+            } else if self.fragments.len() >= 1024 {
+                self.fragments
+                    .par_iter_mut()
+                    .enumerate()
+                    .map_init(
+                        || PhysicsTask::new(task, "physics_translate_begin", "physics_translate_end"),
+                        |_, item| translate(item),
+                    )
+                    .filter_map(|landed| landed)
+                    .collect()
+            } else {
+                self.fragments
+                    .iter_mut()
+                    .enumerate()
+                    .filter_map(translate)
+                    .collect()
+            }
         };
+        if !section_woken.is_empty() {
+            settled.clear_excluded();
+        }
         completed("debris_translate");
         // Equal keys always enter the same shard; source slots stay ordered
         // inside it. Each independent table therefore chooses the same first
@@ -11003,6 +11411,12 @@ pub(crate) struct Settled {
     /// first filter and single-cell/chunk contacts keep their existing path.
     shape_index: Vec<u32>,
     shapes: Vec<SettledShape>,
+    /// Resting fragment indices that entered `cells` (not carried by hulls,
+    /// intersecting `want`), in ascending index order.
+    selected: Vec<u32>,
+    /// Optional per-fragment exclusion mask used to hide chips woken by
+    /// section push from `debris_translate` in the same tick.
+    excluded_words: Vec<u64>,
     /// Number of prepared query ranges, not a second physics state.
     requests: usize,
 }
@@ -12981,6 +13395,8 @@ impl Settled {
         out.cells.clear_parallel(parallel);
         out.shapes.clear();
         out.shape_index.clear();
+        out.selected.clear();
+        out.excluded_words.clear();
         out.requests = 0;
         want.clear_parallel(parallel);
         completed("settled_clear");
@@ -13127,11 +13543,16 @@ impl Settled {
             cells,
             shape_index,
             shapes,
+            selected: selected_indices,
             ..
         } = out;
         let mut build_shapes = || {
             shape_index.resize(fragments.len(), u32::MAX);
+            selected_indices.clear();
             for (i, entry) in selected.iter().enumerate() {
+                if entry.is_some() {
+                    selected_indices.push(i as u32);
+                }
                 let f = &fragments[i];
                 if (entry.is_some() || asks(i, f)) && settled_grid::needs_settled_shape(f) {
                     shape_index[i] = shapes.len() as u32;
@@ -13205,7 +13626,7 @@ impl Settled {
                         continue;
                     };
                     for i in list {
-                        if i == skip {
+                        if i == skip || (!self.excluded_words.is_empty() && self.is_excluded(i)) {
                             continue;
                         }
                         if multi_cell && seen[..seen_len].contains(&i) {
@@ -13264,6 +13685,403 @@ impl Settled {
             }
         }
         false
+    }
+    #[inline]
+    fn exclude_index(&mut self, idx: u32) {
+        let word = idx as usize / 64;
+        if word >= self.excluded_words.len() {
+            self.excluded_words.resize(word + 1, 0);
+        }
+        self.excluded_words[word] |= 1u64 << (idx % 64);
+    }
+    #[inline]
+    fn clear_excluded(&mut self) {
+        self.excluded_words.clear();
+    }
+    #[inline]
+    fn is_excluded(&self, idx: u32) -> bool {
+        self.excluded_words
+            .get(idx as usize / 64)
+            .is_some_and(|&w| w & (1u64 << (idx % 64)) != 0)
+    }
+}
+
+/// Shared serial backend surface for section-on-chip momentum transfer so both
+/// the compact persistent grid (`SettledIndexState`) and the dense reference
+/// oracle (`Settled`) run identical physics.
+trait SectionPushBackend {
+    fn moving_section_box(&self, mover_idx: u32) -> Option<([Fx; 3], [Fx; 3])>;
+    #[allow(clippy::too_many_arguments)]
+    fn collect_candidates(
+        &self,
+        fragments: &[Fragment],
+        mover_idx: u32,
+        mover_mass_g: u64,
+        mass_ratio: u64,
+        max_cands: usize,
+        sweep_lo: [Fx; 3],
+        sweep_hi: [Fx; 3],
+        parked_end: usize,
+        can_wake_parked: bool,
+        is_molten: &dyn Fn(u64) -> bool,
+        out: &mut Vec<(u64, u32, u32)>,
+    );
+    fn is_token_settled(&self, chip_idx: usize, token: u32) -> bool;
+    fn sweep_meets_token(
+        &self,
+        mover_idx: u32,
+        token: u32,
+        sweep: &section_contact::SweepMotion,
+        allow_axis_escape: bool,
+    ) -> bool;
+    fn on_chip_woken(&mut self, chip_idx: usize, chip: &Fragment, was_due: bool, t: &Blast);
+    fn on_mover_slowed(&mut self, mover_idx: usize, mover: &Fragment);
+}
+
+impl SectionPushBackend for settled_grid::SettledIndexState {
+    fn moving_section_box(&self, mover_idx: u32) -> Option<([Fx; 3], [Fx; 3])> {
+        self.phase_moving_box(mover_idx)
+    }
+    fn collect_candidates(
+        &self,
+        fragments: &[Fragment],
+        mover_idx: u32,
+        mover_mass_g: u64,
+        mass_ratio: u64,
+        max_cands: usize,
+        sweep_lo: [Fx; 3],
+        sweep_hi: [Fx; 3],
+        parked_end: usize,
+        can_wake_parked: bool,
+        is_molten: &dyn Fn(u64) -> bool,
+        out: &mut Vec<(u64, u32, u32)>,
+    ) {
+        self.collect_section_push_candidates(
+            fragments,
+            mover_idx,
+            mover_mass_g,
+            mass_ratio,
+            max_cands,
+            sweep_lo,
+            sweep_hi,
+            parked_end,
+            can_wake_parked,
+            is_molten,
+            out,
+        );
+    }
+    fn is_token_settled(&self, chip_idx: usize, token: u32) -> bool {
+        self.frag_meta
+            .get(chip_idx)
+            .is_some_and(|m| m.settled_slot == token)
+    }
+    fn sweep_meets_token(
+        &self,
+        mover_idx: u32,
+        token: u32,
+        sweep: &section_contact::SweepMotion,
+        allow_axis_escape: bool,
+    ) -> bool {
+        self.section_sweep_meets_slot(mover_idx, token, sweep, allow_axis_escape)
+    }
+    fn on_chip_woken(&mut self, chip_idx: usize, chip: &Fragment, was_due: bool, t: &Blast) {
+        self.record_wake(chip_idx, chip, was_due, t);
+    }
+    fn on_mover_slowed(&mut self, mover_idx: usize, mover: &Fragment) {
+        self.sync_flying_fragment(mover_idx, mover);
+    }
+}
+
+impl SectionPushBackend for Settled {
+    fn moving_section_box(&self, mover_idx: u32) -> Option<([Fx; 3], [Fx; 3])> {
+        let mi = mover_idx as usize;
+        self.shape_index
+            .get(mi)
+            .and_then(|&n| self.shapes.get(n as usize))
+            .and_then(|s| s.section.as_ref())?;
+        self.boxes.get(mi).copied()
+    }
+    fn collect_candidates(
+        &self,
+        fragments: &[Fragment],
+        mover_idx: u32,
+        mover_mass_g: u64,
+        mass_ratio: u64,
+        max_cands: usize,
+        sweep_lo: [Fx; 3],
+        sweep_hi: [Fx; 3],
+        parked_end: usize,
+        can_wake_parked: bool,
+        is_molten: &dyn Fn(u64) -> bool,
+        out: &mut Vec<(u64, u32, u32)>,
+    ) {
+        out.clear();
+        if self.cells.is_empty() || max_cands == 0 {
+            return;
+        }
+        let (c0, c1) = settled_cells(sweep_lo, sweep_hi);
+        if (0..3).any(|a| c0[a] > c1[a]) {
+            return;
+        }
+        let span = (i64::from(c1[0]) - i64::from(c0[0]) + 1)
+            .saturating_mul(i64::from(c1[1]) - i64::from(c0[1]) + 1)
+            .saturating_mul(i64::from(c1[2]) - i64::from(c0[2]) + 1);
+        let mut max_kept: Option<(u64, u32)> = None;
+        let mut consider = |fi_u32: u32| {
+            if fi_u32 == mover_idx {
+                return;
+            }
+            let fi = fi_u32 as usize;
+            let (e_lo, e_hi) = self.boxes[fi];
+            if !(0..3).all(|a| sweep_lo[a] < e_hi[a] && e_lo[a] < sweep_hi[a]) {
+                return;
+            }
+            let chip = &fragments[fi];
+            if !chip.resting
+                || chip.chunk.is_some()
+                || (!can_wake_parked && fi < parked_end && chip.parkable())
+                || chip.mass_g == 0
+                || chip.mass_g.saturating_mul(mass_ratio) > mover_mass_g
+                || is_molten(chip.id)
+            {
+                return;
+            }
+            section_contact::insert_bounded_candidate(
+                out,
+                max_cands,
+                &mut max_kept,
+                (chip.id, fi_u32, fi_u32),
+            );
+        };
+        if span <= self.selected.len() as i64 {
+            for z in c0[2]..=c1[2] {
+                for y in c0[1]..=c1[1] {
+                    for x in c0[0]..=c1[0] {
+                        let Some(list) = self.cells.get(&[x, y, z]) else {
+                            continue;
+                        };
+                        for fi_u32 in list {
+                            consider(fi_u32);
+                        }
+                    }
+                }
+            }
+        } else {
+            for &fi_u32 in &self.selected {
+                consider(fi_u32);
+            }
+        }
+        if out.len() < max_cands {
+            out.sort_unstable_by_key(|&(id, idx, _)| (id, idx));
+        }
+    }
+    fn is_token_settled(&self, chip_idx: usize, token: u32) -> bool {
+        chip_idx == token as usize
+    }
+    fn sweep_meets_token(
+        &self,
+        mover_idx: u32,
+        token: u32,
+        sweep: &section_contact::SweepMotion,
+        allow_axis_escape: bool,
+    ) -> bool {
+        let Some(tree) = self
+            .shape_index
+            .get(mover_idx as usize)
+            .and_then(|&n| self.shapes.get(n as usize))
+            .and_then(|s| s.section.as_ref())
+        else {
+            return false;
+        };
+        let ci = token as usize;
+        let fixed = self.boxes[ci];
+        let obstacle = self
+            .shape_index
+            .get(ci)
+            .and_then(|&n| self.shapes.get(n as usize));
+        section_contact::sweep_meets_chip(
+            tree,
+            sweep.sweep_bounds,
+            sweep.sub_delta,
+            sweep.sweep_vel,
+            allow_axis_escape,
+            obstacle,
+            fixed,
+        )
+    }
+    fn on_chip_woken(&mut self, _chip_idx: usize, _chip: &Fragment, _was_due: bool, _t: &Blast) {}
+    fn on_mover_slowed(&mut self, _mover_idx: usize, _mover: &Fragment) {}
+}
+
+fn collect_section_push_movers(
+    fragments: &[Fragment],
+    indices: impl IntoIterator<Item = u32>,
+    sp: &modding::tuning::SectionPush,
+    is_molten: impl Fn(u64) -> bool,
+) -> Vec<(u64, u32)> {
+    let max_movers = sp.max_movers as usize;
+    if max_movers == 0 || sp.max_wakes_per_tick == 0 || sp.max_wakes_per_mover == 0 {
+        return Vec::new();
+    }
+    let min_mass_g = section_contact::min_push_mass_g(sp);
+    let min_sq = section_contact::min_push_speed_sq(sp);
+    let mut movers = Vec::new();
+    for idx32 in indices {
+        let f = &fragments[idx32 as usize];
+        if !f.resting
+            && f.chunk.as_ref().is_some_and(|c| c.contacts.is_some())
+            && f.mass_g >= min_mass_g
+            && f.velocity.len_sq() >= min_sq
+            && !is_molten(f.id)
+        {
+            movers.push((f.id, idx32));
+        }
+    }
+    if !movers.is_empty() {
+        movers.sort_unstable_by_key(|&(id, idx)| (id, idx));
+        movers.truncate(max_movers);
+    }
+    movers
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_section_push(
+    fragments: &mut [Fragment],
+    backend: &mut impl SectionPushBackend,
+    movers: &[(u64, u32)],
+    world: &voxel::World,
+    t: &Blast,
+    motion: &FragmentMotion,
+    gravity: Fx,
+    tick: u64,
+    damage_waiting: bool,
+    parked_end: usize,
+    is_molten: &dyn Fn(u64) -> bool,
+    room: &mut usize,
+    working_room: &mut usize,
+    wakeups: &mut u64,
+    motion_pending: &mut bool,
+    stale_wrecks: &mut BTreeSet<u32>,
+    woken_out: &mut Vec<(u32, u32)>,
+) {
+    let sp = &t.section_push;
+    let flight_reserve = section_contact::flight_reserve(t.max_flying as usize, sp);
+    let max_wakes_tick = sp.max_wakes_per_tick as usize;
+    let max_wakes_mover = sp.max_wakes_per_mover as usize;
+    let max_cands = sp.max_candidates as usize;
+    if movers.is_empty()
+        || *room <= flight_reserve
+        || max_wakes_tick == 0
+        || max_wakes_mover == 0
+        || max_cands == 0
+    {
+        return;
+    }
+    let world_bounds = [world.nx, world.ny, world.nz];
+    let mut cand_slots: Vec<(u64, u32, u32)> = Vec::new();
+    let mut tick_wakes = 0usize;
+    for &(_, mover_idx) in movers {
+        if *room <= flight_reserve || tick_wakes >= max_wakes_tick {
+            break;
+        }
+        let Some((old_lo, old_hi)) = backend.moving_section_box(mover_idx) else {
+            continue;
+        };
+        let mi = mover_idx as usize;
+        let (mover_pos, mover_vel, mover_mass_g) = {
+            let m = &fragments[mi];
+            (m.position, m.velocity, m.mass_g)
+        };
+        let Some(sweep) =
+            section_contact::sweep_motion(mover_vel, gravity, motion.drag, motion.max_speed, sp)
+        else {
+            continue;
+        };
+        let Some(mut budget) =
+            section_contact::SectionEnergyBudget::new(mover_mass_g, mover_vel, sp)
+        else {
+            continue;
+        };
+        let sweep_lo = [0, 1, 2].map(|a| old_lo[a].add(sweep.sweep_bounds.0[a]));
+        let sweep_hi = [0, 1, 2].map(|a| old_hi[a].add(sweep.sweep_bounds.1[a]));
+        backend.collect_candidates(
+            fragments,
+            mover_idx,
+            mover_mass_g,
+            u64::from(sp.mass_ratio),
+            max_cands,
+            sweep_lo,
+            sweep_hi,
+            parked_end,
+            *working_room > 0,
+            is_molten,
+            &mut cand_slots,
+        );
+        if cand_slots.is_empty() {
+            continue;
+        }
+        let p = arr(mover_pos);
+        let low = [0, 1, 2].map(|a| old_lo[a].sub(p[a]));
+        let high = [0, 1, 2].map(|a| old_hi[a].sub(p[a]));
+        let allow_axis_escape =
+            fragment_contact(&fragments[mi], world, p, low, high, world_bounds);
+        let mut mover_wakes = 0usize;
+        for &(_, chip_idx, token) in &cand_slots {
+            if *room <= flight_reserve
+                || mover_wakes >= max_wakes_mover
+                || tick_wakes >= max_wakes_tick
+            {
+                break;
+            }
+            let ci = chip_idx as usize;
+            if !backend.is_token_settled(ci, token) {
+                continue;
+            }
+            let (chip_resting, chip_parked, chip_pos, chip_id, chip_mass_g) = {
+                let c = &fragments[ci];
+                (c.resting, ci < parked_end && c.parkable(), c.position, c.id, c.mass_g)
+            };
+            if !chip_resting
+                || (chip_parked && *working_room == 0)
+                || !budget.can_push_mass(mover_mass_g, chip_mass_g)
+            {
+                continue;
+            }
+            if !backend.sweep_meets_token(mover_idx, token, &sweep, allow_axis_escape) {
+                continue;
+            }
+            let push_vel = section_contact::chip_push_velocity(
+                mover_pos,
+                sweep.step_vel,
+                chip_pos,
+                chip_id,
+                motion.max_speed,
+                sp,
+            );
+            if !budget.try_pay(chip_mass_g, push_vel) {
+                continue;
+            }
+            let was_due = support_due(chip_id, tick, t, damage_waiting);
+            {
+                let chip = &mut fragments[ci];
+                chip.resting = false;
+                chip.velocity = push_vel;
+                stale_wrecks.insert(chip.held);
+            }
+            *wakeups += 1;
+            *room -= 1;
+            *working_room -= usize::from(chip_parked);
+            *motion_pending = true;
+            mover_wakes += 1;
+            tick_wakes += 1;
+            woken_out.push((chip_idx, token));
+            backend.on_chip_woken(ci, &fragments[ci], was_due, t);
+        }
+        if mover_wakes > 0 {
+            let scale = budget.remaining_speed_scale();
+            fragments[mi].velocity = fragments[mi].velocity.scale(scale);
+            backend.on_mover_slowed(mi, &fragments[mi]);
+        }
     }
 }
 /// Whether a piece's box at `p` meets a live hull (ADR-293): its vertical

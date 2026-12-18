@@ -652,6 +652,29 @@ fn spider_steps_onto_exploded_tank_and_building_stump_while_tank_collides_and_de
     assert!(r.battle_order(0, Order::Move, Some([660, 560])));
     assert!(r.battle_order(3, Order::Move, Some([580, 240])));
 
+    const ID_MASK: u64 = (1u64 << 60) - 1;
+    let mut tank_section_ids = std::collections::BTreeSet::new();
+    let mut stump_section_ids = std::collections::BTreeSet::new();
+    let record_wreck_sections =
+        |r: &BlastRange,
+         tank_ids: &mut std::collections::BTreeSet<u64>,
+         stump_ids: &mut std::collections::BTreeSet<u64>| {
+            for f in &r.matter.debris.fragments {
+                if let Some(chunk) = f.chunk.as_deref() {
+                    match chunk.template {
+                        1 => {
+                            tank_ids.insert(f.id & ID_MASK);
+                        }
+                        2 => {
+                            stump_ids.insert(f.id & ID_MASK);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        };
+    record_wreck_sections(&r, &mut tank_section_ids, &mut stump_section_ids);
+
     let mut spider_ready_on_tank = false;
     let mut spider_ready_on_stump = false;
     let mut max_tank_foot_y = Fx::ZERO;
@@ -661,6 +684,7 @@ fn spider_steps_onto_exploded_tank_and_building_stump_while_tank_collides_and_de
 
     for tick in 0..400 {
         r.step();
+        record_wreck_sections(&r, &mut tank_section_ids, &mut stump_section_ids);
         if let Some(copy) = &mut restored_copy {
             copy.step();
             assert_eq!(
@@ -706,18 +730,14 @@ fn spider_steps_onto_exploded_tank_and_building_stump_while_tank_collides_and_de
             if foot.ready() && foot.support.source.is_some_and(|s| s.kind == STRUCTURE_KIND) {
                 let raw_id = foot.support.source.unwrap().id;
                 let tag = raw_id >> 60;
-                let sid = raw_id & ((1u64 << 60) - 1);
-                let on_tank_zone = (cx - tank_at[0]).abs() <= obs_wreck_tank.half[0].to_int_trunc() + 16
-                    && (cz - tank_at[1]).abs() <= obs_wreck_tank.half[1].to_int_trunc() + 16;
-                if (tag == 0 && sid == 1) || (tag == 1 && on_tank_zone) {
+                let sid = raw_id & ID_MASK;
+                if (tag == 0 && sid == 1) || (tag == 1 && tank_section_ids.contains(&sid)) {
                     max_tank_foot_y = max_tank_foot_y.max(contact.pos.y);
                     if contact.pos.y >= Fx::from_int(44) {
                         spider_ready_on_tank = true;
                     }
                 }
-                let on_stump_zone = (cx - stump_at[0]).abs() <= obs_wreck_stump.half[0].to_int_trunc() + 16
-                    && (cz - stump_at[1]).abs() <= obs_wreck_stump.half[1].to_int_trunc() + 16;
-                if (tag == 0 && sid == 2) || (tag == 1 && on_stump_zone) {
+                if (tag == 0 && sid == 2) || (tag == 1 && stump_section_ids.contains(&sid)) {
                     max_stump_foot_y = max_stump_foot_y.max(contact.pos.y);
                     if contact.pos.y >= Fx::from_int(40) {
                         spider_ready_on_stump = true;

@@ -180,6 +180,69 @@ pub struct Chassis {
     pub gait: Option<Gait>,
 }
 
+/// Section-on-chip momentum transfer balance and per-tick caps.
+/// Embedded in [`Blast`] with `#[serde(default)]` so existing `data/*.ron`
+/// files remain valid and byte-compatible.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SectionPush {
+    /// Minimum mass of a flying section eligible to push resting chips, kg.
+    pub min_mass_kg: u32,
+    /// Mover mass must be at least `mass_ratio` times chip mass.
+    pub mass_ratio: u32,
+    /// Maximum fraction of mover mass that can be woken in one tick, percent.
+    pub max_woken_mass_pct: u32,
+    /// Energy charged against the mover per unit of chip KE, percent (>= 100).
+    pub energy_cost_pct: u32,
+    /// Minimum mover speed to push chips, in 1/1024 world units per tick (32 = 1/32).
+    pub min_speed_1024: u32,
+    /// Radial scatter speed factor, permille (250 = 1/4).
+    pub scatter_permille: u32,
+    /// Horizontal splash speed factor for descending movers, permille (500 = 1/2).
+    pub splash_permille: u32,
+    /// Forward carry speed factor for non-descending movers, permille (1125 = 9/8).
+    pub carry_permille: u32,
+    /// Minimum upward lift speed factor, permille (125 = 1/8).
+    pub lift_permille: u32,
+    /// Maximum chip launch speed relative to mover speed, permille (1500 = 3/2).
+    pub speed_cap_permille: u32,
+    /// Maximum flying sections evaluated per tick.
+    pub max_movers: u32,
+    /// Maximum deterministic chip candidates retained per mover.
+    pub max_candidates: u32,
+    /// Maximum chips woken by one mover in one tick.
+    pub max_wakes_per_mover: u32,
+    /// Maximum chips woken by all movers combined in one tick.
+    pub max_wakes_per_tick: u32,
+    /// Divisor of `max_flying` kept free as flight reserve (`max_flying / div`).
+    pub flight_reserve_div: u32,
+    /// Upper cap on flight reserve slots.
+    pub flight_reserve_max: u32,
+}
+
+impl Default for SectionPush {
+    fn default() -> Self {
+        Self {
+            min_mass_kg: 100,
+            mass_ratio: 16,
+            max_woken_mass_pct: 25,
+            energy_cost_pct: 125,
+            min_speed_1024: 32,
+            scatter_permille: 250,
+            splash_permille: 500,
+            carry_permille: 1125,
+            lift_permille: 125,
+            speed_cap_permille: 1500,
+            max_movers: 8,
+            max_candidates: 64,
+            max_wakes_per_mover: 12,
+            max_wakes_per_tick: 24,
+            flight_reserve_div: 16,
+            flight_reserve_max: 16,
+        }
+    }
+}
+
 /// Bounded gameplay blast field; envelope strength is distinct from joules.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 pub struct Blast {
@@ -239,6 +302,9 @@ pub struct Blast {
     /// мм/с (ADR-455): машина, упёршаяся в соседнюю, толкает её, а не
     /// крошит.
     pub contact_min_mm_s: u32,
+    /// Section-on-chip momentum transfer balance and per-tick caps.
+    #[serde(default)]
+    pub section_push: SectionPush,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -520,6 +586,30 @@ impl Tuning {
                 "invalid blast domain, energy or work budgets".into(),
             ));
         }
+        let sp = &b.section_push;
+        if sp.min_mass_kg == 0
+            || sp.mass_ratio == 0
+            || !(1..=100).contains(&sp.max_woken_mass_pct)
+            || !(100..=1000).contains(&sp.energy_cost_pct)
+            || sp.min_speed_1024 == 0
+            || sp.min_speed_1024 > 65536
+            || sp.scatter_permille > 2000
+            || sp.splash_permille > 2000
+            || sp.carry_permille > 3000
+            || sp.lift_permille > 2000
+            || !(1..=4000).contains(&sp.speed_cap_permille)
+            || sp.max_movers > 256
+            || sp.max_candidates == 0
+            || sp.max_candidates > 512
+            || sp.max_wakes_per_mover > 256
+            || sp.max_wakes_per_tick > 512
+            || sp.flight_reserve_div == 0
+            || sp.flight_reserve_max > 1024
+        {
+            return Err(TuningError::Ron(
+                "invalid section push balance or work budgets".into(),
+            ));
+        }
         Ok(t)
     }
 
@@ -743,5 +833,60 @@ mod resting_pool_bounds {
             "max_resting_fragments: 4294967295",
         );
         assert!(super::Tuning::from_ron(&invalid).is_err());
+    }
+}
+
+#[cfg(test)]
+mod section_push_tuning_tests {
+    use super::{SectionPush, Tuning};
+
+    #[test]
+    fn section_push_defaults_override_and_bounds_validate() {
+        let stock_ron = include_str!("../../../data/sim.ron");
+        let stock = Tuning::from_ron(stock_ron).unwrap();
+        assert_eq!(stock.blast.section_push, SectionPush::default());
+
+        let with_override = stock_ron.replace(
+            "contact_min_mm_s: 1500,",
+            "contact_min_mm_s: 1500, section_push: (min_mass_kg: 150, energy_cost_pct: 150),",
+        );
+        assert_ne!(with_override, stock_ron);
+        let custom = Tuning::from_ron(&with_override).unwrap();
+        assert_eq!(custom.blast.section_push.min_mass_kg, 150);
+        assert_eq!(custom.blast.section_push.energy_cost_pct, 150);
+        assert_eq!(
+            custom.blast.section_push.mass_ratio,
+            SectionPush::default().mass_ratio
+        );
+
+        for bad in [
+            "min_mass_kg: 0",
+            "mass_ratio: 0",
+            "max_woken_mass_pct: 0",
+            "max_woken_mass_pct: 101",
+            "energy_cost_pct: 99",
+            "energy_cost_pct: 1001",
+            "min_speed_1024: 0",
+            "min_speed_1024: 65537",
+            "scatter_permille: 2001",
+            "splash_permille: 2001",
+            "carry_permille: 3001",
+            "lift_permille: 2001",
+            "speed_cap_permille: 0",
+            "speed_cap_permille: 4001",
+            "max_movers: 257",
+            "max_candidates: 0",
+            "max_candidates: 513",
+            "max_wakes_per_mover: 257",
+            "max_wakes_per_tick: 513",
+            "flight_reserve_div: 0",
+            "flight_reserve_max: 1025",
+        ] {
+            let ron = stock_ron.replace(
+                "contact_min_mm_s: 1500,",
+                &format!("contact_min_mm_s: 1500, section_push: ({bad}),"),
+            );
+            assert!(Tuning::from_ron(&ron).is_err(), "expected err for {bad}");
+        }
     }
 }

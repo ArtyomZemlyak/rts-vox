@@ -880,15 +880,37 @@ fn bounded_quarry_probe_reports_real_voxel_throughput() {
     };
     assert!(r.battle_order(0, Order::Dig(face), None));
     let start = std::time::Instant::now();
+    // Wait for the vertical drill head to finish deploying before measuring
+    // active cutting throughput over 20 live cutting ticks.
+    let mut deploy_ticks = 0usize;
+    while !r.crawler_bore_cutting(0) && deploy_ticks < 40 {
+        r.step();
+        deploy_ticks += 1;
+        assert!(r.mining().unwrap().in_flight() <= 1024);
+        assert!(r.matter.economy.ledger.balanced());
+    }
+    assert!(
+        r.crawler_bore_cutting(0),
+        "crawler drill head failed to deploy within {deploy_ticks} ticks"
+    );
+    let cells_before = r.mining().unwrap().cells;
     for _ in 0..20 {
         r.step();
         assert!(r.mining().unwrap().in_flight() <= 1024);
         assert!(r.matter.economy.ledger.balanced());
     }
-    eprintln!("quarry: cells={} matter={} elapsed_ms={}", r.mining().unwrap().cells,
-        r.tank_held(0).unwrap(), start.elapsed().as_millis());
-    assert!(r.mining().unwrap().cells >= 8_000, "the configured drill did not reach the measured rate");
-    for _ in 20..600 {
+    let active_cells = r.mining().unwrap().cells - cells_before;
+    eprintln!(
+        "quarry: deploy_ticks={deploy_ticks} active_cells={active_cells} total_cells={} matter={} elapsed_ms={}",
+        r.mining().unwrap().cells,
+        r.tank_held(0).unwrap(),
+        start.elapsed().as_millis()
+    );
+    assert!(
+        active_cells >= 8_000,
+        "the configured drill did not reach the measured rate: active_cells={active_cells} after deploy_ticks={deploy_ticks}"
+    );
+    for _ in (deploy_ticks + 20)..600 {
         r.step();
         assert!(r.mining().unwrap().in_flight() <= 1024);
     }

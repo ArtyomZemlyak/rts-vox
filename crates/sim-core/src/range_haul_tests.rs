@@ -494,6 +494,25 @@ fn a_failed_dock_search_defers_and_the_next_digger_still_searches() {
     assert_eq!(r.side_store(false).unwrap().0, 0);
 }
 
+fn snapshot_version(bytes: &[u8]) -> u32 {
+    let mut scan = fx::blob::Scan::new(bytes);
+    let mut outer = scan.u32();
+    if outer == 67 {
+        let _tps = scan.u32();
+        outer = scan.u32();
+    }
+    if outer == 96 {
+        let _fp = scan.u64();
+        outer = scan.u32();
+    }
+    if outer == 90 {
+        nav::vehicle::support::Structures::load_baseline(&mut scan).unwrap();
+        scan.u32()
+    } else {
+        outer
+    }
+}
+
 #[test]
 fn a_restore_mid_haul_continues_bit_for_bit() {
     let mut a = range(layout(20 * ROCK, 50_000, 1_000_000));
@@ -505,7 +524,7 @@ fn a_restore_mid_haul_continues_bit_for_bit() {
     }
     assert!(a.hauling(0) && a.units[0].motion.destination.is_some());
     let bytes = a.snapshot();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 63);
+    assert_eq!(snapshot_version(&bytes), 63);
     let mut b = BlastRange::restore(config(), &bytes).expect("restore mid-haul");
     assert_eq!(b.snapshot(), bytes);
     // A haul to a unit that is no dock is refused.

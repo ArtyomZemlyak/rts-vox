@@ -176,9 +176,17 @@ fn run(
 }
 
 fn version(bytes: &[u8]) -> u32 {
-    let mut scan = fx::blob::Scan::new(&bytes[8..]);
+    let mut scan = fx::blob::Scan::new(bytes);
+    let mut outer = scan.u32();
+    if outer == 67 {
+        let _tps = scan.u32();
+        outer = scan.u32();
+    }
+    if outer == 96 {
+        let _fp = scan.u64();
+        outer = scan.u32();
+    }
     // A wreck adds the structure baseline outside the economy snapshot.
-    let outer = scan.u32();
     if outer == 90 {
         nav::vehicle::support::Structures::load_baseline(&mut scan).unwrap();
         scan.u32()

@@ -993,14 +993,13 @@ pub const fn default_linked_parts() -> bool { true }
 #[cfg(not(feature = "foundry"))]
 pub const fn default_linked_parts() -> bool { false }
 
-fn is_default_linked_parts(v: &bool) -> bool { *v == default_linked_parts() }
-
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct RangeLayout {
     /// Experimental mechanical joints on registered templates.
-    /// Defaults to true under `foundry` and false without it; only explicit
-    /// overrides relative to the active default are serialized.
-    #[serde(default = "default_linked_parts", skip_serializing_if = "is_default_linked_parts")]
+    /// Defaults to true under `foundry` and false without it when omitted;
+    /// always serialized explicitly so RON layouts behave identically across
+    /// classic and foundry builds.
+    #[serde(default = "default_linked_parts")]
     pub linked_parts: bool,
     /// Battle actors are the placed roster; the test gun is parked off-scene.
     #[serde(default)]
@@ -1234,36 +1233,18 @@ mod linked_parts_tests {
         assert_eq!(on_back, on);
 
         assert_ne!(off_ron, on_ron);
-        #[cfg(feature = "foundry")]
-        {
-            assert!(off_ron.contains("linked_parts"));
-            assert!(!on_ron.contains("linked_parts"));
-            assert!(
-                RangeLayout::from_ron(&with_explicit_linked_parts(&on_ron, true))
-                    .unwrap()
-                    .linked_parts
-            );
-            assert!(
-                !RangeLayout::from_ron(&with_explicit_linked_parts(&on_ron, false))
-                    .unwrap()
-                    .linked_parts
-            );
-        }
-        #[cfg(not(feature = "foundry"))]
-        {
-            assert!(!off_ron.contains("linked_parts"));
-            assert!(on_ron.contains("linked_parts"));
-            assert!(
-                RangeLayout::from_ron(&with_explicit_linked_parts(&off_ron, true))
-                    .unwrap()
-                    .linked_parts
-            );
-            assert!(
-                !RangeLayout::from_ron(&with_explicit_linked_parts(&off_ron, false))
-                    .unwrap()
-                    .linked_parts
-            );
-        }
+        assert!(off_ron.contains("linked_parts:false"));
+        assert!(on_ron.contains("linked_parts:true"));
+        assert!(
+            RangeLayout::from_ron(&with_explicit_linked_parts(stock_ron, true))
+                .unwrap()
+                .linked_parts
+        );
+        assert!(
+            !RangeLayout::from_ron(&with_explicit_linked_parts(stock_ron, false))
+                .unwrap()
+                .linked_parts
+        );
     }
 }
 

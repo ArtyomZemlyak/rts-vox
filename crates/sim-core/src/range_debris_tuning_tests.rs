@@ -101,7 +101,7 @@ fn all_debris_configuration_fields_affect_hash_and_restore_with_legacy_motion_fo
     for index in 0..32 {
         let mut changed = base;
         changed[index] = if index == 10 { 3 } else { changed[index] + 1 };
-        r.matter.tuning = from_values(changed);
+        r.matter.tuning = from_values(changed, &r.debris_defaults);
         assert_ne!(r.state_hash(), stock_hash, "field {index}");
         let bytes = r.snapshot();
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 55);
