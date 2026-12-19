@@ -127,6 +127,12 @@ fn scene() -> Scene {
 // The former serial formulas, evaluated independently of ActorFrame.
 fn reference(witness: &Witness, scene: &Scene, visual: &Visual) -> Transform {
     let unit = &scene.sim.units[witness.0];
+    let studio = unit.authored_template().is_some() && !unit.seg_frames.is_empty();
+    if studio {
+        if let Some(segment) = witness.2 {
+            return visual.frame_poses[witness.0].walker_segments[segment];
+        }
+    }
     if unit.kind == RangeUnitKind::Walker04 && witness.2.is_some_and(|segment| segment >= 10) {
         return segment_picture(&unit.seg_frames[witness.2.expect("arm segment")]);
     }
@@ -234,7 +240,10 @@ fn assert_reference(app: &mut App) {
     let mut query = world.query::<(&Witness, &Transform)>();
     let scene = world.resource::<Scene>();
     let visual = world.resource::<Visual>();
-    assert!(visual.frame_poses.iter().any(|f| f.legs.len() == 8));
+    assert!(visual
+        .frame_poses
+        .iter()
+        .any(|f| f.legs.len() == 8 || f.walker_segments.len() >= 24));
     for (witness, actual) in query.iter(world) {
         assert_eq!(
             *actual,

@@ -160,14 +160,14 @@ struct ModelParts {
     epoch: u64,
     ready: GroupMask,
     parts: Vec<CachedPart>,
-    drum_with_root: bool,
+    crawler_tools_with_root: bool,
 }
 
 impl ModelParts {
     #[cfg(test)]
-    fn with_drum_with_root() -> Self {
+    fn with_crawler_tools_with_root() -> Self {
         Self {
-            drum_with_root: true,
+            crawler_tools_with_root: true,
             ..Self::default()
         }
     }
@@ -178,19 +178,19 @@ impl ModelParts {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
-    fn configure_drum(&mut self, key: ModelKey, template: &voxel::unit::UnitBody) {
-        self.set_drum_with_root(caches_foundry_drum(key, template));
+    fn configure_crawler_tools(&mut self, key: ModelKey, template: &voxel::unit::UnitBody) {
+        self.set_crawler_tools_with_root(caches_foundry_crawler_tools(key, template));
     }
 
-    fn set_drum_with_root(&mut self, enabled: bool) {
-        if self.drum_with_root != enabled {
+    fn set_crawler_tools_with_root(&mut self, enabled: bool) {
+        if self.crawler_tools_with_root != enabled {
             self.clear();
-            self.drum_with_root = enabled;
+            self.crawler_tools_with_root = enabled;
         }
     }
 
     fn cache_group(&self, segment: Option<usize>) -> Option<usize> {
-        cache_group(segment, self.drum_with_root)
+        cache_group(segment, self.crawler_tools_with_root)
     }
 
     fn prepare(
@@ -198,7 +198,7 @@ impl ModelParts {
         template: &voxel::unit::UnitBody,
     ) -> (GroupMask, Option<(ModelKey, GroupMask, u64)>) {
         self.validate(meshes);
-        self.configure_drum(key, template);
+        self.configure_crawler_tools(key, template);
         let reusable = reusable_groups(snapshot, template);
         (reusable & self.ready, (!reusable.is_empty()).then_some((key, reusable, self.epoch)))
     }
@@ -245,25 +245,43 @@ impl ModelParts {
     }
 }
 
-fn cache_group(segment: Option<usize>, drum_with_root: bool) -> Option<usize> {
+pub(super) const FOUNDRY_CRAWLER_DRUM_SEG: usize = 255;
+pub(super) const FOUNDRY_CRAWLER_MAST_SEG: usize = 254;
+pub(super) const FOUNDRY_CRAWLER_BORE_SEG: usize = 253;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FoundryCrawlerPart {
+    Hull,
+    Drum,
+    Mast,
+    Bore,
+}
+
+fn cache_group(segment: Option<usize>, crawler_tools_with_root: bool) -> Option<usize> {
     match segment {
-        Some(255) if drum_with_root => None,
+        Some(FOUNDRY_CRAWLER_BORE_SEG..=FOUNDRY_CRAWLER_DRUM_SEG) if crawler_tools_with_root => {
+            None
+        }
         other => other,
     }
 }
 
-pub(super) struct FoundryCrawlerDrum {
+pub(super) struct FoundryCrawlerTools {
     template: &'static std::sync::Arc<voxel::unit::UnitBody>,
     size: [u8; 3],
     owner: &'static voxel::topo::joints::Joints,
-    head_id: u8,
-    pivot: Vec3,
+    drum_id: u8,
+    mast_id: u8,
+    bore_id: u8,
+    drum_pivot: Vec3,
+    bore_pivot: Vec3,
 }
 
-impl FoundryCrawlerDrum {
+impl FoundryCrawlerTools {
     #[cfg(feature = "foundry")]
     fn build() -> Option<Self> {
         const DRUM_CENTER: [f32; 3] = [71.0, 6.5, 20.0];
+        const BORE_CENTER: [f32; 3] = [44.0, 1.0, 20.0];
         let (template, plan, _) =
             sim_core::blast::foundry::export_joints(RangeUnitKind::Crawler)?;
         if !template.segments.is_empty() || template.turret_y != 0 {
@@ -273,39 +291,54 @@ impl FoundryCrawlerDrum {
         if !joints.has_seams() {
             return None;
         }
-        let head_id = u8::try_from(
-            joints
-                .names()
-                .iter()
-                .position(|name| name == "milling_head")?,
-        )
-        .ok()?;
+        let names = joints.names();
+        let drum_id = u8::try_from(names.iter().position(|name| name == "milling_head")?).ok()?;
+        let mast_id = u8::try_from(names.iter().position(|name| name == "deep_bore_mast")?).ok()?;
+        let bore_id = u8::try_from(names.iter().position(|name| name == "deep_bore_head")?).ok()?;
+        if drum_id == mast_id || drum_id == bore_id || mast_id == bore_id {
+            return None;
+        }
         let vol = &template.vol;
         let size = [vol.nx, vol.ny, vol.nz];
-        let has_head = (0..vol.nz).any(|z| {
-            (0..vol.ny).any(|y| {
-                (0..vol.nx).any(|x| {
-                    vol.get(usize::from(x), usize::from(y), usize::from(z))
-                        && joints.owner([x, y, z]) == head_id
-                })
-            })
-        });
-        if !has_head {
+        let (mut has_drum, mut has_mast, mut has_bore) = (false, false, false);
+        for z in 0..vol.nz {
+            for y in 0..vol.ny {
+                for x in 0..vol.nx {
+                    if !vol.get(usize::from(x), usize::from(y), usize::from(z)) {
+                        continue;
+                    }
+                    let id = joints.owner([x, y, z]);
+                    if id == drum_id {
+                        has_drum = true;
+                    } else if id == mast_id {
+                        has_mast = true;
+                    } else if id == bore_id {
+                        has_bore = true;
+                    }
+                }
+            }
+        }
+        if !has_drum || !has_mast || !has_bore {
             return None;
         }
         let root = render::model::root_centre(template);
         let scale = template.mm as f32 / voxel::unit::WORLD_MM as f32;
-        let pivot = Vec3::new(
-            (DRUM_CENTER[0] - root[0]) * scale,
-            (DRUM_CENTER[1] - root[1]) * scale,
-            (DRUM_CENTER[2] - root[2]) * scale,
-        );
+        let to_pivot = |center: [f32; 3]| {
+            Vec3::new(
+                (center[0] - root[0]) * scale,
+                (center[1] - root[1]) * scale,
+                (center[2] - root[2]) * scale,
+            )
+        };
         Some(Self {
             template,
             size,
             owner: joints,
-            head_id,
-            pivot,
+            drum_id,
+            mast_id,
+            bore_id,
+            drum_pivot: to_pivot(DRUM_CENTER),
+            bore_pivot: to_pivot(BORE_CENTER),
         })
     }
 
@@ -314,49 +347,62 @@ impl FoundryCrawlerDrum {
         None
     }
 
-    pub(super) fn contains(&self, cell: [u8; 3]) -> bool {
-        cell[0] < self.size[0]
-            && cell[1] < self.size[1]
-            && cell[2] < self.size[2]
-            && self.owner.owner(cell) == self.head_id
+    pub(super) fn classify(&self, cell: [u8; 3]) -> FoundryCrawlerPart {
+        if cell[0] >= self.size[0] || cell[1] >= self.size[1] || cell[2] >= self.size[2] {
+            return FoundryCrawlerPart::Hull;
+        }
+        let owner = self.owner.owner(cell);
+        if owner == self.drum_id {
+            FoundryCrawlerPart::Drum
+        } else if owner == self.mast_id {
+            FoundryCrawlerPart::Mast
+        } else if owner == self.bore_id {
+            FoundryCrawlerPart::Bore
+        } else {
+            FoundryCrawlerPart::Hull
+        }
     }
 
-    pub(super) fn pivot(&self) -> Vec3 {
-        self.pivot
+    pub(super) fn drum_pivot(&self) -> Vec3 {
+        self.drum_pivot
+    }
+
+    pub(super) fn bore_pivot(&self) -> Vec3 {
+        self.bore_pivot
     }
 }
 
-fn cached_foundry_crawler_drum() -> Option<&'static FoundryCrawlerDrum> {
-    static CACHE: std::sync::OnceLock<Option<FoundryCrawlerDrum>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(FoundryCrawlerDrum::build).as_ref()
+fn cached_foundry_crawler_tools() -> Option<&'static FoundryCrawlerTools> {
+    static CACHE: std::sync::OnceLock<Option<FoundryCrawlerTools>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(FoundryCrawlerTools::build).as_ref()
 }
 
-pub(super) fn foundry_crawler_drum(
+pub(super) fn foundry_crawler_tools(
     template: &std::sync::Arc<voxel::unit::UnitBody>,
-) -> Option<&'static FoundryCrawlerDrum> {
-    cached_foundry_crawler_drum().filter(|drum| std::sync::Arc::ptr_eq(template, drum.template))
+) -> Option<&'static FoundryCrawlerTools> {
+    cached_foundry_crawler_tools().filter(|tools| std::sync::Arc::ptr_eq(template, tools.template))
 }
 
-fn foundry_crawler_drum_ref(
+fn foundry_crawler_tools_ref(
     template: &voxel::unit::UnitBody,
-) -> Option<&'static FoundryCrawlerDrum> {
-    cached_foundry_crawler_drum()
-        .filter(|drum| std::ptr::eq(template, std::sync::Arc::as_ptr(drum.template)))
+) -> Option<&'static FoundryCrawlerTools> {
+    cached_foundry_crawler_tools()
+        .filter(|tools| std::ptr::eq(template, std::sync::Arc::as_ptr(tools.template)))
 }
 
-fn caches_foundry_drum(key: ModelKey, template: &voxel::unit::UnitBody) -> bool {
-    key.is_polygonal() && foundry_crawler_drum_ref(template).is_some()
+fn caches_foundry_crawler_tools(key: ModelKey, template: &voxel::unit::UnitBody) -> bool {
+    key.is_polygonal() && foundry_crawler_tools_ref(template).is_some()
 }
 
-fn select_foundry_drum(
+fn select_foundry_crawler_tools(
     pristine: &voxel::unit::UnitBody,
     polygonal: bool,
     dead: bool,
     dents_empty: bool,
     cols_match: bool,
-) -> Option<&'static FoundryCrawlerDrum> {
+) -> Option<&'static FoundryCrawlerTools> {
     (polygonal && !dead && dents_empty && cols_match)
-        .then(|| foundry_crawler_drum_ref(pristine))
+        .then(|| foundry_crawler_tools_ref(pristine))
         .flatten()
 }
 
@@ -369,64 +415,103 @@ mod foundry_crawler_drum_tests {
     fn foundry_crawler_drum_matches_exact_arc_and_joints() {
         let tpl = sim_core::blast::foundry::template(RangeUnitKind::Crawler)
             .expect("foundry crawler template");
-        let drum = foundry_crawler_drum(tpl).expect("foundry crawler drum");
-        assert!(foundry_crawler_drum_ref(tpl.as_ref()).is_some());
+        let tools = foundry_crawler_tools(tpl).expect("foundry crawler tools");
+        assert!(foundry_crawler_tools_ref(tpl.as_ref()).is_some());
 
         let cloned_arc = std::sync::Arc::clone(tpl);
-        assert!(foundry_crawler_drum(&cloned_arc).is_some());
-        assert!(foundry_crawler_drum_ref(cloned_arc.as_ref()).is_some());
-        assert!(caches_foundry_drum(ModelKey { pack: 0, view: 1, tint: 0 }, cloned_arc.as_ref()));
-        assert!(caches_foundry_drum(ModelKey { pack: 0, view: 2, tint: 0 }, cloned_arc.as_ref()));
-        assert!(!caches_foundry_drum(ModelKey { pack: 0, view: 0, tint: 0 }, cloned_arc.as_ref()));
+        assert!(foundry_crawler_tools(&cloned_arc).is_some());
+        assert!(foundry_crawler_tools_ref(cloned_arc.as_ref()).is_some());
+        assert!(caches_foundry_crawler_tools(
+            ModelKey { pack: 0, view: 1, tint: 0 },
+            cloned_arc.as_ref()
+        ));
+        assert!(caches_foundry_crawler_tools(
+            ModelKey { pack: 0, view: 2, tint: 0 },
+            cloned_arc.as_ref()
+        ));
+        assert!(!caches_foundry_crawler_tools(
+            ModelKey { pack: 0, view: 0, tint: 0 },
+            cloned_arc.as_ref()
+        ));
 
         let foreign = std::sync::Arc::new((**tpl).clone());
-        assert!(foundry_crawler_drum(&foreign).is_none());
-        assert!(foundry_crawler_drum_ref(foreign.as_ref()).is_none());
-        assert!(!caches_foundry_drum(ModelKey { pack: 0, view: 1, tint: 0 }, foreign.as_ref()));
-        assert!(!drum.contains([255, 255, 255]));
+        assert!(foundry_crawler_tools(&foreign).is_none());
+        assert!(foundry_crawler_tools_ref(foreign.as_ref()).is_none());
+        assert!(!caches_foundry_crawler_tools(
+            ModelKey { pack: 0, view: 1, tint: 0 },
+            foreign.as_ref()
+        ));
+        assert_eq!(tools.classify([255, 255, 255]), FoundryCrawlerPart::Hull);
 
         let (_, plan, _) = sim_core::blast::foundry::export_joints(RangeUnitKind::Crawler)
             .expect("foundry crawler joints");
         let (_, joints) = plan.iter().find(|(frame, _)| *frame == 0).expect("root");
-        let head_id = joints
+        let drum_id = joints
             .names()
             .iter()
             .position(|name| name == "milling_head")
             .expect("milling_head") as u8;
+        let mast_id = joints
+            .names()
+            .iter()
+            .position(|name| name == "deep_bore_mast")
+            .expect("deep_bore_mast") as u8;
+        let bore_id = joints
+            .names()
+            .iter()
+            .position(|name| name == "deep_bore_head")
+            .expect("deep_bore_head") as u8;
         let vol = &tpl.vol;
-        let (mut head_cells, mut hull_cells) = (0usize, 0usize);
+        let (mut drum_cells, mut mast_cells, mut bore_cells, mut hull_cells) =
+            (0usize, 0usize, 0usize, 0usize);
         for z in 0..vol.nz {
             for y in 0..vol.ny {
                 for x in 0..vol.nx {
                     if !vol.get(usize::from(x), usize::from(y), usize::from(z)) {
                         continue;
                     }
-                    let expected = joints.owner([x, y, z]) == head_id;
-                    assert_eq!(drum.contains([x, y, z]), expected);
-                    if expected {
-                        head_cells += 1;
+                    let owner = joints.owner([x, y, z]);
+                    let expected = if owner == drum_id {
+                        drum_cells += 1;
+                        FoundryCrawlerPart::Drum
+                    } else if owner == mast_id {
+                        mast_cells += 1;
+                        FoundryCrawlerPart::Mast
+                    } else if owner == bore_id {
+                        bore_cells += 1;
+                        FoundryCrawlerPart::Bore
                     } else {
                         hull_cells += 1;
-                    }
+                        FoundryCrawlerPart::Hull
+                    };
+                    assert_eq!(tools.classify([x, y, z]), expected);
                 }
             }
         }
-        assert!(head_cells > 0 && hull_cells > 0);
+        assert!(drum_cells > 0 && mast_cells > 0 && bore_cells > 0 && hull_cells > 0);
+        assert_eq!(tools.classify([44, 1, 20]), FoundryCrawlerPart::Bore);
+        assert_eq!(tools.classify([75, 6, 19]), FoundryCrawlerPart::Drum);
 
         let root = render::model::root_centre(tpl);
-        let scale = tpl.mm as f32 / 100.0;
-        let expected_pivot = Vec3::new(
+        let scale = tpl.mm as f32 / voxel::unit::WORLD_MM as f32;
+        let expected_drum_pivot = Vec3::new(
             (71.0 - root[0]) * scale,
             (6.5 - root[1]) * scale,
             (20.0 - root[2]) * scale,
         );
-        assert!((drum.pivot() - expected_pivot).length() < 1e-5);
-        assert!(select_foundry_drum(tpl, true, false, true, true).is_some());
-        assert!(select_foundry_drum(tpl, false, false, true, true).is_none());
-        assert!(select_foundry_drum(tpl, true, true, true, true).is_none());
-        assert!(select_foundry_drum(tpl, true, false, false, true).is_none());
-        assert!(select_foundry_drum(tpl, true, false, true, false).is_none());
-        assert!(select_foundry_drum(&foreign, true, false, true, true).is_none());
+        let expected_bore_pivot = Vec3::new(
+            (44.0 - root[0]) * scale,
+            (1.0 - root[1]) * scale,
+            (20.0 - root[2]) * scale,
+        );
+        assert!((tools.drum_pivot() - expected_drum_pivot).length() < 1e-5);
+        assert!((tools.bore_pivot() - expected_bore_pivot).length() < 1e-5);
+        assert!(select_foundry_crawler_tools(tpl, true, false, true, true).is_some());
+        assert!(select_foundry_crawler_tools(tpl, false, false, true, true).is_none());
+        assert!(select_foundry_crawler_tools(tpl, true, true, true, true).is_none());
+        assert!(select_foundry_crawler_tools(tpl, true, false, false, true).is_none());
+        assert!(select_foundry_crawler_tools(tpl, true, false, true, false).is_none());
+        assert!(select_foundry_crawler_tools(&foreign, true, false, true, true).is_none());
     }
 
     #[cfg(feature = "foundry")]
@@ -435,11 +520,11 @@ mod foundry_crawler_drum_tests {
         let tpl = sim_core::blast::foundry::template(RangeUnitKind::Crawler)
             .expect("foundry crawler template");
         let pack = polygon::bound(tpl).expect("foundry crawler pack");
-        let drum = foundry_crawler_drum(tpl).expect("foundry crawler drum");
+        let tools = foundry_crawler_tools(tpl).expect("foundry crawler tools");
         let vol = &tpl.vol;
         let present = |[x, y, z]: [u8; 3]| vol.get(usize::from(x), usize::from(y), usize::from(z));
 
-        // Count adjacent hull/drum voxel faces on the partition boundary.
+        // Count adjacent faces across all four partition boundaries (hull/drum/mast/bore).
         let mut boundary_faces = 0usize;
         for z in 0..vol.nz {
             for y in 0..vol.ny {
@@ -448,7 +533,7 @@ mod foundry_crawler_drum_tests {
                     if !present(cell) {
                         continue;
                     }
-                    let side = drum.contains(cell);
+                    let side = tools.classify(cell);
                     for [dx, dy, dz] in [
                         [1i32, 0, 0],
                         [-1, 0, 0],
@@ -466,7 +551,7 @@ mod foundry_crawler_drum_tests {
                             && nz < i32::from(vol.nz)
                         {
                             let nb = [nx as u8, ny as u8, nz as u8];
-                            if present(nb) && drum.contains(nb) != side {
+                            if present(nb) && tools.classify(nb) != side {
                                 boundary_faces += 1;
                             }
                         }
@@ -483,54 +568,58 @@ mod foundry_crawler_drum_tests {
             let mut unsplit = std::array::from_fn(|_| MeshBuf::default());
             pack.draw(None, centre, tint, &mut unsplit, present, |_| 0., view);
 
-            let mut hull = std::array::from_fn(|_| MeshBuf::default());
-            pack.draw_partitioned(
-                None,
-                centre,
-                tint,
-                &mut hull,
-                present,
-                |c| !drum.contains(c),
-                |_| 0.,
-                view,
-            );
+            let draw_part = |want: FoundryCrawlerPart| {
+                let mut bufs = std::array::from_fn(|_| MeshBuf::default());
+                pack.draw_partitioned_by(
+                    None,
+                    centre,
+                    tint,
+                    &mut bufs,
+                    present,
+                    |c| tools.classify(c) as u8,
+                    want as u8,
+                    |_| 0.,
+                    view,
+                );
+                bufs
+            };
+            let hull = draw_part(FoundryCrawlerPart::Hull);
+            let drum = draw_part(FoundryCrawlerPart::Drum);
+            let mast = draw_part(FoundryCrawlerPart::Mast);
+            let bore = draw_part(FoundryCrawlerPart::Bore);
 
-            let mut rotor = std::array::from_fn(|_| MeshBuf::default());
-            pack.draw_partitioned(
-                None,
-                centre,
-                tint,
-                &mut rotor,
-                present,
-                |c| drum.contains(c),
-                |_| 0.,
-                view,
-            );
+            for bufs in [&unsplit, &hull, &drum, &mast, &bore] {
+                assert!(bufs.iter().all(|b| b.scars.is_empty()));
+            }
 
-            assert!(unsplit.iter().all(|b| b.scars.is_empty()));
-            assert!(hull.iter().all(|b| b.scars.is_empty()));
-            assert!(rotor.iter().all(|b| b.scars.is_empty()));
-
-            let unsplit_tris: usize = unsplit.iter().map(|b| b.idx.len() / 3).sum();
-            let hull_tris: usize = hull.iter().map(|b| b.idx.len() / 3).sum();
-            let rotor_tris: usize = rotor.iter().map(|b| b.idx.len() / 3).sum();
-            assert!(hull_tris > 0 && rotor_tris > 0);
+            let tris = |bufs: &[MeshBuf]| -> usize { bufs.iter().map(|b| b.idx.len() / 3).sum() };
+            let unsplit_tris = tris(&unsplit);
+            let hull_tris = tris(&hull);
+            let drum_tris = tris(&drum);
+            let mast_tris = tris(&mast);
+            let bore_tris = tris(&bore);
+            assert!(hull_tris > 0 && drum_tris > 0 && mast_tris > 0 && bore_tris > 0);
+            let total_tris = hull_tris + drum_tris + mast_tris + bore_tris;
             assert!(
-                hull_tris + rotor_tris <= unsplit_tris + boundary_tris,
-                "hull={hull_tris} + drum={rotor_tris} exceeded unsplit={unsplit_tris} + boundary={boundary_tris}"
+                total_tris <= unsplit_tris + boundary_tris,
+                "hull={hull_tris} + drum={drum_tris} + mast={mast_tris} + bore={bore_tris} exceeded unsplit={unsplit_tris} + boundary={boundary_tris}"
             );
-            assert_eq!(hull_tris + rotor_tris, unsplit_tris);
+            assert_eq!(total_tris, unsplit_tris);
         }
     }
 
     #[test]
     fn model_parts_caches_drum_sentinel_with_root() {
         assert_eq!(cache_group(Some(255), true), None);
+        assert_eq!(cache_group(Some(254), true), None);
+        assert_eq!(cache_group(Some(253), true), None);
+        assert_eq!(cache_group(Some(252), true), Some(252));
         assert_eq!(cache_group(Some(255), false), Some(255));
+        assert_eq!(cache_group(Some(254), false), Some(254));
+        assert_eq!(cache_group(Some(253), false), Some(253));
         assert_eq!(cache_group(Some(0), true), Some(0));
-        assert_eq!(cache_group(Some(254), true), Some(254));
         let mut meshes = Assets::<Mesh>::default();
-        let mut slot = ModelParts::with_drum_with_root();
+        let mut slot = ModelParts::with_crawler_tools_with_root();
         let make = |segment| Built {
             mesh: mesh(&mut MeshBuf::default()),
             finish: 0,
@@ -540,28 +629,32 @@ mod foundry_crawler_drum_tests {
         };
         let all = GroupMask::all_groups(0);
         let e0 = slot.epoch;
-        assert!(slot.publish(vec![make(None), make(Some(255))], all, e0, &mut meshes).unwrap().is_empty());
+        let bundle = || vec![make(None), make(Some(255)), make(Some(254)), make(Some(253))];
+        assert!(slot.publish(bundle(), all, e0, &mut meshes).unwrap().is_empty());
         assert_eq!(slot.ready, all);
-        assert_eq!(slot.parts.len(), 2);
-        assert!(slot.publish(vec![make(None), make(Some(255))], all, e0, &mut meshes).unwrap().is_empty());
-        assert_eq!(slot.parts.len(), 2);
+        assert_eq!(slot.parts.len(), 4);
+        assert!(slot.publish(bundle(), all, e0, &mut meshes).unwrap().is_empty());
+        assert_eq!(slot.parts.len(), 4);
         assert_eq!(slot.publish(vec![make(None)], GroupMask::EMPTY, e0, &mut meshes).unwrap().len(), 1);
 
-        let drum_handle = slot.parts[1].handle.clone();
-        meshes.remove(&drum_handle);
+        let bore_handle = slot.parts[3].handle.clone();
+        meshes.remove(&bore_handle);
         slot.validate(&meshes);
         assert!(slot.ready.is_empty());
         assert!(slot.parts.is_empty());
-        assert!(slot.drum_with_root);
+        assert!(slot.crawler_tools_with_root);
         assert_ne!(slot.epoch, e0);
         let e1 = slot.epoch;
-        assert!(slot.publish(vec![make(None), make(Some(255))], all, e1, &mut meshes).unwrap().is_empty());
-        assert_eq!(slot.parts.len(), 2);
+        assert!(slot.publish(bundle(), all, e1, &mut meshes).unwrap().is_empty());
+        assert_eq!(slot.parts.len(), 4);
 
         let mut normal = ModelParts::default();
         let ne0 = normal.epoch;
-        let out = normal.publish(vec![make(None), make(Some(255))], all, ne0, &mut meshes).unwrap();
-        assert_eq!(out.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(255)]);
+        let out = normal.publish(bundle(), all, ne0, &mut meshes).unwrap();
+        assert_eq!(
+            out.iter().map(|p| p.segment).collect::<Vec<_>>(),
+            vec![Some(255), Some(254), Some(253)]
+        );
         assert_eq!(normal.parts.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![None]);
     }
 
@@ -628,9 +721,9 @@ mod foundry_crawler_drum_tests {
         assert_eq!(slot.ready, root_and_seg0);
         assert_eq!(slot.parts.len(), 2);
 
-        // 3. Mid-flight set_drum_with_root() toggle invalidates in-flight epoch.
+        // 3. Mid-flight set_crawler_tools_with_root() toggle invalidates in-flight epoch.
         let stale_before_toggle = slot.epoch;
-        slot.set_drum_with_root(true);
+        slot.set_crawler_tools_with_root(true);
         assert_ne!(slot.epoch, stale_before_toggle);
         assert!(
             slot.publish(vec![make(Some(0))], root_and_seg0, stale_before_toggle, &mut meshes)
@@ -641,12 +734,17 @@ mod foundry_crawler_drum_tests {
 
         let e3 = slot.epoch;
         assert!(
-            slot.publish(vec![make(None), make(Some(255))], root_only, e3, &mut meshes)
-                .unwrap()
-                .is_empty()
+            slot.publish(
+                vec![make(None), make(Some(255)), make(Some(254)), make(Some(253))],
+                root_only,
+                e3,
+                &mut meshes
+            )
+            .unwrap()
+            .is_empty()
         );
         assert_eq!(slot.ready, root_only);
-        assert_eq!(slot.parts.len(), 2);
+        assert_eq!(slot.parts.len(), 4);
     }
 
     #[test]
@@ -661,10 +759,10 @@ mod foundry_crawler_drum_tests {
         };
 
         let normal_key = ModelKey { pack: 7, view: 2, tint: 0 };
-        let drum_key = ModelKey { pack: 8, view: 2, tint: 0 };
+        let tools_key = ModelKey { pack: 8, view: 2, tint: 0 };
         let mut slots = std::collections::BTreeMap::new();
         slots.insert(normal_key, ModelParts::default());
-        slots.insert(drum_key, ModelParts::with_drum_with_root());
+        slots.insert(tools_key, ModelParts::with_crawler_tools_with_root());
 
         let root_and_254 = GroupMask::single(None) | GroupMask::single(Some(254));
         {
@@ -697,63 +795,72 @@ mod foundry_crawler_drum_tests {
 
         let root_only = GroupMask::single(None);
         {
-            let drum = slots.get_mut(&drum_key).unwrap();
-            let epoch = drum.epoch;
+            let tools = slots.get_mut(&tools_key).unwrap();
+            let epoch = tools.epoch;
             assert!(
-                drum.publish(vec![make(None), make(Some(255))], root_only, epoch, &mut meshes)
+                tools
+                    .publish(
+                        vec![make(None), make(Some(255)), make(Some(254)), make(Some(253))],
+                        root_only,
+                        epoch,
+                        &mut meshes
+                    )
                     .unwrap()
                     .is_empty()
             );
-            assert_eq!(drum.ready, root_only);
-            assert!(!drum.ready.contains(Some(254)));
+            assert_eq!(tools.ready, root_only);
+            assert!(!tools.ready.contains(Some(252)));
             assert_eq!(
-                drum.parts.iter().map(|p| p.segment).collect::<Vec<_>>(),
-                vec![None, Some(255)],
+                tools.parts.iter().map(|p| p.segment).collect::<Vec<_>>(),
+                vec![None, Some(255), Some(254), Some(253)],
             );
-            let out_254 = drum.publish(vec![make(Some(254))], root_only, epoch, &mut meshes).unwrap();
-            assert_eq!(out_254.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(254)]);
+            let out_252 = tools.publish(vec![make(Some(252))], root_only, epoch, &mut meshes).unwrap();
+            assert_eq!(out_252.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(252)]);
         }
 
-        let mut drum_254_only = ModelParts::with_drum_with_root();
-        let e_254 = drum_254_only.epoch;
-        let out_255 = drum_254_only
+        let mut tools_252_only = ModelParts::with_crawler_tools_with_root();
+        let e_252 = tools_252_only.epoch;
+        let out_tools = tools_252_only
             .publish(
-                vec![make(Some(254)), make(Some(255))],
-                GroupMask::single(Some(254)),
-                e_254,
+                vec![make(Some(252)), make(Some(255)), make(Some(254)), make(Some(253))],
+                GroupMask::single(Some(252)),
+                e_252,
                 &mut meshes,
             )
             .unwrap();
-        assert_eq!(out_255.iter().map(|p| p.segment).collect::<Vec<_>>(), vec![Some(255)]);
         assert_eq!(
-            drum_254_only.parts.iter().map(|p| p.segment).collect::<Vec<_>>(),
-            vec![Some(254)],
+            out_tools.iter().map(|p| p.segment).collect::<Vec<_>>(),
+            vec![Some(255), Some(254), Some(253)]
+        );
+        assert_eq!(
+            tools_252_only.parts.iter().map(|p| p.segment).collect::<Vec<_>>(),
+            vec![Some(252)],
         );
 
         let normal = &slots[&normal_key];
-        let drum = &slots[&drum_key];
+        let tools = &slots[&tools_key];
         let normal_254: Vec<_> = normal
             .parts
             .iter()
             .filter(|p| GroupMask::single(Some(254)).contains(normal.cache_group(p.segment)))
             .map(|p| p.segment)
             .collect();
-        let drum_root: Vec<_> = drum
+        let tools_root: Vec<_> = tools
             .parts
             .iter()
-            .filter(|p| root_only.contains(drum.cache_group(p.segment)))
+            .filter(|p| root_only.contains(tools.cache_group(p.segment)))
             .map(|p| p.segment)
             .collect();
-        let drum_254: Vec<_> = drum
+        let tools_252: Vec<_> = tools
             .parts
             .iter()
-            .filter(|p| GroupMask::single(Some(254)).contains(drum.cache_group(p.segment)))
+            .filter(|p| GroupMask::single(Some(252)).contains(tools.cache_group(p.segment)))
             .map(|p| p.segment)
             .collect();
         assert_eq!(normal_254, vec![Some(254)]);
-        assert_eq!(drum_root, vec![None, Some(255)]);
-        assert!(drum_254.is_empty());
-        assert_ne!(normal.parts[1].handle.id(), drum.parts[1].handle.id());
+        assert_eq!(tools_root, vec![None, Some(255), Some(254), Some(253)]);
+        assert!(tools_252.is_empty());
+        assert_ne!(normal.parts[1].handle.id(), tools.parts[1].handle.id());
     }
 }
 
@@ -1102,8 +1209,8 @@ fn build_body(
     let id = unit.id;
     let mut result = Vec::new();
     let centre = Vec3::from(render::model::root_centre(&unit.body));
-    let split_drum = model.and_then(|plan| {
-        select_foundry_drum(
+    let split_tools = model.and_then(|plan| {
+        select_foundry_crawler_tools(
             pristine,
             plan.polygonal,
             unit.revision.dead,
@@ -1118,14 +1225,19 @@ fn build_body(
                     segment: Option<usize>,
                     rows: (usize, usize),
                     turret: bool| {
-        let group = cache_group(segment, split_drum.is_some());
+        let group = cache_group(segment, split_tools.is_some());
         if shared.contains(group) || (model.is_some() && rows.0 == rows.1) {
             return;
         }
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
-        // Every segment owns local cells. Only the cutter shares the
+        // Every segment owns local cells. Only crawler tool sentinels share the
         // chassis volume. Root dents can cross through explicit skin links.
-        let local = segment.filter(|&s| s != 255);
+        let is_crawler_tool = |s: usize| {
+            s == FOUNDRY_CRAWLER_DRUM_SEG
+                || (split_tools.is_some()
+                    && matches!(s, FOUNDRY_CRAWLER_BORE_SEG | FOUNDRY_CRAWLER_MAST_SEG))
+        };
+        let local = segment.filter(|&s| !is_crawler_tool(s));
         let (before, now) = match local {
             Some(s) => (&pristine.segments[s].body.vol, &body.vol),
             None => (&pristine.vol, &unit.body.vol),
@@ -1160,22 +1272,35 @@ fn build_body(
         } else {
             None
         };
-        let damaged_part = segment.filter(|&s| raster.is_none() && s != 255 && unit.revision.damage > 0);
+        let damaged_part =
+            segment.filter(|&s| raster.is_none() && !is_crawler_tool(s) && unit.revision.damage > 0);
         let owners = if let Some(plan) = model {
             let present = |[x, y, z]: [u8; 3]| {
                 (rows.0..rows.1).contains(&usize::from(y))
                     && body.vol.get(x as usize, y as usize, z as usize)
             };
             let view = polygon::View::select(plan.polygonal, plan.atlas);
-            if let Some(drum) = split_drum.filter(|_| matches!(segment, None | Some(255))) {
-                let want_drum = segment == Some(255);
-                plan.pack.draw_partitioned(
+            if let Some(tools) = split_tools.filter(|_| {
+                matches!(
+                    segment,
+                    None | Some(FOUNDRY_CRAWLER_BORE_SEG..=FOUNDRY_CRAWLER_DRUM_SEG)
+                )
+            }) {
+                let want = match segment {
+                    None => FoundryCrawlerPart::Hull,
+                    Some(FOUNDRY_CRAWLER_DRUM_SEG) => FoundryCrawlerPart::Drum,
+                    Some(FOUNDRY_CRAWLER_MAST_SEG) => FoundryCrawlerPart::Mast,
+                    Some(FOUNDRY_CRAWLER_BORE_SEG) => FoundryCrawlerPart::Bore,
+                    _ => unreachable!(),
+                };
+                plan.pack.draw_partitioned_by(
                     group,
                     pivot,
                     body_tint(unit.allied, id),
                     &mut bufs,
                     present,
-                    |cell| drum.contains(cell) == want_drum,
+                    |cell| tools.classify(cell) as u8,
+                    want as u8,
                     dent,
                     view,
                 );
@@ -1368,9 +1493,43 @@ fn build_body(
         );
     }
     if let Some(head) = &cutter {
-        draw(head, centre.to_array(), Vec3::ZERO, Quat::IDENTITY, Some(255), (0, usize::MAX), false);
-    } else if split_drum.is_some() {
-        draw(root, centre.to_array(), Vec3::ZERO, Quat::IDENTITY, Some(255), (0, usize::MAX), false);
+        draw(
+            head,
+            centre.to_array(),
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(FOUNDRY_CRAWLER_DRUM_SEG),
+            (0, usize::MAX),
+            false,
+        );
+    } else if split_tools.is_some() {
+        draw(
+            root,
+            centre.to_array(),
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(FOUNDRY_CRAWLER_DRUM_SEG),
+            (0, usize::MAX),
+            false,
+        );
+        draw(
+            root,
+            centre.to_array(),
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(FOUNDRY_CRAWLER_MAST_SEG),
+            (0, usize::MAX),
+            false,
+        );
+        draw(
+            root,
+            centre.to_array(),
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(FOUNDRY_CRAWLER_BORE_SEG),
+            (0, usize::MAX),
+            false,
+        );
     }
     for (seg, (segment, frame)) in unit
         .body
@@ -1533,7 +1692,7 @@ pub(super) fn update(
                 let key = ModelKey::new(pack, polygonal, batched, bucket);
                 let slot = cache.model_parts.entry(key).or_default();
                 slot.validate(&meshes);
-                slot.configure_drum(key, template);
+                slot.configure_crawler_tools(key, template);
                 let all = GroupMask::all_groups(template.segments.len());
                 if slot.ready != all {
                     if !immediate.admit(pack.cell_count()) { continue; }
@@ -1610,7 +1769,7 @@ pub(super) fn update(
                     .get(id)
                     .and_then(|live| live.authored_template())
                 {
-                    slot.configure_drum(key, template);
+                    slot.configure_crawler_tools(key, template);
                 }
                 let Some(rest) = slot.publish(parts, reusable, epoch, &mut meshes) else {
                     // Cache slot was cleared/invalidated while this build was

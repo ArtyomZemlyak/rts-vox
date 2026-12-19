@@ -260,13 +260,13 @@ pub(super) fn sync(
             continue;
         }
         let authored = unit.authored_template().is_some();
-        let foundry_drum = unit.kind == RangeUnitKind::Crawler
+        let foundry_tools = unit.kind == RangeUnitKind::Crawler
             && unit
                 .authored_template()
-                .and_then(witness::foundry_crawler_drum)
+                .and_then(witness::foundry_crawler_tools)
                 .is_some();
         let cutter;
-        let (body, pivot) = match crawler_grid_mode(unit.kind, authored, foundry_drum, seg) {
+        let (body, pivot) = match crawler_grid_mode(unit.kind, authored, foundry_tools, seg) {
             CrawlerGridMode::SkipFoundryDrum => continue,
             CrawlerGridMode::StockSplit => {
                 let (hull, head) = witness::split_crawler_cutter(&unit.body);
@@ -308,11 +308,14 @@ enum CrawlerGridMode {
 fn crawler_grid_mode(
     kind: RangeUnitKind,
     authored: bool,
-    foundry_drum: bool,
+    foundry_tools: bool,
     seg: Option<usize>,
 ) -> CrawlerGridMode {
-    if foundry_drum {
-        if seg == Some(255) {
+    if foundry_tools {
+        if matches!(
+            seg,
+            Some(witness::FOUNDRY_CRAWLER_BORE_SEG..=witness::FOUNDRY_CRAWLER_DRUM_SEG)
+        ) {
             CrawlerGridMode::SkipFoundryDrum
         } else {
             CrawlerGridMode::Normal
@@ -330,10 +333,12 @@ mod foundry_crawler_drum_grid_tests {
 
     #[test]
     fn crawler_overlay_keeps_foundry_and_foreign_studio_whole() {
-        assert_eq!(
-            crawler_grid_mode(RangeUnitKind::Crawler, true, true, Some(255)),
-            CrawlerGridMode::SkipFoundryDrum
-        );
+        for seg in [Some(255), Some(254), Some(253)] {
+            assert_eq!(
+                crawler_grid_mode(RangeUnitKind::Crawler, true, true, seg),
+                CrawlerGridMode::SkipFoundryDrum
+            );
+        }
         assert_eq!(
             crawler_grid_mode(RangeUnitKind::Crawler, true, true, None),
             CrawlerGridMode::Normal

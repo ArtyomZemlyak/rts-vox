@@ -64,14 +64,19 @@ mod crawler_foundry_tests {
         );
 
         let names = joints.names();
-        let head_id = names
+        let drum_id = names
             .iter()
             .position(|n| n == "milling_head")
             .expect("foundry crawler plan has milling_head");
+        let bore_id = names
+            .iter()
+            .position(|n| n == "deep_bore_head")
+            .expect("foundry crawler plan has deep_bore_head");
         let cargo_id = names.iter().position(|n| n == "cargo_bin");
 
         let vol = &tpl.vol;
-        let mut head_cells = Vec::new();
+        let mut drum_cells = Vec::new();
+        let mut bore_cells = Vec::new();
         let mut cargo_min = [usize::MAX; 3];
         let mut cargo_max = [0usize; 3];
         let mut cargo_count = 0usize;
@@ -83,8 +88,10 @@ mod crawler_foundry_tests {
                         continue;
                     }
                     let owner = usize::from(joints.owner([x, y, z]));
-                    if owner == head_id {
-                        head_cells.push([ux, uy, uz]);
+                    if owner == drum_id {
+                        drum_cells.push([ux, uy, uz]);
+                    } else if owner == bore_id {
+                        bore_cells.push([ux, uy, uz]);
                     } else if cargo_id == Some(owner) {
                         let c = [ux, uy, uz];
                         for i in 0..3 {
@@ -96,7 +103,18 @@ mod crawler_foundry_tests {
                 }
             }
         }
-        assert!(!head_cells.is_empty());
+        assert!(!drum_cells.is_empty());
+        assert!(!bore_cells.is_empty());
+
+        let geom = derive_foundry_crawler_geom().expect("derived foundry crawler geom");
+        assert_eq!(geom.bore_tip, [44, 1, 20]);
+        assert_eq!(geom.drill_tip, [75, 6, 19]);
+        assert_eq!(geom.drum_probes.len(), 9);
+        assert_eq!(geom.bore_probes.len(), 9);
+        assert_eq!(geom.drum_min_probes, 3);
+        assert_eq!(geom.bore_min_probes, 3);
+        assert!(geom.drum_probes.iter().all(|c| drum_cells.contains(c)));
+        assert!(geom.bore_probes.iter().all(|c| bore_cells.contains(c)));
 
         let at = [200, 20, 200];
         let mut foundry_unit = RangeUnit::with_body(RangeUnitKind::Crawler, at, (**tpl).clone());
@@ -105,12 +123,14 @@ mod crawler_foundry_tests {
         let bore = foundry_unit.crawler_bore_tip();
         let drill = foundry_unit.crawler_drill_tip();
         let hold = foundry_unit.crawler_hold_local();
-        let head_min_y = head_cells.iter().map(|c| c[1]).min().unwrap();
-        let head_max_x = head_cells.iter().map(|c| c[0]).max().unwrap();
-        assert!(head_cells.contains(&bore));
-        assert!(head_cells.contains(&drill));
-        assert_eq!(bore[1], head_min_y);
-        assert_eq!(drill[0], head_max_x);
+        let bore_min_y = bore_cells.iter().map(|c| c[1]).min().unwrap();
+        let drum_max_x = drum_cells.iter().map(|c| c[0]).max().unwrap();
+        assert_eq!(bore, [44, 1, 20]);
+        assert_eq!(drill, [75, 6, 19]);
+        assert!(bore_cells.contains(&bore));
+        assert!(drum_cells.contains(&drill));
+        assert_eq!(bore[1], bore_min_y);
+        assert_eq!(drill[0], drum_max_x);
         assert!(drill[1] > bore[1]);
         assert!(
             hold[0] < vol.nx as usize && hold[1] < vol.ny as usize && hold[2] < vol.nz as usize
@@ -147,21 +167,94 @@ mod crawler_foundry_tests {
         foundry_unit.status.weapon = true;
         assert!(foundry_unit.crawler_tool_intact());
 
-        // Minor grazing damage keeps the head working; removing all occupied
-        // milling_head cells on the real body halts work even while cutting_drive
-        // keeps status.weapon true.
-        let mut iter = head_cells.into_iter();
-        if let Some([x, y, z]) = iter.next() {
+        // Minor grazing damage keeps the milling drum working; removing all
+        // occupied milling_head cells halts work independently even while
+        // deep_bore_head and cutting_drive keep status.weapon true.
+        let mut drum_unit = RangeUnit::with_body(RangeUnitKind::Crawler, at, (**tpl).clone());
+        drum_unit.authored_template = Some(Arc::clone(tpl));
+        let mut drum_iter = drum_cells.into_iter();
+        if let Some([x, y, z]) = drum_iter.next() {
+            assert!(drum_unit.body.remove(x, y, z));
+        }
+        assert!(drum_unit.crawler_tool_intact());
+        for [x, y, z] in drum_iter {
+            assert!(drum_unit.body.remove(x, y, z));
+        }
+        assert!(drum_unit.status.weapon);
+        assert!(!drum_unit.crawler_tool_intact());
+
+        // Independent destruction of deep_bore_head also halts work while
+        // milling_head remains completely intact.
+        let mut bore_iter = bore_cells.into_iter();
+        if let Some([x, y, z]) = bore_iter.next() {
             assert!(foundry_unit.body.remove(x, y, z));
         }
-        if foundry_crawler_geom().is_some_and(|g| g.head_probes.len() >= 9) {
-            assert!(foundry_unit.crawler_tool_intact());
-        }
-        for [x, y, z] in iter {
+        assert!(foundry_unit.crawler_tool_intact());
+        for [x, y, z] in bore_iter {
             assert!(foundry_unit.body.remove(x, y, z));
         }
         assert!(foundry_unit.status.weapon);
         assert!(!foundry_unit.crawler_tool_intact());
+    }
+
+    #[test]
+    fn foundry_crawler_drills_deeper_than_rest_tip_in_drill_mode() {
+        use super::battle::Order;
+        let mut layout = modding::laboratory::experiments::stock()
+            .into_iter()
+            .find(|e| e.id == "crawler-base")
+            .expect("crawler-base layout")
+            .layout;
+        layout.size = [256, 128, 256];
+        layout.clear_min = [1, 1];
+        layout.clear_max = [255, 255];
+        layout.gun = [96, 24, 128];
+        layout.target = [190, 8, 128];
+        layout.units[0].at = [155, 16, 128];
+        layout.units[1].at = [48, 16, 207];
+        layout.blocks[0].min = [1, 1, 1];
+        layout.blocks[0].max = [255, 16, 255];
+        layout.blocks[0].material = 6;
+        let economy = layout.economy.as_mut().expect("economy");
+        economy.dig_edits_in_flight = 1024;
+        let crawler = economy
+            .kind_mut(RangeUnitKind::Crawler)
+            .expect("crawler economy");
+        crawler.tank = crawler.tank.max(4_000_000);
+        crawler.dig_edits_per_tick = 1024;
+        let cfg = modding::explosion::ExplosionConfig::from_ron(include_str!(
+            "../../../data/explosion.ron"
+        ))
+        .expect("explosion config");
+        let mut r = BlastRange::with_layout(cfg, layout).expect("range");
+        r.set_physics_workers(1);
+        r.set_navigation_workers(1);
+        r.start_free_control().expect("free control");
+
+        assert_eq!(r.units[0].crawler_bore_tip(), [44, 1, 20]);
+        assert_eq!(r.units[0].crawler_drill_tip(), [75, 6, 19]);
+        let rest_tip = r.units[0].world_pos(r.units[0].crawler_bore_tip());
+        assert!(r.battle_order(0, Order::Dig([rest_tip[0], 4, rest_tip[2]]), None));
+        assert_eq!(r.crawler_tool_mode(0), Some(CrawlerToolMode::Drill));
+
+        let start_depth = r.crawler_bore_depth(0).expect("initial bore depth");
+        for _ in 0..100 {
+            r.dig_phase();
+            r.world.flush();
+            r.credit_digs();
+            r.tick += 1;
+            if r.crawler_bore_depth(0).unwrap_or(0) >= start_depth + 4 {
+                break;
+            }
+        }
+        let depth = r.crawler_bore_depth(0).expect("drilled bore depth");
+        let bore_pos = r.crawler_bore_position(0).expect("drilled bore position");
+        assert!(
+            depth >= start_depth + 4 && depth > 0,
+            "foundry crawler did not descend below rest tip: start={start_depth}, depth={depth}, rest_tip={rest_tip:?}, bore_pos={bore_pos:?}"
+        );
+        assert!(bore_pos[1] < rest_tip[1]);
+        assert!(r.matter.economy.ledger.balanced());
     }
 }
 
@@ -867,8 +960,10 @@ struct FoundryCrawlerGeom {
     bore_tip: [usize; 3],
     drill_tip: [usize; 3],
     hold_local: [usize; 3],
-    head_probes: Vec<[usize; 3]>,
-    head_min_probes: usize,
+    drum_probes: Vec<[usize; 3]>,
+    drum_min_probes: usize,
+    bore_probes: Vec<[usize; 3]>,
+    bore_min_probes: usize,
 }
 
 #[cfg(feature = "foundry")]
@@ -877,11 +972,13 @@ fn derive_foundry_crawler_geom() -> Option<FoundryCrawlerGeom> {
         crate::blast::foundry::export_joints(modding::range::RangeUnitKind::Crawler)?;
     let (_, joints) = plan.iter().find(|(frame, _)| *frame == 0)?;
     let names = joints.names();
-    let head_id = names.iter().position(|n| n == "milling_head")?;
+    let drum_id = names.iter().position(|n| n == "milling_head")?;
+    let bore_id = names.iter().position(|n| n == "deep_bore_head")?;
     let cargo_id = names.iter().position(|n| n == "cargo_bin");
 
     let vol = &tpl.vol;
-    let mut head_cells = Vec::new();
+    let mut drum_cells = Vec::new();
+    let mut bore_cells = Vec::new();
     let mut cargo_sum = [0usize; 3];
     let mut cargo_count = 0usize;
     for z in 0..vol.nz {
@@ -892,8 +989,10 @@ fn derive_foundry_crawler_geom() -> Option<FoundryCrawlerGeom> {
                     continue;
                 }
                 let owner = usize::from(joints.owner([x, y, z]));
-                if owner == head_id {
-                    head_cells.push([ux, uy, uz]);
+                if owner == drum_id {
+                    drum_cells.push([ux, uy, uz]);
+                } else if owner == bore_id {
+                    bore_cells.push([ux, uy, uz]);
                 } else if cargo_id == Some(owner) {
                     cargo_sum[0] += ux;
                     cargo_sum[1] += uy;
@@ -903,40 +1002,45 @@ fn derive_foundry_crawler_geom() -> Option<FoundryCrawlerGeom> {
             }
         }
     }
-    if head_cells.is_empty() {
+    if drum_cells.is_empty() || bore_cells.is_empty() {
         return None;
     }
 
-    let mut min = head_cells[0];
-    let mut max = head_cells[0];
-    for &c in &head_cells[1..] {
-        for i in 0..3 {
-            min[i] = min[i].min(c[i]);
-            max[i] = max[i].max(c[i]);
+    let bounds_mid2 = |cells: &[[usize; 3]]| {
+        let mut min = cells[0];
+        let mut max = cells[0];
+        for &c in &cells[1..] {
+            for i in 0..3 {
+                min[i] = min[i].min(c[i]);
+                max[i] = max[i].max(c[i]);
+            }
         }
-    }
-    let mid2 = [min[0] + max[0], min[1] + max[1], min[2] + max[2]];
+        [min[0] + max[0], min[1] + max[1], min[2] + max[2]]
+    };
+    let drum_mid2 = bounds_mid2(&drum_cells);
+    let bore_mid2 = bounds_mid2(&bore_cells);
 
-    let bore_tip = head_cells
+    let bore_tip = bore_cells
         .iter()
         .copied()
         .min_by_key(|c| {
             (
                 c[1],
-                (2 * c[2]).abs_diff(mid2[2]),
-                (2 * c[0]).abs_diff(mid2[0]),
+                (2 * c[2]).abs_diff(bore_mid2[2]),
+                (2 * c[0]).abs_diff(bore_mid2[0]),
+                (2 * c[2]).abs_diff(vol.nz as usize),
             )
         })
         .unwrap();
 
-    let drill_tip = head_cells
+    let drill_tip = drum_cells
         .iter()
         .copied()
         .min_by_key(|c| {
             (
                 std::cmp::Reverse(c[0]),
-                (2 * c[2]).abs_diff(mid2[2]),
-                (2 * c[1]).abs_diff(mid2[1]),
+                (2 * c[2]).abs_diff(drum_mid2[2]),
+                (2 * c[1]).abs_diff(drum_mid2[1]),
             )
         })
         .unwrap();
@@ -955,27 +1059,34 @@ fn derive_foundry_crawler_geom() -> Option<FoundryCrawlerGeom> {
         ]
     };
 
-    let count = head_cells.len().min(9);
-    let mut head_probes = Vec::with_capacity(count);
-    for k in 0..count {
-        let start = k * head_cells.len() / count;
-        let end = (k + 1) * head_cells.len() / count;
-        if let Some(cell) = head_cells[start..end]
-            .iter()
-            .copied()
-            .min_by_key(|c| (2 * c[0]).abs_diff(mid2[0]) + (2 * c[1]).abs_diff(mid2[1]))
-        {
-            head_probes.push(cell);
+    let sample_probes = |cells: &[[usize; 3]], mid2: [usize; 3]| {
+        let count = cells.len().min(9);
+        let mut probes = Vec::with_capacity(count);
+        for k in 0..count {
+            let start = k * cells.len() / count;
+            let end = (k + 1) * cells.len() / count;
+            if let Some(cell) = cells[start..end]
+                .iter()
+                .copied()
+                .min_by_key(|c| (2 * c[0]).abs_diff(mid2[0]) + (2 * c[1]).abs_diff(mid2[1]))
+            {
+                probes.push(cell);
+            }
         }
-    }
-    let head_min_probes = head_probes.len().div_ceil(3);
+        let min_probes = probes.len().div_ceil(3);
+        (probes, min_probes)
+    };
+    let (drum_probes, drum_min_probes) = sample_probes(&drum_cells, drum_mid2);
+    let (bore_probes, bore_min_probes) = sample_probes(&bore_cells, bore_mid2);
 
     Some(FoundryCrawlerGeom {
         bore_tip,
         drill_tip,
         hold_local,
-        head_probes,
-        head_min_probes,
+        drum_probes,
+        drum_min_probes,
+        bore_probes,
+        bore_min_probes,
     })
 }
 
@@ -1024,8 +1135,9 @@ impl RangeUnit {
 
     /// Highest world Y that the crawler bore can clear across its cutting
     /// footprint. On the Foundry crawler, `crawler_bore_tip` sits at the
-    /// underside of the low-mounted milling head, while the vehicle hull and
-    /// articulated arm clear rock faces up to the crawler's own hull height.
+    /// pilot tip of `deep_bore_head`, while the surface `milling_head` and
+    /// vehicle hull clear exposed rock faces up to the crawler's own hull
+    /// height before the vertical auger descends into the quarry shaft.
     fn crawler_bore_cap(&self, world_ny: i32, tip_y: i32) -> i32 {
         #[cfg(feature = "foundry")]
         if self.foundry_crawler_geom().is_some() {
@@ -1041,9 +1153,10 @@ impl RangeUnit {
         tip_y
     }
 
-    /// Whether the crawler cutting tool is powered and physically intact.
-    /// On the Foundry crawler, cutting_drive shares the weapon role with
-    /// milling_head, so losing the drum halts work with the graph on or off.
+    /// Whether the crawler cutting tools are powered and physically intact.
+    /// On the Foundry crawler, `cutting_drive`, `milling_head`, and
+    /// `deep_bore_head` share the weapon role, so losing either the transverse
+    /// milling drum or the vertical auger halts work with the graph on or off.
     pub fn crawler_tool_intact(&self) -> bool {
         if !self.status.weapon {
             return false;
@@ -1052,16 +1165,20 @@ impl RangeUnit {
         if let Some(geom) = self.foundry_crawler_geom() {
             let vol = &self.body.vol;
             let (nx, ny, nz) = (vol.nx as usize, vol.ny as usize, vol.nz as usize);
-            let mut intact = 0usize;
-            for &[x, y, z] in &geom.head_probes {
-                if x < nx && y < ny && z < nz && vol.get(x, y, z) {
-                    intact += 1;
-                    if intact >= geom.head_min_probes {
-                        return true;
+            let probes_ok = |probes: &[[usize; 3]], min_probes: usize| {
+                let mut intact = 0usize;
+                for &[x, y, z] in probes {
+                    if x < nx && y < ny && z < nz && vol.get(x, y, z) {
+                        intact += 1;
+                        if intact >= min_probes {
+                            return true;
+                        }
                     }
                 }
-            }
-            return false;
+                false
+            };
+            return probes_ok(&geom.drum_probes, geom.drum_min_probes)
+                && probes_ok(&geom.bore_probes, geom.bore_min_probes);
         }
         true
     }

@@ -4049,28 +4049,24 @@ impl Motion {
         self.cut_feet(w, b);
     }
 
-    // A recovery tripod is admitted by geometry, never by lowering the
-    // ordinary gait's support count. Keep a full occupied-cell margin.
-    fn support_triangle(feet:&[crate::gait::Foot],root:&crate::damage::Frame,exclude:Option<usize>)->bool {
-        let points:Vec<_>=feet.iter().enumerate().filter(|(i,f)|Some(*i)!=exclude && f.ready())
-            .filter_map(|(_,f)|f.contact.map(|c|c.pos)).collect();
-        if points.len()<3 || points.len()>9 {return false;}
-        let margin=Fx::ONE.div(root.scale);
-        let cross=|a:V3,b:V3,p:V3|b.x.sub(a.x).mul(p.z.sub(a.z)).sub(b.z.sub(a.z).mul(p.x.sub(a.x)));
-        for a in 0..points.len() {for b in a+1..points.len() {for c in b+1..points.len() {
-            let triangle=[points[a],points[b],points[c]];
-            let mut sign=0;let mut valid=true;
-            for i in 0..3 {
-                let (a,b)=(triangle[i],triangle[(i+1)%3]);
-                let side=cross(a,b,root.base);
-                let edge=V3::new(b.x.sub(a.x),Fx::ZERO,b.z.sub(a.z)).len_sq().sqrt();
-                let current=side.raw().signum();
-                if side.abs()<=margin.mul(edge) || sign!=0 && current!=sign {valid=false;break;}
-                sign=current;
-            }
-            if valid {return true;}
-        }}}
-        false
+    // A recovery support polygon is admitted by geometry, never by lowering
+    // the ordinary gait's support count. Lost and buckled legs cannot vote.
+    fn support_triangle(
+        feet: &[crate::gait::Foot],
+        lost: &[bool],
+        buckled: &[bool],
+        root: &crate::damage::Frame,
+        exclude: Option<usize>,
+    ) -> bool {
+        let points: Vec<_> = feet
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| {
+                Some(*i) != exclude && !lost[*i] && !buckled[*i] && f.ready()
+            })
+            .filter_map(|(i, f)| f.contact.map(|c| (c.pos, i)))
+            .collect();
+        crate::gait::support_polygon(&points, root)
     }
 
     /// Shared by motor support preview and the deferred articulation phase.
@@ -4444,7 +4440,7 @@ impl Motion {
                     && lifted_in_step == 0
                     && !unblocked_imminent
                     && (immediate_blocked || has_landing_goal)
-                    && Self::support_triangle(feet,stance.root,Some(i))
+                    && Self::support_triangle(feet, lost, buckled, stance.root, Some(i))
                     && *recovery_allowed.get_or_insert_with(|| {
                         let blocked=immediate_blocked || rigs.iter().zip(&landing_feet[..rigs.len()]).any(|(rig,f)| {
                             f.as_ref().is_some_and(|foot| foot.blocked_landing(rig,stance))
@@ -4463,12 +4459,12 @@ impl Motion {
                         }
                         high>low && high.sub(low)>Fx::ONE.div(stance.root.scale)
                     });
-                let rig=&rigs[i];let foot=&mut feet[i];
-                let was_planted = foot.planted();
-                let was_ready=foot.ready();
-                let was_contact=foot.contact;
-                let initial=foot.contact.is_none();
-                let group=rig.support.min(3);
+                let rig = &rigs[i];
+                let was_planted = feet[i].planted();
+                let was_ready = feet[i].ready();
+                let was_contact = feet[i].contact;
+                let initial = feet[i].contact.is_none();
+                let group = rig.support.min(3);
                 let keep_quadrant=rigs.len()>4 && quadrant_legs[group]>1;
                 let max_airborne = if rigs.len() > 4 {
                     (healthy / 2).max(1).min(healthy.saturating_sub(minimum))
@@ -4492,9 +4488,21 @@ impl Motion {
                         && was_planted_age[i] >= min_own_stance);
                 let allow_unpaired_cohort =
                     any_rail_blocked || stance.linear.len_sq() <= Fx::from_int(25);
+                // Count and quadrant guards alone admit adjacent lifts whose remaining
+                // feet all lie to one side of the hull. Four or more surviving legs
+                // must retain a real support polygon; three-leg recovery stays dynamic.
+                let stable_after_lift = || {
+                    rigs.len() <= 4
+                        || healthy < 4
+                        || !was_ready
+                        || recovery
+                        || Self::support_triangle(feet, lost, buckled, stance.root, Some(i))
+                };
                 let allow=!coordinated || recovery || supports > minimum && under_airborne_cap && balanced_pair && ds_ok
                     && (!keep_quadrant || quadrant[group]>1)
-                    && (!cohorts || paired[i] || allow_unpaired_cohort && supports == 3 && balanced_pair);
+                    && (!cohorts || paired[i] || allow_unpaired_cohort && supports == 3 && balanced_pair)
+                    && stable_after_lift();
+                let foot = &mut feet[i];
                 if side_guard && stance.grounded && lock_anchors && !initial {
                     foot.fit_walker_landing_side(rig,stance,spread,guided_biped,trace.as_deref_mut());
                 }
@@ -4763,7 +4771,7 @@ impl Motion {
         }
         let mut minimum=if self.leg_side_guard && self.rigs.len()==2 {1}
             else {self.rigs.len()*self.terrain_capability().min_support_pct as usize/100};
-        if supports==3 && self.rigs.len()>4 && minimum==(self.rigs.len()/2).max(3) && Self::support_triangle(&feet,&root,None) {minimum=3;}
+        if supports==3 && self.rigs.len()>4 && minimum==(self.rigs.len()/2).max(3) && Self::support_triangle(&feet, &self.legs_lost, &self.legs_buckled, &root, None) {minimum=3;}
         if supports<minimum {return Err(TransitionReason::WindowUnready);}
         if window.turning {
             // Strider lanes are placement/lift-order targets. Its existing
@@ -5035,7 +5043,7 @@ impl Motion {
             }
             let tripod_ok = self.rigs.len() > 4
                 && (count == 3 && minimum == (self.rigs.len() / 2).max(3) || groups.iter().any(|&n| n == 0))
-                && Self::support_triangle(&preview, &pose, None);
+                && Self::support_triangle(&preview, &self.legs_lost, &self.legs_buckled, &pose, None);
             let step_min = if count == 3 && self.rigs.len() > 4 && minimum == (self.rigs.len() / 2).max(3) && tripod_ok {
                 3
             } else {
@@ -19558,6 +19566,46 @@ mod real_foot_supports_tests {
                 "{kind:?} close pit/heap must trigger recovery"
             );
             assert_eq!(save_bytes(&cached), save_bytes(&oracle), "{kind:?} tick 5 blocked");
+        }
+    }
+
+    #[test]
+    fn support_polygon_ignores_lost_and_buckled_ready_feet() {
+        let root = crate::damage::Frame {
+            base: V3::ZERO,
+            x: V3::new(Fx::ONE, Fx::ZERO, Fx::ZERO),
+            y: V3::UP,
+            z: V3::new(Fx::ZERO, Fx::ZERO, Fx::ONE),
+            scale: Fx::ONE,
+            centre: [Fx::ZERO; 3],
+        };
+        let contacts = [
+            V3::new(Fx::from_int(-32), Fx::ZERO, Fx::from_int(-32)),
+            V3::new(Fx::from_int(-32), Fx::ZERO, Fx::from_int(32)),
+            V3::new(Fx::from_int(32), Fx::ZERO, Fx::from_int(32)),
+            V3::new(Fx::from_int(32), Fx::ZERO, Fx::from_int(-32)),
+        ];
+        let feet: Vec<_> = contacts
+            .into_iter()
+            .map(|pos| {
+                let mut foot = crate::gait::Foot::default();
+                foot.set_ready_for_test(crate::gait::Contact {
+                    pos,
+                    head: 0,
+                    normal: V3::UP,
+                });
+                foot
+            })
+            .collect();
+        let lost = [false; 4];
+        let buckled = [false; 4];
+        assert!(Motion::support_triangle(&feet, &lost, &buckled, &root, None));
+        for damaged in [lost, buckled] {
+            let mut damaged = damaged;
+            damaged[3] = true;
+            assert!(!Motion::support_triangle(
+                &feet, &damaged, &[false; 4], &root, None
+            ));
         }
     }
 }
