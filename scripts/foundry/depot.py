@@ -1,6 +1,6 @@
 from math import cos, pi, sin
 
-from foundry.form import Model
+from foundry.form import Frame, Model
 from meridian import (
     PLATE,
     GRAPHITE,
@@ -22,7 +22,7 @@ TAU = 2.0 * pi
 PAD_Z = (5, 15, 25, 35)
 
 
-def ring_x(f, mat, x0, x1, cy, cz, ry_in, rz_in, ry_out, rz_out, label="loader_ring"):
+def ring_x(f: Frame, mat, x0, x1, cy, cz, ry_in, rz_in, ry_out, rz_out, label="loader_ring"):
     for i in range(12):
         a0 = TAU * i / 12
         a1 = TAU * (i + 1) / 12
@@ -35,16 +35,53 @@ def ring_x(f, mat, x0, x1, cy, cz, ry_in, rz_in, ry_out, rz_out, label="loader_r
         f.extrusion(mat, 0, x0, x1, outline, bevel=0, label=label)
 
 
-def bolt_x(f, x, y, z, mat=ALLOY):
-    f.cylinder(mat, 0, x - 0.16, x + 0.06, y, z, 0.17, sides=6, label="locking_bolt")
+def bolt_x(f: Frame, x, y, z, sign, mat=ALLOY):
+    lo, hi = sorted((x - sign * 0.06, x + sign * 0.16))
+    f.cylinder(mat, 0, lo, hi, y, z, 0.17, sides=6, label="locking_bolt")
 
 
-def bolt_z(f, x, y, z, sign, mat=ALLOY):
+def bolt_z(f: Frame, x, y, z, sign, mat=ALLOY):
     lo, hi = sorted((z - sign * 0.06, z + sign * 0.16))
     f.cylinder(mat, 2, lo, hi, x, y, 0.17, sides=6, label="locking_bolt")
 
 
-def launch_pad(f, x0, x1, zc, top):
+def wall_box(
+    f: Frame,
+    mat,
+    x0,
+    x1,
+    y0,
+    y1,
+    surface,
+    outward,
+    depth=0.4,
+    bevel=0,
+    cut=0,
+    label="wall_panel",
+):
+    z0, z1 = sorted((surface - outward * 0.08, surface + outward * depth))
+    f.box(mat, (x0, y0, z0), (x1, y1, z1), bevel=bevel, cut=cut, axis=2, label=label)
+
+
+def end_box(
+    f: Frame,
+    mat,
+    surface,
+    outward,
+    y0,
+    y1,
+    z0,
+    z1,
+    depth=0.4,
+    bevel=0,
+    cut=0,
+    label="end_panel",
+):
+    x0, x1 = sorted((surface - outward * 0.08, surface + outward * depth))
+    f.box(mat, (x0, y0, z0), (x1, y1, z1), bevel=bevel, cut=cut, axis=0, label=label)
+
+
+def launch_pad(f: Frame, x0, x1, zc, top):
     z0 = zc - 4.0
     z1 = zc + 4.0
     f.box(
@@ -63,30 +100,10 @@ def launch_pad(f, x0, x1, zc, top):
     )
     f.box(PLATE, (x0, top - 0.1, z0), (x0 + 1.8, top, z1), cut=0.22, label="team_threshold")
     f.box(PLATE, (x1 - 1.8, top - 0.1, z0), (x1, top, z1), cut=0.22, label="team_threshold")
-    f.box(
-        IVORY,
-        (x0 + 1.8, top - 0.1, z0),
-        (x1 - 1.8, top, z0 + 0.65),
-        label="perimeter",
-    )
-    f.box(
-        IVORY,
-        (x0 + 1.8, top - 0.1, z1 - 0.65),
-        (x1 - 1.8, top, z1),
-        label="perimeter",
-    )
-    f.box(
-        GRAPHITE,
-        (x0 + 1.8, top - 0.1, z0 + 0.65),
-        (x1 - 1.8, top, zc - 0.9),
-        label="flight_surface",
-    )
-    f.box(
-        GRAPHITE,
-        (x0 + 1.8, top - 0.1, zc + 0.9),
-        (x1 - 1.8, top, z1 - 0.65),
-        label="flight_surface",
-    )
+    for za, zb in ((z0, z0 + 0.65), (z1 - 0.65, z1)):
+        f.box(IVORY, (x0 + 1.8, top - 0.1, za), (x1 - 1.8, top, zb), label="perimeter")
+    for za, zb in ((z0 + 0.65, zc - 0.9), (zc + 0.9, z1 - 0.65)):
+        f.box(GRAPHITE, (x0 + 1.8, top - 0.1, za), (x1 - 1.8, top, zb), label="flight_surface")
     f.box(
         PLATE,
         (x0 + 4.0, top - 0.1, zc - 0.65),
@@ -107,9 +124,12 @@ def launch_pad(f, x0, x1, zc, top):
         (x0 + 3.15, top - 0.03, zc + 0.34),
         label="recessed_alignment",
     )
+    for x in (x0 + 0.8, x1 - 0.8):
+        for z in (z0 + 0.8, z1 - 0.8):
+            f.cylinder(ALLOY, 1, top - 0.1, top - 0.025, z, x, 0.18, sides=6, label="pad_lock")
 
 
-def portal(m, name, loader, zc):
+def portal(m: Model, name, loader, zc):
     m.member(name, parent=m.base, pads=2, faces=12)
     m.box(GRAPHITE, (0, 2, zc - 7), (8, 3, zc + 7), bevel=0.16, cut=0.6, axis=0, label="intake_sill")
     for side in (-1, 1):
@@ -123,9 +143,13 @@ def portal(m, name, loader, zc):
             axis=0,
             label="portal_armour",
         )
+        m.box(RUBBER, (0, 3.4, z0 + 0.25), (0.42, 6.0, z1 - 0.25), bevel=0.08, label="dock_bumper")
+        for y in (7.2, 9.2):
+            m.box(CORE, (0, y, z0 + 0.35), (0.15, y + 0.35, z1 - 0.35), label="approach_marker")
     m.box(PLATE, (0, 11, zc - 7), (8, 11.4, zc + 7), label="intake_lintel")
     m.box(IVORY, (0, 11.4, zc - 7), (3, 13, zc + 7), bevel=0.2, cut=1.0, axis=0, label="faceted_crown")
     m.box(GRAPHITE, (0.2, 12.1, zc - 4.8), (2.8, 12.75, zc + 4.8), cut=0.8, axis=0, label="crown_inset")
+    m.box(DISPLAY, (0.05, 12.35, zc - 3.8), (0.22, 12.55, zc + 3.8), label="portal_status")
     for offset in (-3.0, -1.0, 1.0, 3.0):
         m.box(COPPER, (0.4, 3, zc + offset - 0.18), (7.8, 3.17, zc + offset + 0.18), label="unloading_runner")
     for side in (-1, 1):
@@ -148,129 +172,31 @@ def portal(m, name, loader, zc):
     m.role = 1
 
 
-def tower(m, name, x0, x1, z0, z1, height, accent):
-    m.member(name, parent=m.base, pads=4, faces=16)
-    corners = ((x0, z0), (x0, z1 - 3.2), (x1 - 3.2, z0), (x1 - 3.2, z1 - 3.2))
-    for x, z in corners:
-        m.box(GRAPHITE, (x, 2.5, z), (x + 3.2, 6, z + 3.2), bevel=0.2, cut=0.5, label="tower_foot")
-        m.box(ALLOY, (x + 0.45, 5.65, z + 0.45), (x + 2.75, 6.05, z + 2.75), cut=0.35, label="foot_lock")
-
-    for x in (x0 + 0.35, x1 - 2.85):
-        for z in (z0 + 0.35, z1 - 2.85):
-            for lo, hi, mat in ((7.2, 18, GRAPHITE), (19.2, 30, IVORY), (31.2, height - 1.2, GRAPHITE)):
-                m.box(mat, (x, lo, z), (x + 2.5, hi, z + 2.5), bevel=0.12, cut=0.32, label="segmented_pier")
-
-    levels = (6, 18, 30, height - 1.2)
-    for y in levels:
-        for z in (z0, z1 - 1.4):
-            m.box(accent, (x0, y, z), (x1, y + 1.2, z + 1.4), bevel=0.1, label="tower_ring")
-        for x in (x0, x1 - 1.4):
-            m.box(GRAPHITE, (x, y, z0), (x + 1.4, y + 1.2, z1), bevel=0.1, label="tower_ring")
-        m.box(STEEL, (x0 + 1.0, y, (z0 + z1) / 2 - 0.8), (x1 - 1.0, y + 1.2, (z0 + z1) / 2 + 0.8), label="canister_crosshead")
-
-    zc = (z0 + z1) / 2
-    for x in (x0 + 4.0, (x0 + x1) / 2, x1 - 4.0):
-        spans = (
-            (7.2, 9.0, STEEL),
-            (9.0, 17.0, GRAPHITE),
-            (17.0, 18.0, ENERGY),
-            (18.0, height - 5.0, IVORY),
-            (height - 5.0, height - 1.2, GRAPHITE),
-        )
-        for lo, hi, mat in spans:
-            m.cylinder(mat, 1, lo, hi, zc, x, 2.1, sides=12, bevel=0.08, label="storage_vessel")
-        m.box(DISPLAY, (x - 0.22, 11, zc + 1.94), (x + 0.22, height - 5.4, zc + 2.13), label="gauge_light")
-        for y in (12, 17, 22, 27):
-            if y < height - 6:
-                m.box(OPTIC, (x - 0.62, y, zc + 2.02), (x + 0.62, y + 0.28, zc + 2.16), label="gauge_tick")
-
-    m.box(PLATE, (x0, 7.2, z0 + 3), (x0 + 0.65, 18, z1 - 3), bevel=0.12, cut=0.8, axis=0, label="lower_armour")
-    m.box(IVORY, (x1 - 0.65, 7.2, z0 + 3), (x1, 18, z1 - 3), bevel=0.12, cut=0.8, axis=0, label="lower_armour")
-    m.box(accent, (x0, 31.2, z0 + 3), (x0 + 0.65, height - 1.2, z1 - 3), bevel=0.12, cut=0.8, axis=0, label="upper_armour")
-    for z in (z0 + 0.65, z1 - 1.1):
-        m.extrusion(
-            PLATE,
-            2,
-            z,
-            z + 0.45,
-            [(x0 + 2.6, 7.2), (x1 - 2.6, 7.2), (x1 - 4.2, 18), (x0 + 4.2, 18)],
-            bevel=0.1,
-            label="canted_skirt",
-        )
-        m.extrusion(
-            accent,
-            2,
-            z,
-            z + 0.45,
-            [(x0 + 3.4, 31.2), (x1 - 3.4, 31.2), (x1 - 2.4, height - 1.2), (x0 + 2.4, height - 1.2)],
-            bevel=0.1,
-            label="canted_crown",
-        )
-
-    for x in (x0 + 1.6, x1 - 1.6):
-        m.tube(COPPER, (x, 19.2, z0 + 1.6), (x, 30, z1 - 1.6), 0.21, sides=6)
-        m.tube(STEEL, (x, 19.2, z1 - 1.6), (x, 30, z0 + 1.6), 0.21, sides=6)
-
-    m.box(GRAPHITE, (x0 - 0.13, 10.2, zc - 1.8), (x0 + 0.03, 14.8, zc + 1.8), cut=0.35, axis=0, label="geometric_placard")
-    for i, mat in enumerate((DISPLAY, IVORY, ORANGE)):
-        m.box(mat, (x0 - 0.18, 10.8 + i * 1.1, zc - 1.15), (x0 - 0.11, 11.35 + i * 1.1, zc + 1.15 - i * 0.35), label="placard_glyph")
-    for y in (8.2, 16.8):
-        for z in (z0 + 4.0, z1 - 4.0):
-            bolt_x(m, x0, y, z)
-
-
-def gallery(m, name, parent, x0, x1, z0, z1):
-    m.member(name, parent=parent, pads=2, faces=6)
-    m.box(GRAPHITE, (x0, 29, z0), (x1, 30, z1), bevel=0.12, cut=0.35, label="suspended_floor")
-    m.box(IVORY, (x0 - 0.8, 28, z0), (x0, 30, z1), label="gallery_hanger")
-    m.box(IVORY, (x1, 28, z0), (x1 + 0.8, 30, z1), label="gallery_hanger")
-    for z in (z0, z1 - 0.5):
-        m.box(GLASS, (x0, 30, z), (x1, 31.2, z + 0.5), label="gallery_guard")
-        m.box(DISPLAY, (x0 + 0.4, 31.2, z + 0.1), (x1 - 0.4, 31.34, z + 0.4), label="gallery_light")
-    m.tube(COPPER, (x0 - 0.5, 28.7, z0 + 0.5), (x1 + 0.5, 28.7, z1 - 0.5), 0.22, sides=6)
-    m.tube(COPPER, (x0 - 0.5, 28.7, z1 - 0.5), (x1 + 0.5, 28.7, z0 + 0.5), 0.22, sides=6)
-    m.tube(ORANGE, (x0, 28.55, (z0 + z1) / 2), (x1, 28.55, (z0 + z1) / 2), 0.2, sides=8)
-
-
-def exchanger(m, name, parent, x0, x1, z_surface, outward):
-    m.member(name, parent=parent, pads=3, faces=6)
-    za, zb = sorted((z_surface, z_surface + outward * 0.9))
-    for y in (17.8, 30.0):
-        m.box(GRAPHITE, (x0, y, za), (x1, y + 1.4, zb), bevel=0.08, label="exchanger_header")
-    count = int(x1 - x0 - 1)
-    for i in range(count):
-        x = x0 + 0.5 + i
-        mat = COPPER if i % 4 == 1 else ALLOY
-        m.box(mat, (x, 10, za), (x + 0.34, 35, zb), label="cooling_fin")
-    for x in (x0 + 0.4, x1 - 0.8):
-        m.box(ORANGE, (x, 9.4, za), (x + 0.4, 35.6, zb), label="exchanger_manifold")
-    for y in (12.0, 24.0, 34.0):
-        m.box(STEEL, (x0, y, za), (x1, y + 0.35, zb), label="fin_tie")
-
-
-def build():
-    m = Model(
-        "GrebenStorage",
-        size=(88, 52, 40),
-        mm=400,
-        core=(46, 6, 16, 6),
-        split=0,
-        base="chassis",
-        release=True,
-    )
-    m.wheel_radius = 0
-    m.rear_trailer = False
-    m.fuel = None
-
+def foundation(m: Model):
     for z0, z1 in ((0, 3), (14, 18), (22, 26), (37, 40)):
         m.box(GRAPHITE, (0, 0, z0), (88, 2.5, z1), bevel=0.15, label="foundation_rail")
     cross_ribs = ((4, 6), (8, 11), (16, 18), (19, 22), (23, 25), (31, 34), (35, 37), (42, 46), (54, 60), (62, 68), (74, 79), (81, 86))
     for i, (x0, x1) in enumerate(cross_ribs):
         m.box(IVORY if i % 3 == 1 else GRAPHITE, (x0, 0, 0), (x1, 2.5, 40), bevel=0.12, label="foundation_crossbeam")
-    for z0, z1 in ((3, 17), (23, 37)):
-        m.box(STEEL, (0, 0, z0), (8, 2, z1), bevel=0.15, cut=0.6, label="intake_foundation")
-    m.box(GRAPHITE, (84, 0, 23), (88, 2.5, 40), bevel=0.15, label="stern_foundation")
+    for z0, z1 in ((0, 20), (20, 40)):
+        m.box(GRAPHITE, (20, 0.7, z0 + 0.5), (88, 4, z1 - 0.5), bevel=0.2, cut=0.7, label="vault_plinth")
+        m.box(SLATE, (21, 3.25, z0 + 1), (87, 4.05, z1 - 1), bevel=0.1, cut=0.4, label="reinforced_plinth_cap")
+        for x in (24, 40, 56, 72, 84):
+            m.box(IVORY, (x, 1.0, z0 + 0.15), (x + 2, 3.3, z0 + 1.1), bevel=0.1, cut=0.25, label="plinth_armour")
+            m.box(IVORY, (x, 1.0, z1 - 1.1), (x + 2, 3.3, z1 - 0.15), bevel=0.1, cut=0.25, label="plinth_armour")
+    m.box(GRAPHITE, (0, 2.5, 0), (20, 3.2, 40), bevel=0.15, cut=0.5, label="hub_floor")
+    for z0, z1 in ((0, 2), (38, 40)):
+        m.box(STEEL, (0, 3.2, z0), (20, 12, z1), bevel=0.15, cut=0.5, label="hub_outer_wall")
+        m.box(PLATE, (0, 8.2, z0), (19.6, 10.8, z1), cut=0.4, label="hub_wall_armour")
+    m.box(IVORY, (0, 3.2, 16), (20, 12, 24), bevel=0.18, cut=0.65, label="central_transfer_spine")
+    for x in (2, 7, 12, 17):
+        m.box(GRAPHITE, (x, 4.0, 15.75), (x + 2.5, 10.8, 16.05), bevel=0.08, label="spine_recess")
+        m.box(GRAPHITE, (x, 4.0, 23.95), (x + 2.5, 10.8, 24.25), bevel=0.08, label="spine_recess")
+        m.box(COPPER, (x + 0.35, 5.0, 15.62), (x + 0.65, 10.2, 15.82), label="spine_conduit")
+        m.box(COPPER, (x + 0.35, 5.0, 24.18), (x + 0.65, 10.2, 24.38), label="spine_conduit")
 
+
+def core_socket(m: Model):
     m.box(GRAPHITE, (43, 2.5, 14), (55, 6, 24), bevel=0.18, cut=0.7, label="core_lower_socket")
     m.box(IVORY, (45, 12, 16), (53, 15, 22), bevel=0.18, cut=0.6, label="core_upper_socket")
     for x0, x1 in ((43, 46), (52, 55)):
@@ -281,9 +207,20 @@ def build():
         for z in (16.8, 21.3):
             m.cylinder(ALLOY, 1, 14.8, 15.18, z, x, 0.22, sides=6, label="socket_lock")
 
-    portal(m, "port_intake", "port_loader", 10)
-    portal(m, "starboard_intake", "starboard_loader", 30)
+    m.member("core_crown", parent=m.base, pads=2, faces=12)
+    m.role = 3
+    for x in (45, 51):
+        m.box(GRAPHITE, (x, 15, 18), (x + 2, 20, 21), bevel=0.12, cut=0.35, label="engine_pedestal")
+    for lo, hi, mat in ((44, 46, GRAPHITE), (46, 47, COPPER), (47, 51, IVORY), (51, 52, ENERGY), (52, 54, GRAPHITE)):
+        m.cylinder(mat, 0, lo, hi, 20, 19.5, 2.2, sides=12, bevel=0.08, label="matter_conditioner")
+    for x in (45.0, 46.2, 47.4, 48.6, 49.8, 51.0, 52.2):
+        m.box(ALLOY, (x, 21.5, 19.15), (x + 0.32, 24, 19.85), label="conditioner_fin")
+    m.tube(COPPER, (45, 17.2, 18.4), (53, 17.2, 18.4), 0.2, sides=8)
+    m.tube(ORANGE, (45, 17.2, 21.6), (53, 17.2, 21.6), 0.18, sides=8)
+    m.role = 1
 
+
+def lower_docks(m: Model):
     m.member("lower_docks", parent=m.base, pads=4, faces=16)
     for zc in PAD_Z:
         launch_pad(m, 3, 19, zc, 13)
@@ -291,6 +228,7 @@ def build():
         for x in (4, 16):
             m.box(GRAPHITE, (x, 2.5, zc - 1), (x + 2, 10.8, zc + 1), bevel=0.12, cut=0.3, label="dock_pier")
             m.box(PLATE, (x - 0.15, 7.8, zc - 1.15), (x + 2.15, 9.2, zc + 1.15), cut=0.3, label="pier_collar")
+            m.box(ALLOY, (x + 0.3, 3.0, zc - 1.12), (x + 1.7, 3.45, zc + 1.12), bevel=0.08, label="pier_foot")
     m.box(STEEL, (9, 10.8, 0), (13, 11.4, 40), label="dock_cross_spine")
     m.box(GRAPHITE, (6, 10.8, 18), (19, 11.4, 22), label="arrival_concourse")
     for i in range(6):
@@ -307,108 +245,218 @@ def build():
             label="dock_stringer",
         )
 
-    m.member("bridge", parent=m.base, pads=4, faces=16)
-    for x in (23, 35):
-        for zc in (5, 20, 35):
-            for lo, hi, mat in ((2.5, 18, GRAPHITE), (18, 34, IVORY), (34, 48, GRAPHITE)):
-                m.box(mat, (x, lo, zc - 1.3), (x + 2, hi, zc + 1.3), bevel=0.14, cut=0.3, label="bridge_pier")
-            for y in (17.2, 33.2, 47.2):
-                m.box(PLATE, (x - 0.25, y, zc - 1.55), (x + 2.25, y + 0.8, zc + 1.55), cut=0.25, label="bridge_collar")
-    for x in (23, 35):
-        m.box(STEEL, (x, 48, 0), (x + 2, 49.6, 40), bevel=0.12, label="bridge_top_rail")
-    for zc in (5, 20, 35):
-        for lo, hi in ((18, 34), (34, 48)):
-            m.tube(COPPER, (25, lo, zc), (35, hi, zc), 0.3, sides=6)
-            m.tube(STEEL, (25, hi, zc), (35, lo, zc), 0.3, sides=6)
-        for y in (18, 34, 48):
-            m.box(GRAPHITE, (23, y - 0.6, zc - 0.65), (37, y + 0.6, zc + 0.65), label="bridge_crosshead")
-    for z in (18.8, 21.2):
-        m.tube(IVORY, (19.2, 13.2, z), (27.5, 47.5, z), 0.58, sides=8)
-        m.tube(COPPER, (19.4, 13.1, z), (27.7, 47.4, z), 0.18, sides=6)
-    for x0, y in ((19.2, 20), (21.0, 30), (23.0, 40), (25.0, 49.2)):
-        m.box(PLATE, (x0, y - 0.55, 18.2), (x0 + 3.8, y, 21.8), bevel=0.1, cut=0.35, label="bridge_landing")
-    for z in (18.7, 21.3):
-        m.tube(ORANGE, (24, 20, z), (36, 20, z), 0.25, sides=8)
-        m.tube(COPPER, (24, 43.5, z), (36, 43.5, z), 0.28, sides=8)
 
-    m.member("flight_deck", parent="bridge", pads=4, faces=16)
+def storage_mass(m: Model, z0, z1, notch):
+    for x0, x1 in ((22, 23.2), (84.8, 86)):
+        m.box(GRAPHITE, (x0, 4, z0), (x1, 49.6, z1), bevel=0.16, cut=0.55, axis=0, label="vault_end_wall")
+    m.box(GRAPHITE, (23.2, 4, z0), (84.8, 49.6, z0 + 1.2), bevel=0.14, cut=0.45, axis=0, label="vault_outer_wall")
+    if notch:
+        m.box(GRAPHITE, (23.2, 15, z1 - 1.2), (84.8, 49.6, z1), bevel=0.14, cut=0.45, axis=0, label="vault_inner_wall")
+        for x0, x1 in ((23.2, 43), (55, 84.8)):
+            m.box(GRAPHITE, (x0, 4, z1 - 1.2), (x1, 15, z1), bevel=0.14, cut=0.4, axis=0, label="vault_core_shoulder")
+    else:
+        m.box(GRAPHITE, (23.2, 4, z1 - 1.2), (84.8, 49.6, z1), bevel=0.14, cut=0.45, axis=0, label="vault_inner_wall")
+    for y0, y1 in ((4, 5.2), (48.4, 49.6)):
+        m.box(GRAPHITE, (23.2, y0, z0 + 1.2), (84.8, y1, z1 - 1.2), bevel=0.12, cut=0.4, label="vault_deck")
+    for x in (42.8, 62.8):
+        for z in (z0 + 1.2, z1 - 2.0):
+            m.box(STEEL, (x, 5.2, z), (x + 0.8, 48.4, z + 0.8), bevel=0.08, label="internal_frame_column")
+        for y in (20.0, 32.0, 44.0):
+            m.box(STEEL, (x, y, z0 + 1.2), (x + 0.8, y + 0.65, z1 - 1.2), bevel=0.06, label="internal_frame_tie")
+    for y in (20.0, 32.0, 44.0):
+        m.box(GRAPHITE, (23.2, y, z0 + 1.2), (84.8, y + 0.55, z0 + 1.75), label="internal_wall_rib")
+        m.box(GRAPHITE, (23.2, y, z1 - 1.75), (84.8, y + 0.55, z1 - 1.2), label="internal_wall_rib")
+
+
+def hatch(m: Model, x0, x1, y0, y1, surface, outward, accent):
+    wall_box(m, IVORY, x0 - 0.5, x1 + 0.5, y0 - 0.55, y1 + 0.55, surface, outward, 0.2, cut=0.65, label="hatch_backplate")
+    wall_box(m, accent, x0, x1, y0, y1, surface, outward, 0.42, bevel=0.08, cut=0.65, label="armoured_hatch")
+    wall_box(m, STEEL, x0 + 0.65, x1 - 0.65, y0 + 0.75, y1 - 0.75, surface, outward, 0.48, bevel=0.06, cut=0.4, label="recessed_hatch")
+    wall_box(m, GRAPHITE, x0 + 1.0, x1 - 1.0, (y0 + y1) / 2 - 0.42, (y0 + y1) / 2 + 0.42, surface, outward, 0.55, label="hatch_reveal")
+    wall_box(m, IVORY, x1 - 2.6, x1 - 1.2, y0 + 1.6, y0 + 3.6, surface, outward, 0.66, bevel=0.05, cut=0.2, label="locking_dog")
+    wall_box(m, COPPER, x0 + 0.35, x0 + 0.7, y0 + 1.0, y1 - 1.0, surface, outward, 0.62, label="hinge_spine")
+    for x in (x0 + 0.6, x1 - 0.6):
+        for y in (y0 + 0.6, y1 - 0.6):
+            bolt_z(m, x, y, surface + outward * 0.55, outward)
+
+
+def vent(m: Model, x0, x1, y0, y1, surface, outward):
+    wall_box(m, GRAPHITE, x0, x1, y0, y1, surface, outward, 0.25, bevel=0.06, cut=0.35, label="recessed_vent")
+    for x in (x0, x1 - 0.35):
+        wall_box(m, ALLOY, x, x + 0.35, y0, y1, surface, outward, 0.48, label="vent_frame")
+    count = max(3, int((y1 - y0) / 1.25))
+    step = (y1 - y0 - 0.7) / count
+    for i in range(count):
+        y = y0 + 0.35 + i * step
+        wall_box(m, STEEL, x0 + 0.35, x1 - 0.35, y, y + 0.38, surface, outward, 0.46, bevel=0.04, label="vent_louver")
+    wall_box(m, DISPLAY, x0 + 1.0, x1 - 1.0, y1 - 0.55, y1 - 0.25, surface, outward, 0.5, label="vent_status")
+
+
+def storage_side(m: Model, z_surface, outward, accent, core_notch=False):
+    for y, mat in ((8.0, STEEL), (20.0, ALLOY), (32.0, STEEL), (44.0, accent)):
+        if core_notch and y < 15:
+            continue
+        wall_box(m, mat, 22.2, 85.8, y, y + 0.85, z_surface, outward, 0.52, bevel=0.08, label="structural_belt")
+    for x in (22.1, 42.0, 62.0, 83.9):
+        wall_box(m, GRAPHITE, x, x + 2.0, 4.2, 49.5, z_surface, outward, 0.52, bevel=0.1, cut=0.3, label="vault_pilaster")
+        wall_box(m, accent, x + 0.55, x + 1.45, 6.0, 48.8, z_surface, outward, 0.72, bevel=0.08, cut=0.2, label="pilaster_spine")
+        for y in (10, 22, 34, 46):
+            bolt_z(m, x + 1.0, y, z_surface + outward * 0.74, outward)
+    for bay, (x0, x1) in enumerate(((25, 41), (45, 61), (65, 81))):
+        if not (core_notch and x0 == 45):
+            hatch(m, x0, x1, 9.3, 18.4, z_surface, outward, accent)
+        hatch(m, x0, x1, 34.0, 42.7, z_surface, outward, PLATE if bay % 2 else accent)
+        vent(m, x0 + 0.4, x1 - 0.4, 22.0, 30.4, z_surface, outward)
+        wall_box(m, ENERGY if bay < 2 else ORANGE, x0 + 1.2, x1 - 1.2, 46.0, 46.75, z_surface, outward, 0.62, bevel=0.05, label="capacity_status")
+        wall_box(m, RUBBER, x0, x1, 4.4, 6.4, z_surface, outward, 0.48, bevel=0.08, cut=0.25, label="vault_bumper")
+        pipe_x = x0 + 1.0
+        z = z_surface + outward * 0.78
+        m.tube(COPPER, (pipe_x, 20.9, z), (pipe_x, 31.2, z), 0.2, sides=8)
+        for y in (21.0, 30.9):
+            m.cylinder(ALLOY, 2, *sorted((z - 0.18, z + 0.18)), pipe_x, y, 0.36, sides=8, label="pipe_flange")
+
+
+def step_face(m: Model, z0, z1, accent):
+    zc = (z0 + z1) / 2
+    for za, zb in ((z0 + 1.1, zc - 2.0), (zc + 2.0, z1 - 1.1)):
+        end_box(m, IVORY, 22, -1, 15.2, 31.2, za, zb, 0.2, cut=0.5, label="step_backplate")
+        end_box(m, accent, 22, -1, 16.0, 29.8, za + 0.5, zb - 0.5, 0.48, bevel=0.1, cut=0.6, label="receiver_hatch")
+        end_box(m, GRAPHITE, 22, -1, 20.8, 22.0, za + 1.0, zb - 1.0, 0.58, label="receiver_reveal")
+        end_box(m, STEEL, 22, -1, 33.0, 47.8, za, zb, 0.3, bevel=0.08, cut=0.4, label="upper_step_panel")
+        for y in (35.0, 37.0, 39.0, 41.0):
+            end_box(m, GRAPHITE, 22, -1, y, y + 0.55, za + 0.7, zb - 0.7, 0.48, label="step_louver")
+    end_box(m, GRAPHITE, 22, -1, 15.0, 32.0, zc - 1.3, zc + 1.3, 0.52, bevel=0.08, label="gauge_frame")
+    end_box(m, OPTIC, 22, -1, 17.0, 30.0, zc - 0.48, zc + 0.48, 0.66, label="fill_gauge")
+    for i, y in enumerate((18.0, 21.0, 24.0, 27.0)):
+        end_box(m, ENERGY if i < 3 else DISPLAY, 22, -1, y, y + 1.1, zc - 0.85, zc + 0.85, 0.74, bevel=0.04, label="gauge_tick")
+    end_box(m, PLATE, 22, -1, 45.5, 49.3, z0 + 0.8, z1 - 0.8, 0.78, bevel=0.12, cut=0.65, label="hoist_brow")
+    end_box(m, OPTIC, 22, -1, 46.5, 48.2, zc - 2.0, zc + 2.0, 0.92, bevel=0.06, cut=0.35, label="hoist_camera")
+    for z in (z0 + 1.0, z1 - 1.0):
+        m.tube(COPPER, (21.25, 16.0, z), (21.25, 44.8, z), 0.24, sides=8)
+        for y in (18, 30, 43):
+            m.cylinder(ALLOY, 0, 21.05, 21.45, y, z, 0.4, sides=8, label="riser_flange")
+
+
+def rear_bulkhead(m: Model, z0, z1, accent):
+    zc = (z0 + z1) / 2
+    for za, zb in ((z0 + 1.0, zc - 1.4), (zc + 1.4, z1 - 1.0)):
+        for y0, y1 in ((9.0, 29.5), (33.0, 45.5)):
+            end_box(m, accent, 86, 1, y0, y1, za, zb, 0.42, bevel=0.1, cut=0.8, label="vault_door")
+            end_box(m, STEEL, 86, 1, y0 + 0.8, y1 - 0.8, za + 0.65, zb - 0.65, 0.5, bevel=0.06, cut=0.45, label="door_inset")
+            end_box(m, GRAPHITE, 86, 1, y0 + 3.0, y0 + 4.0, za + 1.0, zb - 1.0, 0.58, label="door_reveal")
+            end_box(m, ORANGE, 86, 1, y0 + 1.2, y0 + 2.0, za + 1.4, zb - 1.4, 0.64, label="hazard_bar")
+        for y in (12, 18, 24, 36, 42):
+            bolt_x(m, 86.58, y, za + 0.5, 1)
+            bolt_x(m, 86.58, y, zb - 0.5, 1)
+    end_box(m, GRAPHITE, 86, 1, 6.0, 48.8, zc - 0.85, zc + 0.85, 0.65, bevel=0.08, cut=0.25, label="locking_spine")
+    for y in (10, 20, 30, 40):
+        end_box(m, ALLOY, 86, 1, y, y + 1.0, zc - 1.3, zc + 1.3, 0.82, bevel=0.06, label="spine_lock")
+    end_box(m, ALLOY, 86, 1, 45.8, 49.5, z0 + 2.0, z1 - 2.0, 0.68, bevel=0.1, cut=0.55, label="inspection_kiosk")
+    end_box(m, GLASS, 86, 1, 46.5, 48.7, z0 + 3.0, z1 - 3.0, 0.82, bevel=0.06, cut=0.35, label="kiosk_glazing")
+    end_box(m, DISPLAY, 86, 1, 47.0, 47.35, zc - 2.2, zc + 2.2, 0.9, label="kiosk_display")
+    end_box(m, RUBBER, 86, 1, 4.5, 7.0, z0 + 1.0, z1 - 1.0, 0.58, bevel=0.08, label="rear_bumper")
+
+
+def roof_louvers(m: Model, x0, x1, z0, z1):
+    m.box(GRAPHITE, (x0, 50.12, z0), (x1, 50.36, z1), bevel=0.06, cut=0.25, label="roof_vent_recess")
+    count = max(3, int((x1 - x0) / 0.85))
+    step = (x1 - x0 - 0.5) / count
+    for i in range(count):
+        x = x0 + 0.25 + i * step
+        m.box(STEEL, (x, 50.32, z0 + 0.25), (x + 0.28, 50.62, z1 - 0.25), bevel=0.04, label="roof_louver")
+
+
+def roof_comb(m: Model, z0, z1, accent):
+    m.box(SLATE, (22.2, 49.6, z0 + 0.35), (85.8, 50.15, z1 - 0.35), bevel=0.12, cut=0.45, label="roof_armour")
+    for x in (25, 31, 37):
+        m.box(IVORY, (x, 50.12, z0 + 0.8), (x + 4.5, 50.32, z1 - 0.8), bevel=0.06, cut=0.35, label="landing_roof_panel")
+    rib_x = (42, 49, 56, 63, 70, 77, 84)
+    for i, x in enumerate(rib_x):
+        m.box(GRAPHITE, (x - 0.85, 50.1, z0 + 0.75), (x + 0.85, 51.85, z1 - 0.75), bevel=0.12, cut=0.3, axis=0, label="comb_rib")
+        m.box(accent if i % 2 == 0 else IVORY, (x - 0.55, 51.0, z0 + 1.15), (x + 0.55, 52, z1 - 1.15), bevel=0.08, cut=0.2, axis=0, label="comb_armour")
+        m.box(ALLOY, (x - 0.22, 51.84, z0 + 1.55), (x + 0.22, 52, z1 - 1.55), label="comb_crest")
+        if i < len(rib_x) - 1:
+            next_x = rib_x[i + 1]
+            roof_louvers(m, x + 1.35, next_x - 1.35, z0 + 2.0, z1 - 2.0)
+            m.box(ENERGY if i < 4 else DISPLAY, (x + 1.8, 50.55, z0 + 1.0), (next_x - 1.8, 50.82, z0 + 1.45), bevel=0.04, label="roof_capacity_bar")
+    conduit_z = z1 - 1.15 if z0 < 20 else z0 + 1.15
+    m.tube(COPPER, (39.5, 50.65, conduit_z), (85.0, 50.65, conduit_z), 0.22, sides=8)
+    for x in (45, 57, 69, 81):
+        m.cylinder(ALLOY, 0, x - 0.18, x + 0.18, 50.65, conduit_z, 0.4, sides=8, label="roof_pipe_flange")
+
+
+def storage_module(m: Model, name, z0, z1, accent, notch=False):
+    m.member(name, parent=m.base, pads=4, faces=16)
+    storage_mass(m, z0, z1, notch)
+    storage_side(m, z0, -1, accent)
+    storage_side(m, z1, 1, accent, core_notch=notch)
+    step_face(m, z0, z1, accent)
+    rear_bulkhead(m, z0, z1, accent)
+    roof_comb(m, z0, z1, accent)
+
+
+def flight_deck(m: Model):
+    m.member("flight_deck", parent="storage_alpha", pads=4, faces=16)
     for zc in PAD_Z:
         launch_pad(m, 22, 38, zc, 52)
         m.box(STEEL, (22, 49.6, zc - 0.8), (38, 50.4, zc + 0.8), label="upper_pad_beam")
     m.box(GRAPHITE, (28, 49.6, 0), (32, 50.4, 40), label="upper_deck_spine")
     m.box(PLATE, (22, 49.6, 18.8), (38, 50.4, 21.2), label="upper_deck_crosspiece")
+    for x in (23, 36):
+        for z in (1.2, 17.2, 22.8, 38.8):
+            m.box(ALLOY, (x, 50.25, z - 0.25), (x + 1.0, 50.55, z + 0.25), bevel=0.05, label="deck_tie")
 
-    tower(m, "tower_alpha", 42, 58, 1, 16, 46, PLATE)
-    tower(m, "tower_beta", 42, 59, 24, 39, 49, IVORY)
-    tower(m, "tower_gamma", 64, 78, 1, 16, 43, IVORY)
-    tower(m, "tower_delta", 62, 85, 23, 39, 50, PLATE)
 
-    gallery(m, "port_gallery", "tower_alpha", 58, 64, 5, 11)
-    gallery(m, "starboard_gallery", "tower_beta", 59, 62, 27, 33)
-    exchanger(m, "exchange_port", "tower_gamma", 65, 77, 1, -1)
-    exchanger(m, "exchange_starboard", "tower_delta", 68, 82, 39, 1)
-
-    m.member("crane_base", parent="bridge", pads=2, faces=8, drive=True)
+def central_hoist(m: Model):
+    m.member("central_hoist", parent="storage_alpha", pads=2, faces=8, drive=True)
     m.role = 3
-    m.box(GRAPHITE, (37, 44, 18), (41, 47, 22), bevel=0.18, cut=0.55, label="crane_drive")
-    m.cylinder(COPPER, 1, 47, 48.2, 20, 39, 2.3, sides=12, bevel=0.12, label="slew_bearing")
-    m.cylinder(ENERGY, 1, 48.2, 48.65, 20, 39, 1.35, sides=12, label="drive_jewel")
-    for z in (18.2, 21.8):
-        m.box(PLATE, (37.4, 44.5, z - 0.18), (40.7, 46.7, z + 0.18), cut=0.3, label="crane_armour")
+    m.box(GRAPHITE, (20.8, 45.0, 18), (23.2, 48.5, 22), bevel=0.16, cut=0.45, label="hoist_drive")
+    m.box(PLATE, (20.55, 46.0, 18.4), (20.85, 48.0, 21.6), bevel=0.08, cut=0.3, label="hoist_armour")
+    m.cylinder(COPPER, 2, 18.4, 21.6, 46.6, 22.0, 1.05, sides=12, bevel=0.08, label="hoist_drum")
+    m.cylinder(ENERGY, 2, 21.55, 21.8, 46.6, 22.0, 0.62, sides=12, label="hoist_jewel")
+    m.box(COPPER, (21.7, 38.5, 19.7), (22.05, 45.0, 20.3), bevel=0.05, label="hoist_cable")
+    m.arc(ORANGE, 21.88, 38.6, 19.7, 20.3, 0.4, 0.78, 3.3, 6.1, bevel=0.04)
     m.role = 1
 
-    m.member("crane_jib", parent="crane_base", pads=2, faces=8, drive=True)
-    m.role = 3
-    m.box(GRAPHITE, (41, 44, 18), (42, 48, 22), bevel=0.12, cut=0.35, label="jib_root")
-    for z in (18.5, 21.5):
-        m.tube(IVORY, (42, 47.5, z), (58, 47.5, z), 0.34, sides=6)
-        m.tube(COPPER, (42, 44.5, z), (58, 46.2, z), 0.3, sides=6)
-        for x in (44, 48, 52, 56):
-            m.tube(STEEL, (x, 44.8 + (x - 42) * 0.08, z), (x + 2, 47.5, z), 0.18, sides=6)
-    m.tube(ORANGE, (42, 46.6, 20), (56, 46.6, 20), 0.24, sides=8)
-    m.box(GRAPHITE, (53.5, 44.2, 18.8), (56.5, 46.5, 21.2), bevel=0.14, cut=0.4, label="hoist_carriage")
-    m.box(COPPER, (54.7, 34.4, 19.7), (55.3, 44.2, 20.3), bevel=0.06, label="hoist_cable")
-    m.tube(COPPER, (55, 35, 20), (54.36, 34.4, 20), 0.28, sides=8)
-    m.arc(ORANGE, 55, 34.5, 19.7, 20.3, 0.45, 0.85, 3.3, 6.1, bevel=0.05)
-    m.role = 1
 
-    m.member("stern_rack", parent=m.base, pads=2, faces=12)
-    for x in (85, 87):
-        for z in (24, 36):
-            m.box(GRAPHITE, (x, 2.5, z), (x + 0.8, 27, z + 2), bevel=0.1, cut=0.25, label="rack_pier")
-    for y in (5.4, 12.4, 19.4, 26.2):
-        m.box(STEEL, (85, y, 25), (87.8, y + 0.7, 37), label="rack_crossbeam")
-    for y in (8, 15, 22):
-        for lo, hi, mat in ((85.2, 85.8, GRAPHITE), (85.8, 86.4, PLATE), (86.4, 86.7, ENERGY), (86.7, 87.6, GRAPHITE)):
-            m.cylinder(mat, 0, lo, hi, y, 31, 2.25, sides=12, bevel=0.08, label="stern_container")
-        m.box(DISPLAY, (87.55, y - 0.35, 29.8), (87.72, y + 0.35, 32.2), label="container_gauge")
-
-    m.member("core_crown", parent=m.base, pads=2, faces=12)
-    m.role = 3
-    for x in (45, 51):
-        m.box(GRAPHITE, (x, 15, 18), (x + 2, 20, 21), bevel=0.12, cut=0.35, label="engine_pedestal")
-    for lo, hi, mat in ((44, 46, GRAPHITE), (46, 47, COPPER), (47, 51, IVORY), (51, 52, ENERGY), (52, 54, GRAPHITE)):
-        m.cylinder(mat, 0, lo, hi, 20, 19.5, 2.2, sides=12, bevel=0.08, label="matter_conditioner")
-    for x in (45.0, 46.2, 47.4, 48.6, 49.8, 51.0, 52.2):
-        m.box(ALLOY, (x, 21.5, 19.15), (x + 0.32, 24, 19.85), label="conditioner_fin")
-    m.role = 1
-
-    m.member("sensor_spire", parent="tower_delta", pads=2, faces=6)
+def sensor_crown(m: Model):
+    m.member("sensor_crown", parent="storage_beta", pads=2, faces=8)
+    for z in (18.0, 21.0):
+        m.box(GRAPHITE, (84.4, 48.5, z), (86.6, 50.4, z + 1.0), bevel=0.1, cut=0.25, label="sensor_support")
+    m.box(GRAPHITE, (84.5, 49.8, 18.8), (86.5, 50.5, 21.2), bevel=0.1, cut=0.3, label="sensor_bridge")
     m.role = 5
-    m.cylinder(GRAPHITE, 1, 50, 51, 31, 73.5, 2.2, sides=12, bevel=0.1, label="sensor_base")
-    m.cylinder(OPTIC, 1, 51, 52, 31, 73.5, 1.3, sides=12, bevel=0.08, label="sensor_crown")
-    m.cylinder(DISPLAY, 1, 51.65, 52, 31, 73.5, 0.75, sides=8, label="sensor_light")
-    for z in (28.9, 33.1):
-        m.box(PLATE, (72.9, 50.2, z - 0.18), (74.1, 51.6, z + 0.18), label="sensor_vane")
+    m.cylinder(STEEL, 1, 50.3, 51.0, 20, 85.5, 1.3, sides=12, bevel=0.08, label="sensor_base")
+    m.cylinder(OPTIC, 1, 51.0, 52, 20, 85.5, 0.9, sides=12, bevel=0.06, label="sensor_crown")
+    m.cylinder(DISPLAY, 1, 51.65, 52, 20, 85.5, 0.55, sides=8, label="sensor_beacon")
+    for z in (18.7, 21.3):
+        m.box(PLATE, (85.1, 50.7, z - 0.16), (85.9, 52, z + 0.16), bevel=0.04, label="sensor_vane")
     m.role = 1
 
-    m.member("dock_sensor", parent="bridge", pads=2, faces=4)
-    m.role = 5
-    m.box(GRAPHITE, (25, 32, 18.5), (28, 34, 21.5), bevel=0.12, cut=0.35, label="dock_sensor_housing")
-    m.cylinder(STEEL, 0, 24.55, 25.15, 33, 20, 1.4, sides=12, label="sensor_bezel")
-    m.cylinder(OPTIC, 0, 24.25, 24.6, 33, 20, 0.95, sides=12, label="sensor_lens")
-    m.cylinder(DISPLAY, 0, 24.15, 24.3, 33, 20, 0.42, sides=8, label="sensor_aperture")
-    m.role = 1
+
+def build():
+    m = Model(
+        "GrebenStorage",
+        size=(88, 52, 40),
+        mm=400,
+        core=(46, 6, 16, 6),
+        split=0,
+        base="chassis",
+        release=True,
+    )
+    m.wheel_radius = 0
+    m.rear_trailer = False
+    m.fuel = None
+
+    foundation(m)
+    core_socket(m)
+    portal(m, "port_intake", "port_loader", 10)
+    portal(m, "starboard_intake", "starboard_loader", 30)
+    lower_docks(m)
+    storage_module(m, "storage_alpha", 2, 18, PLATE, notch=True)
+    storage_module(m, "storage_beta", 22, 38, IVORY)
+    flight_deck(m)
+    central_hoist(m)
+    sensor_crown(m)
 
     m.member(m.base)
     return m

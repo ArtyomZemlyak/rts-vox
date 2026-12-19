@@ -412,6 +412,7 @@ struct UnitPoseCache {
     seg_generation: u64,
     seg_turret: Vec<bool>,
     seg_frames: Vec<sim_core::damage::Frame>,
+    seg_rigs: Vec<LegRig>,
     current_arms_bits: Option<Box<[TransformBits; 20]>>,
     seg_epoch: u64,
     has_prev_arms: bool,
@@ -432,25 +433,51 @@ struct ActorFrame {
     cutter_depth: f32,
     cutter_offset: Vec3,
     foundry_drum_pivot: Option<Vec3>,
+    foundry_bore_pivot: Option<Vec3>,
     unchanged: bool,
 }
 impl ActorFrame {
     fn transform(&self, witness: &Witness, rigs: &[Vec<LegRig>]) -> Transform {
-        if self.kind == RangeUnitKind::Crawler.index() && witness.2 == Some(255) {
-            if let Some(pivot) = self.foundry_drum_pivot {
-                let rotation = Quat::from_rotation_z(-self.cutter.1);
-                return Transform::from_translation(
-                    self.pos + self.hull * (pivot - rotation * pivot),
-                )
-                .with_rotation(self.hull * rotation);
+        if self.kind == RangeUnitKind::Crawler.index() {
+            match witness.2 {
+                Some(crate::witness::FOUNDRY_CRAWLER_DRUM_SEG) => {
+                    if let Some(pivot) = self.foundry_drum_pivot {
+                        let rotation = Quat::from_rotation_z(-self.cutter.1);
+                        return Transform::from_translation(
+                            self.pos + self.hull * (pivot - rotation * pivot),
+                        )
+                        .with_rotation(self.hull * rotation);
+                    }
+                    let (deployment, spin) = self.cutter;
+                    let pivot = Vec3::new(70.0, 26.0, 0.0);
+                    let rotation = Quat::from_rotation_z(-deployment * std::f32::consts::FRAC_PI_2)
+                        * Quat::from_rotation_x(spin);
+                    return Transform::from_translation(
+                        self.pos + self.hull * (pivot - rotation * pivot)
+                            - Vec3::Y * self.cutter_depth
+                            + self.cutter_offset,
+                    )
+                    .with_rotation(self.hull * rotation);
+                }
+                Some(crate::witness::FOUNDRY_CRAWLER_MAST_SEG)
+                    if self.foundry_bore_pivot.is_some() =>
+                {
+                    return Transform::from_translation(self.pos + self.cutter_offset)
+                        .with_rotation(self.hull);
+                }
+                Some(crate::witness::FOUNDRY_CRAWLER_BORE_SEG) => {
+                    if let Some(pivot) = self.foundry_bore_pivot {
+                        let rotation = Quat::from_rotation_y(self.cutter.1);
+                        return Transform::from_translation(
+                            self.pos + self.hull * (pivot - rotation * pivot)
+                                - Vec3::Y * self.cutter_depth
+                                + self.cutter_offset,
+                        )
+                        .with_rotation(self.hull * rotation);
+                    }
+                }
+                _ => {}
             }
-            let (deployment, spin) = self.cutter;
-            let pivot = Vec3::new(70.0, 26.0, 0.0);
-            let rotation = Quat::from_rotation_z(-deployment * std::f32::consts::FRAC_PI_2)
-                * Quat::from_rotation_x(spin);
-            return Transform::from_translation(self.pos + self.hull * (pivot - rotation * pivot)
-                - Vec3::Y * self.cutter_depth + self.cutter_offset)
-                .with_rotation(self.hull * rotation);
         }
         let rotation = if witness.3 { self.turret } else { self.hull };
         let mut local = witness.1;
@@ -511,6 +538,63 @@ fn step_foundry_drum_spin(
     ((current + dt * rate) % std::f32::consts::TAU, false)
 }
 
+fn step_foundry_crawler_tools(
+    cutter: &mut (f32, f32),
+    cutter_depth: &mut f32,
+    cutter_offset: &mut Vec3,
+    dt: f32,
+    t: f32,
+    intact: bool,
+    mode: Option<sim_core::blast::economy::CrawlerToolMode>,
+    cutting: bool,
+    current_bore: Option<(f32, Vec3)>,
+    previous_bore: Option<(f32, Vec3)>,
+) -> bool {
+    use sim_core::blast::economy::CrawlerToolMode;
+    if !intact {
+        *cutter = (0.0, 0.0);
+        *cutter_depth = 0.0;
+        *cutter_offset = Vec3::ZERO;
+        return true;
+    }
+    let idle = mode.is_none()
+        && !cutting
+        && cutter.0 == 0.0
+        && *cutter_depth == 0.0
+        && *cutter_offset == Vec3::ZERO;
+    if dt <= 0.0 {
+        return true;
+    }
+    if !idle {
+        let (deployment, spin) = cutter;
+        let target = if mode == Some(CrawlerToolMode::Drill) {
+            1.0
+        } else {
+            0.0
+        };
+        *deployment += (target - *deployment).clamp(-dt * 1.5, dt * 1.5);
+        let (next_spin, _) = step_foundry_drum_spin(*spin, dt, intact, mode);
+        *spin = next_spin;
+        if cutting {
+            // Terrain already reflects this tick. Follow its real front;
+            // do not cap descent to an unrelated render-time speed.
+            *deployment = 1.0;
+            if let Some((depth, offset)) = current_bore {
+                let (old_depth, old_offset) = previous_bore.unwrap_or((depth, offset));
+                *cutter_depth = old_depth + (depth - old_depth) * t;
+                *cutter_offset = old_offset.lerp(offset, t);
+            }
+        } else {
+            let target_depth = current_bore.map_or(0.0, |b| b.0) * *deployment;
+            *cutter_depth += (target_depth - *cutter_depth).clamp(-dt * 80.0, dt * 80.0);
+            let target_offset = current_bore.map_or(Vec3::ZERO, |b| b.1) * *deployment;
+            let delta = target_offset - *cutter_offset;
+            *cutter_offset += delta.clamp_length_max(dt * 80.0);
+        }
+    }
+    idle
+}
+
 #[cfg(test)]
 mod foundry_crawler_drum_pose_tests {
     use super::*;
@@ -519,6 +603,7 @@ mod foundry_crawler_drum_pose_tests {
     #[test]
     fn foundry_drum_rotates_around_local_z_without_tilt_or_offset() {
         let pivot = Vec3::new(14.5, 3.25, 0.0);
+        let bore_pivot = Vec3::new(2.5, -6.25, 0.0);
         let hull = (Quat::from_rotation_y(0.7) * Quat::from_rotation_x(0.2)).normalize();
         let mut frame = ActorFrame {
             pos: Vec3::new(10.0, 2.0, -5.0),
@@ -528,6 +613,7 @@ mod foundry_crawler_drum_pose_tests {
             cutter_depth: 12.0,
             cutter_offset: Vec3::new(3.0, 0.0, 4.0),
             foundry_drum_pivot: Some(pivot),
+            foundry_bore_pivot: Some(bore_pivot),
             ..ActorFrame::default()
         };
         let witness = Witness(0, Transform::IDENTITY, Some(255), false);
@@ -551,6 +637,64 @@ mod foundry_crawler_drum_pose_tests {
     }
 
     #[test]
+    fn foundry_mast_and_bore_transforms_follow_offset_depth_and_y_spin() {
+        let drum_pivot = Vec3::new(14.5, 3.25, 0.0);
+        let bore_pivot = Vec3::new(2.5, -6.25, 0.0);
+        let hull = (Quat::from_rotation_y(0.55) * Quat::from_rotation_x(0.15)).normalize();
+        let pos = Vec3::new(12.0, 4.0, -8.0);
+        let drum_w = Witness(0, Transform::IDENTITY, Some(255), false);
+        let mast_w = Witness(0, Transform::IDENTITY, Some(254), false);
+        let bore_w = Witness(0, Transform::IDENTITY, Some(253), false);
+
+        // Rest identity for all three tools.
+        let rest_frame = ActorFrame {
+            pos,
+            hull,
+            kind: RangeUnitKind::Crawler.index(),
+            foundry_drum_pivot: Some(drum_pivot),
+            foundry_bore_pivot: Some(bore_pivot),
+            ..ActorFrame::default()
+        };
+        for w in [&drum_w, &mast_w, &bore_w] {
+            let tr = rest_frame.transform(w, &[]);
+            assert!((tr.translation - pos).length() < 1e-5);
+            assert!(tr.rotation.angle_between(hull) < 1e-5);
+        }
+
+        // Active Drill pose: mast follows only X/Z offset (no spin, no depth);
+        // bore spins around local Y about bore_pivot, descends by depth, and translates by offset.
+        let depth = 9.5;
+        let offset = Vec3::new(3.25, 0.0, -4.5);
+        let active = ActorFrame {
+            pos,
+            hull,
+            kind: RangeUnitKind::Crawler.index(),
+            cutter: (1.0, std::f32::consts::FRAC_PI_2),
+            cutter_depth: depth,
+            cutter_offset: offset,
+            foundry_drum_pivot: Some(drum_pivot),
+            foundry_bore_pivot: Some(bore_pivot),
+            ..ActorFrame::default()
+        };
+        let mast = active.transform(&mast_w, &[]);
+        assert!((mast.translation - (pos + offset)).length() < 1e-5);
+        assert!(mast.rotation.angle_between(hull) < 1e-5);
+
+        let bore = active.transform(&bore_w, &[]);
+        let expected_tip = pos + hull * bore_pivot - Vec3::Y * depth + offset;
+        assert!((bore.transform_point(bore_pivot) - expected_tip).length() < 1e-4);
+        let spindle_top = bore_pivot + Vec3::Y * 5.0;
+        assert!(
+            (bore.transform_point(spindle_top) - (expected_tip + hull * (Vec3::Y * 5.0))).length()
+                < 1e-4
+        );
+        // +X radial point rotated +pi/2 around local Y lands at -Z.
+        let tooth = bore_pivot + Vec3::X * 3.0;
+        let expected_tooth = expected_tip + hull * (Vec3::NEG_Z * 3.0);
+        assert!((bore.transform_point(tooth) - expected_tooth).length() < 1e-4);
+    }
+
+    #[test]
     fn foundry_drum_spin_freezes_on_pause_and_resets_on_damage() {
         let (spin, idle) = step_foundry_drum_spin(0.0, 0.25, true, Some(CrawlerToolMode::Drill));
         assert!(spin > 0.0 && !idle);
@@ -570,6 +714,98 @@ mod foundry_crawler_drum_pose_tests {
             step_foundry_drum_spin(spin, 0.0, false, Some(CrawlerToolMode::Drill)),
             (0.0, true)
         );
+    }
+
+    #[test]
+    fn foundry_crawler_tools_state_descends_freezes_retracts_and_resets() {
+        let mut cutter = (0.0, 0.0);
+        let mut depth = 0.0;
+        let mut offset = Vec3::ZERO;
+
+        // Zero idle drift.
+        assert!(step_foundry_crawler_tools(
+            &mut cutter,
+            &mut depth,
+            &mut offset,
+            0.25,
+            0.5,
+            true,
+            None,
+            false,
+            None,
+            None,
+        ));
+        assert_eq!(cutter, (0.0, 0.0));
+        assert_eq!(depth, 0.0);
+        assert_eq!(offset, Vec3::ZERO);
+
+        // Active cutting immediately deploys and interpolates depth/offset from terrain front.
+        assert!(!step_foundry_crawler_tools(
+            &mut cutter,
+            &mut depth,
+            &mut offset,
+            0.25,
+            0.5,
+            true,
+            Some(CrawlerToolMode::Drill),
+            true,
+            Some((10.0, Vec3::new(4.0, 0.0, -2.0))),
+            Some((6.0, Vec3::new(2.0, 0.0, 0.0))),
+        ));
+        assert_eq!(cutter.0, 1.0);
+        assert!(cutter.1 > 0.0);
+        assert!((depth - 8.0).abs() < 1e-5);
+        assert!((offset - Vec3::new(3.0, 0.0, -1.0)).length() < 1e-5);
+
+        // Pause freezes all tool state.
+        let saved = (cutter, depth, offset);
+        assert!(step_foundry_crawler_tools(
+            &mut cutter,
+            &mut depth,
+            &mut offset,
+            0.0,
+            0.75,
+            true,
+            Some(CrawlerToolMode::Drill),
+            true,
+            Some((12.0, Vec3::new(6.0, 0.0, -4.0))),
+            Some((10.0, Vec3::new(4.0, 0.0, -2.0))),
+        ));
+        assert_eq!((cutter, depth, offset), saved);
+
+        // Switching to Reclaim retracts deployment, depth, and offset while still spinning.
+        assert!(!step_foundry_crawler_tools(
+            &mut cutter,
+            &mut depth,
+            &mut offset,
+            0.25,
+            1.0,
+            true,
+            Some(CrawlerToolMode::Reclaim),
+            false,
+            None,
+            None,
+        ));
+        assert!(cutter.0 < 1.0);
+        assert!(depth < saved.1);
+        assert!(offset.length() < saved.2.length());
+
+        // Damage resets every Foundry tool back to rest pose even at dt == 0.
+        assert!(step_foundry_crawler_tools(
+            &mut cutter,
+            &mut depth,
+            &mut offset,
+            0.0,
+            0.0,
+            false,
+            Some(CrawlerToolMode::Drill),
+            true,
+            Some((10.0, Vec3::new(4.0, 0.0, -2.0))),
+            None,
+        ));
+        assert_eq!(cutter, (0.0, 0.0));
+        assert_eq!(depth, 0.0);
+        assert_eq!(offset, Vec3::ZERO);
     }
 }
 /// Keep the previous shadow cells so replacement actors remove old silhouettes.
@@ -1140,7 +1376,6 @@ pub fn before(sim: &BlastRange, v: &mut Visual, window: &render::gas::TerrainWin
             };
             let prev_pose_opt = v.prev_previous.get(idx).copied();
             let cur_pose_opt = v.previous.get(idx).copied();
-            let rigs_for_kind = v.rigs.get(u.kind.index()).map(Vec::as_slice).unwrap_or(&[]);
             let was_unit_swings = v.previous_swings.get(idx).map(Vec::as_slice).unwrap_or(&[]);
             let was_unit_vels = v.previous_foot_vels.get(idx).map(Vec::as_slice).unwrap_or(&[]);
             let cur_unit_swings = next_swings.get(idx).map(Vec::as_slice).unwrap_or(&[]);
@@ -1153,9 +1388,9 @@ pub fn before(sim: &BlastRange, v: &mut Visual, window: &render::gas::TerrainWin
                         unit_end_vels.push(Vec3::ZERO);
                         return None;
                     };
-                    let leg_len = rigs_for_kind
-                        .get(j)
-                        .map_or(30.0, |rig| rig.l1 + rig.l2);
+                    let leg_len = u.motion.rigs().get(j).map_or(30.0, |rig| {
+                        rig.l1.add(rig.l2).to_f64_lossy() as f32
+                    });
                     let continuous_hull = match (prev_pose_opt, cur_pose_opt) {
                         (Some(p0), Some(p1)) => {
                             !(!p0.alive && p1.alive)
@@ -1918,25 +2153,46 @@ pub fn animate(
         };
         let pitch_interpolating = prev_pitch != cur_pitch;
 
-        let foundry_drum_pivot = if u.kind == RangeUnitKind::Crawler {
+        let foundry_tools = if u.kind == RangeUnitKind::Crawler {
             u.authored_template()
-                .and_then(crate::witness::foundry_crawler_drum)
-                .map(crate::witness::FoundryCrawlerDrum::pivot)
+                .and_then(crate::witness::foundry_crawler_tools)
         } else {
             None
         };
-        let crawler_idle = if foundry_drum_pivot.is_some() {
+        let foundry_drum_pivot = foundry_tools.map(crate::witness::FoundryCrawlerTools::drum_pivot);
+        let foundry_bore_pivot = foundry_tools.map(crate::witness::FoundryCrawlerTools::bore_pivot);
+        let crawler_idle = if foundry_tools.is_some() {
             let intact = u.status.alive
                 && u.removed.is_empty()
                 && u.dents.is_empty()
                 && u.seg_removed.is_empty()
                 && u.segment_dents().is_empty();
             let mode = intact.then(|| scene.sim.crawler_tool_mode(i)).flatten();
-            let (spin, idle) = step_foundry_drum_spin(cutters[i].1, dt, intact, mode);
-            cutters[i] = (0.0, spin);
-            cutter_depths[i] = 0.0;
-            cutter_offsets[i] = Vec3::ZERO;
-            idle
+            let cutting = intact && scene.sim.crawler_bore_cutting(i);
+            let current_bore = intact
+                .then(|| {
+                    let tip = u.world_pos(u.crawler_bore_tip());
+                    scene.sim.crawler_bore_position(i).map(|p| {
+                        (
+                            (tip[1] - p[1]).max(0) as f32,
+                            Vec3::new((p[0] - tip[0]) as f32, 0.0, (p[2] - tip[2]) as f32),
+                        )
+                    })
+                })
+                .flatten();
+            let previous_bore = previous_bores.get(i).copied().flatten();
+            step_foundry_crawler_tools(
+                &mut cutters[i],
+                &mut cutter_depths[i],
+                &mut cutter_offsets[i],
+                dt,
+                t,
+                intact,
+                mode,
+                cutting,
+                current_bore,
+                previous_bore,
+            )
         } else if u.kind == RangeUnitKind::Crawler && u.authored_template().is_none() {
             use sim_core::blast::economy::CrawlerToolMode;
             let mode = scene.sim.crawler_tool_mode(i);
@@ -2015,6 +2271,15 @@ pub fn animate(
                         .into_iter()
                         .map(|f| f.turret),
                 );
+                cache.seg_rigs = if studio {
+                    gait::rigs_of(
+                        &u.body,
+                        0.01,
+                        &render::model::segment_frames(&u.body, 0.01),
+                    )
+                } else {
+                    Vec::new()
+                };
             }
             if seg_layout_changed || cache.seg_frames != u.seg_frames {
                 cache.seg_kind = Some(u.kind);
@@ -2072,6 +2337,7 @@ pub fn animate(
                 cache.seg_studio = false;
                 cache.seg_turret.clear();
                 cache.seg_frames.clear();
+                cache.seg_rigs.clear();
                 cache.current_arms_bits = None;
                 cache.seg_epoch = cache.seg_epoch.wrapping_add(1);
             }
@@ -2083,18 +2349,12 @@ pub fn animate(
             false
         };
 
-        let has_legs = !matches!(
-            u.kind,
-            RangeUnitKind::Tank
-                | RangeUnitKind::LightningTank
-                | RangeUnitKind::EidolonTank
-                | RangeUnitKind::Crawler
-                | RangeUnitKind::Artillery
-                | RangeUnitKind::ArtilleryT2
-                | RangeUnitKind::TurretT1
-                | RangeUnitKind::TurretT2
-                | RangeUnitKind::Base
-        ) && !studio && !rigs[kind_idx].is_empty();
+        let rigs_for_unit = if studio {
+            cache.seg_rigs.as_slice()
+        } else {
+            rigs[kind_idx].as_slice()
+        };
+        let has_legs = !u.motion.feet.is_empty() && !rigs_for_unit.is_empty();
         let feet_interpolating = if !has_legs {
             if !cache.sim_feet.is_empty() {
                 cache.sim_feet.clear();
@@ -2114,7 +2374,7 @@ pub fn animate(
             }
             false
         } else {
-            let rig_count = rigs[kind_idx].len();
+            let rig_count = rigs_for_unit.len();
             let sim_same = cache.sim_feet.len() == rig_count
                 && (0..rig_count).all(|j| {
                     let foot = u.motion.feet.get(j);
@@ -2276,6 +2536,7 @@ pub fn animate(
         }
         frame.kind = kind_idx;
         frame.foundry_drum_pivot = foundry_drum_pivot;
+        frame.foundry_bore_pivot = foundry_bore_pivot;
         if u.kind == RangeUnitKind::Crawler {
             frame.cutter = cutters[i];
             frame.cutter_depth = cutter_depths[i];
@@ -2309,12 +2570,11 @@ pub fn animate(
         // their contacts between ticks and poses the links with the same
         // two-link solve the simulation uses.
         if has_legs {
-            let rigs_for_kind = &rigs[kind_idx];
             let rot = frame.hull;
             let was_slice = previous_feet.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let was_swing_slice = previous_swings.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let was_vel_slice = previous_foot_vels.get(i).map(Vec::as_slice).unwrap_or(&[]);
-            for (j, rig) in rigs_for_kind.iter().enumerate() {
+            for (j, rig) in rigs_for_unit.iter().enumerate() {
                 let Some(raw_now_foot) = cache.now_feet[j] else {
                     break;
                 };
@@ -2347,7 +2607,11 @@ pub fn animate(
                 );
                 let mut pose = rig.solve_contact(rot.inverse() * (c.pos - p.pos), rot);
                 pose.foot.rot = rot.inverse() * c.rot;
-                frame.legs.push(pose);
+                if studio {
+                    apply_leg_pose(&mut frame.walker_segments, rig, &pose, p.pos, rot);
+                } else {
+                    frame.legs.push(pose);
+                }
             }
         }
     }
@@ -2461,8 +2725,9 @@ fn populate_walker_segments(
     let has_commander_arms = u.kind == RangeUnitKind::Commander && u.seg_frames.len() >= 18;
     let visible_origin = vis_pos + vis_turret_offset;
     if studio || has_walker_arms || has_commander_arms {
-        // Imported rigs keep the simulation's local joint pose (legs, wheels, trailer),
-        // carried by interpolated hull or turret transforms without duplicating segments.
+        // Non-leg studio parts keep the simulation's local pose, carried by
+        // interpolated hull or turret transforms. Leg poses are replaced below
+        // by sub-tick contact IK; wheels and trailers use this same carrier path.
         let hull_delta = vis_hull * cur_hull.inverse();
         let turret_delta = vis_turret * now_head.0.inverse();
         let actual_origin = cur_pos + now_head.1;
@@ -2508,6 +2773,71 @@ fn populate_walker_segments(
             out.push(barrel);
         }
     }
+}
+
+fn apply_leg_pose(
+    out: &mut [Transform],
+    rig: &LegRig,
+    pose: &gait::LegPose,
+    pos: Vec3,
+    hull: Quat,
+) {
+    for (seg, tr) in out.iter_mut().enumerate() {
+        if let Some(role) = rig.role(seg) {
+            let part = pose.part(role);
+            *tr = Transform::from_translation(pos + hull * part.pos)
+                .with_rotation(hull * part.rot);
+        }
+    }
+}
+
+fn gun_leg_pose(
+    scene: &Scene,
+    v: &Visual,
+    u: &RangeUnit,
+    rig: &LegRig,
+    index: usize,
+    p: Pose,
+    root: Quat,
+    t: f32,
+) -> Option<gait::LegPose> {
+    let sim_foot = u.motion.feet.get(index)?;
+    let raw_now = foot_of_leg(sim_foot)?;
+    let old = v
+        .previous_feet
+        .last()
+        .and_then(|f| f.get(index))
+        .copied()
+        .flatten();
+    let prev_swing = v
+        .previous_swings
+        .last()
+        .and_then(|f| f.get(index))
+        .copied()
+        .flatten();
+    let was_vel = v
+        .previous_foot_vels
+        .last()
+        .and_then(|f| f.get(index))
+        .copied()
+        .unwrap_or(Vec3::ZERO);
+    let cur_swing = swing_arc_of(sim_foot);
+    let leg_len = rig.l1 + rig.l2;
+    let gun_cur_pose = pose(u);
+    let gun_prev_pose = v.previous.last().copied();
+    let continuous_hull = scene.realtime
+        && !scene.paused
+        && gun_prev_pose.is_some_and(|prev| {
+            prev.alive
+                && gun_cur_pose.alive
+                && (gun_cur_pose.pos - prev.pos).length_squared()
+                    <= (leg_len * 2.0).max(20.0).powi(2)
+        });
+    let now = clamp_visual_foot_step(old, prev_swing, raw_now, cur_swing, leg_len, continuous_hull);
+    let c = interpolate_foot_contact(old, was_vel, prev_swing, now, cur_swing, t);
+    let mut solved = rig.solve_contact(root.inverse() * (c.pos - p.pos), root);
+    solved.foot.rot = root.inverse() * c.rot;
+    Some(solved)
 }
 
 /// Player links use the same foot interpolation as target walkers.
@@ -2561,6 +2891,16 @@ pub fn gun_segments(scene: &Scene, v: &Visual, p: Pose) -> Vec<Transform> {
             v.gun_head.map_or(weapon, |head| head.0),
             gun_t,
         );
+        let rigs = gait::rigs_of(
+            &u.body,
+            0.01,
+            &render::model::segment_frames(&u.body, 0.01),
+        );
+        for (index, rig) in rigs.iter().enumerate() {
+            if let Some(solved) = gun_leg_pose(scene, v, u, rig, index, p, root, gun_t) {
+                apply_leg_pose(&mut out, rig, &solved, p.pos, root);
+            }
+        }
         return out;
     }
     if u.articulated_siege() {
@@ -2609,52 +2949,9 @@ pub fn gun_segments(scene: &Scene, v: &Visual, p: Pose) -> Vec<Transform> {
             );
         }
     }
-    let gun_cur_pose = pose(u);
-    let gun_prev_pose = v.previous.last().copied();
-    let gun_live = scene.realtime && !scene.paused;
-    for (i, rig) in rigs.iter().enumerate() {
-        let Some(sim_foot) = u.motion.feet.get(i) else {
-            continue;
-        };
-        let Some(raw_now) = foot_of_leg(sim_foot) else {
-            continue;
-        };
-        let old = v
-            .previous_feet
-            .last()
-            .and_then(|f| f.get(i))
-            .copied()
-            .flatten();
-        let prev_swing = v
-            .previous_swings
-            .last()
-            .and_then(|f| f.get(i))
-            .copied()
-            .flatten();
-        let was_vel = v
-            .previous_foot_vels
-            .last()
-            .and_then(|f| f.get(i))
-            .copied()
-            .unwrap_or(Vec3::ZERO);
-        let cur_swing = swing_arc_of(sim_foot);
-        let leg_len = rig.l1 + rig.l2;
-        let continuous_hull = gun_live
-            && gun_prev_pose.is_some_and(|prev| {
-                prev.alive
-                    && gun_cur_pose.alive
-                    && (gun_cur_pose.pos - prev.pos).length_squared()
-                        <= (leg_len * 2.0).max(20.0).powi(2)
-            });
-        let now = clamp_visual_foot_step(old, prev_swing, raw_now, cur_swing, leg_len, continuous_hull);
-        let c = interpolate_foot_contact(old, was_vel, prev_swing, now, cur_swing, gun_t);
-        let mut solved = rig.solve_contact(root.inverse() * (c.pos - p.pos), root);
-        solved.foot.rot = root.inverse() * c.rot;
-        for (seg, tr) in out.iter_mut().enumerate() {
-            if let Some(role) = rig.role(seg) {
-                let f = solved.part(role);
-                *tr = Transform::from_translation(p.pos + root * f.pos).with_rotation(root * f.rot);
-            }
+    for (index, rig) in rigs.iter().enumerate() {
+        if let Some(solved) = gun_leg_pose(scene, v, u, rig, index, p, root, gun_t) {
+            apply_leg_pose(&mut out, rig, &solved, p.pos, root);
         }
     }
     out
@@ -3890,6 +4187,72 @@ mod tests {
             skip_delta: true,
             notice: String::new(),
         }
+    }
+
+    #[test]
+    fn foundry_studio_gun_subtick_foot_swing_arc() {
+        let mut scene = stationary_test_scene();
+        let mut unit = RangeUnit::of_kind(RangeUnitKind::Spider, [256, 16, 256]);
+        assert!(unit.authored_template().is_some());
+        let sim_rig = unit.motion.rigs()[0].clone();
+        let gait = sim_core::gait::Gait {
+            stride: fx::Fx::from_int(16),
+            duty: fx::Fx::from_ratio(3, 4),
+            lift: fx::Fx::from_int(4),
+            offset: [0; 4],
+        };
+        let floor = |_: fx::Fx, _: fx::Fx| fx::Fx::from_int(16);
+        let root = unit.pose;
+        let stance = sim_core::gait::Stance {
+            grounded: true,
+            root: &root,
+            head: 0,
+            phase: 0,
+            lift_scale: fx::Fx::ONE,
+            linear: sim_core::damage::V3::ZERO,
+            angular: 0,
+            cycles: fx::Fx::ZERO,
+            gait: &gait,
+            floor: &floor,
+        };
+        unit.motion.feet[0].step(&sim_rig, &stance);
+        let previous_feet = feet_of(&unit);
+        let swing_stance = sim_core::gait::Stance {
+            phase: fx::angle::FULL * 9 / 10,
+            cycles: fx::Fx::from_ratio(1, 20),
+            ..stance
+        };
+        unit.motion.feet[0].step(&sim_rig, &swing_stance);
+        unit.motion.feet[0].step(&sim_rig, &swing_stance);
+        assert!(unit.motion.feet[0].swing_state().is_some());
+        unit.update_pose(0);
+        let foot_index = usize::from(unit.body.legs[0].foot.expect("Spider foot"));
+        let other_foot = usize::from(unit.body.legs[1].foot.expect("second Spider foot"));
+        scene.sim.gun = unit;
+        let p = pose(&scene.sim.gun);
+        let leg_count = scene.sim.gun.motion.feet.len();
+        let visual = Visual {
+            previous: vec![p],
+            previous_feet: vec![previous_feet],
+            previous_swings: vec![vec![None; leg_count]],
+            previous_foot_vels: vec![vec![Vec3::ZERO; leg_count]],
+            ..Visual::default()
+        };
+        scene.acc = 0.1 / sim_core::TICKS_PER_SECOND as f32;
+        let early = gun_segments(&scene, &visual, p);
+        scene.acc = 0.8 / sim_core::TICKS_PER_SECOND as f32;
+        let late = gun_segments(&scene, &visual, p);
+        assert!(
+            early[foot_index]
+                .translation
+                .distance(late[foot_index].translation)
+                > 0.0001,
+            "studio foot stayed at its 20 Hz pose: swing={:?}, early={:?}, late={:?}",
+            scene.sim.gun.motion.feet[0].swing_state(),
+            early[foot_index].translation,
+            late[foot_index].translation,
+        );
+        assert_eq!(early[other_foot], late[other_foot]);
     }
 
     fn fresh_uncached_transforms(

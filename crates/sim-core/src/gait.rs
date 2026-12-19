@@ -126,6 +126,70 @@ fn to_local(root: &Frame, w: V3) -> V3 {
     V3::new(d.dot(root.x), d.dot(root.y), d.dot(root.z))
 }
 
+/// Whether ready foot contacts enclose the hull centre with a full-cell margin.
+/// The stable index tie-break and fixed-point cross products keep admission
+/// deterministic for any leg count; the convex hull avoids a cubic triangle search.
+pub fn support_polygon(points: &[(V3, usize)], root: &Frame) -> bool {
+    if points.len() < 3 {
+        return false;
+    }
+    let mut ordered = points.to_vec();
+    ordered.sort_by(|a, b| {
+        a.0.x
+            .raw()
+            .cmp(&b.0.x.raw())
+            .then_with(|| a.0.z.raw().cmp(&b.0.z.raw()))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    ordered.dedup_by(|a, b| a.0.x == b.0.x && a.0.z == b.0.z);
+    if ordered.len() < 3 {
+        return false;
+    }
+    let cross = |a: V3, b: V3, p: V3| {
+        b.x.sub(a.x)
+            .mul(p.z.sub(a.z))
+            .sub(b.z.sub(a.z).mul(p.x.sub(a.x)))
+    };
+    let mut lower = Vec::with_capacity(ordered.len());
+    for &(p, _) in &ordered {
+        while lower.len() >= 2
+            && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= ZERO
+        {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+    let mut upper = Vec::with_capacity(ordered.len());
+    for &(p, _) in ordered.iter().rev() {
+        while upper.len() >= 2
+            && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= ZERO
+        {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend_from_slice(&upper);
+    if lower.len() < 3 {
+        return false;
+    }
+    let margin = ONE.div(root.scale);
+    let mut sign = 0i64;
+    for i in 0..lower.len() {
+        let a = lower[i];
+        let b = lower[(i + 1) % lower.len()];
+        let edge = V3::new(b.x.sub(a.x), ZERO, b.z.sub(a.z)).len_sq().sqrt();
+        let side = cross(a, b, root.base);
+        let current = side.raw().signum();
+        if side.abs() <= margin.mul(edge) || sign != 0 && current != sign {
+            return false;
+        }
+        sign = current;
+    }
+    true
+}
+
 /// Where a sole stands: the ankle point in the world, the sole's heading
 /// and its normal in the heading frame (`x` along the heading, `z` across).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6393,6 +6457,30 @@ mod tests {
     }
     fn flat(_: Fx, _: Fx) -> Fx {
         ZERO
+    }
+
+    #[test]
+    fn support_polygon_handles_large_rings_and_rejects_adjacent_only_support() {
+        let root = hull(V3::ZERO, 0);
+        let points: Vec<_> = (0..12)
+            .map(|i| {
+                let head = angle::FULL * i / 12;
+                (
+                    V3::new(
+                        angle::cos(head).mul(Fx::from_int(32)),
+                        ZERO,
+                        angle::sin(head).mul(Fx::from_int(32)),
+                    ),
+                    i as usize,
+                )
+            })
+            .collect();
+        assert!(support_polygon(&points, &root));
+        let mut reversed = points.clone();
+        reversed.reverse();
+        assert!(support_polygon(&reversed, &root));
+        assert!(!support_polygon(&points[..6], &root));
+        assert!(!support_polygon(&points[..2], &root));
     }
 
     struct LiveSurface {

@@ -397,6 +397,111 @@ def cutting_drive(m):
     m.role = 1
 
 
+def bore_flight(m, y, angle):
+    inner = 0.92
+    outer = 3.18
+    span = pi / 5
+    outline = [
+        (20 + inner * cos(angle - span), 44 + inner * sin(angle - span)),
+        (20 + outer * cos(angle - span), 44 + outer * sin(angle - span)),
+        (20 + outer * cos(angle + span), 44 + outer * sin(angle + span)),
+        (20 + inner * cos(angle + span), 44 + inner * sin(angle + span)),
+    ]
+    m.extrusion(STEEL, 1, y, y + 0.44, outline, 0.055, "helical boring flight")
+
+
+def bore_tooth(m, y, angle):
+    outline = []
+    for radius, offset in ((2.95, -0.1), (3.65, -0.055), (3.65, 0.055), (2.95, 0.1)):
+        outline.append((20 + radius * cos(angle + offset), 44 + radius * sin(angle + offset)))
+    m.extrusion(GRAPHITE, 1, y - 0.06, y + 0.38, outline, 0.045, "replaceable bore tooth")
+    m.extrusion(
+        ORANGE,
+        1,
+        y + 0.02,
+        y + 0.2,
+        [
+            (20 + 3.48 * cos(angle - 0.045), 44 + 3.48 * sin(angle - 0.045)),
+            (20 + 3.72 * cos(angle - 0.035), 44 + 3.72 * sin(angle - 0.035)),
+            (20 + 3.72 * cos(angle + 0.035), 44 + 3.72 * sin(angle + 0.035)),
+            (20 + 3.48 * cos(angle + 0.045), 44 + 3.48 * sin(angle + 0.045)),
+        ],
+        0.025,
+        "bore tooth wear indicator",
+    )
+
+
+def deep_bore_mast(m):
+    m.member("deep_bore_mast", parent=m.base, pads=4, faces=8)
+    m.box(GRAPHITE, (40.2, 8.75, 16.2), (47.8, 10.25, 23.8), 0.22, 0.85, 1, "bore mast load shoe")
+    m.box(IVORY, (40.55, 10.05, 16.55), (47.45, 10.65, 23.45), 0.16, 0.65, 1, "bore mast mounting flange")
+    for x in (41.0, 47.0):
+        for z in (17.0, 23.0):
+            m.cylinder(ALLOY, 1, 10.45, 10.85, z, x, 0.25, 6, label="mast flange locking bolt")
+
+    for x in (40.85, 47.15):
+        m.box(GRAPHITE, (x - 0.48, 10.2, 17.75), (x + 0.48, 23.15, 22.25), 0.12, 0.3, 1, "bore guide rail web")
+        m.box(STEEL, (x - 0.58, 11.0, 18.15), (x + 0.58, 22.7, 18.65), 0.07, 0.15, 1, "bore guide rail running face")
+        m.box(STEEL, (x - 0.58, 11.0, 21.35), (x + 0.58, 22.7, 21.85), 0.07, 0.15, 1, "bore guide rail running face")
+    for y in (11.0, 16.8, 22.5):
+        m.box(IVORY, (40.35, y, 17.25), (47.65, y + 0.72, 18.2), 0.1, 0.3, 1, "mast transverse rib")
+        m.box(IVORY, (40.35, y, 21.8), (47.65, y + 0.72, 22.75), 0.1, 0.3, 1, "mast transverse rib")
+    for x in (40.55, 47.45):
+        m.tube(COPPER, (x, 11.5, 17.45), (x, 16.5, 22.55), 0.18, 8)
+        m.tube(COPPER, (x, 16.9, 22.55), (x, 22.3, 17.45), 0.18, 8)
+
+    m.box(GRAPHITE, (40.1, 22.8, 16.65), (47.9, 24.15, 23.35), 0.28, 0.9, 1, "bore crown gearbox")
+    m.box(PLATE, (40.45, 24.05, 17.1), (47.55, 24.65, 22.9), 0.18, 0.75, 1, "bore crown team armor")
+    m.box(ORANGE, (42.0, 24.55, 17.45), (46.0, 24.78, 18.0), 0.05, label="bore crown hazard inset")
+    m.cylinder(GRAPHITE, 1, 22.35, 24.35, 20, 44, 2.15, 16, 0.14, "vertical spindle slew bearing")
+    m.cylinder(COPPER, 1, 22.25, 22.65, 20, 44, 2.28, 16, 0.08, "spindle bearing clamp")
+    m.cylinder(ALLOY, 1, 24.3, 24.75, 20, 44, 1.12, 12, 0.08, "spindle upper service cap")
+
+    for x in (40.25, 47.75):
+        m.cylinder(GRAPHITE, 1, 10.1, 20.6, 16.95, x, 0.56, 10, 0.08, "bore lift cylinder")
+        m.cylinder(STEEL, 1, 14.2, 22.7, 16.95, x, 0.31, 10, 0.05, "bore lift piston")
+        m.cylinder(COPPER, 1, 10.5, 11.0, 16.95, x, 0.64, 10, 0.05, "lift cylinder gland")
+    m.tube(COPPER, (40.25, 11.0, 16.95), (40.25, 21.8, 16.95), 0.19, 8)
+    m.tube(ENERGY, (47.75, 11.0, 16.95), (47.75, 21.8, 16.95), 0.16, 8)
+    for y in (12.0, 17.0, 21.5):
+        m.box(GRAPHITE, (39.95, y - 0.25, 16.65), (40.55, y + 0.25, 17.25), 0.05, label="bore hydraulic line clamp")
+        m.box(GRAPHITE, (47.45, y - 0.25, 16.65), (48.05, y + 0.25, 17.25), 0.05, label="bore power line clamp")
+    m.box(DISPLAY, (45.6, 23.2, 16.48), (47.1, 23.75, 16.72), 0.05, label="bore depth indicator")
+    m.box(OPTIC, (41.0, 23.2, 16.48), (41.65, 23.75, 16.72), 0.05, label="bore alignment optic")
+
+
+def deep_bore_head(m):
+    m.member("deep_bore_head", parent="deep_bore_mast", pads=4, faces=8, hold=8)
+    m.role = 4
+    m.cylinder(GRAPHITE, 1, 1.15, 1.85, 20, 44, 0.36, 10, 0.06, "bore pilot point")
+    m.cylinder(STEEL, 1, 1.7, 2.55, 20, 44, 0.82, 12, 0.1, "bore pilot taper")
+    m.cylinder(GRAPHITE, 1, 2.4, 3.35, 20, 44, 1.4, 14, 0.12, "bore pilot root")
+    m.cylinder(STEEL, 1, 2.85, 22.85, 20, 44, 0.98, 14, 0.08, "telescopic boring spindle")
+    m.cylinder(GRAPHITE, 1, 2.75, 3.55, 20, 44, 2.65, 16, 0.12, "bore cutting crown")
+    m.cylinder(COPPER, 1, 3.35, 3.72, 20, 44, 1.55, 14, 0.07, "bore crown locking ring")
+
+    for j in range(24):
+        y = 3.15 + j * 0.29
+        angle = j * pi / 6
+        bore_flight(m, y, angle)
+        if j % 3 == 0:
+            bore_tooth(m, y, angle)
+    for j in range(8):
+        angle = j * 2 * pi / 8
+        bore_tooth(m, 2.72, angle)
+
+    m.cylinder(GRAPHITE, 1, 9.75, 12.25, 20, 44, 2.2, 16, 0.14, "sliding bore rotor housing")
+    m.cylinder(IVORY, 1, 10.0, 10.55, 20, 44, 2.38, 16, 0.08, "rotor carriage armor band")
+    m.cylinder(COPPER, 1, 11.75, 12.2, 20, 44, 2.3, 16, 0.07, "rotor carriage seal")
+    m.box(GRAPHITE, (41.0, 10.2, 17.55), (47.0, 12.0, 22.45), 0.2, 0.7, 1, "bore sliding crosshead")
+    for x in (40.85, 47.15):
+        m.box(ALLOY, (x - 0.72, 10.45, 18.0), (x + 0.72, 11.75, 22.0), 0.1, 0.3, 1, "bore carriage guide shoe")
+    for y in (13.0, 17.0, 21.0):
+        m.cylinder(COPPER, 1, y, y + 0.42, 20, 44, 1.1, 12, 0.05, "telescopic spindle collar")
+    m.cylinder(ENERGY, 1, 12.3, 12.65, 20, 44, 1.32, 12, 0.04, "bore rotation witness ring")
+    m.role = 1
+
+
 def milling_head(m):
     m.member("milling_head", parent="cutting_drive", pads=3, faces=8)
     m.link("collector_arm", "milling_head", pads=2, faces=6, hold=6)
@@ -512,6 +617,8 @@ def build():
     cabin(m)
     collector_arm(m)
     cutting_drive(m)
+    deep_bore_mast(m)
+    deep_bore_head(m)
     milling_head(m)
     collector_scoop(m)
     service_rig(m)

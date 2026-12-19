@@ -567,13 +567,44 @@ impl Pack {
         dent: impl Fn(Cell) -> f32,
         view: View,
     ) {
+        let classify = |cell| u8::from(include(cell));
         self.draw_inner(
             segment,
             pivot,
             tint,
             buffers,
             present,
-            Some(&include),
+            Some((&classify, 1)),
+            dent,
+            view,
+            None,
+        );
+    }
+
+    /// Multi-way presentation partition of a single rigid frame. Every
+    /// undamaged solid straddling a seam is assigned to the unique plurality
+    /// partition (tie-broken by first portion), guaranteeing exact coverage
+    /// across any number of disjoint partitions without seams or missing solids.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_partitioned_by(
+        &self,
+        segment: Option<usize>,
+        pivot: [f32; 3],
+        tint: [f32; 3],
+        buffers: &mut [MeshBuf; look::FINISHES],
+        present: impl Fn(Cell) -> bool,
+        partition: impl Fn(Cell) -> u8,
+        want: u8,
+        dent: impl Fn(Cell) -> f32,
+        view: View,
+    ) {
+        self.draw_inner(
+            segment,
+            pivot,
+            tint,
+            buffers,
+            present,
+            Some((&partition, want)),
             dent,
             view,
             None,
@@ -605,7 +636,7 @@ impl Pack {
         tint: [f32; 3],
         buffers: &mut [MeshBuf; look::FINISHES],
         present: impl Fn(Cell) -> bool,
-        include: Option<&dyn Fn(Cell) -> bool>,
+        partition: Option<(&dyn Fn(Cell) -> u8, u8)>,
         dent: impl Fn(Cell) -> f32,
         view: View,
         selected: Option<&[Cell]>,
@@ -615,15 +646,26 @@ impl Pack {
         let mut owners = Vec::new();
         let split = if segment.is_none() { self.turret_y } else { 0 };
         let mut present_cells = [0; 2];
-        let mut visit = |cell: Cell| {
+        let mut part = if partition.is_some() {
+            vec![0u8; rigid.cells.len()]
+        } else {
+            Vec::new()
+        };
+        let mut visit = |owner: usize, cell: Cell| {
             if !present(cell) {
                 return MISSING;
             }
             present_cells[usize::from(cell[1] < split)] += 1;
-            if include.is_none_or(|keep| keep(cell)) {
-                dent(cell).clamp(0., 1.)
+            if let Some((classify, want)) = partition {
+                let id = classify(cell);
+                part[owner] = id;
+                if id == want {
+                    dent(cell).clamp(0., 1.)
+                } else {
+                    OTHER_PARTITION
+                }
             } else {
-                OTHER_PARTITION
+                dent(cell).clamp(0., 1.)
             }
         };
         let state = if let Some(cells) = sparse {
@@ -633,7 +675,7 @@ impl Pack {
                 if let Ok(i) = rigid.lookup.binary_search_by_key(&p, |v| v.0) {
                     let owner = rigid.lookup[i].1 as usize;
                     if state[owner] == MISSING {
-                        state[owner] = visit(p);
+                        state[owner] = visit(owner, p);
                         if state[owner] >= 0. {
                             owners.push(owner);
                         }
@@ -642,7 +684,12 @@ impl Pack {
             }
             state
         } else {
-            rigid.cells.iter().map(|&(cell, _)| visit(cell)).collect()
+            rigid
+                .cells
+                .iter()
+                .enumerate()
+                .map(|(owner, &(cell, _))| visit(owner, cell))
+                .collect()
         };
         let mut projected = [[1.; 4]; look::FINISHES];
         let mut bare = [[1.; 4]; look::FINISHES];
@@ -711,18 +758,42 @@ impl Pack {
                 v == 0. || v == OTHER_PARTITION
             }) {
                 // An undamaged solid straddling a partition seam stays whole in
-                // the partition owning the majority of its cells (tie-broken by
-                // its first portion) so covered-face culling holds and neither
-                // partition emits voxel-cut notches or scar caps.
-                let included = s
-                    .portions
-                    .iter()
-                    .filter(|p| state[p.owner as usize] == 0.)
-                    .count();
-                let excluded = s.portions.len() - included;
-                if included > excluded
-                    || (included == excluded && state[s.portions[0].owner as usize] == 0.)
-                {
+                // the partition owning the plurality of its cells (tie-broken by
+                // earliest portion) so covered-face culling holds and neither
+                // partition emits voxel-cut notches, scar caps, or drops 3+-way solids.
+                let emit_whole = if let Some((_, want)) = partition {
+                    let all_in = s.portions.iter().all(|p| state[p.owner as usize] == 0.);
+                    let any_in = all_in || s.portions.iter().any(|p| state[p.owner as usize] == 0.);
+                    if all_in {
+                        true
+                    } else if !any_in {
+                        false
+                    } else {
+                        let mut best_part = part[s.portions[0].owner as usize];
+                        let mut best_count = 0usize;
+                        for (idx, p) in s.portions.iter().enumerate() {
+                            let candidate = part[p.owner as usize];
+                            if s.portions[..idx]
+                                .iter()
+                                .any(|prev| part[prev.owner as usize] == candidate)
+                            {
+                                continue;
+                            }
+                            let count = s.portions[idx..]
+                                .iter()
+                                .filter(|q| part[q.owner as usize] == candidate)
+                                .count();
+                            if count > best_count {
+                                best_count = count;
+                                best_part = candidate;
+                            }
+                        }
+                        best_part == want
+                    }
+                } else {
+                    true
+                };
+                if emit_whole {
                     output.emit(s, &s.original, false, 0.);
                 }
             } else {

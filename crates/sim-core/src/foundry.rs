@@ -1401,6 +1401,43 @@ mod tests {
     }
 
     #[test]
+    fn multi_leg_catalog_phases_form_diagonal_cohorts() {
+        let offsets = [25, 75, 0, 50];
+        for (kind, pairs) in [
+            (
+                RangeUnitKind::Spider,
+                &[(1, 6), (0, 7), (3, 4), (2, 5)][..],
+            ),
+            (RangeUnitKind::Iris, &[(0, 3), (1, 2)][..]),
+        ] {
+            let body = template(kind).expect("registered Foundry body");
+            let (cx, cz) = (
+                i16::from(body.vol.nx) / 2,
+                i16::from(body.vol.nz) / 2,
+            );
+            for &(a, b) in pairs {
+                let (a, b) = (body.legs[a], body.legs[b]);
+                assert!(
+                    (a.hip.0 - cx) * (b.hip.0 - cx) < 0
+                        && (a.hip.2 - cz) * (b.hip.2 - cz) < 0,
+                    "{kind:?}"
+                );
+                let phase = |leg: voxel::unit::Leg| {
+                    (offsets[usize::from(leg.support)] + i32::from(leg.phase_shift_pct)) % 100
+                };
+                assert_eq!(phase(a), phase(b), "{kind:?} diagonal phase mismatch");
+            }
+        }
+        let iris = template(RangeUnitKind::Iris).expect("Iris body");
+        let phases: Vec<_> = iris
+            .legs
+            .iter()
+            .map(|leg| (offsets[usize::from(leg.support)] + i32::from(leg.phase_shift_pct)) % 100)
+            .collect();
+        assert_eq!(phases, [0, 75, 75, 0]);
+    }
+
+    #[test]
     fn build_body_maps_roles_legs_turret_and_rejects_invalid_specs() {
         let valid_json = r#"{
             "kind": "Spider",
