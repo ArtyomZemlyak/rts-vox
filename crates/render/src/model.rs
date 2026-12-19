@@ -826,11 +826,43 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                     source.vol.get(p[0], p[1], p[2])
                 }
         };
+        let mut pbr_section: Option<(usize, MeshBuf)> = None;
         if let Some(model) = model {
-            model.pack.draw_selected(
-                chunk.segment.map(usize::from), centre, tint, &mut buffers, present, dent, model.view,
-                corpse.is_none().then_some(chunk.cells.as_slice()),
-            );
+            if model.pack.is_pbr() && model.view != polygon::View::Cells {
+                let mut pbr_buf = MeshBuf::default();
+                model.pack.draw_pbr(
+                    chunk.segment.map(usize::from),
+                    centre,
+                    tint,
+                    &mut pbr_buf,
+                    &mut buffers[crate::look::Finish::Steel as usize],
+                    present,
+                    dent,
+                    corpse.is_none().then_some(chunk.cells.as_slice()),
+                );
+                if !pbr_buf.idx.is_empty() {
+                    if !model.charred {
+                        finish_damage(&mut pbr_buf, false);
+                    }
+                    for p in &mut pbr_buf.pos {
+                        *p = p.map(|v| v * scale);
+                    }
+                    transform(&mut pbr_buf, basis, offset);
+                    pbr_section = Some((
+                        polygon::pbr_mesh::PBR_FINISH_BASE
+                            + usize::from(model.pack.catalog_index()),
+                        pbr_buf,
+                    ));
+                }
+            } else {
+                model.pack.draw_selected(
+                    chunk.segment.map(usize::from), centre, tint, &mut buffers, present, dent, model.view,
+                    corpse.is_none().then_some(chunk.cells.as_slice()),
+                );
+            }
+        }
+        if let Some(pbr_part) = pbr_section {
+            out.push(pbr_part);
         }
         // A detached segment has no corpse removal journal. Only mark an
         // exposed neighbour that was occupied in this part's own template.

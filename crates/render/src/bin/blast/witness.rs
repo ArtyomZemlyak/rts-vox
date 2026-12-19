@@ -1274,13 +1274,32 @@ fn build_body(
         };
         let damaged_part =
             segment.filter(|&s| raster.is_none() && !is_crawler_tool(s) && unit.revision.damage > 0);
+        let mut pbr_mesh_buf: Option<(usize, MeshBuf)> = None;
         let owners = if let Some(plan) = model {
             let present = |[x, y, z]: [u8; 3]| {
                 (rows.0..rows.1).contains(&usize::from(y))
                     && body.vol.get(x as usize, y as usize, z as usize)
             };
             let view = polygon::View::select(plan.polygonal, plan.atlas);
-            if let Some(tools) = split_tools.filter(|_| {
+            if plan.pack.is_pbr() && plan.polygonal {
+                let mut pbuf = MeshBuf::default();
+                plan.pack.draw_pbr(
+                    group,
+                    pivot,
+                    body_tint(unit.allied, id),
+                    &mut pbuf,
+                    &mut bufs[look::Finish::Steel as usize],
+                    present,
+                    dent,
+                    None,
+                );
+                if !pbuf.idx.is_empty() {
+                    pbr_mesh_buf = Some((
+                        model_atlas::PBR_CHANNEL_BASE + usize::from(plan.pack.catalog_index()),
+                        pbuf,
+                    ));
+                }
+            } else if let Some(tools) = split_tools.filter(|_| {
                 matches!(
                     segment,
                     None | Some(FOUNDRY_CRAWLER_BORE_SEG..=FOUNDRY_CRAWLER_DRUM_SEG)
@@ -1358,7 +1377,27 @@ fn build_body(
                 |[x,y,z]| (rows.0..rows.1).contains(&usize::from(y)) &&
                     body.vol.get(x.into(),y.into(),z.into()),dent,None);
         }
-        let mut batch = model.filter(|p| p.polygonal && p.atlas).map(|_| model_atlas::buffer(bufs.iter()));
+        let mut batch = model
+            .filter(|p| p.polygonal && p.atlas && !p.pack.is_pbr())
+            .map(|_| model_atlas::buffer(bufs.iter()));
+        if let Some((pbr_finish, mut pbuf)) = pbr_mesh_buf {
+            if unit.revision.dead {
+                wreck::charred(&mut pbuf, look::Finish::Plate as usize);
+            } else {
+                render::model::finish_damage(&mut pbuf, false);
+            }
+            let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
+            for p in &mut pbuf.pos {
+                *p = p.map(|v| v * scale);
+            }
+            result.push(Built {
+                mesh: model_atlas::into_pbr_mesh(pbuf),
+                finish: pbr_finish,
+                local: Transform::from_translation(pos).with_rotation(rot),
+                segment,
+                turret,
+            });
+        }
         for (k, buf) in bufs.iter_mut().enumerate() {
             if buf.idx.is_empty() {
                 continue;
@@ -1571,13 +1610,24 @@ pub(super) fn update(
     mut cache: Local<PristineTemplateCache>,
     geometry: Option<Res<PolygonModels>>,
     atlas: Option<Res<model_atlas::Atlas>>,
+    mut pbr: model_atlas::PbrAccess,
     mut old: Query<(Entity, &Witness, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
     let art = &mut *art;
     let polygonal = geometry.is_some_and(|g| g.0);
     let batched = atlas.is_some();
-    let material = |art: &WitnessArt, finish: usize, dead: bool| {
-        if finish == model_atlas::CHANNEL {
+    let mut material = |art: &WitnessArt, finish: usize, dead: bool| {
+        if finish >= model_atlas::PBR_CHANNEL_BASE {
+            let idx = (finish - model_atlas::PBR_CHANNEL_BASE) as u8;
+            if let Some(handle) = pbr.material(idx, dead) {
+                return handle;
+            }
+            if dead {
+                art.burned_materials[look::Finish::Plate as usize].clone()
+            } else {
+                art.materials[look::Finish::Plate as usize].clone()
+            }
+        } else if finish == model_atlas::CHANNEL {
             let atlas = atlas.as_deref().expect("static model materials");
             if dead { atlas.burned.clone() } else { atlas.clean.clone() }
         } else if dead {

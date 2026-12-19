@@ -109,7 +109,7 @@ pub fn variant_index(kind: RangeUnitKind, variant: u8) -> Option<u8> {
 }
 
 pub(super) fn is_foundry(pack: &Pack) -> bool {
-    pack.data.get(..4) == Some(b"VXM1")
+    matches!(pack.data.get(..4), Some(b"VXM1" | b"VXM2"))
 }
 
 fn labels(kind: RangeUnitKind) -> (&'static str, &'static str) {
@@ -252,6 +252,9 @@ pub(super) fn parse_variant(bytes: &[u8], kind: RangeUnitKind, variant: u8) -> O
         return None;
     }
     let index = variant_index(kind, variant)?;
+    if bytes.get(..4) == Some(super::pbr_mesh::MAGIC.as_slice()) {
+        return super::pbr_mesh::parse(bytes, index);
+    }
     let mut r = Reader { data: bytes, at: 0 };
     if r.take(4)? != b"VXM1" {
         return None;
@@ -293,6 +296,7 @@ pub(super) fn parse_variant(bytes: &[u8], kind: RangeUnitKind, variant: u8) -> O
         callsign: callsign.into(),
         groups,
         data: bytes.into(),
+        pbr: None,
     })
 }
 
@@ -367,6 +371,20 @@ pub(super) fn bound_variant(
     };
     slot.get_or_init(|| load_variant(kind, variant, template))
         .as_ref()
+}
+
+pub(super) fn pack_by_index(index: u8) -> Option<&'static Pack> {
+    if let Some(rel) = index.checked_sub(INDEX_BASE) {
+        if let Some(slot) = PACKS.get(usize::from(rel)) {
+            return slot.get().and_then(Option::as_ref);
+        }
+    }
+    if let Some(rel) = index.checked_sub(VARIANT_INDEX_BASE) {
+        if let Some(slot) = SKOBA_PACKS.get(usize::from(rel)) {
+            return slot.get().and_then(Option::as_ref);
+        }
+    }
+    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

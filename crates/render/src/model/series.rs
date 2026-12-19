@@ -140,6 +140,7 @@ fn layer(bytes: &[u8], size: Cell, mm: u16) -> Option<Pack> {
         callsign: "".into(),
         groups: vec![group],
         data: bytes.into(),
+        pbr: None,
     })
 }
 

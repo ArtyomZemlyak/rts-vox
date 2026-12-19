@@ -1063,7 +1063,12 @@ fn main() {
         if layout_file.is_none() && load_file.is_none() && play_recording.is_none() {
             layout_file = Some(dir.join("scene.ron").to_string_lossy().into_owned());
         }
-        render::model::polygon::preload_pack(&dir.join("model.vxp")).unwrap_or_else(|message| {
+        let pack_path = if dir.join("model.vxm").exists() {
+            dir.join("model.vxm")
+        } else {
+            dir.join("model.vxp")
+        };
+        render::model::polygon::preload_pack(&pack_path).unwrap_or_else(|message| {
             eprintln!("{message}");
             std::process::exit(2);
         })
@@ -2165,6 +2170,7 @@ fn setup(
     }
     if atlas {
         commands.insert_resource(model_atlas::Atlas::from_materials(&mut images, &mut materials, &finishes));
+        commands.insert_resource(model_atlas::PbrMaterialBank::default());
     }
     let [meridian, iris, fumarole] =
         [RangeUnitKind::Meridian, RangeUnitKind::Iris, RangeUnitKind::Fumarole]

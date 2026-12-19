@@ -366,9 +366,10 @@ pub fn draw(
     batch_entities: Query<Entity, With<batches::RestingBatch>>,
     mut metric_log: Local<Option<(u64,u8,u32)>>,
     geometry: Option<Res<PolygonModels>>,
-    atlas: Option<Res<model_atlas::Atlas>>,
+    pbr_assets: (Option<Res<model_atlas::Atlas>>, Option<ResMut<model_atlas::PbrMaterialBank>>, Option<ResMut<Assets<Image>>>),
     mut feedback: Option<ResMut<ModelFeedback>>,
 ) {
+    let (atlas, mut pbr_mats, mut images) = pbr_assets;
     let use_models = geometry.is_some_and(|g| g.0);
     let mode = lab.as_ref().map_or(0, |l| l.metric_mode());
     let diagnostic = mode > 0;
@@ -628,13 +629,18 @@ pub fn draw(
                 .with_children(|parent| {
                     // Keep the paint and damage per finish, then issue one
                     // surface for this independently moving section.
-                    let batch = atlas.as_deref().filter(|_| polygonal && picture.is_some());
+                    let is_pbr_pic = picture.is_some_and(|p| p.is_pbr());
+                    let batch = atlas.as_deref().filter(|_| polygonal && picture.is_some() && !is_pbr_pic);
                     let mut surfaces = section_geometry(
                         &scene, chunk, template, tint, polygonal, batch.is_some(),
                     );
                     if dead {
                         for (finish, buf) in &mut surfaces {
-                            wreck::charred(buf, *finish);
+                            if *finish >= model_atlas::PBR_CHANNEL_BASE {
+                                wreck::charred(buf, look::Finish::Plate as usize);
+                            } else {
+                                wreck::charred(buf, *finish);
+                            }
                         }
                     }
                     if batch.is_some() && surfaces.len() > 1 {
@@ -649,7 +655,12 @@ pub fn draw(
                         let original = diagnostic.then(|| {
                             std::mem::replace(&mut buf.col, vec![[1.0; 4]; buf.pos.len()])
                         });
-                        let handle = if batch.is_some() {
+                        let is_pbr_surf = finish >= model_atlas::PBR_CHANNEL_BASE;
+                        let handle = if is_pbr_surf {
+                            let mut mesh = model_atlas::into_pbr_mesh(buf);
+                            mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                            meshes.add(mesh)
+                        } else if batch.is_some() {
                             let mut mesh = model_atlas::into_mesh(buf);
                             mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
                             meshes.add(mesh)
@@ -658,7 +669,20 @@ pub fn draw(
                         };
                         if let Some(original) = original { appearance.colours.push((handle.clone(), original)); }
                         handles.push(handle.clone());
-                        let original_material = if let Some(atlas) = batch {
+                        let original_material = if is_pbr_surf {
+                            let idx = (finish - model_atlas::PBR_CHANNEL_BASE) as u8;
+                            pbr_mats
+                                .as_deref_mut()
+                                .zip(images.as_deref_mut())
+                                .and_then(|(bank, imgs)| bank.material(idx, dead, imgs, &mut materials))
+                                .unwrap_or_else(|| {
+                                    if dead {
+                                        art.burned_materials[look::Finish::Plate as usize].clone()
+                                    } else {
+                                        art.materials[look::Finish::Plate as usize].clone()
+                                    }
+                                })
+                        } else if let Some(atlas) = batch {
                             if dead { atlas.burned.clone() } else { atlas.clean.clone() }
                         } else if dead {
                             art.burned_materials[finish].clone()

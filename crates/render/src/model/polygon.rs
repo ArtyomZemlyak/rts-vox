@@ -12,11 +12,15 @@ use voxel::unit::UnitBody;
 #[cfg(feature = "foundry")]
 #[path = "foundry.rs"]
 pub mod foundry;
+#[path = "pbr_mesh.rs"]
+pub mod pbr_mesh;
+#[path = "qoi.rs"]
+pub mod qoi;
 #[path = "series.rs"]
 pub mod series;
 
 const OUTSIDE: u16 = u16::MAX;
-const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MISSING: f32 = -1.;
 const OTHER_PARTITION: f32 = -2.;
 type Cell = [u8; 3];
@@ -65,6 +69,7 @@ pub struct Pack {
     pub callsign: Box<str>,
     groups: Vec<Rigid>,
     data: Box<[u8]>,
+    pbr: Option<pbr_mesh::PbrPack>,
 }
 
 struct Reader<'a> {
@@ -272,6 +277,9 @@ impl Pack {
         if data.len() > MAX_BYTES {
             return None;
         }
+        if data.get(..4) == Some(pbr_mesh::MAGIC.as_slice()) {
+            return pbr_mesh::parse(&data, 0);
+        }
         let mut r = Reader { data: &data, at: 0 };
         let version: [u8; 4] = r.take(4)?.try_into().ok()?;
         let size: Cell = r.take(3)?.try_into().ok()?;
@@ -453,6 +461,7 @@ impl Pack {
             mm,
             groups,
             data,
+            pbr: None,
         })
     }
 
@@ -475,6 +484,9 @@ impl Pack {
     }
 
     pub fn matches(&self, body: &UnitBody) -> bool {
+        if self.is_pbr() {
+            return pbr_mesh::matches(self, body);
+        }
         #[cfg(feature = "foundry")]
         if foundry::is_foundry(self) {
             return foundry::matches(self, body);
@@ -1120,6 +1132,21 @@ pub fn preload_pack(path: &std::path::Path) -> Result<u8, String> {
         .set(models)
         .map_err(|_| "Studio pack must be selected at startup")?;
     Ok(id)
+}
+
+/// Look up a loaded immutable pack by its `catalog_index()` (covers both
+/// Studio/preloaded packs and Foundry registered packs).
+pub fn catalog_pack(index: u8) -> Option<&'static Pack> {
+    if let Some(packs) = MODELS.get() {
+        if let Some(pack) = packs.iter().find(|p| p.index == index) {
+            return Some(pack);
+        }
+    }
+    #[cfg(feature = "foundry")]
+    if let Some(pack) = foundry::pack_by_index(index) {
+        return Some(pack);
+    }
+    None
 }
 
 /// Verify each immutable source once, even when hundreds of loose pieces

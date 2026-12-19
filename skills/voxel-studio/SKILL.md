@@ -3,41 +3,19 @@ name: voxel-studio
 description: Turn a prompt or concept image into an rts-vox scenario containing terrain, a rigid, wheeled, walking or wheel-legged unit, a static building, or destructible props. Use for generation, voxel import, and masked terrain revisions in this repository.
 ---
 
-# Voxel Studio
+# Voxel Studio (Universal Asset Pipeline Router)
 
-Work from the repository root. Read `docs/19-asset-studio.md` for the recipe format and commands. Use `data/asset-studio/quarry.json` as a working example.
+Work from the repository root. `rts-vox` is a **universal multi-pipeline engine** where all three asset pipelines coexist cleanly in the same `blast.exe` binary and share the same physical voxel destruction simulation (`body.json`, detached fragments, wrecks, `F3` voxel toggle):
 
-## Full-3D parametric Foundry fleet (default for `--features foundry`)
+| Pipeline | Format | Skill | When to use |
+| :--- | :--- | :--- | :--- |
+| **AAA 3D PBR (Blender + Nano Banana)** | `VXM2` (`model.vxm` + baked 2K `albedo/normal/ORM/emissive`) | [`aaa-3d-pbr`](../aaa-3d-pbr/SKILL.md) | Hero/showcase/next-gen units needing smooth Subsurf/Bevel geometry, 2K PBR micro-detail, Cycles AO/edge wear, and HDR Bloom inside `blast.exe`. |
+| **Parametric 3D Foundry Fleet** | `VXM1` (`model.glb`, `model.vxm`, `body.json`) | [`foundry-3d`](../foundry-3d/SKILL.md) | The 31-unit parametric Python fleet (`scripts/foundry/*.py`), articulated legs, kinematic segments, and `SkobaDrone` form sets. |
+| **Classic Voxels & `image-unit`** | Classic cells / `VXP` / terrain recipes | **This file** (below) | Voxel terrain, destructible props, masked terrain revisions, and classic voxel / `image-unit` workflows. |
 
-See [full-3D Foundry guide](../../docs/voxel-studio/full-3d.md) for the Russian reference. For the experimental 31-unit full-3D build (`--features foundry`, not yet pushed as the sole default build), Kimi-authored parametric volumes in `scripts/foundry/*.py` (22 modules) are the default authoring path. Common closed solids produce both the 3D surface mesh (`model.glb`, `model.vxm`) and the physical occupancy grid (`body.json`, `stats.json`) at integer pitch `mm >= 200` (default `200` mm, distinct from classic unit and terrain grids; no NeRF, no arbitrary skinning or mesh deformation). ImageGen and Nano Banana remain optional for concept or reference sheets (none were required or generated in this pass). The classic build and earlier `image-unit` / GLB workflows stay available as viable fallbacks.
+Read `docs/19-asset-studio.md` for the studio recipe format and commands. Use `data/asset-studio/quarry.json` as a working example.
 
-- **Fleet scope and identity.** `REGISTRY` in `scripts/foundry_fleet.py` covers 31 fresh Kimi 3D `RangeUnitKind` models plus 2 extra `SkobaDrone` forms (`compact` and `cargo`, 33 compiled bodies across 22 `scripts/foundry` modules), preserving unit roles including support and recognizable silhouettes such as the 8-legged laser `Spider`, `Crawler`, `Meridian`, `Iris`, and `Fumarole`. All 3 `SkobaDrone` forms have exact `670` cells at `200` mm each. Registered kinds embed `data/asset-studio/foundry/catalog.in` and `<Kind>/body.json` at compile time via `crates/sim-core/src/foundry.rs` and guard snapshots with `catalog_fingerprint()`.
-- **Authoring and strict checks.** Use `Model` and `Frame` from `scripts/foundry/form.py`: `core=(x, y, z, side)` auto-places role `2` (`CORE`) on `base` without straddling `split`; `segment(...)` creates motion frames (`parent` for kinematics, `carrier` for physical support, `pads`, `faces`, `hold`, `drive`); `Model.carry(child, parent)` rebinds carriers without cycles; `Model.leg(...)` registers articulated chains. Rest transforms require `rot=(0, 0, 0)` so `crates/sim-core/src/range_foundry_joints.rs` solves integer face (`6`), edge/corner (`20`), and single-voxel quantization-gap (`30`) contacts directly without baked socket tables. Validation checks `mm >= 200`, base connectivity, closed solids (`>= 4` faces), `barrels`, `VXM1`, and `SkobaDrone` `validate_form_set` (enforcing exact `670` solid cells across all 3 forms, matching `200` mm pitch, and no extra segments).
-- **Adding a new kind.** Create or extend a module under `scripts/foundry/`, register the kind in `REGISTRY` in `scripts/foundry_fleet.py`, stage-compile to `--out` before copying into `data/asset-studio/foundry` or committing, verify artifacts and registry, and run focused unit and joint trials (avoid full-world tests). `--from-glb` supports read-only GLB ingestion (incompatible with `--registry-only`).
-- **Staging, verification, sim-shots, capture, and packaging** (`--jobs` bounded to `1..3`, default occupancy `--threshold 0.18`):
-  - Stage and verify:
-    `python scripts/foundry_fleet.py Spider --out out/foundry-stage --jobs 2`,
-    `python scripts/foundry_fleet.py --out out/foundry-stage --jobs 3`,
-    `python scripts/foundry_fleet.py --out out/foundry-stage --verify`,
-    `python scripts/foundry_fleet.py --out out/foundry-stage --registry-only --verify`.
-  - Rust tests and sim-shots:
-    `cargo test --locked --profile sim-test -j 2 --features foundry -p sim-core --lib`,
-    `cargo run --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-joint-trials -- Spider list`,
-    `cargo run --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-joint-trials -- ALL rep --powers 2450,4900,9800 --steps 40`.
-  - Stock baseline before building Foundry (without `--features foundry`, needed for `Refit.html`):
-    `cargo run --locked --profile sim-test -j 2 -p render --example studio-volume -- out/volumes-classic --fleet --joints`,
-    `cargo build --release --locked -j 2 -p render --bin blast`,
-    copy `target/release/blast.exe` to `D:/Classic/blast.exe`.
-  - Foundry build, volume/joint export (BOTH `--fleet` and `--joints` required to generate `out/volumes-foundry/attachments.json`), 11 activation cases (`FOUNDRY_CATALOG`), `Parts.html` (pass `attachments.json` to `--bindings`, not old `assembly-stats.json`), mandatory `Refit.html` before packaging, optional gallery, and portable package (`--root` absolute without spaces, `ffmpeg` on `PATH`):
-    `cargo build --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-assemblies`,
-    `cargo build --release --locked -j 2 --features foundry -p render --bin blast`,
-    `cargo run --locked --profile sim-test -j 2 --features foundry -p render --example studio-volume -- out/volumes-foundry --fleet --joints`,
-    `python scripts/assembly_capture.py --foundry --root D:/ShowFoundry --sim target/sim-test/examples/studio-assemblies.exe --game target/release/blast.exe --resume`,
-    `python scripts/assembly_films.py --manifest D:/ShowFoundry/manifest.json --frames D:/ShowFoundry/frames --out D:/ShowFoundry/video --reel`,
-    `python scripts/assembly_replay.py --manifest D:/ShowFoundry/manifest.json --bindings out/volumes-foundry/attachments.json --out D:/ShowFoundry/Parts.html --embed`,
-    `python scripts/assembly_compare.py --root D:/ShowFoundry --old D:/Classic/blast.exe --new target/release/blast.exe --grid out/volumes-classic --resume`,
-    `python scripts/fleet_gallery.py --grid out/volumes-foundry --out D:/ShowFoundry/Gallery.html --foundry data/asset-studio/foundry`,
-    `python scripts/fleet_release.py --binary target/release/blast.exe --foundry data/asset-studio/foundry --grid out/volumes-foundry --assemblies D:/ShowFoundry --out D:/ReleaseFoundry --zip`.
+> **Quick note:** Full Foundry VXM1 fleet commands have moved to [`skills/foundry-3d/SKILL.md`](../foundry-3d/SKILL.md) (and [full-3D Foundry guide](../../docs/voxel-studio/full-3d.md)). Full Blender + Nano Banana AAA PBR `VXM2` workflows live in [`skills/aaa-3d-pbr/SKILL.md`](../aaa-3d-pbr/SKILL.md).
 
 ## New units from scratch — image-unit (classic workflow and concept reference)
 

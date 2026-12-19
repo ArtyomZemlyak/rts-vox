@@ -3,6 +3,7 @@
 use super::*;
 
 pub const CHANNEL: usize = look::FINISHES;
+pub const PBR_CHANNEL_BASE: usize = render::model::polygon::pbr_mesh::PBR_FINISH_BASE;
 const SIDE: usize = 4;
 const WIDTH: usize = 256;
 const COLUMNS: usize = SIDE + 3;
@@ -23,6 +24,109 @@ fn atlas_image(tile: look::Tile, srgb: bool) -> Image {
 pub struct Atlas {
     pub clean: Handle<StandardMaterial>,
     pub burned: Handle<StandardMaterial>,
+}
+
+/// Lazy per-pack PBR material bank for `VXM2` textured meshes.
+/// Decodes embedded QOI textures into full mipmapped Bevy `StandardMaterial`s
+/// with HDR emissive (driven by Bevy's existing `Bloom`) and a charred `burned` twin.
+#[derive(Resource, Default)]
+pub struct PbrMaterialBank {
+    entries: std::collections::BTreeMap<u8, (Handle<StandardMaterial>, Handle<StandardMaterial>)>,
+}
+
+/// Bundled optional PBR material resources so systems stay well below Bevy's
+/// 16-param tuple limit and headless unit tests without `Assets<Image>` still work.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct PbrAccess<'w> {
+    pub bank: Option<ResMut<'w, PbrMaterialBank>>,
+    pub images: Option<ResMut<'w, Assets<Image>>>,
+    pub materials: Option<ResMut<'w, Assets<StandardMaterial>>>,
+}
+
+impl PbrAccess<'_> {
+    pub fn material(&mut self, pack_index: u8, dead: bool) -> Option<Handle<StandardMaterial>> {
+        let bank = self.bank.as_deref_mut()?;
+        let images = self.images.as_deref_mut()?;
+        let materials = self.materials.as_deref_mut()?;
+        bank.material(pack_index, dead, images, materials)
+    }
+}
+
+impl PbrMaterialBank {
+    pub fn material(
+        &mut self,
+        pack_index: u8,
+        dead: bool,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Option<Handle<StandardMaterial>> {
+        if let Some((clean, burned)) = self.entries.get(&pack_index) {
+            return Some(if dead { burned.clone() } else { clean.clone() });
+        }
+        let pack = render::model::polygon::catalog_pack(pack_index)?;
+        let tex = pack.pbr_textures()?;
+        let pair = Self::build_pair(tex, images, materials)?;
+        let out = if dead { pair.1.clone() } else { pair.0.clone() };
+        self.entries.insert(pack_index, pair);
+        Some(out)
+    }
+
+    pub fn build_pair(
+        tex: &render::model::polygon::pbr_mesh::PbrTextures,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)> {
+        use render::model::polygon::qoi::{self, MipMode};
+        let albedo_img = qoi::decode(&tex.albedo_qoi)?;
+        let albedo = images.add(render::tex::tile_image(
+            qoi::build_tile(&albedo_img, MipMode::SrgbColor),
+            true,
+        ));
+        let normal = tex.normal_qoi.as_deref().and_then(|raw| {
+            let decoded = qoi::decode(raw)?;
+            Some(images.add(render::tex::tile_image(
+                qoi::build_tile(&decoded, MipMode::NormalMap),
+                false,
+            )))
+        });
+        let orm = tex.orm_qoi.as_deref().and_then(|raw| {
+            let decoded = qoi::decode(raw)?;
+            Some(images.add(render::tex::tile_image(
+                qoi::build_tile(&decoded, MipMode::LinearData),
+                false,
+            )))
+        });
+        let emissive_tex = tex.emissive_qoi.as_deref().and_then(|raw| {
+            let decoded = qoi::decode(raw)?;
+            Some(images.add(render::tex::tile_image(
+                qoi::build_tile(&decoded, MipMode::SrgbColor),
+                true,
+            )))
+        });
+        let peak = if emissive_tex.is_some() {
+            tex.emissive_strength
+        } else {
+            0.0
+        };
+        let live = StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(albedo),
+            metallic: tex.metallic_scale,
+            perceptual_roughness: tex.roughness_scale,
+            metallic_roughness_texture: orm.clone(),
+            occlusion_texture: orm,
+            normal_map_texture: normal,
+            emissive: LinearRgba::rgb(peak, peak, peak),
+            emissive_texture: emissive_tex,
+            ..default()
+        };
+        let mut charred = wreck::cool(live.clone());
+        charred.emissive = LinearRgba::BLACK;
+        charred.emissive_texture = None;
+        let burned = materials.add(charred);
+        let clean = materials.add(live);
+        Some((clean, burned))
+    }
 }
 
 impl Atlas {
@@ -190,6 +294,11 @@ pub fn into_mesh(mut b: MeshBuf) -> Mesh {
     for uv in &mut b.uv {
         uv[0] *= SIDE as f32 / COLUMNS as f32;
     }
+    into_pbr_mesh(b)
+}
+
+/// Build a Bevy `Mesh` preserving authored 0..1 UVs (for `VXM2` PBR models).
+pub fn into_pbr_mesh(b: MeshBuf) -> Mesh {
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -248,5 +357,54 @@ mod tests {
             }
         }
         assert!(min_r < 200, "atlas Plate ORM missing micro-AO cavities: min_r={min_r}");
+    }
+
+    #[test]
+    fn pbr_material_bank_decodes_qoi_and_wires_pbr_bloom_and_burned() {
+        use render::model::polygon::pbr_mesh::PbrTextures;
+        use render::model::polygon::qoi;
+        // Minimal valid 16x16 QOI via simple RUN encoding (62*4 + 8 = 256 pixels)
+        let make_solid_qoi = |rgba: [u8; 4]| -> Box<[u8]> {
+            let mut out = Vec::new();
+            out.extend_from_slice(b"qoif");
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.push(4);
+            out.push(0);
+            out.push(0xFF);
+            out.extend_from_slice(&rgba);
+            // Remaining 255 pixels: 4 runs of 62 (248) + 1 run of 7 = 255
+            for _ in 0..4 {
+                out.push(0xC0 | 61);
+            }
+            out.push(0xC0 | 6);
+            out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+            assert!(qoi::decode(&out).is_some());
+            out.into_boxed_slice()
+        };
+        let tex = PbrTextures {
+            albedo_qoi: make_solid_qoi([140, 155, 175, 255]),
+            normal_qoi: Some(make_solid_qoi([128, 128, 255, 255])),
+            orm_qoi: Some(make_solid_qoi([210, 95, 200, 255])),
+            emissive_qoi: Some(make_solid_qoi([0, 220, 255, 255])),
+            emissive_strength: 5.0,
+            roughness_scale: 1.0,
+            metallic_scale: 1.0,
+        };
+        let mut images = Assets::<Image>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let (clean_h, burned_h) =
+            PbrMaterialBank::build_pair(&tex, &mut images, &mut materials).expect("build pair");
+        let clean = materials.get(&clean_h).unwrap();
+        assert!(clean.base_color_texture.is_some());
+        assert!(clean.normal_map_texture.is_some());
+        assert!(clean.metallic_roughness_texture.is_some());
+        assert_eq!(clean.occlusion_texture, clean.metallic_roughness_texture);
+        assert!(clean.emissive_texture.is_some());
+        assert!((clean.emissive.red - 5.0).abs() < 1e-4);
+
+        let burned = materials.get(&burned_h).unwrap();
+        assert!(burned.emissive_texture.is_none());
+        assert_eq!(burned.emissive, LinearRgba::BLACK);
     }
 }
