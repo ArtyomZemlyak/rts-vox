@@ -947,62 +947,98 @@ pub fn finish_surface(f: Finish) -> (f32, f32) {
 /// Отделка у заданного направления.
 pub fn finish_surface_of(l: Look, f: Finish) -> (f32, f32) {
     match (l, f) {
-        (Look::Base, Finish::Plate) => (0.42, 0.55),
-        (Look::Base, Finish::Gun) => (0.22, 1.00),
+        (Look::Base, Finish::Plate) => (0.48, 0.12),
+        (Look::Base, Finish::Gun) => (0.26, 0.96),
         // Полный ноль шероховатости даёт блик в один пиксель, который
-        // мерцает на движении; 0.08 — гладко, но уже без мерцания.
-        (Look::Base, Finish::Optic) => (0.08, 0.00),
-        (Look::Base, Finish::Rubber) => (0.94, 0.00),
+        // мерцает на движении; 0.07 — гладко, но уже без мерцания.
+        (Look::Base, Finish::Optic) => (0.07, 0.00),
+        (Look::Base, Finish::Rubber) => (0.92, 0.00),
         (Look::Base, Finish::Core) => (0.40, 0.00),
-        (Look::Base, Finish::Steel) => (0.45, 1.00),
+        (Look::Base, Finish::Steel) => (0.44, 0.95),
+        (Look::Base, Finish::Energy) => (0.30, 0.00),
+        (Look::Base, Finish::Ivory) => (0.46, 0.04),
+        (Look::Base, Finish::Enamel) => (0.32, 0.06),
+        (Look::Base, Finish::Copper) => (0.25, 0.98),
+        (Look::Base, Finish::Smoked) => (0.11, 0.00),
+        (Look::Base, Finish::Display) => (0.17, 0.00),
+        (Look::Base, Finish::Alloy) => (0.31, 0.91),
+        (Look::Base, Finish::Slate) => (0.62, 0.22),
+        (Look::Base, Finish::Iris) => (0.27, 0.08),
 
-        // Диорама: краски на модели больше, металла меньше —
-        // у макета блик широкий и мягкий, а не узкий.
-        (Look::Diorama, Finish::Plate) => (0.55, 0.35),
-        (Look::Diorama, Finish::Gun) => (0.30, 0.95),
+        // Диорама: краски на модели больше, металла на краске меньше —
+        // сатиновая эмаль читается диэлектриком против голой стали и стволов.
+        (Look::Diorama, Finish::Plate) => (0.52, 0.10),
+        (Look::Diorama, Finish::Gun) => (0.30, 0.94),
         (Look::Diorama, Finish::Optic) => (0.06, 0.00),
-        (Look::Diorama, Finish::Rubber) => (0.96, 0.00),
-        (Look::Diorama, Finish::Core) => (0.45, 0.00),
-        (Look::Diorama, Finish::Steel) => (0.50, 0.90),
+        (Look::Diorama, Finish::Rubber) => (0.94, 0.00),
+        (Look::Diorama, Finish::Core) => (0.42, 0.00),
+        (Look::Diorama, Finish::Steel) => (0.46, 0.95),
+        (Look::Diorama, Finish::Energy) => (0.32, 0.00),
+        (Look::Diorama, Finish::Ivory) => (0.48, 0.04),
+        (Look::Diorama, Finish::Enamel) => (0.34, 0.06),
+        (Look::Diorama, Finish::Copper) => (0.26, 0.98),
+        (Look::Diorama, Finish::Smoked) => (0.10, 0.00),
+        (Look::Diorama, Finish::Display) => (0.18, 0.00),
+        (Look::Diorama, Finish::Alloy) => (0.33, 0.90),
+        (Look::Diorama, Finish::Slate) => (0.64, 0.20),
+        (Look::Diorama, Finish::Iris) => (0.28, 0.08),
 
-        // Графика: блика нет ни на чём. Металличность нулевая
-        // у брони намеренно — отражение окрашено собственным цветом
-        // и рисует градиент там, где направление требует пятна.
+        // Графика: блика нет почти ни на чём. Металличность убрана
+        // у всех покрытий, чтобы отражение не рисовало градиент там,
+        // где направление требует чистого пятна.
         (Look::Graphic, Finish::Plate) => (0.95, 0.00),
-        (Look::Graphic, Finish::Gun) => (0.80, 0.10),
+        (Look::Graphic, Finish::Gun) => (0.82, 0.08),
         // Стеклу блик всё же оставлен: сенсор — единственная точка,
         // которой на плоском корпусе положено бликовать.
-        (Look::Graphic, Finish::Optic) => (0.25, 0.00),
-        (Look::Graphic, Finish::Rubber) => (1.00, 0.00),
+        (Look::Graphic, Finish::Optic) => (0.24, 0.00),
+        (Look::Graphic, Finish::Rubber) => (0.99, 0.00),
         (Look::Graphic, Finish::Core) => (0.60, 0.00),
-        (Look::Graphic, Finish::Steel) => (0.85, 0.10),
+        (Look::Graphic, Finish::Steel) => (0.86, 0.10),
+        (Look::Graphic, Finish::Energy) => (0.54, 0.00),
+        (Look::Graphic, Finish::Ivory) => (0.91, 0.00),
+        (Look::Graphic, Finish::Enamel) => (0.76, 0.00),
+        (Look::Graphic, Finish::Copper) => (0.74, 0.14),
+        (Look::Graphic, Finish::Smoked) => (0.34, 0.00),
+        (Look::Graphic, Finish::Display) => (0.42, 0.00),
+        (Look::Graphic, Finish::Alloy) => (0.78, 0.12),
+        (Look::Graphic, Finish::Slate) => (0.88, 0.04),
+        (Look::Graphic, Finish::Iris) => (0.70, 0.02),
 
         // Техно: краски мало, металла много. Броня здесь ближе
         // к некрашеному листу, чем к крашеному.
-        (Look::Techno, Finish::Plate) => (0.34, 0.78),
-        (Look::Techno, Finish::Gun) => (0.16, 1.00),
+        (Look::Techno, Finish::Plate) => (0.36, 0.48),
+        (Look::Techno, Finish::Gun) => (0.18, 1.00),
         (Look::Techno, Finish::Optic) => (0.05, 0.00),
-        (Look::Techno, Finish::Rubber) => (0.92, 0.00),
+        (Look::Techno, Finish::Rubber) => (0.90, 0.00),
         (Look::Techno, Finish::Core) => (0.35, 0.00),
         (Look::Techno, Finish::Steel) => (0.38, 1.00),
+        (Look::Techno, Finish::Energy) => (0.26, 0.00),
+        (Look::Techno, Finish::Ivory) => (0.40, 0.14),
+        (Look::Techno, Finish::Enamel) => (0.27, 0.18),
+        (Look::Techno, Finish::Copper) => (0.20, 0.99),
+        (Look::Techno, Finish::Smoked) => (0.09, 0.00),
+        (Look::Techno, Finish::Display) => (0.15, 0.00),
+        (Look::Techno, Finish::Alloy) => (0.24, 0.96),
+        (Look::Techno, Finish::Slate) => (0.52, 0.40),
+        (Look::Techno, Finish::Iris) => (0.22, 0.24),
 
         // Вангеры: краска толстая и пыльная, металла в ней меньше,
         // чем у базовой; сталь и стекло — те же, что везде.
-        (Look::Vangers, Finish::Plate) => (0.50, 0.40),
-        (Look::Vangers, Finish::Gun) => (0.28, 0.95),
+        (Look::Vangers, Finish::Plate) => (0.54, 0.08),
+        (Look::Vangers, Finish::Gun) => (0.29, 0.93),
         (Look::Vangers, Finish::Optic) => (0.06, 0.00),
         (Look::Vangers, Finish::Rubber) => (0.95, 0.00),
-        (Look::Vangers, Finish::Core) => (0.42, 0.00),
-        (Look::Vangers, Finish::Steel) => (0.48, 0.90),
-        (_, Finish::Enamel) => (0.36, 0.13),
-        (_, Finish::Copper) => (0.31, 0.98),
-        (_, Finish::Smoked) => (0.12, 0.0),
-        (_, Finish::Display) => (0.18, 0.0),
-        (_, Finish::Alloy) => (0.39, 0.87),
-        (_, Finish::Slate) => (0.63, 0.34),
-        (_, Finish::Iris) => (0.28, 0.20),
-        (_, Finish::Energy) => (0.32, 0.00),
-        (_, Finish::Ivory) => (0.52, 0.65),
+        (Look::Vangers, Finish::Core) => (0.43, 0.00),
+        (Look::Vangers, Finish::Steel) => (0.48, 0.92),
+        (Look::Vangers, Finish::Energy) => (0.31, 0.00),
+        (Look::Vangers, Finish::Ivory) => (0.50, 0.03),
+        (Look::Vangers, Finish::Enamel) => (0.35, 0.05),
+        (Look::Vangers, Finish::Copper) => (0.27, 0.97),
+        (Look::Vangers, Finish::Smoked) => (0.11, 0.00),
+        (Look::Vangers, Finish::Display) => (0.19, 0.00),
+        (Look::Vangers, Finish::Alloy) => (0.34, 0.89),
+        (Look::Vangers, Finish::Slate) => (0.66, 0.18),
+        (Look::Vangers, Finish::Iris) => (0.29, 0.07),
     }
 }
 

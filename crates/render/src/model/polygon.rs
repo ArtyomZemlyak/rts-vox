@@ -866,11 +866,19 @@ impl Surface<'_> {
             };
             let (tangent, handedness) = match pattern {
                 Some((_, u, v)) => {
-                    let dir = v.cross(normal).normalize();
-                    let sign = dir.dot(u).signum();
+                    let dir = v
+                        .cross(normal)
+                        .try_normalize()
+                        .unwrap_or_else(|| normal.any_orthonormal_vector());
+                    let sign = if dir.dot(u) < 0. { -1. } else { 1. };
                     (dir * sign, sign)
                 }
-                None => (t.cross(normal).normalize(), 1.),
+                None => (
+                    t.cross(normal)
+                        .try_normalize()
+                        .unwrap_or_else(|| normal.any_orthonormal_vector()),
+                    1.,
+                ),
             };
             let bitangent = normal.cross(tangent);
             let finish = if scar_cap && solid.material != look::Finish::Rubber as usize {
@@ -907,12 +915,21 @@ impl Surface<'_> {
                     ]
                 };
                 buf.uv.push(uv);
-                let t = if face_normal == normal {
-                    tangent
+                let (t, h) = if face_normal == normal {
+                    (tangent, handedness)
                 } else {
-                    (tangent - face_normal * tangent.dot(face_normal)).normalize_or_zero()
+                    let proj = (tangent - face_normal * tangent.dot(face_normal))
+                        .try_normalize()
+                        .unwrap_or_else(|| face_normal.any_orthonormal_vector());
+                    let cross = face_normal.cross(proj).dot(bitangent);
+                    let h = if cross.abs() > 1e-6 {
+                        if cross < 0. { -1. } else { 1. }
+                    } else {
+                        handedness
+                    };
+                    (proj, h)
                 };
-                buf.tan.push(t.extend(handedness).to_array());
+                buf.tan.push(t.extend(h).to_array());
             };
             if !cap && depth > 0. && area.length_squared() > 0.02 {
                 // Inset the centre only, so adjoining faces keep common edges.
@@ -1702,6 +1719,14 @@ mod tests {
                         (Vec3::from(p) - Vec3::from(cell.map(f32::from)) - Vec3::splat(0.5)).abs();
                     assert!(distance.max_element() < 1.55);
                 }
+            }
+            for (&n, &t) in b.nrm.iter().zip(&b.tan) {
+                let n = Vec3::from(n);
+                let t3 = Vec3::new(t[0], t[1], t[2]);
+                assert!(t3.is_finite() && t[3].is_finite());
+                assert!((t3.length() - 1.0).abs() < 1e-4, "non-unit dent tangent {t:?}");
+                assert!(n.dot(t3).abs() < 1e-4, "non-orthogonal dent tangent n={n:?} t={t3:?}");
+                assert_eq!(t[3].abs(), 1.0);
             }
         }
     }

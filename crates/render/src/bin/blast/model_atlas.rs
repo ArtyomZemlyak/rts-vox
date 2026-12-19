@@ -59,12 +59,14 @@ impl Atlas {
             false,
         );
         glow.sampler = bevy::image::ImageSampler::nearest();
+        let props = images.add(props);
         let live = StandardMaterial {
             base_color: Color::WHITE,
             base_color_texture: Some(images.add(colour)),
             metallic: 1.,
             perceptual_roughness: 1.,
-            metallic_roughness_texture: Some(images.add(props)),
+            metallic_roughness_texture: Some(props.clone()),
+            occlusion_texture: Some(props),
             normal_map_texture: Some(images.add(normal)),
             emissive: LinearRgba::rgb(peak, peak, peak),
             emissive_texture: Some(images.add(glow)),
@@ -222,5 +224,29 @@ mod tests {
             let at = (y * COLUMNS + x) * 4;
             assert_eq!(last[at..at + 3], LIVERY[source..source + 3]);
         }
+    }
+
+    #[test]
+    fn atlas_wires_shared_orm_occlusion_and_preserves_cavity_ao() {
+        let mut images = Assets::<Image>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let bank = render::unit_surface::materials_of(look::Look::Diorama, &mut images, &mut materials);
+        let atlas = Atlas::from_materials(&mut images, &mut materials, &bank);
+        let clean = materials.get(&atlas.clean).unwrap();
+        assert!(clean.occlusion_texture.is_some());
+        assert_eq!(clean.occlusion_texture, clean.metallic_roughness_texture);
+        let burned = materials.get(&atlas.burned).unwrap();
+        assert_eq!(burned.occlusion_texture, clean.occlusion_texture);
+        let orm = images.get(clean.occlusion_texture.as_ref().unwrap()).unwrap();
+        let data = orm.data.as_deref().unwrap();
+        // Top-left Plate tile (256x256 within 7x4 atlas) must carry real micro-AO cavities.
+        let mut min_r = 255u8;
+        let stride = WIDTH * COLUMNS * 4;
+        for y in 0..WIDTH {
+            for x in 0..WIDTH {
+                min_r = min_r.min(data[y * stride + x * 4]);
+            }
+        }
+        assert!(min_r < 200, "atlas Plate ORM missing micro-AO cavities: min_r={min_r}");
     }
 }

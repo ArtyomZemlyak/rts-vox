@@ -960,7 +960,7 @@ fn build_pristine(
             {
                 siege_steel(buf);
             }
-            weather(buf, k);
+            render::unit_surface::weather(buf, k);
             for p in &mut buf.pos {
                 *p = p.map(|v| v * scale);
             }
@@ -1244,7 +1244,7 @@ fn build_body(
                 siege_steel(buf);
             }
             if model.is_none() || !unit.revision.dead {
-                weather(buf, k);
+                render::unit_surface::weather(buf, k);
             }
             if model.is_none() && unit.revision.damage > 0 && damaged_part.is_none() {
                 // Quadrant ownership covers the voxel hull. The continuous
