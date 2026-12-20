@@ -17,6 +17,7 @@ from PIL import Image
 from scipy import ndimage
 
 import aaa_blender_kit as kit
+from aaa_recipe import AEGIS_G, Finish, sha, fingerprint
 
 ROOT = Path(__file__).resolve().parent
 BASE = Path("D:/rts-vox-aaa-20261219")
@@ -48,12 +49,17 @@ def materials(tex, cache):
         # Convexity spans entire small plates. Limit wear on the elastomer
         # and replaceable end caps to retain their pigment under grazing light.
         wear = {"belt": .014, "rubber": .005, "ochre": .056, "gun": .035}.get(key, .19 if blend else .09)
+        finish = Finish(paint=AEGIS_G) if blend else None
+        if key in ("sand", "khaki", "ochre"):
+            finish = Finish(paint=AEGIS_G, grain=.19, scratches=True, rolled=.07, oxide=.18)
+        if key == "steel":
+            finish = Finish(lathe_pitch_m=.065)
         mats[key] = kit.make_pbr_material(
             key, albedo_path=desert if blend else None, reg_cache_dir=cache,
             base_srgb=rgb, metallic=metal, roughness=rough, tex_scale=.265,
             texture_blend=blend, edge_wear=wear,
             edge_srgb=(.78,.74,.66), bump_strength=.54, bump_distance=.012,
-            cavity_darken=.43)
+            cavity_darken=.43, finish=finish)
     mats["team_inlay"] = kit.aaa_materials.team_paint(mats["sand"], "team_inlay")
     # Thin enamel softens the highest ridges but retains the relief field.
     coating = mats["team_inlay"].node_tree
@@ -62,9 +68,10 @@ def materials(tex, cache):
     # metal. Keep the desert plates on the kit's pixel-registered relief.
     h = np.asarray(Image.open(relief).convert("L"), dtype=np.float32) / 255
     h = ndimage.gaussian_filter(h, .85, mode="wrap")
-    path = cache / "mechanical16.png"
+    key = fingerprint(dict(source=sha(relief), sigma=.85, mode="wrap"))
+    path = cache / f"mechanical16_{key[:20]}.png"
     Image.fromarray(np.rint(h * 65535).astype(np.uint16)).save(path)
-    tile = bpy.data.images.load(str(path), check_existing=True)
+    tile = kit.load_tile(path)
     tile.colorspace_settings.name = "Non-Color"
     for name in ("gun", "steel"):
         nt = mats[name].node_tree
@@ -81,6 +88,10 @@ def materials(tex, cache):
         bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
         nt.links.new(mapping.outputs[0], sample.inputs[0])
         nt.links.new(sample.outputs[0], bump.inputs["Height"])
+        if bsdf.inputs["Normal"].is_linked:
+            nt.links.new(bsdf.inputs["Normal"].links[0].from_socket, bump.inputs["Normal"])
+        mats[name]["recipe"] = json.dumps(dict(json.loads(mats[name]["recipe"]),
+            mechanical=dict(source=relief.name, repeat_m=1/.58, sigma=.85, strength=.46)))
         nt.links.new(bump.outputs[0], bsdf.inputs["Normal"])
     for key, rgb in [("ion",(.008,.44,1)), ("cyan",(.015,.84,1)),
                      ("amber",(.91,.325,.025))]:
@@ -195,7 +206,7 @@ def hull(f):
         shoulders(f,s)
         foredeck(f,s)
     f.lathe("race","gun",(0,0,0),[(1.25,.84),(1.335,.86),(1.365,.815),(SPLIT-.002,.815)],n=40)
-    f.lathe("bearing","steel",(0,0,0),[(1.357,.83),(1.378,.837)],n=40)
+    f.lathe("bearing","steel",(0,0,0),[(1.357,.83),(1.378,.837)],n=40)["lathe"] = True
     f.box("keel_cap","shadow",(3.058,0,.526),(.117,.725,.33),.047)
     f.box("keel_slot","rubber",(3.12,0,.529),(.03,.52,.153),.014)
     for i in range(-4,5):

@@ -26,7 +26,8 @@ import tempfile
 import time
 import aaa_materials
 import aaa_uv
-from aaa_recipe import MAPS
+from aaa_recipe import MAPS, fingerprint, sha
+from dataclasses import asdict
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -154,11 +155,51 @@ def generate_clean_stealth_armor_tile(out_path: Path, size: int = 2048) -> Path:
     return out_path
 
 
+def paint_mask(size, polygons):
+    mask = Image.new("L", size)
+    draw = ImageDraw.Draw(mask)
+    for polygon in polygons:
+        draw.polygon([(x*size[0]/1024, y*size[1]/1024) for x,y in polygon], fill=255)
+    return mask
+
+
+def unpaint(lum, mask, substrate=None):
+    """Replace paint BEFORE resampling or filtering, including across tile edges."""
+    g = np.asarray(mask, np.float32)/255
+    if g.shape != lum.shape:
+        raise ValueError("Unregistered paint mask")
+    if substrate is None:
+        w = (g == 0).astype(np.float32)
+        if not w.any():
+            raise ValueError("Fully painted tile requires explicit substrate")
+        # Normalized convolution excludes even antialiased paint from the estimate.
+        sigma = max(2, min(lum.shape)/64)
+        blur = lambda a: gaussian_filter(a, sigma, mode="wrap")
+        support = blur(w)
+        substrate = np.divide(blur(lum*w), support, where=support > 1e-6,
+                              out=np.full_like(lum, lum[w > 0].mean()))
+    if substrate.shape != lum.shape:
+        raise ValueError("Unregistered substrate")
+    return np.where(g > 0, substrate, lum)
+
+
+def load_tile(path, space="Non-Color"):
+    import bpy
+    img = bpy.data.images.load(str(path.resolve()), check_existing=True)
+    digest = sha(path)
+    if img.get("source_sha") != digest:
+        img.reload()
+        img["source_sha"] = digest
+    img.colorspace_settings.name = space
+    return img
+
+
 def prepare_registered_detail_maps(
     albedo_path: Path,
     cache_dir: Path,
     size: int = 2048,
     deadzone: float = 0.005,
+    *, mask=None, substrate=None, record=None,
 ) -> tuple[Path, Path]:
     """Build pixel-registered 16-bit height & roughness maps from an albedo tile.
 
@@ -167,11 +208,23 @@ def prepare_registered_detail_maps(
     (instead of flattening 87% of the surface) while avoiding 8-bit quantization static.
     """
     cache_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"{albedo_path.stem}_{size}_v4"
+    import hashlib
+    def digest(image):
+        return hashlib.sha256(image.convert("L").tobytes()).hexdigest() if image is not None else None
+    params = dict(method="registered-v6", size=size, deadzone=deadzone,
+                  source=sha(albedo_path), mask=digest(mask), substrate=digest(substrate))
+    stem = f"{albedo_path.stem}_{size}_{fingerprint(params)[:20]}"
     out_h = cache_dir / f"{stem}_reg_height16.png"
     out_r = cache_dir / f"{stem}_reg_rough_delta.png"
 
-    im = Image.open(albedo_path).convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
+    if record is not None:
+        record.update(params, height=out_h.name, rough_delta=out_r.name)
+    im = Image.open(albedo_path).convert("RGB")
+    if mask is not None:
+        base = None if substrate is None else np.asarray(substrate.convert("L"), np.float32)
+        clean = unpaint(np.asarray(im.convert("L"), np.float32), mask, base)
+        im = Image.fromarray(np.rint(clean).astype(np.uint8))
+    im = im.resize((size, size), Image.Resampling.LANCZOS)
     lum = np.asarray(im.convert("L"), dtype=np.float32) / 255.0
 
     # Mild denoise to strip 1px JPEG ringing while preserving panel seams, bolts & brushed streaks
@@ -721,6 +774,7 @@ def make_pbr_material(
     bump_distance: float = 0.012,
     emissive_srgb: tuple[float, float, float] | None = None,
     emissive_strength: float = 0.0,
+    *, finish=None,
 ):
     """Create a physically calibrated Blender PBR shader with exact sRGB->Linear math,
     readable Nano Banana micro-detail, distinct metallic/roughness material contrast,
@@ -729,6 +783,14 @@ def make_pbr_material(
     import bpy
 
     mat = bpy.data.materials.new(name)
+    record = dict(pigment_srgb=base_srgb, metallic=metallic, roughness=roughness,
+                  edge_wear=edge_wear, edge_srgb=edge_srgb, grime_srgb=grime_srgb,
+                  blend=texture_blend, contrast=albedo_contrast, cavity=cavity_darken,
+                  bump_strength=bump_strength, bump_distance_m=bump_distance,
+                  tile=albedo_path.name if albedo_path else None, repeat_m=1/tex_scale,
+                  emission_srgb=emissive_srgb, emission_strength=emissive_strength,
+                  finish=asdict(finish) if finish else None)
+    mat["recipe"] = json.dumps(record)
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
@@ -772,9 +834,14 @@ def make_pbr_material(
     reg_r_path = None
     if albedo_path is not None and albedo_path.exists():
         c_dir = reg_cache_dir or (albedo_path.parent / "_reg_cache")
-        reg_h_path, reg_r_path = prepare_registered_detail_maps(albedo_path, c_dir)
+        mask = None
+        if finish and finish.paint:
+            with Image.open(albedo_path) as source:
+                mask = paint_mask(source.size, finish.paint)
+        reg_h_path, reg_r_path = prepare_registered_detail_maps(
+            albedo_path, c_dir, mask=mask, record=record.setdefault("detail", {}))
 
-        img = bpy.data.images.load(str(albedo_path), check_existing=True)
+        img = load_tile(albedo_path, "sRGB")
         tex_img = nt.nodes.new("ShaderNodeTexImage")
         tex_img.image = img
         tex_img.projection = "BOX"
@@ -782,7 +849,7 @@ def make_pbr_material(
         nt.links.new(mapping.outputs["Vector"], tex_img.inputs["Vector"])
 
         # 16-bit registered height map preserving seams, bolts & rolled-metal variation
-        h_img = bpy.data.images.load(str(reg_h_path), check_existing=True)
+        h_img = load_tile(reg_h_path)
         h_img.colorspace_settings.name = "Non-Color"
         h_tex = nt.nodes.new("ShaderNodeTexImage")
         h_tex.image = h_img
@@ -838,7 +905,7 @@ def make_pbr_material(
 
     # Registered Roughness variation with genuine specular contrast (worn edges sleek, crevices matte grime)
     if reg_r_path is not None and reg_r_path.exists():
-        r_img = bpy.data.images.load(str(reg_r_path), check_existing=True)
+        r_img = load_tile(reg_r_path)
         r_img.colorspace_settings.name = "Non-Color"
         r_tex = nt.nodes.new("ShaderNodeTexImage")
         r_tex.image = r_img
@@ -847,6 +914,7 @@ def make_pbr_material(
         nt.links.new(mapping.outputs["Vector"], r_tex.inputs["Vector"])
 
         r_map = nt.nodes.new("ShaderNodeMapRange")
+        r_map.name = "PanelRange"
         r_map.inputs["From Min"].default_value = 0.0
         r_map.inputs["From Max"].default_value = 1.0
         r_map.inputs["To Min"].default_value = max(0.08, roughness - 0.14)
@@ -856,9 +924,38 @@ def make_pbr_material(
     else:
         bsdf.inputs["Roughness"].default_value = roughness
 
-    aaa_materials.weather(nt, bsdf, pre_ao_color, edge_lin,
+    fields = None
+    if finish:
+        mat["v6"] = True
+        if finish.grain or finish.rolled or finish.scratches:
+            params = dict(method="periodic-linear-v6", seed=finish.seed, size=512)
+            cache = reg_cache_dir or (albedo_path.parent / "_reg_cache" if albedo_path else None)
+            if cache is None:
+                raise ValueError("A procedural finish without a tile needs reg_cache_dir")
+            path = cache / ("finish_" + fingerprint(params)[:20] + ".png")
+            cache.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(aaa_materials.finish_tile(finish)).save(path)
+            record["micro"] = dict(params, file=path.name, sha=sha(path), space="Non-Color")
+            sample = nt.nodes.new("ShaderNodeTexImage")
+            sample.image = load_tile(path)
+            sample.projection = "BOX"
+            sample.projection_blend = .10
+            coords = nt.nodes.new("ShaderNodeVectorMath")
+            coords.operation = "MULTIPLY_ADD"
+            nt.links.new(tex_coord.outputs["Object"], coords.inputs[0])
+            coords.inputs[1].default_value = (1/finish.repeat_m,)*3
+            phase = nt.nodes.new("ShaderNodeAttribute")
+            phase.attribute_name = "finish_phase"
+            nt.links.new(phase.outputs["Vector"], coords.inputs[2])
+            nt.links.new(coords.outputs[0], sample.inputs[0])
+            channels = nt.nodes.new("ShaderNodeSeparateXYZ")
+            nt.links.new(sample.outputs[0], channels.inputs[0])
+            fields = tuple(channels.outputs)
+    mat["recipe"] = json.dumps(record)
+    height_sock = aaa_materials.weather(nt, bsdf, pre_ao_color, edge_lin,
                           srgb_to_linear(grime_srgb or (.19, .145, .11)),
-                          edge_wear, metallic, team="team" in name.lower())
+                          edge_wear, metallic, team="team" in name.lower(), finish=finish,
+                          fields=fields, height=height_sock, local=tex_coord.outputs["Object"])
 
     # 16-bit Smooth Micro-Seam Bump (crisp readable panel grooves & bolts, zero 8-bit static)
     if height_sock is not None and bump_strength > 0.01:
@@ -1033,6 +1130,35 @@ def embed_maps(path, maps):
     Path(tmp.name).replace(path)
 
 
+def material_record(mat):
+    """Snapshot the final graph after panel copies, enamel and chip overrides."""
+    nodes = mat.node_tree.nodes
+    info = json.loads(mat.get("recipe", "{}"))
+    info["team"] = "team" in mat.name.lower()
+    info["inputs"] = {Path(n.image.filepath).name:sha(Path(n.image.filepath)) for n in nodes
+                      if n.type == "TEX_IMAGE" and n.image and n.image.filepath}
+    info["bumps"] = [dict(distance_m=n.inputs["Distance"].default_value,
+                          strength=n.inputs["Strength"].default_value) for n in nodes if n.type=="BUMP"]
+    if "PanelPigment" in nodes and "PanelMetal" in nodes:
+        info["pigment_linear"] = list(nodes["PanelPigment"].outputs[0].default_value[:3])
+        info["metallic"] = nodes["PanelMetal"].outputs[0].default_value
+        rough = nodes["PanelRoughness"].inputs["A"]
+        if not rough.is_linked:
+            info["roughness"] = rough.default_value
+        elif "PanelRange" in nodes:
+            info["roughness_range"] = [nodes["PanelRange"].inputs[k].default_value
+                                       for k in ("To Min", "To Max")]
+    if "LinearGrain" in nodes:
+        info["finish"]["grain"] = nodes["LinearGrain"].inputs[0].default_value
+    if "ScoreEnable" in nodes:
+        info["finish"]["scratches"] = bool(nodes["ScoreEnable"].outputs[0].default_value)
+    if "pigment_srgb" in info:
+        info["source_swatch_srgb"] = info.pop("pigment_srgb")
+        info.pop("bump_distance_m")
+        info.pop("bump_strength")
+    return info
+
+
 def smart_uv_and_bake_pbr(
     objects: list,
     out_dir: Path,
@@ -1062,6 +1188,15 @@ def smart_uv_and_bake_pbr(
         set_smooth_normals(obj, ang)
 
     aaa_uv.mark_faces(valid_objs)
+    records, parts = {}, []
+    for obj in valid_objs:
+        part = aaa_materials.bind_finish(obj)
+        if part:
+            parts.append(dict(part, materials=[m.name for m in obj.data.materials]))
+        for mat in obj.data.materials:
+            if mat and mat.name not in records:
+                records[mat.name] = material_record(mat)
+    (out_dir/"materials.json").write_text(json.dumps(dict(panels=records, parts=parts), indent=2), encoding="utf8")
     turret_tokens = ("turret", "cannon", "railgun", "barrel", "mantlet", "shield", "vls", "optic", "mast", "bustle", "cupola")
     def rotates(obj):
         if "frame" in obj:

@@ -130,7 +130,8 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
   .shots-grid .shot-wrap img {{ max-height: 205px; }}
   .shots-grid .shot-wrap.wide {{ grid-column: 1 / -1; }}
   .shots-grid .shot-wrap.wide img {{ max-height: 225px; }}
-  button.ctrl {{ background: #1a2436; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer; }}
+  .ctrl {{ background: #1a2436; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer; }}
+  .ctrl[aria-pressed=true], select.ctrl {{ border-color: #0284c7; color: #bae6fd; background: #0c253a; }}
   button.ctrl:hover {{ border-color: var(--accent); color: #fff; }}
   #lightbox {{ position: fixed; inset: 0; background: rgba(4, 7, 13, 0.92); display: none; align-items: center; justify-content: center; z-index: 9999; padding: 24px; cursor: zoom-out; }}
   #lightbox img {{ max-width: 96vw; max-height: 94vh; border-radius: 10px; border: 1px solid #334155; box-shadow: 0 20px 60px rgba(0,0,0,0.8); }}
@@ -164,6 +165,8 @@ lightbox.addEventListener('click', () => {{ lightbox.style.display = 'none'; }})
 window.addEventListener('keydown', (e) => {{ if (e.key === 'Escape') lightbox.style.display = 'none'; }});
 
 const loader = new GLTFLoader();
+const link = new URLSearchParams(location.hash.slice(1) || location.search);
+const modes = ['Final','Albedo','Normal','AO','Roughness','Metallic','Emission'];
 
 
 for (const item of DATA) {{
@@ -182,7 +185,7 @@ for (const item of DATA) {{
         <div style="font-size:12px;color:#94a3b8">${{item.subtitle}}</div>
       </div>
       <div class="pill-row">
-        <span class="pill accent">VXM2 V5 PBR + PMREM IBL + AgX Bloom</span>
+        <span class="pill accent">VXM2 v1 · PBR · PMREM · AgX</span>
         <span class="pill">Текстуры: ${{st.tex_size || '?'}}px · Em ${{st.map_sizes?.emissive || st.tex_size}}px</span>
         <span class="pill">Вокселей: ${{st.cells || '?'}} @ ${{st.mm || '?'}}мм</span>
         <span class="pill">Слайс: ${{st.sliced_tris || '?'}} tris (out_owner=${{st.audit ? st.audit.outside_owner_tris : '?'}})</span>
@@ -195,6 +198,9 @@ for (const item of DATA) {{
         <div class="panel-hdr">
           <span>Студийный 3D предпросмотр (Three.js r170 PMREM + AgX + Bloom, FOV 20°)</span>
           <div style="display:flex;gap:5px;flex-wrap:wrap">
+            <select class="ctrl channel" aria-label="Канал текстуры">${{modes.map(m=>`<option>${{m}}</option>`).join('')}}</select>
+            <button class="ctrl btn-bump">Bump ON</button>
+            <button class="ctrl btn-strip">Strip-Light Studio</button>
             <button class="ctrl btn-front">3/4 Фронт</button>
             <button class="ctrl btn-rear">3/4 Корма</button>
             <button class="ctrl btn-spin">Башня: вкл</button>
@@ -258,7 +264,8 @@ for (const item of DATA) {{
   controls.dampingFactor = 0.07;
 
   // Balanced 3-point key/rim/fill studio lighting matching Diorama sunlight + sky bounce
-  scene.add(new THREE.HemisphereLight(0xc2dcff, 0x2c251e, 0.85));
+  const hemi = new THREE.HemisphereLight(0xc2dcff, 0x2c251e, 0.85);
+  scene.add(hemi);
   const key = new THREE.DirectionalLight(0xfff3e2, 2.4);
   key.position.set(14, 18, 12);
   scene.add(key);
@@ -285,6 +292,61 @@ for (const item of DATA) {{
   composer.addPass(new OutputPass());
 
   const materials = new Set(), textures = new Set();
+  const selected = link.get('model') === item.id;
+  const channel = sec.querySelector('.channel');
+  if (selected && modes.includes(link.get('mode'))) channel.value = link.get('mode');
+  let bump = !selected || link.get('bump') !== '0';
+  let studio = selected && link.get('strip') === '1', stripEnv, sweep = 0;
+  const raw = new THREE.ShaderMaterial({{
+    toneMapped:false,
+    uniforms:{{ atlas:{{value:null}}, mode:{{value:0}} }},
+    vertexShader:`varying vec2 coord;
+      void main(){{ coord=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }}`,
+    fragmentShader:`uniform sampler2D atlas; uniform int mode; varying vec2 coord;
+      void main(){{
+        vec3 p=texture2D(atlas,coord).rgb;
+        if(mode==3) p=p.rrr;
+        if(mode==4) p=p.ggg;
+        if(mode==5) p=p.bbb;
+        gl_FragColor=vec4(p,1.);
+        // sRGB textures decode in hardware. Data textures already carry display codes.
+        if(mode==1 || mode==6){{
+          #include <colorspace_fragment>
+        }}
+      }}`
+  }});
+  function makeStrip() {{
+    const rig = new THREE.Scene();
+    rig.background = new THREE.Color().setRGB(.12,.12,.12);
+    for (const [x,w,power] of [[-2,1.1,26],[1.7,4,0]]) {{
+      const card = new THREE.Mesh(new THREE.PlaneGeometry(w,16),
+        new THREE.MeshBasicMaterial({{side:THREE.DoubleSide,color:new THREE.Color().setRGB(power,power,power)}}));
+      card.position.set(x,5,0);
+      card.rotation.x = Math.PI/2;
+      rig.add(card);
+    }}
+    const gen = new THREE.PMREMGenerator(renderer);
+    stripEnv = gen.fromScene(rig,0);
+    gen.dispose();
+    rig.children.forEach(o=>{{ o.geometry.dispose(); o.material.dispose(); }});
+  }}
+  function inspect() {{
+    const mode = modes.indexOf(channel.value);
+    const mat = materials.values().next().value;
+    if (mode && mat) {{
+      raw.uniforms.mode.value = mode;
+      raw.uniforms.atlas.value = [null,mat.map,mat.normalMap,mat.aoMap,mat.aoMap,mat.aoMap,mat.emissiveMap][mode];
+    }}
+    scene.overrideMaterial = mode && mat ? raw : null;
+    grid.visible = !mode && !studio;
+    if (studio && !stripEnv) makeStrip();
+    for (const light of [hemi,key,rim,fill]) light.visible = !studio;
+    scene.environment = studio ? stripEnv.texture : envTex;
+    scene.environmentRotation.set(0,0,0);
+    for (const m of materials) m.normalScale.set(bump?1:0,bump?m.userData.normalY:0);
+    sec.querySelector('.btn-bump').textContent = bump?'Bump ON':'Bump OFF';
+    sec.querySelector('.btn-strip').setAttribute('aria-pressed',String(studio));
+  }}
   let allied = true, powered = true, cold = false, neutral = false, coldORM = null;
   let snap = 0;
   function paint() {{
@@ -334,7 +396,28 @@ for (const item of DATA) {{
     vp.replaceChildren(message);
   }}
   let turretNode = null;
-  let spinTurret = true;
+  let spinTurret = !studio && !(selected && link.has('yaw'));
+  if (!spinTurret && selected) snap = THREE.MathUtils.degToRad(Number(link.get('yaw')) || 0);
+  function save() {{
+    const cam = [...camera.position.toArray(),...controls.target.toArray()].map(x=>x.toFixed(5)).join(',');
+    const state = new URLSearchParams({{model:item.id,mode:channel.value,cam,bump:+bump,strip:+studio}});
+    if (!spinTurret) state.set('yaw',Math.round(THREE.MathUtils.radToDeg(snap)));
+    history.replaceState(null,'','#'+state);
+  }}
+  channel.onchange = () => {{ inspect(); save(); }};
+  sec.querySelector('.btn-bump').onclick = () => {{ bump=!bump; inspect(); }};
+  sec.querySelector('.btn-strip').onclick = () => {{
+    studio=!studio;
+    if (studio) {{
+      channel.value='Final';
+      spinTurret=false;
+      snap=turretNode?.rotation.y || 0;
+      sec.querySelector('.btn-spin').textContent='Башня: стоп';
+    }}
+    inspect();
+  }};
+  sec.addEventListener('click', e=>{{ if(e.target.matches('button.ctrl')) save(); }});
+  controls.addEventListener('end', save);
   let useBloom = true;
   let camFront = new THREE.Vector3(14, 7.5, 13);
   let camRear = new THREE.Vector3(-14, 8.0, 12);
@@ -358,6 +441,7 @@ for (const item of DATA) {{
           mat.userData.team = /team/i.test([source.name,obj.name,obj.parent?.name].join(' '));
           mat.aoMapIntensity = .95;
           mat.normalScale.set(1,obj.geometry.attributes.tangent ? 1 : -1);
+          mat.userData.normalY = mat.normalScale.y;
           materials.add(mat);
           for (const tex of [mat.map,mat.normalMap,mat.roughnessMap,mat.aoMap,mat.emissiveMap]) {{
             tex.anisotropy = 8; textures.add(tex);
@@ -372,7 +456,7 @@ for (const item of DATA) {{
         }});
       }}
       paint();
-      if (turretNode && !spinTurret) turretNode.rotation.y = snap;
+      inspect();
       const box = new THREE.Box3().setFromObject(model);
       const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
@@ -386,6 +470,17 @@ for (const item of DATA) {{
       camRear = new THREE.Vector3(-dist * 0.66, dist * 0.38, dist * 0.64).add(initTarget);
       camera.position.copy(camFront);
       controls.target.copy(initTarget);
+      if (turretNode && !spinTurret) {{
+        turretNode.rotation.y = snap;
+        sec.querySelector('.btn-spin').textContent='Башня: стоп';
+      }}
+      if (selected) {{
+        const cam=(link.get('cam') || '').split(',').map(Number);
+        if (cam.length===6 && cam.every(Number.isFinite)) {{
+          camera.position.fromArray(cam); controls.target.fromArray(cam,3);
+        }}
+        sec.scrollIntoView();
+      }}
       controls.update();
       }} catch(error) {{ failed(error); }}
     }}, undefined, failed);
@@ -421,10 +516,15 @@ for (const item of DATA) {{
   function animate(now = last) {{
     frame = requestAnimationFrame(animate);
     if (spinTurret) t += Math.min(100, now - last) * .00072;
+    if (studio && !scene.overrideMaterial) {{
+      sweep += Math.min(100,now-last)*.0011;
+      scene.environmentRotation.z = 1.24*Math.sin(sweep);
+    }}
     last = now;
     if (turretNode && spinTurret) turretNode.rotation.y = Math.sin(t) * 0.45;
     controls.update();
-    composer.render();
+    if (scene.overrideMaterial) renderer.render(scene,camera);
+    else composer.render();
   }}
   const observer = new IntersectionObserver(([entry]) => {{
     if (entry.isIntersecting && !frame) {{ last = performance.now(); animate(); }}
@@ -444,6 +544,7 @@ for (const item of DATA) {{
     if (sec.isConnected) return;
     cancelAnimationFrame(frame);
     removal.disconnect(); observer.disconnect(); resize.disconnect(); controls.dispose();
+    stripEnv?.dispose(); raw.dispose();
     for (const object of [...textures,...materials,...composer.passes,composer,environment,renderer]) object.dispose?.();
     scene.traverse(obj => obj.geometry?.dispose());
   }});

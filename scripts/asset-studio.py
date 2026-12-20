@@ -955,9 +955,12 @@ def raster_terrain(height_path, material_path, n, cell, low, high):
     ]}}
 
 
-def find_styles(query, limit=3):
+def find_styles(query, limit=3, *, pipeline=None, material=None, damage=None):
     """Rank the small, offline catalogue without opening artwork or loading the game."""
     styles = load_json(ROOT / "data/asset-studio/styles.json")
+    for key, value in (("pipeline",pipeline), ("material",material), ("damage",damage)):
+        if value:
+            styles = [item for item in styles if item.get(key, "").casefold() == value.casefold()]
 
     def tokens(text):
         return set(re.findall(r"\w+", text.casefold().replace("ё", "е")))
@@ -967,9 +970,9 @@ def find_styles(query, limit=3):
         return styles if not query.strip() else []
     ranked = []
     for item in styles:
-        if query.strip().casefold() == item["id"]:
+        if query.strip().casefold() in (item["id"], item.get("model_id")):
             return [item]
-        names = tokens(item["name"] + " " + item["tags"] + " " + item["id"])
+        names = tokens(" ".join(item.get(k,"") for k in ("name","tags","id","model_id","material")))
         detail = tokens(" ".join(item[k] for k in ("form", "surface", "light", "motion")))
         score = 4 * len(terms & names) + len((terms - names) & detail)
         if score:
@@ -984,6 +987,8 @@ def main():
     styles = subs.add_parser("styles", help="find local visual references by form, surface, light or motion")
     styles.add_argument("query", nargs="*", help="style id or visual keywords")
     styles.add_argument("--json", action="store_true", help="include recipe, preview and code paths")
+    for field in ("pipeline", "material", "damage"):
+        styles.add_argument("--"+field, help="exact "+field+" filter (case insensitive)")
     unit = subs.add_parser("image-unit", help="compile a generated 2x2 sheet without a shape recipe")
     unit.add_argument("--mobility", choices=("Wheels","Walk","Hybrid","Joint"), help="derive four supports or a central hinge from the imported volume")
     unit.add_argument("--max-edge", type=int, default=128, help="cap the longest grid edge in voxels")
@@ -1068,13 +1073,31 @@ def main():
         if args.action == "styles":
             if hasattr(sys.stdout, "reconfigure"):
                 sys.stdout.reconfigure(encoding="utf-8")
-            matches = find_styles(" ".join(args.query))
+            action = args.query[0] if len(args.query)==2 and args.query[0] in ("show","code") else None
+            query = args.query[1] if action else " ".join(args.query)
+            matches = find_styles(query, pipeline=args.pipeline, material=args.material, damage=args.damage)
+            if action:
+                item = next((i for i in matches if query.casefold() in (i["id"], i.get("model_id"))), None)
+                if not item:
+                    raise ValueError(f"Unknown style {query!r} with these filters")
+                if action == "code":
+                    keys = ("id","model_id","source","entry","recipe","keep","change","control","evidence")
+                    item = {k:item[k] for k in keys if k in item}
+                if args.json:
+                    print(json.dumps(item, ensure_ascii=False, indent=2))
+                else:
+                    print(f"{item['source']}  {item['entry']}()")
+                    for key,value in item.items():
+                        if key not in ("source","entry"):
+                            print(f"  {key}  {value}")
+                return
             if args.json:
                 print(json.dumps(matches, ensure_ascii=False, indent=2))
             else:
                 for item in matches:
                     print(f"{item['id']}  {item['name']}  ·  {item['form']}")
-                    print(f"  {item['source']}  {item['entry']}()  ·  data/asset-studio/{item['check']}")
+                    check = item.get("evidence") or "data/asset-studio/"+item["check"]
+                    print(f"  {item['source']}  {item['entry']}()  ·  {check}")
                 if not matches:
                     print("No matching styles. Run styles without a query to list all.")
         elif args.action == "image-unit":

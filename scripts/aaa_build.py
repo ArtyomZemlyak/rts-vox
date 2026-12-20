@@ -11,7 +11,7 @@ import sys
 import time
 from uuid import uuid4
 
-from aaa_recipe import MAPS, MODELS, SCHEMA, fingerprint, sha, verify_manifest
+from aaa_recipe import MAPS, MODELS, SCHEMA, fingerprint, sha, verify_manifest, tile_record
 
 HERE = Path(__file__).resolve().parent
 BASE = Path("D:/rts-vox-aaa-20261219")
@@ -153,7 +153,7 @@ def build(args, run):
         provenance["sources"] = {}
         for file in spec.sources:
             with Image.open(textures/file) as im:
-                provenance["sources"][file] = dict(size=im.size, sha=sha(textures/file))
+                provenance["sources"][file] = tile_record(textures/file, im.size)
                 im.verify()
         kit.reset_scene()
         prefs = bpy.context.preferences.addons["cycles"].preferences
@@ -170,6 +170,7 @@ def build(args, run):
             builder.build(root, textures, size, run_compile=False, **opts)
         else:
             getattr(builder, "build_"+spec.id)(size, False, out=root, textures=textures, **opts)
+        provenance["materials"] = json.loads((baked/"materials.json").read_text(encoding="utf8"))
     run.stage("compile")
     compile_recipe(root, spec, size)
     run.stage("readback")

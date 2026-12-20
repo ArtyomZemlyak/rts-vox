@@ -9,6 +9,58 @@ SCHEMA = "rts-vox.aaa/5"
 MAPS = ("albedo", "normal", "orm", "emissive")
 SCENES = ("scene", "duel", "rear", "rot90", "impact")
 
+# Hand-traced paint keep-outs in the 1024² source, including wrap partners.
+# Leave the diagonal joints and their fasteners outside the polygons.
+AEGIS_G = (
+    ((0,282),(111,282),(111,320),(0,320)),
+    ((913,282),(1023,282),(1023,320),(913,320)),
+    ((260,148),(365,254),(296,254),(260,212)),
+    ((285,121),(320,121),(394,196),(394,230)),
+    ((600,114),(702,115),(600,217)),
+    ((706,0),(747,0),(747,81),(706,40)),
+    ((706,984),(747,943),(747,1023),(706,1023)),
+    ((461,339),(564,339),(544,373),(481,373)),
+    ((461,685),(564,685),(544,651),(481,651)),
+    ((0,719),(78,719),(78,744),(0,744)),
+    ((946,719),(1023,719),(1023,744),(946,744)),
+    ((655,770),(726,770),(764,807),(764,876)),
+    ((631,794),(742,903),(705,903),(631,828)),
+    ((140,0),(173,32),(173,50),(140,22)),
+    ((140,1023),(173,992),(173,974),(140,1002)),
+    ((884,0),(851,32),(851,50),(884,22)),
+    ((884,1023),(851,992),(851,974),(884,1002)),
+)
+# Nimbus has separate IFF geometry. Protect the smooth central coating from
+# printed weave without crossing the curved seam or the four corner bolts.
+NIMBUS_G = (((446,426),(578,426),(588,452),(588,572),(578,598),
+             (446,598),(436,572),(436,452)),)
+
+
+@dataclass(frozen=True)
+class Finish:
+    paint: tuple = ()
+    grain: float = 0.
+    scratches: bool = False
+    rolled: float = 0.
+    oxide: float = 0.
+    lathe_pitch_m: float = 0.
+    seed: int = 603
+    repeat_m: float = 1.6
+    primer: float = .24
+    bare: float = .68
+
+    def __post_init__(self):
+        if not (0 <= self.primer < self.bare <= 1 and self.repeat_m > 0
+                and self.lathe_pitch_m >= 0 and all(0 <= v <= 1 for v in
+                                                     (self.grain, self.rolled, self.oxide))):
+            raise ValueError("Invalid finish parameters")
+
+
+def tile_record(path, size):
+    return dict(size=size, sha=sha(path), role="height" if path.name == RELIEF else "pigment",
+                color_space="Non-Color" if path.name == RELIEF else "sRGB",
+                origin="local registered tile", prompt=None, prompt_version=None, seed=None)
+
 
 def sha(path):
     with Path(path).open("rb") as f:

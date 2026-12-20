@@ -13,6 +13,7 @@ Use the physical recipe and intended motion to choose the route.
 | Concept sheet or silhouette | Classic cells and Studio RON | [image-unit](references/image-unit.md) · compare masks and contact poses |
 | Existing rigid GLB or connected parts | VXP and paired RON | [GLB and assemblies](references/glb-assembly.md) · check every moving frame and attachment |
 | Terrain, prop, building or refinish | Staged recipe and voxel output | [Recipes](references/recipes.md) · compare occupancy and changed bounds |
+| Dry depth, normals and layout | Asset Studio v2 heightfield | [Terrain V6](references/terrain-v6.md) · protect routes and verify packed layers |
 | Parametric fleet solids | Registered VXM1 and body.json | [Foundry](../foundry-3d/SKILL.md) · verify the registry and catalog fingerprint |
 | Textured Blender hero model | VXM2 v1 and matching Studio scenes | [AAA](../aaa-3d-pbr/SKILL.md) · independent readback, replay and native captures |
 

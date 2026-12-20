@@ -43,6 +43,75 @@ def decode_qoi(raw):
         return np.array(im.convert("RGBA"))
 
 
+def surface_samples(v, t, cells, grid, maps, split, reference=None):
+    """Track fixed material points on clipped VXM triangles, in cell units.
+
+    The world probe follows the reference owner. Recover barycentrics on the
+    transformed candidate and compare its stored attributes, never shaded RGB.
+    """
+    pivot = np.array([grid.shape[2]/2, split, grid.shape[0]/2])
+    if reference is None:
+        indices = []
+        xyz = v[t["v"], :3].astype(float)
+        area = np.linalg.norm(np.cross(xyz[:,1]-xyz[:,0], xyz[:,2]-xyz[:,0]), axis=1)
+        for layer in (0, 1):
+            use = np.flatnonzero((t["l"] == layer) & (v[t["v"],7].min(1) > 1/16))
+            if not len(use):
+                continue
+            indices.extend(use[np.argsort(-area[use], kind="stable")[:4]])
+        reference = [dict(triangle=int(i), bary=[.21,.32,.47]) for i in indices]
+    samples, worst = [], 0.
+    for ref in reference:
+        face = t[ref["triangle"]]
+        tri = v[face["v"]].astype(float)
+        owner = cells[face["o"]]
+        bary = np.array(ref["bary"])
+        point = bary @ tri
+        uv = point[6:8]
+        def channels(at):
+            return {k:im[tuple(np.floor(at[::-1]*im.shape[:2]).astype(int) % im.shape[:2])].tolist()
+                    for k, im in maps.items()}
+        sample = dict(triangle=ref["triangle"], bary=ref["bary"], owner=owner.tolist(),
+                      owner_id=int(face["o"]), layer=int(face["l"]), tint=int(face["f"]),
+                      code=int(grid[tuple(owner[::-1])]), local=(point[:3]-owner).tolist(),
+                      uv=uv.tolist(), material=channels(uv))
+        if "owner" in ref:
+            require(sample == ref, "Surface registration changed")
+        for yaw in (0, 90, 180, "fragment"):
+            detached = yaw == "fragment"
+            angle = math.radians(37 if detached else yaw*sample["layer"])
+            c, s = math.cos(angle), math.sin(angle)
+            rot = np.array([[c,0,s],[0,1,0],[-s,0,c]])
+            center = owner + .5 if detached else pivot
+            offset = np.array([4.25,2.1,-3.7]) if detached else center
+            if detached:
+                rot = rot @ np.array([[1,0,0],[0,.8,-.6],[0,.6,.8]])
+            world = (tri[:,:3]-center) @ rot.T + offset
+            # Independent quarter-turn oracle for the tracked rest point.
+            relative = point[:3]-center
+            if detached:
+                x,y,z = relative
+                yz = .6*y+.8*z
+                probe = offset + [c*x+s*yz, .8*y-.6*z, c*yz-s*x]
+            elif sample["layer"] and yaw:
+                x,y,z = relative
+                probe = offset + ([z,y,-x] if yaw == 90 else [-x,y,-z])
+            else:
+                probe = point[:3]
+            weights = np.linalg.lstsq((world[1:]-world[0]).T, probe-world[0], rcond=None)[0]
+            recovered = np.r_[1-weights.sum(), weights]
+            local = rot.T @ (recovered @ world-offset) + center-owner
+            tex = recovered @ tri[:,6:8]
+            err = max(np.abs(recovered @ world-probe).max(),
+                      np.abs(local-sample["local"]).max(), np.abs(tex-uv).max(),
+                      np.abs(recovered-bary).max())
+            worst = max(worst, float(err))
+            require(err < 1e-8 and channels(np.round(tex, 12)) == channels(np.round(uv, 12)),
+                    f"Surface drift at {yaw}")
+        samples.append(sample)
+    return dict(poses=[0,90,180,"fragment"], max_error=worst, samples=samples)
+
+
 def read_vxm(path):
     raw = Path(path).read_bytes()
     require(len(raw) <= 64*1024**2, "Oversize VXM")
@@ -112,6 +181,7 @@ def read_vxm(path):
                        min_n_len=float(np.linalg.norm(v[:,3:6],axis=1).min()),
                        min_t_len=float(np.linalg.norm(v[:,8:11],axis=1).min()))
         frames.append(dict(grid=grid, vertices=nv, triangles=nt, team=int(t["f"].sum()),
+                           surface=surface_samples(v,t,cells,grid,maps,split_y),
                            geometry=metrics, span_m=(np.ptp(v[:,:3].astype(float),axis=0)*mm/1000).tolist(),
                            used=len(np.unique(t["v"])), max_nt=error,
                            mixed_w=int((np.ptp(v[t["v"],11], axis=1)>0).sum())))
@@ -225,6 +295,7 @@ def audit_package(root, spec):
     require(len(vx["frames"]) == 1, "V5 tank recipes require one body frame")
     frame = vx["frames"][0]
     grid = frame.pop("grid")
+    require({s["layer"] for s in frame["surface"]["samples"]} == {0,1}, "Missing surface layer")
     roles = grid % 16
     require(all(ndimage.label(mask)[1] == 1 for mask in (grid, grid[:,:vx["split"]], grid[:,vx["split"]:])),
             "Disconnected hull or turret")

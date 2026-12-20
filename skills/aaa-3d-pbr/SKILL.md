@@ -3,7 +3,7 @@ name: aaa-3d-pbr
 description: Build and verify Blender hero units with VXM2 v1 voxel ownership, Cycles PBR atlases, independent Studio readback, native fracture captures and an offline showcase.
 ---
 
-# AAA 3D PBR · V5
+# AAA 3D PBR · V6
 
 Use [Voxel Studio](../voxel-studio/SKILL.md) for shared capture rules, Classic and VXP.
 [Foundry](../foundry-3d/SKILL.md) owns fleet registration. Loading a Studio VXM2
@@ -19,7 +19,7 @@ Check source hashes, rights, resolution and tile registration. Keep input files 
 ```powershell
 $py = 'D:/rts-vox-tools/venv/Scripts/python.exe'
 $env:CARGO_TARGET_DIR = 'D:/rts-vox-assemblies-20261217/cargo-target'
-$runs = 'D:/rts-vox-aaa-20261219/pipeline-v5/runs'
+$runs = 'D:/rts-vox-aaa-20261219/pipeline-v6/tier1/runs'
 & $py -B scripts/aaa_build.py eclipse_t1 --out $runs --quality final --stages all --jobs 2
 ```
 
@@ -73,6 +73,25 @@ own directory. Run `scripts/test_vxm2_compile.py` and
   Use 256² emission for verified swatches, preserve full resolution for mixed art.
   The standalone compiler inherits `--tex-size` unless `--emissive-size` is set.
   The four streams share 16,777,216 decoded pixels and a 64 MiB package limit.
+
+## V6 finish and inspection
+
+- Pass an opt-in `aaa_recipe.Finish`. Trace paint G on the registered source
+  before resampling. Supply a clean substrate to `prepare_registered_detail_maps`
+  where paint crosses fasteners or joints. Keep the original pigment. Record
+  mask, tile, scale, seed, amplitude and hashes in the material manifest.
+- Multiply the final linear pigment by a blend toward
+  `clamp(microLinear / max(meanLinear, .02), .68, 1.32)`. Seed the periodic
+  field by stable part ID. Keep IFF free of grain and conductive scratches.
+  Expose dielectric primer before bare metal. Gate oxide by deposits, roll
+  by flank normal and lathe grooves by the bearing's local radius.
+- Run `& $py -B scripts/aaa_strip_test.py $glb --out $qa` on a baked GLB.
+  Review both columns and the worst pair. Require the shifted UV copy to fail.
+  Compare the hull and turret samples in the audit through yaw and detachment.
+- Find cards with `python -B scripts/asset-studio.py styles --pipeline VXM2-v1`.
+  Use `styles show aaa-nimbus-strip-light` or `styles code eclipse_t1`.
+  `eclipse` is the observatory. Resolve evidence under the AAA output root.
+  Original implementations draw on cpp-3d-styles ([MIT](NOTICE.md)).
 
 ## Acceptance
 

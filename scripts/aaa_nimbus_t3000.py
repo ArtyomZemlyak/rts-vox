@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 import aaa_blender_kit as kit  # noqa: E402
+from aaa_recipe import NIMBUS_G, Finish
 
 TEX_DIR = Path("D:/rts-vox-aaa-20261219/textures")
 OUT_ROOT = Path("D:/rts-vox-aaa-20261219/nimbus")
@@ -377,11 +378,13 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
     albedo_nimbus = tiles / "nimbus_carapace_albedo.jpg"
     albedo_track = tiles / "track_tread_albedo.jpg"
     reg_cache = output / "baked" / "_reg_cache"
+    shell = Finish(paint=NIMBUS_G, grain=.12, scratches=True, rolled=.035, oxide=.09, seed=613)
 
     mats = {
         # High-sheen satin liquid-titanium carapace (radically sleeker & more metallic than Behemoth's battle steel!)
         "carapace_silver": kit.make_pbr_material(
             "carapace_silver",
+            finish=shell,
             albedo_path=albedo_nimbus,
             reg_cache_dir=reg_cache,
             base_srgb=(0.681, 0.70, 0.735),
@@ -399,6 +402,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         # Darker anodized aerospace titanium for dorsal spine, secondary shells & turret trim
         "carapace_slate": kit.make_pbr_material(
             "carapace_slate",
+            finish=shell,
             albedo_path=albedo_nimbus,
             reg_cache_dir=reg_cache,
             base_srgb=(0.30, 0.36, 0.45),
@@ -416,6 +420,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         # Matte dark carbon-composite in shoulder cutouts, bays & mechanical frames (high contrast vs liquid titanium!)
         "graphite_mech": kit.make_pbr_material(
             "graphite_mech",
+            finish=Finish(paint=NIMBUS_G, lathe_pitch_m=.075),
             albedo_path=albedo_nimbus,
             reg_cache_dir=reg_cache,
             base_srgb=(0.09, 0.11, 0.14),
@@ -486,7 +491,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         mats["carapace_silver"], "carapace_team", metallic_scale=.025, undercoat=.96)
     # Satin insulating enamel over neutral primer, independent of silver reflections.
     paint = mats["carapace_team"].node_tree
-    rough = paint.nodes["PanelRoughness"].inputs["A"].links[0].from_node
+    rough = paint.nodes["PanelRange"]
     rough.inputs["To Min"].default_value = .33
     rough.inputs["To Max"].default_value = .69
     # A narrow graphite keyline keeps the blue pigment distinct from sky
@@ -824,6 +829,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
     )
 
     # Compound-curved Stingray-Droplet Turret with uplifted swept tail fin (`x -> -3.22, z = 2.66`!)
+    objs[-1]["lathe"] = True  # turret local origin is the centre of the neck
     t_rings = [
         _droplet_ring_z(1.94, 0.04, 1.38, 2.05, 1.34, tail_pinch=0.84),
         _droplet_ring_z(2.24, 0.02, 1.66, 2.85, 1.64, tail_pinch=0.82),
