@@ -338,43 +338,46 @@ fn emit_scar_quad(
     dent: f32,
 ) {
     let (n, axis, positive) = super::super::SIDES[side_idx];
-    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-    let mut o = [f32::from(cell[0]), f32::from(cell[1]), f32::from(cell[2])];
+    let u_axis = (axis + if positive { 1 } else { 2 }) % 3;
+    let v_axis = (axis + if positive { 2 } else { 1 }) % 3;
+    let a_vec = Vec3::AXES[axis];
+    let u_vec = Vec3::AXES[u_axis];
+    let v_vec = Vec3::AXES[v_axis];
+    let n_vec = Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32);
+    let n_arr = n_vec.to_array();
+
+    // Inset internal cut cap slightly inside the voxel boundary so exposed
+    // structural steel sits behind torn curved/beveled 3D armor lips instead
+    // of poking blocky corners outside smooth shells.
+    let mut origin = Vec3::from_array(cell.map(f32::from)) - n_vec * 0.06;
     if positive {
-        o[axis] += 1.0;
+        origin += a_vec;
     }
-    let corner = |du: f32, dv: f32| {
-        let mut p = o;
-        p[u] += du;
-        p[v] += dv;
-        (Vec3::from(p) - pivot).to_array()
-    };
-    let (du1, dv1, du2, dv2) = if positive {
-        (1.0, 0.0, 0.0, 1.0)
-    } else {
-        (0.0, 1.0, 1.0, 0.0)
-    };
-    let n_arr = [n[0] as f32, n[1] as f32, n[2] as f32];
-    let n_vec = Vec3::from(n_arr);
-    let t_ref = if n_vec.y.abs() > 0.9 { Vec3::Z } else { Vec3::Y };
-    let tan = t_ref
-        .cross(n_vec)
-        .try_normalize()
-        .unwrap_or(Vec3::X)
-        .extend(1.0)
-        .to_array();
+
+    // Subtle per-cell soot/heat variation so exposed internal structure reads
+    // as layered scorched metal rather than a uniform flat wall.
+    let h = ((u32::from(cell[0]).wrapping_mul(73_856_093))
+        ^ (u32::from(cell[1]).wrapping_mul(19_349_663))
+        ^ (u32::from(cell[2]).wrapping_mul(83_492_791)))
+        & 255;
+    let jitter = 0.86 + (h as f32 / 255.0) * 0.28;
+    let cell_col = [
+        (col[0] * jitter).clamp(0.0, 1.0),
+        (col[1] * jitter).clamp(0.0, 1.0),
+        (col[2] * jitter).clamp(0.0, 1.0),
+        col[3],
+    ];
+
+    // Match `polygon.rs` physical UV scale (1 tile = 8 cells = 1.6 m at 200 mm)
+    // and OpenGL +Y tangent handedness (`B = w * (N x T)` aligned with `-V`).
+    let tan = u_vec.extend(-1.0).to_array();
     let base = buf.pos.len() as u32;
-    for (p, uv) in [
-        (corner(0.0, 0.0), [0.0, 0.0]),
-        (corner(du1, dv1), [1.0, 0.0]),
-        (corner(1.0, 1.0), [1.0, 1.0]),
-        (corner(du2, dv2), [0.0, 1.0]),
-    ] {
-        buf.pos.push(p);
+    for local in [origin, origin + u_vec, origin + u_vec + v_vec, origin + v_vec] {
+        buf.pos.push((local - pivot).to_array());
         buf.nrm.push(n_arr);
-        buf.uv.push(uv);
+        buf.uv.push([local.dot(u_vec) / 8.0, local.dot(v_vec) / 8.0]);
         buf.tan.push(tan);
-        buf.col.push(col);
+        buf.col.push(cell_col);
     }
     buf.idx
         .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -452,33 +455,78 @@ impl Pack {
             1.0,
         ];
 
+        // Smooth spatial dent lookup so vertices lying on sliced voxel-plane seams
+        // share identical displacement and scorch shading across adjacent triangles
+        // (zero seam cracks, and preserves authored PBR albedo instead of black-crushing).
+        let any_dented = state.iter().any(|&d| d > 0.0);
+        let [nx, ny, nz] = rigid.origin;
+        let smooth_vertex_dent = |pos: [f32; 3], below_split: bool, fallback: f32| -> f32 {
+            if !any_dented {
+                return 0.0;
+            }
+            let mut sum = 0.0f32;
+            let mut count = 0u32;
+            let probe = |v: f32, lim: u8| -> [u8; 2] {
+                let lo = (v - 0.06).floor().clamp(0.0, f32::from(lim.saturating_sub(1))) as u8;
+                let hi = (v + 0.06).floor().clamp(0.0, f32::from(lim.saturating_sub(1))) as u8;
+                [lo, hi]
+            };
+            let xs = probe(pos[0], nx);
+            let ys = probe(pos[1], ny);
+            let zs = probe(pos[2], nz);
+            for &x in &xs {
+                for &y in &ys {
+                    if split != 0 && (y < split) != below_split {
+                        continue;
+                    }
+                    for &z in &zs {
+                        let q = [x, y, z];
+                        if let Ok(k) = rigid.lookup.binary_search_by_key(&q, |v| v.0) {
+                            let sd = state[rigid.lookup[k].1 as usize];
+                            if sd >= 0.0 {
+                                sum += sd;
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if count > 0 {
+                sum / (count as f32)
+            } else {
+                fallback
+            }
+        };
+
         for tri in pgroup.tris.iter() {
             let d = state[usize::from(tri.owner)];
             if d < 0.0 {
                 continue;
             }
+            let below_split = rigid.cells[usize::from(tri.owner)].0[1] < split;
             let base_col = if tri.flags & TEAM_TINT_FLAG != 0 {
                 team_col
             } else {
                 [1.0, 1.0, 1.0, 1.0]
             };
-            let col = if d > 0.0 {
-                [
-                    base_col[0] * (1.0 - 0.55 * d),
-                    base_col[1] * (1.0 - 0.58 * d),
-                    base_col[2] * (1.0 - 0.62 * d),
-                    1.0,
-                ]
-            } else {
-                base_col
-            };
             let base = pbr_buf.pos.len() as u32;
             for &vi in &tri.v {
                 let v = pgroup.vertices[vi as usize];
+                let vd = smooth_vertex_dent(v.pos, below_split, d);
                 let mut pos = Vec3::from(v.pos) - pivot_v;
-                if d > 0.0 {
-                    pos -= Vec3::from(v.nrm) * (d * 0.08);
+                if vd > 0.0 {
+                    pos -= Vec3::from(v.nrm) * (vd * 0.055);
                 }
+                let col = if vd > 0.0 {
+                    [
+                        base_col[0] * (1.0 - 0.42 * vd),
+                        base_col[1] * (1.0 - 0.46 * vd),
+                        base_col[2] * (1.0 - 0.50 * vd),
+                        1.0,
+                    ]
+                } else {
+                    base_col
+                };
                 pbr_buf.pos.push(pos.to_array());
                 pbr_buf.nrm.push(v.nrm);
                 pbr_buf.uv.push(v.uv);
@@ -486,9 +534,6 @@ impl Pack {
                 pbr_buf.col.push(col);
             }
             pbr_buf.idx.extend_from_slice(&[base, base + 1, base + 2]);
-            if d > 0.0 {
-                pbr_buf.scars.push((base as usize..base as usize + 3, d));
-            }
         }
 
         // Exposed internal cuts when damaged: emit charred bare-steel caps along cut boundaries.
@@ -640,8 +685,16 @@ mod tests {
             None,
         );
         assert_eq!(pbr_dmg.idx.len(), 3);
+        assert!(pbr_dmg.scars.is_empty(), "PBR mesh must not push procedural finish_damage scars");
+        assert!(pbr_dmg.col.iter().all(|c| c[0] > 0.5), "dented PBR vertex colour must stay legible");
         assert_eq!(scar_dmg.idx.len(), 6); // 1 quad = 2 tris = 6 indices
         assert_eq!(scar_dmg.scars.len(), 1);
+        // Scar quad UVs must use physical 8-cell period (0.125 span per cell, not 1.0 tile-per-cell)
+        let uv_span_u = scar_dmg.uv.iter().map(|u| u[0]).fold(f32::NEG_INFINITY, f32::max)
+            - scar_dmg.uv.iter().map(|u| u[0]).fold(f32::INFINITY, f32::min);
+        assert!((uv_span_u - 0.125).abs() < 1e-5, "scar quad UV span={uv_span_u}");
+        // Scar quad on +X of cell (0,0,0) with pivot_x=1.0 is recessed inward to x = -0.06 (local x = 0.94)
+        assert!((scar_dmg.pos[0][0] - (-0.06)).abs() < 1e-5);
 
         // F3 voxel cells view still works seamlessly.
         let mut cell_bufs = std::array::from_fn(|_| MeshBuf::default());

@@ -637,7 +637,7 @@ pub fn draw(
                     if dead {
                         for (finish, buf) in &mut surfaces {
                             if *finish >= model_atlas::PBR_CHANNEL_BASE {
-                                wreck::charred(buf, look::Finish::Plate as usize);
+                                wreck::charred_pbr(buf);
                             } else {
                                 wreck::charred(buf, *finish);
                             }

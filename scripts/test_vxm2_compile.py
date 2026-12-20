@@ -135,9 +135,44 @@ class Vxm2CompileTests(unittest.TestCase):
             self.assertEqual(blob[:4], b"VXM2")
             stats = json.loads((out_dir / "stats.json").read_text(encoding="utf-8"))
             self.assertGreater(stats["cells"], 10)
-            self.assertGreater(stats["sliced_tris"], 12)
+            self.assertGreater(stats["sliced_tris"], 400)
             self.assertTrue((out_dir / "scene.ron").exists())
             self.assertTrue((out_dir / "duel.ron").exists())
+
+            # Verify binary VXM2 has ZERO unsliced giant triangles (> 1.02 cell span)
+            at = 4 + 6 + 12
+            at += 1 + blob[at]
+            at += 1 + blob[at]
+            for _ in range(4):
+                ql, = struct.unpack_from("<I", blob, at)
+                at += 4 + ql
+            nx, ny, nz, count = struct.unpack_from("<BBBH", blob, at)
+            at += 5 + count * 5
+            vcnt, = struct.unpack_from("<I", blob, at)
+            at += 4
+            verts = np.frombuffer(blob, dtype="<f4", count=vcnt * 12, offset=at).reshape((vcnt, 12))
+            at += vcnt * 48
+            tcnt, = struct.unpack_from("<I", blob, at)
+            at += 4
+            tris = np.array([struct.unpack_from("<III", blob, at + i * 16) for i in range(tcnt)])
+            tp = verts[tris, :3]
+            max_span = float((tp.max(axis=1) - tp.min(axis=1)).max())
+            self.assertLessEqual(max_span, 1.02, f"Unsliced triangle span {max_span} cells > 1.02!")
+
+    def test_tangent_handedness_matches_bevy_opengl_normal_maps(self) -> None:
+        # Quad in XY plane facing +Z, with glTF top-down V (y=1 -> v=0 top, y=0 -> v=1 bottom)
+        pos = np.array([[0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=np.float64)
+        nrm = np.tile(np.array([[0.0, 0.0, 1.0]], dtype=np.float64), (4, 1))
+        uv = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float64)
+        faces = np.array([[0, 2, 1], [0, 3, 2]], dtype=np.int64)
+        tan = vc.compute_tangents(pos, nrm, uv, faces)
+        # Bevy calculates B = w * cross(N, T). OpenGL +G (+Nt.y) must tilt world normal UP (+Y)!
+        for i in range(4):
+            t_vec = tan[i, :3]
+            w = tan[i, 3]
+            b_vec = w * np.cross(nrm[i], t_vec)
+            np.testing.assert_allclose(t_vec, [1.0, 0.0, 0.0], atol=1e-5)
+            np.testing.assert_allclose(b_vec, [0.0, 1.0, 0.0], atol=1e-5)
 
 
 if __name__ == "__main__":

@@ -48,3 +48,22 @@ pub fn charred(buf: &mut MeshBuf, finish: usize) {
     }
     render::model::finish_damage(buf, true);
 }
+
+/// Heat-darkened soot & warm ash multiplier for `VXM2` PBR surfaces whose baked
+/// `albedo` texture already carries physical metal/paint reflectance (unlike
+/// white procedural tile finishes where vertex colour is the sole albedo).
+pub fn charred_pbr(buf: &mut MeshBuf) {
+    for i in 0..buf.pos.len() {
+        let p = Vec3::from(buf.pos[i]);
+        let cell = p.floor();
+        let grain = (cell.dot(Vec3::new(17.1, 7.7, 23.3)).sin() * 437.1)
+            .fract()
+            .abs();
+        let patch = (p.dot(Vec3::new(0.17, 0.11, 0.23)).sin() * 0.5 + 0.5).powi(2);
+        let n = Vec3::from(buf.nrm[i]);
+        let bevel = 1.0 - n.abs().max_element();
+        let soot = (0.48 + patch * 0.22 + grain * 0.08 + n.y.max(0.0) * 0.12 + bevel * 0.08)
+            .clamp(0.42, 0.90);
+        buf.col[i] = [soot, soot * 0.94, soot * 0.88, 1.0];
+    }
+}

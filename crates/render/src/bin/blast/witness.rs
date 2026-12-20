@@ -1382,9 +1382,7 @@ fn build_body(
             .map(|_| model_atlas::buffer(bufs.iter()));
         if let Some((pbr_finish, mut pbuf)) = pbr_mesh_buf {
             if unit.revision.dead {
-                wreck::charred(&mut pbuf, look::Finish::Plate as usize);
-            } else {
-                render::model::finish_damage(&mut pbuf, false);
+                wreck::charred_pbr(&mut pbuf);
             }
             let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
             for p in &mut pbuf.pos {

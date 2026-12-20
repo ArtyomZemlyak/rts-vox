@@ -88,7 +88,8 @@ a local model or paid fallback.
    detached pieces, wrecks, save and restore. Verify a native capture and
    the checker, including gameplay roles and price on stock integration.
    Exercise the stock simulation through the destruction fixture using
-   `cargo run -j 2 --profile sim-test -p sim-cli --example studio-destruction -- out/<id>/scene.ron out/<id>-break`.
+   `cargo run -j 2 --profile sim-test --features foundry -p sim-cli --example studio-destruction -- out/<id>/scene.ron out/<id>-break`
+   (include `--features foundry` whenever loading the resulting `.bin` snapshots into a Foundry-enabled `blast.exe` so `catalog_fingerprint()` matches, and pass a fresh non-existent output directory).
    For a fixture like Solstice that transfers an intact shaped remnant to
    debris within six ticks and leaves it undisturbed, append `--expect-transfer`.
    It compares the surviving cells against detached pieces through tick +180.

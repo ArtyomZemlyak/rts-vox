@@ -53,13 +53,14 @@ Inspect generated textures via `python scripts/image-preview.py <img...>` before
 Write a clean parametric Blender builder script (see reference pilots `scripts/aaa_behemoth_t3000.py` and `scripts/aaa_nimbus_t3000.py`) using `scripts/aaa_blender_kit.py`:
 
 - **Coordinate convention (Blender):** `+X` forward nose, `+Y` left, `+Z` up, in metres. The glTF exporter converts automatically to engine `+X` forward, `+Y` up, `-Z` left.
-- **Turret separation:** Name every rotating turret/barrel/shield/VLS object with one of the turret tokens (`turret`, `cannon`, `railgun`, `barrel`, `mantlet`, `shield`, `vls`, `optic`, `mast`, `bustle`) and keep turret geometry above `turret_y` so the engine's `turret_y` cleanly rotates the turret!
-- **Geometry tools:** `make_box` (with Bevel), `make_loft` (faceted or `subsurf=2` organic curves), `make_lathe` (barrels/collars/wheels), `make_cylinder_between` (hydraulic pistons/antennas/trim conduits), `make_torus_ring` (accelerator coils), `make_dome` (geodesic shield emitter), `boolean_cut` (recessed bays).
-- **Shader & Baking (`make_pbr_material` + `smart_uv_and_bake_pbr`):**
-  - Box-projects Nano Banana albedo + height maps, multiplies Cycles Raytraced AO, blends geometry Pointiness metallic edge wear, and packs one shared UV atlas across all objects.
-  - Keep Blender emissive bake intensity `<= 1.0` so 8-bit `emissive.png` preserves saturated neon color; drive real HDR Bloom via `--emissive-strength 5.0..7.5` in `vxm2_compile.py`.
-  - Outputs `model.glb` + 4 PNG maps (`albedo.png`, `normal.png`, `orm.png`, `emissive.png`).
-  - Use `--tex-size 1024` for fast visual iteration (~15-30s on RTX GPU), and `--tex-size 2048` for final production bake.
+- **Turret separation (`Z_SPLIT`):** Name every rotating turret/barrel/shield/VLS/cupola object with one of the turret tokens (`turret`, `cannon`, `railgun`, `barrel`, `mantlet`, `shield`, `vls`, `optic`, `mast`, `bustle`, `cupola`), keep hull geometry strictly below `Z_SPLIT` and turret geometry strictly above `Z_SPLIT`, set `turret_pivot = (cx, 0.0, Z_SPLIT)`, and pass `--turret-y-glb <Z_SPLIT>` to `vxm2_compile.py` (`0` triangles crossing `turret_y`).
+- **Geometry tools:** `make_box` / `make_oriented_box` / `make_prism_z` / `make_prism_y` (with Bevel), `make_loft` (faceted stealth armor or `subsurf=2` organic curves), `make_lathe` (barrels/collars/wheels — remember closed end caps occlude recessed interiors unless Boolean-hollowed!), `make_cylinder_between` (telescoping hydraulic pistons/antennas), `make_torus_ring` (accelerator coils/launch rings), `make_geodesic_shield_dome` (Goldberg dual hexagonal/pentagonal forcefield dome), `boolean_cut` (transfers cutter material to recessed bays/grooves).
+- **Shader, Normals & Baking (`make_pbr_material` + `smart_uv_and_bake_pbr`):**
+  - **Scene-linear RGB invariant:** All Blender shader RGB sockets are scene-linear — always convert sRGB swatches via `srgb_to_linear`, and **never** use negative linear `ShaderNodeBrightContrast` (clamps R/G < 0 into dark navy blotches).
+  - **16-bit deadzoned micro-bump (zero TV-static normals):** Never feed 8-bit height PNGs or per-pixel Gaussian noise into Cycles `ShaderNodeBump` (`±1/255` steps differentiate into `±25°` TV-static normal noise!). Use `prepare_registered_detail_maps` (`float32` deadzoned flat plates + periodic `scipy.ndimage.gaussian_filter` -> `uint16` `I;16` PNG) with `Bump(Distance=0.005, Strength<=0.30)`. For angular stealth armor, avoid floor-grating tiles with black vent slots under box projection (`generate_clean_stealth_armor_tile`).
+  - **Face-area Weighted Normals & Hero UV Priority:** Apply `WEIGHTED_NORMAL(mode="FACE_AREA", weight=100, keep_sharp=True)` with `default_smooth_angle=19.0` on faceted stealth armor (`48.0` on lathes/cylinders/domes/Subsurf) to eliminate bevel pillow-shading. Down-scale UVs of flat-color emissives (`0.25x`) and tiny micro-hardware (`< 0.24 m^2`) before `uv.pack_islands` so hero armor plates get ~3× higher texel density.
+  - **Emissives & Wreck Power-Off:** Bake dark absorptive glass (`sRGB ~ (0.04, 0.07, 0.11)`) into `albedo.png` for emissive meshes so dead wrecks power off cleanly (no painted cyan stickers), and keep `R <= 0.04` in `emissive_srgb` (two-tone `cyan_deep` + `cyan_core`) with `--emissive-strength 6.0..7.0` so ACES Fitted tonemapping preserves electric blue-cyan HDR Bloom instead of desaturating to flat white.
+  - Outputs `model.glb` + 4 OpenGL (`+X/+Y/+Z`) PNG maps (`albedo.png`, `normal.png`, `orm.png`, `emissive.png`). Use `--tex-size 1024` for fast iteration and `--tex-size 2048` for final production (~35s on RTX 5090 OptiX).
 
 ### Stage 3 — Compile to Engine `VXM2` + Playable Studio Bundle (`scripts/vxm2_compile.py`)
 
@@ -73,38 +74,48 @@ D:\rts-vox-tools\venv\Scripts\python.exe scripts/vxm2_compile.py `
   --out D:\out\studio `
   --title "T-3000 BEHEMOTH" `
   --callsign "BHM-3K" `
-  --target-length 9.6 `
+  --target-length 9.8 `
   --mm 200 `
   --tex-size 2048 `
-  --turret-y-frac 0.53 `
-  --emissive-strength 6.0
+  --turret-y-glb 1.84 `
+  --emissive-strength 6.5
 ```
 
 What `vxm2_compile.py` guarantees:
-- Scales mesh to exact `--target-len` metres, sits base cleanly on `Y = 0`.
-- Voxelizes into a solid physical `body.json` occupancy grid with `CORE`, `ENGINE`, `WEAPON` (continuous X-run for muzzle alignment), and `ARMOUR` roles.
-- Slices every triangle along voxel planes (Sutherland-Hodgman) while linearly interpolating `pos`, smooth `normal`, `uv0`, and `tangent` — zero UV distortion across voxel cuts.
-- Encodes all 4 PBR maps as lossless QOI (decoded natively in pure Rust by `crates/render/src/model/qoi.rs` with mip pyramids + 8× anisotropic filtering).
-- Writes `model.vxm` (`VXM2`), `stats.json`, `scene.ron` (showcase), and `duel.ron` (live combat damage test).
+- Scales mesh to exact `--target-length` metres, resting cleanly on `Y = 0`.
+- Voxelizes via dense adaptive triangle surface sampling + true 3D cavity fill + non-destructive 6-connectivity bridging into `body.json` (`CORE`, `ENGINE`, `WEAPON`, `SENSOR`, `ARMOUR`).
+- **100% unconditional per-voxel triangle slicing** (no `box_vol > 27` skip!) + post-slice vertex welding: every output triangle has `max_span <= 1.00` voxel cell, eliminating stretched triangle spikes under arbitrary combat destruction.
+- Computes OpenGL `+Y` tangents (`w` flipped to match `bevy_mesh::mikktspace` so `B = w * cross(N, T)` points along `-V_gltf`).
+- Encodes all 4 PBR maps as lossless QOI (`crates/render/src/model/qoi.rs` with sRGB/linear/renormalized-normal mip pyramids + 8× anisotropic filtering).
 
-### Stage 4 — Live In-Game RTX Verification & Visual Iteration
+### Stage 4 — Live In-Game RTX Verification & Interactive Showcase
 
-Iterate in the fast cached `sim-test` build of `blast.exe`; build `--release` once after visuals pass:
+Iterate in the cached `sim-test` build of `blast.exe`; build `--release` once after visuals pass:
 
 ```powershell
-# 1. Pristine 3/4 showcase close-up (--shots writes PNGs into the target directory)
-D:\rts-vox-assemblies-20261217\cargo-target\sim-test\blast.exe `
-  --studio D:\out\studio --view exposed --zoom 0.55 --paused `
-  --shots D:\out\captures\showcase --frames 8
+$common = @("--profile-background", "--window", "1600,900", "--fps-limit", "200", "--compute-workers", "2", "--physics-workers", "2", "--nav-workers", "2")
 
-# 2. Live combat destruction (verify voxel holes, charred inner cuts, intact outer PBR)
-D:\rts-vox-assemblies-20261217\cargo-target\sim-test\blast.exe `
-  --studio D:\out\studio --range D:\out\studio\duel.ron --view exposed --zoom 0.70 `
-  --shots D:\out\captures\combat --frames 180
+# 1. Pristine Front 3/4 (`exposed`) & Rear 3/4 (`sheltered`) close-ups
+D:\rts-vox-assemblies-20261217\cargo-target\sim-test\blast.exe @common `
+  --studio D:\out\studio --view exposed --zoom 0.54 --paused --shots D:\out\captures\showcase --frames 8
+D:\rts-vox-assemblies-20261217\cargo-target\sim-test\blast.exe @common `
+  --studio D:\out\studio --view sheltered --zoom 0.54 --paused --shots D:\out\captures\rear --frames 8
 
-# 3. Generate compact previews and inspect *.preview.jpg (never open raw PNGs)
-python scripts/image-preview.py D:\out\captures\showcase\*.png D:\out\captures\combat\*.png
+# 2. Authoritative physical voxel fracture (`sim-cli --features foundry --example studio-destruction`)
+D:\rts-vox-assemblies-20261217\cargo-target\sim-test\examples\studio-destruction.exe D:\out\studio\scene.ron D:\out\break
+D:\rts-vox-assemblies-20261217\cargo-target\sim-test\blast.exe @common `
+  --studio D:\out\studio --load D:\out\break\break.bin --view exposed --zoom 0.58 --paused --shots D:\out\captures\combat\break --frames 8
+
+# 3. Live combat duel (NOTE: always pass `--start-battle` in `--studio` mode so AI & weapons fire!)
+D:\rts-vox-assemblies-20261217\cargo-target\sim-test\blast.exe @common `
+  --studio D:\out\studio --range D:\out\studio\duel.ron --start-battle --view exposed --zoom 0.72 `
+  --shots D:\out\captures\combat\duel --frames 240
+
+# 4. Generate compact previews and inspect *.preview.jpg (never open raw PNGs)
+python scripts/image-preview.py D:\out\captures\showcase\*.png D:\out\captures\rear\*.png D:\out\captures\combat\break\*.png D:\out\captures\combat\duel\*.png
 ```
+
+When building standalone WebGL/Three.js previews (`scripts/aaa_showcase_html.py`), always bind `PMREMGenerator` + `RoomEnvironment` (`scene.environment`) so `metallic > 0.7` reflects environment lighting instead of rendering black, plus `EffectComposer` + `UnrealBloomPass` + `OutputPass` and `flipY = false` on glTF textures.
 
 Check every capture for:
 1. Silhouette & proportions vs. concept sheet (turret size, railgun length, stance width).

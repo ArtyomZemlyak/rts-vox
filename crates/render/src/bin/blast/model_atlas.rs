@@ -120,7 +120,10 @@ impl PbrMaterialBank {
             emissive_texture: emissive_tex,
             ..default()
         };
-        let mut charred = wreck::cool(live.clone());
+        let mut charred = live.clone();
+        charred.base_color = Color::linear_rgb(0.58, 0.53, 0.49);
+        charred.metallic = (tex.metallic_scale * 0.45).clamp(0.0, 1.0);
+        charred.perceptual_roughness = (tex.roughness_scale * 1.35).clamp(0.58, 1.0);
         charred.emissive = LinearRgba::BLACK;
         charred.emissive_texture = None;
         let burned = materials.add(charred);
@@ -406,5 +409,7 @@ mod tests {
         let burned = materials.get(&burned_h).unwrap();
         assert!(burned.emissive_texture.is_none());
         assert_eq!(burned.emissive, LinearRgba::BLACK);
+        assert!(burned.metallic_roughness_texture.is_some());
+        assert!(burned.normal_map_texture.is_some());
     }
 }

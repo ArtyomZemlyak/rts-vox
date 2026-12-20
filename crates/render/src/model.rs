@@ -841,9 +841,6 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                     corpse.is_none().then_some(chunk.cells.as_slice()),
                 );
                 if !pbr_buf.idx.is_empty() {
-                    if !model.charred {
-                        finish_damage(&mut pbr_buf, false);
-                    }
                     for p in &mut pbr_buf.pos {
                         *p = p.map(|v| v * scale);
                     }

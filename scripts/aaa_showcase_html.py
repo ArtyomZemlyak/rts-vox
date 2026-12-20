@@ -1,10 +1,13 @@
 """Build a standalone interactive HTML PBR Showcase (`AAA-Showcase.html`) for VXM2 units.
 
-Shows:
-1. Interactive 3D WebGL PBR viewport (Three.js, telephoto 20° FOV, ACES Filmic,
-   embedded Albedo + Normal + ORM + Emissive textures + turret spin toggle)
-2. Side-by-side comparison: User Concept Art vs. Live In-Game `blast.exe` RTX Captures
-   (Pristine 3/4, Combat Voxel Destruction, and F3 Voxel Grid).
+Features:
+1. Interactive 3D WebGL PBR viewport (Three.js r170, telephoto 20° FOV, ACES Filmic,
+   `RoomEnvironment` PMREM Image-Based Lighting for physically accurate metallic reflections,
+   `EffectComposer` + `UnrealBloomPass` + `OutputPass` real HDR Bloom, embedded Albedo +
+   OpenGL Normal + ORM + Emissive maps, camera presets, and centered bearing turret spin).
+2. Side-by-side comparison: User Concept Art vs. Multi-Angle Live In-Game `blast.exe` RTX 5090
+   Captures (Pristine 3/4, Rear/Flank 3/4, and Honest Voxel Combat Destruction).
+3. Click-to-expand lightbox for inspecting every screenshot & concept sheet in detail.
 """
 from __future__ import annotations
 
@@ -14,7 +17,10 @@ import json
 from pathlib import Path
 
 
-def _b64_uri(path: Path, mime: str) -> str:
+def _b64_uri(path_str: str | None, mime: str) -> str:
+    if not path_str:
+        return ""
+    path = Path(path_str)
     if not path.exists():
         return ""
     data = base64.b64encode(path.read_bytes()).decode("ascii")
@@ -33,14 +39,16 @@ def build_showcase(entries: list[dict], out_html: Path) -> None:
             "id": e["id"],
             "title": e["title"],
             "subtitle": e["subtitle"],
-            "concept_uri": _b64_uri(Path(e["concept"]), "image/jpeg"),
-            "ingame_pristine_uri": _b64_uri(Path(e["ingame_pristine"]), "image/jpeg"),
-            "ingame_combat_uri": _b64_uri(Path(e["ingame_combat"]), "image/jpeg"),
-            "glb_uri": _b64_uri(baked / e["glb_name"], "model/gltf-binary"),
-            "albedo_uri": _b64_uri(baked / "albedo.png", "image/png"),
-            "normal_uri": _b64_uri(baked / "normal.png", "image/png"),
-            "orm_uri": _b64_uri(baked / "orm.png", "image/png"),
-            "emissive_uri": _b64_uri(baked / "emissive.png", "image/png"),
+            "concept_uri": _b64_uri(e.get("concept"), "image/jpeg"),
+            "ingame_pristine_uri": _b64_uri(e.get("ingame_pristine"), "image/jpeg"),
+            "ingame_rear_uri": _b64_uri(e.get("ingame_rear"), "image/jpeg"),
+            "ingame_combat_uri": _b64_uri(e.get("ingame_combat"), "image/jpeg"),
+            "ingame_f3_uri": _b64_uri(e.get("ingame_f3"), "image/jpeg"),
+            "glb_uri": _b64_uri(str(baked / e["glb_name"]), "model/gltf-binary"),
+            "albedo_uri": _b64_uri(str(baked / "albedo.png"), "image/png"),
+            "normal_uri": _b64_uri(str(baked / "normal.png"), "image/png"),
+            "orm_uri": _b64_uri(str(baked / "orm.png"), "image/png"),
+            "emissive_uri": _b64_uri(str(baked / "emissive.png"), "image/png"),
             "stats": stats,
         })
 
@@ -49,37 +57,49 @@ def build_showcase(entries: list[dict], out_html: Path) -> None:
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<title>rts-vox — AAA PBR (VXM2) Showcase</title>
+<title>rts-vox — AAA PBR (VXM2) In-Engine Showcase</title>
 <style>
-  :root {{ color-scheme: dark; --bg: #0b0f17; --card: #121826; --border: #243047; --accent: #38bdf8; --text: #e2e8f0; --muted: #94a3b8; }}
+  :root {{ color-scheme: dark; --bg: #080c14; --card: #101726; --border: #22304a; --accent: #38bdf8; --text: #e2e8f0; --muted: #94a3b8; }}
   * {{ box-sizing: border-box; }}
-  body {{ margin: 0; font-family: system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--text); padding: 20px; }}
+  body {{ margin: 0; font-family: system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--text); padding: 20px 24px; }}
   h1 {{ margin: 0 0 6px; font-size: 22px; letter-spacing: 0.4px; }}
-  .lead {{ color: var(--muted); font-size: 13px; margin-bottom: 18px; }}
-  .unit-section {{ background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-bottom: 22px; }}
+  .lead {{ color: var(--muted); font-size: 13px; margin-bottom: 18px; line-height: 1.5; }}
+  .unit-section {{ background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-bottom: 24px; box-shadow: 0 12px 32px rgba(0,0,0,0.35); }}
   .unit-head {{ display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }}
   .unit-title {{ font-size: 18px; font-weight: 700; color: #f8fafc; }}
   .pill-row {{ display: flex; gap: 6px; flex-wrap: wrap; }}
-  .pill {{ font-size: 11px; padding: 3px 8px; border-radius: 999px; background: #1e293b; border: 1px solid #334155; color: #cbd5e1; }}
-  .pill.accent {{ border-color: #0284c7; color: #7dd3fc; background: #0c2336; }}
-  .grid {{ display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 12px; }}
-  @media (max-width: 1200px) {{ .grid {{ grid-template-columns: 1fr; }} }}
-  .panel {{ background: #090d14; border: 1px solid #1e293b; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }}
-  .panel-hdr {{ display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid #1e293b; background: #0f1623; }}
-  .viewport {{ width: 100%; height: 420px; position: relative; cursor: grab; }}
+  .pill {{ font-size: 11px; padding: 3px 9px; border-radius: 999px; background: #1a2438; border: 1px solid #2e3f5c; color: #cbd5e1; }}
+  .pill.accent {{ border-color: #0284c7; color: #7dd3fc; background: #0c253a; }}
+  .grid {{ display: grid; grid-template-columns: 1.25fr 1.05fr 0.95fr; gap: 12px; }}
+  @media (max-width: 1280px) {{ .grid {{ grid-template-columns: 1fr; }} }}
+  .panel {{ background: #090d15; border: 1px solid #1e293b; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }}
+  .panel-hdr {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; padding: 7px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid #1e293b; background: #0e1524; }}
+  .viewport {{ width: 100%; height: 460px; position: relative; cursor: grab; }}
   .viewport:active {{ cursor: grabbing; }}
-  .shot-wrap {{ flex: 1; display: flex; align-items: center; justify-content: center; padding: 6px; background: #070a10; min-height: 200px; }}
-  .shot-wrap img {{ max-width: 100%; max-height: 408px; border-radius: 6px; object-fit: contain; }}
-  .stack {{ display: grid; grid-template-rows: 1fr 1fr; gap: 10px; }}
-  .stack .shot-wrap img {{ max-height: 196px; }}
-  button.ctrl {{ background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer; }}
+  .shot-wrap {{ flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px; background: #070a10; position: relative; }}
+  .shot-wrap img {{ width: 100%; max-height: 440px; border-radius: 6px; object-fit: contain; cursor: zoom-in; transition: transform 0.15s ease; }}
+  .shot-wrap img:hover {{ transform: scale(1.01); }}
+  .shot-cap {{ font-size: 10px; color: #94a3b8; margin-top: 4px; }}
+  .shots-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px; flex: 1; align-content: center; }}
+  .shots-grid.single-col {{ grid-template-columns: 1fr; }}
+  .shots-grid .shot-wrap img {{ max-height: 205px; }}
+  .shots-grid .shot-wrap.wide {{ grid-column: 1 / -1; }}
+  .shots-grid .shot-wrap.wide img {{ max-height: 225px; }}
+  button.ctrl {{ background: #1a2436; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer; }}
   button.ctrl:hover {{ border-color: var(--accent); color: #fff; }}
+  #lightbox {{ position: fixed; inset: 0; background: rgba(4, 7, 13, 0.92); display: none; align-items: center; justify-content: center; z-index: 9999; padding: 24px; cursor: zoom-out; }}
+  #lightbox img {{ max-width: 96vw; max-height: 94vh; border-radius: 10px; border: 1px solid #334155; box-shadow: 0 20px 60px rgba(0,0,0,0.8); }}
 </style>
 </head>
 <body>
 <h1>rts-vox — AAA 3D PBR (VXM2) In-Engine Showcase</h1>
-<div class="lead">Гибридный пайплайн: Blender 5 (Subsurf/Bevel/Smooth Normals) + Nano Banana 2K PBR текстуры + Cycles RTX OptiX Bake (Albedo/Normal/ORM/Emissive) → VXM2 в живом blast.exe с честными воксельными пробоинами.</div>
+<div class="lead">
+  Физически калиброванный пайплайн <b>VXM2</b>: Blender 5.0 (Boolean recesses, Bevel/Subsurf, Goldberg Geodesic Forcefield, MikkTSpace OpenGL +Y tangents) +
+  пиксельно-совмещённые 2K PBR карты Nano Banana + Cycles RTX 5090 OptiX Bake (<code>Albedo</code> / <code>Normal</code> / <code>ORM</code> / <code>Emissive</code>) →
+  100% повоксельная нарезка треугольников без единого спайка в живом <code>blast.exe</code>. Кликните любой кадр для увеличения.
+</div>
 <div id="root"></div>
+<div id="lightbox"><img id="lightbox-img" src="" alt="Zoomed view"></div>
 
 <script type="importmap">
 {{
@@ -93,9 +113,19 @@ def build_showcase(entries: list[dict], out_html: Path) -> None:
 import * as THREE from 'three';
 import {{ OrbitControls }} from 'three/addons/controls/OrbitControls.js';
 import {{ GLTFLoader }} from 'three/addons/loaders/GLTFLoader.js';
+import {{ RoomEnvironment }} from 'three/addons/environments/RoomEnvironment.js';
+import {{ EffectComposer }} from 'three/addons/postprocessing/EffectComposer.js';
+import {{ RenderPass }} from 'three/addons/postprocessing/RenderPass.js';
+import {{ UnrealBloomPass }} from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {{ OutputPass }} from 'three/addons/postprocessing/OutputPass.js';
 
 const DATA = {payload};
 const root = document.getElementById('root');
+const lightbox = document.getElementById('lightbox');
+const lightboxImg = document.getElementById('lightbox-img');
+lightbox.addEventListener('click', () => {{ lightbox.style.display = 'none'; }});
+window.addEventListener('keydown', (e) => {{ if (e.key === 'Escape') lightbox.style.display = 'none'; }});
+
 const loader = new GLTFLoader();
 const texLoader = new THREE.TextureLoader();
 
@@ -113,6 +143,33 @@ for (const item of DATA) {{
   sec.className = 'unit-section';
   const st = item.stats || {{}};
   const vxmMb = st.vxm_bytes ? (st.vxm_bytes / 1048576).toFixed(2) + ' MB' : '—';
+  const hasRear = Boolean(item.ingame_rear_uri);
+  const hasF3 = Boolean(item.ingame_f3_uri);
+
+  let shotsHtml = '';
+  if (hasRear && hasF3) {{
+    shotsHtml = `
+      <div class="shots-grid">
+        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_pristine_uri}}" alt="Pristine front 3/4"><div class="shot-cap">Фронт 3/4 (blast.exe)</div></div>
+        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_rear_uri}}" alt="Pristine rear 3/4"><div class="shot-cap">Корма / борт 3/4 (blast.exe)</div></div>
+        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Live combat shell puncture"><div class="shot-cap">Живой бой: воксельная пробоина</div></div>
+        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_f3_uri}}" alt="Physical voxel fracture"><div class="shot-cap">Разрушение (0 спайков, свет погашен)</div></div>
+      </div>`;
+  }} else if (hasRear) {{
+    shotsHtml = `
+      <div class="shots-grid">
+        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_pristine_uri}}" alt="Pristine front 3/4"><div class="shot-cap">Фронт 3/4 (blast.exe)</div></div>
+        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_rear_uri}}" alt="Pristine rear 3/4"><div class="shot-cap">Корма 3/4 (blast.exe)</div></div>
+        <div class="shot-wrap wide"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Combat voxel damage"><div class="shot-cap">Честные воксельные пробоины и отрыв узлов (0 спайков!)</div></div>
+      </div>`;
+  }} else {{
+    shotsHtml = `
+      <div class="shots-grid single-col">
+        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_pristine_uri}}" alt="Pristine 3/4"><div class="shot-cap">Целый в игре (blast.exe)</div></div>
+        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Combat voxel damage"><div class="shot-cap">Воксельные пробоины в бою</div></div>
+      </div>`;
+  }}
+
   sec.innerHTML = `
     <div class="unit-head">
       <div>
@@ -120,87 +177,119 @@ for (const item of DATA) {{
         <div style="font-size:12px;color:#94a3b8">${{item.subtitle}}</div>
       </div>
       <div class="pill-row">
-        <span class="pill accent">VXM2 PBR + HDR Bloom</span>
-        <span class="pill">Blender 5 OptiX + Nano Banana</span>
+        <span class="pill accent">VXM2 PBR + PMREM IBL + HDR Bloom</span>
         <span class="pill">Текстуры: ${{st.tex_size || '?'}}px (4×QOI)</span>
         <span class="pill">Вокселей: ${{st.cells || '?'}} @ ${{st.mm || '?'}}мм</span>
+        <span class="pill">Слайс: ${{st.sliced_tris || '?'}} tris</span>
         <span class="pill">VXM2: ${{vxmMb}}</span>
       </div>
     </div>
     <div class="grid">
       <div class="panel">
         <div class="panel-hdr">
-          <span>Интерактивный 3D PBR (Blender + Nano Banana, FOV 20°)</span>
-          <div style="display:flex;gap:6px">
+          <span>Интерактивный 3D PBR (PMREM IBL + UnrealBloom, FOV 20°)</span>
+          <div style="display:flex;gap:5px;flex-wrap:wrap">
+            <button class="ctrl btn-front">3/4 Фронт</button>
+            <button class="ctrl btn-rear">3/4 Корма</button>
             <button class="ctrl btn-spin">Башня: вкл</button>
-            <button class="ctrl btn-reset">Сброс камеры</button>
+            <button class="ctrl btn-bloom">Bloom: вкл</button>
           </div>
         </div>
         <div class="viewport" id="vp-${{item.id}}"></div>
       </div>
       <div class="panel">
-        <div class="panel-hdr"><span>Живой рендер в игре (blast.exe RTX 5090 — целый + боевые пробоины)</span></div>
-        <div class="stack" style="padding:8px;flex:1">
-          <div class="shot-wrap"><img src="${{item.ingame_pristine_uri}}" alt="In-game pristine"></div>
-          <div class="shot-wrap"><img src="${{item.ingame_combat_uri}}" alt="In-game combat voxel holes"></div>
-        </div>
+        <div class="panel-hdr"><span>Живой рендер в движке (blast.exe RTX 5090 — Look::Diorama ACES)</span></div>
+        ${{shotsHtml}}
       </div>
       <div class="panel">
-        <div class="panel-hdr"><span>Исходный концепт-лист</span></div>
-        <div class="shot-wrap"><img src="${{item.concept_uri}}" alt="Concept"></div>
+        <div class="panel-hdr"><span>Исходный концепт пользователя</span></div>
+        <div class="shot-wrap"><img class="zoomable" src="${{item.concept_uri}}" alt="Concept"></div>
       </div>
     </div>
   `;
   root.appendChild(sec);
 
+  for (const imgEl of sec.querySelectorAll('img.zoomable')) {{
+    imgEl.addEventListener('click', () => {{
+      if (imgEl.src) {{
+        lightboxImg.src = imgEl.src;
+        lightbox.style.display = 'flex';
+      }}
+    }});
+  }}
+
   const vp = sec.querySelector(`#vp-${{item.id}}`);
-  const renderer = new THREE.WebGLRenderer({{ antialias: true }});
+  const renderer = new THREE.WebGLRenderer({{ antialias: true, powerPreference: 'high-performance' }});
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(vp.clientWidth, vp.clientHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.25;
+  renderer.toneMappingExposure = 1.12;
   vp.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0c121e);
+  scene.background = new THREE.Color(0x0b101b);
 
-  const camera = new THREE.PerspectiveCamera(20, vp.clientWidth / vp.clientHeight, 0.1, 200);
+  // Physically prefiltered PMREM environment map so metallic titanium/steel reflects real sky/studio!
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.95;
+  pmrem.dispose();
+
+  const camera = new THREE.PerspectiveCamera(20, vp.clientWidth / vp.clientHeight, 0.1, 250);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
+  controls.dampingFactor = 0.07;
 
-  // Studio 3-point PBR lighting
-  scene.add(new THREE.HemisphereLight(0xbcd8ff, 0x263244, 1.35));
-  const key = new THREE.DirectionalLight(0xfff4e4, 2.8);
-  key.position.set(12, 18, 10);
+  // Balanced 3-point key/rim/fill lighting matching Diorama sunlight + sky bounce
+  scene.add(new THREE.HemisphereLight(0xc2dcff, 0x2c251e, 0.85));
+  const key = new THREE.DirectionalLight(0xfff3e2, 2.4);
+  key.position.set(14, 18, 12);
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0x52c8ff, 1.45);
-  rim.position.set(-14, 9, -12);
+  const rim = new THREE.DirectionalLight(0x5ec8ff, 1.35);
+  rim.position.set(-16, 10, -13);
   scene.add(rim);
-  const fill = new THREE.DirectionalLight(0x94a3b8, 0.75);
-  fill.position.set(-8, 4, 14);
+  const fill = new THREE.DirectionalLight(0x9fb4cc, 0.65);
+  fill.position.set(-9, 5, 15);
   scene.add(fill);
 
-  const grid = new THREE.GridHelper(16, 16, 0x24344d, 0x152033);
+  const grid = new THREE.GridHelper(16, 16, 0x263854, 0x141e30);
   scene.add(grid);
 
+  // Real HDR post-processing pipeline with UnrealBloomPass!
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(vp.clientWidth, vp.clientHeight),
+    0.42, // strength
+    0.55, // radius
+    0.82  // threshold (only HDR emissives bloom!)
+  );
+  composer.addPass(bloomPass);
+  composer.addPass(new OutputPass());
+
+  const ormTex = loadTex(item.orm_uri, false);
   const mat = new THREE.MeshStandardMaterial({{
     map: loadTex(item.albedo_uri, true),
     normalMap: loadTex(item.normal_uri, false),
     normalScale: new THREE.Vector2(1.0, 1.0),
-    aoMap: loadTex(item.orm_uri, false),
-    roughnessMap: loadTex(item.orm_uri, false),
-    metalnessMap: loadTex(item.orm_uri, false),
+    aoMap: ormTex,
+    aoMapIntensity: 0.95,
+    roughnessMap: ormTex,
+    metalnessMap: ormTex,
     roughness: 1.0,
     metalness: 1.0,
     emissive: new THREE.Color(0xffffff),
     emissiveMap: loadTex(item.emissive_uri, true),
-    emissiveIntensity: 3.0,
+    emissiveIntensity: 3.4,
   }});
 
   let turretNode = null;
   let spinTurret = true;
-  let initCam = new THREE.Vector3(14, 7.5, 13);
-  let initTarget = new THREE.Vector3(0, 1.4, 0);
+  let useBloom = true;
+  let camFront = new THREE.Vector3(14, 7.5, 13);
+  let camRear = new THREE.Vector3(-14, 8.0, 12);
+  let initTarget = new THREE.Vector3(0, 1.3, 0);
 
   if (item.glb_uri) {{
     loader.load(item.glb_uri, (gltf) => {{
@@ -220,33 +309,44 @@ for (const item of DATA) {{
       model.position.set(-center.x, -box.min.y, -center.z);
       scene.add(model);
 
-      const radius = size.length() * 0.52;
-      const dist = radius / Math.sin(THREE.MathUtils.degToRad(10)) * 1.02;
-      initTarget = new THREE.Vector3(0, size.y * 0.45, 0);
-      initCam = new THREE.Vector3(dist * 0.68, dist * 0.36, dist * 0.64).add(initTarget);
-      camera.position.copy(initCam);
+      const radius = size.length() * 0.50;
+      const dist = radius / Math.sin(THREE.MathUtils.degToRad(10)) * 0.98;
+      initTarget = new THREE.Vector3(0, size.y * 0.44, 0);
+      camFront = new THREE.Vector3(dist * 0.68, dist * 0.34, dist * 0.64).add(initTarget);
+      camRear = new THREE.Vector3(-dist * 0.66, dist * 0.38, dist * 0.64).add(initTarget);
+      camera.position.copy(camFront);
       controls.target.copy(initTarget);
       controls.update();
     }});
   }}
 
+  sec.querySelector('.btn-front').addEventListener('click', () => {{
+    camera.position.copy(camFront);
+    controls.target.copy(initTarget);
+    controls.update();
+  }});
+  sec.querySelector('.btn-rear').addEventListener('click', () => {{
+    camera.position.copy(camRear);
+    controls.target.copy(initTarget);
+    controls.update();
+  }});
   sec.querySelector('.btn-spin').addEventListener('click', (ev) => {{
     spinTurret = !spinTurret;
     ev.target.textContent = spinTurret ? 'Башня: вкл' : 'Башня: стоп';
   }});
-  sec.querySelector('.btn-reset').addEventListener('click', () => {{
-    camera.position.copy(initCam);
-    controls.target.copy(initTarget);
-    controls.update();
+  sec.querySelector('.btn-bloom').addEventListener('click', (ev) => {{
+    useBloom = !useBloom;
+    bloomPass.enabled = useBloom;
+    ev.target.textContent = useBloom ? 'Bloom: вкл' : 'Bloom: выкл';
   }});
 
   let t = 0;
   function animate() {{
     requestAnimationFrame(animate);
     t += 0.012;
-    if (turretNode && spinTurret) turretNode.rotation.y = Math.sin(t) * 0.42;
+    if (turretNode && spinTurret) turretNode.rotation.y = Math.sin(t) * 0.45;
     controls.update();
-    renderer.render(scene, camera);
+    composer.render();
   }}
   animate();
 
@@ -255,6 +355,7 @@ for (const item of DATA) {{
       camera.aspect = vp.clientWidth / vp.clientHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(vp.clientWidth, vp.clientHeight);
+      composer.setSize(vp.clientWidth, vp.clientHeight);
     }}
   }}).observe(vp);
 }}

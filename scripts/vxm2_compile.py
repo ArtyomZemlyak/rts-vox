@@ -303,7 +303,7 @@ def compute_tangents(pos: np.ndarray, nrm: np.ndarray, uv: np.ndarray, faces: np
     fb_t = fb_t / np.maximum(fb_len, 1e-8)
     t_unit = np.where(t_len > 1e-6, t / np.maximum(t_len, 1e-6), fb_t)
 
-    w = np.where(np.sum(np.cross(nrm, t_unit) * tan2, axis=1) < 0.0, -1.0, 1.0)
+    w = np.where(np.sum(np.cross(nrm, t_unit) * tan2, axis=1) > 0.0, -1.0, 1.0)
     return np.column_stack([t_unit, w]).astype(np.float32)
 
 
@@ -338,6 +338,54 @@ def clip_polygon_plane(verts: list[np.ndarray], axis: int, plane_val: float, kee
     return out
 
 
+def _sample_triangles_dense(pos_cells: np.ndarray, faces: np.ndarray, dims: tuple[int, int, int]) -> np.ndarray:
+    """Watertight surface voxelization for arbitrary triangle sizes (adaptive barycentric subdivisions)."""
+    nx, ny, nz = dims
+    grid = np.zeros((nx, ny, nz), dtype=bool)
+    v0 = pos_cells[faces[:, 0]]
+    v1 = pos_cells[faces[:, 1]]
+    v2 = pos_cells[faces[:, 2]]
+
+    edge_len = np.maximum(
+        np.linalg.norm(v1 - v0, axis=1),
+        np.maximum(np.linalg.norm(v2 - v1, axis=1), np.linalg.norm(v0 - v2, axis=1)),
+    )
+
+    def _mark(pts: np.ndarray) -> None:
+        if len(pts) == 0:
+            return
+        ix = np.clip(np.floor(pts[:, 0]).astype(np.int32), 0, nx - 1)
+        iy = np.clip(np.floor(pts[:, 1]).astype(np.int32), 0, ny - 1)
+        iz = np.clip(np.floor(pts[:, 2]).astype(np.int32), 0, nz - 1)
+        grid[ix, iy, iz] = True
+
+    _mark(v0)
+    _mark(v1)
+    _mark(v2)
+    _mark((v0 + v1 + v2) / 3.0)
+    _mark(0.5 * (v0 + v1))
+    _mark(0.5 * (v1 + v2))
+    _mark(0.5 * (v2 + v0))
+
+    # Bucket triangles by required subdivision density so even 30-cell spans get watertight coverage
+    for lo_e, hi_e, subdiv in ((0.55, 2.2, 4), (2.2, 6.5, 12), (6.5, 1e9, 32)):
+        idx = np.where((edge_len > lo_e) & (edge_len <= hi_e))[0]
+        if len(idx) == 0:
+            continue
+        p0, p1, p2 = v0[idx], v1[idx], v2[idx]
+        step = 1.0 / subdiv
+        chunks = []
+        for iu in range(subdiv + 1):
+            u_s = iu * step
+            for iv in range(subdiv + 1 - iu):
+                v_s = iv * step
+                w_s = max(0.0, 1.0 - u_s - v_s)
+                chunks.append(p0 * w_s + p1 * u_s + p2 * v_s)
+        _mark(np.vstack(chunks))
+
+    return grid
+
+
 def voxelize_and_assign(
     pos_cells: np.ndarray,
     nrm: np.ndarray,
@@ -349,72 +397,117 @@ def voxelize_and_assign(
     turret_y: int,
     slice_to_cells: bool = True,
 ):
-    """Build solid voxel occupancy grid + voxel-owned sliced triangles with smooth UV/N/T."""
-    nx, ny, nz = dims
-    grid = np.zeros((nx, ny, nz), dtype=bool)
-
-    # 1. Surface voxelization via dense triangle sampling + interior fill along Y/Z/X
-    v0 = pos_cells[faces[:, 0]]
-    v1 = pos_cells[faces[:, 1]]
-    v2 = pos_cells[faces[:, 2]]
-    tri_cent = (v0 + v1 + v2) / 3.0
-
-    # Sample vertices, edge midpoints, centroids, and dense interior points for larger triangles
-    e01 = 0.5 * (v0 + v1)
-    e12 = 0.5 * (v1 + v2)
-    e20 = 0.5 * (v2 + v0)
-    samples = [v0, v1, v2, e01, e12, e20, tri_cent]
-    edge_len = np.maximum(
-        np.linalg.norm(v1 - v0, axis=1),
-        np.maximum(np.linalg.norm(v2 - v1, axis=1), np.linalg.norm(v0 - v2, axis=1)),
-    )
-    big_idx = np.where(edge_len > 0.65)[0]
-    if len(big_idx) > 0:
-        for u_s in (0.2, 0.4, 0.6, 0.8):
-            for v_s in (0.2, 0.4, 0.6):
-                if u_s + v_s <= 0.99:
-                    w_s = 1.0 - u_s - v_s
-                    samples.append(v0[big_idx] * w_s + v1[big_idx] * u_s + v2[big_idx] * v_s)
-
-    pts = np.vstack(samples)
-    ix = np.clip(np.floor(pts[:, 0]).astype(np.int32), 0, nx - 1)
-    iy = np.clip(np.floor(pts[:, 1]).astype(np.int32), 0, ny - 1)
-    iz = np.clip(np.floor(pts[:, 2]).astype(np.int32), 0, nz - 1)
-    grid[ix, iy, iz] = True
-
-    # Fill interior solid cavities via 3-axis span intersection (keeps exterior ground clearance & track gaps!)
+    """Build solid voxel occupancy grid + 100% voxel-sliced triangles with smooth UV/N/T."""
     from scipy import ndimage
+    from scipy.spatial import cKDTree
 
-    filled = ndimage.binary_fill_holes(grid)
-    # Also fill per-Y horizontal slices inside closed hull contours (handles open bottom/turret rings)
-    for y in range(ny):
-        if filled[:, y, :].any():
-            filled[:, y, :] = ndimage.binary_fill_holes(filled[:, y, :])
-    grid |= filled
+    nx, ny, nz = dims
+    has_authored_layers = turret_y > 0 and bool(np.any(face_layers == 0) and np.any(face_layers == 1))
 
-    # Ensure single 6-connected (face-adjacent) component overall AND per bearing half when turret_y > 0!
+    # 1. Slice triangles along EVERY crossed integer voxel plane (zero >27 fast-path skips!)
+    vert_attr = np.hstack([pos_cells, nrm, uv, tan]).astype(np.float64)
+    sliced_polys: list[tuple[np.ndarray, int]] = []
+
+    for fi in range(len(faces)):
+        i0, i1, i2 = int(faces[fi, 0]), int(faces[fi, 1]), int(faces[fi, 2])
+        tri_v = [vert_attr[i0].copy(), vert_attr[i1].copy(), vert_attr[i2].copy()]
+        authored_layer = int(face_layers[fi]) if turret_y > 0 else 0
+
+        xs = (tri_v[0][0], tri_v[1][0], tri_v[2][0])
+        ys = (tri_v[0][1], tri_v[1][1], tri_v[2][1])
+        zs = (tri_v[0][2], tri_v[1][2], tri_v[2][2])
+        x0, x1 = max(0, int(math.floor(min(xs)))), min(nx - 1, int(math.floor(max(xs))))
+        y0, y1 = max(0, int(math.floor(min(ys)))), min(ny - 1, int(math.floor(max(ys))))
+        z0, z1 = max(0, int(math.floor(min(zs)))), min(nz - 1, int(math.floor(max(zs))))
+
+        spans_cells = (x1 > x0) or (y1 > y0) or (z1 > z0)
+        if not slice_to_cells or not spans_cells:
+            poly_arr = np.asarray(tri_v, dtype=np.float64)
+            lay = authored_layer
+            if turret_y > 0 and not has_authored_layers:
+                lay = 1 if float(poly_arr[:, 1].mean()) >= turret_y else 0
+            sliced_polys.append((poly_arr, lay))
+            continue
+
+        polys = [tri_v]
+        for axis, lo_i, hi_i in ((0, x0, x1), (1, y0, y1), (2, z0, z1)):
+            for cut in range(lo_i + 1, hi_i + 1):
+                next_polys = []
+                cval = float(cut)
+                for poly in polys:
+                    c_min = min(v[axis] for v in poly)
+                    c_max = max(v[axis] for v in poly)
+                    if c_max <= cval + 1e-6:
+                        next_polys.append(poly)
+                    elif c_min >= cval - 1e-6:
+                        next_polys.append(poly)
+                    else:
+                        p_lo = clip_polygon_plane(poly, axis, cval, False)
+                        p_hi = clip_polygon_plane(poly, axis, cval, True)
+                        if len(p_lo) >= 3:
+                            next_polys.append(p_lo)
+                        if len(p_hi) >= 3:
+                            next_polys.append(p_hi)
+                polys = next_polys
+                if not polys:
+                    break
+
+        for poly in polys:
+            poly_arr = np.asarray(poly, dtype=np.float64)
+            # Filter out zero-area degenerate slivers from exact boundary clipping
+            e1 = poly_arr[1, :3] - poly_arr[0, :3]
+            area2 = 0.0
+            for k in range(2, len(poly_arr)):
+                e2 = poly_arr[k, :3] - poly_arr[0, :3]
+                cr = np.cross(e1, e2)
+                area2 += float(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2])
+                e1 = e2
+            if area2 < 1e-12:
+                continue
+            lay = authored_layer
+            if turret_y > 0 and not has_authored_layers:
+                lay = 1 if float(poly_arr[:, 1].mean()) >= turret_y else 0
+            sliced_polys.append((poly_arr, lay))
+
+    # 2. Build 3D solid voxel grid: dense surface + 3D interior cavity fill (NO 2D horizontal slice bridge
+    #    that would fill open gaps between outboard track pods and the central hull!)
+    grid = _sample_triangles_dense(pos_cells, faces, dims)
+    grid |= ndimage.binary_fill_holes(grid)
+
+    # Mark every cell containing a sliced polygon centroid in its assigned frame so thin fins/tips
+    # always own their exact local voxel instead of binding meters away!
+    poly_centroids = np.array([p[:, :3].mean(axis=0) for p, _ in sliced_polys], dtype=np.float64)
+    poly_layers = np.array([lay for _, lay in sliced_polys], dtype=np.int32)
+    if len(poly_centroids) > 0:
+        px = np.clip(np.floor(poly_centroids[:, 0]).astype(np.int32), 0, nx - 1)
+        py = np.clip(np.floor(poly_centroids[:, 1]).astype(np.int32), 0, ny - 1)
+        pz = np.clip(np.floor(poly_centroids[:, 2]).astype(np.int32), 0, nz - 1)
+        if turret_y > 0:
+            py = np.where((poly_layers == 0) & (py >= turret_y), turret_y - 1, py)
+            py = np.where((poly_layers == 1) & (py < turret_y), turret_y, py)
+        grid[px, py, pz] = True
+
+    # Ensure single 6-connected component overall AND per bearing half when turret_y > 0
+    # (bridge all components, never delete occupied surface cells so zero triangles are orphaned!)
     struct6 = ndimage.generate_binary_structure(3, 1)
 
-    def _connect_6(sub: np.ndarray) -> np.ndarray:
-        labeled, n_comp = ndimage.label(sub, structure=struct6)
-        if n_comp <= 1:
-            return sub
-        sizes = ndimage.sum(sub, labeled, range(1, n_comp + 1))
-        main_label = int(np.argmax(sizes)) + 1
-        pts_m = np.argwhere(labeled == main_label)
-        step = max(1, len(pts_m) // 500)
-        pm_sub = pts_m[::step]
-        for cid in range(1, n_comp + 1):
-            if cid == main_label:
-                continue
-            if sizes[cid - 1] < 4:
-                sub[labeled == cid] = False
-            else:
+    def _connect_6_keep_all(sub: np.ndarray) -> np.ndarray:
+        for _ in range(8):
+            labeled, n_comp = ndimage.label(sub, structure=struct6)
+            if n_comp <= 1:
+                return sub
+            sizes = ndimage.sum(sub, labeled, range(1, n_comp + 1))
+            main_label = int(np.argmax(sizes)) + 1
+            pts_m = np.argwhere(labeled == main_label)
+            tree_m = cKDTree(pts_m)
+            for cid in range(1, n_comp + 1):
+                if cid == main_label:
+                    continue
                 pts_c = np.argwhere(labeled == cid)
-                d2 = ((pts_c[:, None, :] - pm_sub[None, :, :]) ** 2).sum(axis=2)
-                ci, mi = np.unravel_index(int(np.argmin(d2)), d2.shape)
-                ax, ay, az = [int(v) for v in pts_c[ci]]
-                bx, by, bz = [int(v) for v in pm_sub[mi]]
+                dists, idxs = tree_m.query(pts_c)
+                best_i = int(np.argmin(dists))
+                ax, ay, az = [int(v) for v in pts_c[best_i]]
+                bx, by, bz = [int(v) for v in pts_m[int(idxs[best_i])]]
                 cx, cy, cz = ax, ay, az
                 while cx != bx:
                     cx += 1 if bx > cx else -1
@@ -425,49 +518,36 @@ def voxelize_and_assign(
                 while cz != bz:
                     cz += 1 if bz > cz else -1
                     sub[cx, cy, cz] = True
-        labeled2, n_comp2 = ndimage.label(sub, structure=struct6)
-        if n_comp2 > 1:
-            sizes2 = ndimage.sum(sub, labeled2, range(1, n_comp2 + 1))
-            keep_label = int(np.argmax(sizes2)) + 1
-            sub = labeled2 == keep_label
         return sub
 
     if turret_y > 0:
-        grid[:, :turret_y, :] = _connect_6(grid[:, :turret_y, :].copy())
-        grid[:, turret_y:, :] = _connect_6(grid[:, turret_y:, :].copy())
-        # Guarantee at least one face-adjacent bearing contact between y=turret_y-1 and y=turret_y
+        if not np.any(grid[:, :turret_y, :]):
+            grid[nx // 2, max(0, turret_y - 1), nz // 2] = True
+        if not np.any(grid[:, turret_y:, :]):
+            grid[nx // 2, turret_y, nz // 2] = True
+        grid[:, :turret_y, :] = _connect_6_keep_all(grid[:, :turret_y, :].copy())
+        grid[:, turret_y:, :] = _connect_6_keep_all(grid[:, turret_y:, :].copy())
         if not np.any(grid[:, turret_y - 1, :] & grid[:, turret_y, :]):
-            pts_lo = np.argwhere(grid[:, :turret_y, :])
             pts_hi = np.argwhere(grid[:, turret_y:, :])
-            if len(pts_lo) and len(pts_hi):
-                # Connect turret centroid column straight down through bearing plane
-                tx = int(round(float(pts_hi[:, 0].mean())))
-                tz = int(round(float(pts_hi[:, 2].mean())))
-                grid[tx, turret_y - 1, tz] = True
-                grid[tx, turret_y, tz] = True
-                grid[:, :turret_y, :] = _connect_6(grid[:, :turret_y, :].copy())
-                grid[:, turret_y:, :] = _connect_6(grid[:, turret_y:, :].copy())
+            tx = int(round(float(pts_hi[:, 0].mean())))
+            tz = int(round(float(pts_hi[:, 2].mean())))
+            grid[tx, turret_y - 1, tz] = True
+            grid[tx, turret_y, tz] = True
+            grid[:, :turret_y, :] = _connect_6_keep_all(grid[:, :turret_y, :].copy())
+            grid[:, turret_y:, :] = _connect_6_keep_all(grid[:, turret_y:, :].copy())
     else:
-        grid = _connect_6(grid)
+        grid = _connect_6_keep_all(grid)
 
-    # Build cell list and lookup
-    occ = np.argwhere(grid)  # sorted by x, y, z
-    # Sort by (z, y, x) so cell_idx = (z*ny + y)*nx + x is ascending
+    occ = np.argwhere(grid)
     order = np.lexsort((occ[:, 0], occ[:, 1], occ[:, 2]))
     occ = occ[order]
-    cell_to_id = {}
-    for cid, (x, y, z) in enumerate(occ):
-        cell_to_id[(int(x), int(y), int(z))] = cid
-
-    # KD-tree fallback for any triangle centroid landing slightly outside nearest occupied cell
-    from scipy.spatial import cKDTree
+    cell_to_id = {(int(x), int(y), int(z)): cid for cid, (x, y, z) in enumerate(occ)}
 
     occ_centers = occ.astype(np.float64) + 0.5
     if turret_y > 0:
         lower_mask = occ[:, 1] < turret_y
-        upper_mask = ~lower_mask
         lower_ids = np.where(lower_mask)[0]
-        upper_ids = np.where(upper_mask)[0]
+        upper_ids = np.where(~lower_mask)[0]
         tree_lower = cKDTree(occ_centers[lower_ids]) if len(lower_ids) else None
         tree_upper = cKDTree(occ_centers[upper_ids]) if len(upper_ids) else None
     else:
@@ -496,68 +576,29 @@ def voxelize_and_assign(
         _, k = tree_all.query([cx, cy, cz])
         return int(k)
 
-    # 2. Slice triangles along voxel cell boundaries (and strictly along turret_y split plane!)
-    # Pack 12-float vertex attributes for clipping
-    vert_attr = np.hstack([pos_cells, nrm, uv, tan]).astype(np.float64)
+    # 3. Emit welded indexed triangles (deduplicates shared slice vertices -> ~3x smaller VXM2!)
+    vert_map: dict[bytes, int] = {}
     out_verts: list[np.ndarray] = []
     out_tris: list[tuple[int, int, int, int, int, int]] = []
 
-    for fi in range(len(faces)):
-        i0, i1, i2 = int(faces[fi, 0]), int(faces[fi, 1]), int(faces[fi, 2])
-        tri_v = [vert_attr[i0].copy(), vert_attr[i1].copy(), vert_attr[i2].copy()]
-        layer = int(face_layers[fi]) if turret_y > 0 else 0
+    def _intern_vert(v: np.ndarray) -> int:
+        v32 = v.astype(np.float32)
+        q = np.round(v32 * np.array([4096.0, 4096.0, 4096.0, 1024.0, 1024.0, 1024.0, 16384.0, 16384.0, 1024.0, 1024.0, 1024.0, 2.0], dtype=np.float32)).astype(np.int32).tobytes()
+        idx = vert_map.get(q)
+        if idx is None:
+            idx = len(out_verts)
+            vert_map[q] = idx
+            out_verts.append(v32)
+        return idx
 
-        # If turret_y split is active, assign layer cleanly by vertical centroid if not tagged
-        if turret_y > 0:
-            mean_y = (tri_v[0][1] + tri_v[1][1] + tri_v[2][1]) / 3.0
-            if mean_y >= turret_y - 0.15:
-                layer = 1
-            elif mean_y < turret_y - 0.5:
-                layer = 0
-
-        # Check voxel span of this triangle
-        xs = (tri_v[0][0], tri_v[1][0], tri_v[2][0])
-        ys = (tri_v[0][1], tri_v[1][1], tri_v[2][1])
-        zs = (tri_v[0][2], tri_v[1][2], tri_v[2][2])
-        x0, x1 = max(0, int(math.floor(min(xs)))), min(nx - 1, int(math.floor(max(xs))))
-        y0, y1 = max(0, int(math.floor(min(ys)))), min(ny - 1, int(math.floor(max(ys))))
-        z0, z1 = max(0, int(math.floor(min(zs)))), min(nz - 1, int(math.floor(max(zs))))
-
-        spans_cells = (x1 > x0) or (y1 > y0) or (z1 > z0)
-        if not slice_to_cells or not spans_cells or ((x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 27):
-            # Fast path: single cell or tiny sliver
-            cx = (xs[0] + xs[1] + xs[2]) / 3.0
-            cy = (ys[0] + ys[1] + ys[2]) / 3.0
-            cz = (zs[0] + zs[1] + zs[2]) / 3.0
-            owner = nearest_owner(cx, cy, cz, layer)
-            base = len(out_verts)
-            out_verts.extend(tri_v)
-            out_tris.append((base, base + 1, base + 2, owner, layer, 0))
-            continue
-
-        # Slice polygon along crossed integer cell planes (Sutherland-Hodgman)
-        polys = [tri_v]
-        for axis, lo_i, hi_i in ((0, x0, x1), (1, y0, y1), (2, z0, z1)):
-            for cut in range(lo_i + 1, hi_i + 1):
-                next_polys = []
-                for poly in polys:
-                    p_lo = clip_polygon_plane(poly, axis, float(cut), False)
-                    p_hi = clip_polygon_plane(poly, axis, float(cut), True)
-                    if len(p_lo) >= 3:
-                        next_polys.append(p_lo)
-                    if len(p_hi) >= 3:
-                        next_polys.append(p_hi)
-                polys = next_polys
-                if not polys:
-                    break
-
-        for poly in polys:
-            c = np.mean(poly, axis=0)
-            owner = nearest_owner(float(c[0]), float(c[1]), float(c[2]), layer)
-            base = len(out_verts)
-            out_verts.extend(poly)
-            for k in range(2, len(poly)):
-                out_tris.append((base, base + k - 1, base + k, owner, layer, 0))
+    for idx_p, (poly_arr, lay) in enumerate(sliced_polys):
+        c = poly_centroids[idx_p]
+        owner = nearest_owner(float(c[0]), float(c[1]), float(c[2]), lay)
+        v_ids = [_intern_vert(v) for v in poly_arr]
+        for k in range(2, len(v_ids)):
+            a, b, d_v = v_ids[0], v_ids[k - 1], v_ids[k]
+            if a != b and b != d_v and a != d_v:
+                out_tris.append((a, b, d_v, owner, lay, 0))
 
     return occ, grid, np.asarray(out_verts, dtype=np.float32), out_tris
 
@@ -823,6 +864,7 @@ def main() -> int:
     ap.add_argument("--mm", type=int, default=200)
     ap.add_argument("--target-length", type=float, default=6.6, help="Target X length in metres (scales GLB uniformly)")
     ap.add_argument("--turret-y-frac", type=float, default=0.52, help="Split plane Y fraction (0 to disable)")
+    ap.add_argument("--turret-y-glb", type=float, default=None, help="Exact split plane Y in GLB metres (overrides --turret-y-frac)")
     ap.add_argument("--tex-size", type=int, default=1024, help="Power-of-two QOI texture resolution (1024 or 2048)")
     ap.add_argument("--emissive-strength", type=float, default=4.5)
     ap.add_argument("--roughness-scale", type=float, default=1.0)
@@ -854,7 +896,11 @@ def main() -> int:
         pos_cells[:, a] = np.clip(pos_cells[:, a], 0.0, float(d) - 1e-4)
 
     dims = (nx, ny, nz)
-    turret_y = int(round(ny * args.turret_y_frac)) if args.turret_y_frac > 0.0 else 0
+    if args.turret_y_glb is not None:
+        ty_cells = (args.turret_y_glb - float(bmin[1])) * scale_m / cell_m
+        turret_y = max(1, min(ny - 1, int(round(ty_cells))))
+    else:
+        turret_y = int(round(ny * args.turret_y_frac)) if args.turret_y_frac > 0.0 else 0
     if turret_y >= ny:
         turret_y = ny - 1
 
