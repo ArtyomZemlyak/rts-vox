@@ -115,6 +115,12 @@ def _inlay(shell, name, mat, path, width, lift, side=0.0):
         rings.append([tuple(v - lift * direction) for v in row] +
                      [tuple(v + .018 * direction) for v in reversed(row)])
     strip = kit.make_loft(name, rings, mat=mat)
+    if "team" in mat.name:
+        # Measure across the swept strip before the hull/turret join. Both
+        # skins of each six-vertex section share the same centre line.
+        field = strip.data.attributes.new("iff_center", "FLOAT", "POINT")
+        for vertex in strip.data.vertices:
+            field.data[vertex.index].value = float(vertex.index % 6 in (1, 4))
     strip["smooth_angle"] = 48.0
     return strip
 
@@ -162,7 +168,7 @@ def build_fluidic_pod(prefix: str, cx: float, cy: float, is_front: bool, mats: d
                 axis_origin=(cx + dx_d, cy, 0.28),
                 axis="Y",
                 segments=16,
-                mat=mats["carapace_slate"],
+                mat=mats["graphite_mech"],
             )
         )
 
@@ -214,12 +220,12 @@ def build_fluidic_pod(prefix: str, cx: float, cy: float, is_front: bool, mats: d
         _crescent_arch_ring_x(cx + half_len - 0.26, cy, 0.38, 0.98, half_w * 1.00, half_w * 0.74, 0.34),
         _crescent_arch_ring_x(cx + half_len + 0.14, cy, 0.32, 0.56, half_w * 0.68, half_w * 0.48, 0.12),
     ]
-    cowl_obj = kit.make_loft(f"{prefix}_fluidic_cowl", cowl_rings, mat=mats["carapace_silver"], subsurf=2)
+    cowl_obj = kit.make_loft(f"{prefix}_fluidic_cowl", cowl_rings, mat=mats["pod_shell"], subsurf=2)
 
     objs.append(cowl_obj)
     crown = lambda t: (cx - 1.08 + 2.12 * t, cy + side * (.08 + .08 * math.sin(math.pi * t)))
     objs.append(_inlay(cowl_obj, f"{prefix}_channel", mats["graphite_mech"], crown, .097, .012))
-    objs.append(_inlay(cowl_obj, f"{prefix}_glow", mats["cyan_core"], crown, .038, .022))
+    objs.append(_inlay(cowl_obj, f"{prefix}_glow", mats["filament"], crown, .038, .022))
     objs.append(_inlay(cowl_obj, f"{prefix}_team_band", mats["carapace_team"],
                        lambda t: (cx - .92 + 1.66 * t, cy + side * (.30 + .091 * math.sin(math.pi * t))),
                        .18, .018))
@@ -301,7 +307,7 @@ def build_fluidic_pod(prefix: str, cx: float, cy: float, is_front: bool, mats: d
             axis="Y",
             major_seg=24,
             minor_seg=8,
-            mat=mats["cyan_core"],
+            mat=mats["filament"],
         )
     )
     # Sleek flanking dark anodized aero fairings fore/aft of the mechanical hub
@@ -378,13 +384,13 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
             "carapace_silver",
             albedo_path=albedo_nimbus,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.64, 0.70, 0.78),
+            base_srgb=(0.681, 0.70, 0.735),
             metallic=0.84,
             roughness=0.22,
             tex_scale=0.38,
             albedo_contrast=0.62,
-            texture_blend=0.72,
-            edge_wear=0.14,
+            texture_blend=0.56,
+            edge_wear=0.048,
             edge_srgb=(0.86, 0.90, 0.96),
             cavity_darken=0.34,
             bump_strength=0.42,
@@ -401,7 +407,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
             tex_scale=0.44,
             albedo_contrast=0.58,
             texture_blend=0.68,
-            edge_wear=0.12,
+            edge_wear=0.035,
             edge_srgb=(0.70, 0.76, 0.84),
             cavity_darken=0.36,
             bump_strength=0.40,
@@ -418,7 +424,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
             tex_scale=0.58,
             albedo_contrast=0.50,
             texture_blend=0.52,
-            edge_wear=0.06,
+            edge_wear=0.016,
             cavity_darken=0.32,
             bump_strength=0.34,
         ),
@@ -463,7 +469,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         "cyan_deep": kit.make_pbr_material(
             "cyan_deep",
             emissive_srgb=(0.0, 0.44, 1.0),
-            emissive_strength=0.86,
+            emissive_strength=0.54,
         ),
         "cyan_core": kit.make_pbr_material(
             "cyan_core",
@@ -473,10 +479,51 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         "shield_pane": kit.make_pbr_material(
             "shield_pane",
             emissive_srgb=(0.0, 0.30, 0.90),
-            emissive_strength=0.50,
+            emissive_strength=0.72,
         ),
     }
-    mats["carapace_team"] = kit.aaa_materials.team_paint(mats["carapace_silver"], "carapace_team")
+    mats["carapace_team"] = kit.aaa_materials.team_paint(
+        mats["carapace_silver"], "carapace_team", metallic_scale=.025, undercoat=.96)
+    # Satin insulating enamel over neutral primer, independent of silver reflections.
+    paint = mats["carapace_team"].node_tree
+    rough = paint.nodes["PanelRoughness"].inputs["A"].links[0].from_node
+    rough.inputs["To Min"].default_value = .33
+    rough.inputs["To Max"].default_value = .69
+    # A narrow graphite keyline keeps the blue pigment distinct from sky
+    # reflections at shallow camera angles. Retain the registered relief.
+    center = paint.nodes.new("ShaderNodeAttribute")
+    center.attribute_name = "iff_center"
+    rim = paint.nodes.new("ShaderNodeMapRange")
+    rim.interpolation_type = "SMOOTHSTEP"
+    rim.inputs["From Min"].default_value = .10
+    rim.inputs["From Max"].default_value = .22
+    rim.inputs["To Min"].default_value = .035
+    paint.links.new(center.outputs["Fac"], rim.inputs["Value"])
+    primer = paint.nodes.new("ShaderNodeMixRGB")
+    primer.inputs[1].default_value = (.018, .018, .018, 1.)
+    paint.links.new(rim.outputs[0], primer.inputs[0])
+    paint.links.new(paint.nodes["PanelPigment"].outputs[0], primer.inputs[2])
+    paint.links.new(primer.outputs[0], paint.nodes["PanelDetail"].inputs["A"])
+    # Shade the lower crescent continuously, preserving its smooth normals.
+    pod = mats["pod_shell"] = mats["carapace_silver"].copy()
+    pod.name = "smoked_titanium"
+    tree = pod.node_tree
+    z = tree.nodes.new("ShaderNodeSeparateXYZ")
+    tree.links.new(tree.nodes.new("ShaderNodeNewGeometry").outputs["Position"], z.inputs[0])
+    fade = tree.nodes.new("ShaderNodeMapRange")
+    fade.interpolation_type = "SMOOTHSTEP"
+    for key, value in [("From Min", .50), ("From Max", .87), ("To Min", .095), ("To Max", 1.)]:
+        fade.inputs[key].default_value = value
+    tree.links.new(z.outputs["Z"], fade.inputs["Value"])
+    shade = tree.nodes.new("ShaderNodeMixRGB")
+    shade.blend_type = "MULTIPLY"
+    shade.inputs[0].default_value = 1.
+    base = tree.nodes["PanelDetail"].inputs["A"]
+    tree.links.new(base.links[0].from_socket, shade.inputs[1])
+    tree.links.new(fade.outputs[0], shade.inputs[2])
+    tree.links.new(shade.outputs[0], base)
+    mats["filament"] = kit.make_pbr_material(
+        "filament", emissive_srgb=(.025, .74, 1.), emissive_strength=.24)
 
     objs: list = []
 
@@ -567,7 +614,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         # Follow the subdivided shoulder instead of intersecting it with straight boxes.
         shoulder = lambda t: (2.65 - 1.95 * t, sy * (.32 + .89 * math.sin(1.38 * t)))
         objs.append(_inlay(hull_body, f"hull_shoulder_{sy}", mats["graphite_mech"], shoulder, .19, .016))
-        objs.append(_inlay(hull_body, f"hull_seam_{sy}", mats["cyan_core"], shoulder, .046, .032))
+        objs.append(_inlay(hull_body, f"hull_seam_{sy}", mats["filament"], shoulder, .046, .032))
 
         # Upper glacis streamlined teardrop sensor blister + optical glass lens + glowing optic core
         sx_b, sy_b, sz_b = 1.48, sy * 0.84, 1.38
@@ -827,7 +874,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
     for sy in (-1.0, 1.0):
         cheek = lambda t: (1.29 - 2.05 * t, 2.19 + .18 * t)
         objs.append(_inlay(turret_shell, f"turret_channel_{sy}", mats["graphite_mech"], cheek, .105, .014, sy))
-        objs.append(_inlay(turret_shell, f"turret_seam_{sy}", mats["cyan_core"], cheek, .042, .027, sy))
+        objs.append(_inlay(turret_shell, f"turret_seam_{sy}", mats["filament"], cheek, .042, .027, sy))
         objs.append(_inlay(turret_shell, f"turret_team_{sy}", mats["carapace_team"],
                            lambda t: (1.08 - 1.89 * t, 2.35 + .145 * t), .175, .018, sy))
 
@@ -921,7 +968,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
             axis="Z",
             major_seg=28,
             minor_seg=8,
-            mat=mats["cyan_core"],
+            mat=mats["filament"],
         )
     )
     objs.append(

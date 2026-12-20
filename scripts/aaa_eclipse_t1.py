@@ -42,25 +42,28 @@ def materials(tiles, cache):
         return kit.make_pbr_material(
             name, texture, cache, base_srgb=rgb, metallic=metal, roughness=rough,
             tex_scale=scale, texture_blend=blend, edge_wear=wear,
-            edge_srgb=(.61, .64, .68), bump_strength=.5, bump_distance=depth)
+            edge_srgb=(.55, .536, .51), bump_strength=.5, bump_distance=depth)
 
     def light(name, green, blue, power):
         return kit.make_pbr_material(name, emissive_srgb=(1, green/255, blue/255),
                                      emissive_strength=power)
 
     m = {
-        "shell": alloy("obsidian", (.277, .266, .265), .37, .53, .72, .092, .27, depth=.014),
-        "facet": alloy("titanium", (.353, .343, .342), .48, .44, .68, .12, .29, depth=.013),
-        "shadow": alloy("black_oxide", (.159, .146, .143), .38, .56, .69, .063),
+        "shell": alloy("obsidian", (.188, .166, .145), .21, .63, .36, .029, .27, depth=.014),
+        "facet": alloy("titanium", (.28, .245, .206), .42, .355, .43, .047, .27, depth=.013),
+        "satin": alloy("satin_graphite", (.26, .234, .215), .42, .32, .49, .052, .27),
+        "soot": alloy("louver_oxide", (.136, .121, .106), .25, .71, .31, .035, .54),
+        "throat": light("hot_ceramic", 76, 27, .38),
+        "shadow": alloy("black_oxide", (.136, .111, .094), .29, .59, .39, .027),
         "steel": alloy("brushed_gunmetal", (.48, .49, .505), .78, .29, .45, .16, .54),
         "iron": alloy("machinery", (.29, .285, .29), .63, .41, .56, .11, .65),
         "well": alloy("recess", (.077, .081, .092), .31, .68, .58, .03, .57),
-        "track": alloy("tread_steel", (.235, .226, .22), .56, .48, .72, .12, .48, tread),
+        "track": alloy("tread_steel", (.235, .226, .22), .56, .48, .72, .053, .48, tread),
         "pad": alloy("vulcanized", (.101, .108, .116), .08, .83, .61, .03, .53, tread),
         "red": light("fracture", 34, 20, .92),
         "hot": light("optronic", 69, 24, 1),
         "dim": light("induction", 16, 8, .136),
-        "hub": light("rotor_heat", 10, 5, .059),
+        "hub": light("rotor_heat", 10, 5, .007),
     }
     m["team"] = kit.aaa_materials.team_paint(m["shell"], "team_iff")
     nodes = m["iron"].node_tree.nodes
@@ -255,14 +258,14 @@ class Tank:
             self.box("deck_well", "well", (-2.32, s*.593, 1.153), (1.106, .803, .129), .032)
             for i in range(9):
                 x = -2.793+i*.117
-                self.beam("louver", "iron", (x-.052, s*.589, 1.265),
+                self.beam("louver", "soot", (x-.052, s*.589, 1.265),
                           (x+.042, s*.589, 1.22), .74, .041, .006)
                 if i%3 == 0:
-                    self.box("thermal", "dim", (x-.063, s*.583, 1.226), (.021, .613, .016), .002)
+                    self.box("thermal", "throat", (x-.063, s*.583, 1.226), (.021, .613, .016), .002)
             self.box("exhaust", "well", (-2.877, s*.559, .831), (.099, .758, .41), .035)
             for i in range(4):
                 z = .693+i*.088
-                self.box("heat", "red" if i==3 else "dim", (-2.929, s*.559, z), (.012, .58, .018), .002)
+                self.box("heat", "throat" if i==3 else "dim", (-2.929, s*.559, z), (.012, .58, .018), .002)
                 self.box("vane", "steel", (-2.921, s*.559, z+.037), (.062, .699, .029), .005)
             self.box("bumper", "iron", (-2.867, s*.523, .52), (.143, .941, .141), .032)
             self.spin("tow", "steel", (0, s*.717, .531), "X", [(-2.953, .098), (-2.852, .085)], 8)
@@ -280,7 +283,7 @@ class Tank:
             return [(x, y+s*u*w, z+v*h+offset) for u, v in
                     [(-.72, -1), (.64, -1), (1, -.53), (1, .53), (.56, 1),
                      (-.73, 1), (-1, .72), (-1, -.64)]]
-        self.shell("mantlet", "shadow",
+        self.shell("mantlet", "satin",
                    [profile(-1.456,.227,.186,.012), profile(-1.21,.294,.256,.025),
                     profile(.38,.285,.248,.02), profile(.882,.204,.174)], .019)
         self.shell("mantlet_cap", "facet",
@@ -356,7 +359,7 @@ class Tank:
                        (1.224,s*.65,1.745),(.636,s*.972,1.658)], (-.06,-s*.05,-.092), .012)
             self.beam("trim", "well", roof(.697,.303), roof(1.221,.629), .05,.028)
             self.beam("cheek_line", "red", roof(.734,.327,.015), roof(1.146,.583,.015), .012,.012,.002)
-            self.plate("roof", "facet", [(-1.313,s*.422,2.016), (-1.06,s*.703,2.016),
+            self.plate("roof", "satin", [(-1.313,s*.422,2.016), (-1.06,s*.703,2.016),
                        (.281,s*.703,2.016), (.66,s*.266,2.016), (.66,s*.016,2.016),
                        (-1.297,s*.016,2.016)], (0,0,-.055), .01)
             for x0,x1 in ((-.982,-.81),(-.751,.232)):

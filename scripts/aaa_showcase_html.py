@@ -47,7 +47,8 @@ def _bundle(source: str, web_root: Path) -> str:
     return f"/*! {license_text} */\n{bundle}"
 
 
-CAPTIONS = {"clean":"Целая модель", "rear":"Корма", "duel":"Дуэль", "ready":"Исходная позиция",
+CAPTIONS = {"clean":"Целая модель · вид спереди", "rear":"Корма", "duel":"Дуэль", "ready":"Исходная позиция",
+            "scene_break":"Разрушение · центральный удар",
             "cells":"F3 · Воксели", "grid":"F4 · Сетка", "break":"Момент разрушения",
             "after6":"Через 6 тиков", "after180":"Через 180 тиков", "cold":"Остывший остов",
             "impact":"Попадание", "rot90":"Проверка наведения", "legacy":"Игровой кадр"}

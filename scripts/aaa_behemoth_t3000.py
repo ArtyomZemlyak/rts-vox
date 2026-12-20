@@ -300,7 +300,7 @@ def build_track_pod(
                 bevel=0.016,
             )
         )
-    # Distinct faction-tinted tactical band across pod shoulder (visible from RTS front/rear/top!)
+    # Leave dark cut edges around the painted top face of each shoulder.
     objs.append(
         kit.make_box(
             f"{prefix}_team_pod_band",
@@ -310,6 +310,12 @@ def build_track_pod(
             bevel=0.012,
         )
     )
+    panel = objs[-1]
+    kit.apply_all_modifiers(panel)
+    panel.data.materials.append(mats["armor_dark"])
+    for face in panel.data.polygons:
+        if face.normal.z < .95:
+            face.material_index = 1
     # Raised stiffening ribs & corner tie-down bolts on pod armor
     for rib_x in (-1.18, 1.18):
         objs.append(
@@ -430,18 +436,18 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             "armor_primary",
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.35, 0.36, 0.37),
+            base_srgb=(0.302, 0.312, 0.326),
             metallic=0.44,
             roughness=0.52,
             tex_scale=0.34,
             albedo_contrast=0.72,
             texture_blend=0.76,
-            edge_wear=0.22,
+            edge_wear=0.075,
             edge_srgb=(0.68, 0.70, 0.72),
             cavity_darken=0.42,
             grime_srgb=(0.24, 0.16, 0.10),
-            bump_strength=0.62,
-            bump_distance=0.015,
+            bump_strength=0.45,
+            bump_distance=0.009,
         ),
         # Lighter brushed rolled-steel overlay appliqué plates & hatches
         "armor_light": kit.make_pbr_material(
@@ -454,7 +460,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             tex_scale=0.38,
             albedo_contrast=0.68,
             texture_blend=0.72,
-            edge_wear=0.25,
+            edge_wear=0.095,
             edge_srgb=(0.76, 0.78, 0.80),
             cavity_darken=0.36,
             grime_srgb=(0.26, 0.19, 0.13),
@@ -466,13 +472,13 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             "armor_dark",
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.20, 0.21, 0.23),
+            base_srgb=(0.177, 0.174, 0.168),
             metallic=0.58,
             roughness=0.48,
             tex_scale=0.42,
             albedo_contrast=0.65,
             texture_blend=0.70,
-            edge_wear=0.18,
+            edge_wear=0.044,
             edge_srgb=(0.56, 0.59, 0.62),
             cavity_darken=0.38,
             grime_srgb=(0.20, 0.14, 0.09),
@@ -483,13 +489,13 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             "subframe_dark",
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.11, 0.12, 0.13),
+            base_srgb=(0.107, 0.099, 0.094),
             metallic=0.34,
             roughness=0.64,
             tex_scale=0.55,
             albedo_contrast=0.50,
-            texture_blend=0.60,
-            edge_wear=0.08,
+            texture_blend=0.32,
+            edge_wear=0.018,
             cavity_darken=0.30,
             grime_srgb=(0.18, 0.12, 0.08),
             bump_strength=0.36,
@@ -498,13 +504,13 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             "gunmetal",
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.30, 0.33, 0.36),
-            metallic=0.88,
+            base_srgb=(0.38, 0.37, 0.355),
+            metallic=0.81,
             roughness=0.30,
             tex_scale=0.50,
             albedo_contrast=0.58,
             texture_blend=0.64,
-            edge_wear=0.14,
+            edge_wear=0.055,
             edge_srgb=(0.70, 0.73, 0.77),
             cavity_darken=0.32,
             bump_strength=0.42,
@@ -548,7 +554,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             tex_scale=1.15,
             albedo_contrast=0.65,
             texture_blend=0.72,
-            edge_wear=0.04,
+            edge_wear=0.012,
             cavity_darken=0.38,
             grime_srgb=(0.22, 0.16, 0.11),
             bump_strength=0.58,
@@ -570,7 +576,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             emissive_strength=0.50,
         ),
     }
-    mats["armor_team"] = kit.aaa_materials.team_paint(mats["armor_primary"], "armor_team")
+    mats["armor_team"] = kit.aaa_materials.team_paint(mats["armor_primary"], "armor_team", undercoat=.71)
 
     objs: list = []
 
@@ -1317,7 +1323,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             axis_origin=(0.0, 0.0, bz),
             axis="X",
             segments=20,
-            mat=mats["subframe_dark"],
+            mat=mats["gunmetal"],
         )
     )
 

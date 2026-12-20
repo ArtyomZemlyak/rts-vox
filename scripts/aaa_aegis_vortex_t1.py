@@ -34,9 +34,10 @@ def materials(tex, cache):
         raise FileNotFoundError(f"Missing Aegis tiles in {tex}")
     mats = {}
     for key, rgb, metal, rough, blend in [
-        ("sand", (.72,.65,.54), .32,.55,.72),
+        ("sand", (.76,.665,.505), .23,.56,.63),
         ("khaki", (.47,.49,.40), .42,.49,.67),
-        ("ochre", (.86,.395,.092), .36,.51,.63),
+        ("ochre", (.92,.382,.078), .23,.45,.25),
+        ("belt", (.135,.119,.101), .10,.77,.13),
         ("carbide", (.285,.265,.237), .50,.57,.45),
         ("shadow", (.31,.305,.295), .58,.43,.57),
         ("steel", (.48,.49,.50), .81,.29,0),
@@ -44,13 +45,19 @@ def materials(tex, cache):
         ("rubber", (.075,.083,.093), .06,.82,0),
         ("brass", (.74,.46,.21), .77,.32,0),
     ]:
+        # Convexity spans entire small plates. Limit wear on the elastomer
+        # and replaceable end caps to retain their pigment under grazing light.
+        wear = {"belt": .014, "rubber": .005, "ochre": .056, "gun": .035}.get(key, .19 if blend else .09)
         mats[key] = kit.make_pbr_material(
             key, albedo_path=desert if blend else None, reg_cache_dir=cache,
             base_srgb=rgb, metallic=metal, roughness=rough, tex_scale=.265,
-            texture_blend=blend, edge_wear=.19 if blend else .09,
+            texture_blend=blend, edge_wear=wear,
             edge_srgb=(.78,.74,.66), bump_strength=.54, bump_distance=.012,
             cavity_darken=.43)
     mats["team_inlay"] = kit.aaa_materials.team_paint(mats["sand"], "team_inlay")
+    # Thin enamel softens the highest ridges but retains the relief field.
+    coating = mats["team_inlay"].node_tree
+    next(n for n in coating.nodes if n.type == "BUMP").inputs["Distance"].default_value = .007
     # The mechanical relief is a different panel layout. Restrict it to bare
     # metal. Keep the desert plates on the kit's pixel-registered relief.
     h = np.asarray(Image.open(relief).convert("L"), dtype=np.float32) / 255
@@ -78,6 +85,7 @@ def materials(tex, cache):
     for key, rgb in [("ion",(.008,.44,1)), ("cyan",(.015,.84,1)),
                      ("amber",(.91,.325,.025))]:
         mats[key] = kit.make_pbr_material(key, emissive_srgb=rgb, emissive_strength=1)
+    mats["hover"] = kit.make_pbr_material("hover", emissive_srgb=(.008,.61,.89), emissive_strength=.39)
     return mats
 
 
@@ -141,9 +149,18 @@ def drives(f):
         org = (x,y,0)
         # Annular shoe returns up the inside of the lip, leaving the core
         # and its two stepped concentric electrodes exposed from below.
-        f.lathe("grav_shoe","gun",org,[(.44,r*.87),(.28,r),(.175,r),
+        shoe = f.lathe("grav_shoe","gun",org,[(.44,r*.87),(.28,r),(.175,r),
                 (.14,r*.93),(.055,r*.9),(0,r*.81),(0,r*.70),(.13,r*.68)],n=32)
-        f.lathe("grav_band","ion",org,[(.072,r*.934),(.144,r*.955)],n=32)
+        # Partition existing annular faces. The contact profile remains exact.
+        shoe.data.materials.append(f.m["rubber"])
+        shoe.data.materials.append(f.m["steel"])
+        for face in shoe.data.polygons:
+            h = face.center.z
+            if h < .065:
+                face.material_index = 1
+            elif .145 < h < .17:
+                face.material_index = 2
+        f.lathe("grav_band","hover",org,[(.072,r*.934),(.144,r*.955)],n=32)
         f.lathe("grav_focus","cyan",org,[(.099,r*.953),(.116,r*.958)],n=32)
         f.lathe("grav_core","cyan",org,[(.048,r*.56),(.07,r*.68),(.15,r*.68)])
         f.lathe("grav_hub","steel",org,[(.04,r*.34),(.052,r*.4),(.08,r*.4)])
@@ -210,7 +227,7 @@ def shoulders(f,s):
     roofs = ["ochre","shadow","sand","khaki","sand","khaki","sand","sand","ochre"]
     sides = ["ochre","shadow","khaki","gun","sand","shadow","khaki","ochre","ochre"]
     for i,(a,b) in enumerate(zip(rings,rings[1:])):
-        for k,mat,thick in [(1,"shadow" if i%3 else "gun",.037),
+        for k,mat,thick in [(1,"belt" if i%3 else "rubber",.037),
                             (2,sides[i],.054),(3,roofs[i],.044)]:
             q = patch(a[k],b[k],a[k+1],b[k+1],(0,s,1 if k==3 else 0))
             f.plate("scute",mat,q,chamfer(.014,.019,.986,.981,.062),-.022,thick,.012)

@@ -743,7 +743,7 @@ def make_pbr_material(
         mat["is_emissive"] = True
         dark_glass_lin = srgb_to_linear((0.03, 0.06, 0.10))
         em_lin = srgb_to_linear(emissive_srgb)
-        scale = max(0.05, min(1.0, emissive_strength))
+        scale = min(1.0, emissive_strength)
         baked_em = (em_lin[0] * scale, em_lin[1] * scale, em_lin[2] * scale)
         # Store the constant colour for sub-pixel emitters (shield lattice, vents).
         mat["em_rgb"] = [round(255 * (12.92 * c if c <= .0031308 else 1.055 * c ** (1 / 2.4) - .055)) for c in baked_em]
@@ -1057,6 +1057,7 @@ def smart_uv_and_bake_pbr(
     stage("uv")
     for obj in valid_objs:
         apply_all_modifiers(obj)
+        aaa_materials.chip_leading_edges(obj)
         ang = float(obj.get("smooth_angle", default_smooth_angle))
         set_smooth_normals(obj, ang)
 
@@ -1194,6 +1195,7 @@ def smart_uv_and_bake_pbr(
     for obj in objects:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = objects[0]
+    aaa_uv.repair_folds(objects, tex_size, emitters)
     stage("bake")
     triangles = []
     for obj in objects:

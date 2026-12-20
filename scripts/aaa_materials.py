@@ -58,7 +58,7 @@ def weather(nt, bsdf, pigment, edge, dirt, gain, metal, team=False):
     connect(mix(mix(substrate.outputs[0], .91, wear), .025, grime), bsdf.inputs["Metallic"])
 
 
-def team_paint(panel, name="team_paint"):
+def team_paint(panel, name="team_paint", *, metallic_scale=.10, undercoat=.76):
     """Copy the underlying panel field and bump graph. Only change pigment and fresh M."""
     mat = panel.copy()
     mat.name = name
@@ -67,13 +67,27 @@ def team_paint(panel, name="team_paint"):
     metallic = tree.nodes.get("PanelMetal")
     if pigment is None or metallic is None or "em_rgb" in mat or "team" not in name.lower():
         raise ValueError("Team paint requires a non-emissive V5 panel and team name")
-    pigment.outputs[0].default_value = (.75, .77, .79, 1.)
+    pigment.outputs[0].default_value = (undercoat,)*3 + (1.,)
     detail = tree.nodes.get("PanelDetail")
     if detail is not None:
         # Keep the co-registered bolt/seam relief without the panel's dye.
         tree.links.new(pigment.outputs[0], detail.inputs["A"])
-    metallic.outputs[0].default_value = .1
+    metallic.outputs[0].default_value = metallic_scale
     return mat
+
+
+def chip_leading_edges(obj):
+    """Expose the forward bevel of thin IFF plates without adding any faces."""
+    mesh = obj.data
+    if len(mesh.materials) != 1 or "team" not in mesh.materials[0].name.lower():
+        return
+    broad = max(mesh.polygons, key=lambda p: p.area)
+    # Oblique bevels between face and sidewall, excluding the broad paint
+    # surface, vertical end caps and the rear edge.
+    chips = [p.index for p in mesh.polygons if p.normal.x > .38
+             and .48 < abs(p.normal.dot(broad.normal)) < .88 and p.area < .2*broad.area]
+    if chips:
+        metal_chips(obj, chips)
 
 
 def metal_chips(obj, face_indices, name="exposed_alloy"):

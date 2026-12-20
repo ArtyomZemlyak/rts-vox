@@ -94,7 +94,7 @@ def compile_recipe(root, spec, size):
                          role_override=override, emissive_strength=spec.emission, impact_at=physics.impact_at)
 
 
-def execute(cmd, root, log):
+def execute(cmd, root, log, *, model="mesh"):
     opts = {}
     if os.name == "nt":
         si = subprocess.STARTUPINFO()
@@ -102,7 +102,7 @@ def execute(cmd, root, log):
         si.wShowWindow = subprocess.SW_HIDE
         opts["startupinfo"] = si
     result = subprocess.run(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            env=dict(os.environ, RAYON_NUM_THREADS="2", RTS_VOX_MODEL="mesh"),
+                            env=dict(os.environ, RAYON_NUM_THREADS="2", RTS_VOX_MODEL=model),
                             timeout=240, **opts)
     text = result.stdout.decode("utf8", "replace")
     (root/log).write_text(text, encoding="utf8")
@@ -182,18 +182,34 @@ def build(args, run):
     run.stage("capture")
     captures = {}
     snap = root/"snap-impact"
-    for slot, state in (("clean",None), ("break","break"), ("after6","after-6"), ("after180","after-180")):
-        folder = root/"shots"/slot
+    zoom = "0.66" if spec.id.endswith("_t1") else "0.96"
+    views = [("clean",None), ("rear",None), ("rot90",None), ("cells",None),
+             ("break","break"), ("after6","after-6"), ("after180","after-180")]
+    if not spec.id.endswith("_t1"):
+        views.append(("scene_break","break"))
+    for slot, state in views:
+        folder = root/"captures"/("showcase" if slot == "clean" else slot)
         folder.parent.mkdir(exist_ok=True)
         cmd = [blast,"--profile-background","--window","1600,900","--fps-limit","200",
                "--compute-workers","2","--physics-workers","2","--nav-workers","2",
-               "--studio",studio,"--view","exposed","--zoom","0.60" if spec.id.endswith("_t1") else "0.87",
-               "--paused","--frames","8","--shots",folder]
+               "--studio",studio,"--view","exposed","--shots",folder]
+        if slot == "rot90":
+            cmd.extend(["--start-battle","--range",studio/"rot90.ron","--zoom",
+                        "1.28" if spec.id.endswith("_t1") else "1.62","--frames","65"])
+        else:
+            if slot == "rear":
+                cmd.extend(["--range",studio/"rear.ron"])
+            # Keep break evidence registered to the Stage 1 camera.
+            distance = ("0.60" if spec.id.endswith("_t1") else "0.87") if state else zoom
+            cmd.extend(["--zoom",distance,"--paused","--frames","8"])
         if state:
-            cmd.extend(["--load",snap/(state+".bin")])
-        log = execute(cmd, root, slot+".log")
-        check_matched(log, 1)
-        captures[slot] = folder/"0000.png"
+            source = root/"snap-scene" if slot == "scene_break" else snap
+            cmd.extend(["--load",source/(state+".bin")])
+        mode = "voxels" if slot == "cells" else "mesh"
+        log = execute(cmd, root, slot+".log", model=mode)
+        check_matched(log, 2 if slot == "rot90" else 1)
+        captures[slot] = folder/("01-aim.png" if slot == "rot90" else "0000.png")
+        provenance.setdefault("capture_modes", {})[slot] = mode
         provenance.setdefault("captures", {})[slot] = [str(x).replace(str(root),".") for x in cmd]
     run.stage("preview")
     execute([sys.executable,"-B",HERE/"image-preview.py",*captures.values(),"--max-dimension","1100"],

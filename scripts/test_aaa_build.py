@@ -73,6 +73,26 @@ class BuildTests(unittest.TestCase):
         self.assertNotIn("F3",caption)
         self.assertNotEqual(caption,slots(dict(slots={"cells":shot}))[0]["caption"])
 
+    def test_published_capture_names_distinguish_aim_and_ready(self):
+        run = Run(self.root, MODELS["behemoth"], "final", "showcase")
+        for stage in STAGES:
+            run.stage(stage)
+        paths = {"clean":"captures/showcase/0000.preview.jpg",
+                 "cells":"captures/cells/0000.preview.jpg",
+                 "rot90":"captures/rot90/01-aim.preview.jpg"}
+        ready = "captures/rot90/00-ready.preview.jpg"
+        for path in [*paths.values(), ready]:
+            (run.path/path).parent.mkdir(parents=True, exist_ok=True)
+            (run.path/path).write_bytes(b"preview")
+        run.data["slots"] = paths
+        run.data["provenance"]["captures"] = {key:["blast.exe"] for key in paths}
+        folder = run.finish()
+        self.assertEqual(verify_manifest(folder)["slots"], paths)
+        paths["rot90"] = ready
+        (folder/"manifest.json").write_text(json.dumps(run.data))
+        with self.assertRaisesRegex(ValueError, "Unverified capture"):
+            verify_manifest(folder)
+
     def test_template_sha_detects_equal_count_role_finish_and_stale_dims(self):
         grid = np.array([[[0x52,0x63,0x11],[0x11,0x24,0x24]]],np.uint8)
         cells = [(x,y,z,int(grid[z,y,x])) for z,y,x in np.argwhere(grid)]

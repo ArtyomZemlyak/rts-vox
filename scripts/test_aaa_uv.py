@@ -13,6 +13,13 @@ class UVTests(unittest.TestCase):
         self.assertEqual(hits.sum(), 1024)
         counts, _ = raster(quad*2, 32)
         self.assertTrue((counts == 2).all())
+        self.assertEqual(raster(quad, 32, conflicts=True).tolist(), [])
+        self.assertEqual(raster(quad + [quad[0]], 32, conflicts=True).tolist(), [0, 2])
+
+    def test_fold_inside_a_wide_span_includes_both_faces(self):
+        triangles = [[[0,0],[1,0],[0,1]], [[.22,.14],[.28,.14],[.26,.2]],
+                     [[.8,.8],[.9,.8],[.8,.9]]]
+        self.assertEqual(raster(triangles, 128, conflicts=True).tolist(), [0, 1])
 
     def test_no_texel_and_invalid_uv(self):
         _, hits = raster([[[0,0],[.001,0],[0,.001]]], 16)

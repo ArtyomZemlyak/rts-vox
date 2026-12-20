@@ -99,7 +99,10 @@ def verify_manifest(folder):
                                                for row in data["stages"].values())):
         raise ValueError("Incomplete publication")
     for slot, path in data.get("slots", {}).items():
-        if path not in files or path != f"shots/{slot}/0000.preview.jpg" or slot not in data["provenance"]["captures"]:
+        folder = "showcase" if slot == "clean" else slot
+        stem = "01-aim" if slot == "rot90" else "0000"
+        allowed = {f"shots/{slot}/0000.preview.jpg", f"captures/{folder}/{stem}.preview.jpg"}
+        if path not in files or path not in allowed or slot not in data["provenance"]["captures"]:
             raise ValueError(f"Unverified capture {slot}")
     for name, digest in files.items():
         path = (root / name).resolve()

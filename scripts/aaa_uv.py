@@ -53,11 +53,15 @@ def prioritize(objects):
                 mat = obj.data.materials[face.material_index]
                 weight = face[priorities] if priorities else 1.
                 if mat and "team" in mat.name.lower():
-                    weight = max(weight, 1.25)
+                    weight = max(weight, 1.85)
                 elif mat and "em_rgb" in mat:
                     weight = .15
-                elif weight == 1. and sum(f.calc_area() for f in group) < .02:
-                    weight = .5
+                elif weight == 1.:
+                    area = sum(f.calc_area() for f in group)
+                    if area < .02:
+                        weight = .55
+                    elif all(f.normal.z < -.75 for f in group):
+                        weight = PRIORITY["underside"]
                 planar = len(group) > 1 and all(f.normal.dot(face.normal) > .999999 for f in group)
                 if planar:
                     # Preserve the unwrap's global scale when stitching a flat patch.
@@ -81,13 +85,13 @@ def prioritize(objects):
         obj.data.update()
 
 
-def pack(side, padding=4):
+def pack(side, padding=3):
     import bpy
     bpy.ops.uv.pack_islands(rotate=True, scale=True, margin_method="FRACTION",
                             margin=padding/(side*.906), shape_method="CONVEX")
 
 
-def raster(uv, side):
+def raster(uv, side, *, conflicts=False):
     """Half-open edge rule. Return overlap counts and per-triangle sample counts."""
     tr = np.asarray(uv, dtype=np.float64).reshape(-1, 3, 2)
     if not np.isfinite(tr).all() or (tr < -1e-5).any() or (tr > 1.00001).any():
@@ -110,7 +114,54 @@ def raster(uv, side):
     img = np.zeros((side, side+1), np.int32)
     np.add.at(img, (ys, a), 1)
     np.add.at(img, (ys, b), -1)
-    return img[:, :side].cumsum(axis=1, dtype=np.int32), np.bincount(ids, b-a, minlength=len(tr))
+    counts = img[:, :side].cumsum(axis=1, dtype=np.int32)
+    if conflicts:
+        # A prefix sum tests the whole scanline span without expanding triangles
+        # into individual samples. Shared half-open edges never count twice.
+        img[:, 0] = 0
+        np.cumsum(counts > 1, axis=1, dtype=np.int32, out=img[:, 1:])
+        return np.unique(ids[img[ys, b] > img[ys, a]])
+    return counts, np.bincount(ids, b-a, minlength=len(tr))
+
+
+def repair_folds(objects, side, emitters):
+    """Split folded Smart Project charts after final triangulation, UV only."""
+    import bpy
+    faces = [(obj.data, f) for obj in objects for f in obj.data.polygons
+             if obj.data.materials[f.material_index] not in emitters]
+    for attempt in range(5):
+        triangles = np.array([[(l.uv.x, 1-l.uv.y) for l in
+                              (mesh.uv_layers.active.data[i] for i in f.loop_indices)]
+                             for mesh, f in faces], dtype=np.float32)
+        bad = raster(triangles, side, conflicts=True)
+        if len(bad) and attempt == 0:
+            # Include subtexel folds that might land on centres after repacking.
+            bad = np.union1d(bad, raster(triangles, side*2, conflicts=True))
+        if not len(bad):
+            return
+        if attempt == 4:
+            raise ValueError(f"Unresolved UV folds on {len(bad)} triangles")
+        # Offset each offending triangle to detach its UV edges. Packing
+        # restores the domain. Do not edit positions, normals or topology.
+        for k, index in enumerate(bad):
+            mesh, face = faces[index]
+            for i in face.loop_indices:
+                mesh.uv_layers.active.data[i].uv.x += 1.1 + k*.001
+        if emitters:
+            for obj in objects:
+                for loop in obj.data.uv_layers.active.data:
+                    loop.uv.y = (loop.uv.y-.016)/.906
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        pack(side)
+        bpy.ops.object.mode_set(mode="OBJECT")
+        if emitters:
+            for obj in objects:
+                for loop in obj.data.uv_layers.active.data:
+                    loop.uv.y = .016 + loop.uv.y*.906
+        # Edit-mode transitions invalidate polygon references.
+        faces = [(obj.data, f) for obj in objects for f in obj.data.polygons
+                 if obj.data.materials[f.material_index] not in emitters]
 
 
 def island_ids(mask):
