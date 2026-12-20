@@ -42,6 +42,7 @@ pub const GAS_CELLS: usize = GAS_N * GAS_N * GAS_N;
 pub enum GasSystems {
     TerrainPrepass,
     ShadeTerrain,
+    Composite,
 }
 const GAS_SLICE_BYTES: u64 = (GAS_CELLS * 32) as u64;
 const DISPLAY_MAX_SIDE: u32 = 64;
@@ -128,9 +129,12 @@ pub struct GasParams {
     /// Physical toroidal coordinate of the window origin, computed once on CPU.
     pub terrain_wrap: Vec4,
     pub section: Vec4,
+    /// Canopy transmission, sky occlusion, indirect gain and padding.
+    pub gi_knobs: Vec4,
 }
 impl Default for GasParams {
     fn default() -> Self {
+        let sc = crate::look::scene();
         Self {
             world_from_clip: Mat4::IDENTITY,
             camera: Vec4::ZERO,
@@ -154,6 +158,7 @@ impl Default for GasParams {
             energy_sources: [EnergySource::default(); ENERGY_SOURCES],
             terrain_wrap: Vec4::ZERO,
             section: Vec4::ZERO,
+            gi_knobs: Vec4::new(sc.canopy_transmittance, sc.voxel_sky_ao, sc.bounce_strength, 0.0),
         }
     }
 }
@@ -1531,9 +1536,10 @@ impl Plugin for GasPlugin {
             ),
             "render/src/gas_display.wgsl",
         ));
+        let gi_common = source("voxel_gi_common.wgsl", include_str!("voxel_gi_common.wgsl"));
         let draw = assets.add(Shader::from_wgsl(
             format!(
-                "{}\n{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{gi_common}\n{}",
                 common,
                 sampling,
                 source("energy.wgsl", include_str!("energy.wgsl")),
@@ -1559,7 +1565,7 @@ impl Plugin for GasPlugin {
         ));
         let voxel_gi = assets.add(Shader::from_wgsl(
             format!(
-                "{common}\n{}",
+                "{common}\n{gi_common}\n{}",
                 source("voxel_gi.wgsl", include_str!("voxel_gi.wgsl"))
             ),
             "render/src/voxel_gi.wgsl",
@@ -1584,7 +1590,8 @@ impl Plugin for GasPlugin {
         ));
         app.add_systems(
             PostUpdate,
-            shadows::fit
+            (crate::presentation::sync_ssao, shadows::fit)
+                .after(bevy::transform::TransformSystems::Propagate)
                 .after(bevy::camera::CameraUpdateSystems)
                 .before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades),
         );
@@ -1625,6 +1632,7 @@ impl Plugin for GasPlugin {
         .add_systems(
             Core3d,
             draw_gas
+                .in_set(GasSystems::Composite)
                 .after(Core3dSystems::MainPass)
                 .before(Core3dSystems::EarlyPostProcess)
                 .before(bloom)
@@ -1871,6 +1879,37 @@ struct DrawId {
     gas: CachedRenderPipelineId,
     terrain: CachedRenderPipelineId,
 }
+
+fn composite_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "gas composite",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
+            (
+                (0, texture_2d(TextureSampleType::Float { filterable: true })),
+                (1, sampler(SamplerBindingType::Filtering)),
+                (2, texture_depth_2d()),
+                (3, uniform_buffer::<GasParams>(false)),
+                (4, storage_buffer_read_only::<Vec<GpuCell>>(false)),
+                (5, storage_buffer_read_only::<Vec<u32>>(false)),
+                (6, texture_2d(TextureSampleType::Float { filterable: true })),
+                (7, storage_buffer_read_only::<Vec<u32>>(false)),
+                (8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
+                (12, storage_buffer_read_only::<Vec<u32>>(false)),
+                (14, uniform_buffer::<GpuRegionsUniform>(false)),
+                (15, texture_2d(TextureSampleType::Float { filterable: false })),
+                (16, texture_2d(TextureSampleType::Float { filterable: false })),
+                (
+                    17,
+                    texture_2d_array(TextureSampleType::Float { filterable: false }),
+                ),
+                (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
+                (19, texture_2d(TextureSampleType::Uint)),
+            ),
+        ),
+    )
+}
+
 fn init(
     mut commands: Commands,
     device: Res<RenderDevice>,
@@ -2040,31 +2079,7 @@ fn init(
         entry_point: Some("build".into()),
         ..default()
     });
-    let draw_layout = BindGroupLayoutDescriptor::new(
-        "gas composite",
-        &BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                (1, sampler(SamplerBindingType::Filtering)),
-                (2, texture_depth_2d()),
-                (3, uniform_buffer::<GasParams>(false)),
-                (4, storage_buffer_read_only::<Vec<GpuCell>>(false)),
-                (5, storage_buffer_read_only::<Vec<u32>>(false)),
-                (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                (7, storage_buffer_read_only::<Vec<u32>>(false)),
-                (8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
-                (12, storage_buffer_read_only::<Vec<u32>>(false)),
-                (14, uniform_buffer::<GpuRegionsUniform>(false)),
-                (
-                    17,
-                    texture_2d_array(TextureSampleType::Float { filterable: false }),
-                ),
-                (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
-                (19, texture_2d(TextureSampleType::Uint)),
-            ),
-        ),
-    );
+    let draw_layout = composite_layout();
     let desc = RenderPipelineDescriptor {
         label: Some("gas display voxels".into()),
         layout: vec![draw_layout.clone()],
@@ -3218,6 +3233,8 @@ fn composite(
             (8, pipeline.display_pool.as_entire_binding()),
             (12, pipeline.bounds_pool.as_entire_binding()),
             (14, pipeline.regions_uniform.binding().unwrap()),
+            (15, &half_targets.gi_sky_view),
+            (16, &half_targets.gi_bounce_view),
             (17, &half_targets.plume_half_view),
             (18, pipeline.tile_lights.as_entire_binding()),
             (19, &half_targets.surf_half_view),
@@ -3243,4 +3260,70 @@ fn composite(
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(ctx.command_encoder());
+}
+
+#[cfg(test)]
+mod lighting_tests {
+    use super::*;
+    use bevy::shader::{ShaderCache, ValidateShader};
+
+    #[test]
+    fn gi_layout_and_preset_match_every_uniform_header() {
+        let sc = crate::look::scene();
+        assert_eq!(GasParams::default().gi_knobs,
+            Vec4::new(sc.canopy_transmittance, sc.voxel_sky_ao, sc.bounce_strength, 0.0));
+        assert_eq!(GasParams::min_size().get(), 128 + (20 + 4 * 24) * 16);
+        for src in [include_str!("terrain_common.wgsl"), include_str!("gas.wgsl"), include_str!("tile_lights.wgsl")] {
+            assert!(src.contains("section:vec4<f32>,\n    gi_knobs:vec4<f32>,"));
+        }
+        let gi = include_str!("voxel_gi_common.wgsl");
+        for knob in ["p.gi_knobs.x", "p.gi_knobs.y", "p.gi_knobs.z"] {
+            assert!(gi.contains(knob));
+        }
+    }
+
+    #[test]
+    fn composite_layout_exposes_gi_to_fragment_stage() {
+        let layout = composite_layout();
+        assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 14, 15, 16, 17, 18, 19]);
+        for e in layout.entries.iter().filter(|e| matches!(e.binding, 15 | 16)) {
+            assert_eq!(e.visibility, ShaderStages::FRAGMENT);
+            assert!(matches!(e.ty, BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: false },
+                view_dimension: TextureViewDimension::D2, multisampled: false,
+            }));
+        }
+    }
+
+    #[test]
+    fn naga_validates_composed_lighting_passes() {
+        let common = include_str!("terrain_common.wgsl");
+        let sampling = include_str!("gas_sampling.wgsl");
+        let shadow = shadows::source(include_str!("mesh_shadows.wgsl"));
+        let gi = include_str!("voxel_gi_common.wgsl");
+        let draw = format!("{common}\n{sampling}\n{}\n{shadow}\n{gi}\n{}",
+            include_str!("energy.wgsl"), include_str!("gas_draw.wgsl"));
+        assert_eq!(draw.matches("fn voxel_sky_and_bounce(").count(), 1);
+        assert_eq!(draw.matches("armor_flash_response(").count(), 4);
+        assert!(draw.contains("let mesh_light_mask=tile_masks.y;"));
+        assert!(!crate::fragment_gpu::shade_shader_source().contains("energy_sources"));
+        let mut cache = ShaderCache::<(), ()>::new((), WgpuFeatures::empty(), DownlevelFlags::all(), |_, _, _| Ok(()));
+        for (i, (name, src)) in [
+            ("gas_draw.wgsl", draw),
+            ("voxel_gi.wgsl", format!("{common}\n{gi}\n{}", include_str!("voxel_gi.wgsl"))),
+            ("gas_surf_half.wgsl", format!("{common}\n{sampling}\n{}", include_str!("gas_surf_half.wgsl"))),
+            ("tile_lights.wgsl", include_str!("tile_lights.wgsl").to_owned()),
+            ("occlusion.wgsl", include_str!("occlusion.wgsl").to_owned()),
+        ].into_iter().enumerate() {
+            assert!(!src.lines().any(|line| line.trim_start().starts_with('#')) && !src.contains('$'), "{name}");
+            let id = AssetId::<Shader>::Uuid {
+                uuid: bevy::asset::uuid::Uuid::from_u128(0x7390_0000 + i as u128),
+            };
+            let mut shader = Shader::from_wgsl(src, name);
+            shader.validate_shader = ValidateShader::Enabled;
+            cache.set_shader(id, shader);
+            cache.get(i, id, &[]).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
+    }
 }

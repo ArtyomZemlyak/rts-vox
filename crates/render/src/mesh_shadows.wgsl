@@ -23,6 +23,28 @@ struct MeshLights {
 @group(0) @binding(10) var mesh_shadow_sampler:sampler_comparison;
 @group(0) @binding(11) var<uniform> mesh_lights:MeshLights;
 
+// Castaño 2013, separable [1 3 4 3 1] PCF as in Bevy 0.19.1 Gaussian.
+// The linear comparison sampler combines pairs of adjacent texels.
+fn sample_cascade_pcf(uv:vec2<f32>,layer:i32,depth:f32)->f32 {
+    let dims=vec2<f32>(textureDimensions(mesh_shadow_maps));
+    let centre=uv*dims+vec2(0.5);
+    let base=floor(centre)-vec2(0.5);
+    let f=fract(centre);
+    let w0=4.0-3.0*f;
+    let w2=1.0+3.0*f;
+    let offsets=array<vec2<f32>,3>((3.0-2.0*f)/w0-2.0,(3.0+f)/7.0,f/w2+2.0);
+    let weights=array<vec2<f32>,3>(w0,vec2(7.0),w2);
+    var sum=0.0;
+    for(var y=0u;y<3u;y++) {
+        for(var x=0u;x<3u;x++) {
+            let at=(base+vec2(offsets[x].x,offsets[y].y))/dims;
+            sum+=weights[x].x*weights[y].y*textureSampleCompareLevel(
+                mesh_shadow_maps,mesh_shadow_sampler,at,layer,depth);
+        }
+    }
+    return sum/144.0;
+}
+
 fn mesh_cascade_shadow(light_id:u32,cascade_id:u32,pos:vec3<f32>,normal:vec3<f32>)->f32 {
     let light=&mesh_lights.directional_lights[light_id];
     let cascade=&(*light).cascades[cascade_id];
@@ -33,7 +55,7 @@ fn mesh_cascade_shadow(light_id:u32,cascade_id:u32,pos:vec3<f32>,normal:vec3<f32
     let ndc=clip.xyz/clip.w;
     if any(ndc.xy<vec2(-1.0)) || any(ndc>vec3(1.0)) || ndc.z<0.0 {return 1.0;}
     let uv=ndc.xy*vec2(0.5,-0.5)+vec2(0.5);
-    return textureSampleCompareLevel(mesh_shadow_maps,mesh_shadow_sampler,uv,
+    return sample_cascade_pcf(uv,
         i32((*light).depth_texture_base_index+cascade_id),ndc.z);
 }
 

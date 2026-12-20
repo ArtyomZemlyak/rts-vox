@@ -63,8 +63,78 @@ impl Variants {
 /// One decode per VXM2 pack. Live fragments share all pristine maps except emission.
 #[derive(Resource, Default)]
 pub struct PbrMaterialBank {
-    cut: Option<Variants>,
+    cut: Option<CutMaterials>,
     entries: std::collections::BTreeMap<u8, Option<Variants>>,
+}
+
+struct CutMaterials {
+    cold: Variants,
+    hot: [Handle<StandardMaterial>; 8],
+}
+
+type CutTiles = (look::Tile, look::Tile, look::Tile, look::Tile);
+
+impl CutMaterials {
+    fn build(
+        (a, n, o, rim): CutTiles,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Self {
+        let orm = images.add(render::tex::tile_image(o, false));
+        let live = StandardMaterial {
+            base_color_texture: Some(images.add(render::tex::tile_image(a, true))),
+            normal_map_texture: Some(images.add(render::tex::tile_image(n, false))),
+            metallic_roughness_texture: Some(orm.clone()),
+            occlusion_texture: Some(orm),
+            metallic: 1.0,
+            perceptual_roughness: 1.0,
+            emissive: LinearRgba::BLACK,
+            ..default()
+        };
+        let mut cold = live.clone();
+        cold.base_color = Color::linear_rgb(0.82, 0.77, 0.72);
+        let mask = images.add(render::tex::tile_image(rim, true));
+        let hot = std::array::from_fn(|i| {
+            let t = i as f32 / 7.0;
+            materials.add(StandardMaterial {
+                emissive: LinearRgba::rgb(
+                    12.0 * (0.45_f32 / 12.0).powf(t),
+                    3.6 * (0.03_f32 / 3.6).powf(t),
+                    0.55 * (0.002_f32 / 0.55).powf(t),
+                ),
+                emissive_texture: Some(mask.clone()),
+                ..live.clone()
+            })
+        });
+        let clean = materials.add(live);
+        CutMaterials {
+            cold: Variants { unpowered: clean.clone(), clean, burned: materials.add(cold) },
+            hot,
+        }
+    }
+}
+
+// Quantize authoritative ticks only. A paused frame, a delayed mesh build
+// and switching representations must never restart the cooling curve.
+pub(super) fn heat_bucket(born: Option<u32>, tick: u32) -> Option<usize> {
+    let elapsed = tick.checked_sub(born?)?;
+    let bucket = u64::from(elapsed) * 1000 / (450 * sim_core::TICKS_PER_SECOND as u64);
+    (bucket < 8).then_some(bucket as usize)
+}
+
+fn burned_tile(tile: &look::Tile) -> look::Tile {
+    let drop_top = tile.size > 1 && tile.mips > 1;
+    let offset = if drop_top { 4 * (tile.size as usize).pow(2) } else { 0 };
+    let mut rgba = tile.rgba[offset..].to_vec();
+    for px in rgba.chunks_exact_mut(4) {
+        px[1] = px[1].max(200);
+        px[2] /= 2;
+    }
+    look::Tile {
+        size: tile.size >> u32::from(drop_top),
+        mips: tile.mips - u32::from(drop_top),
+        rgba,
+    }
 }
 
 struct PreparedMaps {
@@ -96,41 +166,63 @@ impl PreparedMaps {
             tex.roughness_scale, tex.metallic_scale,
         );
         let normal = normal.map(|t| render::tex::tile_image(t, false));
+        let burned_orm = orm.as_ref().map(|t| render::tex::tile_image(burned_tile(t), false));
         let orm = orm.map(|t| render::tex::tile_image(t, false));
-        // Apply the matte floor to every mip, preserving the original AO.
-        let mut burned_orm = orm.clone();
-        if let Some(data) = burned_orm.as_mut().and_then(|img| img.data.as_mut()) {
-            for px in data.chunks_exact_mut(4) {
-                px[1] = px[1].max(200);
-                px[2] /= 2;
-            }
-        }
         let emissive = optional(tex.emissive_qoi.as_deref(), MipMode::SrgbColor)?;
         Some(Self { albedo, normal, orm, burned_orm, emissive })
     }
 }
 
-/// One bounded Studio decode overlaps scene construction and GPU startup.
-/// Join before publishing the first frame so even short captures see the maps.
+/// Resolve each original template before looking up its lazy Foundry slot.
+/// Two bounded workers overlap QOI/mip preparation with renderer startup.
+type DecodeWorker = std::thread::JoinHandle<(Vec<(u8, PreparedMaps)>, Option<CutTiles>)>;
 #[derive(Resource, Default)]
-pub struct StudioMaps(Option<(u8, std::thread::JoinHandle<Option<PreparedMaps>>)>);
+pub struct StudioMaps(Vec<DecodeWorker>);
 
 impl StudioMaps {
-    pub fn start(index: Option<u8>) -> Self {
-        Self(index.and_then(|id| {
-            let tex = render::model::polygon::catalog_pack(id)?.pbr_textures()?;
-            let worker = std::thread::Builder::new().name("studio-pbr".into())
-                .spawn(move || PreparedMaps::decode(tex)).ok()?;
-            Some((id, worker))
-        }))
+    pub fn scene(sim: &BlastRange, requested: Option<u8>) -> Self {
+        let mut templates = std::collections::BTreeSet::new();
+        let packs = sim.units.iter().enumerate().filter_map(|(id, unit)| {
+            let template = unit.authored_template()?;
+            if !templates.insert(std::sync::Arc::as_ptr(template)) { return None; }
+            let pack = unit_names::picture(sim, id)?;
+            pack.is_pbr().then(|| pack.catalog_index())
+        });
+        Self::start(requested.into_iter().chain(packs))
+    }
+
+    fn start(ids: impl IntoIterator<Item = u8>) -> Self {
+        let mut batches = [Vec::new(), Vec::new()];
+        for (i, id) in ids.into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().enumerate() {
+            if let Some(tex) = render::model::polygon::catalog_pack(id).and_then(|p| p.pbr_textures()) {
+                batches[i & 1].push((id, tex));
+            }
+        }
+        Self(batches.into_iter().filter(|batch| !batch.is_empty()).enumerate().filter_map(|(i, batch)| {
+            std::thread::Builder::new().name("scene-pbr".into()).spawn(move || {
+                let maps = batch.into_iter()
+                    .filter_map(|(id, tex)| Some((id, PreparedMaps::decode(tex)?)))
+                    .collect();
+                // Generate the shared mip pyramids once, before the first hit.
+                (maps, (i == 0).then(pbr_cut::tiles))
+            }).ok()
+        }).collect())
     }
 
     pub fn finish(&mut self, bank: &mut PbrMaterialBank, images: &mut Assets<Image>, materials: &mut Assets<StandardMaterial>) {
-        if let Some((id, worker)) = self.0.take() {
-            bank.get_or_insert_with(id, PbrState::Powered, || {
-                let tex = render::model::polygon::catalog_pack(id)?.pbr_textures()?;
-                PbrMaterialBank::publish(tex, worker.join().ok()??, images, materials)
-            });
+        // Keep a failed spawn/decode out of the cache so the normal synchronous
+        // resolution path can retry. A missing slot must not poison the bank.
+        for worker in self.0.drain(..) {
+            let (packs, cut) = worker.join().unwrap_or_default();
+            if let Some(tiles) = cut {
+                bank.cut.get_or_insert_with(|| CutMaterials::build(tiles, images, materials));
+            }
+            for (id, maps) in packs {
+                let Some(tex) = render::model::polygon::catalog_pack(id).and_then(|p| p.pbr_textures()) else { continue };
+                bank.get_or_insert_with(id, PbrState::Powered, || {
+                    PbrMaterialBank::publish(tex, maps, images, materials)
+                });
+            }
         }
     }
 }
@@ -145,9 +237,9 @@ pub struct PbrAccess<'w> {
 }
 
 impl PbrAccess<'_> {
-    pub fn surface(&mut self, surface: Surface, state: PbrState) -> Option<Handle<StandardMaterial>> {
-        self.bank.as_deref_mut()?.surface(
-            surface, state, self.images.as_deref_mut()?, self.materials.as_deref_mut()?,
+    pub fn surface(&mut self, surface: Surface, state: PbrState, heat: Option<usize>) -> Option<Handle<StandardMaterial>> {
+        self.bank.as_deref_mut()?.surface_at(
+            surface, state, heat, self.images.as_deref_mut()?, self.materials.as_deref_mut()?,
         )
     }
 
@@ -157,39 +249,41 @@ impl PbrAccess<'_> {
 }
 
 impl PbrMaterialBank {
+    #[cfg(test)]
     pub fn surface(&mut self, surface: Surface, state: PbrState, images: &mut Assets<Image>,
+                   materials: &mut Assets<StandardMaterial>) -> Option<Handle<StandardMaterial>> {
+        self.surface_at(surface, state, None, images, materials)
+    }
+
+    pub fn cooling(&self, current: &Handle<StandardMaterial>, heat: Option<usize>) -> Option<Handle<StandardMaterial>> {
+        let cut = self.cut.as_ref()?;
+        if !cut.hot.contains(current) { return None; }
+        let next = heat.map_or(&cut.cold.clean, |i| &cut.hot[i]);
+        (next != current).then(|| next.clone())
+    }
+
+    pub fn surface_at(&mut self, surface: Surface, state: PbrState, heat: Option<usize>, images: &mut Assets<Image>,
                    materials: &mut Assets<StandardMaterial>) -> Option<Handle<StandardMaterial>> {
         let handle = match surface {
             Surface::Finish(_) => None,
             Surface::Shell(id) => self.material(id, state, images, materials),
             Surface::Cut => {
                 let variants = self.cut.get_or_insert_with(|| {
-                    let (a, n, o) = pbr_cut::tiles();
-                    let orm = images.add(render::tex::tile_image(o, false));
-                    let live = StandardMaterial {
-                        base_color_texture: Some(images.add(render::tex::tile_image(a, true))),
-                        normal_map_texture: Some(images.add(render::tex::tile_image(n, false))),
-                        metallic_roughness_texture: Some(orm.clone()),
-                        occlusion_texture: Some(orm),
-                        metallic: 1.0,
-                        perceptual_roughness: 1.0,
-                        emissive: LinearRgba::BLACK,
-                        ..default()
-                    };
-                    let mut cold = live.clone();
-                    cold.base_color = Color::linear_rgb(0.82, 0.77, 0.72);
-                    let clean = materials.add(live);
-                    Variants { unpowered: clean.clone(), clean, burned: materials.add(cold) }
+                    CutMaterials::build(pbr_cut::tiles(), images, materials)
                 });
-                Some(variants.select(state))
+                Some(match heat {
+                    Some(i) if state != PbrState::Burned => variants.hot[i].clone(),
+                    _ => variants.cold.select(state),
+                })
             }
         }?;
         // Opt-in native capture evidence. Inspect the selected asset, including
         // its emission texture, only after successful VXM2 resolution.
         static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *TRACE.get_or_init(|| std::env::var_os("RTS_VOX_PBR_TRACE").is_some()) {
-            let mat = materials.get(&handle)?;
-            let lit = mat.emissive_texture.is_some() && mat.emissive != LinearRgba::BLACK;
+            // Diagnostics must never turn a valid handle into a Plate fallback.
+            let lit = materials.get(&handle).is_some_and(|mat|
+                mat.emissive_texture.is_some() && mat.emissive != LinearRgba::BLACK);
             match surface {
                 Surface::Shell(id) => eprintln!("STUDIO shell state={state:?} lit={lit} pack={id}"),
                 Surface::Cut => eprintln!("STUDIO pbr_cut state={state:?} lit={lit}"),
@@ -212,10 +306,13 @@ impl PbrMaterialBank {
     }
 
     pub fn burned_for(&self, handle: &Handle<StandardMaterial>) -> Option<Handle<StandardMaterial>> {
+        if let Some(cut) = &self.cut {
+            if cut.hot.contains(handle) { return Some(cut.cold.burned.clone()); }
+        }
         self.entries
             .values()
             .flatten()
-            .chain(self.cut.iter())
+            .chain(self.cut.iter().map(|cut| &cut.cold))
             .find(|v| &v.clean == handle || &v.unpowered == handle)
             .map(|v| v.burned.clone())
     }
@@ -601,6 +698,8 @@ mod tests {
         let burned_orm_img = images
             .get(burned.metallic_roughness_texture.as_ref().unwrap())
             .unwrap();
+        assert_eq!(burned_orm_img.texture_descriptor.size.width, 8);
+        assert_eq!(burned_orm_img.texture_descriptor.mip_level_count, 4);
         let burned_orm_data = burned_orm_img.data.as_deref().unwrap();
         for px in burned_orm_data.chunks_exact(4) {
             assert_eq!(px[0], 210, "AO channel preserved");
@@ -657,6 +756,14 @@ mod tests {
         let mut bank = PbrMaterialBank::default();
         StudioMaps::start(None).finish(&mut bank, &mut images, &mut materials);
         assert!(bank.entries.is_empty() && images.is_empty());
+        let packs: Vec<_> = RangeUnitKind::ALL.into_iter().filter(|k| k.fleet_tank()).map(|kind| {
+            let template = sim_core::blast::foundry::template(kind).unwrap();
+            render::model::polygon::bound(template).unwrap().catalog_index()
+        }).collect();
+        let mut warm = StudioMaps::start(packs.iter().chain(&packs).copied());
+        assert_eq!(warm.0.len(), 2);
+        warm.finish(&mut bank, &mut images, &mut materials);
+        assert_eq!(bank.entries.len(), 4);
         for kind in RangeUnitKind::ALL.into_iter().filter(|k| k.fleet_tank()) {
             let template = sim_core::blast::foundry::template(kind).unwrap();
             let pack = render::model::polygon::bound(template).unwrap();
@@ -670,12 +777,23 @@ mod tests {
             assert_eq!(bank.surface(shell, PbrState::Powered, &mut images, &mut materials), Some(live.clone()));
             assert_eq!(count, images.len());
             assert!(materials.get(&live).unwrap().emissive_texture.is_some());
+            let orm = materials.get(&dead).unwrap().metallic_roughness_texture.as_ref().unwrap();
+            let burned = images.get(orm).unwrap();
+            assert_eq!(burned.texture_descriptor.size.width, 1024);
+            assert_eq!(burned.texture_descriptor.mip_level_count, 11);
+            assert_eq!(burned.data.as_ref().unwrap().len(), 5_592_404);
             for handle in [cold, dead] {
                 assert!(materials.get(&handle).unwrap().emissive_texture.is_none());
             }
         }
         assert_eq!(bank.entries.len(), 4);
-        assert_eq!(materials.len(), 12);
+        // Four shell packs (three states, five images each), plus exactly
+        // one shared cut (two cold states and eight hot, four images).
+        assert_eq!((materials.len(), images.len()), (4 * 3 + 10, 4 * 5 + 4));
+        let hot = bank.cut.as_ref().unwrap().hot[0].clone();
+        assert_eq!(bank.surface_at(Surface::Cut, PbrState::Unpowered, Some(0),
+            &mut images, &mut materials), Some(hot));
+        assert_eq!((materials.len(), images.len()), (22, 24));
     }
 
     #[test]
@@ -756,8 +874,8 @@ mod tests {
              mut pbr: PbrAccess,
              mut res: ResMut<ProbeResult>| {
                 res.atlas_present = atlas.is_some();
-                res.clean = pbr.surface(Surface::Shell(42), PbrState::attached(false));
-                res.burned = pbr.surface(Surface::Shell(42), PbrState::attached(true));
+                res.clean = pbr.surface(Surface::Shell(42), PbrState::attached(false), None);
+                res.burned = pbr.surface(Surface::Shell(42), PbrState::attached(true), None);
                 res.swapped = res.clean.as_ref().and_then(|h| pbr.burned_for(h));
             },
         );
@@ -769,6 +887,39 @@ mod tests {
         assert_eq!(res.swapped, Some(burned_h));
     }
     #[test]
+    fn cooling_is_tick_locked_shared_and_never_relit_after_death() {
+        let mut bank = PbrMaterialBank::default();
+        let mut images = Assets::default();
+        let mut mats = Assets::default();
+        assert_eq!(heat_bucket(None, 0), None);
+        let start = 25;
+        let mut select = |state, tick| bank.surface_at(Surface::Cut, state,
+            heat_bucket(Some(start), tick), &mut images, &mut mats).unwrap();
+        let fresh = select(PbrState::Powered, start);
+        assert_eq!(select(PbrState::Unpowered, start), fresh);
+        let paused = select(PbrState::Unpowered, start + 14);
+        assert_eq!(select(PbrState::Unpowered, start + 14), paused);
+        assert_ne!(fresh, paused);
+        let burned = select(PbrState::Burned, start);
+        let cold = select(PbrState::Powered, start + 4 * sim_core::TICKS_PER_SECOND as u32);
+        assert_eq!(bank.burned_for(&paused), Some(burned.clone()));
+        assert_eq!(bank.cooling(&paused, None), Some(cold.clone()));
+        assert_eq!(bank.cooling(&burned, Some(0)), None);
+        assert_eq!(images.len(), 4);
+        assert_eq!(mats.len(), 10);
+        let hot = &bank.cut.as_ref().unwrap().hot;
+        for pair in hot.windows(2) {
+            let a = mats.get(&pair[0]).unwrap();
+            let b = mats.get(&pair[1]).unwrap();
+            assert!(a.emissive.red > b.emissive.red);
+            assert_eq!(a.emissive_texture, b.emissive_texture);
+        }
+        for h in [burned, cold] {
+            assert!(mats.get(&h).unwrap().emissive_texture.is_none());
+        }
+    }
+
+    #[test]
     fn cut_pair_is_shared_unpowered_and_swaps_on_death() {
         let mut bank=PbrMaterialBank::default();
         let mut images=Assets::default();
@@ -777,7 +928,7 @@ mod tests {
         let b=bank.surface(Surface::Cut,PbrState::Burned,&mut images,&mut mats).unwrap();
         assert_eq!(bank.burned_for(&a),Some(b.clone()));
         assert_eq!(bank.surface(Surface::Cut,PbrState::Powered,&mut images,&mut mats),Some(a.clone()));
-        assert_eq!(images.len(),3);
+        assert_eq!(images.len(),4);
         for h in [a,b] {
             let m=mats.get(&h).unwrap();
             assert!(m.emissive_texture.is_none());

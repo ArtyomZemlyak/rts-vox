@@ -1594,6 +1594,7 @@ pub(super) fn update(
     debris_art: Res<Art>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut cache: Local<PristineTemplateCache>,
+    mut cuts: Local<Vec<Option<u32>>>,
     geometry: Option<Res<PolygonModels>>,
     atlas: Option<Res<model_atlas::Atlas>>,
     mut pbr: model_atlas::PbrAccess,
@@ -1620,6 +1621,7 @@ pub(super) fn update(
         art.pending.clear();
         art.seen.clear();
         art.emitted.clear();
+        cuts.clear();
         art.generation = scene.generation;
     }
     art.geometry.update(
@@ -1634,6 +1636,18 @@ pub(super) fn update(
             per_unit: 32,
         },
     );
+    // Timestamp the removal, not asynchronous mesh publication. Loaded
+    // damage starts cold. Keeping this outside the mesh cache preserves F3.
+    let tick = scene.sim.tick;
+    cuts.resize(art.geometry.units.len(), None);
+    for (id, unit) in art.geometry.units.iter().enumerate() {
+        let removed = unit.revision.removed;
+        if unit.revision.dead || removed == 0 {
+            cuts[id] = None;
+        } else if art.emitted.get(id).is_some_and(|&last| removed > last) {
+            cuts[id] = Some(tick);
+        }
+    }
     for (entity, w, mut mat) in &mut old {
         if let Some(unit) = art.geometry.units.get(w.0) {
             if unit.revision.dead {
@@ -1645,14 +1659,17 @@ pub(super) fn update(
                 } else if let Some(finish) = art.materials.iter().position(|m| *m == mat.0) {
                     mat.0 = art.burned_materials[finish].clone();
                 }
+            } else if let Some(next) = pbr.bank.as_deref().and_then(|bank|
+                bank.cooling(&mat.0, model_atlas::heat_bucket(cuts[w.0], tick))) {
+                mat.0 = next;
             }
         } else {
             commands.entity(entity).despawn();
         }
     }
-    let mut material = |art: &WitnessArt, finish: Surface, dead: bool| {
+    let mut material = |art: &WitnessArt, finish: Surface, dead: bool, heat| {
         let Surface::Finish(finish) = finish else {
-            return pbr.surface(finish, model_atlas::PbrState::attached(dead)).unwrap_or_else(|| {
+            return pbr.surface(finish, model_atlas::PbrState::attached(dead), heat).unwrap_or_else(|| {
                 let bank = if dead { &art.burned_materials } else { &art.materials };
                 bank[look::Finish::Plate as usize].clone()
             });
@@ -1759,7 +1776,7 @@ pub(super) fn update(
                 transform.translation += base;
                 commands.spawn((
                     Mesh3d(part.handle.clone()),
-                    MeshMaterial3d(material(art,part.finish,false)),
+                    MeshMaterial3d(material(art,part.finish,false,None)),
                     transform,
                     Witness(id, part.local, part.segment, part.turret),
                 ));
@@ -1829,12 +1846,13 @@ pub(super) fn update(
             }
             replaced[id] = true;
             let base = Vec3::from(unit.anchor.map(|v| v as f32));
+            let heat = model_atlas::heat_bucket(cuts[id], tick);
             for part in shared {
                 let mut transform = part.local;
                 transform.translation += base;
                 commands.spawn((
                     Mesh3d(part.handle),
-                    MeshMaterial3d(material(art,part.finish,unit.revision.dead)),
+                    MeshMaterial3d(material(art,part.finish,unit.revision.dead,heat)),
                     transform,
                     Witness(id, part.local, part.segment, part.turret),
                 ));
@@ -1850,7 +1868,7 @@ pub(super) fn update(
                 transform.translation += base;
                 commands.spawn((
                     Mesh3d(meshes.add(b.mesh)),
-                    MeshMaterial3d(material(art,b.finish,unit.revision.dead)),
+                    MeshMaterial3d(material(art,b.finish,unit.revision.dead,heat)),
                     transform,
                     Witness(id, b.local, b.segment, b.turret),
                 ));

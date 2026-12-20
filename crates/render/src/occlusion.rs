@@ -80,6 +80,16 @@ struct OcclusionOffset(u32);
 /// Проход затенения. Ставится окном рядом с остальными плагинами.
 pub struct OcclusionPlugin;
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+struct Contact;
+
+fn contact_order() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::schedule::InternedSystemSet> {
+    Contact
+        .after(Core3dSystems::MainPass)
+        .before(crate::gas::GasSystems::Composite)
+        .before(Core3dSystems::EarlyPostProcess)
+}
+
 /// Шейдер прохода. Встроен в двоичный файл: каталога ассетов
 /// у окон проекта нет.
 #[derive(Resource)]
@@ -109,13 +119,10 @@ impl Plugin for OcclusionPlugin {
                     prepare_uniforms.in_set(RenderSystems::PrepareResources),
                 ),
             )
-            // **До свечения и тонмаппинга**: затенение умножает линейный
-            // свет, а не готовую картинку.
+            .configure_sets(Core3d, contact_order())
             .add_systems(
                 Core3d,
-                draw_occlusion
-                    .in_set(Core3dSystems::PostProcess)
-                    .before(bloom),
+                draw_occlusion.in_set(Contact).before(bloom),
             );
     }
 }
@@ -318,4 +325,26 @@ fn draw_occlusion(
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(ctx.command_encoder());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[derive(Resource, Default)]
+    struct Order(Vec<u8>);
+
+    #[test]
+    fn contact_runs_between_opaque_and_plumes() {
+        let mut world = World::new();
+        world.init_resource::<Order>();
+        let mut schedule = Schedule::default();
+        schedule.configure_sets(contact_order());
+        schedule.add_systems((
+            (|mut o: ResMut<Order>| o.0.push(3)).in_set(crate::gas::GasSystems::Composite),
+            (|mut o: ResMut<Order>| o.0.push(2)).in_set(Contact),
+            (|mut o: ResMut<Order>| o.0.push(1)).in_set(Core3dSystems::MainPass),
+        ));
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<Order>().0, [1, 2, 3]);
+    }
 }

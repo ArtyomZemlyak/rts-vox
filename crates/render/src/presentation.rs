@@ -1,7 +1,8 @@
 //! Bevy adapter for the established `look` palette and camera effects.
 //! Voxel ray passes can participate by publishing depth and normal prepasses.
 use crate::{look, occlusion::Occlusion};
-use bevy::anti_alias::smaa::Smaa;
+use bevy::anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, smaa::Smaa};
+use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::camera::Exposure;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::atmosphere::ScatteringMedium;
@@ -9,7 +10,7 @@ use bevy::light::{Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfig
 use bevy::pbr::{
     AtmosphereSettings, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
 };
-use bevy::post_process::bloom::Bloom;
+use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::post_process::dof::{DepthOfField, DepthOfFieldMode};
 use bevy::post_process::effect_stack::Vignette;
 use bevy::prelude::*;
@@ -64,19 +65,20 @@ pub fn camera(commands: &mut Commands, entity: Entity, focus: f32) {
         grading(g),
         Bloom {
             intensity: sc.bloom,
+            low_frequency_boost: 0.55,
+            low_frequency_boost_curvature: 0.85,
+            prefilter: BloomPrefilter { threshold: 1.8, threshold_softness: 0.13 },
+            composite_mode: BloomCompositeMode::Additive,
             ..Bloom::NATURAL
         },
-        ScreenSpaceAmbientOcclusion {
-            quality_level: ScreenSpaceAmbientOcclusionQualityLevel::High,
-            constant_object_thickness: sc.ssao_thickness,
-        },
+        DepthPrepass,
+        NormalPrepass,
         Occlusion {
             radius: o.radius,
             strength: o.strength,
             bias: o.bias,
             power: o.power,
         },
-        Smaa::default(),
         Vignette {
             intensity: v.intensity,
             radius: v.radius,
@@ -95,6 +97,22 @@ pub fn camera(commands: &mut Commands, entity: Entity, focus: f32) {
             ..default()
         },
     ));
+    // play also uses this adapter, without GasPlugin. Initialize its
+    // perspective camera once, and let blast track later pilot transitions.
+    if sc.ssao {
+        commands.entity(entity).queue(move |mut camera: EntityWorldMut| {
+            if matches!(camera.get::<Projection>(), Some(Projection::Perspective(_))) {
+                camera.insert(perspective_ssao(sc.ssao_thickness));
+            }
+        });
+    }
+    if sc.smaa {
+        commands.entity(entity).insert((Smaa::default(), ContrastAdaptiveSharpening {
+            enabled: true,
+            sharpening_strength: 0.28,
+            denoise: false,
+        }));
+    }
     if sc.dof_f_stops > 0.0 {
         commands.entity(entity).insert(DepthOfField {
             mode: DepthOfFieldMode::Gaussian,
@@ -125,11 +143,9 @@ pub fn daylight_scaled(
 ) {
     let sc = look::scene();
     let k = 1.0 / metres;
-    let atmo = commands
-        .spawn(Atmosphere::earth(
-            mediums.add(ScatteringMedium::earth(256, 256)),
-        ))
-        .id();
+    let mut earth = Atmosphere::earth(mediums.add(ScatteringMedium::earth(256, 256)));
+    earth.ground_albedo = Vec3::new(0.065, 0.052, 0.038);
+    let atmo = commands.spawn(earth).id();
     commands.entity(atmo).insert(GlobalTransform::from(
         Transform::from_scale(Vec3::splat(k)).with_translation(Vec3::new(
             0.0,
@@ -160,4 +176,58 @@ pub fn daylight_scaled(
         }
         .build(),
     ));
+}
+
+fn perspective_ssao(thickness: f32) -> ScreenSpaceAmbientOcclusion {
+    ScreenSpaceAmbientOcclusion {
+        quality_level: ScreenSpaceAmbientOcclusionQualityLevel::High,
+        constant_object_thickness: thickness,
+    }
+}
+
+// Run after the final camera override. The gas and contact passes own their
+// prepasses independently of the perspective-only Bevy SSAO component.
+pub(crate) fn sync_ssao(
+    mut commands: Commands,
+    cameras: Query<(Entity, &Projection, Has<ScreenSpaceAmbientOcclusion>), With<crate::gas::GasCamera>>,
+) {
+    let sc = look::scene();
+    for (entity, projection, active) in &cameras {
+        let enabled = sc.ssao && matches!(projection, Projection::Perspective(_));
+        if enabled && !active {
+            commands.entity(entity).insert(perspective_ssao(sc.ssao_thickness));
+        } else if active && !enabled {
+            commands.entity(entity).remove::<ScreenSpaceAmbientOcclusion>();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pilot_round_trip_keeps_contact_and_prepasses() {
+        let mut app = App::new();
+        app.add_systems(Update, sync_ssao);
+        let id = app.world_mut().spawn(crate::gas::GasCamera).id();
+        camera(&mut app.world_mut().commands(), id, 100.0);
+        app.world_mut().flush();
+        for pilot in [false, true, false] {
+            let projection = if pilot {
+                Projection::Perspective(default())
+            } else {
+                Projection::Orthographic(OrthographicProjection::default_3d())
+            };
+            app.world_mut().entity_mut(id).insert(projection);
+            app.update();
+            let e = app.world().entity(id);
+            assert_eq!(e.contains::<ScreenSpaceAmbientOcclusion>(), pilot && look::scene().ssao);
+            assert!(e.contains::<DepthPrepass>() && e.contains::<NormalPrepass>() && e.contains::<Occlusion>());
+            assert_eq!(e.contains::<Smaa>(), look::scene().smaa);
+            assert_eq!(e.contains::<ContrastAdaptiveSharpening>(), look::scene().smaa);
+            let bloom = e.get::<Bloom>().unwrap();
+            assert!(matches!(bloom.composite_mode, BloomCompositeMode::Additive));
+            assert!(bloom.prefilter.threshold * (1.0 - bloom.prefilter.threshold_softness) > 1.55);
+        }
+    }
 }

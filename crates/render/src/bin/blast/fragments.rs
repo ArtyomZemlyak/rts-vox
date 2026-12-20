@@ -30,6 +30,7 @@ fn retained_mesh(buf: &render::geom::MeshBuf) -> Mesh {
 }
 #[derive(Default)]
 pub struct Cache {
+    generation: Option<u64>,
     meshes: BTreeMap<(render::model::FragmentMeshKey, u8), Handle<Mesh>>,
     materials: BTreeMap<u16, Handle<StandardMaterial>>,
     metric_materials: BTreeMap<[u8; 3], Handle<StandardMaterial>>,
@@ -379,6 +380,7 @@ pub fn draw(
     let alpha = scene.visual_fraction();
     let mut section_budget = SectionBudget::default();
 
+    let restored = cache.generation.replace(scene.generation) != Some(scene.generation);
     let use_gpu = gpu_input.is_some();
     if let Some(mut gpu) = gpu_input {
         for e in &batch_entities {
@@ -477,6 +479,13 @@ pub fn draw(
         } else {
             &fragments[entry_idx]
         };
+        // The aligned entry follows the same fragment ID through deferred
+        // uploads, metric materials and F3 reskins. Never reheat saved debris.
+        let heat = if f.chunk.is_some() {
+            if restored { entry.born = Some(u32::MAX); }
+            let born = *entry.born.get_or_insert(scene.sim.tick);
+            model_atlas::heat_bucket(Some(born), scene.sim.tick)
+        } else { None };
         // Grid ownership survives a voxel-mode birth or a switch from 3D.
         // On unchanged voxel frames keep the fast path without repolling
         // registrations for all debris.
@@ -507,6 +516,16 @@ pub fn draw(
                                 if !diagnostic {
                                     commands.entity(child).insert(MeshMaterial3d(original.clone()));
                                 }
+                            }
+                        }
+                    }
+                }
+                if let Some(bank) = pbr_mats.as_deref().filter(|_| appearance.polygonal) {
+                    for (&child, original) in slot.children.iter().zip(&mut appearance.materials) {
+                        if let Some(next) = bank.cooling(original, heat) {
+                            *original = next;
+                            if !diagnostic {
+                                commands.entity(child).insert(MeshMaterial3d(original.clone()));
                             }
                         }
                     }
@@ -698,7 +717,7 @@ pub fn draw(
                             pbr_mats
                                 .as_deref_mut()
                                 .zip(images.as_deref_mut())
-                                .and_then(|(bank, imgs)| bank.surface(finish, model_atlas::PbrState::detached(dead), imgs, &mut materials))
+                                .and_then(|(bank, imgs)| bank.surface_at(finish, model_atlas::PbrState::detached(dead), heat, imgs, &mut materials))
                                 .unwrap_or_else(|| {
                                     if dead {
                                         art.burned_materials[look::Finish::Plate as usize].clone()

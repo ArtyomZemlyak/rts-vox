@@ -12,6 +12,7 @@ pub(super) enum Prepared {
 pub(super) struct Entry {
     id: u64,
     pub slot: Option<Slot>,
+    pub born: Option<u32>,
     pub prepared: Prepared,
 }
 impl Entry {
@@ -19,6 +20,7 @@ impl Entry {
         Self {
             id,
             slot: None,
+            born: None,
             prepared: Prepared::Existing(None),
         }
     }

@@ -9,6 +9,7 @@ struct Params {
     energy_count:vec4<f32>, energy_sources:array<EnergySource,24>,
     terrain_wrap:vec4<f32>,
     section:vec4<f32>,
+    gi_knobs:vec4<f32>,
 };
 @group(0) @binding(3) var<uniform> p: Params;
 @group(0) @binding(5) var<storage, read> terrain: array<u32>;

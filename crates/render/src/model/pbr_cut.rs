@@ -1,5 +1,5 @@
 //! Opaque armor cross-section shared by all VXM2 packs. No role data,
-//! paint sample, or heat source participates in the material.
+//! paint sample or simulation changes participate in the material.
 use super::polygon::qoi::{self, MipMode, QoiImage};
 use crate::look::Tile;
 use bevy::math::Vec3;
@@ -24,13 +24,28 @@ fn band(v: f32, period: f32) -> f32 {
     ((v + period * 0.5).rem_euclid(period) - period * 0.5).abs()
 }
 
-pub fn tiles() -> (Tile, Tile, Tile) {
+// Wrapped value noise keeps the heat field continuous across the physical
+// eight-cell UV period. Only the render material samples this fixed texture.
+fn field(x: usize, y: usize, step: usize) -> f32 {
+    let weights = |v: usize| {
+        let t = (v % step) as f32 / step as f32;
+        t * t * (3.0 - 2.0 * t)
+    };
+    let (u, v) = (weights(x), weights(y));
+    let (i, j) = (x / step, y / step);
+    let at = |a: usize, b: usize| grain(a % (SIDE / step) + step, b % (SIDE / step) + 2 * step);
+    let row = |b| at(i, b) * (1.0 - u) + at(i + 1, b) * u;
+    row(j) * (1.0 - v) + row(j + 1) * v
+}
+
+pub fn tiles() -> (Tile, Tile, Tile, Tile) {
     let image = || QoiImage {
         width: SIDE as u32,
         height: SIDE as u32,
         rgba: Vec::with_capacity(SIDE * SIDE * 4),
     };
     let (mut albedo, mut normal, mut orm) = (image(), image(), image());
+    let mut rim = image();
     let mut heights = Vec::with_capacity(SIDE * SIDE);
     for y in 0..SIDE {
         for x in 0..SIDE {
@@ -74,6 +89,21 @@ pub fn tiles() -> (Tile, Tile, Tile) {
             ]);
             orm.rgba
                 .extend([ao as u8, (r * 255.) as u8, (m * 255.) as u8, 255]);
+            // Broken, incandescent fissures cross the laminate. Lighting every
+            // metallic strip uniformly would draw a repeating orange grid.
+            let pool = field(x, y, 64);
+            let fracture = 0.60 * field(x, y, 32) + 0.28 * field(x, y, 8)
+                + 0.12 * field(x, y, 2);
+            let vein = (1.0 - (fracture - 0.5).abs() * 12.0).max(0.0);
+            let lip = if m > 0.65 { 0.24 } else { 0.0 };
+            let heat = ((pool * 1.65 - 0.35).clamp(0.04, 1.0)
+                * (0.25 + vein + lip + 0.18 * g)).min(1.0);
+            rim.rgba.extend([
+                (255.0 * heat.sqrt()) as u8,
+                (228.0 * heat) as u8,
+                (164.0 * heat * heat) as u8,
+                255,
+            ]);
             heights.push(h + 0.25 * g + 0.14 * streak);
         }
     }
@@ -97,6 +127,7 @@ pub fn tiles() -> (Tile, Tile, Tile) {
         qoi::build_tile(albedo, MipMode::SrgbColor),
         normal.unwrap(),
         orm.unwrap(),
+        qoi::build_tile(rim, MipMode::SrgbColor),
     )
 }
 
@@ -111,8 +142,26 @@ mod tests {
     use super::*;
     #[test]
     fn repeatable_dielectric_channels_and_torn_metal() {
-        let (a, n, o) = tiles();
-        let (a2, n2, o2) = tiles();
+        let (a, n, o, rim) = tiles();
+        let (a2, n2, o2, rim2) = tiles();
+        assert_eq!(rim.rgba, rim2.rgba);
+        assert_eq!((rim.size, rim.mips), (512, 10));
+        for step in [2, 8, 32, 64] {
+            for i in 0..SIDE {
+                assert_eq!(field(0, i, step), field(SIDE, i, step));
+                assert_eq!(field(i, 0, step), field(i, SIDE, step));
+            }
+        }
+        let mut cool_metal = 0;
+        let mut hot_metal = 0;
+        for (orm, glow) in o.rgba.chunks_exact(4).zip(rim.rgba.chunks_exact(4)).take(SIDE * SIDE) {
+            if orm[2] > 170 {
+                cool_metal += usize::from(glow[0] < 100);
+                hot_metal += usize::from(glow[0] > 225);
+            }
+        }
+        assert!(cool_metal > 100 && hot_metal > 100);
+        assert!(rim.rgba.chunks_exact(4).any(|p| p[0] == 255));
         assert_eq!((a.size, n.size, o.size), (512, 512, 512));
         assert_eq!(a.rgba, a2.rgba);
         assert_eq!(n.rgba, n2.rgba);

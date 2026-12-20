@@ -109,9 +109,42 @@ fn hot_for(weapon_x:f32,t:f32)->vec3<f32> {
     let gold=vec3(4.8,1.25,0.04);let white=vec3(9.0,5.8,2.0);
     return mix(mix(red,orange,smoothstep(0.7,1.4,t)),mix(gold,white,smoothstep(2.5,3.1,t)),smoothstep(1.6,2.4,t));
 }
+fn flash_mask(base:vec3<f32>)->f32 {
+    return 1.0-smoothstep(1.40,3.0,max(base.r,max(base.g,base.b)));
+}
+
+// No material G-buffer here. Estimate reflectance once from the opaque
+// colour, never from earlier lights, gas or the refracted plasma core.
+fn armor_albedo(base:vec3<f32>,n:vec3<f32>)->vec3<f32> {
+    let light=0.20+0.75*max(0.0,dot(n,normalize(p.sun.xyz)));
+    return clamp(base/light,vec3(0.045),vec3(0.82));
+}
+
+fn safe_direction(v:vec3<f32>)->vec3<f32> {
+    return v*inverseSqrt(max(dot(v,v),1e-10));
+}
+
+fn armor_flash_response(base:vec3<f32>,n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,radiance:vec3<f32>)->vec3<f32> {
+    let nl=saturate(dot(n,l));
+    let mask=flash_mask(base);
+    if nl<=0.0 || mask<=0.001 {return vec3(0.0);}
+    let h=safe_direction(l+v);
+    let nh=saturate(dot(n,h));
+    let nv=max(0.05,saturate(dot(n,v)));
+    let vh=saturate(dot(v,h));
+    let a2=0.02085136; // perceptual roughness 0.38, raised to the fourth
+    let denom=1.0+nh*nh*(a2-1.0);
+    let distribution=a2/(3.14159265*denom*denom);
+    let fresnel=0.06+0.94*pow(1.0-vh,5.0);
+    // Height-correlated Smith visibility, including the BRDF denominator.
+    let visibility=0.5/(nl*sqrt(nv*nv*(1.0-a2)+a2)+nv*sqrt(nl*nl*(1.0-a2)+a2));
+    let spec=min(3.2,distribution*visibility*fresnel);
+    return (0.75*armor_albedo(base,n)+vec3(spec))*radiance*nl*mask;
+}
+
 // Local lighting from all live battle bolts; impact lighting stays with each
 // atmosphere region. Reject negligible lights before a visibility query.
-fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,albedo:vec3<f32>,gain:f32,offset:f32)->vec3<f32> {
+fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,base:vec3<f32>,view_dir:vec3<f32>,armor:bool,offset:f32)->vec3<f32> {
     let count=min(u32(p.energy_count.x),24u);
     var mask=mask_in&((1u<<count)-1u);
     var light=vec3(0.0);
@@ -126,10 +159,12 @@ fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,albedo:vec3<f3
         if e.weapon.x>2.5 {strength=e.energy.w;}
         var tint=select(vec3(0.65,1.0,1.9),vec3(1.1,0.45,2.0),e.weapon.x>1.5);
         if e.weapon.x>2.5 {tint=select(vec3(1.8,0.95,0.32),e.control.xyz*1.8,e.control.w>0.5);}
-        let direct=albedo*tint*strength*gain/(60.0+dist*dist)*max(0.0,dot(normal,direction));
+        let flux=tint*strength/(60.0+dist*dist);
+        var direct=base*flux*125.0*saturate(dot(normal,direction));
+        if armor {direct=armor_flash_response(base,normal,view_dir,direction,flux*220.0);}
         let weight=impact_light_weight(direct);
         if weight>0.0 {
-            let visible=trace_terrain(pos+normal*offset,direction,max(0.0,dist-3.0),false).material==0u;
+            let visible=trace_terrain(pos+normal*offset,direction,max(0.0,dist-0.25),false).material==0u;
             if visible {light+=direct*weight;}
         }
     }
@@ -225,94 +260,6 @@ fn gas_shadow_at(reg:GasRegionDraw,pos:vec3<f32>,sun:vec3<f32>)->f32 {
     for(var j=1;j<=7;j++) {density+=field_at(reg.offsets.x,(pos+sun*f32(j)*9.0-reg.origin.xyz)/reg.origin.w).w;}
     return exp(-density*0.46);
 }
-struct VoxelGi {
-    sky_filter:vec3<f32>,
-    bounce:vec3<f32>,
-};
-fn sample_coarse_voxel(q:vec3<i32>)->u32 {
-    if local_contains(vec3<f32>(q)) && f32(q.y)>=p.terrain_origin.w {return 0u;}
-    let skip=brick_space(q);
-    if q.y>=skip.x {return 0u;}
-    return raw_material(q);
-}
-fn ground_bounce_tint(hm:u32)->vec3<f32> {
-    if hm==6u {return vec3(0.38,0.35,0.29);}
-    if hm==7u {return vec3(0.26,0.38,0.14);}
-    if hm==8u {return vec3(0.50,0.36,0.19);}
-    return vec3(0.42,0.26,0.13);
-}
-// Four stratified upward-hemisphere coarse probes (4..28 voxels = 0.4m..2.8m)
-// stepping with brick_space + raw_material in <= 20 lookups total: macro crater
-// and trench sky occlusion, chlorophyll canopy filtering + thin-leaf sun
-// back-scattering, and single-bounce sunlit terrain / hot crater slag radiosity.
-fn voxel_sky_and_bounce(pos:vec3<f32>,normal:vec3<f32>,sun:vec3<f32>,code:u32)->VoxelGi {
-    let probe_origin=pos+normal*0.38+vec3(0.0,0.12,0.0);
-    let vert_weight=1.0-max(0.0,normal.y);
-    var sky_sum=vec3(0.0);
-    var bounce=vec3(0.0);
-    var dirs=array<vec3<f32>,4>(
-        vec3(0.5798,0.7610,0.2909),
-        vec3(-0.3796,0.4201,0.8242),
-        vec3(-0.5798,0.7610,-0.2909),
-        vec3(0.3796,0.4201,-0.8242)
-    );
-    var dists=array<f32,4>(4.0,10.0,18.0,28.0);
-    for(var i=0u;i<4u;i++) {
-        var dir=dirs[i];
-        let low_probe=i==1u || i==3u;
-        if normal.y>=-0.35 && dot(dir,normal)<0.05 {
-            dir=normalize(dir-2.0*dot(dir,normal)*normal);
-        } else if normal.y<-0.35 && low_probe {
-            dir=normalize(vec3(dir.x,-0.46,dir.z));
-        }
-        var probe_sky=vec3(1.0);
-        var leaf_hits=0u;
-        for(var s=0u;s<4u;s++) {
-            let dist=dists[s];
-            let hm=sample_coarse_voxel(vec3<i32>(floor(probe_origin+dir*dist)));
-            if hm==0u || hm==15u {continue;}
-            if hm==4u {
-                probe_sky=max(probe_sky*vec3(0.48,0.78,0.38),vec3(0.16,0.44,0.11));
-                bounce+=vec3(0.32,0.62,0.22)*p.sun.w*(0.045/f32(leaf_hits+1u));
-                leaf_hits+=1u;
-                continue;
-            }
-            let occ=1.0-0.52*(dist-4.0)/24.0;
-            probe_sky*=1.0-0.66*occ;
-            if hm==13u || hm==14u || hm==16u {
-                var slag=select(vec3(0.55,0.17,0.035),vec3(1.15,0.28,0.045),hm==13u);
-                if hm==16u {slag=vec3(0.92,0.44,0.09);}
-                bounce+=slag*(1.0-dist/32.0)*0.26*vert_weight;
-            } else if low_probe && vert_weight>0.02 && (hm==1u || hm==6u || hm==7u || hm==8u) {
-                let prev_sp=probe_origin+dir*max(1.0,dist-4.5);
-                if sample_coarse_voxel(vec3<i32>(floor(prev_sp+sun*6.0)))==0u {
-                    bounce+=ground_bounce_tint(hm)*p.sun.w*(1.0-dist/32.0)*0.22*vert_weight;
-                }
-            }
-            break;
-        }
-        sky_sum+=probe_sky*0.25;
-    }
-    if code==4u && dot(normal,sun)<0.25 {
-        if sample_coarse_voxel(vec3<i32>(floor(pos+sun*5.5)))==0u {
-            let wrap=clamp((0.25-dot(normal,sun))/1.05,0.0,1.0);
-            bounce+=vec3(0.32,0.62,0.22)*p.sun.w*(0.26+0.38*wrap);
-        }
-    } else if vert_weight>0.15 {
-        let foot_p=pos+normal*5.0-vec3(0.0,4.0,0.0);
-        let fm=sample_coarse_voxel(vec3<i32>(floor(foot_p)));
-        if fm==13u || fm==14u || fm==16u {
-            var slag_foot=select(vec3(0.50,0.15,0.03),vec3(1.05,0.26,0.04),fm==13u);
-            if fm==16u {slag_foot=vec3(0.84,0.40,0.08);}
-            bounce+=slag_foot*0.22*vert_weight;
-        } else if fm==1u || fm==6u || fm==7u || fm==8u {
-            if sample_coarse_voxel(vec3<i32>(floor(pos+normal*5.0+sun*6.0)))==0u {
-                bounce+=ground_bounce_tint(fm)*p.sun.w*0.14*vert_weight;
-            }
-        }
-    }
-    return VoxelGi(sky_sum,bounce);
-}
 fn sample_voxel_gi(
     px:vec2<i32>,
     full_dims:vec2<i32>,
@@ -383,8 +330,26 @@ fn sample_voxel_gi(
         let inv_fb=1.0/fb_w;
         return VoxelGi(fb_sky*inv_fb,fb_bounce*inv_fb);
     }
+    // A subpixel gun barrel need not pay for a full GI march on a miss.
+    if m==0u {return VoxelGi(vec3(1.0),vec3(0.0));}
     return voxel_sky_and_bounce(pos,normal,sun,m);
 }
+// Analytic rough sun lobe plus a soft sky reflection at grazing angles.
+fn terrain_specular(m:u32,n:vec3<f32>,v:vec3<f32>,sun:vec3<f32>,direct:f32,sky:vec3<f32>,footprint:f32)->vec3<f32> {
+    var lobe=vec2(10.0,0.038);
+    if m==3u || m==9u || m==10u {lobe=vec2(28.0,0.22);}
+    else if m==2u || m==12u {lobe=vec2(14.0,0.07);}
+    else if m==6u {lobe=vec2(16.0,0.08);}
+    else if m==13u || m==14u || m==16u {lobe=vec2(22.0,0.14);}
+    else if m==8u {lobe=vec2(10.0,0.055);}
+    else if m==4u {return vec3(0.0);}
+    let nh=saturate(dot(n,safe_direction(sun+v)));
+    let grazing=pow(1.0-saturate(dot(n,v)),5.0);
+    let reflection=sky*grazing*saturate(reflect(-v,n).y);
+    let glint=vec3(1.0,0.89,0.74)*direct*pow(nh,lobe.x);
+    return (glint+reflection)*lobe.y*(1.0-smoothstep(4.0,18.0,footprint));
+}
+
 // Opaque colour is written before the mesh/sky passes. This entry point must
 // never read `scene`: the attachment is still being built, not postprocessed.
 @fragment fn terrain_fragment(input:In)->@location(0) vec4<f32> {
@@ -433,7 +398,12 @@ fn sample_voxel_gi(
         ambient*=gi.sky_filter;
         gi_bounce=gi.bounce;
     }
-    var lit=c*(ambient+gi_bounce+vec3(1.0,0.81,0.54)*diffuse*p.sun.w);
+    var lit=c*(ambient+gi_bounce+vec3(1.0,0.89,0.74)*diffuse*p.sun.w);
+    if !section_face {
+        let v=safe_direction(near.xyz/near.w-pos);
+        lit+=terrain_specular(m,normal,v,sun,facing*visibility*p.sun.w,ambient,gi_footprint);
+        lit+=c*vec3(0.06,0.042,0.025)*(1.0-saturate(normal.y));
+    }
     if metric_mode==0u && !section_face && m==6u {
         // Cool indirect fill on shadowed cliff faces. Use the existing sky
         // visibility so subterranean cuts still recede.
@@ -444,20 +414,21 @@ fn sample_voxel_gi(
         lit+=gi_bounce*0.04;
     }
     if section_face {lit=max(lit,c*0.72);}
-    if p.weapon.x>0.5 && (p.energy.w>0.0 || p.beam.w>0.0) {
+    let ground_albedo=clamp(c*3.6,vec3(0.12),vec3(1.0));
+    if !section_face && p.weapon.x>0.5 && (p.energy.w>0.0 || p.beam.w>0.0) {
         let centre=select(p.beam.xyz,p.energy.xyz,p.energy.w>0.0);
         let delta=centre-pos;
         let strength=select(p.beam.w*p.beam.w,1.0,p.energy.w>0.0);
         let visible=trace_terrain(pos+normal*surface_offset,normalize(delta),max(0.0,length(delta)-3.0),true).material==0u;
-        lit+=vec3(0.65,1.0,1.9)*strength*125.0/(60.0+dot(delta,delta))
+        lit+=ground_albedo*vec3(0.65,1.0,1.9)*strength*125.0/(60.0+dot(delta,delta))
             *max(0.06,dot(normal,normalize(delta)))*select(0.04,1.0,visible);
     }
-    if p.energy_count.x>0.0 {
+    if !section_face && p.energy_count.x>0.0 {
         let tiles_x=(u32(full_dims.x)+15u)>>4u;
         let tile_idx=(u32(px.x)>>4u)+tiles_x*(u32(px.y)>>4u);
         let surf_mask=select(0x00ffffffu,tile_lights[tile_idx].x,tile_idx<arrayLength(&tile_lights));
         if surf_mask!=0u {
-            lit+=battle_energy_light(surf_mask,pos,normal,vec3(1.0),125.0,surface_offset);
+            lit+=battle_energy_light(surf_mask,pos,normal,ground_albedo,vec3(0.0),false,surface_offset);
         }
     }
     // Orthographic zoom is magnification, not kilometres of extra haze.
@@ -467,6 +438,8 @@ fn sample_voxel_gi(
 }
 @fragment fn fragment(input:In)->@location(0) vec4<f32> {
     var bg=textureSampleLevel(scene,scene_sampler,input.uv,0.0);
+    if u32(p.look.y)!=0u {return bg;}
+    let base=bg.rgb;
     if p.weapon.x>1.5 || p.energy_count.x>0.0 {
         // The annihilation bolt refracts what is behind it, each channel a
         // little differently (ADR-285).
@@ -496,22 +469,45 @@ fn sample_voxel_gi(
     let m=raw_material(vec3<i32>(floor(world_pos-world_normal*0.08)));
     let ground=TerrainHit(maxdist,world_normal,m);
     let sun=normalize(p.sun.xyz);
+    let section_face=dot(p.section.xyz,p.section.xyz)>0.5 &&
+        abs(dot(world_pos,p.section.xyz)+p.section.w)<0.04 && dot(world_normal,-p.section.xyz)>0.98;
+    if section_face {return bg;}
+    let mesh=d>0.0 && (m==0u || m==15u);
+    if mesh {
+        let dy=p.world_from_clip*vec4(ndc+vec2(0.0,2.0/f32(full_dims.y)),d,1.0);
+        let gi=sample_voxel_gi(px,full_dims,world_pos,world_normal,sun,0u,length(dy.xyz/dy.w-world_pos));
+        let mask=flash_mask(base);
+        let sky=dot(gi.sky_filter,vec3(1.0/3.0));
+        var ambient=mix(1.0,mix(0.45,1.0,sky),0.65*mask);
+        // Ignore the render-only occupancy of the hull itself (material 15).
+        let facing=dot(world_normal,sun);
+        if facing>0.05 && trace_ground_sun(world_pos+world_normal*0.25,sun,160.0).material!=0u {
+            ambient*=mix(1.0,0.38,mask*smoothstep(0.05,0.32,facing));
+        }
+        let bounce=armor_albedo(base,world_normal)*gi.bounce*(0.85*mask);
+        // Dark, metallic flanks see the horizon even when the solar lobe
+        // vanishes. Keep the fill local to sky-visible, non-emissive surfaces.
+        let grazing=pow(1.0-saturate(dot(world_normal,-rd)),3.0);
+        let shade=1.0-smoothstep(0.01,0.22,max(base.r,max(base.g,base.b)));
+        let horizon=mix(p.sky.rgb,vec3(0.16),0.55)*gi.sky_filter*(0.155+0.085*grazing);
+        let fill=horizon*shade*mask*(1.0-0.65*abs(world_normal.y));
+        bg=vec4(bg.rgb*ambient+bounce+fill,bg.a);
+    }
     // The PBR shadow maps do not include the raymarched wall. Add the range's
     // live muzzle/bolt direct light here, using the same wall visibility as terrain.
-    if p.weapon.z>0.5 && d>0.0 && (m==0u || m==15u) {
+    if p.weapon.z>0.5 && mesh {
         let centre=select(p.beam.xyz,p.energy.xyz,p.energy.w>0.0);
         let delta=centre-world_pos;let dist=length(delta);
         let pulse=select(p.beam.w*p.beam.w,1.0,p.energy.w>0.0);
         var tint=select(vec3(1.9,0.8,0.25),vec3(0.65,1.0,1.9),p.weapon.x>0.5);
         if p.weapon.x>1.5 {tint=vec3(1.1,0.45,2.0);}
-        let direct=bg.rgb*tint*pulse*500.0/(60.0+dist*dist)*max(0.0,dot(world_normal,normalize(delta)));
+        let direct=armor_flash_response(base,world_normal,-rd,safe_direction(delta),tint*pulse*220.0/(60.0+dist*dist));
         let weight=impact_light_weight(direct);
         if weight>0.0 && any(direct>vec3(LIGHT_EPSILON)) {
-            let visible=trace_terrain(world_pos+world_normal*0.15,normalize(delta),max(0.0,dist-3.0),false).material==0u;
+            let visible=trace_terrain(world_pos+world_normal*0.15,normalize(delta),max(0.0,dist-0.25),false).material==0u;
             if visible {bg=vec4(bg.rgb+direct*weight,1.0);}
         }
     }
-    let hdr_mesh_overflow=any(bg.rgb>vec3(16.0));
     var tile_masks=vec4(0u);
     if p.energy_count.x>0.0 {
         let tiles_x=(u32(full_dims.x)+15u)>>4u;
@@ -522,9 +518,9 @@ fn sample_voxel_gi(
             tile_masks=vec4(0x00ffffffu,0x00ffffffu,0x00ffffffu,0u);
         }
     }
-    let mesh_light_mask=select(tile_masks.y,0x00ffffffu,hdr_mesh_overflow);
-    if p.energy_count.x>0.0 && mesh_light_mask!=0u && d>0.0 && (m==0u || m==15u) {
-        bg=vec4(bg.rgb+battle_energy_light(mesh_light_mask,world_pos,world_normal,bg.rgb,500.0,0.15),bg.a);
+    let mesh_light_mask=tile_masks.y;
+    if p.energy_count.x>0.0 && mesh_light_mask!=0u && mesh {
+        bg=vec4(bg.rgb+battle_energy_light(mesh_light_mask,world_pos,world_normal,base,-rd,true,0.15),bg.a);
     }
     // Restrict ray-based effects and smoke to the retained half-space, just
     // as the terrain prepass does. The underlying simulation is untouched.
@@ -692,7 +688,8 @@ fn sample_voxel_gi(
                 let swallow=(1.0-smoothstep(0.6*sphere,sphere,length(delta)))*grow;
                 bg=vec4(bg.rgb*(1.0-0.97*swallow),bg.a);
             }
-            let direct=flash*light_gain*exp(-age*decay)*reach/(110.0+dot(delta,delta))
+            let ground_albedo=clamp(base/(0.22+0.70*max(0.0,dot(ground.normal,sun))),vec3(0.10),vec3(0.95));
+            let direct=ground_albedo*flash*light_gain*exp(-age*decay)*reach/(110.0+dot(delta,delta))
                 *max(0.05,dot(ground.normal,normalize(delta)));
             let needs_soot=ground.material!=4u && soot>0.0;
             let light_weight=impact_light_weight(direct*reg.control.z*fog_atten);
@@ -733,17 +730,17 @@ fn sample_voxel_gi(
             bg=vec4(bg.rgb+lit*reg.control.z*fog_atten,bg.a);
         }
         // Deposited impact lighting on PBR meshes, using the same wall visibility.
-        if !is_steam && reg.weapon.z>0.5 && d>0.0 && (m==0u || m==15u) {
+        if !is_steam && reg.weapon.z>0.5 && mesh {
             let delta=reg.source.xyz-world_pos;let dist=length(delta);
             var pulse=5.0*exp(-age*select(1.15,4.0,reg.weapon.x>0.5))*reg.control.z*light_gain;
             var tint=select(vec3(1.9,0.8,0.25),vec3(0.65,1.0,1.9),reg.weapon.x>0.5);
             if reg.weapon.x>1.5 {tint=vec3(1.1,0.45,2.0);pulse*=0.7;}
-            let direct=bg.rgb*tint*pulse*500.0/(60.0+dist*dist)*max(0.0,dot(world_normal,normalize(delta)));
+            let direct=armor_flash_response(base,world_normal,-rd,safe_direction(delta),tint*pulse*220.0/(60.0+dist*dist));
             let weight=impact_light_weight(direct);
             if weight>0.0 && any(direct>vec3(LIGHT_EPSILON)) {
                 var vw_sum=0.0;
                 var v_acc=0.0;
-                if !hdr_mesh_overflow && surf_w_sum>1e-4 {
+                if surf_w_sum>1e-4 {
                     for(var k=0;k<4;k++) {
                         if surf_w[k]>0.0 {
                             let slot=(surf_p[k][r_comp]>>r_shift)&0xffffu;
@@ -758,7 +755,7 @@ fn sample_voxel_gi(
                 if vw_sum>=0.5*surf_w_sum && vw_sum>1e-4 {
                     vis_f=v_acc/vw_sum;
                 } else {
-                    let visible=trace_terrain(world_pos+world_normal*0.15,normalize(delta),max(0.0,dist-3.0),false).material==0u;
+                    let visible=trace_terrain(world_pos+world_normal*0.15,normalize(delta),max(0.0,dist-0.25),false).material==0u;
                     vis_f=select(0.0,1.0,visible);
                 }
                 if vis_f>0.0 {bg=vec4(bg.rgb+direct*weight*vis_f,1.0);}

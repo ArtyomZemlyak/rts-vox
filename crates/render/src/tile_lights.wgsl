@@ -10,6 +10,7 @@ struct Params {
     energy_count:vec4<f32>, energy_sources:array<EnergySource,24>,
     terrain_wrap:vec4<f32>,
     section:vec4<f32>,
+    gi_knobs:vec4<f32>,
 };
 
 @group(0) @binding(0) var depth_tex: texture_depth_2d;
@@ -160,9 +161,8 @@ fn build(
                 if peak_tint * strength * 125.0 / (60.0 + dsq) > 0.00024 {
                     atomicOr(&out_surf_terrain, 1u << lane);
                 }
-                // Conservative upper bound for HDR PBR meshes (`gain = 500.0, albedo <= 16.0`;
-                // pixels with `any(bg.rgb > 16.0)` bypass the mask in `gas_draw.wgsl`).
-                if 16.0 * peak_tint * strength * 500.0 / (60.0 + dsq) > 0.00024 {
+                // 0.75 * 0.82 diffuse + 3.2 specular < 4, including dark paint.
+                if 4.0 * peak_tint * strength * 220.0 / (60.0 + dsq) > 0.00024 {
                     atomicOr(&out_surf_mesh, 1u << lane);
                 }
             }

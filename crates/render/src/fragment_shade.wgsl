@@ -53,47 +53,6 @@ fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + q.w * t + cross(q.xyz, t);
 }
 
-fn fragment_battle_energy_light(
-    pos: vec3<f32>,
-    normal: vec3<f32>,
-    view_dir: vec3<f32>,
-    albedo: vec3<f32>,
-    is_steel: bool,
-) -> vec3<f32> {
-    var light = vec3<f32>(0.0);
-    let count = min(u32(max(p.energy_count.x, 0.0)), 24u);
-    for (var i = 0u; i < count; i = i + 1u) {
-        let e = p.energy_sources[i];
-        if e.energy.w <= 0.0 && e.beam.w <= 0.0 {
-            continue;
-        }
-        let centre = select(e.beam.xyz, e.energy.xyz, e.energy.w > 0.0);
-        let delta = centre - pos;
-        let dist_sq = dot(delta, delta);
-        let dist = max(sqrt(dist_sq), 0.001);
-        let dir = delta / dist;
-        var strength = select(e.beam.w * e.beam.w, 1.0, e.energy.w > 0.0);
-        if e.weapon.x > 2.5 {
-            strength = e.energy.w;
-        }
-        var tint = select(vec3<f32>(0.65, 1.0, 1.9), vec3<f32>(1.1, 0.45, 2.0), e.weapon.x > 1.5);
-        if e.weapon.x > 2.5 {
-            tint = select(vec3<f32>(1.8, 0.95, 0.32), e.control.xyz * 1.8, e.control.w > 0.5);
-        }
-        let atten = strength * 60.0 / (60.0 + dist_sq);
-        let n_dot_l = max(0.0, dot(normal, dir));
-        if n_dot_l > 0.0 {
-            light += albedo * tint * atten * n_dot_l;
-            if is_steel {
-                let h = safe_normalize_v3(dir + view_dir);
-                let spec = pow(max(0.0, dot(normal, h)), 20.0) * 0.35;
-                light += tint * atten * spec;
-            }
-        }
-    }
-    return light;
-}
-
 @vertex
 fn vs_shade(
     @builtin(vertex_index) vertex_index: u32,
@@ -185,7 +144,7 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let sky_hemi = vec3<f32>(0.26, 0.34, 0.44);
     let ground_hemi = vec3<f32>(0.15, 0.11, 0.075);
     let ambient = mix(ground_hemi, sky_hemi, hemi);
-    let sun_colour = vec3<f32>(1.0, 0.82, 0.55) * p.sun.w;
+    let sun_colour = vec3<f32>(1.0, 0.89, 0.74) * p.sun.w;
 
     let is_steel = in.material == 3u;
     var lit: vec3<f32>;
@@ -207,7 +166,7 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
         lit += vec3<f32>(2.0, 0.3, 0.025);
     }
 
-    lit += fragment_battle_energy_light(in.world_pos, normal, view_dir, in.albedo, is_steel);
+    // The gas composite owns tiled, wall-tested combat lighting.
 
     let vertical_scale = length(vec3<f32>(
         p.clip_from_world[0].y,

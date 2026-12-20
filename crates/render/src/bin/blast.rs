@@ -1073,7 +1073,6 @@ fn main() {
             std::process::exit(2);
         })
     });
-    let studio_maps = model_atlas::StudioMaps::start(requested_pack);
     let start_menu = frontend::requested(&args);
     if start_menu {
         drive = true;
@@ -1264,6 +1263,7 @@ fn main() {
             std::process::exit(2);
         }),
     };
+    let studio_maps = model_atlas::StudioMaps::scene(&sim, requested_pack);
     if let Some(selected) = requested_pack {
         let count = (0..sim.units.len()).filter(|&id|
             unit_names::picture(&sim, id).is_some_and(|p| p.catalog_index() == selected)
@@ -2344,6 +2344,19 @@ fn setup(
         ))
         .id();
     presentation::camera(&mut commands, camera, 366.0);
+    if profile.output.is_some() {
+        // Isolate cubemap resolution in a paired profile of the same build.
+        let mut size = look::scene().sky_ibl_size;
+        if std::env::var("RTS_VOX_PROFILE_IBL").as_deref() == Ok("128") {
+            size = 128;
+            commands.entity(camera).insert(bevy::light::AtmosphereEnvironmentMapLight {
+                intensity: look::scene().sky_ibl,
+                size: UVec2::splat(size),
+                ..default()
+            });
+        }
+        println!("PROFILE sky_ibl_size={size}");
+    }
     // One live-range grade for both weapons. Changing the projectile must not
     // silently replace the established camera stack with default grading.
     commands

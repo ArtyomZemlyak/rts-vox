@@ -73,14 +73,14 @@ fn noise(p: vec2<f32>) -> f32 {
 
 // Доля перекрытых выборок в пикселе, 0..1. Небо — минус единица:
 // его не затеняют и соседям по квадрату оно не помогает.
-fn occlusion_at(pos_px: vec2<f32>, uv: vec2<f32>) -> f32 {
+fn occlusion_at(pos_px: vec2<f32>, uv: vec2<f32>) -> vec2<f32> {
     let dims = vec2<i32>(textureDimensions(screen_tex));
     let hi = dims - vec2<i32>(1, 1);
     let p = vec2<i32>(floor(pos_px));
     let d0 = depth_at(p, hi);
     // Глубина обратная: ноль — это небо, затенять там нечего.
     if (d0 <= 0.0) {
-        return -1.0;
+        return vec2(-1.0, 0.0);
     }
     let pos = view_pos(uv, d0);
     let nw = textureLoad(normal_tex, clamp(p, vec2<i32>(0, 0), hi), 0).xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
@@ -119,6 +119,7 @@ fn occlusion_at(pos_px: vec2<f32>, uv: vec2<f32>) -> f32 {
 
     let dimsf = vec2<f32>(dims);
     var occ = 0.0;
+    var valid = 0.0;
     for (var i = 0; i < SAMPLES; i = i + 1) {
         let k = kernel[i];
         let s = pos + (t * k.x + b * k.y + n * k.z) * cfg.radius;
@@ -132,6 +133,7 @@ fn occlusion_at(pos_px: vec2<f32>, uv: vec2<f32>) -> f32 {
         if (sp.x < 0 || sp.y < 0 || sp.x > hi.x || sp.y > hi.y) {
             continue;
         }
+        valid += 1.0; // Sky is open, off-screen samples are unknown.
         let ds = depth_at(sp, hi);
         if (ds <= 0.0) {
             continue;
@@ -141,10 +143,10 @@ fn occlusion_at(pos_px: vec2<f32>, uv: vec2<f32>) -> f32 {
         // когда её `z` больше. Далёкая стенка не затеняет: вклад
         // гаснет с расстоянием между пикселем и тем, что закрыло точку.
         if (scene_z - s.z > cfg.bias) {
-            occ = occ + smoothstep(0.0, 1.0, cfg.radius / abs(pos.z - scene_z));
+            occ = occ + smoothstep(0.0, 1.0, cfg.radius / max(0.001, abs(pos.z - scene_z)));
         }
     }
-    return occ / f32(SAMPLES);
+    return vec2(occ / max(valid, 1.0), pos.z);
 }
 
 @fragment
@@ -161,14 +163,15 @@ fn fragment(in: In) -> @location(0) vec4<f32> {
     let px = vec2<u32>(floor(in.position.xy));
     let sx = select(-1.0, 1.0, (px.x & 1u) == 0u);
     let sy = select(-1.0, 1.0, (px.y & 1u) == 0u);
-    let right = clamp(own + sx * dx, 0.0, 1.0);
-    let below = clamp(own + sy * dy, 0.0, 1.0);
-    let avg = (2.0 * max(own, 0.0) + right + below) * 0.25;
-    // Небо не затеняется и от соседей по квадрату, иначе по краю
-    // силуэта на небе шла бы тёмная кайма в пиксель.
-    let occ = select(avg, 0.0, own < 0.0);
-
-    let ao = clamp(1.0 - occ, 0.0, 1.0);
-    let k = mix(1.0, pow(ao, cfg.power), cfg.strength);
+    let right = own + sx * dx;
+    let below = own + sy * dy;
+    let tolerance = max(0.35, cfg.radius * 0.35);
+    let wr = select(0.0, 1.0 - smoothstep(0.0, tolerance, abs(dx.y)), right.x >= 0.0);
+    let wb = select(0.0, 1.0 - smoothstep(0.0, tolerance, abs(dy.y)), below.x >= 0.0);
+    let avg = (2.0 * own.x + wr * right.x + wb * below.x) / (2.0 + wr + wb);
+    let ao = select(clamp(1.0 - avg, 0.0, 1.0), 1.0, own.x < 0.0);
+    let peak = max(colour.r, max(colour.g, colour.b));
+    let hdr_protect = 1.0 - smoothstep(1.25, 2.60, peak);
+    let k = mix(1.0, pow(ao, cfg.power), cfg.strength * hdr_protect);
     return vec4<f32>(colour.rgb * k, colour.a);
 }

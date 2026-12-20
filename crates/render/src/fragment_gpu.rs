@@ -3,7 +3,7 @@
 //! Pure presentation layer (`docs/13-gpu.md` render mode): reads authoritative
 //! `sim_core::burst::Fragment` state without writing back to the simulation.
 
-use crate::gas::{shadows, EnergySource, GasCamera, GasInput, GasSystems, ENERGY_SOURCES};
+use crate::gas::{shadows, GasCamera, GasInput, GasSystems};
 use crate::geom::MeshBuf;
 use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
 use bevy::core_pipeline::deferred::node::late_deferred_prepass;
@@ -906,13 +906,6 @@ fn le_pair_vec4_bytes(pairs: &[[[f32; 4]; 2]]) -> Cow<'_, [u8]> {
 }
 
 const SHADE_HEADER_WGSL: &str = r#"
-struct EnergySource {
-    energy: vec4<f32>,
-    beam: vec4<f32>,
-    weapon: vec4<f32>,
-    control: vec4<f32>,
-};
-
 struct FragmentShadeParams {
     world_from_clip: mat4x4<f32>,
     clip_from_world: mat4x4<f32>,
@@ -921,11 +914,6 @@ struct FragmentShadeParams {
     sky: vec4<f32>,
     look: vec4<f32>,
     section: vec4<f32>,
-    energy: vec4<f32>,
-    beam: vec4<f32>,
-    weapon: vec4<f32>,
-    energy_count: vec4<f32>,
-    energy_sources: array<EnergySource, 24>,
 };
 
 @group(0) @binding(0) var<uniform> p: FragmentShadeParams;
@@ -993,30 +981,6 @@ struct FragmentShadeParams {
     sky: Vec4,
     look: Vec4,
     section: Vec4,
-    energy: Vec4,
-    beam: Vec4,
-    weapon: Vec4,
-    energy_count: Vec4,
-    energy_sources: [EnergySource; ENERGY_SOURCES],
-}
-
-impl Default for FragmentShadeParams {
-    fn default() -> Self {
-        Self {
-            world_from_clip: Mat4::IDENTITY,
-            clip_from_world: Mat4::IDENTITY,
-            camera: Vec4::ZERO,
-            sun: Vec4::new(-0.55, 0.6, -0.55, 1.8),
-            sky: Vec4::new(0.075, 0.105, 0.145, 0.00065),
-            look: Vec4::new(1.0, 0.0, 1.0, 1.0),
-            section: Vec4::ZERO,
-            energy: Vec4::ZERO,
-            beam: Vec4::ZERO,
-            weapon: Vec4::ZERO,
-            energy_count: Vec4::ZERO,
-            energy_sources: [EnergySource::default(); ENERGY_SOURCES],
-        }
-    }
 }
 
 struct FragmentShadeSpecializer;
@@ -2048,7 +2012,7 @@ fn prepare_fragments(
             });
         }
 
-        let mut shade_params = FragmentShadeParams {
+        let shade_params = FragmentShadeParams {
             world_from_clip,
             clip_from_world,
             camera: view.world_from_view.translation().extend(1.0),
@@ -2061,15 +2025,7 @@ fn prepare_fragments(
                 is_ortho,
             ),
             section: section_vec,
-            ..default()
         };
-        if let Some(gp) = gas_params {
-            shade_params.energy = gp.energy;
-            shade_params.beam = gp.beam;
-            shade_params.weapon = gp.weapon;
-            shade_params.energy_count = gp.energy_count;
-            shade_params.energy_sources = gp.energy_sources;
-        }
         let shade_offset = pipeline.shade_uniforms.push(&shade_params);
 
         let shade_pipeline = pipeline.shade_variants.specialize(

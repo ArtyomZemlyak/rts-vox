@@ -97,9 +97,9 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
                 var pulse = 5.0 * exp(-age * select(1.15, 4.0, reg.weapon.x > 0.5)) * reg.control.z * light_gain;
                 var peak_tint = 1.9;
                 if reg.weapon.x > 1.5 { peak_tint = 2.0; pulse *= 0.7; }
-                let upper = 16.0 * peak_tint * pulse * 500.0 / (60.0 + dist * dist) * max(0.0, dot(world_normal, normalize(delta)));
+                let upper = 4.0 * peak_tint * pulse * 220.0 / (60.0 + dist * dist) * max(0.0, dot(world_normal, normalize(delta)));
                 if upper > SURF_IMPACT_EPS {
-                    let vis = trace_terrain(world_pos + world_normal * 0.15, normalize(delta), max(0.0, dist - 3.0), false).material == 0u;
+                    let vis = trace_terrain(world_pos + world_normal * 0.15, normalize(delta), max(0.0, dist - 0.25), false).material == 0u;
                     vis_bits = 0x4000u | select(0u, 0x8000u, vis);
                 }
             }
