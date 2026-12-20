@@ -1,0 +1,250 @@
+"""Build, verify and atomically publish a Studio VXM2 tank package."""
+import argparse
+from datetime import datetime, timezone
+from importlib import import_module, metadata
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+from uuid import uuid4
+
+from aaa_recipe import MAPS, MODELS, SCHEMA, fingerprint, sha, verify_manifest
+
+HERE = Path(__file__).resolve().parent
+BASE = Path("D:/rts-vox-aaa-20261219")
+STAGES = "preflight geometry uv bake glb compile readback replay capture preview showcase".split()
+
+
+class Partial(Exception):
+    """Stop at a requested authoring boundary without promoting an incomplete package."""
+
+
+class Run:
+    def __init__(self, out, spec, quality, last):
+        self.home = Path(out).resolve()/spec.id
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-")+uuid4().hex[:8]
+        self.path = self.home/(".work-"+self.id)
+        self.path.mkdir()
+        self.last = last
+        self.current = None
+        self.data = dict(schema=SCHEMA, id=self.id, quality=quality, stages={},
+                         provenance=dict(recipe=spec.manifest(), quality=quality, files={}))
+        self.start = time.monotonic()
+
+    def stage(self, name):
+        completed = len(self.data["stages"])
+        if completed >= len(STAGES) or STAGES[completed] != name:
+            raise ValueError(f"Unexpected stage {name}")
+        if self.current:
+            self.data["stages"][self.current].update(status="ok", seconds=round(time.monotonic()-self.start, 3))
+        self.current = None
+        if STAGES.index(name) > STAGES.index(self.last):
+            raise Partial
+        self.start = time.monotonic()
+        self.current = name
+        self.data["stages"][name] = dict(status="running")
+        print(f"[{name}] {self.path}", flush=True)
+
+    def finish(self, error=None):
+        stages = self.data["stages"]
+        if self.current:
+            stages[self.current].update(status="failed" if error else "ok",
+                                        seconds=round(time.monotonic()-self.start, 3))
+        for name in STAGES:
+            stages.setdefault(name, dict(status="skipped", reason="earlier failure" if error else "outside --stages"))
+        if error:
+            self.data["error"] = str(error)
+        complete = not error and all(row["status"] in ("ok", "imported") for row in stages.values())
+        provenance = self.data["provenance"]
+        provenance["files"] = {p.relative_to(self.path).as_posix():sha(p)
+                               for p in sorted(self.path.rglob("*")) if p.is_file()}
+        self.data.update(complete=complete, key=fingerprint(provenance))
+        (self.path/"manifest.json").write_text(json.dumps(self.data, indent=2, allow_nan=False), encoding="utf8")
+        if complete:
+            verify_manifest(self.path)
+            dest = self.home/self.id
+            self.path.rename(dest)
+            self.path = dest
+            pointer = self.home/(self.id+".tmp")
+            pointer.write_text(self.id+"\n", encoding="utf8")
+            pointer.replace(self.home/"CURRENT")
+        print(self.path, flush=True)
+        return self.path
+
+
+def compile_recipe(root, spec, size):
+    from PIL import Image
+    from vxm2_compile import compile_model
+    physics, baked = spec.physics, Path(root)/"baked"
+    x,y,z = physics.bearing
+    maps = {key:baked/(key+".png") for key in MAPS}
+    with Image.open(maps["emissive"]) as image:
+        emission = image.width
+    if emission not in (size,spec.emissive_size):
+        raise ValueError("Unexpected emissive resolution")
+    override = import_module(spec.builder).assign if physics.bore == "port" else None
+    return compile_model(glb=baked/spec.glb, out=Path(root)/"studio", **maps, tex_size=size,
+                         emissive_size=emission, title=spec.title, callsign=spec.callsign,
+                         target_length=physics.length, mm=physics.mm, turret_y_glb=y, turret_pivot_x=x,
+                         turret_pivot_z=z, authored_metres=physics.scale == "authored_metres",
+                         role_override=override, emissive_strength=spec.emission, impact_at=physics.impact_at)
+
+
+def execute(cmd, root, log):
+    opts = {}
+    if os.name == "nt":
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        opts["startupinfo"] = si
+    result = subprocess.run(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            env=dict(os.environ, RAYON_NUM_THREADS="2", RTS_VOX_MODEL="mesh"),
+                            timeout=240, **opts)
+    text = result.stdout.decode("utf8", "replace")
+    (root/log).write_text(text, encoding="utf8")
+    if result.returncode:
+        raise RuntimeError(f"{cmd[0]} exited {result.returncode} (see {log})")
+    return text
+
+
+def build(args, run):
+    from PIL import Image
+    from aaa_audit import audit_package, check_matched
+    spec, root = MODELS[args.model], run.path
+    size = 1024 if args.quality == "draft" else 2048
+    provenance = run.data["provenance"]
+    run.stage("preflight")
+    provenance.update(python=sys.version, jobs=args.jobs,
+                      packages={k:metadata.version(k) for k in ("numpy","scipy","Pillow")},
+                      scripts={p.name:sha(p) for p in [*HERE.glob("aaa_*.py"), HERE/"vxm2_compile.py",
+                                                      HERE/"mesh_to_studio.py", HERE/"image-preview.py"]})
+    blast = args.bin_dir.resolve()/"blast.exe"
+    fixture = args.bin_dir.resolve()/"examples/studio-destruction.exe"
+    if STAGES.index(run.last) >= STAGES.index("replay"):
+        provenance["binaries"] = {p.name:sha(p) for p in (fixture,blast)}
+    if run.last == "showcase":
+        provenance["web"] = {k:sha(args.web_root/"node_modules"/k/"package.json") for k in ("three","esbuild")}
+    baked = root/"baked"
+    if args.from_baked:
+        from aaa_blender_kit import embed_maps, correct_export_tangents
+        sources = [args.from_baked/f for f in [spec.glb, *(k+".png" for k in MAPS)]]
+        provenance["sources"] = {p.name:sha(p) for p in sources}
+        run.stage("geometry")
+        baked.mkdir()
+        for p in sources:
+            shutil.copyfile(p,baked/p.name)
+        with Image.open(baked/"albedo.png") as im:
+            if im.size != (size,size):
+                raise ValueError("--quality does not match imported atlas")
+        for stage in ("geometry","uv","bake"):
+            run.data["stages"][stage] = dict(status="imported", reason=str(args.from_baked))
+        run.current = None
+        run.stage("glb")
+        provenance["corrected_tangents"] = correct_export_tangents(baked/spec.glb)
+        embed_maps(baked/spec.glb, {k:baked/(k+".png") for k in MAPS})
+    else:
+        import aaa_blender_kit as kit
+        import bpy
+        textures = args.textures.resolve()
+        provenance["sources"] = {}
+        for file in spec.sources:
+            with Image.open(textures/file) as im:
+                provenance["sources"][file] = dict(size=im.size, sha=sha(textures/file))
+                im.verify()
+        kit.reset_scene()
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        gpus = [d.name for d in prefs.devices if d.use and d.type == prefs.compute_device_type]
+        provenance.update(blender=bpy.app.version_string, backend=prefs.compute_device_type, devices=gpus)
+        if not gpus or prefs.compute_device_type != "OPTIX" or (args.gpu and not any(args.gpu in d for d in gpus)):
+            raise RuntimeError(f"OptiX device unavailable, detected {gpus}")
+        run.stage("geometry")
+        builder = import_module(spec.builder)
+        opts = dict(stage=run.stage, jobs=args.jobs, emissive_size=spec.emissive_size)
+        if spec.id == "eclipse_t1":
+            builder.bake(root, textures, size, **opts)
+        elif spec.id == "aegis_vortex_t1":
+            builder.build(root, textures, size, run_compile=False, **opts)
+        else:
+            getattr(builder, "build_"+spec.id)(size, False, out=root, textures=textures, **opts)
+    run.stage("compile")
+    compile_recipe(root, spec, size)
+    run.stage("readback")
+    run.data["audit"] = audit_package(root, spec)
+    (root/"audit.json").write_text(json.dumps(run.data["audit"], indent=2), encoding="utf8")
+    run.stage("replay")
+    studio = root/"studio"
+    for name in ("scene","impact"):
+        execute([fixture,studio/(name+".ron"),root/("snap-"+name)], root, name+"-replay.log")
+    run.stage("capture")
+    captures = {}
+    snap = root/"snap-impact"
+    for slot, state in (("clean",None), ("break","break"), ("after6","after-6"), ("after180","after-180")):
+        folder = root/"shots"/slot
+        folder.parent.mkdir(exist_ok=True)
+        cmd = [blast,"--profile-background","--window","1600,900","--fps-limit","200",
+               "--compute-workers","2","--physics-workers","2","--nav-workers","2",
+               "--studio",studio,"--view","exposed","--zoom","0.60" if spec.id.endswith("_t1") else "0.87",
+               "--paused","--frames","8","--shots",folder]
+        if state:
+            cmd.extend(["--load",snap/(state+".bin")])
+        log = execute(cmd, root, slot+".log")
+        check_matched(log, 1)
+        captures[slot] = folder/"0000.png"
+        provenance.setdefault("captures", {})[slot] = [str(x).replace(str(root),".") for x in cmd]
+    run.stage("preview")
+    execute([sys.executable,"-B",HERE/"image-preview.py",*captures.values(),"--max-dimension","1100"],
+            root,"preview.log")
+    run.stage("showcase")
+    from aaa_showcase_html import build_showcase
+    slots = {k:p.with_suffix(".preview.jpg").relative_to(root).as_posix() for k,p in captures.items()}
+    run.data["slots"] = slots
+    build_showcase([dict(id=spec.id,title=spec.title,subtitle=spec.callsign,baked_dir=baked,
+                         studio_dir=studio,glb_name=spec.glb,slots={k:root/v for k,v in slots.items()})],
+                   root/"showcase.html", args.web_root)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", choices=MODELS)
+    parser.add_argument("--out", type=Path, default=BASE/"pipeline-v5/runs")
+    parser.add_argument("--quality", choices=("draft","final"), default="draft")
+    parser.add_argument("--stages", default="all", help="all, inspect, or comma-separated targets with dependencies")
+    parser.add_argument("--jobs", type=int, choices=range(1,5), default=2)
+    parser.add_argument("--gpu", help="Required OptiX device name substring")
+    parser.add_argument("--textures", type=Path, default=BASE/"textures")
+    parser.add_argument("--web-root", type=Path, default=BASE/"astra-review/web")
+    parser.add_argument("--bin-dir", type=Path, default=Path(os.getenv("CARGO_TARGET_DIR","target"))/"sim-test")
+    parser.add_argument("--from-baked", type=Path, help="Reuse an existing GLB and PNGs in a new run")
+    args = parser.parse_args()
+    spec = MODELS[args.model]
+    if args.stages == "inspect":
+        from aaa_audit import audit_package
+        home = args.out/spec.id
+        root = (home/(home/"CURRENT").read_text().strip()).resolve()
+        if root.parent != home.resolve():
+            raise ValueError("Invalid CURRENT path")
+        manifest = verify_manifest(root)
+        if not manifest["complete"] or manifest["id"] != root.name or manifest["provenance"]["recipe"]["id"] != spec.id:
+            raise ValueError("CURRENT does not point to a complete run for this recipe")
+        print(json.dumps(audit_package(root,spec), indent=2))
+        return
+    requested = STAGES if args.stages == "all" else args.stages.split(",")
+    if set(requested)-set(STAGES):
+        parser.error("Choose stages from "+", ".join(STAGES))
+    run = Run(args.out,spec,args.quality,max(requested,key=STAGES.index))
+    try:
+        build(args,run)
+    except Partial:
+        pass
+    except Exception as exc:
+        run.finish(exc)
+        raise RuntimeError(f"Stage {run.current} failed: {exc}") from exc
+    run.finish()
+
+
+if __name__ == "__main__":
+    main()

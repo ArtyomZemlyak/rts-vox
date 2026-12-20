@@ -8,7 +8,6 @@ import argparse
 import json
 import math
 from pathlib import Path
-import struct
 
 import numpy as np
 from PIL import Image
@@ -58,12 +57,12 @@ def materials(tiles, cache):
         "well": alloy("recess", (.077, .081, .092), .31, .68, .58, .03, .57),
         "track": alloy("tread_steel", (.235, .226, .22), .56, .48, .72, .12, .48, tread),
         "pad": alloy("vulcanized", (.101, .108, .116), .08, .83, .61, .03, .53, tread),
-        "team": alloy("team_iff", (.86, .88, .91), .23, .42, .25, .055),
         "red": light("fracture", 34, 20, .92),
         "hot": light("optronic", 69, 24, 1),
         "dim": light("induction", 16, 8, .136),
         "hub": light("rotor_heat", 10, 5, .059),
     }
+    m["team"] = kit.aaa_materials.team_paint(m["shell"], "team_iff")
     nodes = m["iron"].node_tree.nodes
     bump = next(n for n in nodes if n.type == "BUMP")
     sampler = bump.inputs["Height"].links[0].from_node
@@ -386,7 +385,7 @@ class Tank:
         self.box("chin_slit", "red", (1.454,0,1.642), (.012,.519,.019), .002)
 
 
-def bake(out, tiles, size):
+def bake(out, tiles, size, **options):
     import bpy
     kit.reset_scene()
     scene = bpy.context.scene
@@ -399,9 +398,9 @@ def bake(out, tiles, size):
     tank.hull()
     tank.turret()
     print(f"Eclipse: {len(tank.parts)} meshes", flush=True)
-    kit.smart_uv_and_bake_pbr(tank.parts, out/"baked", tex_size=size,
+    return kit.smart_uv_and_bake_pbr(tank.parts, out/"baked", tex_size=size,
                               turret_pivot=(PIVOT_X, 0, SPLIT),
-                              default_smooth_angle=19, use_weighted_normals=True)
+                              default_smooth_angle=19, use_weighted_normals=True, **options)
 
 
 
@@ -435,117 +434,29 @@ def assign(occ, dims, split):
 
 
 def embed_maps(baked):
-    """Replace the kit's glTF material stubs without re-exporting mesh data."""
-    path = baked/"model.glb"
-    data = path.read_bytes()
-    length, kind = struct.unpack_from("<I4s", data, 12)
-    if kind != b"JSON" or data[24+length:28+length] != b"BIN\0":
-        raise ValueError("Expected a Blender GLB with JSON and binary chunks")
-    doc = json.loads(data[20:20+length])
-    if doc.get("images"):
-        return
-    buf = bytearray(data[28+length:])
-    doc["images"], doc["textures"] = [], []
-    for key in MAPS:
-        png = (baked/(key+".png")).read_bytes()
-        doc["images"].append(dict(name=key, bufferView=len(doc["bufferViews"]),
-                                  mimeType="image/png"))
-        doc["textures"].append(dict(source=len(doc["textures"])))
-        doc["bufferViews"].append(dict(buffer=0, byteOffset=len(buf), byteLength=len(png)))
-        buf.extend(png)
-        buf.extend(bytes(-len(buf) % 4))
-    doc["buffers"][0]["byteLength"] = len(buf)
-    ext = "KHR_materials_emissive_strength"
-    doc.setdefault("extensionsUsed", []).append(ext)
-    for mat in doc["materials"]:
-        mat["pbrMetallicRoughness"] = dict(baseColorTexture=dict(index=0),
-                                          metallicRoughnessTexture=dict(index=2))
-        mat.update(normalTexture=dict(index=1), occlusionTexture=dict(index=2),
-                   emissiveTexture=dict(index=3), emissiveFactor=[1,1,1])
-        mat["extensions"] = {ext: dict(emissiveStrength=EMISSION)}
-    header = json.dumps(doc, separators=(",", ":")).encode()
-    header += b" " * (-len(header) % 4)
-    packed = struct.pack("<4sIII4s", b"glTF", 2, 28+len(header)+len(buf), len(header), b"JSON")
-    packed += header + struct.pack("<I4s", len(buf), b"BIN\0") + buf
-    tmp = path.with_suffix(".glb.tmp")
-    tmp.write_bytes(packed)
-    tmp.replace(path)
+    kit.embed_maps(baked/"model.glb", {k:baked/(k+".png") for k in MAPS})
 
 
 def compile_model(out, size):
-    baked, studio = out/"baked", out/"studio"
-    studio.mkdir(exist_ok=True)
-    embed_maps(baked)
-    pos, normals, uv, tan, faces, layers, flags, pivot = vx.load_glb_merged(baked/"model.glb")
-    split = round(SPLIT/PITCH)
-    error = math.dist(pivot, (PIVOT_X, split*PITCH, 0))
-    extent = np.ptp(pos, axis=0)
-    if round(error, 6) or abs(extent[0]-LENGTH) > .015 or abs(pos[:,1].min()) > .004:
-        raise ValueError(f"Bearing/scale mismatch {pivot}, {extent}, {pos.min(0)}")
-    # Modelled at actual game scale. Only translate, so the two bore axes stay fixed.
-    q = (pos - np.array([PIVOT_X, 0, 0])) / PITCH
-    nx, ny, nz = [math.ceil(x+.04) for x in
-                  (2*abs(q[:,0]).max(), q[:,1].max(), 2*abs(q[:,2]).max())]
-    dims = nx, ny, nz
-    q += [nx/2, 0, nz/2]
-    q[:,1] = np.maximum(0, q[:,1])  # compress rubber at the contact patch
-    q[np.abs(q[:,1]-split) < 1e-6, 1] = split
-    print("Slicing", len(faces), "triangles", dims, flush=True)
-    occ, _, vertices, triangles = vx.voxelize_and_assign(
-        q, normals, uv, tan, faces, layers, flags, dims, split, slice_to_cells=True)
-    cells, core, fuel, barrels = assign(occ, dims, split)
-    blobs = {}
-    for key in MAPS:
-        with Image.open(baked/(key+".png")) as im:
-            if im.size != (size, size):
-                raise ValueError(f"Unexpected {key} map size")
-            mode = {"normal":"normal", "orm":"linear"}.get(key, "srgb")
-            blobs[key] = vx.encode_qoi(im, size, channels=4 if key=="albedo" else 3, mode=mode)
-    vx.write_vxm2(studio/"model.vxm", MM, split, EMISSION, 1., 1., TITLE, CALLSIGN,
-                  *blobs.values(), dims, cells, vertices, triangles)
-    vx.write_studio_scenes(studio, dims, MM, split, core[3], cells)
-    stats = dict(format="VXM2", title=TITLE, callsign=CALLSIGN, mm=MM, dims=dims,
-                 envelope_m=np.round(extent, 4).tolist(), target_length=LENGTH,
-                 turret_y=split, turret_pivot_glb=[PIVOT_X,SPLIT,0],
-                 turret_pivot_cells=[nx/2,split,nz/2], pivot_error_m=round(error, 6),
-                 core=core, fuel=fuel, barrels=barrels, input_tris=len(faces),
-                 tex_size=size, emissive_strength=EMISSION, roughness_scale=1., metallic_scale=1.)
-    stats.update(audit(studio))
-    (studio/"stats.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    from aaa_build import compile_recipe
+    from aaa_recipe import MODELS
+    embed_maps(out/"baked")
+    compile_recipe(out, MODELS["eclipse_t1"], size)
+    audit(out/"studio")
 
 
 def audit(studio):
     """Re-read the physical cells, float32 streams and triangle owners from disk."""
-    data = (studio/"model.vxm").read_bytes()
-    version, _, mm, split, _ = struct.unpack_from("<BBHBB", data, 4)
-    if data[:4] != b"VXM2" or (version, mm, split) != (1, MM, round(SPLIT/PITCH)):
+    from aaa_audit import read_vxm
+    path = studio/"model.vxm"
+    package = read_vxm(path)
+    split = package["split"]
+    if package["mm"] != MM or split != round(SPLIT/PITCH) or len(package["frames"]) != 1:
         raise ValueError("Unexpected VXM2 header")
-    off = 22
-    for _ in range(2):
-        off += 1 + data[off]
-    sizes = {}
-    for key in MAPS:
-        sizes[key], = struct.unpack_from("<I", data, off)
-        off += 4 + sizes[key]
-    nx, ny, nz, count = struct.unpack_from("<BBBH", data, off)
-    off += 5
-    grid = np.zeros((nx, ny, nz), dtype=np.uint8)
-    cells = []
-    for index, code in struct.iter_unpack("<IB", data[off:off+5*count]):
-        x, y, z = index%nx, index//nx%ny, index//(nx*ny)
-        grid[x,y,z] = code & 15
-        cells.append((x,y,z,code))
-    off += count*5
-    nv, = struct.unpack_from("<I", data, off)
-    verts = np.frombuffer(data, "<f4", nv*12, off+4).reshape(-1, 12)
-    off += 4 + nv*48
-    nt, = struct.unpack_from("<I", data, off)
-    triangles = list(struct.iter_unpack("<IIIHBB", data[off+4:]))
-    if nt != len(triangles) or np.count_nonzero(grid) != count:
-        raise ValueError("Invalid stream length or duplicate cells")
-    check = vx.audit_geometry(grid.shape, split, cells, verts, triangles)
-    v = verts.astype(np.float64)
-    check["max_abs_nt"] = float(abs((v[:,3:6]*v[:,8:11]).sum(axis=1)).max())
+    frame = package["frames"][0]
+    grid = frame["grid"].T % 16
+    count, nv, nt = int(np.count_nonzero(grid)), frame["vertices"], frame["triangles"]
+    check = frame["geometry"]
     def components(a):
         return int(ndimage.label(a != 0, ndimage.generate_binary_structure(3, 1))[1])
     conn = dict(all=components(grid), lo=components(grid[:,:split]), hi=components(grid[:,split:]))
@@ -562,7 +473,7 @@ def audit(studio):
         raise ValueError((conn, roles, check))
     print("Binary audit:", conn, roles, check, flush=True)
     return dict(cells=count, roles=roles, connectivity_6=conn, sliced_verts=nv,
-                sliced_tris=nt, audit=check, qoi_bytes=sizes, vxm_bytes=len(data))
+                sliced_tris=nt, audit=check, qoi_bytes=package["qoi_bytes"], vxm_bytes=path.stat().st_size)
 
 
 if __name__ == "__main__":

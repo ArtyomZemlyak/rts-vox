@@ -3,7 +3,7 @@
 use super::*;
 
 pub const CHANNEL: usize = look::FINISHES;
-pub const PBR_CHANNEL_BASE: usize = render::model::polygon::pbr_mesh::PBR_FINISH_BASE;
+use render::model::pbr_cut::{self, Surface};
 const SIDE: usize = 4;
 const WIDTH: usize = 256;
 const COLUMNS: usize = SIDE + 3;
@@ -31,6 +31,7 @@ pub struct Atlas {
 /// with HDR emissive (driven by Bevy's existing `Bloom`) and a charred `burned` twin.
 #[derive(Resource, Default)]
 pub struct PbrMaterialBank {
+    cut: Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>,
     entries:
         std::collections::BTreeMap<u8, Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>>,
 }
@@ -55,8 +56,16 @@ impl PreparedMaps {
             None => Some(None),
         };
         let albedo = image(&tex.albedo_qoi, MipMode::SrgbColor)?;
-        let normal = optional(tex.normal_qoi.as_deref(), MipMode::NormalMap)?;
-        let orm = optional(tex.orm_qoi.as_deref(), MipMode::LinearData)?;
+        let decode = |raw: Option<&[u8]>| match raw {
+            Some(data) => qoi::decode(data).map(Some),
+            None => Some(None),
+        };
+        let (normal, orm) = qoi::normal_orm(
+            decode(tex.normal_qoi.as_deref())?, decode(tex.orm_qoi.as_deref())?,
+            tex.roughness_scale, tex.metallic_scale,
+        );
+        let normal = normal.map(|t| render::tex::tile_image(t, false));
+        let orm = orm.map(|t| render::tex::tile_image(t, false));
         // Apply the matte floor to every mip, preserving the original AO.
         let mut burned_orm = orm.clone();
         if let Some(data) = burned_orm.as_mut().and_then(|img| img.data.as_mut()) {
@@ -107,6 +116,13 @@ pub struct PbrAccess<'w> {
 }
 
 impl PbrAccess<'_> {
+    pub fn surface(&mut self, surface: Surface, dead: bool) -> Option<Handle<StandardMaterial>> {
+        if let Surface::Shell(id) = surface { return self.material(id, dead); }
+        self.bank.as_deref_mut()?.surface(
+            surface, dead, self.images.as_deref_mut()?, self.materials.as_deref_mut()?,
+        )
+    }
+
     pub fn material(&mut self, pack_index: u8, dead: bool) -> Option<Handle<StandardMaterial>> {
         let bank = self.bank.as_deref_mut()?;
         let images = self.images.as_deref_mut()?;
@@ -120,6 +136,35 @@ impl PbrAccess<'_> {
 }
 
 impl PbrMaterialBank {
+    pub fn surface(&mut self, surface: Surface, dead: bool, images: &mut Assets<Image>,
+                   materials: &mut Assets<StandardMaterial>) -> Option<Handle<StandardMaterial>> {
+        match surface {
+            Surface::Finish(_) => None,
+            Surface::Shell(id) => self.material(id, dead, images, materials),
+            Surface::Cut => {
+                let pair = self.cut.get_or_insert_with(|| {
+                    let (a, n, o) = pbr_cut::tiles();
+                    let orm = images.add(render::tex::tile_image(o, false));
+                    let live = StandardMaterial {
+                        base_color_texture: Some(images.add(render::tex::tile_image(a, true))),
+                        normal_map_texture: Some(images.add(render::tex::tile_image(n, false))),
+                        metallic_roughness_texture: Some(orm.clone()),
+                        occlusion_texture: Some(orm),
+                        metallic: 1.0,
+                        perceptual_roughness: 1.0,
+                        emissive: LinearRgba::BLACK,
+                        ..default()
+                    };
+                    let mut cold = live.clone();
+                    cold.base_color = Color::linear_rgb(0.82, 0.77, 0.72);
+                    (materials.add(live), materials.add(cold))
+                });
+                Some(if dead { pair.1.clone() } else { pair.0.clone() })
+            }
+        }
+    }
+
+
     fn get_or_insert_with(
         &mut self,
         pack_index: u8,
@@ -136,6 +181,7 @@ impl PbrMaterialBank {
         self.entries
             .values()
             .flatten()
+            .chain(self.cut.iter())
             .find_map(|(clean, burned)| (clean == handle).then(|| burned.clone()))
     }
 
@@ -628,4 +674,22 @@ mod tests {
         assert_eq!(res.burned, Some(burned_h.clone()));
         assert_eq!(res.swapped, Some(burned_h));
     }
+    #[test]
+    fn cut_pair_is_shared_unpowered_and_swaps_on_death() {
+        let mut bank=PbrMaterialBank::default();
+        let mut images=Assets::default();
+        let mut mats=Assets::default();
+        let a=bank.surface(Surface::Cut,false,&mut images,&mut mats).unwrap();
+        let b=bank.surface(Surface::Cut,true,&mut images,&mut mats).unwrap();
+        assert_eq!(bank.burned_for(&a),Some(b.clone()));
+        assert_eq!(bank.surface(Surface::Cut,false,&mut images,&mut mats),Some(a.clone()));
+        assert_eq!(images.len(),3);
+        for h in [a,b] {
+            let m=mats.get(&h).unwrap();
+            assert!(m.emissive_texture.is_none());
+            assert_eq!(m.emissive,LinearRgba::BLACK);
+            assert!(m.normal_map_texture.is_some());
+        }
+    }
+
 }

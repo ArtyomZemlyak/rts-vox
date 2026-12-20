@@ -947,7 +947,7 @@ fn main() {
             "--studio" => {
                 i += 1;
                 let Some(dir) = args.get(i).filter(|s| !s.starts_with("--")) else {
-                    eprintln!("--studio DIRECTORY requires a folder with scene.ron and model.vxp");
+                    eprintln!("--studio DIRECTORY requires a folder with scene.ron and model.vxm or model.vxp");
                     std::process::exit(2);
                 };
                 studio_dir = Some(std::path::PathBuf::from(dir));

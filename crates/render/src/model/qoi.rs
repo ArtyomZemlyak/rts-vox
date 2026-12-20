@@ -314,6 +314,125 @@ pub fn build_tile(img: QoiImage, mode: MipMode) -> look::Tile {
     }
 }
 
+/// Retain raw moments across levels. Never feed corrected roughness or a
+/// renormalized parent back into the next level. The first reduction reads
+/// directly from the source, so scratch is at most one quarter plane.
+pub fn normal_orm(
+    normal: Option<QoiImage>,
+    orm: Option<QoiImage>,
+    roughness: f32,
+    metallic: f32,
+) -> (Option<look::Tile>, Option<look::Tile>) {
+    use bevy::math::{Vec3, Vec4};
+    let compatible = normal.as_ref().zip(orm.as_ref()).is_some_and(|(n, o)| {
+        n.width == o.width && n.height == o.height && roughness == 1. && metallic == 1.
+    });
+    let mut normals = normal.map(|n| {
+        build_tile(
+            n,
+            if compatible {
+                MipMode::LinearData
+            } else {
+                MipMode::NormalMap
+            },
+        )
+    });
+    let mut data = orm.map(|o| build_tile(o, MipMode::LinearData));
+    if compatible {
+        let n = normals.as_mut().unwrap();
+        let o = data.as_mut().unwrap();
+        let mut side = n.size as usize;
+        let mut moments = vec![Vec4::ZERO; side * side / 4];
+        let mut dst = side * side * 4;
+        while side > 1 {
+            for y in 0..side / 2 {
+                for x in 0..side / 2 {
+                    let i = (2 * y) * side + 2 * x;
+                    let mut sum = Vec4::ZERO;
+                    for k in [i, i + 1, i + side, i + side + 1] {
+                        sum += if side == n.size as usize {
+                            let a = 4 * k;
+                            let v = Vec3::new(
+                                n.rgba[a] as f32,
+                                n.rgba[a + 1] as f32,
+                                n.rgba[a + 2] as f32,
+                            ) / 127.5
+                                - Vec3::ONE;
+                            v.normalize_or(Vec3::Z)
+                                .extend((o.rgba[a + 1] as f32 / 255.).powi(4))
+                        } else {
+                            moments[k]
+                        };
+                    }
+                    let mean = sum * 0.25;
+                    moments[y * (side / 2) + x] = mean;
+                    let mu = mean.truncate();
+                    let v = if mu.length_squared() < 1e-12 { Vec3::Z } else { mu.normalize() };
+                    n.rgba[dst..dst + 3]
+                        .copy_from_slice(&v.to_array().map(|f| ((f + 1.) * 127.5).round() as u8));
+                    n.rgba[dst + 3] = 255;
+                    // Bounded variance in alpha squared, for unscaled perceptual r.
+                    let variance = (0.25 * (1. - mu.length())).clamp(0., 0.05);
+                    let r = (mean.w + variance).sqrt().sqrt().clamp(0.089, 1.);
+                    o.rgba[dst + 1] = (r * 255.).round() as u8;
+                    dst += 4;
+                }
+            }
+            side /= 2;
+        }
+    }
+    (normals, data)
+}
+
+#[cfg(test)]
+mod variance_tests {
+    use super::*;
+    fn map(px: [u8; 4], side: u32) -> QoiImage {
+        QoiImage {
+            width: side,
+            height: side,
+            rgba: px.repeat((side * side) as usize),
+        }
+    }
+    #[test]
+    fn dispersion_survives_reduction_without_compounding_or_modifying_other_channels() {
+        let mut n = map([255, 128, 128, 255], 4);
+        for px in n.rgba.chunks_exact_mut(4).step_by(2) {
+            px.copy_from_slice(&[0, 127, 127, 255]);
+        }
+        let mut o = map([20, 64, 78, 211], 4);
+        o.rgba[0] = 255;
+        let baseline = build_tile(o.clone(), MipMode::LinearData);
+        let (normal, orm) = normal_orm(Some(n.clone()), Some(o.clone()), 1., 1.);
+        let (a, b) = (normal.unwrap().rgba, orm.unwrap().rgba);
+        assert_eq!(&a[..64], n.rgba);
+        assert_eq!(&b[..64], o.rgba);
+        for i in 64..b.len() {
+            if i % 4 == 1 {
+                assert_eq!(b[i], 123);
+            } else {
+                assert_eq!(b[i], baseline.rgba[i]);
+            }
+        }
+        assert_eq!(&a[80..], [128, 128, 255, 255]);
+    }
+    #[test]
+    fn flat_maps_and_legacy_fallback() {
+        let n = map([128, 128, 255, 255], 4);
+        for (size, r, m) in [(2, 1., 1.), (4, 0.5, 1.), (4, 1., 0.5), (4, 1., 1.)] {
+            let o = map([44, 119, 99, 255], size);
+            let (a, b) = normal_orm(Some(n.clone()), Some(o.clone()), r, m);
+            assert_eq!(
+                a.unwrap().rgba,
+                build_tile(n.clone(), MipMode::NormalMap).rgba
+            );
+            assert_eq!(b.unwrap().rgba, build_tile(o, MipMode::LinearData).rgba);
+        }
+        assert!(normal_orm(None, Some(n.clone()), 1., 1.).0.is_none());
+        assert!(normal_orm(Some(n), None, 1., 1.).1.is_none());
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     assert_eq!(rgba.len(), (width as usize) * (height as usize) * 4);
@@ -359,9 +478,7 @@ pub(crate) fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
                 let vgb = vb.wrapping_sub(vg);
                 if (-2..=1).contains(&vr) && (-2..=1).contains(&vg) && (-2..=1).contains(&vb) {
                     out.push(
-                        0x40 | (((vr + 2) as u8) << 4)
-                            | (((vg + 2) as u8) << 2)
-                            | ((vb + 2) as u8),
+                        0x40 | (((vr + 2) as u8) << 4) | (((vg + 2) as u8) << 2) | ((vb + 2) as u8),
                     );
                 } else if (-32..=31).contains(&vg)
                     && (-8..=7).contains(&vgr)
@@ -411,7 +528,12 @@ mod tests {
                         255,
                     ] // LUMA
                 } else {
-                    [(x * 16) as u8, (y * 16) as u8, 220, if x % 2 == 0 { 255 } else { 180 }]
+                    [
+                        (x * 16) as u8,
+                        (y * 16) as u8,
+                        220,
+                        if x % 2 == 0 { 255 } else { 180 },
+                    ]
                 };
                 rgba.extend_from_slice(&px);
             }

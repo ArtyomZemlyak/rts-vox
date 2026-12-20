@@ -1,11 +1,11 @@
 ---
 name: foundry-3d
-description: Author, verify, capture, and package parametric 3D Foundry VXM1 fleet models (scripts/foundry/*.py -> model.glb, model.vxm, body.json) for rts-vox. Use for the 31-unit catalog, kinematic segments, articulated legs, and SkobaDrone form sets.
+description: Author, verify, capture, and package parametric 3D Foundry VXM1 fleet models (scripts/foundry/*.py -> model.glb, model.vxm, body.json) for rts-vox. Use for the registered catalog, kinematic segments, articulated legs, and SkobaDrone form sets.
 ---
 
 # Foundry 3D (`VXM1` Parametric Fleet)
 
-Child skill of [`voxel-studio`](../voxel-studio/SKILL.md). Use this pipeline for the 31-unit parametric 3D fleet (`--features foundry`, default in modern 3D builds) where one closed-solid Python script produces both the `VXM1` faceted surface mesh (`model.glb`, `model.vxm`) and the integer-pitch physical occupancy grid (`body.json`, `stats.json`).
+Child skill of [`voxel-studio`](../voxel-studio/SKILL.md). Use this pipeline for the registered parametric 3D fleet (`--features foundry`, default in modern 3D builds) where one closed-solid Python script produces both the `VXM1` faceted surface mesh (`model.glb`, `model.vxm`) and the integer-pitch physical occupancy grid (`body.json`, `stats.json`).
 
 For ultra-detailed smooth/organic meshes with 2K baked PBR textures (`albedo`, `normal`, `ORM`, `emissive` + HDR Bloom), use [`aaa-3d-pbr`](../aaa-3d-pbr/SKILL.md) (`VXM2`) instead. For classic voxel/image-unit/terrain workflows, see [`voxel-studio`](../voxel-studio/SKILL.md).
 
@@ -13,9 +13,16 @@ See also [full-3D Foundry guide](../../docs/voxel-studio/full-3d.md) (Russian re
 
 ## Scope & Engine Contract
 
-- **Registry:** `REGISTRY` in `scripts/foundry_fleet.py` covers 31 `RangeUnitKind` models plus 2 extra `SkobaDrone` forms (`compact` and `cargo`, 33 compiled bodies across 22 `scripts/foundry/*.py` modules).
+- **Registry.** Derive counts from the current revision, including Skoba forms. A Studio VXM2 directory has no automatic fleet registration.
+
+```powershell
+git rev-parse HEAD
+python -B -c "import sys; sys.path.insert(0,'scripts'); import foundry_fleet as f; print(len(f.CANONICAL_KINDS), sum(len(f.KIND_FORMS.get(k, (None,))) for k in f.CANONICAL_KINDS), len(f.REGISTRY))"
+```
+
+The output gives kinds, compiled bodies and modules in that order.
 - **Compile-time embedding:** Registered kinds embed `data/asset-studio/foundry/catalog.in` and `<Kind>/body.json` via `crates/sim-core/src/foundry.rs` and guard snapshots with `catalog_fingerprint()`.
-- **Integer grid pitch:** `mm >= 200` (default `200` mm, distinct from classic unit and terrain grids; no NeRF, no arbitrary skinning or mesh deformation).
+- **Integer pitch.** The Foundry fleet requires `mm >= 200`. Studio VXM2 v1 accepts 100 or 200 mm. Keep rigid motion and joint metadata.
 - **Strict authoring API (`scripts/foundry/form.py`):**
   - `Model` and `Frame`: `core=(x, y, z, side)` auto-places role `2` (`CORE`) on `base` without straddling `split`.
   - `segment(...)`: creates motion frames (`parent` for kinematics, `carrier` for physical support, `pads`, `faces`, `hold`, `drive`).
@@ -63,4 +70,4 @@ python scripts/fleet_release.py --binary target/release/blast.exe --foundry data
 2. Register the kind in `REGISTRY` in `scripts/foundry_fleet.py`.
 3. Stage-compile to `--out out/foundry-stage` and run `--verify` before copying into `data/asset-studio/foundry/`.
 4. Run focused `sim-core` unit tests and `studio-joint-trials` (avoid expensive debug full-world tests).
-5. Capture native verification views and inspect `*.preview.jpg` via `python scripts/image-preview.py`.
+5. Apply the [shared native checks](../voxel-studio/SKILL.md#shared-checks) to Classic and Foundry.

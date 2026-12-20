@@ -3,7 +3,7 @@
 Produces game-ready smooth/chamfered/subdivided meshes with pixel-registered 2K PBR maps
 (albedo.png, normal.png, orm.png, emissive.png) ready for `scripts/vxm2_compile.py`.
 
-Key invariants learned from in-engine Bevy 0.19 (`Look::Diorama` ACES + `VXM2`) audit:
+Key invariants for the VXM2 material path:
 - All Blender shader RGB sockets are SCENE-LINEAR: always convert sRGB swatches via `srgb_to_linear`.
 - Never apply negative linear `ShaderNodeBrightContrast` (clamps R/G < 0 into dark navy blotches).
 - Extract registered micro-height & seam-roughness directly from each Nano Banana albedo tile so
@@ -11,8 +11,7 @@ Key invariants learned from in-engine Bevy 0.19 (`Look::Diorama` ACES + `VXM2`) 
 - Separate coated satin armor (`metallic ~ 0.22..0.55`) from bare machined metal (`metallic ~ 0.88`,
   high F0 `sRGB >= 0.45`) and matte vulcanized rubber (`metallic ~ 0.02`, `roughness ~ 0.88`).
 - Emissive materials bake dark absorptive glass into `albedo.png` (so dead wrecks power off cleanly)
-  and two-tone electric blue-cyan (`R=0` surround + hot filament core) into `emissive.png` so ACES
-  tonemapping preserves vivid cyan Bloom instead of desaturating to flat pastel white.
+  and the authored swatches into `emissive.png`. Check hue and bloom at game exposure.
 
 Run with:
     D:/rts-vox-tools/venv/Scripts/python.exe <builder_script.py>
@@ -20,6 +19,14 @@ Run with:
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
+import json
+import struct
+import tempfile
+import time
+import aaa_materials
+import aaa_uv
+from aaa_recipe import MAPS
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -219,8 +226,8 @@ def reset_scene() -> None:
     if not gpu_ok:
         scene.cycles.device = "CPU"
         scene.render.threads_mode = "FIXED"
-        scene.render.threads = 8
-        print("[aaa_blender_kit] Cycles using CPU (8 threads)", flush=True)
+        scene.render.threads = 4
+        print("[aaa_blender_kit] Cycles using CPU (4 threads)", flush=True)
     scene.cycles.samples = 24
     scene.cycles.use_denoising = False
 
@@ -752,6 +759,9 @@ def make_pbr_material(
 
     base_lin = srgb_to_linear(base_srgb)
     edge_lin = srgb_to_linear(edge_srgb)
+    pigment = nt.nodes.new("ShaderNodeRGB")
+    pigment.name = "PanelPigment"
+    pigment.outputs[0].default_value = (*base_lin, 1.)
 
     tex_coord = nt.nodes.new("ShaderNodeTexCoord")
     mapping = nt.nodes.new("ShaderNodeMapping")
@@ -810,10 +820,11 @@ def make_pbr_material(
         hue_mix.blend_type = "MIX"
         # `texture_blend` controls how much authored texture contrast comes through (default 0.68 -> rich!)
         hue_mix.inputs["Factor"].default_value = max(0.05, min(0.95, 1.0 - texture_blend))
-        hue_mix.inputs["B"].default_value = (*base_lin, 1.0)
+        nt.links.new(pigment.outputs[0], hue_mix.inputs["B"])
         nt.links.new(tex_gain.outputs["Result"], hue_mix.inputs["A"])
 
         cav_mul = nt.nodes.new("ShaderNodeMix")
+        cav_mul.name = "PanelDetail"
         cav_mul.data_type = "RGBA"
         cav_mul.blend_type = "MULTIPLY"
         cav_mul.inputs["Factor"].default_value = 1.0
@@ -822,59 +833,8 @@ def make_pbr_material(
         pre_ao_color = cav_mul.outputs["Result"]
         height_sock = h_tex.outputs["Color"]
     else:
-        rgb_node = nt.nodes.new("ShaderNodeRGB")
-        rgb_node.outputs["Color"].default_value = (*base_lin, 1.0)
-        pre_ao_color = rgb_node.outputs["Color"]
+        pre_ao_color = pigment.outputs[0]
         height_sock = None
-
-    # Crevice grounding & optional warm oil/rust grime in deep geometric AO cavities
-    ao_node = nt.nodes.new("ShaderNodeAmbientOcclusion")
-    ao_node.samples = 16
-    ao_node.inputs["Distance"].default_value = 0.45
-    ao_ramp = nt.nodes.new("ShaderNodeValToRGB")
-    ao_ramp.color_ramp.elements[0].position = 0.08
-    if grime_srgb is not None:
-        gr_lin = srgb_to_linear(grime_srgb)
-        ao_ramp.color_ramp.elements[0].color = (
-            0.55 + 0.45 * gr_lin[0],
-            0.52 + 0.45 * gr_lin[1],
-            0.48 + 0.45 * gr_lin[2],
-            1.0,
-        )
-    else:
-        ao_ramp.color_ramp.elements[0].color = (0.72, 0.72, 0.76, 1.0)
-    ao_ramp.color_ramp.elements[1].position = 0.74
-    ao_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
-    nt.links.new(ao_node.outputs["AO"], ao_ramp.inputs["Fac"])
-
-    ao_mul = nt.nodes.new("ShaderNodeMix")
-    ao_mul.data_type = "RGBA"
-    ao_mul.blend_type = "MULTIPLY"
-    ao_mul.inputs["Factor"].default_value = 0.85
-    nt.links.new(pre_ao_color, ao_mul.inputs["A"])
-    nt.links.new(ao_ramp.outputs["Color"], ao_mul.inputs["B"])
-
-    # Chipped-edge metallic catchlight (albedo + subtle metallic lift on crisp bevels)
-    edge_fac_sock = None
-    if edge_wear > 0.01:
-        geom = nt.nodes.new("ShaderNodeNewGeometry")
-        edge_ramp = nt.nodes.new("ShaderNodeValToRGB")
-        edge_ramp.color_ramp.elements[0].position = 0.538
-        edge_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-        edge_ramp.color_ramp.elements[1].position = 0.610
-        edge_ramp.color_ramp.elements[1].color = (min(1.0, edge_wear), min(1.0, edge_wear), min(1.0, edge_wear), 1.0)
-        nt.links.new(geom.outputs["Pointiness"], edge_ramp.inputs["Fac"])
-        edge_fac_sock = edge_ramp.outputs["Color"]
-
-        wear_mix = nt.nodes.new("ShaderNodeMix")
-        wear_mix.data_type = "RGBA"
-        wear_mix.blend_type = "MIX"
-        wear_mix.inputs["B"].default_value = (*edge_lin, 1.0)
-        nt.links.new(edge_fac_sock, wear_mix.inputs["Factor"])
-        nt.links.new(ao_mul.outputs["Result"], wear_mix.inputs["A"])
-        nt.links.new(wear_mix.outputs["Result"], bsdf.inputs["Base Color"])
-    else:
-        nt.links.new(ao_mul.outputs["Result"], bsdf.inputs["Base Color"])
 
     # Registered Roughness variation with genuine specular contrast (worn edges sleek, crevices matte grime)
     if reg_r_path is not None and reg_r_path.exists():
@@ -896,16 +856,9 @@ def make_pbr_material(
     else:
         bsdf.inputs["Roughness"].default_value = roughness
 
-    # Metallic: bare metal glint on worn bevel edges + dampened metallic inside dirty seams!
-    if edge_fac_sock is not None and metallic < 0.85:
-        m_mix = nt.nodes.new("ShaderNodeMix")
-        m_mix.data_type = "FLOAT"
-        m_mix.inputs["A"].default_value = metallic
-        m_mix.inputs["B"].default_value = min(0.94, metallic + 0.42)
-        nt.links.new(edge_fac_sock, m_mix.inputs["Factor"])
-        nt.links.new(m_mix.outputs["Result"], bsdf.inputs["Metallic"])
-    else:
-        bsdf.inputs["Metallic"].default_value = metallic
+    aaa_materials.weather(nt, bsdf, pre_ao_color, edge_lin,
+                          srgb_to_linear(grime_srgb or (.19, .145, .11)),
+                          edge_wear, metallic, team="team" in name.lower())
 
     # 16-bit Smooth Micro-Seam Bump (crisp readable panel grooves & bolts, zero 8-bit static)
     if height_sock is not None and bump_strength > 0.01:
@@ -919,64 +872,165 @@ def make_pbr_material(
 
 
 def _prioritize_hero_uv_components(objects: list) -> None:
-    """Scale down UVs of flat-color emissives and tiny micro-hardware components (< 0.20 m^2)
-    before `uv.pack_islands` so hero hull/turret/pod/railgun armor plates get more texel area!
-    """
-    import bmesh
+    aaa_uv.prioritize(objects)
 
-    for obj in objects:
-        bm = bmesh.new()
-        bm.from_mesh(obj.data)
-        uv_layer = bm.loops.layers.uv.active
-        if uv_layer is None:
-            bm.free()
-            continue
-        bm.verts.ensure_lookup_table()
-        slots = obj.material_slots
-        emissive_slots = {
-            idx
-            for idx, sl in enumerate(slots)
-            if sl.material is not None and bool(sl.material.get("is_emissive", False))
-        }
 
-        visited = set()
-        for v_seed in bm.verts:
-            if v_seed.index in visited:
+@contextmanager
+def bake_state(materials):
+    """Restore active targets and settings on every exit, including a failed bake."""
+    import bpy
+    ctx = bpy.context
+    scene, active, selected = ctx.scene, ctx.view_layer.objects.active, list(ctx.selected_objects)
+    mode = active.mode if active else None
+    settings = [(obj, k, getattr(obj, k)) for obj, keys in (
+        (scene.cycles, ("samples",)), (scene.render, ("threads_mode", "threads")),
+        (scene.render.bake, ("margin", "use_clear", "normal_space", "normal_r", "normal_g", "normal_b",
+                             "use_selected_to_active", "use_cage", "cage_object", "max_ray_distance", "cage_extrusion")),
+    ) for k in keys]
+    targets = []
+    try:
+        if active and mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        for mat in materials:
+            tree = mat.node_tree
+            previous = tree.nodes.active
+            selection = [n for n in tree.nodes if n.select]
+            node = tree.nodes.new("ShaderNodeTexImage")
+            targets.append((tree, node, previous, selection))
+
+        def activate(image):
+            for tree, node, _, _ in targets:
+                node.image = image
+                for n in tree.nodes:
+                    n.select = n == node
+                tree.nodes.active = node
+
+        yield activate
+    finally:
+        for tree, node, previous, selection in targets:
+            tree.nodes.remove(node)
+            for n in tree.nodes:
+                n.select = n in selection
+            tree.nodes.active = previous
+        for obj, k, v in settings:
+            setattr(obj, k, v)
+        bpy.ops.object.select_all(action="DESELECT")
+        for obj in selected:
+            obj.select_set(True)
+        ctx.view_layer.objects.active = active
+        if active and mode != "OBJECT":
+            bpy.ops.object.mode_set(mode=mode)
+
+
+def bake_bevel_normals(high, low, target, ray_distance, *, cage=None, clearance=None):
+    """Project one isolated high mesh onto its final, triangulated low UVs."""
+    import bpy
+    if high == low or ray_distance <= 0 or (clearance is not None and ray_distance >= clearance):
+        raise ValueError("Invalid projection distance or pair")
+    if not low.data.uv_layers.active or any(len(f.vertices) != 3 for f in low.data.polygons):
+        raise ValueError("Triangulate and unwrap low before projection")
+    if cage and ([tuple(p.vertices) for p in cage.data.polygons] !=
+                 [tuple(p.vertices) for p in low.data.polygons]):
+        raise ValueError("Cage topology mismatch")
+    with bake_state(set(low.data.materials)) as activate:
+        bpy.ops.object.select_all(action="DESELECT")
+        high.select_set(True)
+        low.select_set(True)
+        bpy.context.view_layer.objects.active = low
+        target.colorspace_settings.name = "Non-Color"
+        activate(target)
+        settings = bpy.context.scene.render.bake
+        settings.normal_r, settings.normal_g, settings.normal_b = "POS_X", "POS_Y", "POS_Z"
+        settings.cage_object = cage
+        settings.cage_extrusion = 0. if cage else ray_distance*.5
+        result = bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT", use_selected_to_active=True,
+                                     max_ray_distance=ray_distance, use_cage=bool(cage))
+        if "FINISHED" not in result:
+            raise RuntimeError("Normal projection cancelled")
+
+
+def correct_export_tangents(path):
+    """Repair nonorthogonal Mikk fallbacks on tiny UVs, retaining authored signs."""
+    from aaa_audit import glb_chunks
+    doc, binary = glb_chunks(path)
+    buf = bytearray(binary)
+
+    def vectors(index, width):
+        acc = doc["accessors"][index]
+        view = doc["bufferViews"][acc["bufferView"]]
+        if acc["componentType"] != 5126:
+            raise ValueError("Expected float Blender export")
+        return np.ndarray((acc["count"],width), dtype="<f4", buffer=buf,
+                          offset=view.get("byteOffset",0)+acc.get("byteOffset",0),
+                          strides=(view.get("byteStride",4*width),4))
+
+    corrected = 0
+    for mesh in doc["meshes"]:
+        for primitive in mesh["primitives"]:
+            attrs = primitive["attributes"]
+            normal = vectors(attrs["NORMAL"],3).astype(float)
+            tangent = vectors(attrs["TANGENT"],4)
+            dot = (normal*tangent[:,:3]).sum(1)
+            bad = (np.abs(dot) > 1e-5) | (np.abs(np.linalg.norm(tangent[:,:3],axis=1)-1) > .001)
+            if not bad.any():
                 continue
-            stack = [v_seed]
-            visited.add(v_seed.index)
-            comp_faces = set()
-            while stack:
-                v = stack.pop()
-                for f in v.link_faces:
-                    comp_faces.add(f)
-                for e in v.link_edges:
-                    ov = e.other_vert(v)
-                    if ov.index not in visited:
-                        visited.add(ov.index)
-                        stack.append(ov)
-            if not comp_faces:
-                continue
+            n = normal[bad]
+            t = tangent[bad,:3]-dot[bad,None]*n
+            collapsed = np.linalg.norm(t,axis=1) < 1e-6
+            minor = np.eye(3)[np.argmin(np.abs(n[collapsed]),axis=1)]
+            t[collapsed] = np.cross(n[collapsed], minor)
+            tangent[bad,:3] = t/np.linalg.norm(t,axis=1,keepdims=True)
+            corrected += int(bad.sum())
+    if corrected:
+        with path.open("r+b") as f:
+            f.seek(-len(buf), 2)
+            f.write(buf)
+    return corrected
 
-            area_3d = sum(f.calc_area() for f in comp_faces)
-            all_emissive = all(f.material_index in emissive_slots for f in comp_faces)
-            if all_emissive:
-                uv_scale = 0.25
-            elif area_3d < 0.08:
-                uv_scale = 0.38
-            elif area_3d < 0.24:
-                uv_scale = 0.62
-            else:
-                uv_scale = 1.0
 
-            if uv_scale < 0.99:
-                for f in comp_faces:
-                    for loop in f.loops:
-                        loop[uv_layer].uv *= uv_scale
+def embed_maps(path, maps):
+    """Rebuild the GLB image views, removing stale payloads without touching accessors."""
+    from aaa_audit import glb_chunks, view_bytes
+    path = Path(path)
+    doc, old = glb_chunks(path)
+    old_images = {img["bufferView"] for img in doc.get("images", []) if "bufferView" in img}
+    views, remap, buf = [], {}, bytearray()
 
-        bm.to_mesh(obj.data)
-        bm.free()
-        obj.data.update()
+    def append(blob, view):
+        buf.extend(bytes(-len(buf) % 4))
+        views.append(dict(view, buffer=0, byteOffset=len(buf), byteLength=len(blob)))
+        buf.extend(blob)
+        return len(views)-1
+
+    for idx, view in enumerate(doc["bufferViews"]):
+        if idx not in old_images:
+            remap[idx] = append(view_bytes(doc, old, idx), view)
+    for acc in doc["accessors"]:
+        if "sparse" in acc:
+            raise ValueError("Sparse GLB export unsupported")
+        acc["bufferView"] = remap[acc["bufferView"]]
+    doc["images"], doc["textures"] = [], []
+    for i, key in enumerate(MAPS):
+        src = Path(maps[key])
+        with Image.open(src) as image:
+            if image.format != "PNG":
+                raise ValueError(f"{key} must be PNG")
+            image.verify()
+        doc["images"].append(dict(name=key, mimeType="image/png", bufferView=append(src.read_bytes(), {})))
+        doc["textures"].append(dict(source=i))
+    for mat in doc["materials"]:
+        mat["pbrMetallicRoughness"] = dict(baseColorTexture=dict(index=0), metallicRoughnessTexture=dict(index=2))
+        mat.update(normalTexture=dict(index=1), occlusionTexture=dict(index=2),
+                   emissiveTexture=dict(index=3), emissiveFactor=[1.,1.,1.])
+    doc["bufferViews"] = views
+    doc["buffers"] = [dict(byteLength=len(buf))]
+    buf.extend(bytes(-len(buf) % 4))
+    meta = json.dumps(doc, separators=(",", ":")).encode()
+    meta += b" "*(-len(meta) % 4)
+    header = struct.pack("<4sIII4s", b"glTF", 2, 28+len(meta)+len(buf), len(meta), b"JSON")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(header+meta+struct.pack("<I4s", len(buf), b"BIN\0")+buf)
+    Path(tmp.name).replace(path)
 
 
 def smart_uv_and_bake_pbr(
@@ -987,6 +1041,7 @@ def smart_uv_and_bake_pbr(
     turret_pivot: tuple[float, float, float] = (0.0, 0.0, 1.8),
     default_smooth_angle: float = 38.0,
     use_weighted_normals: bool = True,
+    *, stage=None, emissive_size=None, jobs=4,
 ) -> dict[str, Path]:
     """Apply modifiers, face-area weighted normals, hero-prioritized UV packing,
     Cycles GPU 4-map PBR baking (albedo, normal, orm, emissive), and GLB export.
@@ -995,14 +1050,21 @@ def smart_uv_and_bake_pbr(
     from mathutils import Matrix, Vector
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    stage = stage or (lambda _: None)
     valid_objs = [o for o in objects if o is not None]
+    if not valid_objs:
+        raise ValueError("No geometry")
+    stage("uv")
     for obj in valid_objs:
         apply_all_modifiers(obj)
         ang = float(obj.get("smooth_angle", default_smooth_angle))
         set_smooth_normals(obj, ang)
 
+    aaa_uv.mark_faces(valid_objs)
     turret_tokens = ("turret", "cannon", "railgun", "barrel", "mantlet", "shield", "vls", "optic", "mast", "bustle", "cupola")
     def rotates(obj):
+        if "frame" in obj:
+            return obj["frame"] == "turret"
         name = obj.name.lower()
         return not name.startswith("hull_") and any(tok in name for tok in turret_tokens)
 
@@ -1067,13 +1129,13 @@ def smart_uv_and_bake_pbr(
     bpy.context.view_layer.objects.active = objects[0]
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.0022)
+    aaa_uv.pack(tex_size)
     bpy.ops.object.mode_set(mode="OBJECT")
 
     # Reserve the upper 1/16 of the atlas for constant emissive swatches.
     # A thin rib can be narrower than a texel even in a 2K bake. Keep its UV
     # derivatives but place it inside one material's mip-safe solid colour.
-    emitters = sorted({m for obj in objects for m in obj.data.materials if m and "em_rgb" in m},
+    emitters = sorted({m for obj in objects for m in obj.data.materials if m and "em_rgb" in m and aaa_materials.constant_emission(m)},
                       key=lambda m: m.name)
     if emitters:
         for obj in objects:
@@ -1115,10 +1177,33 @@ def smart_uv_and_bake_pbr(
     td_hero = math.sqrt((uv_area_hero * tex_size * tex_size) / max(m2_area_hero, 1e-6))
     td_em = math.sqrt((uv_area_em * tex_size * tex_size) / max(m2_area_em, 1e-6)) if m2_area_em > 1e-6 else 0.0
     print(
-        f"[aaa_blender_kit] UV packed (margin=0.0022): coverage={(uv_area_hero + uv_area_em)*100:.1f}%, "
+        f"[aaa_blender_kit] UV packed (FRACTION margin): coverage={(uv_area_hero + uv_area_em)*100:.1f}%, "
         f"hero_density={td_hero:.1f} px/m, emissive_density={td_em:.1f} px/m",
         flush=True,
     )
+
+    for obj in objects:
+        tri = obj.modifiers.new("TriangulateExport", "TRIANGULATE")
+        tri.quad_method = "BEAUTY"
+        tri.ngon_method = "BEAUTY"
+        if hasattr(tri, "keep_custom_normals"):
+            tri.keep_custom_normals = True
+        apply_all_modifiers(obj)
+
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in objects:
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = objects[0]
+    stage("bake")
+    triangles = []
+    for obj in objects:
+        mesh = obj.data
+        uv = mesh.uv_layers.active.data
+        for face in mesh.polygons:
+            if mesh.materials[face.material_index] not in emitters:
+                triangles.append([(uv[i].uv.x, 1-uv[i].uv.y) for i in face.loop_indices])
+    counts, _ = aaa_uv.raster(triangles, tex_size)
+    ids = aaa_uv.island_ids(counts > 0)
 
     def make_target(name: str, srgb: bool):
         img = bpy.data.images.new(name, width=tex_size, height=tex_size, alpha=False, float_buffer=False)
@@ -1138,96 +1223,39 @@ def smart_uv_and_bake_pbr(
             if slot.material and slot.material.use_nodes:
                 all_mats.add(slot.material)
 
-    bake_nodes = []
-    for mat in all_mats:
-        nt = mat.node_tree
-        bn = nt.nodes.new("ShaderNodeTexImage")
-        bn.name = "__BAKE_TARGET__"
-        bake_nodes.append((nt, bn))
-
-    def activate_target(img) -> None:
-        for nt, bn in bake_nodes:
-            bn.image = img
-            for n in nt.nodes:
-                n.select = False
-            bn.select = True
-            nt.nodes.active = bn
-
+    if not all_mats or any(not m or not m.use_nodes for obj in objects for m in obj.data.materials):
+        raise ValueError("Missing bake material")
+    palette_only = all(aaa_materials.constant_emission(m) for m in all_mats)
+    timings = {}
     scene = bpy.context.scene
-    scene.render.threads_mode = "FIXED"
-    scene.render.threads = 4
-    scene.render.bake.margin = max(8, tex_size // 200)
-    scene.render.bake.use_clear = True
-    # Explicitly enforce OpenGL (+X, +Y, +Z) tangent-space normal map convention!
-    scene.render.bake.normal_space = "TANGENT"
-    scene.render.bake.normal_r = "POS_X"
-    scene.render.bake.normal_g = "POS_Y"
-    scene.render.bake.normal_b = "POS_Z"
+    with bake_state(all_mats) as activate:
+        scene.render.threads_mode = "FIXED"
+        scene.render.threads = max(1, min(4, jobs))
+        settings = scene.render.bake
+        settings.margin = 1
+        settings.use_clear = True
+        settings.use_selected_to_active = False
+        settings.normal_space = "TANGENT"
+        settings.normal_r, settings.normal_g, settings.normal_b = "POS_X", "POS_Y", "POS_Z"
 
-    def bake_channel_via_emit(target_img, input_name: str, default_val) -> None:
-        saved_links = []
-        temp_emits = []
-        for mat in all_mats:
-            nt = mat.node_tree
-            out = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
-            bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
-            if not out or not bsdf:
-                continue
-            for l in list(out.inputs["Surface"].links):
-                saved_links.append((nt, l.from_socket, l.to_socket))
-                nt.links.remove(l)
-            em = nt.nodes.new("ShaderNodeEmission")
-            temp_emits.append((nt, em))
-            inp = bsdf.inputs.get(input_name)
-            if inp is not None and inp.links:
-                nt.links.new(inp.links[0].from_socket, em.inputs["Color"])
-            elif inp is not None:
-                v = inp.default_value
-                if isinstance(v, (float, int)):
-                    em.inputs["Color"].default_value = (float(v), float(v), float(v), 1.0)
-                else:
-                    em.inputs["Color"].default_value = tuple(v)[:4] if len(v) >= 4 else (*tuple(v)[:3], 1.0)
-            else:
-                em.inputs["Color"].default_value = default_val
-            nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+        def bake(image, kind, samples):
+            activate(image)
+            scene.cycles.samples = samples
+            start = time.perf_counter()
+            if "FINISHED" not in bpy.ops.object.bake(type=kind):
+                raise RuntimeError(f"Bake cancelled {image.name}")
+            timings[image.name] = time.perf_counter()-start
 
-        activate_target(target_img)
-        scene.cycles.samples = 16
-        bpy.ops.object.bake(type="EMIT")
-
-        for nt, em in temp_emits:
-            nt.nodes.remove(em)
-        for nt, f_sock, t_sock in saved_links:
-            nt.links.new(f_sock, t_sock)
-
-    print(f"[aaa_blender_kit] Baking {tex_size}x{tex_size} Albedo...", flush=True)
-    bake_channel_via_emit(img_albedo, "Base Color", (0.2, 0.2, 0.2, 1.0))
-
-    print(f"[aaa_blender_kit] Baking {tex_size}x{tex_size} Roughness...", flush=True)
-    bake_channel_via_emit(img_rough, "Roughness", (0.45, 0.45, 0.45, 1.0))
-
-    print(f"[aaa_blender_kit] Baking {tex_size}x{tex_size} Metallic...", flush=True)
-    bake_channel_via_emit(img_metal, "Metallic", (0.0, 0.0, 0.0, 1.0))
-
-    print(f"[aaa_blender_kit] Baking {tex_size}x{tex_size} Emissive...", flush=True)
-    activate_target(img_emissive)
-    scene.cycles.samples = 8
-    bpy.ops.object.bake(type="EMIT")
-
-    print(f"[aaa_blender_kit] Baking {tex_size}x{tex_size} Tangent Normal...", flush=True)
-    activate_target(img_normal)
-    scene.cycles.samples = 8
-    bpy.ops.object.bake(type="NORMAL")
-
-    print(f"[aaa_blender_kit] Baking {tex_size}x{tex_size} Ambient Occlusion...", flush=True)
-    if hasattr(scene.world, "light_settings"):
-        scene.world.light_settings.distance = 1.4
-    activate_target(img_ao)
-    scene.cycles.samples = 24
-    bpy.ops.object.bake(type="AO")
-
-    for nt, bn in bake_nodes:
-        nt.nodes.remove(bn)
+        for image, name in [(img_albedo, "Base Color"), (img_rough, "Roughness"), (img_metal, "Metallic")]:
+            with aaa_materials.temporary_emission(all_mats, name):
+                bake(image, "EMIT", 16)
+        if not palette_only:
+            bake(img_emissive, "EMIT", 8)
+        else:
+            timings[img_emissive.name] = 0.
+        bake(img_normal, "NORMAL", 8)
+        bake(img_ao, "AO", 24)
+    (out_dir/"bake.json").write_text(json.dumps(dict(seconds=timings, palette_only=palette_only), indent=2))
 
     p_albedo = out_dir / "albedo.png"
     p_normal = out_dir / "normal.png"
@@ -1240,15 +1268,18 @@ def smart_uv_and_bake_pbr(
         b_img.save()
         return np.asarray(Image.open(path).convert("RGBA"), dtype=np.uint8)
 
-    alb_arr = save_img(img_albedo, p_albedo)
+    save_img(img_albedo, p_albedo)
     save_img(img_normal, p_normal)
-    save_img(img_emissive, p_emissive)
+    if palette_only:
+        Image.new("RGB", (tex_size,tex_size)).save(p_emissive)
+    else:
+        save_img(img_emissive, p_emissive)
     ao_arr = save_img(img_ao, out_dir / "_tmp_ao.png")
     r_arr = save_img(img_rough, out_dir / "_tmp_rough.png")
     m_arr = save_img(img_metal, out_dir / "_tmp_metal.png")
 
     # Prevent pitch-black AO=0 artifacts on tight mechanical joints while keeping deep cavity shading [64..255]
-    baked_mask = (alb_arr[..., :3].max(axis=-1) > 0) | (r_arr[..., 0] > 0)
+    baked_mask = ids != 0
     ao_clean = np.where(baked_mask, np.clip(58.0 + ao_arr[..., 0].astype(np.float32) * (197.0 / 255.0), 58, 255), 255).astype(np.uint8)
     r_clean = np.where(baked_mask, np.clip(r_arr[..., 0], 18, 250), 128).astype(np.uint8)
     m_clean = np.where(baked_mask, m_arr[..., 0], 0).astype(np.uint8)
@@ -1258,13 +1289,19 @@ def smart_uv_and_bake_pbr(
     for tmp in ("_tmp_ao.png", "_tmp_rough.png", "_tmp_metal.png"):
         (out_dir / tmp).unlink(missing_ok=True)
 
+    paths = dict(zip(MAPS, (p_albedo, p_normal, p_orm, p_emissive)))
+    pixels = {key: np.array(Image.open(path).convert("RGB")) for key, path in paths.items()}
+    side = tex_size // 16
+    aaa_uv.dilate(ids, pixels, radius=32, strip=side if emitters else 0)
+    for key, array in pixels.items():
+        Image.fromarray(array).save(paths[key])
     if emitters:
-        side = tex_size // 16
         if len(emitters) > 16:
             raise ValueError("Too many constant emission materials for the reserved UV strip")
         # No glow should leak from old baked emitter islands into nearby metal.
         maps = [np.array(Image.open(path).convert("RGB")) for path in (p_albedo, p_normal, p_orm)]
-        maps.append(np.zeros_like(maps[0]))
+        maps.append(np.array(Image.open(p_emissive).convert("RGB")))
+        maps[-1][:side] = 0
         for slot, mat in enumerate(emitters):
             colors = [(8, 15, 26), (128, 128, 255), (255, 31, 13), mat["em_rgb"]]
             for pixels, color in zip(maps, colors):
@@ -1281,38 +1318,36 @@ def smart_uv_and_bake_pbr(
                         u, v = uv[i].uv
                         uv[i].uv = ((slot + .25 + .5 * u) / 16, (15.25 + .5 * v) / 16)
 
-    # Triangulate all N-gons (preserving Weighted Normals + UVs) so Blender glTF exports 100% genuine MikkTSpace TANGENTs!
-    # Also strip heavy shader texture nodes into lightweight named PBR stubs so GLB preserves exact material names
-    # (including `*_team*` for VXM2 TEAM_TINT_FLAG) without embedding raw source textures!
-    for mat in all_mats:
-        nt = mat.node_tree
-        nt.nodes.clear()
-        out = nt.nodes.new("ShaderNodeOutputMaterial")
-        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    if palette_only and emitters and emissive_size and emissive_size < tex_size:
+        # Exact constant swatches, not a resampled glow halo.
+        Image.open(p_emissive).resize((emissive_size,)*2, Image.Resampling.NEAREST).save(p_emissive)
 
-    for obj in objects:
-        tri = obj.modifiers.new("TriangulateExport", "TRIANGULATE")
-        tri.quad_method = "BEAUTY"
-        tri.ngon_method = "BEAUTY"
-        if hasattr(tri, "keep_custom_normals"):
-            tri.keep_custom_normals = True
-        apply_all_modifiers(obj)
-
+    stage("glb")
     p_glb = out_dir / glb_name
     bpy.ops.object.select_all(action="DESELECT")
     for obj in objects:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = objects[0]
-    bpy.ops.export_scene.gltf(
-        filepath=str(p_glb),
-        export_format="GLB",
-        use_selection=True,
-        export_yup=True,
-        export_normals=True,
-        export_tangents=True,
-        export_texcoords=True,
-        export_materials="EXPORT",
-    )
-    print(f"[aaa_blender_kit] Exported {p_glb} + 4x {tex_size}px PBR PNGs", flush=True)
+    # Export temporary named stubs. Keep the original material graphs intact.
+    slots = [(slot, slot.material) for obj in objects for slot in obj.material_slots]
+    stubs = {}
+    try:
+        for slot, mat in slots:
+            if mat not in stubs:
+                stubs[mat] = bpy.data.materials.new(mat.name)
+            slot.material = stubs[mat]
+        status = bpy.ops.export_scene.gltf(
+            filepath=str(p_glb), export_format="GLB", use_selection=True, export_yup=True,
+            export_normals=True, export_tangents=True, export_texcoords=True, export_materials="EXPORT")
+        if "FINISHED" not in status:
+            raise RuntimeError("GLB export cancelled")
+    finally:
+        for slot, mat in slots:
+            slot.material = mat
+        for stub in stubs.values():
+            bpy.data.materials.remove(stub)
+    print("Corrected GLB tangents", correct_export_tangents(p_glb), flush=True)
+    embed_maps(p_glb, paths)
+    with Image.open(p_emissive) as emitted:
+        print(f"[aaa_blender_kit] Exported {p_glb}, PBR {tex_size}px, emission {emitted.width}px", flush=True)
     return {"glb": p_glb, "albedo": p_albedo, "normal": p_normal, "orm": p_orm, "emissive": p_emissive}

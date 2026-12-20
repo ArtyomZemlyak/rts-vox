@@ -1,5 +1,6 @@
 //! Read-only view of actual matter; no lifetime, random velocity or gravity here.
 use super::*;
+use render::model::pbr_cut::Surface as MaterialSurface;
 use bevy::platform::collections::HashMap;
 use std::collections::BTreeMap;
 #[path = "fragments/batches.rs"]
@@ -121,7 +122,7 @@ fn section_geometry(
     tint: [f32; 3],
     polygonal: bool,
     atlas: bool,
-) -> Vec<(usize, MeshBuf)> {
+) -> Vec<(MaterialSurface, MeshBuf)> {
     use render::model::{SectionArt, SectionModel};
     let id = usize::from(chunk.template);
     let Some(unit) = scene.sim.units.get(id) else { return Vec::new() };
@@ -602,8 +603,8 @@ pub fn draw(
         // Charge the worst-case upload (three 64-byte vertices and three
         // u32 indices). Permit one oversized mesh so it cannot starve.
         let bytes = f.chunk.as_ref().zip(picture).filter(|(_, p)| polygonal && p.is_pbr())
-            .map_or(0, |(c, p)| 204 * p.pbr_section_triangles(
-                c.segment, c.body.is_none().then_some(c.cells.as_slice()),
+            .map_or(0, |(c, p)| p.pbr_section_bytes(
+                c.segment, &c.cells, c.body.as_deref(),
             ));
         let deferred = bytes > 0 && section_budget.pbr_bytes > 0
             && section_budget.pbr_bytes + bytes > 48 * 1024 * 1024;
@@ -660,10 +661,10 @@ pub fn draw(
                     );
                     if dead {
                         for (finish, buf) in &mut surfaces {
-                            if *finish >= model_atlas::PBR_CHANNEL_BASE {
-                                wreck::charred_pbr(buf);
-                            } else {
-                                wreck::charred(buf, *finish);
+                            match *finish {
+                                MaterialSurface::Shell(_) => wreck::charred_pbr(buf),
+                                MaterialSurface::Finish(k) => wreck::charred(buf, k),
+                                MaterialSurface::Cut => {}
                             }
                         }
                     }
@@ -673,13 +674,13 @@ pub fn draw(
                             model_atlas::append(&mut merged, buf);
                         }
                         surfaces.clear();
-                        surfaces.push((0, merged));
+                        surfaces.push((MaterialSurface::Finish(0), merged));
                     }
                     for (finish, mut buf) in surfaces {
                         let original = diagnostic.then(|| {
                             std::mem::replace(&mut buf.col, vec![[1.0; 4]; buf.pos.len()])
                         });
-                        let is_pbr_surf = finish >= model_atlas::PBR_CHANNEL_BASE;
+                        let is_pbr_surf = !matches!(finish, MaterialSurface::Finish(_));
                         let handle = if is_pbr_surf {
                             let mut mesh = model_atlas::into_pbr_mesh(buf);
                             mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
@@ -694,11 +695,10 @@ pub fn draw(
                         if let Some(original) = original { appearance.colours.push((handle.clone(), original)); }
                         handles.push(handle.clone());
                         let original_material = if is_pbr_surf {
-                            let idx = (finish - model_atlas::PBR_CHANNEL_BASE) as u8;
                             pbr_mats
                                 .as_deref_mut()
                                 .zip(images.as_deref_mut())
-                                .and_then(|(bank, imgs)| bank.material(idx, dead, imgs, &mut materials))
+                                .and_then(|(bank, imgs)| bank.surface(finish, dead, imgs, &mut materials))
                                 .unwrap_or_else(|| {
                                     if dead {
                                         art.burned_materials[look::Finish::Plate as usize].clone()
@@ -708,10 +708,10 @@ pub fn draw(
                                 })
                         } else if let Some(atlas) = batch {
                             if dead { atlas.burned.clone() } else { atlas.clean.clone() }
-                        } else if dead {
-                            art.burned_materials[finish].clone()
                         } else {
-                            art.materials[finish].clone()
+                            let MaterialSurface::Finish(k) = finish else { unreachable!() };
+                            let bank = if dead { &art.burned_materials } else { &art.materials };
+                            bank[k].clone()
                         };
                         appearance.materials.push(original_material.clone());
                         let child = parent.spawn((

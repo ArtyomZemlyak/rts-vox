@@ -201,7 +201,18 @@ class Vxm2CompileTests(unittest.TestCase):
             # P1: Exact pivot alignment (< 0.01 m) & valid Russian UTF-8 title
             self.assertEqual(parsed["title"], "Танк Т-3000")
             self.assertEqual(parsed["callsign"], "Т3К")
-            self.assertLess(stats["pivot_error_m"], 0.001)
+            self.assertIsNone(stats["pivot_error_m"])
+            self.assertIsNone(stats["measured_pivot_glb"])
+            self.assertEqual(stats["manual_pivot_glb"], [-.3, 1.6, None])
+            other = root / "small"
+            compact = vc.compile_model(glb_path, root/"albedo.png", other, tex_size=2048,
+                                       emissive=root/"emissive.png", emissive_size=256,
+                                       target_length=7.4, turret_y_glb=1.6, turret_pivot_x=-.30)
+            self.assertEqual(compact["map_sizes"], {"albedo": 2048, "emissive": 256})
+            self.assertEqual(compact["decoded_bytes"]["emissive"], 256**2 * 4)
+            self.assertEqual(sum(compact["sections"].values()), compact["vxm_bytes"])
+            self.assertEqual((other/"scene.ron").read_bytes(), (out_dir/"scene.ron").read_bytes())
+            self.assertEqual(_parse_vxm2_geometry((other/"model.vxm").read_bytes())["cells"], parsed["cells"])
             nx, ny, nz = parsed["dims"]
             # Pivot at -0.30 with barrel reaching +5.0 must symmetrically pad rear so (nx/2) is centered on pivot
             turret_xs = [c[0] for c in parsed["cells"] if c[1] >= parsed["turret_y"]]
@@ -258,6 +269,31 @@ class Vxm2CompileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "bearing misses"):
                 vc.main()
 
+    def test_sizes_labels_and_stream_boundaries(self):
+        for side in [0, -16, 257, 8192]:
+            with self.assertRaises(ValueError):
+                vc.map_sizes(2048, side, {"albedo": 1})
+        self.assertEqual(vc.map_sizes(64, None, {"emissive": 1}), {"emissive": 64})
+        self.assertEqual(len(vc._validate_label("Я"*24, "title")), 48)
+        for label in ["Я"*25, "Я\x00", " "]:
+            with self.assertRaises(ValueError):
+                vc._validate_label(label, "title")
+        blob = vc.encode_qoi(Image.new("RGB", (16, 16)))
+        for bad in [blob[1:], blob[:-1], blob[:14]+b"x"+blob[14:], blob[:14]+vc.QOI_END]:
+            with self.assertRaises(ValueError):
+                vc.check_qoi(bad)
+        with self.assertRaisesRegex(ValueError, "flags"):
+            vc.write_vxm2(None, 200, 0, 0., 1., 1., "A", "B", blob, b"", b"", b"",
+                          (1,1,1), [(0,0,0,17)], np.ones((3,12)), [(0,1,2,0,0,2)])
+
+    def test_compaction_bit_exact_stable_and_preserves_flags(self):
+        v = np.arange(60, dtype=np.float32).reshape(5,12)
+        v[2,0] = -0.
+        w, tris = vc.compact_vertices(v, [(4,0,2,7,1,1)])
+        self.assertEqual(tris, [(2,0,1,7,1,1)])
+        self.assertEqual(w.tobytes(), v[[0,2,4]].tobytes())
+        self.assertEqual(w[[2,0,1]].tobytes(), v[[4,0,2]].tobytes())
+
     def test_srgb_filter_averages_linear_light(self):
         source = Image.fromarray(np.array([[[0, 0, 0], [255, 255, 255]]], dtype=np.uint8))
         pixel = vc._resample_image(source, 1, 3, "srgb")[0, 0]
@@ -279,6 +315,18 @@ class Vxm2CompileTests(unittest.TestCase):
         self.assertEqual(vc._validate_label("Бегемот Т-3000", "title").decode("utf-8"), "Бегемот Т-3000")
         with self.assertRaises(ValueError):
             vc._validate_label("ОченьДлинноеРусскоеНазваниеЮнитаБольше24Символов", "title")
+
+    def test_clipped_mirrored_seam_never_interpolates_sign(self):
+        pos = np.array([[.2,.2,.3], [1.8,.2,.3], [.2,.9,.3]])
+        normal = np.tile([0.,0.,1.], (3,1))
+        tan = np.array([[1.,0.,0.,w] for w in (-1,1,-1)])
+        for mirror in (1, -1):
+            uv = np.array([[0.,0.], [mirror,0.], [0.,1.]])
+            _, _, v, tris = vc.voxelize_and_assign(pos, normal, uv, tan, np.array([[0,1,2]]),
+                                                  np.zeros(1), np.zeros(1), (2,1,1), 0)
+            self.assertGreater(len(tris), 1)
+            self.assertTrue((v[:,11] == -mirror).all())
+        self.assertEqual(tan[:,3].tolist(), [-1,1,-1])
 
     def test_tangent_handedness_and_mirrored_uv_orthonormality(self) -> None:
         # Quad in XY plane facing +Z, with glTF top-down V (y=1 -> v=0 top, y=0 -> v=1 bottom)

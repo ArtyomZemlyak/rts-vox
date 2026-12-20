@@ -68,6 +68,8 @@ mod towers;
 pub use towers::tower_mesh;
 
 pub mod polygon;
+pub mod pbr_cut;
+use pbr_cut::Surface;
 mod raster;
 mod scars;
 pub use scars::finish_damage;
@@ -553,6 +555,10 @@ pub fn section_with_art(
     art: SectionArt<'_>,
 ) -> Vec<(usize, MeshBuf)> {
     section_to_mesh_impl::<true>(template, chunk, tint, art, None)
+        .into_iter().map(|(surface,buf)| {
+            let Surface::Finish(k)=surface else { unreachable!("no model requested") };
+            (k,buf)
+        }).collect()
 }
 
 pub fn range_section(
@@ -563,6 +569,10 @@ pub fn range_section(
     config: &modding::explosion::ExplosionConfig,
 ) -> Vec<(usize, MeshBuf)> {
     range_section_geometry(template, chunk, tint, art, config, None)
+        .into_iter().map(|(surface,buf)| {
+            let Surface::Finish(k)=surface else { unreachable!("no model requested") };
+            (k,buf)
+        }).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -580,7 +590,7 @@ pub fn range_section_geometry(
     art: SectionArt<'_>,
     config: &modding::explosion::ExplosionConfig,
     model: Option<SectionModel<'_>>,
-) -> Vec<(usize, MeshBuf)> {
+) -> Vec<(Surface, MeshBuf)> {
     section_to_mesh_impl::<true>(template, chunk, tint, art, Some((config, model)))
 }
 
@@ -693,7 +703,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
     tint: [f32; 3],
     art: SectionArt<'_>,
     range: Option<(&modding::explosion::ExplosionConfig, Option<SectionModel<'_>>)>,
-) -> Vec<(usize, MeshBuf)> {
+) -> Vec<(Surface, MeshBuf)> {
     let model = range.and_then(|(_, pack)| pack);
     let config = range.map(|(config, _)| config);
     let stock = match art {
@@ -826,30 +836,15 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                     source.vol.get(p[0], p[1], p[2])
                 }
         };
-        let mut pbr_section: Option<(usize, MeshBuf)> = None;
         if let Some(model) = model {
             if model.pack.is_pbr() && model.view != polygon::View::Cells {
-                let mut pbr_buf = MeshBuf::default();
-                model.pack.draw_pbr(
-                    chunk.segment.map(usize::from),
-                    centre,
-                    tint,
-                    &mut pbr_buf,
-                    &mut buffers[crate::look::Finish::Steel as usize],
-                    present,
-                    dent,
+                for (surface, mut buf) in model.pack.pbr_surfaces(
+                    chunk.segment.map(usize::from), centre, tint, present, dent,
                     corpse.is_none().then_some(chunk.cells.as_slice()),
-                );
-                if !pbr_buf.idx.is_empty() {
-                    for p in &mut pbr_buf.pos {
-                        *p = p.map(|v| v * scale);
-                    }
-                    transform(&mut pbr_buf, basis, offset);
-                    pbr_section = Some((
-                        polygon::pbr_mesh::PBR_FINISH_BASE
-                            + usize::from(model.pack.catalog_index()),
-                        pbr_buf,
-                    ));
+                ) {
+                    for p in &mut buf.pos { *p = p.map(|v| v * scale); }
+                    transform(&mut buf, basis, offset);
+                    out.push((surface, buf));
                 }
             } else {
                 model.pack.draw_selected(
@@ -857,9 +852,6 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                     corpse.is_none().then_some(chunk.cells.as_slice()),
                 );
             }
-        }
-        if let Some(pbr_part) = pbr_section {
-            out.push(pbr_part);
         }
         // A detached segment has no corpse removal journal. Only mark an
         // exposed neighbour that was occupied in this part's own template.
@@ -972,7 +964,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 buf.tan.extend(extra.tan);
             }
             transform(&mut buf, basis, offset);
-            out.push((finish, buf));
+            out.push((Surface::Finish(finish), buf));
         }
     }
     // Static attached volumes keep the original model silhouette. Articulated
@@ -982,7 +974,6 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
             let segment = &source.segments[i];
             let mut buffers: [MeshBuf; crate::look::FINISHES] =
                 std::array::from_fn(|_| MeshBuf::default());
-            let mut pbr_section: Option<(usize, MeshBuf)> = None;
             let scale = segment.body.mm as f32 / voxel::unit::WORLD_MM as f32;
             let (parent, offset) = frame_parts[usize::from(sg.turret)];
             let basis = parent * bevy::math::Mat3::from_quat(sg.rot);
@@ -992,27 +983,13 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 // synthesize a block surface over a separated wheel's holes.
                 let v = &segment.body.vol;
                 if model.pack.is_pbr() && model.view != polygon::View::Cells {
-                    let mut pbr_buf = MeshBuf::default();
-                    model.pack.draw_pbr(
-                        Some(i),
-                        pivot_centre(&segment.attach),
-                        tint,
-                        &mut pbr_buf,
-                        &mut buffers[crate::look::Finish::Steel as usize],
-                        |[x, y, z]| v.get(x.into(), y.into(), z.into()),
-                        |_| 0.,
-                        None,
-                    );
-                    if !pbr_buf.idx.is_empty() {
-                        for p in &mut pbr_buf.pos {
-                            *p = p.map(|v| v * scale);
-                        }
-                        transform(&mut pbr_buf, basis, offset);
-                        pbr_section = Some((
-                            polygon::pbr_mesh::PBR_FINISH_BASE
-                                + usize::from(model.pack.catalog_index()),
-                            pbr_buf,
-                        ));
+                    for (surface, mut buf) in model.pack.pbr_surfaces(
+                        Some(i), pivot_centre(&segment.attach), tint,
+                        |[x, y, z]| v.get(x.into(), y.into(), z.into()), |_| 0., None,
+                    ) {
+                        for p in &mut buf.pos { *p = p.map(|v| v * scale); }
+                        transform(&mut buf, basis, offset);
+                        out.push((surface, buf));
                     }
                 } else {
                     model.pack.draw(
@@ -1047,9 +1024,6 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                     for p in &mut buf.pos[start..] { *p = p.map(|x| x * scale); }
                 }
             }
-            if let Some(pbr_part) = pbr_section {
-                out.push(pbr_part);
-            }
             for (finish, mut buf) in buffers.into_iter().enumerate() {
                 if buf.is_empty() {
                     continue;
@@ -1059,7 +1033,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                     finish_damage(&mut buf, false);
                 }
                 transform(&mut buf, basis, offset);
-                out.push((finish, buf));
+                out.push((Surface::Finish(finish), buf));
             }
         }
     }

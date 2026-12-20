@@ -66,4 +66,10 @@ pub fn charred_pbr(buf: &mut MeshBuf) {
             .clamp(0.42, 0.90);
         buf.col[i] = [soot, soot * 0.94, soot * 0.88, 1.0];
     }
+    // Shell-only ranges are the original, pre-transform fracture weights.
+    for (span, weight) in &buf.scars {
+        for col in &mut buf.col[span.clone()] {
+            render::model::pbr_cut::scorch(col, *weight);
+        }
+    }
 }

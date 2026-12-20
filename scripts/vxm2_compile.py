@@ -640,6 +640,17 @@ def voxelize_and_assign(
     for fi in range(len(faces)):
         i0, i1, i2 = int(faces[fi, 0]), int(faces[fi, 1]), int(faces[fi, 2])
         tri_v = [vert_attr[i0].copy(), vert_attr[i1].copy(), vert_attr[i2].copy()]
+        # w is discrete. A shared vertex on a mirrored UV seam must not
+        # interpolate through zero when the triangle is clipped to owners.
+        if not (tri_v[0][11] == tri_v[1][11] == tri_v[2][11]):
+            a, b, c = tri_v
+            u, v = b[6:8] - a[6:8], c[6:8] - a[6:8]
+            det = u[0]*v[1] - u[1]*v[0]
+            orient = np.dot(np.cross(b[:3]-a[:3], c[:3]-a[:3]), a[3:6]+b[3:6]+c[3:6])
+            # Bevy's tangent convention has the opposite sign to glTF.
+            sign = -np.sign(det * orient) if det * orient else np.sign(a[11]+b[11]+c[11])
+            for vertex in tri_v:
+                vertex[11] = sign
         authored_layer = int(face_layers[fi]) if turret_y > 0 else 0
         tflag = int(face_flags[fi])
 
@@ -800,7 +811,19 @@ def voxelize_and_assign(
                 continue
             out_tris.append((a, b, d_v, owner, lay, tflag))
 
-    return occ, grid, np.asarray(out_verts, dtype=np.float32), out_tris
+    vertices, triangles = compact_vertices(np.asarray(out_verts, dtype=np.float32), out_tris)
+    return occ, grid, vertices, triangles
+
+
+def compact_vertices(vertices, triangles):
+    """Stable gather after the last area rejection. No requantization or welding."""
+    used = np.zeros(len(vertices), dtype=bool)
+    for a, b, c, *_ in triangles:
+        used[a] = used[b] = used[c] = True
+    if used.all():
+        return vertices, triangles
+    remap = (used.cumsum() - 1).tolist()
+    return vertices[used], [(remap[a], remap[b], remap[c], *tail) for a, b, c, *tail in triangles]
 
 
 def assign_roles_and_finishes(
@@ -1131,6 +1154,7 @@ def write_studio_scenes(
     turret_y: int,
     core_side: int,
     cell_records: list[tuple[int, int, int, int]],
+    impact_at=(350, 180),
 ) -> None:
     """Write playable Studio `scene.ron` (showcase) and `duel.ron` (live combat + damage)."""
     scripts_dir = Path(__file__).resolve().parent
@@ -1167,6 +1191,41 @@ def write_studio_scenes(
         battle=True,
     )
     (out_dir / "duel.ron").write_text(duel, encoding="utf-8")
+    for name, units in {
+        "rear": [(208, 256, True, 0)],
+        "rot90": [(208, 210, True, 0), (208, 302, False, 2)],
+        "impact": [(impact_at[0], impact_at[1], True, 1)],
+    }.items():
+        text = mts.scene(dims, core_side, phys_bytes, mm, False, units,
+                         rotating_at=turret_y, battle=name == "rot90")
+        (out_dir / f"{name}.ron").write_text(text, encoding="utf-8")
+
+
+def map_sizes(tex_size, emissive_size, maps):
+    side = tex_size if emissive_size is None else emissive_size
+    for value in (tex_size, side):
+        if not isinstance(value, int) or not 16 <= value <= 4096 or value & (value - 1):
+            raise ValueError("Texture side must be a power of two in [16, 4096]")
+    sizes = {k: (side if k == "emissive" else tex_size) for k, v in maps.items() if v is not None}
+    if sum(s*s for s in sizes.values()) > MAX_TOTAL_TEX_PIXELS:
+        raise ValueError("Texture pixel budget exceeded")
+    return sizes
+
+
+def check_qoi(blob):
+    if len(blob) < 23 or not blob.startswith(QOI_MAGIC) or not blob.endswith(QOI_END):
+        raise ValueError("Bad QOI signature or end marker")
+    w, h, channels, space = struct.unpack_from(">IIBB", blob, 4)
+    if w != h or not 16 <= w <= 4096 or w & (w-1) or channels not in (3, 4) or space > 1:
+        raise ValueError("Bad QOI header")
+    i, end, pixels = 14, len(blob)-8, 0
+    while i < end:
+        b = blob[i]
+        pixels += b-191 if 192 <= b < 254 else 1
+        i += 5 if b == 255 else 4 if b == 254 else 2 if 128 <= b < 192 else 1
+    if i != end or pixels != w*h:
+        raise ValueError("Bad QOI stream")
+    return w*h
 
 
 def write_vxm2(
@@ -1209,11 +1268,12 @@ def write_vxm2(
     c_bytes = _validate_label(callsign, "callsign")
 
     # Enforce total decoded texture pixel budget across all 4 maps
+    if not albedo_qoi:
+        raise ValueError("Missing albedo QOI")
     total_px = 0
     for blob in (albedo_qoi, normal_qoi, orm_qoi, emissive_qoi):
         if blob:
-            w, h = struct.unpack_from(">II", blob, 4)
-            total_px += w * h
+            total_px += check_qoi(blob)
     if total_px > MAX_TOTAL_TEX_PIXELS:
         raise ValueError(f"Total texture pixels {total_px} exceed budget {MAX_TOTAL_TEX_PIXELS}")
 
@@ -1242,6 +1302,10 @@ def write_vxm2(
 
     buf += struct.pack("<I", len(tris))
     for v0, v1, v2, owner, layer, tflags in tris:
+        if (tflags & ~TEAM_TINT_FLAG or min(v0, v1, v2) < 0 or max(v0, v1, v2) >= len(verts)
+                or not 0 <= owner < len(cell_records)
+                or layer != int(turret_y > 0 and cell_records[owner][1] >= turret_y)):
+            raise ValueError("Bad triangle flags, index, owner or layer")
         buf += struct.pack("<IIIHBB", v0, v1, v2, owner, layer, tflags)
 
     if len(buf) > MAX_VXM_BYTES:
@@ -1271,39 +1335,63 @@ def main() -> int:
     ap.add_argument("--roughness-scale", type=float, default=1.0)
     ap.add_argument("--metallic-scale", type=float, default=1.0)
     ap.add_argument("--no-slice", action="store_true", help="Diagnostic only: skip voxel-plane slicing")
-    args = ap.parse_args()
+    ap.add_argument("--emissive-size", type=int, help="Override emissive side, defaults to --tex-size")
+    stats = compile_model(**vars(ap.parse_args()))
+    if "audit" not in stats:
+        print(json.dumps(stats, indent=2))
+    else:
+        print(f"[OK] VXM2 compiled: {stats['title']}, {stats['cells']} cells, "
+              f"{stats['sliced_tris']} tris, pivot error (m) {stats['pivot_error_m']}, "
+              f"{stats['vxm_bytes']} bytes")
+    return 0
 
-    if args.mm not in ALLOWED_MM:
-        raise ValueError(f"--mm must be one of {ALLOWED_MM}, got {args.mm}")
-    if not math.isfinite(args.target_length) or args.target_length <= 0:
+
+def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, emissive=None,
+                  title="T-3000 BEHEMOTH", callsign="BHM-3K", mm=200, target_length=6.6,
+                  turret_y_frac=.52, turret_y_glb=None, turret_pivot_x=None, turret_pivot_z=None,
+                  tex_size=1024, emissive_size=None, emissive_strength=4.5,
+                  roughness_scale=1., metallic_scale=1., no_slice=False,
+                  authored_metres=False, role_override=None, impact_at=(350, 180)) -> dict:
+    """Compile a one-frame v1 package. Diagnostic slicing never writes files."""
+    manual_y = turret_y_glb
+    maps = dict(albedo=albedo, normal=normal, orm=orm, emissive=emissive)
+    sizes = map_sizes(tex_size, emissive_size, maps)
+    if albedo is None:
+        raise ValueError("Albedo is required")
+    if any(v is not None and not math.isfinite(v) for v in (turret_y_glb, turret_pivot_x, turret_pivot_z)):
+        raise ValueError("Non-finite bearing")
+    if mm not in ALLOWED_MM:
+        raise ValueError(f"--mm must be one of {ALLOWED_MM}, got {mm}")
+    if not math.isfinite(target_length) or target_length <= 0:
         raise ValueError("Target length must be finite and positive")
-    if not 0 <= args.turret_y_frac < 1:
+    if not 0 <= turret_y_frac < 1:
         raise ValueError("Invalid turret split fraction")
-    if not 16 <= args.tex_size <= 4096 or args.tex_size & (args.tex_size - 1):
-        raise ValueError("Texture side must be a power of two in [16, 4096]")
-    maps = [path for path in (args.albedo, args.normal, args.orm, args.emissive) if path]
-    if len(maps) * args.tex_size**2 > MAX_TOTAL_TEX_PIXELS:
-        raise ValueError("Texture pixel budget exceeded")
-    for path in maps:
-        if not path.is_file():
+    for path in maps.values():
+        if path is not None and not Path(path).is_file():
             raise FileNotFoundError(path)
-    _validate_label(args.title, "title")
-    _validate_label(args.callsign, "callsign")
+    out = Path(out)
+    _validate_label(title, "title")
+    _validate_label(callsign, "callsign")
 
-    pos, nrm, uv, tan, faces, face_layers, face_flags, detected_pivot = load_glb_merged(args.glb)
+    pos, nrm, uv, tan, faces, face_layers, face_flags, detected_pivot = load_glb_merged(glb)
 
     bmin = pos.min(axis=0)
     bmax = pos.max(axis=0)
     ext = bmax - bmin
-    cell_m = args.mm / 1000.0
-    scale_m = args.target_length / max(float(ext[0]), 1e-4)
+    cell_m = mm / 1000.0
+    scale_m = target_length / max(float(ext[0]), 1e-4)
 
     # Resolve authored turret split plane Y and align isotropic scale so Z_SPLIT lands EXACTLY on integer turret_y!
-    turret_y_glb = args.turret_y_glb
-    if turret_y_glb is None and args.turret_y_frac > 0.0 and detected_pivot is not None and detected_pivot[1] > float(bmin[1]) + 1e-3:
+    if turret_y_glb is None and turret_y_frac > 0.0 and detected_pivot is not None and detected_pivot[1] > float(bmin[1]) + 1e-3:
         turret_y_glb = detected_pivot[1]
 
-    if turret_y_glb is not None:
+    if authored_metres:
+        if (turret_y_glb is None or abs(float(bmin[1])) > .004
+                or abs(float(ext[0])-target_length) > .015):
+            raise ValueError("Authored scale or contact patch mismatch")
+        turret_y = round(turret_y_glb / cell_m)
+        scale_m = 1.
+    elif turret_y_glb is not None:
         h_split = float(turret_y_glb) - float(bmin[1])
         if h_split <= 1e-4 or turret_y_glb >= float(bmax[1]):
             raise ValueError(f"--turret-y-glb={turret_y_glb} must be inside the model")
@@ -1316,19 +1404,19 @@ def main() -> int:
         scale_m = snapped_scale
     else:
         ny_est = max(4, int(math.ceil(float(ext[1]) * scale_m / cell_m + 0.02)))
-        turret_y = int(round(ny_est * args.turret_y_frac)) if args.turret_y_frac > 0.0 else 0
+        turret_y = int(round(ny_est * turret_y_frac)) if turret_y_frac > 0.0 else 0
 
     # Resolve authored turret bearing pivot (X, Z) in GLB metres so (nx/2, nz/2) aligns EXACTLY with pivot!
     has_turret = turret_y > 0
-    if args.turret_pivot_x is not None:
-        piv_x = float(args.turret_pivot_x)
+    if turret_pivot_x is not None:
+        piv_x = float(turret_pivot_x)
     elif has_turret and detected_pivot is not None:
         piv_x = float(detected_pivot[0])
     else:
         piv_x = 0.5 * float(bmin[0] + bmax[0])
 
-    if args.turret_pivot_z is not None:
-        piv_z = float(args.turret_pivot_z)
+    if turret_pivot_z is not None:
+        piv_z = float(turret_pivot_z)
     elif has_turret and detected_pivot is not None:
         piv_z = float(detected_pivot[2])
     else:
@@ -1345,6 +1433,8 @@ def main() -> int:
     if turret_y >= ny:
         ny = turret_y + 1
 
+    if authored_metres:
+        ny = math.ceil(float(bmax[1])/cell_m + .04)
     dims = (nx, ny, nz)
     if max(dims) > MAX_DIM or (nx * ny * nz) > MAX_VOLUME:
         raise ValueError(
@@ -1353,22 +1443,26 @@ def main() -> int:
 
     pos_cells = np.empty_like(pos, dtype=np.float64)
     pos_cells[:, 0] = (pos[:, 0] - piv_x) * scale_m / cell_m + nx * 0.5
-    pos_cells[:, 1] = (pos[:, 1] - float(bmin[1])) * scale_m / cell_m
+    ground_y = 0. if authored_metres else float(bmin[1])
+    pos_cells[:, 1] = (pos[:, 1] - ground_y) * scale_m / cell_m
     pos_cells[:, 2] = (pos[:, 2] - piv_z) * scale_m / cell_m + nz * 0.5
     for a, d in enumerate(dims):
         pos_cells[:, a] = np.clip(pos_cells[:, a], 0.0, float(d) - 1e-5)
+
+    if authored_metres:
+        pos_cells[np.abs(pos_cells[:, 1]-turret_y) < 1e-6, 1] = turret_y
 
     ext_m = np.array([float(ext[0]) * scale_m, float(ext[1]) * scale_m, float(ext[2]) * scale_m], dtype=np.float64)
     pivot_x_cells = nx * 0.5
     pivot_z_cells = nz * 0.5
     # Verify mapped pivot coordinates vs Rust root_centre = (nx*0.5, 0, nz*0.5)
     # Measure the actual GLB bearing, independently of CLI overrides.
-    pivot_error_m = 0.0
+    pivot_error_m = None
     if has_turret and detected_pivot is not None:
         dx, dy, dz = detected_pivot
         pivot_error_m = math.hypot((dx - piv_x) * scale_m, (dz - piv_z) * scale_m,
-                                  (dy - float(bmin[1])) * scale_m - turret_y * cell_m)
-        if pivot_error_m >= .01:
+                                  (dy - ground_y) * scale_m - turret_y * cell_m)
+        if not math.isfinite(pivot_error_m) or pivot_error_m >= .01:
             raise ValueError(f"GLB turret bearing misses engine pivot by {pivot_error_m:.5f} m")
 
     occ, _grid, out_verts, out_tris = voxelize_and_assign(
@@ -1381,16 +1475,38 @@ def main() -> int:
         face_flags,
         dims,
         turret_y,
-        slice_to_cells=not args.no_slice,
+        slice_to_cells=not no_slice,
     )
     cell_records, core_box, fuel_cell, barrels, role_summary = assign_roles_and_finishes(
         occ, dims, turret_y, pivot_x_cell=pivot_x_cells
     )
 
+    if role_override:
+        from scipy.ndimage import label
+        custom, core, fuel_cell, barrels = role_override(occ, dims, turret_y)
+        if (core != core_box or [c[:3] for c in custom] != [c[:3] for c in cell_records]
+                or any((a[3] % 16 == ROLE_CORE) != (b[3] % 16 == ROLE_CORE)
+                       for a, b in zip(custom, cell_records))):
+            raise ValueError("Role override changed owner order, occupancy or core")
+        cell_records = custom
+        grid = np.zeros(dims, np.uint8)
+        for x, y, z, code in custom:
+            grid[x, y, z] = code % 16
+        for role, name in enumerate(("armour", "core", "engine", "weapon", "sensor"), 1):
+            role_summary[name] = int((grid == role).sum())
+        if label(grid == ROLE_ENGINE)[1] != 1 or grid[tuple(fuel_cell)] != ROLE_ENGINE:
+            raise ValueError("Invalid engine or fuel")
+        role_summary["engine_components"] = 1
+        if len(barrels) != 1 or label(grid == ROLE_WEAPON)[1] != 1:
+            raise ValueError("Expected one connected bore")
+        (x,y,z), end, axis = barrels[0]
+        if (axis != 0 or y < turret_y or end[0] <= x or end[0] > nx or
+                not np.all(grid[x:end[0], y, z] == ROLE_WEAPON)):
+            raise ValueError("Invalid barrel path")
+
     audit = audit_geometry(dims, turret_y, cell_records, out_verts, out_tris)
-    if args.no_slice:
-        print(json.dumps(audit, indent=2))
-        return 0  # Diagnostics must never replace a playable sliced package.
+    if no_slice:
+        return audit
     if audit["outside_owner_tris"] != 0:
         raise ValueError(
             f"Preflight failed: {audit['outside_owner_tris']} triangles outside owner cell "
@@ -1410,34 +1526,25 @@ def main() -> int:
         raise ValueError(f"Preflight failed: max |N·T| = {audit['max_abs_nt']} >= 0.01")
 
     # Encode PBR maps as QOI using space-aware resampling
-    albedo_qoi = encode_qoi(Image.open(args.albedo), args.tex_size, channels=4, mode="srgb")
-    normal_qoi = (
-        encode_qoi(Image.open(args.normal), args.tex_size, channels=3, mode="normal")
-        if args.normal and args.normal.exists()
-        else b""
-    )
-    orm_qoi = (
-        encode_qoi(Image.open(args.orm), args.tex_size, channels=3, mode="linear")
-        if args.orm and args.orm.exists()
-        else b""
-    )
-    emissive_qoi = (
-        encode_qoi(Image.open(args.emissive), args.tex_size, channels=3, mode="srgb")
-        if args.emissive and args.emissive.exists()
-        else b""
-    )
+    def encode(name):
+        if name not in sizes:
+            return b""
+        with Image.open(maps[name]) as image:
+            return encode_qoi(image, sizes[name], channels=4 if name == "albedo" else 3,
+                              mode={"normal": "normal", "orm": "linear"}.get(name, "srgb"))
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    vxm_path = args.out / "model.vxm"
+    albedo_qoi, normal_qoi, orm_qoi, emissive_qoi = map(encode, maps)
+    out.mkdir(parents=True, exist_ok=True)
+    vxm_path = out / "model.vxm"
     write_vxm2(
         vxm_path,
-        args.mm,
+        mm,
         turret_y,
-        args.emissive_strength,
-        args.roughness_scale,
-        args.metallic_scale,
-        args.title,
-        args.callsign,
+        emissive_strength,
+        roughness_scale,
+        metallic_scale,
+        title,
+        callsign,
         albedo_qoi,
         normal_qoi,
         orm_qoi,
@@ -1447,19 +1554,26 @@ def main() -> int:
         out_verts,
         out_tris,
     )
-    write_studio_scenes(args.out, dims, args.mm, turret_y, core_box[3], cell_records)
+    write_studio_scenes(out, dims, mm, turret_y, core_box[3], cell_records, impact_at)
 
     stats = {
         "format": "VXM2",
-        "title": args.title,
-        "callsign": args.callsign,
-        "mm": args.mm,
+        "title": title,
+        "callsign": callsign,
+        "mm": mm,
         "dims": list(dims),
         "envelope_m": [round(float(x), 3) for x in ext_m],
         "turret_y": turret_y,
-        "turret_pivot_glb": [round(piv_x, 4), round(float(turret_y_glb), 4) if turret_y_glb is not None else 0.0, round(piv_z, 4)],
+        "turret_pivot_glb": [round(piv_x, 4), round(float(turret_y_glb), 4) if turret_y_glb is not None else None, round(piv_z, 4)],
         "turret_pivot_cells": [round(pivot_x_cells, 4), turret_y, round(pivot_z_cells, 4)],
-        "pivot_error_m": round(pivot_error_m, 6),
+        "pivot_error_m": round(pivot_error_m, 6) if pivot_error_m is not None else None,
+        "measured_pivot_glb": list(detected_pivot) if detected_pivot is not None else None,
+        "manual_pivot_glb": [turret_pivot_x, manual_y, turret_pivot_z],
+        "scale_m": scale_m,
+        "ground_y": ground_y,
+        "map_sizes": sizes,
+        "decoded_bytes": {k: 4*s*s for k, s in sizes.items()},
+        "mip_bytes": {k: 4*((4*s*s-1)//3) for k, s in sizes.items()},
         "cells": len(cell_records),
         "roles": role_summary,
         "core": list(core_box),
@@ -1469,10 +1583,10 @@ def main() -> int:
         "sliced_verts": int(len(out_verts)),
         "sliced_tris": int(len(out_tris)),
         "audit": audit,
-        "tex_size": args.tex_size,
-        "emissive_strength": args.emissive_strength,
-        "roughness_scale": args.roughness_scale,
-        "metallic_scale": args.metallic_scale,
+        "tex_size": tex_size,
+        "emissive_strength": emissive_strength,
+        "roughness_scale": roughness_scale,
+        "metallic_scale": metallic_scale,
         "qoi_bytes": {
             "albedo": len(albedo_qoi),
             "normal": len(normal_qoi),
@@ -1481,16 +1595,15 @@ def main() -> int:
         },
         "vxm_bytes": vxm_path.stat().st_size,
     }
-    (args.out / "stats.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
-    print(
-        f"[OK] VXM2 compiled: {args.title} ({ext_m[0]:.2f}x{ext_m[1]:.2f}x{ext_m[2]:.2f}m, "
-        f"grid={nx}x{ny}x{nz}@{args.mm}mm, pivot_err={pivot_error_m:.4f}m, cells={len(cell_records)}, "
-        f"engine={role_summary['engine']}({role_summary['engine_components']}c), weapon={role_summary['weapon']}, "
-        f"team_tris={audit['team_tint_tris']}, out_owner={audit['outside_owner_tris']}, "
-        f"max_NT={audit['max_abs_nt']:.5f}, tris={len(faces)}->{len(out_tris)}, "
-        f"tex={args.tex_size}px, vxm={vxm_path.stat().st_size/1024/1024:.2f} MB) -> {vxm_path}"
-    )
-    return 0
+    stats["sections"] = {
+        "header": 53 + len(title.encode()) + len(callsign.encode()),
+        "cells": 5*len(cell_records), "vertices": 48*len(out_verts),
+        "triangles": 16*len(out_tris), **stats["qoi_bytes"],
+    }
+    if sum(stats["sections"].values()) != stats["vxm_bytes"]:
+        raise ValueError("VXM2 section accounting mismatch")
+    (out / "stats.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    return stats
 
 
 if __name__ == "__main__":

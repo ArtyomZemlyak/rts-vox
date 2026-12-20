@@ -364,12 +364,13 @@ def build_fluidic_pod(prefix: str, cx: float, cy: float, is_front: bool, mats: d
         objs.append(arm_glow)
 
 
-def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
+def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, textures=None, **options) -> dict:
     kit.reset_scene()
+    output, tiles = out or OUT_ROOT, textures or TEX_DIR
 
-    albedo_nimbus = TEX_DIR / "nimbus_carapace_albedo.jpg"
-    albedo_track = TEX_DIR / "track_tread_albedo.jpg"
-    reg_cache = OUT_ROOT / "baked" / "_reg_cache"
+    albedo_nimbus = tiles / "nimbus_carapace_albedo.jpg"
+    albedo_track = tiles / "track_tread_albedo.jpg"
+    reg_cache = output / "baked" / "_reg_cache"
 
     mats = {
         # High-sheen satin liquid-titanium carapace (radically sleeker & more metallic than Behemoth's battle steel!)
@@ -405,23 +406,6 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
             cavity_darken=0.36,
             bump_strength=0.40,
             bump_distance=0.010,
-        ),
-        # Faction-tinted metallic livery panels (name contains 'team' -> VXM2 TEAM_TINT_FLAG=1!)
-        "carapace_team": kit.make_pbr_material(
-            "carapace_team",
-            albedo_path=albedo_nimbus,
-            reg_cache_dir=reg_cache,
-            base_srgb=(0.82, 0.86, 0.90),
-            metallic=0.56,
-            roughness=0.26,
-            tex_scale=0.44,
-            albedo_contrast=0.48,
-            texture_blend=0.48,
-            edge_wear=0.10,
-            edge_srgb=(0.92, 0.95, 0.98),
-            cavity_darken=0.26,
-            bump_strength=0.32,
-            bump_distance=0.008,
         ),
         # Matte dark carbon-composite in shoulder cutouts, bays & mechanical frames (high contrast vs liquid titanium!)
         "graphite_mech": kit.make_pbr_material(
@@ -492,6 +476,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
             emissive_strength=0.50,
         ),
     }
+    mats["carapace_team"] = kit.aaa_materials.team_paint(mats["carapace_silver"], "carapace_team")
 
     objs: list = []
 
@@ -1094,7 +1079,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
     )
 
     print(f"[nimbus] Built {len(objs)} organic Subsurf + mechanical Blender meshes", flush=True)
-    bake_dir = OUT_ROOT / "baked"
+    bake_dir = output / "baked"
     baked = kit.smart_uv_and_bake_pbr(
         objs,
         bake_dir,
@@ -1102,33 +1087,14 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
         glb_name="nimbus_t3000.glb",
         turret_pivot=(-0.18, 0.0, Z_SPLIT),
         default_smooth_angle=38.0,
-        use_weighted_normals=True,
+        use_weighted_normals=True, **options,
     )
 
     if run_compile:
-        studio_dir = OUT_ROOT / "studio"
-        cmd = [
-            sys.executable,
-            str(ROOT / "vxm2_compile.py"),
-            "--glb", str(baked["glb"]),
-            "--albedo", str(baked["albedo"]),
-            "--normal", str(baked["normal"]),
-            "--orm", str(baked["orm"]),
-            "--emissive", str(baked["emissive"]),
-            "--out", str(studio_dir),
-            "--title", "T-3000 NIMBUS",
-            "--callsign", "NMB-3K",
-            "--target-length", "9.8",
-            "--mm", "200",
-            "--tex-size", str(tex_size),
-            "--turret-y-glb", str(Z_SPLIT),
-            "--turret-pivot-x", "-0.18",
-            "--turret-pivot-z", "0.0",
-            "--emissive-strength", "6.6",
-        ]
-        print("[nimbus] Compiling VXM2:", " ".join(cmd), flush=True)
-        subprocess.run(cmd, check=True)
-        baked["studio_dir"] = studio_dir
+        from aaa_build import compile_recipe
+        from aaa_recipe import MODELS
+        compile_recipe(output, MODELS["nimbus"], tex_size)
+        baked["studio_dir"] = output / "studio"
 
     return baked
 

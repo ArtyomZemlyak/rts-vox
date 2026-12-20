@@ -7,7 +7,8 @@
 //! - Exact voxel ownership per triangle (Studio RON physics) + automatic charred-steel
 //!   scar caps when voxels are blasted away, plus `F3` voxel-cell inspection.
 use super::qoi;
-use super::{Cell, Pack, Reader, Rigid, UnitBody, MAX_BYTES, MISSING, OTHER_PARTITION, OUTSIDE};
+use super::{Cell, Pack, Reader, Rigid, UnitBody, MAX_BYTES, MISSING, OUTSIDE};
+use crate::model::pbr_cut::{self, Surface};
 use crate::{geom::MeshBuf, look};
 use bevy::math::Vec3;
 use std::collections::HashMap;
@@ -49,6 +50,7 @@ pub struct PbrTri {
 }
 
 pub struct PbrGroup {
+    depth: Box<[u8]>,
     pub vertices: Box<[PbrVertex]>,
     pub tris: Box<[PbrTri]>,
     /// Dense 3D lookup `[x + nx * (y + ny * z)] -> owner index` (`OUTSIDE` if empty).
@@ -71,10 +73,7 @@ fn read_f32(r: &mut Reader<'_>) -> Option<f32> {
 fn read_label(r: &mut Reader<'_>) -> Option<Box<str>> {
     let n = usize::from(r.byte()?);
     let name = std::str::from_utf8(r.take(n)?).ok()?;
-    if name.trim().is_empty()
-        || name.chars().count() > 24
-        || name.chars().any(char::is_control)
-    {
+    if name.trim().is_empty() || name.chars().count() > 24 || name.chars().any(char::is_control) {
         return None;
     }
     Some(Box::<str>::from(name))
@@ -106,7 +105,12 @@ struct Budget {
     triangles: usize,
 }
 
-fn parse_frame(r: &mut Reader<'_>, size: Cell, split: u8, budget: &mut Budget) -> Option<(Rigid, PbrGroup)> {
+fn parse_frame(
+    r: &mut Reader<'_>,
+    size: Cell,
+    split: u8,
+    budget: &mut Budget,
+) -> Option<(Rigid, PbrGroup)> {
     let [nx, ny, nz] = size.map(usize::from);
     let volume = nx.checked_mul(ny)?.checked_mul(nz)?;
     budget.volume = budget.volume.checked_add(volume)?;
@@ -136,11 +140,7 @@ fn parse_frame(r: &mut Reader<'_>, size: Cell, split: u8, budget: &mut Budget) -
             return None;
         }
         cell_grid[i] = id;
-        let p = [
-            (i % nx) as u8,
-            (i / nx % ny) as u8,
-            (i / (nx * ny)) as u8,
-        ];
+        let p = [(i % nx) as u8, (i / nx % ny) as u8, (i / (nx * ny)) as u8];
         frame_cells[usize::from(p[1] < split)] += 1;
         cells.push((p, code));
         lookup.push((p, id));
@@ -169,9 +169,11 @@ fn parse_frame(r: &mut Reader<'_>, size: Cell, split: u8, budget: &mut Budget) -
             return None;
         }
         let tan_len_sq = tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2];
-        if !(0.98..=1.02).contains(&tan_len_sq) || tan[3].abs() != 1.0
+        if !(0.98..=1.02).contains(&tan_len_sq)
+            || tan[3].abs() != 1.0
             || Vec3::from(nrm).dot(Vec3::new(tan[0], tan[1], tan[2])).abs() >= 0.01
-            || uv.iter().any(|v| v.abs() > 65536.0) {
+            || uv.iter().any(|v| v.abs() > 65536.0)
+        {
             return None;
         }
         vertices.push(PbrVertex { pos, nrm, uv, tan });
@@ -274,7 +276,22 @@ fn parse_frame(r: &mut Reader<'_>, size: Cell, split: u8, budget: &mut Budget) -
         cells,
         solids: Vec::new(),
     };
+    // Two bounded waves from the original surface, independent of role codes.
+    let mut depth = vec![2; rigid.cells.len()];
+    for (i, near) in rigid.neighbours.iter().enumerate() {
+        if near.iter().any(|&j| {
+            j == OUTSIDE || (rigid.cells[i].0[1] < split) != (rigid.cells[j as usize].0[1] < split)
+        }) {
+            depth[i] = 0;
+        }
+    }
+    for (i, near) in rigid.neighbours.iter().enumerate() {
+        if depth[i] != 0 && near.iter().any(|&j| depth[j as usize] == 0) {
+            depth[i] = 1;
+        }
+    }
     let group = PbrGroup {
+        depth: depth.into_boxed_slice(),
         vertices: vertices.into_boxed_slice(),
         tris: tris.into_boxed_slice(),
         cell_grid: cell_grid.into_boxed_slice(),
@@ -451,18 +468,101 @@ fn emit_scar_quad(
     };
     let tan = u_vec.extend(handedness).to_array();
     let base = buf.pos.len() as u32;
-    for local in [origin, origin + u_vec, origin + u_vec + v_vec, origin + v_vec] {
+    for local in [
+        origin,
+        origin + u_vec,
+        origin + u_vec + v_vec,
+        origin + v_vec,
+    ] {
         buf.pos.push((local - pivot).to_array());
         buf.nrm.push(n_arr);
-        buf.uv.push([local.dot(u_vec) * uv_scale, local.dot(v_vec) * uv_scale]);
+        buf.uv
+            .push([local.dot(u_vec) * uv_scale, local.dot(v_vec) * uv_scale]);
         buf.tan.push(tan);
         buf.col.push(col);
     }
     buf.idx
         .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-    // Always tag scar caps with `Cut` semantics (`depth == 0.0`) so
-    // `finish_damage` colours them consistently regardless of cell dent depth.
-    buf.scars.push((base as usize..base as usize + 4, 0.0));
+}
+
+#[derive(Default)]
+struct Scratch {
+    state: Vec<f32>,
+    touched: Vec<usize>,
+    masks: Vec<u8>,
+    sparse: HashMap<u32, u32>,
+}
+
+thread_local! {
+    static SCRATCH: std::cell::RefCell<Scratch> = Default::default();
+}
+
+impl Scratch {
+    // Take ownership so a reentrant callback never borrows a worker's live state.
+    fn acquire(len: usize) -> Self {
+        let mut s = SCRATCH.with(|slot| slot.take());
+        if s.state.len() < len {
+            s.state.resize(len, MISSING);
+            s.masks.resize(len, 0);
+        }
+        s
+    }
+    fn release(mut self) {
+        for i in self.touched.drain(..) {
+            self.state[i] = MISSING;
+            self.masks[i] = 0;
+        }
+        self.sparse.clear();
+        SCRATCH.with(|slot| slot.replace(self));
+    }
+}
+
+fn open_mask(rigid: &Rigid, i: usize, split: u8, present: impl Fn(usize) -> bool) -> u8 {
+    let lower = rigid.cells[i].0[1] < split;
+    let mut mask = 0;
+    for (side, &j) in rigid.neighbours[i].iter().enumerate() {
+        if j != OUTSIDE && (rigid.cells[j as usize].0[1] < split) == lower && !present(j as usize) {
+            mask |= 1 << side;
+        }
+    }
+    mask
+}
+
+impl PbrGroup {
+    fn rim(&self, pos: [f32; 3], lower: bool, split: u8, size: Cell, masks: &[u8]) -> f32 {
+        const WIDTH: f32 = 0.35;
+        let [nx, ny, _] = size.map(usize::from);
+        let range = |a: usize| {
+            (pos[a] - WIDTH).floor() as usize
+                ..=((pos[a] + WIDTH) as usize).min(size[a] as usize - 1)
+        };
+        let mut best = WIDTH * WIDTH;
+        for z in range(2) {
+            for y in range(1) {
+                if (y < split as usize) != lower {
+                    continue;
+                }
+                for x in range(0) {
+                    let owner = self.cell_grid[x + nx * (y + ny * z)];
+                    if owner == OUTSIDE {
+                        continue;
+                    }
+                    let mut sides = masks[owner as usize];
+                    while sides != 0 {
+                        let side = sides.trailing_zeros() as usize;
+                        sides &= sides - 1;
+                        let (_, axis, positive) = super::super::SIDES[side];
+                        let local = Vec3::from(pos) - Vec3::new(x as f32, y as f32, z as f32);
+                        let mut nearest = local.clamp(Vec3::ZERO, Vec3::ONE);
+                        nearest[axis] = if positive { 1. } else { 0. };
+                        best = best.min(local.distance_squared(nearest));
+                    }
+                }
+            }
+        }
+        let t = (best.sqrt() / WIDTH).min(1.);
+        1. - t * t * (3. - 2. * t)
+    }
 }
 
 #[inline]
@@ -508,7 +608,9 @@ impl Pack {
     pub fn pbr_section_triangles(&self, segment: Option<u8>, selected: Option<&[Cell]>) -> usize {
         let Some(pbr) = &self.pbr else { return 0 };
         let idx = segment.map_or(0, |s| usize::from(s) + 1);
-        let Some(group) = pbr.groups.get(idx) else { return 0 };
+        let Some(group) = pbr.groups.get(idx) else {
+            return 0;
+        };
         let Some(cells) = selected else {
             return if segment.is_none() {
                 pbr.groups.iter().map(|g| g.tris.len()).sum()
@@ -517,19 +619,124 @@ impl Pack {
             };
         };
         let [nx, ny, nz] = self.groups[idx].origin.map(usize::from);
-        cells.iter().map(|p| {
-            let [x, y, z] = p.map(usize::from);
-            if x >= nx || y >= ny || z >= nz { return 0 }
-            let owner = group.cell_grid[x + nx * (y + ny * z)];
-            if owner == OUTSIDE { return 0 }
-            let i = usize::from(owner);
-            (group.owner_offsets[i + 1] - group.owner_offsets[i]) as usize
-        }).sum()
+        cells
+            .iter()
+            .map(|p| {
+                let [x, y, z] = p.map(usize::from);
+                if x >= nx || y >= ny || z >= nz {
+                    return 0;
+                }
+                let owner = group.cell_grid[x + nx * (y + ny * z)];
+                if owner == OUTSIDE {
+                    return 0;
+                }
+                let i = usize::from(owner);
+                (group.owner_offsets[i + 1] - group.owner_offsets[i]) as usize
+            })
+            .sum()
     }
 
-    /// Emit a VXM2 textured PBR surface + charred-steel inner scar caps for exposed cuts.
+    /// Conservative shell vertices, exact cut count, including owners with no triangles.
+    pub fn pbr_section_bytes(
+        &self,
+        segment: Option<u8>,
+        cells: &[Cell],
+        body: Option<&UnitBody>,
+    ) -> usize {
+        let Some(pbr) = &self.pbr else { return 0 };
+        let first = segment.map_or(0, |s| s as usize + 1);
+        let mut bytes = 0;
+        for (frame, group) in pbr.groups.iter().enumerate() {
+            if frame != first && !(first == 0 && body.is_some()) {
+                continue;
+            }
+            let rigid = &self.groups[frame];
+            let split = if frame == 0 { self.turret_y } else { 0 };
+            let mut s = Scratch::acquire(rigid.cells.len());
+            if let Some(b) = body {
+                let part = if frame == first {
+                    Some(b)
+                } else {
+                    b.segments.get(frame - 1).map(|p| &p.body)
+                };
+                if let Some(part) = part {
+                    for (i, &([x, y, z], _)) in rigid.cells.iter().enumerate() {
+                        if part.vol.get(x.into(), y.into(), z.into()) {
+                            s.state[i] = 0.;
+                            s.touched.push(i);
+                        }
+                    }
+                }
+            } else {
+                let [nx, ny, nz] = rigid.origin.map(usize::from);
+                for p in cells {
+                    let [x, y, z] = p.map(usize::from);
+                    if x >= nx || y >= ny || z >= nz {
+                        continue;
+                    }
+                    let i = group.cell_grid[x + nx * (y + ny * z)];
+                    if i != OUTSIDE && s.state[i as usize] < 0. {
+                        s.state[i as usize] = 0.;
+                        s.touched.push(i as usize);
+                    }
+                }
+            }
+            for &i in &s.touched {
+                let cuts = open_mask(rigid, i, split, |j| s.state[j] >= 0.).count_ones();
+                bytes += 204 * (group.owner_offsets[i + 1] - group.owner_offsets[i]) as usize
+                    + 280 * cuts as usize;
+            }
+            s.release();
+        }
+        bytes
+    }
+
+    /// The two batches share the same pivot, scale, and rigid transform.
+    pub fn pbr_surfaces(
+        &self,
+        segment: Option<usize>,
+        pivot: [f32; 3],
+        tint: [f32; 3],
+        present: impl Fn(Cell) -> bool,
+        dent: impl Fn(Cell) -> f32,
+        selected: Option<&[Cell]>,
+    ) -> impl Iterator<Item = (Surface, MeshBuf)> {
+        let (mut shell, mut cut) = (MeshBuf::default(), MeshBuf::default());
+        self.emit_pbr(
+            segment, pivot, tint, &mut shell, &mut cut, present, dent, selected, true,
+        );
+        [
+            (Surface::Shell(self.catalog_index()), shell),
+            (Surface::Cut, cut),
+        ]
+        .into_iter()
+        .filter(|(_, b)| !b.is_empty())
+    }
+
+    /// Compatibility adapter for callers that still expect tagged scar spans.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_pbr(
+        &self,
+        segment: Option<usize>,
+        pivot: [f32; 3],
+        tint: [f32; 3],
+        shell: &mut MeshBuf,
+        scars: &mut MeshBuf,
+        present: impl Fn(Cell) -> bool,
+        dent: impl Fn(Cell) -> f32,
+        selected: Option<&[Cell]>,
+    ) {
+        let start = scars.pos.len();
+        self.emit_pbr(
+            segment, pivot, tint, shell, scars, present, dent, selected, false,
+        );
+        for i in (start..scars.pos.len()).step_by(4) {
+            scars.scars.push((i..i + 4, 0.));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_pbr(
         &self,
         segment: Option<usize>,
         pivot: [f32; 3],
@@ -539,12 +746,15 @@ impl Pack {
         present: impl Fn(Cell) -> bool,
         dent: impl Fn(Cell) -> f32,
         selected: Option<&[Cell]>,
+        record_rims: bool,
     ) {
         let Some(pbr) = &self.pbr else {
             return;
         };
         let group_idx = segment.map_or(0, |s| s.saturating_add(1));
-        let Some(rigid) = self.groups.get(group_idx) else { return };
+        let Some(rigid) = self.groups.get(group_idx) else {
+            return;
+        };
         let pgroup = &pbr.groups[group_idx];
         let split = if segment.is_none() { self.turret_y } else { 0 };
         let pivot_v = Vec3::from(pivot);
@@ -554,50 +764,81 @@ impl Pack {
 
         let mut present_cells = [0usize; 2];
         let mut any_dented = false;
-        let mut sel_owners: Vec<usize> = Vec::new();
-        let state: Vec<f32> = if let Some(sel) = selected {
-            let mut st = vec![MISSING; rigid.cells.len()];
-            sel_owners.reserve(sel.len());
+        let mut scratch = Scratch::acquire(rigid.cells.len());
+        let Scratch {
+            state,
+            touched: sel_owners,
+            masks,
+            sparse,
+        } = &mut scratch;
+        let mut mark = |idx: usize, p: Cell| {
+            if state[idx] == MISSING && present(p) {
+                let d = dent(p).clamp(0., 1.);
+                any_dented |= d > 0.;
+                state[idx] = d;
+                present_cells[usize::from(p[1] < split)] += 1;
+                sel_owners.push(idx);
+            }
+        };
+        if let Some(sel) = selected {
             for &p in sel {
                 let [x, y, z] = p.map(usize::from);
                 if x < nx && y < ny && z < nz {
                     let owner = grid[x + nx * (y + ny * z)];
                     if owner != OUTSIDE {
-                        let idx = usize::from(owner);
-                        if st[idx] == MISSING && present(p) {
-                            let d = dent(p).clamp(0.0, 1.0);
-                            if d > 0.0 {
-                                any_dented = true;
-                            }
-                            st[idx] = d;
-                            present_cells[usize::from(p[1] < split)] += 1;
-                            sel_owners.push(idx);
-                        }
+                        mark(owner as usize, p);
                     }
                 }
             }
-            st
         } else {
-            rigid
-                .cells
-                .iter()
-                .map(|&(p, _)| {
-                    if present(p) {
-                        present_cells[usize::from(p[1] < split)] += 1;
-                        let d = dent(p).clamp(0.0, 1.0);
-                        if d > 0.0 {
-                            any_dented = true;
-                        }
-                        d
-                    } else {
-                        MISSING
-                    }
-                })
-                .collect()
-        };
+            for (i, &(p, _)) in rigid.cells.iter().enumerate() {
+                mark(i, p);
+            }
+        }
 
-        let pristine = (0..2)
-            .all(|i| present_cells[i] == 0 || present_cells[i] == rigid.frame_cells[i]);
+        let pristine =
+            (0..2).all(|i| present_cells[i] == 0 || present_cells[i] == rigid.frame_cells[i]);
+
+        if !pristine {
+            // Sum integer weights on original lattice corners. All incident
+            // faces in one layer receive exactly the same modulation.
+            let mut corners = HashMap::<(Cell, bool), (u32, u32)>::new();
+            let start = scar_buf.pos.len();
+            let mut keys = Vec::new();
+            for &i in sel_owners.iter() {
+                let mask = open_mask(rigid, i, split, |j| state[j] >= 0.);
+                masks[i] = mask;
+                if mask == 0 {
+                    continue;
+                }
+                let cell = rigid.cells[i].0;
+                let weight = 82 + 5 * mask.count_ones() - 9 * u32::from(pgroup.depth[i]);
+                for side in 0..6 {
+                    if mask & (1 << side) == 0 {
+                        continue;
+                    }
+                    let base = scar_buf.pos.len();
+                    emit_scar_quad(scar_buf, cell, side, pivot_v, [1.; 4], self.mm);
+                    for &p in &scar_buf.pos[base..] {
+                        let key = (
+                            (Vec3::from(p) + pivot_v)
+                                .to_array()
+                                .map(|x| x.round() as u8),
+                            cell[1] < split,
+                        );
+                        let entry = corners.entry(key).or_default();
+                        entry.0 += weight;
+                        entry.1 += 1;
+                        keys.push(key);
+                    }
+                }
+            }
+            for (col, key) in scar_buf.col[start..].iter_mut().zip(keys) {
+                let (sum, count) = corners[&key];
+                let v = sum as f32 / (100 * count) as f32;
+                *col = [v, v, v, 1.];
+            }
+        }
 
         // Vivid linear team accent multiplier for triangles flagged `team_tintable`
         // (matches `polygon.rs::team_colours` contrast on neutral light-silver panels).
@@ -633,7 +874,8 @@ impl Pack {
                         continue;
                     }
                     for z in z0..=z1 {
-                        let owner = grid[usize::from(x) + nx * (usize::from(y) + ny * usize::from(z))];
+                        let owner =
+                            grid[usize::from(x) + nx * (usize::from(y) + ny * usize::from(z))];
                         if owner != OUTSIDE {
                             let sd = state[usize::from(owner)];
                             if sd >= 0.0 {
@@ -653,7 +895,7 @@ impl Pack {
 
         let both_layers = present_cells[0] > 0 && present_cells[1] > 0;
         let mut remap = if selected.is_some() {
-            VertexRemap::Sparse(HashMap::new())
+            VertexRemap::Sparse(std::mem::take(sparse))
         } else {
             let stride = if both_layers { 4 } else { 2 };
             VertexRemap::Dense {
@@ -664,6 +906,7 @@ impl Pack {
         let mut dented_verts: Vec<(usize, ([u32; 3], bool))> = Vec::new();
         let mut dent_shared: HashMap<([u32; 3], bool), (Vec3, f32)> = HashMap::new();
 
+        let mut rims = HashMap::new();
         let mut emit_owner = |owner_idx: usize| {
             let d = state[owner_idx];
             if d < 0.0 {
@@ -690,9 +933,18 @@ impl Pack {
                         continue;
                     }
                     let v = pgroup.vertices[vi as usize];
-                    let vd = smooth_vertex_dent(v.pos, below_split, d);
+                    let rim = if pristine || !record_rims {
+                        0.
+                    } else {
+                        *rims
+                            .entry((pos_key(v.pos), below_split))
+                            .or_insert_with(|| {
+                                pgroup.rim(v.pos, below_split, split, rigid.origin, masks)
+                            })
+                    };
+                    let vd = smooth_vertex_dent(v.pos, below_split, d) * (1. - rim);
                     let pos = (Vec3::from(v.pos) - pivot_v).to_array();
-                    let col = if vd > 0.0 {
+                    let mut col = if vd > 0.0 {
                         [
                             base_col[0] * (1.0 - 0.42 * vd),
                             base_col[1] * (1.0 - 0.46 * vd),
@@ -707,6 +959,13 @@ impl Pack {
                     pbr_buf.nrm.push(v.nrm);
                     pbr_buf.uv.push(v.uv);
                     pbr_buf.tan.push(v.tan);
+                    if rim > 0. {
+                        pbr_cut::scorch(&mut col, rim);
+                        if record_rims {
+                            let i = emitted_idx as usize;
+                            pbr_buf.scars.push((i..i + 1, rim));
+                        }
+                    }
                     pbr_buf.col.push(col);
                     if vd > 0.0 {
                         let key = (pos_key(v.pos), below_split);
@@ -722,15 +981,13 @@ impl Pack {
             }
         };
 
-        if selected.is_some() {
-            for &owner_idx in &sel_owners {
-                emit_owner(owner_idx);
-            }
-        } else {
-            for owner_idx in 0..rigid.cells.len() {
-                emit_owner(owner_idx);
-            }
+        for &i in sel_owners.iter() {
+            emit_owner(i);
         }
+        if let VertexRemap::Sparse(map) = remap {
+            scratch.sparse = map;
+        }
+        scratch.release();
 
         // Displace coincident dented positions along their shared averaged
         // normal so hard-edge split vertices never crack open under blast denting.
@@ -738,44 +995,6 @@ impl Pack {
             let (n_sum, strength) = dent_shared[&key];
             let delta = n_sum.normalize_or_zero() * (strength * 0.055);
             pbr_buf.pos[idx] = (Vec3::from(pbr_buf.pos[idx]) - delta).to_array();
-        }
-
-        // Exposed internal cuts when damaged: emit charred bare-steel caps along cut boundaries.
-        if !pristine {
-            let steel_srgb = look::finish_srgb(look::Finish::Steel, tint);
-            let bare_col = look::to_linear([
-                steel_srgb[0] * 0.38,
-                steel_srgb[1] * 0.36,
-                steel_srgb[2] * 0.34,
-            ]);
-            let mut emit_scars_for = |i: usize| {
-                if state[i] < 0.0 {
-                    return;
-                }
-                let cell = rigid.cells[i].0;
-                let layer_i = cell[1] < split;
-                for (side_idx, &nb) in rigid.neighbours[i].iter().enumerate() {
-                    if nb == OUTSIDE {
-                        continue;
-                    }
-                    let nb_idx = usize::from(nb);
-                    if (rigid.cells[nb_idx].0[1] < split) != layer_i {
-                        continue;
-                    }
-                    if state[nb_idx] == MISSING || state[nb_idx] == OTHER_PARTITION {
-                        emit_scar_quad(scar_buf, cell, side_idx, pivot_v, bare_col, self.mm);
-                    }
-                }
-            };
-            if selected.is_some() {
-                for &i in &sel_owners {
-                    emit_scars_for(i);
-                }
-            } else {
-                for i in 0..rigid.cells.len() {
-                    emit_scars_for(i);
-                }
-            }
         }
     }
 }
@@ -808,15 +1027,32 @@ mod tests {
                 orm: qoi::encode_rgba(16, 16, &[220, 120, 180, 255].repeat(256)),
                 emissive: qoi::encode_rgba(16, 16, &[0, 210, 255, 255].repeat(256)),
                 verts: vec![
-                    PbrVertex { pos: [0.0, 1.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [0.0, 0.0], tan: [1.0, 0.0, 0.0, 1.0] },
-                    PbrVertex { pos: [0.0, 0.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [1.0, 0.0], tan: [1.0, 0.0, 0.0, 1.0] },
-                    PbrVertex { pos: [1.0, 1.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [1.0, 1.0], tan: [1.0, 0.0, 0.0, 1.0] },
-                    PbrVertex { pos: [0.0, 2.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [0.0, 1.0], tan: [1.0, 0.0, 0.0, 1.0] },
+                    PbrVertex {
+                        pos: [0.0, 1.0, 0.0],
+                        nrm: [0.0, 0.0, 1.0],
+                        uv: [0.0, 0.0],
+                        tan: [1.0, 0.0, 0.0, 1.0],
+                    },
+                    PbrVertex {
+                        pos: [0.0, 0.0, 0.0],
+                        nrm: [0.0, 0.0, 1.0],
+                        uv: [1.0, 0.0],
+                        tan: [1.0, 0.0, 0.0, 1.0],
+                    },
+                    PbrVertex {
+                        pos: [1.0, 1.0, 0.0],
+                        nrm: [0.0, 0.0, 1.0],
+                        uv: [1.0, 1.0],
+                        tan: [1.0, 0.0, 0.0, 1.0],
+                    },
+                    PbrVertex {
+                        pos: [0.0, 2.0, 0.0],
+                        nrm: [0.0, 0.0, 1.0],
+                        uv: [0.0, 1.0],
+                        tan: [1.0, 0.0, 0.0, 1.0],
+                    },
                 ],
-                tris: vec![
-                    ([0, 1, 2], 0, 0, 0),
-                    ([0, 2, 3], 2, 1, 0),
-                ],
+                tris: vec![([0, 1, 2], 0, 0, 0), ([0, 2, 3], 2, 1, 0)],
             }
         }
     }
@@ -856,14 +1092,24 @@ mod tests {
         }
         out.extend_from_slice(&(opts.verts.len() as u32).to_le_bytes());
         for v in &opts.verts {
-            for f in v.pos { out.extend_from_slice(&f.to_le_bytes()); }
-            for f in v.nrm { out.extend_from_slice(&f.to_le_bytes()); }
-            for f in v.uv { out.extend_from_slice(&f.to_le_bytes()); }
-            for f in v.tan { out.extend_from_slice(&f.to_le_bytes()); }
+            for f in v.pos {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in v.nrm {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in v.uv {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in v.tan {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
         }
         out.extend_from_slice(&(opts.tris.len() as u32).to_le_bytes());
         for &(v, owner, layer, flags) in &opts.tris {
-            for vi in v { out.extend_from_slice(&vi.to_le_bytes()); }
+            for vi in v {
+                out.extend_from_slice(&vi.to_le_bytes());
+            }
             out.extend_from_slice(&owner.to_le_bytes());
             out.push(layer);
             out.push(flags);
@@ -944,14 +1190,31 @@ mod tests {
             None,
         );
         assert_eq!(pbr_dmg.idx.len(), 3);
-        assert!(pbr_dmg.scars.is_empty(), "PBR mesh must not push procedural finish_damage scars");
-        assert!(pbr_dmg.col.iter().all(|c| c[0] > 0.5), "dented PBR vertex colour must stay legible");
+        assert!(
+            pbr_dmg.scars.is_empty(),
+            "PBR mesh must not push procedural finish_damage scars"
+        );
+        assert!(
+            pbr_dmg.col.iter().all(|c| c[0] > 0.5),
+            "dented PBR vertex colour must stay legible"
+        );
         assert_eq!(scar_dmg.idx.len(), 6); // 1 quad = 2 tris = 6 indices
         assert_eq!(scar_dmg.scars.len(), 1);
         // Scar quad UVs must use physical 8-cell period (0.125 span per cell, not 1.0 tile-per-cell)
-        let uv_span_u = scar_dmg.uv.iter().map(|u| u[0]).fold(f32::NEG_INFINITY, f32::max)
-            - scar_dmg.uv.iter().map(|u| u[0]).fold(f32::INFINITY, f32::min);
-        assert!((uv_span_u - 0.125).abs() < 1e-5, "scar quad UV span={uv_span_u}");
+        let uv_span_u = scar_dmg
+            .uv
+            .iter()
+            .map(|u| u[0])
+            .fold(f32::NEG_INFINITY, f32::max)
+            - scar_dmg
+                .uv
+                .iter()
+                .map(|u| u[0])
+                .fold(f32::INFINITY, f32::min);
+        assert!(
+            (uv_span_u - 0.125).abs() < 1e-5,
+            "scar quad UV span={uv_span_u}"
+        );
         // Scar quad on +X of cell (0,0,0) with pivot_x=1.0 meets the adjacent cap at x = 0
         assert!(scar_dmg.pos[0][0].abs() < 1e-5);
 
@@ -1000,10 +1263,7 @@ mod tests {
             turret_y: 0,
             ..Default::default()
         };
-        opts.tris = vec![
-            ([0, 1, 2], 0, 0, 0),
-            ([0, 2, 3], 2, 0, TEAM_TINT_FLAG),
-        ];
+        opts.tris = vec![([0, 1, 2], 0, 0, 0), ([0, 2, 3], 2, 0, TEAM_TINT_FLAG)];
         let pack_tinted = Pack::parse(build_custom_vxm2(&opts).into_boxed_slice()).unwrap();
         let mut pbr_t = MeshBuf::default();
         let mut scar_t = MeshBuf::default();
@@ -1023,7 +1283,10 @@ mod tests {
         let untinted_col = pbr_t.col[pbr_t.idx[1] as usize];
         let tinted_col = pbr_t.col[pbr_t.idx[5] as usize];
         assert_eq!(untinted_col, [1.0, 1.0, 1.0, 1.0]);
-        assert!(tinted_col[2] > tinted_col[0] * 3.0, "vivid team tint: {tinted_col:?}");
+        assert!(
+            tinted_col[2] > tinted_col[0] * 3.0,
+            "vivid team tint: {tinted_col:?}"
+        );
     }
 
     #[test]
@@ -1062,7 +1325,11 @@ mod tests {
         );
         assert_eq!(pbr_buf.idx.len(), 6, "only owner 0's 2 tris emitted");
         assert_eq!(pbr_buf.pos.len(), 4, "4 distinct vertex indices reused");
-        assert_eq!(scar_buf.scars.len(), 2, "cell (0,0,0) exposes +X and +Y cuts");
+        assert_eq!(
+            scar_buf.scars.len(),
+            2,
+            "cell (0,0,0) exposes +X and +Y cuts"
+        );
 
         // Coincident hard-edge vertices (tri 0 corner 0 and tri 1 corner 0) must displace identically!
         let p0 = pbr_buf.pos[pbr_buf.idx[0] as usize];
@@ -1078,7 +1345,9 @@ mod tests {
     #[test]
     fn vxm2_r3_r4_rejects_invalid_budget_qoi_geometry_and_emissive() {
         // Baseline valid
-        assert!(Pack::parse(build_custom_vxm2(&TestVxm2Opts::default()).into_boxed_slice()).is_some());
+        assert!(
+            Pack::parse(build_custom_vxm2(&TestVxm2Opts::default()).into_boxed_slice()).is_some()
+        );
 
         // Oversized pixel budget: 4096^2 (16,777,216) + 16^2 (256) > 16,777,216
         {
@@ -1157,7 +1426,10 @@ mod tests {
                 3 => opts.mm = 201,
                 _ => opts.tris[0].1 = 4,
             }
-            assert!(Pack::parse(build_custom_vxm2(&opts).into()).is_none(), "case {case}");
+            assert!(
+                Pack::parse(build_custom_vxm2(&opts).into()).is_none(),
+                "case {case}"
+            );
         }
     }
 
@@ -1165,16 +1437,30 @@ mod tests {
     fn csr_handles_empty_and_last_owner_and_duplicate_selection() {
         let mut opts = TestVxm2Opts::default();
         opts.verts[3].pos = [1., 2., 0.];
-        opts.verts.push(PbrVertex { pos: [2., 1., 0.], ..opts.verts[2] });
+        opts.verts.push(PbrVertex {
+            pos: [2., 1., 0.],
+            ..opts.verts[2]
+        });
         opts.tris = vec![([2, 4, 3], 3, 1, 0), ([0, 1, 2], 0, 0, 0)];
         let pack = Pack::parse(build_custom_vxm2(&opts).into()).unwrap();
         let pg = &pack.pbr.as_ref().unwrap().groups[0];
         assert_eq!(&*pg.owner_offsets, &[0, 1, 1, 1, 2]);
         assert_eq!(pack.pbr_section_triangles(None, None), 2);
-        assert_eq!(pack.pbr_section_triangles(None, Some(&[[1, 0, 0], [1, 1, 0], [255; 3]])), 1);
+        assert_eq!(
+            pack.pbr_section_triangles(None, Some(&[[1, 0, 0], [1, 1, 0], [255; 3]])),
+            1
+        );
         let mut buf = MeshBuf::default();
-        pack.draw_pbr(None, [0.; 3], [1.; 3], &mut buf, &mut MeshBuf::default(),
-            |_| true, |_| 0., Some(&[[1, 1, 0], [1, 1, 0], [255; 3]]));
+        pack.draw_pbr(
+            None,
+            [0.; 3],
+            [1.; 3],
+            &mut buf,
+            &mut MeshBuf::default(),
+            |_| true,
+            |_| 0.,
+            Some(&[[1, 1, 0], [1, 1, 0], [255; 3]]),
+        );
         assert_eq!(buf.idx, [0, 1, 2]);
         assert_eq!(buf.pos[1], [2., 1., 0.]);
     }
@@ -1183,7 +1469,10 @@ mod tests {
     fn segment_uses_its_own_csr_and_appends_indices_after_existing_geometry() {
         let mut bytes = build_test_vxm2(0);
         // Locate the first frame after the labels and four QOI blobs.
-        let mut r = Reader { data: &bytes, at: 22 };
+        let mut r = Reader {
+            data: &bytes,
+            at: 22,
+        };
         for _ in 0..2 {
             read_label(&mut r).unwrap();
         }
@@ -1199,8 +1488,16 @@ mod tests {
         assert_eq!(pack.pbr_section_triangles(Some(0), None), 2);
         let mut buf = MeshBuf::default();
         for group in [None, Some(0), Some(1), Some(usize::MAX)] {
-            pack.draw_pbr(group, [0.; 3], [1.; 3], &mut buf, &mut MeshBuf::default(),
-                |_| true, |_| 0., None);
+            pack.draw_pbr(
+                group,
+                [0.; 3],
+                [1.; 3],
+                &mut buf,
+                &mut MeshBuf::default(),
+                |_| true,
+                |_| 0.,
+                None,
+            );
         }
         assert_eq!(buf.pos.len(), 8);
         assert_eq!(buf.idx, [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
@@ -1211,8 +1508,16 @@ mod tests {
         let pack = Pack::parse(build_test_vxm2(1).into()).unwrap();
         for selected in [None, Some(&[[0, 0, 0], [0, 1, 0]][..])] {
             let mut buf = MeshBuf::default();
-            pack.draw_pbr(None, [0.; 3], [1.; 3], &mut buf, &mut MeshBuf::default(),
-                |_| true, |p| if p[1] == 0 { 1. } else { 0.25 }, selected);
+            pack.draw_pbr(
+                None,
+                [0.; 3],
+                [1.; 3],
+                &mut buf,
+                &mut MeshBuf::default(),
+                |_| true,
+                |p| if p[1] == 0 { 1. } else { 0.25 },
+                selected,
+            );
             assert_eq!(buf.pos.len(), 6);
             assert!((buf.pos[0][2] + 0.055).abs() < 1e-6);
             assert!((buf.pos[3][2] + 0.055 * 0.25).abs() < 1e-6);
@@ -1264,12 +1569,149 @@ mod tests {
                 "scar cap tangent handedness must be +1.0: {:?}",
                 scar_buf.tan
             );
-            let span_u = scar_buf.uv.iter().map(|u| u[0]).fold(f32::NEG_INFINITY, f32::max)
-                - scar_buf.uv.iter().map(|u| u[0]).fold(f32::INFINITY, f32::min);
+            let span_u = scar_buf
+                .uv
+                .iter()
+                .map(|u| u[0])
+                .fold(f32::NEG_INFINITY, f32::max)
+                - scar_buf
+                    .uv
+                    .iter()
+                    .map(|u| u[0])
+                    .fold(f32::INFINITY, f32::min);
             assert!(
                 (span_u - expected_span).abs() < 1e-5,
                 "mm={mm} expected UV span={expected_span}, got {span_u}"
             );
         }
+    }
+    #[test]
+    fn through_cut_two_fragments_and_scratch_restore() {
+        let mut bytes = build_test_vxm2(0);
+        let mut r = Reader {
+            data: &bytes,
+            at: 22,
+        };
+        for _ in 0..2 {
+            read_label(&mut r).unwrap();
+        }
+        for _ in 0..4 {
+            let len = r.number().unwrap();
+            r.take(len).unwrap();
+        }
+        let mut frame = vec![3, 3, 3, 27, 0];
+        for i in 0..27u32 {
+            frame.extend(i.to_le_bytes());
+            frame.push(0x11);
+        }
+        // Owner 2 in the 2x2 fixture becomes owner 3 in the volume.
+        let start = r.at;
+        bytes.splice(start..start + 25, frame);
+        let n = bytes.len();
+        bytes[n - 4] = 3;
+        let pack = Pack::parse(bytes.into()).unwrap();
+        let cells: Vec<_> = pack.groups[0].cells.iter().map(|p| p.0).collect();
+        let test = |sel: &[Cell], pivot: [f32; 3], tint: [f32; 3]| {
+            let mut caps = MeshBuf::default();
+            let mut bytes = 0;
+            for (mat, buf) in pack.pbr_surfaces(None, pivot, tint, |_| true, |_| 0., Some(sel)) {
+                if mat == Surface::Cut {
+                    assert!(buf.scars.is_empty());
+                    bytes += 280 * buf.pos.len() / 4;
+                    caps = buf;
+                } else {
+                    bytes += 204 * buf.idx.len() / 3;
+                }
+            }
+            assert_eq!(bytes, pack.pbr_section_bytes(None, sel, None));
+            let mut expected = Vec::new();
+            for p in sel {
+                for (d, _, _) in super::super::super::SIDES {
+                    let q = std::array::from_fn(|a| (p[a] as i32 + d[a]) as u8);
+                    if cells.contains(&q) && !sel.contains(&q) {
+                        expected.push((*p, d));
+                    }
+                }
+            }
+            assert_eq!(caps.pos.len(), expected.len() * 4);
+            for (i, (cell, d)) in expected.iter().enumerate() {
+                let k = i * 4;
+                let centre = (Vec3::from(caps.pos[k]) + Vec3::from(caps.pos[k + 2])) * 0.5
+                    + Vec3::from(pivot);
+                let normal = Vec3::from(d.map(|x| x as f32));
+                assert_eq!(Vec3::from(caps.nrm[k]), normal);
+                assert!(centre.abs_diff_eq(
+                    Vec3::from(cell.map(f32::from)) + Vec3::splat(0.5) + normal * 0.5,
+                    1e-5
+                ));
+            }
+            caps
+        };
+        let tunnel: Vec<_> = cells
+            .iter()
+            .copied()
+            .filter(|p| p[0] != 1 || p[1] != 1)
+            .collect();
+        let cut = test(&tunnel, [0.; 3], [1., 0., 0.]);
+        assert_eq!(cut.idx.len(), 12 * 6);
+        for i in 0..cut.pos.len() {
+            for j in 0..i {
+                if cut.pos[i] == cut.pos[j] {
+                    assert_eq!(cut.col[i], cut.col[j]);
+                    if cut.nrm[i] == cut.nrm[j] {
+                        assert_eq!(cut.uv[i], cut.uv[j]);
+                    }
+                }
+            }
+        }
+        let pivot = [1.5, 1., 1.5];
+        let moved = test(&tunnel, pivot, [0., 0., 1.]);
+        assert_eq!(cut.uv, moved.uv);
+        assert_eq!(cut.col, moved.col);
+        let yaw = bevy::math::Mat3::from_rotation_y(1.37);
+        for (i, p) in moved.pos.iter().enumerate() {
+            assert!((yaw * Vec3::from(*p) + yaw * Vec3::from(pivot))
+                .abs_diff_eq(yaw * Vec3::from(cut.pos[i]), 1e-5));
+        }
+        assert_eq!(test(&[[1; 3]], [0.; 3], [1.; 3]).pos.len(), 24);
+        assert_eq!(
+            test(&[[2; 3]], [0.; 3], [1.; 3])
+                .pos
+                .iter()
+                .filter(|p| **p == [2.; 3])
+                .count(),
+            3
+        );
+        assert!(test(&[], pivot, [1.; 3]).idx.is_empty());
+        assert!(test(&cells, pivot, [1.; 3]).idx.is_empty());
+        assert_eq!(test(&tunnel, [0.; 3], [1.; 3]).pos, cut.pos);
+    }
+
+    #[test]
+    fn shell_rim_pins_hard_uv_and_tint_seams_and_respects_bearing() {
+        let mut opts = TestVxm2Opts::default();
+        opts.verts.push(PbrVertex {
+            nrm: [0., 1., 0.],
+            uv: [0.5; 2],
+            ..opts.verts[2]
+        });
+        opts.tris.push(([0, 1, 4], 0, 0, TEAM_TINT_FLAG));
+        let pack = Pack::parse(build_custom_vxm2(&opts).into()).unwrap();
+        let mut batches =
+            pack.pbr_surfaces(None, [0.; 3], [0.2, 0.6, 1.], |p| p == [0; 3], |_| 1., None);
+        let (_, shell) = batches.next().unwrap();
+        for i in [2, 5] {
+            assert_eq!(shell.pos[i], [1., 1., 0.]);
+            assert!((shell.col[i][0] - 0.105).abs() < 1e-6);
+        }
+        assert_eq!(shell.pos[0][2], -0.055);
+        let (_, cap) = batches.next().unwrap();
+        assert!(cap.pos.contains(&shell.pos[2]));
+        assert!(batches.next().is_none());
+        let g = &pack.pbr.as_ref().unwrap().groups[0];
+        let weight = |x| g.rim([x, 0.5, 0.], true, 1, [2, 2, 1], &[1, 0, 0, 0]);
+        assert_eq!(weight(1.), 1.);
+        assert!((weight(0.825) - 0.5).abs() < 1e-5);
+        assert_eq!(weight(0.6), 0.);
     }
 }

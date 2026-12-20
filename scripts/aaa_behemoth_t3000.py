@@ -413,15 +413,16 @@ def build_track_pod(
                 objs.append(part)
 
 
-def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
+def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, textures=None, **options) -> dict:
     kit.reset_scene()
+    output, tiles = out or OUT_ROOT, textures or TEX_DIR
 
-    reg_cache = OUT_ROOT / "baked" / "_reg_cache"
+    reg_cache = output / "baked" / "_reg_cache"
     # Use the genuine Nano Banana 2K interlocking military armor plate sheet (real seams, rivets, weathering!)
-    albedo_armor = TEX_DIR / "behemoth_armor_albedo.jpg"
+    albedo_armor = tiles / "behemoth_armor_albedo.jpg"
     if not albedo_armor.exists():
         albedo_armor = kit.generate_clean_stealth_armor_tile(reg_cache / "behemoth_stealth_clean.png", size=2048)
-    albedo_track = TEX_DIR / "track_tread_albedo.jpg"
+    albedo_track = tiles / "track_tread_albedo.jpg"
 
     mats = {
         # Heavy weathered battle-steel primary hull/turret armor (distinct warm gunmetal-steel vs Nimbus titanium!)
@@ -477,23 +478,6 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
             grime_srgb=(0.20, 0.14, 0.09),
             bump_strength=0.52,
             bump_distance=0.012,
-        ),
-        # Faction-tinted tactical armor stripes (name contains 'team' -> VXM2 TEAM_TINT_FLAG=1!)
-        "armor_team": kit.make_pbr_material(
-            "armor_team",
-            albedo_path=albedo_armor,
-            reg_cache_dir=reg_cache,
-            base_srgb=(0.78, 0.80, 0.82),
-            metallic=0.22,
-            roughness=0.46,
-            tex_scale=0.44,
-            albedo_contrast=0.55,
-            texture_blend=0.52,
-            edge_wear=0.16,
-            edge_srgb=(0.88, 0.90, 0.92),
-            cavity_darken=0.32,
-            bump_strength=0.42,
-            bump_distance=0.010,
         ),
         "subframe_dark": kit.make_pbr_material(
             "subframe_dark",
@@ -586,6 +570,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
             emissive_strength=0.50,
         ),
     }
+    mats["armor_team"] = kit.aaa_materials.team_paint(mats["armor_primary"], "armor_team")
 
     objs: list = []
 
@@ -1450,7 +1435,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
     )
 
     print(f"[behemoth] Built {len(objs)} precision hard-surface Blender meshes", flush=True)
-    bake_dir = OUT_ROOT / "baked"
+    bake_dir = output / "baked"
     baked = kit.smart_uv_and_bake_pbr(
         objs,
         bake_dir,
@@ -1458,33 +1443,14 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
         glb_name="behemoth_t3000.glb",
         turret_pivot=(-0.28, 0.0, Z_SPLIT),
         default_smooth_angle=19.0,
-        use_weighted_normals=True,
+        use_weighted_normals=True, **options,
     )
 
     if run_compile:
-        studio_dir = OUT_ROOT / "studio"
-        cmd = [
-            sys.executable,
-            str(ROOT / "vxm2_compile.py"),
-            "--glb", str(baked["glb"]),
-            "--albedo", str(baked["albedo"]),
-            "--normal", str(baked["normal"]),
-            "--orm", str(baked["orm"]),
-            "--emissive", str(baked["emissive"]),
-            "--out", str(studio_dir),
-            "--title", "T-3000 BEHEMOTH",
-            "--callsign", "BHM-3K",
-            "--target-length", "9.8",
-            "--mm", "200",
-            "--tex-size", str(tex_size),
-            "--turret-y-glb", str(Z_SPLIT),
-            "--turret-pivot-x", "-0.28",
-            "--turret-pivot-z", "0.0",
-            "--emissive-strength", "6.5",
-        ]
-        print("[behemoth] Compiling VXM2:", " ".join(cmd), flush=True)
-        subprocess.run(cmd, check=True)
-        baked["studio_dir"] = studio_dir
+        from aaa_build import compile_recipe
+        from aaa_recipe import MODELS
+        compile_recipe(output, MODELS["behemoth"], tex_size)
+        baked["studio_dir"] = output / "studio"
 
     return baked
 

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -18,7 +17,6 @@ from PIL import Image
 from scipy import ndimage
 
 import aaa_blender_kit as kit
-import vxm2_compile as vx
 
 ROOT = Path(__file__).resolve().parent
 BASE = Path("D:/rts-vox-aaa-20261219")
@@ -41,7 +39,6 @@ def materials(tex, cache):
         ("ochre", (.86,.395,.092), .36,.51,.63),
         ("carbide", (.285,.265,.237), .50,.57,.45),
         ("shadow", (.31,.305,.295), .58,.43,.57),
-        ("team_inlay", (.87,.89,.92), .27,.41,0),
         ("steel", (.48,.49,.50), .81,.29,0),
         ("gun", (.24,.26,.29), .73,.35,0),
         ("rubber", (.075,.083,.093), .06,.82,0),
@@ -53,6 +50,7 @@ def materials(tex, cache):
             texture_blend=blend, edge_wear=.19 if blend else .09,
             edge_srgb=(.78,.74,.66), bump_strength=.54, bump_distance=.012,
             cavity_darken=.43)
+    mats["team_inlay"] = kit.aaa_materials.team_paint(mats["sand"], "team_inlay")
     # The mechanical relief is a different panel layout. Restrict it to bare
     # metal. Keep the desert plates on the kit's pixel-registered relief.
     h = np.asarray(Image.open(relief).convert("L"), dtype=np.float32) / 255
@@ -404,40 +402,7 @@ def needle(f):
 
 
 def embed_pbr(baked):
-    """Bind the final atlases to the kit's named stubs without re-exporting
-    (and potentially changing) vertex normals, tangents, UVs or pivots.
-    """
-    path = baked/"model.glb"
-    raw = path.read_bytes()
-    length, = struct.unpack_from("<I",raw,12)
-    doc = json.loads(raw[20:20+length])
-    assert raw[24+length:28+length] == b"BIN\0" and not doc.get("images")
-    buf = bytearray(raw[28+length:])
-    doc["images"],doc["textures"] = [],[]
-    for i,name in enumerate(("albedo","normal","orm","emissive")):
-        image = (baked/f"{name}.png").read_bytes()
-        doc["images"].append(dict(name=name,mimeType="image/png",bufferView=len(doc["bufferViews"])))
-        doc["textures"].append(dict(source=i))
-        doc["bufferViews"].append(dict(buffer=0,byteOffset=len(buf),byteLength=len(image)))
-        buf.extend(image)
-        buf.extend(bytes(-len(buf)%4))
-    doc["buffers"][0]["byteLength"] = len(buf)
-    ext = "KHR_materials_emissive_strength"
-    doc.setdefault("extensionsUsed",[]).append(ext)
-    for mat in doc["materials"]:
-        mat["pbrMetallicRoughness"] = dict(baseColorTexture=dict(index=0),
-                                          metallicRoughnessTexture=dict(index=2))
-        mat["normalTexture"] = dict(index=1)
-        mat["occlusionTexture"] = dict(index=2)
-        mat["emissiveTexture"] = dict(index=3)
-        mat["emissiveFactor"] = [1,1,1]
-        mat.setdefault("extensions",{})[ext] = dict(emissiveStrength=6.5)
-    meta = json.dumps(doc,separators=(",",":")).encode()
-    meta += b" "*(-len(meta)%4)
-    header = struct.pack("<4sIII4s",b"glTF",2,28+len(meta)+len(buf),len(meta),b"JSON")
-    temp = path.with_suffix(".tmp")
-    temp.write_bytes(header+meta+struct.pack("<I4s",len(buf),b"BIN\0")+buf)
-    temp.replace(path)
+    kit.embed_maps(baked/"model.glb", {k:baked/(k+".png") for k in kit.MAPS})
 
 
 def proof(out):
@@ -480,15 +445,15 @@ def proof(out):
                         "--max-dimension","1200"],check=True)
 
 
-def build(out, tex, size):
+def build(out, tex, size, run_compile=True, **options):
     import bpy
     kit.reset_scene()
     scene = bpy.context.scene
     scene.render.threads_mode = "FIXED"
     scene.render.threads = 4
     cp = bpy.context.preferences.addons["cycles"].preferences
-    if not any(d.use and d.type=="OPTIX" and "5090" in d.name for d in cp.devices):
-        raise RuntimeError("The requested RTX 5090 OptiX device is unavailable")
+    if not any(d.use and d.type=="OPTIX" for d in cp.devices):
+        raise RuntimeError("An OptiX device is unavailable")
     baked = out / "baked"
     f = Forge(materials(tex, baked / "_reg_cache"))
     hull(f)
@@ -500,16 +465,12 @@ def build(out, tex, size):
     print(f"Aegis: {len(f.objects)} parts, Blender {bpy.app.version_string}", flush=True)
     maps = kit.smart_uv_and_bake_pbr(f.objects, baked, tex_size=size,
                                      turret_pivot=(PIVOT_X,0,SPLIT),
-                                     default_smooth_angle=19, use_weighted_normals=True)
-    embed_pbr(baked)
-    args = [sys.executable,str(ROOT/"vxm2_compile.py")]
-    for key in ("glb","albedo","normal","orm","emissive"):
-        args.extend(["--"+key,str(maps[key])])
-    subprocess.run(args + ["--out",str(out/"studio"),"--title","T-3000 AEGIS-VORTEX",
-                   "--callsign","AEG-T1","--mm","200","--target-length","7.0",
-                   "--tex-size",str(size),"--turret-y-glb",str(SPLIT),
-                   "--turret-pivot-x",str(PIVOT_X),"--turret-pivot-z","0.0",
-                   "--emissive-strength","6.5"],check=True)
+                                     default_smooth_angle=19, use_weighted_normals=True, **options)
+    if run_compile:
+        from aaa_build import compile_recipe
+        from aaa_recipe import MODELS
+        compile_recipe(out, MODELS["aegis_vortex_t1"], size)
+    return maps
 
 
 def main():
@@ -530,54 +491,40 @@ def main():
 
 def audit(out,size):
     """Read back VXM2, including the float32 tangent basis after serialization."""
-    data = (out/"studio/model.vxm").read_bytes()
+    from aaa_audit import glb_chunks, read_vxm, require
+    path = out/"studio/model.vxm"
     stats = json.loads((out/"studio/stats.json").read_text(encoding="utf-8"))
-    magic,version,flags,mm,split,axis = struct.unpack_from("<4sBBHBB",data)
-    assert (magic,version,flags,mm,split,axis)==(b"VXM2",1,1,200,7,1)
-    offset = 22
-    for _ in range(2):
-        offset += 1+data[offset]
-    for _ in range(4):
-        length, = struct.unpack_from("<I",data,offset)
-        assert struct.unpack_from(">4sII",data,offset+4)==(b"qoif",size,size)
-        offset += length+4
-    nx,ny,nz,count = struct.unpack_from("<BBBH",data,offset)
-    offset += 5
-    grid = np.zeros((nx,ny,nz),dtype=np.uint8)
-    cells = []
-    for _ in range(count):
-        idx,code = struct.unpack_from("<IB",data,offset)
-        offset += 5
-        p = (idx%nx,idx//nx%ny,idx//nx//ny)
-        assert not grid[p]
-        grid[p] = code & 15
-        cells.append((*p,code))
-    nv, = struct.unpack_from("<I",data,offset)
-    verts = np.frombuffer(data,"<f4",nv*12,offset+4).reshape(-1,12)
-    offset += 4+nv*48
-    nt, = struct.unpack_from("<I",data,offset)
-    assert len(data)==offset+4+16*nt
-    tris = list(struct.iter_unpack("<IIIHBB",data[offset+4:]))
-    result = vx.audit_geometry(grid.shape,split,cells,verts,tris)
-    n,t = verts[:,3:6].astype(float),verts[:,8:11].astype(float)
-    result["max_abs_nt"] = float(np.abs((n*t).sum(axis=1)).max())
-    masks = [grid,grid[:,:split],grid[:,split:],grid==vx.ROLE_ENGINE,grid==vx.ROLE_WEAPON]
+    package = read_vxm(path)
+    mm, split = package["mm"], package["split"]
+    require((mm,split,len(package["frames"])) == (200,7,1), "Unexpected bearing or pitch")
+    for key in ("albedo","normal","orm","emissive"):
+        expected = stats.get("map_sizes",{}).get(key,size) if key == "emissive" else size
+        require(len(package["maps"][key]) == expected, f"Bad {key} size")
+    frame = package["frames"][0]
+    grid = frame["grid"].T % 16
+    nx,ny,nz = grid.shape
+    count, nv, nt = int(np.count_nonzero(grid)), frame["vertices"], frame["triangles"]
+    result = frame["geometry"]
+    masks = [grid,grid[:,:split],grid[:,split:],grid==3,grid==4]
     result["components6"] = {name:int(ndimage.label(mask)[1]) for name,mask in
                              zip(("all","lo","hi","ENGINE","WEAPON"),masks)}
     result["ground_cells"] = int(np.count_nonzero(grid[:,0]))
     result["ground_pads"] = int(ndimage.label(grid[:,0])[1])
     result.update(mm=mm,dims=list(grid.shape),turret_y=split,cells=count,
-                  texture_side=size,vxm_bytes=len(data))
+                  texture_side=size,vxm_bytes=path.stat().st_size)
     result["role_counts"] = {name:int((grid==role).sum()) for role,name in
                              enumerate(("ARMOUR","CORE","ENGINE","WEAPON","SENSOR"),1)}
-    lane = np.argwhere(grid==vx.ROLE_WEAPON)
+    lane = np.argwhere(grid==4)
     result["barrel_start"] = lane.min(axis=0).tolist()
     result["barrel_end_exclusive"] = (lane.max(axis=0)+1).tolist()
     assert np.ptp(lane,axis=0).tolist()==[len(lane)-1,0,0]
     assert stats["barrels"]==[[result["barrel_start"],result["barrel_end_exclusive"],0]]
-    result["span_m"] = (np.ptp(verts[:,:3].astype(float),axis=0)*mm/1000).tolist()
-    pos,*_,pivot = vx.load_glb_merged(out/"baked/model.glb")
-    assert pivot is not None and float(pos[:,1].min()) == 0
+    result["span_m"] = frame["span_m"]
+    doc, _ = glb_chunks(out/"baked/model.glb")
+    pivot, = [np.array(node["translation"]) for node in doc["nodes"] if node["name"] == "turret_body"]
+    hull, = [node for node in doc["nodes"] if node["name"] == "hull_body"]
+    require(min(doc["accessors"][p["attributes"]["POSITION"]]["min"][1]
+                for p in doc["meshes"][hull["mesh"]]["primitives"]) == 0, "Invalid ground")
     expected = np.array([PIVOT_X,SPLIT,0.])
     result["pivot_error_m"] = float(np.linalg.norm(pivot-expected)*split*(mm/1000)/SPLIT)
     result["pivot_cells"] = [nx/2,split,nz/2]

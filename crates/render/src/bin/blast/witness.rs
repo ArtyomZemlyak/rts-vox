@@ -1,6 +1,7 @@
 //! Damage meshing runs off the frame thread; a bounded job per changed unit.
 use super::*;
 use render::model::polygon;
+use render::model::pbr_cut::Surface;
 use bevy::tasks::{block_on, poll_once, AsyncComputeTaskPool, Task};
 pub(super) use sim_core::blast::read_model::geometry::Revision;
 #[cfg(test)]
@@ -13,7 +14,7 @@ pub(super) struct Pending {
 }
 struct Built {
     mesh: Mesh,
-    finish: usize,
+    finish: Surface,
     local: Transform,
     segment: Option<usize>,
     turret: bool,
@@ -45,7 +46,7 @@ pub(super) fn body_tint(allied: Option<bool>, id: usize) -> [f32; 3] {
 #[derive(Clone, Debug)]
 pub(super) struct CachedPart {
     pub(super) handle: Handle<Mesh>,
-    pub(super) finish: usize,
+    pub(super) finish: Surface,
     pub(super) local: Transform,
     pub(super) segment: Option<usize>,
     pub(super) turret: bool,
@@ -622,7 +623,7 @@ mod foundry_crawler_drum_tests {
         let mut slot = ModelParts::with_crawler_tools_with_root();
         let make = |segment| Built {
             mesh: mesh(&mut MeshBuf::default()),
-            finish: 0,
+            finish: Surface::Finish(0),
             local: Transform::IDENTITY,
             segment,
             turret: false,
@@ -663,7 +664,7 @@ mod foundry_crawler_drum_tests {
         let mut meshes = Assets::<Mesh>::default();
         let make = |segment| Built {
             mesh: mesh(&mut MeshBuf::default()),
-            finish: 0,
+            finish: Surface::Finish(0),
             local: Transform::IDENTITY,
             segment,
             turret: false,
@@ -752,7 +753,7 @@ mod foundry_crawler_drum_tests {
         let mut meshes = Assets::<Mesh>::default();
         let make = |segment| Built {
             mesh: mesh(&mut MeshBuf::default()),
-            finish: 0,
+            finish: Surface::Finish(0),
             local: Transform::IDENTITY,
             segment,
             turret: false,
@@ -1073,7 +1074,7 @@ fn build_pristine(
             }
             result.push(Built {
                 mesh: mesh(buf),
-                finish: k,
+                finish: Surface::Finish(k),
                 local: Transform::from_translation(pos).with_rotation(rot),
                 segment,
                 turret,
@@ -1274,7 +1275,7 @@ fn build_body(
         };
         let damaged_part =
             segment.filter(|&s| raster.is_none() && !is_crawler_tool(s) && unit.revision.damage > 0);
-        let mut pbr_mesh_buf: Option<(usize, MeshBuf)> = None;
+        let mut pbr_meshes = Vec::new();
         let owners = if let Some(plan) = model {
             let present = |[x, y, z]: [u8; 3]| {
                 (rows.0..rows.1).contains(&usize::from(y))
@@ -1282,23 +1283,9 @@ fn build_body(
             };
             let view = polygon::View::select(plan.polygonal, plan.atlas);
             if plan.pack.is_pbr() && plan.polygonal {
-                let mut pbuf = MeshBuf::default();
-                plan.pack.draw_pbr(
-                    group,
-                    pivot,
-                    body_tint(unit.allied, id),
-                    &mut pbuf,
-                    &mut bufs[look::Finish::Steel as usize],
-                    present,
-                    dent,
-                    None,
-                );
-                if !pbuf.idx.is_empty() {
-                    pbr_mesh_buf = Some((
-                        model_atlas::PBR_CHANNEL_BASE + usize::from(plan.pack.catalog_index()),
-                        pbuf,
-                    ));
-                }
+                pbr_meshes.extend(plan.pack.pbr_surfaces(
+                    group, pivot, body_tint(unit.allied, id), present, dent, None,
+                ));
             } else if let Some(tools) = split_tools.filter(|_| {
                 matches!(
                     segment,
@@ -1380,8 +1367,8 @@ fn build_body(
         let mut batch = model
             .filter(|p| p.polygonal && p.atlas && !p.pack.is_pbr())
             .map(|_| model_atlas::buffer(bufs.iter()));
-        if let Some((pbr_finish, mut pbuf)) = pbr_mesh_buf {
-            if unit.revision.dead {
+        for (pbr_finish, mut pbuf) in pbr_meshes {
+            if unit.revision.dead && pbr_finish != Surface::Cut {
                 wreck::charred_pbr(&mut pbuf);
             }
             let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
@@ -1483,7 +1470,7 @@ fn build_body(
             } else {
                 result.push(Built {
                     mesh: mesh(buf),
-                    finish: k,
+                    finish: Surface::Finish(k),
                     local: Transform::from_translation(pos).with_rotation(rot),
                     segment,
                     turret,
@@ -1493,7 +1480,7 @@ fn build_body(
         if let Some(buf) = batch.filter(|b| !b.idx.is_empty()) {
             result.push(Built {
                 mesh: model_atlas::into_mesh(buf),
-                finish: model_atlas::CHANNEL,
+                finish: Surface::Finish(model_atlas::CHANNEL),
                 local: Transform::from_translation(pos).with_rotation(rot),
                 segment,
                 turret,
@@ -1662,18 +1649,14 @@ pub(super) fn update(
             commands.entity(entity).despawn();
         }
     }
-    let mut material = |art: &WitnessArt, finish: usize, dead: bool| {
-        if finish >= model_atlas::PBR_CHANNEL_BASE {
-            let idx = (finish - model_atlas::PBR_CHANNEL_BASE) as u8;
-            if let Some(handle) = pbr.material(idx, dead) {
-                return handle;
-            }
-            if dead {
-                art.burned_materials[look::Finish::Plate as usize].clone()
-            } else {
-                art.materials[look::Finish::Plate as usize].clone()
-            }
-        } else if finish == model_atlas::CHANNEL {
+    let mut material = |art: &WitnessArt, finish: Surface, dead: bool| {
+        let Surface::Finish(finish) = finish else {
+            return pbr.surface(finish, dead).unwrap_or_else(|| {
+                let bank = if dead { &art.burned_materials } else { &art.materials };
+                bank[look::Finish::Plate as usize].clone()
+            });
+        };
+        if finish == model_atlas::CHANNEL {
             let atlas = atlas.as_deref().expect("static model materials");
             if dead { atlas.burned.clone() } else { atlas.clean.clone() }
         } else if dead {
@@ -1859,7 +1842,7 @@ pub(super) fn update(
                 // Section view needs the original vertices in the main world,
                 // except unique damaged VXM2 PBR meshes which stay RENDER_WORLD
                 // so damaged units do not hoard gigabytes of CPU RAM.
-                if b.finish < model_atlas::PBR_CHANNEL_BASE {
+                if matches!(b.finish, Surface::Finish(_)) {
                     b.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
                 }
                 let mut transform = b.local;
@@ -2806,7 +2789,7 @@ mod tests {
 
         let make_built = |segment| Built {
             mesh: sample_mesh.clone(),
-            finish: 0,
+            finish: Surface::Finish(0),
             local: Transform::IDENTITY,
             segment,
             turret: false,

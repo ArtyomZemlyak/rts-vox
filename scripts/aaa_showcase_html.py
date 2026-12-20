@@ -16,6 +16,9 @@ import base64
 import json
 import html as markup
 import subprocess
+import tempfile
+import shutil
+from aaa_recipe import MAPS, verify_manifest
 from pathlib import Path
 
 
@@ -23,8 +26,8 @@ def _b64_uri(path_str: str | None, mime: str) -> str:
     if not path_str:
         return ""
     path = Path(path_str)
-    if not path.exists():
-        return ""
+    if not path.is_file():
+        raise FileNotFoundError(path)
     data = base64.b64encode(path.read_bytes()).decode("ascii")
     return f"data:{mime};base64,{data}"
 
@@ -44,30 +47,52 @@ def _bundle(source: str, web_root: Path) -> str:
     return f"/*! {license_text} */\n{bundle}"
 
 
+CAPTIONS = {"clean":"Целая модель", "rear":"Корма", "duel":"Дуэль", "ready":"Исходная позиция",
+            "cells":"F3 · Воксели", "grid":"F4 · Сетка", "break":"Момент разрушения",
+            "after6":"Через 6 тиков", "after180":"Через 180 тиков", "cold":"Остывший остов",
+            "impact":"Попадание", "rot90":"Проверка наведения", "legacy":"Игровой кадр"}
+
+
+def slots(entry):
+    result = dict(entry.get("slots", {}))
+    for key, slot in (("pristine","clean"),("rear","rear"),("combat","duel"),("f3","legacy")):
+        path = entry.get("ingame_"+key)
+        if path:
+            parts = Path(path).parts
+            if any(p == "break" or p.startswith("break_") for p in parts):
+                slot = "break"
+            elif "ready" in Path(path).stem:
+                slot = "ready"
+            result.setdefault(slot, path)
+    return [{"caption":CAPTIONS[k], "uri":_b64_uri(v,"image/jpeg")} for k,v in result.items()]
+
+
+def manifest_entry(folder):
+    data = verify_manifest(folder)
+    if not data["complete"] or not data.get("slots"):
+        raise ValueError("Showcase requires a complete run with recorded captures")
+    spec = data["provenance"]["recipe"]
+    return dict(id=spec["id"], title=spec["title"], subtitle=spec["callsign"],
+                studio_dir=folder/"studio", baked_dir=folder/"baked", glb_name=spec["glb"],
+                slots={k:folder/v for k,v in data["slots"].items()})
+
+
 def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".")) -> None:
+    from aaa_blender_kit import embed_maps
     cards_data = []
     for e in entries:
-        stats = {}
-        st_path = Path(e["studio_dir"]) / "stats.json"
-        if st_path.exists():
-            stats = json.loads(st_path.read_text(encoding="utf-8"))
+        stats = json.loads((Path(e["studio_dir"])/"stats.json").read_text(encoding="utf-8"))
         baked = Path(e["baked_dir"])
-        cards_data.append({
-            "id": e["id"],
-            "title": markup.escape(e["title"]),
-            "subtitle": markup.escape(e["subtitle"]),
-            "concept_uri": _b64_uri(e.get("concept"), "image/jpeg"),
-            "ingame_pristine_uri": _b64_uri(e.get("ingame_pristine"), "image/jpeg"),
-            "ingame_rear_uri": _b64_uri(e.get("ingame_rear"), "image/jpeg"),
-            "ingame_combat_uri": _b64_uri(e.get("ingame_combat"), "image/jpeg"),
-            "ingame_f3_uri": _b64_uri(e.get("ingame_f3"), "image/jpeg"),
-            "glb_uri": _b64_uri(str(baked / e["glb_name"]), "model/gltf-binary"),
-            "albedo_uri": _b64_uri(str(baked / "albedo.png"), "image/png"),
-            "normal_uri": _b64_uri(str(baked / "normal.png"), "image/png"),
-            "orm_uri": _b64_uri(str(baked / "orm.png"), "image/png"),
-            "emissive_uri": _b64_uri(str(baked / "emissive.png"), "image/png"),
-            "stats": stats,
-        })
+        # Normalize legacy stubs and stale embedded images in a private copy.
+        # Only the GLB is serialized into the page.
+        with tempfile.TemporaryDirectory() as tmp:
+            glb = Path(tmp)/"asset.glb"
+            shutil.copyfile(baked/e["glb_name"], glb)
+            embed_maps(glb, {k:baked/(k+".png") for k in MAPS})
+            cards_data.append(dict(id=e["id"], title=markup.escape(e["title"]),
+                                   subtitle=markup.escape(e.get("subtitle","")),
+                                   concept_uri=_b64_uri(e.get("concept"),"image/jpeg"),
+                                   shots=slots(e), glb_uri=_b64_uri(glb,"model/gltf-binary"), stats=stats))
 
     payload = json.dumps(cards_data).replace("<", "\\u003c")
     html = f"""<!doctype html>
@@ -138,48 +163,16 @@ lightbox.addEventListener('click', () => {{ lightbox.style.display = 'none'; }})
 window.addEventListener('keydown', (e) => {{ if (e.key === 'Escape') lightbox.style.display = 'none'; }});
 
 const loader = new GLTFLoader();
-const texLoader = new THREE.TextureLoader();
 
-function loadTex(uri, isSRGB) {{
-  if (!uri) return null;
-  const t = texLoader.load(uri);
-  t.flipY = false;
-  t.colorSpace = isSRGB ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  t.anisotropy = 8;
-  return t;
-}}
 
 for (const item of DATA) {{
   const sec = document.createElement('section');
   sec.className = 'unit-section';
   const st = item.stats || {{}};
   const vxmMb = st.vxm_bytes ? (st.vxm_bytes / 1048576).toFixed(2) + ' MiB' : '—';
-  const hasRear = Boolean(item.ingame_rear_uri);
-  const hasF3 = Boolean(item.ingame_f3_uri);
-
-  let shotsHtml = '';
-  if (hasRear && hasF3) {{
-    shotsHtml = `
-      <div class="shots-grid">
-        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_pristine_uri}}" alt="Pristine front 3/4"><div class="shot-cap">Фронт 3/4 (blast.exe)</div></div>
-        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_rear_uri}}" alt="Pristine rear 3/4"><div class="shot-cap">Корма / борт 3/4 (blast.exe)</div></div>
-        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Наведение в бою"><div class="shot-cap">Наведение в бою</div></div>
-        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_f3_uri}}" alt="Physical voxel fracture"><div class="shot-cap">Остов после взрыва</div></div>
-      </div>`;
-  }} else if (hasRear) {{
-    shotsHtml = `
-      <div class="shots-grid">
-        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_pristine_uri}}" alt="Pristine front 3/4"><div class="shot-cap">Фронт 3/4 (blast.exe)</div></div>
-        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_rear_uri}}" alt="Pristine rear 3/4"><div class="shot-cap">Корма 3/4 (blast.exe)</div></div>
-        <div class="shot-wrap wide"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Combat voxel damage"><div class="shot-cap">Наведение в бою</div></div>
-      </div>`;
-  }} else {{
-    shotsHtml = `
-      <div class="shots-grid single-col">
-        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_pristine_uri}}" alt="Pristine 3/4"><div class="shot-cap">Целый в игре (blast.exe)</div></div>
-        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Combat voxel damage"><div class="shot-cap">Наведение в бою</div></div>
-      </div>`;
-  }}
+  const shotsHtml = '<div class="shots-grid">' + item.shots.map(s =>
+    `<div class="shot-wrap"><img class="zoomable" src="${{s.uri}}" alt="${{s.caption}}"><div class="shot-cap">${{s.caption}}</div></div>`
+  ).join('') + '</div>';
 
   sec.innerHTML = `
     <div class="unit-head">
@@ -188,11 +181,11 @@ for (const item of DATA) {{
         <div style="font-size:12px;color:#94a3b8">${{item.subtitle}}</div>
       </div>
       <div class="pill-row">
-        <span class="pill accent">VXM2 V4 PBR + PMREM IBL + AgX Bloom</span>
-        <span class="pill">Текстуры: ${{st.tex_size || '?'}}px (4×QOI)</span>
+        <span class="pill accent">VXM2 V5 PBR + PMREM IBL + AgX Bloom</span>
+        <span class="pill">Текстуры: ${{st.tex_size || '?'}}px · Em ${{st.map_sizes?.emissive || st.tex_size}}px</span>
         <span class="pill">Вокселей: ${{st.cells || '?'}} @ ${{st.mm || '?'}}мм</span>
         <span class="pill">Слайс: ${{st.sliced_tris || '?'}} tris (out_owner=${{st.audit ? st.audit.outside_owner_tris : '?'}})</span>
-        <span class="pill">Pivot err: ${{st.pivot_error_m !== undefined ? st.pivot_error_m.toFixed(4) + 'м' : '—'}}</span>
+        <span class="pill">Pivot err: ${{st.pivot_error_m != null ? st.pivot_error_m.toFixed(4) + 'м' : '—'}}</span>
         <span class="pill">VXM2: ${{vxmMb}}</span>
       </div>
     </div>
@@ -206,6 +199,9 @@ for (const item of DATA) {{
             <button class="ctrl btn-spin">Башня: вкл</button>
             <button class="ctrl btn-team">Сторона: свои</button>
             <button class="ctrl btn-emission">Свет: вкл</button>
+            <button class="ctrl btn-cold">Обугливание выкл</button>
+            <button class="ctrl btn-neutral">Без окраски</button>
+            ${{[0,90,180].map(a=>`<button class="ctrl snap" data-angle="${{a}}">${{a}}°</button>`).join('')}}
             <button class="ctrl btn-bloom">Bloom: вкл</button>
           </div>
         </div>
@@ -221,6 +217,7 @@ for (const item of DATA) {{
       </div>
     </div>
   `;
+  if (!item.concept_uri) sec.querySelector('.grid').lastElementChild.remove();
   root.appendChild(sec);
 
   for (const imgEl of sec.querySelectorAll('img.zoomable')) {{
@@ -246,7 +243,10 @@ for (const item of DATA) {{
 
   // Studio PMREM IBL preview environment (clearly distinct from in-game sky/terrain reflections)
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const room = new RoomEnvironment();
+  const environment = pmrem.fromScene(room, 0.04);
+  const envTex = environment.texture;
+  room.dispose();
   scene.environment = envTex;
   scene.environmentIntensity = 0.73;
   pmrem.dispose();
@@ -283,51 +283,55 @@ for (const item of DATA) {{
   composer.addPass(bloomPass);
   composer.addPass(new OutputPass());
 
-  const ormTex = loadTex(item.orm_uri, false);
-  const emStrength = Number(st.emissive_strength ?? 6.5);
-  const roughScale = Number(st.roughness_scale ?? 1.0);
-  const metalScale = Number(st.metallic_scale ?? 1.0);
-  const baseMatOpts = {{
-    map: loadTex(item.albedo_uri, true),
-    normalMap: loadTex(item.normal_uri, false),
-    aoMap: ormTex,
-    aoMapIntensity: 0.95,
-    roughnessMap: ormTex,
-    metalnessMap: ormTex,
-    roughness: roughScale,
-    metalness: metalScale,
-    emissive: new THREE.Color(0xffffff),
-    emissiveMap: loadTex(item.emissive_uri, true),
-    emissiveIntensity: item.emissive_uri ? emStrength : 0,
-  }};
-  // Three.js r170 GLTFLoader uses normalScale (1, +1) when MikkTSpace TANGENT exists, (1, -1) when absent
-  const matWithTangent = new THREE.MeshStandardMaterial({{ ...baseMatOpts, normalScale: new THREE.Vector2(1.0, 1.0) }});
-  const matNoTangent = new THREE.MeshStandardMaterial({{ ...baseMatOpts, normalScale: new THREE.Vector2(1.0, -1.0) }});
-
-  const teamMats = [matNoTangent.clone(), matWithTangent.clone()];
-  let allied = true;
+  const materials = new Set(), textures = new Set();
+  let allied = true, powered = true, cold = false, neutral = false, coldORM = null;
+  let snap = 0;
   function paint() {{
-    // Same sRGB accents and transfer as witness::tint_of_bucket and draw_pbr.
-    const tint = allied ? [.14, .30, .40] : [.44, .17, .12];
+    const tint = allied ? [.14,.30,.40] : [.44,.17,.12];
     const rgb = tint.map(value => {{
       const c = value / Math.max(...tint);
-      return .20 + .80 * c * (.45 + .55 * c);
+      return .20 + .80*c*(.45+.55*c);
     }});
-    for (const mat of teamMats) mat.color.setRGB(...rgb, THREE.SRGBColorSpace);
+    for (const mat of materials) {{
+      if (cold) mat.color.setRGB(.58*.69, .53*.65, .49*.61);
+      else if (mat.userData.team && !neutral) mat.color.setRGB(...rgb, THREE.SRGBColorSpace);
+      else mat.color.setRGB(1,1,1);
+      mat.emissiveIntensity = powered && !cold && !mat.userData.team ? Number(st.emissive_strength ?? 1) : 0;
+      mat.roughnessMap = mat.metalnessMap = cold ? coldORM : mat.aoMap;
+      mat.roughness = cold ? 1 : Number(st.roughness_scale ?? 1);
+      mat.metalness = Number(st.metallic_scale ?? 1);
+    }}
   }}
-  paint();
-  sec.querySelector('.btn-team').addEventListener('click', ev => {{
-    allied = !allied;
-    paint();
-    ev.target.textContent = allied ? 'Сторона: свои' : 'Сторона: враги';
-  }});
-  let powered = true;
-  sec.querySelector('.btn-emission').addEventListener('click', ev => {{
-    powered = !powered;
-    for (const mat of [...teamMats, matWithTangent, matNoTangent])
-      mat.emissiveIntensity = powered ? baseMatOpts.emissiveIntensity : 0;
-    ev.target.textContent = powered ? 'Свет: вкл' : 'Свет: выкл';
-  }});
+  for (const [key, toggle] of Object.entries({{
+    team: () => (allied = !allied) ? 'Сторона: свои' : 'Сторона: враги',
+    emission: () => (powered = !powered) ? 'Питание вкл' : 'Питание выкл',
+    cold: () => (cold = !cold) ? 'Остывший остов' : 'Обугливание выкл',
+    neutral: () => (neutral = !neutral) ? 'Вернуть окраску' : 'Без окраски'
+  }})) sec.querySelector('.btn-'+key).onclick = ev => {{ ev.target.textContent = toggle(); paint(); }};
+
+  function burned(texture) {{
+    const image = texture.image, canvas = document.createElement('canvas');
+    canvas.width = image.width; canvas.height = image.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0,0,image.width,image.height);
+    for(let i=0;i<pixels.data.length;i+=4) {{
+      pixels.data[i+1] = Math.max(200,pixels.data[i+1]);
+      pixels.data[i+2] >>= 1;
+    }}
+    ctx.putImageData(pixels,0,0);
+    const result = new THREE.CanvasTexture(canvas);
+    result.flipY = false;
+    textures.add(result);
+    return result;
+  }}
+  function failed(error) {{
+    console.error(item.id, error);
+    const message = document.createElement('p');
+    message.setAttribute('role','alert');
+    message.textContent = 'Ошибка загрузки модели или карт · '+error.message;
+    vp.replaceChildren(message);
+  }}
   let turretNode = null;
   let spinTurret = true;
   let useBloom = true;
@@ -337,6 +341,7 @@ for (const item of DATA) {{
 
   if (item.glb_uri) {{
     loader.load(item.glb_uri, (gltf) => {{
+      try {{
       const model = gltf.scene;
       // Pick the parent `turret_body` Group/Object3D (NOT just one child primitive Mesh!) so ALL turret primitives spin together!
       model.traverse((obj) => {{
@@ -345,12 +350,19 @@ for (const item of DATA) {{
           turretNode = obj;
         }}
         if (obj.isMesh) {{
-          const hasTan = Boolean(obj.geometry && obj.geometry.attributes && obj.geometry.attributes.tangent);
-          const team = /team/i.test(obj.material.name || '');
-          obj.material = team ? teamMats[Number(hasTan)] : (hasTan ? matWithTangent : matNoTangent);
-          if (!obj.geometry.attributes.uv2 && obj.geometry.attributes.uv) {{
-            obj.geometry.setAttribute('uv2', obj.geometry.attributes.uv);
+          const source = obj.material;
+          if (!source.map || !source.normalMap || !source.roughnessMap || !source.aoMap || !source.emissiveMap)
+            throw new Error('Missing required PBR texture');
+          const mat = obj.material = source.clone();
+          mat.userData.team = /team/i.test([source.name,obj.name,obj.parent?.name].join(' '));
+          mat.aoMapIntensity = .95;
+          mat.normalScale.set(1,obj.geometry.attributes.tangent ? 1 : -1);
+          materials.add(mat);
+          for (const tex of [mat.map,mat.normalMap,mat.roughnessMap,mat.aoMap,mat.emissiveMap]) {{
+            tex.anisotropy = 8; textures.add(tex);
           }}
+          if (!coldORM) coldORM = burned(mat.roughnessMap);
+          source.dispose();
         }}
       }});
       if (!turretNode) {{
@@ -358,6 +370,8 @@ for (const item of DATA) {{
           if (!turretNode && (obj.name || '').toLowerCase().includes('turret')) turretNode = obj;
         }});
       }}
+      paint();
+      if (turretNode && !spinTurret) turretNode.rotation.y = snap;
       const box = new THREE.Box3().setFromObject(model);
       const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
@@ -372,8 +386,15 @@ for (const item of DATA) {{
       camera.position.copy(camFront);
       controls.target.copy(initTarget);
       controls.update();
-    }});
+      }} catch(error) {{ failed(error); }}
+    }}, undefined, failed);
   }}
+  for (const button of sec.querySelectorAll('.snap')) button.onclick = () => {{
+    spinTurret = false;
+    snap = THREE.MathUtils.degToRad(Number(button.dataset.angle));
+    if (turretNode) turretNode.rotation.y = snap;
+    sec.querySelector('.btn-spin').textContent = 'Башня: стоп';
+  }};
 
   sec.querySelector('.btn-front').addEventListener('click', () => {{
     camera.position.copy(camFront);
@@ -395,25 +416,37 @@ for (const item of DATA) {{
     ev.target.textContent = useBloom ? 'Bloom: вкл' : 'Bloom: выкл';
   }});
 
-  let t = 0, last = performance.now();
+  let t = 0, last = performance.now(), frame = 0;
   function animate(now = last) {{
-    requestAnimationFrame(animate);
+    frame = requestAnimationFrame(animate);
     if (spinTurret) t += Math.min(100, now - last) * .00072;
     last = now;
     if (turretNode && spinTurret) turretNode.rotation.y = Math.sin(t) * 0.45;
     controls.update();
     composer.render();
   }}
-  animate();
-
-  new ResizeObserver(() => {{
+  const observer = new IntersectionObserver(([entry]) => {{
+    if (entry.isIntersecting && !frame) {{ last = performance.now(); animate(); }}
+    if (!entry.isIntersecting && frame) {{ cancelAnimationFrame(frame); frame = 0; }}
+  }});
+  observer.observe(vp);
+  const resize = new ResizeObserver(() => {{
     if (vp.clientWidth > 0 && vp.clientHeight > 0) {{
       camera.aspect = vp.clientWidth / vp.clientHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(vp.clientWidth, vp.clientHeight);
       composer.setSize(vp.clientWidth, vp.clientHeight);
     }}
-  }}).observe(vp);
+  }});
+  resize.observe(vp);
+  const removal = new MutationObserver(() => {{
+    if (sec.isConnected) return;
+    cancelAnimationFrame(frame);
+    removal.disconnect(); observer.disconnect(); resize.disconnect(); controls.dispose();
+    for (const object of [...textures,...materials,...composer.passes,composer,environment,renderer]) object.dispose?.();
+    scene.traverse(obj => obj.geometry?.dispose());
+  }});
+  removal.observe(root, {{childList:true}});
 }}
 </script>
 </body>
@@ -429,12 +462,16 @@ for (const item of DATA) {{
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", type=Path, required=True)
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--config", type=Path)
+    source.add_argument("--manifest", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--web-root", type=Path, default=Path("."),
                     help="Local npm prefix containing three@0.170.0 and esbuild@0.25.12")
     args = ap.parse_args()
-    entries = json.loads(args.config.read_text(encoding="utf-8-sig"))
+    if args.manifest and args.manifest.name != "manifest.json":
+        ap.error("Expected a V5 run manifest.json")
+    entries = [manifest_entry(args.manifest.parent)] if args.manifest else json.loads(args.config.read_text(encoding="utf-8-sig"))
     build_showcase(entries, args.out, args.web_root)
 
 
