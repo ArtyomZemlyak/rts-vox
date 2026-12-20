@@ -1,9 +1,9 @@
-//! One siege gun, one real shell, a destructible target and an obstructed gas plume.
-//! `blast --capture out/blast --frames 330` writes reproducible PNG frames.
-//! `--weapon energy` selects the long range and seven energy stages.
-//! `--shots out/blast` writes key stages. Space pauses, R restarts, Esc exits.
-//! `--load out/x/fixture.bin` opens a range snapshot (`sim-cli` fixtures).
-//! `--play-recording FILE.rtsr` replays existing lab inputs on a matching --load snapshot.
+// One siege gun, one real shell, a destructible target and an obstructed gas plume.
+// `blast --capture out/blast --frames 330` writes reproducible PNG frames.
+// `--weapon energy` selects the long range and seven energy stages.
+// `--shots out/blast` writes key stages. Space pauses, R restarts, Esc exits.
+// `--load out/x/fixture.bin` opens a range snapshot (`sim-cli` fixtures).
+// `--play-recording FILE.rtsr` replays existing lab inputs on a matching --load snapshot.
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::atmosphere::ScatteringMedium;
@@ -1073,6 +1073,7 @@ fn main() {
             std::process::exit(2);
         })
     });
+    let studio_maps = model_atlas::StudioMaps::start(requested_pack);
     let start_menu = frontend::requested(&args);
     if start_menu {
         drive = true;
@@ -1615,6 +1616,7 @@ fn main() {
             ui_motion::MotionPlugin,
             ui_acceptance::AcceptancePlugin,
         ))
+        .insert_resource(studio_maps)
         .insert_resource(PolygonModels(std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels")))
         .init_resource::<ModelFeedback>()
         .insert_resource(model_grid::Grid(std::env::var("RTS_VOX_GRID").as_deref() == Ok("1")))
@@ -2146,6 +2148,7 @@ fn mesh(b: &MeshBuf) -> Mesh {
 }
 fn setup(
     mut commands: Commands,
+    mut studio_maps: ResMut<model_atlas::StudioMaps>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -2171,7 +2174,7 @@ fn setup(
     if atlas {
         commands.insert_resource(model_atlas::Atlas::from_materials(&mut images, &mut materials, &finishes));
     }
-    commands.insert_resource(model_atlas::PbrMaterialBank::default());
+    commands.insert_resource(studio_maps.finish(&mut images, &mut materials));
     let [meridian, iris, fumarole] =
         [RangeUnitKind::Meridian, RangeUnitKind::Iris, RangeUnitKind::Fumarole]
             .map(|kind| sim_core::blast::RangeUnit::of_kind(kind, [0; 3]).body);

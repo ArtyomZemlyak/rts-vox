@@ -272,6 +272,7 @@ fn piece_material(
 // Never let those pieces consume the budget for its replacement.
 #[derive(Default)]
 struct SectionBudget {
+    pbr_bytes: usize,
     work: usize,
     transfers: usize,
     cells: usize,
@@ -495,6 +496,20 @@ pub fn draw(
         // positions/indices, clipping source and the real paint for restoration.
         if let Some(slot) = entry.slot.as_mut().filter(|slot| old.contains(slot.entity)) {
             if let Some(appearance) = &mut slot.appearance {
+                // Power off detached parts even when their replacement mesh
+                // waits for budget. Keep diagnostic material restoration cold too.
+                if matches!(entry.prepared, dense::Prepared::Replace((_, true), _)) && !slot.key.1 {
+                    if let Some(bank) = pbr_mats.as_deref() {
+                        for (&child, original) in slot.children.iter().zip(&mut appearance.materials) {
+                            if let Some(burned) = bank.burned_for(original) {
+                                *original = burned;
+                                if !diagnostic {
+                                    commands.entity(child).insert(MeshMaterial3d(original.clone()));
+                                }
+                            }
+                        }
+                    }
+                }
                 if slot.diagnostic != diagnostic {
                     if diagnostic {
                         for handle in chunks.get(&f.id).into_iter().flatten() {
@@ -584,8 +599,16 @@ pub fn draw(
             ((entry.slot.is_none() || switch) && pack.carries_rigid(c.segment, c.cells.len()))
                 .then_some(c.cells.len())
         });
-        let swapping = switch && f.chunk.as_ref().is_some_and(|c| section_budget.swap(c.cells.len()));
-        if !swapping && f.chunk.is_some() && !section_budget.admit(mesh_work, handoff) {
+        // Charge the worst-case upload (three 64-byte vertices and three
+        // u32 indices). Permit one oversized mesh so it cannot starve.
+        let bytes = f.chunk.as_ref().zip(picture).filter(|(_, p)| polygonal && p.is_pbr())
+            .map_or(0, |(c, p)| 204 * p.pbr_section_triangles(
+                c.segment, c.body.is_none().then_some(c.cells.as_slice()),
+            ));
+        let deferred = bytes > 0 && section_budget.pbr_bytes > 0
+            && section_budget.pbr_bytes + bytes > 48 * 1024 * 1024;
+        let swapping = !deferred && switch && f.chunk.as_ref().is_some_and(|c| section_budget.swap(c.cells.len()));
+        if deferred || (!swapping && f.chunk.is_some() && !section_budget.admit(mesh_work, handoff)) {
             if switch {
                 if let Some(status) = feedback.as_deref_mut().filter(|s| s.target.is_some()) {
                     status.waiting_sections = true;
@@ -598,6 +621,7 @@ pub fn draw(
             }
             continue;
         }
+        section_budget.pbr_bytes += bytes;
         if let Some(slot) = entry.slot.take() {
             let entity = slot.entity;
             if old.contains(entity) {

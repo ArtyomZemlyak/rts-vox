@@ -1,7 +1,7 @@
 """Build a standalone interactive HTML PBR Showcase (`AAA-Showcase.html`) for VXM2 units.
 
 Features:
-1. Interactive 3D WebGL PBR viewport (Three.js r170, telephoto 20° FOV, ACES Filmic,
+1. Interactive 3D WebGL PBR viewport (Three.js r170, telephoto 20° FOV, AgX,
    `RoomEnvironment` PMREM Image-Based Lighting for physically accurate metallic reflections,
    `EffectComposer` + `UnrealBloomPass` + `OutputPass` real HDR Bloom, embedded Albedo +
    OpenGL Normal + ORM + Emissive maps, camera presets, and centered bearing turret spin).
@@ -14,6 +14,8 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import html as markup
+import subprocess
 from pathlib import Path
 
 
@@ -27,7 +29,22 @@ def _b64_uri(path_str: str | None, mime: str) -> str:
     return f"data:{mime};base64,{data}"
 
 
-def build_showcase(entries: list[dict], out_html: Path) -> None:
+def _bundle(source: str, web_root: Path) -> str:
+    """Bundle local modules at build time. The delivered HTML needs no network."""
+    modules = web_root / "node_modules"
+    version = json.loads((modules / "three/package.json").read_text(encoding="utf-8"))["version"]
+    if version != "0.170.0":
+        raise ValueError(f"Expected Three.js r170, got {version}")
+    license_text = (modules / "three/LICENSE").read_text(encoding="utf-8")
+    bundle = subprocess.run(
+        ["node", "node_modules/esbuild/bin/esbuild", "--bundle", "--minify", "--format=iife",
+         "--platform=browser", "--target=es2020", "--legal-comments=inline"],
+        cwd=web_root, input=source, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    ).stdout
+    return f"/*! {license_text} */\n{bundle}"
+
+
+def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".")) -> None:
     cards_data = []
     for e in entries:
         stats = {}
@@ -37,8 +54,8 @@ def build_showcase(entries: list[dict], out_html: Path) -> None:
         baked = Path(e["baked_dir"])
         cards_data.append({
             "id": e["id"],
-            "title": e["title"],
-            "subtitle": e["subtitle"],
+            "title": markup.escape(e["title"]),
+            "subtitle": markup.escape(e["subtitle"]),
             "concept_uri": _b64_uri(e.get("concept"), "image/jpeg"),
             "ingame_pristine_uri": _b64_uri(e.get("ingame_pristine"), "image/jpeg"),
             "ingame_rear_uri": _b64_uri(e.get("ingame_rear"), "image/jpeg"),
@@ -52,11 +69,13 @@ def build_showcase(entries: list[dict], out_html: Path) -> None:
             "stats": stats,
         })
 
-    payload = json.dumps(cards_data)
+    payload = json.dumps(cards_data).replace("<", "\\u003c")
     html = f"""<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src data: blob:">
 <title>rts-vox — AAA PBR (VXM2) In-Engine Showcase</title>
 <style>
   :root {{ color-scheme: dark; --bg: #080c14; --card: #101726; --border: #22304a; --accent: #38bdf8; --text: #e2e8f0; --muted: #94a3b8; }}
@@ -94,21 +113,13 @@ def build_showcase(entries: list[dict], out_html: Path) -> None:
 <body>
 <h1>rts-vox — AAA 3D PBR (VXM2) In-Engine Showcase</h1>
 <div class="lead">
-  Физически калиброванный пайплайн <b>VXM2</b>: Blender 5.0 (Boolean recesses, Bevel/Subsurf, Goldberg Geodesic Forcefield, MikkTSpace OpenGL +Y tangents) +
-  пиксельно-совмещённые 2K PBR карты Nano Banana + Cycles RTX 5090 OptiX Bake (<code>Albedo</code> / <code>Normal</code> / <code>ORM</code> / <code>Emissive</code>) →
-  100% повоксельная нарезка треугольников без единого спайка в живом <code>blast.exe</code>. Кликните любой кадр для увеличения.
+  Сравните концепт с игровыми кадрами и студийной моделью. Вращайте камеру мышью, меняйте масштаб колесом.
+  В игре освещение зависит от сцены. Нажмите на снимок, чтобы увеличить его.
 </div>
 <div id="root"></div>
 <div id="lightbox"><img id="lightbox-img" src="" alt="Zoomed view"></div>
 
-<script type="importmap">
-{{
-  "imports": {{
-    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
-  }}
-}}
-</script>
+<script id="unit-data" type="application/json">{payload}</script>
 <script type="module">
 import * as THREE from 'three';
 import {{ OrbitControls }} from 'three/addons/controls/OrbitControls.js';
@@ -119,7 +130,7 @@ import {{ RenderPass }} from 'three/addons/postprocessing/RenderPass.js';
 import {{ UnrealBloomPass }} from 'three/addons/postprocessing/UnrealBloomPass.js';
 import {{ OutputPass }} from 'three/addons/postprocessing/OutputPass.js';
 
-const DATA = {payload};
+const DATA = JSON.parse(document.getElementById('unit-data').textContent);
 const root = document.getElementById('root');
 const lightbox = document.getElementById('lightbox');
 const lightboxImg = document.getElementById('lightbox-img');
@@ -142,7 +153,7 @@ for (const item of DATA) {{
   const sec = document.createElement('section');
   sec.className = 'unit-section';
   const st = item.stats || {{}};
-  const vxmMb = st.vxm_bytes ? (st.vxm_bytes / 1048576).toFixed(2) + ' MB' : '—';
+  const vxmMb = st.vxm_bytes ? (st.vxm_bytes / 1048576).toFixed(2) + ' MiB' : '—';
   const hasRear = Boolean(item.ingame_rear_uri);
   const hasF3 = Boolean(item.ingame_f3_uri);
 
@@ -152,21 +163,21 @@ for (const item of DATA) {{
       <div class="shots-grid">
         <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_pristine_uri}}" alt="Pristine front 3/4"><div class="shot-cap">Фронт 3/4 (blast.exe)</div></div>
         <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_rear_uri}}" alt="Pristine rear 3/4"><div class="shot-cap">Корма / борт 3/4 (blast.exe)</div></div>
-        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Live combat shell puncture"><div class="shot-cap">Живой бой: воксельная пробоина</div></div>
-        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_f3_uri}}" alt="Physical voxel fracture"><div class="shot-cap">Разрушение (0 спайков, свет погашен)</div></div>
+        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Наведение в бою"><div class="shot-cap">Наведение в бою</div></div>
+        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_f3_uri}}" alt="Physical voxel fracture"><div class="shot-cap">Остов после взрыва</div></div>
       </div>`;
   }} else if (hasRear) {{
     shotsHtml = `
       <div class="shots-grid">
         <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_pristine_uri}}" alt="Pristine front 3/4"><div class="shot-cap">Фронт 3/4 (blast.exe)</div></div>
         <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_rear_uri}}" alt="Pristine rear 3/4"><div class="shot-cap">Корма 3/4 (blast.exe)</div></div>
-        <div class="shot-wrap wide"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Combat voxel damage"><div class="shot-cap">Честные воксельные пробоины и отрыв узлов (0 спайков!)</div></div>
+        <div class="shot-wrap wide"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Combat voxel damage"><div class="shot-cap">Наведение в бою</div></div>
       </div>`;
   }} else {{
     shotsHtml = `
       <div class="shots-grid single-col">
         <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_pristine_uri}}" alt="Pristine 3/4"><div class="shot-cap">Целый в игре (blast.exe)</div></div>
-        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Combat voxel damage"><div class="shot-cap">Воксельные пробоины в бою</div></div>
+        <div class="shot-wrap"><img class="zoomable" src="${{item.ingame_combat_uri}}" alt="Combat voxel damage"><div class="shot-cap">Наведение в бою</div></div>
       </div>`;
   }}
 
@@ -193,13 +204,15 @@ for (const item of DATA) {{
             <button class="ctrl btn-front">3/4 Фронт</button>
             <button class="ctrl btn-rear">3/4 Корма</button>
             <button class="ctrl btn-spin">Башня: вкл</button>
+            <button class="ctrl btn-team">Сторона: свои</button>
+            <button class="ctrl btn-emission">Свет: вкл</button>
             <button class="ctrl btn-bloom">Bloom: вкл</button>
           </div>
         </div>
-        <div class="viewport" id="vp-${{item.id}}"></div>
+        <div class="viewport"></div>
       </div>
       <div class="panel">
-        <div class="panel-hdr"><span>Живой рендер в движке (blast.exe RTX 5090 — Look::Diorama AgX)</span></div>
+        <div class="panel-hdr"><span>Игровые кадры · blast.exe · AgX</span></div>
         ${{shotsHtml}}
       </div>
       <div class="panel">
@@ -219,7 +232,7 @@ for (const item of DATA) {{
     }});
   }}
 
-  const vp = sec.querySelector(`#vp-${{item.id}}`);
+  const vp = sec.querySelector(".viewport");
   const renderer = new THREE.WebGLRenderer({{ antialias: true, powerPreference: 'high-performance' }});
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(vp.clientWidth, vp.clientHeight);
@@ -235,7 +248,7 @@ for (const item of DATA) {{
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environment = envTex;
-  scene.environmentIntensity = 0.95;
+  scene.environmentIntensity = 0.73;
   pmrem.dispose();
 
   const camera = new THREE.PerspectiveCamera(20, vp.clientWidth / vp.clientHeight, 0.1, 250);
@@ -263,17 +276,17 @@ for (const item of DATA) {{
   composer.addPass(new RenderPass(scene, camera));
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(vp.clientWidth, vp.clientHeight),
-    0.34, // strength
-    0.52, // radius
-    1.05  // threshold (only HDR emissives bloom!)
+    0.145, // strength
+    0.25, // radius
+    1.2   // HDR threshold
   );
   composer.addPass(bloomPass);
   composer.addPass(new OutputPass());
 
   const ormTex = loadTex(item.orm_uri, false);
-  const emStrength = Number(st.emissive_strength || 6.5);
-  const roughScale = Number(st.roughness_scale || 1.0);
-  const metalScale = Number(st.metallic_scale || 1.0);
+  const emStrength = Number(st.emissive_strength ?? 6.5);
+  const roughScale = Number(st.roughness_scale ?? 1.0);
+  const metalScale = Number(st.metallic_scale ?? 1.0);
   const baseMatOpts = {{
     map: loadTex(item.albedo_uri, true),
     normalMap: loadTex(item.normal_uri, false),
@@ -285,12 +298,36 @@ for (const item of DATA) {{
     metalness: metalScale,
     emissive: new THREE.Color(0xffffff),
     emissiveMap: loadTex(item.emissive_uri, true),
-    emissiveIntensity: emStrength,
+    emissiveIntensity: item.emissive_uri ? emStrength : 0,
   }};
   // Three.js r170 GLTFLoader uses normalScale (1, +1) when MikkTSpace TANGENT exists, (1, -1) when absent
   const matWithTangent = new THREE.MeshStandardMaterial({{ ...baseMatOpts, normalScale: new THREE.Vector2(1.0, 1.0) }});
   const matNoTangent = new THREE.MeshStandardMaterial({{ ...baseMatOpts, normalScale: new THREE.Vector2(1.0, -1.0) }});
 
+  const teamMats = [matNoTangent.clone(), matWithTangent.clone()];
+  let allied = true;
+  function paint() {{
+    // Same sRGB accents and transfer as witness::tint_of_bucket and draw_pbr.
+    const tint = allied ? [.14, .30, .40] : [.44, .17, .12];
+    const rgb = tint.map(value => {{
+      const c = value / Math.max(...tint);
+      return .20 + .80 * c * (.45 + .55 * c);
+    }});
+    for (const mat of teamMats) mat.color.setRGB(...rgb, THREE.SRGBColorSpace);
+  }}
+  paint();
+  sec.querySelector('.btn-team').addEventListener('click', ev => {{
+    allied = !allied;
+    paint();
+    ev.target.textContent = allied ? 'Сторона: свои' : 'Сторона: враги';
+  }});
+  let powered = true;
+  sec.querySelector('.btn-emission').addEventListener('click', ev => {{
+    powered = !powered;
+    for (const mat of [...teamMats, matWithTangent, matNoTangent])
+      mat.emissiveIntensity = powered ? baseMatOpts.emissiveIntensity : 0;
+    ev.target.textContent = powered ? 'Свет: вкл' : 'Свет: выкл';
+  }});
   let turretNode = null;
   let spinTurret = true;
   let useBloom = true;
@@ -309,7 +346,8 @@ for (const item of DATA) {{
         }}
         if (obj.isMesh) {{
           const hasTan = Boolean(obj.geometry && obj.geometry.attributes && obj.geometry.attributes.tangent);
-          obj.material = hasTan ? matWithTangent : matNoTangent;
+          const team = /team/i.test(obj.material.name || '');
+          obj.material = team ? teamMats[Number(hasTan)] : (hasTan ? matWithTangent : matNoTangent);
           if (!obj.geometry.attributes.uv2 && obj.geometry.attributes.uv) {{
             obj.geometry.setAttribute('uv2', obj.geometry.attributes.uv);
           }}
@@ -327,7 +365,7 @@ for (const item of DATA) {{
       scene.add(model);
 
       const radius = size.length() * 0.50;
-      const dist = radius / Math.sin(THREE.MathUtils.degToRad(10)) * 0.98;
+      const dist = radius / Math.sin(THREE.MathUtils.degToRad(10)) * Math.max(.69, 1.01 / camera.aspect);
       initTarget = new THREE.Vector3(0, size.y * 0.44, 0);
       camFront = new THREE.Vector3(dist * 0.68, dist * 0.34, dist * 0.64).add(initTarget);
       camRear = new THREE.Vector3(-dist * 0.66, dist * 0.38, dist * 0.64).add(initTarget);
@@ -357,10 +395,11 @@ for (const item of DATA) {{
     ev.target.textContent = useBloom ? 'Bloom: вкл' : 'Bloom: выкл';
   }});
 
-  let t = 0;
-  function animate() {{
+  let t = 0, last = performance.now();
+  function animate(now = last) {{
     requestAnimationFrame(animate);
-    t += 0.012;
+    if (spinTurret) t += Math.min(100, now - last) * .00072;
+    last = now;
     if (turretNode && spinTurret) turretNode.rotation.y = Math.sin(t) * 0.45;
     controls.update();
     composer.render();
@@ -380,6 +419,9 @@ for (const item of DATA) {{
 </body>
 </html>
 """
+    head, script = html.split('<script type="module">', 1)
+    source, tail = script.split("</script>", 1)
+    html = head + "<script>" + _bundle(source, web_root) + "</script>" + tail
     out_html.parent.mkdir(parents=True, exist_ok=True)
     out_html.write_text(html, encoding="utf-8")
     print(f"[OK] Wrote interactive AAA PBR showcase -> {out_html} ({out_html.stat().st_size/1048576:.2f} MB)")
@@ -389,9 +431,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--web-root", type=Path, default=Path("."),
+                    help="Local npm prefix containing three@0.170.0 and esbuild@0.25.12")
     args = ap.parse_args()
     entries = json.loads(args.config.read_text(encoding="utf-8-sig"))
-    build_showcase(entries, args.out)
+    build_showcase(entries, args.out, args.web_root)
 
 
 if __name__ == "__main__":

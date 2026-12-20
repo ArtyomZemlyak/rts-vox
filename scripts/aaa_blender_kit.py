@@ -738,6 +738,8 @@ def make_pbr_material(
         em_lin = srgb_to_linear(emissive_srgb)
         scale = max(0.05, min(1.0, emissive_strength))
         baked_em = (em_lin[0] * scale, em_lin[1] * scale, em_lin[2] * scale)
+        # Store the constant colour for sub-pixel emitters (shield lattice, vents).
+        mat["em_rgb"] = [round(255 * (12.92 * c if c <= .0031308 else 1.055 * c ** (1 / 2.4) - .055)) for c in baked_em]
         bsdf.inputs["Base Color"].default_value = (*dark_glass_lin, 1.0)
         bsdf.inputs["Roughness"].default_value = 0.12
         bsdf.inputs["Metallic"].default_value = 0.05
@@ -918,7 +920,7 @@ def make_pbr_material(
 
 def _prioritize_hero_uv_components(objects: list) -> None:
     """Scale down UVs of flat-color emissives and tiny micro-hardware components (< 0.20 m^2)
-    before `uv.pack_islands` so hero hull/turret/pod/railgun armor plates get ~3x higher texel density!
+    before `uv.pack_islands` so hero hull/turret/pod/railgun armor plates get more texel area!
     """
     import bmesh
 
@@ -1000,8 +1002,12 @@ def smart_uv_and_bake_pbr(
         set_smooth_normals(obj, ang)
 
     turret_tokens = ("turret", "cannon", "railgun", "barrel", "mantlet", "shield", "vls", "optic", "mast", "bustle", "cupola")
-    hull_objs = [o for o in valid_objs if not any(tok in o.name.lower() for tok in turret_tokens)]
-    turret_objs = [o for o in valid_objs if any(tok in o.name.lower() for tok in turret_tokens)]
+    def rotates(obj):
+        name = obj.name.lower()
+        return not name.startswith("hull_") and any(tok in name for tok in turret_tokens)
+
+    hull_objs = [o for o in valid_objs if not rotates(o)]
+    turret_objs = [o for o in valid_objs if rotates(o)]
 
     def _join_group(group: list, merged_name: str, pivot_xyz: tuple[float, float, float]):
         if not group:
@@ -1063,6 +1069,18 @@ def smart_uv_and_bake_pbr(
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.0022)
     bpy.ops.object.mode_set(mode="OBJECT")
+
+    # Reserve the upper 1/16 of the atlas for constant emissive swatches.
+    # A thin rib can be narrower than a texel even in a 2K bake. Keep its UV
+    # derivatives but place it inside one material's mip-safe solid colour.
+    emitters = sorted({m for obj in objects for m in obj.data.materials if m and "em_rgb" in m},
+                      key=lambda m: m.name)
+    if emitters:
+        for obj in objects:
+            for loop in obj.data.uv_layers.active.data:
+                # Bevy repeats at V=1. Keep both atlas edges clear of
+                # bilinear taps from the opposite edge through mip 5.
+                loop.uv.y = 0.016 + loop.uv.y * 0.906
 
     # Measure packed UV coverage & hero vs emissive texel density ratio
     import bmesh as _bm
@@ -1136,6 +1154,8 @@ def smart_uv_and_bake_pbr(
             nt.nodes.active = bn
 
     scene = bpy.context.scene
+    scene.render.threads_mode = "FIXED"
+    scene.render.threads = 4
     scene.render.bake.margin = max(8, tex_size // 200)
     scene.render.bake.use_clear = True
     # Explicitly enforce OpenGL (+X, +Y, +Z) tangent-space normal map convention!
@@ -1237,6 +1257,29 @@ def smart_uv_and_bake_pbr(
     Image.fromarray(orm_rgb, mode="RGB").save(p_orm)
     for tmp in ("_tmp_ao.png", "_tmp_rough.png", "_tmp_metal.png"):
         (out_dir / tmp).unlink(missing_ok=True)
+
+    if emitters:
+        side = tex_size // 16
+        if len(emitters) > 16:
+            raise ValueError("Too many constant emission materials for the reserved UV strip")
+        # No glow should leak from old baked emitter islands into nearby metal.
+        maps = [np.array(Image.open(path).convert("RGB")) for path in (p_albedo, p_normal, p_orm)]
+        maps.append(np.zeros_like(maps[0]))
+        for slot, mat in enumerate(emitters):
+            colors = [(8, 15, 26), (128, 128, 255), (255, 31, 13), mat["em_rgb"]]
+            for pixels, color in zip(maps, colors):
+                pixels[:side, slot * side:(slot + 1) * side] = color
+        for pixels, path in zip(maps, (p_albedo, p_normal, p_orm, p_emissive)):
+            Image.fromarray(pixels).save(path)
+        for obj in objects:
+            uv = obj.data.uv_layers.active.data
+            for face in obj.data.polygons:
+                mat = obj.data.materials[face.material_index]
+                if mat in emitters:
+                    slot = emitters.index(mat)
+                    for i in face.loop_indices:
+                        u, v = uv[i].uv
+                        uv[i].uv = ((slot + .25 + .5 * u) / 16, (15.25 + .5 * v) / 16)
 
     # Triangulate all N-gons (preserving Weighted Normals + UVs) so Blender glTF exports 100% genuine MikkTSpace TANGENTs!
     # Also strip heavy shader texture nodes into lightweight named PBR stubs so GLB preserves exact material names

@@ -7,10 +7,10 @@ Faithful organic Catmull-Clark Subsurf + precision mechanical reconstruction of 
 - Quad fluidic mag-lev pods with crescent-arch Subsurf upper cowls (leaving lower tracks & 7 discrete
   glowing cyan mag-lev stator pads cleanly visible!), glowing cyan aero leading-edge splitter lips,
   sculpted outer flank hub blisters, and twin-ribbed articulated swing-arms
-- Compound-curved Manta-droplet central hull carapace with Boolean-recessed cyan contour grooves,
+- Compound-curved Manta-droplet central hull carapace with surface-fitted cyan contour strips,
   streamlined upper glacis sensor blisters, recessed lower intake louvers, Boolean-carved flank
   Nanite Drone Launch Bays (with docked quad-drone), and rear twin Quantum Fusion thruster nacelles
-- Swept stingray-droplet turret carapace tapering to a sharp aerodynamic tail spine, with Boolean-recessed
+- Swept stingray-droplet turret carapace tapering to a sharp aerodynamic tail spine, with surface-fitted
   cheek quantum grooves, 4-slat glowing rear cheek radiator gills, 3 flush circular VLS missile silos
   per side with pointed warheads, true Goldberg hexagonal geodesic Quantum Forcefield Dome, and
   faired teardrop mantlet + pre-accelerator coil chamber + 4-ring 550mm Quantum Railgun.
@@ -90,6 +90,33 @@ def _droplet_ring_z(
             y = ry * sa * pinch
         ring.append((x, y, z))
     return ring
+
+
+def _inlay(shell, name, mat, path, width, lift, side=0.0):
+    """Sweep a single tapered strip over the evaluated shell, including both edges."""
+    import bpy
+    from mathutils import Vector
+
+    kit.apply_all_modifiers(shell)
+    bpy.context.view_layer.update()
+    rings = []
+    direction = Vector((0, -side, 0) if side else (0, 0, -1))
+    for k in range(25):
+        t = k / 24
+        x, y = path(t)
+        half = width * (0.18 + 0.82 * math.sin(math.pi * t) ** 0.55) * 0.5
+        row = []
+        for offset in (-half, 0, half):
+            start = (x, side * 4, y + offset) if side else (x, y + offset, 4)
+            hit, point, _, _ = shell.ray_cast(start, direction)
+            if not hit:
+                raise ValueError(f"{name} misses shell at {start}")
+            row.append(point)
+        rings.append([tuple(v - lift * direction) for v in row] +
+                     [tuple(v + .018 * direction) for v in reversed(row)])
+    strip = kit.make_loft(name, rings, mat=mat)
+    strip["smooth_angle"] = 48.0
+    return strip
 
 
 def build_fluidic_pod(prefix: str, cx: float, cy: float, is_front: bool, mats: dict, objs: list) -> None:
@@ -189,63 +216,13 @@ def build_fluidic_pod(prefix: str, cx: float, cy: float, is_front: bool, mats: d
     ]
     cowl_obj = kit.make_loft(f"{prefix}_fluidic_cowl", cowl_rings, mat=mats["carapace_silver"], subsurf=2)
 
-    # Carve a deep, clean, continuous dorsal contour channel along the pod crown (5 smooth segments -> no kinks!)
-    arc_pts = [
-        (cx - 0.92, cy, 1.04),
-        (cx - 0.48, cy, 1.17),
-        (cx - 0.02, cy, 1.23),
-        (cx + 0.44, cy, 1.18),
-        (cx + 0.86, cy, 1.02),
-    ]
-    for k in range(len(arc_pts) - 1):
-        d_cut = kit.make_oriented_box(
-            f"{prefix}_dorsal_cut_{k}",
-            arc_pts[k],
-            arc_pts[k + 1],
-            width=0.072,
-            height=0.11,
-            mat=mats["graphite_mech"],
-            bevel=0.006,
-        )
-        if d_cut:
-            kit.boolean_cut(cowl_obj, d_cut, delete_cutter=True)
     objs.append(cowl_obj)
-
-    # Dark carbon-composite channel liner + recessed continuous cyan filament seated INSIDE the channel!
-    for k in range(len(arc_pts) - 1):
-        p0 = (arc_pts[k][0], arc_pts[k][1], arc_pts[k][2] + 0.014)
-        p1 = (arc_pts[k + 1][0], arc_pts[k + 1][1], arc_pts[k + 1][2] + 0.014)
-        d_fil = kit.make_oriented_box(
-            f"{prefix}_dorsal_glow_{k}",
-            p0,
-            p1,
-            width=0.032,
-            height=0.030,
-            mat=mats["cyan_core"],
-            bevel=0.004,
-        )
-        if d_fil:
-            objs.append(d_fil)
-
-    # Sleek faction team-color livery panel sweeping along the outer shoulder of each fluidic pod!
-    team_arc = [
-        (cx - 0.62, cy + side * (half_w * 0.86), 1.00),
-        (cx + 0.02, cy + side * (half_w * 0.94), 1.07),
-        (cx + 0.58, cy + side * (half_w * 0.84), 0.98),
-    ]
-    for k in range(len(team_arc) - 1):
-        t_seg = kit.make_oriented_box(
-            f"{prefix}_team_pod_band_{k}",
-            team_arc[k],
-            team_arc[k + 1],
-            width=0.22,
-            height=0.08,
-            mat=mats["carapace_team"],
-            bevel=0.012,
-            up_hint=(0.0, side * 0.65, 0.76),
-        )
-        if t_seg:
-            objs.append(t_seg)
+    crown = lambda t: (cx - 1.08 + 2.12 * t, cy + side * (.08 + .08 * math.sin(math.pi * t)))
+    objs.append(_inlay(cowl_obj, f"{prefix}_channel", mats["graphite_mech"], crown, .097, .012))
+    objs.append(_inlay(cowl_obj, f"{prefix}_glow", mats["cyan_core"], crown, .038, .022))
+    objs.append(_inlay(cowl_obj, f"{prefix}_team_band", mats["carapace_team"],
+                       lambda t: (cx - .92 + 1.66 * t, cy + side * (.30 + .091 * math.sin(math.pi * t))),
+                       .18, .018))
 
     # 3. Signature Glowing Cyan Aero Leading-Edge Splitter Lip wrapping pod nose (`01_nimbus.jpg`!)
     lip_pts = [
@@ -541,7 +518,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
     ]
     hull_body = kit.make_loft("hull_droplet_carapace", hull_rings, mat=mats["carapace_silver"], subsurf=2)
 
-    # Boolean-carve Flank Nanite Drone Launch Bays + Recessed Shoulder Quantum Seam Grooves!
+    # Carve the drone bays before fitting the shoulder inlays.
     # Note: Catmull-Clark Subsurf pulls the nose cage inward by ~9%, so groove points hug the true subdivided surface!
     for sy in (-1.0, 1.0):
         # Swept almond-shaped Nanite Drone Bay recess (`x = -1.08..0.14, z = 0.98..1.44`)
@@ -560,25 +537,6 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
             bevel=0.015,
         )
         kit.boolean_cut(hull_body, bay_cut, delete_cutter=True)
-
-        # Boolean-carve sleek recessed S-contour groove hugging the true Subsurf nose & upper shoulder!
-        groove_pts = [
-            (2.54, sy * 0.42, 0.98),
-            (1.94, sy * 1.04, 1.28),
-            (0.98, sy * 1.38, 1.42),
-        ]
-        for k in range(len(groove_pts) - 1):
-            g_cut = kit.make_oriented_box(
-                f"hull_seam_cut_{int(sy+1)}_{k}",
-                groove_pts[k],
-                groove_pts[k + 1],
-                width=0.14,
-                height=0.09,
-                mat=mats["graphite_mech"],
-                bevel=0.008,
-            )
-            if g_cut:
-                kit.boolean_cut(hull_body, g_cut, delete_cutter=True)
 
     objs.append(hull_body)
 
@@ -621,39 +579,10 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
     )
 
     for sy in (-1.0, 1.0):
-        # Characteristic matte carbon-composite mechanical shoulder cutout pocket (`01_nimbus.jpg`!)
-        sh_cut_liner = kit.make_oriented_box(
-            f"hull_shoulder_recess_{int(sy+1)}",
-            (2.20, sy * 0.78, 1.24),
-            (0.92, sy * 1.36, 1.48),
-            width=0.26,
-            height=0.14,
-            mat=mats["graphite_mech"],
-            bevel=0.016,
-            up_hint=(0.15, sy * 0.35, 0.92),
-        )
-        if sh_cut_liner:
-            objs.append(sh_cut_liner)
-
-        # Smooth 4-point continuous recessed cyan shoulder contour filament (no abrupt jagged breaks!)
-        fil_pts = [
-            (2.50, sy * 0.41, 0.97),
-            (2.14, sy * 0.80, 1.18),
-            (1.64, sy * 1.16, 1.34),
-            (1.00, sy * 1.35, 1.41),
-        ]
-        for k in range(len(fil_pts) - 1):
-            f_seg = kit.make_oriented_box(
-                f"hull_seam_fil_{int(sy+1)}_{k}",
-                fil_pts[k],
-                fil_pts[k + 1],
-                width=0.036,
-                height=0.036,
-                mat=mats["cyan_core"],
-                bevel=0.004,
-            )
-            if f_seg:
-                objs.append(f_seg)
+        # Follow the subdivided shoulder instead of intersecting it with straight boxes.
+        shoulder = lambda t: (2.65 - 1.95 * t, sy * (.32 + .89 * math.sin(1.38 * t)))
+        objs.append(_inlay(hull_body, f"hull_shoulder_{sy}", mats["graphite_mech"], shoulder, .19, .016))
+        objs.append(_inlay(hull_body, f"hull_seam_{sy}", mats["cyan_core"], shoulder, .046, .032))
 
         # Upper glacis streamlined teardrop sensor blister + optical glass lens + glowing optic core
         sx_b, sy_b, sz_b = 1.48, sy * 0.84, 1.38
@@ -875,28 +804,9 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
     ]
     turret_shell = kit.make_loft("turret_stingray_carapace", t_rings, mat=mats["carapace_silver"], subsurf=2)
 
-    # Boolean-carve recessed cheek quantum channels, rear cheek radiator gill pockets & 6 flush VLS wells!
+    # Carve rear radiator pockets and six VLS wells before fitting cheek inlays.
     vls_coords = []
     for sy in (-1.0, 1.0):
-        # Sweeping C-curve cheek quantum channel recess
-        c_pts = [
-            (1.18, sy * 0.72, 2.24),
-            (0.45, sy * 1.44, 2.28),
-            (-0.42, sy * 1.48, 2.38),
-        ]
-        for k in range(len(c_pts) - 1):
-            c_cut = kit.make_oriented_box(
-                f"turret_cheek_cut_{int(sy+1)}_{k}",
-                c_pts[k],
-                c_pts[k + 1],
-                width=0.14,
-                height=0.065,
-                mat=mats["graphite_mech"],
-                bevel=0.008,
-            )
-            if c_cut:
-                kit.boolean_cut(turret_shell, c_cut, delete_cutter=True)
-
         # Rear-lower cheek radiator gill recess (`x = -1.62..-0.92, z = 2.22..2.46`)
         gill_cut = kit.make_oriented_box(
             f"turret_gill_cut_{int(sy+1)}",
@@ -930,43 +840,11 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
 
     # Populate recessed turret cheek filaments, glowing radiator gill slats & flush VLS missiles
     for sy in (-1.0, 1.0):
-        c_pts_in = [
-            (1.14, sy * 0.68, 2.24),
-            (0.44, sy * 1.38, 2.28),
-            (-0.40, sy * 1.42, 2.38),
-        ]
-        for k in range(len(c_pts_in) - 1):
-            c_fil = kit.make_oriented_box(
-                f"turret_cheek_fil_{int(sy+1)}_{k}",
-                c_pts_in[k],
-                c_pts_in[k + 1],
-                width=0.045,
-                height=0.034,
-                mat=mats["cyan_core"],
-                bevel=0.004,
-            )
-            if c_fil:
-                objs.append(c_fil)
-
-        # Sweeping faction team-color aerodynamic livery accent along turret upper cheek!
-        t_cheek_pts = [
-            (0.94, sy * 0.88, 2.38),
-            (0.18, sy * 1.40, 2.44),
-            (-0.76, sy * 1.28, 2.50),
-        ]
-        for k in range(len(t_cheek_pts) - 1):
-            tc_seg = kit.make_oriented_box(
-                f"turret_team_cheek_stripe_{int(sy+1)}_{k}",
-                t_cheek_pts[k],
-                t_cheek_pts[k + 1],
-                width=0.22,
-                height=0.08,
-                mat=mats["carapace_team"],
-                bevel=0.014,
-                up_hint=(0.0, sy * 0.72, 0.69),
-            )
-            if tc_seg:
-                objs.append(tc_seg)
+        cheek = lambda t: (1.29 - 2.05 * t, 2.19 + .18 * t)
+        objs.append(_inlay(turret_shell, f"turret_channel_{sy}", mats["graphite_mech"], cheek, .105, .014, sy))
+        objs.append(_inlay(turret_shell, f"turret_seam_{sy}", mats["cyan_core"], cheek, .042, .027, sy))
+        objs.append(_inlay(turret_shell, f"turret_team_{sy}", mats["carapace_team"],
+                           lambda t: (1.08 - 1.89 * t, 2.35 + .145 * t), .175, .018, sy))
 
         # 4 glowing angled gill slats inside the rear-cheek radiator pocket (`01_nimbus.jpg`!)
         for g_i in range(4):

@@ -4,7 +4,7 @@
 //! - Arbitrary smooth/hard-surface triangulated meshes (no convex-solid restriction)
 //! - Full per-vertex smooth normals, UV0, and tangents
 //! - Embedded lossless QOI PBR textures (Albedo, Normal, ORM, Emissive + HDR Bloom)
-//! - Exact voxel ownership per triangle (`body.json` physics) + automatic charred-steel
+//! - Exact voxel ownership per triangle (Studio RON physics) + automatic charred-steel
 //!   scar caps when voxels are blasted away, plus `F3` voxel-cell inspection.
 use super::qoi;
 use super::{Cell, Pack, Reader, Rigid, UnitBody, MAX_BYTES, MISSING, OTHER_PARTITION, OUTSIDE};
@@ -99,9 +99,20 @@ fn read_qoi_blob(
     Some(Some(slice.into()))
 }
 
-fn parse_frame(r: &mut Reader<'_>, size: Cell, split: u8) -> Option<(Rigid, PbrGroup)> {
+#[derive(Default)]
+struct Budget {
+    volume: usize,
+    vertices: usize,
+    triangles: usize,
+}
+
+fn parse_frame(r: &mut Reader<'_>, size: Cell, split: u8, budget: &mut Budget) -> Option<(Rigid, PbrGroup)> {
     let [nx, ny, nz] = size.map(usize::from);
     let volume = nx.checked_mul(ny)?.checked_mul(nz)?;
+    budget.volume = budget.volume.checked_add(volume)?;
+    if size.iter().any(|&axis| axis > 128) || budget.volume > 64 * 64 * 64 {
+        return None;
+    }
     let count = r.short()?;
     if count == 0 || count == OUTSIDE || usize::from(count) > volume {
         return None;
@@ -137,10 +148,11 @@ fn parse_frame(r: &mut Reader<'_>, size: Cell, split: u8) -> Option<(Rigid, PbrG
     lookup.sort_unstable();
 
     let vert_count = r.number()?;
-    if vert_count < 3 || vert_count > MAX_VERTS {
+    budget.vertices = budget.vertices.checked_add(vert_count)?;
+    if vert_count < 3 || budget.vertices > MAX_VERTS || vert_count * 48 > r.data.len() - r.at {
         return None;
     }
-    let bounds = size.map(|d| f32::from(d) + 2.0);
+    let bounds = size.map(|d| f32::from(d) + 0.001);
     let mut vertices = Vec::with_capacity(vert_count);
     for _ in 0..vert_count {
         let pos = [read_f32(r)?, read_f32(r)?, read_f32(r)?];
@@ -148,23 +160,26 @@ fn parse_frame(r: &mut Reader<'_>, size: Cell, split: u8) -> Option<(Rigid, PbrG
         let uv = [read_f32(r)?, read_f32(r)?];
         let tan = [read_f32(r)?, read_f32(r)?, read_f32(r)?, read_f32(r)?];
         for a in 0..3 {
-            if !(-2.0..=bounds[a]).contains(&pos[a]) {
+            if !(-0.001..=bounds[a]).contains(&pos[a]) {
                 return None;
             }
         }
         let nrm_len_sq = nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2];
-        if !(0.01..=4.0).contains(&nrm_len_sq) {
+        if !(0.98..=1.02).contains(&nrm_len_sq) {
             return None;
         }
         let tan_len_sq = tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2];
-        if !(0.01..=4.0).contains(&tan_len_sq) || (tan[3].abs() - 1.0).abs() >= 1e-3 {
+        if !(0.98..=1.02).contains(&tan_len_sq) || tan[3].abs() != 1.0
+            || Vec3::from(nrm).dot(Vec3::new(tan[0], tan[1], tan[2])).abs() >= 0.01
+            || uv.iter().any(|v| v.abs() > 65536.0) {
             return None;
         }
         vertices.push(PbrVertex { pos, nrm, uv, tan });
     }
 
     let tri_count = r.number()?;
-    if tri_count == 0 || tri_count > MAX_TRIS {
+    budget.triangles = budget.triangles.checked_add(tri_count)?;
+    if tri_count == 0 || budget.triangles > MAX_TRIS || tri_count * 16 > r.data.len() - r.at {
         return None;
     }
     let mut raw_tris = Vec::with_capacity(tri_count);
@@ -186,6 +201,18 @@ fn parse_frame(r: &mut Reader<'_>, size: Cell, split: u8) -> Option<(Rigid, PbrG
         }
         let expected_layer = u8::from(split != 0 && cells[usize::from(owner)].0[1] >= split);
         if layer != expected_layer {
+            return None;
+        }
+        let origin = Vec3::from(cells[usize::from(owner)].0.map(f32::from));
+        let points = [v0, v1, v2].map(|i| Vec3::from(vertices[i as usize].pos));
+        if points.iter().any(|&p| {
+            let local = p - origin;
+            local.min_element() < -0.001 || local.max_element() > 1.001
+        }) {
+            return None;
+        }
+        let [a, b, c] = points.map(|p| p.as_dvec3());
+        if (b - a).cross(c - a).length_squared() < 4e-16 {
             return None;
         }
         owner_counts[usize::from(owner)] += 1;
@@ -268,11 +295,11 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
     if version != 1 {
         return None;
     }
-    let _flags = r.byte()?;
+    let flags = r.byte()?;
     let mm = r.short()?;
     let turret_y = r.byte()?;
     let frame_count = r.byte()?;
-    if mm == 0 || frame_count == 0 {
+    if !matches!(mm, 100 | 200) || frame_count == 0 || flags & !1 != 0 {
         return None;
     }
     let emissive_strength = read_f32(&mut r)?;
@@ -293,6 +320,10 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
     let orm_qoi = read_qoi_blob(&mut r, false, &mut total_tex_pixels)?;
     let emissive_qoi = read_qoi_blob(&mut r, false, &mut total_tex_pixels)?;
 
+    if (flags & 1 != 0) != emissive_qoi.is_some() {
+        return None;
+    }
+    let mut budget = Budget::default();
     let mut size = [0u8; 3];
     let mut groups = Vec::with_capacity(usize::from(frame_count));
     let mut pbr_groups = Vec::with_capacity(usize::from(frame_count));
@@ -308,7 +339,7 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
             }
         }
         let split = if frame == 0 { turret_y } else { 0 };
-        let (rigid, pg) = parse_frame(&mut r, dims, split)?;
+        let (rigid, pg) = parse_frame(&mut r, dims, split, &mut budget)?;
         groups.push(rigid);
         pbr_groups.push(pg);
     }
@@ -404,27 +435,11 @@ fn emit_scar_quad(
     let n_vec = Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32);
     let n_arr = n_vec.to_array();
 
-    // Inset internal cut cap slightly inside the voxel boundary so exposed
-    // structural steel sits behind torn curved/beveled 3D armor lips instead
-    // of poking blocky corners outside smooth shells.
-    let mut origin = Vec3::from_array(cell.map(f32::from)) - n_vec * 0.06;
+    // Adjacent perpendicular cuts must share their boundary edge.
+    let mut origin = Vec3::from_array(cell.map(f32::from));
     if positive {
         origin += a_vec;
     }
-
-    // Subtle per-cell soot/heat variation so exposed internal structure reads
-    // as layered scorched metal rather than a uniform flat wall.
-    let h = ((u32::from(cell[0]).wrapping_mul(73_856_093))
-        ^ (u32::from(cell[1]).wrapping_mul(19_349_663))
-        ^ (u32::from(cell[2]).wrapping_mul(83_492_791)))
-        & 255;
-    let jitter = 0.86 + (h as f32 / 255.0) * 0.28;
-    let cell_col = [
-        (col[0] * jitter).clamp(0.0, 1.0),
-        (col[1] * jitter).clamp(0.0, 1.0),
-        (col[2] * jitter).clamp(0.0, 1.0),
-        col[3],
-    ];
 
     // Match `unit_surface.rs` physical UV scale (`PERIOD_METRES = 1.6 m`) at any
     // pitch (100mm -> 1/16, 200mm -> 1/8) and tangent handedness (`+1.0`).
@@ -441,7 +456,7 @@ fn emit_scar_quad(
         buf.nrm.push(n_arr);
         buf.uv.push([local.dot(u_vec) * uv_scale, local.dot(v_vec) * uv_scale]);
         buf.tan.push(tan);
-        buf.col.push(cell_col);
+        buf.col.push(col);
     }
     buf.idx
         .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -489,6 +504,29 @@ impl Pack {
         self.pbr.as_ref().map(|p| &p.textures)
     }
 
+    /// CSR work for a loose section, or all attached groups of a whole wreck.
+    pub fn pbr_section_triangles(&self, segment: Option<u8>, selected: Option<&[Cell]>) -> usize {
+        let Some(pbr) = &self.pbr else { return 0 };
+        let idx = segment.map_or(0, |s| usize::from(s) + 1);
+        let Some(group) = pbr.groups.get(idx) else { return 0 };
+        let Some(cells) = selected else {
+            return if segment.is_none() {
+                pbr.groups.iter().map(|g| g.tris.len()).sum()
+            } else {
+                group.tris.len()
+            };
+        };
+        let [nx, ny, nz] = self.groups[idx].origin.map(usize::from);
+        cells.iter().map(|p| {
+            let [x, y, z] = p.map(usize::from);
+            if x >= nx || y >= ny || z >= nz { return 0 }
+            let owner = group.cell_grid[x + nx * (y + ny * z)];
+            if owner == OUTSIDE { return 0 }
+            let i = usize::from(owner);
+            (group.owner_offsets[i + 1] - group.owner_offsets[i]) as usize
+        }).sum()
+    }
+
     /// Emit a VXM2 textured PBR surface + charred-steel inner scar caps for exposed cuts.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_pbr(
@@ -505,8 +543,8 @@ impl Pack {
         let Some(pbr) = &self.pbr else {
             return;
         };
-        let group_idx = segment.map_or(0, |s| s + 1);
-        let rigid = &self.groups[group_idx];
+        let group_idx = segment.map_or(0, |s| s.saturating_add(1));
+        let Some(rigid) = self.groups.get(group_idx) else { return };
         let pgroup = &pbr.groups[group_idx];
         let split = if segment.is_none() { self.turret_y } else { 0 };
         let pivot_v = Vec3::from(pivot);
@@ -623,8 +661,8 @@ impl Pack {
                 stride,
             }
         };
-        let mut dented_verts: Vec<(usize, [u32; 3])> = Vec::new();
-        let mut dent_shared: HashMap<[u32; 3], (Vec3, f32)> = HashMap::new();
+        let mut dented_verts: Vec<(usize, ([u32; 3], bool))> = Vec::new();
+        let mut dent_shared: HashMap<([u32; 3], bool), (Vec3, f32)> = HashMap::new();
 
         let mut emit_owner = |owner_idx: usize| {
             let d = state[owner_idx];
@@ -671,7 +709,7 @@ impl Pack {
                     pbr_buf.tan.push(v.tan);
                     pbr_buf.col.push(col);
                     if vd > 0.0 {
-                        let key = pos_key(v.pos);
+                        let key = (pos_key(v.pos), below_split);
                         let entry = dent_shared.entry(key).or_insert((Vec3::ZERO, 0.0));
                         entry.0 += Vec3::from(v.nrm);
                         entry.1 = entry.1.max(vd);
@@ -770,9 +808,9 @@ mod tests {
                 orm: qoi::encode_rgba(16, 16, &[220, 120, 180, 255].repeat(256)),
                 emissive: qoi::encode_rgba(16, 16, &[0, 210, 255, 255].repeat(256)),
                 verts: vec![
-                    PbrVertex { pos: [0.0, 0.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [0.0, 0.0], tan: [1.0, 0.0, 0.0, 1.0] },
-                    PbrVertex { pos: [2.0, 0.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [1.0, 0.0], tan: [1.0, 0.0, 0.0, 1.0] },
-                    PbrVertex { pos: [2.0, 2.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [1.0, 1.0], tan: [1.0, 0.0, 0.0, 1.0] },
+                    PbrVertex { pos: [0.0, 1.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [0.0, 0.0], tan: [1.0, 0.0, 0.0, 1.0] },
+                    PbrVertex { pos: [0.0, 0.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [1.0, 0.0], tan: [1.0, 0.0, 0.0, 1.0] },
+                    PbrVertex { pos: [1.0, 1.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [1.0, 1.0], tan: [1.0, 0.0, 0.0, 1.0] },
                     PbrVertex { pos: [0.0, 2.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [0.0, 1.0], tan: [1.0, 0.0, 0.0, 1.0] },
                 ],
                 tris: vec![
@@ -914,8 +952,8 @@ mod tests {
         let uv_span_u = scar_dmg.uv.iter().map(|u| u[0]).fold(f32::NEG_INFINITY, f32::max)
             - scar_dmg.uv.iter().map(|u| u[0]).fold(f32::INFINITY, f32::min);
         assert!((uv_span_u - 0.125).abs() < 1e-5, "scar quad UV span={uv_span_u}");
-        // Scar quad on +X of cell (0,0,0) with pivot_x=1.0 is recessed inward to x = -0.06 (local x = 0.94)
-        assert!((scar_dmg.pos[0][0] - (-0.06)).abs() < 1e-5);
+        // Scar quad on +X of cell (0,0,0) with pivot_x=1.0 meets the adjacent cap at x = 0
+        assert!(scar_dmg.pos[0][0].abs() < 1e-5);
 
         // F3 voxel cells view still works seamlessly.
         let mut cell_bufs = std::array::from_fn(|_| MeshBuf::default());
@@ -990,20 +1028,20 @@ mod tests {
 
     #[test]
     fn vxm2_r2_selected_fragment_draws_only_selected_owners_and_hard_edge_dent_stays_welded() {
-        // Hard-edge seam: verts 0 and 4 share pos [0,0,0] with different normals (+Z vs +X).
+        // Hard-edge seam: verts 0 and 4 share pos [0,1,0] with different normals (+Z vs +X).
         let mut opts = TestVxm2Opts {
             turret_y: 0,
             ..Default::default()
         };
         opts.verts.push(PbrVertex {
-            pos: [0.0, 0.0, 0.0],
+            pos: [0.0, 1.0, 0.0],
             nrm: [1.0, 0.0, 0.0],
             uv: [0.0, 0.0],
             tan: [0.0, 1.0, 0.0, 1.0],
         });
         opts.tris = vec![
             ([0, 1, 2], 0, 0, 0),
-            ([4, 2, 3], 0, 0, 0),
+            ([4, 1, 2], 0, 0, 0),
             ([0, 2, 3], 2, 0, 0), // owned by cell 2 (0,1,0)
         ];
         let pack = Pack::parse(build_custom_vxm2(&opts).into_boxed_slice()).unwrap();
@@ -1023,7 +1061,7 @@ mod tests {
             Some(&[[0, 0, 0]]),
         );
         assert_eq!(pbr_buf.idx.len(), 6, "only owner 0's 2 tris emitted");
-        assert_eq!(pbr_buf.pos.len(), 5, "5 distinct vertex indices reused");
+        assert_eq!(pbr_buf.pos.len(), 4, "4 distinct vertex indices reused");
         assert_eq!(scar_buf.scars.len(), 2, "cell (0,0,0) exposes +X and +Y cuts");
 
         // Coincident hard-edge vertices (tri 0 corner 0 and tri 1 corner 0) must displace identically!
@@ -1105,6 +1143,93 @@ mod tests {
             let mut opts = TestVxm2Opts::default();
             opts.emissive_strength = 25.0;
             assert!(Pack::parse(build_custom_vxm2(&opts).into_boxed_slice()).is_none());
+        }
+    }
+
+    #[test]
+    fn rejects_wrong_owner_degenerate_and_parallel_tangent() {
+        for case in 0..5 {
+            let mut opts = TestVxm2Opts::default();
+            match case {
+                0 => opts.tris[0].1 = 1, // valid layer, wrong cell
+                1 => opts.tris[0].0 = [0, 1, 1],
+                2 => opts.verts[0].tan = [0., 0., 1., 1.],
+                3 => opts.mm = 201,
+                _ => opts.tris[0].1 = 4,
+            }
+            assert!(Pack::parse(build_custom_vxm2(&opts).into()).is_none(), "case {case}");
+        }
+    }
+
+    #[test]
+    fn csr_handles_empty_and_last_owner_and_duplicate_selection() {
+        let mut opts = TestVxm2Opts::default();
+        opts.verts[3].pos = [1., 2., 0.];
+        opts.verts.push(PbrVertex { pos: [2., 1., 0.], ..opts.verts[2] });
+        opts.tris = vec![([2, 4, 3], 3, 1, 0), ([0, 1, 2], 0, 0, 0)];
+        let pack = Pack::parse(build_custom_vxm2(&opts).into()).unwrap();
+        let pg = &pack.pbr.as_ref().unwrap().groups[0];
+        assert_eq!(&*pg.owner_offsets, &[0, 1, 1, 1, 2]);
+        assert_eq!(pack.pbr_section_triangles(None, None), 2);
+        assert_eq!(pack.pbr_section_triangles(None, Some(&[[1, 0, 0], [1, 1, 0], [255; 3]])), 1);
+        let mut buf = MeshBuf::default();
+        pack.draw_pbr(None, [0.; 3], [1.; 3], &mut buf, &mut MeshBuf::default(),
+            |_| true, |_| 0., Some(&[[1, 1, 0], [1, 1, 0], [255; 3]]));
+        assert_eq!(buf.idx, [0, 1, 2]);
+        assert_eq!(buf.pos[1], [2., 1., 0.]);
+    }
+
+    #[test]
+    fn segment_uses_its_own_csr_and_appends_indices_after_existing_geometry() {
+        let mut bytes = build_test_vxm2(0);
+        // Locate the first frame after the labels and four QOI blobs.
+        let mut r = Reader { data: &bytes, at: 22 };
+        for _ in 0..2 {
+            read_label(&mut r).unwrap();
+        }
+        for _ in 0..4 {
+            let len = r.number().unwrap();
+            r.take(len).unwrap();
+        }
+        let start = r.at;
+        bytes[9] = 2;
+        bytes.extend_from_within(start..);
+        let pack = Pack::parse(bytes.into()).unwrap();
+        assert_eq!(pack.pbr_section_triangles(None, None), 4);
+        assert_eq!(pack.pbr_section_triangles(Some(0), None), 2);
+        let mut buf = MeshBuf::default();
+        for group in [None, Some(0), Some(1), Some(usize::MAX)] {
+            pack.draw_pbr(group, [0.; 3], [1.; 3], &mut buf, &mut MeshBuf::default(),
+                |_| true, |_| 0., None);
+        }
+        assert_eq!(buf.pos.len(), 8);
+        assert_eq!(buf.idx, [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+    }
+
+    #[test]
+    fn bearing_separates_coincident_dents_in_both_remap_modes() {
+        let pack = Pack::parse(build_test_vxm2(1).into()).unwrap();
+        for selected in [None, Some(&[[0, 0, 0], [0, 1, 0]][..])] {
+            let mut buf = MeshBuf::default();
+            pack.draw_pbr(None, [0.; 3], [1.; 3], &mut buf, &mut MeshBuf::default(),
+                |_| true, |p| if p[1] == 0 { 1. } else { 0.25 }, selected);
+            assert_eq!(buf.pos.len(), 6);
+            assert!((buf.pos[0][2] + 0.055).abs() < 1e-6);
+            assert!((buf.pos[3][2] + 0.055 * 0.25).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn all_cut_directions_have_outward_winding_and_positive_uv_basis() {
+        for side in 0..6 {
+            let mut buf = MeshBuf::default();
+            emit_scar_quad(&mut buf, [1; 3], side, Vec3::ZERO, [1.; 4], 100);
+            let u = Vec3::from(buf.pos[1]) - Vec3::from(buf.pos[0]);
+            let v = Vec3::from(buf.pos[3]) - Vec3::from(buf.pos[0]);
+            assert_eq!(u.cross(v), Vec3::from(buf.nrm[0]));
+            assert_eq!(u.extend(1.).to_array(), buf.tan[0]);
+            assert_eq!(buf.uv[1][0] - buf.uv[0][0], 0.0625);
+            assert_eq!(buf.uv[3][1] - buf.uv[0][1], 0.0625);
         }
     }
 

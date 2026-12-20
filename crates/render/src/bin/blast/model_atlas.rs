@@ -35,6 +35,68 @@ pub struct PbrMaterialBank {
         std::collections::BTreeMap<u8, Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>>,
 }
 
+struct PreparedMaps {
+    albedo: Image,
+    normal: Option<Image>,
+    orm: Option<Image>,
+    burned_orm: Option<Image>,
+    emissive: Option<Image>,
+}
+
+impl PreparedMaps {
+    fn decode(tex: &render::model::polygon::pbr_mesh::PbrTextures) -> Option<Self> {
+        use render::model::polygon::qoi::{self, MipMode};
+        let image = |raw: &[u8], mode| {
+            let tile = qoi::build_tile(qoi::decode(raw)?, mode);
+            Some(render::tex::tile_image(tile, mode == MipMode::SrgbColor))
+        };
+        let optional = |raw: Option<&[u8]>, mode| match raw {
+            Some(data) => image(data, mode).map(Some),
+            None => Some(None),
+        };
+        let albedo = image(&tex.albedo_qoi, MipMode::SrgbColor)?;
+        let normal = optional(tex.normal_qoi.as_deref(), MipMode::NormalMap)?;
+        let orm = optional(tex.orm_qoi.as_deref(), MipMode::LinearData)?;
+        // Apply the matte floor to every mip, preserving the original AO.
+        let mut burned_orm = orm.clone();
+        if let Some(data) = burned_orm.as_mut().and_then(|img| img.data.as_mut()) {
+            for px in data.chunks_exact_mut(4) {
+                px[1] = px[1].max(200);
+                px[2] /= 2;
+            }
+        }
+        let emissive = optional(tex.emissive_qoi.as_deref(), MipMode::SrgbColor)?;
+        Some(Self { albedo, normal, orm, burned_orm, emissive })
+    }
+}
+
+/// One bounded Studio decode overlaps scene construction and GPU startup.
+/// Join before publishing the first frame so even short captures see the maps.
+#[derive(Resource, Default)]
+pub struct StudioMaps(Option<(u8, std::thread::JoinHandle<Option<PreparedMaps>>)>);
+
+impl StudioMaps {
+    pub fn start(index: Option<u8>) -> Self {
+        Self(index.and_then(|id| {
+            let tex = render::model::polygon::catalog_pack(id)?.pbr_textures()?;
+            let worker = std::thread::Builder::new().name("studio-pbr".into())
+                .spawn(move || PreparedMaps::decode(tex)).ok()?;
+            Some((id, worker))
+        }))
+    }
+
+    pub fn finish(&mut self, images: &mut Assets<Image>, materials: &mut Assets<StandardMaterial>) -> PbrMaterialBank {
+        let mut bank = PbrMaterialBank::default();
+        if let Some((id, worker)) = self.0.take() {
+            bank.get_or_insert_with(id, false, || {
+                let tex = render::model::polygon::catalog_pack(id)?.pbr_textures()?;
+                PbrMaterialBank::publish(tex, worker.join().ok()??, images, materials)
+            });
+        }
+        bank
+    }
+}
+
 /// Bundled optional PBR material resources so systems stay well below Bevy's
 /// 16-param tuple limit and headless unit tests without `Assets<Image>` still work.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -106,45 +168,20 @@ impl PbrMaterialBank {
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
     ) -> Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)> {
-        use render::model::polygon::qoi::{self, MipMode};
-        let albedo_img = qoi::decode(&tex.albedo_qoi)?;
-        let albedo = images.add(render::tex::tile_image(
-            qoi::build_tile(&albedo_img, MipMode::SrgbColor),
-            true,
-        ));
-        let normal = tex.normal_qoi.as_deref().and_then(|raw| {
-            let decoded = qoi::decode(raw)?;
-            Some(images.add(render::tex::tile_image(
-                qoi::build_tile(&decoded, MipMode::NormalMap),
-                false,
-            )))
-        });
-        let orm_decoded = tex.orm_qoi.as_deref().and_then(qoi::decode);
-        let orm = orm_decoded.as_ref().map(|decoded| {
-            images.add(render::tex::tile_image(
-                qoi::build_tile(decoded, MipMode::LinearData),
-                false,
-            ))
-        });
-        let burned_orm = orm_decoded.map(|mut decoded| {
-            for px in decoded.rgba.chunks_exact_mut(4) {
-                // Keep AO (R), force matte scorched roughness (G >= 200 -> ~0.78+),
-                // and dull oxidized metal (B / 2).
-                px[1] = px[1].max(200);
-                px[2] /= 2;
-            }
-            images.add(render::tex::tile_image(
-                qoi::build_tile(&decoded, MipMode::LinearData),
-                false,
-            ))
-        });
-        let emissive_tex = tex.emissive_qoi.as_deref().and_then(|raw| {
-            let decoded = qoi::decode(raw)?;
-            Some(images.add(render::tex::tile_image(
-                qoi::build_tile(&decoded, MipMode::SrgbColor),
-                true,
-            )))
-        });
+        Self::publish(tex, PreparedMaps::decode(tex)?, images, materials)
+    }
+
+    fn publish(
+        tex: &render::model::polygon::pbr_mesh::PbrTextures,
+        prepared: PreparedMaps,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)> {
+        let albedo = images.add(prepared.albedo);
+        let normal = prepared.normal.map(|img| images.add(img));
+        let orm = prepared.orm.map(|img| images.add(img));
+        let burned_orm = prepared.burned_orm.map(|img| images.add(img));
+        let emissive_tex = prepared.emissive.map(|img| images.add(img));
         let peak = if emissive_tex.is_some() {
             tex.emissive_strength
         } else {
@@ -494,6 +531,10 @@ mod tests {
         assert!((burned_no_orm.metallic - 0.36).abs() < 1e-6);
 
         // R4: Failed decode is cached as None and never re-invoked on subsequent requests.
+        tex_no_orm.normal_qoi = Some(b"corrupt".to_vec().into());
+        let before = images.len();
+        assert!(PbrMaterialBank::build_pair(&tex_no_orm, &mut images, &mut materials).is_none());
+        assert_eq!(images.len(), before, "failed optional map published partial assets");
         tex_no_orm.albedo_qoi = b"corrupt".to_vec().into_boxed_slice();
         let mut bank = PbrMaterialBank::default();
         let mut attempts = 0usize;

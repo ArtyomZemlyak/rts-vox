@@ -76,6 +76,15 @@ pub fn finish_damage(buf: &mut MeshBuf, dead: bool) {
                 (false, false) => 0.135 - depth * 0.107,
                 (false, true) => 0.103,
             };
+            // Use the physical UV origin of a cut quad, after soot and paint
+            // have been applied. This survives transforms and repeat finishing.
+            let c = if cut && span.len() == 4 && buf.uv.len() >= span.end {
+                let [u, v] = buf.uv[span.start];
+                let grain = ((u * 137. + v * 251.).sin() * 157.).fract();
+                c * (1. + 0.14 * grain)
+            } else {
+                c
+            };
             for col in &mut buf.col[span.clone()] {
                 if dead {
                     *col = [c, c * 0.91, c * 0.78, 1.];

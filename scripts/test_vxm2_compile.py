@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -235,6 +236,44 @@ class Vxm2CompileTests(unittest.TestCase):
 
             # P5: Orthonormal tangent basis |N·T| < 0.01
             self.assertLess(stats["audit"]["max_abs_nt"], 0.01)
+
+    def test_preflight_invalid_size_budget_and_missing_map_before_loading_glb(self):
+        base = ["vxm2_compile", "--glb", "missing.glb", "--albedo", "missing.png", "--out", "."]
+        for extra, error in [
+            (["--tex-size", "30"], ValueError),
+            (["--tex-size", "4096", "--orm", "orm.png"], ValueError),
+            (["--target-length", "nan"], ValueError),
+            (["--mm", "201"], ValueError),
+            ([], FileNotFoundError),
+        ]:
+            with self.subTest(extra=extra), patch.object(sys, "argv", base + extra), self.assertRaises(error):
+                vc.main()
+
+    def test_mismatched_authored_pivot_is_rejected(self):
+        args = ["compile", "--glb", "x", "--albedo", __file__, "--out", ".", "--target-length", "4",
+                "--turret-pivot-x", "0", "--turret-y-glb", "1.6"]
+        pos = np.array([[-2., 0., -1.], [2., 3., 1.]])
+        mesh = (pos, None, None, None, None, None, None, (-.3, 1.6, 0.))
+        with patch.object(sys, "argv", args), patch.object(vc, "load_glb_merged", return_value=mesh):
+            with self.assertRaisesRegex(ValueError, "bearing misses"):
+                vc.main()
+
+    def test_srgb_filter_averages_linear_light(self):
+        source = Image.fromarray(np.array([[[0, 0, 0], [255, 255, 255]]], dtype=np.uint8))
+        pixel = vc._resample_image(source, 1, 3, "srgb")[0, 0]
+        np.testing.assert_array_equal(pixel, [188] * 3)
+
+    def test_sensor_cluster_is_connected_despite_isolated_antenna_tips(self):
+        from scipy.ndimage import label
+        grid = np.zeros((16, 12, 10), dtype=bool)
+        grid[1:15, :9, 1:9] = True
+        grid[2, 9:, 2] = grid[12, 9:, 7] = True
+        cells, _, _, _, roles = vc.assign_roles_and_finishes(np.argwhere(grid), grid.shape, 6)
+        sensors = np.zeros_like(grid)
+        for x, y, z, code in cells:
+            sensors[x, y, z] = code & 15 == vc.ROLE_SENSOR
+        self.assertEqual(roles["sensor"], 12)
+        self.assertEqual(label(sensors)[1], 1)
 
     def test_label_validation_rejects_overlong_utf8_without_truncation(self) -> None:
         self.assertEqual(vc._validate_label("Бегемот Т-3000", "title").decode("utf-8"), "Бегемот Т-3000")

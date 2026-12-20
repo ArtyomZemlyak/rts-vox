@@ -384,7 +384,7 @@ def load_glb_merged(
         if "mesh" in node:
             mesh = meshes[node["mesh"]]
             low_name = f"{node_name}_{mesh.get('name', '')}".lower()
-            is_turret = any(tok in low_name for tok in TURRET_TOKENS)
+            is_turret = not low_name.startswith("hull_") and any(tok in low_name for tok in TURRET_TOKENS)
             if is_turret and (
                 detected_turret_pivot is None or "turret_body" in node_name.lower()
             ):
@@ -446,7 +446,7 @@ def load_glb_merged(
                 nrm_list.append(n_world)
                 uv_list.append(uv)
                 tan_list.append(t_world)
-                face_list.append(f + vert_offset)
+                face_list.append((f[:, ::-1] if det_rot < 0 else f) + vert_offset)
                 layer_list.append(np.full(len(f), 1 if is_turret else 0, dtype=np.uint8))
                 flag_list.append(np.full(len(f), TEAM_TINT_FLAG if is_team else 0, dtype=np.uint8))
                 vert_offset += len(v_world)
@@ -871,6 +871,8 @@ def assign_roles_and_finishes(
 
     if not core_cells:
         hull_pts = [p for p in occ if p[1] < hull_max_y]
+        if not hull_pts:
+            raise ValueError("No solid hull cells below the turret bearing")
         mid = hull_pts[len(hull_pts) // 2]
         best_origin = (int(mid[0]), int(mid[1]), int(mid[2]))
         best_side = 1
@@ -927,13 +929,13 @@ def assign_roles_and_finishes(
 
     # Exact fuel cell formula matching `mesh_to_studio.body_definition` (closest engine cell to mean!)
     if engine_cells:
-        eng_list = sorted(engine_cells)
+        eng_list = sorted(engine_cells, key=lambda p: (p[2], p[1], p[0]))
         mx = sum(p[0] for p in eng_list) / len(eng_list)
         my = sum(p[1] for p in eng_list) / len(eng_list)
         mz = sum(p[2] for p in eng_list) / len(eng_list)
         fuel_cell = min(eng_list, key=lambda p: (p[0] - mx) ** 2 + (p[1] - my) ** 2 + (p[2] - mz) ** 2)
     else:
-        fuel_cell = best_origin
+        raise ValueError("Hull needs a non-core engine cell for Studio fuel")
 
     # 3. WEAPON barrel cells: continuous horizontal +X bore strictly from breech/mantlet to muzzle
     weapon_cells: set[tuple[int, int, int]] = set()
@@ -985,6 +987,9 @@ def assign_roles_and_finishes(
                     )
                 )
 
+    if turret_y and not weapon_cells:
+        raise ValueError("No rotating emitter lane for Studio")
+
     # 4. SENSOR cells (role=5): topmost cupola/optics cluster near turret crown
     sensor_cells: set[tuple[int, int, int]] = set()
     sensor_candidates = [
@@ -994,9 +999,24 @@ def assign_roles_and_finishes(
         and (int(x), int(y), int(z)) not in engine_cells
         and (int(x), int(y), int(z)) not in weapon_cells
     ]
-    sensor_candidates.sort(key=lambda p: (-p[1], abs(p[2] - zc), abs(p[0] - piv_x)))
-    for p in sensor_candidates[:12]:
+    # Grow a single optics cluster on the crown near the bearing. Isolated
+    # antenna tips and a distant muzzle must not become separate sensors.
+    candidates = set(sensor_candidates)
+    if turret_y:
+        candidates = {p for p in candidates if p[1] >= turret_y}
+    def rank(p):
+        return (abs(p[0] - piv_x) + abs(p[2] - zc) - p[1], -p[1], p)
+    frontier = {min(candidates, key=rank)} if candidates else set()
+    while frontier and len(sensor_cells) < 12:
+        p = min(frontier, key=rank)
+        frontier.remove(p)
         sensor_cells.add(p)
+        for axis in range(3):
+            for delta in (-1, 1):
+                q = list(p)
+                q[axis] += delta
+                if tuple(q) in candidates and tuple(q) not in sensor_cells:
+                    frontier.add(tuple(q))
 
     # Verify engine connectivity count for stats
     eng_check = np.zeros(dims, dtype=bool)
@@ -1172,6 +1192,12 @@ def write_vxm2(
         raise ValueError(f"Pitch mm={mm} not in allowed engine pitches {ALLOWED_MM}")
     if max(dims) > MAX_DIM or (nx * ny * nz) > MAX_VOLUME:
         raise ValueError(f"Grid dims {dims} (vol={nx*ny*nz}) exceed engine limits ({MAX_DIM}, {MAX_VOLUME})")
+    if min(dims) <= 0 or not 0 <= turret_y < ny or not 0 < len(cell_records) < 65535:
+        raise ValueError("Invalid grid, turret split or u16 cell count")
+    if not (0 <= roughness_scale <= 2 and 0 <= metallic_scale <= 2):
+        raise ValueError("Material scales must be finite and in [0, 2]")
+    if not np.isfinite(verts).all() or not np.all(np.abs(verts[:, 11]) == 1):
+        raise ValueError("Invalid vertex attributes or tangent handedness")
     if not (0.0 <= emissive_strength <= MAX_EMISSIVE_STRENGTH):
         raise ValueError(f"emissive_strength={emissive_strength} out of [0, {MAX_EMISSIVE_STRENGTH}]")
     if len(verts) < 3 or len(verts) > MAX_VERTS:
@@ -1249,6 +1275,18 @@ def main() -> int:
 
     if args.mm not in ALLOWED_MM:
         raise ValueError(f"--mm must be one of {ALLOWED_MM}, got {args.mm}")
+    if not math.isfinite(args.target_length) or args.target_length <= 0:
+        raise ValueError("Target length must be finite and positive")
+    if not 0 <= args.turret_y_frac < 1:
+        raise ValueError("Invalid turret split fraction")
+    if not 16 <= args.tex_size <= 4096 or args.tex_size & (args.tex_size - 1):
+        raise ValueError("Texture side must be a power of two in [16, 4096]")
+    maps = [path for path in (args.albedo, args.normal, args.orm, args.emissive) if path]
+    if len(maps) * args.tex_size**2 > MAX_TOTAL_TEX_PIXELS:
+        raise ValueError("Texture pixel budget exceeded")
+    for path in maps:
+        if not path.is_file():
+            raise FileNotFoundError(path)
     _validate_label(args.title, "title")
     _validate_label(args.callsign, "callsign")
 
@@ -1267,14 +1305,15 @@ def main() -> int:
 
     if turret_y_glb is not None:
         h_split = float(turret_y_glb) - float(bmin[1])
-        if h_split <= 1e-4:
-            raise ValueError(f"--turret-y-glb={turret_y_glb} is not above mesh min Y={bmin[1]}")
+        if h_split <= 1e-4 or turret_y_glb >= float(bmax[1]):
+            raise ValueError(f"--turret-y-glb={turret_y_glb} must be inside the model")
         ty_raw = h_split * scale_m / cell_m
         turret_y = max(1, int(round(ty_raw)))
         # Snap isotropic scale_m so turret_y_glb maps to EXACT integer turret_y (0.000 cell split error!)
         snapped_scale = (turret_y * cell_m) / h_split
-        if 0.85 * scale_m <= snapped_scale <= 1.15 * scale_m:
-            scale_m = snapped_scale
+        if not 0.85 * scale_m <= snapped_scale <= 1.15 * scale_m:
+            raise ValueError("Cannot align turret bearing at this pitch within 15% of requested scale")
+        scale_m = snapped_scale
     else:
         ny_est = max(4, int(math.ceil(float(ext[1]) * scale_m / cell_m + 0.02)))
         turret_y = int(round(ny_est * args.turret_y_frac)) if args.turret_y_frac > 0.0 else 0
@@ -1323,9 +1362,14 @@ def main() -> int:
     pivot_x_cells = nx * 0.5
     pivot_z_cells = nz * 0.5
     # Verify mapped pivot coordinates vs Rust root_centre = (nx*0.5, 0, nz*0.5)
-    mapped_piv_x = (piv_x - piv_x) * scale_m / cell_m + nx * 0.5
-    mapped_piv_z = (piv_z - piv_z) * scale_m / cell_m + nz * 0.5
-    pivot_error_m = math.hypot((mapped_piv_x - nx * 0.5) * cell_m, (mapped_piv_z - nz * 0.5) * cell_m)
+    # Measure the actual GLB bearing, independently of CLI overrides.
+    pivot_error_m = 0.0
+    if has_turret and detected_pivot is not None:
+        dx, dy, dz = detected_pivot
+        pivot_error_m = math.hypot((dx - piv_x) * scale_m, (dz - piv_z) * scale_m,
+                                  (dy - float(bmin[1])) * scale_m - turret_y * cell_m)
+        if pivot_error_m >= .01:
+            raise ValueError(f"GLB turret bearing misses engine pivot by {pivot_error_m:.5f} m")
 
     occ, _grid, out_verts, out_tris = voxelize_and_assign(
         pos_cells,
@@ -1344,20 +1388,24 @@ def main() -> int:
     )
 
     audit = audit_geometry(dims, turret_y, cell_records, out_verts, out_tris)
-    if not args.no_slice:
-        if audit["outside_owner_tris"] != 0:
-            raise ValueError(
-                f"Preflight failed: {audit['outside_owner_tris']} triangles outside owner cell "
-                f"(max={audit['max_outside_owner_cells']} cells)"
-            )
-        if audit["degenerate_tris"] != 0:
-            raise ValueError(f"Preflight failed: {audit['degenerate_tris']} degenerate triangles")
-        if audit["cross_turret_y_tris"] != 0:
-            raise ValueError(f"Preflight failed: {audit['cross_turret_y_tris']} triangles cross turret_y={turret_y}")
-        if audit["wrong_layer_tris"] != 0:
-            raise ValueError(f"Preflight failed: {audit['wrong_layer_tris']} triangles have layer/owner mismatch")
-        if audit["max_tri_span"] > 1.001:
-            raise ValueError(f"Preflight failed: max_tri_span={audit['max_tri_span']} > 1.001")
+    if args.no_slice:
+        print(json.dumps(audit, indent=2))
+        return 0  # Diagnostics must never replace a playable sliced package.
+    if audit["outside_owner_tris"] != 0:
+        raise ValueError(
+            f"Preflight failed: {audit['outside_owner_tris']} triangles outside owner cell "
+            f"(max={audit['max_outside_owner_cells']} cells)"
+        )
+    if audit["degenerate_tris"] != 0:
+        raise ValueError(f"Preflight failed: {audit['degenerate_tris']} degenerate triangles")
+    if audit["cross_turret_y_tris"] != 0:
+        raise ValueError(f"Preflight failed: {audit['cross_turret_y_tris']} triangles cross turret_y={turret_y}")
+    if audit["wrong_layer_tris"] != 0:
+        raise ValueError(f"Preflight failed: {audit['wrong_layer_tris']} triangles have layer/owner mismatch")
+    if audit["max_tri_span"] > 1.001:
+        raise ValueError(f"Preflight failed: max_tri_span={audit['max_tri_span']} > 1.001")
+    if audit["min_n_len"] < .99 or audit["min_t_len"] < .99:
+        raise ValueError("Degenerate normal or tangent")
     if audit["max_abs_nt"] >= 0.01:
         raise ValueError(f"Preflight failed: max |N·T| = {audit['max_abs_nt']} >= 0.01")
 

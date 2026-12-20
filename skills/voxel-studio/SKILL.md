@@ -223,7 +223,7 @@ reference and the verified 5-frame `Meridian.json` recipe for
   `drive` members (up to 8 per unit) feed existing mobility thresholds
   `gear_section_pct` and `required_gears_pct` in `data/unit-integrity.ron`.
   `data/asset-studio/assemblies/response.ron` configures ejection energy only.
-  In the classic pipeline (without `--features foundry`),
+  In the classic pipeline (build render with `--no-default-features`),
   `scripts/assembly_catalog.py` and `data/asset-studio/assemblies/fleet.ron`
   define the assembly graph for all 31 classic registered `RangeUnitKind`
   types when stock layouts opt in via `RangeLayout` `linked_parts: true`
@@ -244,14 +244,14 @@ reference and the verified 5-frame `Meridian.json` recipe for
     and
     `python scripts/mesh_to_studio.py data/asset-studio/fleet/iris/model.glb --mm 200 --out out/my-iris-legacy --fleet --assembly legacy`.
   - **Stock catalog bake and tests.**
-    `cargo run --locked --profile sim-test -j 2 -p render --example studio-volume -- out/volumes --fleet`,
+    `cargo run --locked --profile sim-test -j 2 --no-default-features --target-dir target/classic -p render --example studio-volume -- out/volumes --fleet`,
     `python scripts/assembly_bake.py --volumes out/volumes --out out/assemblies/fleet.ron --stats out/assembly-stats.json --recipes out/recipes`
     (shipped catalog at `data/asset-studio/assemblies/fleet.ron`) and
     `cargo test --locked --profile sim-test -j 2 -p sim-core --lib -- blast::assembly::tests`.
   - **Capture binaries, films and browser inspection.**
     `cargo build --locked --profile sim-test -j 2 -p sim-cli --example studio-assemblies`,
-    `cargo build --release --locked -j 2 -p render --bin blast`,
-    `python scripts/assembly_capture.py --root D:/Show --sim target/sim-test/examples/studio-assemblies.exe --game target/release/blast.exe --resume`
+    `cargo build --release --locked -j 2 --no-default-features --target-dir target/classic -p render --bin blast`,
+    `python scripts/assembly_capture.py --root D:/Show --sim target/sim-test/examples/studio-assemblies.exe --game target/classic/release/blast.exe --resume`
     (`--root` must be an absolute path without spaces, add `--foundry` for the
     11 Foundry activation cases with `--features foundry` binaries, add `--only`
     to filter by case id),

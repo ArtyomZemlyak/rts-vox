@@ -40,7 +40,7 @@ path = "src/bin/blast.rs"
 
 [[bin]]
 name = "blast-candidate"
-path = "src/bin/blast.rs"
+path = "src/bin/blast-candidate.rs"
 required-features = ["candidate-bin"]
 
 [lib]

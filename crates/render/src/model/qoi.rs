@@ -217,15 +217,15 @@ fn lin_to_srgb(x: f32) -> u8 {
 }
 
 /// Build a complete power-of-two mipmap chain (`look::Tile`) ready for `crate::tex::tile_image`.
-pub fn build_tile(img: &QoiImage, mode: MipMode) -> look::Tile {
+pub fn build_tile(img: QoiImage, mode: MipMode) -> look::Tile {
     debug_assert_eq!(img.width, img.height);
     debug_assert!(img.width.is_power_of_two());
     let size = img.width;
     let level0_len = (size as usize) * (size as usize) * 4;
     debug_assert_eq!(img.rgba.len(), level0_len);
     let total_pixels = ((4 * (size as usize) * (size as usize)) - 1) / 3;
-    let mut out = vec![0u8; total_pixels * 4];
-    out[..level0_len].copy_from_slice(&img.rgba);
+    let mut out = img.rgba;
+    out.resize(total_pixels * 4, 0);
 
     let mut prev_start = 0usize;
     let mut w = size as usize;
@@ -422,13 +422,13 @@ mod tests {
         assert_eq!(decoded.height, size);
         assert_eq!(decoded.rgba, rgba);
 
-        let tile = build_tile(&decoded, MipMode::SrgbColor);
+        let tile = build_tile(decoded, MipMode::SrgbColor);
         assert_eq!(tile.size, 16);
         assert_eq!(tile.mips, 5);
         assert_eq!(tile.rgba.len(), (256 + 64 + 16 + 4 + 1) * 4);
 
         let ntile = build_tile(
-            &QoiImage {
+            QoiImage {
                 width: 16,
                 height: 16,
                 rgba: [128u8, 128, 255, 255].repeat(256),

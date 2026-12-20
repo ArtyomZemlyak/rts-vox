@@ -52,7 +52,7 @@ cargo run --locked --profile sim-test -j 2 --features foundry -p render --exampl
 python scripts/assembly_capture.py --foundry --root D:/ShowFoundry --sim target/sim-test/examples/studio-assemblies.exe --game target/release/blast.exe --resume
 python scripts/assembly_films.py --manifest D:/ShowFoundry/manifest.json --frames D:/ShowFoundry/frames --out D:/ShowFoundry/video --reel
 python scripts/assembly_replay.py --manifest D:/ShowFoundry/manifest.json --bindings out/volumes-foundry/attachments.json --out D:/ShowFoundry/Parts.html --embed
-python scripts/assembly_compare.py --root D:/ShowFoundry --old D:/Classic/blast.exe --new target/release/blast.exe --grid out/volumes-classic --resume
+python scripts/assembly_compare.py --root D:/ShowFoundry --old target/classic/release/blast.exe --new target/release/blast.exe --grid out/volumes-classic --resume
 python scripts/fleet_gallery.py --grid out/volumes-foundry --out D:/ShowFoundry/Gallery.html --foundry data/asset-studio/foundry
 python scripts/fleet_release.py --binary target/release/blast.exe --foundry data/asset-studio/foundry --grid out/volumes-foundry --assemblies D:/ShowFoundry --out D:/ReleaseFoundry --zip
 ```
