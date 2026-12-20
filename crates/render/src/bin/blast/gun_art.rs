@@ -119,7 +119,8 @@ pub fn emitters(
     let radius = match scene.sim.gun.kind {
         RangeUnitKind::Meridian => 4.,
         RangeUnitKind::Iris => 5.,
-        RangeUnitKind::Fumarole => 6.,
+        RangeUnitKind::Fumarole | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => 6.,
+        RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1 => 3.,
         RangeUnitKind::Strider => 2.35,
         RangeUnitKind::Tank | RangeUnitKind::LightningTank | RangeUnitKind::EidolonTank => 3.0,
         RangeUnitKind::Spider => 12.0,

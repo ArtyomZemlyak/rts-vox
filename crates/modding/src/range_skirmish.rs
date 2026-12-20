@@ -366,6 +366,10 @@ mod tests {
                             | RangeUnitKind::Meridian
                             | RangeUnitKind::Iris
                             | RangeUnitKind::Fumarole
+                            | RangeUnitKind::EclipseT1
+                            | RangeUnitKind::AegisVortexT1
+                            | RangeUnitKind::BehemothT3
+                            | RangeUnitKind::NimbusT4
                             | RangeUnitKind::LightningTank
                             | RangeUnitKind::EidolonTank
                             | RangeUnitKind::TurretT1
@@ -401,6 +405,10 @@ mod tests {
                     | RangeUnitKind::Meridian
                     | RangeUnitKind::Iris
                     | RangeUnitKind::Fumarole
+                    | RangeUnitKind::EclipseT1
+                    | RangeUnitKind::AegisVortexT1
+                    | RangeUnitKind::BehemothT3
+                    | RangeUnitKind::NimbusT4
                     | RangeUnitKind::PryahaT4
                     | RangeUnitKind::KupelT4
                     | RangeUnitKind::Crawler
@@ -469,6 +477,10 @@ mod tests {
                         | RangeUnitKind::Meridian
                         | RangeUnitKind::Iris
                         | RangeUnitKind::Fumarole
+                        | RangeUnitKind::EclipseT1
+                        | RangeUnitKind::AegisVortexT1
+                        | RangeUnitKind::BehemothT3
+                        | RangeUnitKind::NimbusT4
                         | RangeUnitKind::NuclearSilo
                         | RangeUnitKind::PryahaT4
                         | RangeUnitKind::KupelT4

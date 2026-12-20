@@ -45,7 +45,7 @@ pub fn tile_image(t: look::Tile, srgb: bool) -> Image {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 8,
+        anisotropy_clamp: 16,
         ..Default::default()
     });
     img

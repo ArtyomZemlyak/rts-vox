@@ -1,6 +1,6 @@
-//! Complete per-unit VXM1 meshes bound to Foundry templates.
+//! Complete per-unit VXM1 and VXM2 meshes bound to Foundry templates.
 //!
-//! Each registered kind embeds its own immutable VXM1 byte stream and is
+//! Each registered kind embeds its own immutable VXM byte stream and is
 //! decoded lazily once on first bind. No legacy VXP gallery or VXF overlay
 //! data is consulted or mixed for Foundry templates.
 use super::{Cell, Pack, Portion, Reader, Rigid, UnitBody, MAX_BYTES, OUTSIDE};
@@ -8,10 +8,11 @@ use crate::look;
 use modding::range::RangeUnitKind;
 use std::sync::OnceLock;
 
-/// Reserved catalog index range (`160..191`) disjoint from legacy VXP packs.
+/// Reserved catalog index range (`160..224`) disjoint from legacy VXP packs.
 pub const INDEX_BASE: u8 = 160;
-/// Reserved catalog index base (`192..`) for Foundry variant packs, disjoint from `160..=190`.
-pub const VARIANT_INDEX_BASE: u8 = 192;
+/// Reserved catalog index base (`224..`) for Foundry variant packs, disjoint from `160..224`.
+pub const VARIANT_INDEX_BASE: u8 = 224;
+const _: () = assert!(RangeUnitKind::COUNT <= (VARIANT_INDEX_BASE - INDEX_BASE) as usize);
 const Q: u16 = 64;
 
 static PACKS: [OnceLock<Option<Pack>>; RangeUnitKind::COUNT] =
@@ -114,6 +115,10 @@ pub(super) fn is_foundry(pack: &Pack) -> bool {
 
 fn labels(kind: RangeUnitKind) -> (&'static str, &'static str) {
     match kind {
+        RangeUnitKind::EclipseT1 => ("Eclipse T1", "ECL-01"),
+        RangeUnitKind::AegisVortexT1 => ("Aegis Vortex T1", "AEG-T1"),
+        RangeUnitKind::BehemothT3 => ("Behemoth T3", "BHM-3K"),
+        RangeUnitKind::NimbusT4 => ("Nimbus T4", "NMB-3K"),
         RangeUnitKind::Tank => ("Tank", "TNK-1"),
         RangeUnitKind::Strider => ("Strider", "STR-1"),
         RangeUnitKind::Spider => ("Spider", "SPD-1"),
@@ -425,7 +430,7 @@ mod skoba_variant_tests {
     use super::*;
 
     #[test]
-    fn variant_indices_stay_in_192_plus_without_colliding_with_base_range() {
+    fn variant_indices_stay_in_reserved_slots_without_colliding_with_base_range() {
         assert!(
             usize::from(INDEX_BASE) + RangeUnitKind::COUNT <= usize::from(VARIANT_INDEX_BASE)
         );
@@ -840,9 +845,7 @@ mod tests {
                 sim_core::blast::foundry::registered(kind),
                 "catalog mismatch for {kind:?}"
             );
-            if !available(kind) {
-                continue;
-            }
+            assert!(available(kind), "{kind:?} missing from catalog");
             let unit = RangeUnit::of_kind(kind, [0; 3]);
             let source = unit
                 .authored_template()
@@ -852,6 +855,9 @@ mod tests {
             let pack2 = super::super::bound(source).expect("foundry pack failed second bind");
             assert!(std::ptr::eq(pack, pack2));
             assert!(is_foundry(pack));
+            assert!(matches(pack, source), "{kind:?}");
+            assert!(std::ptr::eq(super::super::catalog_pack(pack.catalog_index()).unwrap(), pack));
+            assert_eq!(pack.pbr_textures().is_some(), kind.fleet_tank());
             assert_eq!(pack.catalog_index(), INDEX_BASE + kind.index() as u8);
             assert!(pack.matches(&unit.body), "{kind:?} pack mismatch");
             assert!(!pack.title.is_empty() && !pack.callsign.is_empty());
@@ -862,6 +868,22 @@ mod tests {
                 let rigid = &pack.groups[frame];
                 let sample = rigid.cells[rigid.cells.len() / 2].0;
 
+                if pack.is_pbr() {
+                    use crate::model::pbr_cut::Surface;
+                    let draw = |damaged: bool, selected: Option<&[Cell]>| {
+                        pack.pbr_surfaces(seg, [0.; 3], [0.2, 0.4, 0.8],
+                            |p| if selected.is_some() { p == sample } else { !damaged || p != sample },
+                            |_| 0., selected).map(|(surface, buf)| {
+                                assert!(buf.idx.iter().all(|&i| (i as usize) < buf.pos.len()));
+                                assert!(buf.pos.iter().flatten().all(|v| v.is_finite()));
+                                surface
+                            }).collect::<Vec<_>>()
+                    };
+                    assert_eq!(draw(false, None), [Surface::Shell(pack.catalog_index())]);
+                    assert!(draw(true, None).contains(&Surface::Cut));
+                    assert!(draw(true, Some(&[sample])).contains(&Surface::Cut));
+                    continue;
+                }
                 let mut intact = std::array::from_fn(|_| MeshBuf::default());
                 pack.draw(
                     seg,

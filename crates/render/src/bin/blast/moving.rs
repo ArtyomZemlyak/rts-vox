@@ -913,6 +913,10 @@ fn template_rigs() -> &'static [Vec<LegRig>] {
             RangeUnit::of_kind(RangeUnitKind::Meridian, [0; 3]).body,
             RangeUnit::of_kind(RangeUnitKind::Iris, [0; 3]).body,
             RangeUnit::of_kind(RangeUnitKind::Fumarole, [0; 3]).body,
+            RangeUnit::of_kind(RangeUnitKind::EclipseT1, [0; 3]).body,
+            RangeUnit::of_kind(RangeUnitKind::AegisVortexT1, [0; 3]).body,
+            RangeUnit::of_kind(RangeUnitKind::BehemothT3, [0; 3]).body,
+            RangeUnit::of_kind(RangeUnitKind::NimbusT4, [0; 3]).body,
         ];
         templates
             .iter()

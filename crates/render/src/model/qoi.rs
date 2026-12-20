@@ -321,11 +321,11 @@ pub fn normal_orm(
     normal: Option<QoiImage>,
     orm: Option<QoiImage>,
     roughness: f32,
-    metallic: f32,
+    _metallic: f32,
 ) -> (Option<look::Tile>, Option<look::Tile>) {
     use bevy::math::{Vec3, Vec4};
     let compatible = normal.as_ref().zip(orm.as_ref()).is_some_and(|(n, o)| {
-        n.width == o.width && n.height == o.height && roughness == 1. && metallic == 1.
+        n.width == o.width && n.height == o.height && roughness.is_finite() && roughness > 0.
     });
     let mut normals = normal.map(|n| {
         build_tile(
@@ -359,7 +359,7 @@ pub fn normal_orm(
                             ) / 127.5
                                 - Vec3::ONE;
                             v.normalize_or(Vec3::Z)
-                                .extend((o.rgba[a + 1] as f32 / 255.).powi(4))
+                                .extend(((o.rgba[a + 1] as f32 / 255.) * roughness).min(1.).powi(4))
                         } else {
                             moments[k]
                         };
@@ -371,10 +371,10 @@ pub fn normal_orm(
                     n.rgba[dst..dst + 3]
                         .copy_from_slice(&v.to_array().map(|f| ((f + 1.) * 127.5).round() as u8));
                     n.rgba[dst + 3] = 255;
-                    // Bounded variance in alpha squared, for unscaled perceptual r.
+                    // Filter in shader roughness space, then undo the material multiplier.
                     let variance = (0.25 * (1. - mu.length())).clamp(0., 0.05);
                     let r = (mean.w + variance).sqrt().sqrt().clamp(0.089, 1.);
-                    o.rgba[dst + 1] = (r * 255.).round() as u8;
+                    o.rgba[dst + 1] = ((r / roughness).min(1.) * 255.).round() as u8;
                     dst += 4;
                 }
             }
@@ -416,6 +416,16 @@ mod variance_tests {
         }
         assert_eq!(&a[80..], [128, 128, 255, 255]);
     }
+    #[test]
+    fn dispersion_respects_roughness_scale_and_is_independent_of_metallicity() {
+        let mut n = map([255, 128, 128, 255], 2);
+        n.rgba[..8].copy_from_slice(&[0, 127, 127, 255].repeat(2));
+        for metallic in [0., 0.5, 1.] {
+            let (_, orm) = normal_orm(Some(n.clone()), Some(map([0, 64, 0, 255], 2)), 0.5, metallic);
+            assert_eq!(orm.unwrap().rgba[17], 241);
+        }
+    }
+
     #[test]
     fn flat_maps_and_legacy_fallback() {
         let n = map([128, 128, 255, 255], 4);

@@ -1,0 +1,150 @@
+"""Import the four single-frame Studio tanks. Run the Rust foundry checks afterwards."""
+import argparse
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+
+MODELS = {
+    "EclipseT1": "eclipse_t1",
+    "AegisVortexT1": "aegis_vortex_t1",
+    "BehemothT3": "behemoth",
+    "NimbusT4": "nimbus",
+}
+FOUNDRY = Path(__file__).resolve().parents[1] / "data/asset-studio/foundry"
+
+
+def read_cells(data, stats):
+    magic, version, _, mm, split, frames = struct.unpack_from("<4sBBHBB", data)
+    if (magic, version, mm, split, frames) != (b"VXM2", 1, 200, stats["turret_y"], 1):
+        raise ValueError("Expected single-frame 200 mm VXM2")
+    offset = 22  # header and three material scales
+    for _ in range(2):
+        offset += 1 + data[offset]
+    for _ in range(4):
+        offset += 4 + struct.unpack_from("<I", data, offset)[0]
+    nx, ny, nz, count = struct.unpack_from("<BBBH", data, offset)
+    if [nx, ny, nz] != stats["dims"] or count != stats["cells"] or mm != stats["mm"]:
+        raise ValueError("Geometry differs from stats.json")
+    cells = bytearray(nx * ny * nz)
+    for i in range(count):
+        index, code = struct.unpack_from("<IB", data, offset + 5 + 5 * i)
+        if index >= len(cells) or cells[index] or not code:
+            raise ValueError(f"Bad cell {index}")
+        cells[index] = code
+    return cells
+
+
+def neighbours(p):
+    for axis in range(3):
+        for step in (-1, 1):
+            q = list(p)
+            q[axis] += step
+            yield tuple(q)
+
+
+def convert(kind, source):
+    stats = json.loads((source / "stats.json").read_text("utf8"))
+    data = (source / "model.vxm").read_bytes()
+    cells = read_cells(data, stats)
+    scene = (source / "scene.ron").read_text("utf8")
+    match = re.search(r'voxels:\s*Some\("([0-9a-fA-F]+)"\)', scene)
+    if not match or bytes.fromhex(match[1]) != cells:
+        raise ValueError("Studio scene and model cells differ")
+
+    nx, ny, nz = stats["dims"]
+    split = stats["turret_y"]
+    barrels = stats["barrels"]
+    if kind == "EclipseT1":
+        # Studio exports just the first bore. The opposite one is armoured
+        # in the original cells. Keep those roles intact and test both paths.
+        (x, y, z), (ex, ey, ez), axis = barrels[0]
+        barrels.append([[x, y, nz - ez], [ex, ey, nz - z], axis])
+    names = ["chassis", "turret"] + [f"cannon_{i}" for i in range(len(barrels))]
+    owners = {}
+    for i, code in enumerate(cells):
+        if code:
+            p = (i % nx, i // nx % ny, i // (nx * ny))
+            owners[p] = int(p[1] >= split)
+    for member, ((x, y, z), end, axis) in enumerate(barrels, 2):
+        if axis or end != [nx, y + 1, z + 1] or y < split:
+            raise ValueError("Expected a single-cell +X bore")
+        for u in range(x, nx):
+            if (u, y, z) not in owners:
+                raise ValueError("Interrupted barrel")
+        # Assign the muzzle cross-section back to the mantlet, staying above the split.
+        for _, v, w in (p for p in owners if p[0] == nx - 1):
+            if abs(v - y) > 3 or abs(w - z) > 2 or v < split:
+                continue
+            for u in reversed(range(x + 1, nx)):
+                if (u, v, w) not in owners:
+                    break
+                owners[u, v, w] = member
+
+    # Rings and muzzle brakes projecting outside the bore section stay with
+    # their barrel. Flood the turret from the breech without crossing a bore.
+    turret = {p for p, owner in owners.items() if owner == 1}
+    queue = [tuple(barrels[0][0])]
+    turret.remove(queue[0])
+    for p in queue:
+        for q in neighbours(p):
+            if q in turret:
+                turret.remove(q)
+                queue.append(q)
+    for p in sorted(turret):
+        if p not in turret:
+            continue
+        component, mounts = [p], set()
+        turret.remove(p)
+        for cell in component:
+            for q in neighbours(cell):
+                if q in turret:
+                    component.append(q)
+                    turret.remove(q)
+                elif owners.get(q, 0) >= 2:
+                    mounts.add(owners[q])
+        if len(mounts) != 1:
+            raise ValueError(f"Ambiguous barrel attachment at {p}")
+        member = mounts.pop()
+        for cell in component:
+            owners[cell] = member
+
+    pins, retention = [], []
+    for child in range(1, len(names)):
+        parent = 0 if child == 1 else 1
+        contacts = []
+        for p, owner in owners.items():
+            if owner != parent:
+                continue
+            axis = 1 if child == 1 else 0
+            q = list(p)
+            q[axis] += 1
+            if owners.get(tuple(q)) == child:
+                contacts.append([p, axis])
+        if not contacts:
+            raise ValueError(f"No mount for {names[child]}")
+        # Distribute a bounded number of pins symmetrically across each interface.
+        count = min(24, len(contacts))
+        pins.extend(contacts[(2 * i + 1) * len(contacts) // (2 * count)] for i in range(count))
+        retention.append([names[parent], names[child], max(1, count // 2)])
+    frame = dict(size=stats["dims"], cells=cells.hex(), owners=bytes(owners.values()).hex(),
+                 names=names, pins=pins, retention=retention, drive=["chassis"],
+                 release=True, barrels=barrels, attach=None)
+    body = dict(kind=kind, mm=stats["mm"], core=stats["core"], split=split, fuel=stats["fuel"],
+                wheel_radius=0, rear_trailer=False, frames=[frame], legs=[])
+    dest = FOUNDRY / kind
+    dest.mkdir(exist_ok=True)
+    (dest / "body.json").write_text(json.dumps(body, separators=(",", ":")) + "\n",
+                                    encoding="utf8", newline="\n")
+    for filename in ("model.vxm", "stats.json"):
+        shutil.copyfile(source / filename, dest / filename)
+    print(kind, len(owners), "cells", len(pins), "pins", len(barrels), "barrels")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path, help="directory containing the four Studio projects")
+    args = parser.parse_args()
+    for model, folder in MODELS.items():
+        convert(model, args.root / folder / "studio")

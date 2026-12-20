@@ -2116,11 +2116,76 @@ fn fleet_chassis_external_scene_shares_the_stock_geometry_and_restores_its_headi
 }
 
 #[test]
+fn foundry_fleet_factory_lines_match_stock_on_shipped_battlefields() {
+    use RangeUnitKind::*;
+    let stock = modding::range_economy::RangeEconomy::stock();
+    for map in ["alpine-pass", "ore-junction", "quarries", "wind-ridge"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../data/range-{map}.ron"));
+        let layout = RangeLayout::from_ron(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let economy = layout.economy.unwrap();
+        for kind in RangeUnitKind::ALL.into_iter().filter(|k| k.fleet_tank()) {
+            let rule = economy.kind(kind).unwrap();
+            let expected = stock.kind(kind).unwrap();
+            assert_eq!((rule.build_secs, rule.body_density),
+                (expected.build_secs, expected.body_density), "{map}: {kind:?}");
+            for kil in [KilFactoryT1, KilFactoryT2, KilFactoryT3, KilFactoryT4] {
+                assert_eq!(economy.produces(kil, kind), stock.produces(kil, kind),
+                    "{map}: {kil:?} -> {kind:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn foundry_fleet_tanks_drive_traverse_and_fire_their_real_muzzles() {
+    use RangeUnitKind::*;
+    for (kind, weapon, barrels) in [(EclipseT1, Weapon::Kinetic, 2),
+        (AegisVortexT1, Weapon::Energy, 1), (BehemothT3, Weapon::Siege, 1),
+        (NimbusT4, Weapon::Annihilation, 1)] {
+        let mut r = arena_of([kind, Tank]);
+        r.set_physics_workers(1);
+        r.set_navigation_workers(1);
+        r.start_battle().unwrap();
+        r.battle.trace_fire(true);
+        assert_eq!(r.battle_weapon(0), Some(weapon), "{kind:?}");
+        assert_eq!(r.battle_muzzles(0).len(), barrels, "{kind:?}");
+        r.battle.actors[1].order = Order::Hold;
+        let start = r.units[0].at;
+        assert!(r.battle_order(0, Order::Move, Some([260, 336])));
+        for _ in 0..90 {
+            r.battle.ai.next_tick = r.tick + r.battle.ai.tuning.decision_ticks;
+            r.step();
+            if r.units[0].at[0] > start[0] { break; }
+        }
+        assert!(r.units[0].at[0] > start[0], "{kind:?} failed to move");
+        let before = r.battle.actors[0].fired;
+        let angle = r.battle.actors[0].turret.angle;
+        assert!(r.battle_order(0, Order::Ground([440, 16, 460]), None));
+        for _ in 0..360 {
+            r.battle.ai.next_tick = r.tick + r.battle.ai.tuning.decision_ticks;
+            r.step();
+            if r.battle.actors[0].fired > before { break; }
+        }
+        assert_ne!(r.battle.actors[0].turret.angle, angle, "{kind:?}");
+        assert!(r.battle.actors[0].fired > before, "{kind:?}: {:?}", r.battle.fire_gate(0));
+    }
+}
+
+#[test]
 fn fleet_chassis_factory_and_sandbox_keep_the_full_rig_and_battle_role() {
     for (factory, kind, expected) in [
         (RangeUnitKind::KilFactoryT1,RangeUnitKind::Meridian,Weapon::Kinetic),
         (RangeUnitKind::KilFactoryT2,RangeUnitKind::Iris,Weapon::Energy),
         (RangeUnitKind::KilFactoryT3,RangeUnitKind::Fumarole,Weapon::Blast),
+        #[cfg(feature = "foundry")]
+        (RangeUnitKind::KilFactoryT1,RangeUnitKind::EclipseT1,Weapon::Kinetic),
+        #[cfg(feature = "foundry")]
+        (RangeUnitKind::KilFactoryT1,RangeUnitKind::AegisVortexT1,Weapon::Energy),
+        #[cfg(feature = "foundry")]
+        (RangeUnitKind::KilFactoryT3,RangeUnitKind::BehemothT3,Weapon::Siege),
+        #[cfg(feature = "foundry")]
+        (RangeUnitKind::KilFactoryT4,RangeUnitKind::NimbusT4,Weapon::Annihilation),
     ] {
         let mut layout = arena_of([factory, RangeUnitKind::Tank]).layout.unwrap();
         layout.idle_enemies = true;

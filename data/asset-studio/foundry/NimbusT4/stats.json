@@ -1,0 +1,129 @@
+{
+  "format": "VXM2",
+  "title": "T-3000 NIMBUS",
+  "callsign": "NMB-3K",
+  "mm": 200,
+  "dims": [
+    61,
+    17,
+    29
+  ],
+  "envelope_m": [
+    9.514,
+    3.368,
+    5.704
+  ],
+  "turret_y": 9,
+  "turret_pivot_glb": [
+    -0.18,
+    1.82,
+    0.0
+  ],
+  "turret_pivot_cells": [
+    30.5,
+    9,
+    14.5
+  ],
+  "pivot_error_m": 0.0,
+  "measured_pivot_glb": [
+    -0.18000000715255737,
+    1.8200000524520874,
+    0.0
+  ],
+  "manual_pivot_glb": [
+    -0.18,
+    1.82,
+    0.0
+  ],
+  "scale_m": 0.989010989010989,
+  "ground_y": 0.0,
+  "map_sizes": {
+    "albedo": 2048,
+    "normal": 2048,
+    "orm": 2048,
+    "emissive": 256
+  },
+  "decoded_bytes": {
+    "albedo": 16777216,
+    "normal": 16777216,
+    "orm": 16777216,
+    "emissive": 262144
+  },
+  "mip_bytes": {
+    "albedo": 22369620,
+    "normal": 22369620,
+    "orm": 22369620,
+    "emissive": 349524
+  },
+  "cells": 6201,
+  "roles": {
+    "armour": 5907,
+    "core": 27,
+    "engine": 224,
+    "engine_components": 1,
+    "weapon": 31,
+    "sensor": 12
+  },
+  "core": [
+    29,
+    3,
+    13,
+    3
+  ],
+  "fuel": [
+    24,
+    4,
+    14
+  ],
+  "barrels": [
+    [
+      [
+        30,
+        10,
+        14
+      ],
+      [
+        61,
+        11,
+        15
+      ],
+      0
+    ]
+  ],
+  "input_tris": 50988,
+  "sliced_verts": 134443,
+  "sliced_tris": 200595,
+  "audit": {
+    "max_tri_span": 1.0,
+    "outside_owner_tris": 0,
+    "max_outside_owner_cells": 0.000118,
+    "cross_turret_y_tris": 0,
+    "wrong_layer_tris": 0,
+    "degenerate_tris": 0,
+    "max_abs_nt": 0.0,
+    "min_n_len": 1.0,
+    "min_t_len": 1.0,
+    "team_tint_tris": 4664
+  },
+  "tex_size": 2048,
+  "emissive_strength": 6.6,
+  "roughness_scale": 1.0,
+  "metallic_scale": 1.0,
+  "qoi_bytes": {
+    "albedo": 3955181,
+    "normal": 4237468,
+    "orm": 5153348,
+    "emissive": 1236
+  },
+  "vxm_bytes": 23041094,
+  "sections": {
+    "header": 72,
+    "cells": 31005,
+    "vertices": 6453264,
+    "triangles": 3209520,
+    "albedo": 3955181,
+    "normal": 4237468,
+    "orm": 5153348,
+    "emissive": 1236
+  }
+}

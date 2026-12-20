@@ -6,6 +6,7 @@
 *.u8 binary
 *.glb binary
 *.vxp binary
+*.vxm binary
 *.vxf binary
 *.tile binary
 # Generated galleries have embedded data. Keep LF for reproducible HTML.

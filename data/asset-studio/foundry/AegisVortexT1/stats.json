@@ -1,0 +1,129 @@
+{
+  "format": "VXM2",
+  "title": "T-3000 AEGIS-VORTEX",
+  "callsign": "AEG-T1",
+  "mm": 200,
+  "dims": [
+    37,
+    11,
+    18
+  ],
+  "envelope_m": [
+    6.975,
+    2.112,
+    3.406
+  ],
+  "turret_y": 7,
+  "turret_pivot_glb": [
+    0.0,
+    1.4062,
+    0.0
+  ],
+  "turret_pivot_cells": [
+    18.5,
+    7,
+    9.0
+  ],
+  "pivot_error_m": 0.0,
+  "measured_pivot_glb": [
+    0.0,
+    1.40625,
+    0.0
+  ],
+  "manual_pivot_glb": [
+    0.0,
+    1.40625,
+    0.0
+  ],
+  "scale_m": 0.9955555555555556,
+  "ground_y": 0.0,
+  "map_sizes": {
+    "albedo": 2048,
+    "normal": 2048,
+    "orm": 2048,
+    "emissive": 256
+  },
+  "decoded_bytes": {
+    "albedo": 16777216,
+    "normal": 16777216,
+    "orm": 16777216,
+    "emissive": 262144
+  },
+  "mip_bytes": {
+    "albedo": 22369620,
+    "normal": 22369620,
+    "orm": 22369620,
+    "emissive": 349524
+  },
+  "cells": 3332,
+  "roles": {
+    "armour": 3050,
+    "core": 27,
+    "engine": 224,
+    "engine_components": 1,
+    "weapon": 19,
+    "sensor": 12
+  },
+  "core": [
+    17,
+    2,
+    7,
+    3
+  ],
+  "fuel": [
+    12,
+    3,
+    9
+  ],
+  "barrels": [
+    [
+      [
+        18,
+        8,
+        9
+      ],
+      [
+        37,
+        9,
+        10
+      ],
+      0
+    ]
+  ],
+  "input_tris": 31576,
+  "sliced_verts": 124495,
+  "sliced_tris": 141008,
+  "audit": {
+    "max_tri_span": 1.000072,
+    "outside_owner_tris": 0,
+    "max_outside_owner_cells": 0.000117,
+    "cross_turret_y_tris": 0,
+    "wrong_layer_tris": 0,
+    "degenerate_tris": 0,
+    "max_abs_nt": 0.0,
+    "min_n_len": 1.0,
+    "min_t_len": 1.0,
+    "team_tint_tris": 2571
+  },
+  "tex_size": 2048,
+  "emissive_strength": 6.5,
+  "roughness_scale": 1.0,
+  "metallic_scale": 1.0,
+  "qoi_bytes": {
+    "albedo": 3680511,
+    "normal": 3134850,
+    "orm": 4259133,
+    "emissive": 1236
+  },
+  "vxm_bytes": 19324356,
+  "sections": {
+    "header": 78,
+    "cells": 16660,
+    "vertices": 5975760,
+    "triangles": 2256128,
+    "albedo": 3680511,
+    "normal": 3134850,
+    "orm": 4259133,
+    "emissive": 1236
+  }
+}

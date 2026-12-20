@@ -1067,7 +1067,7 @@ impl Effects {
                     } else {
                         1.0
                     };
-                    let barrels = if unit.kind == RangeUnitKind::EidolonTank {
+                    let barrels = if matches!(unit.kind, RangeUnitKind::EidolonTank | RangeUnitKind::EclipseT1) {
                         2
                     } else {
                         1

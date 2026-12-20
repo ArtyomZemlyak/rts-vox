@@ -1614,7 +1614,7 @@ impl RangeUnit {
     }
     /// The layout course's speeds, steps and route tuning for this kind.
     pub(crate) fn apply_course(&mut self, c: &modding::range::RangeCourse) {
-        let tracked = matches!(
+        let tracked = self.kind.fleet_tank() || matches!(
             self.kind,
             RangeUnitKind::Tank
                 | RangeUnitKind::LightningTank
@@ -1696,11 +1696,13 @@ impl RangeUnit {
             RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole => {
                 return studio_rig::vehicle(kind, at);
             }
-            RangeUnitKind::Tank => TANK.get_or_init(voxel::unit::tank).clone(),
+            // Classic has no VXM catalog. Use the paired / single stock weapon rigs.
+            RangeUnitKind::AegisVortexT1 | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4
+            | RangeUnitKind::Tank => TANK.get_or_init(voxel::unit::tank).clone(),
             RangeUnitKind::LightningTank => LIGHTNING_TANK
                 .get_or_init(voxel::unit::lightning_tank)
                 .clone(),
-            RangeUnitKind::EidolonTank => {
+            RangeUnitKind::EclipseT1 | RangeUnitKind::EidolonTank => {
                 EIDOLON_TANK.get_or_init(voxel::unit::eidolon_tank).clone()
             }
             RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),

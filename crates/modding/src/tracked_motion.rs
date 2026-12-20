@@ -26,8 +26,8 @@ impl Tuning {
     pub fn speed(&self,kind:RangeUnitKind,baseline:i32)->Option<i32> {
         use RangeUnitKind::*;
         let pct=match kind {
-            Tank|EidolonTank|Artillery|Meridian=>100,
-            Fumarole=>self.crawler_speed_pct,
+            Tank|EidolonTank|Artillery|Meridian|EclipseT1|AegisVortexT1=>100,
+            Fumarole|BehemothT3|NimbusT4=>self.crawler_speed_pct,
             LightningTank|ArtilleryT2=>self.tier2_speed_pct,
             Crawler=>self.tier2_speed_pct,
             PryahaT4|KupelT4=>self.crawler_speed_pct,

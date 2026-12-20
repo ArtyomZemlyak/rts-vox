@@ -131,7 +131,7 @@ pub fn stock(kind: crate::range::RangeUnitKind) -> Option<&'static Assembly> {
             v
         })
         .iter()
-        .find(|(k, _)| *k == kind)
+        .find(|(k, _)| *k == kind.classic_rig())
         .map(|p| &p.1)
 }
 

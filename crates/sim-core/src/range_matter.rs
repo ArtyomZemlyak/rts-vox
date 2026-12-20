@@ -2750,7 +2750,11 @@ impl Matter {
                     _ if u.authored_template().is_some() => (**u.authored_template().unwrap()).clone(),
                     modding::range::RangeUnitKind::Meridian
                     | modding::range::RangeUnitKind::Iris
-                    | modding::range::RangeUnitKind::Fumarole => RangeUnit::of_kind(u.kind, u.at).body,
+                    | modding::range::RangeUnitKind::Fumarole
+                    | modding::range::RangeUnitKind::EclipseT1
+                    | modding::range::RangeUnitKind::AegisVortexT1
+                    | modding::range::RangeUnitKind::BehemothT3
+                    | modding::range::RangeUnitKind::NimbusT4 => RangeUnit::of_kind(u.kind, u.at).body,
                     modding::range::RangeUnitKind::Tank => voxel::unit::tank(),
                     modding::range::RangeUnitKind::Crawler => voxel::unit::crawler(),
                     modding::range::RangeUnitKind::Artillery => voxel::unit::artillery(),

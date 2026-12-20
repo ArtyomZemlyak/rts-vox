@@ -263,23 +263,96 @@ fn explicit_group_assigns_all_selected_drones_and_warehouse_resumes_automatic_di
 }
 
 #[test]
-fn fleet_catalog_keeps_the_three_rigs_in_sandbox_and_in_their_factory_tiers() {
-    use RangeUnitKind::{Meridian, Iris, Fumarole};
+fn fleet_catalog_keeps_new_units_in_sandbox_and_in_their_factory_tiers() {
+    use RangeUnitKind::*;
     let (sim, _) = fixture();
     let mut c = Catalog { context: Context::Sandbox, category: 3, ..default() };
-    assert_eq!(choices(&c, &sim), [Meridian, Iris, Fumarole]);
-    for (t, kind) in [(1, Meridian), (2, Iris), (3, Fumarole)] {
+    assert_eq!(choices(&c, &sim), [Meridian, Iris, Fumarole, EclipseT1, AegisVortexT1, BehemothT3, NimbusT4]);
+    for (t, kinds) in [(1, &[Meridian, EclipseT1, AegisVortexT1][..]), (2, &[Iris]),
+                       (3, &[Fumarole, BehemothT3]), (4, &[NimbusT4])] {
         c.tier = t;
         c.context = Context::Sandbox;
-        assert_eq!(choices(&c, &sim), [kind]);
+        assert_eq!(choices(&c, &sim), kinds);
         c.context = Context::Factory(1);
-        assert_eq!(choices(&c, &sim), [kind]);
-        assert_eq!(required_factory_tier(&sim, 1, kind), (t > 1).then_some(t));
+        assert_eq!(choices(&c, &sim), kinds);
+        for &kind in kinds {
+            assert_eq!(required_factory_tier(&sim, 1, kind), (t > 1).then_some(t));
+        }
     }
     c.tier = 0;
-    assert_eq!(choices(&c, &sim), [Meridian]);
+    assert_eq!(choices(&c, &sim), [Meridian, EclipseT1, AegisVortexT1]);
     c.context = Context::Engineer(0);
     assert!(choices(&c, &sim).is_empty());
+}
+
+#[test]
+fn fleet_catalog_pages_select_and_place_every_kind_for_both_sides() {
+    let mut layout = modding::laboratory::Definition::stock().layout;
+    layout.battle = true;
+    layout.size = [8192, 1024, 8192];
+    layout.clear_min = [1, 1];
+    layout.clear_max = [8191, 8191];
+    layout.units.clear();
+    layout.blocks.clear();
+    let sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
+    let mut app = app_for_fixture((sim, Workshop::new(Some(layout), false)));
+    app.world_mut().resource_mut::<panel::Panel>().sandbox = true;
+    app.update();
+    // Drive the normal cursor ray, placement validation and left-button handler.
+    use bevy::camera::{CameraProjection, RenderTargetInfo};
+    let mut window = Window {
+        resolution: bevy::window::WindowResolution::new(1600, 900).with_scale_factor_override(1.),
+        focused: true,
+        ..default()
+    };
+    window.set_cursor_position(Some(Vec2::new(800., 450.)));
+    app.world_mut().spawn(window);
+    let mut camera = Camera::default();
+    camera.computed.target_info = Some(RenderTargetInfo {
+        physical_size: UVec2::new(1600, 900), scale_factor: 1.,
+    });
+    let mut projection = OrthographicProjection::default_3d();
+    projection.update(1600., 900.);
+    camera.computed.clip_from_view = projection.get_clip_from_view();
+    let camera_id = app.world_mut().spawn((camera, GasCamera)).id();
+    for (category, allied) in [(0, true), (1, false), (2, false)] {
+        click(&mut app, Action::Category(category));
+        click(&mut app, Action::Side(allied));
+        let expected: Vec<_> = RangeUnitKind::ALL.into_iter()
+            .filter(|k| category == 0 || k.emplacement() == (category == 2)).collect();
+        let per_page = catalogue_page_size(Vec2::new(1600., 900.));
+        {
+            let mut catalog = app.world_mut().resource_mut::<Catalog>();
+            catalog.per_page = per_page;
+            catalog.pages = expected.len().div_ceil(per_page);
+        }
+        for (i, kind) in expected.into_iter().enumerate() {
+            if i > 0 && i % per_page == 0 {
+                click(&mut app, Action::Page(1));
+            }
+            click(&mut app, Action::Choose(i % per_page));
+            let c = app.world().resource::<Catalog>();
+            assert_eq!((c.pending, c.allied), (Some(kind), allied));
+            let id = app.world().resource::<Scene>().sim.units.len();
+            let x = 512 + id as i32 % 9 * 880;
+            let z = 512 + id as i32 / 9 * 880;
+            let view = Transform::from_xyz(x as f32, 800., z as f32).looking_to(-Vec3::Y, -Vec3::Z);
+            app.world_mut().entity_mut(camera_id).insert(GlobalTransform::from(view));
+            app.update();
+            let c = app.world().resource::<Catalog>();
+            assert_eq!(c.hover.map(|([x, _, z], invalid)| (x, z, invalid)),
+                Some((x, z, false)), "{kind:?}: {:?}", c.hover_issue);
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+            app.update();
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset(MouseButton::Left);
+            let scene = app.world().resource::<Scene>();
+            let sim = &scene.sim;
+            assert_eq!(sim.units.len(), id + 1, "{kind:?}: {}", scene.notice);
+            assert_eq!((sim.units[id].kind, sim.allied(id)), (kind, allied));
+            assert!(sim.units[id].status.alive);
+        }
+    }
+    assert_eq!(app.world().resource::<Scene>().sim.units.len(), 2 * RangeUnitKind::COUNT);
 }
 
 #[test]

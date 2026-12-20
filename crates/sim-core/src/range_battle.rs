@@ -373,13 +373,19 @@ pub(super) fn effective_weapon(
     if kind == RangeUnitKind::NuclearSilo {
         return Some(Weapon::Nuclear);
     }
-    if kind == RangeUnitKind::Meridian {
+    if matches!(kind, RangeUnitKind::Meridian | RangeUnitKind::EclipseT1) {
         return Some(Weapon::Kinetic);
+    }
+    if kind == RangeUnitKind::BehemothT3 {
+        return Some(Weapon::Siege);
+    }
+    if kind == RangeUnitKind::NimbusT4 {
+        return Some(Weapon::Annihilation);
     }
     if kind == RangeUnitKind::Fumarole {
         return Some(Weapon::Blast);
     }
-    if matches!(kind, RangeUnitKind::Commander | RangeUnitKind::Iris) {
+    if matches!(kind, RangeUnitKind::Commander | RangeUnitKind::Iris | RangeUnitKind::AegisVortexT1) {
         return Some(Weapon::Energy);
     }
     if matches!(
@@ -441,6 +447,10 @@ pub(super) fn effective_weapon(
                     | RangeUnitKind::Meridian
                     | RangeUnitKind::Iris
                     | RangeUnitKind::Fumarole
+                    | RangeUnitKind::EclipseT1
+                    | RangeUnitKind::AegisVortexT1
+                    | RangeUnitKind::BehemothT3
+                    | RangeUnitKind::NimbusT4
                     | RangeUnitKind::EidolonTank
                     | RangeUnitKind::LightningTank
                     | RangeUnitKind::Artillery
@@ -3388,7 +3398,10 @@ impl BlastRange {
                             | RangeUnitKind::SkobaDrone => None,
                             RangeUnitKind::Spider => Some(Weapon::Laser),
                             RangeUnitKind::LightningTank => Some(Weapon::Lightning),
-                            RangeUnitKind::EidolonTank | RangeUnitKind::Meridian => Some(Weapon::Kinetic),
+                            RangeUnitKind::EidolonTank | RangeUnitKind::Meridian | RangeUnitKind::EclipseT1 => Some(Weapon::Kinetic),
+                            RangeUnitKind::AegisVortexT1 => Some(Weapon::Energy),
+                            RangeUnitKind::BehemothT3 => Some(Weapon::Siege),
+                            RangeUnitKind::NimbusT4 => Some(Weapon::Annihilation),
                             RangeUnitKind::Iris => Some(Weapon::Energy),
                             RangeUnitKind::Fumarole => Some(Weapon::Blast),
                             RangeUnitKind::Strider => Some(Weapon::MachineGun),
@@ -4881,7 +4894,7 @@ impl BlastRange {
             }
             // The three articulated designs fire discrete rounds. Treating
             // them as a continuous stream skips their firing arc and cooldown.
-            let shell = kind.studio_chassis() || matches!(
+            let shell = kind.studio_chassis() || kind.fleet_tank() || matches!(
                 kind,
                 RangeUnitKind::Tank
                     | RangeUnitKind::EidolonTank
@@ -4896,7 +4909,7 @@ impl BlastRange {
             let muzzles = weapons::muzzles(&self.units[id], a.turret.angle);
             let count = if weapon == Weapon::Canister {
                 b.tuning.canister.pellets
-            } else if kind == RangeUnitKind::EidolonTank {
+            } else if matches!(kind, RangeUnitKind::EidolonTank | RangeUnitKind::EclipseT1) {
                 muzzles.len().min(2)
             } else if shell {
                 1
@@ -5064,7 +5077,7 @@ impl BlastRange {
         record_gate(&mut b.fire_trace, id, FireGate::Fired);
         let speed = config.shell_speed;
         for barrel in 0..count {
-            let muzzle = muzzles[if shell && kind != RangeUnitKind::EidolonTank {
+            let muzzle = muzzles[if shell && !matches!(kind, RangeUnitKind::EidolonTank | RangeUnitKind::EclipseT1) {
                 0
             } else {
                 barrel

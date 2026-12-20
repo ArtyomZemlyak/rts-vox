@@ -351,6 +351,20 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn fleet_ghost_and_card_use_the_full_rigid_shell() {
+        for kind in RangeUnitKind::ALL.into_iter().filter(|k| k.fleet_tank()) {
+            let unit = sim_core::blast::RangeUnit::of_kind(kind, [0; 3]);
+            let pack = render::model::polygon::bound(unit.authored_template().unwrap()).unwrap();
+            let ghost = placement_surface(&unit.body, Some(kind), Some(pack));
+            assert!(!ghost.idx.is_empty(), "{kind:?}");
+            assert_eq!(ghost.pos.len(), ghost.nrm.len());
+            assert!(ghost.pos.iter().flatten().all(|v| v.is_finite()));
+            assert!(ghost.idx.iter().all(|&i| (i as usize) < ghost.pos.len()));
+        }
+    }
+
     #[test]
     fn placement_surface_emits_geometry_for_vxm2_pbr_pack() {
         // Minimal valid 16x16 QOI blob (1 RGBA pixel + 255 RUN pixels).

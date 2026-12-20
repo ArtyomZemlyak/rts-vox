@@ -429,12 +429,17 @@ mod tests {
         assert_eq!(
             e.products(RangeUnitKind::KilFactoryT1),
             &[RangeUnitKind::Tank, RangeUnitKind::EidolonTank, RangeUnitKind::Meridian,
-              RangeUnitKind::Artillery, RangeUnitKind::Crawler, RangeUnitKind::KilFactoryT2]
+              RangeUnitKind::Artillery, RangeUnitKind::Crawler, RangeUnitKind::EclipseT1,
+              RangeUnitKind::AegisVortexT1, RangeUnitKind::KilFactoryT2]
         );
         let lines = [RangeUnitKind::KilFactoryT1,RangeUnitKind::KilFactoryT2,
                      RangeUnitKind::KilFactoryT3,RangeUnitKind::KilFactoryT4];
         for (i, line) in lines.into_iter().enumerate() {
             assert!(e.produces(line, RangeUnitKind::Meridian));
+            assert!(e.produces(line, RangeUnitKind::EclipseT1));
+            assert!(e.produces(line, RangeUnitKind::AegisVortexT1));
+            assert_eq!(e.produces(line, RangeUnitKind::BehemothT3), i >= 2);
+            assert_eq!(e.produces(line, RangeUnitKind::NimbusT4), i >= 3);
             assert_eq!(e.produces(line, RangeUnitKind::Iris), i >= 1);
             assert_eq!(e.produces(line, RangeUnitKind::Fumarole), i >= 2);
         }

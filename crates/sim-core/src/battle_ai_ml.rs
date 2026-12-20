@@ -472,6 +472,10 @@ fn is_long_range_kind(kind: RangeUnitKind) -> i8 {
             | RangeUnitKind::Commander
             | RangeUnitKind::LightningTank
             | RangeUnitKind::EidolonTank
+            | RangeUnitKind::EclipseT1
+            | RangeUnitKind::AegisVortexT1
+            | RangeUnitKind::BehemothT3
+            | RangeUnitKind::NimbusT4
     ) {
         0
     } else {
@@ -1164,6 +1168,10 @@ pub(crate) fn decide_tactical_ml_traced_with_meta(
                         RangeUnitKind::Tank
                             | RangeUnitKind::LightningTank
                             | RangeUnitKind::EidolonTank
+                            | RangeUnitKind::EclipseT1
+                            | RangeUnitKind::AegisVortexT1
+                            | RangeUnitKind::BehemothT3
+                            | RangeUnitKind::NimbusT4
                             | RangeUnitKind::Artillery
                             | RangeUnitKind::ArtilleryT2
                             | RangeUnitKind::Strider

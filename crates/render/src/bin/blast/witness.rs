@@ -1368,12 +1368,13 @@ fn build_body(
             .filter(|p| p.polygonal && p.atlas && !p.pack.is_pbr())
             .map(|_| model_atlas::buffer(bufs.iter()));
         for (pbr_finish, mut pbuf) in pbr_meshes {
-            if unit.revision.dead && pbr_finish != Surface::Cut {
-                wreck::charred_pbr(&mut pbuf);
-            }
             let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
             for p in &mut pbuf.pos {
                 *p = p.map(|v| v * scale);
+            }
+            // Match detached sections: sample soot after conversion to world units.
+            if unit.revision.dead && pbr_finish != Surface::Cut {
+                wreck::charred_pbr(&mut pbuf);
             }
             result.push(Built {
                 mesh: model_atlas::into_pbr_mesh(pbuf),

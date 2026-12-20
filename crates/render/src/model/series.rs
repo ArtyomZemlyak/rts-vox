@@ -28,6 +28,8 @@ fn data(kind: RangeUnitKind) -> &'static [u8] {
                 $(RangeUnitKind::$tag => include_bytes!(concat!(
                     "../../../../data/asset-studio/fleet/series/", stringify!($tag), ".vxf"
                 )).as_slice(),)*
+                RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1
+                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => data(kind.classic_rig()),
                 RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole => &[],
             }
         };

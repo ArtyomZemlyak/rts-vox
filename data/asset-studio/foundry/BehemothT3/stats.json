@@ -1,0 +1,129 @@
+{
+  "format": "VXM2",
+  "title": "T-3000 BEHEMOTH",
+  "callsign": "BHM-3K",
+  "mm": 200,
+  "dims": [
+    64,
+    20,
+    30
+  ],
+  "envelope_m": [
+    9.876,
+    3.797,
+    5.909
+  ],
+  "turret_y": 9,
+  "turret_pivot_glb": [
+    -0.28,
+    1.84,
+    0.0
+  ],
+  "turret_pivot_cells": [
+    32.0,
+    9,
+    15.0
+  ],
+  "pivot_error_m": 0.0,
+  "measured_pivot_glb": [
+    -0.2800000011920929,
+    1.840000033378601,
+    0.0
+  ],
+  "manual_pivot_glb": [
+    -0.28,
+    1.84,
+    0.0
+  ],
+  "scale_m": 0.9782608695652174,
+  "ground_y": 0.0,
+  "map_sizes": {
+    "albedo": 2048,
+    "normal": 2048,
+    "orm": 2048,
+    "emissive": 256
+  },
+  "decoded_bytes": {
+    "albedo": 16777216,
+    "normal": 16777216,
+    "orm": 16777216,
+    "emissive": 262144
+  },
+  "mip_bytes": {
+    "albedo": 22369620,
+    "normal": 22369620,
+    "orm": 22369620,
+    "emissive": 349524
+  },
+  "cells": 8361,
+  "roles": {
+    "armour": 8066,
+    "core": 27,
+    "engine": 224,
+    "engine_components": 1,
+    "weapon": 32,
+    "sensor": 12
+  },
+  "core": [
+    30,
+    3,
+    13,
+    3
+  ],
+  "fuel": [
+    25,
+    4,
+    15
+  ],
+  "barrels": [
+    [
+      [
+        32,
+        10,
+        15
+      ],
+      [
+        64,
+        11,
+        16
+      ],
+      0
+    ]
+  ],
+  "input_tris": 41984,
+  "sliced_verts": 165572,
+  "sliced_tris": 211602,
+  "audit": {
+    "max_tri_span": 1.0,
+    "outside_owner_tris": 0,
+    "max_outside_owner_cells": 9.9e-05,
+    "cross_turret_y_tris": 0,
+    "wrong_layer_tris": 0,
+    "degenerate_tris": 0,
+    "max_abs_nt": 0.0,
+    "min_n_len": 1.0,
+    "min_t_len": 1.0,
+    "team_tint_tris": 1561
+  },
+  "tex_size": 2048,
+  "emissive_strength": 6.5,
+  "roughness_scale": 1.0,
+  "metallic_scale": 1.0,
+  "qoi_bytes": {
+    "albedo": 4193655,
+    "normal": 5990630,
+    "orm": 6430564,
+    "emissive": 1201
+  },
+  "vxm_bytes": 27991017,
+  "sections": {
+    "header": 74,
+    "cells": 41805,
+    "vertices": 7947456,
+    "triangles": 3385632,
+    "albedo": 4193655,
+    "normal": 5990630,
+    "orm": 6430564,
+    "emissive": 1201
+  }
+}

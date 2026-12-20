@@ -519,9 +519,9 @@ pub fn tier(kind: RangeUnitKind) -> u8 {
     match kind {
         Strider | Iris | TurretT2 | ArtilleryT2 | ArtilleryTurretT2 | LightningTank | KilFactoryT2
         | PowerPlantT2 => 2,
-        Spider | Fumarole | Walker04 | ArtilleryTurretT3 | NuclearSilo | RazlomT3 | KilFactoryT3
+        Spider | Fumarole | BehemothT3 | Walker04 | ArtilleryTurretT3 | NuclearSilo | RazlomT3 | KilFactoryT3
         | PowerPlantT3 => 3,
-        KilFactoryT4 | PryahaT4 | KupelT4 => 4,
+        KilFactoryT4 | PryahaT4 | KupelT4 | NimbusT4 => 4,
         _ => 1,
     }
 }
@@ -624,7 +624,7 @@ fn choices(c: &Catalog, sim: &BlastRange) -> Vec<RangeUnitKind> {
                 && match c.category {
                     1 => !k.emplacement(),
                     2 => k.emplacement(),
-                    3 => k.studio_chassis(),
+                    3 => k.studio_chassis() || k.fleet_tank(),
                     _ => true,
                 }
         })
@@ -918,6 +918,10 @@ pub(super) struct RecipeHover {
 fn role_subtitle(kind: RangeUnitKind) -> &'static str {
     use RangeUnitKind::*;
     match kind {
+        EclipseT1 => "Тяжёлый танк · спаренные бронебойные пушки",
+        AegisVortexT1 => "Тактическая платформа · энергетический рельсотрон",
+        BehemothT3 => "Тяжёлый танк · осадная пушка",
+        NimbusT4 => "Квантовая установка · аннигиляционный снаряд",
         Tank => "Линейный бронетанк прорыва",
         Meridian => "Колёсный разведчик · импульсный проектор",
         Iris => "Четырёхопорный шагоход · энергоизлучатель",
@@ -1429,6 +1433,16 @@ pub fn input(
         c.hover_tick = None;
         c.tier = 0;
         c.category = 0;
+        if next == Context::Sandbox && scene.out.is_some() {
+            match std::env::var("RTS_BUILD_CAPTURE_CASE").as_deref() {
+                Ok("fleet") => c.category = 3,
+                Ok("fleet-ghost") => {
+                    c.category = 3;
+                    c.pending = Some(RangeUnitKind::EclipseT1);
+                }
+                _ => {}
+            }
+        }
         c.page = 0;
         c.queue_page = 0;
         c.yaw = 0;
@@ -1676,11 +1690,15 @@ pub fn input(
     let Ok(window) = windows.single() else {
         return;
     };
-    if !window.focused || streaming.as_ref().is_some_and(|s| s.loading()) {
-        c.hover = None;
-        return;
-    }
-    let Some(cursor) = window.cursor_position() else {
+    // Background captures have no OS cursor. Use the same ray and placement checks.
+    let cursor = if scene.out.is_some()
+        && std::env::var("RTS_BUILD_CAPTURE_CASE").as_deref() == Ok("fleet-ghost")
+    {
+        Some(window.size() * 0.5)
+    } else {
+        window.cursor_position().filter(|_| window.focused)
+    };
+    let Some(cursor) = cursor.filter(|_| !streaming.as_ref().is_some_and(|s| s.loading())) else {
         c.hover = None;
         return;
     };

@@ -138,6 +138,7 @@ fn clean_callsign(kind: RangeUnitKind, compact: bool) -> &'static str {
         NuclearSilo => if compact { "ШАХТА" } else { "ЯДЕРНАЯ ШАХТА" },
         PryahaT4 => "ПРЯХА Т4",
         KupelT4 => "КУПЕЛЬ Т4",
+        EclipseT1 | AegisVortexT1 | BehemothT3 | NimbusT4 => crate::unit_names::names(kind).short,
         Meridian => "МЕРИДИАН",
         Iris => "ИРИС",
         Fumarole => "ФУМАРОЛА",
@@ -182,6 +183,7 @@ fn line_item_name(kind: RangeUnitKind) -> &'static str {
         NuclearSilo => "Шахта",
         PryahaT4 => "Пряха Т4",
         KupelT4 => "Купель Т4",
+        EclipseT1 | AegisVortexT1 | BehemothT3 | NimbusT4 => crate::unit_names::names(kind).full,
         Meridian => "Меридиан",
         Iris => "Ирис",
         Fumarole => "Фумарола",
@@ -229,6 +231,10 @@ fn combat_weapon_label(
                 "Электроразряд".into()
             }
         }
+        RangeUnitKind::EclipseT1 => "Спаренные пушки".into(),
+        RangeUnitKind::AegisVortexT1 => "Рельсотрон".into(),
+        RangeUnitKind::BehemothT3 => "Осадная пушка".into(),
+        RangeUnitKind::NimbusT4 => "Квантовая пушка".into(),
         RangeUnitKind::Meridian => "Импульсный проектор".into(),
         RangeUnitKind::Iris => "Энергетический излучатель".into(),
         RangeUnitKind::Fumarole => "Фугасный проектор".into(),

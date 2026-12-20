@@ -125,15 +125,13 @@ impl StudioMaps {
         }))
     }
 
-    pub fn finish(&mut self, images: &mut Assets<Image>, materials: &mut Assets<StandardMaterial>) -> PbrMaterialBank {
-        let mut bank = PbrMaterialBank::default();
+    pub fn finish(&mut self, bank: &mut PbrMaterialBank, images: &mut Assets<Image>, materials: &mut Assets<StandardMaterial>) {
         if let Some((id, worker)) = self.0.take() {
             bank.get_or_insert_with(id, PbrState::Powered, || {
                 let tex = render::model::polygon::catalog_pack(id)?.pbr_textures()?;
                 PbrMaterialBank::publish(tex, worker.join().ok()??, images, materials)
             });
         }
-        bank
     }
 }
 
@@ -192,8 +190,11 @@ impl PbrMaterialBank {
         if *TRACE.get_or_init(|| std::env::var_os("RTS_VOX_PBR_TRACE").is_some()) {
             let mat = materials.get(&handle)?;
             let lit = mat.emissive_texture.is_some() && mat.emissive != LinearRgba::BLACK;
-            let surface = if surface == Surface::Cut { "pbr_cut" } else { "shell" };
-            eprintln!("STUDIO {surface} state={state:?} lit={lit}");
+            match surface {
+                Surface::Shell(id) => eprintln!("STUDIO shell state={state:?} lit={lit} pack={id}"),
+                Surface::Cut => eprintln!("STUDIO pbr_cut state={state:?} lit={lit}"),
+                Surface::Finish(_) => unreachable!(),
+            }
         }
         Some(handle)
     }
@@ -645,6 +646,36 @@ mod tests {
         assert_eq!(bank.burned_for(&unpowered), Some(burned_h.clone()));
         assert_eq!(bank.burned_for(&clean_h), Some(burned_h.clone()));
         assert_eq!(bank.burned_for(&burned_h), None);
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn fleet_materials_load_once_per_pack_without_studio_or_atlas() {
+        use modding::range::RangeUnitKind;
+        let mut images = Assets::<Image>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut bank = PbrMaterialBank::default();
+        StudioMaps::start(None).finish(&mut bank, &mut images, &mut materials);
+        assert!(bank.entries.is_empty() && images.is_empty());
+        for kind in RangeUnitKind::ALL.into_iter().filter(|k| k.fleet_tank()) {
+            let template = sim_core::blast::foundry::template(kind).unwrap();
+            let pack = render::model::polygon::bound(template).unwrap();
+            let shell = Surface::Shell(pack.catalog_index());
+            let live = bank.surface(shell, PbrState::Powered, &mut images, &mut materials).unwrap();
+            let count = images.len();
+            let cold = bank.surface(shell, PbrState::Unpowered, &mut images, &mut materials).unwrap();
+            let dead = bank.surface(shell, PbrState::Burned, &mut images, &mut materials).unwrap();
+            assert_eq!(bank.burned_for(&live), Some(dead.clone()));
+            assert_eq!(bank.burned_for(&cold), Some(dead.clone()));
+            assert_eq!(bank.surface(shell, PbrState::Powered, &mut images, &mut materials), Some(live.clone()));
+            assert_eq!(count, images.len());
+            assert!(materials.get(&live).unwrap().emissive_texture.is_some());
+            for handle in [cold, dead] {
+                assert!(materials.get(&handle).unwrap().emissive_texture.is_none());
+            }
+        }
+        assert_eq!(bank.entries.len(), 4);
+        assert_eq!(materials.len(), 12);
     }
 
     #[test]

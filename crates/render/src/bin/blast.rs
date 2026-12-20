@@ -952,7 +952,7 @@ fn main() {
                 };
                 studio_dir = Some(std::path::PathBuf::from(dir));
             }
-            "--range" => {
+            "--range" | "--scene" => {
                 i += 1;
                 layout_file = Some(args[i].clone());
             }
@@ -1616,6 +1616,7 @@ fn main() {
             ui_motion::MotionPlugin,
             ui_acceptance::AcceptancePlugin,
         ))
+        .init_resource::<model_atlas::PbrMaterialBank>()
         .insert_resource(studio_maps)
         .insert_resource(PolygonModels(std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels")))
         .init_resource::<ModelFeedback>()
@@ -2149,6 +2150,7 @@ fn mesh(b: &MeshBuf) -> Mesh {
 fn setup(
     mut commands: Commands,
     mut studio_maps: ResMut<model_atlas::StudioMaps>,
+    mut pbr_bank: ResMut<model_atlas::PbrMaterialBank>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -2174,9 +2176,11 @@ fn setup(
     if atlas {
         commands.insert_resource(model_atlas::Atlas::from_materials(&mut images, &mut materials, &finishes));
     }
-    commands.insert_resource(studio_maps.finish(&mut images, &mut materials));
-    let [meridian, iris, fumarole] =
-        [RangeUnitKind::Meridian, RangeUnitKind::Iris, RangeUnitKind::Fumarole]
+    studio_maps.finish(&mut pbr_bank, &mut images, &mut materials);
+    let [meridian, iris, fumarole, eclipse, aegis, behemoth, nimbus] =
+        [RangeUnitKind::Meridian, RangeUnitKind::Iris, RangeUnitKind::Fumarole,
+         RangeUnitKind::EclipseT1, RangeUnitKind::AegisVortexT1,
+         RangeUnitKind::BehemothT3, RangeUnitKind::NimbusT4]
             .map(|kind| sim_core::blast::RangeUnit::of_kind(kind, [0; 3]).body);
     commands.insert_resource(WitnessArt {
         materials: finishes.clone(),
@@ -2213,6 +2217,10 @@ fn setup(
             SkinBindings::structural(&meridian),
             SkinBindings::structural(&iris),
             SkinBindings::structural(&fumarole),
+            SkinBindings::structural(&eclipse),
+            SkinBindings::structural(&aegis),
+            SkinBindings::structural(&behemoth),
+            SkinBindings::structural(&nimbus),
         ]),
         pristine: Arc::new([
             voxel::unit::tank(),
@@ -2243,7 +2251,7 @@ fn setup(
             voxel::unit::power_plant_t3(),
             voxel::unit::pryaha(),
             voxel::unit::kupel(),
-            meridian, iris, fumarole,
+            meridian, iris, fumarole, eclipse, aegis, behemoth, nimbus,
         ]),
         seen: Vec::new(),
         pending: Vec::new(),

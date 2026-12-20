@@ -482,6 +482,18 @@ fn completed_storage_crew_requires_paid_material() {
 
 #[test]
 fn commander_repairs_with_real_matter_and_preserves_active_order_on_restore() {
+    verify_commander_repair(RangeUnitKind::Tank);
+}
+
+#[cfg(feature = "foundry")]
+#[test]
+fn foundry_fleet_commander_repairs_each_tank_at_its_own_density() {
+    for kind in RangeUnitKind::ALL.into_iter().filter(|kind| kind.fleet_tank()) {
+        verify_commander_repair(kind);
+    }
+}
+
+fn verify_commander_repair(kind: RangeUnitKind) {
     let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
     layout.battle = true;
     layout.idle_enemies = true;
@@ -496,19 +508,25 @@ fn commander_repairs_with_real_matter_and_preserves_active_order_on_restore() {
     layout.clear_max = [1536, 1536];
     layout.units = vec![
         RangeUnitDef { allied: true, kind: RangeUnitKind::Commander, at: [600, 16, 700], weapon: None },
-        RangeUnitDef { allied: true, kind: RangeUnitKind::Tank, at: [850, 16, 700], weapon: None },
+        RangeUnitDef { allied: true, kind, at: [850, 16, 700], weapon: None },
         RangeUnitDef { allied: false, kind: RangeUnitKind::Tank, at: [1300, 16, 1300], weapon: None },
     ];
-    layout.economy = Some(legacy_economy());
+    let mut economy = legacy_economy();
+    if kind.fleet_tank() {
+        let stock = modding::range_economy::RangeEconomy::stock();
+        economy.kinds.iter_mut().find(|k| k.kind == kind).unwrap().body_density =
+            stock.kind(kind).unwrap().body_density;
+    }
+    layout.economy = Some(economy);
     let mut r = BlastRange::with_layout(
         ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap(), layout,
     ).unwrap();
     r.start_battle().unwrap();
     let commander = r.units.iter().position(|u| u.kind == RangeUnitKind::Commander).unwrap();
-    let target = r.units.iter().enumerate().find(|(id, u)| u.kind == RangeUnitKind::Tank && r.allied(*id)).unwrap().0;
+    let target = r.units.iter().enumerate().find(|(id, u)| u.kind == kind && r.allied(*id)).unwrap().0;
     let cells = connected_cells(&r.units[target].body);
     let p = *cells.iter().rev().find(|p| r.units[target].body.part_at(p[0], p[1], p[2]) == voxel::unit::Part::Armour).unwrap();
-    let density = u64::from(r.matter.source_density(STEEL));
+    let density = r.matter.body_quantum(target, 0);
     let body = r.matter.body_container(target);
     let ground = r.matter.economy.ground;
     assert_eq!(r.matter.economy.ledger.transfer(body, ground, density), density);

@@ -414,7 +414,7 @@ fn spawn_roster_tile(
         });
         let text_id = match slot {
             RosterSlot::Unit(id) => 100 + id as u8,
-            RosterSlot::Kind(idx) => 200 + idx as u8,
+            RosterSlot::Kind(idx) => 210 + idx as u8,
         };
         p.spawn((
             Text::new(initial_name),
@@ -1633,7 +1633,7 @@ pub fn build_with_icons(
             p.spawn((Button, Action::ToggleBriefing, Node {
                 align_self: AlignSelf::Start, padding: UiRect::axes(px(6), px(2)), ..default()
             }, BackgroundColor(theme::PANEL_SHEET))).with_children(|p| {
-                p.spawn((HudText(230), Text::new(""), font.clone(), TextColor(theme::MUTED), Pickable::IGNORE));
+                p.spawn((HudText(250), Text::new(""), font.clone(), TextColor(theme::MUTED), Pickable::IGNORE));
             });
         });
 }
@@ -2416,8 +2416,8 @@ pub fn refresh(
                         theme::TEXT.with_alpha(0.74)
                     })
                 }
-                n if (200..200 + RangeUnitKind::COUNT as u8).contains(&n) => {
-                    let idx = (n - 200) as usize;
+                n if (210..210 + RangeUnitKind::COUNT as u8).contains(&n) => {
+                    let idx = (n - 210) as usize;
                     Some(if kind_selected.get(idx).copied().unwrap_or(false) {
                         Color::WHITE
                     } else {
@@ -2546,8 +2546,8 @@ pub fn refresh(
                     String::new()
                 }
             }
-            n if (200..200 + RangeUnitKind::COUNT as u8).contains(&n) => {
-                let idx = (n - 200) as usize;
+            n if (210..210 + RangeUnitKind::COUNT as u8).contains(&n) => {
+                let idx = (n - 210) as usize;
                 RangeUnitKind::ALL
                     .get(idx)
                     .map_or_else(String::new, |&k| crate::unit_names::names(k).short.into())
@@ -2854,7 +2854,7 @@ pub fn refresh(
                     )
                 }
             }
-            230 => if panel.briefing_expanded { "Свернуть задание" } else { "Подробнее о задании" }.into(),
+            250 => if panel.briefing_expanded { "Свернуть задание" } else { "Подробнее о задании" }.into(),
             3 => {
                 let phase = if battle {
                     match view.phase {

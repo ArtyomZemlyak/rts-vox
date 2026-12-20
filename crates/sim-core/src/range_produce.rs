@@ -192,7 +192,7 @@ pub(crate) struct PublishedLine {
     ticks: u32,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct PublishedProduction {
     queue: u32,
     lines: Vec<PublishedLine>,
@@ -209,6 +209,28 @@ pub(crate) struct PublishedProduction {
     capped: u64,
     blocked: u64,
     lost: Amount,
+}
+
+impl Default for PublishedProduction {
+    fn default() -> Self {
+        Self {
+            queue: 0,
+            lines: Vec::new(),
+            wrecks: BTreeMap::new(),
+            costs: [0; RangeUnitKind::COUNT],
+            build: [0; RangeUnitKind::COUNT],
+            exits: BTreeMap::new(),
+            pipes: BTreeMap::new(),
+            paid: 0,
+            produced: 0,
+            refunded: 0,
+            overflow: 0,
+            stalled: 0,
+            capped: 0,
+            blocked: 0,
+            lost: 0,
+        }
+    }
 }
 
 impl Production {

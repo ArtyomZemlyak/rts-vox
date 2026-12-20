@@ -1,0 +1,129 @@
+{
+  "format": "VXM2",
+  "title": "ECLIPSE T1",
+  "callsign": "ECL-01",
+  "mm": 200,
+  "dims": [
+    41,
+    14,
+    20
+  ],
+  "envelope_m": [
+    6.843,
+    2.711,
+    3.99
+  ],
+  "turret_y": 7,
+  "turret_pivot_glb": [
+    -0.125,
+    1.4,
+    0.0
+  ],
+  "turret_pivot_cells": [
+    20.5,
+    7,
+    10.0
+  ],
+  "pivot_error_m": 0.0,
+  "measured_pivot_glb": [
+    -0.125,
+    1.399999976158142,
+    0.0
+  ],
+  "manual_pivot_glb": [
+    -0.125,
+    1.4,
+    0.0
+  ],
+  "scale_m": 1.0,
+  "ground_y": 0.0,
+  "map_sizes": {
+    "albedo": 2048,
+    "normal": 2048,
+    "orm": 2048,
+    "emissive": 256
+  },
+  "decoded_bytes": {
+    "albedo": 16777216,
+    "normal": 16777216,
+    "orm": 16777216,
+    "emissive": 262144
+  },
+  "mip_bytes": {
+    "albedo": 22369620,
+    "normal": 22369620,
+    "orm": 22369620,
+    "emissive": 349524
+  },
+  "cells": 4519,
+  "roles": {
+    "armour": 4351,
+    "core": 27,
+    "engine": 108,
+    "engine_components": 1,
+    "weapon": 21,
+    "sensor": 12
+  },
+  "core": [
+    19,
+    2,
+    8,
+    3
+  ],
+  "fuel": [
+    11,
+    3,
+    9
+  ],
+  "barrels": [
+    [
+      [
+        20,
+        8,
+        4
+      ],
+      [
+        41,
+        9,
+        5
+      ],
+      0
+    ]
+  ],
+  "input_tris": 40768,
+  "sliced_verts": 174515,
+  "sliced_tris": 195413,
+  "audit": {
+    "max_tri_span": 1.0,
+    "outside_owner_tris": 0,
+    "max_outside_owner_cells": 9.3e-05,
+    "cross_turret_y_tris": 0,
+    "wrong_layer_tris": 0,
+    "degenerate_tris": 0,
+    "max_abs_nt": 0.0,
+    "min_n_len": 1.0,
+    "min_t_len": 1.0,
+    "team_tint_tris": 2076
+  },
+  "tex_size": 2048,
+  "emissive_strength": 5.4,
+  "roughness_scale": 1.0,
+  "metallic_scale": 1.0,
+  "qoi_bytes": {
+    "albedo": 3788832,
+    "normal": 4640218,
+    "orm": 5804698,
+    "emissive": 1255
+  },
+  "vxm_bytes": 25760995,
+  "sections": {
+    "header": 69,
+    "cells": 22595,
+    "vertices": 8376720,
+    "triangles": 3126608,
+    "albedo": 3788832,
+    "normal": 4640218,
+    "orm": 5804698,
+    "emissive": 1255
+  }
+}

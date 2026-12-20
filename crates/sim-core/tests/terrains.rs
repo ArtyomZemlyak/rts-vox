@@ -153,6 +153,10 @@ fn passable(t: Terrain, kind: RangeUnitKind, eighth: i32) -> bool {
         RangeUnitKind::Tank
         | RangeUnitKind::Meridian
         | RangeUnitKind::Fumarole
+        | RangeUnitKind::EclipseT1
+        | RangeUnitKind::AegisVortexT1
+        | RangeUnitKind::BehemothT3
+        | RangeUnitKind::NimbusT4
         | RangeUnitKind::Crawler
         | RangeUnitKind::LightningTank
         | RangeUnitKind::PryahaT4

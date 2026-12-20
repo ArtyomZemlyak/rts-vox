@@ -2072,6 +2072,7 @@ impl Motion {
         let packs = stock_packs();
         let t = &packs.sim;
         let mut chassis = match kind {
+            k if k.fleet_tank() => t.tracked,
             modding::range::RangeUnitKind::Tank
             | modding::range::RangeUnitKind::LightningTank
             | modding::range::RangeUnitKind::PryahaT4
@@ -2091,7 +2092,8 @@ impl Motion {
             modding::range::RangeUnitKind::Spider => spider_tuning().chassis,
             _ => t.walking,
         };
-        if packs.tracked_motion.speed(kind,packs.course.tank_speed).is_some() {
+        let tracked = packs.tracked_motion.speed(kind,packs.course.tank_speed).is_some();
+        if tracked {
             chassis.thrust=chassis.thrust.saturating_mul(packs.tracked_motion.acceleration_multiplier);
             chassis.brake=chassis.brake.saturating_mul(packs.tracked_motion.brake_multiplier);
         }
@@ -2218,53 +2220,17 @@ impl Motion {
                 0
             } else if kind == modding::range::RangeUnitKind::Spider {
                 spider_tuning().step
-            } else if matches!(
-                kind,
-                modding::range::RangeUnitKind::Tank
-                    | modding::range::RangeUnitKind::LightningTank
-                    | modding::range::RangeUnitKind::PryahaT4
-                    | modding::range::RangeUnitKind::KupelT4
-                    | modding::range::RangeUnitKind::Meridian
-                    | modding::range::RangeUnitKind::Fumarole
-                    | modding::range::RangeUnitKind::EidolonTank
-                    | modding::range::RangeUnitKind::Crawler
-                    | modding::range::RangeUnitKind::Artillery
-                    | modding::range::RangeUnitKind::ArtilleryT2
-            ) {
+            } else if tracked {
                 c.step_height
             } else {
                 c.walker_step_height
             },
-            terrain_tilt_pct: if matches!(
-                kind,
-                modding::range::RangeUnitKind::Tank
-                    | modding::range::RangeUnitKind::LightningTank
-                    | modding::range::RangeUnitKind::PryahaT4
-                    | modding::range::RangeUnitKind::KupelT4
-                    | modding::range::RangeUnitKind::Meridian
-                    | modding::range::RangeUnitKind::Fumarole
-                    | modding::range::RangeUnitKind::EidolonTank
-                    | modding::range::RangeUnitKind::Crawler
-                    | modding::range::RangeUnitKind::Artillery
-                    | modding::range::RangeUnitKind::ArtilleryT2
-            ) {
+            terrain_tilt_pct: if tracked {
                 c.tank_terrain_tilt_pct
             } else {
                 c.walker_terrain_tilt_pct
             },
-            terrain_approach_pct: if matches!(
-                kind,
-                modding::range::RangeUnitKind::Tank
-                    | modding::range::RangeUnitKind::LightningTank
-                    | modding::range::RangeUnitKind::PryahaT4
-                    | modding::range::RangeUnitKind::KupelT4
-                    | modding::range::RangeUnitKind::Meridian
-                    | modding::range::RangeUnitKind::Fumarole
-                    | modding::range::RangeUnitKind::EidolonTank
-                    | modding::range::RangeUnitKind::Crawler
-                    | modding::range::RangeUnitKind::Artillery
-                    | modding::range::RangeUnitKind::ArtilleryT2
-            ) {
+            terrain_approach_pct: if tracked {
                 c.tank_terrain_approach_pct
             } else {
                 c.walker_terrain_approach_pct
@@ -16587,7 +16553,9 @@ mod tests {
                 RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
                 RangeUnitKind::KupelT4 => voxel::unit::kupel(),
                 RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
-                RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole => {
+                RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole
+                | RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1
+                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => {
                     crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
                 }
             };
@@ -16900,7 +16868,9 @@ mod tests {
                 RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
                 RangeUnitKind::KupelT4 => voxel::unit::kupel(),
                 RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
-                RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole => {
+                RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole
+                | RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1
+                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => {
                     crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
                 }
             };
@@ -17863,7 +17833,9 @@ mod tests {
                         RangeUnitKind::PryahaT4 => voxel::unit::pryaha(),
                         RangeUnitKind::KupelT4 => voxel::unit::kupel(),
                         RangeUnitKind::PowerPlantT3 => voxel::unit::power_plant_t3(),
-                        RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole => {
+                        RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole
+                | RangeUnitKind::EclipseT1 | RangeUnitKind::AegisVortexT1
+                | RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => {
                             crate::blast::RangeUnit::of_kind(kind, [0; 3]).body
                         }
                     };

@@ -110,11 +110,15 @@ pub enum RangeUnitKind {
     Meridian,
     Iris,
     Fumarole,
+    EclipseT1,
+    AegisVortexT1,
+    BehemothT3,
+    NimbusT4,
 }
 
 impl RangeUnitKind {
     /// Canonical order for kind-indexed capability tables.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 35] = [
         Self::Tank,
         Self::Strider,
         Self::Spider,
@@ -146,6 +150,11 @@ impl RangeUnitKind {
         Self::Meridian,
         Self::Iris,
         Self::Fumarole,
+        Self::EclipseT1,
+        Self::AegisVortexT1,
+        Self::BehemothT3,
+        Self::NimbusT4,
+
     ];
     pub const COUNT: usize = Self::ALL.len();
     pub const fn index(self) -> usize {
@@ -181,6 +190,10 @@ impl RangeUnitKind {
             Self::Meridian => 28,
             Self::Iris => 29,
             Self::Fumarole => 30,
+            Self::EclipseT1 => 31,
+            Self::AegisVortexT1 => 32,
+            Self::BehemothT3 => 33,
+            Self::NimbusT4 => 34,
         }
     }
 
@@ -201,6 +214,20 @@ impl RangeUnitKind {
         let def: RangeBody = ron::from_str(data).expect("shipped 3D chassis");
         assert!(def.valid(self));
         Some(def)
+    }
+
+    /// Tanks whose physical grids are shipped with the VXM2 catalog.
+    pub const fn fleet_tank(self) -> bool {
+        matches!(self, Self::EclipseT1 | Self::AegisVortexT1 | Self::BehemothT3 | Self::NimbusT4)
+    }
+
+    /// The Classic ruleset reuses stock rigs, including their mechanical joints.
+    pub const fn classic_rig(self) -> Self {
+        match self {
+            Self::EclipseT1 => Self::EidolonTank,
+            Self::AegisVortexT1 | Self::BehemothT3 | Self::NimbusT4 => Self::Tank,
+            _ => self,
+        }
     }
 
     pub const fn emplacement(self) -> bool {

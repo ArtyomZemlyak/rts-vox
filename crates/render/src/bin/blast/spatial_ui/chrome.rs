@@ -135,6 +135,10 @@ pub(super) fn rasterize_icon(
         | RangeUnitKind::SkobaDrone);
     let tracked_view = match kind {
         // Expose the turret on the tank, the broad upper hull on Skat, and the full gun in profile.
+        RangeUnitKind::EclipseT1 => Some((43.0, 34.0)),
+        RangeUnitKind::AegisVortexT1 => Some((35.0, 28.0)),
+        RangeUnitKind::BehemothT3 => Some((23.0, 17.0)),
+        RangeUnitKind::NimbusT4 => Some((35.0, 33.0)),
         RangeUnitKind::Tank => Some((31.0_f32, 17.0_f32)),
         RangeUnitKind::EidolonTank => Some((49.0, 33.0)),
         RangeUnitKind::KupelT4 if !pure_silhouette => Some((36.0, 26.0)),

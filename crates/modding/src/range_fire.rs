@@ -45,6 +45,10 @@ impl Tuning {
             crate::range::RangeUnitKind::Tank
             | crate::range::RangeUnitKind::Meridian
             | crate::range::RangeUnitKind::Fumarole
+            | crate::range::RangeUnitKind::EclipseT1
+            | crate::range::RangeUnitKind::AegisVortexT1
+            | crate::range::RangeUnitKind::BehemothT3
+            | crate::range::RangeUnitKind::NimbusT4
             | crate::range::RangeUnitKind::LightningTank
             | crate::range::RangeUnitKind::EidolonTank
             | crate::range::RangeUnitKind::PryahaT4

@@ -56,6 +56,10 @@ pub fn supports_models(sim: &sim_core::blast::BlastRange, id: usize) -> bool {
 pub const fn names(kind: RangeUnitKind) -> UnitNames {
     use RangeUnitKind::*;
     match kind {
+        EclipseT1 => UnitNames { full: "Затмение", short: "ЗАТМЕНИЕ", code: "ЗАТ·1" },
+        AegisVortexT1 => UnitNames { full: "Эгида", short: "ЭГИДА", code: "ЭГД·1" },
+        BehemothT3 => UnitNames { full: "Бегемот Т3", short: "БЕГЕМОТ", code: "БГМ·3" },
+        NimbusT4 => UnitNames { full: "Нимб Т4", short: "НИМБ", code: "НМБ·4" },
         Meridian => UnitNames { full: "Меридиан", short: "МЕРИД.", code: "МРД" },
         Iris => UnitNames { full: "Ирис", short: "ИРИС", code: "ИРС" },
         Fumarole => UnitNames { full: "Фумарола", short: "ФУМАР.", code: "ФМЛ" },
