@@ -1,7 +1,10 @@
-"""Focused unit tests for `scripts/vxm2_compile.py` (QOI encoding, VXM2 header & binary invariants)."""
+"""Focused unit tests for `scripts/vxm2_compile.py` (QOI, VXM2 binary invariants, P1-P8)."""
 from __future__ import annotations
 
+import json
+import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,8 +23,8 @@ import vxm2_compile as vc  # noqa: E402
 def _decode_qoi_py(blob: bytes) -> tuple[int, int, np.ndarray]:
     """Minimal reference QOI decoder to cross-check our encoder independently."""
     assert blob[:4] == b"qoif"
-    w, h, ch, cs = struct.unpack(">IIBB", blob[4:14])
-    assert ch == 4
+    w, h, ch, _cs = struct.unpack(">IIBB", blob[4:14])
+    assert ch in (3, 4)
     out = bytearray(w * h * 4)
     index = [(0, 0, 0, 0)] * 64
     r, g, b, a = 0, 0, 0, 255
@@ -61,6 +64,47 @@ def _decode_qoi_py(blob: bytes) -> tuple[int, int, np.ndarray]:
     return w, h, np.frombuffer(bytes(out), dtype=np.uint8).reshape((h, w, 4))
 
 
+def _parse_vxm2_geometry(blob: bytes) -> dict:
+    assert blob[:4] == b"VXM2"
+    ver, flags, mm, turret_y, frame_count = struct.unpack_from("<BBHBB", blob, 4)
+    at = 4 + 6 + 12
+    tlen = blob[at]
+    title = blob[at + 1 : at + 1 + tlen].decode("utf-8")
+    at += 1 + tlen
+    clen = blob[at]
+    callsign = blob[at + 1 : at + 1 + clen].decode("utf-8")
+    at += 1 + clen
+    for _ in range(4):
+        (ql,) = struct.unpack_from("<I", blob, at)
+        at += 4 + ql
+    nx, ny, nz, count = struct.unpack_from("<BBBH", blob, at)
+    at += 5
+    cells = []
+    for _ in range(count):
+        idx, code = struct.unpack_from("<IB", blob, at)
+        at += 5
+        cells.append((idx % nx, (idx // nx) % ny, idx // (nx * ny), code))
+    (vcnt,) = struct.unpack_from("<I", blob, at)
+    at += 4
+    verts = np.frombuffer(blob, dtype="<f4", count=vcnt * 12, offset=at).reshape((vcnt, 12))
+    at += vcnt * 48
+    (tcnt,) = struct.unpack_from("<I", blob, at)
+    at += 4
+    tris = [struct.unpack_from("<IIIHBB", blob, at + i * 16) for i in range(tcnt)]
+    return {
+        "version": ver,
+        "flags": flags,
+        "mm": mm,
+        "turret_y": turret_y,
+        "title": title,
+        "callsign": callsign,
+        "dims": (nx, ny, nz),
+        "cells": cells,
+        "verts": verts,
+        "tris": tris,
+    }
+
+
 class Vxm2CompileTests(unittest.TestCase):
     def test_qoi_roundtrip_gradient_and_runs(self) -> None:
         h, w = 32, 32
@@ -68,41 +112,61 @@ class Vxm2CompileTests(unittest.TestCase):
         for y in range(h):
             for x in range(w):
                 if y < 8:
-                    img[y, x] = (40, 180, 255, 255)  # long run
+                    img[y, x] = (40, 180, 255, 255)
                 else:
                     img[y, x] = ((x * 7) & 255, (y * 11) & 255, ((x ^ y) * 5) & 255, 255)
         pil_img = Image.fromarray(img, mode="RGBA")
-        enc = vc.encode_qoi(pil_img, 32, channels=4)
+        enc = vc.encode_qoi(pil_img, 32, channels=4, mode="srgb")
         dw, dh, dec = _decode_qoi_py(enc)
         self.assertEqual((dw, dh), (w, h))
         np.testing.assert_array_equal(dec, img)
 
-    def test_compile_simple_glb_to_vxm2(self) -> None:
-        import json
-        import subprocess
+    def test_normal_resampling_preserves_unit_length(self) -> None:
+        # Checkerboard of opposing tilted normals: naive RGB resize shrinks vector length; normal mode must renormalize!
+        arr = np.zeros((64, 64, 3), dtype=np.uint8)
+        arr[:, :32] = (230, 128, 180)
+        arr[:, 32:] = (26, 128, 180)
+        enc = vc.encode_qoi(Image.fromarray(arr, mode="RGB"), 32, channels=3, mode="normal")
+        _w, _h, dec = _decode_qoi_py(enc)
+        vecs = dec[..., :3].astype(np.float32) / 127.5 - 1.0
+        lens = np.linalg.norm(vecs, axis=-1)
+        self.assertGreater(float(lens.min()), 0.96)
+        self.assertLess(float(lens.max()), 1.04)
 
+    def test_compile_asymmetric_tank_pivot_ownership_roles_team_and_orthonormality(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             dummy_im = Image.new("RGB", (4, 4), (128, 128, 128))
-            hull = trimesh.creation.box(extents=(3.0, 1.0, 2.0))
-            hull.apply_translation((0.0, 0.5, 0.0))
-            hull.visual = trimesh.visual.TextureVisuals(
-                uv=np.tile(np.array([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]), (len(hull.vertices) // 4 + 1, 1))[: len(hull.vertices)],
-                image=dummy_im,
-            )
-            turret = trimesh.creation.box(extents=(1.6, 0.7, 1.2))
-            turret.apply_translation((0.2, 1.35, 0.0))
-            turret.visual = trimesh.visual.TextureVisuals(
-                uv=np.tile(np.array([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]), (len(turret.vertices) // 4 + 1, 1))[: len(turret.vertices)],
-                image=dummy_im,
-            )
+
+            def _box(extents, center):
+                b = trimesh.creation.box(extents=extents)
+                b.apply_translation(center)
+                uv = np.tile(np.array([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]), (len(b.vertices) // 4 + 1, 1))[
+                    : len(b.vertices)
+                ]
+                b.visual = trimesh.visual.TextureVisuals(uv=uv, image=dummy_im)
+                return b
+
+            # Asymmetric tank: hull [-2.4..2.4], turret pivoted at X=-0.30, barrel reaching X=+5.0!
+            hull = _box((4.8, 1.59, 2.8), (0.0, 0.795, 0.0))
+            team_stripe = _box((1.2, 0.20, 2.84), (0.6, 1.35, 0.0))
+            turret = _box((2.2, 0.80, 1.8), (-0.30, 2.02, 0.0))
+            barrel = _box((4.2, 0.28, 0.28), (2.90, 2.05, 0.0))
+
             scene = trimesh.Scene()
             scene.add_geometry(hull, node_name="hull_body", geom_name="hull_body")
+            scene.add_geometry(team_stripe, node_name="hull_team_stripe", geom_name="hull_team_stripe")
             scene.add_geometry(turret, node_name="turret_main", geom_name="turret_main")
+            scene.add_geometry(barrel, node_name="railgun_barrel", geom_name="railgun_barrel")
             glb_path = root / "tank.glb"
             scene.export(str(glb_path))
 
-            for name, rgb in (("albedo.png", (120, 140, 160)), ("normal.png", (128, 128, 255)), ("orm.png", (255, 110, 180)), ("emissive.png", (0, 200, 255))):
+            for name, rgb in (
+                ("albedo.png", (120, 140, 160)),
+                ("normal.png", (128, 128, 255)),
+                ("orm.png", (255, 110, 180)),
+                ("emissive.png", (0, 200, 255)),
+            ):
                 Image.new("RGB", (64, 64), rgb).save(root / name)
 
             out_dir = root / "studio"
@@ -116,12 +180,13 @@ class Vxm2CompileTests(unittest.TestCase):
                     "--orm", str(root / "orm.png"),
                     "--emissive", str(root / "emissive.png"),
                     "--out", str(out_dir),
-                    "--title", "TestUnit",
-                    "--callsign", "TST-1",
-                    "--target-length", "5.0",
+                    "--title", "Танк Т-3000",
+                    "--callsign", "Т3К",
+                    "--target-length", "7.4",
                     "--mm", "200",
                     "--tex-size", "64",
-                    "--turret-y-frac", "0.55",
+                    "--turret-y-glb", "1.60",
+                    "--turret-pivot-x", "-0.30",
                     "--emissive-strength", "5.5",
                 ],
                 capture_output=True,
@@ -129,50 +194,76 @@ class Vxm2CompileTests(unittest.TestCase):
                 check=True,
             )
             self.assertIn("[OK] VXM2 compiled", res.stdout)
-            vxm_path = out_dir / "model.vxm"
-            self.assertTrue(vxm_path.exists())
-            blob = vxm_path.read_bytes()
-            self.assertEqual(blob[:4], b"VXM2")
             stats = json.loads((out_dir / "stats.json").read_text(encoding="utf-8"))
-            self.assertGreater(stats["cells"], 10)
-            self.assertGreater(stats["sliced_tris"], 400)
-            self.assertTrue((out_dir / "scene.ron").exists())
-            self.assertTrue((out_dir / "duel.ron").exists())
+            parsed = _parse_vxm2_geometry((out_dir / "model.vxm").read_bytes())
 
-            # Verify binary VXM2 has ZERO unsliced giant triangles (> 1.02 cell span)
-            at = 4 + 6 + 12
-            at += 1 + blob[at]
-            at += 1 + blob[at]
-            for _ in range(4):
-                ql, = struct.unpack_from("<I", blob, at)
-                at += 4 + ql
-            nx, ny, nz, count = struct.unpack_from("<BBBH", blob, at)
-            at += 5 + count * 5
-            vcnt, = struct.unpack_from("<I", blob, at)
-            at += 4
-            verts = np.frombuffer(blob, dtype="<f4", count=vcnt * 12, offset=at).reshape((vcnt, 12))
-            at += vcnt * 48
-            tcnt, = struct.unpack_from("<I", blob, at)
-            at += 4
-            tris = np.array([struct.unpack_from("<III", blob, at + i * 16) for i in range(tcnt)])
-            tp = verts[tris, :3]
-            max_span = float((tp.max(axis=1) - tp.min(axis=1)).max())
-            self.assertLessEqual(max_span, 1.02, f"Unsliced triangle span {max_span} cells > 1.02!")
+            # P1: Exact pivot alignment (< 0.01 m) & valid Russian UTF-8 title
+            self.assertEqual(parsed["title"], "Танк Т-3000")
+            self.assertEqual(parsed["callsign"], "Т3К")
+            self.assertLess(stats["pivot_error_m"], 0.001)
+            nx, ny, nz = parsed["dims"]
+            # Pivot at -0.30 with barrel reaching +5.0 must symmetrically pad rear so (nx/2) is centered on pivot
+            turret_xs = [c[0] for c in parsed["cells"] if c[1] >= parsed["turret_y"]]
+            self.assertGreater(min(turret_xs), 4, "Symmetric pivot padding should place rear margin behind turret")
 
-    def test_tangent_handedness_matches_bevy_opengl_normal_maps(self) -> None:
+            # P2: 0 outside_owner, 0 degenerate, 0 cross_turret_y, max_span <= 1.001
+            self.assertEqual(stats["audit"]["outside_owner_tris"], 0)
+            self.assertEqual(stats["audit"]["degenerate_tris"], 0)
+            self.assertEqual(stats["audit"]["cross_turret_y_tris"], 0)
+            self.assertEqual(stats["audit"]["wrong_layer_tris"], 0)
+            self.assertLessEqual(stats["audit"]["max_tri_span"], 1.001)
+
+            # P3: Compact 1-component engine, synced fuel between stats.json and scene.ron, weapon starts near breech
+            self.assertEqual(stats["roles"]["engine_components"], 1)
+            self.assertLess(stats["roles"]["engine"], stats["cells"] // 3)
+            scene_txt = (out_dir / "scene.ron").read_text(encoding="utf-8")
+            m = re.search(r"fuel:Some\(\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)\)", scene_txt)
+            self.assertIsNotNone(m)
+            scene_fuel = [int(m.group(1)), int(m.group(2)), int(m.group(3))]
+            self.assertEqual(stats["fuel"], scene_fuel)
+
+            # P4: Canonical finish codes + nonzero team_tint triangles
+            finishes = {c[3] >> 4 for c in parsed["cells"]}
+            self.assertNotIn(4, finishes, "Rubber(4) must not be written for engine/weapon")
+            self.assertNotIn(9, finishes, "Enamel(9) must not be written for core/sensor")
+            self.assertIn(vc.FINISH_PLATE, finishes)
+            self.assertIn(vc.FINISH_CORE, finishes)
+            self.assertIn(vc.FINISH_STEEL, finishes)
+            self.assertIn(vc.FINISH_GUN, finishes)
+            self.assertIn(vc.FINISH_OPTIC, finishes)
+            self.assertGreater(stats["audit"]["team_tint_tris"], 0)
+
+            # P5: Orthonormal tangent basis |N·T| < 0.01
+            self.assertLess(stats["audit"]["max_abs_nt"], 0.01)
+
+    def test_label_validation_rejects_overlong_utf8_without_truncation(self) -> None:
+        self.assertEqual(vc._validate_label("Бегемот Т-3000", "title").decode("utf-8"), "Бегемот Т-3000")
+        with self.assertRaises(ValueError):
+            vc._validate_label("ОченьДлинноеРусскоеНазваниеЮнитаБольше24Символов", "title")
+
+    def test_tangent_handedness_and_mirrored_uv_orthonormality(self) -> None:
         # Quad in XY plane facing +Z, with glTF top-down V (y=1 -> v=0 top, y=0 -> v=1 bottom)
         pos = np.array([[0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=np.float64)
         nrm = np.tile(np.array([[0.0, 0.0, 1.0]], dtype=np.float64), (4, 1))
         uv = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float64)
         faces = np.array([[0, 2, 1], [0, 3, 2]], dtype=np.int64)
         tan = vc.compute_tangents(pos, nrm, uv, faces)
-        # Bevy calculates B = w * cross(N, T). OpenGL +G (+Nt.y) must tilt world normal UP (+Y)!
         for i in range(4):
             t_vec = tan[i, :3]
             w = tan[i, 3]
             b_vec = w * np.cross(nrm[i], t_vec)
             np.testing.assert_allclose(t_vec, [1.0, 0.0, 0.0], atol=1e-5)
             np.testing.assert_allclose(b_vec, [0.0, 1.0, 0.0], atol=1e-5)
+            self.assertLess(abs(float(np.dot(nrm[i], t_vec))), 1e-6)
+
+        # Mirrored UV (u flipped 1->0) on sloped normal must keep |N·T| < 1e-6 and flip handedness!
+        nrm_slope = np.tile(np.array([[0.3, 0.6, 0.7416198]], dtype=np.float64), (4, 1))
+        nrm_slope /= np.linalg.norm(nrm_slope, axis=1, keepdims=True)
+        uv_mir = np.array([[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=np.float64)
+        tan_mir = vc.compute_tangents(pos, nrm_slope, uv_mir, faces)
+        nt_max = float(np.max(np.abs(np.sum(nrm_slope * tan_mir[:, :3], axis=1))))
+        self.assertLess(nt_max, 1e-5)
+        self.assertEqual(float(tan_mir[0, 3]), -1.0)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ Child skill of [`voxel-studio`](../voxel-studio/SKILL.md). Use this pipeline whe
 - Smooth organic curves (`Subsurf`), chamfered hard-surface silhouettes (`Bevel`), recessed bays (`Boolean`), smooth vertex normals & tangents;
 - Micro-surface detail via **Nano Banana (`image-generator`)** seamless 2K albedo/height/trim maps + **Cycles GPU** raytraced Ambient Occlusion + geometry Pointiness edge wear;
 - Full PBR shader in Bevy (`albedo`, `normal`, `ORM` [R=AO, G=Roughness, B=Metallic], `emissive` driving HDR Bloom);
-- **100% honest voxel destruction**: every triangle is sliced along the physical voxel grid (`body.json`) so combat impacts blow real holes through the 3D shell, expose charred steel cut faces (`scar_cap`), detach physical flying fragments, and toggle cleanly to `F3` voxel view.
+- **100% honest voxel destruction**: every triangle is sliced along the physical voxel grid (exported as `RangeBody` in `scene.ron` / `duel.ron`) so combat impacts blow real holes through the 3D shell, expose charred steel cut faces (`scar_cap`), detach physical flying fragments, and toggle cleanly to `F3` voxel view.
 
 > **Never use Image-to-3D AI mesh generators** — their topology, symmetry, proportions, and UVs are unreliable for articulated RTS units. Always build clean parametric/subdivided geometry in Blender (`bpy`) and use Nano Banana strictly for **2D concept sheets and seamless PBR textures**.
 
@@ -53,14 +53,15 @@ Inspect generated textures via `python scripts/image-preview.py <img...>` before
 Write a clean parametric Blender builder script (see reference pilots `scripts/aaa_behemoth_t3000.py` and `scripts/aaa_nimbus_t3000.py`) using `scripts/aaa_blender_kit.py`:
 
 - **Coordinate convention (Blender):** `+X` forward nose, `+Y` left, `+Z` up, in metres. The glTF exporter converts automatically to engine `+X` forward, `+Y` up, `-Z` left.
-- **Turret separation (`Z_SPLIT`):** Name every rotating turret/barrel/shield/VLS/cupola object with one of the turret tokens (`turret`, `cannon`, `railgun`, `barrel`, `mantlet`, `shield`, `vls`, `optic`, `mast`, `bustle`, `cupola`), keep hull geometry strictly below `Z_SPLIT` and turret geometry strictly above `Z_SPLIT`, set `turret_pivot = (cx, 0.0, Z_SPLIT)`, and pass `--turret-y-glb <Z_SPLIT>` to `vxm2_compile.py` (`0` triangles crossing `turret_y`).
-- **Geometry tools:** `make_box` / `make_oriented_box` / `make_prism_z` / `make_prism_y` (with Bevel), `make_loft` (faceted stealth armor or `subsurf=2` organic curves), `make_lathe` (barrels/collars/wheels — remember closed end caps occlude recessed interiors unless Boolean-hollowed!), `make_cylinder_between` (telescoping hydraulic pistons/antennas), `make_torus_ring` (accelerator coils/launch rings), `make_geodesic_shield_dome` (Goldberg dual hexagonal/pentagonal forcefield dome), `boolean_cut` (transfers cutter material to recessed bays/grooves).
+- **Turret separation & pivot alignment (`Z_SPLIT`):** Name every rotating turret/barrel/shield/VLS/cupola object with one of the turret tokens (`turret`, `cannon`, `railgun`, `barrel`, `mantlet`, `shield`, `vls`, `optic`, `mast`, `bustle`, `cupola` — matching `TURRET_TOKENS` in `scripts/vxm2_compile.py`), keep hull geometry strictly below `Z_SPLIT` and turret geometry strictly above `Z_SPLIT`, set `turret_pivot = (cx, 0.0, Z_SPLIT)`, and pass `--turret-y-glb <Z_SPLIT> --turret-pivot-x <cx> --turret-pivot-z 0.0` to `vxm2_compile.py` so the turret rotates cleanly around its authored bearing axis (`pivot_error_m < 0.01`) and `cross_turret_y_tris == 0`.
+- **Faction identification (`team_tint`):** Name tactical stripe/panel materials containing `"team"` (e.g. `armor_team`, `carapace_team`) on neutral light-silver surfaces so `vxm2_compile.py` sets `TEAM_TINT_FLAG` and `blast.exe` tints allies vs enemies clearly in duels.
+- **Geometry tools:** `make_box` / `make_oriented_box` / `make_prism_z` / `make_prism_y` (with Bevel), `make_loft` (faceted stealth armor or `subsurf=2` organic curves), `make_lathe` (barrels/collars/wheels — remember closed end caps occlude recessed interiors unless Boolean-hollowed!), `make_cylinder_between` (telescoping hydraulic pistons/antennas), `make_torus_ring` (accelerator coils/launch rings), `make_geodesic_shield_dome` (gap-free hemispherical energy dome + proud Goldberg geodesic wireframe lattice), `boolean_cut` (transfers cutter material to recessed bays/grooves). Include internal structural bulkheads/spars/pipes inside the hull so combat breaches reveal inner structure instead of a hollow shell.
 - **Shader, Normals & Baking (`make_pbr_material` + `smart_uv_and_bake_pbr`):**
   - **Scene-linear RGB invariant:** All Blender shader RGB sockets are scene-linear — always convert sRGB swatches via `srgb_to_linear`, and **never** use negative linear `ShaderNodeBrightContrast` (clamps R/G < 0 into dark navy blotches).
-  - **16-bit deadzoned micro-bump (zero TV-static normals):** Never feed 8-bit height PNGs or per-pixel Gaussian noise into Cycles `ShaderNodeBump` (`±1/255` steps differentiate into `±25°` TV-static normal noise!). Use `prepare_registered_detail_maps` (`float32` deadzoned flat plates + periodic `scipy.ndimage.gaussian_filter` -> `uint16` `I;16` PNG) with `Bump(Distance=0.005, Strength<=0.30)`. For angular stealth armor, avoid floor-grating tiles with black vent slots under box projection (`generate_clean_stealth_armor_tile`).
-  - **Face-area Weighted Normals & Hero UV Priority:** Apply `WEIGHTED_NORMAL(mode="FACE_AREA", weight=100, keep_sharp=True)` with `default_smooth_angle=19.0` on faceted stealth armor (`48.0` on lathes/cylinders/domes/Subsurf) to eliminate bevel pillow-shading. Down-scale UVs of flat-color emissives (`0.25x`) and tiny micro-hardware (`< 0.24 m^2`) before `uv.pack_islands` so hero armor plates get ~3× higher texel density.
-  - **Emissives & Wreck Power-Off:** Bake dark absorptive glass (`sRGB ~ (0.04, 0.07, 0.11)`) into `albedo.png` for emissive meshes so dead wrecks power off cleanly (no painted cyan stickers), and keep `R <= 0.04` in `emissive_srgb` (two-tone `cyan_deep` + `cyan_core`) with `--emissive-strength 6.0..7.0` so ACES Fitted tonemapping preserves electric blue-cyan HDR Bloom instead of desaturating to flat white.
-  - Outputs `model.glb` + 4 OpenGL (`+X/+Y/+Z`) PNG maps (`albedo.png`, `normal.png`, `orm.png`, `emissive.png`). Use `--tex-size 1024` for fast iteration and `--tex-size 2048` for final production (~35s on RTX 5090 OptiX).
+  - **16-bit registered micro-relief:** Never feed 8-bit height PNGs into Cycles `ShaderNodeBump`. Use `prepare_registered_detail_maps` (`float32 -> uint16` `I;16` PNG) and preserve authored texture character (`texture_blend ~ 0.65..0.78`) with distinct roughness/metallic contrast between armor types (weathered steel vs satin titanium vs matte carbon/rubber).
+  - **Face-area Weighted Normals, MikkTSpace Tangents & UV Margin:** Apply `WEIGHTED_NORMAL(mode="FACE_AREA", weight=100, keep_sharp=True)` with `default_smooth_angle=19.0` on faceted stealth armor (`38.0..48.0` on Subsurf/cylinders), pack UVs with `margin >= 0.0045` and `bake.margin >= 8 px` to avoid mip bleed, and export authored MikkTSpace tangents (`export_tangents=True`).
+  - **Emissives & Wreck Power-Off:** Bake dark absorptive glass (`sRGB ~ (0.03, 0.06, 0.10)`) into `albedo.png` for emissive meshes so dead wrecks power off cleanly (no painted cyan stickers), and keep `R <= 0.04` in `emissive_srgb` (two-tone `cyan_deep` + `cyan_core`) with `--emissive-strength 6.0..7.0` so Bevy **AgX** tonemapping (`crates/render/src/bin/blast.rs:2341`) preserves electric blue-cyan HDR Bloom instead of desaturating to flat white.
+  - Outputs `model.glb` (with `TANGENT` attribute) + 4 OpenGL (`+X/+Y/+Z`) PNG maps (`albedo.png`, `normal.png`, `orm.png`, `emissive.png`). Use `--tex-size 1024` for fast iteration and `--tex-size 2048` for final production (~35s on RTX 5090 OptiX).
 
 ### Stage 3 — Compile to Engine `VXM2` + Playable Studio Bundle (`scripts/vxm2_compile.py`)
 
@@ -78,15 +79,17 @@ D:\rts-vox-tools\venv\Scripts\python.exe scripts/vxm2_compile.py `
   --mm 200 `
   --tex-size 2048 `
   --turret-y-glb 1.84 `
+  --turret-pivot-x -0.28 `
+  --turret-pivot-z 0.0 `
   --emissive-strength 6.5
 ```
 
-What `vxm2_compile.py` guarantees:
-- Scales mesh to exact `--target-length` metres, resting cleanly on `Y = 0`.
-- Voxelizes via dense adaptive triangle surface sampling + true 3D cavity fill + non-destructive 6-connectivity bridging into `body.json` (`CORE`, `ENGINE`, `WEAPON`, `SENSOR`, `ARMOUR`).
-- **100% unconditional per-voxel triangle slicing** (no `box_vol > 27` skip!) + post-slice vertex welding: every output triangle has `max_span <= 1.00` voxel cell, eliminating stretched triangle spikes under arbitrary combat destruction.
-- Computes OpenGL `+Y` tangents (`w` flipped to match `bevy_mesh::mikktspace` so `B = w * cross(N, T)` points along `-V_gltf`).
-- Encodes all 4 PBR maps as lossless QOI (`crates/render/src/model/qoi.rs` with sRGB/linear/renormalized-normal mip pyramids + 8× anisotropic filtering).
+Automatic preflight & acceptance criteria enforced by `vxm2_compile.py` (written into `stats.json`):
+- **Turret pivot & split plane:** Symmetrically centers physical grid around `--turret-pivot-x/z` and snaps isotropic scale so `--turret-y-glb` lands on exact integer `turret_y` (`pivot_error_m < 0.01`, `cross_turret_y_tris == 0`).
+- **Voxelization & subsystems:** Dense surface sampling + 3D fill + 6-connectivity per bearing half; compact 1-connected `ENGINE`, breech-to-muzzle `WEAPON`, canonical finish codes (`Plate=1, Gun=2, Optic=3, Core=5, Steel=6`), and synced `fuel` between `stats.json` and `scene.ron`/`duel.ron`.
+- **Slicing & ownership preflight:** Unconditional per-voxel slicing + post-weld area filter enforcing `max_tri_span <= 1.001`, `outside_owner_tris == 0`, `degenerate_tris == 0`, `wrong_layer_tris == 0`.
+- **Orthonormal MikkTSpace tangents:** Reads GLB `TANGENT` (with fallback) and runs Gram–Schmidt orthonormalization after every clip & weld, enforcing `max_abs_nt < 0.01`.
+- **Engine budget preflight:** Enforces `mm in {100, 200}`, `max(dims) <= 128`, `nx*ny*nz <= 64^3`, valid UTF-8 labels (`<= 24` chars), total decoded texture pixels `<= 4 * 2048^2`, and space-aware QOI resampling (linear RGB for sRGB maps, renormalized vectors for normal maps).
 
 ### Stage 4 — Live In-Game RTX Verification & Interactive Showcase
 
@@ -118,15 +121,15 @@ python scripts/image-preview.py D:\out\captures\showcase\*.png D:\out\captures\r
 When building standalone WebGL/Three.js previews (`scripts/aaa_showcase_html.py`), always bind `PMREMGenerator` + `RoomEnvironment` (`scene.environment`) so `metallic > 0.7` reflects environment lighting instead of rendering black, plus `EffectComposer` + `UnrealBloomPass` + `OutputPass` and `flipY = false` on glTF textures.
 
 Check every capture for:
-1. Silhouette & proportions vs. concept sheet (turret size, railgun length, stance width).
-2. Material read under Bevy ACES lighting (metallic reflections, micro-normal panel seams, AO crevices, chipped edge wear).
-3. HDR Bloom intensity (glowing vents/coils/shield should bloom crisply without washing out adjacent armor).
-4. Clean turret split & honest voxel holes with charred steel `scar_cap` on battle damage.
-5. `F3` voxel grid legibility.
+1. Silhouette, bearing-ring seating & proportions vs. concept sheet (turret pivot stays centered across 0°/90°/180° rotation, railgun length, stance width).
+2. Material read under Bevy **AgX** lighting (distinct roughness/metallic contrast across steel/titanium/rubber/glass, readable micro-normal panel seams, AO crevices, chipped edge wear).
+3. HDR Bloom intensity (glowing vents/coils/shield bloom crisply without washing out adjacent armor; zero black cracks on geodesic dome).
+4. Faction team-color readability (`team_tint_tris > 0` clearly distinguishes ally vs enemy in duels).
+5. Honest voxel holes with charred steel `scar_cap` + internal structure on `break.bin`, immediate emissive power-off + matte burned ORM on death, and `F3` voxel grid legibility.
 
 ## Engine Files Reference
 
-- `crates/render/src/model/qoi.rs` — zero-dep QOI decoder + linear/sRGB/normal mip pyramid generator
-- `crates/render/src/model/pbr_mesh.rs` — `VXM2` binary parser, `draw_pbr`, denting, charred `scar_cap` cuts, `F3` `Cells` fallback
-- `crates/render/src/model/polygon.rs` & `foundry.rs` — universal `Pack::parse` dispatching `VXM1` and `VXM2`
-- `crates/render/src/bin/blast/model_atlas.rs` — `PbrMaterialBank` uploading 4 QOI textures into Bevy `StandardMaterial` + HDR emissive + burned wreck twin
+- `crates/render/src/model/qoi.rs` — zero-dep QOI stream validator/decoder + zero-copy linear/sRGB/normal mip pyramid generator
+- `crates/render/src/model/pbr_mesh.rs` — `VXM2` binary parser (with pixel/geometry validation), indexed `draw_pbr` with CSR `owner_tris` & O(1) dense cell lookup, charred `scar_cap` cuts, `F3` `Cells` fallback
+- `crates/render/src/model/polygon.rs` & `foundry.rs` — `Pack::parse` handles `VXP`/`VXM2` directly; Foundry `parse_variant` dispatches `VXM1` and `VXM2`
+- `crates/render/src/bin/blast/model_atlas.rs` — `PbrMaterialBank` (independent of `RTS_VOX_MODEL_ATLAS`) uploading 4 QOI textures into Bevy `StandardMaterial` + HDR emissive + matte burned wreck twin (with error caching)

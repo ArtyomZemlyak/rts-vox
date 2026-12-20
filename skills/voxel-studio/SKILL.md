@@ -5,13 +5,13 @@ description: Turn a prompt or concept image into an rts-vox scenario containing 
 
 # Voxel Studio (Universal Asset Pipeline Router)
 
-Work from the repository root. `rts-vox` is a **universal multi-pipeline engine** where all three asset pipelines coexist cleanly in the same `blast.exe` binary and share the same physical voxel destruction simulation (`body.json`, detached fragments, wrecks, `F3` voxel toggle):
+Work from the repository root. `rts-vox` is a **universal multi-pipeline engine** where all three asset pipelines coexist cleanly in the same `blast.exe` binary and share the same physical voxel destruction simulation (detached fragments, wrecks, `F3` voxel toggle):
 
 | Pipeline | Format | Skill | When to use |
 | :--- | :--- | :--- | :--- |
-| **AAA 3D PBR (Blender + Nano Banana)** | `VXM2` (`model.vxm` + baked 2K `albedo/normal/ORM/emissive`) | [`aaa-3d-pbr`](../aaa-3d-pbr/SKILL.md) | Hero/showcase/next-gen units needing smooth Subsurf/Bevel geometry, 2K PBR micro-detail, Cycles AO/edge wear, and HDR Bloom inside `blast.exe`. |
+| **AAA 3D PBR (Blender + Nano Banana)** | `VXM2` (`model.vxm` + `scene.ron`/`duel.ron` physics + 2K QOI PBR maps) | [`aaa-3d-pbr`](../aaa-3d-pbr/SKILL.md) | Hero/showcase/next-gen units needing smooth Subsurf/Bevel geometry, 2K PBR micro-detail, Cycles AO/edge wear, and HDR Bloom inside `blast.exe`. |
 | **Parametric 3D Foundry Fleet** | `VXM1` (`model.glb`, `model.vxm`, `body.json`) | [`foundry-3d`](../foundry-3d/SKILL.md) | The 31-unit parametric Python fleet (`scripts/foundry/*.py`), articulated legs, kinematic segments, and `SkobaDrone` form sets. |
-| **Classic Voxels & `image-unit`** | Classic cells / `VXP` / terrain recipes | **This file** (below) | Voxel terrain, destructible props, masked terrain revisions, and classic voxel / `image-unit` workflows. |
+| **Classic Voxels & `image-unit`** | Classic cells / `VXP` / `scene.ron` & terrain recipes | **This file** (below) | Voxel terrain, destructible props, masked terrain revisions, and classic voxel / `image-unit` workflows. |
 
 Read `docs/19-asset-studio.md` for the studio recipe format and commands. Use `data/asset-studio/quarry.json` as a working example.
 

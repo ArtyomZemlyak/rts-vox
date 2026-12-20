@@ -41,9 +41,9 @@ cargo test --locked --profile sim-test -j 2 --features foundry -p sim-core --lib
 cargo run --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-joint-trials -- Spider list
 cargo run --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-joint-trials -- ALL rep --powers 2450,4900,9800 --steps 40
 
-# 3. Stock baseline (before Foundry comparison in Refit.html)
-cargo run --locked --profile sim-test -j 2 -p render --example studio-volume -- out/volumes-classic --fleet --joints
-cargo build --release --locked -j 2 -p render --bin blast
+# 3. Stock Classic baseline (before Foundry comparison in Refit.html — pass `--no-default-features` and separate target dir so Foundry default features are disabled!)
+cargo run --locked --profile sim-test -j 2 --no-default-features --target-dir target/classic -p render --example studio-volume -- out/volumes-classic --fleet --joints
+cargo build --release --locked -j 2 --no-default-features --target-dir target/classic -p render --bin blast
 
 # 4. Foundry volume/joint export, assemblies, replay, comparison & gallery
 cargo build --locked --profile sim-test -j 2 --features foundry -p sim-cli --example studio-assemblies

@@ -982,16 +982,45 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
             let segment = &source.segments[i];
             let mut buffers: [MeshBuf; crate::look::FINISHES] =
                 std::array::from_fn(|_| MeshBuf::default());
+            let mut pbr_section: Option<(usize, MeshBuf)> = None;
+            let scale = segment.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+            let (parent, offset) = frame_parts[usize::from(sg.turret)];
+            let basis = parent * bevy::math::Mat3::from_quat(sg.rot);
+            let offset = offset + parent * sg.pos;
             if let Some(model) = model {
                 // A whole-body snapshot can still own attached parts. Never
                 // synthesize a block surface over a separated wheel's holes.
                 let v = &segment.body.vol;
-                model.pack.draw(
-                    Some(i), pivot_centre(&segment.attach), tint, &mut buffers,
-                    |[x, y, z]| v.get(x.into(), y.into(), z.into()),
-                    |_| 0., model.view,
-                );
-                let scale = segment.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+                if model.pack.is_pbr() && model.view != polygon::View::Cells {
+                    let mut pbr_buf = MeshBuf::default();
+                    model.pack.draw_pbr(
+                        Some(i),
+                        pivot_centre(&segment.attach),
+                        tint,
+                        &mut pbr_buf,
+                        &mut buffers[crate::look::Finish::Steel as usize],
+                        |[x, y, z]| v.get(x.into(), y.into(), z.into()),
+                        |_| 0.,
+                        None,
+                    );
+                    if !pbr_buf.idx.is_empty() {
+                        for p in &mut pbr_buf.pos {
+                            *p = p.map(|v| v * scale);
+                        }
+                        transform(&mut pbr_buf, basis, offset);
+                        pbr_section = Some((
+                            polygon::pbr_mesh::PBR_FINISH_BASE
+                                + usize::from(model.pack.catalog_index()),
+                            pbr_buf,
+                        ));
+                    }
+                } else {
+                    model.pack.draw(
+                        Some(i), pivot_centre(&segment.attach), tint, &mut buffers,
+                        |[x, y, z]| v.get(x.into(), y.into(), z.into()),
+                        |_| 0., model.view,
+                    );
+                }
                 for p in buffers.iter_mut().flat_map(|b| &mut b.pos) {
                     *p = p.map(|v| v * scale);
                 }
@@ -999,7 +1028,7 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                 painted_body_to_mesh(
                     &segment.body,
                     tint,
-                    segment.body.mm as f32 / voxel::unit::WORLD_MM as f32,
+                    scale,
                     (0, segment.body.vol.ny as usize),
                     EDGE_CUT,
                     pivot_centre(&segment.attach),
@@ -1018,9 +1047,9 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
                     for p in &mut buf.pos[start..] { *p = p.map(|x| x * scale); }
                 }
             }
-            let (parent, offset) = frame_parts[usize::from(sg.turret)];
-            let basis = parent * bevy::math::Mat3::from_quat(sg.rot);
-            let offset = offset + parent * sg.pos;
+            if let Some(pbr_part) = pbr_section {
+                out.push(pbr_part);
+            }
             for (finish, mut buf) in buffers.into_iter().enumerate() {
                 if buf.is_empty() {
                     continue;

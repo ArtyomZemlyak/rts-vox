@@ -43,9 +43,23 @@ fn placement_surface(
     let mut out = MeshBuf::default();
     let mut add = |b: &voxel::UnitBody, centre, pos: Vec3, rot: Quat, segment: Option<usize>| {
         let mut parts = std::array::from_fn(|_| MeshBuf::default());
+        let mut pbr_buf = MeshBuf::default();
         let present = |[x,y,z]:[u8;3]| b.vol.get(x.into(),y.into(),z.into());
         if let Some(pack) = model {
-            pack.draw(segment,centre,[1.;3],&mut parts,present,|_|0.,polygon::View::Mesh);
+            if pack.is_pbr() {
+                pack.draw_pbr(
+                    segment,
+                    centre,
+                    [1.; 3],
+                    &mut pbr_buf,
+                    &mut parts[look::Finish::Steel as usize],
+                    present,
+                    |_| 0.,
+                    None,
+                );
+            } else {
+                pack.draw(segment,centre,[1.;3],&mut parts,present,|_|0.,polygon::View::Mesh);
+            }
         } else {
             render::model::body_to_mesh(
                 b,[1.;3],1.,(0, usize::MAX),0.,centre,&mut parts,
@@ -58,7 +72,10 @@ fn placement_surface(
             }
         }
         let scale = b.mm as f32 / voxel::unit::WORLD_MM as f32;
-        for part in parts {
+        for part in parts.into_iter().chain(std::iter::once(pbr_buf)) {
+            if part.idx.is_empty() {
+                continue;
+            }
             let start = out.pos.len() as u32;
             out.idx.extend(part.idx.iter().map(|i| i + start));
             out.pos.extend(
@@ -332,5 +349,81 @@ mod tests {
             assert!(full.idx.iter().all(|i| (*i as usize) < full.pos.len()));
             assert!(full.pos.iter().flatten().all(|v| v.is_finite()));
         }
+    }
+
+    #[test]
+    fn placement_surface_emits_geometry_for_vxm2_pbr_pack() {
+        // Minimal valid 16x16 QOI blob (1 RGBA pixel + 255 RUN pixels).
+        let mut qoi_blob = Vec::new();
+        qoi_blob.extend_from_slice(b"qoif");
+        qoi_blob.extend_from_slice(&16u32.to_be_bytes());
+        qoi_blob.extend_from_slice(&16u32.to_be_bytes());
+        qoi_blob.extend_from_slice(&[4, 0, 0xFF, 160, 170, 180, 255]);
+        qoi_blob.extend_from_slice(&[0xC0 | 61; 4]);
+        qoi_blob.push(0xC0 | 6);
+        qoi_blob.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+
+        // Minimal 1-frame 2x2x1 VXM2 pack with 2 indexed triangles.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"VXM2");
+        raw.extend_from_slice(&[1, 0]); // version, flags
+        raw.extend_from_slice(&200u16.to_le_bytes()); // mm
+        raw.extend_from_slice(&[0, 1]); // turret_y=0, frame_count=1
+        raw.extend_from_slice(&0.0f32.to_le_bytes()); // emissive_strength
+        raw.extend_from_slice(&1.0f32.to_le_bytes()); // roughness_scale
+        raw.extend_from_slice(&1.0f32.to_le_bytes()); // metallic_scale
+        raw.push(4);
+        raw.extend_from_slice(b"Test");
+        raw.push(4);
+        raw.extend_from_slice(b"TST1");
+        // albedo required, other 3 optional (len=0)
+        raw.extend_from_slice(&(qoi_blob.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&qoi_blob);
+        for _ in 0..3 {
+            raw.extend_from_slice(&0u32.to_le_bytes());
+        }
+        // Frame 0: 2x2x1, 4 cells
+        raw.extend_from_slice(&[2u8, 2, 1]);
+        raw.extend_from_slice(&4u16.to_le_bytes());
+        for i in 0..4u32 {
+            raw.extend_from_slice(&i.to_le_bytes());
+            raw.push((1u8 << 4) | 1u8);
+        }
+        // 4 vertices
+        raw.extend_from_slice(&4u32.to_le_bytes());
+        for (pos, uv) in [
+            ([0.0f32, 0.0, 0.0], [0.0f32, 0.0]),
+            ([2.0, 0.0, 0.0], [1.0, 0.0]),
+            ([2.0, 2.0, 0.0], [1.0, 1.0]),
+            ([0.0, 2.0, 0.0], [0.0, 1.0]),
+        ] {
+            for f in pos { raw.extend_from_slice(&f.to_le_bytes()); }
+            for f in [0.0f32, 0.0, 1.0] { raw.extend_from_slice(&f.to_le_bytes()); }
+            for f in uv { raw.extend_from_slice(&f.to_le_bytes()); }
+            for f in [1.0f32, 0.0, 0.0, 1.0] { raw.extend_from_slice(&f.to_le_bytes()); }
+        }
+        // 2 triangles
+        raw.extend_from_slice(&2u32.to_le_bytes());
+        for (v, owner) in [([0u32, 1, 2], 0u16), ([0u32, 2, 3], 2u16)] {
+            for vi in v { raw.extend_from_slice(&vi.to_le_bytes()); }
+            raw.extend_from_slice(&owner.to_le_bytes());
+            raw.extend_from_slice(&[0u8, 0u8]);
+        }
+
+        let pack = render::model::polygon::Pack::parse(raw.into_boxed_slice())
+            .expect("valid VXM2 pack");
+        assert!(pack.is_pbr());
+
+        let mut body = voxel::UnitBody::new_scaled(2, 2, 1, 1, 200);
+        for y in 0..2 {
+            for x in 0..2 {
+                body.vol.set(x, y, 0, true);
+            }
+        }
+        let surface = placement_surface(&body, None, Some(&pack));
+        assert_eq!(surface.idx.len(), 6, "ghost must emit VXM2 PBR triangles");
+        assert_eq!(surface.pos.len(), 4, "ghost must preserve indexed VXM2 vertices");
+        assert_eq!(surface.pos.len(), surface.nrm.len());
+        assert_eq!(surface.pos.len(), surface.col.len());
     }
 }

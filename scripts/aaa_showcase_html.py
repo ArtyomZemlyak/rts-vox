@@ -177,17 +177,18 @@ for (const item of DATA) {{
         <div style="font-size:12px;color:#94a3b8">${{item.subtitle}}</div>
       </div>
       <div class="pill-row">
-        <span class="pill accent">VXM2 PBR + PMREM IBL + HDR Bloom</span>
+        <span class="pill accent">VXM2 V4 PBR + PMREM IBL + AgX Bloom</span>
         <span class="pill">Текстуры: ${{st.tex_size || '?'}}px (4×QOI)</span>
         <span class="pill">Вокселей: ${{st.cells || '?'}} @ ${{st.mm || '?'}}мм</span>
-        <span class="pill">Слайс: ${{st.sliced_tris || '?'}} tris</span>
+        <span class="pill">Слайс: ${{st.sliced_tris || '?'}} tris (out_owner=${{st.audit ? st.audit.outside_owner_tris : '?'}})</span>
+        <span class="pill">Pivot err: ${{st.pivot_error_m !== undefined ? st.pivot_error_m.toFixed(4) + 'м' : '—'}}</span>
         <span class="pill">VXM2: ${{vxmMb}}</span>
       </div>
     </div>
     <div class="grid">
       <div class="panel">
         <div class="panel-hdr">
-          <span>Интерактивный 3D PBR (PMREM IBL + UnrealBloom, FOV 20°)</span>
+          <span>Студийный 3D предпросмотр (Three.js r170 PMREM + AgX + Bloom, FOV 20°)</span>
           <div style="display:flex;gap:5px;flex-wrap:wrap">
             <button class="ctrl btn-front">3/4 Фронт</button>
             <button class="ctrl btn-rear">3/4 Корма</button>
@@ -198,7 +199,7 @@ for (const item of DATA) {{
         <div class="viewport" id="vp-${{item.id}}"></div>
       </div>
       <div class="panel">
-        <div class="panel-hdr"><span>Живой рендер в движке (blast.exe RTX 5090 — Look::Diorama ACES)</span></div>
+        <div class="panel-hdr"><span>Живой рендер в движке (blast.exe RTX 5090 — Look::Diorama AgX)</span></div>
         ${{shotsHtml}}
       </div>
       <div class="panel">
@@ -222,14 +223,15 @@ for (const item of DATA) {{
   const renderer = new THREE.WebGLRenderer({{ antialias: true, powerPreference: 'high-performance' }});
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(vp.clientWidth, vp.clientHeight);
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  // Match blast.exe AgX tonemapping (`crates/render/src/bin/blast.rs:2341`)
+  renderer.toneMapping = THREE.AgXToneMapping || THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
   vp.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0b101b);
 
-  // Physically prefiltered PMREM environment map so metallic titanium/steel reflects real sky/studio!
+  // Studio PMREM IBL preview environment (clearly distinct from in-game sky/terrain reflections)
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environment = envTex;
@@ -241,7 +243,7 @@ for (const item of DATA) {{
   controls.enableDamping = true;
   controls.dampingFactor = 0.07;
 
-  // Balanced 3-point key/rim/fill lighting matching Diorama sunlight + sky bounce
+  // Balanced 3-point key/rim/fill studio lighting matching Diorama sunlight + sky bounce
   scene.add(new THREE.HemisphereLight(0xc2dcff, 0x2c251e, 0.85));
   const key = new THREE.DirectionalLight(0xfff3e2, 2.4);
   key.position.set(14, 18, 12);
@@ -256,33 +258,38 @@ for (const item of DATA) {{
   const grid = new THREE.GridHelper(16, 16, 0x263854, 0x141e30);
   scene.add(grid);
 
-  // Real HDR post-processing pipeline with UnrealBloomPass!
+  // Real HDR post-processing pipeline with UnrealBloomPass tuned for AgX emissive parity
   const composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(vp.clientWidth, vp.clientHeight),
-    0.42, // strength
-    0.55, // radius
-    0.82  // threshold (only HDR emissives bloom!)
+    0.34, // strength
+    0.52, // radius
+    1.05  // threshold (only HDR emissives bloom!)
   );
   composer.addPass(bloomPass);
   composer.addPass(new OutputPass());
 
   const ormTex = loadTex(item.orm_uri, false);
-  const mat = new THREE.MeshStandardMaterial({{
+  const emStrength = Number(st.emissive_strength || 6.5);
+  const roughScale = Number(st.roughness_scale || 1.0);
+  const metalScale = Number(st.metallic_scale || 1.0);
+  const baseMatOpts = {{
     map: loadTex(item.albedo_uri, true),
     normalMap: loadTex(item.normal_uri, false),
-    normalScale: new THREE.Vector2(1.0, 1.0),
     aoMap: ormTex,
     aoMapIntensity: 0.95,
     roughnessMap: ormTex,
     metalnessMap: ormTex,
-    roughness: 1.0,
-    metalness: 1.0,
+    roughness: roughScale,
+    metalness: metalScale,
     emissive: new THREE.Color(0xffffff),
     emissiveMap: loadTex(item.emissive_uri, true),
-    emissiveIntensity: 3.4,
-  }});
+    emissiveIntensity: emStrength,
+  }};
+  // Three.js r170 GLTFLoader uses normalScale (1, +1) when MikkTSpace TANGENT exists, (1, -1) when absent
+  const matWithTangent = new THREE.MeshStandardMaterial({{ ...baseMatOpts, normalScale: new THREE.Vector2(1.0, 1.0) }});
+  const matNoTangent = new THREE.MeshStandardMaterial({{ ...baseMatOpts, normalScale: new THREE.Vector2(1.0, -1.0) }});
 
   let turretNode = null;
   let spinTurret = true;
@@ -294,15 +301,25 @@ for (const item of DATA) {{
   if (item.glb_uri) {{
     loader.load(item.glb_uri, (gltf) => {{
       const model = gltf.scene;
+      // Pick the parent `turret_body` Group/Object3D (NOT just one child primitive Mesh!) so ALL turret primitives spin together!
       model.traverse((obj) => {{
+        const low = (obj.name || '').toLowerCase();
+        if (low === 'turret_body' || (!turretNode && low.includes('turret_body'))) {{
+          turretNode = obj;
+        }}
         if (obj.isMesh) {{
-          obj.material = mat;
+          const hasTan = Boolean(obj.geometry && obj.geometry.attributes && obj.geometry.attributes.tangent);
+          obj.material = hasTan ? matWithTangent : matNoTangent;
           if (!obj.geometry.attributes.uv2 && obj.geometry.attributes.uv) {{
             obj.geometry.setAttribute('uv2', obj.geometry.attributes.uv);
           }}
-          if (obj.name.toLowerCase().includes('turret')) turretNode = obj;
         }}
       }});
+      if (!turretNode) {{
+        model.traverse((obj) => {{
+          if (!turretNode && (obj.name || '').toLowerCase().includes('turret')) turretNode = obj;
+        }});
+      }}
       const box = new THREE.Box3().setFromObject(model);
       const center = box.getCenter(new THREE.Vector3());
       const size = box.getSize(new THREE.Vector3());
@@ -373,7 +390,7 @@ def main() -> None:
     ap.add_argument("--config", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
-    entries = json.loads(args.config.read_text(encoding="utf-8"))
+    entries = json.loads(args.config.read_text(encoding="utf-8-sig"))
     build_showcase(entries, args.out)
 
 

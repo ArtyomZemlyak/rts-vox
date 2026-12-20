@@ -178,31 +178,32 @@ def build_fluidic_pod(prefix: str, cx: float, cy: float, is_front: bool, mats: d
             if p_pad:
                 objs.append(p_pad)
 
-    # 2. Sleek Crescent-Arch Fluidic Fender Cowl (`Subsurf = 2`) wrapping over the track!
+    # 2. Sleek Crescent-Arch Fluidic Fender Cowl (`Subsurf = 2`) with deeper arch reveal + exposed mechanical hub!
     cowl_rings = [
-        _crescent_arch_ring_x(cx - half_len - 0.06, cy, 0.42, 0.74, half_w * 0.66, half_w * 0.48, 0.14),
-        _crescent_arch_ring_x(cx - half_len + 0.34, cy, 0.38, 1.12, half_w * 1.06, half_w * 0.84, 0.34),
-        _crescent_arch_ring_x(cx - 0.15, cy, 0.40, 1.26, half_w * 1.15, half_w * 0.88, 0.44),
-        _crescent_arch_ring_x(cx + 0.42, cy, 0.38, 1.20, half_w * 1.12, half_w * 0.86, 0.40),
-        _crescent_arch_ring_x(cx + half_len - 0.26, cy, 0.34, 0.96, half_w * 0.98, half_w * 0.76, 0.26),
-        _crescent_arch_ring_x(cx + half_len + 0.14, cy, 0.32, 0.56, half_w * 0.68, half_w * 0.48, 0.10),
+        _crescent_arch_ring_x(cx - half_len - 0.06, cy, 0.44, 0.76, half_w * 0.66, half_w * 0.46, 0.18),
+        _crescent_arch_ring_x(cx - half_len + 0.34, cy, 0.44, 1.14, half_w * 1.08, half_w * 0.80, 0.44),
+        _crescent_arch_ring_x(cx - 0.15, cy, 0.48, 1.28, half_w * 1.16, half_w * 0.84, 0.56),
+        _crescent_arch_ring_x(cx + 0.42, cy, 0.46, 1.22, half_w * 1.14, half_w * 0.82, 0.52),
+        _crescent_arch_ring_x(cx + half_len - 0.26, cy, 0.38, 0.98, half_w * 1.00, half_w * 0.74, 0.34),
+        _crescent_arch_ring_x(cx + half_len + 0.14, cy, 0.32, 0.56, half_w * 0.68, half_w * 0.48, 0.12),
     ]
     cowl_obj = kit.make_loft(f"{prefix}_fluidic_cowl", cowl_rings, mat=mats["carapace_silver"], subsurf=2)
 
-    # Carve a curved 3-segment longitudinal dorsal contour groove hugging the Subsurf pod arch crown!
+    # Carve a deep, clean, continuous dorsal contour channel along the pod crown (5 smooth segments -> no kinks!)
     arc_pts = [
-        (cx - 0.86, cy, 1.07),
-        (cx - 0.28, cy, 1.20),
-        (cx + 0.30, cy, 1.18),
-        (cx + 0.82, cy, 1.03),
+        (cx - 0.92, cy, 1.04),
+        (cx - 0.48, cy, 1.17),
+        (cx - 0.02, cy, 1.23),
+        (cx + 0.44, cy, 1.18),
+        (cx + 0.86, cy, 1.02),
     ]
     for k in range(len(arc_pts) - 1):
         d_cut = kit.make_oriented_box(
             f"{prefix}_dorsal_cut_{k}",
             arc_pts[k],
             arc_pts[k + 1],
-            width=0.064,
-            height=0.09,
+            width=0.072,
+            height=0.11,
             mat=mats["graphite_mech"],
             bevel=0.006,
         )
@@ -210,25 +211,41 @@ def build_fluidic_pod(prefix: str, cx: float, cy: float, is_front: bool, mats: d
             kit.boolean_cut(cowl_obj, d_cut, delete_cutter=True)
     objs.append(cowl_obj)
 
-    # Curved glowing cyan filament seated flush at the mouth of the parabolic pod crown groove!
-    arc_glow_pts = [
-        (cx - 0.82, cy, 1.088),
-        (cx - 0.28, cy, 1.214),
-        (cx + 0.30, cy, 1.194),
-        (cx + 0.78, cy, 1.050),
-    ]
-    for k in range(len(arc_glow_pts) - 1):
+    # Dark carbon-composite channel liner + recessed continuous cyan filament seated INSIDE the channel!
+    for k in range(len(arc_pts) - 1):
+        p0 = (arc_pts[k][0], arc_pts[k][1], arc_pts[k][2] + 0.014)
+        p1 = (arc_pts[k + 1][0], arc_pts[k + 1][1], arc_pts[k + 1][2] + 0.014)
         d_fil = kit.make_oriented_box(
             f"{prefix}_dorsal_glow_{k}",
-            arc_glow_pts[k],
-            arc_glow_pts[k + 1],
-            width=0.038,
-            height=0.038,
+            p0,
+            p1,
+            width=0.032,
+            height=0.030,
             mat=mats["cyan_core"],
             bevel=0.004,
         )
         if d_fil:
             objs.append(d_fil)
+
+    # Sleek faction team-color livery panel sweeping along the outer shoulder of each fluidic pod!
+    team_arc = [
+        (cx - 0.62, cy + side * (half_w * 0.86), 1.00),
+        (cx + 0.02, cy + side * (half_w * 0.94), 1.07),
+        (cx + 0.58, cy + side * (half_w * 0.84), 0.98),
+    ]
+    for k in range(len(team_arc) - 1):
+        t_seg = kit.make_oriented_box(
+            f"{prefix}_team_pod_band_{k}",
+            team_arc[k],
+            team_arc[k + 1],
+            width=0.22,
+            height=0.08,
+            mat=mats["carapace_team"],
+            bevel=0.012,
+            up_hint=(0.0, side * 0.65, 0.76),
+        )
+        if t_seg:
+            objs.append(t_seg)
 
     # 3. Signature Glowing Cyan Aero Leading-Edge Splitter Lip wrapping pod nose (`01_nimbus.jpg`!)
     lip_pts = [
@@ -267,42 +284,66 @@ def build_fluidic_pod(prefix: str, cx: float, cy: float, is_front: bool, mats: d
         )
     )
 
-    # 4. Sculpted Outer Flank Teardrop Hub Blister (`Subsurf = 2`) over a recessed cyan contour cushion!
-    by_in = cy + side * (half_w * 0.96)
-    by_out = cy + side * (half_w * 1.30)
-    blister_rings = [
-        [
-            (cx - 0.88, by_in, 0.56),
-            (cx - 0.88, 0.5 * (by_in + by_out), 0.66),
-            (cx - 0.88, by_in, 0.76),
-            (cx - 0.88, by_in - side * 0.04, 0.66),
-        ],
-        [
-            (cx - 0.25, by_in, 0.46),
-            (cx - 0.25, by_out, 0.72),
-            (cx - 0.25, by_in, 0.98),
-            (cx - 0.25, by_in - side * 0.06, 0.72),
-        ],
-        [
-            (cx + 0.45, by_in, 0.46),
-            (cx + 0.45, by_out * 0.98 + by_in * 0.02, 0.70),
-            (cx + 0.45, by_in, 0.92),
-            (cx + 0.45, by_in - side * 0.06, 0.70),
-        ],
-        [
-            (cx + 0.96, by_in, 0.52),
-            (cx + 0.96, 0.5 * (by_in + by_out), 0.62),
-            (cx + 0.96, by_in, 0.72),
-            (cx + 0.96, by_in - side * 0.04, 0.62),
-        ],
-    ]
-    objs.append(kit.make_loft(f"{prefix}_flank_blister", blister_rings, mat=mats["carapace_slate"], subsurf=2))
-    # Recessed glowing seam under the blister edge
+    # 4. Sculpted Deep Arch Mechanical Hub + Stepped Drive Rotor + Crisp Cyan Arch Contour (`01_nimbus.jpg`!)
+    by_in = cy + side * (half_w * 0.90)
+    by_out = cy + side * (half_w * 1.18)
+    # Recessed dark carbon-composite wheel-arch bezel framing the exposed mechanical drive hub
+    objs.append(
+        kit.make_lathe(
+            f"{prefix}_arch_hub_housing",
+            [
+                (min(by_in, by_out - side * 0.04), 0.36),
+                (max(by_in, by_out - side * 0.04), 0.34),
+            ],
+            axis_origin=(cx, 0.0, 0.56),
+            axis="Y",
+            segments=24,
+            mat=mats["graphite_mech"],
+        )
+    )
+    # Machined titanium central drive hub rotor + optical sensor center cap
+    objs.append(
+        kit.make_lathe(
+            f"{prefix}_arch_hub_rotor",
+            [
+                (min(by_in + side * 0.04, by_out + side * 0.03), 0.22),
+                (max(by_in + side * 0.04, by_out + side * 0.03), 0.16),
+            ],
+            axis_origin=(cx, 0.0, 0.56),
+            axis="Y",
+            segments=20,
+            mat=mats["steel_machined"],
+        )
+    )
+    objs.append(
+        kit.make_torus_ring(
+            f"{prefix}_arch_hub_glow",
+            (cx, by_out - side * 0.02, 0.56),
+            0.27,
+            0.022,
+            axis="Y",
+            major_seg=24,
+            minor_seg=8,
+            mat=mats["cyan_core"],
+        )
+    )
+    # Sleek flanking dark anodized aero fairings fore/aft of the mechanical hub
+    for sx_f, (xa, xb) in enumerate(((-0.98, -0.34), (0.34, 0.98))):
+        objs.append(
+            kit.make_box(
+                f"{prefix}_flank_fairing_{sx_f}",
+                (cx + xa, min(by_in, by_out - side * 0.03), 0.50),
+                (cx + xb, max(by_in, by_out - side * 0.03), 0.78),
+                mat=mats["carapace_slate"],
+                bevel=0.022,
+            )
+        )
+    # Crisp glowing cyan lower arch contour bar framing the track well
     objs.append(
         kit.make_box(
-            f"{prefix}_blister_seam_glow",
-            (cx - 0.62, min(by_in + side * 0.02, by_in + side * 0.11), 0.66),
-            (cx + 0.68, max(by_in + side * 0.02, by_in + side * 0.11), 0.74),
+            f"{prefix}_arch_contour_glow",
+            (cx - 0.88, min(by_in + side * 0.04, by_out - side * 0.01), 0.45),
+            (cx + 0.88, max(by_in + side * 0.04, by_out - side * 0.01), 0.50),
             mat=mats["cyan_deep"],
             bevel=0.006,
         )
@@ -354,72 +395,109 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
     reg_cache = OUT_ROOT / "baked" / "_reg_cache"
 
     mats = {
+        # High-sheen satin liquid-titanium carapace (radically sleeker & more metallic than Behemoth's battle steel!)
         "carapace_silver": kit.make_pbr_material(
             "carapace_silver",
             albedo_path=albedo_nimbus,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.49, 0.54, 0.61),
-            metallic=0.54,
-            roughness=0.25,
-            tex_scale=0.40,
-            albedo_contrast=0.52,
-            edge_wear=0.06,
-            edge_srgb=(0.74, 0.79, 0.85),
-            cavity_darken=0.24,
-            bump_strength=0.16,
+            base_srgb=(0.64, 0.70, 0.78),
+            metallic=0.84,
+            roughness=0.22,
+            tex_scale=0.38,
+            albedo_contrast=0.62,
+            texture_blend=0.72,
+            edge_wear=0.14,
+            edge_srgb=(0.86, 0.90, 0.96),
+            cavity_darken=0.34,
+            bump_strength=0.42,
+            bump_distance=0.010,
         ),
+        # Darker anodized aerospace titanium for dorsal spine, secondary shells & turret trim
         "carapace_slate": kit.make_pbr_material(
             "carapace_slate",
             albedo_path=albedo_nimbus,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.32, 0.37, 0.44),
-            metallic=0.48,
-            roughness=0.31,
-            tex_scale=0.46,
-            albedo_contrast=0.50,
-            edge_wear=0.06,
-            edge_srgb=(0.64, 0.70, 0.77),
-            cavity_darken=0.26,
-            bump_strength=0.16,
+            base_srgb=(0.30, 0.36, 0.45),
+            metallic=0.76,
+            roughness=0.28,
+            tex_scale=0.44,
+            albedo_contrast=0.58,
+            texture_blend=0.68,
+            edge_wear=0.12,
+            edge_srgb=(0.70, 0.76, 0.84),
+            cavity_darken=0.36,
+            bump_strength=0.40,
+            bump_distance=0.010,
         ),
+        # Faction-tinted metallic livery panels (name contains 'team' -> VXM2 TEAM_TINT_FLAG=1!)
+        "carapace_team": kit.make_pbr_material(
+            "carapace_team",
+            albedo_path=albedo_nimbus,
+            reg_cache_dir=reg_cache,
+            base_srgb=(0.82, 0.86, 0.90),
+            metallic=0.56,
+            roughness=0.26,
+            tex_scale=0.44,
+            albedo_contrast=0.48,
+            texture_blend=0.48,
+            edge_wear=0.10,
+            edge_srgb=(0.92, 0.95, 0.98),
+            cavity_darken=0.26,
+            bump_strength=0.32,
+            bump_distance=0.008,
+        ),
+        # Matte dark carbon-composite in shoulder cutouts, bays & mechanical frames (high contrast vs liquid titanium!)
         "graphite_mech": kit.make_pbr_material(
             "graphite_mech",
             albedo_path=albedo_nimbus,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.15, 0.18, 0.22),
-            metallic=0.38,
-            roughness=0.46,
-            tex_scale=0.56,
-            albedo_contrast=0.44,
-            edge_wear=0.04,
-            cavity_darken=0.22,
-            bump_strength=0.14,
+            base_srgb=(0.09, 0.11, 0.14),
+            metallic=0.14,
+            roughness=0.68,
+            tex_scale=0.58,
+            albedo_contrast=0.50,
+            texture_blend=0.52,
+            edge_wear=0.06,
+            cavity_darken=0.32,
+            bump_strength=0.34,
+        ),
+        # Glossy dark optical glass for recessed sensor blisters & visor slits
+        "optic_glass": kit.make_pbr_material(
+            "optic_glass",
+            base_srgb=(0.04, 0.09, 0.16),
+            metallic=0.12,
+            roughness=0.08,
+            edge_wear=0.0,
+            bump_strength=0.0,
         ),
         "steel_machined": kit.make_pbr_material(
             "steel_machined",
             albedo_path=albedo_nimbus,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.60, 0.65, 0.71),
-            metallic=0.90,
-            roughness=0.22,
+            base_srgb=(0.72, 0.77, 0.83),
+            metallic=0.94,
+            roughness=0.18,
             tex_scale=0.60,
-            albedo_contrast=0.40,
-            edge_wear=0.05,
-            cavity_darken=0.18,
-            bump_strength=0.12,
+            albedo_contrast=0.44,
+            texture_blend=0.52,
+            edge_wear=0.08,
+            cavity_darken=0.20,
+            bump_strength=0.24,
         ),
         "track_rubber": kit.make_pbr_material(
             "track_rubber",
             albedo_path=albedo_track,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.11, 0.12, 0.14),
-            metallic=0.03,
-            roughness=0.85,
+            base_srgb=(0.10, 0.11, 0.12),
+            metallic=0.02,
+            roughness=0.88,
             tex_scale=1.15,
-            albedo_contrast=0.58,
+            albedo_contrast=0.62,
+            texture_blend=0.70,
             edge_wear=0.03,
-            cavity_darken=0.30,
-            bump_strength=0.28,
+            cavity_darken=0.36,
+            bump_strength=0.54,
+            bump_distance=0.014,
         ),
         "cyan_deep": kit.make_pbr_material(
             "cyan_deep",
@@ -433,8 +511,8 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
         ),
         "shield_pane": kit.make_pbr_material(
             "shield_pane",
-            emissive_srgb=(0.0, 0.28, 0.88),
-            emissive_strength=0.46,
+            emissive_srgb=(0.0, 0.30, 0.90),
+            emissive_strength=0.50,
         ),
     }
 
@@ -504,18 +582,64 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
 
     objs.append(hull_body)
 
-    # Central raised dorsal glacis hatch panel (`carapace_slate`) — zero floating chin domino!
+    # Central sculpted dorsal armor spine + matte carbon shoulder cutouts (`01_nimbus.jpg`!)
     glacis_inset_rings = [
-        _droplet_ring_z(1.42, 0.85, 1.42, 0.95, 0.70, tail_pinch=0.45, segs=20),
-        _droplet_ring_z(1.63, 0.65, 1.12, 0.85, 0.56, tail_pinch=0.45, segs=20),
+        _droplet_ring_z(1.42, 0.85, 1.44, 0.96, 0.72, tail_pinch=0.45, segs=20),
+        _droplet_ring_z(1.63, 0.65, 1.14, 0.86, 0.56, tail_pinch=0.45, segs=20),
     ]
     objs.append(kit.make_loft("hull_glacis_panel", glacis_inset_rings, mat=mats["carapace_slate"], subsurf=1))
 
+    # Central raised armored spine crest tapering down the droplet nose + optical glass nose slit
+    objs.append(
+        kit.make_prism_y(
+            "hull_dorsal_spine_crest",
+            [
+                (0.55, 1.66),
+                (1.75, 1.54),
+                (2.74, 1.06),
+                (2.60, 0.94),
+                (1.62, 1.38),
+                (0.55, 1.48),
+            ],
+            -0.24,
+            0.24,
+            end_inset=0.22,
+            mat=mats["graphite_mech"],
+            bevel=0.018,
+        )
+    )
+    objs.append(
+        kit.make_prism_y(
+            "hull_nose_optic_glass",
+            [(2.08, 1.38), (2.56, 1.14), (2.48, 1.08), (2.02, 1.32)],
+            -0.16,
+            0.16,
+            end_inset=0.10,
+            mat=mats["optic_glass"],
+            bevel=0.008,
+        )
+    )
+
     for sy in (-1.0, 1.0):
-        # Flush glowing cyan filaments seated crisply at the mouth of the carved Subsurf shoulder grooves!
+        # Characteristic matte carbon-composite mechanical shoulder cutout pocket (`01_nimbus.jpg`!)
+        sh_cut_liner = kit.make_oriented_box(
+            f"hull_shoulder_recess_{int(sy+1)}",
+            (2.20, sy * 0.78, 1.24),
+            (0.92, sy * 1.36, 1.48),
+            width=0.26,
+            height=0.14,
+            mat=mats["graphite_mech"],
+            bevel=0.016,
+            up_hint=(0.15, sy * 0.35, 0.92),
+        )
+        if sh_cut_liner:
+            objs.append(sh_cut_liner)
+
+        # Smooth 4-point continuous recessed cyan shoulder contour filament (no abrupt jagged breaks!)
         fil_pts = [
             (2.50, sy * 0.41, 0.97),
-            (1.92, sy * 1.02, 1.27),
+            (2.14, sy * 0.80, 1.18),
+            (1.64, sy * 1.16, 1.34),
             (1.00, sy * 1.35, 1.41),
         ]
         for k in range(len(fil_pts) - 1):
@@ -523,20 +647,20 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
                 f"hull_seam_fil_{int(sy+1)}_{k}",
                 fil_pts[k],
                 fil_pts[k + 1],
-                width=0.048,
-                height=0.044,
+                width=0.036,
+                height=0.036,
                 mat=mats["cyan_core"],
                 bevel=0.004,
             )
             if f_seg:
                 objs.append(f_seg)
 
-        # Upper glacis streamlined teardrop sensor blister + glowing optic eye (`01_nimbus.jpg`!)
+        # Upper glacis streamlined teardrop sensor blister + optical glass lens + glowing optic core
         sx_b, sy_b, sz_b = 1.48, sy * 0.84, 1.38
         objs.append(
             kit.make_lathe(
                 f"hull_sensor_pod_{int(sy+1)}",
-                [(-0.26, 0.06), (-0.08, 0.13), (0.16, 0.11), (0.24, 0.07)],
+                [(-0.26, 0.06), (-0.08, 0.135), (0.16, 0.115), (0.24, 0.075)],
                 axis_origin=(sx_b, sy_b, sz_b),
                 axis="X",
                 segments=16,
@@ -545,8 +669,18 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
         )
         objs.append(
             kit.make_lathe(
+                f"hull_sensor_glass_{int(sy+1)}",
+                [(0.14, 0.085), (0.23, 0.068)],
+                axis_origin=(sx_b, sy_b, sz_b),
+                axis="X",
+                segments=14,
+                mat=mats["optic_glass"],
+            )
+        )
+        objs.append(
+            kit.make_lathe(
                 f"hull_sensor_eye_{int(sy+1)}",
-                [(0.18, 0.065), (0.26, 0.052)],
+                [(0.20, 0.052), (0.265, 0.042)],
                 axis_origin=(sx_b, sy_b, sz_b),
                 axis="X",
                 segments=14,
@@ -663,12 +797,64 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
         )
 
     # =========================================================================
-    # 3. STINGRAY-DROPLET TURRET CARAPACE (STRICTLY Z >= Z_SPLIT + 0.015)
+    # 2B. INTERNAL STRUCTURAL RIBS, REACTOR CORE & HULL BEARING WELL (Z <= 1.815)
+    # =========================================================================
+    for b_idx, bx in enumerate((-1.65, -0.45, 0.80)):
+        objs.append(
+            kit.make_box(
+                f"hull_internal_bulkhead_{b_idx}",
+                (bx - 0.07, -0.88, 0.62),
+                (bx + 0.07, 0.88, 1.48),
+                mat=mats["graphite_mech"],
+                bevel=0.010,
+            )
+        )
+    for sy_p in (-1.0, 1.0):
+        c_pipe = kit.make_cylinder_between(
+            f"hull_internal_conduit_{int(sy_p+1)}",
+            (-2.35, sy_p * 0.36, 1.06),
+            (0.65, sy_p * 0.36, 1.06),
+            0.085,
+            0.085,
+            segments=10,
+            mat=mats["steel_machined"],
+        )
+        if c_pipe:
+            objs.append(c_pipe)
+    objs.append(
+        kit.make_lathe(
+            "hull_internal_quantum_core",
+            [(0.72, 0.40), (1.42, 0.40)],
+            axis_origin=(-0.18, 0.0, 0.0),
+            axis="Z",
+            segments=16,
+            mat=mats["carapace_slate"],
+        )
+    )
+    # Dark carbon-composite hull bearing well collar meeting turret neck ring cleanly
+    objs.append(
+        kit.make_lathe(
+            "hull_turret_neck_well",
+            [(1.68, 1.32), (1.76, 1.26), (1.815, 1.18)],
+            axis_origin=(-0.18, 0.0, 0.0),
+            axis="Z",
+            segments=28,
+            mat=mats["graphite_mech"],
+        )
+    )
+
+    # =========================================================================
+    # 3. STINGRAY-DROPLET TURRET CARAPACE (STRICTLY Z >= Z_SPLIT + 0.005)
     # =========================================================================
     objs.append(
         kit.make_lathe(
             "turret_neck_ring",
-            [(Z_SPLIT + 0.015, 1.14), (Z_SPLIT + 0.16, 1.24)],
+            [
+                (Z_SPLIT + 0.005, 1.18),
+                (Z_SPLIT + 0.06, 1.22),
+                (Z_SPLIT + 0.11, 1.15),
+                (Z_SPLIT + 0.17, 1.26),
+            ],
             axis_origin=(-0.18, 0.0, 0.0),
             axis="Z",
             segments=28,
@@ -761,6 +947,26 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
             )
             if c_fil:
                 objs.append(c_fil)
+
+        # Sweeping faction team-color aerodynamic livery accent along turret upper cheek!
+        t_cheek_pts = [
+            (0.94, sy * 0.88, 2.38),
+            (0.18, sy * 1.40, 2.44),
+            (-0.76, sy * 1.28, 2.50),
+        ]
+        for k in range(len(t_cheek_pts) - 1):
+            tc_seg = kit.make_oriented_box(
+                f"turret_team_cheek_stripe_{int(sy+1)}_{k}",
+                t_cheek_pts[k],
+                t_cheek_pts[k + 1],
+                width=0.22,
+                height=0.08,
+                mat=mats["carapace_team"],
+                bevel=0.014,
+                up_hint=(0.0, sy * 0.72, 0.69),
+            )
+            if tc_seg:
+                objs.append(tc_seg)
 
         # 4 glowing angled gill slats inside the rear-cheek radiator pocket (`01_nimbus.jpg`!)
         for g_i in range(4):
@@ -1038,6 +1244,8 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True) -> dict:
             "--mm", "200",
             "--tex-size", str(tex_size),
             "--turret-y-glb", str(Z_SPLIT),
+            "--turret-pivot-x", "-0.18",
+            "--turret-pivot-z", "0.0",
             "--emissive-strength", "6.6",
         ]
         print("[nimbus] Compiling VXM2:", " ".join(cmd), flush=True)

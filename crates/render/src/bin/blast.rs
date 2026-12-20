@@ -2170,8 +2170,8 @@ fn setup(
     }
     if atlas {
         commands.insert_resource(model_atlas::Atlas::from_materials(&mut images, &mut materials, &finishes));
-        commands.insert_resource(model_atlas::PbrMaterialBank::default());
     }
+    commands.insert_resource(model_atlas::PbrMaterialBank::default());
     let [meridian, iris, fumarole] =
         [RangeUnitKind::Meridian, RangeUnitKind::Iris, RangeUnitKind::Fumarole]
             .map(|kind| sim_core::blast::RangeUnit::of_kind(kind, [0; 3]).body);

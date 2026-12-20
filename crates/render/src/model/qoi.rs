@@ -46,6 +46,65 @@ pub fn validate_header(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
+/// Validate a complete QOI stream (header, opcodes, exact pixel count, and end
+/// marker) without allocating an RGBA output buffer.
+pub fn validate_stream(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (width, height) = validate_header(bytes)?;
+    let pixel_count = (width as usize).checked_mul(height as usize)?;
+    let _out_len = pixel_count.checked_mul(4)?;
+    let end_start = bytes.len().checked_sub(8)?;
+    if bytes.get(end_start..)? != QOI_END {
+        return None;
+    }
+    let stream = &bytes[14..end_start];
+    let mut at = 0usize;
+    let mut pixels = 0usize;
+    while pixels < pixel_count {
+        if at >= stream.len() {
+            return None;
+        }
+        let b1 = stream[at];
+        at += 1;
+        if b1 == 0xFE {
+            at = at.checked_add(3)?;
+            if at > stream.len() {
+                return None;
+            }
+            pixels += 1;
+        } else if b1 == 0xFF {
+            at = at.checked_add(4)?;
+            if at > stream.len() {
+                return None;
+            }
+            pixels += 1;
+        } else {
+            match b1 >> 6 {
+                0 | 1 => {
+                    pixels += 1;
+                }
+                2 => {
+                    at = at.checked_add(1)?;
+                    if at > stream.len() {
+                        return None;
+                    }
+                    pixels += 1;
+                }
+                _ => {
+                    let count = ((b1 & 0x3F) as usize) + 1;
+                    pixels = pixels.checked_add(count)?;
+                    if pixels > pixel_count {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    if pixels != pixel_count || at != stream.len() {
+        return None;
+    }
+    Some((width, height))
+}
+
 /// Decode a QOI byte stream into tightly packed RGBA8 pixels.
 pub fn decode(bytes: &[u8]) -> Option<QoiImage> {
     let (width, height) = validate_header(bytes)?;
@@ -162,16 +221,23 @@ pub fn build_tile(img: &QoiImage, mode: MipMode) -> look::Tile {
     debug_assert_eq!(img.width, img.height);
     debug_assert!(img.width.is_power_of_two());
     let size = img.width;
+    let level0_len = (size as usize) * (size as usize) * 4;
+    debug_assert_eq!(img.rgba.len(), level0_len);
     let total_pixels = ((4 * (size as usize) * (size as usize)) - 1) / 3;
-    let mut out = Vec::with_capacity(total_pixels * 4);
-    out.extend_from_slice(&img.rgba);
+    let mut out = vec![0u8; total_pixels * 4];
+    out[..level0_len].copy_from_slice(&img.rgba);
 
-    let mut prev = img.rgba.clone();
+    let mut prev_start = 0usize;
     let mut w = size as usize;
     let mut mips = 1u32;
     while w > 1 {
+        let prev_len = w * w * 4;
+        let next_start = prev_start + prev_len;
         let nw = w / 2;
-        let mut next = vec![0u8; nw * nw * 4];
+        let next_len = nw * nw * 4;
+        let (head, tail) = out.split_at_mut(next_start);
+        let prev = &head[prev_start..];
+        let next = &mut tail[..next_len];
         for y in 0..nw {
             for x in 0..nw {
                 let p00 = ((2 * y) * w + (2 * x)) * 4;
@@ -235,11 +301,11 @@ pub fn build_tile(img: &QoiImage, mode: MipMode) -> look::Tile {
                 }
             }
         }
-        out.extend_from_slice(&next);
-        prev = next;
+        prev_start = next_start;
         w = nw;
         mips += 1;
     }
+    debug_assert_eq!(prev_start + w * w * 4, out.len());
 
     look::Tile {
         size,
@@ -376,8 +442,42 @@ mod tests {
     #[test]
     fn qoi_rejects_malformed_and_non_pow2() {
         assert!(decode(b"bad").is_none());
-        let mut bad_dim = encode_rgba(16, 16, &[0u8; 16 * 16 * 4]);
+        assert!(validate_stream(b"bad").is_none());
+        let valid = encode_rgba(16, 16, &[0u8; 16 * 16 * 4]);
+        assert_eq!(validate_stream(&valid), Some((16, 16)));
+
+        let mut bad_dim = valid.clone();
         bad_dim[4..8].copy_from_slice(&12u32.to_be_bytes());
         assert!(decode(&bad_dim).is_none());
+        assert!(validate_stream(&bad_dim).is_none());
+
+        // Bad end marker
+        let mut bad_end = valid.clone();
+        *bad_end.last_mut().unwrap() = 2;
+        assert!(validate_stream(&bad_end).is_none());
+        assert!(decode(&bad_end).is_none());
+
+        // Truncated stream (valid header + end marker, missing pixel opcodes)
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(&valid[..14]);
+        truncated.push(0xFE);
+        truncated.extend_from_slice(&[1, 2, 3]);
+        truncated.extend_from_slice(&QOI_END);
+        assert!(validate_stream(&truncated).is_none());
+        assert!(decode(&truncated).is_none());
+
+        // Extra trailing opcode byte before QOI_END
+        let mut extra = valid[..valid.len() - 8].to_vec();
+        extra.push(0x00);
+        extra.extend_from_slice(&QOI_END);
+        assert!(validate_stream(&extra).is_none());
+        assert!(decode(&extra).is_none());
+
+        // RUN overshoot (5 runs of 62 = 310 > 256 pixels)
+        let mut overshoot = valid[..14].to_vec();
+        overshoot.extend_from_slice(&[0xC0 | 61; 5]);
+        overshoot.extend_from_slice(&QOI_END);
+        assert!(validate_stream(&overshoot).is_none());
+        assert!(decode(&overshoot).is_none());
     }
 }

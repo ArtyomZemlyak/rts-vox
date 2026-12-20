@@ -31,7 +31,8 @@ pub struct Atlas {
 /// with HDR emissive (driven by Bevy's existing `Bloom`) and a charred `burned` twin.
 #[derive(Resource, Default)]
 pub struct PbrMaterialBank {
-    entries: std::collections::BTreeMap<u8, (Handle<StandardMaterial>, Handle<StandardMaterial>)>,
+    entries:
+        std::collections::BTreeMap<u8, Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>>,
 }
 
 /// Bundled optional PBR material resources so systems stay well below Bevy's
@@ -50,9 +51,42 @@ impl PbrAccess<'_> {
         let materials = self.materials.as_deref_mut()?;
         bank.material(pack_index, dead, images, materials)
     }
+
+    pub fn burned_for(&self, handle: &Handle<StandardMaterial>) -> Option<Handle<StandardMaterial>> {
+        self.bank.as_deref()?.burned_for(handle)
+    }
 }
 
 impl PbrMaterialBank {
+    fn get_or_insert_with(
+        &mut self,
+        pack_index: u8,
+        dead: bool,
+        build: impl FnOnce() -> Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>,
+    ) -> Option<Handle<StandardMaterial>> {
+        let entry = self.entries.entry(pack_index).or_insert_with(build);
+        entry
+            .as_ref()
+            .map(|(clean, burned)| if dead { burned.clone() } else { clean.clone() })
+    }
+
+    pub fn burned_for(&self, handle: &Handle<StandardMaterial>) -> Option<Handle<StandardMaterial>> {
+        self.entries
+            .values()
+            .flatten()
+            .find_map(|(clean, burned)| (clean == handle).then(|| burned.clone()))
+    }
+
+    #[cfg(test)]
+    pub fn insert_pair(
+        &mut self,
+        pack_index: u8,
+        clean: Handle<StandardMaterial>,
+        burned: Handle<StandardMaterial>,
+    ) {
+        self.entries.insert(pack_index, Some((clean, burned)));
+    }
+
     pub fn material(
         &mut self,
         pack_index: u8,
@@ -60,15 +94,11 @@ impl PbrMaterialBank {
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
     ) -> Option<Handle<StandardMaterial>> {
-        if let Some((clean, burned)) = self.entries.get(&pack_index) {
-            return Some(if dead { burned.clone() } else { clean.clone() });
-        }
-        let pack = render::model::polygon::catalog_pack(pack_index)?;
-        let tex = pack.pbr_textures()?;
-        let pair = Self::build_pair(tex, images, materials)?;
-        let out = if dead { pair.1.clone() } else { pair.0.clone() };
-        self.entries.insert(pack_index, pair);
-        Some(out)
+        self.get_or_insert_with(pack_index, dead, || {
+            let pack = render::model::polygon::catalog_pack(pack_index)?;
+            let tex = pack.pbr_textures()?;
+            Self::build_pair(tex, images, materials)
+        })
     }
 
     pub fn build_pair(
@@ -89,12 +119,24 @@ impl PbrMaterialBank {
                 false,
             )))
         });
-        let orm = tex.orm_qoi.as_deref().and_then(|raw| {
-            let decoded = qoi::decode(raw)?;
-            Some(images.add(render::tex::tile_image(
+        let orm_decoded = tex.orm_qoi.as_deref().and_then(qoi::decode);
+        let orm = orm_decoded.as_ref().map(|decoded| {
+            images.add(render::tex::tile_image(
+                qoi::build_tile(decoded, MipMode::LinearData),
+                false,
+            ))
+        });
+        let burned_orm = orm_decoded.map(|mut decoded| {
+            for px in decoded.rgba.chunks_exact_mut(4) {
+                // Keep AO (R), force matte scorched roughness (G >= 200 -> ~0.78+),
+                // and dull oxidized metal (B / 2).
+                px[1] = px[1].max(200);
+                px[2] /= 2;
+            }
+            images.add(render::tex::tile_image(
                 qoi::build_tile(&decoded, MipMode::LinearData),
                 false,
-            )))
+            ))
         });
         let emissive_tex = tex.emissive_qoi.as_deref().and_then(|raw| {
             let decoded = qoi::decode(raw)?;
@@ -122,8 +164,15 @@ impl PbrMaterialBank {
         };
         let mut charred = live.clone();
         charred.base_color = Color::linear_rgb(0.58, 0.53, 0.49);
-        charred.metallic = (tex.metallic_scale * 0.45).clamp(0.0, 1.0);
-        charred.perceptual_roughness = (tex.roughness_scale * 1.35).clamp(0.58, 1.0);
+        if let Some(burned_orm) = burned_orm {
+            charred.metallic_roughness_texture = Some(burned_orm.clone());
+            charred.occlusion_texture = Some(burned_orm);
+            charred.perceptual_roughness = 1.0;
+            charred.metallic = tex.metallic_scale.clamp(0.0, 1.0);
+        } else {
+            charred.perceptual_roughness = 0.85;
+            charred.metallic = (tex.metallic_scale * 0.45).clamp(0.0, 1.0);
+        }
         charred.emissive = LinearRgba::BLACK;
         charred.emissive_texture = None;
         let burned = materials.add(charred);
@@ -411,5 +460,131 @@ mod tests {
         assert_eq!(burned.emissive, LinearRgba::BLACK);
         assert!(burned.metallic_roughness_texture.is_some());
         assert!(burned.normal_map_texture.is_some());
+        assert_ne!(
+            burned.metallic_roughness_texture, clean.metallic_roughness_texture,
+            "burned material must use dedicated matte burned ORM texture"
+        );
+        assert_eq!(burned.occlusion_texture, burned.metallic_roughness_texture);
+
+        // R7: Verify burned ORM has G >= 200 (matte) and B == 200/2 == 100 (dulled metal).
+        let burned_orm_img = images
+            .get(burned.metallic_roughness_texture.as_ref().unwrap())
+            .unwrap();
+        let burned_orm_data = burned_orm_img.data.as_deref().unwrap();
+        for px in burned_orm_data.chunks_exact(4) {
+            assert_eq!(px[0], 210, "AO channel preserved");
+            assert!(px[1] >= 200, "burned ORM roughness G must be >= 200, got {}", px[1]);
+            assert_eq!(px[2], 100, "burned ORM metallic B must be halved");
+        }
+
+        // R7: Without ORM texture, burned material falls back to matte perceptual_roughness=0.85.
+        let mut tex_no_orm = PbrTextures {
+            albedo_qoi: make_solid_qoi([140, 155, 175, 255]),
+            normal_qoi: None,
+            orm_qoi: None,
+            emissive_qoi: None,
+            emissive_strength: 0.0,
+            roughness_scale: 0.3,
+            metallic_scale: 0.8,
+        };
+        let (_, burned_no_orm_h) =
+            PbrMaterialBank::build_pair(&tex_no_orm, &mut images, &mut materials).unwrap();
+        let burned_no_orm = materials.get(&burned_no_orm_h).unwrap();
+        assert!((burned_no_orm.perceptual_roughness - 0.85).abs() < 1e-6);
+        assert!((burned_no_orm.metallic - 0.36).abs() < 1e-6);
+
+        // R4: Failed decode is cached as None and never re-invoked on subsequent requests.
+        tex_no_orm.albedo_qoi = b"corrupt".to_vec().into_boxed_slice();
+        let mut bank = PbrMaterialBank::default();
+        let mut attempts = 0usize;
+        for _ in 0..3 {
+            let res = bank.get_or_insert_with(77, false, || {
+                attempts += 1;
+                PbrMaterialBank::build_pair(&tex_no_orm, &mut images, &mut materials)
+            });
+            assert!(res.is_none());
+        }
+        assert_eq!(attempts, 1, "failed PBR decode must be cached and not retried");
+
+        // R7: burned_for maps clean PBR handle -> burned PBR handle immediately.
+        bank.entries.insert(88, Some((clean_h.clone(), burned_h.clone())));
+        assert_eq!(bank.burned_for(&clean_h), Some(burned_h.clone()));
+        assert_eq!(bank.burned_for(&burned_h), None);
+    }
+
+    #[test]
+    fn pbr_access_resolves_materials_and_burned_swap_when_atlas_is_absent() {
+        use render::model::polygon::pbr_mesh::PbrTextures;
+
+        let make_solid_qoi = |rgba: [u8; 4]| -> Box<[u8]> {
+            let mut out = Vec::new();
+            out.extend_from_slice(b"qoif");
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.push(4);
+            out.push(0);
+            out.push(0xFF);
+            out.extend_from_slice(&rgba);
+            for _ in 0..4 {
+                out.push(0xC0 | 61);
+            }
+            out.push(0xC0 | 6);
+            out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+            out.into_boxed_slice()
+        };
+
+        let mut app = App::new();
+        app.insert_resource(Assets::<Image>::default());
+        app.insert_resource(Assets::<StandardMaterial>::default());
+        // Deliberately do NOT insert `Atlas` (simulates RTS_VOX_MODEL_ATLAS=off).
+        app.insert_resource(PbrMaterialBank::default());
+
+        let tex = PbrTextures {
+            albedo_qoi: make_solid_qoi([180, 180, 180, 255]),
+            normal_qoi: None,
+            orm_qoi: Some(make_solid_qoi([255, 80, 180, 255])),
+            emissive_qoi: Some(make_solid_qoi([0, 200, 255, 255])),
+            emissive_strength: 6.0,
+            roughness_scale: 1.0,
+            metallic_scale: 1.0,
+        };
+        let (clean_h, burned_h) = {
+            let w = app.world_mut();
+            let mut images = w.remove_resource::<Assets<Image>>().unwrap();
+            let mut materials = w.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let pair = PbrMaterialBank::build_pair(&tex, &mut images, &mut materials).unwrap();
+            w.insert_resource(images);
+            w.insert_resource(materials);
+            w.resource_mut::<PbrMaterialBank>()
+                .entries
+                .insert(42, Some(pair.clone()));
+            pair
+        };
+
+        #[derive(Resource, Default)]
+        struct ProbeResult {
+            atlas_present: bool,
+            clean: Option<Handle<StandardMaterial>>,
+            burned: Option<Handle<StandardMaterial>>,
+            swapped: Option<Handle<StandardMaterial>>,
+        }
+        app.insert_resource(ProbeResult::default());
+        app.add_systems(
+            Update,
+            |atlas: Option<Res<Atlas>>,
+             mut pbr: PbrAccess,
+             mut res: ResMut<ProbeResult>| {
+                res.atlas_present = atlas.is_some();
+                res.clean = pbr.material(42, false);
+                res.burned = pbr.material(42, true);
+                res.swapped = res.clean.as_ref().and_then(|h| pbr.burned_for(h));
+            },
+        );
+        app.update();
+        let res = app.world().resource::<ProbeResult>();
+        assert!(!res.atlas_present, "Atlas resource must be absent");
+        assert_eq!(res.clean, Some(clean_h));
+        assert_eq!(res.burned, Some(burned_h.clone()));
+        assert_eq!(res.swapped, Some(burned_h));
     }
 }

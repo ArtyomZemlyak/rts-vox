@@ -1614,26 +1614,6 @@ pub(super) fn update(
     let art = &mut *art;
     let polygonal = geometry.is_some_and(|g| g.0);
     let batched = atlas.is_some();
-    let mut material = |art: &WitnessArt, finish: usize, dead: bool| {
-        if finish >= model_atlas::PBR_CHANNEL_BASE {
-            let idx = (finish - model_atlas::PBR_CHANNEL_BASE) as u8;
-            if let Some(handle) = pbr.material(idx, dead) {
-                return handle;
-            }
-            if dead {
-                art.burned_materials[look::Finish::Plate as usize].clone()
-            } else {
-                art.materials[look::Finish::Plate as usize].clone()
-            }
-        } else if finish == model_atlas::CHANNEL {
-            let atlas = atlas.as_deref().expect("static model materials");
-            if dead { atlas.burned.clone() } else { atlas.clean.clone() }
-        } else if dead {
-            art.burned_materials[finish].clone()
-        } else {
-            art.materials[finish].clone()
-        }
-    };
     let switching = cache.polygonal != polygonal
         && art.generation == scene.generation && !art.seen.is_empty();
     if cache.polygonal != polygonal {
@@ -1666,20 +1646,42 @@ pub(super) fn update(
             per_unit: 32,
         },
     );
-    for (entity, w, mut material) in &mut old {
+    for (entity, w, mut mat) in &mut old {
         if let Some(unit) = art.geometry.units.get(w.0) {
             if unit.revision.dead {
                 // Darken immediately while the bounded mesh worker bakes soot.
-                if let Some(model) = atlas.as_ref().filter(|a| a.clean == material.0) {
-                    material.0 = model.burned.clone();
-                } else if let Some(finish) = art.materials.iter().position(|m| *m == material.0) {
-                    material.0 = art.burned_materials[finish].clone();
+                if let Some(burned) = pbr.burned_for(&mat.0) {
+                    mat.0 = burned;
+                } else if let Some(model) = atlas.as_ref().filter(|a| a.clean == mat.0) {
+                    mat.0 = model.burned.clone();
+                } else if let Some(finish) = art.materials.iter().position(|m| *m == mat.0) {
+                    mat.0 = art.burned_materials[finish].clone();
                 }
             }
         } else {
             commands.entity(entity).despawn();
         }
     }
+    let mut material = |art: &WitnessArt, finish: usize, dead: bool| {
+        if finish >= model_atlas::PBR_CHANNEL_BASE {
+            let idx = (finish - model_atlas::PBR_CHANNEL_BASE) as u8;
+            if let Some(handle) = pbr.material(idx, dead) {
+                return handle;
+            }
+            if dead {
+                art.burned_materials[look::Finish::Plate as usize].clone()
+            } else {
+                art.materials[look::Finish::Plate as usize].clone()
+            }
+        } else if finish == model_atlas::CHANNEL {
+            let atlas = atlas.as_deref().expect("static model materials");
+            if dead { atlas.burned.clone() } else { atlas.clean.clone() }
+        } else if dead {
+            art.burned_materials[finish].clone()
+        } else {
+            art.materials[finish].clone()
+        }
+    };
     let count = art.geometry.units.len();
     art.seen.resize(count, None);
     art.emitted.resize(count, 0);
@@ -1854,8 +1856,12 @@ pub(super) fn update(
                 ));
             }
             for mut b in parts {
-                // Section view needs the original vertices in the main world.
-                b.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                // Section view needs the original vertices in the main world,
+                // except unique damaged VXM2 PBR meshes which stay RENDER_WORLD
+                // so damaged units do not hoard gigabytes of CPU RAM.
+                if b.finish < model_atlas::PBR_CHANNEL_BASE {
+                    b.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                }
                 let mut transform = b.local;
                 transform.translation += base;
                 commands.spawn((
@@ -3453,6 +3459,50 @@ mod tests {
             "BENCH witness COW 512 mixed units (256 Tank + 256 Strider, 2 teams): spawn_1pass_ms={spawn_ms:.3} witness_part_entities={witness_entities} unique_template_mesh_ids={} total_mesh_assets={total_meshes_in_assets} mesh_dedup_ratio={:.2}x",
             unique_witness_ids.len(),
             witness_entities as f64 / unique_witness_ids.len() as f64
+        );
+    }
+
+    #[test]
+    fn dead_pbr_witness_swaps_to_burned_material_immediately_without_atlas() {
+        let mut app = witness_test_app(single(RangeUnitKind::Tank));
+        // Deliberately remove Atlas (if present) and install PbrMaterialBank only.
+        app.world_mut().remove_resource::<model_atlas::Atlas>();
+        let mut mats = Assets::<StandardMaterial>::default();
+        let clean_pbr = mats.add(StandardMaterial {
+            emissive: LinearRgba::rgb(5.0, 5.0, 5.0),
+            ..default()
+        });
+        let burned_pbr = mats.add(StandardMaterial {
+            emissive: LinearRgba::BLACK,
+            ..default()
+        });
+        let mut bank = model_atlas::PbrMaterialBank::default();
+        bank.insert_pair(99, clean_pbr.clone(), burned_pbr.clone());
+        app.insert_resource(bank);
+        app.insert_resource(mats);
+        app.insert_resource(Assets::<Image>::default());
+
+        // First update spawns the live unit; then tag its Witness entity with the clean PBR handle.
+        app.update();
+        let target_entity = {
+            let w = app.world_mut();
+            let mut q = w.query::<(Entity, &Witness, &mut MeshMaterial3d<StandardMaterial>)>();
+            let (e, _, mut m) = q.iter_mut(w).next().expect("witness entity");
+            m.0 = clean_pbr.clone();
+            e
+        };
+
+        // Kill unit 0: on the very next update (before any async rebuild finishes),
+        // witness::update must swap clean_pbr -> burned_pbr immediately!
+        app.world_mut().resource_mut::<Scene>().sim.units[0].status.alive = false;
+        app.update();
+        let mat_after = app
+            .world()
+            .get::<MeshMaterial3d<StandardMaterial>>(target_entity)
+            .expect("entity still alive while async rebuild runs");
+        assert_eq!(
+            mat_after.0, burned_pbr,
+            "PBR witness must immediately drop emissive and swap to burned material on death"
         );
     }
 }

@@ -151,40 +151,41 @@ def prepare_registered_detail_maps(
     albedo_path: Path,
     cache_dir: Path,
     size: int = 2048,
-    deadzone: float = 0.016,
+    deadzone: float = 0.005,
 ) -> tuple[Path, Path]:
-    """Build pixel-registered 16-bit deadzoned seam-height & roughness maps from an albedo tile.
+    """Build pixel-registered 16-bit height & roughness maps from an albedo tile.
 
-    CRITICAL ANTI-STATIC INVARIANT:
-    - Any 8-bit height map or per-pixel random noise differentiated by Cycles `ShaderNodeBump` creates
-      +-25 deg TV-static normal quantization noise across flat armor plates!
-    - By deadzoning flat plate luminance noise to exact constant `0.86000` in `float32`, smoothing
-      grooves with periodic `scipy.ndimage.gaussian_filter`, and saving `uint16` (`I;16`, 0..65535),
-      flat armor plates bake 100% mirror-clean `#8080FF` normals while panel seams & fasteners get
-      razor-sharp anti-aliased bevel relief!
+    Preserves crisp panel seams, bolts/rivets, and subtle rolled-metal plate variation
+    in smooth 16-bit (`I;16`) precision so normal maps carry genuine readable relief
+    (instead of flattening 87% of the surface) while avoiding 8-bit quantization static.
     """
     cache_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"{albedo_path.stem}_{size}"
+    stem = f"{albedo_path.stem}_{size}_v4"
     out_h = cache_dir / f"{stem}_reg_height16.png"
     out_r = cache_dir / f"{stem}_reg_rough_delta.png"
 
     im = Image.open(albedo_path).convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
     lum = np.asarray(im.convert("L"), dtype=np.float32) / 255.0
 
-    # Strip 1-pixel JPEG block artifacts while keeping seam crispness (periodic wrap!)
-    lum_clean = gaussian_filter(lum, sigma=1.15, mode="wrap")
-    blur_broad = gaussian_filter(lum_clean, sigma=max(8.0, size / 48.0), mode="wrap")
+    # Mild denoise to strip 1px JPEG ringing while preserving panel seams, bolts & brushed streaks
+    lum_clean = gaussian_filter(lum, sigma=0.85, mode="wrap")
+    blur_mid = gaussian_filter(lum_clean, sigma=max(4.0, size / 180.0), mode="wrap")
+    blur_broad = gaussian_filter(lum_clean, sigma=max(10.0, size / 44.0), mode="wrap")
 
-    # Deadzone flat plate regions so `dH/du == dH/dv == 0.0` everywhere outside real dark grooves/rivets!
-    seam_dip = np.clip((blur_broad - lum_clean - deadzone) / 0.16, 0.0, 1.0)
-    seam_smooth = gaussian_filter(seam_dip, sigma=1.10, mode="wrap")
+    # 1. Deep panel grooves & recessed bolt sockets
+    seam_dip = np.clip((blur_broad - lum_clean - deadzone) / 0.14, 0.0, 1.0)
+    seam_smooth = gaussian_filter(seam_dip, sigma=0.95, mode="wrap")
 
-    # Subtle bevel highlight lip adjacent to deep seams (smooth C-infinity float32 derivative)
-    bevel_lip = np.clip((lum_clean - blur_broad - deadzone * 1.2) / 0.14, 0.0, 0.25)
-    lip_smooth = gaussian_filter(bevel_lip, sigma=1.25, mode="wrap")
+    # 2. Raised panel chamfers, bolt rims & weld beads
+    bevel_lip = np.clip((lum_clean - blur_broad - deadzone) / 0.12, 0.0, 0.45)
+    lip_smooth = gaussian_filter(bevel_lip, sigma=1.0, mode="wrap")
 
-    height = np.clip(0.84 - 0.72 * seam_smooth + 0.10 * lip_smooth, 0.0, 1.0)
-    rough_delta = np.clip(0.44 + 0.48 * seam_smooth - 0.08 * lip_smooth, 0.0, 1.0)
+    # 3. Subtle mid-frequency rolled-steel / brushed-titanium surface modulation (smooth C-inf!)
+    micro_undul = np.clip((lum_clean - blur_mid) * 1.4, -0.08, 0.08)
+
+    height = np.clip(0.76 - 0.68 * seam_smooth + 0.18 * lip_smooth + micro_undul, 0.0, 1.0)
+    # Crevices/seams are significantly rougher (grime/oxide), raised worn edges are sleeker
+    rough_delta = np.clip(0.42 + 0.56 * seam_smooth - 0.22 * lip_smooth - micro_undul * 0.6, 0.0, 1.0)
 
     Image.fromarray(np.round(height * 65535.0).astype(np.uint16)).save(out_h)
     Image.fromarray(np.round(rough_delta * 255.0).astype(np.uint8)).save(out_r)
@@ -260,7 +261,7 @@ def add_subsurf(obj, levels: int = 2) -> None:
     mod.render_levels = levels
 
 
-def apply_all_modifiers(obj) -> None:
+def apply_all_modifiers(obj, strict: bool = True) -> None:
     import bpy
 
     bpy.context.view_layer.objects.active = obj
@@ -269,6 +270,9 @@ def apply_all_modifiers(obj) -> None:
         try:
             bpy.ops.object.modifier_apply(modifier=mod.name)
         except Exception as exc:
+            if strict:
+                obj.select_set(False)
+                raise RuntimeError(f"Mandatory modifier {mod.name} ({mod.type}) failed on '{obj.name}': {exc}") from exc
             print(f"[warn] modifier {mod.name} on {obj.name}: {exc}")
     obj.select_set(False)
 
@@ -591,83 +595,104 @@ def make_geodesic_shield_dome(
     mat_lattice,
     mat_pane,
     subdivisions: int = 2,
-    rib_thickness: float = 0.022,
-    pane_recess: float = -0.012,
+    rib_thickness: float = 0.014,
+    pane_recess: float = -0.008,
 ):
-    """Build a true Goldberg dual hexagonal/pentagonal geodesic Quantum Shield Dome!
+    """Build a watertight glowing Quantum Shield Dome with proud geodesic hex lattice & ZERO black cracks!
 
-    Every hex cell has a raised glowing cyan lattice frame (`mat_lattice`, slot 0) and a
-    recessed deep royal-blue quantum forcefield pane (`mat_pane`, slot 1), plus a bottom cap.
+    Constructs:
+    1. A smooth, gap-free hemispherical inner quantum energy dome (`mat_pane`, slot 1) with solid base cap.
+    2. A crisp Goldberg hexagonal/pentagonal geodesic wireframe rib cage (`mat_lattice`, slot 0)
+       riding cleanly proud (`+abs(pane_recess)`) over the smooth inner dome, eliminating inset black gaps!
     """
     import bmesh
     from mathutils import Vector
 
-    # Build base icosphere, then construct its dual (Goldberg hex/pent polyhedron!)
+    cx, cy, cz = center
+    lift = max(0.006, abs(pane_recess))
+
+    # 1. Smooth, continuous inner quantum forcefield dome (zero holes, zero inset cracks!)
+    bm = bmesh.new()
+    bmesh.ops.create_icosphere(bm, subdivisions=max(3, subdivisions + 1), radius=1.0)
+    # Clip cleanly at equator z = 0
+    geom = list(bm.verts) + list(bm.edges) + list(bm.faces)
+    bmesh.ops.bisect_plane(
+        bm,
+        geom=geom,
+        plane_co=(0.0, 0.0, 0.0),
+        plane_no=(0.0, 0.0, 1.0),
+        clear_inner=True,
+        clear_outer=False,
+    )
+    for v in bm.verts:
+        v.co.x = cx + v.co.x * rx
+        v.co.y = cy + v.co.y * ry
+        v.co.z = cz + max(0.0, v.co.z) * rz
+    boundary_edges = [e for e in bm.edges if len(e.link_faces) == 1]
+    if boundary_edges:
+        bmesh.ops.contextual_create(bm, geom=boundary_edges)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    for f in bm.faces:
+        f.material_index = 1  # mat_pane
+
+    # 2. Proud Goldberg dual hexagonal/pentagonal geodesic glowing wireframe struts over the inner dome
     src = bmesh.new()
     bmesh.ops.create_icosphere(src, subdivisions=subdivisions, radius=1.0)
     src.verts.ensure_lookup_table()
     src.faces.ensure_lookup_table()
 
-    dual = bmesh.new()
-    face_centers = [dual.verts.new(f.calc_center_median().normalized()) for f in src.faces]
-    face_map = {f.index: face_centers[i] for i, f in enumerate(src.faces)}
-
-    for v in src.verts:
-        if v.co.z < -0.06:
+    # Collect unique dual edges connecting adjacent icosphere face centers above the equator
+    face_pts = [f.calc_center_median().normalized() for f in src.faces]
+    strut_pairs: list[tuple[Vector, Vector]] = []
+    for e in src.edges:
+        if len(e.link_faces) != 2:
             continue
-        linked = list(v.link_faces)
-        if len(linked) < 3:
+        p0 = face_pts[e.link_faces[0].index]
+        p1 = face_pts[e.link_faces[1].index]
+        if p0.z < -0.02 and p1.z < -0.02:
             continue
-        n = v.co.normalized()
-        ref = Vector((1.0, 0.0, 0.0)) if abs(n.x) < 0.9 else Vector((0.0, 1.0, 0.0))
-        u_ax = n.cross(ref).normalized()
-        v_ax = n.cross(u_ax).normalized()
-
-        def _ang(f):
-            d = f.calc_center_median() - v.co
-            return math.atan2(d.dot(v_ax), d.dot(u_ax))
-
-        linked.sort(key=_ang)
-        poly_vs = [face_map[f.index] for f in linked]
-        try:
-            f_new = dual.faces.new(poly_vs)
-            f_new.material_index = 0
-        except ValueError:
-            pass
+        # Clamp edge endpoints cleanly onto equator z >= 0 on the unit hemisphere
+        q0 = Vector((p0.x, p0.y, max(0.0, p0.z))).normalized()
+        q1 = Vector((p1.x, p1.y, max(0.0, p1.z))).normalized()
+        if (q1 - q0).length < 1e-4:
+            continue
+        w0 = Vector((cx + q0.x * (rx + lift), cy + q0.y * (ry + lift), cz + q0.z * (rz + lift)))
+        w1 = Vector((cx + q1.x * (rx + lift), cy + q1.y * (ry + lift), cz + q1.z * (rz + lift)))
+        strut_pairs.append((w0, w1))
     src.free()
 
-    # Clamp lower rim flat to z=0 and scale to (rx, ry, rz)
-    unused = [v for v in dual.verts if not v.link_faces]
-    if unused:
-        bmesh.ops.delete(dual, geom=unused, context="VERTS")
-    for v in dual.verts:
-        z_clamped = max(0.0, v.co.z)
-        v.co.x = center[0] + v.co.x * rx
-        v.co.y = center[1] + v.co.y * ry
-        v.co.z = center[2] + z_clamped * rz
+    # Add crisp 6-sided glowing tubular struts for every geodesic rib into `bm` (material_index = 0)
+    r_strut = max(0.005, rib_thickness * 0.65)
+    n_seg = 6
+    for w0, w1 in strut_pairs:
+        d = w1 - w0
+        if d.length < 1e-4:
+            continue
+        u = d.normalized()
+        # Extend slightly at vertices so hex junctions fuse seamlessly with zero pinholes
+        a = w0 - u * (r_strut * 0.85)
+        b = w1 + u * (r_strut * 0.85)
+        ref = Vector((0.0, 0.0, 1.0)) if abs(u.z) < 0.9 else Vector((0.0, 1.0, 0.0))
+        vx = u.cross(ref).normalized()
+        vy = u.cross(vx).normalized()
+        r0 = []
+        r1 = []
+        for s in range(n_seg):
+            ang = 2.0 * math.pi * s / n_seg
+            off = (vx * math.cos(ang) + vy * math.sin(ang)) * r_strut
+            r0.append(bm.verts.new(a + off))
+            r1.append(bm.verts.new(b + off))
+        for s in range(n_seg):
+            s2 = (s + 1) % n_seg
+            try:
+                f = bm.faces.new((r0[s], r0[s2], r1[s2], r1[s]))
+                f.material_index = 0
+            except ValueError:
+                pass
 
-    bmesh.ops.recalc_face_normals(dual, faces=dual.faces)
-    dome_faces = list(dual.faces)
-    # Inset each hexagonal cell: outer frame stays material 0 (hot cyan lattice), inner pane becomes material 1 (deep quantum blue)
-    res = bmesh.ops.inset_individual(
-        dual,
-        faces=dome_faces,
-        thickness=rib_thickness,
-        depth=pane_recess,
-        use_even_offset=True,
-    )
-    frame_set = set(res.get("faces", []))
-    for f in dual.faces:
-        f.material_index = 0 if f in frame_set else 1
-
-    # Close bottom rim loops so dome is solid for voxelization
-    boundary_edges = [e for e in dual.edges if len(e.link_faces) == 1]
-    if boundary_edges:
-        bmesh.ops.contextual_create(dual, geom=boundary_edges)
-
-    obj = create_mesh_object(name, dual, mat_lattice)
+    obj = create_mesh_object(name, bm, mat_lattice)
     obj.data.materials.append(mat_pane)
-    obj["smooth_angle"] = 48.0
+    obj["smooth_angle"] = 52.0
     return obj
 
 
@@ -680,15 +705,20 @@ def make_pbr_material(
     roughness: float = 0.42,
     tex_scale: float = 0.45,
     albedo_contrast: float = 0.65,
-    edge_wear: float = 0.08,
-    edge_srgb: tuple[float, float, float] = (0.62, 0.66, 0.72),
-    cavity_darken: float = 0.28,
-    bump_strength: float = 0.22,
-    bump_distance: float = 0.005,
+    texture_blend: float = 0.68,
+    edge_wear: float = 0.14,
+    edge_srgb: tuple[float, float, float] = (0.68, 0.72, 0.76),
+    cavity_darken: float = 0.36,
+    grime_srgb: tuple[float, float, float] | None = None,
+    bump_strength: float = 0.48,
+    bump_distance: float = 0.012,
     emissive_srgb: tuple[float, float, float] | None = None,
     emissive_strength: float = 0.0,
 ):
-    """Create a physically calibrated Blender PBR shader with exact sRGB->Linear math and 16-bit zero-static relief."""
+    """Create a physically calibrated Blender PBR shader with exact sRGB->Linear math,
+    readable Nano Banana micro-detail, distinct metallic/roughness material contrast,
+    and 16-bit smooth normal relief.
+    """
     import bpy
 
     mat = bpy.data.materials.new(name)
@@ -700,17 +730,17 @@ def make_pbr_material(
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
-    # Pure Quantum Emissive shader: dark absorptive base color (powers off cleanly when dead)
-    # + saturated sRGB emission (preserves vivid electric blue-cyan Bloom under ACES!)
+    # Pure Quantum Emissive shader: dark absorptive glass base color (powers off cleanly when dead)
+    # + saturated sRGB emission (preserves vivid electric blue-cyan Bloom under AgX!)
     if emissive_srgb is not None and emissive_strength > 0.0:
         mat["is_emissive"] = True
-        dark_glass_lin = srgb_to_linear((0.04, 0.07, 0.11))
+        dark_glass_lin = srgb_to_linear((0.03, 0.06, 0.10))
         em_lin = srgb_to_linear(emissive_srgb)
         scale = max(0.05, min(1.0, emissive_strength))
         baked_em = (em_lin[0] * scale, em_lin[1] * scale, em_lin[2] * scale)
         bsdf.inputs["Base Color"].default_value = (*dark_glass_lin, 1.0)
-        bsdf.inputs["Roughness"].default_value = 0.14
-        bsdf.inputs["Metallic"].default_value = 0.04
+        bsdf.inputs["Roughness"].default_value = 0.12
+        bsdf.inputs["Metallic"].default_value = 0.05
         if "Emission Color" in bsdf.inputs:
             bsdf.inputs["Emission Color"].default_value = (*baked_em, 1.0)
             bsdf.inputs["Emission Strength"].default_value = 1.0
@@ -736,34 +766,50 @@ def make_pbr_material(
         tex_img = nt.nodes.new("ShaderNodeTexImage")
         tex_img.image = img
         tex_img.projection = "BOX"
-        tex_img.projection_blend = 0.08
+        tex_img.projection_blend = 0.10
         nt.links.new(mapping.outputs["Vector"], tex_img.inputs["Vector"])
 
-        # 16-bit deadzoned height map: flat plates == 0.84000, seams dip smoothly to ~0.12
+        # 16-bit registered height map preserving seams, bolts & rolled-metal variation
         h_img = bpy.data.images.load(str(reg_h_path), check_existing=True)
         h_img.colorspace_settings.name = "Non-Color"
         h_tex = nt.nodes.new("ShaderNodeTexImage")
         h_tex.image = h_img
         h_tex.projection = "BOX"
-        h_tex.projection_blend = 0.08
+        h_tex.projection_blend = 0.10
         h_tex.interpolation = "Cubic"
         nt.links.new(mapping.outputs["Vector"], h_tex.inputs["Vector"])
 
-        # Detail multiplier: dark seams dip to (1 - cavity_darken), flat plates stay right near 1.0
+        # Detail multiplier: dark grooves dip to (1 - cavity_darken), raised edges pop cleanly
         det_range = nt.nodes.new("ShaderNodeMapRange")
-        det_range.inputs["From Min"].default_value = 0.14
-        det_range.inputs["From Max"].default_value = 0.86
-        det_range.inputs["To Min"].default_value = max(0.30, 1.0 - cavity_darken)
-        det_range.inputs["To Max"].default_value = 1.0 + 0.08 * albedo_contrast
+        det_range.inputs["From Min"].default_value = 0.12
+        det_range.inputs["From Max"].default_value = 0.88
+        det_range.inputs["To Min"].default_value = max(0.24, 1.0 - cavity_darken)
+        det_range.inputs["To Max"].default_value = 1.0 + 0.18 * albedo_contrast
         nt.links.new(h_tex.outputs["Color"], det_range.inputs["Value"])
 
-        # Keep 88% pure calibrated satin base_lin + 12% subtle panel hue nuance (zero JPEG blotches!)
+        # Preserve authored Nano Banana texture character (panels, scratches, grime, tonal shifts)
+        # by tint-multiplying normalized texture against `base_lin` rather than drowning it in flat color!
+        tex_gain = nt.nodes.new("ShaderNodeMix")
+        tex_gain.data_type = "RGBA"
+        tex_gain.blend_type = "MULTIPLY"
+        tex_gain.inputs["Factor"].default_value = 1.0
+        # Lift base_lin proportionally to counteract texture mean (~0.45 sRGB -> ~0.17 lin) via gentle overlay mix
+        nt.links.new(tex_img.outputs["Color"], tex_gain.inputs["A"])
+        tint_scale = (
+            min(2.6, base_lin[0] * 3.8 + 0.12),
+            min(2.6, base_lin[1] * 3.8 + 0.12),
+            min(2.6, base_lin[2] * 3.8 + 0.12),
+            1.0,
+        )
+        tex_gain.inputs["B"].default_value = tint_scale
+
         hue_mix = nt.nodes.new("ShaderNodeMix")
         hue_mix.data_type = "RGBA"
         hue_mix.blend_type = "MIX"
-        hue_mix.inputs["Factor"].default_value = 0.88
+        # `texture_blend` controls how much authored texture contrast comes through (default 0.68 -> rich!)
+        hue_mix.inputs["Factor"].default_value = max(0.05, min(0.95, 1.0 - texture_blend))
         hue_mix.inputs["B"].default_value = (*base_lin, 1.0)
-        nt.links.new(tex_img.outputs["Color"], hue_mix.inputs["A"])
+        nt.links.new(tex_gain.outputs["Result"], hue_mix.inputs["A"])
 
         cav_mul = nt.nodes.new("ShaderNodeMix")
         cav_mul.data_type = "RGBA"
@@ -779,70 +825,90 @@ def make_pbr_material(
         pre_ao_color = rgb_node.outputs["Color"]
         height_sock = None
 
-    # Subtle 15% crevice grounding in Albedo (real geometric AO lives in ORM R-channel — NO double-black crush!)
+    # Crevice grounding & optional warm oil/rust grime in deep geometric AO cavities
     ao_node = nt.nodes.new("ShaderNodeAmbientOcclusion")
-    ao_node.samples = 12
-    ao_node.inputs["Distance"].default_value = 0.40
+    ao_node.samples = 16
+    ao_node.inputs["Distance"].default_value = 0.45
     ao_ramp = nt.nodes.new("ShaderNodeValToRGB")
     ao_ramp.color_ramp.elements[0].position = 0.08
-    ao_ramp.color_ramp.elements[0].color = (0.80, 0.80, 0.82, 1.0)
-    ao_ramp.color_ramp.elements[1].position = 0.72
+    if grime_srgb is not None:
+        gr_lin = srgb_to_linear(grime_srgb)
+        ao_ramp.color_ramp.elements[0].color = (
+            0.55 + 0.45 * gr_lin[0],
+            0.52 + 0.45 * gr_lin[1],
+            0.48 + 0.45 * gr_lin[2],
+            1.0,
+        )
+    else:
+        ao_ramp.color_ramp.elements[0].color = (0.72, 0.72, 0.76, 1.0)
+    ao_ramp.color_ramp.elements[1].position = 0.74
     ao_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     nt.links.new(ao_node.outputs["AO"], ao_ramp.inputs["Fac"])
 
     ao_mul = nt.nodes.new("ShaderNodeMix")
     ao_mul.data_type = "RGBA"
     ao_mul.blend_type = "MULTIPLY"
-    ao_mul.inputs["Factor"].default_value = 0.80
+    ao_mul.inputs["Factor"].default_value = 0.85
     nt.links.new(pre_ao_color, ao_mul.inputs["A"])
     nt.links.new(ao_ramp.outputs["Color"], ao_mul.inputs["B"])
 
-    # Ultra-clean sharp-corner metallic catchlight (high 0.572..0.630 threshold so flat/bevel faces NEVER mottle!)
+    # Chipped-edge metallic catchlight (albedo + subtle metallic lift on crisp bevels)
+    edge_fac_sock = None
     if edge_wear > 0.01:
         geom = nt.nodes.new("ShaderNodeNewGeometry")
         edge_ramp = nt.nodes.new("ShaderNodeValToRGB")
-        edge_ramp.color_ramp.elements[0].position = 0.572
+        edge_ramp.color_ramp.elements[0].position = 0.538
         edge_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-        edge_ramp.color_ramp.elements[1].position = 0.630
-        edge_ramp.color_ramp.elements[1].color = (edge_wear, edge_wear, edge_wear, 1.0)
+        edge_ramp.color_ramp.elements[1].position = 0.610
+        edge_ramp.color_ramp.elements[1].color = (min(1.0, edge_wear), min(1.0, edge_wear), min(1.0, edge_wear), 1.0)
         nt.links.new(geom.outputs["Pointiness"], edge_ramp.inputs["Fac"])
+        edge_fac_sock = edge_ramp.outputs["Color"]
 
         wear_mix = nt.nodes.new("ShaderNodeMix")
         wear_mix.data_type = "RGBA"
         wear_mix.blend_type = "MIX"
         wear_mix.inputs["B"].default_value = (*edge_lin, 1.0)
-        nt.links.new(edge_ramp.outputs["Color"], wear_mix.inputs["Factor"])
+        nt.links.new(edge_fac_sock, wear_mix.inputs["Factor"])
         nt.links.new(ao_mul.outputs["Result"], wear_mix.inputs["A"])
         nt.links.new(wear_mix.outputs["Result"], bsdf.inputs["Base Color"])
     else:
         nt.links.new(ao_mul.outputs["Result"], bsdf.inputs["Base Color"])
 
-    # Registered Roughness variation (crevices rougher, flat plates true to calibrated satin `roughness`)
+    # Registered Roughness variation with genuine specular contrast (worn edges sleek, crevices matte grime)
     if reg_r_path is not None and reg_r_path.exists():
         r_img = bpy.data.images.load(str(reg_r_path), check_existing=True)
         r_img.colorspace_settings.name = "Non-Color"
         r_tex = nt.nodes.new("ShaderNodeTexImage")
         r_tex.image = r_img
         r_tex.projection = "BOX"
-        r_tex.projection_blend = 0.08
+        r_tex.projection_blend = 0.10
         nt.links.new(mapping.outputs["Vector"], r_tex.inputs["Vector"])
 
         r_map = nt.nodes.new("ShaderNodeMapRange")
         r_map.inputs["From Min"].default_value = 0.0
         r_map.inputs["From Max"].default_value = 1.0
-        r_map.inputs["To Min"].default_value = max(0.10, roughness - 0.06)
-        r_map.inputs["To Max"].default_value = min(0.96, roughness + 0.16)
+        r_map.inputs["To Min"].default_value = max(0.08, roughness - 0.14)
+        r_map.inputs["To Max"].default_value = min(0.96, roughness + 0.26)
         nt.links.new(r_tex.outputs["Color"], r_map.inputs["Value"])
         nt.links.new(r_map.outputs["Result"], bsdf.inputs["Roughness"])
     else:
         bsdf.inputs["Roughness"].default_value = roughness
 
-    bsdf.inputs["Metallic"].default_value = metallic
+    # Metallic: bare metal glint on worn bevel edges + dampened metallic inside dirty seams!
+    if edge_fac_sock is not None and metallic < 0.85:
+        m_mix = nt.nodes.new("ShaderNodeMix")
+        m_mix.data_type = "FLOAT"
+        m_mix.inputs["A"].default_value = metallic
+        m_mix.inputs["B"].default_value = min(0.94, metallic + 0.42)
+        nt.links.new(edge_fac_sock, m_mix.inputs["Factor"])
+        nt.links.new(m_mix.outputs["Result"], bsdf.inputs["Metallic"])
+    else:
+        bsdf.inputs["Metallic"].default_value = metallic
 
-    # 16-bit Deadzoned Micro-Seam Bump (5mm crisp bevel grooves, ZERO flat-plate static!)
+    # 16-bit Smooth Micro-Seam Bump (crisp readable panel grooves & bolts, zero 8-bit static)
     if height_sock is not None and bump_strength > 0.01:
         bump = nt.nodes.new("ShaderNodeBump")
-        bump.inputs["Strength"].default_value = min(0.40, bump_strength)
+        bump.inputs["Strength"].default_value = min(0.85, bump_strength)
         bump.inputs["Distance"].default_value = bump_distance
         nt.links.new(height_sock, bump.inputs["Height"])
         nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
@@ -995,8 +1061,46 @@ def smart_uv_and_bake_pbr(
     bpy.context.view_layer.objects.active = objects[0]
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.0012)
+    bpy.ops.uv.pack_islands(rotate=True, scale=True, margin=0.0022)
     bpy.ops.object.mode_set(mode="OBJECT")
+
+    # Measure packed UV coverage & hero vs emissive texel density ratio
+    import bmesh as _bm
+    uv_area_hero = 0.0
+    m2_area_hero = 0.0
+    uv_area_em = 0.0
+    m2_area_em = 0.0
+    for obj in objects:
+        bm_stat = _bm.new()
+        bm_stat.from_mesh(obj.data)
+        uv_l = bm_stat.loops.layers.uv.active
+        if uv_l is not None:
+            em_slots = {
+                idx for idx, sl in enumerate(obj.material_slots)
+                if sl.material is not None and bool(sl.material.get("is_emissive", False))
+            }
+            for f in bm_stat.faces:
+                a3 = f.calc_area()
+                pts2 = [l[uv_l].uv for l in f.loops]
+                a2 = 0.0
+                for k in range(1, len(pts2) - 1):
+                    d1 = pts2[k] - pts2[0]
+                    d2 = pts2[k + 1] - pts2[0]
+                    a2 += 0.5 * abs(d1.x * d2.y - d1.y * d2.x)
+                if f.material_index in em_slots:
+                    uv_area_em += a2
+                    m2_area_em += a3
+                else:
+                    uv_area_hero += a2
+                    m2_area_hero += a3
+        bm_stat.free()
+    td_hero = math.sqrt((uv_area_hero * tex_size * tex_size) / max(m2_area_hero, 1e-6))
+    td_em = math.sqrt((uv_area_em * tex_size * tex_size) / max(m2_area_em, 1e-6)) if m2_area_em > 1e-6 else 0.0
+    print(
+        f"[aaa_blender_kit] UV packed (margin=0.0022): coverage={(uv_area_hero + uv_area_em)*100:.1f}%, "
+        f"hero_density={td_hero:.1f} px/m, emissive_density={td_em:.1f} px/m",
+        flush=True,
+    )
 
     def make_target(name: str, srgb: bool):
         img = bpy.data.images.new(name, width=tex_size, height=tex_size, alpha=False, float_buffer=False)
@@ -1032,7 +1136,7 @@ def smart_uv_and_bake_pbr(
             nt.nodes.active = bn
 
     scene = bpy.context.scene
-    scene.render.bake.margin = max(3, tex_size // 512)
+    scene.render.bake.margin = max(8, tex_size // 200)
     scene.render.bake.use_clear = True
     # Explicitly enforce OpenGL (+X, +Y, +Z) tangent-space normal map convention!
     scene.render.bake.normal_space = "TANGENT"
@@ -1134,6 +1238,24 @@ def smart_uv_and_bake_pbr(
     for tmp in ("_tmp_ao.png", "_tmp_rough.png", "_tmp_metal.png"):
         (out_dir / tmp).unlink(missing_ok=True)
 
+    # Triangulate all N-gons (preserving Weighted Normals + UVs) so Blender glTF exports 100% genuine MikkTSpace TANGENTs!
+    # Also strip heavy shader texture nodes into lightweight named PBR stubs so GLB preserves exact material names
+    # (including `*_team*` for VXM2 TEAM_TINT_FLAG) without embedding raw source textures!
+    for mat in all_mats:
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    for obj in objects:
+        tri = obj.modifiers.new("TriangulateExport", "TRIANGULATE")
+        tri.quad_method = "BEAUTY"
+        tri.ngon_method = "BEAUTY"
+        if hasattr(tri, "keep_custom_normals"):
+            tri.keep_custom_normals = True
+        apply_all_modifiers(obj)
+
     p_glb = out_dir / glb_name
     bpy.ops.object.select_all(action="DESELECT")
     for obj in objects:
@@ -1145,9 +1267,9 @@ def smart_uv_and_bake_pbr(
         use_selection=True,
         export_yup=True,
         export_normals=True,
-        export_tangents=False,
+        export_tangents=True,
         export_texcoords=True,
-        export_materials="PLACEHOLDER",
+        export_materials="EXPORT",
     )
     print(f"[aaa_blender_kit] Exported {p_glb} + 4x {tex_size}px PBR PNGs", flush=True)
     return {"glb": p_glb, "albedo": p_albedo, "normal": p_normal, "orm": p_orm, "emissive": p_emissive}

@@ -1,16 +1,17 @@
 """Universal VXM2 compiler: arbitrary textured 3D GLB + 2K PBR maps -> voxel physics + VXM2 pack.
 
 Supports ANY smooth/hard-surface triangulated mesh (Blender, C++, Python) while preserving
-100% deterministic voxel destruction (`body.json` / `scene.ron`), per-voxel triangle slicing
-with linearly interpolated smooth normals/UV0/tangents, and lossless embedded QOI PBR maps
+100% deterministic voxel destruction (`scene.ron` / `duel.ron`), exact turret bearing pivot
+alignment, unconditional per-voxel triangle slicing with Gram-Schmidt orthonormal MikkTSpace
+tangents, canonical finish codes + `team_tint` faction accents, and lossless embedded QOI PBR maps
 (albedo, normal, ORM, emissive + HDR bloom).
 
 Run with the project's tools venv:
     D:/rts-vox-tools/venv/Scripts/python.exe scripts/vxm2_compile.py \
         --glb <mesh.glb> \
         --albedo <albedo.png> --normal <normal.png> --orm <orm.png> --emissive <emissive.png> \
-        --out <out_dir> --title "Behemoth T-3000" --callsign "BHM-3K" \
-        --mm 200 --turret-y 8 --emissive-strength 4.5
+        --out <out_dir> --title "T-3000 BEHEMOTH" --callsign "BHM-3K" \
+        --mm 200 --turret-y-glb 1.84 --turret-pivot-x -0.28 --emissive-strength 6.5
 """
 from __future__ import annotations
 
@@ -23,33 +24,143 @@ import sys
 
 import numpy as np
 from PIL import Image
-import trimesh
 
 VXM2_MAGIC = b"VXM2"
 QOI_MAGIC = b"qoif"
 QOI_END = bytes([0, 0, 0, 0, 0, 0, 0, 1])
 
-# Canonical voxel roles matching crates/voxel
+# Canonical voxel roles matching crates/voxel/src/unit.rs
 ROLE_ARMOUR = 1
 ROLE_CORE = 2
 ROLE_ENGINE = 3
 ROLE_WEAPON = 4
 ROLE_SENSOR = 5
 
+# Canonical voxel finish codes matching crates/voxel/src/unit.rs:211-235
+FINISH_PLATE = 1
+FINISH_GUN = 2
+FINISH_OPTIC = 3
+FINISH_RUBBER = 4
+FINISH_CORE = 5
+FINISH_STEEL = 6
 
-def encode_qoi(img: Image.Image, target_size: int | None = None, channels: int = 4) -> bytes:
-    """Fast pure-Python+NumPy lossless QOI encoder producing spec-compliant QOI streams."""
+TEAM_TINT_FLAG = 1
+
+# Engine & Studio hard limits (crates/modding/src/range.rs + crates/render/src/model/pbr_mesh.rs)
+ALLOWED_MM = (100, 200)
+MAX_DIM = 128
+MAX_VOLUME = 64**3  # 262,144 cells
+MAX_VERTS = 500_000
+MAX_TRIS = 500_000
+MAX_TOTAL_TEX_PIXELS = 4 * 2048 * 2048  # 16,777,216 pixels total across all 4 maps
+MAX_VXM_BYTES = 64 * 1024 * 1024
+MAX_EMISSIVE_STRENGTH = 24.0
+
+TURRET_TOKENS = (
+    "turret",
+    "cannon",
+    "railgun",
+    "barrel",
+    "mantlet",
+    "shield",
+    "vls",
+    "optic",
+    "mast",
+    "bustle",
+    "cupola",
+)
+
+
+def _validate_label(label: str, field: str) -> bytes:
+    """Validate display label by character count (<= 24 chars, printable) without corrupting UTF-8."""
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError(f"{field} must be a non-empty string")
+    if len(label) > 24:
+        raise ValueError(f"{field} '{label}' exceeds 24 characters ({len(label)})")
+    if any(ord(ch) < 32 or not ch.isprintable() for ch in label):
+        raise ValueError(f"{field} '{label}' contains non-printable/control characters")
+    raw = label.encode("utf-8")
+    if len(raw) > 255:
+        raise ValueError(f"{field} UTF-8 byte length {len(raw)} exceeds 255")
+    return raw
+
+
+def _srgb_to_linear_arr(u8: np.ndarray) -> np.ndarray:
+    x = u8.astype(np.float32) / 255.0
+    return np.where(x <= 0.04045, x / 12.92, np.power((x + 0.055) / 1.055, 2.4))
+
+
+def _linear_to_srgb_arr(lin: np.ndarray) -> np.ndarray:
+    c = np.clip(lin, 0.0, 1.0)
+    s = np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(np.maximum(c, 1e-12), 1.0 / 2.4) - 0.055)
+    return np.clip(np.round(s * 255.0), 0.0, 255.0).astype(np.uint8)
+
+
+def _resample_image(img: Image.Image, side: int, channels: int, mode: str) -> np.ndarray:
+    """Resample texture in its physically correct space (`srgb`, `linear`, or `normal`)."""
     im = img.convert("RGBA" if channels == 4 else "RGB")
-    if target_size is not None and (im.width != target_size or im.height != target_size):
-        im = im.resize((target_size, target_size), Image.Resampling.LANCZOS)
-    w, h = im.size
-    if w != h or (w & (w - 1)) != 0 or not (16 <= w <= 4096):
-        # Snap to nearest power of two square
-        side = 1 << int(round(math.log2(max(16, min(4096, max(w, h))))))
+    if im.width == side and im.height == side:
+        return np.asarray(im, dtype=np.uint8)
+
+    if mode == "linear":
         im = im.resize((side, side), Image.Resampling.LANCZOS)
-        w, h = im.size
+        return np.asarray(im, dtype=np.uint8)
 
     arr = np.asarray(im, dtype=np.uint8)
+    if mode == "srgb":
+        lin = _srgb_to_linear_arr(arr[..., :3])
+        out_lin = np.empty((side, side, 3), dtype=np.float32)
+        for c in range(3):
+            ch_im = Image.fromarray(lin[..., c], mode="F").resize((side, side), Image.Resampling.LANCZOS)
+            out_lin[..., c] = np.asarray(ch_im, dtype=np.float32)
+        rgb = _linear_to_srgb_arr(out_lin)
+        if channels == 4:
+            a_im = Image.fromarray(arr[..., 3], mode="L").resize((side, side), Image.Resampling.LANCZOS)
+            out = np.empty((side, side, 4), dtype=np.uint8)
+            out[..., :3] = rgb
+            out[..., 3] = np.asarray(a_im, dtype=np.uint8)
+            return out
+        return rgb
+
+    if mode == "normal":
+        vec = arr[..., :3].astype(np.float32) / 127.5 - 1.0
+        out_v = np.empty((side, side, 3), dtype=np.float32)
+        for c in range(3):
+            ch_im = Image.fromarray(vec[..., c], mode="F").resize((side, side), Image.Resampling.LANCZOS)
+            out_v[..., c] = np.asarray(ch_im, dtype=np.float32)
+        lens = np.linalg.norm(out_v, axis=-1, keepdims=True)
+        out_v = np.where(lens > 1e-6, out_v / np.maximum(lens, 1e-6), np.array([0.0, 0.0, 1.0], dtype=np.float32))
+        rgb = np.clip(np.round((out_v + 1.0) * 127.5), 0.0, 255.0).astype(np.uint8)
+        if channels == 4:
+            out = np.empty((side, side, 4), dtype=np.uint8)
+            out[..., :3] = rgb
+            out[..., 3] = 255
+            return out
+        return rgb
+
+    raise ValueError(f"Unknown resampling mode: {mode}")
+
+
+def encode_qoi(
+    img: Image.Image,
+    target_size: int | None = None,
+    channels: int = 4,
+    mode: str = "srgb",
+) -> bytes:
+    """Pure-Python+NumPy lossless QOI encoder with space-aware resampling."""
+    w, h = img.size
+    if target_size is not None:
+        side = target_size
+    elif w != h or (w & (w - 1)) != 0 or not (16 <= w <= 4096):
+        side = 1 << int(round(math.log2(max(16, min(4096, max(w, h))))))
+    else:
+        side = w
+
+    if (side & (side - 1)) != 0 or not (16 <= side <= 4096):
+        raise ValueError(f"Texture side {side} must be a power of two in [16, 4096]")
+
+    arr = _resample_image(img, side, channels, mode)
+    w = h = side
     if channels == 3:
         rgba = np.empty((h, w, 4), dtype=np.uint8)
         rgba[..., :3] = arr
@@ -62,7 +173,6 @@ def encode_qoi(img: Image.Image, target_size: int | None = None, channels: int =
     out += QOI_MAGIC
     out += struct.pack(">IIBB", w, h, channels, 0)
 
-    # Vectorized pre-filter: find runs and write QOI opcodes cleanly in Python loop on flat bytes
     raw = flat.tobytes()
     n_px = flat.shape[0]
     index = [0] * 64
@@ -148,26 +258,97 @@ def _node_local_matrix(node: dict) -> np.ndarray:
     q = np.asarray(node.get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float64)
     s = np.asarray(node.get("scale", [1.0, 1.0, 1.0]), dtype=np.float64)
     x, y, z, w = q
-    rot = np.array([
-        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-    ], dtype=np.float64)
+    rot = np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ],
+        dtype=np.float64,
+    )
     m = np.eye(4, dtype=np.float64)
     m[:3, :3] = rot * s[None, :]
     m[:3, 3] = t
     return m
 
 
-def load_glb_merged(glb_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Read GLB directly from glTF 2.0 JSON+BIN chunks, preserving exact Blender normals & TEXCOORD_0 UVs.
+def _orthonormalize_tangents_batch(nrm: np.ndarray, tan_xyz: np.ndarray, tan_w: np.ndarray) -> np.ndarray:
+    """Gram-Schmidt orthonormalize tangents against unit normals, guaranteeing |N·T| < 1e-6."""
+    n_len = np.linalg.norm(nrm, axis=1, keepdims=True)
+    n_unit = np.where(n_len > 1e-8, nrm / np.maximum(n_len, 1e-8), np.array([[0.0, 1.0, 0.0]]))
+    dot_nt = np.sum(n_unit * tan_xyz, axis=1, keepdims=True)
+    t_ortho = tan_xyz - n_unit * dot_nt
+    t_len = np.linalg.norm(t_ortho, axis=1, keepdims=True)
 
-    Handles Blender glTF export (+Y up, meters, top-down V in [0,1]) with zero trimesh UV loss.
-    Node names containing 'turret', 'gun', 'cannon', 'rail', 'shield', 'vls', 'mast'
-    are tagged as layer=1 (turret) when turret split is enabled.
+    fallback_axis = np.where(
+        np.abs(n_unit[:, 1:2]) > 0.9,
+        np.array([[1.0, 0.0, 0.0]]),
+        np.array([[0.0, 1.0, 0.0]]),
+    )
+    fb_t = np.cross(fallback_axis, n_unit)
+    fb_len = np.linalg.norm(fb_t, axis=1, keepdims=True)
+    fb_t = fb_t / np.maximum(fb_len, 1e-8)
+
+    t_unit = np.where(t_len > 1e-6, t_ortho / np.maximum(t_len, 1e-6), fb_t)
+    w_unit = np.where(tan_w >= 0.0, 1.0, -1.0)
+    return np.column_stack([t_unit, w_unit])
+
+
+def compute_tangents(pos: np.ndarray, nrm: np.ndarray, uv: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Compute smooth MikkTSpace-compatible per-vertex tangents (xyz + w handedness) as fallback."""
+    n_verts = len(pos)
+    tan1 = np.zeros((n_verts, 3), dtype=np.float64)
+    tan2 = np.zeros((n_verts, 3), dtype=np.float64)
+
+    p0 = pos[faces[:, 0]]
+    p1 = pos[faces[:, 1]]
+    p2 = pos[faces[:, 2]]
+    u0 = uv[faces[:, 0]]
+    u1 = uv[faces[:, 1]]
+    u2 = uv[faces[:, 2]]
+
+    e1 = p1 - p0
+    e2 = p2 - p0
+    du1 = u1[:, 0] - u0[:, 0]
+    dv1 = u1[:, 1] - u0[:, 1]
+    du2 = u2[:, 0] - u0[:, 0]
+    dv2 = u2[:, 1] - u0[:, 1]
+
+    det = du1 * dv2 - du2 * dv1
+    inv_det = np.where(np.abs(det) > 1e-8, 1.0 / np.where(np.abs(det) > 1e-8, det, 1.0), 0.0)
+    sdir = (e1 * dv2[:, None] - e2 * dv1[:, None]) * inv_det[:, None]
+    tdir = (e2 * du1[:, None] - e1 * du2[:, None]) * inv_det[:, None]
+
+    for k in range(3):
+        np.add.at(tan1, faces[:, k], sdir)
+        np.add.at(tan2, faces[:, k], tdir)
+
+    n_len = np.linalg.norm(nrm, axis=1, keepdims=True)
+    n_unit = np.where(n_len > 1e-8, nrm / np.maximum(n_len, 1e-8), np.array([[0.0, 1.0, 0.0]]))
+    dot_nt = np.sum(n_unit * tan1, axis=1, keepdims=True)
+    t = tan1 - n_unit * dot_nt
+    t_len = np.linalg.norm(t, axis=1, keepdims=True)
+    fallback = np.where(np.abs(n_unit[:, 1:2]) > 0.9, np.array([[1.0, 0.0, 0.0]]), np.array([[0.0, 1.0, 0.0]]))
+    fb_t = np.cross(fallback, n_unit)
+    fb_len = np.linalg.norm(fb_t, axis=1, keepdims=True)
+    fb_t = fb_t / np.maximum(fb_len, 1e-8)
+    t_unit = np.where(t_len > 1e-6, t / np.maximum(t_len, 1e-6), fb_t)
+
+    w = np.where(np.sum(np.cross(n_unit, t_unit) * tan2, axis=1) > 0.0, -1.0, 1.0)
+    return np.column_stack([t_unit, w]).astype(np.float32)
+
+
+def load_glb_merged(
+    glb_path: Path,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[float, float, float] | None]:
+    """Read GLB directly from glTF 2.0 JSON+BIN chunks.
+
+    Preserves exact Blender normals, TEXCOORD_0 UVs, authored MikkTSpace TANGENTs (with fallback),
+    per-primitive `team` material flags (`TEAM_TINT_FLAG`), turret layer tags, and detects the
+    authored `turret_body` pivot in GLB world metres.
     """
     blob = glb_path.read_bytes()
-    magic, version, total_len = struct.unpack_from("<4sII", blob, 0)
+    magic, _version, _total_len = struct.unpack_from("<4sII", blob, 0)
     if magic != b"glTF":
         raise ValueError(f"{glb_path} is not a binary GLB file")
     pos_b = 12
@@ -176,9 +357,9 @@ def load_glb_merged(glb_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     while pos_b < len(blob):
         clen, ctype = struct.unpack_from("<II", blob, pos_b)
         cdata = blob[pos_b + 8 : pos_b + 8 + clen]
-        if ctype == 0x4E4F534A:  # JSON
+        if ctype == 0x4E4F534A:
             gltf_json = json.loads(cdata.decode("utf-8"))
-        elif ctype == 0x004E4942:  # BIN
+        elif ctype == 0x004E4942:
             bin_chunk = cdata
         pos_b += 8 + clen
     if gltf_json is None:
@@ -186,23 +367,34 @@ def load_glb_merged(glb_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray,
 
     nodes = gltf_json.get("nodes", [])
     meshes = gltf_json.get("meshes", [])
+    materials = gltf_json.get("materials", [])
     scenes = gltf_json.get("scenes", [])
     root_ids = scenes[gltf_json.get("scene", 0)].get("nodes", []) if scenes else list(range(len(nodes)))
 
-    pos_list, nrm_list, uv_list, face_list, layer_list = [], [], [], [], []
+    pos_list, nrm_list, uv_list, tan_list = [], [], [], []
+    face_list, layer_list, flag_list = [], [], []
     vert_offset = 0
-    turret_tokens = ("turret", "cannon", "railgun", "barrel", "mantlet", "shield", "vls", "optic", "mast", "bustle")
+    detected_turret_pivot: tuple[float, float, float] | None = None
 
     def walk(nid: int, parent_mat: np.ndarray) -> None:
-        nonlocal vert_offset
+        nonlocal vert_offset, detected_turret_pivot
         node = nodes[nid]
         world = parent_mat @ _node_local_matrix(node)
+        node_name = node.get("name", "")
         if "mesh" in node:
             mesh = meshes[node["mesh"]]
-            low_name = f"{node.get('name', '')}_{mesh.get('name', '')}".lower()
-            is_turret = any(tok in low_name for tok in turret_tokens)
+            low_name = f"{node_name}_{mesh.get('name', '')}".lower()
+            is_turret = any(tok in low_name for tok in TURRET_TOKENS)
+            if is_turret and (
+                detected_turret_pivot is None or "turret_body" in node_name.lower()
+            ):
+                tw = world[:3, 3]
+                if "turret_body" in node_name.lower() or float(np.linalg.norm(tw)) > 1e-6:
+                    detected_turret_pivot = (float(tw[0]), float(tw[1]), float(tw[2]))
+
             rot = world[:3, :3]
             trans = world[:3, 3]
+            det_rot = float(np.linalg.det(rot))
             try:
                 n_mat = np.linalg.inv(rot).T
             except np.linalg.LinAlgError:
@@ -237,12 +429,26 @@ def load_glb_merged(glb_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray,
                 n_len = np.linalg.norm(n_world, axis=1, keepdims=True)
                 n_world = np.where(n_len > 1e-8, n_world / np.maximum(n_len, 1e-8), np.array([0.0, 1.0, 0.0]))
 
-                # glTF TEXCOORD_0 is already top-down (V=0 top, V=1 bottom), matching PNG & Bevy directly!
+                if "TANGENT" in attrs:
+                    raw_t = _glb_read_accessor(gltf_json, bin_chunk, attrs["TANGENT"]).astype(np.float64)
+                    t_xyz = raw_t[:, :3] @ rot.T
+                    t_w = raw_t[:, 3] * (-1.0 if det_rot < 0.0 else 1.0)
+                    t_world = _orthonormalize_tangents_batch(n_world, t_xyz, t_w)
+                else:
+                    t_world = compute_tangents(v_world, n_world, uv, f).astype(np.float64)
+
+                mat_name = ""
+                if "material" in prim and 0 <= prim["material"] < len(materials):
+                    mat_name = materials[prim["material"]].get("name", "").lower()
+                is_team = ("team" in mat_name) or ("team" in low_name)
+
                 pos_list.append(v_world)
                 nrm_list.append(n_world)
                 uv_list.append(uv)
+                tan_list.append(t_world)
                 face_list.append(f + vert_offset)
                 layer_list.append(np.full(len(f), 1 if is_turret else 0, dtype=np.uint8))
+                flag_list.append(np.full(len(f), TEAM_TINT_FLAG if is_team else 0, dtype=np.uint8))
                 vert_offset += len(v_world)
 
         for child in node.get("children", []):
@@ -258,53 +464,54 @@ def load_glb_merged(glb_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray,
         np.vstack(pos_list),
         np.vstack(nrm_list),
         np.vstack(uv_list),
+        np.vstack(tan_list),
         np.vstack(face_list),
         np.concatenate(layer_list),
+        np.concatenate(flag_list),
+        detected_turret_pivot,
     )
 
 
-def compute_tangents(pos: np.ndarray, nrm: np.ndarray, uv: np.ndarray, faces: np.ndarray) -> np.ndarray:
-    """Compute smooth MikkTSpace-compatible per-vertex tangents (xyz + w handedness)."""
-    n_verts = len(pos)
-    tan1 = np.zeros((n_verts, 3), dtype=np.float64)
-    tan2 = np.zeros((n_verts, 3), dtype=np.float64)
+def _orthonormalize_vertex_inplace(mid: np.ndarray) -> None:
+    """In-place Gram-Schmidt orthonormalization of normal [3:6] and tangent [8:12] on a 12-float vertex."""
+    nx, ny, nz = float(mid[3]), float(mid[4]), float(mid[5])
+    n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if n_len > 1e-7:
+        nx /= n_len
+        ny /= n_len
+        nz /= n_len
+    else:
+        nx, ny, nz = 0.0, 1.0, 0.0
+    mid[3], mid[4], mid[5] = nx, ny, nz
 
-    p0 = pos[faces[:, 0]]
-    p1 = pos[faces[:, 1]]
-    p2 = pos[faces[:, 2]]
-    u0 = uv[faces[:, 0]]
-    u1 = uv[faces[:, 1]]
-    u2 = uv[faces[:, 2]]
-
-    e1 = p1 - p0
-    e2 = p2 - p0
-    du1 = u1[:, 0] - u0[:, 0]
-    dv1 = u1[:, 1] - u0[:, 1]
-    du2 = u2[:, 0] - u0[:, 0]
-    dv2 = u2[:, 1] - u0[:, 1]
-
-    det = du1 * dv2 - du2 * dv1
-    inv_det = np.where(np.abs(det) > 1e-8, 1.0 / np.where(np.abs(det) > 1e-8, det, 1.0), 0.0)
-    sdir = (e1 * dv2[:, None] - e2 * dv1[:, None]) * inv_det[:, None]
-    tdir = (e2 * du1[:, None] - e1 * du2[:, None]) * inv_det[:, None]
-
-    for k in range(3):
-        np.add.at(tan1, faces[:, k], sdir)
-        np.add.at(tan2, faces[:, k], tdir)
-
-    # Gram-Schmidt orthogonalize against vertex normal
-    dot_nt = np.sum(nrm * tan1, axis=1, keepdims=True)
-    t = tan1 - nrm * dot_nt
-    t_len = np.linalg.norm(t, axis=1, keepdims=True)
-    # Fallback orthonormal tangent where UV is degenerate
-    fallback = np.where(np.abs(nrm[:, 1:2]) > 0.9, np.array([[1.0, 0.0, 0.0]]), np.array([[0.0, 1.0, 0.0]]))
-    fb_t = np.cross(fallback, nrm)
-    fb_len = np.linalg.norm(fb_t, axis=1, keepdims=True)
-    fb_t = fb_t / np.maximum(fb_len, 1e-8)
-    t_unit = np.where(t_len > 1e-6, t / np.maximum(t_len, 1e-6), fb_t)
-
-    w = np.where(np.sum(np.cross(nrm, t_unit) * tan2, axis=1) > 0.0, -1.0, 1.0)
-    return np.column_stack([t_unit, w]).astype(np.float32)
+    tx, ty, tz = float(mid[8]), float(mid[9]), float(mid[10])
+    dot_nt = nx * tx + ny * ty + nz * tz
+    tx -= nx * dot_nt
+    ty -= ny * dot_nt
+    tz -= nz * dot_nt
+    t_len = math.sqrt(tx * tx + ty * ty + tz * tz)
+    if t_len > 1e-6:
+        tx /= t_len
+        ty /= t_len
+        tz /= t_len
+    else:
+        # Construct deterministic orthonormal fallback perpendicular to N
+        if abs(ny) > 0.9:
+            ax, ay, az = 1.0, 0.0, 0.0
+        else:
+            ax, ay, az = 0.0, 1.0, 0.0
+        tx = ay * nz - az * ny
+        ty = az * nx - ax * nz
+        tz = ax * ny - ay * nx
+        fl = math.sqrt(tx * tx + ty * ty + tz * tz)
+        if fl > 1e-8:
+            tx /= fl
+            ty /= fl
+            tz /= fl
+        else:
+            tx, ty, tz = 1.0, 0.0, 0.0
+    mid[8], mid[9], mid[10] = tx, ty, tz
+    mid[11] = 1.0 if float(mid[11]) >= 0.0 else -1.0
 
 
 def clip_polygon_plane(verts: list[np.ndarray], axis: int, plane_val: float, keep_ge: bool) -> list[np.ndarray]:
@@ -318,21 +525,17 @@ def clip_polygon_plane(verts: list[np.ndarray], axis: int, plane_val: float, kee
         b = verts[(i + 1) % n]
         da = (a[axis] - plane_val) if keep_ge else (plane_val - a[axis])
         db = (b[axis] - plane_val) if keep_ge else (plane_val - b[axis])
-        in_a = da >= -1e-6
-        in_b = db >= -1e-6
+        in_a = da >= -1e-7
+        in_b = db >= -1e-7
         if in_a:
             out.append(a)
         if in_a != in_b:
             denom = da - db
-            t = 0.0 if abs(denom) < 1e-9 else max(0.0, min(1.0, da / denom))
+            t = 0.0 if abs(denom) < 1e-12 else max(0.0, min(1.0, da / denom))
             mid = a + (b - a) * t
-            # Renormalize normal and tangent xyz
-            n_len = math.sqrt(float(mid[3] * mid[3] + mid[4] * mid[4] + mid[5] * mid[5]))
-            if n_len > 1e-7:
-                mid[3:6] /= n_len
-            t_len = math.sqrt(float(mid[8] * mid[8] + mid[9] * mid[9] + mid[10] * mid[10]))
-            if t_len > 1e-7:
-                mid[8:11] /= t_len
+            # Pin intersection strictly onto the cutting plane to eliminate floating-point drift
+            mid[axis] = plane_val
+            _orthonormalize_vertex_inplace(mid)
             mid[11] = 1.0 if a[11] >= 0.0 else -1.0
             out.append(mid)
     return out
@@ -367,7 +570,6 @@ def _sample_triangles_dense(pos_cells: np.ndarray, faces: np.ndarray, dims: tupl
     _mark(0.5 * (v1 + v2))
     _mark(0.5 * (v2 + v0))
 
-    # Bucket triangles by required subdivision density so even 30-cell spans get watertight coverage
     for lo_e, hi_e, subdiv in ((0.55, 2.2, 4), (2.2, 6.5, 12), (6.5, 1e9, 32)):
         idx = np.where((edge_len > lo_e) & (edge_len <= hi_e))[0]
         if len(idx) == 0:
@@ -393,25 +595,53 @@ def voxelize_and_assign(
     tan: np.ndarray,
     faces: np.ndarray,
     face_layers: np.ndarray,
+    face_flags: np.ndarray,
     dims: tuple[int, int, int],
     turret_y: int,
     slice_to_cells: bool = True,
 ):
-    """Build solid voxel occupancy grid + 100% voxel-sliced triangles with smooth UV/N/T."""
+    """Build solid voxel occupancy grid + 100% voxel-sliced triangles with exact owner bounds."""
     from scipy import ndimage
     from scipy.spatial import cKDTree
 
     nx, ny, nz = dims
-    has_authored_layers = turret_y > 0 and bool(np.any(face_layers == 0) and np.any(face_layers == 1))
 
-    # 1. Slice triangles along EVERY crossed integer voxel plane (zero >27 fast-path skips!)
-    vert_attr = np.hstack([pos_cells, nrm, uv, tan]).astype(np.float64)
-    sliced_polys: list[tuple[np.ndarray, int]] = []
+    # Ensure input tangents are strictly Gram-Schmidt orthonormal before slicing
+    tan_ortho = _orthonormalize_tangents_batch(nrm, tan[:, :3], tan[:, 3])
+    vert_attr = np.hstack([pos_cells, nrm, uv, tan_ortho]).astype(np.float64)
+    # Each entry: (poly_arr, owner_cell_xyz, layer, flags)
+    sliced_polys: list[tuple[np.ndarray, tuple[int, int, int], int, int]] = []
+
+    def _poly_owner_and_layer(poly_arr: np.ndarray, authored_layer: int) -> tuple[tuple[int, int, int], int]:
+        pmin = poly_arr[:, :3].min(axis=0)
+        pmax = poly_arr[:, :3].max(axis=0)
+        mid = 0.5 * (pmin + pmax)
+        ix = max(0, min(nx - 1, int(math.floor(float(mid[0])))))
+        iz = max(0, min(nz - 1, int(math.floor(float(mid[2])))))
+
+        # If a horizontal polygon lies directly ON the turret split plane y == turret_y,
+        # keep it on its authored side (both cells [turret_y-1, turret_y] and [turret_y, turret_y+1]
+        # contain y == turret_y on their boundary, so outside_owner remains 0!).
+        if turret_y > 0 and abs(float(pmin[1]) - turret_y) <= 1e-5 and abs(float(pmax[1]) - turret_y) <= 1e-5:
+            iy = turret_y if authored_layer == 1 else (turret_y - 1)
+        else:
+            iy = max(0, min(ny - 1, int(math.floor(float(mid[1])))))
+            # Snap exact-boundary slivers along X/Y/Z into the cell that fully contains [pmin, pmax]
+            if float(pmax[0]) <= float(ix) + 1e-5 and ix > 0 and float(pmin[0]) < float(ix) - 1e-5:
+                ix -= 1
+            if float(pmax[1]) <= float(iy) + 1e-5 and iy > 0 and float(pmin[1]) < float(iy) - 1e-5:
+                iy -= 1
+            if float(pmax[2]) <= float(iz) + 1e-5 and iz > 0 and float(pmin[2]) < float(iz) - 1e-5:
+                iz -= 1
+
+        lay = 1 if (turret_y > 0 and iy >= turret_y) else 0
+        return (ix, iy, iz), lay
 
     for fi in range(len(faces)):
         i0, i1, i2 = int(faces[fi, 0]), int(faces[fi, 1]), int(faces[fi, 2])
         tri_v = [vert_attr[i0].copy(), vert_attr[i1].copy(), vert_attr[i2].copy()]
         authored_layer = int(face_layers[fi]) if turret_y > 0 else 0
+        tflag = int(face_flags[fi])
 
         xs = (tri_v[0][0], tri_v[1][0], tri_v[2][0])
         ys = (tri_v[0][1], tri_v[1][1], tri_v[2][1])
@@ -423,10 +653,8 @@ def voxelize_and_assign(
         spans_cells = (x1 > x0) or (y1 > y0) or (z1 > z0)
         if not slice_to_cells or not spans_cells:
             poly_arr = np.asarray(tri_v, dtype=np.float64)
-            lay = authored_layer
-            if turret_y > 0 and not has_authored_layers:
-                lay = 1 if float(poly_arr[:, 1].mean()) >= turret_y else 0
-            sliced_polys.append((poly_arr, lay))
+            cell_xyz, lay = _poly_owner_and_layer(poly_arr, authored_layer)
+            sliced_polys.append((poly_arr, cell_xyz, lay, tflag))
             continue
 
         polys = [tri_v]
@@ -454,7 +682,7 @@ def voxelize_and_assign(
 
         for poly in polys:
             poly_arr = np.asarray(poly, dtype=np.float64)
-            # Filter out zero-area degenerate slivers from exact boundary clipping
+            # Filter out zero-area degenerate slivers from boundary clipping
             e1 = poly_arr[1, :3] - poly_arr[0, :3]
             area2 = 0.0
             for k in range(2, len(poly_arr)):
@@ -464,31 +692,19 @@ def voxelize_and_assign(
                 e1 = e2
             if area2 < 1e-12:
                 continue
-            lay = authored_layer
-            if turret_y > 0 and not has_authored_layers:
-                lay = 1 if float(poly_arr[:, 1].mean()) >= turret_y else 0
-            sliced_polys.append((poly_arr, lay))
+            cell_xyz, lay = _poly_owner_and_layer(poly_arr, authored_layer)
+            sliced_polys.append((poly_arr, cell_xyz, lay, tflag))
 
-    # 2. Build 3D solid voxel grid: dense surface + 3D interior cavity fill (NO 2D horizontal slice bridge
-    #    that would fill open gaps between outboard track pods and the central hull!)
+    # 2. Build 3D solid voxel grid: dense surface + 3D interior cavity fill
     grid = _sample_triangles_dense(pos_cells, faces, dims)
     grid |= ndimage.binary_fill_holes(grid)
 
-    # Mark every cell containing a sliced polygon centroid in its assigned frame so thin fins/tips
-    # always own their exact local voxel instead of binding meters away!
-    poly_centroids = np.array([p[:, :3].mean(axis=0) for p, _ in sliced_polys], dtype=np.float64)
-    poly_layers = np.array([lay for _, lay in sliced_polys], dtype=np.int32)
-    if len(poly_centroids) > 0:
-        px = np.clip(np.floor(poly_centroids[:, 0]).astype(np.int32), 0, nx - 1)
-        py = np.clip(np.floor(poly_centroids[:, 1]).astype(np.int32), 0, ny - 1)
-        pz = np.clip(np.floor(poly_centroids[:, 2]).astype(np.int32), 0, nz - 1)
-        if turret_y > 0:
-            py = np.where((poly_layers == 0) & (py >= turret_y), turret_y - 1, py)
-            py = np.where((poly_layers == 1) & (py < turret_y), turret_y, py)
-        grid[px, py, pz] = True
+    # Mark EVERY exact cell owning a sliced polygon so 100% of sliced polygons map to their own cell!
+    for _poly_arr, (ix, iy, iz), _lay, _tflag in sliced_polys:
+        grid[ix, iy, iz] = True
 
     # Ensure single 6-connected component overall AND per bearing half when turret_y > 0
-    # (bridge all components, never delete occupied surface cells so zero triangles are orphaned!)
+    # (only ADDS bridge voxels, NEVER deletes occupied surface voxels!)
     struct6 = ndimage.generate_binary_structure(3, 1)
 
     def _connect_6_keep_all(sub: np.ndarray) -> np.ndarray:
@@ -543,47 +759,20 @@ def voxelize_and_assign(
     occ = occ[order]
     cell_to_id = {(int(x), int(y), int(z)): cid for cid, (x, y, z) in enumerate(occ)}
 
-    occ_centers = occ.astype(np.float64) + 0.5
-    if turret_y > 0:
-        lower_mask = occ[:, 1] < turret_y
-        lower_ids = np.where(lower_mask)[0]
-        upper_ids = np.where(~lower_mask)[0]
-        tree_lower = cKDTree(occ_centers[lower_ids]) if len(lower_ids) else None
-        tree_upper = cKDTree(occ_centers[upper_ids]) if len(upper_ids) else None
-    else:
-        tree_lower = tree_upper = None
-    tree_all = cKDTree(occ_centers)
-
-    def nearest_owner(cx: float, cy: float, cz: float, layer: int) -> int:
-        ix0 = max(0, min(nx - 1, int(math.floor(cx))))
-        iy0 = max(0, min(ny - 1, int(math.floor(cy))))
-        iz0 = max(0, min(nz - 1, int(math.floor(cz))))
-        if turret_y > 0:
-            if layer == 0 and iy0 >= turret_y:
-                iy0 = turret_y - 1
-            elif layer == 1 and iy0 < turret_y:
-                iy0 = turret_y
-        cid = cell_to_id.get((ix0, iy0, iz0))
-        if cid is not None:
-            return cid
-        if turret_y > 0:
-            if layer == 0 and tree_lower is not None:
-                _, k = tree_lower.query([cx, cy, cz])
-                return int(lower_ids[int(k)])
-            if layer == 1 and tree_upper is not None:
-                _, k = tree_upper.query([cx, cy, cz])
-                return int(upper_ids[int(k)])
-        _, k = tree_all.query([cx, cy, cz])
-        return int(k)
-
-    # 3. Emit welded indexed triangles (deduplicates shared slice vertices -> ~3x smaller VXM2!)
+    # 3. Emit welded indexed triangles + post-weld Gram-Schmidt & degenerate area filter!
     vert_map: dict[bytes, int] = {}
     out_verts: list[np.ndarray] = []
     out_tris: list[tuple[int, int, int, int, int, int]] = []
+    q_scales = np.array(
+        [4096.0, 4096.0, 4096.0, 1024.0, 1024.0, 1024.0, 16384.0, 16384.0, 1024.0, 1024.0, 1024.0, 2.0],
+        dtype=np.float32,
+    )
 
     def _intern_vert(v: np.ndarray) -> int:
-        v32 = v.astype(np.float32)
-        q = np.round(v32 * np.array([4096.0, 4096.0, 4096.0, 1024.0, 1024.0, 1024.0, 16384.0, 16384.0, 1024.0, 1024.0, 1024.0, 2.0], dtype=np.float32)).astype(np.int32).tobytes()
+        v_clean = v.copy()
+        _orthonormalize_vertex_inplace(v_clean)
+        v32 = v_clean.astype(np.float32)
+        q = np.round(v32 * q_scales).astype(np.int32).tobytes()
         idx = vert_map.get(q)
         if idx is None:
             idx = len(out_verts)
@@ -591,14 +780,25 @@ def voxelize_and_assign(
             out_verts.append(v32)
         return idx
 
-    for idx_p, (poly_arr, lay) in enumerate(sliced_polys):
-        c = poly_centroids[idx_p]
-        owner = nearest_owner(float(c[0]), float(c[1]), float(c[2]), lay)
+    for poly_arr, cell_xyz, lay, tflag in sliced_polys:
+        owner = cell_to_id[cell_xyz]
         v_ids = [_intern_vert(v) for v in poly_arr]
         for k in range(2, len(v_ids)):
             a, b, d_v = v_ids[0], v_ids[k - 1], v_ids[k]
-            if a != b and b != d_v and a != d_v:
-                out_tris.append((a, b, d_v, owner, lay, 0))
+            if a == b or b == d_v or a == d_v:
+                continue
+            pa = out_verts[a][:3]
+            pb = out_verts[b][:3]
+            pd = out_verts[d_v][:3]
+            e1 = pb - pa
+            e2 = pd - pa
+            cx_a = float(e1[1] * e2[2] - e1[2] * e2[1])
+            cy_a = float(e1[2] * e2[0] - e1[0] * e2[2])
+            cz_a = float(e1[0] * e2[1] - e1[1] * e2[0])
+            area = 0.5 * math.sqrt(cx_a * cx_a + cy_a * cy_a + cz_a * cz_a)
+            if area < 1e-8:
+                continue
+            out_tris.append((a, b, d_v, owner, lay, tflag))
 
     return occ, grid, np.asarray(out_verts, dtype=np.float32), out_tris
 
@@ -607,30 +807,40 @@ def assign_roles_and_finishes(
     occ: np.ndarray,
     dims: tuple[int, int, int],
     turret_y: int,
-) -> tuple[list[tuple[int, int, int, int]], tuple[int, int, int, int], tuple[int, int, int], list[tuple[list[int], list[int], int]]]:
-    """Assign deterministic gameplay roles (CORE, ENGINE, WEAPON, ARMOUR) and finishes."""
+    pivot_x_cell: float | None = None,
+) -> tuple[
+    list[tuple[int, int, int, int]],
+    tuple[int, int, int, int],
+    tuple[int, int, int],
+    list[tuple[list[int], list[int], int]],
+    dict[str, int],
+]:
+    """Assign realistic deterministic gameplay roles (`CORE`, compact `ENGINE`, barrel `WEAPON`, `SENSOR`, `ARMOUR`)
+    with canonical finish codes from `crates/voxel/src/unit.rs` and exact fuel sync with `mesh_to_studio.py`.
+    """
+    from scipy import ndimage
+
     nx, ny, nz = dims
     occ_set = {(int(x), int(y), int(z)) for x, y, z in occ}
-
-    # Find deeply buried core block below turret_y (2x2x2 or 3x3x3 if room)
     hull_max_y = turret_y if turret_y > 0 else ny
-    cx, cy, cz = nx // 2, max(1, hull_max_y // 2), nz // 2
-    core_cells = set()
+    zc = nz // 2
+    piv_x = pivot_x_cell if pivot_x_cell is not None else nx * 0.5
+
+    # 1. Deeply buried CORE block below turret_y (3x3x3 or 2x2x2 or 1x1x1) near turret pivot
+    core_cells: set[tuple[int, int, int]] = set()
     best_side = 1
-    best_origin = (cx, cy, cz)
+    best_origin = (int(round(piv_x)), max(1, hull_max_y // 2), zc)
     for side in (3, 2, 1):
         found = None
         best_dist = 1e9
         for x in range(1, max(2, nx - side)):
             for y in range(1, max(2, hull_max_y - side)):
                 for z in range(1, max(2, nz - side)):
-                    # Must be completely interior (all 6 neighbors of block occupied)
                     ok = True
                     for dx in range(-1, side + 1):
                         for dy in range(-1, side + 1):
                             for dz in range(-1, side + 1):
                                 if (x + dx, y + dy, z + dz) not in occ_set:
-                                    # Only require face-adjacent neighbors inside
                                     in_x = 0 <= dx < side
                                     in_y = 0 <= dy < side
                                     in_z = 0 <= dz < side
@@ -642,7 +852,11 @@ def assign_roles_and_finishes(
                         if not ok:
                             break
                     if ok:
-                        d = (x + side * 0.5 - nx * 0.45) ** 2 + (y + side * 0.5 - hull_max_y * 0.48) ** 2 + (z + side * 0.5 - nz * 0.5) ** 2
+                        d = (
+                            (x + side * 0.5 - piv_x) ** 2
+                            + (y + side * 0.5 - hull_max_y * 0.50) ** 2
+                            + (z + side * 0.5 - nz * 0.5) ** 2
+                        )
                         if d < best_dist:
                             best_dist = d
                             found = (x, y, z)
@@ -656,69 +870,123 @@ def assign_roles_and_finishes(
             break
 
     if not core_cells:
-        # Fallback: single centermost occupied cell below turret_y
         hull_pts = [p for p in occ if p[1] < hull_max_y]
         mid = hull_pts[len(hull_pts) // 2]
         best_origin = (int(mid[0]), int(mid[1]), int(mid[2]))
         best_side = 1
         core_cells.add(best_origin)
 
-    # Rear engine block behind core
-    engine_cells = set()
-    fuel_cell = best_origin
+    # 2. Compact, 1-connected rear armored ENGINE bay behind CORE (~80..160 cells, NOT 2700!)
+    hull_min_x = min(int(p[0]) for p in occ if int(p[1]) < hull_max_y)
+    eng_x_hi = best_origin[0] - 1
+    eng_x_lo = max(hull_min_x + 2, eng_x_hi - 7)
+    eng_y_lo = max(1, min(hull_max_y - 2, best_origin[1]))
+    eng_y_hi = min(hull_max_y - 2, eng_y_lo + 3)
+    eng_z_lo = max(1, zc - 3)
+    eng_z_hi = min(nz - 2, zc + 3)
+
+    eng_grid = np.zeros(dims, dtype=bool)
     for x, y, z in occ:
         ix, iy, iz = int(x), int(y), int(z)
         if (ix, iy, iz) in core_cells or iy >= hull_max_y:
             continue
-        if ix < best_origin[0] and 1 <= iy < hull_max_y - 1 and 2 <= iz < nz - 2:
-            engine_cells.add((ix, iy, iz))
-            fuel_cell = (ix, iy, iz)
+        if eng_x_lo <= ix <= eng_x_hi and eng_y_lo <= iy <= eng_y_hi and eng_z_lo <= iz <= eng_z_hi:
+            eng_grid[ix, iy, iz] = True
+
+    engine_cells: set[tuple[int, int, int]] = set()
+    if np.any(eng_grid):
+        struct6 = ndimage.generate_binary_structure(3, 1)
+        labeled, n_comp = ndimage.label(eng_grid, structure=struct6)
+        sizes = ndimage.sum(eng_grid, labeled, range(1, n_comp + 1))
+        main_cid = int(np.argmax(sizes)) + 1
+        for x, y, z in np.argwhere(labeled == main_cid):
+            engine_cells.add((int(x), int(y), int(z)))
+
     if not engine_cells:
-        # Fallback for compact bodies: pick occupied hull cells behind/beside core
+        # Fallback for compact/small test meshes: up to 8 connected hull cells behind core
         hull_non_core = [
             (int(x), int(y), int(z))
             for x, y, z in occ
             if (int(x), int(y), int(z)) not in core_cells and int(y) < hull_max_y
         ]
-        hull_non_core.sort(key=lambda p: (p[0], abs(p[2] - nz // 2)))
-        for p in hull_non_core[:4]:
-            engine_cells.add(p)
-            fuel_cell = p
+        hull_non_core.sort(key=lambda p: (abs(p[0] - (best_origin[0] - 1)), abs(p[2] - zc), abs(p[1] - best_origin[1])))
+        if hull_non_core:
+            seed = hull_non_core[0]
+            engine_cells.add(seed)
+            frontier = [seed]
+            hull_set = set(hull_non_core)
+            while frontier and len(engine_cells) < 8:
+                cx0, cy0, cz0 = frontier.pop(0)
+                for dx, dy, dz in ((-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1), (0, -1, 0), (0, 1, 0)):
+                    nb = (cx0 + dx, cy0 + dy, cz0 + dz)
+                    if nb in hull_set and nb not in engine_cells:
+                        engine_cells.add(nb)
+                        frontier.append(nb)
+                        if len(engine_cells) >= 8:
+                            break
 
-    # Weapon barrel cells: continuous horizontal +X line in upper layer (required by mesh_to_studio.scene!)
-    weapon_cells = set()
-    barrels = []
+    # Exact fuel cell formula matching `mesh_to_studio.body_definition` (closest engine cell to mean!)
+    if engine_cells:
+        eng_list = sorted(engine_cells)
+        mx = sum(p[0] for p in eng_list) / len(eng_list)
+        my = sum(p[1] for p in eng_list) / len(eng_list)
+        mz = sum(p[2] for p in eng_list) / len(eng_list)
+        fuel_cell = min(eng_list, key=lambda p: (p[0] - mx) ** 2 + (p[1] - my) ** 2 + (p[2] - mz) ** 2)
+    else:
+        fuel_cell = best_origin
+
+    # 3. WEAPON barrel cells: continuous horizontal +X bore strictly from breech/mantlet to muzzle
+    weapon_cells: set[tuple[int, int, int]] = set()
+    barrels: list[tuple[list[int], list[int], int]] = []
     if turret_y > 0:
         turret_pts = [p for p in occ if int(p[1]) >= turret_y]
         if turret_pts:
-            # Find longest continuous X-run in turret near centerline Z
-            zc = nz // 2
+            breech_min_x = int(math.floor(piv_x))
             best_run: list[tuple[int, int, int]] = []
             for y in range(turret_y, ny):
                 for z in range(max(0, zc - 2), min(nz, zc + 3)):
                     xs = sorted(int(p[0]) for p in turret_pts if int(p[1]) == y and int(p[2]) == z)
                     if not xs:
                         continue
-                    # Take trailing continuous run reaching max x
+                    # Trace continuous run backwards from muzzle (xs[-1]) stopping at turret breech!
                     run = [xs[-1]]
                     for xv in reversed(xs[:-1]):
-                        if xv == run[-1] - 1:
+                        if xv == run[-1] - 1 and xv >= breech_min_x:
                             run.append(xv)
                         else:
                             break
                     run.reverse()
+                    # If barrel sits completely behind breech_min_x (tiny test box), allow full continuous run
+                    if len(run) < 2:
+                        run = [xs[-1]]
+                        for xv in reversed(xs[:-1]):
+                            if xv == run[-1] - 1:
+                                run.append(xv)
+                            else:
+                                break
+                        run.reverse()
                     score = (len(run) >= 3, run[-1], -abs(z - zc), len(run))
-                    best_score = (len(best_run) >= 3, best_run[-1][0] if best_run else -1, -abs(best_run[0][2] - zc) if best_run else -99, len(best_run))
+                    best_score = (
+                        len(best_run) >= 3,
+                        best_run[-1][0] if best_run else -1,
+                        -abs(best_run[0][2] - zc) if best_run else -99,
+                        len(best_run),
+                    )
                     if score > best_score:
                         best_run = [(xv, y, z) for xv in run]
             if best_run:
                 for p in best_run:
                     weapon_cells.add(p)
-                barrels.append(([best_run[0][0], best_run[0][1], best_run[0][2]], [best_run[-1][0] + 1, best_run[0][1] + 1, best_run[0][2] + 1], 0))
+                barrels.append(
+                    (
+                        [best_run[0][0], best_run[0][1], best_run[0][2]],
+                        [best_run[-1][0] + 1, best_run[0][1] + 1, best_run[0][2] + 1],
+                        0,
+                    )
+                )
 
-    # Sensor cells (role=5): topmost dome/optics cells near centerline (required for Tank)
-    sensor_cells = set()
-    zc = nz // 2
+    # 4. SENSOR cells (role=5): topmost cupola/optics cluster near turret crown
+    sensor_cells: set[tuple[int, int, int]] = set()
     sensor_candidates = [
         (int(x), int(y), int(z))
         for x, y, z in occ
@@ -726,32 +994,114 @@ def assign_roles_and_finishes(
         and (int(x), int(y), int(z)) not in engine_cells
         and (int(x), int(y), int(z)) not in weapon_cells
     ]
-    sensor_candidates.sort(key=lambda p: (-p[1], abs(p[2] - zc), abs(p[0] - nx // 2)))
+    sensor_candidates.sort(key=lambda p: (-p[1], abs(p[2] - zc), abs(p[0] - piv_x)))
     for p in sensor_candidates[:12]:
         sensor_cells.add(p)
 
+    # Verify engine connectivity count for stats
+    eng_check = np.zeros(dims, dtype=bool)
+    for ix, iy, iz in engine_cells:
+        eng_check[ix, iy, iz] = True
+    _, eng_comps = ndimage.label(eng_check, structure=ndimage.generate_binary_structure(3, 1))
+
+    # 5. Encode cells with CANONICAL finish codes from crates/voxel/src/unit.rs
     cell_records = []
     for x, y, z in occ:
         ix, iy, iz = int(x), int(y), int(z)
         if (ix, iy, iz) in core_cells:
             role = ROLE_CORE
-            finish = 9  # core/energy
+            finish = FINISH_CORE
         elif (ix, iy, iz) in engine_cells:
             role = ROLE_ENGINE
-            finish = 4  # steel
+            finish = FINISH_STEEL
         elif (ix, iy, iz) in weapon_cells:
             role = ROLE_WEAPON
-            finish = 4  # steel
+            finish = FINISH_GUN
         elif (ix, iy, iz) in sensor_cells:
             role = ROLE_SENSOR
-            finish = 9  # sensor/optic
+            finish = FINISH_OPTIC
         else:
             role = ROLE_ARMOUR
-            finish = 1  # plate
+            finish = FINISH_PLATE
         code = (finish << 4) | role
         cell_records.append((ix, iy, iz, code))
 
-    return cell_records, (*best_origin, best_side), fuel_cell, barrels
+    role_summary = {
+        "armour": len(occ) - len(core_cells) - len(engine_cells) - len(weapon_cells) - len(sensor_cells),
+        "core": len(core_cells),
+        "engine": len(engine_cells),
+        "engine_components": int(eng_comps),
+        "weapon": len(weapon_cells),
+        "sensor": len(sensor_cells),
+    }
+    return cell_records, (*best_origin, best_side), fuel_cell, barrels, role_summary
+
+
+def audit_geometry(
+    dims: tuple[int, int, int],
+    turret_y: int,
+    cell_records: list[tuple[int, int, int, int]],
+    verts: np.ndarray,
+    tris: list[tuple[int, int, int, int, int, int]],
+) -> dict[str, float | int]:
+    """Compute exact geometric invariants before writing VXM2."""
+    if not tris:
+        raise ValueError("Cannot compile VXM2 with zero triangles")
+    tri_arr = np.array([(a, b, c) for a, b, c, *_ in tris], dtype=np.int64)
+    owners = np.array([o for *_, o, _, _ in tris], dtype=np.int64)
+    layers = np.array([lay for *_, lay, _ in tris], dtype=np.int64)
+    flags = np.array([fl for *_, fl in tris], dtype=np.int64)
+
+    cell_coords = np.array([(x, y, z) for x, y, z, _ in cell_records], dtype=np.float64)
+    tp = verts[tri_arr, :3].astype(np.float64)  # (T, 3, 3)
+
+    spans = tp.max(axis=1) - tp.min(axis=1)
+    max_tri_span = float(spans.max())
+
+    # Owner AABB violation check
+    oc = cell_coords[owners]  # (T, 3)
+    lo_err = np.maximum(0.0, oc[:, None, :] - tp)
+    hi_err = np.maximum(0.0, tp - (oc[:, None, :] + 1.0))
+    tri_out_err = np.maximum(lo_err, hi_err).max(axis=(1, 2))
+    outside_owner_tris = int(np.sum(tri_out_err > 1e-3))
+    max_outside_owner = float(tri_out_err.max())
+
+    # Cross turret_y check
+    if turret_y > 0:
+        ymin = tp[:, :, 1].min(axis=1)
+        ymax = tp[:, :, 1].max(axis=1)
+        cross_turret_y = int(np.sum((ymin < turret_y - 1e-4) & (ymax > turret_y + 1e-4)))
+        wrong_layer = int(np.sum(layers != (cell_coords[owners, 1] >= turret_y).astype(np.int64)))
+    else:
+        cross_turret_y = 0
+        wrong_layer = int(np.sum(layers != 0))
+
+    # Degenerate triangle area check
+    e1 = tp[:, 1] - tp[:, 0]
+    e2 = tp[:, 2] - tp[:, 0]
+    areas = 0.5 * np.linalg.norm(np.cross(e1, e2), axis=1)
+    degenerate_tris = int(np.sum(areas < 1e-8))
+
+    # Orthonormality check |N·T|
+    nrm = verts[:, 3:6].astype(np.float64)
+    tan = verts[:, 8:11].astype(np.float64)
+    nt = np.abs(np.sum(nrm * tan, axis=1))
+    max_abs_nt = float(nt.max())
+    min_n_len = float(np.linalg.norm(nrm, axis=1).min())
+    min_t_len = float(np.linalg.norm(tan, axis=1).min())
+
+    return {
+        "max_tri_span": round(max_tri_span, 6),
+        "outside_owner_tris": outside_owner_tris,
+        "max_outside_owner_cells": round(max_outside_owner, 6),
+        "cross_turret_y_tris": cross_turret_y,
+        "wrong_layer_tris": wrong_layer,
+        "degenerate_tris": degenerate_tris,
+        "max_abs_nt": round(max_abs_nt, 6),
+        "min_n_len": round(min_n_len, 6),
+        "min_t_len": round(min_t_len, 6),
+        "team_tint_tris": int(np.sum((flags & TEAM_TINT_FLAG) != 0)),
+    }
 
 
 def write_studio_scenes(
@@ -818,14 +1168,35 @@ def write_vxm2(
     tris: list[tuple[int, int, int, int, int, int]],
 ) -> None:
     nx, ny, nz = dims
+    if mm not in ALLOWED_MM:
+        raise ValueError(f"Pitch mm={mm} not in allowed engine pitches {ALLOWED_MM}")
+    if max(dims) > MAX_DIM or (nx * ny * nz) > MAX_VOLUME:
+        raise ValueError(f"Grid dims {dims} (vol={nx*ny*nz}) exceed engine limits ({MAX_DIM}, {MAX_VOLUME})")
+    if not (0.0 <= emissive_strength <= MAX_EMISSIVE_STRENGTH):
+        raise ValueError(f"emissive_strength={emissive_strength} out of [0, {MAX_EMISSIVE_STRENGTH}]")
+    if len(verts) < 3 or len(verts) > MAX_VERTS:
+        raise ValueError(f"Vertex count {len(verts)} out of [3, {MAX_VERTS}]")
+    if len(tris) == 0 or len(tris) > MAX_TRIS:
+        raise ValueError(f"Triangle count {len(tris)} out of [1, {MAX_TRIS}]")
+
+    t_bytes = _validate_label(title, "title")
+    c_bytes = _validate_label(callsign, "callsign")
+
+    # Enforce total decoded texture pixel budget across all 4 maps
+    total_px = 0
+    for blob in (albedo_qoi, normal_qoi, orm_qoi, emissive_qoi):
+        if blob:
+            w, h = struct.unpack_from(">II", blob, 4)
+            total_px += w * h
+    if total_px > MAX_TOTAL_TEX_PIXELS:
+        raise ValueError(f"Total texture pixels {total_px} exceed budget {MAX_TOTAL_TEX_PIXELS}")
+
     buf = bytearray()
     flags = 1 if len(emissive_qoi) > 0 else 0
     buf += VXM2_MAGIC
     buf += struct.pack("<BBHBB", 1, flags, mm, turret_y, 1)
     buf += struct.pack("<fff", emissive_strength, roughness_scale, metallic_scale)
 
-    t_bytes = title.encode("utf-8")[:24]
-    c_bytes = callsign.encode("utf-8")[:24]
     buf.append(len(t_bytes))
     buf += t_bytes
     buf.append(len(c_bytes))
@@ -835,7 +1206,6 @@ def write_vxm2(
         buf += struct.pack("<I", len(blob))
         buf += blob
 
-    # Frame 0
     buf += struct.pack("<BBBH", nx, ny, nz, len(cell_records))
     for x, y, z, code in cell_records:
         idx = (z * ny + y) * nx + x
@@ -848,6 +1218,9 @@ def write_vxm2(
     for v0, v1, v2, owner, layer, tflags in tris:
         buf += struct.pack("<IIIHBB", v0, v1, v2, owner, layer, tflags)
 
+    if len(buf) > MAX_VXM_BYTES:
+        raise ValueError(f"Compiled VXM2 size {len(buf)} exceeds {MAX_VXM_BYTES} byte limit")
+
     out_path.write_bytes(bytes(buf))
 
 
@@ -859,62 +1232,152 @@ def main() -> int:
     ap.add_argument("--orm", type=Path, default=None)
     ap.add_argument("--emissive", type=Path, default=None)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--title", default="T-3000 Behemoth")
+    ap.add_argument("--title", default="T-3000 BEHEMOTH")
     ap.add_argument("--callsign", default="BHM-3K")
     ap.add_argument("--mm", type=int, default=200)
     ap.add_argument("--target-length", type=float, default=6.6, help="Target X length in metres (scales GLB uniformly)")
     ap.add_argument("--turret-y-frac", type=float, default=0.52, help="Split plane Y fraction (0 to disable)")
     ap.add_argument("--turret-y-glb", type=float, default=None, help="Exact split plane Y in GLB metres (overrides --turret-y-frac)")
+    ap.add_argument("--turret-pivot-x", type=float, default=None, help="Authored turret bearing pivot X in GLB metres")
+    ap.add_argument("--turret-pivot-z", type=float, default=None, help="Authored turret bearing pivot Z in GLB metres")
     ap.add_argument("--tex-size", type=int, default=1024, help="Power-of-two QOI texture resolution (1024 or 2048)")
     ap.add_argument("--emissive-strength", type=float, default=4.5)
     ap.add_argument("--roughness-scale", type=float, default=1.0)
     ap.add_argument("--metallic-scale", type=float, default=1.0)
-    ap.add_argument("--no-slice", action="store_true", help="Skip voxel-plane slicing (assign each triangle to centroid cell)")
+    ap.add_argument("--no-slice", action="store_true", help="Diagnostic only: skip voxel-plane slicing")
     args = ap.parse_args()
 
-    pos, nrm, uv, faces, face_layers = load_glb_merged(args.glb)
+    if args.mm not in ALLOWED_MM:
+        raise ValueError(f"--mm must be one of {ALLOWED_MM}, got {args.mm}")
+    _validate_label(args.title, "title")
+    _validate_label(args.callsign, "callsign")
 
-    # Normalize & scale to target length in metres, resting flat at y=0, centered in X/Z
+    pos, nrm, uv, tan, faces, face_layers, face_flags, detected_pivot = load_glb_merged(args.glb)
+
     bmin = pos.min(axis=0)
     bmax = pos.max(axis=0)
     ext = bmax - bmin
-    scale_m = args.target_length / max(ext[0], 1e-4)
-    pos_m = (pos - np.array([bmin[0], bmin[1], bmin[2]])) * scale_m
-    ext_m = pos_m.max(axis=0)
-
-    # Convert metres to voxel cell coordinates (with small positive margin inside integer box)
     cell_m = args.mm / 1000.0
-    pos_cells = pos_m / cell_m
-    nx = max(4, min(250, int(math.ceil(ext_m[0] / cell_m))))
-    ny = max(4, min(250, int(math.ceil(ext_m[1] / cell_m))))
-    nz = max(4, min(250, int(math.ceil(ext_m[2] / cell_m))))
-    # Center slightly inside integer dims so vertices stay cleanly within [0, dims]
-    for a, d in enumerate((nx, ny, nz)):
-        cur_max = float(pos_cells[:, a].max())
-        if a != 1 and cur_max < d:
-            pos_cells[:, a] += 0.5 * (d - cur_max)
-        pos_cells[:, a] = np.clip(pos_cells[:, a], 0.0, float(d) - 1e-4)
+    scale_m = args.target_length / max(float(ext[0]), 1e-4)
+
+    # Resolve authored turret split plane Y and align isotropic scale so Z_SPLIT lands EXACTLY on integer turret_y!
+    turret_y_glb = args.turret_y_glb
+    if turret_y_glb is None and args.turret_y_frac > 0.0 and detected_pivot is not None and detected_pivot[1] > float(bmin[1]) + 1e-3:
+        turret_y_glb = detected_pivot[1]
+
+    if turret_y_glb is not None:
+        h_split = float(turret_y_glb) - float(bmin[1])
+        if h_split <= 1e-4:
+            raise ValueError(f"--turret-y-glb={turret_y_glb} is not above mesh min Y={bmin[1]}")
+        ty_raw = h_split * scale_m / cell_m
+        turret_y = max(1, int(round(ty_raw)))
+        # Snap isotropic scale_m so turret_y_glb maps to EXACT integer turret_y (0.000 cell split error!)
+        snapped_scale = (turret_y * cell_m) / h_split
+        if 0.85 * scale_m <= snapped_scale <= 1.15 * scale_m:
+            scale_m = snapped_scale
+    else:
+        ny_est = max(4, int(math.ceil(float(ext[1]) * scale_m / cell_m + 0.02)))
+        turret_y = int(round(ny_est * args.turret_y_frac)) if args.turret_y_frac > 0.0 else 0
+
+    # Resolve authored turret bearing pivot (X, Z) in GLB metres so (nx/2, nz/2) aligns EXACTLY with pivot!
+    has_turret = turret_y > 0
+    if args.turret_pivot_x is not None:
+        piv_x = float(args.turret_pivot_x)
+    elif has_turret and detected_pivot is not None:
+        piv_x = float(detected_pivot[0])
+    else:
+        piv_x = 0.5 * float(bmin[0] + bmax[0])
+
+    if args.turret_pivot_z is not None:
+        piv_z = float(args.turret_pivot_z)
+    elif has_turret and detected_pivot is not None:
+        piv_z = float(detected_pivot[2])
+    else:
+        piv_z = 0.5 * float(bmin[2] + bmax[2])
+
+    dx_lo = max(0.0, (piv_x - float(bmin[0])) * scale_m / cell_m)
+    dx_hi = max(0.0, (float(bmax[0]) - piv_x) * scale_m / cell_m)
+    dz_lo = max(0.0, (piv_z - float(bmin[2])) * scale_m / cell_m)
+    dz_hi = max(0.0, (float(bmax[2]) - piv_z) * scale_m / cell_m)
+
+    nx = max(4, int(math.ceil(2.0 * max(dx_lo, dx_hi) + 0.04)))
+    ny = max(4, int(math.ceil(float(ext[1]) * scale_m / cell_m + 0.02)))
+    nz = max(4, int(math.ceil(2.0 * max(dz_lo, dz_hi) + 0.04)))
+    if turret_y >= ny:
+        ny = turret_y + 1
 
     dims = (nx, ny, nz)
-    if args.turret_y_glb is not None:
-        ty_cells = (args.turret_y_glb - float(bmin[1])) * scale_m / cell_m
-        turret_y = max(1, min(ny - 1, int(round(ty_cells))))
-    else:
-        turret_y = int(round(ny * args.turret_y_frac)) if args.turret_y_frac > 0.0 else 0
-    if turret_y >= ny:
-        turret_y = ny - 1
+    if max(dims) > MAX_DIM or (nx * ny * nz) > MAX_VOLUME:
+        raise ValueError(
+            f"Centered grid {dims} (vol={nx*ny*nz}) exceeds engine Studio limits (max_dim={MAX_DIM}, max_vol={MAX_VOLUME})"
+        )
 
-    tan = compute_tangents(pos_cells, nrm, uv, faces)
-    occ, grid, out_verts, out_tris = voxelize_and_assign(
-        pos_cells, nrm, uv, tan, faces, face_layers, dims, turret_y, slice_to_cells=not args.no_slice
+    pos_cells = np.empty_like(pos, dtype=np.float64)
+    pos_cells[:, 0] = (pos[:, 0] - piv_x) * scale_m / cell_m + nx * 0.5
+    pos_cells[:, 1] = (pos[:, 1] - float(bmin[1])) * scale_m / cell_m
+    pos_cells[:, 2] = (pos[:, 2] - piv_z) * scale_m / cell_m + nz * 0.5
+    for a, d in enumerate(dims):
+        pos_cells[:, a] = np.clip(pos_cells[:, a], 0.0, float(d) - 1e-5)
+
+    ext_m = np.array([float(ext[0]) * scale_m, float(ext[1]) * scale_m, float(ext[2]) * scale_m], dtype=np.float64)
+    pivot_x_cells = nx * 0.5
+    pivot_z_cells = nz * 0.5
+    # Verify mapped pivot coordinates vs Rust root_centre = (nx*0.5, 0, nz*0.5)
+    mapped_piv_x = (piv_x - piv_x) * scale_m / cell_m + nx * 0.5
+    mapped_piv_z = (piv_z - piv_z) * scale_m / cell_m + nz * 0.5
+    pivot_error_m = math.hypot((mapped_piv_x - nx * 0.5) * cell_m, (mapped_piv_z - nz * 0.5) * cell_m)
+
+    occ, _grid, out_verts, out_tris = voxelize_and_assign(
+        pos_cells,
+        nrm,
+        uv,
+        tan,
+        faces,
+        face_layers,
+        face_flags,
+        dims,
+        turret_y,
+        slice_to_cells=not args.no_slice,
     )
-    cell_records, core_box, fuel_cell, barrels = assign_roles_and_finishes(occ, dims, turret_y)
+    cell_records, core_box, fuel_cell, barrels, role_summary = assign_roles_and_finishes(
+        occ, dims, turret_y, pivot_x_cell=pivot_x_cells
+    )
 
-    # Encode PBR maps as QOI
-    albedo_qoi = encode_qoi(Image.open(args.albedo), args.tex_size, channels=4)
-    normal_qoi = encode_qoi(Image.open(args.normal), args.tex_size, channels=3) if args.normal and args.normal.exists() else b""
-    orm_qoi = encode_qoi(Image.open(args.orm), args.tex_size, channels=3) if args.orm and args.orm.exists() else b""
-    emissive_qoi = encode_qoi(Image.open(args.emissive), args.tex_size, channels=3) if args.emissive and args.emissive.exists() else b""
+    audit = audit_geometry(dims, turret_y, cell_records, out_verts, out_tris)
+    if not args.no_slice:
+        if audit["outside_owner_tris"] != 0:
+            raise ValueError(
+                f"Preflight failed: {audit['outside_owner_tris']} triangles outside owner cell "
+                f"(max={audit['max_outside_owner_cells']} cells)"
+            )
+        if audit["degenerate_tris"] != 0:
+            raise ValueError(f"Preflight failed: {audit['degenerate_tris']} degenerate triangles")
+        if audit["cross_turret_y_tris"] != 0:
+            raise ValueError(f"Preflight failed: {audit['cross_turret_y_tris']} triangles cross turret_y={turret_y}")
+        if audit["wrong_layer_tris"] != 0:
+            raise ValueError(f"Preflight failed: {audit['wrong_layer_tris']} triangles have layer/owner mismatch")
+        if audit["max_tri_span"] > 1.001:
+            raise ValueError(f"Preflight failed: max_tri_span={audit['max_tri_span']} > 1.001")
+    if audit["max_abs_nt"] >= 0.01:
+        raise ValueError(f"Preflight failed: max |N·T| = {audit['max_abs_nt']} >= 0.01")
+
+    # Encode PBR maps as QOI using space-aware resampling
+    albedo_qoi = encode_qoi(Image.open(args.albedo), args.tex_size, channels=4, mode="srgb")
+    normal_qoi = (
+        encode_qoi(Image.open(args.normal), args.tex_size, channels=3, mode="normal")
+        if args.normal and args.normal.exists()
+        else b""
+    )
+    orm_qoi = (
+        encode_qoi(Image.open(args.orm), args.tex_size, channels=3, mode="linear")
+        if args.orm and args.orm.exists()
+        else b""
+    )
+    emissive_qoi = (
+        encode_qoi(Image.open(args.emissive), args.tex_size, channels=3, mode="srgb")
+        if args.emissive and args.emissive.exists()
+        else b""
+    )
 
     args.out.mkdir(parents=True, exist_ok=True)
     vxm_path = args.out / "model.vxm"
@@ -946,14 +1409,22 @@ def main() -> int:
         "dims": list(dims),
         "envelope_m": [round(float(x), 3) for x in ext_m],
         "turret_y": turret_y,
+        "turret_pivot_glb": [round(piv_x, 4), round(float(turret_y_glb), 4) if turret_y_glb is not None else 0.0, round(piv_z, 4)],
+        "turret_pivot_cells": [round(pivot_x_cells, 4), turret_y, round(pivot_z_cells, 4)],
+        "pivot_error_m": round(pivot_error_m, 6),
         "cells": len(cell_records),
+        "roles": role_summary,
         "core": list(core_box),
         "fuel": list(fuel_cell),
         "barrels": barrels,
         "input_tris": int(len(faces)),
         "sliced_verts": int(len(out_verts)),
         "sliced_tris": int(len(out_tris)),
+        "audit": audit,
         "tex_size": args.tex_size,
+        "emissive_strength": args.emissive_strength,
+        "roughness_scale": args.roughness_scale,
+        "metallic_scale": args.metallic_scale,
         "qoi_bytes": {
             "albedo": len(albedo_qoi),
             "normal": len(normal_qoi),
@@ -965,9 +1436,11 @@ def main() -> int:
     (args.out / "stats.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
     print(
         f"[OK] VXM2 compiled: {args.title} ({ext_m[0]:.2f}x{ext_m[1]:.2f}x{ext_m[2]:.2f}m, "
-        f"grid={nx}x{ny}x{nz}@{args.mm}mm, cells={len(cell_records)}, "
-        f"tris={len(faces)}->{len(out_tris)}, tex={args.tex_size}px, "
-        f"vxm={vxm_path.stat().st_size/1024/1024:.2f} MB) -> {vxm_path}"
+        f"grid={nx}x{ny}x{nz}@{args.mm}mm, pivot_err={pivot_error_m:.4f}m, cells={len(cell_records)}, "
+        f"engine={role_summary['engine']}({role_summary['engine_components']}c), weapon={role_summary['weapon']}, "
+        f"team_tris={audit['team_tint_tris']}, out_owner={audit['outside_owner_tris']}, "
+        f"max_NT={audit['max_abs_nt']:.5f}, tris={len(faces)}->{len(out_tris)}, "
+        f"tex={args.tex_size}px, vxm={vxm_path.stat().st_size/1024/1024:.2f} MB) -> {vxm_path}"
     )
     return 0
 

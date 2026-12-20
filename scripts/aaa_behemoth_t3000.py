@@ -122,52 +122,71 @@ def build_track_pod(
         )
     )
 
-    # 2. 5 detailed roadwheels + front/rear drive sprockets protruding cleanly on both sides of the track
+    # 2. 5 detailed roadwheels + front/rear drive sprockets with flanged rims, hub bolts & suspension balancers
     wheel_specs = [
-        (-1.20, 0.38, 0.20, True),   # rear sprocket
-        (-0.78, 0.25, 0.19, False),
-        (-0.39, 0.25, 0.19, False),
-        (0.00, 0.25, 0.19, False),
-        (0.39, 0.25, 0.19, False),
-        (0.78, 0.25, 0.19, False),
-        (1.20, 0.38, 0.20, True),    # front idler/sprocket
+        (-1.20, 0.38, 0.205, True),   # rear sprocket
+        (-0.78, 0.25, 0.195, False),
+        (-0.39, 0.25, 0.195, False),
+        (0.00, 0.25, 0.195, False),
+        (0.39, 0.25, 0.195, False),
+        (0.78, 0.25, 0.195, False),
+        (1.20, 0.38, 0.205, True),    # front idler/sprocket
     ]
     for idx, (dx, wz, wr, is_sprocket) in enumerate(wheel_specs):
-        # Outer & inner wheel drums with recessed hub step
-        hw_wheel = half_w * 0.97
+        hw_wheel = half_w * 0.98
         w_mat = mats["gunmetal"] if is_sprocket else mats["steel_machined"]
+        # Stepped double-flanged roadwheel drum (outer lip + deep dish + inner tire ring)
         objs.append(
             kit.make_lathe(
                 f"{prefix}_wheel_{idx}",
                 [
-                    (-hw_wheel, wr * 0.55),
+                    (-hw_wheel, wr * 0.48),
                     (-hw_wheel, wr),
-                    (-hw_wheel + 0.08, wr),
-                    (-hw_wheel + 0.10, wr * 0.72),
-                    (hw_wheel - 0.10, wr * 0.72),
-                    (hw_wheel - 0.08, wr),
+                    (-hw_wheel + 0.06, wr),
+                    (-hw_wheel + 0.09, wr * 0.74),
+                    (-hw_wheel + 0.14, wr * 0.86),
+                    (hw_wheel - 0.14, wr * 0.86),
+                    (hw_wheel - 0.09, wr * 0.74),
+                    (hw_wheel - 0.06, wr),
                     (hw_wheel, wr),
-                    (hw_wheel, wr * 0.55),
+                    (hw_wheel, wr * 0.48),
                 ],
                 axis_origin=(cx + dx, cy, wz),
                 axis="Y",
-                segments=18,
+                segments=20,
                 mat=w_mat,
             )
         )
-        # Central armored hub cap bolt on outer visible flank
-        y_cap_0 = cy + side * (hw_wheel - 0.02)
-        y_cap_1 = cy + side * (hw_wheel + 0.035)
+        # Outer protective armored hub cap + copper bearing collar on visible outer flank
+        y_cap_0 = cy + side * (hw_wheel - 0.03)
+        y_cap_1 = cy + side * (hw_wheel + 0.045)
         objs.append(
             kit.make_lathe(
                 f"{prefix}_hubcap_{idx}",
-                [(min(y_cap_0, y_cap_1), wr * 0.38), (max(y_cap_0, y_cap_1), wr * 0.32)],
+                [
+                    (min(y_cap_0, y_cap_1), wr * 0.42),
+                    (0.5 * (y_cap_0 + y_cap_1), wr * 0.36),
+                    (max(y_cap_0, y_cap_1), wr * 0.28),
+                ],
                 axis_origin=(cx + dx, 0.0, wz),
                 axis="Y",
-                segments=12,
-                mat=mats["subframe_dark"],
+                segments=8,
+                mat=mats["copper_accent"] if is_sprocket else mats["armor_dark"],
             )
         )
+        # Articulated suspension swing-arm balancer linking bogie beam to roadwheel axle
+        if not is_sprocket:
+            bal = kit.make_oriented_box(
+                f"{prefix}_balancer_{idx}",
+                (cx + dx - 0.14, cy + side * (half_w * 0.86), 0.39),
+                (cx + dx, cy + side * (half_w * 0.90), wz + 0.03),
+                width=0.06,
+                height=0.07,
+                mat=mats["gunmetal"],
+                bevel=0.008,
+            )
+            if bal:
+                objs.append(bal)
 
     # 3. Sculpted heavy tread grousers/cleats + segmented glowing cyan mag-lev guide teeth along lower track!
     n_ground = 9
@@ -259,15 +278,47 @@ def build_track_pod(
         kit.boolean_cut(fender_obj, g_cut, delete_cutter=True)
     objs.append(fender_obj)
 
-    # Sleek tapered flank framing plates + visible recessed Quantum Fusion Core Exhaust vent on pod outer flank
+    # Sleek tapered flank framing plates + raised tactical team-color shoulder stripe + core exhaust vent
     for sx_p, (xa, xb) in enumerate(((-0.76, -0.32), (0.32, 0.76))):
         objs.append(
             kit.make_box(
                 f"{prefix}_flank_plate_{sx_p}",
-                (cx + xa, min(y_cut_in, y_outer - side * 0.018), 0.65),
-                (cx + xb, max(y_cut_in, y_outer - side * 0.018), 1.01),
+                (cx + xa, min(y_cut_in, y_outer - side * 0.015), 0.65),
+                (cx + xb, max(y_cut_in, y_outer - side * 0.015), 1.01),
                 mat=mats["armor_dark"],
                 bevel=0.014,
+            )
+        )
+    # Bolted dorsal appliqué armor plates + faction team-color tactical identification band on pod roof!
+    for idx_ap, (ax0, ax1) in enumerate(((-1.05, -0.48), (0.48, 1.05))):
+        objs.append(
+            kit.make_box(
+                f"{prefix}_dorsal_applique_{idx_ap}",
+                (cx + ax0, cy - fw * 0.72, 1.24),
+                (cx + ax1, cy + fw * 0.72, 1.315),
+                mat=mats["armor_light"] if idx_ap == 1 else mats["armor_dark"],
+                bevel=0.016,
+            )
+        )
+    # Distinct faction-tinted tactical band across pod shoulder (visible from RTS front/rear/top!)
+    objs.append(
+        kit.make_box(
+            f"{prefix}_team_pod_band",
+            (cx - 0.34, cy - fw * 0.80, 1.255),
+            (cx + 0.34, cy + fw * 0.80, 1.325),
+            mat=mats["armor_team"],
+            bevel=0.012,
+        )
+    )
+    # Raised stiffening ribs & corner tie-down bolts on pod armor
+    for rib_x in (-1.18, 1.18):
+        objs.append(
+            kit.make_box(
+                f"{prefix}_stiff_rib_{int(rib_x*10)}",
+                (cx + rib_x - 0.05, cy - fw * 0.66, 1.10),
+                (cx + rib_x + 0.05, cy + fw * 0.66, 1.22),
+                mat=mats["gunmetal"],
+                bevel=0.010,
             )
         )
     objs.append(
@@ -340,23 +391,23 @@ def build_track_pod(
         )
     )
 
-    # Twin parallel telescoping quantum-hydraulic cylinders positioned clearly across the shoulder gap!
+    # Twin parallel telescoping quantum-hydraulic cylinders positioned clearly & prominently across the shoulder gap!
     dir_x = 1.0 if is_front else -1.0
     piston_pairs = (
-        ((hx_knuckle - dir_x * 0.12, side * 1.50, 1.21), (cx - dir_x * 0.22, hy_pod, 1.05)),
-        ((hx_knuckle + dir_x * 0.18, side * 1.50, 0.99), (cx + dir_x * 0.10, hy_pod, 0.85)),
+        ((hx_knuckle - dir_x * 0.14, side * 1.46, 1.28), (cx - dir_x * 0.24, hy_pod, 1.10)),
+        ((hx_knuckle + dir_x * 0.20, side * 1.46, 1.04), (cx + dir_x * 0.12, hy_pod, 0.88)),
     )
     for k, (p_a, p_b) in enumerate(piston_pairs):
         def _lerp(t: float) -> tuple[float, float, float]:
             return (p_a[0] + (p_b[0] - p_a[0]) * t, p_a[1] + (p_b[1] - p_a[1]) * t, p_a[2] + (p_b[2] - p_a[2]) * t)
 
-        c_core = kit.make_cylinder_between(f"{prefix}_pist_core_{k}", _lerp(0.16), _lerp(0.84), 0.062, 0.062, segments=14, mat=mats["cyan_core"])
-        c_deep = kit.make_cylinder_between(f"{prefix}_pist_glow_{k}", _lerp(0.20), _lerp(0.80), 0.088, 0.088, segments=16, mat=mats["cyan_deep"])
-        s_hi = kit.make_cylinder_between(f"{prefix}_pist_upper_{k}", _lerp(0.0), _lerp(0.24), 0.122, 0.118, segments=16, mat=mats["gunmetal"])
-        c_hi = kit.make_cylinder_between(f"{prefix}_pist_col1_{k}", _lerp(0.23), _lerp(0.30), 0.130, 0.130, segments=16, mat=mats["steel_machined"])
-        c_mid = kit.make_cylinder_between(f"{prefix}_pist_colM_{k}", _lerp(0.47), _lerp(0.53), 0.110, 0.110, segments=16, mat=mats["gunmetal"])
-        c_lo = kit.make_cylinder_between(f"{prefix}_pist_col2_{k}", _lerp(0.70), _lerp(0.77), 0.124, 0.124, segments=16, mat=mats["steel_machined"])
-        s_lo = kit.make_cylinder_between(f"{prefix}_pist_lower_{k}", _lerp(0.76), _lerp(1.0), 0.116, 0.112, segments=16, mat=mats["gunmetal"])
+        c_core = kit.make_cylinder_between(f"{prefix}_pist_core_{k}", _lerp(0.14), _lerp(0.86), 0.072, 0.072, segments=14, mat=mats["cyan_core"])
+        c_deep = kit.make_cylinder_between(f"{prefix}_pist_glow_{k}", _lerp(0.18), _lerp(0.82), 0.102, 0.102, segments=16, mat=mats["cyan_deep"])
+        s_hi = kit.make_cylinder_between(f"{prefix}_pist_upper_{k}", _lerp(0.0), _lerp(0.24), 0.136, 0.130, segments=16, mat=mats["gunmetal"])
+        c_hi = kit.make_cylinder_between(f"{prefix}_pist_col1_{k}", _lerp(0.23), _lerp(0.30), 0.146, 0.146, segments=16, mat=mats["copper_accent"])
+        c_mid = kit.make_cylinder_between(f"{prefix}_pist_colM_{k}", _lerp(0.47), _lerp(0.53), 0.122, 0.122, segments=16, mat=mats["steel_machined"])
+        c_lo = kit.make_cylinder_between(f"{prefix}_pist_col2_{k}", _lerp(0.70), _lerp(0.77), 0.138, 0.138, segments=16, mat=mats["copper_accent"])
+        s_lo = kit.make_cylinder_between(f"{prefix}_pist_lower_{k}", _lerp(0.76), _lerp(1.0), 0.128, 0.122, segments=16, mat=mats["gunmetal"])
         for part in (c_core, c_deep, s_hi, c_hi, c_mid, c_lo, s_lo):
             if part is not None:
                 objs.append(part)
@@ -366,104 +417,158 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
     kit.reset_scene()
 
     reg_cache = OUT_ROOT / "baked" / "_reg_cache"
-    albedo_armor = kit.generate_clean_stealth_armor_tile(reg_cache / "behemoth_stealth_clean.png", size=2048)
+    # Use the genuine Nano Banana 2K interlocking military armor plate sheet (real seams, rivets, weathering!)
+    albedo_armor = TEX_DIR / "behemoth_armor_albedo.jpg"
+    if not albedo_armor.exists():
+        albedo_armor = kit.generate_clean_stealth_armor_tile(reg_cache / "behemoth_stealth_clean.png", size=2048)
     albedo_track = TEX_DIR / "track_tread_albedo.jpg"
 
     mats = {
+        # Heavy weathered battle-steel primary hull/turret armor (distinct warm gunmetal-steel vs Nimbus titanium!)
         "armor_primary": kit.make_pbr_material(
             "armor_primary",
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.30, 0.33, 0.37),
-            metallic=0.34,
-            roughness=0.38,
-            tex_scale=0.38,
-            albedo_contrast=0.60,
-            edge_wear=0.10,
-            edge_srgb=(0.58, 0.63, 0.69),
-            cavity_darken=0.30,
-            bump_strength=0.22,
+            base_srgb=(0.35, 0.36, 0.37),
+            metallic=0.44,
+            roughness=0.52,
+            tex_scale=0.34,
+            albedo_contrast=0.72,
+            texture_blend=0.76,
+            edge_wear=0.22,
+            edge_srgb=(0.68, 0.70, 0.72),
+            cavity_darken=0.42,
+            grime_srgb=(0.24, 0.16, 0.10),
+            bump_strength=0.62,
+            bump_distance=0.015,
         ),
+        # Lighter brushed rolled-steel overlay appliqué plates & hatches
         "armor_light": kit.make_pbr_material(
             "armor_light",
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.38, 0.42, 0.46),
-            metallic=0.38,
-            roughness=0.34,
-            tex_scale=0.42,
-            albedo_contrast=0.55,
-            edge_wear=0.11,
-            edge_srgb=(0.66, 0.70, 0.76),
-            cavity_darken=0.26,
-            bump_strength=0.20,
+            base_srgb=(0.47, 0.48, 0.49),
+            metallic=0.56,
+            roughness=0.42,
+            tex_scale=0.38,
+            albedo_contrast=0.68,
+            texture_blend=0.72,
+            edge_wear=0.25,
+            edge_srgb=(0.76, 0.78, 0.80),
+            cavity_darken=0.36,
+            grime_srgb=(0.26, 0.19, 0.13),
+            bump_strength=0.54,
+            bump_distance=0.013,
         ),
+        # Dark forged armor slate for ERA blocks, mantlet, rear bustle & recessed trim
         "armor_dark": kit.make_pbr_material(
             "armor_dark",
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.20, 0.23, 0.27),
-            metallic=0.36,
-            roughness=0.42,
-            tex_scale=0.45,
+            base_srgb=(0.20, 0.21, 0.23),
+            metallic=0.58,
+            roughness=0.48,
+            tex_scale=0.42,
+            albedo_contrast=0.65,
+            texture_blend=0.70,
+            edge_wear=0.18,
+            edge_srgb=(0.56, 0.59, 0.62),
+            cavity_darken=0.38,
+            grime_srgb=(0.20, 0.14, 0.09),
+            bump_strength=0.52,
+            bump_distance=0.012,
+        ),
+        # Faction-tinted tactical armor stripes (name contains 'team' -> VXM2 TEAM_TINT_FLAG=1!)
+        "armor_team": kit.make_pbr_material(
+            "armor_team",
+            albedo_path=albedo_armor,
+            reg_cache_dir=reg_cache,
+            base_srgb=(0.78, 0.80, 0.82),
+            metallic=0.22,
+            roughness=0.46,
+            tex_scale=0.44,
             albedo_contrast=0.55,
-            edge_wear=0.08,
-            edge_srgb=(0.50, 0.55, 0.61),
-            cavity_darken=0.28,
-            bump_strength=0.20,
+            texture_blend=0.52,
+            edge_wear=0.16,
+            edge_srgb=(0.88, 0.90, 0.92),
+            cavity_darken=0.32,
+            bump_strength=0.42,
+            bump_distance=0.010,
         ),
         "subframe_dark": kit.make_pbr_material(
             "subframe_dark",
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.12, 0.14, 0.17),
-            metallic=0.28,
-            roughness=0.54,
+            base_srgb=(0.11, 0.12, 0.13),
+            metallic=0.34,
+            roughness=0.64,
             tex_scale=0.55,
-            albedo_contrast=0.45,
-            edge_wear=0.04,
-            cavity_darken=0.24,
-            bump_strength=0.16,
+            albedo_contrast=0.50,
+            texture_blend=0.60,
+            edge_wear=0.08,
+            cavity_darken=0.30,
+            grime_srgb=(0.18, 0.12, 0.08),
+            bump_strength=0.36,
         ),
         "gunmetal": kit.make_pbr_material(
             "gunmetal",
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.35, 0.39, 0.44),
-            metallic=0.86,
-            roughness=0.27,
-            tex_scale=0.52,
-            albedo_contrast=0.50,
-            edge_wear=0.09,
-            edge_srgb=(0.66, 0.71, 0.77),
-            cavity_darken=0.24,
-            bump_strength=0.18,
+            base_srgb=(0.30, 0.33, 0.36),
+            metallic=0.88,
+            roughness=0.30,
+            tex_scale=0.50,
+            albedo_contrast=0.58,
+            texture_blend=0.64,
+            edge_wear=0.14,
+            edge_srgb=(0.70, 0.73, 0.77),
+            cavity_darken=0.32,
+            bump_strength=0.42,
         ),
         "steel_machined": kit.make_pbr_material(
             "steel_machined",
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.56, 0.60, 0.65),
-            metallic=0.90,
+            base_srgb=(0.56, 0.58, 0.61),
+            metallic=0.92,
             roughness=0.24,
             tex_scale=0.58,
+            albedo_contrast=0.48,
+            texture_blend=0.56,
+            edge_wear=0.10,
+            cavity_darken=0.24,
+            bump_strength=0.30,
+        ),
+        "copper_accent": kit.make_pbr_material(
+            "copper_accent",
+            albedo_path=albedo_armor,
+            reg_cache_dir=reg_cache,
+            base_srgb=(0.64, 0.43, 0.25),
+            metallic=0.90,
+            roughness=0.30,
+            tex_scale=0.62,
             albedo_contrast=0.42,
-            edge_wear=0.06,
-            cavity_darken=0.20,
-            bump_strength=0.15,
+            texture_blend=0.46,
+            edge_wear=0.10,
+            edge_srgb=(0.82, 0.64, 0.46),
+            cavity_darken=0.26,
+            bump_strength=0.26,
         ),
         "track_rubber": kit.make_pbr_material(
             "track_rubber",
             albedo_path=albedo_track,
             reg_cache_dir=reg_cache,
-            base_srgb=(0.11, 0.12, 0.13),
-            metallic=0.03,
-            roughness=0.85,
+            base_srgb=(0.10, 0.105, 0.11),
+            metallic=0.02,
+            roughness=0.88,
             tex_scale=1.15,
-            albedo_contrast=0.60,
-            edge_wear=0.03,
-            cavity_darken=0.32,
-            bump_strength=0.30,
+            albedo_contrast=0.65,
+            texture_blend=0.72,
+            edge_wear=0.04,
+            cavity_darken=0.38,
+            grime_srgb=(0.22, 0.16, 0.11),
+            bump_strength=0.58,
+            bump_distance=0.016,
         ),
         "cyan_deep": kit.make_pbr_material(
             "cyan_deep",
@@ -477,8 +582,8 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
         ),
         "shield_pane": kit.make_pbr_material(
             "shield_pane",
-            emissive_srgb=(0.0, 0.28, 0.88),
-            emissive_strength=0.46,
+            emissive_srgb=(0.0, 0.30, 0.90),
+            emissive_strength=0.50,
         ),
     }
 
@@ -534,18 +639,64 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
     kit.boolean_cut(hull_deck, visor_cut, delete_cutter=True)
     objs.append(hull_deck)
 
-    # Sculpted sloped front glacis wedge armor plates (center spine + left/right interlocking cheek shields)
+    # Layered interlocking glacis nose armor (replaces oversized simple wedge with multi-plate armored VLD!)
+    # Lower dark structural nose spine
     objs.append(
         kit.make_prism_y(
-            "hull_glacis_center_plate",
-            [(1.55, 1.44), (2.65, 1.18), (3.42, 0.88), (3.28, 0.72), (1.55, 1.24)],
-            -0.50,
-            0.50,
-            end_inset=0.08,
-            mat=mats["armor_light"],
+            "hull_glacis_spine_base",
+            [(1.52, 1.44), (2.56, 1.18), (3.34, 0.86), (3.20, 0.68), (1.52, 1.22)],
+            -0.52,
+            0.52,
+            end_inset=0.06,
+            mat=mats["armor_dark"],
             bevel=0.022,
         )
     )
+    # Upper stepped appliqué glacis plate + recessed dark vent louver + heavy tow shackles
+    objs.append(
+        kit.make_prism_y(
+            "hull_glacis_upper_applique",
+            [(1.68, 1.44), (2.42, 1.26), (2.36, 1.19), (1.64, 1.36)],
+            -0.38,
+            0.38,
+            end_inset=0.08,
+            mat=mats["armor_primary"],
+            bevel=0.016,
+        )
+    )
+    objs.append(
+        kit.make_prism_y(
+            "hull_glacis_lower_applique",
+            [(2.48, 1.22), (3.22, 0.92), (3.14, 0.84), (2.42, 1.13)],
+            -0.34,
+            0.34,
+            end_inset=0.10,
+            mat=mats["armor_light"],
+            bevel=0.016,
+        )
+    )
+    # Central forward glacis tactical team chevron panel + corner tie-down lugs
+    objs.append(
+        kit.make_prism_y(
+            "hull_team_glacis_plate",
+            [(2.10, 1.33), (2.78, 1.10), (2.72, 1.04), (2.06, 1.26)],
+            -0.22,
+            0.22,
+            end_inset=0.06,
+            mat=mats["armor_team"],
+            bevel=0.012,
+        )
+    )
+    for sy_t in (-1.0, 1.0):
+        objs.append(
+            kit.make_box(
+                f"hull_tow_shackle_{int(sy_t+1)}",
+                (3.04, sy_t * 0.44 - 0.08, 0.72),
+                (3.38, sy_t * 0.44 + 0.08, 0.86),
+                mat=mats["gunmetal"],
+                bevel=0.014,
+            )
+        )
     # Recessed glowing driver optic slit angled clearly toward forward 3/4 view under armored brow
     objs.append(
         kit.make_box("hull_visor_hood", (1.46, -0.44, 1.57), (1.96, 0.44, 1.67), mat=mats["armor_dark"], bevel=0.016)
@@ -555,20 +706,32 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
     )
 
     for sy in (-1.0, 1.0):
-        # Left/right sloped forward cheek armor plates + recessed glowing tactical accent slots
+        # Stepped dual-plate forward cheek armor (outer ERA block + upper brow) instead of single flat slab
         p_cheek = kit.make_oriented_box(
             f"hull_glacis_cheek_{int(sy+1)}",
             (1.12, sy * 1.06, 1.40),
-            (2.94, sy * 0.74, 0.94),
-            width=0.74,
-            height=0.24,
+            (2.90, sy * 0.74, 0.94),
+            width=0.72,
+            height=0.22,
             mat=mats["armor_primary"],
             bevel=0.020,
             up_hint=(0.24, sy * 0.22, 0.94),
         )
         if p_cheek:
             objs.append(p_cheek)
-        # Recessed glowing cyan quantum seam tucked into cheek gap (flush, NOT a floating rod!)
+        p_era = kit.make_oriented_box(
+            f"hull_glacis_era_{int(sy+1)}",
+            (1.36, sy * 1.02, 1.38),
+            (2.34, sy * 0.86, 1.12),
+            width=0.46,
+            height=0.14,
+            mat=mats["armor_dark"],
+            bevel=0.014,
+            up_hint=(0.24, sy * 0.22, 0.94),
+        )
+        if p_era:
+            objs.append(p_era)
+        # Recessed glowing cyan quantum seam tucked into cheek gap
         p_seam = kit.make_oriented_box(
             f"hull_glacis_glow_{int(sy+1)}",
             (1.42, sy * 0.63, 1.37),
@@ -581,18 +744,18 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
         if p_seam:
             objs.append(p_seam)
 
-        # Twin swept-forward triangular plasma-edged ram fangs under nose (matches 06_behemoth_quantum.jpg!)
+        # Compact, sharper armored ram claws under nose (tightened vs overlong V3 fangs!)
         fang_spine = kit.make_prism_y(
             f"hull_ram_fang_{int(sy+1)}",
             [
-                (2.55, 0.86),
-                (3.38, 0.64),
-                (3.92, 0.34),
-                (3.52, 0.32),
-                (2.48, 0.64),
+                (2.60, 0.84),
+                (3.28, 0.62),
+                (3.64, 0.36),
+                (3.32, 0.34),
+                (2.52, 0.62),
             ],
-            min(sy * 0.56, sy * 0.80),
-            max(sy * 0.56, sy * 0.80),
+            min(sy * 0.54, sy * 0.78),
+            max(sy * 0.54, sy * 0.78),
             end_inset=0.18,
             mat=mats["armor_dark"],
             bevel=0.016,
@@ -601,13 +764,13 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
         fang_edge = kit.make_prism_y(
             f"hull_ram_plasma_{int(sy+1)}",
             [
-                (3.16, 0.49),
-                (3.98, 0.31),
-                (3.50, 0.27),
-                (2.96, 0.42),
+                (3.08, 0.48),
+                (3.68, 0.33),
+                (3.30, 0.29),
+                (2.90, 0.42),
             ],
-            min(sy * 0.62, sy * 0.74),
-            max(sy * 0.62, sy * 0.74),
+            min(sy * 0.60, sy * 0.72),
+            max(sy * 0.60, sy * 0.72),
             end_inset=0.20,
             mat=mats["cyan_core"],
             bevel=0.006,
@@ -731,17 +894,110 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
         )
 
     # =========================================================================
-    # 3. ROTATING MULTI-FACETED STEALTH TURRET (STRICTLY Z >= Z_SPLIT = 1.84)
+    # 2B. INTERNAL STRUCTURAL BULKHEADS, SPARS & REACTOR PIPES (VISIBLE ON BLAST!)
     # =========================================================================
-    # Armored recessed turret bearing ring (`Z = 1.84..1.98`)
+    # Strictly inside hull volume (Z = 0.62..1.66 < Z_SPLIT) so combat breaches expose real internal framing!
+    for b_idx, bx in enumerate((-1.95, -0.65, 0.75)):
+        objs.append(
+            kit.make_box(
+                f"hull_internal_bulkhead_{b_idx}",
+                (bx - 0.08, -0.96, 0.64),
+                (bx + 0.08, 0.96, 1.54),
+                mat=mats["subframe_dark"],
+                bevel=0.010,
+            )
+        )
+    for sy_sp in (-1.0, 1.0):
+        # Longitudinal heavy I-beam hull spine spars
+        objs.append(
+            kit.make_box(
+                f"hull_internal_spar_{int(sy_sp+1)}",
+                (-2.40, sy_sp * 0.56 - 0.09, 0.72),
+                (1.65, sy_sp * 0.56 + 0.09, 1.46),
+                mat=mats["gunmetal"],
+                bevel=0.010,
+            )
+        )
+        # Copper reactor coolant manifold pipes running from core to rear thrusters
+        p_pipe = kit.make_cylinder_between(
+            f"hull_internal_pipe_{int(sy_sp+1)}",
+            (-2.85, sy_sp * 0.34, 1.12),
+            (0.45, sy_sp * 0.34, 1.12),
+            0.09,
+            0.09,
+            segments=10,
+            mat=mats["copper_accent"],
+        )
+        if p_pipe:
+            objs.append(p_pipe)
+    # Armored central reactor core drum inside mid-hull
     objs.append(
         kit.make_lathe(
-            "turret_bearing_ring",
-            [(Z_SPLIT, 1.24), (Z_SPLIT + 0.14, 1.32)],
+            "hull_internal_reactor_drum",
+            [(0.74, 0.44), (1.44, 0.44)],
+            axis_origin=(-0.35, 0.0, 0.0),
+            axis="Z",
+            segments=16,
+            mat=mats["steel_machined"],
+        )
+    )
+
+    # Heavy Armored Hull Turret-Well Collar + Flange Bolts (Z = 1.72..1.835, visually seats turret solidly!)
+    objs.append(
+        kit.make_lathe(
+            "hull_turret_well_collar",
+            [(1.70, 1.54), (1.76, 1.50), (1.835, 1.42)],
             axis_origin=(-0.28, 0.0, 0.0),
             axis="Z",
             segments=28,
-            mat=mats["subframe_dark"],
+            mat=mats["gunmetal"],
+        )
+    )
+    for b_i in range(12):
+        bang = 2.0 * math.pi * b_i / 12.0
+        bx = -0.28 + 1.46 * math.cos(bang)
+        by = 1.46 * math.sin(bang)
+        objs.append(
+            kit.make_lathe(
+                f"hull_ring_bolt_{b_i}",
+                [(1.75, 0.055), (1.825, 0.045)],
+                axis_origin=(bx, by, 0.0),
+                axis="Z",
+                segments=6,
+                mat=mats["steel_machined"],
+            )
+        )
+
+    # =========================================================================
+    # 3. ROTATING MULTI-FACETED STEALTH TURRET (STRICTLY Z >= Z_SPLIT + 0.005)
+    # =========================================================================
+    # Solid Armored Geared Turret Bearing Skirt (`Z = 1.845..2.02`, directly seated onto hull collar!)
+    objs.append(
+        kit.make_lathe(
+            "turret_bearing_ring",
+            [
+                (Z_SPLIT + 0.005, 1.38),
+                (Z_SPLIT + 0.06, 1.42),
+                (Z_SPLIT + 0.11, 1.35),
+                (Z_SPLIT + 0.18, 1.46),
+            ],
+            axis_origin=(-0.28, 0.0, 0.0),
+            axis="Z",
+            segments=28,
+            mat=mats["gunmetal"],
+        )
+    )
+    # Copper hydraulic ring conduit tucked in turret bearing race
+    objs.append(
+        kit.make_torus_ring(
+            "turret_bearing_race_trim",
+            (-0.28, 0.0, Z_SPLIT + 0.085),
+            1.37,
+            0.025,
+            axis="Z",
+            major_seg=28,
+            minor_seg=6,
+            mat=mats["copper_accent"],
         )
     )
 
@@ -867,7 +1123,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
                 )
             )
 
-        # Outboard Cheek Sensor / ERA Armor Module (`x = -1.45..-0.42` on turret flank, matches concept callout!)
+        # Outboard Cheek Sensor / ERA Armor Module + Faction Tactical Identification Plate!
         objs.append(
             kit.make_prism_y(
                 f"turret_era_module_{int(sy+1)}",
@@ -884,17 +1140,51 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
                 bevel=0.018,
             )
         )
+        # Raised faction team-color armor stripe on turret side cheek (clear friend-or-foe read in duels!)
+        objs.append(
+            kit.make_prism_y(
+                f"turret_team_cheek_band_{int(sy+1)}",
+                [
+                    (-1.32, 2.28),
+                    (-0.56, 2.25),
+                    (-0.50, 2.43),
+                    (-1.26, 2.47),
+                ],
+                min(sy * 1.74, sy * 1.82),
+                max(sy * 1.74, sy * 1.82),
+                end_inset=0.08,
+                mat=mats["armor_team"],
+                bevel=0.010,
+            )
+        )
+        # Raised bolted turret side appliqué armor plates & stiffening ribs
+        objs.append(
+            kit.make_prism_y(
+                f"turret_side_applique_{int(sy+1)}",
+                [
+                    (-2.15, 2.26),
+                    (-1.52, 2.24),
+                    (-1.46, 2.58),
+                    (-2.05, 2.62),
+                ],
+                min(sy * 1.18, sy * 1.56),
+                max(sy * 1.18, sy * 1.56),
+                end_inset=0.12,
+                mat=mats["armor_light"],
+                bevel=0.016,
+            )
+        )
         objs.append(
             kit.make_box(
                 f"turret_era_pip_{int(sy+1)}",
-                (-0.62, min(sy * 1.74, sy * 1.80), 2.31),
-                (-0.48, max(sy * 1.74, sy * 1.80), 2.38),
+                (-0.62, min(sy * 1.76, sy * 1.83), 2.31),
+                (-0.48, max(sy * 1.76, sy * 1.83), 2.38),
                 mat=mats["cyan_deep"],
                 bevel=0.004,
             )
         )
 
-    # Rear Turret Bustle Rack + Twin Whip Antennas
+    # Rear Turret Bustle Rack + Team Bustle Band + Twin Whip Antennas
     objs.append(
         kit.make_prism_z(
             "turret_rear_bustle",
@@ -904,6 +1194,15 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
             top_inset=0.10,
             mat=mats["armor_dark"],
             bevel=0.022,
+        )
+    )
+    objs.append(
+        kit.make_box(
+            "turret_team_bustle_stripe",
+            (-2.98, -0.52, 2.46),
+            (-2.82, 0.52, 2.66),
+            mat=mats["armor_team"],
+            bevel=0.010,
         )
     )
     for sy in (-1.0, 1.0):
@@ -1179,6 +1478,8 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True) -> dict:
             "--mm", "200",
             "--tex-size", str(tex_size),
             "--turret-y-glb", str(Z_SPLIT),
+            "--turret-pivot-x", "-0.28",
+            "--turret-pivot-z", "0.0",
             "--emissive-strength", "6.5",
         ]
         print("[behemoth] Compiling VXM2:", " ".join(cmd), flush=True)
