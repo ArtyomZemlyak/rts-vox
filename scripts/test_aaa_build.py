@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 from PIL import Image
 
-from aaa_audit import basis, check_matched, check_scenes, glb_chunks, read_glb, read_vxm, view_bytes
+from aaa_audit import basis, check_matched, check_scenes, check_survival, glb_chunks, read_glb, read_vxm, view_bytes
 from aaa_blender_kit import embed_maps
 from aaa_build import Run, STAGES
 from aaa_recipe import MAPS, MODELS, SCENES, fingerprint, verify_manifest
@@ -60,6 +60,23 @@ class BuildTests(unittest.TestCase):
         (run.path/"manifest.json").write_text(json.dumps(run.data))
         with self.assertRaisesRegex(ValueError, "Unverified capture"):
             verify_manifest(run.path)
+
+    def test_survival_requires_live_breach_core_and_cold_fragments(self):
+        replay = "".join(f"{name} tick={tick} alive=true cells={count} detached={100-count} "
+                         "revision=0 hash=1234567890abcdef\n" for name, tick, count in
+                         [("before", 0, 100), ("survival", 20, 95), ("end", 700, 95)]) + "intact core=27"
+        capture = ("STUDIO matched=1\nSTUDIO shell state=Powered lit=true\n"
+                   "STUDIO shell state=Unpowered lit=false\nSTUDIO pbr_cut state=Powered lit=false")
+        self.assertEqual(check_survival(replay, capture, 100, 27)["intact_core"], 27)
+        for bad in ("alive=false", "cells=96", "detached=0", "core=26"):
+            old = dict(alive="true", cells="95", detached="5", core="27")
+            key = bad.split("=")[0]
+            with self.assertRaises(ValueError):
+                check_survival(replay.replace(key+"="+old[key], bad), capture, 100, 27)
+        for bad in ("Unpowered lit=true", "Burned lit=false", "pbr_cut state=Unpowered"):
+            old = "pbr_cut state=Powered" if bad.startswith("pbr_cut") else "Unpowered lit=false"
+            with self.assertRaises(ValueError):
+                check_survival(replay, capture.replace(old, bad), 100, 27)
 
     def test_exact_match_count_and_slot_semantics(self):
         check_matched("STUDIO matched=2", 2)

@@ -175,7 +175,7 @@
   },
   {
     "id": "aaa-eclipse-obsidian-edge",
-    "name": "Eclipse T1 · кромка обсидиановой брони танка",
+    "name": "Eclipse-V T1 · кромка обсидиановой брони танка",
     "pipeline": "VXM2-v1",
     "model_id": "eclipse_t1",
     "material": "obsidian",
@@ -187,7 +187,7 @@
     "motion": "Наведение башни и отделение фрагмента.",
     "source": "scripts/aaa_eclipse_t1.py",
     "entry": "materials",
-    "mechanism": "На открытой выпуклой кромке маска W одновременно меняет цвет, шероховатость и долю металла.",
+    "mechanism": "Маска G защищает краску от ложного рельефа. На броне зерно 0,12 и прокат 0,035. Царапины открывают грунт от 0,24 и металл от 0,68. Шаг проточки погона 65 мм.",
     "keep": "Рельеф оборудования отделён от брони. У корпуса wear=0,029.",
     "change": "Интенсивность открытой кромки.",
     "control": "Сравнить с wear=0 у obsidian.",
@@ -195,9 +195,12 @@
     "required_views": [
       "clean",
       "rot90",
-      "break"
+      "break",
+      "survival",
+      "strip"
     ],
-    "evidence": "pipeline-v5/stage3-models/runs/eclipse_t1/20261220T064916Z-4523ab45/manifest.json"
+    "evidence": "pipeline-v6/finish/runs/eclipse_t1/20261220T134711Z-7cf8026e/manifest.json",
+    "strip": "pipeline-v6/finish/strip/v6/eclipse_t1/strip.json"
   },
   {
     "id": "aaa-behemoth-recess-wear",
@@ -213,7 +216,7 @@
     "motion": "Наведение башни и отделение фрагмента.",
     "source": "scripts/aaa_behemoth_t3000.py",
     "entry": "build_behemoth",
-    "mechanism": "Вогнутость и локальное затенение усиливают D. Она повышает шероховатость и подавляет металлический отклик.",
+    "mechanism": "Маска G защищает краску люков. На броне зерно 0,19, прокат 0,07 и окисел в нишах 0,18. Пороги грунта и металла 0,24 и 0,68. Шаг проточки погона 75 мм.",
     "keep": "Общий рисунок бронеплит и раздельный AO.",
     "change": "Оттенок отложений grime_srgb.",
     "control": "Приравнять D нулю в weather, сохранив W.",
@@ -221,8 +224,10 @@
     "required_views": [
       "clean",
       "rot90",
-      "break"
+      "break",
+      "strip"
     ],
-    "evidence": "pipeline-v5/stage3-models/runs/behemoth/20261220T065046Z-671415f0/manifest.json"
+    "evidence": "pipeline-v6/finish/runs/behemoth/20261220T134904Z-a39a3693/manifest.json",
+    "strip": "pipeline-v6/finish/strip/v6/behemoth/strip.json"
   }
 ]

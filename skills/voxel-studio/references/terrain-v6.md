@@ -1,4 +1,4 @@
-# Terrain V6 · dry heightfields
+# Terrain V6 · heightfields and water blocks
 
 Run from the repository root with Python, NumPy, SciPy and Pillow. The offline
 [converter](../../../scripts/terrain_relief_v6.py) freezes geometry before Asset Studio
@@ -67,6 +67,26 @@ foreach ($file in 'manifest.json','elevation.r16','material-ids.u8','scene.ron')
   height changes before and after masking. Wear, deposit, flow and openness
   are visual sidecars. Flow never implies water. ID 11 requires a separate
   block pass with the 262,144-cell budget in [range-water.ron](../../../data/range-water.ron).
+
+## Small ponds
+
+Pass an explicit binary `water_mask[z,x]` at **world-cell resolution** and an
+integer `water_level_cells` to `export_asset_studio_v2`. For a 64 × 64 R16
+layer at spacing 8, use a 512 × 512 mask. `water_ground(r16, 8)` reproduces
+the engine's integer interpolation. Use the final first-free Y, including
+any solid grading. Keep later structures out of the water volume.
+
+`export_water_blocks(ground, mask, level)` returns half-open XYZ boxes with
+material 11. The v2 recipe spells it `"water"` and excludes it from solid
+placement support. Each wet column fills `[ground, level)`. The exporter
+rejects dry selections, frame contact, a low unmasked face neighbour,
+more than 384 blocks, or more than 262,144 cells. Reserve space for other
+blocks with `max_blocks` and `max_budget`. Check `stats.water` in the
+manifest and run the native build command above.
+
+The 51.2 m pilot used level 93 and a terraced floor at 90–91. Its 359
+blocks cover 45,799 water cells with 216,345 remaining. The checker
+stepped and restored the scene. The overflow control rejected 262,145.
 
 ## Acceptance
 

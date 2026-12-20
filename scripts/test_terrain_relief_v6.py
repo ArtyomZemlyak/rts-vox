@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import tempfile
 import unittest
 
@@ -10,8 +11,10 @@ from PIL import Image
 
 if __package__:
     from . import terrain_relief_v6 as t
+    from .asset_studio_terrain import height_at
 else:
     import terrain_relief_v6 as t
+    from asset_studio_terrain import height_at
 
 
 def analytic(rows=256, cols=256, periodic=False):
@@ -28,6 +31,78 @@ def analytic(rows=256, cols=256, periodic=False):
 def normal(p, q):
     v = np.stack((-p, -q, np.ones_like(p)), -1)
     return .5 + .5*v/np.linalg.norm(v, axis=-1, keepdims=True)
+
+
+class Water(unittest.TestCase):
+    def test_exact_half_open_pond(self):
+        y = np.full((9, 13), 12, dtype=np.uint16)
+        y[2:7, 3:10] = 9
+        y[3:6, 4:8] = 6
+        wet = y < 10
+        blocks = t.export_water_blocks(y, wet, 10)
+        self.assertEqual(len(blocks), 5)
+        depth = np.zeros_like(y)
+        for block in blocks:
+            x, bottom, z = block["min"]
+            right, top, end = block["max"]
+            self.assertEqual((block["material"], top), (11, 10))
+            self.assertTrue(x < right and z < end and bottom < top)
+            self.assertFalse(depth[z:end, x:right].any())
+            depth[z:end, x:right] = top-bottom
+        np.testing.assert_array_equal(depth, np.maximum(0, 10-y.astype(int)))
+        self.assertEqual(depth.sum(), 71)
+        with self.assertRaisesRegex(ValueError, "5 blocks"):
+            t.export_water_blocks(y, wet, 10, max_blocks=4)
+        with self.assertRaisesRegex(ValueError, "71 cells exceeds budget 70"):
+            t.export_water_blocks(y, wet, 10, max_budget=70)
+
+    def test_stock_budget_is_inclusive_and_cannot_be_raised(self):
+        y = np.full((258, 258), 10, dtype=np.int16)
+        y[1:-1, 1:-1] = 6
+        self.assertEqual(t.export_water_blocks(y, y < 10, 10),
+                         [dict(min=[1, 6, 1], max=[257, 10, 257], material=11)])
+        y[20, 20] -= 1
+        for limit in (262144, 999999):
+            with self.assertRaisesRegex(ValueError, "262145 cells exceeds budget 262144"):
+                t.export_water_blocks(y, y < 10, 10, max_budget=limit)
+
+    def test_spills_frame_and_mask_holes(self):
+        y = np.full((8, 8), 15)
+        y[1:5, 1:5] = 11
+        wet = y < 12
+        wet[3, 3] = False
+        with self.assertRaisesRegex(ValueError, "spill"):
+            t.export_water_blocks(y, wet, 12)
+        y[0, 2] = 11
+        with self.assertRaisesRegex(ValueError, "boundary"):
+            t.export_water_blocks(y, y < 12, 12)
+        with self.assertRaisesRegex(ValueError, "dry"):
+            t.export_water_blocks(y, y > 12, 12)
+        self.assertEqual(t.export_water_blocks(y, y < 1, 12), [])
+
+    def test_world_interpolation_and_recipe(self):
+        y = np.full((32, 32), 90, dtype=np.uint16)
+        y[13:17, 12:19] = 80
+        world = t.water_ground(y, 16)
+        flat = y.ravel().tolist()
+        for z in range(199, 222):
+            for x in range(182, 207):
+                self.assertEqual(world[z, x], height_at(flat, 32, 16, x, z))
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = t.export_asset_studio_v2((y-80)/10, np.zeros_like(y), tmp, samples=32,
+                cell=16, ground=80, ceiling=128, hmin_cells=80, hmax_cells=90,
+                water_mask=world < 84, water_level_cells=84)
+            recipe = json.loads((Path(tmp)/"recipe.json").read_bytes())
+            self.assertEqual({b["material"] for b in recipe["blocks"]}, {"water"})
+            volume = np.maximum(0, 84-world.astype(int)).sum()
+            self.assertEqual(manifest["stats"]["water"]["cells"], volume)
+            studio = runpy.run_path(str(Path(__file__).with_name("asset-studio.py")))
+            layout = dict(assets=[dict(id="probe", type="stock", kind="Tank", at=[248, 248])])
+            ron = studio["compile_baked_map"](recipe, Path(tmp), layout=layout)
+            self.assertEqual(ron.count("material:11)"), len(recipe["blocks"]))
+            self.assertIn("at:(248,80,248)", ron)  # water at 84 cannot support a tank
+            self.assertNotIn("water", studio["SOLIDS"])
+            self.assertNotIn("water", studio["SURFACES"])
 
 
 class Relief(unittest.TestCase):

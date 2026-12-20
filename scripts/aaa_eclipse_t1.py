@@ -14,6 +14,7 @@ from PIL import Image
 from scipy import ndimage
 
 import aaa_blender_kit as kit
+from aaa_recipe import Finish
 import vxm2_compile as vx
 
 ROOT = Path("D:/rts-vox-aaa-20261219")
@@ -24,6 +25,15 @@ PITCH = MM / 1000
 TITLE, CALLSIGN = "ECLIPSE T1", "ECL-01"
 EMISSION = 5.4
 MAPS = ("albedo", "normal", "orm", "emissive")
+
+
+# Separate IFF faces. Mask the smooth paint inside each repeated octagonal
+# panel of the 1024px obsidian tile, keeping fasteners and seams outside G.
+ECLIPSE_G = tuple(
+    tuple((x+dx, y+dy) for x,y in ((68,119),(129,59),(153,59),(196,102),
+                                    (196,141),(141,195),(102,195),(68,159)))
+    for dx in (0,512) for dy in (0,512)
+)
 
 
 def materials(tiles, cache):
@@ -37,10 +47,13 @@ def materials(tiles, cache):
     # Reserve the second relief pattern for the power pack and recessed machinery.
     height, _ = kit.prepare_registered_detail_maps(relief, cache)
 
+    shell = Finish(paint=ECLIPSE_G, grain=.12, scratches=True, rolled=.035, oxide=.09, seed=617)
+    race = Finish(paint=ECLIPSE_G, lathe_pitch_m=.065)
+
     def alloy(name, rgb, metal, rough, blend=.68, wear=.12, scale=.33,
-              texture=armor, depth=.009):
+              texture=armor, depth=.009, finish=None):
         return kit.make_pbr_material(
-            name, texture, cache, base_srgb=rgb, metallic=metal, roughness=rough,
+            name, texture, cache, finish=finish, base_srgb=rgb, metallic=metal, roughness=rough,
             tex_scale=scale, texture_blend=blend, edge_wear=wear,
             edge_srgb=(.55, .536, .51), bump_strength=.5, bump_distance=depth)
 
@@ -49,12 +62,12 @@ def materials(tiles, cache):
                                      emissive_strength=power)
 
     m = {
-        "shell": alloy("obsidian", (.188, .166, .145), .21, .63, .36, .029, .27, depth=.014),
-        "facet": alloy("titanium", (.28, .245, .206), .42, .355, .43, .047, .27, depth=.013),
-        "satin": alloy("satin_graphite", (.26, .234, .215), .42, .32, .49, .052, .27),
+        "shell": alloy("obsidian", (.188, .166, .145), .21, .63, .36, .029, .27, depth=.014, finish=shell),
+        "facet": alloy("titanium", (.28, .245, .206), .42, .355, .43, .047, .27, depth=.013, finish=shell),
+        "satin": alloy("satin_graphite", (.26, .234, .215), .42, .32, .49, .052, .27, finish=shell),
         "soot": alloy("louver_oxide", (.136, .121, .106), .25, .71, .31, .035, .54),
         "throat": light("hot_ceramic", 76, 27, .38),
-        "shadow": alloy("black_oxide", (.136, .111, .094), .29, .59, .39, .027),
+        "shadow": alloy("black_oxide", (.136, .111, .094), .29, .59, .39, .027, finish=race),
         "steel": alloy("brushed_gunmetal", (.48, .49, .505), .78, .29, .45, .16, .54),
         "iron": alloy("machinery", (.29, .285, .29), .63, .41, .56, .11, .65),
         "well": alloy("recess", (.077, .081, .092), .31, .68, .58, .03, .57),
@@ -330,7 +343,7 @@ class Tank:
 
     def turret(self):
         self.group = "turret_"
-        self.disk("race", "shadow", (PIVOT_X, 0), [(SPLIT,.999),(1.433,1.022),(1.497,.99)], 40)
+        self.disk("race", "shadow", (PIVOT_X, 0), [(SPLIT,.999),(1.433,1.022),(1.497,.99)], 40)["lathe"] = True
         # Three horizontal sections define the broad chine and the small stealth roof.
         def ring(z, stern, aft, beam, cheek, tip, half):
             side = [(stern,.62*beam), (aft,beam), (cheek,beam),

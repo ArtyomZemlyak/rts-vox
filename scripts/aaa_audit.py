@@ -287,6 +287,30 @@ def check_matched(log, expected):
     require(counts and all(int(n) == expected for n in counts), f"STUDIO matched {counts}, expected {expected}")
 
 
+def check_survival(replay, capture, cells, core):
+    """Require a living breach, retained core and actual native PBR bindings."""
+    check_matched(capture, 1)
+    states = {}
+    for name in ("before", "survival", "end"):
+        rows = re.findall(rf"\b{name} tick=(\d+) alive=(\w+) cells=(\d+) detached=(\d+)"
+                          r" revision=\d+ hash=([0-9a-f]{16})\b", replay)
+        require(len(rows) == 1 and rows[0][1] == "true", f"Missing live {name} snapshot")
+        tick, _, count, detached, digest = rows[0]
+        states[name] = dict(tick=int(tick), cells=int(count), detached=int(detached), hash=digest)
+    require(states["before"]["cells"] == cells and states["before"]["detached"] == 0
+            and 0 < states["survival"]["tick"] < states["end"]["tick"], "Invalid survival sequence")
+    for state in (states["survival"], states["end"]):
+        require(0 < state["cells"] * 100 <= cells * 95 and 0 < state["detached"] <= cells-state["cells"],
+                "Expected at least 5% loss and detached cells")
+    require(core > 0 and re.findall(r"\bintact core=(\d+)\b", replay) == [str(core)], "Damaged core")
+    bindings = re.findall(r"\bSTUDIO (shell|pbr_cut) state=(\w+) lit=(\w+)\b", capture)
+    expected = {("shell", "Powered", "true"), ("shell", "Unpowered", "false"),
+                ("pbr_cut", "Powered", "false")}
+    require(expected <= set(bindings) <= expected | {("pbr_cut", "Unpowered", "false")},
+            "Missing or inconsistent survival PBR bindings")
+    return dict(states=states, intact_core=core, bindings={" ".join(k):bindings.count(k) for k in sorted(set(bindings))})
+
+
 def audit_package(root, spec):
     root = Path(root)
     baked, studio = root/"baked", root/"studio"

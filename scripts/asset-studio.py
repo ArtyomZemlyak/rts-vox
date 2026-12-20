@@ -629,7 +629,8 @@ def compile_baked_map(spec, directory, *, layout=None, samples=None, inspection=
     for part in spec.get("blocks", []):
         fields(part, ("min", "max", "material"))
         lo, hi = cuboid(part, (side, ceiling, side))
-        blocks.append(f"(min:{ron_tuple(lo)},max:{ron_tuple(hi)},material:{SOLIDS[part['material']]})")
+        material = 11 if part["material"] == "water" else SOLIDS[part["material"]]
+        blocks.append(f"(min:{ron_tuple(lo)},max:{ron_tuple(hi)},material:{material})")
     zones = []
     for zone in spec.get("zones", []):
         fields(zone, ("name", "min", "max", "at"))
@@ -648,7 +649,8 @@ def compile_baked_map(spec, directory, *, layout=None, samples=None, inspection=
             spans = sorted(
                 (part["min"][1], part["max"][1])
                 for part in spec.get("blocks", [])
-                if part["min"][0] <= x < part["max"][0]
+                if part["material"] != "water"
+                and part["min"][0] <= x < part["max"][0]
                 and part["min"][2] <= z < part["max"][2]
                 and part["max"][1] > base
             )

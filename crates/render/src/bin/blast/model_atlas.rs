@@ -26,14 +26,45 @@ pub struct Atlas {
     pub burned: Handle<StandardMaterial>,
 }
 
-/// Lazy per-pack PBR material bank for `VXM2` textured meshes.
-/// Decodes embedded QOI textures into full mipmapped Bevy `StandardMaterial`s
-/// with HDR emissive (driven by Bevy's existing `Bloom`) and a charred `burned` twin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PbrState {
+    Powered,
+    Unpowered,
+    Burned,
+}
+
+impl PbrState {
+    pub fn attached(dead: bool) -> Self {
+        if dead { Self::Burned } else { Self::Powered }
+    }
+
+    pub fn detached(dead: bool) -> Self {
+        if dead { Self::Burned } else { Self::Unpowered }
+    }
+}
+
+#[derive(Clone)]
+struct Variants {
+    clean: Handle<StandardMaterial>,
+    unpowered: Handle<StandardMaterial>,
+    burned: Handle<StandardMaterial>,
+}
+
+impl Variants {
+    fn select(&self, state: PbrState) -> Handle<StandardMaterial> {
+        match state {
+            PbrState::Powered => &self.clean,
+            PbrState::Unpowered => &self.unpowered,
+            PbrState::Burned => &self.burned,
+        }.clone()
+    }
+}
+
+/// One decode per VXM2 pack. Live fragments share all pristine maps except emission.
 #[derive(Resource, Default)]
 pub struct PbrMaterialBank {
-    cut: Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>,
-    entries:
-        std::collections::BTreeMap<u8, Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>>,
+    cut: Option<Variants>,
+    entries: std::collections::BTreeMap<u8, Option<Variants>>,
 }
 
 struct PreparedMaps {
@@ -97,7 +128,7 @@ impl StudioMaps {
     pub fn finish(&mut self, images: &mut Assets<Image>, materials: &mut Assets<StandardMaterial>) -> PbrMaterialBank {
         let mut bank = PbrMaterialBank::default();
         if let Some((id, worker)) = self.0.take() {
-            bank.get_or_insert_with(id, false, || {
+            bank.get_or_insert_with(id, PbrState::Powered, || {
                 let tex = render::model::polygon::catalog_pack(id)?.pbr_textures()?;
                 PbrMaterialBank::publish(tex, worker.join().ok()??, images, materials)
             });
@@ -116,18 +147,10 @@ pub struct PbrAccess<'w> {
 }
 
 impl PbrAccess<'_> {
-    pub fn surface(&mut self, surface: Surface, dead: bool) -> Option<Handle<StandardMaterial>> {
-        if let Surface::Shell(id) = surface { return self.material(id, dead); }
+    pub fn surface(&mut self, surface: Surface, state: PbrState) -> Option<Handle<StandardMaterial>> {
         self.bank.as_deref_mut()?.surface(
-            surface, dead, self.images.as_deref_mut()?, self.materials.as_deref_mut()?,
+            surface, state, self.images.as_deref_mut()?, self.materials.as_deref_mut()?,
         )
-    }
-
-    pub fn material(&mut self, pack_index: u8, dead: bool) -> Option<Handle<StandardMaterial>> {
-        let bank = self.bank.as_deref_mut()?;
-        let images = self.images.as_deref_mut()?;
-        let materials = self.materials.as_deref_mut()?;
-        bank.material(pack_index, dead, images, materials)
     }
 
     pub fn burned_for(&self, handle: &Handle<StandardMaterial>) -> Option<Handle<StandardMaterial>> {
@@ -136,13 +159,13 @@ impl PbrAccess<'_> {
 }
 
 impl PbrMaterialBank {
-    pub fn surface(&mut self, surface: Surface, dead: bool, images: &mut Assets<Image>,
+    pub fn surface(&mut self, surface: Surface, state: PbrState, images: &mut Assets<Image>,
                    materials: &mut Assets<StandardMaterial>) -> Option<Handle<StandardMaterial>> {
-        match surface {
+        let handle = match surface {
             Surface::Finish(_) => None,
-            Surface::Shell(id) => self.material(id, dead, images, materials),
+            Surface::Shell(id) => self.material(id, state, images, materials),
             Surface::Cut => {
-                let pair = self.cut.get_or_insert_with(|| {
+                let variants = self.cut.get_or_insert_with(|| {
                     let (a, n, o) = pbr_cut::tiles();
                     let orm = images.add(render::tex::tile_image(o, false));
                     let live = StandardMaterial {
@@ -157,24 +180,34 @@ impl PbrMaterialBank {
                     };
                     let mut cold = live.clone();
                     cold.base_color = Color::linear_rgb(0.82, 0.77, 0.72);
-                    (materials.add(live), materials.add(cold))
+                    let clean = materials.add(live);
+                    Variants { unpowered: clean.clone(), clean, burned: materials.add(cold) }
                 });
-                Some(if dead { pair.1.clone() } else { pair.0.clone() })
+                Some(variants.select(state))
             }
+        }?;
+        // Opt-in native capture evidence. Inspect the selected asset, including
+        // its emission texture, only after successful VXM2 resolution.
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| std::env::var_os("RTS_VOX_PBR_TRACE").is_some()) {
+            let mat = materials.get(&handle)?;
+            let lit = mat.emissive_texture.is_some() && mat.emissive != LinearRgba::BLACK;
+            let surface = if surface == Surface::Cut { "pbr_cut" } else { "shell" };
+            eprintln!("STUDIO {surface} state={state:?} lit={lit}");
         }
+        Some(handle)
     }
-
 
     fn get_or_insert_with(
         &mut self,
         pack_index: u8,
-        dead: bool,
-        build: impl FnOnce() -> Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>,
+        state: PbrState,
+        build: impl FnOnce() -> Option<Variants>,
     ) -> Option<Handle<StandardMaterial>> {
         let entry = self.entries.entry(pack_index).or_insert_with(build);
         entry
             .as_ref()
-            .map(|(clean, burned)| if dead { burned.clone() } else { clean.clone() })
+            .map(|v| v.select(state))
     }
 
     pub fn burned_for(&self, handle: &Handle<StandardMaterial>) -> Option<Handle<StandardMaterial>> {
@@ -182,38 +215,40 @@ impl PbrMaterialBank {
             .values()
             .flatten()
             .chain(self.cut.iter())
-            .find_map(|(clean, burned)| (clean == handle).then(|| burned.clone()))
+            .find(|v| &v.clean == handle || &v.unpowered == handle)
+            .map(|v| v.burned.clone())
     }
 
     #[cfg(test)]
-    pub fn insert_pair(
+    pub fn insert_variants(
         &mut self,
         pack_index: u8,
         clean: Handle<StandardMaterial>,
+        unpowered: Handle<StandardMaterial>,
         burned: Handle<StandardMaterial>,
     ) {
-        self.entries.insert(pack_index, Some((clean, burned)));
+        self.entries.insert(pack_index, Some(Variants { clean, unpowered, burned }));
     }
 
-    pub fn material(
+    fn material(
         &mut self,
         pack_index: u8,
-        dead: bool,
+        state: PbrState,
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
     ) -> Option<Handle<StandardMaterial>> {
-        self.get_or_insert_with(pack_index, dead, || {
+        self.get_or_insert_with(pack_index, state, || {
             let pack = render::model::polygon::catalog_pack(pack_index)?;
             let tex = pack.pbr_textures()?;
-            Self::build_pair(tex, images, materials)
+            Self::build_variants(tex, images, materials)
         })
     }
 
-    pub fn build_pair(
+    fn build_variants(
         tex: &render::model::polygon::pbr_mesh::PbrTextures,
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
-    ) -> Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)> {
+    ) -> Option<Variants> {
         Self::publish(tex, PreparedMaps::decode(tex)?, images, materials)
     }
 
@@ -222,7 +257,7 @@ impl PbrMaterialBank {
         prepared: PreparedMaps,
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
-    ) -> Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)> {
+    ) -> Option<Variants> {
         let albedo = images.add(prepared.albedo);
         let normal = prepared.normal.map(|img| images.add(img));
         let orm = prepared.orm.map(|img| images.add(img));
@@ -246,6 +281,9 @@ impl PbrMaterialBank {
             ..default()
         };
         let mut charred = live.clone();
+        charred.emissive = LinearRgba::BLACK;
+        charred.emissive_texture = None;
+        let unpowered = materials.add(charred.clone());
         charred.base_color = Color::linear_rgb(0.58, 0.53, 0.49);
         if let Some(burned_orm) = burned_orm {
             charred.metallic_roughness_texture = Some(burned_orm.clone());
@@ -256,11 +294,9 @@ impl PbrMaterialBank {
             charred.perceptual_roughness = 0.85;
             charred.metallic = (tex.metallic_scale * 0.45).clamp(0.0, 1.0);
         }
-        charred.emissive = LinearRgba::BLACK;
-        charred.emissive_texture = None;
         let burned = materials.add(charred);
         let clean = materials.add(live);
-        Some((clean, burned))
+        Some(Variants { clean, unpowered, burned })
     }
 }
 
@@ -528,8 +564,8 @@ mod tests {
         };
         let mut images = Assets::<Image>::default();
         let mut materials = Assets::<StandardMaterial>::default();
-        let (clean_h, burned_h) =
-            PbrMaterialBank::build_pair(&tex, &mut images, &mut materials).expect("build pair");
+        let Variants { clean: clean_h, unpowered, burned: burned_h } =
+            PbrMaterialBank::build_variants(&tex, &mut images, &mut materials).expect("build variants");
         let clean = materials.get(&clean_h).unwrap();
         assert!(clean.base_color_texture.is_some());
         assert!(clean.normal_map_texture.is_some());
@@ -538,7 +574,18 @@ mod tests {
         assert!(clean.emissive_texture.is_some());
         assert!((clean.emissive.red - 5.0).abs() < 1e-4);
 
+        let detached = materials.get(&unpowered).unwrap();
+        assert_eq!(detached.base_color, clean.base_color);
+        assert_eq!(detached.base_color_texture, clean.base_color_texture);
+        assert_eq!(detached.normal_map_texture, clean.normal_map_texture);
+        assert_eq!(detached.metallic_roughness_texture, clean.metallic_roughness_texture);
+        assert_eq!(detached.occlusion_texture, clean.occlusion_texture);
+        assert_eq!(detached.perceptual_roughness, clean.perceptual_roughness);
+        assert_eq!(detached.metallic, clean.metallic);
+        assert_eq!(detached.emissive, LinearRgba::BLACK);
+        assert!(detached.emissive_texture.is_none());
         let burned = materials.get(&burned_h).unwrap();
+        assert_ne!(burned.base_color, detached.base_color);
         assert!(burned.emissive_texture.is_none());
         assert_eq!(burned.emissive, LinearRgba::BLACK);
         assert!(burned.metallic_roughness_texture.is_some());
@@ -570,8 +617,8 @@ mod tests {
             roughness_scale: 0.3,
             metallic_scale: 0.8,
         };
-        let (_, burned_no_orm_h) =
-            PbrMaterialBank::build_pair(&tex_no_orm, &mut images, &mut materials).unwrap();
+        let Variants { burned: burned_no_orm_h, .. } =
+            PbrMaterialBank::build_variants(&tex_no_orm, &mut images, &mut materials).unwrap();
         let burned_no_orm = materials.get(&burned_no_orm_h).unwrap();
         assert!((burned_no_orm.perceptual_roughness - 0.85).abs() < 1e-6);
         assert!((burned_no_orm.metallic - 0.36).abs() < 1e-6);
@@ -579,24 +626,40 @@ mod tests {
         // R4: Failed decode is cached as None and never re-invoked on subsequent requests.
         tex_no_orm.normal_qoi = Some(b"corrupt".to_vec().into());
         let before = images.len();
-        assert!(PbrMaterialBank::build_pair(&tex_no_orm, &mut images, &mut materials).is_none());
+        assert!(PbrMaterialBank::build_variants(&tex_no_orm, &mut images, &mut materials).is_none());
         assert_eq!(images.len(), before, "failed optional map published partial assets");
         tex_no_orm.albedo_qoi = b"corrupt".to_vec().into_boxed_slice();
         let mut bank = PbrMaterialBank::default();
         let mut attempts = 0usize;
         for _ in 0..3 {
-            let res = bank.get_or_insert_with(77, false, || {
+            let res = bank.get_or_insert_with(77, PbrState::Powered, || {
                 attempts += 1;
-                PbrMaterialBank::build_pair(&tex_no_orm, &mut images, &mut materials)
+                PbrMaterialBank::build_variants(&tex_no_orm, &mut images, &mut materials)
             });
             assert!(res.is_none());
         }
         assert_eq!(attempts, 1, "failed PBR decode must be cached and not retried");
 
         // R7: burned_for maps clean PBR handle -> burned PBR handle immediately.
-        bank.entries.insert(88, Some((clean_h.clone(), burned_h.clone())));
+        bank.insert_variants(88, clean_h.clone(), unpowered.clone(), burned_h.clone());
+        assert_eq!(bank.burned_for(&unpowered), Some(burned_h.clone()));
         assert_eq!(bank.burned_for(&clean_h), Some(burned_h.clone()));
         assert_eq!(bank.burned_for(&burned_h), None);
+    }
+
+    #[test]
+    fn detached_shell_loses_power_before_owner_death() {
+        let mut bank = PbrMaterialBank::default();
+        let mut mats = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let [lit, off, cold] = std::array::from_fn(|_| mats.add(StandardMaterial::default()));
+        bank.insert_variants(7, lit.clone(), off.clone(), cold.clone());
+        let mut shell = |state| bank.surface(Surface::Shell(7), state, &mut images, &mut mats).unwrap();
+        assert_eq!(shell(PbrState::attached(false)), lit);
+        assert_eq!(shell(PbrState::detached(false)), off);
+        assert_eq!(shell(PbrState::detached(true)), cold);
+        assert_eq!(shell(PbrState::attached(true)), cold);
+        assert_eq!(bank.burned_for(&off), Some(cold));
     }
 
     #[test]
@@ -635,11 +698,11 @@ mod tests {
             roughness_scale: 1.0,
             metallic_scale: 1.0,
         };
-        let (clean_h, burned_h) = {
+        let Variants { clean: clean_h, burned: burned_h, .. } = {
             let w = app.world_mut();
             let mut images = w.remove_resource::<Assets<Image>>().unwrap();
             let mut materials = w.remove_resource::<Assets<StandardMaterial>>().unwrap();
-            let pair = PbrMaterialBank::build_pair(&tex, &mut images, &mut materials).unwrap();
+            let pair = PbrMaterialBank::build_variants(&tex, &mut images, &mut materials).unwrap();
             w.insert_resource(images);
             w.insert_resource(materials);
             w.resource_mut::<PbrMaterialBank>()
@@ -662,8 +725,8 @@ mod tests {
              mut pbr: PbrAccess,
              mut res: ResMut<ProbeResult>| {
                 res.atlas_present = atlas.is_some();
-                res.clean = pbr.material(42, false);
-                res.burned = pbr.material(42, true);
+                res.clean = pbr.surface(Surface::Shell(42), PbrState::attached(false));
+                res.burned = pbr.surface(Surface::Shell(42), PbrState::attached(true));
                 res.swapped = res.clean.as_ref().and_then(|h| pbr.burned_for(h));
             },
         );
@@ -679,10 +742,10 @@ mod tests {
         let mut bank=PbrMaterialBank::default();
         let mut images=Assets::default();
         let mut mats=Assets::default();
-        let a=bank.surface(Surface::Cut,false,&mut images,&mut mats).unwrap();
-        let b=bank.surface(Surface::Cut,true,&mut images,&mut mats).unwrap();
+        let a=bank.surface(Surface::Cut,PbrState::Powered,&mut images,&mut mats).unwrap();
+        let b=bank.surface(Surface::Cut,PbrState::Burned,&mut images,&mut mats).unwrap();
         assert_eq!(bank.burned_for(&a),Some(b.clone()));
-        assert_eq!(bank.surface(Surface::Cut,false,&mut images,&mut mats),Some(a.clone()));
+        assert_eq!(bank.surface(Surface::Cut,PbrState::Powered,&mut images,&mut mats),Some(a.clone()));
         assert_eq!(images.len(),3);
         for h in [a,b] {
             let m=mats.get(&h).unwrap();

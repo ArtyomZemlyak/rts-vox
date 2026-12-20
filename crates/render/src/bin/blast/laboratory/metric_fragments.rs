@@ -299,7 +299,11 @@ pub(super) mod tests {
         }).collect();
         {
             let sim = &mut app.world_mut().resource_mut::<Scene>().sim;
-            sim.units = vec![sim_core::blast::RangeUnit::of_kind(modding::range::RangeUnitKind::Tank, [0,16,0])];
+            // The 48 chunks above use the classic tank's core and frame.
+            // A Foundry replacement can have empty space at that coordinate.
+            sim.units = vec![sim_core::blast::RangeUnit::original_kind(
+                modding::range::RangeUnitKind::Tank, [0, 16, 0],
+            )];
             sim.matter.debris.fragments = pieces;
         }
         for _ in 0..4 { app.update(); }

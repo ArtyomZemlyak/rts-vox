@@ -698,7 +698,7 @@ pub fn draw(
                             pbr_mats
                                 .as_deref_mut()
                                 .zip(images.as_deref_mut())
-                                .and_then(|(bank, imgs)| bank.surface(finish, dead, imgs, &mut materials))
+                                .and_then(|(bank, imgs)| bank.surface(finish, model_atlas::PbrState::detached(dead), imgs, &mut materials))
                                 .unwrap_or_else(|| {
                                     if dead {
                                         art.burned_materials[look::Finish::Plate as usize].clone()

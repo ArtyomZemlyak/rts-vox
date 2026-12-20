@@ -15,7 +15,7 @@ except ModuleNotFoundError:
 # Display swatches, not material IDs written back to the world.
 SWATCHES = {0: (132, 118, 101), 1: (120, 86, 56), 2: (175, 179, 171),
             3: (65, 81, 93), 4: (115, 197, 194), 5: (117, 81, 54), 6: (111, 130, 143), 7: (64, 111, 82),
-            8: (215, 119, 48), 10: (217, 194, 146)}
+            8: (215, 119, 48), 10: (217, 194, 146), 11: (48, 134, 184)}
 
 
 def layers(spec, directory):
@@ -42,7 +42,7 @@ def roofs(blocks, n, cell, heights, materials):
     top = heights.copy()
     colours = bytearray(materials)
     ids = {"soil": 1, "concrete": 2, "steel": 3, "glass": 4,
-           "wood": 5, "rock": 6, "ore": 8, "sand": 10}
+           "wood": 5, "rock": 6, "ore": 8, "sand": 10, "water": 11}
 
     def indices(a, b):
         first = max(0, (a-cell//2+cell-1)//cell)

@@ -94,15 +94,18 @@ def compile_recipe(root, spec, size):
                          role_override=override, emissive_strength=spec.emission, impact_at=physics.impact_at)
 
 
-def execute(cmd, root, log, *, model="mesh"):
+def execute(cmd, root, log, *, model="mesh", trace_pbr=False):
     opts = {}
     if os.name == "nt":
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = subprocess.SW_HIDE
         opts["startupinfo"] = si
+    env = dict(os.environ, RAYON_NUM_THREADS="2", RTS_VOX_MODEL=model)
+    if trace_pbr:
+        env["RTS_VOX_PBR_TRACE"] = "1"
     result = subprocess.run(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            env=dict(os.environ, RAYON_NUM_THREADS="2", RTS_VOX_MODEL=model),
+                            env=env,
                             timeout=240, **opts)
     text = result.stdout.decode("utf8", "replace")
     (root/log).write_text(text, encoding="utf8")
@@ -113,7 +116,7 @@ def execute(cmd, root, log, *, model="mesh"):
 
 def build(args, run):
     from PIL import Image
-    from aaa_audit import audit_package, check_matched
+    from aaa_audit import audit_package, check_matched, check_survival
     spec, root = MODELS[args.model], run.path
     size = 1024 if args.quality == "draft" else 2048
     provenance = run.data["provenance"]
@@ -180,6 +183,9 @@ def build(args, run):
     studio = root/"studio"
     for name in ("scene","impact"):
         execute([fixture,studio/(name+".ron"),root/("snap-"+name)], root, name+"-replay.log")
+    if args.expect_survival:
+        survival = execute([fixture, studio/"impact.ron", root/"snap-survival", "--expect-survival"],
+                           root, "survival-replay.log")
     run.stage("capture")
     captures = {}
     snap = root/"snap-impact"
@@ -188,6 +194,8 @@ def build(args, run):
              ("break","break"), ("after6","after-6"), ("after180","after-180")]
     if not spec.id.endswith("_t1"):
         views.append(("scene_break","break"))
+    if args.expect_survival:
+        views.append(("survival", "survival"))
     for slot, state in views:
         folder = root/"captures"/("showcase" if slot == "clean" else slot)
         folder.parent.mkdir(exist_ok=True)
@@ -204,11 +212,14 @@ def build(args, run):
             distance = ("0.60" if spec.id.endswith("_t1") else "0.87") if state else zoom
             cmd.extend(["--zoom",distance,"--paused","--frames","8"])
         if state:
-            source = root/"snap-scene" if slot == "scene_break" else snap
+            source = {"scene_break":root/"snap-scene", "survival":root/"snap-survival"}.get(slot, snap)
             cmd.extend(["--load",source/(state+".bin")])
         mode = "voxels" if slot == "cells" else "mesh"
-        log = execute(cmd, root, slot+".log", model=mode)
+        log = execute(cmd, root, slot+".log", model=mode, trace_pbr=slot == "survival")
         check_matched(log, 2 if slot == "rot90" else 1)
+        if slot == "survival":
+            stats = json.loads((studio/"stats.json").read_text(encoding="utf8"))
+            provenance["survival"] = check_survival(survival, log, stats["cells"], stats["roles"]["core"])
         captures[slot] = folder/("01-aim.png" if slot == "rot90" else "0000.png")
         provenance.setdefault("capture_modes", {})[slot] = mode
         provenance.setdefault("captures", {})[slot] = [str(x).replace(str(root),".") for x in cmd]
@@ -232,6 +243,8 @@ def main():
     parser.add_argument("--stages", default="all", help="all, inspect, or comma-separated targets with dependencies")
     parser.add_argument("--jobs", type=int, choices=range(1,5), default=2)
     parser.add_argument("--gpu", help="Required OptiX device name substring")
+    parser.add_argument("--expect-survival", action="store_true",
+                        help="Require a live breach and unpowered VXM2 debris during replay/capture")
     parser.add_argument("--textures", type=Path, default=BASE/"textures")
     parser.add_argument("--web-root", type=Path, default=BASE/"astra-review/web")
     parser.add_argument("--bin-dir", type=Path, default=Path(os.getenv("CARGO_TARGET_DIR","target"))/"sim-test")

@@ -1651,7 +1651,7 @@ pub(super) fn update(
     }
     let mut material = |art: &WitnessArt, finish: Surface, dead: bool| {
         let Surface::Finish(finish) = finish else {
-            return pbr.surface(finish, dead).unwrap_or_else(|| {
+            return pbr.surface(finish, model_atlas::PbrState::attached(dead)).unwrap_or_else(|| {
                 let bank = if dead { &art.burned_materials } else { &art.materials };
                 bank[look::Finish::Plate as usize].clone()
             });
@@ -3460,7 +3460,7 @@ mod tests {
             ..default()
         });
         let mut bank = model_atlas::PbrMaterialBank::default();
-        bank.insert_pair(99, clean_pbr.clone(), burned_pbr.clone());
+        bank.insert_variants(99, clean_pbr.clone(), mats.add(StandardMaterial::default()), burned_pbr.clone());
         app.insert_resource(bank);
         app.insert_resource(mats);
         app.insert_resource(Assets::<Image>::default());

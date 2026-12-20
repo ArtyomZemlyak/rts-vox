@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 import aaa_blender_kit as kit  # noqa: E402
+from aaa_recipe import Finish  # noqa: E402
 
 TEX_DIR = Path("D:/rts-vox-aaa-20261219/textures")
 OUT_ROOT = Path("D:/rts-vox-aaa-20261219/behemoth")
@@ -419,6 +420,15 @@ def build_track_pod(
                 objs.append(part)
 
 
+# Protect flat coating in the repeated hatch centres. Leave the eight
+# surrounding bolts and the dark mechanical rails in registered relief.
+BEHEMOTH_G = tuple(
+    tuple((x+dx, y+dy) for x,y in ((197,226),(226,198),(286,198),(315,226),
+                                    (315,284),(286,313),(226,313),(197,284)))
+    for dx in (0,512) for dy in (0,512)
+)
+
+
 def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, textures=None, **options) -> dict:
     kit.reset_scene()
     output, tiles = out or OUT_ROOT, textures or TEX_DIR
@@ -430,10 +440,12 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         albedo_armor = kit.generate_clean_stealth_armor_tile(reg_cache / "behemoth_stealth_clean.png", size=2048)
     albedo_track = tiles / "track_tread_albedo.jpg"
 
+    shell = Finish(paint=BEHEMOTH_G, grain=.19, scratches=True, rolled=.07, oxide=.18, seed=619)
     mats = {
         # Heavy weathered battle-steel primary hull/turret armor (distinct warm gunmetal-steel vs Nimbus titanium!)
         "armor_primary": kit.make_pbr_material(
             "armor_primary",
+            finish=shell,
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
             base_srgb=(0.302, 0.312, 0.326),
@@ -452,6 +464,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         # Lighter brushed rolled-steel overlay appliqué plates & hatches
         "armor_light": kit.make_pbr_material(
             "armor_light",
+            finish=shell,
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
             base_srgb=(0.47, 0.48, 0.49),
@@ -470,6 +483,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         # Dark forged armor slate for ERA blocks, mantlet, rear bustle & recessed trim
         "armor_dark": kit.make_pbr_material(
             "armor_dark",
+            finish=shell,
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
             base_srgb=(0.177, 0.174, 0.168),
@@ -502,6 +516,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         ),
         "gunmetal": kit.make_pbr_material(
             "gunmetal",
+            finish=Finish(paint=BEHEMOTH_G, lathe_pitch_m=.075),
             albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
             base_srgb=(0.38, 0.37, 0.355),
@@ -978,6 +993,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             mat=mats["gunmetal"],
         )
     )
+    objs[-1]["lathe"] = True  # ring is concentric with the joined turret origin
     # Copper hydraulic ring conduit tucked in turret bearing race
     objs.append(
         kit.make_torus_ring(

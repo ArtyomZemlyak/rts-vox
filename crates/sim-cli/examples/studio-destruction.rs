@@ -378,7 +378,14 @@ fn main() {
     other.kind = RangeUnitKind::Tank;
     scene.units[0].allied = false;
     other.allied = true;
-    other.weapon = Some(modding::range::RangeLoadout::Annihilation);
+    // Rigid Studio hulls have no limbs. Stop conventional fire at the first
+    // qualifying breach, preserving the original segmented survival fixture.
+    let rigid_hit = expect_survival && source.mobility.is_none();
+    other.weapon = Some(if rigid_hit {
+        modding::range::RangeLoadout::Blast
+    } else {
+        modding::range::RangeLoadout::Annihilation
+    });
     other.at = [400, 80, 360];
     scene.units.push(other);
     scene.unit_yaws.push(2);
@@ -386,7 +393,12 @@ fn main() {
     verify_import(&source, &r);
     r.start_battle().unwrap();
     let at = r.units[0].at;
-    assert!(r.battle_order(1, Order::Ground([at[0], at[1] + 35, at[2] + 3]), None));
+    let target = if rigid_hit {
+        [at[0], at[1] + 10, at[2] + 12]
+    } else {
+        [at[0], at[1] + 35, at[2] + 3]
+    };
+    assert!(r.battle_order(1, Order::Ground(target), None));
 
     save(&r, &config, dir, "before");
     let start = r.units[0].body.solid_count();
@@ -396,8 +408,9 @@ fn main() {
     let mut hit = false;
     let mut partial = false;
     let mut resume = "before";
+    let mut survival_tick = None;
     for k in 0..700 {
-        if k == 90 || k == 190 || k == 290 {
+        if !rigid_hit && matches!(k, 90 | 190 | 290) {
             let at = r.units[0].at;
             let y = if k == 90 { 18 } else { 6 };
             r.battle_order(1, Order::Ground([at[0], at[1] + y, at[2]]), None);
@@ -451,15 +464,40 @@ fn main() {
             save(&r, &config, dir, "hit");
             hit = true;
         }
-        if !partial && count * 100 < start * 95 {
+        if !partial && count * 100 <= start * 95 {
             save(&r, &config, dir, "partial");
             partial = true;
+            if rigid_hit {
+                assert!(r.battle_order(1, Order::Hold, None));
+                survival_tick = Some(k + 24);
+                resume = "held";
+                save(&r, &config, dir, resume);
+            }
+        }
+        if survival_tick == Some(k) {
+            save(&r, &config, dir, "survival");
+            check_replay(dir, &config, resume, &r);
         }
     }
     save(&r, &config, dir, "end");
     if expect_survival {
         assert!(partial && r.units[0].status.alive, "expected at least 5% chassis loss and a surviving core");
-        assert!(limb_cells(&r) < original_limbs, "expected damaged moving segments");
+        if rigid_hit {
+            assert!(r.units[0].detached > 0, "expected detached hull cells");
+            let [nx, ny, _] = source.size.map(usize::from);
+            let mut core = 0;
+            for (i, code) in source.voxel_codes().map(Option::unwrap).enumerate() {
+                if code & 15 == 2 {
+                    assert!(r.units[0].body.vol.get(i % nx, i / nx % ny, i / nx / ny),
+                            "lost core cell {i}");
+                    core += 1;
+                }
+            }
+            assert!(core > 0);
+            println!("intact core={core}");
+        } else {
+            assert!(limb_cells(&r) < original_limbs, "expected damaged moving segments");
+        }
         println!("segments {} -> {} gone {:?}", original_limbs, limb_cells(&r), r.units[0].seg_gone);
         check_replay(dir, &config, resume, &r);
         return;

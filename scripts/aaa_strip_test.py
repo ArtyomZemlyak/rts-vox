@@ -109,7 +109,8 @@ def render(glb, out, steps=7, width=512, samples=96):
     card.scale = (1.5*span,.55*span,1.)
     card.visible_camera = False
     black = bpy.data.materials.new("Black card")
-    black.use_nodes = True
+    if bpy.app.version < (5, 0, 0):
+        black.use_nodes = True
     black.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0,0,0,1)
     black.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0
     card.data.materials.append(black)

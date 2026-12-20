@@ -1,4 +1,4 @@
-"""Offline dry terrain authoring. Array axes are (z, x), slopes are (dx, dz) per pixel."""
+"""Offline terrain authoring. Array axes are (z, x), slopes are (dx, dz) per pixel."""
 import argparse
 import hashlib
 import json
@@ -14,6 +14,7 @@ from scipy import fft, ndimage as ndi, signal
 DRY = {0: (139, 112, 82), 6: (113, 127, 141), 7: (83, 128, 79),
        8: (242, 122, 42), 10: (225, 199, 144)}
 MASKS = ("wear", "deposit", "flow", "openness")
+WATER_BUDGET = 262144  # data/range-water.ron max_cells
 
 
 def _field(a, shape=None):
@@ -372,10 +373,81 @@ def _elevation(h, low, high):
     return low + (u16*(high-low) + 32767)//65535
 
 
+def export_water_blocks(elevation_cells, water_mask, water_level_cells, *,
+                        max_budget=WATER_BUDGET, max_blocks=384):
+    """Pack a world-cell mask into half-open RangeLayout cuboids in XYZ order.
+
+    Elevations are integer first-free Y, after interpolation and solid grading.
+    A missing submerged neighbour is an open spill, even inside a mask hole.
+    """
+    ground, mask = np.asarray(elevation_cells), np.asarray(water_mask)
+    if (ground.ndim != 2 or not ground.size or ground.dtype.kind not in "iu"
+            or ground.min() < 0 or ground.max() > 4096 or mask.shape != ground.shape
+            or mask.dtype.kind not in "biu" or not np.isin(mask, (0, 1, 255)).all()):
+        raise ValueError("expected registered integer ground and binary water mask")
+    if (any(type(v) is not int for v in (water_level_cells, max_budget, max_blocks))
+            or not 1 <= water_level_cells <= 4096 or min(max_budget, max_blocks) < 0):
+        raise ValueError("invalid water level or budget")
+    wet = mask.astype(bool)
+    bottom = ground[wet].astype(np.int64)
+    if np.any(bottom >= water_level_cells):
+        raise ValueError("water mask includes dry columns at or above the water level")
+    volume = int((water_level_cells-bottom).sum())
+    budget = min(max_budget, WATER_BUDGET)
+    if volume > budget:
+        raise ValueError(f"water volume {volume} cells exceeds budget {budget}")
+    if (bottom == 0).any() or wet[[0, -1]].any() or wet[:, [0, -1]].any():
+        raise ValueError("water touches the world boundary")
+    # Water moves through faces. Testing the whole cardinal rim covers every
+    # connected component, including internal islands, without a flood fill.
+    if (ndi.binary_dilation(wet) & ~wet & (ground < water_level_cells)).any():
+        raise ValueError("water spill into an unmasked column below the level")
+
+    blocks, previous = [], {}
+    for z, row in enumerate(wet):
+        current = {}
+        xs = np.flatnonzero(row)
+        if xs.size:
+            heights = ground[z, xs]
+            starts = np.r_[0, 1 + np.flatnonzero((np.diff(xs) != 1) | (heights[1:] != heights[:-1]))]
+            for start, stop in zip(starts, np.r_[starts[1:], xs.size]):
+                x, right, y = int(xs[start]), int(xs[stop-1])+1, int(heights[start])
+                key = (x, right, y)
+                block = previous.get(key)
+                if block is None:
+                    block = dict(min=[x, y, z], max=[right, water_level_cells, z+1], material=11)
+                    blocks.append(block)
+                else:
+                    block["max"][2] = z+1
+                current[key] = block
+        previous = current
+    limit = min(384, max_blocks)
+    if len(blocks) > limit:
+        raise ValueError(f"water needs {len(blocks)} blocks for {volume} cells, limit {limit}")
+    return blocks
+
+
+def water_ground(cells, cell):
+    """Expand packed v2 samples with RangeHeightfield integer centre interpolation."""
+    n = len(cells)
+    if np.shape(cells) != (n, n) or type(cell) is not int or not 2 <= cell <= 64:
+        raise ValueError("expected square v2 samples and integer cell spacing")
+    lo, t = np.divmod(np.clip(np.arange(n*cell)-cell//2, 0, (n-1)*cell), cell)
+    hi = np.minimum(lo+1, n-1)
+    heights = np.asarray(cells, dtype=np.int32)
+    out = np.empty((n*cell, n*cell), dtype=np.uint16)
+    # Keep intermediate products on two rows, even for a kilometre-scale map.
+    for z, (a, b, dz) in enumerate(zip(lo, hi, t)):
+        row = heights[a]*(cell-int(dz)) + heights[b]*int(dz)
+        out[z] = (row[lo]*(cell-t) + row[hi]*t + cell*cell//2)//(cell*cell)
+    return out
+
+
 def export_asset_studio_v2(height01, materials_u8, out_dir, *, samples, cell, ground,
                            ceiling, hmin_cells, hmax_cells, subsoil="rock", focus=None,
-                           visual_masks=None, meta=None, protected_mask=None):
-    """Write dry layers and recipe. Return the manifest, excluding its own digest."""
+                           visual_masks=None, meta=None, protected_mask=None,
+                           water_mask=None, water_level_cells=None):
+    """Write dry layers and optional water blocks. Return the manifest."""
     focus = _validate_grid(samples, cell, ground, ceiling, subsoil, focus)
     h = _field(height01)
     mat = _materials(materials_u8)
@@ -406,6 +478,16 @@ def export_asset_studio_v2(height01, materials_u8, out_dir, *, samples, cell, gr
                   generator=_sha(Path(__file__).read_bytes()))
     if protected_mask is not None:
         inputs["protected"] = _array_hash(protected_mask)
+    if water_mask is not None or water_level_cells is not None:
+        if (type(water_level_cells) is not int or water_level_cells > ceiling
+                or np.shape(water_mask) != (samples*cell, samples*cell)):
+            raise ValueError("water requires a world-cell mask and level within the ceiling")
+        blocks = export_water_blocks(water_ground(cells, cell), water_mask, water_level_cells)
+        recipe["blocks"] = [dict(block, material="water") for block in blocks]
+        inputs["water_mask"] = _array_hash(water_mask)
+        volume = sum(math.prod(b-a for a,b in zip(p["min"], p["max"])) for p in blocks)
+        stats["water"] = dict(level=water_level_cells, cells=volume, budget=WATER_BUDGET,
+                              remaining=WATER_BUDGET-volume, blocks=len(blocks))
     files = {"recipe.json": _json(recipe), "elevation.r16": cells.tobytes(),
              "material-ids.u8": ids.tobytes()}
     masks = {}

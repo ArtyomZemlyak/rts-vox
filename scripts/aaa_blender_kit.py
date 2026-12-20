@@ -791,7 +791,8 @@ def make_pbr_material(
                   emission_srgb=emissive_srgb, emission_strength=emissive_strength,
                   finish=asdict(finish) if finish else None)
     mat["recipe"] = json.dumps(record)
-    mat.use_nodes = True
+    if bpy.app.version < (5, 0, 0):
+        mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
 
@@ -1357,10 +1358,10 @@ def smart_uv_and_bake_pbr(
     all_mats = set()
     for obj in objects:
         for slot in obj.material_slots:
-            if slot.material and slot.material.use_nodes:
+            if slot.material and slot.material.node_tree:
                 all_mats.add(slot.material)
 
-    if not all_mats or any(not m or not m.use_nodes for obj in objects for m in obj.data.materials):
+    if not all_mats or any(not m or not m.node_tree for obj in objects for m in obj.data.materials):
         raise ValueError("Missing bake material")
     palette_only = all(aaa_materials.constant_emission(m) for m in all_mats)
     timings = {}
