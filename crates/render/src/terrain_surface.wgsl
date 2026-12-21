@@ -218,10 +218,11 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
         let exit_t=select((face-ro)*inv,vec3(1e30),rd==vec3(0.0));
         let next=min(end,min(exit_t.x,min(exit_t.y,exit_t.z)));
         if !empty {
-            let m=packed_material(q).y;
+            let raw=packed_material(q).y;
+            let m=visible_material(q,raw);
             let solid=m>0u && (m!=15u || actors);
             var bits=0x80000000u;
-            if all(qf>=lo+vec3(2.0)) && all(qf<hi-vec3(2.0)) && (m==0u || earth(m)) {
+            if all(qf>=lo+vec3(2.0)) && all(qf<hi-vec3(2.0)) && (raw==0u || earth(raw)) {
                 let col=relief_at(vec2<u32>(q.xz));
                 let dy=q.y-i32(col&65535u);
                 var use_volume=true;

@@ -97,6 +97,18 @@ fn packed_material(q: vec3<i32>) -> vec2<u32> {
     let word=terrain[i/8u];
     return vec2(word,(word>>((i&7u)*4u))&15u);
 }
+// Same sparse owner mask for camera and sun. GI, volume and physics keep raw occupancy.
+fn visible_material(q:vec3<i32>, material:u32)->u32 {
+    if p.terrain.w<0.5 || p.world_quality.x<0.5 || material<2u || material>5u {return material;}
+    let dims=vec3<u32>(p.terrain.xyz);
+    let cell=wrap_voxel(vec3<u32>(q),dims);
+    let b=cell>>vec3(3u);
+    let index=b.x+(dims.x>>3u)*(b.y+(dims.y>>3u)*b.z);
+    let addr=bricks[4387200u+index];
+    if addr==0u {return material;}
+    let bit=(cell.x&7u)+8u*((cell.y&7u)+8u*(cell.z&7u));
+    return select(material,0u,(bricks[4387200u+addr+(bit>>5u)]&(1u<<(bit&31u)))!=0u);
+}
 fn local_contains(pos:vec3<f32>)->bool {
     return all(pos>=p.terrain_origin.xyz) && all(pos<p.terrain_origin.xyz+p.terrain.xyz);
 }
@@ -161,7 +173,7 @@ fn trace_local_voxel(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool
         var low=skip.low;var high=skip.high;
         if !skip.empty {
             let packed=packed_material(q);
-            let m=packed.y;
+            let m=visible_material(q,packed.y);
             // 15 is the render-only occupancy of a PBR unit, used just for shadows.
             if m>0u && (m!=15u || actors) {
                 if j==0 && started_inside && !shadow {normal=-rd;}

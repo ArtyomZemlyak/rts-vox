@@ -21,6 +21,8 @@ use render::geom::MeshBuf;
 #[derive(Resource, Clone, Copy, Default)]
 struct PolygonModels(bool);
 
+#[path = "blast/world_bindings.rs"]
+mod world_bindings;
 #[path = "blast/model_grid.rs"]
 mod model_grid;
 #[path = "blast/model_atlas.rs"]
@@ -550,7 +552,11 @@ fn model_shortcut(
     mut feedback: ResMut<ModelFeedback>,
 ) {
     let grid_pressed = keys.just_pressed(KeyCode::F4);
-    let pressed = keys.just_pressed(KeyCode::F3) || grid_pressed;
+    // Optional native A/B/A capture goes through the same shortcut and publication as F3.
+    let inspect = scene.as_ref().is_some_and(|s| s.paused && s.out.is_some()
+        && matches!(s.wait, 6 | 20) && s.captured > 0
+        && std::env::var_os("RTS_VOX_WORLD_INSPECT").is_some());
+    let pressed = keys.just_pressed(KeyCode::F3) || grid_pressed || inspect;
     if let Some((id, until)) = feedback.badge {
         if pressed || time.elapsed_secs_f64() >= until {
             commands.entity(id).try_despawn();
@@ -677,6 +683,7 @@ fn main() {
     let mut stock_tuning = false;
     let mut layout_file = None;
     let mut studio_dir = None;
+    let mut world_kit = None;
     let mut load_file: Option<String> = None;
     let mut play_recording: Option<String> = None;
     let mut power = 1000;
@@ -966,6 +973,10 @@ fn main() {
             "--zone" => {
                 i += 1;
                 zone = Some(args[i].parse::<usize>().expect("zone number (1-based)"));
+            }
+            "--world-kit" => {
+                i += 1;
+                world_kit = Some(std::path::PathBuf::from(&args[i]));
             }
             "--studio" => {
                 i += 1;
@@ -1567,6 +1578,8 @@ fn main() {
             brightness: look::scene().ambient_brightness,
             ..default()
         })
+        .init_resource::<world_bindings::Batch>()
+        .insert_resource(world_bindings::Recipes::load(world_kit, &sim))
         .insert_resource(sim_worker_client)
         .insert_resource(Scene {
             sim,
@@ -1658,7 +1671,8 @@ fn main() {
         .insert_resource(StudioCamera(studio_camera))
         .insert_resource(studio_maps)
         .insert_resource(mood)
-        .add_systems(PostUpdate, world_quality::publish)
+        .add_systems(PostUpdate, (world_quality::publish, world_bindings::publish, world_bindings::animate)
+            .chain().before(bevy::transform::TransformSystems::Propagate))
         .insert_resource(PolygonModels(std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels")))
         .init_resource::<ModelFeedback>()
         .insert_resource(model_grid::Grid(std::env::var("RTS_VOX_GRID").as_deref() == Ok("1")))
@@ -2064,6 +2078,10 @@ pub(crate) fn apply_terrain(sim: &BlastRange, gas: &mut GasInput, unit_start: &[
         .collect();
     if sim.world.edits().is_empty() && unit_edits.is_empty() && sim.surface_changed.is_empty() {
         return;
+    }
+    if !gas.prop_dirty && (!sim.world.edits().is_empty() || !sim.surface_changed.is_empty()) {
+        gas.prop_dirty = sim.world.edits().iter().any(|e| gas.window.holds([e.x as i32,e.y as i32,e.z as i32]))
+            || sim.surface_changed.iter().any(|p|gas.window.holds(*p));
     }
     // Distant columns must also receive edits outside the detailed window.
     if gas.params.distant.z > 0.0 {
@@ -4230,6 +4248,10 @@ fn framing(
                 continue;
             }
         }
+        // Reproducible world-space witnesses, including maps with no controllable unit.
+        if (scene.out.is_some() || scene.realtime) && world_bindings::witness(&mut transform, &mut projection, aspect) {
+            continue;
+        }
         if pilot.camera(&scene, &visual, &mut transform, &mut projection, aspect) {
             camera_impulse::apply(&scene, &effects, &mut transform, true);
             continue;
@@ -4598,6 +4620,11 @@ fn capture(
             scene.captured = 1;
         } else {
             scene.wait += 1;
+            if matches!(scene.wait, 13 | 27) && std::env::var_os("RTS_VOX_WORLD_INSPECT").is_some() {
+                let label=if scene.wait==13 {"01-F3"} else {"02-restored"};
+                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(format!("{dir}/{label}.png")));
+                scene.captured+=1;
+            }
             if scene.wait == 35 {
                 println!("CAPTURE complete: {} images", scene.captured);
                 exit.write(AppExit::Success);

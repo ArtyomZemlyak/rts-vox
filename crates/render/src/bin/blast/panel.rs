@@ -153,6 +153,7 @@ pub struct MissionRun {
     step: usize,
     failure: Option<&'static str>,
     complete: bool,
+    endless: bool,
     progress: Option<(usize, usize)>,
     generation: Option<u64>,
 }
@@ -166,6 +167,7 @@ impl MissionRun {
             step: 0,
             failure: None,
             complete: false,
+            endless: false,
             progress: None,
             generation: None,
         }
@@ -174,6 +176,7 @@ impl MissionRun {
         self.step = 0;
         self.failure = None;
         self.complete = false;
+        self.endless = sim.layout.as_ref().is_some_and(|map| map.endless_battle);
         self.progress = None;
         self.generation = Some(generation);
         for id in 0..sim.units.len() {
@@ -254,7 +257,8 @@ impl MissionRun {
             _ => None,
         };
         self.complete = self.step == self.definition.steps.len()
-            && matches!(view.phase, sim_core::blast::battle::Phase::Victory | sim_core::blast::battle::Phase::Fighting);
+            && (view.phase == sim_core::blast::battle::Phase::Victory
+                || (self.endless && view.phase == sim_core::blast::battle::Phase::Fighting));
     }
     pub(super) fn waypoint(&self) -> Option<([i32; 2], i32)> {
         if self.failure.is_some() {
@@ -649,6 +653,63 @@ fn drawer_action_row<'a>(
                 });
         }
     });
+}
+
+fn chassis_weapon(kind: RangeUnitKind) -> (bool, bool, Delivery, bool) {
+    let w = match kind {
+        RangeUnitKind::Strider => 4,
+        RangeUnitKind::Spider | RangeUnitKind::Walker04 => 6,
+        RangeUnitKind::RazlomT3 => 0,
+        RangeUnitKind::Crawler
+        | RangeUnitKind::PryahaT4
+        | RangeUnitKind::KupelT4 => 0,
+        RangeUnitKind::Tank => 5,
+        RangeUnitKind::LightningTank => 6,
+        RangeUnitKind::EidolonTank | RangeUnitKind::Meridian => 5,
+        RangeUnitKind::Iris => 1,
+        RangeUnitKind::Fumarole => 0,
+        RangeUnitKind::BehemothT3 => 7,
+        RangeUnitKind::EclipseT1 => 5,
+        RangeUnitKind::AegisVortexT1 => 1,
+        RangeUnitKind::NimbusT4 => 2,
+        RangeUnitKind::Artillery => 0,
+        RangeUnitKind::ArtilleryT2
+        | RangeUnitKind::ArtilleryTurretT2
+        | RangeUnitKind::ArtilleryTurretT3
+        | RangeUnitKind::NuclearSilo => 0,
+        RangeUnitKind::TurretT1 => 5,
+        RangeUnitKind::TurretT2 => 1,
+        RangeUnitKind::Commander => 1,
+        RangeUnitKind::Base
+        | RangeUnitKind::PowerPlantT1
+        | RangeUnitKind::PowerPlantT2
+        | RangeUnitKind::PowerPlantT3
+        | RangeUnitKind::GrebenStorage
+        | RangeUnitKind::KilFactoryT1
+        | RangeUnitKind::KilFactoryT2
+        | RangeUnitKind::KilFactoryT3
+        | RangeUnitKind::KilFactoryT4
+        | RangeUnitKind::SkobaDrone => 0,
+    };
+    let delivery = match w {
+        3 => Delivery::Flame,
+        4 => Delivery::MachineGun,
+        5 => Delivery::Kinetic,
+        6 => Delivery::Laser,
+        _ => Delivery::Blast,
+    };
+    (matches!(w, 1 | 2), w == 2, delivery, w == 7)
+}
+
+#[test]
+fn panel_chassis_selects_native_weapon_without_previous_flags() {
+    use RangeUnitKind::*;
+    for k in [AegisVortexT1, Commander, TurretT2, Iris] {
+        assert_eq!(chassis_weapon(k), (true, false, Delivery::Blast, false));
+    }
+    assert_eq!(chassis_weapon(NimbusT4), (true, true, Delivery::Blast, false));
+    assert_eq!(chassis_weapon(EclipseT1), (false, false, Delivery::Kinetic, false));
+    assert!(chassis_weapon(BehemothT3).3);
 }
 
 fn scenario_weapon(weapon: RangeScenarioWeapon) -> (bool, bool, Delivery) {
@@ -2158,60 +2219,20 @@ pub fn actions(
                 panel.pending = None;
                 if let Some(mut layout) = edit.layout.clone() {
                     layout.gun_kind = kind;
-                    let w = match kind {
-                        RangeUnitKind::Strider => 4,
-                        RangeUnitKind::Spider | RangeUnitKind::Walker04 => 6,
-                        RangeUnitKind::RazlomT3 => 0,
-                        RangeUnitKind::Crawler
-                        | RangeUnitKind::PryahaT4
-                        | RangeUnitKind::KupelT4 => 0,
-                        RangeUnitKind::Tank => 5,
-                        RangeUnitKind::LightningTank => 6,
-                        RangeUnitKind::EidolonTank | RangeUnitKind::Meridian => 5,
-                        RangeUnitKind::Iris => 1,
-                        RangeUnitKind::Fumarole | RangeUnitKind::BehemothT3 => 0,
-                        RangeUnitKind::EclipseT1 => 5,
-                        RangeUnitKind::AegisVortexT1 => 1,
-                        RangeUnitKind::NimbusT4 => 2,
-                        RangeUnitKind::Artillery => 0,
-                        RangeUnitKind::ArtilleryT2
-                        | RangeUnitKind::ArtilleryTurretT2
-                        | RangeUnitKind::ArtilleryTurretT3
-                        | RangeUnitKind::NuclearSilo => 0,
-                        RangeUnitKind::TurretT1 => 5,
-                        RangeUnitKind::TurretT2 => 1,
-                        RangeUnitKind::Commander => 1,
-                        RangeUnitKind::Base
-                        | RangeUnitKind::PowerPlantT1
-                        | RangeUnitKind::PowerPlantT2
-                        | RangeUnitKind::PowerPlantT3
-                        | RangeUnitKind::GrebenStorage
-                        | RangeUnitKind::KilFactoryT1
-                        | RangeUnitKind::KilFactoryT2
-                        | RangeUnitKind::KilFactoryT3
-                        | RangeUnitKind::KilFactoryT4
-                        | RangeUnitKind::SkobaDrone => 0,
+                    let (energy, anni, delivery, siege) = chassis_weapon(kind);
+                    let tuning = overrides.as_deref().unwrap_or(&default_overrides);
+                    let cfg = if siege {
+                        knobs::with_weapon_overrides(
+                            scene.sim.battle.config(BattleWeapon::Siege).clone().at_power(scene.power),
+                            tuning,
+                        )
+                    } else {
+                        knobs::effective_config(energy, anni, scene.power, delivery, tuning)
                     };
-                    let delivery = match w {
-                        3 => Delivery::Flame,
-                        4 => Delivery::MachineGun,
-                        5 => Delivery::Kinetic,
-                        6 => Delivery::Laser,
-                        _ => Delivery::Blast,
-                    };
-                    let cfg = knobs::effective_config(
-                        scene.energy,
-                        scene.anni,
-                        scene.power,
-                        delivery,
-                        overrides.as_deref().unwrap_or(&default_overrides),
-                    );
                     match edit.commit(layout, cfg) {
                         Ok(()) => {
-                            if delivery != Delivery::Blast {
-                                scene.energy = false;
-                                scene.anni = false;
-                            }
+                            scene.energy = energy;
+                            scene.anni = anni;
                             scene.notice = "Шасси сменится со сбросом опыта".into();
                         }
                         Err(e) => scene.notice = e.to_string(),

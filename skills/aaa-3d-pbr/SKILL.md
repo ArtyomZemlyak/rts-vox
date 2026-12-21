@@ -1,9 +1,9 @@
 ---
 name: aaa-3d-pbr
-description: Build and verify Blender hero units with VXM2 v1 voxel ownership, Cycles PBR atlases, independent Studio readback, native fracture captures and an offline showcase.
+description: Build and verify Blender hero units with VXM2 v2 and v1 voxel ownership, Cycles PBR atlases, independent Studio readback, native fracture captures and an offline showcase.
 ---
 
-# AAA 3D PBR · V6
+# AAA 3D PBR · V8
 
 Use [Voxel Studio](../voxel-studio/SKILL.md) for shared capture rules, Classic and VXP.
 [Foundry](../foundry-3d/SKILL.md) owns fleet registration. Loading a Studio VXM2
@@ -20,11 +20,11 @@ Check source hashes, rights, resolution and tile registration. Keep input files 
 $py = 'D:/rts-vox-tools/venv/Scripts/python.exe'
 $env:CARGO_TARGET_DIR = 'D:/rts-vox-assemblies-20261217/cargo-target'
 $runs = 'D:/rts-vox-aaa-20261219/pipeline-v6/tier1/runs'
-& $py -B scripts/aaa_build.py eclipse_t1 --out $runs --quality final --stages all --jobs 2
+& $py -B scripts/aaa_build.py eclipse_t1 --out $runs --quality v8 --stages all --jobs 2
 ```
 
 The other recipe IDs are `aegis_vortex_t1`, `behemoth` and `nimbus`.
-Use `--quality draft` for 1024² or `final` for 2048². Source detail resolution
+Use `--quality v8` for 4096x4096, `--quality draft` for 1024² or `final` for 2048². Source detail resolution
 is independent. `--textures`, `--bin-dir`, `--gpu` and `--web-root` select local
 resources. Run one OptiX bake at a time, with at most four threads.
 `--stages readback` runs prerequisites and stops before replay. A comma-separated
@@ -46,11 +46,11 @@ own directory. Run `scripts/test_vxm2_compile.py` and
   The root pivots about the grid centre in X/Z. Put the measured turret bearing
   on the exact integer split. Keep hull and rotating parts on their own sides.
   Require measured error below 0.01 m. Manual coordinates alone prove no error bound.
-- Studio v1 accepts 100 or 200 mm pitch, axes up to 128, total volume up to 64³,
+- Studio v1/v2 accepts 100 or 200 mm pitch, axes up to 128, total volume up to 64³,
   fewer than 65,535 occupied cells per frame and at most 500,000 vertices and
   500,000 triangles in the package. Verify supports, connected drive, buried core,
   fuel, sensors and a continuous occupied primary barrel. Eclipse keeps authored
-  metres and its port bore. Its second decorative gun provides no extra shot.
+  metres and its port bore. The importer mirrors the source bore. Both physical barrels fire kinetic shots.
 - Use Nano Banana for concept sheets and registered 2D tile sources. Record source,
   prompt, seed if available, dimensions, scale, color space and hash. Ask for
   seamless orthographic material samples under even lighting without logos,
@@ -72,9 +72,9 @@ own directory. Run `scripts/test_vxm2_compile.py` and
   measurements. Reserve the palette strip for verified constant emitters only.
   Use 256² emission for verified swatches, preserve full resolution for mixed art.
   The standalone compiler inherits `--tex-size` unless `--emissive-size` is set.
-  The four streams share 16,777,216 decoded pixels and a 64 MiB package limit.
+  Only in v1, the four streams share 16,777,216 decoded pixels and a 64 MiB package limit.
 
-## V6 finish and inspection
+## Legacy V6 finish and inspection
 
 - Pass an opt-in `aaa_recipe.Finish`. Trace paint G on the registered source
   before resampling. Supply a clean substrate to `prepare_registered_detail_maps`
@@ -95,7 +95,7 @@ own directory. Run `scripts/test_vxm2_compile.py` and
 
 ## Acceptance
 
-1. Check every owner, split, tangent, QOI, GLB binding and physical signature
+1. Check every owner, split, tangent, KTX2 or QOI, GLB binding and physical signature
    across scene, duel, rear, rot90 and impact. Require the exact expected
    `STUDIO matched` count. Compare physical hashes to the approved version.
 2. Follow the [shared native checks](../voxel-studio/SKILL.md#shared-checks).
@@ -108,3 +108,16 @@ own directory. Run `scripts/test_vxm2_compile.py` and
 4. VXM2 interiors use the shared 512² `pbr_cut` tile at 1.6 m. Inspect shell
    scorch, dent seams, cross-cell alignment and real openings. Verify no tint,
    emission or hidden role indicators on cut faces. Keep legacy scars independent.
+
+## V8 and world rendering
+
+VXM2 v2 uses 4096x4096 KTX2 BC7 sRGB albedo, BC5 tangent normal and BC7
+linear ORM, with 256x256 QOI emission and a 2048x2048 BC7 burned ORM.
+Check BC and CPU expansion. `ArmorExt` applies microdetail before lighting.
+Only `crates/render/src/model/armor_ext.wgsl` may use Bevy imports and shader
+defs. Keep signed remainder out of all WGSL. EclipseT1 has twin kinetic barrels.
+The single Studio source bore is mirrored in the registered physical body.
+
+Use [world kits](../voxel-studio/references/world-kits.md) for `world-build`,
+smooth terrain, destructible structures, instanced trees and rocks. Compare
+`--look golden`, `overcast`, `dusk` and `legacy` with a fixed camera.

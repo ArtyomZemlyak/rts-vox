@@ -353,7 +353,7 @@ def _use_stub_foundry(root: Path):
 class FoundryFleetTests(unittest.TestCase):
     def test_registry_exact_and_case_sensitive(self) -> None:
         self.assertEqual(len(foundry_fleet.REGISTRY), 22)
-        self.assertEqual(len(foundry_fleet.CANONICAL_KINDS), 31)
+        self.assertEqual(len(foundry_fleet.CANONICAL_KINDS), 35)
         self.assertEqual(
             len(set(foundry_fleet.CANONICAL_KINDS)),
             len(foundry_fleet.CANONICAL_KINDS),
@@ -542,6 +542,19 @@ class FoundryFleetTests(unittest.TestCase):
                     os.chmod(dst_glb, stat.S_IWRITE | stat.S_IREAD)
             finally:
                 os.chmod(user_glb, stat.S_IWRITE | stat.S_IREAD)
+
+    def test_external_packs_are_verified_and_cannot_be_pruned(self):
+        result = foundry_fleet.run_fleet(None, registry_only=True, verify=True)
+        self.assertEqual(result.catalog_kinds, foundry_fleet.CANONICAL_KINDS)
+        self.assertEqual(result.exit_code, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = Path(tmp) / "catalog.in"
+            original = foundry_fleet.render_catalog(foundry_fleet.CANONICAL_KINDS)
+            catalog.write_text(original)
+            for registry in (True, False):
+                failed = foundry_fleet.run_fleet(["NimbusT4"], out_dir=Path(tmp), registry_only=registry)
+                self.assertEqual(failed.exit_code, 1)
+                self.assertEqual(catalog.read_text(), original)
 
     def test_registry_only_validates_without_recompiling(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

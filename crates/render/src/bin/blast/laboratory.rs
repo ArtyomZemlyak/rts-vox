@@ -171,7 +171,7 @@ mod metrics;
 #[path = "laboratory/replay.rs"]
 mod replay;
 #[path = "laboratory/replay_digest.rs"]
-mod replay_digest;
+pub(super) mod replay_digest;
 #[path = "laboratory/section.rs"]
 mod section;
 pub(crate) use metric_fragments::{colour as fragment_metric_colour, quantize as metric_quantize, material as fragment_metric_material};

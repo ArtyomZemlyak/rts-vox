@@ -1,5 +1,18 @@
 # 19 — Voxel Studio
 
+## Комплекты окружения
+
+```powershell
+python -B scripts/asset-studio.py world-build data/asset-studio/world/alpine-kit.json --out out/world/alpine --jobs 2 --verify
+& "$env:CARGO_TARGET_DIR/sim-test/blast.exe" --scene out/world/alpine/scene.ron --world-kit out/world/alpine/manifest.json --look golden
+```
+
+Для Альп, Карьеров и Каменца комплекты также встроены в клиент. Сборка
+сверяет карту, порядок блоков и проёмы, сравнивает результаты для одного
+и двух потоков и проверяет геометрию чтением с диска.
+В [справочнике](../skills/voxel-studio/references/world-kits.md) описаны
+формат, обновление встроенных данных и проверка камерой.
+
 [Три подвижные машины Т1–Т3. Сборка и проверка на полигоне](voxel-studio/trio.md)
 
 [Интерактивный атлас моделей](voxel-studio/atlas.html) · [Как из рисунков получается объём](voxel-studio/guide.md) · [Разбор с картинками](voxel-studio/atlas.html#guide)

@@ -159,7 +159,8 @@ impl Bricks {
         Self {
             buffer: make_buffer(
                 "terrain occupied bricks and distant mip",
-                RELIEF_BASE + 2 * RELIEF_COLUMNS + 2 * (RELIEF_COLUMNS / 64),
+                RELIEF_BASE + 2 * RELIEF_COLUMNS + 2 * (RELIEF_COLUMNS / 64)
+                    + crate::world_props::damage::CAP,
             ),
             indices: make_buffer("terrain dirty bricks", DISTANT_MIP_BASE),
             coarse_indices: make_buffer("terrain dirty coarse bricks", DISTANT_MIP_BASE),

@@ -3612,6 +3612,12 @@ pub(crate) mod tests {
                     "crawler did not start: {id}"
                 );
             }
+            if id == 25 {
+                // Mission launch orders Hold. Explicitly dispatch the supplied drone.
+                assert!(app.world_mut().resource_mut::<Scene>().sim.battle_order(
+                    2, sim_core::blast::battle::Order::Build(0), None,
+                ));
+            }
             app.world_mut().resource_mut::<Scene>().sim.step();
             if id == 25 {
                 assert_eq!(
@@ -4357,13 +4363,16 @@ pub(crate) mod tests {
             .pending
             .take()
             .expect("world battle rebuild");
-        assert_eq!(layout.units.len(), 62);
+        assert_eq!(layout.units.len(), 64);
+        assert_eq!(layout.units[62].kind, RangeUnitKind::GrebenStorage);
+        assert_eq!(layout.units[63].kind, RangeUnitKind::KilFactoryT1);
         let block_count = layout.blocks.len();
         app.world_mut().resource_mut::<Scene>().sim =
             BlastRange::with_layout(config, layout).unwrap();
         app.update();
         let scene = app.world().resource::<Scene>();
-        assert_eq!(scene.sim.battle_counts(), [31, 31]);
+        // The yard adds two buildings and deploys a crawler with eight drones.
+        assert_eq!(scene.sim.battle_counts(), [42, 31]);
         assert_eq!(scene.sim.battle_base_integrity(), Some([100, 100]));
         assert_eq!(
             scene.sim.battle.phase,
@@ -4412,13 +4421,15 @@ pub(crate) mod tests {
             .pending
             .take()
             .expect("world battle reset rebuild");
-        assert_eq!(layout.units.len(), 62);
+        assert_eq!(layout.units.len(), 64);
+        assert_eq!(layout.units[62].kind, RangeUnitKind::GrebenStorage);
+        assert_eq!(layout.units[63].kind, RangeUnitKind::KilFactoryT1);
         assert_eq!(layout.blocks.len(), block_count);
         app.world_mut().resource_mut::<Scene>().sim =
             BlastRange::with_layout(config, layout).unwrap();
         app.update();
         let scene = app.world().resource::<Scene>();
-        assert_eq!(scene.sim.battle_counts(), [31, 31]);
+        assert_eq!(scene.sim.battle_counts(), [42, 31]);
         assert_eq!(scene.sim.battle_base_integrity(), Some([100, 100]));
         assert_eq!(
             scene.sim.battle.phase,

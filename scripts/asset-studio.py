@@ -984,6 +984,9 @@ def find_styles(query, limit=3, *, pipeline=None, material=None, damage=None):
 
 
 def main():
+    if sys.argv[1:2] == ["world-build"]:
+        import world_kit
+        return world_kit.main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
     styles = subs.add_parser("styles", help="find local visual references by form, surface, light or motion")

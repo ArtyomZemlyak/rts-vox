@@ -60,9 +60,10 @@ REGISTRY: dict[str, list[str]] = {
     "iris": ["Iris"],
 }
 
+EXTERNAL_VXM2_KINDS = ("EclipseT1", "AegisVortexT1", "BehemothT3", "NimbusT4")
 CANONICAL_KINDS: tuple[str, ...] = tuple(
     kind for kinds in REGISTRY.values() for kind in kinds
-)
+) + EXTERNAL_VXM2_KINDS
 KIND_TO_MODULE: dict[str, str] = {
     kind: module_name
     for module_name, kinds in REGISTRY.items()
@@ -331,7 +332,7 @@ def resolve_kinds(kinds: Sequence[str] | None = None) -> list[str]:
     """Validate case-sensitive kind names and deduplicate preserving order."""
     if not kinds:
         return list(CANONICAL_KINDS)
-    unknown = [kind for kind in kinds if kind not in KIND_TO_MODULE]
+    unknown = [kind for kind in kinds if kind not in KIND_RANK]
     if unknown:
         joined = ", ".join(repr(item) for item in unknown)
         raise ValueError(f"unknown case-sensitive kind(s): {joined}")
@@ -1292,6 +1293,22 @@ def _validate_existing_form(
 
 def validate_existing_kind(out_dir: Path, kind: str) -> dict[str, Any]:
     """Validate an already-compiled kind directory and required forms without recompiling."""
+    if kind in EXTERNAL_VXM2_KINDS:
+        from vxm2_to_foundry import read_cells
+
+        folder = out_dir / kind
+        body = json.loads((folder / "body.json").read_text("utf8"))
+        validate_body_json(body, expected_kind=kind)
+        stats = json.loads((folder / "stats.json").read_text("utf8"))
+        data = (folder / "model.vxm").read_bytes()
+        cells = read_cells(data, stats)
+        _require(stats["format"] == "VXM2" and stats["version"] == data[4]
+                 and stats["vxm_bytes"] == len(data), f"{kind}: stale VXM2 stats")
+        _require(body["mm"] == stats["mm"] and len(body["frames"]) == 1
+                 and body["frames"][0]["size"] == stats["dims"]
+                 and bytes.fromhex(body["frames"][0]["cells"]) == cells,
+                 f"{kind}: VXM2/body mismatch")
+        return stats
     forms = _forms_for_kind(kind)
     form_bodies: list[tuple[str | None, dict[str, Any]]] = []
     base_stats: dict[str, Any] | None = None
@@ -1539,6 +1556,14 @@ def _compile_kind_worker(
     single_kind: bool,
 ) -> KindOutcome:
     """Top-level picklable worker entry point for ProcessPoolExecutor."""
+    if kind in EXTERNAL_VXM2_KINDS:
+        try:
+            if from_glb_str:
+                raise ValueError("use vxm2_to_foundry.py to import VXM2 packs")
+            validate_existing_kind(Path(out_dir_str), kind)
+            return KindOutcome(kind=kind, ok=True, action="validated")
+        except Exception as exc:
+            return KindOutcome(kind=kind, ok=False, action="validate", error=str(exc))
     return compile_kind(
         kind,
         out_dir=Path(out_dir_str),
@@ -1547,6 +1572,17 @@ def _compile_kind_worker(
         verify=verify,
         single_kind=single_kind,
     )
+
+
+def _publish_catalog(path: Path, valid: list[str], text: str) -> str | None:
+    # Never turn a failed/missing external import into a destructive registry edit.
+    old = path.read_text("utf8") if path.exists() else ""
+    lost = [k for k in EXTERNAL_VXM2_KINDS if k not in valid and
+            (k in old or (path.parent / k).exists() or path.parent.resolve() == DEFAULT_OUT_DIR.resolve())]
+    if lost:
+        return "refusing to drop VXM2 packs: " + ", ".join(lost)
+    _write_file_atomic(path, text.encode("utf-8"))
+    return None
 
 
 def _check_catalog_matches(catalog_path: Path, expected_text: str) -> str | None:
@@ -1609,7 +1645,7 @@ def _run_registry_only(
     if verify:
         catalog_error = _check_catalog_matches(catalog_path, expected_catalog)
     else:
-        _write_file_atomic(catalog_path, expected_catalog.encode("utf-8"))
+        catalog_error = _publish_catalog(catalog_path, valid_kinds, expected_catalog)
 
     has_failures = any(not o.ok for o in outcomes) or catalog_error is not None
     return FleetResult(
@@ -1726,7 +1762,7 @@ def run_fleet(
     if verify:
         catalog_error = _check_catalog_matches(catalog_path, expected_catalog)
     elif out_dir.is_dir() or any(o.ok for o in outcomes):
-        _write_file_atomic(catalog_path, expected_catalog.encode("utf-8"))
+        catalog_error = _publish_catalog(catalog_path, valid_kinds, expected_catalog)
 
     failed = any(not o.ok for o in outcomes) or catalog_error is not None
     return FleetResult(

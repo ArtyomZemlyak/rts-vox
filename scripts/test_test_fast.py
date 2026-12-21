@@ -15,6 +15,17 @@ spec.loader.exec_module(fast)
 
 
 class SelectionTests(unittest.TestCase):
+    def test_vxm_bytes_invalidate_source_hash(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(fast, "ROOT", Path(folder)):
+            for name in ("Cargo.toml", "Cargo.lock", "scripts/cargo-local.ps1", "data/fleet/model.vxm"):
+                p = fast.ROOT / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"first")
+            before = fast.source_hash()
+            p.write_bytes(b"other")
+            self.assertNotEqual(before, fast.source_hash())
+
+
     def test_changed_binary_fails_before_creating_any_pass_proof(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -67,9 +78,9 @@ class SelectionTests(unittest.TestCase):
 
     def test_suite_merge_builds_each_target_once_and_keeps_all_filters(self):
         entries = fast.suite_entries(["movement-quick", "smoke", "ml-ui", "movement-quick"])
-        targets = [(package, target) for package, target, _ in entries]
+        targets = [(package, target) for package, target, _, _ in entries]
         self.assertEqual(len(targets), len(set(targets)))
-        self.assertIn("training::", dict(zip(targets, (filters for _, _, filters in entries)))[("render", "bin:blast")])
+        self.assertIn("training::", dict(zip(targets, (filters for _, _, filters, _ in entries)))[("render", "bin:blast")])
         self.assertEqual(entries[0][0:2], ("sim-core", "lib"))
         self.assertEqual(entries[0][2].count("gait::tests::"), 1)
         self.assertIn("walkers_keep_moving_across_small_reclaim_and_a_new_crater", entries[0][2])
@@ -94,7 +105,7 @@ class SelectionTests(unittest.TestCase):
         manual_merged = fast.suite_entries(component_suites)
         self.assertEqual(gate_entries, manual_merged)
         seen_targets = set()
-        for package, target, filters in gate_entries:
+        for package, target, filters, _ in gate_entries:
             self.assertNotIn((package, target), seen_targets)
             seen_targets.add((package, target))
             self.assertEqual(len(filters), len(set(filters)), f"Duplicate filter in {package}:{target}")

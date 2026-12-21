@@ -235,6 +235,10 @@ pub struct GasInput {
     pub params: GasParams,
     pub atmosphere: Atmosphere,
     pub terrain_words: Arc<Vec<u32>>,
+    /// Visible rays only. Published alongside StandardMaterial instances.
+    pub prop_mask: Arc<Vec<u32>>,
+    pub prop_revision: u64,
+    pub prop_dirty: bool,
     /// Bounded sparse heat/burn table used only by laboratory diagnostics.
     pub metric_words: Arc<Vec<u32>>,
     pub metric_revision: u64,
@@ -295,6 +299,9 @@ impl Default for GasInput {
             atmosphere: Atmosphere::default(),
             terrain_words: Arc::new(vec![]),
             metric_words: Arc::new(vec![0; (8192 + 16) * 4]),
+            prop_mask: default(),
+            prop_revision: 0,
+            prop_dirty: false,
             metric_revision: 0,
             ground_detail: ground_detail::GroundDetail::default(),
             water_regions: default(),
@@ -377,6 +384,9 @@ impl ExtractResource for GasInput {
             // doing so makes Arc::make_mut copy 157 MB on each moving tick.
             terrain_words: Arc::new(Vec::new()),
             metric_words: source.metric_words.clone(),
+            prop_mask: source.prop_mask.clone(),
+            prop_revision: source.prop_revision,
+            prop_dirty: false,
             metric_revision: source.metric_revision,
             ground_detail: source.ground_detail.extract_snapshot(),
             water_regions: source.water_regions.clone(),
@@ -1810,6 +1820,7 @@ struct Pipeline {
     metric: Buffer,
     metric_bytes: usize,
     metric_revision: u64,
+    prop_revision: u64,
     ground_detail_buf: Buffer,
     ground_detail_revision: u64,
     terrain_revision: u64,
@@ -2312,6 +2323,7 @@ fn init(
         metric,
         metric_bytes: (8192 + 16) * 4 * 4,
         metric_revision: u64::MAX,
+        prop_revision: u64::MAX,
         ground_detail_buf,
         ground_detail_revision: 0,
         terrain_revision: 0,
@@ -2384,6 +2396,14 @@ fn prepare(
         .then(std::time::Instant::now);
     let mut allocated_ns = 0;
     let mut params = input.params;
+    if !input.prop_mask.is_empty() && params.world_quality.x > 0.5 {
+        params.terrain.w = 1.0;
+        if input.prop_revision != pipeline.prop_revision {
+            queue.write_buffer(&pipeline.bricks.buffer, (crate::world_props::damage::BASE * 4) as u64,
+                le_bytes(&input.prop_mask).as_ref());
+            pipeline.prop_revision = input.prop_revision;
+        }
+    }
     params.terrain_wrap = Vec4::new(
         (input.window.origin[0] as u32 % input.window.dims[0].max(1)) as f32,
         (input.window.origin[1] as u32 % input.window.dims[1].max(1)) as f32,
@@ -3600,6 +3620,10 @@ mod lighting_tests {
     #[test]
     fn naga_validates_composed_lighting_passes() {
         let common = concat!(include_str!("terrain_common.wgsl"), "\n", include_str!("terrain_surface.wgsl"));
+        // Both exact DDA and the fitted surface must use the same CPU mask ABI.
+        let base = crate::world_props::damage::BASE;
+        assert_eq!(common.matches(&format!("bricks[{base}u+")).count(), 2);
+        assert_eq!(common.matches("visible_material(q,").count(), 2);
         let sampling = include_str!("gas_sampling.wgsl");
         let shadow = shadows::source(include_str!("mesh_shadows.wgsl"));
         let gi = include_str!("voxel_gi_common.wgsl");

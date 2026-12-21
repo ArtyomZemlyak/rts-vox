@@ -702,7 +702,10 @@ pub fn effective_config(
     delivery: Delivery,
     o: &Overrides,
 ) -> ExplosionConfig {
-    let mut c = weapon_config(energy, anni, power, delivery);
+    with_weapon_overrides(weapon_config(energy, anni, power, delivery), o)
+}
+
+pub(super) fn with_weapon_overrides(mut c: ExplosionConfig, o: &Overrides) -> ExplosionConfig {
     for (key, v) in &o.values {
         if let Some(f) = key.strip_prefix("weapon.") {
             set_weapon(&mut c, f, *v);

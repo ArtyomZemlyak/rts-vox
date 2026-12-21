@@ -27,6 +27,7 @@ pub mod look;
 #[cfg(test)]
 mod terrain_surface_tests;
 pub mod world_light;
+pub mod world_props;
 pub mod water_optics;
 pub mod model;
 pub mod occlusion;

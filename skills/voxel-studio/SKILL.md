@@ -13,9 +13,10 @@ Use the physical recipe and intended motion to choose the route.
 | Concept sheet or silhouette | Classic cells and Studio RON | [image-unit](references/image-unit.md) · compare masks and contact poses |
 | Existing rigid GLB or connected parts | VXP and paired RON | [GLB and assemblies](references/glb-assembly.md) · check every moving frame and attachment |
 | Terrain, prop, building or refinish | Staged recipe and voxel output | [Recipes](references/recipes.md) · compare occupancy and changed bounds |
+| Existing map blocks, forests and rocks | `world-build` and a matched map | [World kits](references/world-kits.md) |
 | Dry depth, normals and layout | Asset Studio v2 heightfield | [Terrain V6](references/terrain-v6.md) · protect routes and verify packed layers |
 | Parametric fleet solids | Registered VXM1 and body.json | [Foundry](../foundry-3d/SKILL.md) · verify the registry and catalog fingerprint |
-| Textured Blender hero model | VXM2 v1 and matching Studio scenes | [AAA](../aaa-3d-pbr/SKILL.md) · independent readback, replay and native captures |
+| Textured Blender hero model | VXM2 v2 or v1 and matching Studio scenes | [AAA](../aaa-3d-pbr/SKILL.md) · independent readback, replay and native captures |
 
 Classic stock registrations come from stock_fleet.py. Foundry has its own registry.
 A standalone Studio package does not enroll a new fleet kind.
@@ -42,3 +43,16 @@ python scripts/image-preview.py "$shots/0000.png"
 
 Inspect the companion `*.preview.jpg` first. Use a targeted crop only for a specific
 detail. Paused frames show appearance. Compare performance in identical unpaused runs.
+
+## V8 and world rendering
+
+VXM2 v2 uses 4096x4096 KTX2 BC7 sRGB albedo, BC5 tangent normal and BC7
+linear ORM, with 256x256 QOI emission and a 2048x2048 BC7 burned ORM.
+Check BC and CPU expansion. `ArmorExt` applies microdetail before lighting.
+Only `crates/render/src/model/armor_ext.wgsl` may use Bevy imports and shader
+defs. Keep signed remainder out of all WGSL. EclipseT1 has twin kinetic barrels.
+The single Studio source bore is mirrored in the registered physical body.
+
+Use [world kits](../voxel-studio/references/world-kits.md) for `world-build`,
+smooth terrain, destructible structures, instanced trees and rocks. Compare
+`--look golden`, `overcast`, `dusk` and `legacy` with a fixed camera.

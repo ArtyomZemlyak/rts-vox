@@ -11,9 +11,12 @@ fn setup(id: usize) -> (BlastRange, MissionRun) {
     let base = RangeLayout::from_ron(include_str!("../../../../../../data/range-km.ron")).unwrap();
     let cfg =
         ExplosionConfig::from_ron(include_str!("../../../../../../data/explosion.ron")).unwrap();
-    let mut sim = BlastRange::with_layout(cfg, preset.apply_to(base).unwrap()).unwrap();
-    sim.set_physics_workers(4);
-    sim.set_navigation_workers(8);
+    // These finite campaign fixtures assert Victory, unlike the endless menu sandbox.
+    let mut layout = preset.apply_to(base).unwrap();
+    layout.endless_battle = false;
+    let mut sim = BlastRange::with_layout(cfg, layout).unwrap();
+    sim.set_physics_workers(2);
+    sim.set_navigation_workers(2);
     sim.start_battle().unwrap();
     let mut run = MissionRun::new(preset.mission.unwrap());
     run.begin(&mut sim, 1);
@@ -229,22 +232,52 @@ fn mission_t3_auto_reports_critical_gun_loss_without_ending_sim() {
     move_group(&mut sim, &actors, point);
     attack(&mut sim, &[0], 4);
     let mut view = View::new(&sim, 1);
-    let mut automatic = false;
-    while sim.tick < 9000 && sim.battle.phase == Phase::Fighting && run.failure.is_none() {
+    while sim.tick < 9000 && sim.battle.phase == Phase::Fighting && run.step == 0 {
+        sim.step();
         view.update(&sim, 1);
         run.update(&view);
-        if run.step > 0 && !automatic {
-            automatic = true;
-            for id in 0..sim.units.len() {
-                if sim.allied(id) {
-                    sim.battle_order(id, Order::Auto, None);
-                }
-            }
-        }
-        if run.failure.is_none() {
-            sim.step();
+    }
+    assert!(run.step > 0 && run.failure.is_none());
+    for id in 0..sim.units.len() {
+        if sim.allied(id) {
+            sim.battle_order(id, Order::Auto, None);
         }
     }
+    sim.step();
+    // An automatic battery can now win intact. Exercise a reproducible physical
+    // loss instead of relying on the opponent hitting exactly the muzzle.
+    // Charge each separated cell to debris and re-evaluate via normal load.
+    let gun = &mut sim.units[0];
+    assert!(gun.status.weapon && gun.articulated_siege());
+    let path = *gun.weapon_path(0).unwrap();
+    let x = path.max[0] - 1;
+    for y in path.min[1]..path.max[1] {
+        for z in path.min[2]..path.max[2] {
+            let cell = [x, y, z].map(usize::from);
+            let body = &gun.body.segments[0].body;
+            if !body.vol.get(cell[0], cell[1], cell[2]) {
+                continue;
+            }
+            let (total, motion) = sim.matter.body_price(body, cell);
+            sim.matter.aside(total - motion, |matter| {
+                assert!(matches!(
+                    matter.crush(0, gun, 1, cell, &gun.seg_frames[0]),
+                    sim_core::blast::matter::ClaimResult::Applied
+                ));
+            });
+            assert!(gun.body.segments[0].body.remove(cell[0], cell[1], cell[2]));
+            gun.seg_removed.push((0, [x, y, z]));
+            gun.seg_detached += 1;
+            gun.revision += 1;
+        }
+    }
+    assert!(!gun.barrel_connected(0));
+    let checkpoint = sim.snapshot();
+    let config = sim.config.clone();
+    drop(sim);
+    let sim = BlastRange::restore(config, &checkpoint).expect("severed T3 checkpoint");
+    view.update(&sim, 1);
+    run.update(&view);
     println!(
         "CRITICAL_GUN tick={} phase={:?} own={:?} hash={:016x}",
         sim.tick,
@@ -263,8 +296,15 @@ fn mission_t3_auto_reports_critical_gun_loss_without_ending_sim() {
 #[test]
 #[ignore = "full twelve-mission playthroughs; run explicitly in release"]
 fn mission_stock_playthroughs_use_real_orders_and_reach_victory() {
-    for id in 6..range_skirmish::STOCK.len() {
+    // The twelve deployment missions, from artillery through base defence.
+    // Later stock entries include scripted economy scenarios without a Reach goal.
+    for id in 6..=17 {
         let (mut sim, mut run) = setup(id);
+        if id == 10 {
+            let target = &sim.units[3].body;
+            let (price, _) = sim.matter.body_price(target, [0; 3]);
+            println!("T1 cell={}mm price={}mJ", target.mm, price);
+        }
         let own: Vec<_> = (0..sim.units.len()).filter(|&i| sim.allied(i)).collect();
         for _ in 0..60 {
             sim.step();
