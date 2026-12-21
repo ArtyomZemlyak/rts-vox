@@ -45,8 +45,9 @@ fn depth_at(p: vec2<i32>, hi: vec2<i32>) -> f32 {
 }
 
 fn normal_at(p: vec2<i32>, hi: vec2<i32>) -> vec3<f32> {
-    let n = textureLoad(normal_tex, clamp(p, vec2<i32>(0, 0), hi), 0).xyz;
-    return normalize(n * 2.0 - vec3<f32>(1.0, 1.0, 1.0));
+    let n = textureLoad(normal_tex, clamp(p, vec2<i32>(0, 0), hi), 0).xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
+    let l2 = dot(n, n);
+    return select(vec3<f32>(0.0, 0.0, 1.0), n * inverseSqrt(max(l2, 1e-10)), l2 > 1e-8);
 }
 
 @fragment

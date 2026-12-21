@@ -16,6 +16,7 @@ impl DisplayPipeline {
                     (3, uniform_buffer::<GasParams>(false)),
                     (4, storage_buffer_read_only::<Vec<GpuCell>>(false)),
                     (8, storage_buffer::<Vec<GpuCell>>(false)),
+                    (12, storage_buffer_read_only::<[u32; 6]>(false)),
                 ),
             ),
         );
@@ -34,20 +35,26 @@ impl DisplayPipeline {
 struct SampleKey {
     simulated: u32,
     applied: u64,
-    edge: f32,
-    field_edge: f32,
-    sun: Vec4,
-    time: f32,
+    edge: u32,
+    field_edge: u32,
+    sun: [u32; 4],
+    time_step: i32,
+    age_step: i32,
+    weapon_x: u32,
+    source_w: u32,
 }
 impl SampleKey {
     fn new(p: &GasParams, simulated: u32, applied: u64) -> Self {
         Self {
             simulated,
             applied,
-            edge: p.charge.z,
-            field_edge: p.origin.w,
-            sun: p.sun,
-            time: p.weapon.y,
+            edge: p.charge.z.to_bits(),
+            field_edge: p.origin.w.to_bits(),
+            sun: p.sun.to_array().map(f32::to_bits),
+            time_step: (p.weapon.y * 60.0).round() as i32,
+            age_step: (p.control.y * 0.5).round() as i32,
+            weapon_x: p.weapon.x.to_bits(),
+            source_w: p.source.w.to_bits(),
         }
     }
 }
@@ -70,6 +77,7 @@ impl Display {
         uniform: &UniformBuffer<GasParams>,
         gas_pools: &[Buffer; 2],
         display_pool: &Buffer,
+        bounds_pool: &Buffer,
         pipeline: &DisplayPipeline,
         device: &RenderDevice,
         cache: &PipelineCache,
@@ -87,6 +95,7 @@ impl Display {
             offset: display_slice_byte_offset(region_slot),
             size: std::num::NonZeroU64::new(u64::from(n).pow(3) * 32),
         });
+        let bounds_binding = bounds_slice_binding(bounds_pool, region_slot);
         let layout = cache.get_bind_group_layout(&pipeline.layout);
         let groups = std::array::from_fn(|i| {
             device.create_bind_group(
@@ -96,6 +105,7 @@ impl Display {
                     (3, uniform.binding().unwrap()),
                     (4, gas_slice_binding(gas_pools, region_slot, i)),
                     (8, display_binding.clone()),
+                    (12, bounds_binding.clone()),
                 )),
             )
         });
@@ -114,6 +124,9 @@ impl Display {
         pipeline: &ComputePipeline,
         encoder: &mut CommandEncoder,
     ) {
+        if p.control.z < 0.001 {
+            return;
+        }
         let key = SampleKey::new(p, simulated, applied);
         if self.key == Some(key) {
             return;
@@ -144,13 +157,16 @@ mod tests {
         let k = SampleKey::new(&p, 1, 2);
         assert!(k != SampleKey::new(&p, 2, 2));
         assert!(k != SampleKey::new(&p, 1, 3));
-        for input in 0..4 {
+        for input in 0..7 {
             let mut changed = p;
             match input {
                 0 => changed.charge.z += 0.1,
                 1 => changed.origin.w += 0.1,
                 2 => changed.sun.x += 0.1,
-                _ => changed.weapon.y += 0.1,
+                3 => changed.weapon.y += 0.1,
+                4 => changed.control.y += 4.0,
+                5 => changed.weapon.x += 1.0,
+                _ => changed.source.w += 4.0,
             }
             assert!(k != SampleKey::new(&changed, 1, 2));
         }

@@ -81,7 +81,7 @@ fn display_cell_at(
         detail.w=soft_density;
 
         if soft_density>0.002 {
-            let sun=normalize(p.sun.xyz);
+            let sun=safe_direction(p.sun.xyz);
             // Smooth 3D volumetric density gradient normal replaces cubic DDA face normals.
             let gx=field_at(gas_base,gas_pos+vec3(0.95,0.0,0.0)).w-field_at(gas_base,gas_pos-vec3(0.95,0.0,0.0)).w;
             let gy=field_at(gas_base,gas_pos+vec3(0.0,0.95,0.0)).w-field_at(gas_base,gas_pos-vec3(0.0,0.95,0.0)).w;
@@ -153,20 +153,35 @@ fn plume_ray_energy_mask(ro:vec3<f32>,rd:vec3<f32>,t0:f32,t1:f32)->u32 {
 }
 
 // Only skimming lights take this path. The whole segment is shorter than
-// 30 voxels. Cross every voxel face without carrying the full distant-terrain
-// and smooth primary-ray traversal in the innermost plume sample loop.
+// 30 voxels. Cross every voxel face inside the active terrain window, failing
+// open above/outside terrain top and ignoring unit occupancy (15) & prop masks.
 fn plume_light_visible(a:vec3<f32>,b:vec3<f32>)->bool {
-    if !local_contains(a) || !local_contains(b) {return false;}
-    let v=b-a;
+    let d=b-a;
+    if dot(d,d)<1e-6 {return true;}
+    let lo=p.terrain_origin.xyz;
+    let hi=vec3(lo.x+p.terrain.x,min(lo.y+p.terrain.y,max(lo.y,p.terrain_origin.w)),lo.z+p.terrain.z);
+    if any(hi<=lo) {return true;}
+    let inv=1.0/select(vec3(1e-30),d,d!=vec3(0.0));
+    let t0v=(lo-a)*inv;
+    let t1v=(hi-a)*inv;
+    let near_v=min(t0v,t1v);
+    let far_v=max(t0v,t1v);
+    let seg0=max(0.0,max(near_v.x,max(near_v.y,near_v.z)));
+    let seg1=min(1.0,min(far_v.x,min(far_v.y,far_v.z)));
+    if seg0>=seg1 {return true;}
+    let p0=clamp(a+d*(seg0+1e-4),lo,hi-vec3(1e-4));
+    let p1=clamp(a+d*(seg1-1e-4),lo,hi-vec3(1e-4));
+    let v=p1-p0;
     let stride=vec3<i32>(sign(v));
     let dt=1.0/max(abs(v),vec3(1e-12));
-    let first=select(fract(a),1.0-fract(a),v>vec3(0.0));
+    let first=select(fract(p0),1.0-fract(p0),v>vec3(0.0));
     var face=select(vec3(1e20),first*dt,abs(v)>vec3(0.0));
-    var q=vec3<i32>(floor(a));
-    let end=vec3<i32>(floor(b));
+    var q=vec3<i32>(floor(p0));
+    let end=vec3<i32>(floor(p1));
     // 30 * sqrt(3) plus endpoint cells. Fail closed near numerical ties.
     for(var step=0u;step<56u;step++) {
-        if packed_material(q).y!=0u {return false;}
+        let m=visible_material(q,packed_material(q).y);
+        if m!=0u && m!=15u {return false;}
         if all(q==end) {return true;}
         let hit=min(face.x,min(face.y,face.z));
         let axes=face<=vec3(hit);

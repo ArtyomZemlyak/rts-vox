@@ -221,12 +221,36 @@ mod tests {
 }
 
 /// Use only spare tiled slots. Iteration order breaks ties deterministically.
+pub(super) fn prev_skimming_positions(params: &render::gas::GasParams) -> ([Vec3; 4], usize) {
+    let mut positions = [Vec3::ZERO; 4];
+    let mut n = 0usize;
+    for src in &params.energy_sources {
+        if (src.weapon.x - 4.0).abs() < 0.01 && src.energy.w > 0.0 && n < 4 {
+            positions[n] = src.energy.truncate();
+            n += 1;
+        }
+    }
+    (positions, n)
+}
+
+#[cfg(test)]
 pub(super) fn skimming_lights(
     sim: &BlastRange,
     events: &timeline::Timeline,
     params: &mut render::gas::GasParams,
     count: usize,
     fraction: f32,
+) -> usize {
+    skimming_lights_with_incumbents(sim, events, params, count, fraction, &([Vec3::ZERO; 4], 0))
+}
+
+pub(super) fn skimming_lights_with_incumbents(
+    sim: &BlastRange,
+    events: &timeline::Timeline,
+    params: &mut render::gas::GasParams,
+    count: usize,
+    fraction: f32,
+    incumbents: &([Vec3; 4], usize),
 ) -> usize {
     use render::gas::{EnergySource, ENERGY_SOURCES};
     let limit = (ENERGY_SOURCES - count).min(4);
@@ -236,7 +260,13 @@ pub(super) fn skimming_lights(
     let now = timeline::seconds(sim.tick, fraction);
     let mut best = [(f32::NEG_INFINITY, EnergySource::default()); 4];
     let mut offer = |at: Vec3, strength: f32, colour: Vec3| {
-        let score = strength / (400.0 + at.distance_squared(params.camera.truncate()));
+        let mut score = strength / (400.0 + at.distance_squared(params.camera.truncate()));
+        if incumbents.0[..incumbents.1]
+            .iter()
+            .any(|&prev| prev.distance_squared(at) < 49.0)
+        {
+            score *= 1.24;
+        }
         let index = best.partition_point(|(s, _)| *s >= score);
         if index >= limit {
             return;
@@ -306,7 +336,28 @@ pub(super) fn skimming_lights(
     used
 }
 
-pub(super) fn ribbons(out: &mut MeshBuf, sim: &BlastRange, eye: Vec3, fraction: f32, pixel: f32) {
+pub(super) fn round_born_this_tick(events: &timeline::Timeline, tick: u32, start: Vec3) -> bool {
+    let tick_start = timeline::seconds(tick, 0.0);
+    events
+        .events
+        .iter()
+        .rev()
+        .take_while(|e| tick_start - e.born <= 0.06)
+        .any(|e| {
+            e.kind == timeline::Kind::Muzzle
+                && tick_start >= e.born - 0.005
+                && e.at.distance_squared(start) < 25.0
+        })
+}
+
+pub(super) fn ribbons(
+    out: &mut MeshBuf,
+    sim: &BlastRange,
+    events: &timeline::Timeline,
+    eye: Vec3,
+    fraction: f32,
+    pixel: f32,
+) {
     for round in sim.battle.rounds.iter().take(TRACER_CAP) {
         let colour = match round.weapon {
             BattleWeapon::Energy => Vec3::new(0.35, 2.4, 6.0),
@@ -319,7 +370,15 @@ pub(super) fn ribbons(out: &mut MeshBuf, sim: &BlastRange, eye: Vec3, fraction: 
         let start = point(round.previous);
         let delta = point(round.pos) - start;
         let head = start + delta * fraction;
-        let tail = head - delta.clamp_length_max(60.0 / 0.44) * fraction.min(0.44);
+        let tail_reach = if round_born_this_tick(events, sim.tick, start) {
+            fraction.min(0.44)
+        } else {
+            0.44
+        };
+        let tail = head - delta.clamp_length_max(60.0 / 0.44) * tail_reach;
+        if (head - tail).length_squared() < 1e-4 {
+            continue;
+        }
         let w = (pixel * 0.8).max(if round.weapon == BattleWeapon::Energy {
             1.2
         } else {
@@ -344,6 +403,136 @@ pub(super) fn ribbons(out: &mut MeshBuf, sim: &BlastRange, eye: Vec3, fraction: 
             eye,
             w,
             colour.extend(0.86 * fade).to_array(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod ribbon_and_skimming_tests {
+    use super::*;
+
+    #[test]
+    fn mid_flight_ribbons_keep_constant_length_at_zero_fraction_tick_boundary() {
+        let layout = effects_battle_layout();
+        let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        sim.start_battle().unwrap();
+        assert!(sim.battle_order(0, sim_core::blast::battle::Order::Attack(1), None));
+        sim.battle.actors[1].order = sim_core::blast::battle::Order::Hold;
+        let mut fx = Effects::default();
+        fx.before(&sim);
+        for _ in 0..160 {
+            sim.step();
+            fx.capture(&sim);
+            if sim.battle.rounds.iter().any(|r| r.pos != r.previous) {
+                break;
+            }
+        }
+        assert!(
+            sim.battle.rounds.iter().any(|r| r.pos != r.previous),
+            "expected moving round on first flight tick"
+        );
+        let eye = Vec3::new(300.0, 24.0, 4000.0);
+        let max_quad_len = |b: &MeshBuf| {
+            b.pos
+                .chunks_exact(4)
+                .map(|q| {
+                    (0..4)
+                        .map(|i| Vec3::from(q[i]).distance(Vec3::from(q[(i + 1) % 4])))
+                        .fold(0.0f32, f32::max)
+                })
+                .fold(0.0f32, f32::max)
+        };
+        // First flight tick from muzzle: fraction=0.0 clamps tail to muzzle (0 length, no rear poke).
+        let mut birth_zero = MeshBuf::default();
+        ribbons(&mut birth_zero, &sim, &fx.timeline, eye, 0.0, 0.4);
+        assert!(
+            max_quad_len(&birth_zero) < 0.05,
+            "muzzle-exit ribbon at fraction=0 must not extend behind muzzle, got {}",
+            max_quad_len(&birth_zero)
+        );
+
+        // Next tick (mid-flight): fraction=0.0 must preserve full ribbon length instead of collapsing to 0!
+        sim.step();
+        fx.capture(&sim);
+        assert!(!sim.battle.rounds.is_empty(), "round should remain in flight on mid-flight tick");
+        let mut flight_zero = MeshBuf::default();
+        let mut flight_mid = MeshBuf::default();
+        ribbons(&mut flight_zero, &sim, &fx.timeline, eye, 0.0, 0.4);
+        ribbons(&mut flight_mid, &sim, &fx.timeline, eye, 0.5, 0.4);
+        assert!(
+            max_quad_len(&flight_zero) > 6.0
+                && (max_quad_len(&flight_zero) - max_quad_len(&flight_mid)).abs() < 0.05,
+            "mid-flight ribbon collapsed at tick boundary: zero={} mid={}",
+            max_quad_len(&flight_zero),
+            max_quad_len(&flight_mid)
+        );
+    }
+
+    #[test]
+    fn skimming_lights_use_camera_focus_and_incumbent_hysteresis() {
+        let layout = effects_battle_layout();
+        let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        sim.tick = 20;
+        let now = timeline::seconds(sim.tick, 0.5);
+        // Fill 23 primary slots so only 1 spare skimming slot (`ENERGY_SOURCES - 23 == 1`) competes.
+        let count = render::gas::ENERGY_SOURCES - 1;
+        let focus = Vec3::new(400.0, 20.0, 300.0);
+        let mut events = timeline::Timeline::default();
+        events.push(
+            timeline::Kind::Muzzle,
+            0,
+            Vec3::new(379.0, 22.0, 300.0),
+            Vec3::X,
+            1.0,
+            now - 0.01,
+        );
+        events.push(
+            timeline::Kind::Muzzle,
+            1,
+            Vec3::new(10.0, 22.0, 10.0),
+            Vec3::X,
+            1.0,
+            now - 0.01,
+        );
+        let mut params = render::gas::GasParams::default();
+        params.camera = focus.extend(1.0);
+        let none = ([Vec3::ZERO; 4], 0);
+        assert_eq!(
+            skimming_lights_with_incumbents(&sim, &events, &mut params, count, 0.5, &none),
+            1
+        );
+        assert!(
+            params.energy_sources[count].energy.truncate().distance(focus) < 25.0,
+            "skimming light must select muzzle near active camera focus, not origin (0,0,0)"
+        );
+
+        // Add an almost-tied challenger at distance 18u while incumbent is at distance 19u:
+        // incumbent hysteresis keeps the incumbent slot rather than strobing.
+        let inc = prev_skimming_positions(&params);
+        let mut events2 = timeline::Timeline::default();
+        events2.push(
+            timeline::Kind::Muzzle,
+            0,
+            Vec3::new(379.0, 22.0, 300.0),
+            Vec3::X,
+            1.0,
+            now - 0.01,
+        );
+        events2.push(
+            timeline::Kind::Muzzle,
+            1,
+            Vec3::new(416.0, 22.0, 300.0),
+            Vec3::X,
+            1.0,
+            now - 0.01,
+        );
+        assert_eq!(
+            skimming_lights_with_incumbents(&sim, &events2, &mut params, count, 0.5, &inc),
+            1
+        );
+        assert!(
+            (params.energy_sources[count].energy.x - 381.0).abs() < 1.0,
+            "incumbent slot hysteresis must hold against a marginal challenger"
         );
     }
 }

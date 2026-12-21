@@ -9,6 +9,7 @@ pub(super) struct Input<'a> {
     pub effects: &'a Effects,
     pub particles: &'a [(&'a Particle, Vec3, f32)],
     pub eye: Vec3,
+    pub cam_up: Vec3,
     pub now: f32,
     pub fraction: f32,
     pub poses: &'a Poses,
@@ -20,6 +21,7 @@ pub(super) struct Prepared {
     pub hot: Option<Mesh>,
     pub smoke: Option<Mesh>,
     pub splat: Option<Mesh>,
+    pub splat_blend: Option<Mesh>,
 }
 fn ready(buffer: MeshBuf) -> Option<Mesh> {
     (!buffer.is_empty()).then(|| fire_mesh(buffer))
@@ -162,10 +164,15 @@ pub(super) fn prepare(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) ->
         .particles
         .iter()
         .filter(|(p, _, _)| {
-            (!p.smoke && matches!(p.contact, Some(ContactKind::Spark | ContactKind::Flash)))
-                || p.burst_dust
-                || p.dust_material != 0
-                || p.contact == Some(ContactKind::Dust)
+            matches!(p.motion, Motion::Muzzle { .. })
+                || (!p.smoke && matches!(p.contact, Some(ContactKind::Spark | ContactKind::Flash)))
+        })
+        .count();
+    let particle_splat_blend = input
+        .particles
+        .iter()
+        .filter(|(p, _, _)| {
+            matches!(p.motion, Motion::Spray | Motion::Track | Motion::Vortex(_))
         })
         .count();
     let mut smoke_count = particle_smoke;
@@ -177,6 +184,7 @@ pub(super) fn prepare(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) ->
         + input.sim.battle.rounds.len()
         + input.effects.heat_spots.len();
     let splat_count = particle_splat
+        + particle_splat_blend
         + input.effects.tracers.len()
         + (input.sim.battle.lasers.len() + input.sim.battle.walker_lasers.len()) * 5
         + input.sim.construction_print_traces().len() * 6
@@ -198,29 +206,33 @@ pub(super) fn prepare(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) ->
             && hot_count >= 32
             && smoke_count + hot_count + splat_count >= 256
     }) {
-        let (mut hot_mesh, mut smoke_mesh, mut splat_mesh) = (None, None, None);
+        let (mut hot_mesh, mut smoke_mesh, mut splat_mesh, mut splat_blend_mesh) =
+            (None, None, None, None);
         let results = pool.scope(|scope| {
-            scope.spawn(async move { (false, ready(smoke_with_pool(input, Some(pool)))) });
-            scope.spawn(async move { (true, ready(splat(input))) });
+            scope.spawn(async move { (0u8, ready(smoke_with_pool(input, Some(pool)))) });
+            scope.spawn(async move { (1u8, ready(splat(input))) });
+            scope.spawn(async move { (2u8, ready(splat_blend(input))) });
             hot_mesh = ready(hot(input));
         });
-        for (is_splat, m) in results {
-            if is_splat {
-                splat_mesh = m;
-            } else {
-                smoke_mesh = m;
+        for (tag, m) in results {
+            match tag {
+                0 => smoke_mesh = m,
+                1 => splat_mesh = m,
+                _ => splat_blend_mesh = m,
             }
         }
         Prepared {
             hot: hot_mesh,
             smoke: smoke_mesh,
             splat: splat_mesh,
+            splat_blend: splat_blend_mesh,
         }
     } else {
         Prepared {
             hot: compact(hot(input)),
             smoke: compact(smoke_with_pool(input, pool)),
             splat: compact(splat(input)),
+            splat_blend: compact(splat_blend(input)),
         }
     }
 }
@@ -354,6 +366,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
         effects: fx,
         particles,
         eye,
+        cam_up,
         now,
         fraction,
         poses,
@@ -677,7 +690,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
     }
     for &(p, at, t) in particles.iter().filter(|(p, _, _)| !p.smoke) {
         if p.burst_flash {
-            blast_flash(&mut hot, at, eye, p, t, fx.timeline.first_after);
+            blast_flash(&mut hot, at, eye, cam_up, p, t, fx.timeline.first_after);
             continue;
         }
         if let Some(kind) = p.contact {
@@ -718,6 +731,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
                 &mut hot,
                 at,
                 eye,
+                cam_up,
                 Vec2::new(0.94, 1.35) * edge,
                 lean,
                 col,
@@ -726,7 +740,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
         } else {
             let phase = noise(p.seed) * std::f32::consts::TAU + t * 3.2;
             let lean = Vec3::new(phase.sin(), 0.0, phase.cos()) * 0.24;
-            soft_billows(&mut hot, at, eye, Vec2::new(0.61, 1.10) * edge, lean, col, phase);
+            soft_billows(&mut hot, at, eye, cam_up, Vec2::new(0.61, 1.10) * edge, lean, col, phase);
         }
     }
     let mut wreck_flames = 0;
@@ -759,6 +773,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
                 &mut hot,
                 centre + Vec3::Y * size,
                 eye,
+                cam_up,
                 Vec2::new(size, size * 1.9),
                 Vec3::X * (0.22 * phase.cos()),
                 [3.4, 0.54, 0.018, 0.56],
@@ -787,18 +802,29 @@ fn hot(input: Input<'_>) -> MeshBuf {
     hot
 }
 
-fn blast_flash(buf: &mut MeshBuf, at: Vec3, eye: Vec3, p: &Particle, t: f32, previous: f32) {
+fn blast_flash(
+    buf: &mut MeshBuf,
+    at: Vec3,
+    eye: Vec3,
+    cam_up: Vec3,
+    p: &Particle,
+    t: f32,
+    previous: f32,
+) {
     let age = t * p.life;
     let r = p.edge * (0.36 + 1.50 * (1.0 - (-18.0 * age).exp()));
-    let centre = at + Vec3::Y * r * (0.18 + 0.33 * t);
+    let to_eye = (eye - at).normalize_or(Vec3::Y);
+    let centre = at + Vec3::Y * r * (0.38 + 0.36 * t) + to_eye * (r * 0.22);
     let fade = 1.0 - smooth01(t);
     let phase = noise(p.seed) * 6.283 + t * 2.7;
+    let start_v = buf.pos.len();
     // The short exposure may fall wholly between two presented samples.
     if age < 0.014 || (previous <= p.born && age < 0.11) {
         soft_billows(
             buf,
             centre,
             eye,
+            cam_up,
             Vec2::new(0.83, 0.69) * p.edge,
             Vec3::ZERO,
             [22.0, 17.0, 9.0, 0.88],
@@ -810,6 +836,7 @@ fn blast_flash(buf: &mut MeshBuf, at: Vec3, eye: Vec3, p: &Particle, t: f32, pre
         buf,
         centre,
         eye,
+        cam_up,
         Vec2::new(r, 0.93 * r),
         Vec3::ZERO,
         body.extend(0.78 * fade).to_array(),
@@ -818,7 +845,7 @@ fn blast_flash(buf: &mut MeshBuf, at: Vec3, eye: Vec3, p: &Particle, t: f32, pre
     for i in 0..8 {
         let a = i as f32 * 2.39996 + phase * 0.19;
         let n = noise(p.seed.wrapping_add(i * 11));
-        let offset = Vec3::new(a.cos(), n * 1.1 - 0.18, a.sin())
+        let offset = Vec3::new(a.cos(), n * 1.1 - 0.12, a.sin())
             * r
             * (0.44 + 0.17 * (a * 3.0 + phase).sin());
         let col = Vec3::new(5.2, 0.95, 0.045).lerp(Vec3::new(1.7, 0.15, 0.006), t + n * 0.16);
@@ -826,11 +853,22 @@ fn blast_flash(buf: &mut MeshBuf, at: Vec3, eye: Vec3, p: &Particle, t: f32, pre
             buf,
             centre + offset,
             eye,
+            cam_up,
             Vec2::new(0.62, 0.73) * r * (0.67 + n * 0.55),
             offset.normalize_or_zero() * 0.18,
             col.extend(fade * 0.67).to_array(),
             phase + a,
         );
+    }
+    // Feather lower fireball skirt as it meets the ground plane so depth
+    // intersection never slices a razor-sharp horizontal polygon cut.
+    let floor_y = at.y + 0.12;
+    let feather = (r * 0.42).max(0.8);
+    for (pos, col) in buf.pos[start_v..].iter_mut().zip(&mut buf.col[start_v..]) {
+        col[3] *= smooth01((pos[1] - floor_y) / feather);
+        if pos[1] < floor_y {
+            pos[1] = floor_y;
+        }
     }
 }
 #[cfg(test)]
@@ -868,6 +906,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             let alpha = env * if is_flame_ember { 0.18 } else { 0.20 };
             puff(
                 input.eye,
+                input.cam_up,
                 &mut smoke,
                 at,
                 scale,
@@ -878,20 +917,22 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             continue;
         }
         if matches!(p.motion, Motion::Spray) {
-            let fade = (1.0 - smooth01((t - 0.4) / 0.6)) * 0.82;
+            let fade = (1.0 - smooth01((t - 0.4) / 0.6)) * 0.74;
             soft_billows(
                 &mut smoke,
                 at,
                 input.eye,
+                input.cam_up,
                 Vec2::new(0.67, 1.45 - t * 0.7) * p.edge,
                 p.velocity.with_y(0.0).normalize_or_zero() * 0.21,
-                [0.84, 0.94, 1.0, fade],
+                [0.82, 0.92, 0.98, fade],
                 noise(p.seed) * 6.28 + t,
             );
         } else if p.trail_smoke {
             let fade = (t * 12.0).min(1.0) * (1.0 - t).powi(2);
             puff(
                 input.eye,
+                input.cam_up,
                 &mut smoke,
                 at,
                 p.edge * (0.7 + t * 0.8),
@@ -903,6 +944,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             let fade = (t * 10.0).min(1.0) * (1.0 - t).powi(2);
             puff(
                 input.eye,
+                input.cam_up,
                 &mut smoke,
                 at,
                 p.edge * (0.75 + t * 0.9),
@@ -941,6 +983,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             let shade = 0.43 + noise(p.seed) * 0.08;
             puff(
                 input.eye,
+                input.cam_up,
                 &mut smoke,
                 at,
                 p.edge * (0.75 + t * 0.65),
@@ -961,10 +1004,11 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             let fade = (t * 9.0).min(1.0) * (1.0 - t).powi(2);
             puff(
                 input.eye,
+                input.cam_up,
                 &mut smoke,
                 at,
-                p.edge * (1.05 + t * 1.6),
-                [rgb[0]*1.45, rgb[1]*1.32, rgb[2]*1.12, fade * 0.62],
+                p.edge * (1.05 + t * 1.55),
+                [rgb[0] * 1.06, rgb[1] * 1.02, rgb[2] * 0.96, fade * 0.54],
                 p,
                 t,
             );
@@ -974,6 +1018,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             let warm = (1.0 - smooth01(t / 0.30)).powi(2);
             puff(
                 input.eye,
+                input.cam_up,
                 &mut smoke,
                 at,
                 p.edge * (0.72 + t * 0.88),
@@ -992,6 +1037,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             let warm = (1.0 - smooth01(t * 2.2)).powi(2);
             puff(
                 input.eye,
+                input.cam_up,
                 &mut smoke,
                 at,
                 p.edge * (0.68 + t * 1.40),
@@ -1009,7 +1055,17 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
     smoke
 }
 
-fn puff(eye: Vec3, buf: &mut MeshBuf, at: Vec3, edge: f32, col: [f32; 4], p: &Particle, t: f32) {
+#[allow(clippy::too_many_arguments)]
+fn puff(
+    eye: Vec3,
+    cam_up: Vec3,
+    buf: &mut MeshBuf,
+    at: Vec3,
+    edge: f32,
+    col: [f32; 4],
+    p: &Particle,
+    t: f32,
+) {
     let dust = p.burst_dust || p.dust_material != 0 || p.contact == Some(ContactKind::Dust);
     let spread = smooth01(t);
     let radii = Vec2::new(
@@ -1017,16 +1073,31 @@ fn puff(eye: Vec3, buf: &mut MeshBuf, at: Vec3, edge: f32, col: [f32; 4], p: &Pa
         if dust { 0.48 + spread * 0.28 } else { 1.12 - spread * 0.22 },
     ) * edge;
     let phase = noise(p.seed) * std::f32::consts::TAU + t * 0.8;
-    soft_billows(buf, at, eye, radii, Vec3::ZERO, col, phase);
+    soft_billows(buf, at, eye, cam_up, radii, Vec3::ZERO, col, phase);
 }
 
 // The smoke layer needs alpha blending (additive sparks cannot darken a wreck).
 // Two irregular rings fade to transparent with fewer vertices than a box.
+#[allow(clippy::too_many_arguments)]
 fn soft_billows(
-    buf: &mut MeshBuf, at: Vec3, eye: Vec3, radii: Vec2, lean: Vec3, col: [f32; 4], phase: f32,
+    buf: &mut MeshBuf,
+    at: Vec3,
+    eye: Vec3,
+    cam_up: Vec3,
+    radii: Vec2,
+    lean: Vec3,
+    col: [f32; 4],
+    phase: f32,
 ) {
     let n = (eye - at).normalize_or(Vec3::Z);
-    let right = Vec3::Y.cross(n).normalize_or(Vec3::X);
+    let ref_up = if n.y.abs() > 0.94 {
+        cam_up.normalize_or(Vec3::Z)
+    } else {
+        Vec3::Y
+    };
+    let right = ref_up
+        .cross(n)
+        .normalize_or(Vec3::Z.cross(n).normalize_or(Vec3::X));
     let up = n.cross(right).normalize_or(Vec3::Y);
     let base = buf.pos.len() as u32;
     buf.pos.push(at.to_array());
@@ -1117,7 +1188,7 @@ fn splat(input: Input<'_>) -> MeshBuf {
         ..
     } = input;
     let mut out = MeshBuf::default();
-    projectiles::ribbons(&mut out, sim, eye, fraction, fx.nuclear_pixel);
+    projectiles::ribbons(&mut out, sim, &fx.timeline, eye, fraction, fx.nuclear_pixel);
 
     for trace in sim.construction_print_traces() {
         if let Some(from) = sim.commander_tool_tip(trace.actor) {
@@ -1270,7 +1341,7 @@ fn splat(input: Input<'_>) -> MeshBuf {
     }
 
     for &(p, at, t) in particles {
-        if let Motion::Muzzle(axis) = p.motion {
+        if let Motion::Muzzle { axis, .. } = p.motion {
             let u = axis.any_orthonormal_vector();
             let v = axis.cross(u);
             let len = p.edge * (4.25 + 1.1 * t);
@@ -1297,68 +1368,6 @@ fn splat(input: Input<'_>) -> MeshBuf {
                 eye,
                 p.edge * 0.63,
                 [9.0, 5.2, 1.2, fade],
-            );
-        } else if matches!(p.motion, Motion::Track | Motion::Vortex(_)) {
-            // Sunlit upper edge of the moving puff. Keep the glow on the drive.
-            let weight = if matches!(p.motion, Motion::Track) {
-                0.34
-            } else {
-                0.083
-            };
-            let drift = p.velocity.with_y(0.0) * 0.18;
-            render::splat::streak(
-                &mut out,
-                at - drift,
-                at + drift,
-                eye,
-                p.edge * (1.6 + t),
-                [
-                    1.0,
-                    0.70,
-                    0.35,
-                    weight * (t * 12.0).min(1.0) * (1.0 - t).powi(2),
-                ],
-            );
-        } else if matches!(p.motion, Motion::Spray) {
-            render::splat::streak(
-                &mut out,
-                at,
-                at + (p.velocity - Vec3::Y * (144.0 * t * p.life)) * 0.056,
-                eye,
-                p.edge * 0.65,
-                [1.05, 1.27, 1.42, 0.86 * (1.0 - t)],
-            );
-            if p.edge < 3.0 {
-                // Thin separated drops reflect sky, even against a dark bed.
-                render::splat::streak(
-                    &mut out,
-                    at,
-                    at - p.velocity * 0.047,
-                    eye,
-                    0.45,
-                    [2.8, 3.8, 4.0, 0.9 * (1.0 - t)],
-                );
-            }
-            if p.velocity.y > 75.0 && p.edge > 3.0 {
-                // A foamy jet connects the leading spray to the water until
-                // the column breaks up near the apex.
-                let base = p.at.lerp(at, 0.10);
-                render::splat::streak(
-                    &mut out,
-                    base,
-                    at,
-                    eye,
-                    p.edge * 0.68,
-                    [0.92, 1.15, 1.22, 0.72 * (1.0 - smooth01(t * 1.65))],
-                );
-            }
-            render::splat::streak(
-                &mut out,
-                p.at,
-                p.at + (at - p.at).with_y(0.0) * 0.84,
-                eye,
-                p.edge * 0.64,
-                [0.38, 0.57, 0.62, 0.15 * (1.0 - t)],
             );
         }
         if !p.smoke {
@@ -1407,33 +1416,88 @@ fn splat(input: Input<'_>) -> MeshBuf {
                     ContactKind::Chip | ContactKind::Dust | ContactKind::Foliage => {}
                 }
             }
-        } else if p.contact == Some(ContactKind::Dust) || p.dust_material != 0 || p.burst_dust {
+        }
+    }
+    out
+}
+
+/// Non-emissive alpha-blended Gaussian splats (`AlphaMode::Blend`): water spray
+/// droplets/mist streaks and single-drawn ground-shear dust wisps. Never blows
+/// out to neon HDR white when overlapping over sunlit water or sand, and never
+/// glows self-luminously inside terrain or Dusk shadows.
+fn splat_blend(input: Input<'_>) -> MeshBuf {
+    let Input {
+        particles,
+        eye,
+        now,
+        ..
+    } = input;
+    let mut out = MeshBuf::default();
+    for &(p, at, t) in particles {
+        if matches!(p.motion, Motion::Spray) {
+            render::splat::streak(
+                &mut out,
+                at,
+                at + (p.velocity - Vec3::Y * (144.0 * t * p.life)) * 0.056,
+                eye,
+                p.edge * 0.65,
+                [0.86, 0.94, 0.99, 0.72 * (1.0 - t)],
+            );
+            if p.edge < 3.0 {
+                render::splat::streak(
+                    &mut out,
+                    at,
+                    at - p.velocity * 0.047,
+                    eye,
+                    0.45,
+                    [0.95, 0.98, 1.0, 0.78 * (1.0 - t)],
+                );
+            }
+            if p.velocity.y > 75.0 && p.edge > 3.0 {
+                let base = p.at.lerp(at, 0.10);
+                render::splat::streak(
+                    &mut out,
+                    base,
+                    at,
+                    eye,
+                    p.edge * 0.68,
+                    [0.82, 0.92, 0.97, 0.60 * (1.0 - smooth01(t * 1.65))],
+                );
+            }
+            render::splat::streak(
+                &mut out,
+                p.at,
+                p.at + (at - p.at).with_y(0.0) * 0.84,
+                eye,
+                p.edge * 0.64,
+                [0.54, 0.72, 0.82, 0.18 * (1.0 - t)],
+            );
+        } else if matches!(p.motion, Motion::Track | Motion::Vortex(_)) && p.dust_material != 0 {
             let fade = (t * 10.0).min(1.0) * (1.0 - t).powi(2);
-            let rgb = if p.dust_material != 0 {
-                match p.dust_material {
-                    1 => [0.38, 0.31, 0.23],
-                    7 => [0.36, 0.34, 0.25],
-                    8 => [0.39, 0.36, 0.31],
-                    6 => [0.34, 0.34, 0.32],
-                    _ => [0.38, 0.36, 0.33],
-                }
-            } else if p.contact == Some(ContactKind::Dust) {
-                let s = 0.42 + noise(p.seed) * 0.07;
-                [s, s * 0.96, s * 0.90]
-            } else {
-                let s = 0.28 + noise(p.seed) * 0.08;
-                [s, s * 0.88, s * 0.72]
+            let rgb = match p.dust_material {
+                1 => [0.42, 0.34, 0.25],
+                7 => [0.40, 0.37, 0.28],
+                8 => [0.43, 0.40, 0.34],
+                6 => [0.36, 0.36, 0.34],
+                _ => [0.40, 0.38, 0.35],
             };
-            let radius = (p.edge * (1.12 + t * 1.4)).max(0.35);
+            let vel = match p.motion {
+                Motion::Vortex(_) => {
+                    let age = (now - p.born).max(0.0);
+                    Quat::from_rotation_y(age * 3.1) * p.velocity
+                }
+                _ => p.velocity,
+            };
+            let radius = (p.edge * (1.08 + t * 1.25)).max(0.35);
             render::splat::emit_anisotropic_splat(
                 &mut out,
                 at,
-                p.velocity,
+                vel,
                 eye,
                 radius,
                 0.055,
-                2.4,
-                [rgb[0] * 0.85, rgb[1] * 0.72, rgb[2] * 0.56, fade * 0.36],
+                2.2,
+                [rgb[0], rgb[1], rgb[2], fade * 0.28],
             );
         }
     }
@@ -1472,6 +1536,7 @@ mod tests {
                 effects: &effects,
                 particles: &[],
                 eye: Vec3::new(0.0, 60.0, 120.0),
+                cam_up: Vec3::Y,
                 now: 0.0,
                 fraction: 1.0,
                 poses: &poses,
@@ -1590,6 +1655,7 @@ mod tests {
                     effects: &effects,
                     particles: &[],
                     eye: Vec3::new(0.0, 60.0, 120.0),
+                    cam_up: Vec3::Y,
                     now: sim.tick as f32 / sim_core::TICKS_PER_SECOND as f32,
                     fraction: 1.0,
                     poses: &poses,
@@ -1646,6 +1712,13 @@ mod tests {
             p.burst_flame = i % 7 == 0;
             p.stream = i % 11 == 0;
             p.dust_material = if i % 13 == 0 { 1 } else { 0 };
+            if i % 23 == 0 {
+                p.motion = Motion::Spray;
+                p.smoke = true;
+            } else if p.dust_material != 0 {
+                p.motion = Motion::Track;
+                p.smoke = true;
+            }
             p.contact = match i % 17 {
                 0 => Some(ContactKind::Flash),
                 1 => Some(ContactKind::Spark),
@@ -1751,6 +1824,7 @@ mod tests {
                         effects: &effects,
                         particles: &all[..count],
                         eye: Vec3::new(0.0, 60.0, 120.0),
+                        cam_up: Vec3::Y,
                         now: 0.4,
                         fraction: 0.3,
                         poses: &poses,
@@ -1762,12 +1836,14 @@ mod tests {
                         hot: legacy(hot(input)),
                         smoke: legacy(smoke(input)),
                         splat: legacy(splat(input)),
+                        splat_blend: legacy(splat_blend(input)),
                     };
                     for pool in std::iter::once(None).chain(pools.iter().map(Some)) {
                         let result = prepare(input, pool);
                         same(&reference.hot, &result.hot);
                         same(&reference.smoke, &result.smoke);
                         same(&reference.splat, &result.splat);
+                        same(&reference.splat_blend, &result.splat_blend);
                     }
                 }
             }
@@ -1786,6 +1862,7 @@ mod tests {
                 effects: &effects,
                 particles: &all,
                 eye: Vec3::new(0.0, 60.0, 120.0),
+                cam_up: Vec3::Y,
                 now: 0.4,
                 fraction: 1.0,
                 poses: &poses,
@@ -1802,6 +1879,7 @@ mod tests {
             same(&expected.hot, &result.hot);
             same(&expected.smoke, &result.smoke);
             same(&expected.splat, &result.splat);
+            same(&expected.splat_blend, &result.splat_blend);
         }
         sim.config.delivery = Delivery::Kinetic;
         sim.layout.as_mut().unwrap().battle = false;
@@ -1813,6 +1891,7 @@ mod tests {
                 effects: &empty,
                 particles: &[],
                 eye: Vec3::new(0.0, 60.0, 120.0),
+                cam_up: Vec3::Y,
                 now: 0.0,
                 fraction: 0.0,
                 poses: &poses,
@@ -1822,7 +1901,12 @@ mod tests {
             },
             None,
         );
-        assert!(result.hot.is_none() && result.smoke.is_none() && result.splat.is_none());
+        assert!(
+            result.hot.is_none()
+                && result.smoke.is_none()
+                && result.splat.is_none()
+                && result.splat_blend.is_none()
+        );
     }
     #[test]
     fn owned_mesh_moves_buffers_and_preserves_optional_surface_attributes() {
@@ -1855,6 +1939,7 @@ mod tests {
             hot: legacy(hot(input)),
             smoke: legacy(smoke(input)),
             splat: legacy(splat(input)),
+            splat_blend: legacy(splat_blend(input)),
         }
     }
     fn nuclear_fixture(count: usize) -> (BlastRange, Effects, Poses) {
@@ -1892,6 +1977,7 @@ mod tests {
                     effects: &effects,
                     particles: &[],
                     eye: Vec3::new(0.0, 60.0, 120.0),
+                    cam_up: Vec3::Y,
                     now,
                     fraction: 1.0,
                     poses: &poses,
@@ -1905,8 +1991,9 @@ mod tests {
                     same(&expected.hot, &result.hot);
                     same(&expected.smoke, &result.smoke);
                     same(&expected.splat, &result.splat);
+                    same(&expected.splat_blend, &result.splat_blend);
                 }
-                assert!(expected.splat.is_none());
+                assert!(expected.splat.is_none() && expected.splat_blend.is_none());
                 if now >= 12.0 {
                     assert!(expected.hot.is_none());
                 }
@@ -1925,6 +2012,7 @@ mod tests {
             effects: &effects,
             particles: &all,
             eye: Vec3::new(0.0, 60.0, 120.0),
+            cam_up: Vec3::Y,
             now: 0.4,
             fraction: 0.5,
             poses: &poses,
@@ -1939,6 +2027,13 @@ mod tests {
         assert_eq!(mesh.indices().map(|i| i.len()), Some(vcount / 4 * 6));
         assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
         assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+
+        let blend = prepared
+            .splat_blend
+            .expect("alpha-blended splat layer should populate spray and track dust");
+        let bv = blend.count_vertices();
+        assert!(bv > 0 && bv.is_multiple_of(4));
+        assert!(blend.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
     }
     #[test]
     #[ignore = "manual strategic-layer timing without competing workloads"]
@@ -1956,6 +2051,7 @@ mod tests {
                     effects: &effects,
                     particles: &[],
                     eye: Vec3::new(0.0, 60.0, 120.0),
+                    cam_up: Vec3::Y,
                     now,
                     fraction: 1.0,
                     poses: &poses,
@@ -1995,6 +2091,7 @@ mod tests {
             hot: ready(hot(input)),
             smoke: ready(smoke(input)),
             splat: ready(splat(input)),
+            splat_blend: ready(splat_blend(input)),
         }
     }
     #[test]
@@ -2007,6 +2104,7 @@ mod tests {
             effects: &effects,
             particles: &particles,
             eye: Vec3::new(0.0, 60.0, 120.0),
+            cam_up: Vec3::Y,
             now: 0.4,
             fraction: 0.3,
             poses: &poses,
@@ -2111,6 +2209,7 @@ mod tests {
             effects: &effects,
             particles,
             eye: Vec3::new(0.0, 60.0, 120.0),
+            cam_up: Vec3::Y,
             now,
             fraction: 1.0,
             poses: &poses,
@@ -2134,5 +2233,34 @@ mod tests {
         assert_eq!(fire.pos.len(), 21);
         assert!(fire.col[0][3] > fire.col[1][3] && fire.col[2][3] == 0.0);
         assert!(fire.idx.iter().all(|&i| i < 21));
+
+        // Non-emissive water spray and track/vortex dust must render via LDR
+        // alpha-blended `splat_blend`, never via additive `splat`.
+        let spray = Particle {
+            motion: Motion::Spray,
+            smoke: true,
+            contact: None,
+            velocity: Vec3::new(12.0, 60.0, 4.0),
+            edge: 2.2,
+            ..spark
+        };
+        let vortex = Particle {
+            motion: Motion::Vortex(Vec3::new(45.0, 16.0, 45.0)),
+            smoke: true,
+            contact: None,
+            dust_material: 1,
+            velocity: Vec3::new(8.0, 2.8, -14.0),
+            edge: 3.4,
+            ..spark
+        };
+        let non_emissive = [(&spray, spray.at, 0.25), (&vortex, vortex.at, 0.35)];
+        let add_out = splat(mk_input(&non_emissive, 0.25));
+        let blend_out = splat_blend(mk_input(&non_emissive, 0.25));
+        assert!(add_out.is_empty(), "water spray and soil dust must not emit additive splats");
+        assert!(!blend_out.is_empty(), "water spray and soil dust must emit alpha-blended splats");
+        assert!(
+            blend_out.col.iter().all(|c| c[0] <= 1.0 && c[1] <= 1.0 && c[2] <= 1.0),
+            "non-emissive spray/dust colours must remain LDR <= 1.0"
+        );
     }
 }

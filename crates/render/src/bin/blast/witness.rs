@@ -1125,6 +1125,7 @@ impl ImmediateBuilds {
 
 pub(super) struct PristineTemplateCache {
     polygonal: bool,
+    lab_active: bool,
     model_parts: std::collections::BTreeMap<ModelKey, ModelParts>,
     entries: [[Option<Vec<CachedPart>>; TINT_BUCKETS]; RangeUnitKind::COUNT],
 }
@@ -1133,6 +1134,7 @@ impl Default for PristineTemplateCache {
     fn default() -> Self {
         Self {
             polygonal: false,
+            lab_active: false,
             model_parts: default(),
             entries: std::array::from_fn(|_| std::array::from_fn(|_| None)),
         }
@@ -1906,7 +1908,10 @@ pub(super) fn update(
     let art = &mut *art;
     let polygonal = geometry.is_some_and(|g| g.0);
     let batched = atlas.is_some();
-    let switching = cache.polygonal != polygonal
+    let lab_active = lab.as_ref().is_some_and(|l| l.active());
+    let entering_lab = !cache.lab_active && lab_active
+        && art.generation == scene.generation && !art.seen.is_empty();
+    let switching = (cache.polygonal != polygonal || entering_lab)
         && art.generation == scene.generation && !art.seen.is_empty();
     if cache.polygonal != polygonal {
         // Keep the previous draw until replacement. Do not rewind the
@@ -1917,6 +1922,21 @@ pub(super) fn update(
             if unit_names::supports_models(&scene.sim, id) {
                 if let Some(entry) = art.seen.get_mut(id) { *entry = None; }
                 if let Some(job) = art.pending.get_mut(id) { *job = None; }
+            }
+        }
+    }
+    if cache.lab_active != lab_active {
+        cache.lab_active = lab_active;
+        if entering_lab {
+            // Pre-damaged VXM2 shells dropped MAIN_WORLD CPU geometry in normal
+            // combat; rebuild only damaged/dead model units so Lab section cuts work.
+            for (id, u) in scene.sim.units.iter().enumerate() {
+                if (!u.removed.is_empty() || !u.status.alive)
+                    && unit_names::supports_models(&scene.sim, id)
+                {
+                    if let Some(entry) = art.seen.get_mut(id) { *entry = None; }
+                    if let Some(job) = art.pending.get_mut(id) { *job = None; }
+                }
             }
         }
     }

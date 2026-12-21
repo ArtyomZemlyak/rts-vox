@@ -30,13 +30,18 @@ fn energy_seg_bound(ro:vec3<f32>,rd:vec3<f32>,a:vec3<f32>,b:vec3<f32>,limit:f32)
     let u2=clamp(dot(ro+rd*t2-a,v)/vv,0.0,1.0);
     return length(ro+rd*t2-(a+v*u2));
 }
+fn energy_unit(v:vec3<f32>,fallback:vec3<f32>)->vec3<f32> {
+    let l2=dot(v,v);
+    return select(fallback,v*inverseSqrt(max(l2,1e-10)),l2>1e-10);
+}
 fn energy_path(ro:vec3<f32>,rd:vec3<f32>,a:vec3<f32>,b:vec3<f32>,limit:f32,time:f32)->vec3<f32> {
     let d=energy_segment(ro,rd,a,b,limit);
     if d>8.0 {return vec3(0.0);}
     var glow=vec3(0.05,0.10,0.22)*exp(-d*d*0.32);
     var last=a;
-    let direction=normalize(b-a+vec3(0.0001));
-    let side=normalize(cross(direction,vec3(0.13,1.0,0.31)));
+    let direction=energy_unit(b-a,vec3(1.0,0.0,0.0));
+    let ref_up=select(vec3(0.13,1.0,0.31),vec3(1.0,0.0,0.0),abs(direction.y)>0.92);
+    let side=energy_unit(cross(direction,ref_up),vec3(0.0,0.0,1.0));
     let up=cross(side,direction);
     for(var j=1;j<=16;j++) {
         let u=f32(j)/16.0;let phase=f32(j)*5.13+time*13.0;
@@ -108,20 +113,22 @@ fn anni_core_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec2<f32> 
         let r=0.5+e.beam.w*1.6;
         let d=energy_segment(ro,rd,e.beam.xyz,e.beam.xyz,limit);
         if d<3.2*r {
+            let u0=(d-1.05*r)/max(0.3*r,1e-4);
             out.x=max(out.x,(1.0-smoothstep(0.5*r,0.9*r,d))*e.beam.w);
-            out.y=max(out.y,exp(-pow((d-1.05*r)/(0.3*r),2.0))*e.beam.w);
+            out.y=max(out.y,exp(-u0*u0)*e.beam.w);
         }
     }
     if e.energy.w>0.0 {
         // In flight: a capsule stretched along the way it goes.
         let r=e.energy.w*1.1;
-        let dir=normalize(e.energy.xyz-e.beam.xyz+vec3(0.0001));
+        let dir=energy_unit(e.energy.xyz-e.beam.xyz,vec3(1.0,0.0,0.0));
         let half=r*2.4;
         let d=energy_segment(ro,rd,e.energy.xyz-dir*half,e.energy.xyz+dir*half,limit);
         if d<3.2*r {
             let pulse=0.85+0.15*sin(time*47.0);
+            let u1=(d-1.1*r)/max(0.28*r,1e-4);
             out.x=max(out.x,1.0-smoothstep(0.55*r*pulse,0.95*r*pulse,d));
-            out.y=max(out.y,exp(-pow((d-1.1*r)/(0.28*r),2.0)));
+            out.y=max(out.y,exp(-u1*u1));
         }
     }
     if e.control.z>0.5 && e.energy.w<=0.0 {
@@ -132,8 +139,9 @@ fn anni_core_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec2<f32> 
             let r=3.0+11.0*grow;
             let d=energy_segment(ro,rd,e.energy.xyz,e.energy.xyz,limit);
             if d<3.2*r {
+                let u2=(d-1.15*r)/max(0.3*r,1e-4);
                 out.x=max(out.x,(1.0-smoothstep(0.6*r,r,d))*grow);
-                out.y=max(out.y,exp(-pow((d-1.15*r)/(0.3*r),2.0))*grow);
+                out.y=max(out.y,exp(-u2*u2)*grow);
             }
         }
     }
@@ -152,7 +160,7 @@ fn energy_effect_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec3<f
         let core=anni_core_one(ro,rd,limit,e);
         colour+=vec3(2.2,0.9,5.5)*core.y*(0.7+0.3*sin(time*31.0));
         if e.energy.w>0.0 {
-            let direction=normalize(e.energy.xyz-e.beam.xyz+vec3(0.0001));
+            let direction=energy_unit(e.energy.xyz-e.beam.xyz,vec3(1.0,0.0,0.0));
             let start=e.energy.xyz-direction*min(40.0,length(e.energy.xyz-e.beam.xyz));
             colour+=energy_path(ro,rd,start,e.energy.xyz,limit,time)*vec3(1.4,0.6,1.8)*0.35;
         }
@@ -164,7 +172,8 @@ fn energy_effect_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec3<f
                 if distance<=99.0 {
                     let ring_radius=3.0+age*46.0;
                     let ring_width=1.6+age*3.5;
-                    let ring=exp(-pow((distance-ring_radius)/ring_width,2.0));
+                    let u_ring=(distance-ring_radius)/max(ring_width,1e-4);
+                    let ring=exp(-u_ring*u_ring);
                     let flash=exp(-age*15.0)*exp(-distance*distance/130.0);
                     colour+=vec3(3.4,1.5,8.0)*ring*exp(-age*2.8);
                     colour+=vec3(5.0,3.0,9.0)*flash;
@@ -200,7 +209,7 @@ fn energy_effect_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec3<f
             for(var j=0;j<3;j++) {
                 let phase=f32(j)*2.4+time*4.3;
                 let reference=select(vec3(0.0,1.0,0.0),vec3(1.0,0.0,0.0),abs(direction.y)>0.95);
-                let u=normalize(cross(direction,reference));
+                let u=energy_unit(cross(direction,reference),vec3(0.0,0.0,1.0));
                 let v=cross(direction,u);
                 let tuft=e.energy.xyz-direction*min(len_bm,4.0+2.0*sin(phase*3.1))+
                     (u*sin(phase)+v*cos(phase*1.7))*3.6;

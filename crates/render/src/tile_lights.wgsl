@@ -18,8 +18,24 @@ struct Params {
 @group(0) @binding(0) var depth_tex: texture_depth_2d;
 @group(0) @binding(3) var<uniform> p: Params;
 @group(0) @binding(4) var<storage, read_write> tile_masks: array<vec4<u32>>;
+@group(0) @binding(12) var<storage, read> gas_bounds: array<u32>;
+struct GasRegionDraw {
+    origin: vec4<f32>,
+    source: vec4<f32>,
+    weapon: vec4<f32>,
+    charge: vec4<f32>,
+    control: vec4<f32>,
+    offsets: vec4<u32>,
+};
+struct GasRegions {
+    count: vec4<u32>,
+    regions: array<GasRegionDraw, 8>,
+};
+@group(0) @binding(14) var<uniform> gas_regions: GasRegions;
+@group(0) @binding(23) var water_depth: texture_depth_2d;
 
 var<workgroup> has_surf: atomic<u32>;
+var<workgroup> has_any_surf: atomic<u32>;
 var<workgroup> aabb_saturated: atomic<u32>;
 var<workgroup> bmin_x: atomic<u32>;
 var<workgroup> bmin_y: atomic<u32>;
@@ -32,6 +48,12 @@ var<workgroup> ray_saturated: atomic<u32>;
 var<workgroup> out_surf_terrain: atomic<u32>;
 var<workgroup> out_surf_mesh: atomic<u32>;
 var<workgroup> out_vol: atomic<u32>;
+var<workgroup> out_gas_vol: atomic<u32>;
+var<workgroup> out_gas_recv: atomic<u32>;
+
+fn safe_dir(v: vec3<f32>) -> vec3<f32> {
+    return v * inverseSqrt(max(dot(v, v), 1e-10));
+}
 
 fn bias_floor(v: f32) -> u32 {
     return u32(clamp(floor(v * 4.0) + 131072.0, 0.0, 524287.0));
@@ -47,7 +69,7 @@ fn ray_at_uv(uv: vec2<f32>) -> array<vec3<f32>, 2> {
     let near = p.world_from_clip * vec4(ndc, 1.0, 1.0);
     let far = p.world_from_clip * vec4(ndc, 0.00001, 1.0);
     let ro = near.xyz / near.w;
-    let rd = normalize(far.xyz / far.w - ro);
+    let rd = safe_dir(far.xyz / far.w - ro);
     return array<vec3<f32>, 2>(ro, rd);
 }
 // Exact Euclidean distance between finite ray segment `[ro, ro + rd * limit]` and `[a, b]`.
@@ -105,12 +127,14 @@ fn build(
     let tile_idx = gid.x + tiles_x * gid.y;
     if tile_idx >= arrayLength(&tile_masks) { return; }
     let count = min(u32(p.energy_count.x), 24u);
-    if count == 0u {
-        if lane == 0u { tile_masks[tile_idx] = vec4(0u,0u,0u,pressure_mask(gid.xy,dims)); }
+    let reg_count = min(gas_regions.count.x, 8u);
+    if count == 0u && reg_count == 0u {
+        if lane == 0u { tile_masks[tile_idx] = vec4(0u,0u,0u,pressure_mask(gid.xy,dims)|0x01000000u); }
         return;
     }
     if lane == 0u {
         atomicStore(&has_surf, 0u);
+        atomicStore(&has_any_surf, 0u);
         atomicStore(&aabb_saturated, 0u);
         atomicStore(&bmin_x, 0xffffffffu);
         atomicStore(&bmin_y, 0xffffffffu);
@@ -123,6 +147,8 @@ fn build(
         atomicStore(&out_surf_terrain, 0u);
         atomicStore(&out_surf_mesh, 0u);
         atomicStore(&out_vol, 0u);
+        atomicStore(&out_gas_vol, 0u);
+        atomicStore(&out_gas_recv, 0u);
     }
     workgroupBarrier();
 
@@ -133,6 +159,8 @@ fn build(
         let near = p.world_from_clip * vec4(ndc, 1.0, 1.0);
         let ro = near.xyz / near.w;
         let d = textureLoad(depth_tex, px, 0);
+        let wd = select(0.0, textureLoad(water_depth, px, 0), p.world_quality.w >= 0.5);
+        let d_any = max(d, wd);
         let opaque_mesh = p.world_from_clip * vec4(ndc, max(d, 0.00001), 1.0);
         let wpos_mesh = opaque_mesh.xyz / opaque_mesh.w;
         let ray_dist = length(wpos_mesh - ro);
@@ -141,12 +169,21 @@ fn build(
         } else {
             atomicMax(&max_ray_u, u32(clamp(ceil(ray_dist), 0.0, 4000000.0)));
         }
-        if d > 0.0 {
-            atomicStore(&has_surf, 1u);
-            let opaque_raw = p.world_from_clip * vec4(ndc, d, 1.0);
+        if d_any > 0.0 {
+            atomicStore(&has_any_surf, 1u);
+            if d > 0.0 {
+                atomicStore(&has_surf, 1u);
+            }
+            let opaque_raw = p.world_from_clip * vec4(ndc, d_any, 1.0);
             let wpos_raw = opaque_raw.xyz / opaque_raw.w;
-            let lo_p = min(wpos_mesh, wpos_raw);
-            let hi_p = max(wpos_mesh, wpos_raw);
+            var lo_p = wpos_raw;
+            var hi_p = wpos_raw;
+            if d > 0.0 {
+                let bed_raw = p.world_from_clip * vec4(ndc, d, 1.0);
+                let wpos_bed = bed_raw.xyz / bed_raw.w;
+                lo_p = min(lo_p, min(wpos_mesh, wpos_bed));
+                hi_p = max(hi_p, max(wpos_mesh, wpos_bed));
+            }
             if any(lo_p < vec3(-32700.0)) || any(hi_p > vec3(98200.0)) {
                 atomicStore(&aabb_saturated, 1u);
             } else {
@@ -231,7 +268,7 @@ fn build(
                     }
                 }
                 if !hit_vol && e.energy.w > 0.0 {
-                    let dir = normalize(e.energy.xyz - e.beam.xyz + vec3(0.0001));
+                    let dir = safe_dir(e.energy.xyz - e.beam.xyz);
                     let rear = max(min(82.0, length(e.energy.xyz - e.beam.xyz)), e.energy.w * 3.6 + 4.0);
                     let a = e.energy.xyz - dir * rear;
                     let b = e.energy.xyz + dir * (e.energy.w * 3.6 + 4.0);
@@ -260,13 +297,111 @@ fn build(
             }
         }
     }
+    if lane >= 32u && lane < 32u + reg_count {
+        let ri = lane - 32u;
+        let reg = gas_regions.regions[ri];
+        if reg.control.z >= 0.001 {
+            let bit = 1u << ri;
+            let start = reg.offsets.z;
+            let has_bounds = start + 5u < arrayLength(&gas_bounds) && gas_bounds[start + 3u] != 0u;
+            var low = vec3(0.0);
+            var high = vec3(0.0);
+            if has_bounds {
+                low = vec3<f32>(vec3(48u - gas_bounds[start], 48u - gas_bounds[start + 1u], 48u - gas_bounds[start + 2u])) * reg.origin.w;
+                high = vec3<f32>(vec3(gas_bounds[start + 3u], gas_bounds[start + 4u], gas_bounds[start + 5u])) * reg.origin.w;
+                if atomicLoad(&ray_saturated) != 0u {
+                    atomicOr(&out_gas_vol, bit);
+                } else {
+                    let jitter = vec3(0.5 * reg.origin.w + 2.0 * reg.charge.z);
+                    let box_min = reg.origin.xyz + low - jitter;
+                    let box_max = reg.origin.xyz + high + jitter;
+                    let bc = 0.5 * (box_min + box_max);
+                    let br = length(0.5 * max(box_max - box_min, vec3(0.0))) + 1.5;
+                    let fdims = vec2<f32>(dims);
+                    let p0 = vec2<f32>(gid.xy * 16u);
+                    let p1 = min(p0 + vec2(16.0), fdims);
+                    let mid = ray_at_uv((p0 + p1) * 0.5 / fdims);
+                    let c00 = ray_at_uv(p0 / fdims);
+                    let c10 = ray_at_uv(vec2(p1.x, p0.y) / fdims);
+                    let c01 = ray_at_uv(vec2(p0.x, p1.y) / fdims);
+                    let c11 = ray_at_uv(p1 / fdims);
+                    let spread0 = max(
+                        max(length(c00[0] - mid[0]), length(c10[0] - mid[0])),
+                        max(length(c01[0] - mid[0]), length(c11[0] - mid[0])),
+                    ) * 1.02;
+                    let spread_slope = max(
+                        max(length(c00[1] - mid[1]), length(c10[1] - mid[1])),
+                        max(length(c01[1] - mid[1]), length(c11[1] - mid[1])),
+                    ) * 1.02;
+                    let min_cos = max(
+                        min(
+                            min(dot(c00[1], mid[1]), dot(c10[1], mid[1])),
+                            min(dot(c01[1], mid[1]), dot(c11[1], mid[1])),
+                        ),
+                        0.25,
+                    );
+                    let max_ray = f32(atomicLoad(&max_ray_u)) / min_cos + 2.0;
+                    let t_proj = clamp((dot(bc - mid[0], mid[1]) + spread0 + br) / min_cos, 0.0, max_ray);
+                    let pad = spread0 + spread_slope * t_proj + 2.0;
+                    if seg_dist(mid[0], mid[1], bc, bc, max_ray) <= br + pad {
+                        atomicOr(&out_gas_vol, bit);
+                    }
+                }
+            }
+            if atomicLoad(&has_any_surf) != 0u {
+                if atomicLoad(&aabb_saturated) != 0u {
+                    atomicOr(&out_gas_recv, bit);
+                } else {
+                    let tmin = vec3(unbias(atomicLoad(&bmin_x)), unbias(atomicLoad(&bmin_y)), unbias(atomicLoad(&bmin_z)));
+                    let tmax = vec3(unbias(atomicLoad(&bmax_x)), unbias(atomicLoad(&bmax_y)), unbias(atomicLoad(&bmax_z)));
+                    var hit_recv = false;
+                    if has_bounds {
+                        let sun = safe_dir(p.sun.xyz);
+                        let s0 = min(sun * 9.0, sun * 63.0);
+                        let s1 = max(sun * 9.0, sun * 63.0);
+                        let min_seg = (tmin - reg.origin.xyz) + s0;
+                        let max_seg = (tmax - reg.origin.xyz) + s1;
+                        let pad = reg.origin.w * 0.5 + 2.5;
+                        if all(max_seg > low - vec3(pad)) && all(min_seg < high + vec3(pad)) {
+                            hit_recv = true;
+                        }
+                    }
+                    if !hit_recv && atomicLoad(&has_surf) != 0u && reg.weapon.x >= -0.5 {
+                        let near_xz = clamp(reg.source.xz, tmin.xz, tmax.xz);
+                        let d_xz = reg.source.xz - near_xz;
+                        if dot(d_xz, d_xz) < 1380.0 {
+                            hit_recv = true;
+                        } else {
+                            let near_p = clamp(reg.source.xyz, tmin, tmax);
+                            let d_3d = reg.source.xyz - near_p;
+                            let dsq_3d = dot(d_3d, d_3d);
+                            let age = reg.control.y / 60.0;
+                            let r_norm = min(reg.source.w / 32.0, 1.0);
+                            let s_gain = select(1.0, r_norm * r_norm, reg.charge.w >= 0.5);
+                            let gain = s_gain * reg.control.z * exp(-age * select(1.15, 4.0, reg.weapon.x > 0.5));
+                            let max_bound = select(4513.0 / (110.0 + dsq_3d), 8500.0 / (60.0 + dsq_3d), reg.weapon.z > 0.5);
+                            if max_bound * gain > 0.00024 {
+                                hit_recv = true;
+                            }
+                        }
+                    }
+                    if hit_recv {
+                        atomicOr(&out_gas_recv, bit);
+                    }
+                }
+            }
+        }
+    }
     workgroupBarrier();
     if lane == 0u {
+        let gas_packed = ((atomicLoad(&out_gas_vol) & 0xffu) << 8u)
+            | ((atomicLoad(&out_gas_recv) & 0xffu) << 16u)
+            | 0x01000000u;
         tile_masks[tile_idx] = vec4(
             atomicLoad(&out_surf_terrain),
             atomicLoad(&out_surf_mesh),
             atomicLoad(&out_vol),
-            pressure_mask(gid.xy,dims),
+            (pressure_mask(gid.xy,dims) & 0xffu) | gas_packed,
         );
     }
 }

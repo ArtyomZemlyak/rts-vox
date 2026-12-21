@@ -173,7 +173,7 @@ fn fragment(in: In) -> @location(0) vec4<f32> {
     let avg = (2.0 * own.x + wr * right.x + wb * below.x) / (2.0 + wr + wb);
     let ao = select(clamp(1.0 - avg, 0.0, 1.0), 1.0, own.x < 0.0);
     let peak = max(colour.r, max(colour.g, colour.b));
-    let hdr_protect = 1.0 - smoothstep(1.25, 2.60, peak);
-    let k = mix(1.0, pow(ao, cfg.power), cfg.strength * hdr_protect);
+    let hdr_protect = 1.0 - smoothstep(1.08, 2.20, peak);
+    let k = mix(1.0, pow(max(ao, 1e-5), cfg.power), cfg.strength * hdr_protect);
     return vec4<f32>(colour.rgb * k, colour.a);
 }

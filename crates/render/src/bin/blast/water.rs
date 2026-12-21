@@ -583,7 +583,19 @@ pub fn draw(
         dirty_regions.insert(region_of(p));
     }
     cache.water_revision = rev;
-    if switch_optics {dirty_regions.extend(cache.regions.keys().copied());}
+    if switch_optics {
+        if optical {
+            for batch in cache.regions.values() {
+                meshes.remove(batch.mesh.id());
+                commands.entity(batch.entity).despawn();
+            }
+            cache.regions.clear();
+        }
+        dirty_regions.extend(cache.regions.keys().copied());
+        for &c in cache.chunks.keys() {
+            dirty_regions.insert(region_of(c));
+        }
+    }
     if versions.is_empty() {
         if let Some(gas)=gas.as_mut() {gas.water_regions=default();gas.params.world_quality.w=0.0;}
         cache.has_pending = false;
@@ -695,6 +707,7 @@ pub fn draw(
                 regions.insert(region,Arc::new(corners));
             }
             gas.params.world_quality.w=if gas.water_regions.is_empty(){0.0}else{1.0};
+            continue;
         }
         if merged.pos.is_empty() {
             let has_chunks = cache.chunks.keys().any(|&c| region_of(c) == region);

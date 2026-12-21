@@ -4,6 +4,7 @@
 fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f32>,
                 rd:vec3<f32>,sun:vec3<f32>,under:vec3<f32>)->vec3<f32> {
     let time=p.world_quality.y;
+    let dims=vec2<f32>(size);
     let a=noise2_grad(pw.xz*0.19+vec2(time*0.53,time*0.19));
     let b=noise2_grad(pw.xz*0.48-vec2(time*0.22,time*0.74));
     var swell=vec2(0.0);
@@ -11,26 +12,51 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     for(var i=0u;i<8u;i++) {
         let pulse=p.ripples[i];
         if pulse.w<=0.0 {break;}
+        let life_fade=1.0-smoothstep(2.35,3.20,pulse.z);
+        if life_fade<=0.001 {continue;}
         let delta=pw.xz-pulse.xy;
         let r=length(delta);
-        let x=r-24.0*pulse.z;
+        let r_warp=r+(a.x-0.5)*0.65+(b.x-0.5)*0.28;
+        let x=r_warp-24.0*pulse.z;
         if abs(x)>11.0 {continue;}
-        let env=pulse.w*exp(-pulse.z/1.3-x*x/18.0);
+        let env=pulse.w*life_fade*exp(-pulse.z/1.3-x*x/18.0);
         let phase=x*1.208305;
         swell+=delta/max(r,0.001)*env*(x*cos(phase)/9.0+1.208305*sin(phase));
         crest+=env*smoothstep(0.25,1.0,cos(phase));
     }
     let wave=clamp(swell,vec2(-0.45),vec2(0.45))+a.yz*0.064+b.yz*0.037+vec2(0.028,0.015)*sin(dot(pw.xz,vec2(0.48,0.22))+time*2.7);
-    let above=rd.y<=0.0;
-    let n=safe_direction(vec3(wave.x,1.0,wave.y))*select(-1.0,1.0,above);
+    var base_n=vec3(0.0,select(-1.0,1.0,rd.y<=0.0),0.0);
+    let px_r=min(px+vec2(1,0),size-vec2(1));
+    let px_d=min(px+vec2(0,1),size-vec2(1));
+    let wf_r=water_front(px_r);
+    let wf_d=water_front(px_d);
+    if wf_r>0.0 && wf_d>0.0 && px_r.x!=px.x && px_d.y!=px.y {
+        let ndc_r=vec2(((f32(px_r.x)+0.5)/dims.x)*2.0-1.0,1.0-((f32(px_r.y)+0.5)/dims.y)*2.0);
+        let ndc_d=vec2(((f32(px_d.x)+0.5)/dims.x)*2.0-1.0,1.0-((f32(px_d.y)+0.5)/dims.y)*2.0);
+        let wr=p.world_from_clip*vec4(ndc_r,wf_r,1.0);
+        let wd=p.world_from_clip*vec4(ndc_d,wf_d,1.0);
+        let dx=wr.xyz/max(abs(wr.w),1e-6)-pw;
+        let dy=wd.xyz/max(abs(wd.w),1e-6)-pw;
+        if dot(dx,dx)<4.0 && dot(dy,dy)<4.0 && dot(cross(dy,dx),cross(dy,dx))>1e-8 {
+            let gn=safe_direction(cross(dy,dx));
+            let oriented=select(-gn,gn,dot(gn,-rd)>=0.0);
+            if abs(oriented.y)<0.5 {base_n=oriented;}
+        }
+    }
+    let above=base_n.y>=-0.05;
+    var n=safe_direction(vec3(wave.x,1.0,wave.y))*select(-1.0,1.0,base_n.y>=0.0);
+    if abs(base_n.y)<0.5 {
+        let vwave=noise2_grad(vec2(dot(pw.xz,vec2(0.7,0.7)),pw.y*0.55+time*3.4)).yz*0.08;
+        n=safe_direction(base_n+vec3(vwave.x,vwave.y*0.35,vwave.x));
+    }
     let outgoing=reflect(rd,n);
     let transmitted=refract(rd,n,select(1.333,1.0/1.333,above));
+    let has_refract=dot(transmitted,transmitted)>0.001;
     let cos_i=clamp(dot(n,-rd),0.0,1.0);
-    let f=select(1.0,0.02037+0.97963*pow(1.0-cos_i,5.0),dot(transmitted,transmitted)>0.001);
+    let f=select(1.0,0.02037+0.97963*pow(1.0-cos_i,5.0),has_refract);
     let thickness=min(90.0,min(length(bed-pw),abs(bed.y-pw.y)/max(0.15,abs(transmitted.y))));
     let absorption=exp(-vec3(0.96,0.39,0.19)*(thickness*0.1));
     let clip=p.clip_from_world*vec4(pw+transmitted*thickness,1.0);
-    let dims=vec2<f32>(size);
     let projected=(clip.xy/max(clip.w,0.001))*vec2(0.5,-0.5)+vec2(0.5);
     let shift=(projected-uv)*dims;
     let offset=shift*min(1.0,(dims.y/180.0)/max(0.0001,length(shift)));
@@ -46,17 +72,39 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let body=mix(deep,floor_rgb,absorption);
     let horizon=p.sky.rgb*vec3(2.55,2.52,2.20)+p.key_rgb.rgb*0.072;
     let sky=mix(horizon,p.sky.rgb*1.35,smoothstep(0.0,0.72,outgoing.y));
+    var surface_rgb=mix(body,sky,f);
+    if !above {
+        let sky_snell=mix(horizon,p.sky.rgb*1.35,smoothstep(0.0,0.72,transmitted.y))*vec3(0.72,0.88,0.94);
+        let tir_under=mix(deep,floor_rgb,0.28);
+        surface_rgb=mix(sky_snell,tir_under,f);
+    }
     let align=saturate(dot(outgoing,sun));
-    let glitter=p.key_rgb.rgb*p.sun.w*cloud_light(pw)*(pow(align,260.0)*1.6+pow(align,32.0)*0.07);
+    var glitter=vec3(0.0);
+    if above && align>0.55 && p.sun.w>0.0 && sun.y>0.0 {
+        let sun_vis=select(0.0,mesh_sun_visibility(pw,vec3(0.0,1.0,0.0)),trace_shadow_voxel(pw+base_n*0.22,sun,240.0,true));
+        glitter=p.key_rgb.rgb*(p.sun.w*sun_vis*cloud_light(pw))*(pow(align,260.0)*1.6+pow(align,32.0)*0.07);
+    }
     var edge=0.0;
-    let radius=max(1,i32(round(dims.y/460.0)));
-    for(var i=0u;i<4u;i++) {
-        let side=array<vec2<i32>,4>(vec2(1,0),vec2(-1,0),vec2(0,1),vec2(0,-1));
-        let nb=clamp(px+side[i]*radius,vec2(0),size-vec2(1));
-        if textureLoad(depth,nb,0)>=water_front(nb) {edge=1.0;}
+    if above {
+        let radius=max(1,i32(round(dims.y/460.0)));
+        for(var i=0u;i<4u;i++) {
+            let side=array<vec2<i32>,4>(vec2(1,0),vec2(-1,0),vec2(0,1),vec2(0,-1));
+            let nb=clamp(px+side[i]*radius,vec2(0),size-vec2(1));
+            let nb_d=textureLoad(depth,nb,0);
+            if nb_d>0.0 && nb_d>=water_front(nb) {
+                let nb_uv=(vec2<f32>(nb)+vec2(0.5))/dims;
+                let nb_ndc=vec2(nb_uv.x*2.0-1.0,1.0-nb_uv.y*2.0);
+                let nb_w=p.world_from_clip*vec4(nb_ndc,nb_d,1.0);
+                let nb_pos=nb_w.xyz/max(abs(nb_w.w),1e-6);
+                let dy=abs(nb_pos.y-pw.y);
+                let dxz=length(nb_pos.xz-pw.xz);
+                let near_contact=(1.0-smoothstep(0.65,1.45,dy))*(1.0-smoothstep(1.8,3.4,dxz));
+                edge=max(edge,near_contact);
+            }
+        }
     }
     let lap=0.5+0.5*sin(2.2*thickness+5.0*a.x-time*2.8);
-    let beach=1.0-smoothstep(0.12,1.15+0.55*lap,thickness);
+    let beach=select(0.0,1.0-smoothstep(0.12,1.15+0.55*lap,thickness),above);
     let foam=max(beach,edge*(0.30+0.45*lap))*smoothstep(0.22,0.74,0.6*b.x+0.4*a.x);
-    return mix(mix(body,sky,f)+glitter,vec3(0.69,0.83,0.88),saturate(0.78*foam+crest*(0.78+0.44*b.x)));
+    return mix(surface_rgb+glitter,vec3(0.69,0.83,0.88),saturate(0.78*foam+crest*(0.78+0.44*b.x)));
 }

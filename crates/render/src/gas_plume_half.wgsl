@@ -44,7 +44,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let near = p.world_from_clip * vec4(ndc, 1.0, 1.0);
     let far = p.world_from_clip * vec4(ndc, 0.00001, 1.0);
     let ro = near.xyz / near.w;
-    let rd = normalize(far.xyz / far.w - ro);
+    let rd = safe_direction(far.xyz / far.w - ro);
     let d = max(textureLoad(depth, fp, 0),water_front(fp));
     let opaque = p.world_from_clip * vec4(ndc, max(d, 0.00001), 1.0);
     let maxdist = length(opaque.xyz / opaque.w - ro);
@@ -74,7 +74,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     t = seg_start;
 
-    let sun = normalize(p.sun.xyz);
+    let sun = safe_direction(p.sun.xyz);
     let is_steam = reg.weapon.x < -0.5;
     let age = reg.control.y / 60.0;
     let edge = max(reg.charge.z, 0.5);

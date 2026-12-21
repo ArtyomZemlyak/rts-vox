@@ -44,6 +44,10 @@ fn sample_field(pos: vec3<f32>) -> Cell {
     return Cell(v,m);
 }
 fn rng(q: vec3<f32>) -> f32 { return fract(sin(dot(q,vec3(127.1,311.7,74.7)))*43758.5453); }
+fn gas_safe_dir(v: vec3<f32>) -> vec3<f32> {
+    let l2 = dot(v, v);
+    return select(vec3(0.0, 1.0, 0.0), v * inverseSqrt(max(l2, 1e-10)), l2 > 1e-10);
+}
 fn source_visible(q:vec3<i32>)->bool {
     let a=(p.source.xyz-p.origin.xyz)/p.origin.w;
     let b=vec3<f32>(q)+vec3(0.5);
@@ -66,14 +70,14 @@ fn init(@builtin(global_invocation_id) gid: vec3<u32>) {
     if r<lobes && visible {
         let w=pow(max(0.0,1.0-r/lobes),0.5);
         let pockets=0.72+0.28*sin(offset.x*8.0+offset.y*5.0)*cos(offset.z*9.0);
-        c.flow=vec4(normalize(offset+vec3(0.001))*w*8.0+vec3(0.0,w*2.5,0.0),p.charge.y*w);
+        c.flow=vec4(gas_safe_dir(offset)*w*8.0+vec3(0.0,w*2.5,0.0),p.charge.y*w);
         c.matter=vec4((p.chemistry.w-0.3)*pow(w,0.5)*pockets,p.charge.x*w,0.28+0.6*r,(0.9+0.65*(1.0-pockets))*w);
     }
     // Cold ground ejecta enter the same flow with an outward impulse.
     if visible && offset.y < -0.24 && offset.y > -0.9 && r>0.65 {
         let w=(1.0-smoothstep(0.95,1.5,r))*(0.5+0.5*rng(vec3<f32>(gid)));
         c.matter.w+=w*0.9;
-        c.flow=vec4(c.flow.xyz+normalize(vec3(offset.x,0.08,offset.z)+vec3(0.001))*w*8.0,c.flow.w);
+        c.flow=vec4(c.flow.xyz+gas_safe_dir(vec3(offset.x,0.08,offset.z))*w*8.0,c.flow.w);
     }
     if p.control.w>0.5 && !wall(q) {
         // A new source adds heat, fuel, soot and impulse to surviving gas.

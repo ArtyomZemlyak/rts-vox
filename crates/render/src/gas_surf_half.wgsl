@@ -88,7 +88,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
                     * max(0.05, dot(world_normal, safe_direction(delta)));
                 let peak = max(direct.x, max(direct.y, direct.z)) * reg.control.z * fog_atten;
                 if needs_soot || peak > SURF_IMPACT_EPS {
-                    let vis = length(delta)<=0.25 || trace_terrain(world_pos + world_normal * 0.45, safe_direction(delta), max(0.0, length(delta) - 5.0), true).material == 0u;
+                    let vis = length(delta)<=0.25 || trace_shadow_voxel(world_pos + world_normal * 0.45, safe_direction(delta), max(0.0, length(delta) - 5.0), true);
                     vis_bits = 0x4000u | select(0u, 0x8000u, vis);
                 }
             } else if reg.weapon.z > 0.5 {
@@ -99,7 +99,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if reg.weapon.x > 1.5 { peak_tint = 2.0; pulse *= 0.7; }
                 let upper = 4.0 * peak_tint * pulse * 220.0 / (60.0 + dist * dist) * max(0.0, dot(world_normal, safe_direction(delta)));
                 if upper > SURF_IMPACT_EPS {
-                    let vis = length(delta)<=0.25 || trace_terrain(world_pos + world_normal * 0.15, safe_direction(delta), max(0.0, dist - 0.25), false).material == 0u;
+                    let vis = length(delta)<=0.25 || trace_shadow_voxel(world_pos + world_normal * 0.15, safe_direction(delta), max(0.0, dist - 0.25), false);
                     vis_bits = 0x4000u | select(0u, 0x8000u, vis);
                 }
             }

@@ -46,8 +46,14 @@ struct Out { @location(1) surface_id:u32, @location(0) normal: vec4<f32>, @built
         let opposite=water_corners[instance*4u+((order[vertex]+2u)&3u)];
         let corner=vec2<i32>(round(q.xz-opposite.xz));
         let cell=vec3<i32>(floor(vec3(0.5*(q.x+opposite.x),q.y-0.01,0.5*(q.z+opposite.z))));
-        if earth(packed_material(cell+vec3(corner.x,0,0)).y) {at.x+=0.94*f32(corner.x);}
-        if earth(packed_material(cell+vec3(0,0,corner.y)).y) {at.z+=0.94*f32(corner.y);}
+        let ex=earth(packed_material(cell+vec3(corner.x,0,0)).y);
+        let ez=earth(packed_material(cell+vec3(0,0,corner.y)).y);
+        if ex {at.x+=0.94*f32(corner.x);}
+        if ez {at.z+=0.94*f32(corner.y);}
+        if !ex && !ez && earth(packed_material(cell+vec3(corner.x,0,corner.y)).y) {
+            at.x+=0.94*f32(corner.x);
+            at.z+=0.94*f32(corner.y);
+        }
     }
     return p.clip_from_world*vec4(at,1.0);
 }

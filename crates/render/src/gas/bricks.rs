@@ -14,15 +14,41 @@ const RELIEF_COLUMNS: usize = 1280 * 1280;
 
 // Rebuild touched XZ tiles plus a four-column filter halo. Physical
 // addresses wrap. The shader rejects neighbours outside the logical window.
+#[cfg(test)]
 fn relief_tiles(indices: &[u32], dims: [u32; 3]) -> Vec<u32> {
+    relief_tiles_with_seams(indices, dims, &[])
+}
+
+fn relief_tiles_with_seams(
+    indices: &[u32],
+    dims: [u32; 3],
+    seam_origins: &[[i32; 3]],
+) -> Vec<u32> {
     let [nx, ny, nz] = dims.map(|d| d / 8);
     let mut dirty = vec![false; (nx * nz) as usize];
-    for &i in indices {
-        let x = i % nx;
-        let z = i / (nx * ny);
+    let mut mark_tile_halo = |x: u32, z: u32| {
         for dz in [nz - 1, 0, 1] {
             for dx in [nx - 1, 0, 1] {
                 dirty[((x + dx) % nx + nx * ((z + dz) % nz)) as usize] = true;
+            }
+        }
+    };
+    for &i in indices {
+        let x = i % nx;
+        let z = i / (nx * ny);
+        mark_tile_halo(x, z);
+    }
+    for origin in seam_origins {
+        let ox = (origin[0].max(0) as u32 / 8) % nx;
+        let oz = (origin[2].max(0) as u32 / 8) % nz;
+        for edge_x in [ox, (ox + nx - 1) % nx] {
+            for z in 0..nz {
+                mark_tile_halo(edge_x, z);
+            }
+        }
+        for edge_z in [oz, (oz + nz - 1) % nz] {
+            for x in 0..nx {
+                mark_tile_halo(x, edge_z);
             }
         }
     }
@@ -31,6 +57,36 @@ fn relief_tiles(indices: &[u32], dims: [u32; 3]) -> Vec<u32> {
         .enumerate()
         .filter_map(|(i, &v)| v.then_some(i as u32))
         .collect()
+}
+
+fn relief_keep_bounds(
+    previous_origin: Option<[i32; 3]>,
+    window: TerrainWindow,
+    full_replace: bool,
+) -> UVec4 {
+    if full_replace {
+        return UVec4::new(u32::MAX, u32::MAX, 0, 0);
+    }
+    let Some(prev) = previous_origin else {
+        return UVec4::new(u32::MAX, u32::MAX, 0, 0);
+    };
+    let [ox, _, oz] = window.origin.map(|v| v as u32);
+    let [px, _, pz] = prev.map(|v| v as u32);
+    let kx0 = px.max(ox);
+    let kz0 = pz.max(oz);
+    let kx1 = (px + window.dims[0]).min(ox + window.dims[0]);
+    let kz1 = (pz + window.dims[2]).min(oz + window.dims[2]);
+    if kx0 < kx1 && kz0 < kz1 {
+        UVec4::new(kx0, kz0, kx1, kz1)
+    } else {
+        UVec4::new(u32::MAX, u32::MAX, 0, 0)
+    }
+}
+
+#[derive(Clone, Copy, Default, ShaderType)]
+struct ReliefWindow {
+    origin: UVec4,
+    keep: UVec4,
 }
 
 #[derive(Clone, Copy, Default, ShaderType)]
@@ -52,7 +108,7 @@ pub(super) struct Bricks {
     filter: CachedComputePipelineId,
     relief_indices: Buffer,
     relief_pending: u32,
-    origin: UniformBuffer<UVec4>,
+    origin: UniformBuffer<ReliefWindow>,
     previous_origin: Option<[i32; 3]>,
     distant_config: UniformBuffer<DistantMipConfig>,
     distant_l0_indices: Buffer,
@@ -92,7 +148,7 @@ impl Bricks {
                     storage_buffer::<Vec<u32>>(false),
                     storage_buffer_read_only::<Vec<u32>>(false),
                     storage_buffer_read_only::<Vec<u32>>(false),
-                    uniform_buffer::<UVec4>(false),
+                    uniform_buffer::<ReliefWindow>(false),
                 ),
             ),
         );
@@ -173,7 +229,7 @@ impl Bricks {
             filter,
             relief_indices: make_buffer("dirty relief tiles", RELIEF_COLUMNS / 64),
             relief_pending: 0,
-            origin: UniformBuffer::from(UVec4::ZERO),
+            origin: UniformBuffer::from(ReliefWindow::default()),
             previous_origin: None,
             distant_config: UniformBuffer::from(DistantMipConfig::default()),
             distant_l0_indices: make_buffer("distant dirty mip l0", DISTANT_L0_MAX),
@@ -351,21 +407,26 @@ impl Bricks {
             self.dims = [0; 3];
             self.pending = 0;
             self.coarse_pending = 0;
+            self.relief_pending = 0;
             return;
         }
         let count = window.words() / 64;
-        if self.dims != window.dims {
+        let dims_changed = self.dims != window.dims;
+        if dims_changed {
             self.dims = window.dims;
             self.dirty = vec![0; count.div_ceil(64)];
             self.full = true;
         }
         // The wrapped addresses overlap after a stream shift. Fit tiles on
         // both sides of the old and new window seams must be reclassified.
-        let moved = self.previous_origin != Some(window.origin);
+        let prev_origin = self.previous_origin;
+        let moved = prev_origin != Some(window.origin);
+        let y_moved = prev_origin.is_some_and(|p| p[1] != window.origin[1]);
         if patches.is_empty() && self.pending == 0 && !self.full && !moved {
             return;
         }
-        if moved && patches.is_empty()
+        if y_moved
+            || (moved && patches.is_empty())
             || patches.iter().map(|r| r.len()).sum::<usize>() >= window.words() / 8
         {
             self.full = true;
@@ -401,6 +462,7 @@ impl Bricks {
             indices.len() as u32
         };
         if self.pending == 0 {
+            self.relief_pending = 0;
             return;
         }
         if !self.full {
@@ -417,17 +479,30 @@ impl Bricks {
                 queue.write_buffer(&self.coarse_indices, 0, super::le_bytes(&coarse).as_ref());
             }
         }
-        let reset = self.full || moved;
+        let full_replace = dims_changed
+            || prev_origin.is_none()
+            || (patches.len() == 1 && patches[0] == (0..window.words()));
+        let keep = relief_keep_bounds(prev_origin, window, full_replace);
         self.previous_origin = Some(window.origin);
         let [ox, oy, oz] = window.origin.map(|v| v as u32);
-        self.origin.set(UVec4::new(ox, oy, oz, u32::from(reset)));
+        self.origin.set(ReliefWindow {
+            origin: UVec4::new(ox, oy, oz, u32::from(full_replace)),
+            keep,
+        });
         self.origin.write_buffer(device, queue);
         self.relief_pending = if window.dims[0] > 1280 || window.dims[2] > 1280 {
             0
         } else if self.full {
             window.dims[0] * window.dims[2] / 64
         } else {
-            let tiles = relief_tiles(&indices, window.dims);
+            let mut seams = Vec::new();
+            if moved {
+                if let Some(prev) = prev_origin {
+                    seams.push(prev);
+                }
+                seams.push(window.origin);
+            }
+            let tiles = relief_tiles_with_seams(&indices, window.dims, &seams);
             queue.write_buffer(&self.relief_indices, 0, super::le_bytes(&tiles).as_ref());
             tiles.len() as u32
         };
@@ -538,6 +613,7 @@ impl Bricks {
         }
         self.pending = 0;
         self.coarse_pending = 0;
+        self.relief_pending = 0;
         self.full = false;
         self.dirty.fill(0);
         true
@@ -670,5 +746,17 @@ fn dirty_relief_wraps_and_merges_vertical_edits() {
     assert_eq!(
         relief_tiles(&[0, 4], [32, 32, 32]),
         [0, 1, 3, 4, 5, 7, 12, 13, 15]
+    );
+    let win = TerrainWindow {
+        origin: [64, 0, 96],
+        dims: [1280, 192, 1280],
+    };
+    assert_eq!(
+        relief_keep_bounds(Some([32, 0, 96]), win, false),
+        UVec4::new(64, 96, 1312, 1376)
+    );
+    assert_eq!(
+        relief_keep_bounds(Some([32, 0, 96]), win, true),
+        UVec4::new(u32::MAX, u32::MAX, 0, 0)
     );
 }

@@ -79,6 +79,13 @@ fn bounds_slice_u32_offset(slot: usize) -> u32 {
 fn bounds_slice_byte_offset(slot: usize) -> u64 {
     (slot as u64) * BOUNDS_SLICE_BYTES
 }
+fn bounds_slice_binding<'a>(pool: &'a Buffer, slot: usize) -> BindingResource<'a> {
+    BindingResource::Buffer(BufferBinding {
+        buffer: pool,
+        offset: bounds_slice_byte_offset(slot),
+        size: std::num::NonZeroU64::new(24),
+    })
+}
 
 /// Convert an authoritative simulation tick to the 60 Hz presentation gas clock.
 pub fn gas_clock(tick: u32) -> u32 {
@@ -1811,18 +1818,29 @@ struct Pipeline {
     tile_lights: Buffer,
     tile_lights_cap: usize,
     tile_lights_built_for: Option<Entity>,
+    gas_regions_stepped: bool,
     half_targets: Option<HalfResTargets>,
     regions: [Option<GpuRegion>; REGIONS],
     terrain: Buffer,
     patch_spans_buf: Option<(Buffer, usize)>,
     patch_values_buf: Option<(Buffer, usize)>,
     cached_upload_group: Option<([BufferId; 3], BindGroup)>,
+    cached_prepass_group: Option<([BufferId; 3], BindGroup)>,
+    cached_tile_lights_group: Option<([TextureViewId; 2], [BufferId; 4], BindGroup)>,
+    cached_gi_group: Option<([TextureViewId; 5], [BufferId; 3], BindGroup)>,
+    cached_colour_group: Option<([TextureViewId; 7], SamplerId, [BufferId; 6], BindGroup)>,
+    cached_surf_half_group: Option<([TextureViewId; 4], [BufferId; 5], BindGroup)>,
+    cached_plume_half_group: Option<([TextureViewId; 3], [BufferId; 6], BindGroup)>,
+    cached_composite_groups: [Option<([TextureViewId; 8], [BufferId; 8], BindGroup)>; 2],
+    composite_cursor: usize,
     metric: Buffer,
     metric_bytes: usize,
     metric_revision: u64,
     prop_revision: u64,
     ground_detail_buf: Buffer,
     ground_detail_revision: u64,
+    ground_detail_stamps_rev: u64,
+    ground_detail_water_rev: u64,
     terrain_revision: u64,
     distant_revision: u64,
     bricks: bricks::Bricks,
@@ -2070,6 +2088,9 @@ fn init(
                 (0, texture_depth_2d()),
                 (3, uniform_buffer::<GasParams>(false)),
                 (4, storage_buffer::<Vec<UVec4>>(false)),
+                (12, storage_buffer_read_only::<Vec<u32>>(false)),
+                (14, uniform_buffer::<GpuRegionsUniform>(false)),
+                (23, texture_depth_2d()),
             ),
         ),
     );
@@ -2306,6 +2327,7 @@ fn init(
         tile_lights,
         tile_lights_cap: MAX_TILE_LIGHTS,
         tile_lights_built_for: None,
+        gas_regions_stepped: false,
         half_targets: None,
         regions: std::array::from_fn(|_| None),
         bricks: bricks::Bricks::new(
@@ -2320,12 +2342,22 @@ fn init(
         patch_spans_buf: None,
         patch_values_buf: None,
         cached_upload_group: None,
+        cached_prepass_group: None,
+        cached_tile_lights_group: None,
+        cached_gi_group: None,
+        cached_colour_group: None,
+        cached_surf_half_group: None,
+        cached_plume_half_group: None,
+        cached_composite_groups: [None, None],
+        composite_cursor: 0,
         metric,
         metric_bytes: (8192 + 16) * 4 * 4,
         metric_revision: u64::MAX,
         prop_revision: u64::MAX,
         ground_detail_buf,
         ground_detail_revision: 0,
+        ground_detail_stamps_rev: 0,
+        ground_detail_water_rev: 0,
         terrain_revision: 0,
         distant_revision: 0,
         ready_frames: 0,
@@ -2374,12 +2406,52 @@ fn prepare(
     if pipeline.ground_detail_revision != input.ground_detail.revision
         && input.ground_detail.words.len() == ground_detail::TOTAL_WORDS
     {
-        queue.write_buffer(
-            &pipeline.ground_detail_buf,
-            0,
-            le_bytes(&input.ground_detail.words).as_ref(),
-        );
+        let words = &input.ground_detail.words;
+        if pipeline.ground_detail_revision == 0 {
+            queue.write_buffer(&pipeline.ground_detail_buf, 0, le_bytes(words).as_ref());
+        } else {
+            let stamps_changed =
+                pipeline.ground_detail_stamps_rev != input.ground_detail.stamps_revision;
+            let water_changed =
+                pipeline.ground_detail_water_rev != input.ground_detail.water_gpu_revision;
+            if stamps_changed {
+                let refs_end = ground_detail::REFS_BASE
+                    + (input.ground_detail.active_refs as usize).min(ground_detail::REFS_WORDS);
+                queue.write_buffer(
+                    &pipeline.ground_detail_buf,
+                    0,
+                    le_bytes(&words[..refs_end]).as_ref(),
+                );
+                let stamps_words =
+                    ((input.ground_detail.active_stamps as usize) * 8).min(ground_detail::STAMPS_WORDS);
+                if stamps_words > 0 {
+                    let s0 = ground_detail::STAMPS_BASE;
+                    queue.write_buffer(
+                        &pipeline.ground_detail_buf,
+                        (s0 * 4) as u64,
+                        le_bytes(&words[s0..s0 + stamps_words]).as_ref(),
+                    );
+                }
+            } else if water_changed {
+                queue.write_buffer(
+                    &pipeline.ground_detail_buf,
+                    0,
+                    le_bytes(&words[..ground_detail::HEADER_WORDS]).as_ref(),
+                );
+            }
+            if water_changed {
+                let w0 = ground_detail::WATER_BASE;
+                let w1 = w0 + ground_detail::WATER_WORDS;
+                queue.write_buffer(
+                    &pipeline.ground_detail_buf,
+                    (w0 * 4) as u64,
+                    le_bytes(&words[w0..w1]).as_ref(),
+                );
+            }
+        }
         pipeline.ground_detail_revision = input.ground_detail.revision;
+        pipeline.ground_detail_stamps_rev = input.ground_detail.stamps_revision;
+        pipeline.ground_detail_water_rev = input.ground_detail.water_gpu_revision;
         input
             .ground_detail
             .uploaded
@@ -2422,6 +2494,10 @@ fn prepare(
         commands.entity(entity).insert(DrawId { gas, terrain });
     }
     pipeline.tile_lights_built_for = None;
+    pipeline.gas_regions_stepped = false;
+    if pipeline.regions_uniform.buffer().is_none() {
+        pipeline.regions_uniform.write_buffer(&device, &queue);
+    }
     params.control.z = 0.0;
     params.control.w = -1.0; // base pass, without raymarching a plume
     pipeline.uniform.set(params);
@@ -2712,6 +2788,7 @@ fn prepare(
             &r.uniform,
             gas_pools,
             display_pool,
+            bounds_pool,
             display,
             &device,
             &cache,
@@ -2810,18 +2887,32 @@ fn terrain_prepass(
     ) else {
         return;
     };
-    let group = ctx.render_device().create_bind_group(
-        "voxel prepass",
-        &cache.get_bind_group_layout(&pipeline.terrain_layout),
-        &BindGroupEntries::with_indices((
-            (3, pipeline.uniform.binding().unwrap()),
-            (5, pipeline.terrain.as_entire_binding()),
-            (7, pipeline.bricks.buffer.as_entire_binding()),
-        )),
-    );
-    let targets = pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
+    let uniform_id = pipeline.uniform.buffer().expect("gas uniform buffer").id();
+    let prepass_ids = [uniform_id, pipeline.terrain.id(), pipeline.bricks.buffer.id()];
+    if pipeline
+        .cached_prepass_group
+        .as_ref()
+        .is_none_or(|(k, _)| *k != prepass_ids)
+    {
+        let bg = ctx.render_device().create_bind_group(
+            "voxel prepass",
+            &cache.get_bind_group_layout(&pipeline.terrain_layout),
+            &BindGroupEntries::with_indices((
+                (3, pipeline.uniform.binding().unwrap()),
+                (5, pipeline.terrain.as_entire_binding()),
+                (7, pipeline.bricks.buffer.as_entire_binding()),
+            )),
+        );
+        pipeline.cached_prepass_group = Some((prepass_ids, bg));
+    }
+    pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
     let span = diagnostics.time_span(ctx.command_encoder(), "terrain-prepass");
     {
+        let targets = pipeline.half_targets.as_ref().expect("half-res targets");
+        let (_, group) = pipeline
+            .cached_prepass_group
+            .as_ref()
+            .expect("cached prepass group");
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
@@ -2852,7 +2943,7 @@ fn terrain_prepass(
                 multiview_mask: None,
             });
         pass.set_pipeline(draw);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
     }
     span.end(ctx.command_encoder());
@@ -2873,13 +2964,22 @@ fn encode_tile_lights(
     depth: &TextureView,
     size: Extent3d,
 ) -> bool {
-    if pipeline.uniform.get().energy_count.x <= 0.0 && pipeline.uniform.get().pressure[0].w == 0.0 {
+    if pipeline.uniform.get().energy_count.x <= 0.0
+        && pipeline.uniform.get().pressure[0].w == 0.0
+        && pipeline.regions_uniform.get().count.x == 0
+    {
         return true;
     }
     if pipeline.tile_lights_built_for == Some(entity) {
         return true;
     }
     let Some(tile_pipe) = cache.get_compute_pipeline(pipeline.tile_lights_build) else {
+        return false;
+    };
+    let (Some(u_buf), Some(r_buf)) = (
+        pipeline.uniform.buffer(),
+        pipeline.regions_uniform.buffer(),
+    ) else {
         return false;
     };
     let tiles_x = size.width.div_ceil(16);
@@ -2895,15 +2995,36 @@ fn encode_tile_lights(
         });
         pipeline.tile_lights_cap = next_cap;
     }
-    let group = ctx.render_device().create_bind_group(
-        "tile lights cull",
-        &cache.get_bind_group_layout(&pipeline.tile_lights_layout),
-        &BindGroupEntries::with_indices((
-            (0, depth),
-            (3, pipeline.uniform.binding().unwrap()),
-            (4, pipeline.tile_lights.as_entire_binding()),
-        )),
-    );
+    let tex_key = [depth.id(), pipeline.water.view.id()];
+    let buf_key = [
+        u_buf.id(),
+        pipeline.tile_lights.id(),
+        pipeline.bounds_pool.id(),
+        r_buf.id(),
+    ];
+    if pipeline
+        .cached_tile_lights_group
+        .as_ref()
+        .is_none_or(|(tk, bk, _)| *tk != tex_key || *bk != buf_key)
+    {
+        let bg = ctx.render_device().create_bind_group(
+            "tile lights cull",
+            &cache.get_bind_group_layout(&pipeline.tile_lights_layout),
+            &BindGroupEntries::with_indices((
+                (0, depth),
+                (3, pipeline.uniform.binding().unwrap()),
+                (4, pipeline.tile_lights.as_entire_binding()),
+                (12, pipeline.bounds_pool.as_entire_binding()),
+                (14, pipeline.regions_uniform.binding().unwrap()),
+                (23, &pipeline.water.view),
+            )),
+        );
+        pipeline.cached_tile_lights_group = Some((tex_key, buf_key, bg));
+    }
+    let (_, _, group) = pipeline
+        .cached_tile_lights_group
+        .as_ref()
+        .expect("cached tile lights group");
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "tile-lights");
@@ -2915,7 +3036,7 @@ fn encode_tile_lights(
                 timestamp_writes: None,
             });
         pass.set_pipeline(tile_pipe);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(tiles_x, tiles_y, 1);
     }
     span.end(ctx.command_encoder());
@@ -2923,57 +3044,31 @@ fn encode_tile_lights(
     true
 }
 
-fn draw_gas(
-    view: ViewQuery<(Entity, &ViewTarget, &ViewPrepassTextures, &DrawId), With<GasCamera>>,
-    mut pipeline: ResMut<Pipeline>,
-    input: Res<GasInput>,
-    queue: Res<RenderQueue>,
-    cache: Res<PipelineCache>,
-    mut ctx: RenderContext,
-) {
-    let (entity, target, prepass, id) = view.into_inner();
-    if !pipeline.bricks.is_ready() {
-        return;
+fn step_gas_regions(
+    ctx: &mut RenderContext,
+    pipeline: &mut Pipeline,
+    input: &GasInput,
+    queue: &RenderQueue,
+    cache: &PipelineCache,
+) -> bool {
+    if pipeline.gas_regions_stepped {
+        return true;
     }
     let (
-        Some(_draw),
         Some(init),
         Some(step),
         Some(display_build),
         Some(bounds_build),
         Some(mask_build),
-        Some(plume_half_build),
-        Some(surf_half_build),
-        Some(depth),
-        Some(normals),
     ) = (
-        cache.get_render_pipeline(id.gas),
         cache.get_compute_pipeline(pipeline.init),
         cache.get_compute_pipeline(pipeline.step),
         cache.get_compute_pipeline(pipeline.display.build),
         cache.get_compute_pipeline(pipeline.bounds.build),
         cache.get_compute_pipeline(pipeline.mask_build),
-        cache.get_compute_pipeline(pipeline.plume_half_build),
-        cache.get_compute_pipeline(pipeline.surf_half_build),
-        prepass.depth_view(),
-        prepass.normal_view(),
-    )
-    else {
-        return;
+    ) else {
+        return false;
     };
-    // Gas may compile before PBR/depth/bloom. Starting capture then would
-    // record the gun appearing halfway through the shot. Wait for the whole
-    // scene's pipeline queue to settle, including late material variants.
-    if !input.ready.load(Ordering::Relaxed) {
-        pipeline.ready_frames = if cache.waiting_pipelines().next().is_none() {
-            pipeline.ready_frames + 1
-        } else {
-            0
-        };
-        if pipeline.ready_frames >= 12 {
-            input.ready.store(true, Ordering::Relaxed);
-        }
-    }
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let mask_span = diagnostics.time_span(ctx.command_encoder(), "gas-mask");
@@ -3021,8 +3116,6 @@ fn draw_gas(
                 timestamp_writes: None,
             });
         let wanted = input.atmosphere.clock.saturating_sub(source.born);
-        // Cap catch-up substeps per region per frame (at 60 fps, 1 step/frame
-        // keeps pace). Pending deposits stay ordered until the GPU catches up.
         let budget = source.substep_budget(r.simulated);
         let end = wanted.min(r.simulated.saturating_add(budget));
         loop {
@@ -3087,27 +3180,22 @@ fn draw_gas(
         }
     }
     display_span.end(ctx.command_encoder());
-    // Sort active regions far-to-near and pack their final read buffer indices
-    // into one uniform so base effects and all plumes composite in one pass.
+    // Sort active regions far-to-near on the stack without per-frame heap allocation.
     let camera = pipeline.uniform.get().camera.truncate();
-    let mut order: Vec<_> = input
-        .atmosphere
-        .regions
-        .iter()
-        .enumerate()
-        .filter_map(|(i, r)| {
-            r.as_ref().filter(|_| pipeline.regions[i].is_some()).map(|r| {
-                let centre = r.params.origin.truncate()
-                    + Vec3::splat(GAS_N as f32 * r.params.origin.w * 0.5);
-                let distance = centre.distance_squared(camera);
-                (i, distance)
-            })
-        })
-        .collect();
-    order.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut order = [(0usize, 0.0f32); REGIONS];
+    let mut order_len = 0usize;
+    for (i, r) in input.atmosphere.regions.iter().enumerate() {
+        if let Some(r) = r.as_ref().filter(|_| pipeline.regions[i].is_some()) {
+            let centre = r.params.origin.truncate()
+                + Vec3::splat(GAS_N as f32 * r.params.origin.w * 0.5);
+            order[order_len] = (i, centre.distance_squared(camera));
+            order_len += 1;
+        }
+    }
+    order[..order_len].sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut draw_regions = GpuRegionsUniform::default();
-    draw_regions.count.x = order.len().min(REGIONS) as u32;
-    for (out_idx, &(slot, _)) in order.iter().take(REGIONS).enumerate() {
+    draw_regions.count.x = order_len.min(REGIONS) as u32;
+    for (out_idx, &(slot, _)) in order[..order_len.min(REGIONS)].iter().enumerate() {
         let r = pipeline.regions[slot].as_ref().unwrap();
         let p = r.uniform.get();
         draw_regions.regions[out_idx] = GpuRegionDraw {
@@ -3127,31 +3215,107 @@ fn draw_gas(
     pipeline.regions_uniform.set(draw_regions);
     pipeline
         .regions_uniform
-        .write_buffer(ctx.render_device(), &queue);
+        .write_buffer(ctx.render_device(), queue);
+    pipeline.gas_regions_stepped = true;
+    true
+}
+
+fn draw_gas(
+    view: ViewQuery<(Entity, &ViewTarget, &ViewPrepassTextures, &DrawId), With<GasCamera>>,
+    mut pipeline: ResMut<Pipeline>,
+    input: Res<GasInput>,
+    queue: Res<RenderQueue>,
+    cache: Res<PipelineCache>,
+    mut ctx: RenderContext,
+) {
+    let (entity, target, prepass, id) = view.into_inner();
+    if !pipeline.bricks.is_ready() {
+        return;
+    }
+    let (
+        Some(_draw),
+        Some(plume_half_build),
+        Some(surf_half_build),
+        Some(depth),
+        Some(normals),
+    ) = (
+        cache.get_render_pipeline(id.gas),
+        cache.get_compute_pipeline(pipeline.plume_half_build),
+        cache.get_compute_pipeline(pipeline.surf_half_build),
+        prepass.depth_view(),
+        prepass.normal_view(),
+    )
+    else {
+        return;
+    };
+    if !input.ready.load(Ordering::Relaxed) {
+        pipeline.ready_frames = if cache.waiting_pipelines().next().is_none() {
+            pipeline.ready_frames + 1
+        } else {
+            0
+        };
+        if pipeline.ready_frames >= 12 {
+            input.ready.store(true, Ordering::Relaxed);
+        }
+    }
+    if !step_gas_regions(&mut ctx, &mut pipeline, &input, &queue, &cache) {
+        return;
+    }
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
     pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
     if !encode_tile_lights(&mut ctx, &mut pipeline, &cache, entity, depth, prepass.size) {
         return;
     }
-    if draw_regions.count.x > 0
+    let region_count = pipeline.regions_uniform.get().count.x;
+    if region_count > 0
         && pipeline.uniform.get().section.truncate().length_squared() <= 0.5
     {
-        let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
-        let half_dims = half_targets.half_dims;
-        let surf_group = ctx.render_device().create_bind_group(
-            "gas surface shadow half-res",
-            &cache.get_bind_group_layout(&pipeline.surf_half_layout),
-            &BindGroupEntries::with_indices((
-            (21, &half_targets.surface_id),
-                (2, depth),
-                (3, pipeline.uniform.binding().unwrap()),
-                (4, pipeline.gas_pools[0].as_entire_binding()),
-                (5, pipeline.terrain.as_entire_binding()),
-                (6, normals),
-                (7, pipeline.bricks.buffer.as_entire_binding()),
-                (14, pipeline.regions_uniform.binding().unwrap()),
-                (19, &half_targets.surf_half_view),
-            )),
-        );
+        let u_id = pipeline.uniform.buffer().expect("gas uniform").id();
+        let r_id = pipeline.regions_uniform.buffer().expect("regions uniform").id();
+        let half_dims = pipeline.half_targets.as_ref().expect("half-res targets").half_dims;
+        {
+            let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
+            let surf_tex = [
+                half_targets.surface_id.id(),
+                depth.id(),
+                normals.id(),
+                half_targets.surf_half_view.id(),
+            ];
+            let surf_buf = [
+                u_id,
+                pipeline.gas_pools[0].id(),
+                pipeline.terrain.id(),
+                pipeline.bricks.buffer.id(),
+                r_id,
+            ];
+            if pipeline
+                .cached_surf_half_group
+                .as_ref()
+                .is_none_or(|(tk, bk, _)| *tk != surf_tex || *bk != surf_buf)
+            {
+                let bg = ctx.render_device().create_bind_group(
+                    "gas surface shadow half-res",
+                    &cache.get_bind_group_layout(&pipeline.surf_half_layout),
+                    &BindGroupEntries::with_indices((
+                        (21, &half_targets.surface_id),
+                        (2, depth),
+                        (3, pipeline.uniform.binding().unwrap()),
+                        (4, pipeline.gas_pools[0].as_entire_binding()),
+                        (5, pipeline.terrain.as_entire_binding()),
+                        (6, normals),
+                        (7, pipeline.bricks.buffer.as_entire_binding()),
+                        (14, pipeline.regions_uniform.binding().unwrap()),
+                        (19, &half_targets.surf_half_view),
+                    )),
+                );
+                pipeline.cached_surf_half_group = Some((surf_tex, surf_buf, bg));
+            }
+        }
+        let (_, _, surf_group) = pipeline
+            .cached_surf_half_group
+            .as_ref()
+            .expect("cached surf half group");
         let surf_span = diagnostics.time_span(ctx.command_encoder(), "gas-surf-half");
         {
             let mut pass = ctx
@@ -3161,25 +3325,52 @@ fn draw_gas(
                     timestamp_writes: None,
                 });
             pass.set_pipeline(surf_half_build);
-            pass.set_bind_group(0, &surf_group, &[]);
+            pass.set_bind_group(0, surf_group, &[]);
             pass.dispatch_workgroups(half_dims.x.div_ceil(8), half_dims.y.div_ceil(8), 1);
         }
         surf_span.end(ctx.command_encoder());
-        let group = ctx.render_device().create_bind_group(
-            "gas plume half-res",
-            &cache.get_bind_group_layout(&pipeline.plume_half_layout),
-            &BindGroupEntries::with_indices((
-                (2, depth),
-                (3, pipeline.uniform.binding().unwrap()),
-                (4, pipeline.gas_pools[0].as_entire_binding()),
-                (5, pipeline.terrain.as_entire_binding()),
-                (8, pipeline.display_pool.as_entire_binding()),
-                (12, pipeline.bounds_pool.as_entire_binding()),
-                (14, pipeline.regions_uniform.binding().unwrap()),
-                (17, &half_targets.plume_half_view),
-                (23, &pipeline.water.view),
-            )),
-        );
+        {
+            let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
+            let plume_tex = [
+                depth.id(),
+                half_targets.plume_half_view.id(),
+                pipeline.water.view.id(),
+            ];
+            let plume_buf = [
+                u_id,
+                pipeline.gas_pools[0].id(),
+                pipeline.terrain.id(),
+                pipeline.display_pool.id(),
+                pipeline.bounds_pool.id(),
+                r_id,
+            ];
+            if pipeline
+                .cached_plume_half_group
+                .as_ref()
+                .is_none_or(|(tk, bk, _)| *tk != plume_tex || *bk != plume_buf)
+            {
+                let bg = ctx.render_device().create_bind_group(
+                    "gas plume half-res",
+                    &cache.get_bind_group_layout(&pipeline.plume_half_layout),
+                    &BindGroupEntries::with_indices((
+                        (2, depth),
+                        (3, pipeline.uniform.binding().unwrap()),
+                        (4, pipeline.gas_pools[0].as_entire_binding()),
+                        (5, pipeline.terrain.as_entire_binding()),
+                        (8, pipeline.display_pool.as_entire_binding()),
+                        (12, pipeline.bounds_pool.as_entire_binding()),
+                        (14, pipeline.regions_uniform.binding().unwrap()),
+                        (17, &half_targets.plume_half_view),
+                        (23, &pipeline.water.view),
+                    )),
+                );
+                pipeline.cached_plume_half_group = Some((plume_tex, plume_buf, bg));
+            }
+        }
+        let (_, _, plume_group) = pipeline
+            .cached_plume_half_group
+            .as_ref()
+            .expect("cached plume half group");
         let plume_span = diagnostics.time_span(ctx.command_encoder(), "gas-plume-half");
         {
             let mut pass = ctx
@@ -3189,23 +3380,24 @@ fn draw_gas(
                     timestamp_writes: None,
                 });
             pass.set_pipeline(plume_half_build);
-            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(0, plume_group, &[]);
             pass.dispatch_workgroups(
                 half_dims.x.div_ceil(8),
                 half_dims.y.div_ceil(8),
-                draw_regions.count.x,
+                region_count,
             );
         }
         plume_span.end(ctx.command_encoder());
     }
     // Projectile/refraction effects and all plumes follow the completed opaque,
     // sky and transparent passes in a single postprocess write.
-    composite(&mut ctx, &pipeline, &cache, target, prepass, id);
+    composite(&mut ctx, &mut pipeline, &cache, target, prepass, id);
 }
 
 /// Write opaque terrain before PBR and sky, with the normal attachment clear
 /// semantics. A post_process_write between opaque and transparent passes races
 /// the atmosphere's in-place pass, causing black sky and intermittent unit haze.
+#[allow(clippy::too_many_arguments)]
 fn shade_terrain(
     view: ViewQuery<
         (
@@ -3219,6 +3411,8 @@ fn shade_terrain(
         With<GasCamera>,
     >,
     mut pipeline: ResMut<Pipeline>,
+    input: Res<GasInput>,
+    queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     lights: Res<LightMeta>,
     samplers: Res<ShadowSamplers>,
@@ -3237,28 +3431,51 @@ fn shade_terrain(
         return;
     };
     pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
+    let _ = step_gas_regions(&mut ctx, &mut pipeline, &input, &queue, &cache);
     if !encode_tile_lights(&mut ctx, &mut pipeline, &cache, entity, depth, prepass.size) {
         return;
     }
-    let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
-    let half_dims = half_targets.half_dims;
+    let u_id = pipeline.uniform.buffer().expect("gas uniform").id();
+    let half_dims = pipeline.half_targets.as_ref().expect("half-res targets").half_dims;
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     if pipeline.uniform.get().look.y as u32 == 0 {
-        let gi_group = ctx.render_device().create_bind_group(
-            "voxel gi half-res",
-            &cache.get_bind_group_layout(&pipeline.gi_layout),
-            &BindGroupEntries::with_indices((
-            (21, &half_targets.surface_id),
-                (2, depth),
-                (3, pipeline.uniform.binding().unwrap()),
-                (5, pipeline.terrain.as_entire_binding()),
-                (6, normals),
-                (7, pipeline.bricks.buffer.as_entire_binding()),
-                (15, &half_targets.gi_sky_view),
-                (16, &half_targets.gi_bounce_view),
-            )),
-        );
+        {
+            let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
+            let gi_tex = [
+                half_targets.surface_id.id(),
+                depth.id(),
+                normals.id(),
+                half_targets.gi_sky_view.id(),
+                half_targets.gi_bounce_view.id(),
+            ];
+            let gi_buf = [u_id, pipeline.terrain.id(), pipeline.bricks.buffer.id()];
+            if pipeline
+                .cached_gi_group
+                .as_ref()
+                .is_none_or(|(tk, bk, _)| *tk != gi_tex || *bk != gi_buf)
+            {
+                let bg = ctx.render_device().create_bind_group(
+                    "voxel gi half-res",
+                    &cache.get_bind_group_layout(&pipeline.gi_layout),
+                    &BindGroupEntries::with_indices((
+                        (21, &half_targets.surface_id),
+                        (2, depth),
+                        (3, pipeline.uniform.binding().unwrap()),
+                        (5, pipeline.terrain.as_entire_binding()),
+                        (6, normals),
+                        (7, pipeline.bricks.buffer.as_entire_binding()),
+                        (15, &half_targets.gi_sky_view),
+                        (16, &half_targets.gi_bounce_view),
+                    )),
+                );
+                pipeline.cached_gi_group = Some((gi_tex, gi_buf, bg));
+            }
+        }
+        let (_, _, gi_group) = pipeline
+            .cached_gi_group
+            .as_ref()
+            .expect("cached gi group");
         let gi_span = diagnostics.time_span(ctx.command_encoder(), "voxel-gi");
         {
             let mut pass = ctx
@@ -3268,32 +3485,67 @@ fn shade_terrain(
                     timestamp_writes: None,
                 });
             pass.set_pipeline(gi_build);
-            pass.set_bind_group(0, &gi_group, &[]);
+            pass.set_bind_group(0, gi_group, &[]);
             pass.dispatch_workgroups(half_dims.x.div_ceil(8), half_dims.y.div_ceil(8), 1);
         }
         gi_span.end(ctx.command_encoder());
     }
-    let group = ctx.render_device().create_bind_group(
-        "terrain colour",
-        &cache.get_bind_group_layout(&pipeline.colour_layout),
-        &BindGroupEntries::with_indices((
-            (23, &pipeline.water.view),
-            (21, &half_targets.surface_id),
-            (2, depth),
-            (3, pipeline.uniform.binding().unwrap()),
-            (5, pipeline.terrain.as_entire_binding()),
-            (6, normals),
-            (7, pipeline.bricks.buffer.as_entire_binding()),
-            (9, &shadows.directional_light_depth_texture_view),
-            (10, &samplers.directional_light_comparison_sampler),
-            (11, lights.view_gpu_lights.binding().unwrap()),
-            (13, pipeline.metric.as_entire_binding()),
-            (15, &half_targets.gi_sky_view),
-            (16, &half_targets.gi_bounce_view),
-            (18, pipeline.tile_lights.as_entire_binding()),
-            (20, pipeline.ground_detail_buf.as_entire_binding()),
-        )),
-    );
+    let Some(lights_buf) = lights.view_gpu_lights.buffer() else {
+        return;
+    };
+    {
+        let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
+        let col_tex = [
+            pipeline.water.view.id(),
+            half_targets.surface_id.id(),
+            depth.id(),
+            normals.id(),
+            shadows.directional_light_depth_texture_view.id(),
+            half_targets.gi_sky_view.id(),
+            half_targets.gi_bounce_view.id(),
+        ];
+        let col_smp = samplers.directional_light_comparison_sampler.id();
+        let col_buf = [
+            u_id,
+            pipeline.terrain.id(),
+            pipeline.bricks.buffer.id(),
+            lights_buf.id(),
+            pipeline.metric.id(),
+            pipeline.tile_lights.id(),
+        ];
+        if pipeline
+            .cached_colour_group
+            .as_ref()
+            .is_none_or(|(tk, sk, bk, _)| *tk != col_tex || *sk != col_smp || *bk != col_buf)
+        {
+            let bg = ctx.render_device().create_bind_group(
+                "terrain colour",
+                &cache.get_bind_group_layout(&pipeline.colour_layout),
+                &BindGroupEntries::with_indices((
+                    (23, &pipeline.water.view),
+                    (21, &half_targets.surface_id),
+                    (2, depth),
+                    (3, pipeline.uniform.binding().unwrap()),
+                    (5, pipeline.terrain.as_entire_binding()),
+                    (6, normals),
+                    (7, pipeline.bricks.buffer.as_entire_binding()),
+                    (9, &shadows.directional_light_depth_texture_view),
+                    (10, &samplers.directional_light_comparison_sampler),
+                    (11, lights.view_gpu_lights.binding().unwrap()),
+                    (13, pipeline.metric.as_entire_binding()),
+                    (15, &half_targets.gi_sky_view),
+                    (16, &half_targets.gi_bounce_view),
+                    (18, pipeline.tile_lights.as_entire_binding()),
+                    (20, pipeline.ground_detail_buf.as_entire_binding()),
+                )),
+            );
+            pipeline.cached_colour_group = Some((col_tex, col_smp, col_buf, bg));
+        }
+    }
+    let (_, _, _, group) = pipeline
+        .cached_colour_group
+        .as_ref()
+        .expect("cached terrain colour group");
     let span = diagnostics.time_span(ctx.command_encoder(), "terrain-colour");
     let mut pass = ctx
         .command_encoder()
@@ -3306,55 +3558,101 @@ fn shade_terrain(
             multiview_mask: None,
         });
     pass.set_pipeline(draw);
-    pass.set_bind_group(0, &group, &[offset.offset]);
+    pass.set_bind_group(0, group, &[offset.offset]);
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(ctx.command_encoder());
 }
 fn composite(
     ctx: &mut RenderContext,
-    pipeline: &Pipeline,
+    pipeline: &mut Pipeline,
     cache: &PipelineCache,
     target: &ViewTarget,
     prepass: &ViewPrepassTextures,
     id: &DrawId,
 ) {
-    let (Some(draw), Some(depth), Some(normals), Some(half_targets)) = (
+    let (Some(draw), Some(depth), Some(normals)) = (
         cache.get_render_pipeline(id.gas),
         prepass.depth_view(),
         prepass.normal_view(),
-        pipeline.half_targets.as_ref(),
     ) else {
         return;
     };
+    let (Some(u_buf), Some(r_buf)) = (
+        pipeline.uniform.buffer(),
+        pipeline.regions_uniform.buffer(),
+    ) else {
+        return;
+    };
+    if pipeline.half_targets.is_none() {
+        return;
+    }
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "gas-composite");
     let post = target.post_process_write();
-    let group = ctx.render_device().create_bind_group(
-        "gas draw",
-        &cache.get_bind_group_layout(&pipeline.draw_layout),
-        &BindGroupEntries::with_indices((
-            (23, &pipeline.water.view),
-            (21, &half_targets.surface_id),
-            (0, post.source),
-            (1, &pipeline.sampler),
-            (2, depth),
-            (3, pipeline.uniform.binding().unwrap()),
-            (4, pipeline.gas_pools[0].as_entire_binding()),
-            (5, pipeline.terrain.as_entire_binding()),
-            (6, normals),
-            (7, pipeline.bricks.buffer.as_entire_binding()),
-            (8, pipeline.display_pool.as_entire_binding()),
-            (12, pipeline.bounds_pool.as_entire_binding()),
-            (14, pipeline.regions_uniform.binding().unwrap()),
-            (15, &half_targets.gi_sky_view),
-            (16, &half_targets.gi_bounce_view),
-            (17, &half_targets.plume_half_view),
-            (18, pipeline.tile_lights.as_entire_binding()),
-            (19, &half_targets.surf_half_view),
-        )),
-    );
+    let slot_idx = {
+        let half_targets = pipeline.half_targets.as_ref().expect("half-res targets");
+        let comp_tex = [
+            pipeline.water.view.id(),
+            half_targets.surface_id.id(),
+            post.source.id(),
+            depth.id(),
+            normals.id(),
+            half_targets.gi_sky_view.id(),
+            half_targets.gi_bounce_view.id(),
+            half_targets.plume_half_view.id(),
+        ];
+        let comp_buf = [
+            u_buf.id(),
+            pipeline.gas_pools[0].id(),
+            pipeline.terrain.id(),
+            pipeline.bricks.buffer.id(),
+            pipeline.display_pool.id(),
+            pipeline.bounds_pool.id(),
+            r_buf.id(),
+            pipeline.tile_lights.id(),
+        ];
+        if let Some(found) = pipeline
+            .cached_composite_groups
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|(tk, bk, _)| *tk == comp_tex && *bk == comp_buf))
+        {
+            found
+        } else {
+            let idx = pipeline.composite_cursor & 1;
+            pipeline.composite_cursor = pipeline.composite_cursor.wrapping_add(1);
+            let bg = ctx.render_device().create_bind_group(
+                "gas draw",
+                &cache.get_bind_group_layout(&pipeline.draw_layout),
+                &BindGroupEntries::with_indices((
+                    (23, &pipeline.water.view),
+                    (21, &half_targets.surface_id),
+                    (0, post.source),
+                    (1, &pipeline.sampler),
+                    (2, depth),
+                    (3, pipeline.uniform.binding().unwrap()),
+                    (4, pipeline.gas_pools[0].as_entire_binding()),
+                    (5, pipeline.terrain.as_entire_binding()),
+                    (6, normals),
+                    (7, pipeline.bricks.buffer.as_entire_binding()),
+                    (8, pipeline.display_pool.as_entire_binding()),
+                    (12, pipeline.bounds_pool.as_entire_binding()),
+                    (14, pipeline.regions_uniform.binding().unwrap()),
+                    (15, &half_targets.gi_sky_view),
+                    (16, &half_targets.gi_bounce_view),
+                    (17, &half_targets.plume_half_view),
+                    (18, pipeline.tile_lights.as_entire_binding()),
+                    (19, &half_targets.surf_half_view),
+                )),
+            );
+            pipeline.cached_composite_groups[idx] = Some((comp_tex, comp_buf, bg));
+            idx
+        }
+    };
+    let (_, _, group) = pipeline.cached_composite_groups[slot_idx]
+        .as_ref()
+        .expect("cached composite group");
     let mut pass = ctx
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
@@ -3371,7 +3669,7 @@ fn composite(
             multiview_mask: None,
         });
     pass.set_pipeline(draw);
-    pass.set_bind_group(0, &group, &[]);
+    pass.set_bind_group(0, group, &[]);
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(ctx.command_encoder());
@@ -3589,9 +3887,9 @@ mod lighting_tests {
         }
         let sampling = include_str!("gas_sampling.wgsl");
         assert!(sampling.contains("!plume_light_visible(world_pos,centre)"));
-        assert!(sampling.contains("if packed_material(q).y!=0u {return false;}"));
+        assert!(sampling.contains("if m!=0u && m!=15u {return false;}"));
         assert!(include_str!("tile_lights.wgsl").contains("pressure_mask(gid.xy,dims)"));
-        assert!(include_str!("gas_draw.wgsl").contains("trace_terrain(origin,safe_direction(ray)"));
+        assert!(include_str!("gas_draw.wgsl").contains("trace_shadow_voxel(origin,safe_direction(ray)"));
         assert!(include_str!("tile_lights.wgsl").contains("e.weapon.x <= 2.5"));
     }
 

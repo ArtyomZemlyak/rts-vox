@@ -2285,22 +2285,33 @@ pub(super) fn weapon_picture(u: &RangeUnit) -> (Quat, Vec3) {
         vec(f.base.sub(u.pose.base)),
     )
 }
-/// Transform a published muzzle into the same interpolated weapon frame as the barrel.
-pub(super) fn visible_muzzle_tip(
+/// Express a birth-tick muzzle point and barrel axis in the unit's local weapon frame
+/// so multi-frame muzzle flashes stay locked to moving, recoiling barrels across ticks.
+pub(super) fn muzzle_local_frame(u: &RangeUnit, at: Vec3, axis: Vec3) -> (Vec3, Vec3) {
+    let now = weapon_picture(u);
+    let inv = now.0.inverse();
+    (inv * (at - pose(u).pos - now.1), (inv * axis).normalize_or(Vec3::X))
+}
+
+/// Transform a birth-captured local muzzle offset & axis into the interpolated weapon frame.
+pub(super) fn visible_muzzle_frame(
     scene: &Scene,
     v: &Visual,
     id: usize,
-    at: Vec3,
-    axis: Vec3,
-) -> Vec3 {
+    local: Vec3,
+    local_axis: Vec3,
+    fallback_at: Vec3,
+    fallback_axis: Vec3,
+) -> (Vec3, Vec3) {
     let Some(u) = scene.sim.units.get(id) else {
-        return at;
+        return (fallback_at, fallback_axis);
     };
     let now = weapon_picture(u);
     let was = v.battle_heads.get(id).copied().unwrap_or(now);
     let f = fraction(scene);
+    let rot = was.0.slerp(now.0, f);
+    let world_axis = (rot * local_axis).normalize_or(fallback_axis);
     let centre = visible(u, v.previous.get(id), scene).pos + was.1.lerp(now.1, f);
-    let local = now.0.inverse() * (at - pose(u).pos - now.1);
     let displacement = v
         .recoil
         .get(id)
@@ -2308,7 +2319,7 @@ pub(super) fn visible_muzzle_tip(
         .map_or(0.0, |r| {
             barrel_recoil_displacement(recoil_stroke_for_kind(u.kind), r.age)
         });
-    centre + was.0.slerp(now.0, f) * local - axis * displacement
+    (centre + rot * local - world_axis * displacement, world_axis)
 }
 pub(super) fn visible_gun_frame(scene: &Scene, visual: &Visual) -> (Quat, Vec3) {
     let now = weapon_picture(&scene.sim.gun);

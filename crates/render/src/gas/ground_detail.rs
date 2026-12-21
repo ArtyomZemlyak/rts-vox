@@ -94,7 +94,14 @@ struct StampScratch {
 #[derive(Clone)]
 pub struct GroundDetail {
     pub words: Arc<Vec<u32>>,
+    words_back: Arc<Vec<u32>>,
+    back_stamps_rev: u64,
+    back_water_rev: u64,
     pub revision: u64,
+    pub stamps_revision: u64,
+    pub water_gpu_revision: u64,
+    pub active_refs: u32,
+    pub active_stamps: u32,
     pub uploaded: Arc<AtomicU64>,
     ring: Vec<GroundStamp>,
     write_cursor: usize,
@@ -119,7 +126,14 @@ impl Default for GroundDetail {
     fn default() -> Self {
         Self {
             words: Arc::new(vec![0u32; TOTAL_WORDS]),
+            words_back: Arc::new(vec![0u32; TOTAL_WORDS]),
+            back_stamps_rev: 1,
+            back_water_rev: 1,
             revision: 1,
+            stamps_revision: 1,
+            water_gpu_revision: 1,
+            active_refs: 0,
+            active_stamps: 0,
             uploaded: Arc::new(AtomicU64::new(0)),
             ring: Vec::with_capacity(MAX_STAMPS),
             write_cursor: 0,
@@ -200,11 +214,12 @@ pub fn classify_chassis(unit: &RangeUnit) -> ChassisClass {
 
 fn surface_track_receptivity(mat: u16) -> f32 {
     match mat {
-        1 | 7 | 10 => 1.0,  // soil, turf/grass, sand
+        1 | 7 => 1.0,       // soil, turf/grass
         8 => 0.86,          // compacted dirt road
         5 => 0.35,          // timber planking (faint dust/scuff)
         2 | 12 => 0.24,     // concrete pad (subtle rubber/dust track scuff)
         6 => 0.22,          // rock (subtle dust scuff)
+        3 | 9 | 10 => 0.08, // structural/damaged steel (very faint dust scuff)
         _ => 0.0,
     }
 }
@@ -243,7 +258,14 @@ impl GroundDetail {
     pub fn extract_snapshot(&self) -> Self {
         Self {
             words: self.words.clone(),
+            words_back: Arc::new(Vec::new()),
+            back_stamps_rev: 0,
+            back_water_rev: 0,
             revision: self.revision,
+            stamps_revision: self.stamps_revision,
+            water_gpu_revision: self.water_gpu_revision,
+            active_refs: self.active_refs,
+            active_stamps: self.active_stamps,
             uploaded: self.uploaded.clone(),
             ring: Vec::new(),
             write_cursor: 0,
@@ -745,6 +767,47 @@ impl GroundDetail {
             return;
         }
         let total_emitted = self.total_emitted;
+        if Arc::strong_count(&self.words) > 1
+            && Arc::strong_count(&self.words_back) == 1
+            && self.words_back.len() == TOTAL_WORDS
+        {
+            let front_s = self.stamps_revision;
+            let front_w = self.water_gpu_revision;
+            let need_sync_stamps = !self.stamps_dirty && self.back_stamps_rev != front_s;
+            let need_sync_water = !self.water_dirty && self.back_water_rev != front_w;
+            if need_sync_stamps || need_sync_water {
+                let prev = &*self.words;
+                let back = Arc::make_mut(&mut self.words_back);
+                if need_sync_stamps {
+                    back[0] = prev[0];
+                    back[GRID_BASE..REFS_BASE].copy_from_slice(&prev[GRID_BASE..REFS_BASE]);
+                    let refs_end = REFS_BASE + (self.active_refs as usize).min(REFS_WORDS);
+                    back[REFS_BASE..refs_end].copy_from_slice(&prev[REFS_BASE..refs_end]);
+                    let stamps_end =
+                        STAMPS_BASE + ((self.active_stamps as usize) * 8).min(STAMPS_WORDS);
+                    back[STAMPS_BASE..stamps_end].copy_from_slice(&prev[STAMPS_BASE..stamps_end]);
+                }
+                if need_sync_water {
+                    back[1] = prev[1];
+                    back[3] = prev[3];
+                    let water_end = WATER_BASE + WATER_WORDS;
+                    back[WATER_BASE..water_end].copy_from_slice(&prev[WATER_BASE..water_end]);
+                }
+            } else {
+                let prev = &*self.words;
+                let back = Arc::make_mut(&mut self.words_back);
+                if !self.stamps_dirty {
+                    back[0] = prev[0];
+                }
+                if !self.water_dirty {
+                    back[1] = prev[1];
+                    back[3] = prev[3];
+                }
+            }
+            std::mem::swap(&mut self.words, &mut self.words_back);
+            self.back_stamps_rev = front_s;
+            self.back_water_rev = front_w;
+        }
         let buf = Arc::make_mut(&mut self.words);
         if buf.len() != TOTAL_WORDS {
             buf.resize(TOTAL_WORDS, 0);
@@ -781,7 +844,7 @@ impl GroundDetail {
                     continue;
                 }
                 let reach = match s.kind {
-                    StampKind::Tread => s.extent.hypot(s.secondary * 1.35) + 0.8,
+                    StampKind::Tread => (s.extent + 0.8).hypot(s.secondary * 1.38),
                     StampKind::Hover | StampKind::Blast => s.extent + 0.5,
                 };
                 let min_cx = ((s.pos.x - reach) * INV_STAMP_CELL_UNITS).floor() as i32;
@@ -823,6 +886,9 @@ impl GroundDetail {
                 }
             }
             buf[0] = count as u32;
+            self.active_refs = ref_cursor as u32;
+            self.active_stamps = count as u32;
+            self.stamps_revision = self.stamps_revision.wrapping_add(1);
         }
 
         if self.water_dirty {
@@ -840,6 +906,7 @@ impl GroundDetail {
             } else {
                 buf[WATER_BASE..WATER_BASE + WATER_WORDS].fill(0);
             }
+            self.water_gpu_revision = self.water_gpu_revision.wrapping_add(1);
         }
 
         self.revision = self.revision.wrapping_add(1);
@@ -1071,5 +1138,33 @@ mod tests {
             detail.observe_sim(&sim, 0);
             assert_eq!(sim.state_hash(), h);
         }
+    }
+
+    #[test]
+    fn double_buffer_avoids_reallocation_while_render_snapshot_is_held() {
+        let mut detail = GroundDetail::default();
+        let ptr_a = detail.words.as_ptr();
+        let ptr_b = detail.words_back.as_ptr();
+        assert_ne!(ptr_a, ptr_b);
+        let mut held = detail.extract_snapshot();
+        for i in 0..8 {
+            detail.push_stamp(GroundStamp {
+                pos: Vec3::new(32.0 + i as f32 * 6.0, 16.0, 48.0),
+                extent: 3.0,
+                dir: Vec2::X,
+                secondary: 2.0,
+                kind: StampKind::Tread,
+                strength: 0.75,
+                serial: 0,
+            });
+            detail.flush_words_if_dirty();
+            let cur_ptr = detail.words.as_ptr();
+            assert!(
+                cur_ptr == ptr_a || cur_ptr == ptr_b,
+                "tick {i} allocated a new 512 KiB buffer instead of ping-ponging"
+            );
+            held = detail.extract_snapshot();
+        }
+        assert_eq!(held.active_stamps, 8);
     }
 }

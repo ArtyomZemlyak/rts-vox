@@ -99,7 +99,7 @@ fn packed_material(q: vec3<i32>) -> vec2<u32> {
 }
 // Same sparse owner mask for camera and sun. GI, volume and physics keep raw occupancy.
 fn visible_material(q:vec3<i32>, material:u32)->u32 {
-    if p.terrain.w<0.5 || p.world_quality.x<0.5 || material<2u || material>5u {return material;}
+    if p.terrain.w<0.5 || p.world_quality.x<0.5 || material<2u || material==15u {return material;}
     let dims=vec3<u32>(p.terrain.xyz);
     let cell=wrap_voxel(vec3<u32>(q),dims);
     let b=cell>>vec3(3u);
@@ -130,7 +130,8 @@ fn span_material(word:vec2<u32>,y:f32)->u32 {
 fn raw_material(q:vec3<i32>)->u32 {
     if local_contains(vec3<f32>(q)) {return packed_material(q).y;}
     if p.distant.w<0.5 || any(q<vec3(0)) || any(vec3<f32>(q)>=p.distant_bounds.xyz) {return 0u;}
-    let cell=vec2<u32>(vec2<f32>(q.xz)/p.distant.z);
+    let max_cell=max(vec2<u32>(p.distant.xy),vec2(1u))-vec2(1u);
+    let cell=min(vec2<u32>(vec2<f32>(q.xz)/max(p.distant.z,1.0)),max_cell);
     for(var i=0u;i<4u;i++) {
         let word=distant_word(cell,i);
         if q.y>=i32(word.x&65535u) && q.y<i32(word.x>>16u) {return span_material(word,f32(q.y));}
@@ -353,8 +354,26 @@ fn trace_terrain(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool)->TerrainHit {
     if distant.material>0u {return distant;}
     return close;
 }
+fn trace_shadow_voxel(ro:vec3<f32>,rd:vec3<f32>,limit:f32,actors:bool)->bool {
+    let close=trace_local_voxel(ro,rd,limit,true,actors);
+    if !distant_can_precede(ro,rd,close) {return close.material==0u;}
+    let distant=trace_distant(ro,rd,close.t);
+    if distant.material>0u {return false;}
+    return close.material==0u;
+}
 fn trace_ground_sun(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
-    let close=trace_local(ro,rd,limit,true,false);
+    var close:TerrainHit;
+    if rd.y>=0.0 && limit>3.5 {
+        let near=trace_local(ro,rd,3.5,true,false);
+        if near.material>0u {
+            close=near;
+        } else {
+            let far=trace_local_voxel(ro+rd*3.5,rd,limit-3.5,true,false);
+            close=TerrainHit(select(limit,3.5+far.t,far.material>0u),far.normal,far.material);
+        }
+    } else {
+        close=trace_local(ro,rd,limit,true,false);
+    }
     if !distant_can_precede(ro,rd,close) {return close;}
     let distant=trace_distant(ro,rd,close.t);
     if distant.material>0u {return distant;}

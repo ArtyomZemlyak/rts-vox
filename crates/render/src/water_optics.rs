@@ -14,6 +14,7 @@ pub type Regions = BTreeMap<[u32; 3], Arc<Vec<[f32; 4]>>>;
 struct Batch {
     source: Arc<Vec<[f32; 4]>>,
     vertices: Buffer,
+    cached_group: Option<([BufferId; 2], BindGroup)>,
 }
 
 pub(crate) struct WaterDepth {
@@ -117,6 +118,7 @@ impl WaterDepth {
                 Batch {
                     source: source.clone(),
                     vertices,
+                    cached_group: None,
                 },
             );
         }
@@ -150,23 +152,26 @@ impl WaterDepth {
         let Some(pipeline) = cache.get_render_pipeline(self.pipeline) else {
             return;
         };
+        let (Some(params_buf), Some(params_binding)) = (params.buffer(), params.binding()) else {
+            return;
+        };
+        let ids = [params_buf.id(), terrain.id()];
         let layout = cache.get_bind_group_layout(&self.layout);
-        let groups: Vec<_> = self
-            .batches
-            .values()
-            .map(|batch| {
-                let group = ctx.render_device().create_bind_group(
+        let device = ctx.render_device().clone();
+        for batch in self.batches.values_mut() {
+            if batch.cached_group.as_ref().is_none_or(|(k, _)| *k != ids) {
+                let group = device.create_bind_group(
                     "water region",
                     &layout,
                     &BindGroupEntries::with_indices((
-                        (3, params.binding().unwrap()),
+                        (3, params_binding.clone()),
                         (5, terrain.as_entire_binding()),
                         (22, batch.vertices.as_entire_binding()),
                     )),
                 );
-                (group, batch.source.len() as u32 / 4)
-            })
-            .collect();
+                batch.cached_group = Some((ids, group));
+            }
+        }
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
@@ -185,9 +190,10 @@ impl WaterDepth {
                 multiview_mask: None,
             });
         pass.set_pipeline(pipeline);
-        for (group, count) in &groups {
+        for batch in self.batches.values() {
+            let (_, group) = batch.cached_group.as_ref().expect("cached water bind group");
             pass.set_bind_group(0, group, &[]);
-            pass.draw(0..6, 0..*count);
+            pass.draw(0..6, 0..(batch.source.len() as u32 / 4));
         }
     }
 }

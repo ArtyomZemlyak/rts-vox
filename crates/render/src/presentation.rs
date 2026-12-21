@@ -129,7 +129,7 @@ pub fn daylight(commands: &mut Commands, mediums: &mut Assets<ScatteringMedium>,
         mediums,
         ground,
         look::scene().haze_metres_per_voxel,
-        650.0,
+        1280.0,
     );
 }
 

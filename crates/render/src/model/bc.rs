@@ -188,15 +188,24 @@ pub fn expand(image: &mut Image) {
         TextureFormat::Bc7RgbaUnormSrgb => (TextureFormat::Rgba8UnormSrgb, color),
         _ => return,
     };
-    let mut blocks = image.data.as_ref().unwrap().chunks_exact(16);
+    let Some(src) = image.data.as_ref() else {
+        return;
+    };
+    let mut blocks = src.chunks_exact(16);
     let mut rgba = Vec::new();
     for level in 0..image.texture_descriptor.mip_level_count {
-        let side = image.width() as usize >> level;
+        let side = (image.width() as usize >> level).max(1);
         let base = rgba.len();
         rgba.resize(base + 4 * side * side, 0);
         for y in (0..side).step_by(4) {
             for x in (0..side).step_by(4) {
-                let bits = u128::from_le_bytes(blocks.next().unwrap().try_into().unwrap());
+                let Some(block) = blocks.next() else {
+                    return;
+                };
+                let Ok(bytes) = block.try_into() else {
+                    return;
+                };
+                let bits = u128::from_le_bytes(bytes);
                 for j in 0..side.min(4) {
                     for i in 0..side.min(4) {
                         let at = base + 4 * ((y + j) * side + x + i);
@@ -213,6 +222,7 @@ pub fn expand(image: &mut Image) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "foundry")]
     use crate::model::polygon::pbr_mesh;
 
     #[test]
@@ -233,6 +243,7 @@ mod tests {
         assert!(valid(&[], 141, 0).is_none());
     }
 
+    #[cfg(feature = "foundry")]
     #[test]
     fn v2_validates_mips_and_expands_without_bc() {
         let mut bytes = std::fs::read(concat!(

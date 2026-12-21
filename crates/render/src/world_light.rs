@@ -27,6 +27,8 @@ impl Mood {
             Self::Legacy => {
                 gas.sun = (-Vec3::from(crate::look::sun_dir_at(s.sun_elevation, s.sun_azimuth)))
                     .extend(1.8);
+                gas.sky = Vec4::new(0.28, 0.38, 0.50, 0.00048);
+                gas.key_rgb = Vec4::new(1.0, 0.89, 0.74, 0.0);
                 return s;
             }
             Self::Golden => (
@@ -52,13 +54,13 @@ impl Mood {
                 0.52,
             ),
             Self::Dusk => (
-                0.16,
+                0.21,
                 -2.60,
                 18000.,
-                11.6,
-                1.18,
+                11.55,
+                1.56,
                 [1., 0.608, 0.366],
-                [0.100, 0.137, 0.245],
+                [0.124, 0.168, 0.288],
                 0.00022,
                 0.20,
             ),
@@ -71,6 +73,9 @@ impl Mood {
         s.haze_metres_per_voxel = 0.45;
         s.sun_srgb = rgb.map(|c: f32| 1.055 * c.powf(1.0 / 2.4) - 0.055);
         s.tonemap = Tonemap::AgX;
+        s.vignette.intensity = s.vignette.intensity.min(0.20);
+        s.vignette.radius = s.vignette.radius.max(0.88);
+        s.vignette.smoothness = s.vignette.smoothness.max(0.58);
         s.grade = Grade {
             post_saturation: if self == Self::Overcast { 1.02 } else { 1.10 },
             shadows: Section {

@@ -17,22 +17,39 @@ fn armor_unit(v:vec3<f32>,fallback:vec3<f32>)->vec3<f32> {
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var p = pbr_input_from_standard_material(in, front);
 #ifdef VERTEX_TANGENTS
+#ifdef VERTEX_UVS_A
     let coord = in.uv * 100.0;
-    let footprint = max(length(dpdx(coord)), length(dpdy(coord))) * 512.0;
-    let fade = 1.0 - smoothstep(0.65, 3.5, footprint);
-    let g = textureSample(grain_texture, grain_sampler, coord);
-    let n = armor_unit(in.world_normal,vec3(0.0,1.0,0.0));
-    let axis=select(vec3(0.0,1.0,0.0),vec3(1.0,0.0,0.0),abs(n.y)>0.9);
-    let ortho=armor_unit(cross(n,axis),vec3(1.0,0.0,0.0));
-    let t = armor_unit(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz),ortho);
-    let frame = mat3x3<f32>(t, cross(n, t) * select(1.0,-1.0,in.world_tangent.w<0.0), n);
-    let base = transpose(frame) * p.N;
-    let xy = (g.rg * 2.0 - 1.0) * fade;
-    let r = base + vec3<f32>(0.0, 0.0, 1.0);
-    let u = vec3<f32>(-xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
-    p.N = armor_unit(frame * (r * (dot(r, u) / max(r.z, 0.0001)) - u),n);
-    p.material.perceptual_roughness = clamp(p.material.perceptual_roughness + (g.b - 0.5) * 0.16 * fade, 0.0, 1.0);
-    p.material.base_color = vec4<f32>(p.material.base_color.rgb * (1.0 + (g.a - 0.5) * 0.08 * fade), p.material.base_color.a);
+    let dcdx = dpdx(coord);
+    let dcdy = dpdy(coord);
+    let footprint = max(length(dcdx), length(dcdy)) * 512.0;
+    var scale_guard = 1.0;
+#ifdef VERTEX_POSITIONS
+    let w_deriv = max(max(length(dpdx(in.world_position.xyz)), length(dpdy(in.world_position.xyz))), 1e-4);
+    let uv_per_world = max(length(dcdx), length(dcdy)) / w_deriv;
+    scale_guard = smoothstep(0.12, 0.55, uv_per_world);
+#endif
+    let rough = p.material.perceptual_roughness;
+    let emissive_peak = max(p.material.emissive.r, max(p.material.emissive.g, p.material.emissive.b));
+    let surface_mask = smoothstep(0.14, 0.42, rough) * (1.0 - smoothstep(0.05, 0.35, emissive_peak));
+    let fade = (1.0 - smoothstep(0.65, 3.5, footprint)) * surface_mask * scale_guard;
+    if fade > 0.001 {
+        let g = textureSampleGrad(grain_texture, grain_sampler, coord, dcdx, dcdy);
+        let n = armor_unit(in.world_normal, vec3(0.0, 1.0, 0.0));
+        let axis = select(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+        let ortho = armor_unit(cross(n, axis), vec3(1.0, 0.0, 0.0));
+        let t = armor_unit(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz), ortho);
+        let frame = mat3x3<f32>(t, cross(n, t) * select(1.0, -1.0, in.world_tangent.w < 0.0), n);
+        let base_raw = transpose(frame) * p.N;
+        let base = armor_unit(vec3<f32>(base_raw.xy, max(base_raw.z, 0.05)), vec3<f32>(0.0, 0.0, 1.0));
+        let rnm_gain = mix(0.20, 0.68, smoothstep(0.20, 0.65, rough));
+        let xy = (g.rg * 2.0 - 1.0) * (fade * rnm_gain);
+        let r = base + vec3<f32>(0.0, 0.0, 1.0);
+        let u = vec3<f32>(-xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
+        p.N = armor_unit(frame * (r * (dot(r, u) / max(r.z, 0.05)) - u), n);
+        p.material.perceptual_roughness = clamp(rough + (g.b - 0.5) * 0.14 * fade, 0.0, 1.0);
+        p.material.base_color = vec4<f32>(p.material.base_color.rgb * (1.0 + (g.a - 0.5) * 0.065 * fade), p.material.base_color.a);
+    }
+#endif
 #endif
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(p, apply_pbr_lighting(p));

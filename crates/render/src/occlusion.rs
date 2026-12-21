@@ -31,11 +31,12 @@ use bevy::render::render_resource::binding_types::{
     sampler, texture_2d, texture_depth_2d, uniform_buffer,
 };
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId,
-    Canonical, ColorTargetState, ColorWrites, DynamicUniformBuffer, FragmentState, Operations,
-    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, Specializer, SpecializerKey, TextureFormat, TextureSampleType, Variants,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId,
+    CachedRenderPipelineId, Canonical, ColorTargetState, ColorWrites, DynamicUniformBuffer,
+    FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
+    RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, ShaderType, Specializer, SpecializerKey, TextureFormat, TextureSampleType,
+    TextureViewId, Variants,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{ExtractedView, ViewTarget};
@@ -127,11 +128,15 @@ impl Plugin for OcclusionPlugin {
     }
 }
 
+type OcclusionBindKey = ([TextureViewId; 3], BufferId);
+
 #[derive(Resource)]
 struct OcclusionPipeline {
     layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     variants: Variants<RenderPipeline, OcclusionSpecializer>,
+    cached_groups: [Option<(OcclusionBindKey, BindGroup)>; 4],
+    cache_cursor: usize,
 }
 
 struct OcclusionSpecializer;
@@ -200,6 +205,8 @@ fn init_pipeline(
         layout,
         sampler: render_device.create_sampler(&SamplerDescriptor::default()),
         variants: Variants::new(OcclusionSpecializer, desc),
+        cached_groups: std::array::from_fn(|_| None),
+        cache_cursor: 0,
     });
 }
 
@@ -268,19 +275,19 @@ fn draw_occlusion(
         &OcclusionOffset,
         &OcclusionPipelineId,
     )>,
-    pipeline: Option<Res<OcclusionPipeline>>,
+    pipeline: Option<ResMut<OcclusionPipeline>>,
     pipeline_cache: Res<PipelineCache>,
     uniforms: Res<OcclusionUniforms>,
     mut ctx: RenderContext,
 ) {
-    let Some(pipeline) = pipeline else {
+    let Some(mut pipeline) = pipeline else {
         return;
     };
     let (target, prepass, offset, id) = view.into_inner();
     let Some(render_pipeline) = pipeline_cache.get_render_pipeline(id.0) else {
         return;
     };
-    let Some(binding) = uniforms.0.binding() else {
+    let (Some(uniform_buf), Some(binding)) = (uniforms.0.buffer(), uniforms.0.binding()) else {
         return;
     };
     let (Some(depth), Some(normal)) = (prepass.depth_view(), prepass.normal_view()) else {
@@ -290,17 +297,36 @@ fn draw_occlusion(
     let normal = normal.clone();
 
     let post = target.post_process_write();
-    let bind_group = ctx.render_device().create_bind_group(
-        "occlusion_bind_group",
-        &pipeline_cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((
-            post.source,
-            &pipeline.sampler,
-            &depth,
-            &normal,
-            binding.clone(),
-        )),
+    let key: OcclusionBindKey = (
+        [post.source.id(), depth.id(), normal.id()],
+        uniform_buf.id(),
     );
+    let slot_idx = if let Some(found) = pipeline
+        .cached_groups
+        .iter()
+        .position(|s| s.as_ref().is_some_and(|(k, _)| *k == key))
+    {
+        found
+    } else {
+        let idx = pipeline.cache_cursor & 3;
+        pipeline.cache_cursor = pipeline.cache_cursor.wrapping_add(1);
+        let bg = ctx.render_device().create_bind_group(
+            "occlusion_bind_group",
+            &pipeline_cache.get_bind_group_layout(&pipeline.layout),
+            &BindGroupEntries::sequential((
+                post.source,
+                &pipeline.sampler,
+                &depth,
+                &normal,
+                binding,
+            )),
+        );
+        pipeline.cached_groups[idx] = Some((key, bg));
+        idx
+    };
+    let (_, bind_group) = pipeline.cached_groups[slot_idx]
+        .as_ref()
+        .expect("cached occlusion bind group");
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -321,7 +347,7 @@ fn draw_occlusion(
             multiview_mask: None,
         });
     pass.set_pipeline(render_pipeline);
-    pass.set_bind_group(0, &bind_group, &[offset.0]);
+    pass.set_bind_group(0, bind_group, &[offset.0]);
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(ctx.command_encoder());

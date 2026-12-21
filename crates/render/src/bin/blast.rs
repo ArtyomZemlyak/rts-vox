@@ -1644,6 +1644,7 @@ fn main() {
         })
         .init_resource::<fragments::batches::Enabled>()
         .init_resource::<fire::Effects>()
+        .init_resource::<camera_impulse::ImpulseState>()
         .init_resource::<workbench::ShieldFlashes>()
         .init_resource::<workbench::ControlGroups>()
         .insert_resource(workshop)
@@ -1651,7 +1652,7 @@ fn main() {
         .insert_resource(profiler)
         .init_resource::<RuntimeLog>()
         .insert_resource(FrameLimit(frame_limit::Limiter::new(fps_limit)))
-        .add_systems(First, limit_frames.before(bevy::time::TimeSystems))
+        .add_systems(First, (limit_frames.before(bevy::time::TimeSystems), camera_impulse::restore))
         .insert_resource(gas)
         .init_resource::<streaming::Streaming>()
         .init_resource::<overview::Distant>()
@@ -1671,7 +1672,7 @@ fn main() {
         .insert_resource(StudioCamera(studio_camera))
         .insert_resource(studio_maps)
         .insert_resource(mood)
-        .add_systems(PostUpdate, (world_quality::publish, world_bindings::publish, world_bindings::animate)
+        .add_systems(PostUpdate, (world_quality::publish, world_bindings::publish, world_bindings::animate, camera_impulse::post_apply)
             .chain().before(bevy::transform::TransformSystems::Propagate))
         .insert_resource(PolygonModels(std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels")))
         .init_resource::<ModelFeedback>()
@@ -3513,7 +3514,7 @@ fn advance(
             }
             worker_done = Some(done);
         }
-        if scene.realtime {
+        if scene.realtime && !single_step {
             scene.acc = (scene.acc - 1.0 / sim_core::TICKS_PER_SECOND as f32).max(0.0);
         }
         let before = (scene.sim.impact, scene.sim.impact_tick);
@@ -3929,15 +3930,18 @@ fn weapon_art(
         };
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn animate_energy(
     effects: Res<fire::Effects>,
     scene: Res<Scene>,
     mut smoothed_fps: Local<Option<f32>>,
+    mut cached_biome: Local<Option<(u64, f32)>>,
     visual: Res<moving::Visual>,
     workshop: Res<Workshop>,
     lab: Option<Res<laboratory::Laboratory>>,
     mut gas: ResMut<GasInput>,
     time: Res<Time<Real>>,
+    cameras: Query<(&Transform, &Projection), With<GasCamera>>,
     mut windows: Query<&mut Window>,
 ) {
     if !gas.ready.load(Ordering::Relaxed) {
@@ -3946,6 +3950,65 @@ fn animate_energy(
     let prev_fps = smoothed_fps.unwrap_or(scene.fps).max(0.1);
     let fps = 1.0 / ((1.0 / prev_fps) * 0.95 + time.delta_secs().max(0.0001) * 0.05);
     *smoothed_fps = Some(fps);
+    let biome_mat = match *cached_biome {
+        Some((gen, mat)) if gen == scene.generation => mat,
+        _ => {
+            let [nx, ny, nz] = scene.sim.size();
+            let mut counts = [0u32; 16];
+            if nx > 4 && ny > 2 && nz > 4 {
+                let step_x = ((nx - 4) / 8).max(1);
+                let step_z = ((nz - 4) / 8).max(1);
+                for ix in 0..=8 {
+                    let x = (2 + ix * step_x).min(nx - 2);
+                    for &z in &[2, nz - 2] {
+                        for y in (1..ny).rev() {
+                            let m = scene.sim.world.material(x, y, z) as usize;
+                            if matches!(m, 1 | 6 | 7 | 8) {
+                                counts[m] += 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+                for iz in 1..8 {
+                    let z = (2 + iz * step_z).min(nz - 2);
+                    for &x in &[2, nx - 2] {
+                        for y in (1..ny).rev() {
+                            let m = scene.sim.world.material(x, y, z) as usize;
+                            if matches!(m, 1 | 6 | 7 | 8) {
+                                counts[m] += 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let best = [1usize, 6, 7, 8]
+                .into_iter()
+                .max_by_key(|&m| counts[m])
+                .filter(|&m| counts[m] > 0)
+                .unwrap_or(1) as f32;
+            *cached_biome = Some((scene.generation, best));
+            best
+        }
+    };
+    gas.params.gi_knobs.w = biome_mat;
+    if let Some((tr, proj)) = cameras.iter().next() {
+        let focus = match proj {
+            Projection::Orthographic(_) => {
+                let dir = tr.rotation * -Vec3::Z;
+                let plane_y = scene.sim.ground_level() as f32 + 12.0;
+                if dir.y.abs() > 0.05 {
+                    let t = ((plane_y - tr.translation.y) / dir.y).clamp(0.0, 40_000.0);
+                    tr.translation + dir * t
+                } else {
+                    tr.translation
+                }
+            }
+            _ => tr.translation,
+        };
+        gas.params.camera = focus.extend(1.0);
+    }
     // Interpolation is presentation only; collision and ablation use the fixed simulation clock.
     let fraction = scene.visual_fraction();
     effects.battle_energy(&scene.sim, fraction, &mut gas.params);
@@ -4204,12 +4267,14 @@ fn map_pan(base: Vec3, pan: &mut Vec2, size: [u32; 3]) -> Vec3 {
 #[derive(Resource)]
 struct StudioCamera(Option<(Vec3,Vec3)>);
 
+#[allow(clippy::too_many_arguments)]
 fn framing(
     studio: Option<Res<StudioCamera>>,
     parts: Query<(&Witness, &Transform), Without<GasCamera>>,
     scene: Res<Scene>,
     mut pilot: ResMut<pilot::Pilot>,
     effects: Res<fire::Effects>,
+    mut impulse: ResMut<camera_impulse::ImpulseState>,
     mut workshop: ResMut<Workshop>,
     visual: Res<moving::Visual>,
     stream: Res<streaming::Streaming>,
@@ -4218,6 +4283,7 @@ fn framing(
     laboratory: Option<Res<laboratory::Laboratory>>,
     mut camera: Query<(&mut Transform, &mut Projection, &Camera), With<GasCamera>>,
 ) {
+    impulse.active = false;
     let age = if scene.sim.impact.is_some() {
         (scene.sim.tick - scene.sim.impact_tick) as f32 / sim_core::TICKS_PER_SECOND as f32
     } else {
@@ -4253,7 +4319,10 @@ fn framing(
             continue;
         }
         if pilot.camera(&scene, &visual, &mut transform, &mut projection, aspect) {
-            camera_impulse::apply(&scene, &effects, &mut transform, true);
+            impulse.focus = transform.translation;
+            impulse.ortho_height = 220.0;
+            impulse.pilot = true;
+            impulse.active = true;
             continue;
         }
         *transform = Transform::from_xyz(aim_x - 159.0, 240.0 + pullback * rise, 593.0)
@@ -4543,7 +4612,25 @@ fn framing(
             }
         }
         if !workshop.editing && !laboratory.as_ref().is_some_and(|lab| lab.active()) {
-            camera_impulse::apply(&scene, &effects, &mut transform, false);
+            let ortho_height = match &*projection {
+                Projection::Orthographic(p) => match p.scaling_mode {
+                    bevy::camera::ScalingMode::FixedVertical { viewport_height } => viewport_height,
+                    _ => 220.0,
+                },
+                _ => 220.0,
+            };
+            let dir = transform.rotation * -Vec3::Z;
+            let plane_y = scene.sim.ground_level() as f32 + 12.0;
+            let focus = if dir.y.abs() > 0.05 {
+                let t = ((plane_y - transform.translation.y) / dir.y).clamp(0.0, 40_000.0);
+                transform.translation + dir * t
+            } else {
+                transform.translation
+            };
+            impulse.focus = focus;
+            impulse.ortho_height = ortho_height;
+            impulse.pilot = false;
+            impulse.active = true;
         }
     }
 }

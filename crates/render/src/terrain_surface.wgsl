@@ -1,6 +1,6 @@
 // Quadratic cardinal B-spline of the live binary solid. One bit per
 // coefficient, x fastest, then z, then y. F is positive outside, not an SDF.
-fn earth(m:u32)->bool {return m==1u || (m>=6u && m<=8u);}
+fn earth(m:u32)->bool {return m==1u || (m>=6u && m<=8u) || m==13u || m==14u || m==16u;}
 fn bw(t:f32)->vec3<f32> {return vec3(0.5*(1.0-t)*(1.0-t),0.5+t-t*t,0.5*t*t);}
 fn dbw(t:f32)->vec3<f32> {return vec3(t-1.0,1.0-2.0*t,t);}
 fn layer(bits:u32,x:vec3<f32>,z:vec3<f32>,dx:vec3<f32>,dz:vec3<f32>)->vec3<f32> {
@@ -140,11 +140,33 @@ fn patch_hit(u:vec3<f32>,rd:vec3<f32>,span:f32,h:mat3x3<f32>,low:f32,high:f32,co
     let f0=patch_field(u,h);
     if f0.y<=0.00001 {b=0.0;}
     else {
-        // Test in ray order, including an interior extremum on grazing chords.
-        let mid=span*0.5;
-        if patch_field(u+rd*mid,h).y<=0.0 {b=mid;}
-        else if patch_field(u+rd*span,h).y<=0.0 {a=mid;}
-        else {return miss;}
+        var bracketed=false;
+        if abs(rd.y)>=0.72 && span<=1.05 {
+            let mid=span*0.5;
+            if patch_field(u+rd*mid,h).y<=0.0 {b=mid;bracketed=true;}
+            else if patch_field(u+rd*span,h).y<=0.0 {a=mid;b=span;bracketed=true;}
+        } else {
+            // Test four front-to-back quarters plus any interior Hermite minimum on grazing chords.
+            var ta=0.0;
+            var pa=f0;
+            var dfa=dot(rd,vec3(pa.x,1.0,pa.z));
+            for(var s=1u;s<=4u;s++) {
+                let tb=span*(0.25*f32(s));
+                let pb=patch_field(u+rd*tb,h);
+                if pb.y<=0.0 {
+                    a=ta;b=tb;bracketed=true;break;
+                }
+                let dfb=dot(rd,vec3(pb.x,1.0,pb.z));
+                if dfa< -1e-5 && dfb>1e-5 {
+                    let te=mix(ta,tb,clamp(dfa/(dfa-dfb),0.15,0.85));
+                    if patch_field(u+rd*te,h).y<=0.0 {
+                        a=ta;b=te;bracketed=true;break;
+                    }
+                }
+                ta=tb;pa=pb;dfa=dfb;
+            }
+        }
+        if !bracketed {return miss;}
         for(var i=0u;i<8u;i++) {
             let t=0.5*(a+b);
             if patch_field(u+rd*t,h).y>0.0 {a=t;} else {b=t;}
@@ -157,6 +179,7 @@ fn excavation_weight(pos:vec3<f32>)->f32 {
     if p.world_quality.x<0.5 || !local_contains(pos) || any(p.terrain.xz>vec2(1280.0)) {return 0.0;}
     let dims=vec3<u32>(p.terrain.xyz);
     let v=wrap_voxel(vec3<u32>(pos),dims);
+    if (bricks[4361600u+(v.x>>3u)+(dims.x>>3u)*(v.z>>3u)]&0x8000u)==0u {return 0.0;}
     let id=v.x+dims.x*v.z;
     let raw=bricks[1059200u+id];
     if abs(f32(raw&65535u)-pos.y)>4.0 {return 0.0;}
@@ -184,6 +207,12 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
     let end=min(limit,min(b.x,min(b.y,b.z)));
     var t=max(0.0,max(a.x,max(a.y,a.z)));
     var entering=a;
+    var cache_xz=vec2<i32>(-999999);
+    var cache_col=0u;
+    var cache_state=0;
+    var cache_h:mat3x3<f32>;
+    var cache_low=0.0;
+    var cache_high=0.0;
     for(var j=0u;j<1050u;j++) {
         if t>=end {break;}
         let pos=ro+rd*t;
@@ -192,7 +221,7 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
         if any(qf<lo) || any(qf>=hi) {break;}
         let wrapped=wrap_voxel(vec3<u32>(q),vec3<u32>(p.terrain.xyz));
         let tile=bricks[4361600u+(wrapped.x>>3u)+(u32(p.terrain.x)>>3u)*(wrapped.z>>3u)];
-        let ceiling=f32(select(tile&65535u,tile>>16u,actors));
+        let ceiling=f32(select(tile&32767u,tile>>16u,actors));
         if qf.y>=ceiling {
             let bounds=floor(qf.xz/8.0)*8.0+select(vec2(0.0),vec2(8.0),rd.xz>vec2(0.0));
             let xz=select((bounds-ro.xz)*inv.xz,vec2(1e30),rd.xz==vec2(0.0));
@@ -204,15 +233,19 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
         }
         let skip=brick_step(q);
         var low=qf;var high=qf+vec3(1.0);
-        // Erode empty bounds by the full kernel support. On a single
-        // exposed axis the other half-space contributes at most 1/2,
-        // hence the open interior is still empty up to that face.
-        let margin=min(qf-skip.low,skip.high-high);
-        let border=margin<vec3(1.0);
-        let empty=skip.empty && margin.y>=3.0 && dot(select(vec3(0.0),vec3(1.0),border),vec3(1.0))<=1.0;
+        // Erode empty bounds by the full kernel support. Above the 3x3-tile
+        // static ceiling no upper overhang exists, so the top face needs zero inset.
+        let margin_lo=qf-skip.low;
+        let margin_hi=skip.high-high;
+        let margin_xz=min(margin_lo.xz,margin_hi.xz);
+        let need_hi_y=select(2.0,0.0,skip.high.y>=ceiling);
+        let border=vec3(margin_xz.x<1.0,false,margin_xz.y<1.0);
+        let empty=skip.empty && margin_lo.y>=3.0 && margin_hi.y>=need_hi_y &&
+            dot(select(vec3(0.0),vec3(1.0),border),vec3(1.0))<=1.0;
         if empty {
-            let inset=select(vec3(1.0,3.0,1.0),vec3(0.0),border);
-            low=skip.low+inset;high=skip.high-inset;
+            let inset_lo=select(vec3(1.0,3.0,1.0),vec3(0.0),border);
+            let inset_hi=select(vec3(1.0,need_hi_y,1.0),vec3(0.0),border);
+            low=skip.low+inset_lo;high=skip.high-inset_hi;
         }
         let face=select(low,high,rd>vec3(0.0));
         let exit_t=select((face-ro)*inv,vec3(1e30),rd==vec3(0.0));
@@ -223,17 +256,49 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
             let solid=m>0u && (m!=15u || actors);
             var bits=0x80000000u;
             if all(qf>=lo+vec3(2.0)) && all(qf<hi-vec3(2.0)) && (raw==0u || earth(raw)) {
-                let col=relief_at(vec2<u32>(q.xz));
-                let dy=q.y-i32(col&65535u);
+                if any(q.xz!=cache_xz) {
+                    cache_xz=q.xz;
+                    cache_col=relief_at(vec2<u32>(q.xz));
+                    cache_state=0;
+                }
+                let col=cache_col;
+                let y0=i32(col&65535u);
+                let dy=q.y-y0;
                 var use_volume=true;
                 if (col&0x80000000u)!=0u && dy>= -2 {
                     use_volume=false;
                     if solid {bits=0x80000000u;} else {bits=0u;}
-                } else if col!=0u && dy>= -3 && dy<=4 {
-                    let fitted=relief_root(q,clamp(pos-qf,vec3(0.0),vec3(1.0)),rd,max(0.0,next-t),col);
-                    if fitted.t>=0.0 {return TerrainHit(t+fitted.t,fitted.normal,fitted.material);}
-                    use_volume=fitted.t< -1.5;
-                    bits=0u;
+                } else if col!=0u && ((dy>= -4 || (dy>= -8 && solid && packed_material(q-vec3(0,1,0)).y!=0u)) && dy<=8) {
+                    if cache_state==0 {
+                        cache_state=1;
+                        cache_low=20.0;
+                        cache_high= -20.0;
+                        for(var k=0u;k<3u;k++) {
+                            for(var jj=0u;jj<3u;jj++) {
+                                let code_n=relief_at(vec2<u32>(q.xz)+vec2(jj,k)-vec2(1u));
+                                let dy_n=i32(code_n&65535u)-y0;
+                                if code_n==0u || abs(dy_n)>10 {cache_state= -1;break;}
+                                let delta_n=f32(i32((code_n>>21u)&1023u)-512)/128.0;
+                                let v_rel=f32(dy_n)+delta_n;
+                                cache_low=min(cache_low,v_rel);
+                                cache_high=max(cache_high,v_rel);
+                                cache_h[k][jj]=v_rel;
+                            }
+                            if cache_state<0 {break;}
+                        }
+                    }
+                    if cache_state>0 {
+                        let span_t=max(0.0,next-t);
+                        let u0=clamp(pos-qf,vec3(0.0),vec3(1.0));
+                        let rel_y=f32(dy)+u0.y;
+                        if cache_high>=min(rel_y,rel_y+rd.y*span_t) {
+                            let hit_code=((col>>16u)&15u)|16u;
+                            let fitted=patch_hit(vec3(u0.x,rel_y,u0.z),rd,span_t,cache_h,cache_low,cache_high,hit_code);
+                            if fitted.t>=0.0 {return TerrainHit(t+fitted.t,fitted.normal,fitted.material);}
+                        }
+                        use_volume=false;
+                        bits=0u;
+                    }
                 }
                 if use_volume {bits=stencil(q);}
             }

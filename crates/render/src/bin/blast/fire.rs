@@ -27,6 +27,7 @@ pub(super) enum LayerKind {
     Hot,
     Smoke,
     Splat,
+    SplatBlend,
 }
 #[derive(Component)]
 pub(super) struct Layer(pub(super) LayerKind);
@@ -96,10 +97,12 @@ pub struct Effects {
     fire: Option<Handle<Mesh>>,
     smoke: Option<Handle<Mesh>>,
     splat: Option<Handle<Mesh>>,
+    splat_blend: Option<Handle<Mesh>>,
     serial: u32,
     last_frame: Option<(
         f32,
         Option<projectiles::View>,
+        Option<([u32; 3], [u32; 4])>,
         bool,
         Option<(usize, i32, bool)>,
     )>,
@@ -202,6 +205,7 @@ impl Effects {
         restored.fire = self.fire.take();
         restored.smoke = self.smoke.take();
         restored.splat = self.splat.take();
+        restored.splat_blend = self.splat_blend.take();
         restored.last_frame = None;
         restored.timeline.restored();
         *self = restored;
@@ -380,14 +384,29 @@ impl Effects {
             p.trail_smoke = true;
         }
     }
-    fn muzzle_flash(&mut self, at: Vec3, direction: Vec3, now: f32, scale: f32) {
+    fn muzzle_flash(
+        &mut self,
+        at: Vec3,
+        direction: Vec3,
+        now: f32,
+        scale: f32,
+        source: u32,
+        local_frame: Option<(Vec3, Vec3)>,
+    ) {
         if self.particles.len() >= CAP - 128 {
             return;
         }
         let axis = direction.normalize_or(Vec3::X);
+        let tip = at + axis;
+        let (local, local_axis) = local_frame.unwrap_or((tip, axis));
         let before = self.particles.len();
-        self.add(at + axis, Vec3::ZERO, now, 0.095, 4.0 * scale, false);
-        self.particles[before].motion = Motion::Muzzle(axis);
+        self.add(tip, Vec3::ZERO, now, 0.095, 4.0 * scale, false);
+        self.particles[before].motion = Motion::Muzzle {
+            source,
+            local,
+            local_axis,
+            axis,
+        };
         if let Some(p) = self.particles.get_mut(before) {
             p.contact = Some(ContactKind::Flash);
         }
@@ -809,14 +828,14 @@ impl Effects {
         for i in &sim.battle.impacts {
             let from = Vec3::from(i.from.map(|v| v as f32));
             let hit = Vec3::from(i.at.map(|v| v as f32));
-            if i.weapon != BattleWeapon::Nuclear && self.water_impact(sim, from, hit, now) {
-                continue;
-            }
             if i.weapon.energetic() {
                 if self.energy_impacts.len() == 8 {
                     self.energy_impacts.remove(0);
                 }
                 self.energy_impacts.push((*i, sim.tick));
+            }
+            if i.weapon != BattleWeapon::Nuclear && self.water_impact(sim, from, hit, now) {
+                continue;
             }
             let at = Vec3::from(i.at.map(|v| v as f32));
             if matches!(
@@ -1161,16 +1180,23 @@ impl Effects {
                     };
                     for muzzle in sim.battle_muzzles(id).into_iter().take(barrels) {
                         let at = point(muzzle);
+                        let norm_axis = axis.normalize_or(Vec3::X);
+                        let local_frame =
+                            Some(moving::muzzle_local_frame(unit, at + norm_axis, norm_axis));
                         self.timeline
                             .push(timeline::Kind::Muzzle, id as u32, at, axis, scale, now);
-                        self.muzzle_flash(at, axis, now, scale);
-                        if matches!(
-                            unit.kind,
-                            RangeUnitKind::EclipseT1
-                                | RangeUnitKind::BehemothT3
-                                | RangeUnitKind::NimbusT4
-                        ) {
-                            self.muzzle_surface(sim, at, axis, scale, now);
+                        self.muzzle_flash(at, axis, now, scale, id as u32, local_frame);
+                        if let Some(w) = sim.battle_weapon(id) {
+                            let surf_scale = match w {
+                                BattleWeapon::Siege | BattleWeapon::Nuclear => scale,
+                                BattleWeapon::Blast
+                                | BattleWeapon::Kinetic
+                                | BattleWeapon::Canister => scale * 0.65,
+                                _ => 0.0,
+                            };
+                            if surf_scale > 0.0 {
+                                self.muzzle_surface(sim, at, axis, surf_scale, now);
+                            }
                         }
                     }
                 }
@@ -1261,7 +1287,7 @@ impl Effects {
                 1.0,
                 now,
             );
-            self.muzzle_flash(from, direction, now, 1.0);
+            self.muzzle_flash(from, direction, now, 1.0, u32::MAX, None);
         }
         self.kinetic_paths.clear();
         self.kinetic_paths.extend(
@@ -1341,6 +1367,7 @@ impl Effects {
         if !sim.battle_mode() {
             return;
         }
+        let prev_skimming = projectiles::prev_skimming_positions(params);
         let now = timeline::ticks(sim.tick, fraction);
         let mut count = 0;
         let mut push = |weapon: BattleWeapon, energy: Vec4, beam: Vec4, control: Vec4| {
@@ -1380,20 +1407,24 @@ impl Effects {
             }
         }
         for r in sim.battle.rounds.iter().filter(|r| r.weapon.energetic()) {
-            let at = point(r.previous).lerp(point(r.pos), fraction);
-            let direction = (point(r.pos) - point(r.previous)).normalize_or_zero();
+            let start = point(r.previous);
+            let curr = point(r.pos);
+            let at = start.lerp(curr, fraction);
+            let direction = (curr - start).normalize_or_zero();
+            let step_wake = (curr.distance(start) * 0.44).min(60.0);
+            let wake = if r.weapon == BattleWeapon::Energy {
+                if projectiles::round_born_this_tick(&self.timeline, sim.tick, start) {
+                    at.distance(start).min(step_wake)
+                } else {
+                    step_wake
+                }
+            } else {
+                80.0
+            };
             push(
                 r.weapon,
                 at.extend(2.8),
-                (at - direction
-                    * if r.weapon == BattleWeapon::Energy {
-                        at.distance(point(r.previous))
-                            .min(60.0)
-                            .min(point(r.pos).distance(point(r.previous)) * 0.44)
-                    } else {
-                        80.0
-                    })
-                .extend(0.0),
+                (at - direction * wake).extend(0.0),
                 Vec4::ZERO,
             );
         }
@@ -1428,7 +1459,14 @@ impl Effects {
                 Vec4::new(0.0, age * 60.0, 1.0, 0.0),
             );
         }
-        count += projectiles::skimming_lights(sim, &self.timeline, params, count, fraction);
+        count += projectiles::skimming_lights_with_incumbents(
+            sim,
+            &self.timeline,
+            params,
+            count,
+            fraction,
+            &prev_skimming,
+        );
         params.energy_count.x = count as f32;
     }
     /// Emit bounded 3D sunlit foliage clumps and canopy dust from authoritative
@@ -1640,12 +1678,15 @@ impl Effects {
                 let [x, y, z] = [p.x, p.y, p.z].map(fx::Fx::to_int_trunc);
                 let contact = Vec3::new(x as f32, y as f32, z as f32);
                 if let Some(surface) = surface_fx::water_at_foot(sim, contact) {
-                    self.splash(
-                        surface,
-                        point([u.pose.x.x, u.pose.x.y, u.pose.x.z]),
-                        now,
-                        false,
-                    );
+                    if sim.tick.is_multiple_of((d.interval_ticks * 3).max(1)) {
+                        self.splash(
+                            surface,
+                            point([u.pose.x.x, u.pose.x.y, u.pose.x.z]),
+                            now,
+                            false,
+                        );
+                        active += 2;
+                    }
                     continue;
                 }
                 let Some((mat, floor)) = (1..=d.floor_probe).find_map(|drop| {
@@ -1688,7 +1729,7 @@ impl Effects {
 }
 fn dust_strength(mat: u16) -> f32 {
     match mat {
-        1 | 7 | 10 => 1.0,
+        1 | 7 => 1.0,
         8 => 0.8,
         6 => 0.6,
         2 => 0.42,
@@ -1848,6 +1889,20 @@ pub fn draw(
                 bevy::light::NotShadowCaster,
             ));
             fx.splat = Some(handle);
+
+            let blend_handle = meshes.add(render::splat::splat_mesh(MeshBuf::default()));
+            let blend_material =
+                splat_materials.add(render::splat::SplatMaterial::blend(LinearRgba::WHITE));
+            commands.spawn((
+                Mesh3d(blend_handle.clone()),
+                MeshMaterial3d(blend_material),
+                Transform::IDENTITY,
+                NoFrustumCulling,
+                Layer(LayerKind::SplatBlend),
+                Visibility::Hidden,
+                bevy::light::NotShadowCaster,
+            ));
+            fx.splat_blend = Some(blend_handle);
         }
     }
     let now = timeline::seconds(scene.sim.tick, scene.visual_fraction());
@@ -1876,23 +1931,25 @@ pub fn draw(
             light.intensity = 0.0;
         }
     }
-    let view = camera
-        .iter()
-        .next()
-        .and_then(|(t, c, p)| projectiles::View::camera(t, c, p));
+    let cam_sample = camera.iter().next();
+    let view = cam_sample.and_then(|(t, c, p)| projectiles::View::camera(t, c, p));
+    let cam_pose = cam_sample.map(|(t, _, _)| {
+        (
+            t.translation.to_array().map(f32::to_bits),
+            t.rotation.to_array().map(f32::to_bits),
+        )
+    });
     let enabled = panel.as_ref().is_none_or(|p| p.projectile_markers);
     let section = lab.as_ref().and_then(|l| l.section_cut());
-    let frame = (now, view, enabled, section);
+    let frame = (now, view, cam_pose, enabled, section);
     if fx.last_frame == Some(frame) {
         return;
     }
     fx.last_frame = Some(frame);
     fx.timeline.present(now);
     fx.nuclear_pixel = view.map_or(0.0, |v| v.world_per_pixel());
-    let eye = camera
-        .iter()
-        .next()
-        .map_or(Vec3::ZERO, |(t, _, _)| t.translation);
+    let eye = cam_sample.map_or(Vec3::ZERO, |(t, _, _)| t.translation);
+    let cam_up = cam_sample.map_or(Vec3::Y, |(t, _, _)| t.rotation * Vec3::Y);
     // Cooling sparks also contribute alpha-blended soot. Sort the shared stream.
     let mut particles = Vec::with_capacity(fx.particles.len());
     for p in &fx.particles {
@@ -1941,13 +1998,26 @@ pub fn draw(
         let Some(mut at) = surface_fx::position(&scene.sim, p, age, at) else {
             continue;
         };
-        if let (Motion::Muzzle(axis), Some(v)) = (p.motion, visual.as_deref()) {
-            if let Some(e) = fx.timeline.events.iter().rev().find(|e| {
-                e.kind == timeline::Kind::Muzzle
-                    && e.born == p.born
-                    && e.at.distance_squared(p.at - axis) < 0.001
-            }) {
-                at = moving::visible_muzzle_tip(&scene, v, e.source as usize, p.at, axis);
+        if let (
+            Motion::Muzzle {
+                source,
+                local,
+                local_axis,
+                axis,
+            },
+            Some(v),
+        ) = (p.motion, visual.as_deref())
+        {
+            if (source as usize) < scene.sim.units.len() {
+                (at, _) = moving::visible_muzzle_frame(
+                    &scene,
+                    v,
+                    source as usize,
+                    local,
+                    local_axis,
+                    p.at,
+                    axis,
+                );
             }
         }
         particles.push((p, at, t));
@@ -1967,6 +2037,7 @@ pub fn draw(
             effects: &fx,
             particles: &particles,
             eye,
+            cam_up,
             now,
             fraction: scene.visual_fraction(),
             poses: &poses,
@@ -1992,6 +2063,7 @@ pub fn draw(
             LayerKind::Hot => prepared.hot.is_some(),
             LayerKind::Smoke => prepared.smoke.is_some(),
             LayerKind::Splat => prepared.splat.is_some(),
+            LayerKind::SplatBlend => prepared.splat_blend.is_some(),
         };
         *visible = if present {
             Visibility::Inherited
@@ -2011,6 +2083,11 @@ pub fn draw(
     }
     if let Some(mesh) = prepared.splat {
         if let Some(mut asset) = fx.splat.as_ref().and_then(|h| meshes.get_mut(h)) {
+            *asset = laboratory::section_effect_mesh(mesh, section);
+        }
+    }
+    if let Some(mesh) = prepared.splat_blend {
+        if let Some(mut asset) = fx.splat_blend.as_ref().and_then(|h| meshes.get_mut(h)) {
             *asset = laboratory::section_effect_mesh(mesh, section);
         }
     }
@@ -2064,7 +2141,7 @@ mod tests {
         let mut fx = Effects::default();
         let from = Vec3::new(10.0, 20.0, 30.0);
         let to = Vec3::new(40.0, 20.0, 30.0);
-        fx.muzzle_flash(from, Vec3::X, 0.0, 1.0);
+        fx.muzzle_flash(from, Vec3::X, 0.0, 1.0, u32::MAX, None);
         assert_eq!(
             fx.particles
                 .iter()

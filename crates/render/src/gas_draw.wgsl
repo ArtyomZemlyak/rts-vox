@@ -32,7 +32,9 @@ const STAMPS_BASE:u32=81924u;
 const WATER_BASE:u32=98308u;
 fn thermal_metric(cell:vec3<i32>, mode:u32, code:u32)->vec3<f32> {
     if any(cell<vec3(0)) {return vec3(0.35,0.35,0.38);}
-    let slots=arrayLength(&metric_cells)/4u-16u;
+    let total_words=arrayLength(&metric_cells)/4u;
+    if total_words<=16u {return vec3(0.35,0.35,0.38);}
+    let slots=total_words-16u;
     if mode==2u && (code>=16u || (metric_cells[(slots+code)*4u]&0x80000000u)==0u) {return vec3(0.35,0.35,0.38);}
     let q=vec3<u32>(cell);
     var hash=(q.x*73856093u)^(q.y*19349663u)^(q.z*83492791u);
@@ -58,8 +60,9 @@ fn thermal_metric(cell:vec3<i32>, mode:u32, code:u32)->vec3<f32> {
 }
 fn terrain_property(code:u32,mode:u32)->vec3<f32> {
     let unknown=vec3(0.35,0.35,0.38);
-    if code>=16u || mode==9u {return unknown;}
-    let base=(arrayLength(&metric_cells)/4u-16u+code)*4u;
+    let total_words=arrayLength(&metric_cells)/4u;
+    if code>=16u || mode==9u || total_words<=16u {return unknown;}
+    let base=(total_words-16u+code)*4u;
     if mode==3u {
         let phase=metric_cells[base]&0xffu;
         if phase==1u {return vec3(0.1,0.45,0.95);}
@@ -116,7 +119,7 @@ fn hot_for(weapon_x:f32,t:f32)->vec3<f32> {
     return mix(mix(red,orange,smoothstep(0.7,1.4,t)),mix(gold,white,smoothstep(2.5,3.1,t)),smoothstep(1.6,2.4,t));
 }
 fn flash_mask(base:vec3<f32>)->f32 {
-    return 1.0-smoothstep(1.40,3.0,max(base.r,max(base.g,base.b)));
+    return 1.0-smoothstep(1.12,2.25,max(base.r,max(base.g,base.b)));
 }
 
 // No material G-buffer here. Estimate reflectance once from the opaque
@@ -172,7 +175,7 @@ fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,base:vec3<f32>
         if weight>0.0 {
             let origin=pos+normal*select(offset,min(offset,0.12),e.weapon.x>3.5);
             let ray=centre-origin;
-            let visible=trace_terrain(origin,safe_direction(ray),max(0.0,length(ray)-0.02),false).material==0u;
+            let visible=trace_shadow_voxel(origin,safe_direction(ray),max(0.0,length(ray)-0.02),false);
             if visible {light+=direct*weight;}
         }
     }
@@ -371,7 +374,9 @@ fn octave_fade(freq:f32,px_fp:f32)->f32 {
 
 fn unpack_water_height(gx:u32,gz:u32)->f32 {
     let idx=(gx&255u)+((gz&255u)<<8u);
-    let word=ground_detail[WATER_BASE+(idx>>1u)];
+    let w_idx=WATER_BASE+(idx>>1u);
+    if w_idx>=arrayLength(&ground_detail) {return 0.0;}
+    let word=ground_detail[w_idx];
     let shift=(idx&1u)*16u;
     let raw=(word>>shift)&0xffffu;
     return f32(raw)*(1.0/16.0);
@@ -452,8 +457,11 @@ fn sample_ground_stamps(pos:vec3<f32>,face_n:vec3<f32>,px_fp:f32)->GroundStampSa
     let lug_fade=octave_fade(0.374,px_fp);
     var darkening=0.0;
     for(var i=0u;i<count;i++) {
-        let s_idx=ground_detail[STAMP_REFS_BASE+ref_start+i];
+        let ref_idx=STAMP_REFS_BASE+ref_start+i;
+        if ref_idx>=arrayLength(&ground_detail) {break;}
+        let s_idx=ground_detail[ref_idx];
         let base=STAMPS_BASE+s_idx*8u;
+        if base+7u>=arrayLength(&ground_detail) {continue;}
         let spos=vec3<f32>(
             bitcast<f32>(ground_detail[base]),
             bitcast<f32>(ground_detail[base+1u]),
@@ -566,7 +574,8 @@ fn evaluate_terrain_pbr(
     if abs(face_n.y)<0.5 && (code==1u || code==7u || code==8u) {
         // Lift the extra artistic side tint only on exposed terrace lips.
         let cell=vec3<i32>(floor(pos-face_n*0.08));
-        if raw_material(cell+vec3(0,1,0))==0u {
+        let above_m=raw_material(cell+vec3(0,1,0));
+        if above_m==0u || above_m==15u {
             albedo*=0.88/0.73;
         }
     }
@@ -819,8 +828,9 @@ fn cloud_light(pos:vec3<f32>)->f32 {
     return 1.0-p.key_rgb.w*smoothstep(0.38,0.72,cover);
 }
 
-fn physical_aerial_haze(
-    lit:vec3<f32>,
+struct AerialHaze { inscatter:vec3<f32>, transmittance:f32 };
+
+fn aerial_haze_factors(
     world_pos:vec3<f32>,
     ray_origin:vec3<f32>,
     sun_dir:vec3<f32>,
@@ -828,13 +838,13 @@ fn physical_aerial_haze(
     sky_param:vec4<f32>,
     vertical_scale:f32,
     is_ortho:bool,
-)->vec3<f32> {
+)->AerialHaze {
     let delta=world_pos-ray_origin;
     let dist=length(delta);
     let clear_offset=select(45.0,290.0,is_ortho);
     let eff_dist=max(0.0,dist-clear_offset);
     if eff_dist<=1e-3 || sky_param.w<=0.0 {
-        return lit;
+        return AerialHaze(vec3(0.0),1.0);
     }
     let rd=delta/max(dist,1e-4);
     let valley=select(16.0,p.terrain_wrap.w-1.0,p.world_quality.z>0.5);
@@ -865,7 +875,21 @@ fn physical_aerial_haze(
         inscatter=mix(p.sky.rgb*1.65,p.sky.rgb,zenith_t)
             +p.key_rgb.rgb*(0.24*mie_broad+0.32*mie_tight);
     }
-    return mix(lit,inscatter*sun_scale,fog);
+    return AerialHaze(inscatter*sun_scale*fog,1.0-fog);
+}
+
+fn physical_aerial_haze(
+    lit:vec3<f32>,
+    world_pos:vec3<f32>,
+    ray_origin:vec3<f32>,
+    sun_dir:vec3<f32>,
+    sun_strength:f32,
+    sky_param:vec4<f32>,
+    vertical_scale:f32,
+    is_ortho:bool,
+)->vec3<f32> {
+    let h=aerial_haze_factors(world_pos,ray_origin,sun_dir,sun_strength,sky_param,vertical_scale,is_ortho);
+    return lit*h.transmittance+h.inscatter;
 }
 
 fn natural_ground(m:u32)->bool {
@@ -896,7 +920,8 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
     let opaque=p.world_from_clip*vec4(ndc,d,1.0);
     let pos=opaque.xyz/opaque.w;
     let normal=textureLoad(normals,px,0).xyz*2.0-vec3(1.0);
-    let m=surface_material(px);
+    let sid_raw=textureLoad(surface_id,px,0).x;
+    let m=sid_raw&15u;
     if m==0u || m==15u {discard;}
     let metric_mode=u32(p.look.y);
     if metric_mode==1u || metric_mode==2u || metric_mode==6u || metric_mode==7u || metric_mode==8u {
@@ -947,7 +972,7 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
     }
     let c=pbr.albedo;
     let shade_n=pbr.normal;
-    let smooth_hit=(textureLoad(surface_id,px,0).x&16u)!=0u;
+    let smooth_hit=(sid_raw&16u)!=0u;
     let surface_offset=select(select(0.12,0.45,m>=9u && m<=10u),clamp(0.035+0.02*footprint,0.035,0.12),smooth_hit);
     let geom_facing=dot(normal,sun);
     let micro_facing=max(0.0,dot(shade_n,sun));
@@ -960,10 +985,12 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
     visibility*=cloud_light(pos);
     let diffuse=micro_facing*mix(select(0.025,0.01,p.world_quality.z>0.5)*pbr.ao,1.0,visibility);
     var ambient=select(vec3(0.26,0.34,0.44),p.sky.rgb,p.world_quality.z>0.5)*(0.4+0.6*max(0.0,shade_n.y))*pbr.ao;
+    var sky_vis=vec3(1.0);
     var gi_bounce=vec3(0.0);
     if metric_mode==0u && !section_face {
         let gi=sample_voxel_gi(px,full_dims,pos,normal,sun,m,gi_footprint);
-        ambient*=gi.sky_filter;
+        sky_vis=gi.sky_filter;
+        ambient*=sky_vis;
         gi_bounce=gi.bounce*pbr.ao;
     }
     var lit=c*(ambient+gi_bounce+p.key_rgb.rgb*diffuse*p.sun.w);
@@ -980,19 +1007,23 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
     if metric_mode==0u && !section_face && m==4u {
         lit+=gi_bounce*0.04;
     }
-    if p.world_quality.z>0.5 && natural_ground(m) {
-        // A broad sky lobe remains visible over the cut even when the
-        // narrow sun beam is hidden by the near rim.
-        lit+=c*p.sky.rgb*(0.24+0.16*max(0.0,normal.y)+0.45*(1.0-visibility));
+    if p.world_quality.z>0.5 && natural_ground(m) && !section_face {
+        // Occlude the broad sky fill by GI sky visibility and micro-crevice AO so caves,
+        // crater pits, and Overcast canopies preserve crisp contact shadow contrast.
+        lit+=c*p.sky.rgb*sky_vis*pbr.ao*(0.18+0.14*max(0.0,normal.y)+0.32*(1.0-visibility));
     }
     if section_face {lit=max(lit,c*0.72);}
     if water_front(px)>d {return vec4(lit,1.0);}
+    let tiles_x=(u32(full_dims.x)+15u)>>4u;
+    let tile_idx=(u32(px.x)>>4u)+tiles_x*(u32(px.y)>>4u);
+    var tile_word=vec4(0x00ffffffu,0u,0u,255u);
+    if !section_face && (p.pressure[0].w!=0.0 || p.energy_count.x>0.0) && tile_idx<arrayLength(&tile_lights) {
+        tile_word=tile_lights[tile_idx];
+    }
     // Place pressure and cooling embers directly on reconstructed dry ground.
     // No horizontal geometry can bridge a crater, cliff, or open water.
     if !section_face && normal.y>0.28 && metric_mode==0u && p.pressure[0].w!=0.0 {
-        let tiles_x=(u32(full_dims.x)+15u)>>4u;
-        let tile_idx=(u32(px.x)>>4u)+tiles_x*(u32(px.y)>>4u);
-        var active_fronts=select(255u,tile_lights[tile_idx].w,tile_idx<arrayLength(&tile_lights));
+        var active_fronts=tile_word.w&255u;
         while active_fronts!=0u {
             let i=firstTrailingBit(active_fronts);
             active_fronts&=active_fronts-1u;
@@ -1010,12 +1041,13 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
                 let curl=dot(spin,vec2(cos(phase),sin(phase)));
                 let env=smoothstep(0.30,0.82,radius)*(1.0-smoothstep(0.84,1.20,radius));
                 let grain=noise2_grad(pos.xz*0.45+spin*curl).x;
-                lit=lit*(1.0+env*(grain-0.5)*0.27)+vec3(0.045,0.13,0.19)*env*(0.6+curl*curl);
+                lit=lit*(1.0+env*(grain-0.5)*0.27)+vec3(0.018,0.052,0.082)*env*(0.6+curl*curl);
                 continue;
             }
             if abs(delta.y)>front.w*0.72 || dot(delta.xz,delta.xz)>3.4*front.w*front.w {continue;}
             let age=p.pressure_age[i/4u][i&3u];
-            let r=length(delta.xz);
+            let r_warp=(noise2_grad(pos.xz*0.16).x-0.5)*min(2.4,front.w*0.08);
+            let r=max(0.0,length(delta.xz)+r_warp);
             let edge=1.65*front.w*(1.0-exp(-4.5*age));
             let x=(r-edge)/max(0.8,edge*0.09);
             if age<0.75 && abs(x)<2.7 {
@@ -1035,14 +1067,12 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
         let centre=select(p.beam.xyz,p.energy.xyz,p.energy.w>0.0);
         let delta=centre-pos;
         let strength=select(p.beam.w*p.beam.w,1.0,p.energy.w>0.0);
-        let visible=length(delta)<=0.25 || trace_terrain(pos+normal*surface_offset,safe_direction(delta),max(0.0,length(delta)-3.0),true).material==0u;
+        let visible=length(delta)<=0.25 || trace_shadow_voxel(pos+normal*surface_offset,safe_direction(delta),max(0.0,length(delta)-3.0),true);
         lit+=ground_albedo*vec3(0.65,1.0,1.9)*strength*125.0/(60.0+dot(delta,delta))
             *max(0.06,dot(shade_n,safe_direction(delta)))*select(0.04,1.0,visible);
     }
     if !section_face && p.energy_count.x>0.0 {
-        let tiles_x=(u32(full_dims.x)+15u)>>4u;
-        let tile_idx=(u32(px.x)>>4u)+tiles_x*(u32(px.y)>>4u);
-        let surf_mask=select(0x00ffffffu,tile_lights[tile_idx].x,tile_idx<arrayLength(&tile_lights));
+        let surf_mask=tile_word.x;
         if surf_mask!=0u {
             lit+=battle_energy_light(surf_mask,pos,shade_n,ground_albedo,v,false,surface_offset);
         }
@@ -1126,57 +1156,68 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
     let outside=any(world_pos.xz<map_low) || any(world_pos.xz>=map_low+map_size);
     let beyond_map=pilot_ground && m==0u && outside && world_pos.y<ground_y;
     let mesh=!wet_pixel && d>0.0 && (m==0u || m==15u) && !beyond_map;
-    if mesh {
-        let dy=p.world_from_clip*vec4(ndc+vec2(0.0,2.0/f32(full_dims.y)),d,1.0);
-        let gi=sample_voxel_gi(px,full_dims,world_pos,world_normal,sun,0u,length(dy.xyz/dy.w-world_pos));
+    let bed_mesh=wet_pixel && bed_depth>0.0 && (m==0u || m==15u);
+    var mesh_pos=world_pos;
+    if bed_mesh {
+        let bed_op=p.world_from_clip*vec4(ndc,bed_depth,1.0);
+        mesh_pos=bed_op.xyz/bed_op.w;
+    }
+    if mesh || bed_mesh {
+        let mesh_d=select(d,bed_depth,bed_mesh);
+        let dy=p.world_from_clip*vec4(ndc+vec2(0.0,2.0/f32(full_dims.y)),mesh_d,1.0);
+        let gi=sample_voxel_gi(px,full_dims,mesh_pos,world_normal,sun,0u,length(dy.xyz/dy.w-mesh_pos));
         let mask=flash_mask(base);
         let sky=dot(gi.sky_filter,vec3(1.0/3.0));
         var ambient=mix(1.0,mix(0.45,1.0,sky),0.65*mask);
         // Ignore the render-only occupancy of the hull itself (material 15).
         let facing=dot(world_normal,sun);
-        if facing>0.05 && trace_ground_sun(world_pos+world_normal*0.25,sun,240.0).material!=0u {
+        if facing>0.05 && trace_ground_sun(mesh_pos+world_normal*0.25,sun,240.0).material!=0u {
             ambient*=mix(1.0,0.38,mask*smoothstep(0.05,0.32,facing));
         }
         let bounce=armor_albedo(base,world_normal)*gi.bounce*(0.85*mask);
         // Dark, metallic flanks see the horizon even when the solar lobe
         // vanishes. Keep the fill local to sky-visible, non-emissive surfaces.
-        let grazing=pow(1.0-saturate(dot(world_normal,-rd)),3.0);
-        let shade=1.0-smoothstep(0.01,0.22,max(base.r,max(base.g,base.b)));
-        let horizon=mix(p.sky.rgb,vec3(0.16),0.55)*gi.sky_filter*(0.155+0.085*grazing);
-        let fill=horizon*select(1.0,0.72,p.world_quality.z>0.5)*shade*mask*(1.0-0.65*abs(world_normal.y));
-        ambient*=mix(1.0,cloud_light(world_pos),mask*saturate(facing*1.65));
+        let grazing=pow(1.0-saturate(dot(world_normal,-rd)),2.6);
+        let shade=1.0-smoothstep(0.01,0.28,max(base.r,max(base.g,base.b)));
+        let low_sun=1.0-smoothstep(0.22,0.52,sun.y);
+        let horizon=mix(p.sky.rgb,vec3(0.18,0.20,0.25),0.48)*gi.sky_filter*(0.165+0.135*grazing+0.075*low_sun);
+        let fill=horizon*select(1.0,0.88+0.34*low_sun,p.world_quality.z>0.5)*shade*mask*(1.0-0.55*abs(world_normal.y));
+        ambient*=mix(1.0,cloud_light(mesh_pos),mask*saturate(facing*1.65));
         bg=vec4(bg.rgb*ambient+bounce+fill,bg.a);
     }
     // The PBR shadow maps do not include the raymarched wall. Add the range's
     // live muzzle/bolt direct light here, using the same wall visibility as terrain.
-    if p.weapon.z>0.5 && mesh {
+    if p.weapon.z>0.5 && (mesh || bed_mesh) {
         let centre=select(p.beam.xyz,p.energy.xyz,p.energy.w>0.0);
-        let delta=centre-world_pos;let dist=length(delta);
+        let delta=centre-mesh_pos;let dist=length(delta);
         let pulse=select(p.beam.w*p.beam.w,1.0,p.energy.w>0.0);
         var tint=select(vec3(1.9,0.8,0.25),vec3(0.65,1.0,1.9),p.weapon.x>0.5);
         if p.weapon.x>1.5 {tint=vec3(1.1,0.45,2.0);}
         let direct=armor_flash_response(base,world_normal,-rd,safe_direction(delta),tint*pulse*220.0/(60.0+dist*dist));
         let weight=impact_light_weight(direct);
         if weight>0.0 && any(direct>vec3(LIGHT_EPSILON)) {
-            let visible=dist<=0.25 || trace_terrain(world_pos+world_normal*0.15,safe_direction(delta),max(0.0,dist-0.25),false).material==0u;
+            let visible=dist<=0.25 || trace_shadow_voxel(mesh_pos+world_normal*0.15,safe_direction(delta),max(0.0,dist-0.25),false);
             if visible {bg=vec4(bg.rgb+direct*weight,1.0);}
         }
     }
-    var tile_masks=vec4(0u);
-    if p.energy_count.x>0.0 {
+    var tile_masks=vec4(0u,0u,0u,0x00ffff00u);
+    if p.energy_count.x>0.0 || gas_regions.count.x>0u {
         let tiles_x=(u32(full_dims.x)+15u)>>4u;
         let tile_idx=(u32(px.x)>>4u)+tiles_x*(u32(px.y)>>4u);
         if tile_idx<arrayLength(&tile_lights) {
-            tile_masks=tile_lights[tile_idx];
+            let loaded=tile_lights[tile_idx];
+            let has_gas=(loaded.w&0x01000000u)!=0u;
+            tile_masks=vec4(loaded.xyz,select(0x00ffff00u,loaded.w,has_gas));
         } else {
-            tile_masks=vec4(0x00ffffffu,0x00ffffffu,0x00ffffffu,0u);
+            tile_masks=vec4(0x00ffffffu,0x00ffffffu,0x00ffffffu,0x00ffff00u);
         }
     }
     let mesh_light_mask=tile_masks.y;
-    if p.energy_count.x>0.0 && mesh_light_mask!=0u && mesh {
-        bg=vec4(bg.rgb+battle_energy_light(mesh_light_mask,world_pos,world_normal,base,-rd,true,0.15),bg.a);
+    if p.energy_count.x>0.0 && mesh_light_mask!=0u && (mesh || bed_mesh) {
+        bg=vec4(bg.rgb+battle_energy_light(mesh_light_mask,mesh_pos,world_normal,base,-rd,true,0.15),bg.a);
     }
     let vertical_scale=length(vec3(p.clip_from_world[0].y,p.clip_from_world[1].y,p.clip_from_world[2].y));
+    var horizon_dist=maxdist;
     if wet_pixel {
         let bed=p.world_from_clip*vec4(ndc,max(bed_depth,0.00001),1.0);
         let water=liquid_light(input.uv,px,full_dims,world_pos,bed.xyz/bed.w,rd,sun,bg.rgb);
@@ -1186,20 +1227,27 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
     } else if pilot_ground && (d<=0.0 || beyond_map) {
         // Colour only. Preserve reverse-Z depth and the sky at the tangent.
         let distance=min((ro.y-ground_y)/max(-rd.y,1e-6),14000.0);
+        horizon_dist=distance;
         let plain=ro+rd*distance;
         let fp=2.0*distance/max(vertical_scale*f32(full_dims.y),1e-4);
         let up=vec3(0.0,1.0,0.0);
-        let albedo=surface_colour(8u,plain,up,fp/max(0.18,-rd.y));
+        let raw_hm=u32(round(clamp(p.gi_knobs.w,0.0,15.0)));
+        let horizon_m=select(8u,raw_hm,natural_ground(raw_hm));
+        let albedo=surface_colour(horizon_m,plain,up,fp/max(0.18,-rd.y));
         let ambient=select(vec3(0.26,0.34,0.44),p.sky.rgb,p.world_quality.z>0.5);
-        let surface=TerrainPbr(albedo,up,0.63,0.04,1.0);
-        let lit=albedo*(ambient+p.key_rgb.rgb*max(0.0,sun.y)*p.sun.w)
-            +terrain_pbr_specular(8u,surface,-rd,sun,1.0,ambient,fp);
+        let vis_h=cloud_light(plain);
+        let surface=TerrainPbr(albedo,up,select(0.76,0.63,horizon_m==8u),0.04,1.0);
+        var lit=albedo*(ambient+p.key_rgb.rgb*max(0.0,sun.y)*vis_h*p.sun.w)
+            +terrain_pbr_specular(horizon_m,surface,-rd,sun,vis_h,ambient,fp);
+        if p.world_quality.z>0.5 {
+            lit+=albedo*p.sky.rgb*(0.32+0.32*(1.0-vis_h));
+        }
         let haze=physical_aerial_haze(lit,plain,ro,sun,p.sun.w,p.sky,vertical_scale,false);
         bg=vec4(mix(bg.rgb,haze,smoothstep(0.0,0.0045,-rd.y)),bg.a);
     }
     // Restrict ray-based effects and smoke to the retained half-space, just
     // as the terrain prepass does. The underlying simulation is untouched.
-    var effect_start=0.0;var effect_end=maxdist;
+    var effect_start=0.0;var effect_end=horizon_dist;
     if dot(p.section.xyz,p.section.xyz)>0.5 {
         let side=dot(ro,p.section.xyz)+p.section.w;
         let slope=dot(rd,p.section.xyz);
@@ -1223,12 +1271,25 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
     }
     let region_count=min(gas_regions.count.x,8u);
     if region_count==0u {return bg;}
+    let region_mask=(1u<<region_count)-1u;
+    let tile_vol_mask=((tile_masks.w>>8u)&0xffu)&region_mask;
+    let tile_recv_mask=((tile_masks.w>>16u)&0xffu)&region_mask;
+    var active_regs=tile_vol_mask|tile_recv_mask;
+    if dot(p.section.xyz,p.section.xyz)>0.5 {active_regs=region_mask;}
+    if active_regs==0u {return bg;}
     // A missed volume is not enough: its projected shadow, radial stain
     // and light can all reach receivers outside the gas AABB.
     let inv=1.0/select(vec3(1e-30),rd,rd!=vec3(0.0));
-    let fog_atten=exp(-ground.t*p.sky.w);
+    var surf_haze=AerialHaze(vec3(0.0),1.0);
+    if d>0.0 && !beyond_map {
+        surf_haze=aerial_haze_factors(world_pos,ro,sun,p.sun.w,p.sky,vertical_scale,is_ortho);
+    }
+    let fog_atten=surf_haze.transmittance;
     var volumes=0u;var receivers=0u;
-    for(var i=0u;i<region_count;i++) {
+    var cand=active_regs;
+    while cand!=0u {
+        let i=firstTrailingBit(cand);
+        cand&=cand-1u;
         let reg=gas_regions.regions[i];
         if reg.control.z<0.001 {continue;}
         let bit=1u<<i;
@@ -1246,18 +1307,18 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
             }
             let first=rel+sun*9.0;let last=rel+sun*63.0;
             let pad=reg.origin.w*0.5+2.0;
-            if d>0.0 && all(max(first,last)>low-vec3(pad)) && all(min(first,last)<high+vec3(pad)) {
+            if d>0.0 && !beyond_map && all(max(first,last)>low-vec3(pad)) && all(min(first,last)<high+vec3(pad)) {
                 receivers|=bit;
             }
         }
-        if wet_pixel || d<=0.0 || reg.weapon.x< -0.5 {continue;}
+        if wet_pixel || d<=0.0 || beyond_map || reg.weapon.x< -0.5 {continue;}
         let delta=reg.source.xyz-world_pos;
         let age=reg.control.y/60.0;
         let gain=surface_light_gain_for(reg.charge.w,reg.source.w)*reg.control.z*
                  exp(-age*select(1.15,4.0,reg.weapon.x>0.5));
         // Upper bounds include the capped specular term and the brightest tint.
         let nl=dot(world_normal,safe_direction(delta));
-        let bound=select(4513.0*max(0.05,nl)*fog_atten,8500.0*saturate(nl),mesh);
+        let bound=select(4513.0*max(0.05,nl)*fog_atten,8500.0*saturate(nl)*fog_atten,mesh);
         let peak=bound*gain/(select(110.0,60.0,mesh)+dot(delta,delta));
         if (!mesh && dot(delta.xz,delta.xz)<1369.0) || ((!mesh || reg.weapon.z>0.5) && peak>IMPACT_LIGHT_EPSILON) {
             receivers|=bit;
@@ -1347,7 +1408,9 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
             } else {
                 sh=gas_shadow_at(reg,world_pos,sun);
             }
-            bg=vec4(bg.rgb*mix(1.0,shadow_floor+(1.0-shadow_floor)*sh,reg.control.z),bg.a);
+            let shadow_mul=mix(1.0,shadow_floor+(1.0-shadow_floor)*sh,reg.control.z);
+            let unhazed_sh=max(vec3(0.0),bg.rgb-surf_haze.inscatter);
+            bg=vec4(unhazed_sh*shadow_mul+surf_haze.inscatter,bg.a);
         }
         let age=reg.control.y/60.0;
         let light_gain=surface_light_gain_for(reg.charge.w,reg.source.w);
@@ -1374,7 +1437,8 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
                 let grow=sin(min(age/0.55,1.0)*3.14159)*step(age,0.55);
                 let sphere=3.0+11.0*grow;
                 let swallow=(1.0-smoothstep(0.6*sphere,sphere,length(delta)))*grow;
-                bg=vec4(bg.rgb*(1.0-0.97*swallow),bg.a);
+                let unhazed_sw=max(vec3(0.0),bg.rgb-surf_haze.inscatter);
+                bg=vec4(unhazed_sw*(1.0-0.97*swallow)+surf_haze.inscatter,bg.a);
             }
             let ground_albedo=clamp(base/(0.22+0.70*max(0.0,dot(ground.normal,sun))),vec3(0.10),vec3(0.95));
             let direct=ground_albedo*flash*light_gain*exp(-age*decay)*reach/(110.0+dot(delta,delta))
@@ -1390,14 +1454,17 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
                 if vw_sum>=0.5*surf_w_sum && vw_sum>1e-4 {
                     vis_f=v_acc/vw_sum;
                 } else {
-                    let visible=length(delta)<=0.25 || trace_terrain(pos+ground.normal*surface_offset,safe_direction(delta),max(0.0,length(delta)-5.0),true).material==0u;
+                    let visible=length(delta)<=0.25 || trace_shadow_voxel(pos+ground.normal*surface_offset,safe_direction(delta),max(0.0,length(delta)-5.0),true);
                     vis_f=select(0.0,1.0,visible);
                 }
                 // Hot shell residue stains the surface without turning the
                 // entire crater black; a fuel-free energy bolt leaves dust
                 // rather than the same carbon ring.
                 let soot_strength=select(0.55,0.14,reg.weapon.x>0.5);
-                if needs_soot && vis_f>0.0 {bg=vec4(bg.rgb*(1.0-soot*soot_strength*reg.control.z*vis_f),bg.a);}
+                if needs_soot && vis_f>0.0 {
+                    let unhazed_st=max(vec3(0.0),bg.rgb-surf_haze.inscatter);
+                    bg=vec4(unhazed_st*(1.0-soot*soot_strength*reg.control.z*vis_f)+surf_haze.inscatter,bg.a);
+                }
                 lit+=direct*light_weight*mix(0.06,1.0,vis_f);
             }
             if ground.material==1u && age>0.25 && r<24.0 {
@@ -1413,7 +1480,7 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
             var pulse=5.0*exp(-age*select(1.15,4.0,reg.weapon.x>0.5))*reg.control.z*light_gain;
             var tint=select(vec3(1.9,0.8,0.25),vec3(0.65,1.0,1.9),reg.weapon.x>0.5);
             if reg.weapon.x>1.5 {tint=vec3(1.1,0.45,2.0);pulse*=0.7;}
-            let direct=armor_flash_response(base,world_normal,-rd,safe_direction(delta),tint*pulse*220.0/(60.0+dist*dist));
+            let direct=armor_flash_response(base,world_normal,-rd,safe_direction(delta),tint*pulse*220.0/(60.0+dist*dist))*fog_atten;
             let weight=impact_light_weight(direct);
             if weight>0.0 && any(direct>vec3(LIGHT_EPSILON)) {
                 let valid=select(vec4(0.0),surf_w,(slots&vec4(0x4000u))!=vec4(0u));
@@ -1423,7 +1490,7 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
                 if vw_sum>=0.5*surf_w_sum && vw_sum>1e-4 {
                     vis_f=v_acc/vw_sum;
                 } else {
-                    let visible=dist<=0.25 || trace_terrain(world_pos+world_normal*0.15,safe_direction(delta),max(0.0,dist-0.25),false).material==0u;
+                    let visible=dist<=0.25 || trace_shadow_voxel(world_pos+world_normal*0.15,safe_direction(delta),max(0.0,dist-0.25),false);
                     vis_f=select(0.0,1.0,visible);
                 }
                 if vis_f>0.0 {bg=vec4(bg.rgb+direct*weight*vis_f,1.0);}
@@ -1484,7 +1551,7 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
             let sample_t=t+0.5*dt;
             let pos_rel=ro_rel+rd*sample_t;
             let sample=sample_display_smooth(pos_rel,edge,reg_cells,reg);
-            if sample.detail.w<0.0 {
+            if sample.detail.w<=0.001 {
                 t+=min(step_base*1.45,rem);
                 continue;
             }

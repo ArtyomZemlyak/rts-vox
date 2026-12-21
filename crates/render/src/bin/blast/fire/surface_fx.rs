@@ -14,7 +14,12 @@ pub(super) enum Motion {
     Spray,
     Track,
     Vortex(Vec3),
-    Muzzle(Vec3),
+    Muzzle {
+        source: u32,
+        local: Vec3,
+        local_axis: Vec3,
+        axis: Vec3,
+    },
 }
 
 fn wet(sim: &BlastRange, q: IVec3) -> bool {
@@ -154,10 +159,12 @@ impl Effects {
         params.ripples.fill(Vec4::ZERO);
         params.pressure.fill(Vec4::ZERO);
         let (mut rings, mut waves) = (0, 0);
+        // Reserve up to 6 slots for ordnance `Kind::Splash` impacts first so
+        // wading-tank `Kind::Wake` streams can never starve shell splashes.
         for e in self.timeline.events.iter().rev() {
             let age = (now - e.born).max(0.0);
             match e.kind {
-                Kind::Splash | Kind::Wake if age < 3.2 && rings < params.ripples.len() => {
+                Kind::Splash if age < 3.2 && rings < 6 => {
                     params.ripples[rings] = Vec4::new(e.at.x, e.at.z, age, e.radius);
                     rings += 1;
                 }
@@ -165,6 +172,30 @@ impl Effects {
                     params.pressure[waves] = e.at.extend(e.radius);
                     params.pressure_age[waves / 4][waves % 4] = age;
                     waves += 1;
+                }
+                _ => {}
+            }
+        }
+        let mut extra_splashes = 0usize;
+        for e in self.timeline.events.iter().rev() {
+            if rings >= params.ripples.len() {
+                break;
+            }
+            let age = (now - e.born).max(0.0);
+            if age >= 3.2 {
+                continue;
+            }
+            match e.kind {
+                Kind::Wake => {
+                    params.ripples[rings] = Vec4::new(e.at.x, e.at.z, age, e.radius);
+                    rings += 1;
+                }
+                Kind::Splash => {
+                    extra_splashes += 1;
+                    if extra_splashes > 6 {
+                        params.ripples[rings] = Vec4::new(e.at.x, e.at.z, age, e.radius);
+                        rings += 1;
+                    }
                 }
                 _ => {}
             }
@@ -308,8 +339,8 @@ impl Effects {
             return 0;
         };
         let mut emitted = 0;
-        for i in 0..remaining.min(8) {
-            let a = now * 2.6 + i as f32 * std::f32::consts::FRAC_PI_4;
+        for i in 0..remaining.min(3) {
+            let a = now * 2.6 + i as f32 * (std::f32::consts::TAU / 3.0);
             let x = floor + Vec3::new(a.cos(), 0.0, a.sin()) * width * 0.63;
             let Some((pos, m)) = dry_floor(sim, x, 4, 5) else {
                 continue;
@@ -317,7 +348,9 @@ impl Effects {
             if dust_strength(m) == 0.0 {
                 continue;
             }
-            self.add_dust(pos, Vec3::ZERO, now, 0.78, width * 0.32, m);
+            let r0 = (pos - floor).with_y(0.0);
+            let swirl_vel = r0 * 0.65 + Vec3::Y.cross(r0) * 2.6 + Vec3::Y * 2.8;
+            self.add_dust(pos, swirl_vel, now, 0.78, width * 0.32, m);
             self.particles.last_mut().unwrap().motion = Motion::Vortex(floor);
             emitted += 1;
         }
@@ -372,6 +405,10 @@ mod tests {
         let mut params = render::gas::GasParams::default();
         fx.publish_surface(&sim, &mut params, 0.3);
         assert!(params.ripples.iter().all(|r| r.w > 0.0));
+        assert!(
+            params.ripples.iter().any(|r| (r.w - 0.64).abs() < 1e-5),
+            "wading wakes must never evict ordnance Kind::Splash ripples"
+        );
         fx.publish_surface(&sim, &mut params, 4.0);
         assert_eq!(params.ripples, [Vec4::ZERO; 8]);
         assert_eq!(hash, sim.state_hash());

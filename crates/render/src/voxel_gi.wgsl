@@ -38,7 +38,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(gi_bounce_out, hp, vec4(0.0));
         return;
     }
-    let gi = voxel_sky_and_bounce(pos, normal, normalize(p.sun.xyz), m);
+    let gi = voxel_sky_and_bounce(pos, normal, safe_direction(p.sun.xyz), m);
     textureStore(gi_sky_out, hp, vec4(gi.sky_filter, 1.0));
     textureStore(gi_bounce_out, hp, vec4(gi.bounce, f32(m)));
 }
