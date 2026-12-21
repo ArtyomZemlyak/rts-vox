@@ -2,7 +2,7 @@
 import numpy as np
 from scipy import ndimage
 
-PRIORITY = {"roof": 1.25, "cheek": 1.25, "iff": 1.25, "underside": .65, "micro": .5}
+PRIORITY = {"roof": 1.25, "cheek": 1.25, "iff": 1.25, "underside": .82, "micro": .85}
 
 
 def mark_faces(objects):
@@ -103,9 +103,9 @@ def mip_bleed(ids, albedo):
     return result
 
 
-# V7 uses one complete 32-pixel row of the 256px emission map. The half
-# texel guards on both sides account for Repeat and bilinear taps at mip 5.
-V_MIN, V_MAX = .064, .790
+# V7/V8 uses one complete 32-pixel row of the 256px emission map. Lowering V_MAX
+# to 0.776 (image row >= 0.224) leaves an 82-pixel guard below the buried strip (0.188..0.204).
+V_MIN, V_MAX = .064, .776
 
 
 def buried_faces(points, triangles, parts):
@@ -144,6 +144,29 @@ def buried_faces(points, triangles, parts):
             row = candidates[start:start+256]
             hidden[row] = (xyz[row] @ n.T - d < -.0005).all((1,2))
     return hidden
+
+
+def _orient_and_widen_chart(xy):
+    """Align chart to its 2D principal axes and prevent sub-pixel collapse conformally (zero UV shear)."""
+    pts = xy.reshape(-1, 2)
+    ctr = pts.mean(0)
+    centered = pts - ctr
+    cov = centered.T @ centered
+    _, vecs = np.linalg.eigh(cov)
+    # Keep rotation proper (det = +1) so triangle winding never flips!
+    basis = vecs[:, ::-1].copy()
+    if np.linalg.det(basis) < 0:
+        basis[:, 1] = -basis[:, 1]
+    rot = centered @ basis
+    lo, hi = rot.min(0), rot.max(0)
+    span = hi - lo
+    # Use conformal (isotropic) boost on tiny/thin charts so curved triangles never shear tangents!
+    scale = 1.0
+    if 1e-7 < span[1] < .024 and span[0] < .18:
+        target_minor = min(.024, max(.016, span[1] * 2.2))
+        scale = min(2.4, max(1.0, target_minor / span[1]))
+    out = (rot - lo) * scale
+    return out.reshape(-1, 3, 2)
 
 
 def _charts(obj, emitters):
@@ -197,8 +220,8 @@ def _charts(obj, emitters):
             u = n.orthogonal().normalized()
             xy = points[tr] @ np.array([tuple(u),tuple(n.cross(u))]).T
             projected = abs(np.linalg.det(xy[:,1:]-xy[:,:1])).sum()*.5
-        # Occlusion probes change only sampling density. A missed probe never
-        # removes a surface or substitutes a constant material.
+        # Tightly bounded UV texel density (~2.5x spread instead of 11.5x) so RNM grain
+        # and fastener/bevel crispness remain uniform across panels and small hardware.
         exposed = 0.
         for f,area in zip(group,areas):
             n = f.normal
@@ -210,27 +233,27 @@ def _charts(obj, emitters):
                 exposed += .65*area
         normal = np.average([tuple(f.normal) for f in group], axis=0, weights=areas)
         mat = obj.data.materials[face.material_index].name
-        weight = 1. if normal[2] < -.48 else np.sqrt(2.)
+        weight = .94 if normal[2] < -.48 else 1.24
         if exposed < .03*size:
-            weight *= .19
+            weight *= .56
         elif exposed < .25*size:
-            weight *= .65
+            weight *= .80
         if normal[2] < -.60:
-            weight *= .65
-        if size < .012:
-            weight *= .58
-        elif size < .045:
-            weight *= .82
+            weight *= .84
+        if size < .012 and exposed >= .05*size:
+            weight *= 1.12
         if "team" in mat or face[priority] > 1:
             weight *= 1.08
         if mat in {"gun", "steel", "brushed_gunmetal", "steel_machined"} and obj.name.startswith("turret"):
-            weight *= 1.15
+            weight *= 1.10
+        weight = float(np.clip(weight, .56, 1.42))
         coords = np.rint(points[tr]*1e5).astype(np.int64)
         side = 1 if coords[:,:,1].min() >= 0 else -1 if coords[:,:,1].max() <= 0 else 0
         coords[:,:,1] *= side or 1
         keys = [tuple(p) for p in coords.reshape(-1,3)]
         signature = (mat,tuple(sorted(set(keys))),round(size,5))
         xy = (xy-xy.min((0,1))) * (weight*np.sqrt(size/projected))
+        xy = _orient_and_widen_chart(xy)
         groups.append(dict(obj=obj, ids=ids, tri=tr, xy=xy, keys=keys, side=side,
                            signature=signature, planar=np.linalg.norm(normal) > .999999,
                            size=size))
@@ -266,8 +289,10 @@ def _pack_charts(charts, side):
     try:
         bpy.ops.object.mode_set(mode="EDIT")
         bpy.ops.mesh.select_all(action="SELECT")
+        # 4.25 px per-island margin => >= 8.5 px inter-island clearance in V (>= 11.9 px in U) at 4096^2.
+        margin_px = 4.25 if side >= 4096 else 2.25
         bpy.ops.uv.pack_islands(rotate=True, scale=True, margin_method="FRACTION",
-                                margin=1.65/(side*(V_MAX-V_MIN)),shape_method="CONVEX")
+                                margin=margin_px/(side*(V_MAX-V_MIN)),shape_method="CONVEX")
         bpy.ops.object.mode_set(mode="OBJECT")
         arr = np.empty(len(coords),np.float32)
         mesh.uv_layers.active.data.foreach_get("uv",arr)
@@ -283,6 +308,41 @@ def _pack_charts(charts, side):
             bpy.ops.object.mode_set(mode="OBJECT")
         bpy.data.objects.remove(proxy,do_unlink=True)
         bpy.data.meshes.remove(mesh)
+
+
+def _snap_missed_charts(charts, side):
+    """Nudge <= 0.5 px any tiny chart that slipped between texel centres, preserving 0 overlaps."""
+    saved = []
+    for idx, chart in enumerate(charts):
+        img_uv = chart["packed"].copy()
+        img_uv[:, :, 1] = 1.0 - img_uv[:, :, 1]
+        _, h1 = raster(img_uv, side)
+        if h1.sum() > 0:
+            continue
+        det = np.abs(np.linalg.det(img_uv[:, 1:] - img_uv[:, :1]))
+        best_t = int(np.argmax(det))
+        cu, cv = img_uv[best_t].mean(0)
+        # Offset (0.625, 0.625) inside pixel (ix, iy) sits strictly inside BOTH
+        # 4096 texel (ix+0.5, iy+0.5) and 8192 sub-texel (2*ix+1.5, 2*iy+1.5)/2!
+        tu = (np.floor(cu * side) + .5) / side
+        tv = (np.floor(cv * side) + .5) / side
+        du = float(tu - cu)
+        dv_blender = float(cv - tv)
+        shifted = chart["packed"] + np.array([du, dv_blender], dtype=np.float32)
+        if (shifted[:, :, 0].min() < .001 or shifted[:, :, 0].max() > .999
+                or shifted[:, :, 1].min() < V_MIN or shifted[:, :, 1].max() > V_MAX):
+            continue
+        test_img = shifted.copy()
+        test_img[:, :, 1] = 1.0 - test_img[:, :, 1]
+        if raster(test_img, side)[1].sum() > 0 and raster(test_img, side * 2)[1].sum() > 0:
+            saved.append((idx, chart["packed"]))
+            chart["packed"] = shifted
+    if saved:
+        packed = np.concatenate([g["packed"] for g in charts])
+        packed[:, :, 1] = 1.0 - packed[:, :, 1]
+        if len(raster(packed, side, conflicts=True)) or len(raster(packed, side * 2, conflicts=True)):
+            for idx, orig in saved:
+                charts[idx]["packed"] = orig
 
 
 def layout(objects, side, emitters):
@@ -301,14 +361,16 @@ def layout(objects, side, emitters):
                 charts.append(g)
     # Detach folded triangles in the proxy, leaving source vertex order intact.
     # At high density even a subpixel fold can reappear after repacking.
-    # Split reversed projections before the first packing pass.
-    if side >= 4096:
-        for chart in charts:
+    # Split reversed projections before packing (including any unmirrored retries).
+    def _split_reversed(chart_list):
+        for chart in chart_list:
             xy = chart["xy"]
             det = np.linalg.det(xy[:,1:]-xy[:,:1])
             for i in np.flatnonzero(det * det[np.argmax(abs(det))] < 0):
                 chart["tri"][i] = -np.arange(1,4)-3*i
-    for attempt in range(12):
+
+    _split_reversed(charts)
+    for attempt in range(20):
         _pack_charts(charts,side)
         packed = np.concatenate([g["packed"] for g in charts])
         packed[:,:,1] = 1-packed[:,:,1]
@@ -344,7 +406,9 @@ def layout(objects, side, emitters):
                 accepted.append((g,src))
             copies = accepted
             if not retry:
+                _snap_missed_charts(charts, side)
                 break
+            _split_reversed(retry)
             charts.extend(retry)
             continue
         pos = 0
@@ -375,8 +439,8 @@ def layout(objects, side, emitters):
             lookup = dict(zip(src["keys"],src["packed"].reshape(-1,2)))
             arrays[g["obj"]][g["ids"]] = np.array([lookup[k] for k in g["keys"]]).reshape(-1,3,2)
         for obj,arr in arrays.items():
-            # Inside surfaces use a blackened alloy patch below the emission guard.
-            arr[buried[obj]] = [[.498,.800],[.502,.800],[.50,.805]]
+            # Inside surfaces use a blackened alloy patch below the emission guard (0.188..0.204).
+            arr[buried[obj]] = [[.498,.803],[.502,.803],[.50,.806]]
             for face in obj.data.polygons:
                 mat = obj.data.materials[face.material_index]
                 if mat in emitters:

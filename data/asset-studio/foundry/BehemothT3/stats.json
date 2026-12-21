@@ -46,11 +46,11 @@
     "burned_orm": 2048
   },
   "decoded_bytes": {
-    "albedo": 67108864,
-    "normal": 67108864,
-    "orm": 67108864,
+    "albedo": 16777216,
+    "normal": 16777216,
+    "orm": 16777216,
     "emissive": 262144,
-    "burned_orm": 16777216
+    "burned_orm": 4194304
   },
   "mip_bytes": {
     "albedo": 22369648,
@@ -94,9 +94,9 @@
       0
     ]
   ],
-  "input_tris": 53512,
-  "sliced_verts": 226483,
-  "sliced_tris": 230234,
+  "input_tris": 58276,
+  "sliced_verts": 233136,
+  "sliced_tris": 236350,
   "audit": {
     "max_tri_span": 1.0,
     "outside_owner_tris": 0,
@@ -107,29 +107,29 @@
     "max_abs_nt": 0.0,
     "min_n_len": 1.0,
     "min_t_len": 1.0,
-    "team_tint_tris": 1561
+    "team_tint_tris": 1469
   },
   "tex_size": 4096,
   "emissive_strength": 6.5,
   "roughness_scale": 1.0,
   "metallic_scale": 1.0,
-  "vxm_bytes": 35174515,
+  "vxm_bytes": 36307094,
   "texture_bytes": {
-    "albedo": 8437281,
-    "normal": 1103274,
-    "orm": 9260619,
+    "albedo": 7470892,
+    "normal": 3795560,
+    "orm": 8197306,
     "emissive": 1279,
-    "burned_orm": 1775251
+    "burned_orm": 1828046
   },
   "sections": {
     "header": 78,
     "cells": 41805,
-    "vertices": 10871184,
-    "triangles": 3683744,
-    "albedo": 8437281,
-    "normal": 1103274,
-    "orm": 9260619,
+    "vertices": 11190528,
+    "triangles": 3781600,
+    "albedo": 7470892,
+    "normal": 3795560,
+    "orm": 8197306,
     "emissive": 1279,
-    "burned_orm": 1775251
+    "burned_orm": 1828046
   }
 }

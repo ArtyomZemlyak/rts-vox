@@ -523,12 +523,56 @@ def make_loft(
             except ValueError:
                 pass
     if cap_ends and not cyclic and len(ring_verts) >= 2:
-        for end_rv in (list(reversed(ring_verts[0])), list(ring_verts[-1])):
+        from mathutils import Vector
+
+        for cap_idx, end_rv in enumerate((list(reversed(ring_verts[0])), list(ring_verts[-1]))):
             try:
-                f = bm.faces.new(end_rv)
-                # Triangulate/poke non-convex N-gon end caps cleanly if > 4 verts
-                if poke_caps and len(end_rv) > 4:
-                    bmesh.ops.poke(bm, faces=[f])
+                n_cap = len(end_rv)
+                use_quad_cap = False
+                # Apply pure-quad Subsurf cap to the visible dorsal/top cap (cap_idx == 1)
+                # while keeping the hidden bottom base cap footprint identical for voxel parity.
+                if cap_idx == 1 and subsurf > 0 and poke_caps and n_cap >= 6 and n_cap % 2 == 0:
+                    ctr = sum((v.co for v in end_rv), Vector((0.0, 0.0, 0.0))) / n_cap
+                    radials = [v.co - ctr for v in end_rv]
+                    area_vec = sum(
+                        (radials[i].cross(radials[(i + 1) % n_cap]) for i in range(n_cap)),
+                        Vector((0.0, 0.0, 0.0)),
+                    )
+                    if area_vec.length > 1e-8:
+                        n_dir = area_vec.normalized()
+                        use_quad_cap = all(
+                            radials[i].cross(radials[(i + 1) % n_cap]).dot(n_dir) > 1e-7
+                            for i in range(n_cap)
+                        )
+                if use_quad_cap:
+                    # Pure-quad mirror-symmetric cap (max interior valence = 4) prevents
+                    # Catmull-Clark Subsurf star-pole specular pinching on organic crests.
+                    half_n = n_cap // 2
+                    cx, cy, cz = ctr.x, ctr.y, ctr.z
+                    inner = [
+                        bm.verts.new((
+                            cx + 0.58 * (v.co.x - cx),
+                            cy + 0.58 * (v.co.y - cy),
+                            cz + 0.58 * (v.co.z - cz),
+                        ))
+                        for v in end_rv
+                    ]
+                    for i in range(n_cap):
+                        j = (i + 1) % n_cap
+                        bm.faces.new((end_rv[i], end_rv[j], inner[j], inner[i]))
+                    spine = [None] + [
+                        bm.verts.new(0.5 * (inner[k].co + inner[n_cap - k].co))
+                        for k in range(1, half_n)
+                    ]
+                    bm.faces.new((inner[0], inner[1], spine[1], inner[n_cap - 1]))
+                    for k in range(1, half_n - 1):
+                        bm.faces.new((inner[k], inner[k + 1], spine[k + 1], spine[k]))
+                        bm.faces.new((spine[k], spine[k + 1], inner[n_cap - 1 - k], inner[n_cap - k]))
+                    bm.faces.new((spine[half_n - 1], inner[half_n - 1], inner[half_n], inner[half_n + 1]))
+                else:
+                    f = bm.faces.new(end_rv)
+                    if poke_caps and n_cap > 4:
+                        bmesh.ops.poke(bm, faces=[f])
             except ValueError:
                 pass
     obj = create_mesh_object(name, bm, mat)
@@ -571,7 +615,7 @@ def socket_bolt(name, center, normal, head, washer, radius=.018):
         rim = np.outer(np.cos(angles), u)+np.outer(np.sin(angles), v)
         rings = [np.asarray(center)+radius*(r*rim+h*n) for h,r in profile]
         return make_loft(name+suffix, rings, mat)
-    return (turn("_seat", 16, [(-.16,1.24),(.08,1.24),(.15,1.15)], washer),
+    return (turn("_seat", 28, [(-.16,1.24),(.08,1.24),(.15,1.15)], washer),
             turn("_head", 6, [(.10,1.),(.43,1.),(.55,.88),(.55,.49),
                               (.47,.41),(.22,.41)], head))
 
@@ -1175,8 +1219,15 @@ def repair_tangent_lights(path):
             if not len(ids) and len(used) == start:
                 continue
             nn = n[bad]
-            tangent = du[bad,None,:]-nn*(nn*du[bad,None,:]).sum(2,keepdims=True)
-            tangent /= np.maximum(1e-15,np.linalg.norm(tangent,axis=2,keepdims=True))
+            u_dir = du[bad,None,:]-nn*(nn*du[bad,None,:]).sum(2,keepdims=True)
+            u_dir /= np.maximum(1e-15,np.linalg.norm(u_dir,axis=2,keepdims=True))
+            # Polar-bisector frame aligns tangent with BOTH +U (du) and +V (-dv x n) on skewed triangles!
+            v_tan = -w[bad,None,None]*np.cross(dv[bad,None,:],nn)
+            v_norm = np.linalg.norm(v_tan,axis=2,keepdims=True)
+            v_dir = np.where(v_norm>1e-12,v_tan/np.maximum(1e-15,v_norm),u_dir)
+            bisect = u_dir + v_dir
+            b_norm = np.linalg.norm(bisect,axis=2,keepdims=True)
+            tangent = np.where(b_norm>1e-9,bisect/np.maximum(1e-15,b_norm),u_dir)
             for key,arr in values.items():
                 extra = arr[ids].copy()
                 if key=="TANGENT":
@@ -1361,7 +1412,7 @@ def smart_uv_and_bake_pbr(
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.uv.smart_project(
-        angle_limit=math.radians(72.0),
+        angle_limit=math.radians(60.0),
         island_margin=0.0,
         area_weight=1.0,
         correct_aspect=True,

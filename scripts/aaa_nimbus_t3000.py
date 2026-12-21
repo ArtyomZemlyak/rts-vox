@@ -126,33 +126,63 @@ def _inlay(shell, name, mat, path, width, lift, side=0.0):
     return strip
 
 
-def _service_hatch(shell, name, mats, objs, x, y, length, width, sweep):
-    """Fit a shallow tapered hatch and one countersunk lock to the finished skin."""
+def _oriented_torus_ring(name, center, normal, major_r, minor_r, major_seg=24, minor_seg=8, mat=None):
+    """Closed torus ring oriented perpendicular to an arbitrary 3D surface normal."""
+    import bmesh
     from mathutils import Vector
 
+    n = Vector(normal).normalized()
+    ref = Vector((0.0, 0.0, 1.0)) if abs(n.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+    u = n.cross(ref).normalized()
+    v = n.cross(u).normalized()
+    c = Vector(center)
+    bm = bmesh.new()
+    ring_verts = []
+    for i in range(major_seg):
+        th = math.tau * i / major_seg
+        radial = u * math.cos(th) + v * math.sin(th)
+        rv = []
+        for j in range(minor_seg):
+            ph = math.tau * j / minor_seg
+            pt = c + radial * (major_r + minor_r * math.cos(ph)) + n * (minor_r * math.sin(ph))
+            rv.append(bm.verts.new((pt.x, pt.y, pt.z)))
+        ring_verts.append(rv)
+    for i in range(major_seg):
+        a = ring_verts[i]
+        b = ring_verts[(i + 1) % major_seg]
+        for j in range(minor_seg):
+            j2 = (j + 1) % minor_seg
+            bm.faces.new((a[j], b[j], b[j2], a[j2]))
+    obj = kit.create_mesh_object(name, bm, mat)
+    obj["smooth_angle"] = 52.0
+    return obj
+
+
+def _service_hatch(shell, name, mats, objs, x, y, length, width, sweep):
+    """Fit a shallow tapered hatch and one countersunk lock along the local skin normal."""
     def hit(u, v):
         ok, p, n, _ = shell.ray_cast((x+u, y+v, 4), (0,0,-1))
         if not ok or n.z < .45:
             raise ValueError(f"{name} outside dorsal shell")
-        return p, n
+        return p, n.normalized()
 
     center, axis = hit(0, 0)
     def surface(u, v, h):
-        p, _ = hit(u, v)
-        return p + Vector((0,0,.009+h))
+        p, n = hit(u, v)
+        return p + n * (.009 + h)
 
     edge, socket = [], []
-    for i in range(32):
-        angle = math.tau*i/32
+    for i in range(64):
+        angle = math.tau*i/64
         a, b = math.cos(angle), math.sin(angle)
         edge.append((length*a, width*b*(1-.23*a) + sweep*a))
-        socket.append((.015*a, .015*b))
+        socket.append((.0126*a, .0126*b))
     cap = kit.armor_panel(name, surface, edge, mats["carapace_silver"],
                           depth=.014, bevel=.002, socket=socket)
-    cap["smooth_angle"] = 42.
+    cap["smooth_angle"] = 46.
     objs.append(cap)
-    # The .55-radius socket lip ends just below the surrounding skin.
-    objs.extend(kit.socket_bolt(name+"_flush", center+Vector((0,0,.002)), axis,
+    # The .55-radius socket lip ends just below the surrounding skin along local normal.
+    objs.extend(kit.socket_bolt(name+"_flush", center+axis*.002, axis,
                 mats["carapace_slate"], mats["graphite_mech"], radius=.010))
 
 
@@ -873,39 +903,125 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
     ]
     turret_shell = kit.make_loft("turret_stingray_carapace", t_rings, mat=mats["carapace_silver"], subsurf=2)
 
-    # Carve rear radiator pockets and six VLS wells before fitting cheek inlays.
-    vls_coords = []
+    # Evaluate the clean subdivided skin FIRST so VLS and gill fairings conform 100% to smooth normals
+    # before boolean cuts are subtracted inside their openings!
+    import bpy
+    from mathutils import Vector
+
+    kit.apply_all_modifiers(turret_shell)
+    bpy.context.view_layer.update()
+
+    vls_mounts = []
+    gill_bezels = []
+    vls_bezels = []
     for sy in (-1.0, 1.0):
-        # Rear-lower cheek radiator gill recess (`x = -1.62..-0.92, z = 2.22..2.46`)
+        # Project a sleek rounded-aerospace fairing collar around the rear radiator gill pocket
+        def _gill_hit(x_g, z_g):
+            ok, pt, nm, _ = turret_shell.ray_cast((x_g, sy * 4.0, z_g), (0.0, -sy, 0.0))
+            if not ok:
+                return Vector((x_g, sy * 1.08, z_g)), Vector((0.0, sy, 0.0))
+            return pt, nm.normalized()
+
+        g_cx, g_cz = -1.27, 2.35
+        g_dx, g_dz = -0.35, 0.05
+        g_len = math.hypot(g_dx, g_dz)
+        ux_g, uz_g = g_dx / g_len, g_dz / g_len
+        vx_g, vz_g = -uz_g, ux_g
+
+        def _gill_surface(u_l, v_l, h_l):
+            wx = g_cx + u_l * ux_g + v_l * vx_g
+            wz = g_cz + u_l * uz_g + v_l * vz_g
+            pt, nm = _gill_hit(wx, wz)
+            return pt + nm * (0.002 + h_l)
+
+        g_outer, g_inner = [], []
+        for i in range(48):
+            th = math.tau * i / 48
+            ca, sa = math.cos(th), math.sin(th)
+            # Superellipse rounded-rect outline cleanly framing the boolean cut
+            rx_s = abs(ca) ** 0.55 * (1.0 if ca >= 0 else -1.0)
+            rz_s = abs(sa) ** 0.55 * (1.0 if sa >= 0 else -1.0)
+            g_outer.append((0.365 * rx_s, 0.084 * rz_s))
+            g_inner.append((0.328 * rx_s, 0.060 * rz_s))
+        bezel_g = kit.armor_panel(
+            f"turret_gill_bezel_{int(sy+1)}",
+            _gill_surface,
+            g_outer,
+            mats["carapace_slate"],
+            depth=0.022,
+            bevel=0.003,
+            socket=g_inner,
+        )
+        bezel_g["smooth_angle"] = 48.0
+        gill_bezels.append(bezel_g)
+
+        for m in range(3):
+            mx = -0.10 - m * 0.31
+            my = sy * (0.72 + m * 0.04)
+            ok, p_hit, n_hit, _ = turret_shell.ray_cast((mx, my, 4.0), (0.0, 0.0, -1.0))
+            if not ok:
+                p_hit = Vector((mx, my, 2.74 - m * 0.04))
+                n_hit = Vector((0.0, sy * 0.35, 0.936)).normalized()
+            else:
+                n_hit = n_hit.normalized()
+            ref_v = Vector((1.0, 0.0, 0.0))
+            t_v = n_hit.cross(ref_v).normalized()
+            b_v = n_hit.cross(t_v).normalized()
+
+            def _make_vls_surface(p0_v, n0_v, tv_v, bv_v):
+                def _surf(u_c, v_c, h_c):
+                    q = p0_v + tv_v * u_c + bv_v * v_c
+                    ok_q, pq, nq, _ = turret_shell.ray_cast((q.x, q.y, 4.0), (0.0, 0.0, -1.0))
+                    if ok_q:
+                        return pq + nq.normalized() * (0.005 + h_c)
+                    return q + n0_v * (0.005 + h_c)
+                return _surf
+
+            v_outer = [(0.124 * math.cos(math.tau * i / 40), 0.124 * math.sin(math.tau * i / 40)) for i in range(40)]
+            v_inner = [(0.098 * math.cos(math.tau * i / 40), 0.098 * math.sin(math.tau * i / 40)) for i in range(40)]
+            v_collar = kit.armor_panel(
+                f"turret_vls_bezel_{int(sy+1)}_{m}",
+                _make_vls_surface(p_hit, n_hit, t_v, b_v),
+                v_outer,
+                mats["carapace_slate"],
+                depth=0.022,
+                bevel=0.003,
+                socket=v_inner,
+            )
+            v_collar["smooth_angle"] = 48.0
+            vls_bezels.append(v_collar)
+            vls_mounts.append((sy, m, p_hit, n_hit))
+
+    # Carve rear radiator pockets and six 32-segment normal-aligned VLS wells inside the skin-fitted bezels!
+    for sy in (-1.0, 1.0):
         gill_cut = kit.make_oriented_box(
             f"turret_gill_cut_{int(sy+1)}",
-            (-0.92, sy * 1.24, 2.30),
-            (-1.62, sy * 0.92, 2.40),
+            (-0.94, sy * 1.24, 2.305),
+            (-1.60, sy * 0.92, 2.395),
             width=0.28,
-            height=0.18,
+            height=0.155,
             mat=mats["graphite_mech"],
             bevel=0.012,
         )
         if gill_cut:
             kit.boolean_cut(turret_shell, gill_cut, delete_cutter=True)
 
-        # 3 Flush Circular VLS Missile Silos per side on upper turret shoulder
-        for m in range(3):
-            mx = -0.10 - m * 0.31
-            my = sy * (0.72 + m * 0.04)
-            mz = 2.74 - m * 0.04
-            vls_coords.append((sy, m, mx, my, mz))
-            silo_cut = kit.make_lathe(
-                f"turret_vls_cut_{int(sy+1)}_{m}",
-                [(mz - 0.14, 0.115), (mz + 0.18, 0.115)],
-                axis_origin=(mx, my, 0.0),
-                axis="Z",
-                segments=16,
-                mat=mats["graphite_mech"],
-            )
+    for sy, m, p_hit, n_hit in vls_mounts:
+        silo_cut = kit.make_cylinder_between(
+            f"turret_vls_cut_{int(sy+1)}_{m}",
+            tuple(p_hit - n_hit * 0.16),
+            tuple(p_hit + n_hit * 0.16),
+            0.102,
+            0.102,
+            segments=32,
+            mat=mats["graphite_mech"],
+        )
+        if silo_cut:
             kit.boolean_cut(turret_shell, silo_cut, delete_cutter=True)
 
     objs.append(turret_shell)
+    objs.extend(gill_bezels)
+    objs.extend(vls_bezels)
 
     # Populate recessed turret cheek filaments, glowing radiator gill slats & flush VLS missiles
     for sy in (-1.0, 1.0):
@@ -918,65 +1034,69 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         _service_hatch(turret_shell, "turret_service", mats, objs,
                        -1.27, sy*.332, .328, .128, sy*.057)
 
-        # 4 glowing angled gill slats inside the rear-cheek radiator pocket (`01_nimbus.jpg`!)
+        # 4 glowing angled gill slats recessed cleanly inside the framed radiator pocket
         for g_i in range(4):
             t_g = (g_i + 0.5) / 4.0
-            gx = -0.96 * (1.0 - t_g) + (-1.56) * t_g
-            gy = sy * (1.16 * (1.0 - t_g) + 0.88 * t_g)
-            gz = 2.30 * (1.0 - t_g) + 2.39 * t_g
+            gx = -0.98 * (1.0 - t_g) + (-1.54) * t_g
+            gy = sy * (1.13 * (1.0 - t_g) + 0.86 * t_g)
+            gz = 2.305 * (1.0 - t_g) + 2.39 * t_g
             slat = kit.make_oriented_box(
                 f"turret_gill_slat_{int(sy+1)}_{g_i}",
-                (gx + 0.03, gy, gz - 0.065),
-                (gx - 0.03, gy, gz + 0.065),
-                width=0.14,
-                height=0.024,
+                (gx + 0.026, gy, gz - 0.055),
+                (gx - 0.026, gy, gz + 0.055),
+                width=0.12,
+                height=0.022,
                 mat=mats["cyan_core"],
                 bevel=0.003,
             )
             if slat:
                 objs.append(slat)
 
-    for sy, m, mx, my, mz in vls_coords:
-        # Flush circular silo rim + bright glowing cyan torus launch ring right at carapace shoulder!
-        objs.append(
-            kit.make_lathe(
-                f"turret_vls_ring_{int(sy+1)}_{m}",
-                [(mz - 0.04, 0.112), (mz + 0.075, 0.106)],
-                axis_origin=(mx, my, 0.0),
-                axis="Z",
-                segments=18,
-                mat=mats["graphite_mech"],
-            )
+    for sy, m, p_hit, n_hit in vls_mounts:
+        # Coaxial machined silo liner + flush glowing cyan torus launch ring + warhead along local shoulder normal!
+        liner = kit.make_cylinder_between(
+            f"turret_vls_ring_{int(sy+1)}_{m}",
+            tuple(p_hit - n_hit * 0.09),
+            tuple(p_hit + n_hit * 0.010),
+            0.099,
+            0.097,
+            segments=28,
+            mat=mats["graphite_mech"],
         )
+        if liner:
+            objs.append(liner)
         objs.append(
-            kit.make_torus_ring(
+            _oriented_torus_ring(
                 f"turret_vls_glow_{int(sy+1)}_{m}",
-                (mx, my, mz + 0.078),
-                0.082,
-                0.022,
-                axis="Z",
-                major_seg=20,
+                tuple(p_hit + n_hit * 0.013),
+                tuple(n_hit),
+                0.076,
+                0.018,
+                major_seg=28,
                 minor_seg=8,
                 mat=mats["cyan_core"],
             )
         )
-        # Forward-pitched bright machined quantum missile nosecone emerging from glowing VLS ring (`01_nimbus.jpg`!)
+        launch_dir = Vector((0.30, 0.0, 0.954)).normalized()
+        p_b0 = p_hit - launch_dir * 0.025
+        p_b1 = p_hit + launch_dir * 0.060
+        p_tip = p_hit + launch_dir * 0.110
         w_body = kit.make_cylinder_between(
             f"turret_vls_warhead_base_{int(sy+1)}_{m}",
-            (mx - 0.01, my, mz + 0.03),
-            (mx + 0.04, my, mz + 0.17),
-            0.042,
-            0.030,
-            segments=14,
+            tuple(p_b0),
+            tuple(p_b1),
+            0.040,
+            0.028,
+            segments=16,
             mat=mats["steel_machined"],
         )
         w_tip = kit.make_cylinder_between(
             f"turret_vls_warhead_tip_{int(sy+1)}_{m}",
-            (mx + 0.04, my, mz + 0.17),
-            (mx + 0.08, my, mz + 0.29),
-            0.030,
+            tuple(p_b1),
+            tuple(p_tip),
+            0.028,
             0.004,
-            segments=14,
+            segments=16,
             mat=mats["steel_machined"],
         )
         if w_body:

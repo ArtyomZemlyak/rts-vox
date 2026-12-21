@@ -422,21 +422,59 @@ def build_track_pod(
                 objs.append(part)
 
 
+def _oriented_torus_ring(name, center, normal, major_r, minor_r, major_seg=20, minor_seg=8, mat=None):
+    """Closed torus ring oriented perpendicular to an arbitrary 3D surface normal."""
+    import bmesh
+    from mathutils import Vector
+
+    n = Vector(normal).normalized()
+    ref = Vector((0.0, 0.0, 1.0)) if abs(n.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+    u = n.cross(ref).normalized()
+    v = n.cross(u).normalized()
+    c = Vector(center)
+    bm = bmesh.new()
+    ring_verts = []
+    for i in range(major_seg):
+        th = math.tau * i / major_seg
+        radial = u * math.cos(th) + v * math.sin(th)
+        rv = []
+        for j in range(minor_seg):
+            ph = math.tau * j / minor_seg
+            pt = c + radial * (major_r + minor_r * math.cos(ph)) + n * (minor_r * math.sin(ph))
+            rv.append(bm.verts.new((pt.x, pt.y, pt.z)))
+        ring_verts.append(rv)
+    for i in range(major_seg):
+        a = ring_verts[i]
+        b = ring_verts[(i + 1) % major_seg]
+        for j in range(minor_seg):
+            j2 = (j + 1) % minor_seg
+            bm.faces.new((a[j], b[j], b[j2], a[j2]))
+    obj = kit.create_mesh_object(name, bm, mat)
+    obj["smooth_angle"] = 52.0
+    return obj
+
+
 def _cassette(objs, mats, name, x0, x1, y0, y1, floor, mat):
     """Two replaceable slabs above a recessed bed, with staggered inner edges."""
     def face(x, y, h=0.):
         return x, y, floor+.009+h
+    dx = x1 - x0
+    ch = min(.038, .16 * dx)
+    s0 = min(.14, .30 * dx)
+    s1 = min(.21, .46 * dx)
+    bx = min(.069, .24 * dx)
+    brad = min(.028, .105 * dx)
     mid = (y0+y1)/2
     for side in (-1, 1):
         edge = y0 if side < 0 else y1
-        cut = edge-side*.038
+        cut = edge-side*ch
         seam = mid+side*.006
-        outline = [(x0,cut),(x0+.038,edge),(x1-.038,edge),(x1,cut),
-                   (x1,seam+.035),(x1-.14,seam+.035),(x1-.21,seam),(x0,seam)]
+        outline = [(x0,cut),(x0+ch,edge),(x1-ch,edge),(x1,cut),
+                   (x1,seam+.035),(x1-s0,seam+.035),(x1-s1,seam),(x0,seam)]
         objs.append(kit.armor_panel(name, face, outline, mats[mat], depth=.016, bevel=.004))
-        for x in (x0+.069,x1-.069):
+        for x in (x0+bx,x1-bx):
             objs.extend(kit.socket_bolt(name+"_stud",face(x,edge-side*.068),
-                        (0,0,1),mats["steel_machined"],mats["gunmetal"],radius=.028))
+                        (0,0,1),mats["steel_machined"],mats["gunmetal"],radius=brad))
 
 
 def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, textures=None, **options) -> dict:
@@ -657,41 +695,53 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             bevel=0.022,
         )
     )
-    # Upper stepped appliqué glacis plate + recessed dark vent louver + heavy tow shackles
+    # Upper stepped appliqué glacis plate + proud team chevron + bolted locks on visible outer glacis!
     objs.append(
         kit.make_prism_y(
             "hull_glacis_upper_applique",
-            [(1.68, 1.44), (2.42, 1.26), (2.36, 1.19), (1.64, 1.36)],
-            -0.38,
-            0.38,
-            end_inset=0.08,
-            mat=mats["armor_primary"],
-            bevel=0.016,
+            [(2.52, 1.46), (2.94, 1.24), (2.88, 1.18), (2.46, 1.40)],
+            -0.42,
+            0.42,
+            end_inset=0.07,
+            mat=mats["armor_light"],
+            bevel=0.014,
         )
     )
     objs.append(
         kit.make_prism_y(
             "hull_glacis_lower_applique",
-            [(2.48, 1.22), (3.22, 0.92), (3.14, 0.84), (2.42, 1.13)],
-            -0.34,
-            0.34,
-            end_inset=0.10,
-            mat=mats["armor_light"],
-            bevel=0.016,
+            [(2.98, 1.20), (3.27, 0.93), (3.21, 0.87), (2.92, 1.14)],
+            -0.36,
+            0.36,
+            end_inset=0.08,
+            mat=mats["armor_primary"],
+            bevel=0.014,
         )
     )
-    # Central forward glacis tactical team chevron panel + corner tie-down lugs
+    # Central forward glacis tactical team chevron panel proud of outer slope + heavy corner socket bolts
     objs.append(
         kit.make_prism_y(
             "hull_team_glacis_plate",
-            [(2.10, 1.33), (2.78, 1.10), (2.72, 1.04), (2.06, 1.26)],
-            -0.22,
-            0.22,
+            [(2.66, 1.42), (3.11, 1.09), (3.05, 1.03), (2.60, 1.36)],
+            -0.25,
+            0.25,
             end_inset=0.06,
             mat=mats["armor_team"],
-            bevel=0.012,
+            bevel=0.010,
         )
     )
+    for gx, gz in ((2.58, 1.425), (2.88, 1.265)):
+        for sy_b in (-1.0, 1.0):
+            objs.extend(
+                kit.socket_bolt(
+                    "hull_glacis_bolt",
+                    (gx, sy_b * 0.33, gz),
+                    (0.58, 0.0, 0.81),
+                    mats["steel_machined"],
+                    mats["gunmetal"],
+                    radius=0.022,
+                )
+            )
     for sy_t in (-1.0, 1.0):
         objs.append(
             kit.make_box(
@@ -702,12 +752,15 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
                 bevel=0.014,
             )
         )
-    # Recessed glowing driver optic slit angled clearly toward forward 3/4 view under armored brow
+    # Armored driver optic hood & recessed glowing visor slit emerging clearly forward of hull brow
     objs.append(
-        kit.make_box("hull_visor_hood", (1.46, -0.44, 1.57), (1.96, 0.44, 1.67), mat=mats["armor_dark"], bevel=0.016)
+        kit.make_box("hull_visor_hood", (1.46, -0.44, 1.57), (2.12, 0.44, 1.67), mat=mats["armor_dark"], bevel=0.015)
     )
     objs.append(
-        kit.make_box("hull_visor_glow", (1.82, -0.32, 1.48), (2.18, 0.32, 1.57), mat=mats["cyan_core"], bevel=0.006)
+        kit.make_box("hull_visor_recess", (2.10, -0.35, 1.48), (2.55, 0.35, 1.60), mat=mats["subframe_dark"], bevel=0.008)
+    )
+    objs.append(
+        kit.make_box("hull_visor_glow", (2.34, -0.31, 1.50), (2.57, 0.31, 1.57), mat=mats["cyan_core"], bevel=0.005)
     )
 
     _cassette(objs, mats, "hull_visor_cap", 1.49, 1.93, -.406, .406, 1.67, "armor_primary")
@@ -1090,45 +1143,75 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         if g_fil:
             objs.append(g_fil)
 
-        # 3 Flush VLS Quantum Missile Silos on sloped upper turret cheek (flush glowing cyan launch collars + emerging missiles!)
+        # Armored VLS launch-bay coaming framing the cheek well + 3 surface-normal-aligned missile cells!
+        vls_n_raw = (0.22, sy * 0.28, 0.934)
+        vls_nl = math.sqrt(sum(c * c for c in vls_n_raw))
+        vls_n = tuple(c / vls_nl for c in vls_n_raw)
+        mis_n_raw = (0.12, 0.0, 0.993)
+        mis_nl = math.sqrt(sum(c * c for c in mis_n_raw))
+        mis_n = tuple(c / mis_nl for c in mis_n_raw)
+        vls_coaming = kit.make_oriented_box(
+            f"turret_vls_coaming_{int(sy+1)}",
+            (0.65, sy * 0.78, 2.59),
+            (-0.08, sy * 0.91, 2.765),
+            width=0.34,
+            height=0.064,
+            mat=mats["armor_dark"],
+            bevel=0.012,
+            up_hint=vls_n,
+        )
+        if vls_coaming:
+            objs.append(vls_coaming)
+
         for m in range(3):
             t_m = m / 2.0
             mx = 0.52 * (1.0 - t_m) + 0.04 * t_m
             my = sy * (0.80 * (1.0 - t_m) + 0.89 * t_m)
             mz = 2.62 * (1.0 - t_m) + 2.75 * t_m
-            objs.append(
-                kit.make_lathe(
-                    f"turret_vls_collar_{int(sy+1)}_{m}",
-                    [(mz - 0.06, 0.106), (mz + 0.045, 0.100)],
-                    axis_origin=(mx, my, 0.0),
-                    axis="Z",
-                    segments=16,
-                    mat=mats["gunmetal"],
-                )
+            c_lo = tuple(p - 0.035 * d for p, d in zip((mx, my, mz), vls_n))
+            c_hi = tuple(p + 0.038 * d for p, d in zip((mx, my, mz), vls_n))
+            collar = kit.make_cylinder_between(
+                f"turret_vls_collar_{int(sy+1)}_{m}",
+                c_lo,
+                c_hi,
+                0.098,
+                0.094,
+                segments=18,
+                mat=mats["gunmetal"],
             )
+            if collar:
+                objs.append(collar)
+            ring_c = tuple(p + 0.042 * d for p, d in zip((mx, my, mz), vls_n))
             objs.append(
-                kit.make_torus_ring(
+                _oriented_torus_ring(
                     f"turret_vls_glow_{int(sy+1)}_{m}",
-                    (mx, my, mz + 0.048),
-                    0.074,
-                    0.020,
-                    axis="Z",
-                    major_seg=18,
+                    ring_c,
+                    vls_n,
+                    0.072,
+                    0.018,
+                    major_seg=20,
                     minor_seg=8,
                     mat=mats["cyan_core"],
                 )
             )
-            # Sleek bright quantum missile warhead emerging from flush glowing launch cell
-            objs.append(
-                kit.make_lathe(
-                    f"turret_vls_missile_{int(sy+1)}_{m}",
-                    [(mz + 0.02, 0.044), (mz + 0.16, 0.032), (mz + 0.30, 0.004)],
-                    axis_origin=(mx, my, 0.0),
-                    axis="Z",
+            m_base = tuple(p + 0.015 * d for p, d in zip((mx, my, mz), mis_n))
+            m_mid = tuple(p + 0.125 * d for p, d in zip((mx, my, mz), mis_n))
+            m_tip = tuple(p + 0.225 * d for p, d in zip((mx, my, mz), mis_n))
+            for suf, p0_m, p1_m, r0_m, r1_m in (
+                ("body", m_base, m_mid, 0.042, 0.030),
+                ("tip", m_mid, m_tip, 0.030, 0.004),
+            ):
+                part_m = kit.make_cylinder_between(
+                    f"turret_vls_missile_{suf}_{int(sy+1)}_{m}",
+                    p0_m,
+                    p1_m,
+                    r0_m,
+                    r1_m,
                     segments=14,
                     mat=mats["steel_machined"],
                 )
-            )
+                if part_m:
+                    objs.append(part_m)
 
         # Outboard Cheek Sensor / ERA Armor Module + Faction Tactical Identification Plate!
         objs.append(
@@ -1184,8 +1267,8 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         objs.append(
             kit.make_box(
                 f"turret_era_pip_{int(sy+1)}",
-                (-0.62, min(sy * 1.76, sy * 1.83), 2.31),
-                (-0.48, max(sy * 1.76, sy * 1.83), 2.38),
+                (-0.47, min(sy * 1.75, sy * 1.82), 2.32),
+                (-0.37, max(sy * 1.75, sy * 1.82), 2.39),
                 mat=mats["cyan_deep"],
                 bevel=0.004,
             )
@@ -1215,7 +1298,8 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             bevel=0.010,
         )
     )
-    _cassette(objs, mats, "turret_bustle_lid", -2.836, -2.342, -.52, .52, 2.80, "armor_dark")
+    # Seat rear bustle lid entirely on the open aft shelf behind turret_carapace_main (x_aft = -2.644 at z=2.81).
+    _cassette(objs, mats, "turret_bustle_lid", -2.880, -2.668, -.45, .45, 2.80, "armor_dark")
     for sy in (-1.0, 1.0):
         ax, ay = -2.35, sy * 0.66
         objs.append(
@@ -1243,32 +1327,32 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
     # =========================================================================
     # 4. COMMANDER CUPOLA (6 VISION BLOCKS) + GOLDBERG HEX QUANTUM SHIELD DOME
     # =========================================================================
-    # Low-profile octagonal Commander Cupola on right-rear crown (`y = -0.52` in Blender -> right side in 3/4 view!)
+    # Low-profile 12-faceted Commander Cupola (facet normals at 15° + 30°*k align 100% with all 6 periscopes!)
     cup_c = (-1.22, -0.48, 2.94)
-    objs.append(
-        kit.make_lathe(
-            "turret_cupola_base",
-            [(cup_c[2], 0.38), (cup_c[2] + 0.16, 0.34), (cup_c[2] + 0.22, 0.26)],
-            axis_origin=(cup_c[0], cup_c[1], 0.0),
-            axis="Z",
-            segments=8,
-            mat=mats["armor_dark"],
-            bevel=0.014,
-        )
+    cupola_base = kit.make_lathe(
+        "turret_cupola_base",
+        [(cup_c[2], 0.38), (cup_c[2] + 0.16, 0.34), (cup_c[2] + 0.22, 0.26)],
+        axis_origin=(cup_c[0], cup_c[1], 0.0),
+        axis="Z",
+        segments=12,
+        mat=mats["armor_dark"],
+        bevel=0.012,
     )
-    # 6 individual discrete glowing cyan armored vision periscopes around cupola perimeter (NOT a solid ring!)
+    cupola_base["smooth_angle"] = 20.0
+    objs.append(cupola_base)
+    # 6 individual discrete glowing cyan armored vision periscopes centered dead-on alternate flat facets
     for vp in range(6):
         vang = math.radians(vp * 60.0 + 15.0)
-        vx0 = cup_c[0] + 0.33 * math.cos(vang)
-        vy0 = cup_c[1] + 0.33 * math.sin(vang)
-        tan_x = -math.sin(vang) * 0.065
-        tan_y = math.cos(vang) * 0.065
+        vx0 = cup_c[0] + 0.334 * math.cos(vang)
+        vy0 = cup_c[1] + 0.334 * math.sin(vang)
+        tan_x = -math.sin(vang) * 0.056
+        tan_y = math.cos(vang) * 0.056
         v_blk = kit.make_oriented_box(
             f"turret_cupola_optic_{vp}",
             (vx0 - tan_x, vy0 - tan_y, cup_c[2] + 0.10),
             (vx0 + tan_x, vy0 + tan_y, cup_c[2] + 0.10),
-            width=0.06,
-            height=0.05,
+            width=0.048,
+            height=0.048,
             mat=mats["cyan_core"],
             bevel=0.004,
         )

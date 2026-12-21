@@ -1,10 +1,11 @@
 """Build a standalone interactive HTML PBR Showcase (`AAA-Showcase.html`) for VXM2 units.
 
 Features:
-1. Interactive 3D WebGL PBR viewport (Three.js r170, telephoto 20° FOV, AgX,
-   `RoomEnvironment` PMREM Image-Based Lighting for physically accurate metallic reflections,
-   `EffectComposer` + `UnrealBloomPass` + `OutputPass` real HDR Bloom, embedded Albedo +
-   OpenGL Normal + ORM + Emissive maps, camera presets, and centered bearing turret spin).
+1. Single shared active WebGL2 PBR renderer (Three.js r170, telephoto 20° FOV, AgX,
+   outdoor daylight sky-dome PMREM IBL matching `blast.exe` color temperature,
+   `EffectComposer` + `UnrealBloomPass` + `OutputPass` HDR Bloom, genuine BC7/BC5-decoded
+   textures from `model.vxm` packed losslessly via `EXT_texture_webp`, lazy `2048²`
+   `burned()` on demand, and LRU GPU model mount/dispose keeping VRAM at ~1 model instead of 4×!).
 2. Side-by-side comparison: User Concept Art vs. Multi-Angle Live In-Game `blast.exe` RTX 5090
    Captures (Pristine 3/4, Rear/Flank 3/4, and Honest Voxel Combat Destruction).
 3. Click-to-expand lightbox for inspecting every screenshot & concept sheet in detail.
@@ -13,16 +14,21 @@ from __future__ import annotations
 
 import argparse
 import base64
+from io import BytesIO
 import json
 import html as markup
+import struct
 import subprocess
 import tempfile
-import shutil
-from aaa_recipe import MAPS, verify_manifest
 from pathlib import Path
 
+import numpy as np
+from PIL import Image
 
-def _b64_uri(path_str: str | None, mime: str) -> str:
+from aaa_recipe import MAPS, verify_manifest
+
+
+def _b64_uri(path_str: str | Path | None, mime: str) -> str:
     if not path_str:
         return ""
     path = Path(path_str)
@@ -79,24 +85,99 @@ def manifest_entry(folder):
                 slots={k:folder/v for k,v in data["slots"].items()})
 
 
+def _pack_showcase_glb(src_glb: Path, studio_dir: Path, baked_dir: Path, out_glb: Path) -> str:
+    """Embed genuine BC7/BC5-decoded textures from `model.vxm` using lossless WebP (`EXT_texture_webp`)."""
+    from aaa_audit import glb_chunks, read_vxm, view_bytes
+
+    doc, old = glb_chunks(src_glb)
+    old_images = {img["bufferView"] for img in doc.get("images", []) if "bufferView" in img}
+    views, remap, buf = [], {}, bytearray()
+
+    def append(blob: bytes, view: dict) -> int:
+        buf.extend(bytes(-len(buf) % 4))
+        views.append(dict(view, buffer=0, byteOffset=len(buf), byteLength=len(blob)))
+        buf.extend(blob)
+        return len(views) - 1
+
+    for idx, view in enumerate(doc["bufferViews"]):
+        if idx not in old_images:
+            remap[idx] = append(bytes(view_bytes(doc, old, idx)), view)
+    for acc in doc["accessors"]:
+        if "sparse" in acc:
+            raise ValueError("Sparse GLB export unsupported")
+        acc["bufferView"] = remap[acc["bufferView"]]
+
+    vxm_path = studio_dir / "model.vxm"
+    decoded_maps = None
+    tex_origin = "PNG"
+    if vxm_path.is_file():
+        vx = read_vxm(vxm_path)
+        decoded_maps = vx["maps"]
+        tex_origin = "BC7/BC5" if vx["version"] == 2 else "QOI"
+
+    doc["images"], doc["textures"] = [], []
+    for i, key in enumerate(MAPS):
+        if decoded_maps is not None and key in decoded_maps:
+            rgb = np.asarray(decoded_maps[key][..., :3], dtype=np.uint8)
+        else:
+            with Image.open(baked_dir / f"{key}.png") as im:
+                rgb = np.asarray(im.convert("RGB"), dtype=np.uint8)
+        webp_io = BytesIO()
+        Image.fromarray(rgb, mode="RGB").save(webp_io, format="WEBP", lossless=True, method=4)
+        doc["images"].append(dict(name=key, mimeType="image/webp", bufferView=append(webp_io.getvalue(), {})))
+        doc["textures"].append(dict(extensions=dict(EXT_texture_webp=dict(source=i))))
+
+    for field in ("extensionsUsed", "extensionsRequired"):
+        exts = list(doc.get(field, []))
+        if "EXT_texture_webp" not in exts:
+            exts.append("EXT_texture_webp")
+        doc[field] = exts
+
+    for mat in doc["materials"]:
+        mat["pbrMetallicRoughness"] = dict(
+            baseColorTexture=dict(index=0),
+            metallicRoughnessTexture=dict(index=2),
+        )
+        mat.update(
+            normalTexture=dict(index=1),
+            occlusionTexture=dict(index=2),
+            emissiveTexture=dict(index=3),
+            emissiveFactor=[1.0, 1.0, 1.0],
+        )
+    doc["bufferViews"] = views
+    doc["buffers"] = [dict(byteLength=len(buf))]
+    buf.extend(bytes(-len(buf) % 4))
+    meta = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    meta += b" " * (-len(meta) % 4)
+    header = struct.pack("<4sIII4s", b"glTF", 2, 28 + len(meta) + len(buf), len(meta), b"JSON")
+    out_glb.write_bytes(header + meta + struct.pack("<I4s", len(buf), b"BIN\0") + buf)
+    return tex_origin
+
+
 def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".")) -> None:
-    from aaa_blender_kit import embed_maps
     from aaa_micro import grain
+
     grain_data = base64.b64encode(grain().tobytes()).decode("ascii")
     cards_data = []
     for e in entries:
-        stats = json.loads((Path(e["studio_dir"])/"stats.json").read_text(encoding="utf-8"))
+        studio = Path(e["studio_dir"])
+        stats = json.loads((studio / "stats.json").read_text(encoding="utf-8"))
         baked = Path(e["baked_dir"])
-        # Normalize legacy stubs and stale embedded images in a private copy.
-        # Only the GLB is serialized into the page.
         with tempfile.TemporaryDirectory() as tmp:
-            glb = Path(tmp)/"asset.glb"
-            shutil.copyfile(baked/e["glb_name"], glb)
-            embed_maps(glb, {k:baked/(k+".png") for k in MAPS})
-            cards_data.append(dict(id=e["id"], title=markup.escape(e["title"]),
-                                   subtitle=markup.escape(e.get("subtitle","")),
-                                   concept_uri=_b64_uri(e.get("concept"),"image/jpeg"),
-                                   shots=slots(e), glb_uri=_b64_uri(glb,"model/gltf-binary"), stats=stats))
+            glb = Path(tmp) / "asset.glb"
+            tex_origin = _pack_showcase_glb(baked / e["glb_name"], studio, baked, glb)
+            cards_data.append(
+                dict(
+                    id=e["id"],
+                    title=markup.escape(e["title"]),
+                    subtitle=markup.escape(e.get("subtitle", "")),
+                    tex_origin=tex_origin,
+                    concept_uri=_b64_uri(e.get("concept"), "image/jpeg"),
+                    shots=slots(e),
+                    glb_uri=_b64_uri(glb, "model/gltf-binary"),
+                    stats=stats,
+                )
+            )
 
     payload = json.dumps(cards_data, ensure_ascii=False).replace("<", "\\u003c")
     html = f"""<!doctype html>
@@ -113,6 +194,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
   h1 {{ margin: 0 0 6px; font-size: 22px; letter-spacing: 0.4px; }}
   .lead {{ color: var(--muted); font-size: 13px; margin-bottom: 18px; line-height: 1.5; }}
   .unit-section {{ background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; margin-bottom: 24px; box-shadow: 0 12px 32px rgba(0,0,0,0.35); }}
+  .unit-section.active-webgl {{ border-color: #0284c7; }}
   .unit-head {{ display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }}
   .unit-title {{ font-size: 18px; font-weight: 700; color: #f8fafc; }}
   .pill-row {{ display: flex; gap: 6px; flex-wrap: wrap; }}
@@ -122,8 +204,12 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
   @media (max-width: 1280px) {{ .grid {{ grid-template-columns: 1fr; }} }}
   .panel {{ background: #090d15; border: 1px solid #1e293b; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }}
   .panel-hdr {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; padding: 7px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid #1e293b; background: #0e1524; }}
-  .viewport {{ width: 100%; height: 460px; position: relative; cursor: grab; }}
+  .viewport {{ width: 100%; height: 460px; position: relative; cursor: grab; background: #0a101b; overflow: hidden; }}
   .viewport:active {{ cursor: grabbing; }}
+  .viewport canvas {{ display: block; width: 100%; height: 100%; }}
+  .vp-poster {{ position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #080d17; cursor: pointer; }}
+  .vp-poster img {{ width: 100%; height: 100%; object-fit: cover; opacity: 0.86; }}
+  .vp-badge {{ position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); background: rgba(12, 37, 58, 0.92); border: 1px solid #0284c7; color: #bae6fd; padding: 5px 13px; border-radius: 999px; font-size: 11px; pointer-events: none; white-space: nowrap; }}
   .shot-wrap {{ flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 6px; background: #070a10; position: relative; }}
   .shot-wrap img {{ width: 100%; max-height: 440px; border-radius: 6px; object-fit: contain; cursor: zoom-in; transition: transform 0.15s ease; }}
   .shot-wrap img:hover {{ transform: scale(1.01); }}
@@ -143,8 +229,8 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
 <body>
 <h1>rts-vox · V8 · Танковая мастерская</h1>
 <div class="lead">
-  Сравните концепт с игровыми кадрами и студийной моделью. Вращайте камеру мышью, меняйте масштаб колесом.
-  В игре освещение зависит от сцены. Нажмите на снимок, чтобы увеличить его.
+  Честный показ декодированных карт <b>BC7 / BC5</b> напрямую из опубликованных пакетов <code>model.vxm</code> с единым активным WebGL-контекстом (~320 МиБ VRAM вместо 4× контекстов).
+  Нажмите на любую 3D-панель или кнопку управления карточки, чтобы переключить активный WebGL-вьюпорт; нажмите на игровой снимок для увеличения.
 </div>
 <div id="root"></div>
 <div id="lightbox"><img id="lightbox-img" src="" alt="Zoomed view"></div>
@@ -154,7 +240,6 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
 import * as THREE from 'three';
 import {{ OrbitControls }} from 'three/addons/controls/OrbitControls.js';
 import {{ GLTFLoader }} from 'three/addons/loaders/GLTFLoader.js';
-import {{ RoomEnvironment }} from 'three/addons/environments/RoomEnvironment.js';
 import {{ EffectComposer }} from 'three/addons/postprocessing/EffectComposer.js';
 import {{ RenderPass }} from 'three/addons/postprocessing/RenderPass.js';
 import {{ UnrealBloomPass }} from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -168,9 +253,9 @@ lightbox.addEventListener('click', () => {{ lightbox.style.display = 'none'; }})
 window.addEventListener('keydown', (e) => {{ if (e.key === 'Escape') lightbox.style.display = 'none'; }});
 
 const loader = new GLTFLoader();
-const grainPixels = Uint8Array.from(atob('{grain_data}'), c=>c.charCodeAt(0));
+const grainPixels = Uint8Array.from(atob('{grain_data}'), c => c.charCodeAt(0));
 function armorShader(shader, grain, strength) {{
-  shader.uniforms.armorGrain = {{value:grain}};
+  shader.uniforms.armorGrain = {{value: grain}};
   shader.uniforms.armorStrength = strength;
   shader.fragmentShader = `uniform sampler2D armorGrain;
 uniform float armorStrength;
@@ -178,21 +263,22 @@ uniform float armorStrength;
 #include <normal_fragment_maps>
 #ifdef USE_NORMALMAP_TANGENTSPACE
   vec2 coord = vNormalMapUv * 100.0;
-  float footprint = max(length(dFdx(coord)),length(dFdy(coord))) * 512.0;
+  float footprint = max(length(dFdx(coord)), length(dFdy(coord))) * 512.0;
   float fade = armorStrength * (1.0 - smoothstep(0.65, 3.5, footprint));
   vec4 g = texture2D(armorGrain, coord);
   vec2 xy = (g.rg * 2.0 - 1.0) * fade;
-  vec3 r = normalize(mapN) + vec3(0.,0.,1.);
-  vec3 u = vec3(-xy, sqrt(max(0.,1.-dot(xy,xy))));
-  normal = normalize(tbn * (r * (dot(r,u)/max(r.z,0.0001)) - u));
+  vec3 baseN = mapN / max(length(mapN), 0.0001);
+  vec3 r = baseN + vec3(0., 0., 1.);
+  vec3 u = vec3(-xy, sqrt(max(0., 1. - dot(xy, xy))));
+  normal = normalize(tbn * (r * (dot(r, u) / max(r.z, 0.0001)) - u));
   roughnessFactor = clamp(roughnessFactor + (g.b - 0.5) * 0.16 * fade, 0., 1.);
   diffuseColor.rgb *= 1.0 + (g.a - 0.5) * 0.08 * fade;
 #endif
 `);
 }}
+
 const link = new URLSearchParams(location.hash.slice(1) || location.search);
 const modes = ['Final','Albedo','Normal','AO','Roughness','Metallic','Emission'];
-// Centred GLB coordinates, in metres. Keep the approved Eclipse pose.
 const macroViews = new Map([
   ['eclipse_t1', [-10.16, 1.29439,2.45412,.63994, .596,1.79,.29656]],
   ['aegis_vortex_t1', [0, -.244,2.804,.687, -.574,2.066,.385]],
@@ -200,6 +286,135 @@ const macroViews = new Map([
   ['nimbus', [0, -2.70,3.60,.665, -2.36,2.895,.332]]
 ]);
 
+// Single shared WebGL2 Renderer + HDR EffectComposer + Sky/Strip PMREM (1 context total!)
+const renderer = new THREE.WebGLRenderer({{ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true }});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2.5));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.AgXToneMapping || THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.02;
+
+function buildOutdoorSkyEnv() {{
+  const skyScene = new THREE.Scene();
+  const domeGeo = new THREE.SphereGeometry(40, 32, 20);
+  const domeMat = new THREE.ShaderMaterial({{
+    side: THREE.BackSide,
+    depthWrite: false,
+    vertexShader: `varying vec3 vDir; void main() {{ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }}`,
+    fragmentShader: `varying vec3 vDir;
+      void main() {{
+        float y = vDir.y;
+        vec3 zenith = vec3(0.16, 0.31, 0.62);
+        vec3 horizon = vec3(0.62, 0.74, 0.88);
+        vec3 ground = vec3(0.08, 0.075, 0.068);
+        vec3 sky = mix(horizon, zenith, pow(clamp(y, 0.0, 1.0), 0.55));
+        vec3 col = y >= 0.0 ? sky : mix(horizon * 0.45, ground, clamp(-y * 3.0, 0.0, 1.0));
+        vec3 sunDir = normalize(vec3(14.0, 18.0, 12.0));
+        float sunLobe = pow(max(dot(vDir, sunDir), 0.0), 48.0);
+        col += vec3(1.4, 1.32, 1.18) * sunLobe;
+        gl_FragColor = vec4(col, 1.0);
+      }}`
+  }});
+  const dome = new THREE.Mesh(domeGeo, domeMat);
+  skyScene.add(dome);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const rt = pmrem.fromScene(skyScene, 0.02);
+  pmrem.dispose();
+  domeGeo.dispose();
+  domeMat.dispose();
+  return rt;
+}}
+
+const skyEnv = buildOutdoorSkyEnv();
+let stripEnv = null;
+function ensureStripEnv() {{
+  if (stripEnv) return stripEnv;
+  const rig = new THREE.Scene();
+  rig.background = new THREE.Color().setRGB(.12, .12, .12);
+  for (const [x, w, power] of [[-2, 1.1, 26], [1.7, 4, 0]]) {{
+    const card = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, 16),
+      new THREE.MeshBasicMaterial({{ side: THREE.DoubleSide, color: new THREE.Color().setRGB(power, power, power) }})
+    );
+    card.position.set(x, 5, 0);
+    card.rotation.x = Math.PI / 2;
+    rig.add(card);
+  }}
+  const gen = new THREE.PMREMGenerator(renderer);
+  stripEnv = gen.fromScene(rig, 0);
+  gen.dispose();
+  rig.children.forEach(o => {{ o.geometry.dispose(); o.material.dispose(); }});
+  return stripEnv;
+}}
+
+const sharedGrain = new THREE.DataTexture(grainPixels, 512, 512, THREE.RGBAFormat);
+sharedGrain.wrapS = sharedGrain.wrapT = THREE.RepeatWrapping;
+sharedGrain.minFilter = THREE.LinearMipmapLinearFilter;
+sharedGrain.magFilter = THREE.LinearFilter;
+sharedGrain.generateMipmaps = true;
+sharedGrain.anisotropy = renderer.capabilities.getMaxAnisotropy();
+sharedGrain.needsUpdate = true;
+
+const sharedRaw = new THREE.ShaderMaterial({{
+  toneMapped: false,
+  uniforms: {{ atlas: {{ value: null }}, mode: {{ value: 0 }} }},
+  vertexShader: `varying vec2 coord;
+    void main() {{ coord = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }}`,
+  fragmentShader: `uniform sampler2D atlas; uniform int mode; varying vec2 coord;
+    void main() {{
+      vec3 p = texture2D(atlas, coord).rgb;
+      if (mode == 3) p = p.rrr;
+      if (mode == 4) p = p.ggg;
+      if (mode == 5) p = p.bbb;
+      gl_FragColor = vec4(p, 1.);
+      if (mode == 1 || mode == 6) {{
+        #include <colorspace_fragment>
+      }}
+    }}`
+}});
+
+const initW = 640, initH = 460;
+const rtTarget = new THREE.WebGLRenderTarget(initW, initH, {{
+  type: THREE.HalfFloatType,
+  samples: Math.min(4, renderer.capabilities.maxSamples)
+}});
+const composer = new EffectComposer(renderer, rtTarget);
+composer.setPixelRatio(renderer.getPixelRatio());
+const dummyScene = new THREE.Scene();
+const dummyCam = new THREE.PerspectiveCamera(20, initW / initH, 0.1, 250);
+const renderPass = new RenderPass(dummyScene, dummyCam);
+composer.addPass(renderPass);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.105, 0.12, 1.45);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+const KEY_OFFSET = new THREE.Vector3(14, 18, 12);
+let activeCard = null;
+let animFrame = 0;
+let lastNow = performance.now();
+const cards = new Map();
+
+function burned(texture) {{
+  const image = texture.image;
+  const side = Math.min(2048, image.width || 2048);
+  const canvas = document.createElement('canvas');
+  canvas.width = side;
+  canvas.height = side;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(image, 0, 0, side, side);
+  const pixels = ctx.getImageData(0, 0, side, side);
+  const d = pixels.data;
+  for (let i = 0; i < d.length; i += 4) {{
+    d[i + 1] = Math.max(200, d[i + 1]);
+    d[i + 2] >>= 1;
+  }}
+  ctx.putImageData(pixels, 0, 0);
+  const result = new THREE.CanvasTexture(canvas);
+  result.flipY = false;
+  result.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  result.needsUpdate = true;
+  return result;
+}}
 
 for (const item of DATA) {{
   const sec = document.createElement('section');
@@ -209,6 +424,7 @@ for (const item of DATA) {{
   const shotsHtml = '<div class="shots-grid">' + item.shots.map(s =>
     `<div class="shot-wrap"><img class="zoomable" src="${{s.uri}}" alt="${{s.caption}}"><div class="shot-cap">${{s.caption}}</div></div>`
   ).join('') + '</div>';
+  const fallbackPoster = item.shots[0]?.uri || item.concept_uri || '';
 
   sec.innerHTML = `
     <div class="unit-head">
@@ -217,7 +433,7 @@ for (const item of DATA) {{
         <div style="font-size:12px;color:#94a3b8">${{item.subtitle}}</div>
       </div>
       <div class="pill-row">
-        <span class="pill accent">VXM2 v${{st.version || 1}} · PBR · AgX</span>
+        <span class="pill accent">VXM2 v${{st.version || 1}} · ${{item.tex_origin || 'BC7/BC5'}} · AgX</span>
         <span class="pill">Текстуры: ${{st.tex_size || '?'}}px · Em ${{st.map_sizes?.emissive || st.tex_size}}px</span>
         <span class="pill">Вокселей: ${{st.cells || '?'}} @ ${{st.mm || '?'}}мм</span>
         <span class="pill">Слайс: ${{st.sliced_tris || '?'}} tris (out_owner=${{st.audit ? st.audit.outside_owner_tris : '?'}})</span>
@@ -228,7 +444,7 @@ for (const item of DATA) {{
     <div class="grid">
       <div class="panel">
         <div class="panel-hdr">
-          <span>Студийный свет · WebGL · FOV 20°</span>
+          <span>Дневной свет · WebGL (${{item.tex_origin || 'BC7/BC5'}}) · FOV 20°</span>
           <div style="display:flex;gap:5px;flex-wrap:wrap">
             <select class="ctrl channel" aria-label="Канал текстуры">${{modes.map(m=>`<option>${{m}}</option>`).join('')}}</select>
             <button class="ctrl btn-micro" aria-pressed="true">Micro-Detail: ВКЛ</button>
@@ -246,7 +462,12 @@ for (const item of DATA) {{
             <button class="ctrl btn-bloom">Bloom: вкл</button>
           </div>
         </div>
-        <div class="viewport"></div>
+        <div class="viewport">
+          <div class="vp-poster">
+            ${{fallbackPoster ? `<img src="${{fallbackPoster}}" alt="${{item.title}}">` : ''}}
+            <div class="vp-badge">3D WebGL · Нажмите для интерактивного осмотра</div>
+          </div>
+        </div>
       </div>
       <div class="panel">
         <div class="panel-hdr"><span>Игровые кадры · blast.exe · AgX</span></div>
@@ -270,363 +491,471 @@ for (const item of DATA) {{
     }});
   }}
 
-  const vp = sec.querySelector(".viewport");
-  const renderer = new THREE.WebGLRenderer({{ antialias: true, powerPreference: 'high-performance' }});
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 3));
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.setSize(vp.clientWidth, vp.clientHeight);
-  // Match blast.exe AgX tonemapping (`crates/render/src/bin/blast.rs:2341`)
-  renderer.toneMapping = THREE.AgXToneMapping || THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
-  vp.appendChild(renderer.domElement);
-
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0b101b);
-
-  // Studio PMREM IBL preview environment (clearly distinct from in-game sky/terrain reflections)
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const room = new RoomEnvironment();
-  const environment = pmrem.fromScene(room, 0.04);
-  const envTex = environment.texture;
-  room.dispose();
-  scene.environment = envTex;
-  scene.environmentIntensity = 0.56;
-  pmrem.dispose();
-
-  const camera = new THREE.PerspectiveCamera(20, vp.clientWidth / vp.clientHeight, 0.1, 250);
-  const controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
-  controls.dampingFactor = 0.07;
-
-  // Balanced 3-point key/rim/fill studio lighting matching Diorama sunlight + sky bounce
-  const hemi = new THREE.HemisphereLight(0xc2dcff, 0x2c251e, 0.39);
-  scene.add(hemi);
-  const key = new THREE.DirectionalLight(0xfff3e2, 3.15);
-  key.position.set(14, 18, 12);
-  key.castShadow = true;
-  key.shadow.mapSize.set(4096,4096);
-  scene.add(key);
-  const rim = new THREE.DirectionalLight(0x5ec8ff, 1.35);
-  rim.position.set(-16, 10, -13);
-  scene.add(rim);
-  const fill = new THREE.DirectionalLight(0x9fb4cc, 0.36);
-  fill.position.set(-9, 5, 15);
-  scene.add(fill);
-
-  const grid = new THREE.GridHelper(16, 16, 0x263854, 0x141e30);
-  scene.add(grid);
-
-  // Real HDR post-processing pipeline with UnrealBloomPass tuned for AgX emissive parity
-  const target = new THREE.WebGLRenderTarget(vp.clientWidth,vp.clientHeight,{{
-    type:THREE.HalfFloatType, samples:Math.min(4,renderer.capabilities.maxSamples)
-  }});
-  const composer = new EffectComposer(renderer,target);
-  composer.setPixelRatio(renderer.getPixelRatio());
-  composer.addPass(new RenderPass(scene, camera));
-  const bloomPass = new UnrealBloomPass(
-    new THREE.Vector2(vp.clientWidth, vp.clientHeight),
-    0.105, // strength
-    0.12, // radius
-    1.45   // HDR threshold
-  );
-  composer.addPass(bloomPass);
-  composer.addPass(new OutputPass());
-
-  const materials = new Set(), textures = new Set();
+  const vp = sec.querySelector('.viewport');
+  const poster = sec.querySelector('.vp-poster');
   const selected = link.get('model') === item.id;
   const channel = sec.querySelector('.channel');
   if (selected && modes.includes(link.get('mode'))) channel.value = link.get('mode');
-  const grain = new THREE.DataTexture(grainPixels,512,512,THREE.RGBAFormat);
-  grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
-  grain.minFilter = THREE.LinearMipmapLinearFilter;
-  grain.magFilter = THREE.LinearFilter;
-  grain.generateMipmaps = true;
-  grain.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  grain.needsUpdate = true;
-  textures.add(grain);
-  const micro = {{value: Number(!selected || link.get('micro') !== '0')}};
+
+  const micro = {{ value: Number(!selected || link.get('micro') !== '0') }};
   let bump = !selected || link.get('bump') !== '0';
-  let studio = selected && link.get('strip') === '1', stripEnv, sweep = 0;
-  const raw = new THREE.ShaderMaterial({{
-    toneMapped:false,
-    uniforms:{{ atlas:{{value:null}}, mode:{{value:0}} }},
-    vertexShader:`varying vec2 coord;
-      void main(){{ coord=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }}`,
-    fragmentShader:`uniform sampler2D atlas; uniform int mode; varying vec2 coord;
-      void main(){{
-        vec3 p=texture2D(atlas,coord).rgb;
-        if(mode==3) p=p.rrr;
-        if(mode==4) p=p.ggg;
-        if(mode==5) p=p.bbb;
-        gl_FragColor=vec4(p,1.);
-        // sRGB textures decode in hardware. Data textures already carry display codes.
-        if(mode==1 || mode==6){{
-          #include <colorspace_fragment>
-        }}
-      }}`
-  }});
-  function makeStrip() {{
-    const rig = new THREE.Scene();
-    rig.background = new THREE.Color().setRGB(.12,.12,.12);
-    for (const [x,w,power] of [[-2,1.1,26],[1.7,4,0]]) {{
-      const card = new THREE.Mesh(new THREE.PlaneGeometry(w,16),
-        new THREE.MeshBasicMaterial({{side:THREE.DoubleSide,color:new THREE.Color().setRGB(power,power,power)}}));
-      card.position.set(x,5,0);
-      card.rotation.x = Math.PI/2;
-      rig.add(card);
+  let studio = selected && link.get('strip') === '1';
+  let allied = true, powered = true, cold = false, neutral = false;
+  let useBloom = true;
+  let spinTurret = !studio && !(selected && link.has('yaw'));
+  let snap = (!spinTurret && selected) ? THREE.MathUtils.degToRad(Number(link.get('yaw')) || 0) : 0;
+  let tSpin = 0, sweep = 0;
+
+  let scene = null, camera = null, controls = null, key = null, hemi = null, rim = null, fill = null, grid = null;
+  let turretNode = null, modelRoot = null, coldORM = null, baseORM = null;
+  let radius = 4.5, camFront = new THREE.Vector3(14, 7.5, 13), camRear = new THREE.Vector3(-14, 8.0, 12), initTarget = new THREE.Vector3(0, 1.3, 0);
+  let savedCamPos = null, savedTarget = null;
+  let loading = false, loaded = false, cameraPresetApplied = false;
+  const materials = new Set(), textures = new Set();
+
+  if (selected) {{
+    const cam = (link.get('cam') || '').split(',').map(Number);
+    if (cam.length === 6 && cam.every(Number.isFinite)) {{
+      savedCamPos = new THREE.Vector3(cam[0], cam[1], cam[2]);
+      savedTarget = new THREE.Vector3(cam[3], cam[4], cam[5]);
     }}
-    const gen = new THREE.PMREMGenerator(renderer);
-    stripEnv = gen.fromScene(rig,0);
-    gen.dispose();
-    rig.children.forEach(o=>{{ o.geometry.dispose(); o.material.dispose(); }});
   }}
+
+  function updateShadowFrustum() {{
+    if (!key || !camera || !controls) return;
+    const dist = camera.position.distanceTo(controls.target);
+    const span = THREE.MathUtils.clamp(dist * 0.24, 0.45, 1.04 * radius);
+    Object.assign(key.shadow.camera, {{ left: -span, right: span, bottom: -span, top: span, near: 4, far: 44 }});
+    const texel = (2 * span) / key.shadow.mapSize.x;
+    key.shadow.normalBias = 1.85 * texel;
+    key.shadow.bias = -0.55 * texel / (key.shadow.camera.far - key.shadow.camera.near);
+    key.shadow.camera.updateProjectionMatrix();
+    key.target.position.copy(controls.target);
+    key.position.copy(controls.target).add(KEY_OFFSET);
+  }}
+
   function inspect() {{
+    const toggle = sec.querySelector('.btn-micro');
+    toggle.textContent = 'Micro-Detail: ' + (micro.value ? 'ВКЛ' : 'ВЫКЛ');
+    toggle.setAttribute('aria-pressed', String(!!micro.value));
+    sec.querySelector('.btn-bump').textContent = bump ? 'Bump ON' : 'Bump OFF';
+    sec.querySelector('.btn-strip').setAttribute('aria-pressed', String(studio));
+    if (!scene) return;
     const mode = modes.indexOf(channel.value);
     const mat = materials.values().next().value;
     if (mode && mat) {{
-      raw.uniforms.mode.value = mode;
-      raw.uniforms.atlas.value = [null,mat.map,mat.normalMap,mat.aoMap,mat.aoMap,mat.aoMap,mat.emissiveMap][mode];
+      const activeOrm = (cold && coldORM) ? coldORM : mat.aoMap;
+      sharedRaw.uniforms.mode.value = mode;
+      sharedRaw.uniforms.atlas.value = [null, mat.map, mat.normalMap, activeOrm, mat.roughnessMap, mat.metalnessMap, mat.emissiveMap][mode];
     }}
-    scene.overrideMaterial = mode && mat ? raw : null;
-    grid.visible = !mode && !studio;
-    if (studio && !stripEnv) makeStrip();
-    for (const light of [hemi,key,rim,fill]) light.visible = !studio;
-    scene.environment = studio ? stripEnv.texture : envTex;
-    scene.environmentRotation.set(0,0,0);
-    for (const m of materials) m.normalScale.set(bump?1:0,bump?m.userData.normalY:0);
-    const toggle = sec.querySelector('.btn-micro');
-    toggle.textContent = 'Micro-Detail: ' + (micro.value ? 'ВКЛ' : 'ВЫКЛ');
-    toggle.setAttribute('aria-pressed',String(!!micro.value));
-    sec.querySelector('.btn-bump').textContent = bump?'Bump ON':'Bump OFF';
-    sec.querySelector('.btn-strip').setAttribute('aria-pressed',String(studio));
+    scene.overrideMaterial = mode && mat ? sharedRaw : null;
+    if (grid) grid.visible = !mode && !studio;
+    const sEnv = studio ? ensureStripEnv() : skyEnv;
+    for (const light of [hemi, key, rim, fill]) if (light) light.visible = !studio;
+    scene.environment = sEnv.texture;
+    scene.environmentIntensity = studio ? 1.0 : 0.62;
+    scene.environmentRotation.set(0, 0, 0);
+    for (const m of materials) m.normalScale.set(bump ? 1 : 0, bump ? m.userData.normalY : 0);
   }}
-  let allied = true, powered = true, cold = false, neutral = false, coldORM = null;
-  let snap = 0;
+
   function paint() {{
-    const tint = allied ? [.14,.30,.40] : [.44,.17,.12];
+    if (cold && !coldORM && baseORM) {{
+      coldORM = burned(baseORM);
+      textures.add(coldORM);
+    }}
+    const tint = allied ? [.14, .30, .40] : [.44, .17, .12];
     const rgb = tint.map(value => {{
       const c = value / Math.max(...tint);
-      return .20 + .80*c*(.45+.55*c);
+      return .20 + .80 * c * (.45 + .55 * c);
     }});
     for (const mat of materials) {{
       if (cold) mat.color.setRGB(0.58, 0.53, 0.49);
       else if (mat.userData.team && !neutral) mat.color.setRGB(...rgb, THREE.SRGBColorSpace);
-      else mat.color.setRGB(1,1,1);
+      else mat.color.setRGB(1, 1, 1);
       mat.emissiveIntensity = powered && !cold && !mat.userData.team ? Number(st.emissive_strength ?? 1) : 0;
-      mat.roughnessMap = mat.metalnessMap = cold ? coldORM : mat.aoMap;
+      mat.roughnessMap = mat.metalnessMap = (cold && coldORM) ? coldORM : mat.aoMap;
       mat.roughness = cold ? 1 : Number(st.roughness_scale ?? 1);
       mat.metalness = Number(st.metallic_scale ?? 1);
     }}
-  }}
-  for (const [key, toggle] of Object.entries({{
-    team: () => (allied = !allied) ? 'Сторона: свои' : 'Сторона: враги',
-    emission: () => (powered = !powered) ? 'Питание вкл' : 'Питание выкл',
-    cold: () => (cold = !cold) ? 'Остывший остов' : 'Обугливание выкл',
-    neutral: () => (neutral = !neutral) ? 'Вернуть окраску' : 'Без окраски'
-  }})) sec.querySelector('.btn-'+key).onclick = ev => {{ ev.target.textContent = toggle(); paint(); }};
-
-  function burned(texture) {{
-    const image = texture.image, canvas = document.createElement('canvas');
-    canvas.width = image.width; canvas.height = image.height;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(image, 0, 0);
-    const pixels = ctx.getImageData(0,0,image.width,image.height);
-    for(let i=0;i<pixels.data.length;i+=4) {{
-      pixels.data[i+1] = Math.max(200,pixels.data[i+1]);
-      pixels.data[i+2] >>= 1;
-    }}
-    ctx.putImageData(pixels,0,0);
-    const result = new THREE.CanvasTexture(canvas);
-    result.flipY = false;
-    textures.add(result);
-    return result;
-  }}
-  function failed(error) {{
-    console.error(item.id, error);
-    const message = document.createElement('p');
-    message.setAttribute('role','alert');
-    message.textContent = 'Ошибка загрузки модели или карт · '+error.message;
-    vp.replaceChildren(message);
-  }}
-  let turretNode = null;
-  let spinTurret = !studio && !(selected && link.has('yaw'));
-  if (!spinTurret && selected) snap = THREE.MathUtils.degToRad(Number(link.get('yaw')) || 0);
-  function save() {{
-    const cam = [...camera.position.toArray(),...controls.target.toArray()].map(x=>x.toFixed(5)).join(',');
-    const state = new URLSearchParams({{model:item.id,mode:channel.value,cam,bump:+bump,strip:+studio,micro:micro.value}});
-    if (!spinTurret) state.set('yaw',THREE.MathUtils.radToDeg(snap).toFixed(2));
-    history.replaceState(null,'','#'+state);
-  }}
-  channel.onchange = () => {{ inspect(); save(); }};
-  sec.querySelector('.btn-micro').onclick = () => {{ micro.value=1-micro.value; inspect(); }};
-  sec.querySelector('.btn-bump').onclick = () => {{ bump=!bump; inspect(); }};
-  sec.querySelector('.btn-strip').onclick = () => {{
-    studio=!studio;
-    if (studio) {{
-      channel.value='Final';
-      spinTurret=false;
-      snap=turretNode?.rotation.y || 0;
-      sec.querySelector('.btn-spin').textContent='Башня: стоп';
-    }}
     inspect();
-  }};
-  sec.addEventListener('click', e=>{{ if(e.target.matches('button.ctrl')) save(); }});
-  controls.addEventListener('end', save);
-  let useBloom = true;
-  let camFront = new THREE.Vector3(14, 7.5, 13);
-  let camRear = new THREE.Vector3(-14, 8.0, 12);
-  let initTarget = new THREE.Vector3(0, 1.3, 0);
-
-  if (item.glb_uri) {{
-    loader.load(item.glb_uri, (gltf) => {{
-      try {{
-      const model = gltf.scene;
-      // Pick the parent `turret_body` Group/Object3D (NOT just one child primitive Mesh!) so ALL turret primitives spin together!
-      model.traverse((obj) => {{
-        const low = (obj.name || '').toLowerCase();
-        if (low === 'turret_body' || (!turretNode && low.includes('turret_body'))) {{
-          turretNode = obj;
-        }}
-        if (obj.isMesh) {{
-          obj.castShadow = obj.receiveShadow = true;
-          const source = obj.material;
-          if (!source.map || !source.normalMap || !source.roughnessMap || !source.aoMap || !source.emissiveMap)
-            throw new Error('Missing required PBR texture');
-          const mat = obj.material = source.clone();
-          mat.userData.team = /team/i.test([source.name,obj.name,obj.parent?.name].join(' '));
-          mat.onBeforeCompile = shader => armorShader(shader, grain, micro);
-          mat.aoMapIntensity = .95;
-          mat.normalScale.set(1,obj.geometry.attributes.tangent ? 1 : -1);
-          mat.userData.normalY = mat.normalScale.y;
-          materials.add(mat);
-          for (const tex of [mat.map,mat.normalMap,mat.roughnessMap,mat.aoMap,mat.emissiveMap]) {{
-            tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-            tex.needsUpdate = true;
-            textures.add(tex);
-          }}
-          if (!coldORM) coldORM = burned(mat.roughnessMap);
-          source.dispose();
-        }}
-      }});
-      if (!turretNode) {{
-        model.traverse((obj) => {{
-          if (!turretNode && (obj.name || '').toLowerCase().includes('turret')) turretNode = obj;
-        }});
-      }}
-      paint();
-      inspect();
-      const box = new THREE.Box3().setFromObject(model);
-      const center = box.getCenter(new THREE.Vector3());
-      const size = box.getSize(new THREE.Vector3());
-      model.position.set(-center.x, -box.min.y, -center.z);
-      scene.add(model);
-
-      const radius = size.length() * 0.50;
-      const span = 1.04*radius;
-      Object.assign(key.shadow.camera,{{left:-span,right:span,bottom:-span,top:span,near:12,far:42}});
-      // Size the PCF receiver offset in world texels, including the larger T3/T4.
-      const texel = 2*span/key.shadow.mapSize.x;
-      key.shadow.normalBias = 2.5*texel;
-      key.shadow.bias = -0.75*texel/(key.shadow.camera.far-key.shadow.camera.near);
-      key.shadow.camera.updateProjectionMatrix();
-      key.target.position.y = size.y*.5;
-      scene.add(key.target);
-      const dist = radius / Math.sin(THREE.MathUtils.degToRad(10)) * Math.max(.69, 1.01 / camera.aspect);
-      initTarget = new THREE.Vector3(0, size.y * 0.44, 0);
-      camFront = new THREE.Vector3(dist * 0.68, dist * 0.34, dist * 0.64).add(initTarget);
-      camRear = new THREE.Vector3(-dist * 0.66, dist * 0.38, dist * 0.64).add(initTarget);
-      camera.position.copy(camFront);
-      controls.target.copy(initTarget);
-      if (turretNode && !spinTurret) {{
-        turretNode.rotation.y = snap;
-        sec.querySelector('.btn-spin').textContent='Башня: стоп';
-      }}
-      if (selected) {{
-        const cam=(link.get('cam') || '').split(',').map(Number);
-        if (cam.length===6 && cam.every(Number.isFinite)) {{
-          camera.position.fromArray(cam); controls.target.fromArray(cam,3);
-        }}
-        sec.scrollIntoView();
-      }}
-      controls.update();
-      }} catch(error) {{ failed(error); }}
-    }}, undefined, failed);
   }}
-  for (const button of sec.querySelectorAll('.snap')) button.onclick = () => {{
-    spinTurret = false;
-    snap = THREE.MathUtils.degToRad(Number(button.dataset.angle));
-    if (turretNode) turretNode.rotation.y = snap;
-    sec.querySelector('.btn-spin').textContent = 'Башня: стоп';
-  }};
 
-  sec.querySelector('.btn-macro')?.addEventListener('click', () => {{
-    spinTurret = false;
-    const view = macroViews.get(item.id);
-    snap = THREE.MathUtils.degToRad(view[0]);
-    if (turretNode) turretNode.rotation.y = snap;
-    sec.querySelector('.btn-spin').textContent = 'Башня: стоп';
-    camera.position.fromArray(view,1);
-    controls.target.fromArray(view,4);
-    controls.update();
-  }});
-  sec.querySelector('.btn-front').addEventListener('click', () => {{
-    camera.position.copy(camFront);
-    controls.target.copy(initTarget);
-    controls.update();
-  }});
-  sec.querySelector('.btn-rear').addEventListener('click', () => {{
-    camera.position.copy(camRear);
-    controls.target.copy(initTarget);
-    controls.update();
-  }});
-  sec.querySelector('.btn-spin').addEventListener('click', (ev) => {{
-    spinTurret = !spinTurret;
-    ev.target.textContent = spinTurret ? 'Башня: вкл' : 'Башня: стоп';
-  }});
-  sec.querySelector('.btn-bloom').addEventListener('click', (ev) => {{
-    useBloom = !useBloom;
-    bloomPass.enabled = useBloom;
-    ev.target.textContent = useBloom ? 'Bloom: вкл' : 'Bloom: выкл';
-  }});
+  function save() {{
+    if (!camera || !controls) return;
+    const cam = [...camera.position.toArray(), ...controls.target.toArray()].map(x => x.toFixed(5)).join(',');
+    const state = new URLSearchParams({{ model: item.id, mode: channel.value, cam, bump: +bump, strip: +studio, micro: micro.value }});
+    if (!spinTurret) state.set('yaw', THREE.MathUtils.radToDeg(snap).toFixed(2));
+    history.replaceState(null, '', '#' + state);
+  }}
 
-  let t = 0, last = performance.now(), frame = 0;
-  function animate(now = last) {{
-    frame = requestAnimationFrame(animate);
-    if (spinTurret) t += Math.min(100, now - last) * .00072;
-    if (studio && !scene.overrideMaterial) {{
-      sweep += Math.min(100,now-last)*.0011;
-      scene.environmentRotation.z = 1.24*Math.sin(sweep);
+  function disposeGpuResources() {{
+    if (camera && controls) {{
+      savedCamPos = camera.position.clone();
+      savedTarget = controls.target.clone();
     }}
-    last = now;
-    if (turretNode && spinTurret) turretNode.rotation.y = Math.sin(t) * 0.45;
-    controls.update();
-    if (scene.overrideMaterial) renderer.render(scene,camera);
-    else composer.render();
+    controls?.dispose();
+    controls = null;
+    if (key) key.shadow.dispose();
+    if (grid) {{
+      grid.geometry?.dispose();
+      [].concat(grid.material).forEach(m => m?.dispose?.());
+      grid = null;
+    }}
+    if (scene) {{
+      scene.traverse(obj => obj.geometry?.dispose?.());
+    }}
+    for (const tex of textures) tex.dispose?.();
+    for (const mat of materials) mat.dispose?.();
+    textures.clear();
+    materials.clear();
+    coldORM = null;
+    baseORM = null;
+    turretNode = null;
+    modelRoot = null;
+    scene = null;
+    camera = null;
+    key = hemi = rim = fill = null;
+    loaded = false;
+    loading = false;
+    cameraPresetApplied = false;
   }}
-  const observer = new IntersectionObserver(([entry]) => {{
-    if (entry.isIntersecting && !frame) {{ last = performance.now(); animate(); }}
-    if (!entry.isIntersecting && frame) {{ cancelAnimationFrame(frame); frame = 0; }}
-  }});
-  observer.observe(vp);
-  const resize = new ResizeObserver(() => {{
-    if (vp.clientWidth > 0 && vp.clientHeight > 0) {{
+
+  function mountSceneAndLoad(onReady) {{
+    if (loaded) {{ onReady?.(); return; }}
+    if (loading) return;
+    loading = true;
+
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b101b);
+    scene.environment = skyEnv.texture;
+    scene.environmentIntensity = 0.62;
+
+    const w = Math.max(320, vp.clientWidth);
+    const h = Math.max(240, vp.clientHeight);
+    camera = new THREE.PerspectiveCamera(20, w / h, 0.05, 250);
+    controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.addEventListener('change', updateShadowFrustum);
+    controls.addEventListener('end', save);
+
+    hemi = new THREE.HemisphereLight(0xbfd9ff, 0x2b2620, 0.48);
+    scene.add(hemi);
+    key = new THREE.DirectionalLight(0xfff8ef, 2.95);
+    key.position.copy(KEY_OFFSET);
+    key.castShadow = true;
+    key.shadow.mapSize.set(4096, 4096);
+    scene.add(key);
+    scene.add(key.target);
+    rim = new THREE.DirectionalLight(0x72c8ff, 1.05);
+    rim.position.set(-16, 10, -13);
+    scene.add(rim);
+    fill = new THREE.DirectionalLight(0xa4bad4, 0.38);
+    fill.position.set(-9, 5, 15);
+    scene.add(fill);
+
+    grid = new THREE.GridHelper(16, 16, 0x263854, 0x141e30);
+    scene.add(grid);
+
+    if (!item.glb_uri) {{ loading = false; return; }}
+    loader.load(item.glb_uri, (gltf) => {{
+      if (!scene) return;
+      try {{
+        modelRoot = gltf.scene;
+        modelRoot.traverse((obj) => {{
+          const low = (obj.name || '').toLowerCase();
+          if (low === 'turret_body' || (!turretNode && low.includes('turret_body'))) {{
+            turretNode = obj;
+          }}
+          if (obj.isMesh) {{
+            obj.castShadow = obj.receiveShadow = true;
+            const source = obj.material;
+            if (!source.map || !source.normalMap || !source.roughnessMap || !source.aoMap || !source.emissiveMap)
+              throw new Error('Missing required PBR texture');
+            const mat = obj.material = source.clone();
+            mat.userData.team = /team/i.test([source.name, obj.name, obj.parent?.name].join(' '));
+            mat.onBeforeCompile = shader => armorShader(shader, sharedGrain, micro);
+            mat.aoMapIntensity = .95;
+            mat.normalScale.set(1, obj.geometry.attributes.tangent ? 1 : -1);
+            mat.userData.normalY = mat.normalScale.y;
+            materials.add(mat);
+            if (!baseORM) baseORM = mat.roughnessMap;
+            for (const tex of [mat.map, mat.normalMap, mat.roughnessMap, mat.aoMap, mat.emissiveMap]) {{
+              tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+              tex.needsUpdate = true;
+              textures.add(tex);
+            }}
+            source.dispose();
+          }}
+        }});
+        if (!turretNode) {{
+          modelRoot.traverse((obj) => {{
+            if (!turretNode && (obj.name || '').toLowerCase().includes('turret')) turretNode = obj;
+          }});
+        }}
+        const box = new THREE.Box3().setFromObject(modelRoot);
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
+        modelRoot.position.set(-center.x, -box.min.y, -center.z);
+        scene.add(modelRoot);
+
+        radius = size.length() * 0.50;
+        const dist = radius / Math.sin(THREE.MathUtils.degToRad(10)) * Math.max(.69, 1.01 / camera.aspect);
+        initTarget = new THREE.Vector3(0, size.y * 0.44, 0);
+        camFront = new THREE.Vector3(dist * 0.68, dist * 0.34, dist * 0.64).add(initTarget);
+        camRear = new THREE.Vector3(-dist * 0.66, dist * 0.38, dist * 0.64).add(initTarget);
+        if (!cameraPresetApplied) {{
+          if (savedCamPos && savedTarget) {{
+            camera.position.copy(savedCamPos);
+            controls.target.copy(savedTarget);
+          }} else {{
+            camera.position.copy(camFront);
+            controls.target.copy(initTarget);
+          }}
+        }}
+        if (turretNode && !spinTurret) {{
+          turretNode.rotation.y = snap;
+          sec.querySelector('.btn-spin').textContent = 'Башня: стоп';
+        }}
+        controls.update();
+        updateShadowFrustum();
+        paint();
+        loaded = true;
+        loading = false;
+        if (activeCard === cardApi) {{
+          renderPass.scene = scene;
+          renderPass.camera = camera;
+        }}
+        onReady?.();
+      }} catch (err) {{
+        console.error(item.id, err);
+        loading = false;
+      }}
+    }}, undefined, (err) => {{
+      console.error(item.id, err);
+      loading = false;
+    }});
+  }}
+
+  const cardApi = {{
+    id: item.id,
+    sec,
+    vp,
+    poster,
+    activate(afterLoad) {{
+      if (activeCard === cardApi && loaded) {{
+        afterLoad?.();
+        return;
+      }}
+      if (activeCard && activeCard !== cardApi) {{
+        activeCard.park();
+      }}
+      activeCard = cardApi;
+      sec.classList.add('active-webgl');
+      poster.style.display = 'none';
+      const w = Math.max(320, vp.clientWidth);
+      const h = Math.max(240, vp.clientHeight);
+      renderer.setSize(w, h);
+      composer.setSize(w, h);
+      bloomPass.enabled = useBloom;
+      if (renderer.domElement.parentElement !== vp) {{
+        vp.appendChild(renderer.domElement);
+      }}
+      mountSceneAndLoad(() => {{
+        if (activeCard !== cardApi || !scene || !camera) return;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderPass.scene = scene;
+        renderPass.camera = camera;
+        updateShadowFrustum();
+        afterLoad?.();
+      }});
+    }},
+    park() {{
+      sec.classList.remove('active-webgl');
+      if (loaded && renderer.domElement.parentElement === vp) {{
+        try {{
+          let img = poster.querySelector('img');
+          if (!img) {{
+            img = document.createElement('img');
+            poster.prepend(img);
+          }}
+          img.src = renderer.domElement.toDataURL('image/jpeg', 0.88);
+        }} catch (_) {{}}
+      }}
+      poster.style.display = 'flex';
+      disposeGpuResources();
+    }},
+    step(now, dt) {{
+      if (!loaded || !scene || !camera || !controls) return;
+      if (spinTurret) tSpin += dt * .00072;
+      if (studio && !scene.overrideMaterial) {{
+        sweep += dt * .0011;
+        scene.environmentRotation.z = 1.24 * Math.sin(sweep);
+      }}
+      if (turretNode && spinTurret) turretNode.rotation.y = Math.sin(tSpin) * 0.45;
+      controls.update();
+      if (scene.overrideMaterial) renderer.render(scene, camera);
+      else composer.render();
+    }},
+    resize() {{
+      if (activeCard !== cardApi || !camera || vp.clientWidth <= 0 || vp.clientHeight <= 0) return;
       camera.aspect = vp.clientWidth / vp.clientHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(vp.clientWidth, vp.clientHeight);
       composer.setSize(vp.clientWidth, vp.clientHeight);
+    }},
+    save
+  }};
+  cards.set(item.id, cardApi);
+
+  poster.addEventListener('click', () => cardApi.activate());
+  vp.addEventListener('pointerdown', () => {{ if (activeCard !== cardApi) cardApi.activate(); }});
+
+  for (const [keyName, toggle] of Object.entries({{
+    team: () => (allied = !allied) ? 'Сторона: свои' : 'Сторона: враги',
+    emission: () => (powered = !powered) ? 'Питание вкл' : 'Питание выкл',
+    cold: () => (cold = !cold) ? 'Остывший остов' : 'Обугливание выкл',
+    neutral: () => (neutral = !neutral) ? 'Вернуть окраску' : 'Без окраски'
+  }})) {{
+    sec.querySelector('.btn-' + keyName).onclick = ev => {{
+      ev.target.textContent = toggle();
+      cardApi.activate(() => {{ paint(); save(); }});
+    }};
+  }}
+
+  channel.onchange = () => cardApi.activate(() => {{ inspect(); save(); }});
+  sec.querySelector('.btn-micro').onclick = () => {{
+    micro.value = 1 - micro.value;
+    cardApi.activate(() => {{ inspect(); save(); }});
+  }};
+  sec.querySelector('.btn-bump').onclick = () => {{
+    bump = !bump;
+    cardApi.activate(() => {{ inspect(); save(); }});
+  }};
+  sec.querySelector('.btn-strip').onclick = () => {{
+    studio = !studio;
+    if (studio) {{
+      channel.value = 'Final';
+      spinTurret = false;
+      snap = turretNode?.rotation.y || snap;
+      sec.querySelector('.btn-spin').textContent = 'Башня: стоп';
+    }}
+    cardApi.activate(() => {{ inspect(); save(); }});
+  }};
+  for (const button of sec.querySelectorAll('.snap')) button.onclick = () => {{
+    spinTurret = false;
+    snap = THREE.MathUtils.degToRad(Number(button.dataset.angle));
+    sec.querySelector('.btn-spin').textContent = 'Башня: стоп';
+    cardApi.activate(() => {{
+      if (turretNode) turretNode.rotation.y = snap;
+      save();
+    }});
+  }};
+  sec.querySelector('.btn-macro')?.addEventListener('click', () => {{
+    spinTurret = false;
+    const view = macroViews.get(item.id);
+    snap = THREE.MathUtils.degToRad(view[0]);
+    sec.querySelector('.btn-spin').textContent = 'Башня: стоп';
+    savedCamPos = new THREE.Vector3().fromArray(view, 1);
+    savedTarget = new THREE.Vector3().fromArray(view, 4);
+    cardApi.activate();
+    if (camera && controls) {{
+      cameraPresetApplied = true;
+      camera.position.copy(savedCamPos);
+      controls.target.copy(savedTarget);
+      controls.update();
+      updateShadowFrustum();
+      if (turretNode) turretNode.rotation.y = snap;
+      save();
     }}
   }});
-  resize.observe(vp);
+  sec.querySelector('.btn-front').addEventListener('click', () => {{
+    cardApi.activate(() => {{
+      camera.position.copy(camFront);
+      controls.target.copy(initTarget);
+      controls.update();
+      updateShadowFrustum();
+      save();
+    }});
+  }});
+  sec.querySelector('.btn-rear').addEventListener('click', () => {{
+    cardApi.activate(() => {{
+      camera.position.copy(camRear);
+      controls.target.copy(initTarget);
+      controls.update();
+      updateShadowFrustum();
+      save();
+    }});
+  }});
+  sec.querySelector('.btn-spin').addEventListener('click', (ev) => {{
+    spinTurret = !spinTurret;
+    ev.target.textContent = spinTurret ? 'Башня: вкл' : 'Башня: стоп';
+    cardApi.activate(() => save());
+  }});
+  sec.querySelector('.btn-bloom').addEventListener('click', (ev) => {{
+    useBloom = !useBloom;
+    ev.target.textContent = useBloom ? 'Bloom: вкл' : 'Bloom: выкл';
+    cardApi.activate(() => {{ bloomPass.enabled = useBloom; save(); }});
+  }});
+
+  const resizeObs = new ResizeObserver(() => cardApi.resize());
+  resizeObs.observe(vp);
   const removal = new MutationObserver(() => {{
     if (sec.isConnected) return;
-    cancelAnimationFrame(frame);
-    removal.disconnect(); observer.disconnect(); resize.disconnect(); controls.dispose();
-    stripEnv?.dispose(); raw.dispose(); key.shadow.dispose();
-    for (const object of [...textures,...materials,...composer.passes,composer,environment,renderer]) object.dispose?.();
-    scene.traverse(obj => obj.geometry?.dispose());
+    removal.disconnect();
+    resizeObs.disconnect();
+    if (activeCard === cardApi) activeCard = null;
+    disposeGpuResources();
+    cards.delete(item.id);
+    if (!cards.size) {{
+      cancelAnimationFrame(animFrame);
+      stripEnv?.dispose();
+      skyEnv.dispose();
+      sharedGrain.dispose();
+      sharedRaw.dispose();
+      for (const pass of composer.passes) pass.dispose?.();
+      composer.dispose();
+      rtTarget.dispose();
+      renderer.dispose();
+    }}
   }});
-  removal.observe(root, {{childList:true}});
+  removal.observe(root, {{ childList: true }});
+}}
+
+function loop(now) {{
+  animFrame = requestAnimationFrame(loop);
+  const dt = Math.min(100, now - lastNow);
+  lastNow = now;
+  activeCard?.step(now, dt);
+}}
+animFrame = requestAnimationFrame(loop);
+
+const visRatios = new Map();
+const scrollObs = new IntersectionObserver((entries) => {{
+  for (const ent of entries) {{
+    const api = ent.target._cardApi;
+    if (api) visRatios.set(api, ent.intersectionRatio);
+  }}
+  let best = null, bestR = 0.52;
+  for (const [api, r] of visRatios) {{
+    if (r > bestR) {{ bestR = r; best = api; }}
+  }}
+  const curR = activeCard ? (visRatios.get(activeCard) ?? 0) : 0;
+  if (best && best !== activeCard && curR < 0.35) {{
+    best.activate();
+  }}
+}}, {{ threshold: [0, 0.25, 0.35, 0.55, 0.8] }});
+for (const api of cards.values()) {{
+  api.vp._cardApi = api;
+  scrollObs.observe(api.vp);
+}}
+
+const initial = cards.get(link.get('model')) || cards.values().next().value;
+if (initial) {{
+  initial.activate(() => {{
+    if (link.get('model') === initial.id) initial.sec.scrollIntoView();
+  }});
 }}
 </script>
 </body>

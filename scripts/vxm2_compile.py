@@ -1391,39 +1391,11 @@ def main() -> int:
 def refine_orm_blocks(samples, blocks):
     """Reduce mode-6 outliers where one colour line spans several materials."""
     import aaa_bc
-
-    def errors(source, encoded):
-        diff = source - aaa_bc.decode(encoded, False).astype(np.float32)
-        return abs(diff).max((1, 2)), (diff*diff).sum((1, 2))
-
-    peak, energy = errors(samples, blocks)
-    bad = np.flatnonzero(peak > 112)
-    if not len(bad):
-        return
-    rgb = samples[bad].astype(np.float32)
-    # Refit a principal line with extra weight on minority texels. Project
-    # all original samples onto it, then use the same opaque mode-6 encoder.
-    weights = np.ones_like(rgb[:, :, :1])
-    for _ in range(8):
-        center = (rgb*weights).sum(1, keepdims=True)/weights.sum(1, keepdims=True)
-        d = rgb-center
-        covariance = (d*weights).transpose(0, 2, 1) @ d
-        axis = np.linalg.eigh(covariance)[1][:, None, :, -1]
-        line = center + axis*(d*axis).sum(2, keepdims=True)
-        delta = rgb-line
-        line += .35*(delta.max(1,keepdims=True)+delta.min(1,keepdims=True))
-        candidate = aaa_bc.bc7(np.clip(line, 0, 255))
-        worst, total = errors(rgb, candidate)
-        residual = abs(rgb-aaa_bc.decode(candidate, False)).max(2, keepdims=True)
-        weights *= .5+residual/np.maximum(1, residual.mean(1, keepdims=True))
-        # Prefer low total error, giving large isolated deviations extra weight.
-        better = (worst <= peak[bad]) & (total+16*worst**2 < energy[bad]+16*peak[bad]**2)
-        idx = bad[better]
-        blocks[idx], peak[idx], energy[idx] = candidate[better], worst[better], total[better]
+    aaa_bc.refine_bc7_blocks(samples, blocks)
 
 
 def refine_orm_level(blob, source):
-    """Refit the full-resolution ORM only. Keep the Toksvig mip chain intact."""
+    """Refit the full-resolution BC7 map while keeping its mip chain intact."""
     import zstandard as zstd
     offset, count, size = struct.unpack_from("<3Q", blob, 80)
     if offset+count != len(blob) or size != 4096**2:
@@ -1640,7 +1612,6 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
     if tex_size == 4096 and "normal" in sizes:
         import aaa_bc
         packed = aaa_bc.encode(maps)
-        packed["orm"] = refine_orm_level(packed["orm"], maps["orm"])
         albedo_qoi, normal_qoi, orm_qoi, burned = (packed[k] for k in aaa_bc.PROFILE)
         emissive_qoi = encode("emissive")
         sizes["burned_orm"] = 2048
@@ -1708,6 +1679,7 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
         "vxm_bytes": vxm_path.stat().st_size,
     }
     if burned:
+        stats["decoded_bytes"].update({k: max(sizes[k], 4)**2 for k in aaa_bc.PROFILE})
         stats["mip_bytes"].update({k:aaa_bc.mip_bytes(sizes[k]) for k in aaa_bc.PROFILE})
         packed_sizes = stats.pop("qoi_bytes")
         packed_sizes["burned_orm"] = len(burned)

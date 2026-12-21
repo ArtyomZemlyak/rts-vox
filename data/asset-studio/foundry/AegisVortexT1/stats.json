@@ -46,11 +46,11 @@
     "burned_orm": 2048
   },
   "decoded_bytes": {
-    "albedo": 67108864,
-    "normal": 67108864,
-    "orm": 67108864,
+    "albedo": 16777216,
+    "normal": 16777216,
+    "orm": 16777216,
     "emissive": 262144,
-    "burned_orm": 16777216
+    "burned_orm": 4194304
   },
   "mip_bytes": {
     "albedo": 22369648,
@@ -94,9 +94,9 @@
       0
     ]
   ],
-  "input_tris": 42224,
-  "sliced_verts": 158291,
-  "sliced_tris": 155401,
+  "input_tris": 46256,
+  "sliced_verts": 161029,
+  "sliced_tris": 159884,
   "audit": {
     "max_tri_span": 1.000072,
     "outside_owner_tris": 0,
@@ -113,23 +113,23 @@
   "emissive_strength": 6.5,
   "roughness_scale": 1.0,
   "metallic_scale": 1.0,
-  "vxm_bytes": 30371078,
+  "vxm_bytes": 30256714,
   "texture_bytes": {
-    "albedo": 8572076,
-    "normal": 234607,
-    "orm": 9429393,
+    "albedo": 6808208,
+    "normal": 3274757,
+    "orm": 7996573,
     "emissive": 1345,
-    "burned_orm": 2032531
+    "burned_orm": 1871553
   },
   "sections": {
     "header": 82,
     "cells": 16660,
-    "vertices": 7597968,
-    "triangles": 2486416,
-    "albedo": 8572076,
-    "normal": 234607,
-    "orm": 9429393,
+    "vertices": 7729392,
+    "triangles": 2558144,
+    "albedo": 6808208,
+    "normal": 3274757,
+    "orm": 7996573,
     "emissive": 1345,
-    "burned_orm": 2032531
+    "burned_orm": 1871553
   }
 }

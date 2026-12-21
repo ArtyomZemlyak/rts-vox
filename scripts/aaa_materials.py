@@ -7,15 +7,17 @@ from scipy.ndimage import gaussian_filter
 
 PAINT = {"sand", "khaki", "ochre", "carbide", "obsidian", "satin_graphite",
          "armor_primary", "armor_dark", "armor_light"}
+# Exclude "titanium" from raw brushed STEEL so faceted titanium plates never acquire brushed-steel striping.
 STEEL = {"gun", "steel", "gunmetal", "steel_machined", "brushed_gunmetal",
-         "machinery", "titanium", "exposed_alloy"}
+         "machinery", "exposed_alloy"}
+TITANIUM = {"titanium"}
 RUBBER = {"track_rubber", "vulcanized", "rubber", "belt"}
 
 
 def substrate(name, metal, rough):
     if name in PAINT:
         return .10, np.clip(rough, .44, .54).item()
-    if name in STEEL:
+    if name in STEEL or name in TITANIUM:
         return .90, np.clip(rough, .235, .345).item()
     if name in RUBBER:
         return 0., .84
@@ -119,13 +121,59 @@ def weather(nt, bsdf, pigment, edge, dirt, gain, metal, team=False, *,
     grime = math_node("MULTIPLY", deposit, math_node("SUBTRACT", 1., wear))
     wear.node.label, grime.node.label = "W • exposed convex wear", "D • cavity deposits"
     rough = bsdf.inputs["Roughness"]
-    r = rough.links[0].from_socket if rough.is_linked else rough.default_value
+    r_base = rough.default_value
+    r = rough.links[0].from_socket if rough.is_linked else r_base
     if team:
         metal = min(metal, .12)
+
+    # Multi-scale 3D procedural meso-relief (rolled plate / cast ceramic / weld-fillet transitions)
+    # so 4096x4096 baked normal maps carry genuine physical surface character across ALL orientations
+    # while remaining proportional to surface roughness (optical glass stays optically flat).
+    if r_base > .12:
+        pos_src = local if local is not None else geom.outputs["Position"]
+        phase_attr = nt.nodes.new("ShaderNodeAttribute")
+        phase_attr.attribute_name = "finish_phase"
+        meso_pos = nt.nodes.new("ShaderNodeVectorMath")
+        meso_pos.operation = "ADD"
+        connect(pos_src, meso_pos.inputs[0])
+        nt.links.new(phase_attr.outputs["Vector"], meso_pos.inputs[1])
+
+        n_broad = nt.nodes.new("ShaderNodeTexNoise")
+        n_broad.inputs["Scale"].default_value = 5.6
+        n_broad.inputs["Detail"].default_value = 2.4
+        n_broad.inputs["Roughness"].default_value = .44
+        nt.links.new(meso_pos.outputs[0], n_broad.inputs["Vector"])
+
+        n_fine = nt.nodes.new("ShaderNodeTexNoise")
+        n_fine.inputs["Scale"].default_value = 23.5
+        n_fine.inputs["Detail"].default_value = 3.0
+        n_fine.inputs["Roughness"].default_value = .52
+        nt.links.new(meso_pos.outputs[0], n_fine.inputs["Vector"])
+
+        # Sleek liquid metals (r~0.22) get gentle aero-skin undulation; cast ceramic & battle-steel get crisp relief.
+        meso_amp = float(np.clip((r_base - .12) * .72, .07, .34))
+        broad_centered = math_node("SUBTRACT", n_broad.outputs["Fac"], .5, False)
+        fine_centered = math_node("SUBTRACT", n_fine.outputs["Fac"], .5, False)
+        meso_wave = math_node(
+            "ADD",
+            math_node("MULTIPLY", broad_centered, meso_amp * .62, False),
+            math_node("MULTIPLY", fine_centered, meso_amp * .38, False),
+            False,
+        )
+        # Concave fillet/weld depression in tight part junctions & slight raised lip at worn chamfers
+        fillet_delta = math_node(
+            "SUBTRACT",
+            math_node("MULTIPLY", wear, .055, False),
+            math_node("MULTIPLY", deposit, .115, False),
+            False,
+        )
+        meso_delta = math_node("ADD", meso_wave, fillet_delta, False)
+        height = math_node("ADD", height if height is not None else .5, meso_delta)
+
     primer = bare = oxide = None
     if fields:
         grain, depth, streak = fields
-        if height is None and (finish.rolled or finish.scratches):
+        if height is None:
             height = .5
         if finish.grain:
             node = nt.nodes.new("ShaderNodeMixRGB")
@@ -135,11 +183,14 @@ def weather(nt, bsdf, pigment, edge, dirt, gain, metal, team=False, *,
             connect(pigment, node.inputs[1])
             connect(math_node("MULTIPLY", grain, 2., False), node.inputs[2])
             pigment = node.outputs[0]
+            # Co-register micro-grain into normal bump height so ceramic/armor pores catch grazing light.
+            grain_centered = math_node("SUBTRACT", grain, .5, False)
+            height = math_node("ADD", height, math_node("MULTIPLY", grain_centered, finish.grain * .75, False))
         if finish.rolled:
-            # Only side-facing armour. BOX projects X horizontally on +/-Y.
+            # Apply full mill-rolling on flanks and 42% on dorsal/glacis plates so roof normals are never blank.
             xyz = nt.nodes.new("ShaderNodeSeparateXYZ")
             connect(geom.outputs["Normal"], xyz.inputs[0])
-            flank = math_node("ABSOLUTE", xyz.outputs["Y"])
+            flank = math_node("ADD", .42, math_node("MULTIPLY", math_node("ABSOLUTE", xyz.outputs["Y"]), .58, False))
             amount = math_node("MULTIPLY", flank, finish.rolled)
             r = mix(r, streak, amount)
             height = mix(height, streak, amount)
@@ -147,8 +198,9 @@ def weather(nt, bsdf, pigment, edge, dirt, gain, metal, team=False, *,
             enable = nt.nodes.new("ShaderNodeValue")
             enable.name = "ScoreEnable"
             enable.outputs[0].default_value = 1.
-            depth = math_node("MULTIPLY", enable.outputs[0],
-                              math_node("MULTIPLY", depth, math_node("MULTIPLY", convex, exposed)))
+            # Allow rare micro-scores across exposed armour faces as well as sharp convex edges.
+            score_zone = math_node("MULTIPLY", exposed, math_node("ADD", .22, math_node("MULTIPLY", convex, .78)))
+            depth = math_node("MULTIPLY", enable.outputs[0], math_node("MULTIPLY", depth, score_zone))
             def threshold(t):
                 return math_node("MULTIPLY", math_node("SUBTRACT", depth, t), 10.)
             primer, bare = threshold(finish.primer), threshold(finish.bare)

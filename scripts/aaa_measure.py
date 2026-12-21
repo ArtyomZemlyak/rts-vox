@@ -1,4 +1,4 @@
-"""Matched V6/V7 close-view measurements, using the sharpness lab depth raster."""
+"""Matched V6/V7/V8 close-view measurements, using the sharpness lab depth raster."""
 import argparse
 import json
 from pathlib import Path
@@ -33,7 +33,7 @@ def emission_leaks(uv, image, side=2048):
     return result
 
 
-def visible(tr,uv,scale,zoom):
+def visible(tr,uv,scale,zoom,side=2048):
     width,height=1600,900
     lo,hi=tr.min((0,1)),tr.max((0,1))
     center=(lo+hi)/2
@@ -80,54 +80,91 @@ def visible(tr,uv,scale,zoom):
     w=np.einsum('ij,ijk->ik',np.stack([r%width+.5,r//width+.5],axis=1)-xy[idx,0],inv[idx])
     weights=np.c_[1-w.sum(1),w]/v[idx,:,2]
     coords=np.einsum('ij,ijk->ik',weights/weights.sum(1,keepdims=True),uv[idx])
-    us,vs=np.clip((coords*2048).astype(int),0,2047).T
+    us,vs=np.clip((coords*side).astype(int),0,side-1).T
     return idx,us,vs
 
 
-def measure(root, model, shot):
+def measure(root, model, shot=None):
     baked=Path(root)/"baked"
-    stats=json.loads((Path(root)/"studio/stats.json").read_text())
+    stats=json.loads((Path(root)/"studio/stats.json").read_text(encoding="utf8"))
     scale=stats["scale_m"]
+    side=int(stats.get("tex_size", 2048))
     p,_,u,_,f,*_=load_glb_merged(baked/MODELS[model].glb)
     tr,uv=p[f],u[f]
-    idx,us,vs=visible(tr,uv,scale,.49 if model.endswith("t1") else .72)
+    idx,us,vs=visible(tr,uv,scale,.49 if model.endswith("t1") else .72,side=side)
     delta=uv[:,1:]-uv[:,:1]
     d=np.linalg.det(delta)
     e=tr[:,1:]-tr[:,:1]
     area=np.linalg.norm(np.cross(e[:,0],e[:,1]),axis=1)
-    density=2048*np.sqrt(abs(d)/np.maximum(area,1e-14))/scale
+    density=side*np.sqrt(abs(d)/np.maximum(area,1e-14))/scale
     # Ignore the optical swatches. Keep all other visible surfaces, even
     # hidden-alloy samples if they accidentally appear on the exterior.
     v7=(baked/"layout.json").is_file()
-    ordinary=vs>=(256 if v7 else 128)
+    ordinary=vs>=(int(round(.125*side)) if v7 else int(round(.0625*side)))
     with Image.open(baked/"normal.png") as im:
+        if im.size!=(side,side):
+            raise ValueError(f"Expected {side}x{side} normal.png, got {im.size}")
         N=np.asarray(im.convert("RGB"))[vs,us][ordinary].astype("f")/127.5-1
     slopes=np.rad2deg(np.arctan2(np.linalg.norm(N[:,:2],axis=1),N[:,2]))
-    with Image.open(shot) as im:
-        image=np.array(im.convert("L"),dtype="f")
-    def lap(x,y):
-        return round(float(nd.laplace(image[y:y+236,x:x+480]).var()),2)
-    return dict(p10_median=np.percentile(density[idx[ordinary]],[10,50]).tolist(),
-                visible_samples=int(ordinary.sum()), buried_visible=int(((vs>=390)&(vs<420)).sum()) if v7 else 0,
+    buried_lo,buried_hi=int(round(.188*side)),int(round(.209*side))
+    result=dict(tex_size=side,
+                p10_median_p90=np.percentile(density[idx[ordinary]],[10,50,90]).tolist(),
+                p10_median=np.percentile(density[idx[ordinary]],[10,50]).tolist(),
+                visible_samples=int(ordinary.sum()),
+                buried_visible=int(((vs>=buried_lo)&(vs<buried_hi)).sum()) if v7 else 0,
                 slope_p50_p90=np.percentile(slopes,[50,90]).tolist(),
-                xy_variance=float(N[:,:2].var(axis=0).sum()),
-                laplace=[lap(551,209),lap(764,467)],mean=float(image[209:445,551:1031].mean()))
+                xy_variance=float(N[:,:2].var(axis=0).sum()))
+    if shot is not None and Path(shot).is_file():
+        with Image.open(shot) as im:
+            image=np.array(im.convert("L"),dtype="f")
+        def lap(x,y):
+            return round(float(nd.laplace(image[y:y+236,x:x+480]).var()),2)
+        result.update(laplace=[lap(551,209),lap(764,467)],
+                      mean=float(image[209:445,551:1031].mean()))
+    return result
+
+
+def _measure_one(model, package, shot=None):
+    metrics = measure(package, model, shot)
+    baked = Path(package)/"baked"
+    side = metrics["tex_size"]
+    _,_,coords,_,faces,*_ = load_glb_merged(baked/MODELS[model].glb)
+    uv = coords[faces]
+    strip = .125 if (baked/"layout.json").is_file() else .0625
+    with Image.open(baked/"emissive.png") as im:
+        metrics["emission_leaks"] = emission_leaks(uv[uv[:,:,1].min(1)>strip],np.asarray(im.convert("RGB")),side=side)
+    return metrics
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model",choices=MODELS)
-    parser.add_argument("package",type=Path,help="Directory containing baked and studio")
-    parser.add_argument("shot",type=Path,help="Original 1600x900 exposed-view capture")
+    parser.add_argument("model",nargs="?",choices=MODELS)
+    parser.add_argument("package",nargs="?",type=Path,help="Directory containing baked and studio")
+    parser.add_argument("shot",nargs="?",type=Path,help="Original 1600x900 exposed-view capture")
+    parser.add_argument("--root",type=Path,default=Path("D:/rts-vox-aaa-20261219/v8-macro-crisp"),
+                        help="V8 workspace root when measuring all four flagship models")
     args = parser.parse_args()
-    with Image.open(args.shot) as capture:
-        if capture.size!=(1600,900):
-            parser.error("Use a native 1600x900 capture")
-    metrics = measure(args.package,args.model,args.shot)
-    baked = args.package/"baked"
-    _,_,coords,_,faces,*_ = load_glb_merged(baked/MODELS[args.model].glb)
-    uv = coords[faces]
-    strip = .125 if (baked/"layout.json").is_file() else .0625
-    with Image.open(baked/"emissive.png") as im:
-        metrics["emission_leaks"] = emission_leaks(uv[uv[:,:,1].min(1)>strip],np.asarray(im.convert("RGB")))
-    print(json.dumps(metrics,indent=2))
+    if args.model is None:
+        summary = {}
+        for m in MODELS:
+            pkg = args.root/m
+            candidate_shots = [
+                args.root/"phase2-shots"/m/"clean/0000.png",
+                pkg/"captures/showcase/0000.png",
+                args.root/"clean/0000.png",
+            ]
+            shot = next((s for s in candidate_shots if s.is_file()), None)
+            if shot is not None:
+                with Image.open(shot) as capture:
+                    if capture.size != (1600, 900):
+                        shot = None
+            summary[m] = _measure_one(m, pkg, shot)
+        print(json.dumps(summary, indent=2))
+    else:
+        if args.package is None:
+            parser.error("package is required when model is specified")
+        if args.shot is not None:
+            with Image.open(args.shot) as capture:
+                if capture.size!=(1600,900):
+                    parser.error("Use a native 1600x900 capture")
+        print(json.dumps(_measure_one(args.model, args.package, args.shot), indent=2))
