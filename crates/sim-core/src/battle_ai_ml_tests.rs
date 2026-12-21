@@ -1873,3 +1873,69 @@ fn salvo_hybrid_v18_shield_interception_mech_los_and_shared_meta_parity() {
     assert_eq!(batch_out[0], stock.eval_target(&batch_in[0]));
     assert_eq!(batch_out[1], stock.eval_target(&batch_in[1]));
 }
+
+#[test]
+fn tactical_ml_classifiers_and_field_roster_cover_all_35_fleet_kinds() {
+    assert_eq!(RangeUnitKind::COUNT, 35);
+    assert_eq!(RangeUnitKind::ALL.len(), 35);
+
+    for kind in RangeUnitKind::ALL {
+        let hv = is_high_value_kind(kind);
+        let lr = is_long_range_kind(kind);
+        let field = is_mobile_field_combatant(kind);
+        assert!(matches!(hv, -64 | 0 | 127), "{kind:?} hv={hv}");
+        assert!(matches!(lr, -64 | 0 | 127), "{kind:?} lr={lr}");
+
+        let expected_field = !kind.emplacement()
+            && !matches!(
+                kind,
+                RangeUnitKind::Commander
+                    | RangeUnitKind::Crawler
+                    | RangeUnitKind::SkobaDrone
+                    | RangeUnitKind::PryahaT4
+                    | RangeUnitKind::KupelT4
+            );
+        assert_eq!(field, expected_field, "{kind:?} field_roster mismatch");
+    }
+
+    assert_eq!(is_long_range_kind(RangeUnitKind::BehemothT3), 127);
+    assert_eq!(is_long_range_kind(RangeUnitKind::Walker04), 127);
+    assert_eq!(is_long_range_kind(RangeUnitKind::Spider), 127);
+    assert_eq!(is_long_range_kind(RangeUnitKind::ArtilleryTurretT3), 127);
+    assert_eq!(is_long_range_kind(RangeUnitKind::NimbusT4), 0);
+    assert_eq!(is_long_range_kind(RangeUnitKind::EclipseT1), 0);
+    assert_eq!(is_long_range_kind(RangeUnitKind::AegisVortexT1), 0);
+    assert_eq!(is_long_range_kind(RangeUnitKind::Meridian), 0);
+    assert_eq!(is_long_range_kind(RangeUnitKind::Iris), 0);
+    assert_eq!(is_long_range_kind(RangeUnitKind::Fumarole), 0);
+
+    for high in [
+        RangeUnitKind::Commander,
+        RangeUnitKind::Base,
+        RangeUnitKind::BehemothT3,
+        RangeUnitKind::NimbusT4,
+        RangeUnitKind::Spider,
+        RangeUnitKind::Walker04,
+        RangeUnitKind::RazlomT3,
+        RangeUnitKind::PryahaT4,
+        RangeUnitKind::KupelT4,
+        RangeUnitKind::ArtilleryTurretT3,
+        RangeUnitKind::NuclearSilo,
+    ] {
+        assert_eq!(is_high_value_kind(high), 127, "{high:?}");
+    }
+    for low in [
+        RangeUnitKind::Crawler,
+        RangeUnitKind::SkobaDrone,
+        RangeUnitKind::GrebenStorage,
+        RangeUnitKind::KilFactoryT1,
+        RangeUnitKind::KilFactoryT2,
+        RangeUnitKind::KilFactoryT3,
+        RangeUnitKind::KilFactoryT4,
+        RangeUnitKind::PowerPlantT1,
+        RangeUnitKind::PowerPlantT2,
+        RangeUnitKind::PowerPlantT3,
+    ] {
+        assert_eq!(is_high_value_kind(low), -64, "{low:?}");
+    }
+}

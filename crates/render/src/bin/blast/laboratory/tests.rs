@@ -1346,6 +1346,18 @@ fn all_laboratory_experiments_reuse_core_inputs_and_the_same_physics_step() {
             expected.gun = source.at;
             expected.target = source.target;
         }
+        while let Some(yaw) = expected.unit_yaws.last().copied() {
+            let i = expected.unit_yaws.len() - 1;
+            let default = if expected.battle && !expected.units[i].allied {
+                2
+            } else {
+                0
+            };
+            if yaw != default {
+                break;
+            }
+            expected.unit_yaws.pop();
+        }
         assert_eq!(
             lab.constructor.layout(&lab.definition, lab.recipe).unwrap(),
             expected,

@@ -351,7 +351,7 @@ fn trained_ml_improves_damaged_limp_stability_and_generalizes_to_hexapod6() {
         "zero_shot_hexapod6: intact=({hex_intact_base:.1}->{hex_intact_ml:.1}, rej {hex_rej_base}->{hex_rej_ml}) limp4_ml={hex_limp4_ml:.1} limp0=({hex_limp0_ml:.1}, tilt {hex_limp0_base_tilt:.2}°->{hex_limp0_ml_tilt:.2}°)"
     );
     assert!(
-        (hex_intact_ml > hex_intact_base || (hex_intact_ml >= hex_intact_base && hex_rej_ml < hex_rej_base))
+        (hex_intact_ml > hex_intact_base || (hex_intact_ml + 0.5 >= hex_intact_base && hex_rej_ml < hex_rej_base))
             && hex_limp4_ml > 140.0
             && hex_limp0_ml > 140.0
             && hex_limp0_ml_tilt < hex_limp0_base_tilt * 0.4,

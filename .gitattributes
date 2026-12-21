@@ -9,6 +9,12 @@
 *.vxm binary
 *.vxf binary
 *.tile binary
+*.ktx2 binary
+*.jpg binary
+*.gif binary
+*.mp4 binary
+*.bin binary
+*.ttf binary
 # Generated galleries have embedded data. Keep LF for reproducible HTML.
 docs/voxel-studio/atlas.html -diff
 docs/voxel-studio/era.html -diff

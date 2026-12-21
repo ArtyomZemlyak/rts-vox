@@ -11,6 +11,10 @@ fn combat_unit(u: &RangeUnit) -> bool {
         && !matches!(u.kind,RangeUnitKind::Commander|RangeUnitKind::Crawler|RangeUnitKind::SkobaDrone)
 }
 
+fn frontline_defender(u: &RangeUnit) -> bool {
+    combat_unit(u) && !u.kind.artillery()
+}
+
 /// Shared by both sides: a nearby hostile matters to the economy only if
 /// it can actually fire. Do not treat factories and collectors as threats.
 fn armed_hostile(range: &BlastRange, id: usize, side: bool, target: RangeUnitKind) -> Option<i32> {
@@ -29,15 +33,135 @@ impl BlastRange {
             && !self.unit_under_construction(*id) && matches!(u.kind,RangeUnitKind::KilFactoryT1|RangeUnitKind::KilFactoryT2|RangeUnitKind::KilFactoryT3|RangeUnitKind::KilFactoryT4))
             .min_by_key(|(id,_)|(self.production_queue(*id).is_some_and(|q|!q.is_empty()),*id)).map(|(id,_)|id)
     }
+    fn commander_accessible_budget(&self, id: usize) -> (u64, u64) {
+        let (own_held, own_cap) = self.tank_fill(id).unwrap_or((0, 0));
+        let Some(u) = self
+            .units
+            .get(id)
+            .filter(|u| u.kind == RangeUnitKind::Commander && u.status.alive)
+        else {
+            return (own_held, own_cap);
+        };
+        let near = self.units.iter().enumerate().any(|(other, s)| {
+            s.status.alive
+                && self.allied(other) == self.allied(id)
+                && matches!(s.kind, RangeUnitKind::Base | RangeUnitKind::GrebenStorage)
+                && !self.unit_under_construction(other)
+                && [0, 2]
+                    .into_iter()
+                    .map(|a| {
+                        let d = i64::from(s.motion.pos[a].to_int_trunc())
+                            - i64::from(u.motion.pos[a].to_int_trunc());
+                        d * d
+                    })
+                    .sum::<i64>()
+                    <= crate::blast::economy::construction::COMMANDER_SUPPLY_REACH.pow(2)
+        });
+        if near {
+            let (s_held, s_cap) = self.side_store(self.allied(id)).unwrap_or((0, 0));
+            (own_held.saturating_add(s_held), own_cap.saturating_add(s_cap))
+        } else {
+            (own_held, own_cap)
+        }
+    }
+    fn select_combat_product(
+        &self,
+        factory: usize,
+        army: usize,
+        available: Option<(u64, u64)>,
+        urgent: bool,
+    ) -> Option<RangeUnitKind> {
+        let data = self.mining.as_ref()?.data();
+        let factory_kind = self.units.get(factory)?.kind;
+        let produces = |kind: RangeUnitKind| {
+            data.produces(factory_kind, kind) && self.production_cost(kind).is_some()
+        };
+        let cheapest_frontline = || {
+            data.products(factory_kind)
+                .iter()
+                .copied()
+                .filter(|&k| {
+                    crate::battle_ai_ml::is_mobile_field_combatant(k) && !k.artillery()
+                })
+                .min_by_key(|&k| (self.production_cost(k).unwrap_or(u64::MAX), k.index()))
+        };
+        let fallback = || {
+            if produces(RangeUnitKind::Tank) {
+                Some(RangeUnitKind::Tank)
+            } else {
+                cheapest_frontline().or_else(|| {
+                    data.products(factory_kind)
+                        .iter()
+                        .copied()
+                        .filter(|&k| crate::battle_ai_ml::is_mobile_field_combatant(k))
+                        .min_by_key(|&k| (self.production_cost(k).unwrap_or(u64::MAX), k.index()))
+                })
+            }
+        };
+        if urgent || army < 2 {
+            return fallback();
+        }
+        let tier_roster: &[RangeUnitKind] = match factory_kind {
+            RangeUnitKind::KilFactoryT4 => &[
+                RangeUnitKind::NimbusT4,
+                RangeUnitKind::BehemothT3,
+                RangeUnitKind::Spider,
+                RangeUnitKind::Walker04,
+                RangeUnitKind::LightningTank,
+                RangeUnitKind::Strider,
+            ],
+            RangeUnitKind::KilFactoryT3 => &[
+                RangeUnitKind::BehemothT3,
+                RangeUnitKind::Walker04,
+                RangeUnitKind::Spider,
+                RangeUnitKind::Fumarole,
+                RangeUnitKind::LightningTank,
+                RangeUnitKind::Strider,
+            ],
+            RangeUnitKind::KilFactoryT2 => &[
+                RangeUnitKind::Strider,
+                RangeUnitKind::ArtilleryT2,
+                RangeUnitKind::LightningTank,
+                RangeUnitKind::Iris,
+                RangeUnitKind::EclipseT1,
+                RangeUnitKind::AegisVortexT1,
+            ],
+            _ => &[
+                RangeUnitKind::AegisVortexT1,
+                RangeUnitKind::EclipseT1,
+                RangeUnitKind::Artillery,
+                RangeUnitKind::EidolonTank,
+                RangeUnitKind::Meridian,
+                RangeUnitKind::Tank,
+            ],
+        };
+        let reserve_for = |cost: u64| match available {
+            Some((_, cap)) if cap > 0 => cost.min(cap.saturating_mul(4) / 5),
+            _ => cost,
+        };
+        let affordable = |kind: RangeUnitKind| {
+            produces(kind)
+                && available.is_none_or(|(budget, _)| {
+                    self.production_cost(kind)
+                        .is_some_and(|cost| budget >= reserve_for(cost))
+                })
+        };
+        let start = (army - 2) % tier_roster.len();
+        for offset in 0..tier_roster.len() {
+            let candidate = tier_roster[(start + offset) % tier_roster.len()];
+            if affordable(candidate) {
+                return Some(candidate);
+            }
+        }
+        fallback()
+    }
+
     /// The same economy controller can operate an existing industrial base in
     /// scenarios without a commander. It uses only live allied factories,
     /// stores and collectors; scripted idle actors are left alone.
     fn economy_without_commander(&mut self, side: bool) {
         self.assign_ai_crawlers(side);
         let Some(factory)=self.economic_factory(side) else {return;};
-        let tank_exists = self.units.iter().enumerate().any(|(id, u)| {
-            self.allied(id) == side && u.status.alive && u.kind == RangeUnitKind::Tank
-        });
         let dock_exists = self.units.iter().enumerate().any(|(id, u)| {
             self.allied(id) == side && u.status.alive && !self.unit_under_construction(id)
                 && matches!(u.kind, RangeUnitKind::Base | RangeUnitKind::GrebenStorage)
@@ -48,14 +172,21 @@ impl BlastRange {
         let army = self.units.iter().enumerate().filter(|(id, u)| {
             self.allied(*id) == side && combat_unit(u)
         }).count();
+        let combat_exists = army > 0;
         let policy=self.economic_rules().ai.as_ref();
         let need_miner=crawlers<policy.map_or(1,|p|usize::from(p.mining_crawlers));
         let limit=policy.map_or(MAX_ARMY,|p|usize::from(p.max_combat_units));
-        if (army < limit || (tank_exists && need_miner)) && self.production_queue(factory).is_none() {
-            let product = if !tank_exists { Some(RangeUnitKind::Tank) }
-                else if dock_exists && need_miner { Some(RangeUnitKind::Crawler) }
-                else if dock_exists { Some(RangeUnitKind::Tank) }
-                else { None };
+        let available = self.side_store(side);
+        if (army < limit || (combat_exists && need_miner)) && self.production_queue(factory).is_none() {
+            let product = if !combat_exists {
+                self.select_combat_product(factory, army, available, true)
+            } else if dock_exists && need_miner && self.mining.as_ref().is_some_and(|m| m.data().produces(self.units[factory].kind, RangeUnitKind::Crawler)) {
+                Some(RangeUnitKind::Crawler)
+            } else if dock_exists {
+                self.select_combat_product(factory, army, available, false)
+            } else {
+                None
+            };
             if let Some(product) = product { self.enqueue_product(factory, product, side); }
         }
     }
@@ -225,9 +356,7 @@ impl BlastRange {
             let available=self.commander_accessible_matter(commander);
             let shortage=policy.as_ref().is_some_and(|p|factory.and_then(|id|self.construction_power_networks().get(id).copied().flatten())
                 .is_some_and(|(g,d)|d>0 && u128::from(g)*100<u128::from(d)*u128::from(p.min_power_percent)));
-            let tank_exists = self.units.iter().enumerate().any(|(id, u)| {
-                self.allied(id) == side && u.status.alive && u.kind == RangeUnitKind::Tank
-            });
+            let combat_exists = fighters > 0;
             let dock_exists = self.units.iter().enumerate().any(|(id, u)| {
                 self.allied(id) == side && u.status.alive
                     && matches!(u.kind, RangeUnitKind::Base | RangeUnitKind::GrebenStorage)
@@ -307,9 +436,9 @@ impl BlastRange {
                     Some(project.kind)
                 } else if factory.is_none() {
                     Some(RangeUnitKind::KilFactoryT1)
-                } else if tank_exists && !turret_exists {
+                } else if combat_exists && !turret_exists {
                     Some(RangeUnitKind::TurretT1)
-                } else if tank_exists && !dock_exists {
+                } else if combat_exists && !dock_exists {
                     // A crawler without a dock can fill up but never deliver.
                     // The base also supplies the construction power that the
                     // starting commander alone cannot provide at full rate.
@@ -405,14 +534,14 @@ impl BlastRange {
                 let reach=policy.as_ref().map_or(DEFENCE_RADIUS,|p|i64::from(p.defence_radius));
                 dx * dx + dz * dz <= reach * reach
             });
-            let field_tanks = self.units.iter().enumerate().filter(|(id, u)| {
-                self.allied(*id) == side && u.status.alive && u.kind == RangeUnitKind::Tank
+            let field_defenders = self.units.iter().enumerate().filter(|(id, u)| {
+                self.allied(*id) == side && frontline_defender(u)
             }).count();
-            let need_defender = defensive_need && field_tanks < 2;
+            let need_defender = defensive_need && field_defenders < 2;
             let queue = self.production_queue(factory);
             // A saved battle can already have an unfinished crawler when its
-            // tank or its dock was lost. Refund it so the side can recover.
-            if (!tank_exists || !dock_exists || need_defender)
+            // defender or its dock was lost. Refund it so the side can recover.
+            if (!combat_exists || !dock_exists || need_defender)
                 && queue
                     .as_ref()
                     .is_some_and(|q| q.len() == 1 && q[0] == RangeUnitKind::Crawler)
@@ -424,18 +553,48 @@ impl BlastRange {
             let max_army=policy.as_ref().map_or(MAX_ARMY,|p|usize::from(p.max_combat_units));
             let need_miner=miners<policy.as_ref().map_or(1,|p|usize::from(p.mining_crawlers));
             let project=self.construction_sites().iter().any(|s|!s.complete && self.can_commander_build(commander,s.id));
-            let can_spend=need_defender || !tank_exists || need_miner
-                || (!project && available>=self.production_cost(RangeUnitKind::Tank).unwrap_or(u64::MAX));
-            if (army < max_army || (tank_exists && need_miner && !need_defender)) && can_spend && self.production_queue(factory).is_none()
-                && (!tank_exists || dock_exists || need_defender) {
-                let product = if !tank_exists || need_defender {
-                    RangeUnitKind::Tank
-                } else if need_miner {
-                    RangeUnitKind::Crawler
+            let budget = self.commander_accessible_budget(commander);
+            let planned_combat = self.select_combat_product(
+                factory,
+                army,
+                Some(budget),
+                !combat_exists || need_defender,
+            );
+            let min_combat_cost = planned_combat
+                .and_then(|k| self.production_cost(k))
+                .or_else(|| self.production_cost(RangeUnitKind::Tank))
+                .map(|cost| {
+                    if budget.1 > 0 {
+                        cost.min(budget.1.saturating_mul(4) / 5)
+                    } else {
+                        cost
+                    }
+                })
+                .unwrap_or(u64::MAX);
+            let can_spend = need_defender
+                || !combat_exists
+                || need_miner
+                || (!project && available >= min_combat_cost);
+            if (army < max_army || (combat_exists && need_miner && !need_defender))
+                && can_spend
+                && self.production_queue(factory).is_none()
+                && (!combat_exists || dock_exists || need_defender)
+            {
+                let product = if !combat_exists || need_defender {
+                    planned_combat
+                } else if need_miner
+                    && self
+                        .mining
+                        .as_ref()
+                        .is_some_and(|m| m.data().produces(self.units[factory].kind, RangeUnitKind::Crawler))
+                {
+                    Some(RangeUnitKind::Crawler)
                 } else {
-                    RangeUnitKind::Tank
+                    planned_combat
                 };
-                self.enqueue_product(factory, product, side);
+                if let Some(product) = product {
+                    self.enqueue_product(factory, product, side);
+                }
             }
         }
     }
@@ -565,16 +724,17 @@ mod tests {
     #[test]
     fn economy_balance_ai_reserves_projects_and_prints_after_resupply() {
         let mut r=battle();
+        let price=r.construction_cost(RangeUnitKind::KilFactoryT1).unwrap();
         let own=r.mining.as_ref().unwrap().tank(0).unwrap();
         let enemy=r.mining.as_ref().unwrap().tank(1).unwrap();
-        r.matter.economy.ledger.generate(own,50_000_000);
-        r.matter.economy.ledger.generate(enemy,100_000_000);
+        r.matter.economy.ledger.generate(own,price/2);
+        r.matter.economy.ledger.generate(enemy,price);
         r.economic_ai_phase();
         assert!(matches!(r.battle.actors[0].order,battle::Order::Dig(_)),"poor side must accumulate, {:?}",r.battle.actors[0].order);
         assert!(matches!(r.battle.actors[1].order,battle::Order::Build(_)),"stocked side must start, {:?}",r.battle.actors[1].order);
         for _ in 0..INTERVAL { r.step(); }
         assert!(r.construction_sites().iter().any(|s|s.delivered>0),"stocked commander never printed");
-        r.matter.economy.ledger.generate(own,100_000_000);
+        r.matter.economy.ledger.generate(own,price);
         r.economic_ai_phase();
         assert!(matches!(r.battle.actors[0].order,battle::Order::Build(_)),"resupplied side must commit its reserve");
         assert!(r.matter.economy.ledger.balanced());
@@ -1073,6 +1233,105 @@ mod tests {
         assert!(r.construction_sites()[site].delivered > 0,
             "enemy site received no material: site={:?}, order={:?}, position={:?}", r.construction_sites()[site], r.battle.actors[1].order, r.units[1].at);
         assert!(r.matter.economy.ledger.balanced());
+    }
+
+    #[test]
+    fn tier_economy_monotonicity_and_ai_factory_fleet_awareness() {
+        let stock = modding::range_economy::RangeEconomy::stock();
+        for (name, text) in [
+            ("alpine-pass", include_str!("../../../data/range-alpine-pass.ron")),
+            ("ore-junction", include_str!("../../../data/range-ore-junction.ron")),
+            ("quarries", include_str!("../../../data/range-quarries.ron")),
+            ("wind-ridge", include_str!("../../../data/range-wind-ridge.ron")),
+        ] {
+            let map = RangeLayout::from_ron(text).expect(name);
+            let econ = map.economy.as_ref().expect(name);
+            for kind in [
+                RangeUnitKind::EclipseT1,
+                RangeUnitKind::AegisVortexT1,
+                RangeUnitKind::BehemothT3,
+                RangeUnitKind::NimbusT4,
+            ] {
+                assert_eq!(
+                    econ.kind(kind).unwrap().body_density,
+                    stock.kind(kind).unwrap().body_density,
+                    "{name} {kind:?} body_density out of sync with range-economy.ron"
+                );
+            }
+        }
+
+        let r = battle();
+        let cost = |k: RangeUnitKind| r.production_cost(k).expect("producible combat unit");
+        assert!(cost(RangeUnitKind::Tank) < cost(RangeUnitKind::AegisVortexT1));
+        assert!(cost(RangeUnitKind::Tank) < cost(RangeUnitKind::EclipseT1));
+        assert!(cost(RangeUnitKind::AegisVortexT1) < cost(RangeUnitKind::Strider));
+        assert!(cost(RangeUnitKind::EclipseT1) < cost(RangeUnitKind::Strider));
+        assert!(cost(RangeUnitKind::Strider) < cost(RangeUnitKind::ArtilleryT2));
+        assert!(cost(RangeUnitKind::ArtilleryT2) < cost(RangeUnitKind::LightningTank));
+        assert!(cost(RangeUnitKind::EidolonTank) < cost(RangeUnitKind::LightningTank));
+        assert!(cost(RangeUnitKind::LightningTank) < cost(RangeUnitKind::BehemothT3));
+        assert!(cost(RangeUnitKind::BehemothT3) < cost(RangeUnitKind::NimbusT4));
+        assert!(cost(RangeUnitKind::PryahaT4) < cost(RangeUnitKind::NimbusT4));
+        assert!(cost(RangeUnitKind::KupelT4) < cost(RangeUnitKind::NimbusT4));
+        if cfg!(feature = "foundry") {
+            assert!(cost(RangeUnitKind::AegisVortexT1) < cost(RangeUnitKind::EclipseT1));
+            assert!(cost(RangeUnitKind::Walker04) < cost(RangeUnitKind::BehemothT3));
+            assert!(cost(RangeUnitKind::Spider) < cost(RangeUnitKind::NimbusT4));
+        }
+
+        // Verify AI recognizes non-Tank VXM2 defenders and produces tier-matched fleet units.
+        for (factory_kind, expected_top) in [
+            (RangeUnitKind::KilFactoryT1, RangeUnitKind::AegisVortexT1),
+            (RangeUnitKind::KilFactoryT2, RangeUnitKind::Strider),
+            (RangeUnitKind::KilFactoryT3, RangeUnitKind::BehemothT3),
+            (RangeUnitKind::KilFactoryT4, RangeUnitKind::NimbusT4),
+        ] {
+            let mut r = battle();
+            r.units[1].status.weapon = false;
+            r.place_sandbox_unit(RangeUnitKind::PowerPlantT3, true, [500, 16, 1000], 0)
+                .unwrap();
+            r.place_sandbox_unit(RangeUnitKind::Base, true, [900, 16, 1920], 0)
+                .unwrap();
+            r.place_sandbox_unit(RangeUnitKind::TurretT1, true, [1200, 16, 1200], 0)
+                .unwrap();
+            for x in [700, 1500] {
+                r.place_sandbox_unit(RangeUnitKind::Crawler, true, [x, 16, 2500], 0)
+                    .unwrap();
+            }
+            // Two EclipseT1 defenders satisfy combat_exists and army >= 2 without any Tank.
+            r.place_sandbox_unit(RangeUnitKind::EclipseT1, true, [250, 16, 2400], 0)
+                .unwrap();
+            r.place_sandbox_unit(RangeUnitKind::EclipseT1, true, [250, 16, 2700], 0)
+                .unwrap();
+            let factory = r
+                .place_sandbox_unit(factory_kind, true, [1450, 16, 1600], 0)
+                .unwrap();
+            // Satisfy max_factories (2) so the commander does not reserve for an expansion site.
+            r.place_sandbox_unit(RangeUnitKind::KilFactoryT1, true, [1450, 16, 2150], 0)
+                .unwrap();
+            r.haul_phase();
+            let (_, store_cap) = r.side_store(true).unwrap();
+            let (_, tank_cap) = r.tank_fill(0).unwrap();
+            let store = r.mining().unwrap().haul().unwrap().store(true);
+            let tank = r.mining().unwrap().tank(0).unwrap();
+            let ground = r.matter.economy.ground;
+            r.matter.economy.ledger.reveal(ground, store_cap + tank_cap);
+            assert_eq!(
+                r.matter.economy.ledger.transfer(ground, store, store_cap),
+                store_cap
+            );
+            assert_eq!(
+                r.matter.economy.ledger.transfer(ground, tank, tank_cap),
+                tank_cap
+            );
+            r.economic_ai_phase();
+            assert_eq!(
+                r.production_queue(factory),
+                Some(vec![expected_top]),
+                "{factory_kind:?} should produce tier-matched {expected_top:?}"
+            );
+            assert!(r.matter.economy.ledger.balanced());
+        }
     }
 
 }

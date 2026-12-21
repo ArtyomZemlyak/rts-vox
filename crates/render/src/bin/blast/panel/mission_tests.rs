@@ -300,11 +300,6 @@ fn mission_stock_playthroughs_use_real_orders_and_reach_victory() {
     // Later stock entries include scripted economy scenarios without a Reach goal.
     for id in 6..=17 {
         let (mut sim, mut run) = setup(id);
-        if id == 10 {
-            let target = &sim.units[3].body;
-            let (price, _) = sim.matter.body_price(target, [0; 3]);
-            println!("T1 cell={}mm price={}mJ", target.mm, price);
-        }
         let own: Vec<_> = (0..sim.units.len()).filter(|&i| sim.allied(i)).collect();
         for _ in 0..60 {
             sim.step();
@@ -322,7 +317,7 @@ fn mission_stock_playthroughs_use_real_orders_and_reach_victory() {
             }
         }
         if id == 16 {
-            attack(&mut sim, &[0], 4);
+            attack(&mut sim, &[0], 5);
         }
         if id == 17 {
             move_group(&mut sim, &[4], [5660, 3400]);
@@ -347,14 +342,99 @@ fn mission_stock_playthroughs_use_real_orders_and_reach_victory() {
                 println!("mission={id} tick={} step={}", sim.tick, run.step);
                 previous_step = run.step;
                 target = None;
+                if (13..=14).contains(&id) && run.step == 1 {
+                    move_group(&mut sim, &actors, [3680, 2820]);
+                } else if id == 15 && run.step == 1 {
+                    move_group(&mut sim, &actors, [3920, 2980]);
+                } else if id == 16 && run.step == 1 {
+                    move_group(&mut sim, &actors, [3400, 2980]);
+                }
             }
             if let Some(range_skirmish::MissionStep {
                 goal: MissionGoal::Destroy { actors: foes },
                 ..
             }) = run.definition.steps.get(run.step)
             {
-                let next = foes.iter().copied().find(|&i| sim.units[i].status.alive);
-                if next != target {
+                let next = if id == 16 {
+                    [5, 4, 6, 7]
+                        .into_iter()
+                        .find(|&i| foes.contains(&i) && sim.units[i].status.alive)
+                        .or_else(|| foes.iter().copied().find(|&i| sim.units[i].status.alive))
+                } else {
+                    foes.iter().copied().find(|&i| sim.units[i].status.alive)
+                };
+                if (13..=16).contains(&id) {
+                    if id == 15 {
+                        if let Some(nearest_tank) = [4, 5, 6, 7]
+                            .into_iter()
+                            .filter(|&i| sim.units[i].status.alive)
+                            .min_by_key(|&i| sim.units[i].motion.pos[0].to_int_trunc())
+                            .or(next)
+                        {
+                            if sim.units[0].status.alive
+                                && sim.battle.actors[0].order != Order::Attack(nearest_tank)
+                            {
+                                sim.battle_order(0, Order::Attack(nearest_tank), None);
+                            }
+                        }
+                    } else if id == 16 {
+                        if let Some(t) = next {
+                            if sim.units[0].status.alive
+                                && sim.battle.actors[0].order != Order::Attack(t)
+                            {
+                                sim.battle_order(0, Order::Attack(t), None);
+                            }
+                        }
+                    }
+                    let guard = match id {
+                        15 => [3920, 2980],
+                        16 => [3400, 2980],
+                        _ => [3680, 2820],
+                    };
+                    let close = if id == 15 {
+                        foes.iter()
+                            .copied()
+                            .filter(|&i| {
+                                sim.units[i].status.alive
+                                    && sim.units[i].motion.pos[0].to_int_trunc()
+                                        <= if i == 8 { 4150 } else { 3980 }
+                            })
+                            .min_by_key(|&i| sim.units[i].motion.pos[0].to_int_trunc())
+                    } else if id == 16 {
+                        foes.iter()
+                            .copied()
+                            .filter(|&i| {
+                                sim.units[i].status.alive
+                                    && ((sim.units[i].kind == RangeUnitKind::ArtilleryT2
+                                        && sim.units[i].motion.pos[0].to_int_trunc() <= 5300)
+                                        || sim.units[i].motion.pos[0].to_int_trunc() <= 3980)
+                            })
+                            .min_by_key(|&i| sim.units[i].motion.pos[0].to_int_trunc())
+                            .or_else(|| next.filter(|&t| t >= 6))
+                    } else {
+                        foes.iter().copied().find(|&i| {
+                            sim.units[i].status.alive
+                                && sim.units[i].motion.pos[0].to_int_trunc() <= 3980
+                        })
+                    };
+                    if close != target {
+                        target = close;
+                        if let Some(c) = close {
+                            attack(&mut sim, &actors, c);
+                        } else if actors.iter().any(|&a| sim.units[a].status.alive) {
+                            move_group(&mut sim, &actors, guard);
+                        }
+                    }
+                    if id == 16 && close.is_none() {
+                        for &a in &actors {
+                            if sim.units[a].status.alive
+                                && sim.battle.actors[a].order == Order::Auto
+                            {
+                                sim.battle_order(a, Order::Hold, None);
+                            }
+                        }
+                    }
+                } else if next != target {
                     target = next;
                     if let Some(t) = next {
                         if id == 8 && !flank {
@@ -367,10 +447,6 @@ fn mission_stock_playthroughs_use_real_orders_and_reach_victory() {
                                     sim.units[t].motion.pos[2].to_int_trunc() + (n as i32 - 1) * 80,
                                 ];
                                 sim.battle_order(i, Order::Move, Some(point));
-                            }
-                        } else if (13..=15).contains(&id) {
-                            for &i in &own {
-                                sim.battle_order(i, Order::Auto, None);
                             }
                         } else if id == 17 {
                             attack(&mut sim, &[4], 9);

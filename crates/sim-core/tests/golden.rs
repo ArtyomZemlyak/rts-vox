@@ -186,7 +186,10 @@ use sim_core::blast::BlastRange;
 // Shared compact/dense section-on-chip push (B1), removal of the 512-cell section-push skip (B8),
 // parked resting-chip wake fix (`working_room > 0`), and rigid-axle slope plane alignment (M1)
 // (`0xc17c_4c73_4a67_e869`, bit-exact across all 600 ticks on workers 1/2/4/8 and 300+300 save/load).
-const GOLDEN_600: u64 = 0xc17c_4c73_4a67_e869;
+// Multi-leg gait/IK & deep-bore integration (`bf77334b`) plus sequential `segment_proofs` eviction,
+// 35-unit tactical/economic AI parity, and cell-volume-scaled stream body fracture budgets
+// (`0xb31c_7212_905b_da17`, bit-exact across all 600 ticks on workers 1/2/4/8 and 300+300 save/load).
+const GOLDEN_600: u64 = 0xb31c_7212_905b_da17;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

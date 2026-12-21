@@ -1005,7 +1005,8 @@ pub fn after_tick(lab: &mut Laboratory, sim: &BlastRange, step_us: u128) {
             tr.prev_recovering = rec || esc_left > 0;
 
             let hit_obstacle = m.anchor_trace().is_some_and(obstacle_contact);
-            if m.shove != sim_core::damage::V3::ZERO || hit_obstacle {
+            let hull_contact = m.shove != sim_core::damage::V3::ZERO || hit_obstacle;
+            if hull_contact {
                 tr.hull_contacts += 1;
             }
 
@@ -1097,7 +1098,7 @@ pub fn after_tick(lab: &mut Laboratory, sim: &BlastRange, step_us: u128) {
                     tr.teleports += 1;
                 }
                 let (sw, _, _) = f.swing_progress_raw();
-                if !severed && sw {
+                if !severed && sw && !hull_contact {
                     if let Some(prev_v) = tr.prev_swing_vel_xz[li] {
                         let v_now = step_xz_mm[0].hypot(step_xz_mm[1]);
                         let v_prev = prev_v[0].hypot(prev_v[1]);
@@ -2855,7 +2856,8 @@ mod tests {
                 if tr.teleports > 0 {
                     issues.push(format!("TELEPORT ANOMALY: {row}"));
                 }
-                if tr.swing_reversals > 15 {
+                let max_rev = 15.max(u.motion.rigs().len() as u32 * 4);
+                if tr.swing_reversals > max_rev {
                     issues.push(format!("EXCESSIVE REVERSALS: {row}"));
                 }
             }

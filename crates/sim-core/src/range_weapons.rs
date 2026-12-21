@@ -939,7 +939,21 @@ impl BlastRange {
             let pressure = tuning.work;
             let need = u.resistance(p, config);
             if pressure >= need {
-                self.matter.begin(tuning.fracture_j, 1);
+                // `tuning.fracture_j` is authored per world-unit cell (`100 mm` cube);
+                // scale the per-contact body claim budget to the struck part's physical
+                // cell volume (`(body.mm / WORLD_MM)^3`) so coarse Foundry cells preserve
+                // the exact T1/T2 vs T3 armour fracture threshold (`CLAUDE.md:130`).
+                let body_mm = if part == 0 {
+                    u.body.mm
+                } else {
+                    u.body.segments[part - 1].body.mm
+                };
+                let mut body_tuning = tuning.clone();
+                body_tuning.fracture_j = (u64::from(tuning.fracture_j)
+                    * u64::from(body_mm).max(1).pow(3))
+                    .div_ceil(u64::from(voxel::unit::WORLD_MM).pow(3))
+                    .min(u64::from(u32::MAX)) as u32;
+                self.matter.begin(body_tuning.fracture_j, 1);
                 let result = if part == 0 {
                     self.matter.body(id, u, cell, &u.root_frame(cell[1]), at)
                 } else {
@@ -948,7 +962,13 @@ impl BlastRange {
                 };
                 if !matches!(result, matter::ClaimResult::Applied) {
                     if matches!(result, matter::ClaimResult::Deferred) {
-                        self.defer_stream_contact(Some((id, part, cell)), p, at, tuning, config);
+                        self.defer_stream_contact(
+                            Some((id, part, cell)),
+                            p,
+                            at,
+                            &body_tuning,
+                            config,
+                        );
                     }
                     return;
                 }
@@ -2993,5 +3013,50 @@ mod tests {
         }
         assert!(s.shields[0].hits > 0);
         assert_eq!(s.units[0].revision, 0);
+    }
+
+    #[test]
+    fn machine_gun_claims_t1_and_t2_steel_at_100mm_and_200mm_while_refusing_t3_composite() {
+        for (kind, expect_removed) in [
+            (RangeUnitKind::TurretT1, true),
+            (RangeUnitKind::TurretT2, true),
+            (RangeUnitKind::BehemothT3, false),
+        ] {
+            for mm in [100u16, 200u16] {
+                let mut r = range(Delivery::MachineGun, false, true);
+                let mut u = RangeUnit::of_kind(kind, [359, 16, 336]);
+                if u.body.mm != mm {
+                    u.body = u.body.resampled(mm).unwrap();
+                    let head = u.motion.drive.head;
+                    u.update_pose(head);
+                }
+                r.units = vec![u];
+                r.matter = matter::Matter::new(&r.units);
+                let body = &r.units[0].body;
+                let cell = (0..usize::from(body.vol.nx))
+                    .flat_map(|x| {
+                        (0..usize::from(body.vol.ny)).flat_map(move |y| {
+                            (0..usize::from(body.vol.nz)).map(move |z| [x, y, z])
+                        })
+                    })
+                    .find(|&[x, y, z]| {
+                        body.vol.get(x, y, z)
+                            && body.part_at(x, y, z) == voxel::Part::Armour
+                    })
+                    .expect("armour cell");
+                let p = r.units[0].world_pos(cell);
+                let tuning = r.streams.tuning.machine_gun.clone();
+                let cfg = r.config;
+                for _ in 0..4 {
+                    r.stream_contact(p, &tuning, false, r.gun.at, &cfg);
+                }
+                assert_eq!(
+                    !r.units[0].removed.is_empty(),
+                    expect_removed,
+                    "{kind:?} at {mm}mm"
+                );
+                assert!(r.matter.economy.ledger.balanced(), "{kind:?} at {mm}mm");
+            }
+        }
     }
 }

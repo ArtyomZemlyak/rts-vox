@@ -5,6 +5,7 @@
 
 # Артефакты сборки и запуска
 /out/
+/crates/*/out/
 /dist/
 *.log
 
@@ -12,6 +13,7 @@
 /.agent-out/
 /screenshots/
 /.codex-remote-attachments/
+/.codex-attachments/
 
 # Golden-файлы, помеченные как временные
 *.golden.tmp
@@ -34,3 +36,4 @@ __pycache__/
 /target-render/
 /target-nav/
 /.venv-ml/
+/mnist-weights/

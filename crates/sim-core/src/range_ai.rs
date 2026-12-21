@@ -509,20 +509,7 @@ impl Rules<'_> {
                 .iter()
                 .filter(|u| {
                     u.allied == side
-                        && matches!(
-                            u.kind,
-                            RangeUnitKind::Tank
-                                | RangeUnitKind::LightningTank
-                                | RangeUnitKind::EidolonTank
-                                | RangeUnitKind::EclipseT1
-                                | RangeUnitKind::AegisVortexT1
-                                | RangeUnitKind::BehemothT3
-                                | RangeUnitKind::NimbusT4
-                                | RangeUnitKind::Artillery
-                                | RangeUnitKind::ArtilleryT2
-                                | RangeUnitKind::Strider
-                                | RangeUnitKind::Spider
-                        )
+                        && crate::battle_ai_ml::is_mobile_field_combatant(u.kind)
                 })
                 .count()
         };

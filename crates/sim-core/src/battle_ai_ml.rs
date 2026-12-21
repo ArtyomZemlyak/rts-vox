@@ -436,7 +436,7 @@ fn nearest_safe_cover_shield(
 }
 
 #[inline]
-fn is_high_value_kind(kind: RangeUnitKind) -> i8 {
+pub(crate) fn is_high_value_kind(kind: RangeUnitKind) -> i8 {
     match kind {
         RangeUnitKind::Commander
         | RangeUnitKind::Base
@@ -445,41 +445,116 @@ fn is_high_value_kind(kind: RangeUnitKind) -> i8 {
         | RangeUnitKind::ArtilleryTurretT2
         | RangeUnitKind::ArtilleryTurretT3
         | RangeUnitKind::Spider
+        | RangeUnitKind::Walker04
+        | RangeUnitKind::BehemothT3
+        | RangeUnitKind::NimbusT4
+        | RangeUnitKind::RazlomT3
+        | RangeUnitKind::PryahaT4
+        | RangeUnitKind::KupelT4
         | RangeUnitKind::NuclearSilo => 127,
         RangeUnitKind::Crawler
+        | RangeUnitKind::SkobaDrone
+        | RangeUnitKind::GrebenStorage
         | RangeUnitKind::KilFactoryT1
         | RangeUnitKind::KilFactoryT2
-        | RangeUnitKind::GrebenStorage => -64,
-        _ => 0,
+        | RangeUnitKind::KilFactoryT3
+        | RangeUnitKind::KilFactoryT4
+        | RangeUnitKind::PowerPlantT1
+        | RangeUnitKind::PowerPlantT2
+        | RangeUnitKind::PowerPlantT3 => -64,
+        RangeUnitKind::Tank
+        | RangeUnitKind::EidolonTank
+        | RangeUnitKind::EclipseT1
+        | RangeUnitKind::AegisVortexT1
+        | RangeUnitKind::Meridian
+        | RangeUnitKind::Strider
+        | RangeUnitKind::Iris
+        | RangeUnitKind::LightningTank
+        | RangeUnitKind::Fumarole
+        | RangeUnitKind::TurretT1
+        | RangeUnitKind::TurretT2 => 0,
     }
 }
 
 #[inline]
-fn is_long_range_kind(kind: RangeUnitKind) -> i8 {
-    if kind.artillery()
-        || matches!(
-            kind,
-            RangeUnitKind::Spider
-                | RangeUnitKind::ArtilleryTurretT2
-                | RangeUnitKind::ArtilleryTurretT3
-        )
-    {
-        127
-    } else if matches!(
-        kind,
+pub(crate) fn is_long_range_kind(kind: RangeUnitKind) -> i8 {
+    match kind {
+        RangeUnitKind::Artillery
+        | RangeUnitKind::ArtilleryT2
+        | RangeUnitKind::Spider
+        | RangeUnitKind::Walker04
+        | RangeUnitKind::BehemothT3
+        | RangeUnitKind::ArtilleryTurretT2
+        | RangeUnitKind::ArtilleryTurretT3
+        | RangeUnitKind::RazlomT3
+        | RangeUnitKind::NuclearSilo => 127,
         RangeUnitKind::Tank
-            | RangeUnitKind::Strider
-            | RangeUnitKind::Commander
-            | RangeUnitKind::LightningTank
-            | RangeUnitKind::EidolonTank
-            | RangeUnitKind::EclipseT1
-            | RangeUnitKind::AegisVortexT1
-            | RangeUnitKind::BehemothT3
-            | RangeUnitKind::NimbusT4
-    ) {
-        0
-    } else {
-        -64
+        | RangeUnitKind::EidolonTank
+        | RangeUnitKind::EclipseT1
+        | RangeUnitKind::AegisVortexT1
+        | RangeUnitKind::Meridian
+        | RangeUnitKind::Strider
+        | RangeUnitKind::Iris
+        | RangeUnitKind::LightningTank
+        | RangeUnitKind::Fumarole
+        | RangeUnitKind::NimbusT4
+        | RangeUnitKind::Commander => 0,
+        RangeUnitKind::TurretT1
+        | RangeUnitKind::TurretT2
+        | RangeUnitKind::Base
+        | RangeUnitKind::Crawler
+        | RangeUnitKind::SkobaDrone
+        | RangeUnitKind::GrebenStorage
+        | RangeUnitKind::KilFactoryT1
+        | RangeUnitKind::KilFactoryT2
+        | RangeUnitKind::KilFactoryT3
+        | RangeUnitKind::KilFactoryT4
+        | RangeUnitKind::PowerPlantT1
+        | RangeUnitKind::PowerPlantT2
+        | RangeUnitKind::PowerPlantT3
+        | RangeUnitKind::PryahaT4
+        | RangeUnitKind::KupelT4 => -64,
+    }
+}
+
+#[inline]
+pub(crate) fn is_mobile_field_combatant(kind: RangeUnitKind) -> bool {
+    match kind {
+        RangeUnitKind::Tank
+        | RangeUnitKind::LightningTank
+        | RangeUnitKind::EidolonTank
+        | RangeUnitKind::EclipseT1
+        | RangeUnitKind::AegisVortexT1
+        | RangeUnitKind::Meridian
+        | RangeUnitKind::Iris
+        | RangeUnitKind::Fumarole
+        | RangeUnitKind::BehemothT3
+        | RangeUnitKind::NimbusT4
+        | RangeUnitKind::Artillery
+        | RangeUnitKind::ArtilleryT2
+        | RangeUnitKind::Strider
+        | RangeUnitKind::Spider
+        | RangeUnitKind::Walker04 => true,
+        RangeUnitKind::Commander
+        | RangeUnitKind::Crawler
+        | RangeUnitKind::SkobaDrone
+        | RangeUnitKind::PryahaT4
+        | RangeUnitKind::KupelT4
+        | RangeUnitKind::Base
+        | RangeUnitKind::GrebenStorage
+        | RangeUnitKind::TurretT1
+        | RangeUnitKind::TurretT2
+        | RangeUnitKind::ArtilleryTurretT2
+        | RangeUnitKind::ArtilleryTurretT3
+        | RangeUnitKind::RazlomT3
+        | RangeUnitKind::NuclearSilo
+        | RangeUnitKind::KilFactoryT1
+        | RangeUnitKind::KilFactoryT2
+        | RangeUnitKind::KilFactoryT3
+        | RangeUnitKind::KilFactoryT4
+        | RangeUnitKind::PowerPlantT1
+        | RangeUnitKind::PowerPlantT2
+        | RangeUnitKind::PowerPlantT3 => false,
     }
 }
 
@@ -1161,23 +1236,7 @@ pub(crate) fn decide_tactical_ml_traced_with_meta(
         observation
             .units
             .iter()
-            .filter(|u| {
-                u.allied == side
-                    && matches!(
-                        u.kind,
-                        RangeUnitKind::Tank
-                            | RangeUnitKind::LightningTank
-                            | RangeUnitKind::EidolonTank
-                            | RangeUnitKind::EclipseT1
-                            | RangeUnitKind::AegisVortexT1
-                            | RangeUnitKind::BehemothT3
-                            | RangeUnitKind::NimbusT4
-                            | RangeUnitKind::Artillery
-                            | RangeUnitKind::ArtilleryT2
-                            | RangeUnitKind::Strider
-                            | RangeUnitKind::Spider
-                    )
-            })
+            .filter(|u| u.allied == side && is_mobile_field_combatant(u.kind))
             .count()
     };
     let allied_field = field_strength(&allies);

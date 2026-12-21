@@ -10124,7 +10124,7 @@ impl Motion {
                 }
             };
             if pose.blocked != 0 || pose.tilt || (pose.steep && step > 0) {
-                self.segment_proofs.swap_remove(idx);
+                self.segment_proofs.remove(idx);
                 return false;
             }
             if let Some(prev) = prev_pose {
@@ -10133,7 +10133,7 @@ impl Motion {
                     pose,
                     TransitionPolicy::fine(shape, prev.steep && step == 1),
                 ) {
-                    self.segment_proofs.swap_remove(idx);
+                    self.segment_proofs.remove(idx);
                     return false;
                 }
             }

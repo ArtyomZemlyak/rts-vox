@@ -2178,15 +2178,16 @@ fn fleet_chassis_factory_and_sandbox_keep_the_full_rig_and_battle_role() {
         (RangeUnitKind::KilFactoryT1,RangeUnitKind::Meridian,Weapon::Kinetic),
         (RangeUnitKind::KilFactoryT2,RangeUnitKind::Iris,Weapon::Energy),
         (RangeUnitKind::KilFactoryT3,RangeUnitKind::Fumarole,Weapon::Blast),
-        #[cfg(feature = "foundry")]
         (RangeUnitKind::KilFactoryT1,RangeUnitKind::EclipseT1,Weapon::Kinetic),
-        #[cfg(feature = "foundry")]
         (RangeUnitKind::KilFactoryT1,RangeUnitKind::AegisVortexT1,Weapon::Energy),
-        #[cfg(feature = "foundry")]
         (RangeUnitKind::KilFactoryT3,RangeUnitKind::BehemothT3,Weapon::Siege),
-        #[cfg(feature = "foundry")]
         (RangeUnitKind::KilFactoryT4,RangeUnitKind::NimbusT4,Weapon::Annihilation),
     ] {
+        let expect_authored = cfg!(feature = "foundry")
+            || matches!(
+                kind,
+                RangeUnitKind::Meridian | RangeUnitKind::Iris | RangeUnitKind::Fumarole
+            );
         let mut layout = arena_of([factory, RangeUnitKind::Tank]).layout.unwrap();
         layout.idle_enemies = true;
         layout.endless_battle = true;
@@ -2215,7 +2216,7 @@ fn fleet_chassis_factory_and_sandbox_keep_the_full_rig_and_battle_role() {
         assert_eq!(economy.ledger.reveal(economy.ground,seed),seed);
         assert_eq!(economy.ledger.transfer(economy.ground,store,seed),seed);
         let placed=r.place_sandbox_unit(kind,true,[380,16,350],1).expect("free placement");
-        assert!(r.units[placed].authored_template().is_some(), "{kind:?} in sandbox");
+        assert_eq!(r.units[placed].authored_template().is_some(), expect_authored, "{kind:?} in sandbox");
         r.start_battle().unwrap();
         assert!(r.battle_order(placed, Order::Hold, None));
         assert_eq!(r.execute_battle_command(battle::commands::Command::Produce { actor:0,kind }),
@@ -2231,7 +2232,7 @@ fn fleet_chassis_factory_and_sandbox_keep_the_full_rig_and_battle_role() {
             let unit=&r.units[id];
             assert_eq!(unit.kind,kind);
             assert!(unit.status.alive && unit.status.weapon && unit.barrel_connected(0),"{kind:?} {id}");
-            assert!(unit.authored_template().is_some(),"{kind:?} {id}");
+            assert_eq!(unit.authored_template().is_some(),expect_authored,"{kind:?} {id}");
             assert_eq!(unit.body.turret_y,standard.body.turret_y);
             assert_eq!(unit.body.segments.len(),standard.body.segments.len());
             assert_eq!(r.battle_weapon(id),Some(expected));
