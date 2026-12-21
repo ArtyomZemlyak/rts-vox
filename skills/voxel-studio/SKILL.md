@@ -53,6 +53,6 @@ Only `crates/render/src/model/armor_ext.wgsl` may use Bevy imports and shader
 defs. Keep signed remainder out of all WGSL. EclipseT1 has twin kinetic barrels.
 The single Studio source bore is mirrored in the registered physical body.
 
-Use [world kits](../voxel-studio/references/world-kits.md) for `world-build`,
+Use [world kits](references/world-kits.md) for `world-build`,
 smooth terrain, destructible structures, instanced trees and rocks. Compare
 `--look golden`, `overcast`, `dusk` and `legacy` with a fixed camera.

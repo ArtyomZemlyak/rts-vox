@@ -19,7 +19,7 @@ Check source hashes, rights, resolution and tile registration. Keep input files 
 ```powershell
 $py = 'D:/rts-vox-tools/venv/Scripts/python.exe'
 $env:CARGO_TARGET_DIR = 'D:/rts-vox-assemblies-20261217/cargo-target'
-$runs = 'D:/rts-vox-aaa-20261219/pipeline-v6/tier1/runs'
+$runs = 'D:/rts-vox-aaa-20261219/v8-macro-crisp/runs'
 & $py -B scripts/aaa_build.py eclipse_t1 --out $runs --quality v8 --stages all --jobs 2
 ```
 

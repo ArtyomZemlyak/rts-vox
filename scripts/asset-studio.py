@@ -984,11 +984,16 @@ def find_styles(query, limit=3, *, pipeline=None, material=None, damage=None):
 
 
 def main():
-    if sys.argv[1:2] == ["world-build"]:
-        import world_kit
-        return world_kit.main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
+    world_sub = subs.add_parser(
+        "world-build",
+        help="compile a RON map and explicit owner assignments into a verified WKM2 world kit",
+    )
+    world_sub.add_argument("recipe", type=Path, help="path to *-kit.json recipe")
+    world_sub.add_argument("--out", type=Path, required=True, help="output package directory")
+    world_sub.add_argument("--verify", action="store_true", help="check 1-vs-2 worker byte-exact parity")
+    world_sub.add_argument("--jobs", choices=(1, 2), type=int, default=1, help="worker thread count")
     styles = subs.add_parser("styles", help="find local visual references by form, surface, light or motion")
     styles.add_argument("query", nargs="*", help="style id or visual keywords")
     styles.add_argument("--json", action="store_true", help="include recipe, preview and code paths")
@@ -1075,6 +1080,9 @@ def main():
     raster.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
+        if args.action == "world-build":
+            import world_kit
+            return world_kit.build(args.recipe, args.out, args.jobs, args.verify)
         if args.action == "styles":
             if hasattr(sys.stdout, "reconfigure"):
                 sys.stdout.reconfigure(encoding="utf-8")

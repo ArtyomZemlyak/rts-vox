@@ -13,12 +13,14 @@ python -B -m unittest discover -s scripts -p test_world_kit.py
 | `world_mm` | 100 mm per map cell, Y up, bounds exclude the maximum |
 | `blocks_sha256` | Digest of ordered integer bounds and material IDs, including air cuts |
 | `owners` | Explicit zero-based block indices by module. Air, duplicates and invalid indices fail |
-| `mesh.bin` | WKM1, 16-byte name, three little-endian f32 PBR factors, u32 vertex count, 28-byte vertices with position, normal and packed RGB |
+| `mesh.bin` | WKM2, 16-byte name, three little-endian f32 PBR factors, u32 vertex count, 36-byte vertices with position, normal, UV and packed RGB |
 | `tiles/index.json` | Ordered source blocks in each 128 × 128 XZ tile, including air cuts |
 | `inspection.html` | Offline list of bounds, physical materials and assigned owners |
 | `owners.bin` | UTF-8 JSON with original ground level, blocks and module names |
 
-Use `quarries-kit.json` or `kamenets-kit.json` for the other built-in maps.
+Use `quarries-kit.json`, `kamenets-kit.json`, `km-kit.json`, `ore-junction-kit.json`,
+`wind-ridge-kit.json`, `basalt-rift-kit.json` or `caldera-kit.json` for the other
+built-in battle maps.
 Review the geometry digest whenever blocks change. Keep bridge piers, deck,
 railings, hollow walls, hangars and roof steps separate. Assign authored trees
 as one stem followed by three crown layers. Keep the four records together.

@@ -385,6 +385,7 @@ pub struct Panel {
     history: BTreeMap<u8, Vec<ShotResult>>,
     keys: Vec<KeyCode>,
     pending: Option<(u8, u32)>,
+    siege: bool,
 }
 impl Panel {
     pub(super) fn rebind_generation(&mut self, before: u64, after: u64) {
@@ -441,6 +442,7 @@ impl Panel {
             history: BTreeMap::new(),
             keys: Vec::new(),
             pending: None,
+            siege: false,
         }
     }
 }
@@ -668,14 +670,13 @@ fn chassis_weapon(kind: RangeUnitKind) -> (bool, bool, Delivery, bool) {
         RangeUnitKind::EidolonTank | RangeUnitKind::Meridian => 5,
         RangeUnitKind::Iris => 1,
         RangeUnitKind::Fumarole => 0,
-        RangeUnitKind::BehemothT3 => 7,
+        RangeUnitKind::BehemothT3 | RangeUnitKind::ArtilleryTurretT3 => 7,
         RangeUnitKind::EclipseT1 => 5,
         RangeUnitKind::AegisVortexT1 => 1,
         RangeUnitKind::NimbusT4 => 2,
         RangeUnitKind::Artillery => 0,
         RangeUnitKind::ArtilleryT2
         | RangeUnitKind::ArtilleryTurretT2
-        | RangeUnitKind::ArtilleryTurretT3
         | RangeUnitKind::NuclearSilo => 0,
         RangeUnitKind::TurretT1 => 5,
         RangeUnitKind::TurretT2 => 1,
@@ -701,6 +702,25 @@ fn chassis_weapon(kind: RangeUnitKind) -> (bool, bool, Delivery, bool) {
     (matches!(w, 1 | 2), w == 2, delivery, w == 7)
 }
 
+fn chassis_or_effective_config(
+    siege: bool,
+    sim: &BlastRange,
+    energy: bool,
+    anni: bool,
+    power: u32,
+    delivery: Delivery,
+    tuning: &knobs::Overrides,
+) -> ExplosionConfig {
+    if siege {
+        knobs::with_weapon_overrides(
+            sim.battle.config(BattleWeapon::Siege).clone().at_power(power),
+            tuning,
+        )
+    } else {
+        knobs::effective_config(energy, anni, power, delivery, tuning)
+    }
+}
+
 #[test]
 fn panel_chassis_selects_native_weapon_without_previous_flags() {
     use RangeUnitKind::*;
@@ -710,6 +730,19 @@ fn panel_chassis_selects_native_weapon_without_previous_flags() {
     assert_eq!(chassis_weapon(NimbusT4), (true, true, Delivery::Blast, false));
     assert_eq!(chassis_weapon(EclipseT1), (false, false, Delivery::Kinetic, false));
     assert!(chassis_weapon(BehemothT3).3);
+    assert!(chassis_weapon(ArtilleryTurretT3).3);
+    let sim = BlastRange::new(super::config(false, false));
+    let tuning = knobs::Overrides::new(false, true);
+    for p in [1000, 2000] {
+        let siege_cfg = chassis_or_effective_config(true, &sim, false, false, p, Delivery::Blast, &tuning);
+        let shell_cfg = chassis_or_effective_config(false, &sim, false, false, p, Delivery::Blast, &tuning);
+        let expected_siege = knobs::with_weapon_overrides(
+            sim.battle.config(BattleWeapon::Siege).clone().at_power(p),
+            &tuning,
+        );
+        assert_eq!(siege_cfg, expected_siege);
+        assert_ne!(siege_cfg, shell_cfg, "Siege config must be preserved across RestartHere and Power changes");
+    }
 }
 
 fn scenario_weapon(weapon: RangeScenarioWeapon) -> (bool, bool, Delivery) {
@@ -2221,18 +2254,20 @@ pub fn actions(
                     layout.gun_kind = kind;
                     let (energy, anni, delivery, siege) = chassis_weapon(kind);
                     let tuning = overrides.as_deref().unwrap_or(&default_overrides);
-                    let cfg = if siege {
-                        knobs::with_weapon_overrides(
-                            scene.sim.battle.config(BattleWeapon::Siege).clone().at_power(scene.power),
-                            tuning,
-                        )
-                    } else {
-                        knobs::effective_config(energy, anni, scene.power, delivery, tuning)
-                    };
+                    let cfg = chassis_or_effective_config(
+                        siege,
+                        &scene.sim,
+                        energy,
+                        anni,
+                        scene.power,
+                        delivery,
+                        tuning,
+                    );
                     match edit.commit(layout, cfg) {
                         Ok(()) => {
                             scene.energy = energy;
                             scene.anni = anni;
+                            panel.siege = siege;
                             scene.notice = "Шасси сменится со сбросом опыта".into();
                         }
                         Err(e) => scene.notice = e.to_string(),
@@ -2244,7 +2279,8 @@ pub fn actions(
                 panel.pending = Some((e, p));
             }
             Action::Power(p) => {
-                let e = panel.pending.map_or(weapon_of(&scene), |v| v.0);
+                let current_w = if panel.siege { 7 } else { weapon_of(&scene) };
+                let e = panel.pending.map_or(current_w, |v| v.0);
                 panel.pending = Some((e, p));
             }
             Action::Tool(t) => {
@@ -2333,7 +2369,9 @@ pub fn actions(
                     }
                     if let Err(e) = edit.commit(
                         layout,
-                        knobs::effective_config(
+                        chassis_or_effective_config(
+                            panel.siege,
+                            &scene.sim,
                             scene.energy,
                             scene.anni,
                             scene.power,
@@ -2361,7 +2399,9 @@ pub fn actions(
                 scene.view = 1;
             }
             Action::RestartHere => {
-                match edit.restart_here(knobs::effective_config(
+                match edit.restart_here(chassis_or_effective_config(
+                    panel.siege,
+                    &scene.sim,
                     scene.energy,
                     scene.anni,
                     scene.power,
@@ -2431,6 +2471,7 @@ pub fn actions(
                         panel.drive = false;
                         panel.demo = false;
                         panel.pending = None;
+                        panel.siege = false;
                         panel.clear_ground_modes();
                         panel.scenario_run = Some(ScenarioRun::new(
                             id,
@@ -2551,6 +2592,7 @@ pub fn actions(
     }
     if (edit.editing || scene.sim.ready()) && panel.pending.is_some() {
         let (w, p) = panel.pending.take().unwrap();
+        panel.siege = w == 7;
         scene.energy = w == 1 || w == 2;
         let delivery = match w {
             3 => Delivery::Flame,
@@ -2561,7 +2603,9 @@ pub fn actions(
         };
         scene.anni = w == 2;
         scene.power = p;
-        let cfg = knobs::effective_config(
+        let cfg = chassis_or_effective_config(
+            panel.siege,
+            &scene.sim,
             scene.energy,
             scene.anni,
             p,

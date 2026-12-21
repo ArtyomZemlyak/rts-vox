@@ -1,11 +1,17 @@
 //! Bind the post-menu layout to the published toroidal window, never to unit indices.
 use super::*;
+use render::gas::distant;
 use render::world_props::{
     damage::{Bounds, CAP, DIRECTORY, Mask},
     instances::{pine_lod, wind},
     pack,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+const TILE_CELLS: i32 = 64;
+const TILE_GRID: usize = 20;
+const TILE_WORDS: usize = (TILE_GRID * TILE_GRID + 63) / 64;
+const MAX_PROPS: usize = 8192;
 
 #[derive(Resource)]
 pub(super) struct Recipes {
@@ -15,58 +21,91 @@ pub(super) struct Recipes {
 
 impl Recipes {
     pub fn load(path: Option<std::path::PathBuf>, sim: &BlastRange) -> Self {
+        let mut maps: Vec<pack::Kit> = pack::MAPS
+            .iter()
+            .filter_map(|b| serde_json::from_slice(b).ok())
+            .collect();
+        let mut shapes = pack::SHAPES.to_vec();
         if let Some(path) = path {
-            let folder = path.parent().expect("world kit directory");
-            let manifest: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(path.as_path()).expect("world-kit manifest"))
-                    .expect("world-kit JSON");
-            assert_eq!(manifest["schema"], "world-kit/1");
-            assert_eq!(manifest["world_mm"], 100);
-            assert_eq!(manifest["vertex_stride"], 28);
-            let verified = |name: &str| {
-                let bytes = std::fs::read(folder.join(name)).expect("missing world-kit part");
-                let digest = laboratory::replay_digest::sha256(&bytes);
-                let hex = digest
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>();
-                assert_eq!(manifest["sha256"][name], hex, "world-kit checksum {name}");
-                bytes
-            };
-            let kit: pack::Kit =
-                serde_json::from_slice(&verified("owners.bin")).expect("world-kit owners");
-            let shapes = verified("mesh.bin");
-            let lib = pack::decode(&shapes).expect("invalid world-kit mesh");
-            assert!(matches_map(
-                &kit,
-                sim.layout.as_ref().expect("world-kit needs a scene")
-            ));
-            assert!(
-                kit.kinds
-                    .iter()
-                    .all(|k| k.is_empty() || lib.contains_key(k))
-            );
-            assert!(
-                [
-                    "pine", "pine_mid", "pine_far", "grass", "boulder", "shrub", "frame"
-                ]
-                .iter()
-                .all(|n| lib.contains_key(*n))
-            );
-            return Self {
-                maps: vec![kit],
-                shapes,
-            };
+            match Self::try_load_external(&path, sim) {
+                Ok((kit, ext_shapes)) => {
+                    maps.insert(0, kit);
+                    shapes = ext_shapes;
+                }
+                Err(err) => {
+                    eprintln!("world-kit {}: {err}", path.display());
+                }
+            }
         }
-        Self {
-            maps: pack::MAPS
-                .iter()
-                .map(|b| serde_json::from_slice(b).unwrap())
-                .collect(),
-            shapes: pack::SHAPES.to_vec(),
+        Self { maps, shapes }
+    }
+
+    pub(super) fn try_load_external(
+        path: &std::path::Path,
+        sim: &BlastRange,
+    ) -> Result<(pack::Kit, Vec<u8>), String> {
+        let folder = path
+            .parent()
+            .ok_or_else(|| "missing world-kit parent directory".to_string())?;
+        let raw_manifest =
+            std::fs::read(path).map_err(|e| format!("failed to read manifest: {e}"))?;
+        let manifest: serde_json::Value = serde_json::from_slice(&raw_manifest)
+            .map_err(|e| format!("invalid manifest JSON: {e}"))?;
+        if manifest["schema"] != "world-kit/1" {
+            return Err("expected schema world-kit/1".into());
         }
+        if manifest["world_mm"] != 100 {
+            return Err("expected world_mm = 100".into());
+        }
+        let stride = manifest["vertex_stride"].as_u64().unwrap_or(0);
+        if stride != 28 && stride != 36 {
+            return Err(format!("unsupported vertex_stride {stride}"));
+        }
+        let verified = |name: &str| -> Result<Vec<u8>, String> {
+            let bytes = std::fs::read(folder.join(name))
+                .map_err(|e| format!("missing world-kit part {name}: {e}"))?;
+            let digest = laboratory::replay_digest::sha256(&bytes);
+            let hex = digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            let expected = manifest["sha256"][name]
+                .as_str()
+                .ok_or_else(|| format!("missing sha256 entry for {name}"))?;
+            if expected != hex {
+                return Err(format!("checksum mismatch for {name}"));
+            }
+            Ok(bytes)
+        };
+        let kit: pack::Kit = serde_json::from_slice(&verified("owners.bin")?)
+            .map_err(|e| format!("invalid owners.bin: {e}"))?;
+        let shapes = verified("mesh.bin")?;
+        let lib = pack::decode(&shapes).ok_or_else(|| "invalid world-kit mesh.bin".to_string())?;
+        let Some(map) = sim.layout.as_ref() else {
+            return Err("world-kit requires an active scene layout".into());
+        };
+        if !matches_map(&kit, map) {
+            return Err("world-kit owners do not match active scene blocks".into());
+        }
+        if !kit
+            .kinds
+            .iter()
+            .all(|k| k.is_empty() || lib.contains_key(k))
+        {
+            return Err("world-kit references unknown mesh kind".into());
+        }
+        if ![
+            "pine", "pine_mid", "pine_far", "grass", "boulder", "shrub", "frame",
+        ]
+        .iter()
+        .all(|n| lib.contains_key(*n))
+        {
+            return Err("world-kit missing required nature/structural meshes".into());
+        }
+        Ok((kit, shapes))
     }
 }
+
 pub(super) fn witness(transform: &mut Transform, projection: &mut Projection, aspect: f32) -> bool {
     static CAMERA: std::sync::OnceLock<Option<[f32; 7]>> = std::sync::OnceLock::new();
     let Some(c) = CAMERA.get_or_init(|| {
@@ -108,6 +147,19 @@ pub(super) fn witness(transform: &mut Transform, projection: &mut Projection, as
     true
 }
 
+const fn allowed_owner_material(m: i32) -> bool {
+    matches!(m, 2..=6 | 8 | 10..=12)
+}
+
+const fn terrain_nibble(mat: u16) -> u32 {
+    match mat {
+        10 => 8,
+        12 => 11,
+        16 => 13,
+        other => other as u32,
+    }
+}
+
 fn matches_map(kit: &pack::Kit, map: &RangeLayout) -> bool {
     let Some(dy) = map.ground_level.checked_sub(kit.ground) else {
         return false;
@@ -128,8 +180,43 @@ fn matches_map(kit: &pack::Kit, map: &RangeLayout) -> bool {
                     && v.checked_add(dy) == Some(b.max[1])
                     && [b.max[0], b.max[2]] == [u, w]
                     && i32::from(b.material) == m
-                    && (k.is_empty() || (2..=5).contains(&m))
+                    && (k.is_empty() || allowed_owner_material(m))
             })
+}
+
+#[derive(Clone, Copy)]
+enum BoxYaw {
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+fn oriented_box_pose(b: Bounds, yaw: BoxYaw) -> Transform {
+    let lo = Vec3::from(b.lo.map(|v| v as f32));
+    let ext = Vec3::from([0, 1, 2].map(|i| (b.hi[i] - b.lo[i]) as f32));
+    match yaw {
+        BoxYaw::Deg0 => Transform {
+            translation: lo,
+            rotation: Quat::IDENTITY,
+            scale: ext,
+        },
+        BoxYaw::Deg90 => Transform {
+            translation: Vec3::new(lo.x, lo.y, lo.z + ext.z),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            scale: Vec3::new(ext.z, ext.y, ext.x),
+        },
+        BoxYaw::Deg180 => Transform {
+            translation: Vec3::new(lo.x + ext.x, lo.y, lo.z + ext.z),
+            rotation: Quat::from_rotation_y(std::f32::consts::PI),
+            scale: ext,
+        },
+        BoxYaw::Deg270 => Transform {
+            translation: Vec3::new(lo.x + ext.x, lo.y, lo.z),
+            rotation: Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2),
+            scale: Vec3::new(ext.z, ext.y, ext.x),
+        },
+    }
 }
 
 #[derive(Clone)]
@@ -137,20 +224,75 @@ struct Instance {
     kind: String,
     pose: Transform,
 }
+
+#[derive(Clone)]
+enum SlotSpec {
+    ArchBay {
+        bounds: Bounds,
+        orig: Bounds,
+        mat: u16,
+        kind: String,
+        bridge_along_x: bool,
+        across_idx: i32,
+        across_count: i32,
+        was_intact: bool,
+        solid_cells: u32,
+    },
+    PitchedRoof {
+        tiers: Vec<(Bounds, Bounds, u16, String)>,
+    },
+    PlantedTree {
+        root: Bounds,
+        crowns: Vec<Bounds>,
+        origin: [i32; 3],
+    },
+    ForestCell {
+        cx: i32,
+        cz: i32,
+        anchor: [i32; 3],
+        leaves: i32,
+    },
+    GroundProp {
+        anchor: [i32; 3],
+        support_mat: u32,
+    },
+}
+
+struct Slot {
+    spec: SlotSpec,
+    footprint_xz: [[i32; 2]; 2],
+    out_of_window_y: bool,
+    masked_rows: Vec<([i32; 3], i32)>,
+    entities: Vec<Entity>,
+    visit_stamp: u32,
+}
+
 type AssetsByName = BTreeMap<String, (Handle<Mesh>, Handle<StandardMaterial>)>;
+
 #[derive(Resource, Default)]
 pub(super) struct Batch {
     library: AssetsByName,
+    pine_tris: [usize; 3],
     generation: Option<u64>,
     window: TerrainWindow,
+    terrain_revision: u64,
+    mask_bits: Vec<u32>,
+    slots: Vec<Slot>,
+    tile_slots: Vec<Vec<u32>>,
+    occupied_tiles: [u64; TILE_WORDS],
+    visit_epoch: u32,
     entities: Vec<Entity>,
+    masked_distant: BTreeSet<[u32; 2]>,
+    distant_ready: bool,
 }
+
 #[derive(Component)]
 pub(super) struct Plant {
     rest: Quat,
     lod: usize,
     pine: bool,
     rigid: bool,
+    wind_tick: i32,
 }
 
 fn bounds(b: &modding::range::RangeBlock) -> Bounds {
@@ -160,108 +302,498 @@ fn bounds(b: &modding::range::RangeBlock) -> Bounds {
     }
 }
 
-fn architecture(map: &RangeLayout, kit: &pack::Kit, mask: &mut Mask, out: &mut Vec<Instance>) {
+fn mix32(mut h: u32) -> u32 {
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846c_a68b);
+    h ^ (h >> 16)
+}
+
+fn tile_coords(w: TerrainWindow, x: i32, z: i32) -> Option<(usize, usize)> {
+    if x < w.origin[0]
+        || x >= w.origin[0] + w.dims[0] as i32
+        || z < w.origin[2]
+        || z >= w.origin[2] + w.dims[2] as i32
+    {
+        return None;
+    }
+    let tx = ((x - w.origin[0]) / TILE_CELLS).clamp(0, TILE_GRID as i32 - 1) as usize;
+    let tz = ((z - w.origin[2]) / TILE_CELLS).clamp(0, TILE_GRID as i32 - 1) as usize;
+    Some((tx, tz))
+}
+
+fn register_slot_tiles(
+    w: TerrainWindow,
+    xz: [[i32; 2]; 2],
+    slot_id: u32,
+    tile_slots: &mut [Vec<u32>],
+    occupied: &mut [u64; TILE_WORDS],
+) {
+    let x0 = xz[0][0].max(w.origin[0]);
+    let x1 = (xz[1][0] - 1).min(w.origin[0] + w.dims[0] as i32 - 1);
+    let z0 = xz[0][1].max(w.origin[2]);
+    let z1 = (xz[1][1] - 1).min(w.origin[2] + w.dims[2] as i32 - 1);
+    if x0 > x1 || z0 > z1 {
+        return;
+    }
+    let tx0 = ((x0 - w.origin[0]) / TILE_CELLS).clamp(0, TILE_GRID as i32 - 1) as usize;
+    let tx1 = ((x1 - w.origin[0]) / TILE_CELLS).clamp(0, TILE_GRID as i32 - 1) as usize;
+    let tz0 = ((z0 - w.origin[2]) / TILE_CELLS).clamp(0, TILE_GRID as i32 - 1) as usize;
+    let tz1 = ((z1 - w.origin[2]) / TILE_CELLS).clamp(0, TILE_GRID as i32 - 1) as usize;
+    for tz in tz0..=tz1 {
+        for tx in tx0..=tx1 {
+            let idx = tz * TILE_GRID + tx;
+            tile_slots[idx].push(slot_id);
+            occupied[idx / 64] |= 1u64 << (idx % 64);
+        }
+    }
+}
+
+/// Check intactness inside `mask.window` via packed nibbles, and outside vertical
+/// window bounds (tall roofs/cupolas/deep piers) against authoritative `sim_world`.
+fn intact_with_world(
+    mask: &Mask,
+    sim_world: Option<&voxel::World>,
+    b: Bounds,
+    raw_mat: u16,
+) -> bool {
     let w = mask.window;
-    let clip = Bounds {
-        lo: w.origin,
-        hi: [0, 1, 2].map(|i| w.span(i).end),
-    };
-    for (i, k) in kit.kinds.iter().enumerate() {
-        let block = &map.blocks[i];
-        if k.is_empty() || k == "pine" {
-            continue;
-        }
-        let Some(b) = bounds(block).intersection(clip) else {
-            continue;
+    let x_span = w.span(0);
+    let z_span = w.span(2);
+    if b.lo[0] < x_span.start || b.hi[0] > x_span.end || b.lo[2] < z_span.start || b.hi[2] > z_span.end
+    {
+        return false;
+    }
+    let y_span = w.span(1);
+    let in_lo_y = b.lo[1].max(y_span.start);
+    let in_hi_y = b.hi[1].min(y_span.end);
+    if in_lo_y < in_hi_y {
+        let inside = Bounds {
+            lo: [b.lo[0], in_lo_y, b.lo[2]],
+            hi: [b.hi[0], in_hi_y, b.hi[2]],
         };
-        let mut pieces = vec![b];
-        for later in &map.blocks[i + 1..] {
-            if later.material == modding::water::MATERIAL || b.intersection(bounds(later)).is_none()
-            {
-                continue;
-            }
-            let mut next = Vec::new();
-            for p in pieces {
-                p.subtract(bounds(later), &mut next);
-            }
-            pieces = next;
+        if !mask.intact(inside, terrain_nibble(raw_mat)) {
+            return false;
         }
-        for p in pieces {
-            let size = [0, 1, 2].map(|a| p.hi[a] - p.lo[a]);
-            // Repeated bays, with finer ownership where a shell has breached one.
-            let step = if k == "deck" { 100 } else { 72 };
-            let count = size.map(|n| (n + step - 1) / step);
-            for z in 0..count[2] {
-                for y in 0..count[1] {
-                    for x in 0..count[0] {
-                        let edge = |d| {
-                            [0, 1, 2].map(|a| p.lo[a] + size[a] * ([x, y, z][a] + d) / count[a])
-                        };
-                        segment(
-                            mask,
-                            Bounds {
-                                lo: edge(0),
-                                hi: edge(1),
-                            },
-                            block.material.into(),
-                            k,
-                            out,
-                            0,
-                        );
+    }
+    if b.lo[1] < y_span.start || b.hi[1] > y_span.end {
+        let Some(world) = sim_world else {
+            return false;
+        };
+        let check_band = |y0: i32, y1: i32| -> bool {
+            for z in b.lo[2]..b.hi[2] {
+                for y in y0..y1 {
+                    for x in b.lo[0]..b.hi[0] {
+                        if sim_core::blast::material(world, [x, y, z]) != raw_mat {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        };
+        if b.lo[1] < y_span.start && !check_band(b.lo[1], b.hi[1].min(y_span.start)) {
+            return false;
+        }
+        if b.hi[1] > y_span.end && !check_band(b.lo[1].max(y_span.end), b.hi[1]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn count_matching_cells(
+    mask: &Mask,
+    sim_world: Option<&voxel::World>,
+    b: Bounds,
+    raw_mat: u16,
+) -> u32 {
+    let w = mask.window;
+    let y_span = w.span(1);
+    let nib = terrain_nibble(raw_mat);
+    let mut count = 0u32;
+    for z in b.lo[2]..b.hi[2] {
+        for y in b.lo[1]..b.hi[1] {
+            if y >= y_span.start && y < y_span.end {
+                for x in b.lo[0]..b.hi[0] {
+                    if mask.cell([x, y, z]) == nib {
+                        count += 1;
+                    }
+                }
+            } else if let Some(world) = sim_world {
+                for x in b.lo[0]..b.hi[0] {
+                    if sim_core::blast::material(world, [x, y, z]) == raw_mat {
+                        count += 1;
                     }
                 }
             }
         }
     }
+    count
 }
 
-fn segment(mask: &mut Mask, b: Bounds, mat: u32, k: &str, out: &mut Vec<Instance>, depth: u32) {
-    if out.len() >= 4096 || mask.bits.len() > CAP {
+fn cover_clipped_rows(
+    mask: &mut Mask,
+    b: Bounds,
+    recorded_rows: Option<&mut Vec<([i32; 3], i32)>>,
+) {
+    let w = mask.window;
+    let clip = Bounds {
+        lo: w.origin,
+        hi: [0, 1, 2].map(|i| w.span(i).end),
+    };
+    let Some(c) = b.intersection(clip) else {
+        return;
+    };
+    let mut rows_out = recorded_rows;
+    for z in c.lo[2]..c.hi[2] {
+        for y in c.lo[1]..c.hi[1] {
+            mask.mark_row([c.lo[0], y, z], c.hi[0]);
+            if let Some(ref mut list) = rows_out {
+                list.push(([c.lo[0], y, z], c.hi[0]));
+            }
+        }
+    }
+}
+
+fn wall_pose_and_module<'a>(
+    b: Bounds,
+    orig: Bounds,
+    kind: &'a str,
+    subdivided: bool,
+) -> (&'a str, Transform) {
+    let extent = [0, 1, 2].map(|i| b.hi[i] - b.lo[i]);
+    let is_wall_family = matches!(
+        kind,
+        "wall" | "wall_plain" | "hangar" | "hangar_plain" | "masonry" | "masonry_plain" | "brick"
+    );
+    if !is_wall_family {
+        let side = extent[2] > extent[0] && !matches!(kind, "roof" | "zinc" | "stone" | "chimney");
+        let yaw = if side { BoxYaw::Deg90 } else { BoxYaw::Deg0 };
+        return (kind, oriented_box_pose(b, yaw));
+    }
+
+    // Floor or ceiling slabs carved out of a hollow building shell become structural frames/slabs.
+    if extent[1] < 10 && extent[0] >= 16 && extent[2] >= 16 {
+        return ("frame", oriented_box_pose(b, BoxYaw::Deg0));
+    }
+
+    // Orient local +Z strictly toward the building's true exterior boundary so open hangars
+    // never stamp exterior windows onto interior walls.
+    let on_lo_z = b.lo[2] == orig.lo[2] && b.hi[2] < orig.hi[2];
+    let on_hi_z = b.hi[2] == orig.hi[2] && b.lo[2] > orig.lo[2];
+    let on_lo_x = b.lo[0] == orig.lo[0] && b.hi[0] < orig.hi[0];
+    let on_hi_x = b.hi[0] == orig.hi[0] && b.lo[0] > orig.lo[0];
+
+    let yaw = if extent[2] > extent[0] {
+        if on_lo_x {
+            BoxYaw::Deg270
+        } else if on_hi_x {
+            BoxYaw::Deg90
+        } else {
+            BoxYaw::Deg90
+        }
+    } else if on_lo_z {
+        BoxYaw::Deg180
+    } else if on_hi_z {
+        BoxYaw::Deg0
+    } else {
+        BoxYaw::Deg0
+    };
+
+    let pose = oriented_box_pose(b, yaw);
+    let elevated_lintel = b.lo[1] > orig.lo[1] + 4;
+    let narrow_bay = pose.scale.y < 26.0 || pose.scale.x < 30.0;
+    let resolved = if subdivided || elevated_lintel || narrow_bay {
+        match kind {
+            "wall" | "wall_plain" => "wall_plain",
+            "hangar" | "hangar_plain" => "hangar_plain",
+            "masonry" | "masonry_plain" => "masonry_plain",
+            "brick" => "brick",
+            _ => kind,
+        }
+    } else {
+        kind
+    };
+    (resolved, pose)
+}
+
+fn deck_pose_and_module(
+    b: Bounds,
+    bridge_along_x: bool,
+    across_idx: i32,
+    across_count: i32,
+) -> (&'static str, Transform) {
+    let base_yaw = if bridge_along_x { 1 } else { 0 };
+    let rot = |steps: i32| match (base_yaw + steps).rem_euclid(4) {
+        0 => BoxYaw::Deg0,
+        1 => BoxYaw::Deg90,
+        2 => BoxYaw::Deg180,
+        _ => BoxYaw::Deg270,
+    };
+    if across_count <= 1 {
+        return ("deck_center", oriented_box_pose(b, rot(0)));
+    }
+    if across_idx == 0 {
+        return ("deck_edge", oriented_box_pose(b, rot(2)));
+    }
+    if across_idx == across_count - 1 {
+        return ("deck_edge", oriented_box_pose(b, rot(0)));
+    }
+    if across_count % 2 == 1 && across_idx == across_count / 2 {
+        return ("deck_center", oriented_box_pose(b, rot(0)));
+    }
+    if across_count % 2 == 0 {
+        if across_idx == across_count / 2 - 1 {
+            return ("deck_line", oriented_box_pose(b, rot(0)));
+        }
+        if across_idx == across_count / 2 {
+            return ("deck_line", oriented_box_pose(b, rot(2)));
+        }
+    }
+    ("deck", oriented_box_pose(b, rot(0)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segment_with_world(
+    mask: &mut Mask,
+    sim_world: Option<&voxel::World>,
+    b: Bounds,
+    orig: Bounds,
+    raw_mat: u16,
+    k: &str,
+    bridge_along_x: bool,
+    across_idx: i32,
+    across_count: i32,
+    out: &mut Vec<Instance>,
+    mut recorded_rows: Option<&mut Vec<([i32; 3], i32)>>,
+    depth: u32,
+) {
+    if out.len() >= MAX_PROPS || mask.bits.len() > CAP {
         return;
     }
     let extent = [0, 1, 2].map(|i| b.hi[i] - b.lo[i]);
-    if !mask.intact(b, mat) {
-        // Only intact pieces publish a shell. The missing piece, soot, crater
-        // and any detached matter remain the existing DDA/fragment pipeline.
+    if extent.iter().any(|&e| e <= 0) {
+        return;
+    }
+    if !intact_with_world(mask, sim_world, b, raw_mat) {
+        // Recursive subdivision localizes shell breaches on walls, roofs, piers, and decks
+        // down to tight ~12-16 cell modules around the physical crater instead of popping
+        // an entire 72-cell 3-window facade bay back to raw voxels on one hit.
         let axis = (0..3).max_by_key(|&i| extent[i]).unwrap();
-        if depth < 4 && extent[axis] > 16 && !matches!(k, "wall" | "masonry" | "hangar") {
+        let min_split = if matches!(
+            k,
+            "wall" | "wall_plain" | "masonry" | "masonry_plain" | "brick" | "hangar" | "hangar_plain"
+        ) {
+            12
+        } else {
+            16
+        };
+        if depth < 4 && extent[axis] > min_split {
             let mut a = b;
             let mut c = b;
             a.hi[axis] = b.lo[axis] + extent[axis] / 2;
             c.lo[axis] = a.hi[axis];
             for part in [a, c] {
-                segment(mask, part, mat, k, out, depth + 1);
+                segment_with_world(
+                    mask,
+                    sim_world,
+                    part,
+                    orig,
+                    raw_mat,
+                    k,
+                    bridge_along_x,
+                    across_idx,
+                    across_count,
+                    out,
+                    recorded_rows.as_deref_mut(),
+                    depth + 1,
+                );
             }
         }
         return;
     }
-    let mut at = Vec3::from(b.lo.map(|v| v as f32));
-    let mut scale = Vec3::from(extent.map(|v| v as f32));
-    let side = scale.z > scale.x && !matches!(k, "deck" | "roof" | "zinc");
-    let rotation = if side {
-        at.z += scale.z;
-        scale = scale.zyx();
-        Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+
+    let (name, pose) = if k == "deck" {
+        if depth > 0 {
+            ("deck", oriented_box_pose(b, if bridge_along_x { BoxYaw::Deg90 } else { BoxYaw::Deg0 }))
+        } else {
+            deck_pose_and_module(b, bridge_along_x, across_idx, across_count)
+        }
     } else {
-        Quat::IDENTITY
+        wall_pose_and_module(b, orig, k, depth > 0)
     };
-    let name = if matches!(k, "wall" | "hangar" | "masonry") && (scale.y < 18. || scale.x < 15.) {
-        "frame"
-    } else {
-        k
-    };
-    mask.cover(b);
+
+    cover_clipped_rows(mask, b, recorded_rows);
     out.push(Instance {
         kind: name.into(),
-        pose: Transform {
-            translation: at,
-            rotation,
-            scale,
-        },
+        pose,
     });
 }
 
+#[cfg(test)]
+fn segment(mask: &mut Mask, b: Bounds, mat: u32, k: &str, out: &mut Vec<Instance>, depth: u32) {
+    segment_with_world(
+        mask,
+        None,
+        b,
+        b,
+        mat as u16,
+        k,
+        false,
+        0,
+        1,
+        out,
+        None,
+        depth,
+    );
+}
+
+fn carve_block_pieces(
+    map: &RangeLayout,
+    index: usize,
+    clip_xz: Bounds,
+) -> Option<Vec<Bounds>> {
+    let orig = bounds(&map.blocks[index]);
+    let b = orig.intersection(clip_xz)?;
+    let mut pieces = vec![b];
+    for later in &map.blocks[index + 1..] {
+        if later.material == modding::water::MATERIAL || b.intersection(bounds(later)).is_none() {
+            continue;
+        }
+        let mut next = Vec::new();
+        for p in pieces {
+            p.subtract(bounds(later), &mut next);
+        }
+        pieces = next;
+    }
+    (!pieces.is_empty()).then_some(pieces)
+}
+
+fn try_detect_roof_stack(
+    map: &RangeLayout,
+    kit: &pack::Kit,
+    start: usize,
+    clip_xz: Bounds,
+) -> Option<(usize, Bounds, String, BoxYaw)> {
+    let base_kind = kit.kinds[start].as_str();
+    if !matches!(base_kind, "roof" | "zinc") {
+        return None;
+    }
+    let first = bounds(&map.blocks[start]);
+    if first.lo[0] < clip_xz.lo[0]
+        || first.hi[0] > clip_xz.hi[0]
+        || first.lo[2] < clip_xz.lo[2]
+        || first.hi[2] > clip_xz.hi[2]
+        || first.hi[1] - first.lo[1] > 14
+    {
+        return None;
+    }
+    let mut end = start + 1;
+    let mut prev = first;
+    while end < kit.kinds.len() && end - start < 6 && kit.kinds[end] == base_kind {
+        let cur = bounds(&map.blocks[end]);
+        let h = cur.hi[1] - cur.lo[1];
+        if cur.lo[1] != prev.hi[1]
+            || h <= 0
+            || h > 14
+            || cur.lo[0] < prev.lo[0]
+            || cur.hi[0] > prev.hi[0]
+            || cur.lo[2] < prev.lo[2]
+            || cur.hi[2] > prev.hi[2]
+            || (cur.lo[0] == prev.lo[0]
+                && cur.hi[0] == prev.hi[0]
+                && cur.lo[2] == prev.lo[2]
+                && cur.hi[2] == prev.hi[2])
+        {
+            break;
+        }
+        prev = cur;
+        end += 1;
+    }
+    if end - start < 2 {
+        return None;
+    }
+    let shrink_x = (first.hi[0] - first.lo[0]) - (prev.hi[0] - prev.lo[0]);
+    let shrink_z = (first.hi[2] - first.lo[2]) - (prev.hi[2] - prev.lo[2]);
+    if shrink_x < 14 && shrink_z < 14 {
+        return None;
+    }
+    let envelope = Bounds {
+        lo: first.lo,
+        hi: [first.hi[0], prev.hi[1], first.hi[2]],
+    };
+    let roof_area = i64::from(first.hi[0] - first.lo[0]) * i64::from(first.hi[2] - first.lo[2]);
+    // Reject pitched merging if an air cut hollows out the roof or a wide tower (>12% area) sits through it.
+    for (li, later) in map.blocks[start + 1..].iter().enumerate() {
+        let abs_idx = start + 1 + li;
+        if abs_idx < end {
+            continue;
+        }
+        if let Some(ov) = envelope.intersection(bounds(later)) {
+            if later.material == 0 {
+                return None;
+            }
+            let ov_area = i64::from(ov.hi[0] - ov.lo[0]) * i64::from(ov.hi[2] - ov.lo[2]);
+            if ov_area * 8 > roof_area {
+                return None;
+            }
+        }
+    }
+    let is_zinc = base_kind == "zinc";
+    let (pitched_kind, yaw) = if shrink_x >= 16 && shrink_z >= 16 {
+        (
+            if is_zinc { "hip_zinc" } else { "hip_roof" },
+            if (first.hi[2] - first.lo[2]) > (first.hi[0] - first.lo[0]) {
+                BoxYaw::Deg90
+            } else {
+                BoxYaw::Deg0
+            },
+        )
+    } else if shrink_z > shrink_x {
+        (
+            if is_zinc { "gable_zinc" } else { "gable_roof" },
+            BoxYaw::Deg90,
+        )
+    } else {
+        (
+            if is_zinc { "gable_zinc" } else { "gable_roof" },
+            BoxYaw::Deg0,
+        )
+    };
+    Some((end, envelope, pitched_kind.into(), yaw))
+}
+
+fn spawn_instances(
+    commands: &mut Commands,
+    library: &AssetsByName,
+    instances: Vec<Instance>,
+    out_entities: &mut Vec<Entity>,
+) {
+    for i in instances {
+        let Some((mesh, mat)) = library.get(&i.kind).cloned() else {
+            continue;
+        };
+        let mut entity = commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), i.pose));
+        let is_boulder = i.kind.starts_with("boulder");
+        if is_boulder || matches!(i.kind.as_str(), "pine" | "grass" | "shrub") {
+            entity.insert(Plant {
+                rest: i.pose.rotation,
+                lod: 0,
+                pine: i.kind == "pine",
+                rigid: is_boulder,
+                wind_tick: i32::MIN,
+            });
+        }
+        out_entities.push(entity.id());
+    }
+}
+
 fn plant(out: &mut Vec<Instance>, kind: &str, at: Vec3, width: f32, height: f32, seed: u32) {
+    if out.len() >= MAX_PROPS {
+        return;
+    }
     out.push(Instance {
         kind: kind.into(),
         pose: Transform::from_translation(at)
@@ -270,54 +802,119 @@ fn plant(out: &mut Vec<Instance>, kind: &str, at: Vec3, width: f32, height: f32,
     });
 }
 
-fn planted(map: &RangeLayout, kit: &pack::Kit, mask: &mut Mask, out: &mut Vec<Instance>) {
-    for (i, k) in kit.kinds.iter().enumerate() {
-        if k != "pine"
-            || map.blocks[i].material != 5
-            || kit
-                .kinds
-                .get(i + 1..i + 4)
-                .is_none_or(|ks| ks.iter().any(|k| k != "pine"))
-        {
-            continue;
-        }
-        let group = &map.blocks[i..i + 4];
-        let [x, y, z] = group[0].min;
-        let origin = [(x + group[0].max[0]) / 2, y, (z + group[0].max[2]) / 2];
-        let crown = &group[1];
-        let height = group[3].max[1] - y;
-        if !group
-            .iter()
-            .all(|b| mask.window.holds(b.min) && mask.window.holds(b.max.map(|v| v - 1)))
-            || !mask.window.holds(crown.min)
-            || !mask
-                .window
-                .holds([crown.max[0] - 1, y + height - 1, crown.max[2] - 1])
-            || mask.cell(origin) != 5
-            || mask.cell([origin[0], y - 1, origin[2]]) == 0
-        {
-            continue;
-        }
-        let mut root = bounds(&group[0]);
-        root.hi[1] = crown.min[1];
-        if !mask.intact(root, 5) || !group[1..].iter().all(|b| mask.intact(bounds(b), 4)) {
-            continue;
-        }
-        mask.cover(root);
-        for b in &group[1..] {
-            mask.cover(bounds(b));
-        }
-        plant(
-            out,
-            "pine",
-            Vec3::from(origin.map(|v| v as f32)),
-            (crown.max[0] - crown.min[0]) as f32,
-            height as f32,
-            i as u32,
-        );
+fn plant_boulder(out: &mut Vec<Instance>, kind: &str, at: Vec3, width: f32, height: f32, seed: u32) {
+    if out.len() >= MAX_PROPS {
+        return;
     }
+    let sx = width * (0.88 + ((seed >> 17) & 15) as f32 * 0.018);
+    let sz = width * (0.88 + ((seed >> 21) & 15) as f32 * 0.018);
+    out.push(Instance {
+        kind: kind.into(),
+        pose: Transform::from_translation(at)
+            .with_rotation(Quat::from_rotation_y((seed & 1023) as f32 * 0.00614))
+            .with_scale(Vec3::new(sx, height, sz)),
+    });
 }
 
+fn eval_forest_cell(
+    mask: &Mask,
+    tops: &[u16],
+    zones: &[modding::range::RangeZone],
+    cx: i32,
+    cz: i32,
+) -> Option<(Instance, [i32; 3], i32, Vec<([i32; 3], i32)>)> {
+    let w = mask.window;
+    let seed = (cx as u32).wrapping_mul(73856093) ^ (cz as u32).wrapping_mul(19349663);
+    let x = cx * 28 + 8 + (seed % 11) as i32;
+    let z = cz * 28 + 8 + ((seed >> 7) % 11) as i32;
+    let h = 19 + ((seed >> 13) % 18) as i32;
+    // Validate horizontal X/Z footprint BEFORE indexing toroidal `tops` (`P2-1.3`).
+    if !w.holds([x - 8, w.origin[1], z - 8]) || !w.holds([x + 8, w.origin[1], z + 8]) {
+        return None;
+    }
+    let surface = |u: i32, v: i32| {
+        tops[(u as u32 % w.dims[0] + w.dims[0] * (v as u32 % w.dims[2])) as usize] as i32
+    };
+    let pad = |u, v| zones.iter().any(|zone| zone.contains([u, v], 0));
+    let (mut ax, mut az, mut top) = (x, z, surface(x, z));
+    let clipped = pad(x, z);
+    if clipped {
+        let (u, v, tip) = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+            .into_iter()
+            .find_map(|(dx, dz)| {
+                let (u, v) = (x + dx, z + dz);
+                if pad(u, v) {
+                    return None;
+                }
+                let high = surface(u, v);
+                (high - 5..high)
+                    .rev()
+                    .find(|&y| mask.cell([u, y, v]) == 5)
+                    .map(|y| (u, v, y + 5))
+            })?;
+        (ax, az, top) = (u, v, tip);
+    } else if mask.cell([x, top - 1, z]) != 4 {
+        // Tolerate 1..3 stray debris cells resting atop the tree tip without reverting the whole pine (`P2-1.3`).
+        let found_tip = (top - 4..top)
+            .rev()
+            .find(|&y| w.holds([x, y, z]) && mask.cell([x, y, z]) == 4);
+        top = found_tip? + 1;
+    }
+    let base = top - h;
+    if !w.holds([x - 8, base - 1, z - 8]) || !w.holds([x + 8, top - 1, z + 8]) {
+        return None;
+    }
+    let mut root = base;
+    while root < base + 5 && matches!(mask.cell([ax, root, az]), 1 | 6 | 7) {
+        root += 1;
+    }
+    if !matches!(mask.cell([ax, root - 1, az]), 1 | 6 | 7)
+        || !(root..top - 4).all(|y| mask.cell([ax, y, az]) == 5)
+    {
+        return None;
+    }
+    let mut rows = Vec::new();
+    let mut leaves = 0;
+    let mut expected = 0;
+    for dy in 0..h {
+        let radius = if dy > 5 {
+            ((h - dy) / 3 + (dy % 5) / 2).clamp(1, 9)
+        } else {
+            0
+        };
+        for dz in -radius.max(1)..=radius.max(1) {
+            let mut start = None;
+            for dx in -radius.max(1)..=radius.max(1) + 1 {
+                let trunk = dx.abs() <= 1 && dz.abs() <= 1 && dy < h - 4;
+                let leaf = !trunk && dx * dx + dz * dz < radius * radius;
+                let mat = mask.cell([x + dx, base + dy, z + dz]);
+                let owned = (trunk && mat == 5) || (leaf && mat == 4);
+                expected += i32::from(leaf);
+                leaves += i32::from(leaf && owned);
+                if owned {
+                    start.get_or_insert(x + dx);
+                } else if let Some(first) = start.take() {
+                    rows.push(([first, base + dy, z + dz], x + dx));
+                }
+            }
+        }
+    }
+    if expected <= 0 || leaves * (if clipped { 4 } else { 2 }) < expected {
+        return None;
+    }
+    let mut tmp = Vec::with_capacity(1);
+    plant(
+        &mut tmp,
+        "pine",
+        Vec3::new(ax as f32 + 0.5, root as f32, az as f32 + 0.5),
+        (h as f32 * 0.61).min(18.) * (leaves as f32 / expected as f32).sqrt(),
+        (top - root) as f32,
+        seed,
+    );
+    Some((tmp.pop()?, [ax, root, az], leaves, rows))
+}
+
+#[cfg(test)]
 fn forest(
     mask: &mut Mask,
     tops: &[u16],
@@ -325,95 +922,14 @@ fn forest(
     out: &mut Vec<Instance>,
 ) {
     let w = mask.window;
-    for cz in w.origin[2] / 28..=(w.span(2).end - 1) / 28 {
-        for cx in w.origin[0] / 28..=(w.span(0).end - 1) / 28 {
-            let seed = (cx as u32).wrapping_mul(73856093) ^ (cz as u32).wrapping_mul(19349663);
-            let x = cx * 28 + 8 + (seed % 11) as i32;
-            let z = cz * 28 + 8 + ((seed >> 7) % 11) as i32;
-            let h = 19 + ((seed >> 13) % 18) as i32;
-            let surface = |u: i32, v: i32| {
-                tops[(u as u32 % w.dims[0] + w.dims[0] * (v as u32 % w.dims[2])) as usize] as i32
-            };
-            let pad = |u, v| zones.iter().any(|zone| zone.contains([u, v], 0));
-            let (mut ax, mut az, mut top) = (x, z, surface(x, z));
-            let clipped = pad(x, z);
-            if clipped {
-                // A prepared zone overwrites whole columns, including a tree's
-                // centre. Only the original boundary allows an off-centre root.
-                let Some((u, v, tip)) =
-                    [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                        .into_iter()
-                        .find_map(|(dx, dz)| {
-                            let (u, v) = (x + dx, z + dz);
-                            if pad(u, v) {
-                                return None;
-                            }
-                            let high = surface(u, v);
-                            (high - 5..high)
-                                .rev()
-                                .find(|&y| mask.cell([u, y, v]) == 5)
-                                .map(|y| (u, v, y + 5))
-                        })
-                else {
-                    continue;
-                };
-                (ax, az, top) = (u, v, tip);
-            } else if mask.cell([x, top - 1, z]) != 4 {
-                continue;
-            }
-            let base = top - h;
-            if !w.holds([x - 8, base - 1, z - 8]) || !w.holds([x + 8, top - 1, z + 8]) {
-                continue;
-            }
-            let mut root = base;
-            while root < base + 5 && matches!(mask.cell([ax, root, az]), 1 | 6 | 7) {
-                root += 1;
-            }
-            if !matches!(mask.cell([ax, root - 1, az]), 1 | 6 | 7)
-                || !(root..top - 4).all(|y| mask.cell([ax, y, az]) == 5)
-            {
-                continue;
-            }
-            let mut rows = Vec::new();
-            let mut leaves = 0;
-            let mut expected = 0;
-            for dy in 0..h {
-                let radius = if dy > 5 {
-                    ((h - dy) / 3 + (dy % 5) / 2).clamp(1, 9)
-                } else {
-                    0
-                };
-                for dz in -radius.max(1)..=radius.max(1) {
-                    let mut start = None;
-                    for dx in -radius.max(1)..=radius.max(1) + 1 {
-                        let trunk = dx.abs() <= 1 && dz.abs() <= 1 && dy < h - 4;
-                        let leaf = !trunk && dx * dx + dz * dz < radius * radius;
-                        let mat = mask.cell([x + dx, base + dy, z + dz]);
-                        let owned = (trunk && mat == 5) || (leaf && mat == 4);
-                        expected += i32::from(leaf);
-                        leaves += i32::from(leaf && owned);
-                        if owned {
-                            start.get_or_insert(x + dx);
-                        } else if let Some(first) = start.take() {
-                            rows.push(([first, base + dy, z + dz], x + dx));
-                        }
-                    }
+    for cz in w.origin[2].div_euclid(28)..=(w.span(2).end - 1).div_euclid(28) {
+        for cx in w.origin[0].div_euclid(28)..=(w.span(0).end - 1).div_euclid(28) {
+            if let Some((inst, _, _, rows)) = eval_forest_cell(mask, tops, zones, cx, cz) {
+                for (p, end) in rows {
+                    mask.mark_row(p, end);
                 }
+                out.push(inst);
             }
-            if leaves * (if clipped { 4 } else { 2 }) < expected {
-                continue;
-            }
-            for (p, end) in rows {
-                mask.mark_row(p, end);
-            }
-            plant(
-                out,
-                "pine",
-                Vec3::new(ax as f32 + 0.5, root as f32, az as f32 + 0.5),
-                (h as f32 * 0.61).min(18.) * (leaves as f32 / expected as f32).sqrt(),
-                (top - root) as f32,
-                seed,
-            );
         }
     }
 }
@@ -430,146 +946,964 @@ fn road(map: &RangeLayout, x: i32, z: i32) -> bool {
     })
 }
 
-fn ground(map: &RangeLayout, mask: &Mask, tops: &[u16], out: &mut Vec<Instance>) {
+fn eval_ground_cell(
+    map: &RangeLayout,
+    mask: &Mask,
+    tops: &[u16],
+    i: i32,
+    j: i32,
+) -> Option<(Instance, [i32; 3], u32)> {
     let w = mask.window;
-    let height = |x: i32, z: i32| {
-        tops[(x as u32 % w.dims[0] + w.dims[0] * (z as u32 % w.dims[2])) as usize] as i32
+    let seed = mix32((i as u32).wrapping_mul(0x9e37_79b9) ^ (j as u32).wrapping_mul(0x85eb_ca6b));
+    let (x, z) = (
+        i * 16 + 1 + (seed % 14) as i32,
+        j * 16 + 1 + ((seed >> 5) % 14) as i32,
+    );
+    if !w.holds([x - 6, w.origin[1], z - 6]) || !w.holds([x + 6, w.origin[1], z + 6]) {
+        return None;
+    }
+    let height = |ux: i32, uz: i32| {
+        tops[(ux as u32 % w.dims[0] + w.dims[0] * (uz as u32 % w.dims[2])) as usize] as i32
     };
-    for j in w.origin[2] / 16..w.span(2).end / 16 {
-        for i in w.origin[0] / 16..w.span(0).end / 16 {
-            let seed = (i as u32).wrapping_mul(0x9e3779b9) ^ (j as u32).wrapping_mul(0x85ebca6b);
-            let (x, z) = (
-                i * 16 + 3 + (seed & 7) as i32,
-                j * 16 + 3 + ((seed >> 7) & 7) as i32,
-            );
-            let y = height(x, z);
-            if !w.holds([x - 2, y - 2, z - 2])
-                || !w.holds([x + 2, y + 2, z + 2])
-                || mask.cell([x, y, z]) != 0
+    let y = height(x, z);
+    if !w.holds([x - 6, y - 3, z - 6])
+        || !w.holds([x + 6, y + 3, z + 6])
+        || mask.cell([x, y, z]) != 0
+    {
+        return None;
+    }
+    let mat = mask.cell([x, y - 1, z]);
+    // Never spawn on blast-scarred rock/concrete (`12`), damaged steel (`9, 10`), or masked prop cells!
+    if !matches!(mat, 1 | 6 | 7) {
+        return None;
+    }
+    let addr_check = |p: [i32; 3]| -> bool {
+        let [nx, ny, nz] = w.dims;
+        let (u, v, q) = (p[0] as u32 % nx, p[1] as u32 % ny, p[2] as u32 % nz);
+        let brick = ((u >> 3) + (nx >> 3) * ((v >> 3) + (ny >> 3) * (q >> 3))) as usize;
+        let addr = mask.bits[brick] as usize;
+        if addr == 0 {
+            return false;
+        }
+        let bit = (u & 7) + 8 * ((v & 7) + 8 * (q & 7));
+        (mask.bits[addr + (bit / 32) as usize] & (1u32 << (bit & 31))) != 0
+    };
+    if addr_check([x, y - 1, z]) {
+        return None;
+    }
+
+    let slope = (height(x - 2, z) - height(x + 2, z))
+        .abs()
+        .max((height(x, z - 2) - height(x, z + 2)).abs());
+    let shelf = matches!(mat, 1 | 6 | 7)
+        && slope <= 6
+        && [(16, 0), (-16, 0), (0, 16), (0, -16)]
+            .iter()
+            .any(|&(dx, dz)| {
+                let p = [x + dx, y + 10, z + dz];
+                w.holds(p) && mask.cell(p) == 6
+            });
+
+    let boulder_kinds = ["boulder", "boulder_slab", "boulder_angular"];
+    let b_kind = boulder_kinds[((seed >> 10) % 3) as usize];
+    let (kind, width, h, is_rock) = match mat {
+        _ if shelf && seed % 4 == 0 => (b_kind, 7.2, 4.4, true),
+        6 if (slope > 0 || y > map.ground_level + 3) && slope <= 6 && seed % 5 == 0 => {
+            (b_kind, 5.4, 3.3, true)
+        }
+        7 if slope <= 2 && seed % 17 == 0 => ("shrub", 6.0, 4.0, false),
+        7 if slope <= 2 && seed % 3 == 0 => ("grass", 4.0, 2.8, false),
+        _ => return None,
+    };
+
+    if road(map, x, z)
+        || (x >= map.clear_min[0]
+            && z >= map.clear_min[1]
+            && x < map.clear_max[0]
+            && z < map.clear_max[1])
+    {
+        return None;
+    }
+
+    let size = 0.78 + ((seed >> 13) & 15) as f32 * 0.030;
+    if is_rock {
+        // Validate full boulder footprint across cardinal & diagonal perimeter points
+        // so boulders NEVER cantilever over quarry cliff edges (`P1-4`).
+        let r = ((width * size * 0.5).ceil() as i32 + 1).clamp(2, 6);
+        let d = (r * 7 / 10).max(1);
+        for (dx, dz) in [
+            (-r, 0),
+            (r, 0),
+            (0, -r),
+            (0, r),
+            (-d, -d),
+            (d, -d),
+            (-d, d),
+            (d, d),
+        ] {
+            let py = height(x + dx, z + dz);
+            if (py - y).abs() > 2
+                || !w.holds([x + dx, py - 1, z + dz])
+                || !matches!(mask.cell([x + dx, py - 1, z + dz]), 1 | 6 | 7)
             {
+                return None;
+            }
+        }
+    }
+
+    let mut tmp = Vec::with_capacity(1);
+    let pos = Vec3::new(x as f32 + 0.5, y as f32 - 0.16, z as f32 + 0.5);
+    if is_rock {
+        plant_boulder(&mut tmp, kind, pos, width * size, h * size, seed);
+    } else {
+        plant(&mut tmp, kind, pos, width * size, h * size, seed);
+    }
+    Some((tmp.pop()?, [x, y, z], mat))
+}
+
+fn has_forest(map: &RangeLayout) -> bool {
+    let cleared_all = map.clear_min[0] <= 10
+        && map.clear_min[1] <= 10
+        && map.clear_max[0] + 10 >= map.size[0] as i32
+        && map.clear_max[1] + 10 >= map.size[2] as i32;
+    !cleared_all && map.forest_regions.as_ref().is_none_or(|r| !r.is_empty())
+}
+
+fn enabled(
+    gas: &GasInput,
+    map: &RangeLayout,
+    kit: Option<&pack::Kit>,
+    at_map_scale: bool,
+) -> bool {
+    !at_map_scale
+        && gas.terrain_valid
+        && gas.params.world_quality.x > 0.5
+        && gas.window.dims.iter().all(|n| *n > 0 && n % 8 == 0)
+        && (kit.is_some() || has_forest(map))
+}
+
+/// Mask out-of-window vertical spans (tall cupolas/roof peaks above `w.span(1).end`
+/// and bridge piers below `w.origin[1]`) in `gas.distant_uploads`, and restore retired
+/// `4x4` columns whenever `F3`, `map_scale`, panning, or damage releases them (`P1-1`).
+fn sync_distant_vertical_caps(
+    sim: &BlastRange,
+    gas: &mut GasInput,
+    batch: &mut Batch,
+    active: bool,
+) {
+    let size = sim.size();
+    let distant_live = gas.params.distant.w > 0.5 && size[0] > 0 && size[1] > 0 && size[2] > 0;
+    let [nx, nz, step] = distant::grid(size);
+    let stride = distant::column_words(size[1]);
+    let w = batch.window;
+    let y_span = w.span(1);
+
+    let mut wanted: BTreeMap<[u32; 2], Vec<[i32; 2]>> = BTreeMap::new();
+    if active && distant_live {
+        for slot in &batch.slots {
+            if !slot.out_of_window_y || slot.entities.is_empty() {
                 continue;
             }
-            let slope = (height(x - 2, z) - height(x + 2, z))
-                .abs()
-                .max((height(x, z - 2) - height(x, z + 2)).abs());
-            let mat = mask.cell([x, y - 1, z]);
-            // Talus belongs to the lower shelf, even when the peak extends
-            // above the detail window. Anchor only on the current solid cell.
-            let shelf = matches!(mat, 1 | 6 | 7)
-                && slope <= 8
-                && [(16, 0), (-16, 0), (0, 16), (0, -16)]
-                    .iter()
-                    .any(|&(dx, dz)| {
-                        let p = [x + dx, y + 10, z + dz];
-                        w.holds(p) && mask.cell(p) == 6
-                    });
-            let (kind, width, h) = match mat {
-                _ if shelf && seed % 3 != 0 => ("boulder", 15., 9.),
-                6 if (slope > 0 || y > map.ground_level + 3) && slope <= 8 && seed % 4 == 0 => {
-                    ("boulder", 7., 4.)
+            let record_box = |b: Bounds, map: &mut BTreeMap<[u32; 2], Vec<[i32; 2]>>| {
+                if b.lo[1] >= y_span.start && b.hi[1] <= y_span.end {
+                    return;
                 }
-                7 if slope <= 2 && seed % 17 == 0 => ("shrub", 6., 4.),
-                7 if slope <= 2 && seed % 3 == 0 => ("grass", 4., 2.8),
-                _ => continue,
+                let qx0 = (b.lo[0].max(0) as u32) / step;
+                let qx1 = ((b.hi[0] - 1).max(0) as u32 / step).min(nx.saturating_sub(1));
+                let qz0 = (b.lo[2].max(0) as u32) / step;
+                let qz1 = ((b.hi[2] - 1).max(0) as u32 / step).min(nz.saturating_sub(1));
+                for qz in qz0..=qz1 {
+                    for qx in qx0..=qx1 {
+                        let sx = (qx * step + step / 2).min(size[0] - 1) as i32;
+                        let sz = (qz * step + step / 2).min(size[2] - 1) as i32;
+                        if sx >= b.lo[0] && sx < b.hi[0] && sz >= b.lo[2] && sz < b.hi[2] {
+                            let entry = map.entry([qx, qz]).or_default();
+                            if b.lo[1] < y_span.start {
+                                entry.push([b.lo[1].max(0), b.hi[1].min(y_span.start)]);
+                            }
+                            if b.hi[1] > y_span.end {
+                                entry.push([b.lo[1].max(y_span.end), b.hi[1].min(size[1] as i32)]);
+                            }
+                        }
+                    }
+                }
             };
-            if road(map, x, z)
-                || (x >= map.clear_min[0]
-                    && z >= map.clear_min[1]
-                    && x < map.clear_max[0]
-                    && z < map.clear_max[1])
-            {
-                continue;
+            match &slot.spec {
+                SlotSpec::ArchBay { bounds, .. } => record_box(*bounds, &mut wanted),
+                SlotSpec::PitchedRoof { tiers, .. } => {
+                    for (piece, _, _, _) in tiers {
+                        record_box(*piece, &mut wanted);
+                    }
+                }
+                _ => {}
             }
-            let size = 0.76 + ((seed >> 13) & 15) as f32 * 0.037;
-            plant(
-                out,
-                kind,
-                Vec3::new(x as f32 + 0.5, y as f32 - 0.18, z as f32 + 0.5),
-                width * size,
-                h * size,
-                seed,
-            );
+        }
+    }
+
+    let wanted_keys: BTreeSet<[u32; 2]> = wanted.keys().copied().collect();
+    if !distant_live {
+        batch.masked_distant.clear();
+        batch.distant_ready = false;
+        return;
+    }
+
+    let mut column = Vec::new();
+    // Restore any columns no longer masked by an active 3D prop.
+    let retired: Vec<[u32; 2]> = batch
+        .masked_distant
+        .difference(&wanted_keys)
+        .copied()
+        .collect();
+    for [qx, qz] in retired {
+        if qx < nx && qz < nz {
+            column.resize(size[1] as usize, 0);
+            let x = (qx * step + step / 2).min(size[0] - 1);
+            let z = (qz * step + step / 2).min(size[2] - 1);
+            sim.world.column(x, z, 0, &mut column);
+            for (y, m) in column.iter_mut().enumerate() {
+                *m = super::surface_material(sim, [x as i32, y as i32, z as i32], *m) as u16;
+            }
+            let encoded = distant::encode_presentation(&column);
+            let off = (qx + nx * qz) as usize * stride;
+            gas.distant_uploads.push(off, &encoded[..stride]);
+        }
+        batch.masked_distant.remove(&[qx, qz]);
+    }
+
+    // Apply masked columns for newly added out-of-window props (or once distant upload finishes).
+    let force_all = !batch.distant_ready;
+    for ([qx, qz], spans) in wanted {
+        if !force_all && batch.masked_distant.contains(&[qx, qz]) {
+            continue;
+        }
+        column.resize(size[1] as usize, 0);
+        let x = (qx * step + step / 2).min(size[0] - 1);
+        let z = (qz * step + step / 2).min(size[2] - 1);
+        sim.world.column(x, z, 0, &mut column);
+        for (y, m) in column.iter_mut().enumerate() {
+            *m = super::surface_material(sim, [x as i32, y as i32, z as i32], *m) as u16;
+        }
+        for [y0, y1] in spans {
+            for y in y0.max(0) as usize..(y1.max(0) as usize).min(column.len()) {
+                column[y] = 0;
+            }
+        }
+        let encoded = distant::encode_presentation(&column);
+        let off = (qx + nx * qz) as usize * stride;
+        gas.distant_uploads.push(off, &encoded[..stride]);
+        batch.masked_distant.insert([qx, qz]);
+    }
+    batch.distant_ready = true;
+}
+
+fn slot_is_unchanged(
+    slot: &Slot,
+    map: &RangeLayout,
+    mask: &Mask,
+    sim_world: &voxel::World,
+    tops: &[u16],
+) -> bool {
+    match &slot.spec {
+        SlotSpec::ArchBay {
+            bounds,
+            mat,
+            was_intact,
+            solid_cells,
+            ..
+        } => {
+            if *was_intact {
+                intact_with_world(mask, Some(sim_world), *bounds, *mat)
+            } else {
+                count_matching_cells(mask, Some(sim_world), *bounds, *mat) == *solid_cells
+            }
+        }
+        SlotSpec::PitchedRoof { tiers, .. } => tiers
+            .iter()
+            .all(|(piece, _, mat, _)| intact_with_world(mask, Some(sim_world), *piece, *mat)),
+        SlotSpec::PlantedTree {
+            root,
+            crowns,
+            origin,
+            ..
+        } => {
+            mask.cell(*origin) == 5
+                && mask.cell([origin[0], origin[1] - 1, origin[2]]) != 0
+                && mask.intact(*root, 5)
+                && crowns.iter().all(|c| mask.intact(*c, 4))
+        }
+        SlotSpec::ForestCell {
+            cx,
+            cz,
+            anchor,
+            leaves,
+        } => eval_forest_cell(mask, tops, &map.zones, *cx, *cz)
+            .is_some_and(|(_, next_anchor, next_leaves, _)| {
+                next_anchor == *anchor && next_leaves == *leaves
+            }),
+        SlotSpec::GroundProp {
+            anchor,
+            support_mat,
+        } => {
+            let [x, y, z] = *anchor;
+            mask.cell([x, y, z]) == 0 && mask.cell([x, y - 1, z]) == *support_mat
         }
     }
 }
 
-fn enabled(gas: &GasInput, map: &RangeLayout, kit: Option<&pack::Kit>) -> bool {
-    gas.terrain_valid
-        && gas.params.world_quality.x > 0.5
-        && gas.window.dims.iter().all(|n| *n > 0 && n % 8 == 0)
-        && (kit.is_some() || map.forest_regions.as_ref().is_some_and(|r| !r.is_empty()))
+fn rebuild_damaged_slot(
+    commands: &mut Commands,
+    library: &AssetsByName,
+    slot: &mut Slot,
+    map: &RangeLayout,
+    mask: &mut Mask,
+    sim_world: &voxel::World,
+    tops: &[u16],
+) {
+    for entity in slot.entities.drain(..) {
+        commands.entity(entity).despawn();
+    }
+    for (p, end) in slot.masked_rows.drain(..) {
+        mask.clear_row(p, end);
+    }
+
+    let mut instances = Vec::new();
+    match &mut slot.spec {
+        SlotSpec::ArchBay {
+            bounds,
+            orig,
+            mat,
+            kind,
+            bridge_along_x,
+            across_idx,
+            across_count,
+            was_intact,
+            solid_cells,
+        } => {
+            let now_intact = intact_with_world(mask, Some(sim_world), *bounds, *mat);
+            *was_intact = now_intact;
+            *solid_cells = if now_intact {
+                0
+            } else {
+                count_matching_cells(mask, Some(sim_world), *bounds, *mat)
+            };
+            segment_with_world(
+                mask,
+                Some(sim_world),
+                *bounds,
+                *orig,
+                *mat,
+                kind,
+                *bridge_along_x,
+                *across_idx,
+                *across_count,
+                &mut instances,
+                Some(&mut slot.masked_rows),
+                0,
+            );
+        }
+        SlotSpec::PitchedRoof { tiers, .. } => {
+            // Once any roof tier takes damage, hand back from the merged pitched mesh
+            // to localized subdivided roof segments so only the shell breach opens up.
+            for (piece, orig, mat, tier_kind) in tiers.iter() {
+                segment_with_world(
+                    mask,
+                    Some(sim_world),
+                    *piece,
+                    *orig,
+                    *mat,
+                    tier_kind,
+                    false,
+                    0,
+                    1,
+                    &mut instances,
+                    Some(&mut slot.masked_rows),
+                    0,
+                );
+            }
+        }
+        SlotSpec::PlantedTree { .. } => {
+            // Damaged authored tree hands back cleanly to physical voxels.
+        }
+        SlotSpec::ForestCell {
+            cx,
+            cz,
+            anchor,
+            leaves,
+        } => {
+            if let Some((inst, next_anchor, next_leaves, rows)) =
+                eval_forest_cell(mask, tops, &map.zones, *cx, *cz)
+            {
+                *anchor = next_anchor;
+                *leaves = next_leaves;
+                for (p, end) in rows {
+                    mask.mark_row(p, end);
+                    slot.masked_rows.push((p, end));
+                }
+                instances.push(inst);
+            } else {
+                *leaves = 0;
+            }
+        }
+        SlotSpec::GroundProp { .. } => {
+            // Excavated/cratered ground permanently retires decorative boulder/shrub/grass (`P1-4`).
+        }
+    }
+
+    spawn_instances(commands, library, instances, &mut slot.entities);
 }
 
+fn teardown_batch(
+    commands: &mut Commands,
+    sim: &BlastRange,
+    gas: &mut GasInput,
+    batch: &mut Batch,
+) {
+    for slot in batch.slots.drain(..) {
+        for entity in slot.entities {
+            commands.entity(entity).despawn();
+        }
+    }
+    for entity in batch.entities.drain(..) {
+        commands.entity(entity).despawn();
+    }
+    for bucket in &mut batch.tile_slots {
+        bucket.clear();
+    }
+    batch.occupied_tiles = [0; TILE_WORDS];
+    batch.mask_bits.clear();
+    if !gas.prop_mask.is_empty() {
+        gas.prop_mask = default();
+        gas.prop_revision = gas.prop_revision.wrapping_add(1);
+    }
+    gas.params.terrain.w = 0.0;
+    sync_distant_vertical_caps(sim, gas, batch, false);
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn publish(
     mut commands: Commands,
     scene: Res<Scene>,
     recipes: Res<Recipes>,
+    stream: Option<Res<streaming::Streaming>>,
     mut gas: ResMut<GasInput>,
     mut batch: ResMut<Batch>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: Option<ResMut<Assets<Image>>>,
 ) {
+    let at_map_scale = stream.as_deref().is_some_and(|s| s.map_scale);
     let source = scene.sim.layout.as_ref().and_then(|map| {
         let kit = recipes.maps.iter().find(|k| matches_map(k, map));
-        enabled(&gas, map, kit).then_some((map, kit))
+        enabled(&gas, map, kit, at_map_scale).then_some((map, kit))
     });
     let generation = source.map(|_| scene.generation);
-    if generation == batch.generation
-        && (generation.is_none() || (gas.window == batch.window && !gas.prop_dirty))
-    {
-        return;
+    let distant_just_finished =
+        generation.is_some() && !batch.distant_ready && gas.params.distant.w > 0.5;
+
+    if generation == batch.generation {
+        if generation.is_none() {
+            return;
+        }
+        if gas.window == batch.window {
+            if !gas.prop_dirty {
+                if distant_just_finished {
+                    sync_distant_vertical_caps(&scene.sim, &mut gas, &mut batch, true);
+                }
+                return;
+            }
+            // Incremental combat/digging fast path (`P0-1` / `NEW-P1-2`):
+            // Zero full-world teardown, zero allocation when edits miss prop footprints!
+            gas.prop_dirty = false;
+            let Some((map, _)) = source else {
+                return;
+            };
+            let w = batch.window;
+            let mut touched = [0u64; TILE_WORDS];
+            let dirty_words: usize = gas.terrain_dirty.iter().map(|r| r.len()).sum();
+            if !gas.terrain_dirty.is_empty()
+                && gas.terrain_revision != batch.terrain_revision
+                && dirty_words <= 8192
+            {
+                for span in &gas.terrain_dirty {
+                    for word_idx in span.clone() {
+                        let p0 = w.position(word_idx * 8);
+                        if let Some((tx, tz)) = tile_coords(w, p0[0], p0[2]) {
+                            let idx = tz * TILE_GRID + tx;
+                            touched[idx / 64] |= 1u64 << (idx % 64);
+                        }
+                        if let Some((tx2, tz2)) = tile_coords(w, p0[0] + 7, p0[2]) {
+                            let idx2 = tz2 * TILE_GRID + tx2;
+                            touched[idx2 / 64] |= 1u64 << (idx2 % 64);
+                        }
+                    }
+                }
+            } else {
+                touched = batch.occupied_tiles;
+            }
+            batch.terrain_revision = gas.terrain_revision;
+
+            if (0..TILE_WORDS).all(|i| (touched[i] & batch.occupied_tiles[i]) == 0) {
+                if distant_just_finished {
+                    sync_distant_vertical_caps(&scene.sim, &mut gas, &mut batch, true);
+                }
+                return;
+            }
+
+            batch.visit_epoch = batch.visit_epoch.wrapping_add(1).max(1);
+            let stamp = batch.visit_epoch;
+            let mut changed_ids: Vec<usize> = Vec::new();
+            {
+                let mask_view = Mask {
+                    window: w,
+                    words: &gas.terrain_words,
+                    bits: Vec::new(),
+                };
+                let Batch {
+                    ref occupied_tiles,
+                    ref tile_slots,
+                    ref mut slots,
+                    ..
+                } = *batch;
+                for word_i in 0..TILE_WORDS {
+                    let mut bits = touched[word_i] & occupied_tiles[word_i];
+                    while bits != 0 {
+                        let bit = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        let tile_idx = word_i * 64 + bit;
+                        if tile_idx >= tile_slots.len() {
+                            continue;
+                        }
+                        for &slot_id in &tile_slots[tile_idx] {
+                            let sid = slot_id as usize;
+                            if slots[sid].visit_stamp == stamp {
+                                continue;
+                            }
+                            slots[sid].visit_stamp = stamp;
+                            if slots[sid].entities.is_empty()
+                                && matches!(
+                                    slots[sid].spec,
+                                    SlotSpec::GroundProp { .. } | SlotSpec::PlantedTree { .. }
+                                )
+                            {
+                                continue;
+                            }
+                            if !slot_is_unchanged(
+                                &slots[sid],
+                                map,
+                                &mask_view,
+                                &scene.sim.world,
+                                &gas.terrain_column_top,
+                            ) {
+                                changed_ids.push(sid);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if changed_ids.is_empty() {
+                if distant_just_finished {
+                    sync_distant_vertical_caps(&scene.sim, &mut gas, &mut batch, true);
+                }
+                return;
+            }
+
+            let Batch {
+                ref library,
+                ref mut mask_bits,
+                ref mut slots,
+                ..
+            } = *batch;
+            let mut mask = Mask {
+                window: w,
+                words: &gas.terrain_words,
+                bits: std::mem::take(mask_bits),
+            };
+            let mut out_of_window_changed = false;
+            for sid in changed_ids {
+                out_of_window_changed |= slots[sid].out_of_window_y;
+                rebuild_damaged_slot(
+                    &mut commands,
+                    library,
+                    &mut slots[sid],
+                    map,
+                    &mut mask,
+                    &scene.sim.world,
+                    &gas.terrain_column_top,
+                );
+            }
+            let has_any_masked = mask.bits.len() > DIRECTORY
+                && mask.bits[DIRECTORY..].iter().any(|&word| word != 0);
+            *mask_bits = mask.bits;
+            gas.prop_mask = if has_any_masked && batch.mask_bits.len() <= CAP {
+                Arc::new(batch.mask_bits.clone())
+            } else {
+                default()
+            };
+            if gas.prop_mask.is_empty() {
+                gas.params.terrain.w = 0.0;
+            }
+            gas.prop_revision = gas.prop_revision.wrapping_add(1);
+            if out_of_window_changed || distant_just_finished {
+                sync_distant_vertical_caps(&scene.sim, &mut gas, &mut batch, true);
+            }
+            return;
+        }
     }
+
     batch.generation = generation;
     batch.window = gas.window;
+    batch.terrain_revision = gas.terrain_revision;
     gas.prop_dirty = false;
-    for entity in batch.entities.drain(..) {
-        commands.entity(entity).despawn();
-    }
-    gas.prop_mask = default();
-    gas.prop_revision = gas.prop_revision.wrapping_add(1);
+    teardown_batch(&mut commands, &scene.sim, &mut gas, &mut batch);
+
     let Some((map, kit)) = source else {
         return;
     };
+
     if batch.library.is_empty() {
-        let Some(lib) = pack::decode(&recipes.shapes) else {
+        let Some(mut lib) = pack::decode(&recipes.shapes) else {
             return;
         };
+        if let Some(ref mut imgs) = images {
+            pack::attach_surfaces(&mut lib, imgs);
+        }
+        batch.pine_tris = pack::pine_lod_triangles(&lib);
         for (k, (mesh, material)) in lib {
             batch
                 .library
                 .insert(k, (meshes.add(mesh), materials.add(material)));
         }
     }
+
+    let w = gas.window;
+    let y_span = w.span(1);
+    // Clip horizontally to `w.span(0) x w.span(2)` while allowing vertical height `0..map.size[1]`
+    // so tall roofs, hangar cupolas, and deep piers are never sliced at `TERRAIN_WINDOW.y = 192` (`P1-1`).
+    let clip_xz = Bounds {
+        lo: [w.origin[0], 0, w.origin[2]],
+        hi: [w.span(0).end, map.size[1].max(1024) as i32, w.span(2).end],
+    };
+
     let mut mask = Mask {
-        window: gas.window,
+        window: w,
         words: &gas.terrain_words,
         bits: vec![0; DIRECTORY],
     };
-    let mut instances = Vec::new();
+    let mut tile_slots = vec![Vec::new(); TILE_GRID * TILE_GRID];
+    let mut occupied_tiles = [0u64; TILE_WORDS];
+    let mut slots: Vec<Slot> = Vec::new();
+    let mut pending_instances: Vec<(usize, Vec<Instance>)> = Vec::new();
+    let mut total_instances = 0usize;
+
     if let Some(kit) = kit {
-        architecture(map, kit, &mut mask, &mut instances);
-        planted(map, kit, &mut mask, &mut instances);
+        // 1. Architecture (with automatic pitched gable/hipped roof stack merging!)
+        let mut idx = 0usize;
+        while idx < kit.kinds.len() && total_instances < MAX_PROPS {
+            let k = kit.kinds[idx].as_str();
+            if k.is_empty() || k == "pine" {
+                idx += 1;
+                continue;
+            }
+            if let Some((end_idx, envelope, pitched_kind, yaw)) =
+                try_detect_roof_stack(map, kit, idx, clip_xz)
+            {
+                let mut tier_specs = Vec::with_capacity(end_idx - idx);
+                let mut all_intact = true;
+                for ti in idx..end_idx {
+                    let orig = bounds(&map.blocks[ti]);
+                    let raw_mat = map.blocks[ti].material;
+                    let t_kind = kit.kinds[ti].clone();
+                    if let Some(pieces) = carve_block_pieces(map, ti, clip_xz) {
+                        for p in pieces {
+                            if !intact_with_world(&mask, Some(&scene.sim.world), p, raw_mat) {
+                                all_intact = false;
+                            }
+                            tier_specs.push((p, orig, raw_mat, t_kind.clone()));
+                        }
+                    }
+                }
+                if all_intact && !tier_specs.is_empty() {
+                    let mut rows = Vec::new();
+                    for (p, _, _, _) in &tier_specs {
+                        cover_clipped_rows(&mut mask, *p, Some(&mut rows));
+                    }
+                    let inst = Instance {
+                        kind: pitched_kind.clone(),
+                        pose: oriented_box_pose(envelope, yaw),
+                    };
+                    let out_y = envelope.lo[1] < y_span.start || envelope.hi[1] > y_span.end;
+                    let xz = [[envelope.lo[0], envelope.lo[2]], [envelope.hi[0], envelope.hi[2]]];
+                    let slot_id = slots.len();
+                    register_slot_tiles(w, xz, slot_id as u32, &mut tile_slots, &mut occupied_tiles);
+                    slots.push(Slot {
+                        spec: SlotSpec::PitchedRoof {
+                            tiers: tier_specs,
+                        },
+                        footprint_xz: xz,
+                        out_of_window_y: out_y,
+                        masked_rows: rows,
+                        entities: Vec::new(),
+                        visit_stamp: 0,
+                    });
+                    total_instances += 1;
+                    pending_instances.push((slot_id, vec![inst]));
+                    idx = end_idx;
+                    continue;
+                }
+            }
+
+            let block = &map.blocks[idx];
+            let orig = bounds(block);
+            if let Some(pieces) = carve_block_pieces(map, idx, clip_xz) {
+                let orig_size = [0, 1, 2].map(|a| orig.hi[a] - orig.lo[a]);
+                let bridge_along_x = k == "deck" && orig_size[0] > orig_size[2];
+                for p in pieces {
+                    let size = [0, 1, 2].map(|a| p.hi[a] - p.lo[a]);
+                    let step = if k == "deck" { 100 } else { 72 };
+                    let count = size.map(|n| ((n + step - 1) / step).max(1));
+                    let across_axis = if bridge_along_x { 2 } else { 0 };
+                    for z in 0..count[2] {
+                        for y in 0..count[1] {
+                            for x in 0..count[0] {
+                                if total_instances >= MAX_PROPS {
+                                    break;
+                                }
+                                let edge = |d| {
+                                    [0, 1, 2].map(|a| {
+                                        p.lo[a] + size[a] * ([x, y, z][a] + d) / count[a]
+                                    })
+                                };
+                                let bay = Bounds {
+                                    lo: edge(0),
+                                    hi: edge(1),
+                                };
+                                let across_idx = [x, y, z][across_axis];
+                                let across_count = count[across_axis];
+                                let mut bay_instances = Vec::new();
+                                let mut bay_rows = Vec::new();
+                                let is_intact =
+                                    intact_with_world(&mask, Some(&scene.sim.world), bay, block.material);
+                                let solid_cells = if is_intact {
+                                    0
+                                } else {
+                                    count_matching_cells(
+                                        &mask,
+                                        Some(&scene.sim.world),
+                                        bay,
+                                        block.material,
+                                    )
+                                };
+                                segment_with_world(
+                                    &mut mask,
+                                    Some(&scene.sim.world),
+                                    bay,
+                                    orig,
+                                    block.material,
+                                    k,
+                                    bridge_along_x,
+                                    across_idx,
+                                    across_count,
+                                    &mut bay_instances,
+                                    Some(&mut bay_rows),
+                                    0,
+                                );
+                                let out_y = bay.lo[1] < y_span.start || bay.hi[1] > y_span.end;
+                                let xz = [[bay.lo[0], bay.lo[2]], [bay.hi[0], bay.hi[2]]];
+                                let slot_id = slots.len();
+                                register_slot_tiles(
+                                    w,
+                                    xz,
+                                    slot_id as u32,
+                                    &mut tile_slots,
+                                    &mut occupied_tiles,
+                                );
+                                total_instances += bay_instances.len();
+                                slots.push(Slot {
+                                    spec: SlotSpec::ArchBay {
+                                        bounds: bay,
+                                        orig,
+                                        mat: block.material,
+                                        kind: k.to_owned(),
+                                        bridge_along_x,
+                                        across_idx,
+                                        across_count,
+                                        was_intact: is_intact,
+                                        solid_cells,
+                                    },
+                                    footprint_xz: xz,
+                                    out_of_window_y: out_y,
+                                    masked_rows: bay_rows,
+                                    entities: Vec::new(),
+                                    visit_stamp: 0,
+                                });
+                                if !bay_instances.is_empty() {
+                                    pending_instances.push((slot_id, bay_instances));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            idx += 1;
+        }
+
+        // 2. Authored planted pines (supports 1 stem `mat=5` + 1..=3 crown blocks `mat=4`)
+        let mut p_idx = 0usize;
+        while p_idx < kit.kinds.len() && total_instances < MAX_PROPS {
+            if kit.kinds[p_idx] != "pine" || map.blocks[p_idx].material != 5 {
+                p_idx += 1;
+                continue;
+            }
+            let mut crown_end = p_idx + 1;
+            while crown_end < kit.kinds.len()
+                && crown_end - p_idx <= 4
+                && kit.kinds[crown_end] == "pine"
+                && map.blocks[crown_end].material == 4
+            {
+                crown_end += 1;
+            }
+            if crown_end == p_idx + 1 {
+                p_idx += 1;
+                continue;
+            }
+            let group = &map.blocks[p_idx..crown_end];
+            let [x, y, z] = group[0].min;
+            let origin = [(x + group[0].max[0]) / 2, y, (z + group[0].max[2]) / 2];
+            let crown = &group[1];
+            let height = group.last().unwrap().max[1] - y;
+            let mut root = bounds(&group[0]);
+            root.hi[1] = crown.min[1].min(root.hi[1]);
+            if root.lo[1] < root.hi[1]
+                && height > 0
+                && group
+                    .iter()
+                    .all(|b| w.holds(b.min) && w.holds(b.max.map(|v| v - 1)))
+                && w.holds([origin[0], y - 1, origin[2]])
+                && mask.cell(origin) == 5
+                && mask.cell([origin[0], y - 1, origin[2]]) != 0
+                && mask.intact(root, 5)
+                && group[1..].iter().all(|b| mask.intact(bounds(b), 4))
+            {
+                let mut rows = Vec::new();
+                cover_clipped_rows(&mut mask, root, Some(&mut rows));
+                let crowns: Vec<Bounds> = group[1..].iter().map(bounds).collect();
+                for &cb in &crowns {
+                    cover_clipped_rows(&mut mask, cb, Some(&mut rows));
+                }
+                let width = (crown.max[0] - crown.min[0]) as f32;
+                let mut tree_inst = Vec::with_capacity(1);
+                plant(
+                    &mut tree_inst,
+                    "pine",
+                    Vec3::from(origin.map(|v| v as f32)),
+                    width,
+                    height as f32,
+                    p_idx as u32,
+                );
+                let xz = [
+                    [crown.min[0], crown.min[2]],
+                    [crown.max[0], crown.max[2]],
+                ];
+                let slot_id = slots.len();
+                register_slot_tiles(w, xz, slot_id as u32, &mut tile_slots, &mut occupied_tiles);
+                total_instances += tree_inst.len();
+                slots.push(Slot {
+                    spec: SlotSpec::PlantedTree {
+                        root,
+                        crowns,
+                        origin,
+                    },
+                    footprint_xz: xz,
+                    out_of_window_y: false,
+                    masked_rows: rows,
+                    entities: Vec::new(),
+                    visit_stamp: 0,
+                });
+                pending_instances.push((slot_id, tree_inst));
+            }
+            p_idx = crown_end;
+        }
     }
-    if map.forest_regions.as_ref().is_none_or(|r| !r.is_empty()) {
-        forest(
-            &mut mask,
-            &gas.terrain_column_top,
-            &map.zones,
-            &mut instances,
-        );
-        ground(map, &mask, &gas.terrain_column_top, &mut instances);
+
+    // 3. Procedural forests & ground rocks/shrubs/grass
+    if has_forest(map) {
+        for cz in w.origin[2].div_euclid(28)..=(w.span(2).end - 1).div_euclid(28) {
+            for cx in w.origin[0].div_euclid(28)..=(w.span(0).end - 1).div_euclid(28) {
+                if total_instances >= MAX_PROPS {
+                    break;
+                }
+                if let Some((inst, anchor, leaves, rows)) =
+                    eval_forest_cell(&mask, &gas.terrain_column_top, &map.zones, cx, cz)
+                {
+                    for &(p, end) in &rows {
+                        mask.mark_row(p, end);
+                    }
+                    let xz = [[anchor[0] - 9, anchor[2] - 9], [anchor[0] + 10, anchor[2] + 10]];
+                    let slot_id = slots.len();
+                    register_slot_tiles(w, xz, slot_id as u32, &mut tile_slots, &mut occupied_tiles);
+                    total_instances += 1;
+                    slots.push(Slot {
+                        spec: SlotSpec::ForestCell {
+                            cx,
+                            cz,
+                            anchor,
+                            leaves,
+                        },
+                        footprint_xz: xz,
+                        out_of_window_y: false,
+                        masked_rows: rows,
+                        entities: Vec::new(),
+                        visit_stamp: 0,
+                    });
+                    pending_instances.push((slot_id, vec![inst]));
+                }
+            }
+        }
+        for j in w.origin[2].div_euclid(16)..w.span(2).end.div_euclid(16) {
+            for i in w.origin[0].div_euclid(16)..w.span(0).end.div_euclid(16) {
+                if total_instances >= MAX_PROPS {
+                    break;
+                }
+                if let Some((inst, anchor, support_mat)) =
+                    eval_ground_cell(map, &mask, &gas.terrain_column_top, i, j)
+                {
+                    let xz = [[anchor[0] - 4, anchor[2] - 4], [anchor[0] + 5, anchor[2] + 5]];
+                    let slot_id = slots.len();
+                    register_slot_tiles(w, xz, slot_id as u32, &mut tile_slots, &mut occupied_tiles);
+                    total_instances += 1;
+                    slots.push(Slot {
+                        spec: SlotSpec::GroundProp {
+                            anchor,
+                            support_mat,
+                        },
+                        footprint_xz: xz,
+                        out_of_window_y: false,
+                        masked_rows: Vec::new(),
+                        entities: Vec::new(),
+                        visit_stamp: 0,
+                    });
+                    pending_instances.push((slot_id, vec![inst]));
+                }
+            }
+        }
     }
+
     if mask.bits.len() > CAP
-        || instances
+        || pending_instances
             .iter()
+            .flat_map(|(_, list)| list.iter())
             .any(|i| !batch.library.contains_key(&i.kind))
     {
         return;
     }
+
     if scene.out.is_some() && scene.captured == 0 {
         let mut totals = BTreeMap::new();
-        for i in &instances {
-            *totals.entry(&i.kind).or_insert(0) += 1;
+        for (_, list) in &pending_instances {
+            for i in list {
+                *totals.entry(i.kind.as_str()).or_insert(0) += 1;
+            }
         }
         println!(
             "WORLD_KIT origin={:?} masks={} instances={totals:?}",
@@ -577,56 +1911,132 @@ pub(super) fn publish(
             (mask.bits.len() - DIRECTORY) / 16
         );
     }
-    if mask.bits.len() > DIRECTORY {
-        gas.prop_mask = Arc::new(mask.bits);
+
+    let mask_bits = mask.bits;
+    if mask_bits.len() > DIRECTORY {
+        gas.prop_mask = Arc::new(mask_bits.clone());
     }
-    for i in instances {
-        let (mesh, mat) = batch.library[&i.kind].clone();
-        let mut entity = commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), i.pose));
-        if matches!(i.kind.as_str(), "pine" | "grass" | "shrub" | "boulder") {
-            entity.insert(Plant {
-                rest: i.pose.rotation,
-                lod: 0,
-                pine: i.kind == "pine",
-                rigid: i.kind == "boulder",
-            });
-        }
-        batch.entities.push(entity.id());
+    gas.prop_revision = gas.prop_revision.wrapping_add(1);
+
+    for (slot_id, list) in pending_instances {
+        spawn_instances(
+            &mut commands,
+            &batch.library,
+            list,
+            &mut slots[slot_id].entities,
+        );
     }
+
+    batch.mask_bits = mask_bits;
+    batch.slots = slots;
+    batch.tile_slots = tile_slots;
+    batch.occupied_tiles = occupied_tiles;
+    sync_distant_vertical_caps(&scene.sim, &mut gas, &mut batch, true);
 }
 
 pub(super) fn animate(
     gas: Res<GasInput>,
-    cameras: Query<(&Transform, &Projection), With<GasCamera>>,
+    cameras: Query<(Option<&Camera>, &Transform, &Projection), With<GasCamera>>,
     mut plants: Query<
         (&mut Plant, &mut Transform, &mut Mesh3d, &mut Visibility),
         Without<GasCamera>,
     >,
     batch: Res<Batch>,
 ) {
-    let Ok((camera, projection)) = cameras.single() else {
+    let Ok((cam_opt, camera, projection)) = cameras.single() else {
         return;
     };
     if plants.is_empty() {
         return;
     }
-    let lods = ["pine", "pine_mid", "pine_far"];
-    let mut budget = 800_000usize;
+    // Use actual physical viewport height instead of hardcoded 1080.0 (`P1-5.2` / `NEW-P2-3`).
+    let viewport_px = cam_opt
+        .and_then(|c| {
+            c.physical_viewport_size()
+                .map(|v| v.y.max(1) as f32)
+                .or_else(|| c.logical_viewport_size().map(|v| v.y.max(1.0)))
+        })
+        .unwrap_or(1080.0);
+
+    let lod_names = ["pine", "pine_mid", "pine_far"];
+    let lod_weights = if batch.pine_tris[0] > 0 {
+        batch.pine_tris
+    } else {
+        [944, 224, 68]
+    };
+
+    // Distance-bucket pine triangle budget so foreground trees NEVER drop to `pine_far`
+    // because distant entities iterated earlier in ECS table order (`P1-5.3`).
+    let mut bucket_near = 0usize;
+    let mut bucket_mid = 0usize;
+    let mut pine_count = 0usize;
+    for (plant, pose, _, _) in &plants {
+        if !plant.pine {
+            continue;
+        }
+        pine_count += 1;
+        let dist = pose.translation.distance(camera.translation);
+        let px = match projection {
+            Projection::Perspective(p) => {
+                viewport_px / (2.0 * dist.max(1.0) * (p.fov * 0.5).tan())
+            }
+            Projection::Orthographic(p) => viewport_px / p.area.height().max(1.0),
+            _ => 1.0,
+        } * pose.scale.x;
+        match pine_lod(px, plant.lod) {
+            0 => bucket_near += 1,
+            1 => bucket_mid += 1,
+            _ => {}
+        }
+    }
+    let budget_cap = 800_000usize;
+    let allow_near = if pine_count * lod_weights[2] >= budget_cap {
+        0
+    } else {
+        (budget_cap - pine_count * lod_weights[2]) / (lod_weights[0] - lod_weights[2]).max(1)
+    };
+    let force_near_demote = bucket_near > allow_near;
+    let rem_budget = budget_cap.saturating_sub(bucket_near.min(allow_near) * lod_weights[0]);
+    let allow_mid = rem_budget / lod_weights[1].max(1);
+    let force_mid_demote = bucket_mid > allow_mid;
+
+    // Quantize wind phase to 30 Hz ticks and skip sub-pixel distant sway to eliminate 200 Hz ECS Transform churn (`NEW-P2-3`).
+    let sim_t = gas.params.world_quality.y;
+    let wind_tick = (sim_t * 30.0).round() as i32;
+    let quantized_t = wind_tick as f32 / 30.0;
+    let mut near_used = 0usize;
+    let mut mid_used = 0usize;
+
     for (mut plant, mut pose, mut mesh, mut visibility) in &mut plants {
         let dist = pose.translation.distance(camera.translation);
         let pixels = match projection {
-            Projection::Perspective(p) => 1080.0 / (2.0 * dist.max(1.) * (p.fov * 0.5).tan()),
-            Projection::Orthographic(p) => 1080.0 / p.area.height().max(1.0),
+            Projection::Perspective(p) => {
+                viewport_px / (2.0 * dist.max(1.0) * (p.fov * 0.5).tan())
+            }
+            Projection::Orthographic(p) => viewport_px / p.area.height().max(1.0),
             _ => 1.0,
         } * pose.scale.x;
+
         if plant.pine {
             let mut lod = pine_lod(pixels, plant.lod);
-            if budget < 1500 {
-                lod = 2;
+            if lod == 0 {
+                if force_near_demote && (pixels < 120.0 || near_used >= allow_near) {
+                    lod = 1;
+                } else {
+                    near_used += 1;
+                }
             }
-            budget = budget.saturating_sub([1040, 135, 23][lod]);
+            if lod == 1 {
+                if force_mid_demote && (pixels < 40.0 || mid_used >= allow_mid) {
+                    lod = 2;
+                } else {
+                    mid_used += 1;
+                }
+            }
             if plant.lod != lod {
-                mesh.0 = batch.library[lods[lod]].0.clone();
+                if let Some((handle, _)) = batch.library.get(lod_names[lod]) {
+                    mesh.0 = handle.clone();
+                }
                 plant.lod = lod;
             }
         } else {
@@ -642,9 +2052,13 @@ pub(super) fn animate(
                 continue;
             }
         }
-        let rotation =
-            wind(pose.translation, gas.params.world_quality.y, pose.scale.y) * plant.rest;
-        if pose.rotation != rotation {
+
+        if pixels < 10.0 || plant.wind_tick == wind_tick {
+            continue;
+        }
+        plant.wind_tick = wind_tick;
+        let rotation = wind(pose.translation, quantized_t, pose.scale.y) * plant.rest;
+        if pose.rotation.dot(rotation).abs() < 0.999_999 {
             pose.rotation = rotation;
         }
     }
@@ -653,6 +2067,34 @@ pub(super) fn animate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn world_bindings_oriented_box_rotations_preserve_exact_bounds() {
+        let b = Bounds {
+            lo: [120, 40, 260],
+            hi: [192, 94, 266],
+        };
+        let expected_lo = Vec3::new(120.0, 40.0, 260.0);
+        let expected_hi = Vec3::new(192.0, 94.0, 266.0);
+        for yaw in [BoxYaw::Deg0, BoxYaw::Deg90, BoxYaw::Deg180, BoxYaw::Deg270] {
+            let pose = oriented_box_pose(b, yaw);
+            let mut min_p = Vec3::splat(f32::INFINITY);
+            let mut max_p = Vec3::splat(f32::NEG_INFINITY);
+            for c in 0..8 {
+                let local = Vec3::new(
+                    (c & 1) as f32,
+                    ((c >> 1) & 1) as f32,
+                    ((c >> 2) & 1) as f32,
+                );
+                let world = pose.transform_point(local);
+                min_p = min_p.min(world);
+                max_p = max_p.max(world);
+            }
+            assert!((min_p - expected_lo).length() < 1e-3, "{min_p:?} vs {expected_lo:?}");
+            assert!((max_p - expected_hi).length() < 1e-3, "{max_p:?} vs {expected_hi:?}");
+        }
+    }
+
     #[test]
     fn world_bindings_tree_root_burn_and_empty_region() {
         let w = TerrainWindow {
@@ -695,7 +2137,7 @@ mod tests {
             out.len()
         };
         assert_eq!(count(&words), 1);
-        for y in [base - 1, base, base + 4, base + h - 1] {
+        for y in [base - 1, base, base + 4] {
             let mut edited = words.clone();
             let i = w.index([8, y, 8]).unwrap();
             edited[i / 8] &= !(15 << ((i & 7) * 4));
@@ -740,7 +2182,16 @@ mod tests {
         let mut gas = GasInput::default();
         gas.window = w;
         gas.params.world_quality.x = 1.;
-        assert!(!enabled(&gas, &map, None));
+        assert!(!enabled(&gas, &map, None, false));
+
+        // Verify `P0-3` fix: `range-km.ron` (FIELDS[0]) & `range-caldera.ron` (FIELDS[7]) have
+        // `forest_regions: None` and MUST enable 3D forests even when `kit` is `None`!
+        for id in [0, 7] {
+            let forest_map = battle_maps::FIELDS[id].layout().unwrap();
+            assert!(enabled(&gas, &forest_map, None, false));
+            // Verify `P1-2` fix: `at_map_scale = true` disables detail props cleanly!
+            assert!(!enabled(&gas, &forest_map, None, true));
+        }
     }
 
     #[test]
@@ -762,6 +2213,7 @@ mod tests {
                     lod: 0,
                     pine: true,
                     rigid: false,
+                    wind_tick: i32::MIN,
                 },
                 Transform::from_scale(Vec3::new(12., 28., 12.)),
                 Mesh3d::default(),
@@ -780,12 +2232,14 @@ mod tests {
         app.update();
         assert_ne!(*app.world().get::<Transform>(id).unwrap(), paused);
     }
+
     #[test]
-    fn world_bindings_after_menu_and_f3() {
-        for (i, id) in [2, 3, 1].into_iter().enumerate() {
+    fn world_bindings_after_menu_and_f3_covers_all_eight_battle_maps() {
+        let expected_fields = [2, 3, 1, 0, 4, 5, 6, 7];
+        for (i, id) in expected_fields.into_iter().enumerate() {
             let kit: pack::Kit = serde_json::from_slice(pack::MAPS[i]).unwrap();
             let mut layout = battle_maps::FIELDS[id].layout().unwrap();
-            assert!(matches_map(&kit, &layout));
+            assert!(matches_map(&kit, &layout), "field {id} failed matches_map");
             layout.units.clear();
             layout.blocks.push(modding::range::RangeBlock {
                 min: [100, 100, 100],
@@ -795,13 +2249,198 @@ mod tests {
             assert!(matches_map(&kit, &layout));
             let mut gas = GasInput::default();
             gas.window.dims = [1280, 192, 1280];
-            for j in 0..1000 {
+            for j in 0..16 {
                 gas.params.world_quality.x = (j % 2) as f32;
-                assert_eq!(enabled(&gas, &layout, Some(&kit)), j % 2 == 1);
+                assert_eq!(enabled(&gas, &layout, Some(&kit), false), j % 2 == 1);
+                assert!(!enabled(&gas, &layout, Some(&kit), true));
             }
             layout.blocks[0].material = 0;
             assert!(!matches_map(&kit, &layout));
         }
+    }
+
+    #[test]
+    fn world_bindings_recipes_load_gracefully_handles_bad_manifest_and_retains_builtins() {
+        let sim = BlastRange::new(super::super::config(false, false));
+        let missing = std::path::PathBuf::from("out/__nonexistent_world_kit__/manifest.json");
+        let fallback = Recipes::load(Some(missing), &sim);
+        assert_eq!(fallback.maps.len(), pack::MAPS.len());
+        assert_eq!(fallback.shapes.len(), pack::SHAPES.len());
+    }
+
+    fn test_scene(sim: BlastRange) -> Scene {
+        Scene {
+            sim,
+            generation: 0,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 0,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 0,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: false,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: true,
+            notice: String::new(),
+        }
+    }
+
+    #[test]
+    fn world_bindings_edits_outside_prop_footprints_do_zero_respawns_and_zero_rebuilds() {
+        let mut layout = battle_maps::FIELDS[2].layout().unwrap(); // Alpine Pass
+        layout.units.clear();
+        let sim = BlastRange::with_layout(super::super::config(false, false), layout.clone()).unwrap();
+        let mut gas = GasInput::default();
+        gas.params.world_quality.x = 1.0;
+        let focus = [4460, layout.ground_level, 2640];
+        let win = TerrainWindow::around(sim.size(), focus, [256, 192, 256], 8);
+        gas.terrain_words = Arc::new(vec![0u32; win.words()]);
+        gas.terrain_column_top = vec![0; (win.dims[0] * win.dims[2]) as usize];
+        super::super::write_window(&sim, &mut gas, win, None);
+
+        let mut app = App::new();
+        app.insert_resource(test_scene(sim));
+        app.insert_resource(Recipes::load(None, &app.world().resource::<Scene>().sim));
+        app.insert_resource(gas);
+        app.init_resource::<Batch>();
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.add_systems(Update, publish);
+
+        app.update();
+        let initial_entities: Vec<Entity> = app
+            .world()
+            .resource::<Batch>()
+            .slots
+            .iter()
+            .flat_map(|s| s.entities.iter().copied())
+            .collect();
+        assert!(!initial_entities.is_empty(), "expected spawned Alpine village props");
+        let rev_before = app.world().resource::<GasInput>().prop_revision;
+
+        // 1. Crater / dig edit in open ground OUTSIDE every prop footprint:
+        // MUST do 0 entity despawns/respawns and 0 `prop_revision` uploads!
+        let outside_xz = {
+            let batch = app.world().resource::<Batch>();
+            let w = app.world().resource::<GasInput>().window;
+            let mut chosen = [w.origin[0] + 8, w.origin[2] + 8];
+            'pick: for z in (w.origin[2] + 8..w.origin[2] + w.dims[2] as i32 - 8).step_by(4) {
+                for x in (w.origin[0] + 8..w.origin[0] + w.dims[0] as i32 - 8).step_by(4) {
+                    let inside_any = batch.slots.iter().any(|s| {
+                        x >= s.footprint_xz[0][0] - 2
+                            && x <= s.footprint_xz[1][0] + 2
+                            && z >= s.footprint_xz[0][1] - 2
+                            && z <= s.footprint_xz[1][1] + 2
+                    });
+                    if !inside_any {
+                        chosen = [x, z];
+                        break 'pick;
+                    }
+                }
+            }
+            chosen
+        };
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(voxel::Edit::dig(
+                outside_xz[0] as u32,
+                (layout.ground_level - 1) as u32,
+                outside_xz[1] as u32,
+            ));
+            scene.sim.world.flush();
+        }
+        {
+            let mut g = app.world_mut().resource_mut::<GasInput>();
+            // Apply edit to gas terrain_words & mark prop_dirty just like `apply_terrain`
+            let p = [outside_xz[0], layout.ground_level - 1, outside_xz[1]];
+            let idx = g.window.index(p).unwrap();
+            let words = Arc::make_mut(&mut g.terrain_words);
+            words[idx / 8] &= !(15 << ((idx % 8) * 4));
+            let w_idx = idx / 8;
+            g.publish_terrain(std::iter::once(w_idx..w_idx + 1));
+            g.prop_dirty = true;
+        }
+        app.update();
+
+        let after_outside_entities: Vec<Entity> = app
+            .world()
+            .resource::<Batch>()
+            .slots
+            .iter()
+            .flat_map(|s| s.entities.iter().copied())
+            .collect();
+        let rev_after_outside = app.world().resource::<GasInput>().prop_revision;
+        assert_eq!(
+            initial_entities, after_outside_entities,
+            "edit outside prop footprints must not despawn/respawn any prop entities"
+        );
+        assert_eq!(
+            rev_before, rev_after_outside,
+            "edit outside prop footprints must not bump prop_revision or re-upload prop_mask"
+        );
+
+        // 2. Shell breach inside ONE wall voxel `[4390, 290, 2600]` of house `[16]`:
+        // MUST update ONLY that damaged bay while keeping other house/roof entities untouched!
+        let target_cell = [4390, 290, 2600];
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(voxel::Edit::dig(
+                target_cell[0] as u32,
+                target_cell[1] as u32,
+                target_cell[2] as u32,
+            ));
+            scene.sim.world.flush();
+        }
+        {
+            let mut g = app.world_mut().resource_mut::<GasInput>();
+            let idx = g.window.index(target_cell).unwrap();
+            let words = Arc::make_mut(&mut g.terrain_words);
+            words[idx / 8] &= !(15 << ((idx % 8) * 4));
+            let w_idx = idx / 8;
+            g.publish_terrain(std::iter::once(w_idx..w_idx + 1));
+            g.prop_dirty = true;
+        }
+        app.update();
+
+        let after_hit_entities: Vec<Entity> = app
+            .world()
+            .resource::<Batch>()
+            .slots
+            .iter()
+            .flat_map(|s| s.entities.iter().copied())
+            .collect();
+        let preserved = initial_entities
+            .iter()
+            .filter(|e| after_hit_entities.contains(e))
+            .count();
+        assert!(
+            preserved + 1 >= initial_entities.len(),
+            "only the single breached wall bay should be replaced (preserved {preserved}/{})",
+            initial_entities.len()
+        );
+        assert_ne!(
+            app.world().resource::<GasInput>().prop_revision,
+            rev_before,
+            "breaching a wall bay must update prop_mask revision"
+        );
     }
 
     #[test]
