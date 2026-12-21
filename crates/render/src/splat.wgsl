@@ -33,7 +33,8 @@ fn fragment(in: SplatVertexOutput) -> @location(0) vec4<f32> {
     if w <= 0.0005 {
         discard;
     }
-    let core = 1.0 + material.params.y * w * w;
+    // Retain a small white-hot centre and a wider chromatic penumbra.
+    let core = 1.0 + material.params.y * w * w * w;
     let rgb = in.color.rgb * material.tint.rgb * core;
     let alpha = in.color.a * material.tint.a * w;
     if material.params.z > 0.5 {

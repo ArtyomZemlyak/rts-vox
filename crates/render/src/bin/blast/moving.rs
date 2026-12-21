@@ -549,12 +549,23 @@ impl AnimationTime {
         if let Some(last) = previous.filter(|last| paused && last.tick == tick) {
             return last;
         }
-        Self { tick, alpha: fraction, stepped: !realtime || paused }
+        let alpha = if tick == 0 {
+            1.0
+        } else {
+            previous
+                .filter(|last| last.tick == tick)
+                .map_or(fraction, |last| last.alpha.max(fraction))
+        };
+        Self {
+            tick,
+            alpha,
+            stepped: !realtime || paused,
+        }
     }
 
     fn elapsed(self, start: Self) -> f32 {
         if self.tick < start.tick { return 0.0; }
-        let ticks = self.tick.saturating_sub(1) - start.tick.saturating_sub(1);
+        let ticks = self.tick - start.tick;
         (ticks as f32 + (self.alpha - start.alpha)).max(0.0) / sim_core::TICKS_PER_SECOND as f32
     }
 }
@@ -563,6 +574,7 @@ impl AnimationTime {
 struct Recoil {
     last: Option<(RangeUnitKind, u32)>,
     shot: Option<AnimationTime>,
+    age: f32,
 }
 
 impl Recoil {
@@ -579,9 +591,12 @@ impl Recoil {
                 now.alpha - BARREL_RECOIL_KICK_SEC * sim_core::TICKS_PER_SECOND as f32
             } else { 0.0 };
             self.shot = Some(AnimationTime { alpha, ..now });
+            self.age = 0.0;
         }
         let Some(start) = self.shot else { return 0.0 };
-        let age = now.elapsed(start);
+        // Resuming a stepped sample may expose a smaller alpha in this tick.
+        self.age = self.age.max(now.elapsed(start));
+        let age = self.age;
         if age >= BARREL_RECOIL_WINDOW_SEC {
             self.shot = None;
         }
@@ -942,6 +957,27 @@ mod foundry_crawler_drum_pose_tests {
         assert_eq!(r.observe(kind, 4, true, live(22, 1.0)), 0.0);
         assert_eq!(r.observe(kind, 0, true, live(23, 1.0)), 0.0);
         assert_eq!(r.observe(RangeUnitKind::NimbusT4, 1, true, live(24, 1.0)), 0.0);
+    }
+
+    #[test]
+    fn recoil_unpause_and_first_tick_preserve_elapsed_time() {
+        let start = AnimationTime::sample(None, 0, 0.0, true, false);
+        let hit = AnimationTime::sample(Some(start), 1, 1.0, true, true);
+        assert_eq!(hit.elapsed(start), 0.05);
+        let mut r = Recoil::default();
+        let k = RangeUnitKind::BehemothT3;
+        r.observe(k, 0, true, start);
+        let peak = r.observe(k, 1, true, hit);
+        assert!(peak > 0.0);
+        assert_eq!(
+            r.observe(
+                k,
+                1,
+                true,
+                AnimationTime::sample(None, 1, 0.01, true, false)
+            ),
+            peak
+        );
     }
 
     #[test]
@@ -2248,6 +2284,31 @@ pub(super) fn weapon_picture(u: &RangeUnit) -> (Quat, Vec3) {
         Quat::from_mat3(&Mat3::from_cols(vec(f.x), vec(f.y), vec(f.z))).normalize(),
         vec(f.base.sub(u.pose.base)),
     )
+}
+/// Transform a published muzzle into the same interpolated weapon frame as the barrel.
+pub(super) fn visible_muzzle_tip(
+    scene: &Scene,
+    v: &Visual,
+    id: usize,
+    at: Vec3,
+    axis: Vec3,
+) -> Vec3 {
+    let Some(u) = scene.sim.units.get(id) else {
+        return at;
+    };
+    let now = weapon_picture(u);
+    let was = v.battle_heads.get(id).copied().unwrap_or(now);
+    let f = fraction(scene);
+    let centre = visible(u, v.previous.get(id), scene).pos + was.1.lerp(now.1, f);
+    let local = now.0.inverse() * (at - pose(u).pos - now.1);
+    let displacement = v
+        .recoil
+        .get(id)
+        .filter(|r| r.shot.is_some())
+        .map_or(0.0, |r| {
+            barrel_recoil_displacement(recoil_stroke_for_kind(u.kind), r.age)
+        });
+    centre + was.0.slerp(now.0, f) * local - axis * displacement
 }
 pub(super) fn visible_gun_frame(scene: &Scene, visual: &Visual) -> (Quat, Vec3) {
     let now = weapon_picture(&scene.sim.gun);

@@ -144,12 +144,36 @@ fn plume_ray_energy_mask(ro:vec3<f32>,rd:vec3<f32>,t0:f32,t1:f32)->u32 {
         let proj=clamp(dot(centre-ro,rd),t0,t1);
         let closest=ro+rd*proj;
         let dsq=dot(centre-closest,centre-closest);
-        let reach_sq=select(4200.0,32000.0,e.weapon.x>2.5);
+        let reach_sq=select(select(4200.0,32000.0,e.weapon.x>2.5),900.0,e.weapon.x>3.5);
         if dsq<reach_sq {
             mask|=(1u<<i);
         }
     }
     return mask;
+}
+
+// Only skimming lights take this path. The whole segment is shorter than
+// 30 voxels. Cross every voxel face without carrying the full distant-terrain
+// and smooth primary-ray traversal in the innermost plume sample loop.
+fn plume_light_visible(a:vec3<f32>,b:vec3<f32>)->bool {
+    if !local_contains(a) || !local_contains(b) {return false;}
+    let v=b-a;
+    let stride=vec3<i32>(sign(v));
+    let dt=1.0/max(abs(v),vec3(1e-12));
+    let first=select(fract(a),1.0-fract(a),v>vec3(0.0));
+    var face=select(vec3(1e20),first*dt,abs(v)>vec3(0.0));
+    var q=vec3<i32>(floor(a));
+    let end=vec3<i32>(floor(b));
+    // 30 * sqrt(3) plus endpoint cells. Fail closed near numerical ties.
+    for(var step=0u;step<56u;step++) {
+        if packed_material(q).y!=0u {return false;}
+        if all(q==end) {return true;}
+        let hit=min(face.x,min(face.y,face.z));
+        let axes=face<=vec3(hit);
+        q+=select(vec3(0),stride,axes);
+        face+=select(vec3(0.0),dt,axes);
+    }
+    return false;
 }
 
 // Evaluate bounded dynamic illumination inside a smoke sample from nearby flying bolts,
@@ -194,6 +218,12 @@ fn plume_dynamic_illumination(
         let delta=centre-world_pos;
         let dsq=dot(delta,delta);
         let dir=delta*inverseSqrt(max(dsq,1e-4));
+        if e.weapon.x>3.5 {
+            if dsq>=900.0 {continue;}
+            let dist=sqrt(dsq);
+            if !plume_light_visible(world_pos,centre) {continue;}
+            strength*=1.0-smoothstep(22.0,30.0,dist);
+        }
         let phase=0.38+0.62*hg_lobe(dot(rd,dir),0.42)*3.0;
         dyn_light+=tint*(strength*95.0/(28.0+dsq))*phase*thinness;
     }
@@ -234,16 +264,17 @@ fn shade_organic_plume_sample(
 
     // Beer-Powder multi-scattering + Henyey-Greenstein solar silver-lining rim:
     let cos_sun=dot(rd,sun);
-    let phase=smoke_phase_sun(cos_sun);
+    let raw_phase=smoke_phase_sun(cos_sun);
+    let phase=raw_phase/(1.0+0.12*raw_phase);
     let powder=1.0-0.50*exp(-density*2.8);
-    let sun_col=vec3(1.0,0.89,0.74)*p.sun.w;
+    let sun_col=p.key_rgb.rgb*p.sun.w;
     let sky_amb=vec3(0.20,0.27,0.37)*(0.48+0.52*clamp(0.5+0.5*lobe_up,0.0,1.0));
     let ground_amb=vec3(0.14,0.10,0.065)*(0.55-0.45*clamp(lobe_up,-1.0,1.0));
 
     let dust=1.0-smoothstep(24.0,50.0,world_pos.y);
     // Rich dark burning-oil charcoal soot aloft transitioning to warm kicked-up earth dust near ground.
     let soot_albedo=mix(vec3(0.088,0.098,0.112),vec3(0.215,0.162,0.098),dust);
-    let silver_lining=sun_col*self_shadow*phase*powder*2.35;
+    let silver_lining=sun_col*self_shadow*phase*powder*2.85*exp(-density*0.52);
     let direct_lobe=sun_col*(shade*self_shadow*0.58);
     let thinness=0.35+0.65*exp(-density*1.4);
     let dyn_light=plume_dynamic_illumination(

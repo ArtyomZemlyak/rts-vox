@@ -199,7 +199,11 @@ fn energy_effect_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec3<f
             colour+=energy_ball(ro,rd,e.energy.xyz,e.energy.w*1.7,limit,time);
             for(var j=0;j<3;j++) {
                 let phase=f32(j)*2.4+time*4.3;
-                let tuft=e.energy.xyz+vec3(-4.0-2.0*sin(phase*3.1),sin(phase)*6.5,cos(phase*1.7)*5.0);
+                let reference=select(vec3(0.0,1.0,0.0),vec3(1.0,0.0,0.0),abs(direction.y)>0.95);
+                let u=normalize(cross(direction,reference));
+                let v=cross(direction,u);
+                let tuft=e.energy.xyz-direction*min(len_bm,4.0+2.0*sin(phase*3.1))+
+                    (u*sin(phase)+v*cos(phase*1.7))*3.6;
                 colour+=energy_path(ro,rd,tuft,e.energy.xyz,limit,time+f32(j))*0.55;
             }
             // Finite luminous wake instead of a permanent muzzle-to-target beam.

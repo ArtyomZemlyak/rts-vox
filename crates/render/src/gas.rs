@@ -137,6 +137,10 @@ pub struct GasParams {
     pub gi_knobs: Vec4,
     pub key_rgb: Vec4, // linear RGB and cloud amplitude
     pub world_quality: Vec4, // smooth, simulation seconds, modern lighting, optical water
+    /// xz centre, age and amplitude. Zero amplitude terminates the active prefix.
+    pub ripples: [Vec4; 8],
+    pub pressure: [Vec4; 8],
+    pub pressure_age: [Vec4; 2],
 }
 impl Default for GasParams {
     fn default() -> Self {
@@ -166,6 +170,9 @@ impl Default for GasParams {
             section: Vec4::ZERO,
             key_rgb: Vec4::new(1.0,0.89,0.74,0.0),
             world_quality: Vec4::ZERO,
+            ripples: [Vec4::ZERO; 8],
+            pressure: [Vec4::ZERO; 8],
+            pressure_age: [Vec4::ZERO; 2],
             gi_knobs: Vec4::new(sc.canopy_transmittance, sc.voxel_sky_ao, sc.bounce_strength, 0.0),
         }
     }
@@ -2099,6 +2106,7 @@ fn init(
                 (2, texture_depth_2d()),
                 (3, uniform_buffer::<GasParams>(false)),
                 (4, storage_buffer_read_only::<Vec<GpuCell>>(false)),
+                (5, storage_buffer_read_only::<Vec<u32>>(false)),
                 (8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
                 (12, storage_buffer_read_only::<Vec<u32>>(false)),
                 (14, uniform_buffer::<GpuRegionsUniform>(false)),
@@ -2845,7 +2853,7 @@ fn encode_tile_lights(
     depth: &TextureView,
     size: Extent3d,
 ) -> bool {
-    if pipeline.uniform.get().energy_count.x <= 0.0 {
+    if pipeline.uniform.get().energy_count.x <= 0.0 && pipeline.uniform.get().pressure[0].w == 0.0 {
         return true;
     }
     if pipeline.tile_lights_built_for == Some(entity) {
@@ -3144,6 +3152,7 @@ fn draw_gas(
                 (2, depth),
                 (3, pipeline.uniform.binding().unwrap()),
                 (4, pipeline.gas_pools[0].as_entire_binding()),
+                (5, pipeline.terrain.as_entire_binding()),
                 (8, pipeline.display_pool.as_entire_binding()),
                 (12, pipeline.bounds_pool.as_entire_binding()),
                 (14, pipeline.regions_uniform.binding().unwrap()),
@@ -3356,10 +3365,24 @@ mod lighting_tests {
     #[test]
     fn gi_layout_and_preset_match_every_uniform_header() {
         let sc = crate::look::scene();
-        assert_eq!(GasParams::default().gi_knobs,
-            Vec4::new(sc.canopy_transmittance, sc.voxel_sky_ao, sc.bounce_strength, 0.0));
-        assert_eq!(GasParams::min_size().get(), 128 + (22 + 4 * 24) * 16);
-        for src in [include_str!("terrain_common.wgsl"), include_str!("gas.wgsl"), include_str!("tile_lights.wgsl")] {
+        assert_eq!(
+            GasParams::default().gi_knobs,
+            Vec4::new(
+                sc.canopy_transmittance,
+                sc.voxel_sky_ao,
+                sc.bounce_strength,
+                0.0
+            )
+        );
+        assert_eq!(
+            GasParams::min_size().get(),
+            128 + (22 + 4 * 24 + 8 + 8 + 2) * 16
+        );
+        for src in [
+            include_str!("terrain_common.wgsl"),
+            include_str!("gas.wgsl"),
+            include_str!("tile_lights.wgsl"),
+        ] {
             assert!(src.contains("section:vec4<f32>,\n    gi_knobs:vec4<f32>,"));
         }
         let gi = include_str!("voxel_gi_common.wgsl");
@@ -3516,6 +3539,65 @@ mod lighting_tests {
     }
 
     #[test]
+    fn tile_lights_skimming_support_and_wall_visibility() {
+        // Compare a conservative tile interval against brute force receivers.
+        for n in [0u32, 1, 23, 24] {
+            for x in [-40.0f32, -12.0, 0.0, 18.0, 29.9, 30.0, 100.0] {
+                for wall in [None, Some(3.0f32)] {
+                    let evaluate = |masked: bool| {
+                        let mut total = 0.0;
+                        for lane in 0..n {
+                            let centre = lane as f32 * 4.0;
+                            let near = centre.clamp(x - 2.0, x + 2.0);
+                            if masked && (near - centre).abs() >= 30.0 {
+                                continue;
+                            }
+                            let dist = (centre - x).abs();
+                            if dist >= 30.0 || wall.is_some_and(|w| (w - x) * (w - centre) < 0.0) {
+                                continue;
+                            }
+                            total += 1.0 / (60.0 + dist * dist);
+                        }
+                        total
+                    };
+                    assert_eq!(evaluate(true), evaluate(false));
+                    if n == 1 && x == 18.0 {
+                        assert_eq!(evaluate(true) == 0.0, wall.is_some());
+                    }
+                }
+            }
+        }
+        let sampling = include_str!("gas_sampling.wgsl");
+        assert!(sampling.contains("!plume_light_visible(world_pos,centre)"));
+        assert!(sampling.contains("if packed_material(q).y!=0u {return false;}"));
+        assert!(include_str!("tile_lights.wgsl").contains("pressure_mask(gid.xy,dims)"));
+        assert!(include_str!("gas_draw.wgsl").contains("trace_terrain(origin,safe_direction(ray)"));
+        assert!(include_str!("tile_lights.wgsl").contains("e.weapon.x <= 2.5"));
+    }
+
+    #[test]
+    fn pressure_tiles_cover_all_visible_receivers_in_both_projections() {
+        // An edge tile may be partial. For any visible receiver the normalized
+        // device coordinate is within [-1,1], even if the centre is behind us.
+        for size in [1080.0_f32, 1920.0, 2160.0, 3840.0] {
+            for px in (0..size as u32).step_by(7) {
+                let ndc = (px as f32 + 0.5) * 2.0 / size - 1.0;
+                let tile = ((px / 16 * 16) as f32 + 8.0) * 2.0 / size - 1.0;
+                for dw in [-1.0_f32, 0.0, 1.0] {
+                    for w in [0.01_f32, 1.0, 22.0, 1400.0] {
+                        for dx in [-0.8_f32, 0.0, 0.8] {
+                            let radius = dx.hypot(dw);
+                            let delta = (ndc * w + dx - tile * (w + dw)).abs();
+                            assert!(delta <= (1.0 + dw.abs()) * radius
+                                + 17.0 * (w + dw).abs() / size + 1e-5);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn naga_validates_composed_lighting_passes() {
         let common = concat!(include_str!("terrain_common.wgsl"), "\n", include_str!("terrain_surface.wgsl"));
         let sampling = include_str!("gas_sampling.wgsl");
@@ -3545,6 +3627,8 @@ mod lighting_tests {
             ("voxel_gi.wgsl", format!("{common}\n{gi}\n{}", include_str!("voxel_gi.wgsl"))),
             ("gas_surf_half.wgsl", format!("{common}\n{sampling}\n{}", include_str!("gas_surf_half.wgsl"))),
             ("tile_lights.wgsl", include_str!("tile_lights.wgsl").to_owned()),
+            ("splat.wgsl", include_str!("splat.wgsl").to_owned()),
+            ("gas.wgsl", include_str!("gas.wgsl").to_owned()),
             ("occlusion.wgsl", include_str!("occlusion.wgsl").to_owned()),
         ].into_iter().enumerate() {
             assert!(!src.lines().any(|line| line.trim_start().starts_with('#')) && !src.contains('$'), "{name}");

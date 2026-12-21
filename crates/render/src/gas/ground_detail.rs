@@ -69,7 +69,7 @@ pub struct GroundStamp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChassisClass {
+pub enum ChassisClass {
     None,
     Tracked,
     Hover,
@@ -177,7 +177,7 @@ fn track_footprint_of(body: &voxel::unit::UnitBody, scale: f32) -> (f32, f32) {
     ((width * 0.365).clamp(3.0, 26.0), (width * 0.082).clamp(1.6, 7.5))
 }
 
-fn classify_chassis(unit: &RangeUnit) -> ChassisClass {
+pub fn classify_chassis(unit: &RangeUnit) -> ChassisClass {
     if !unit.body.legs.is_empty() {
         return ChassisClass::None;
     }

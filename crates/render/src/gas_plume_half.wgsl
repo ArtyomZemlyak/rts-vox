@@ -1,3 +1,4 @@
+// Skimming-light visibility uses the same packed terrain binding as the full pass.
 // Half-resolution per-region organic volumetric plume integration `(L_i.rgb, T_i)`.
 // `terrain_common.wgsl` and `gas_sampling.wgsl` are prepended by the host.
 @group(0) @binding(2) var depth: texture_depth_2d;

@@ -219,3 +219,131 @@ mod tests {
         assert!(!view(1.0).visible(Vec3::new(3000.0, 0.0, 0.0)));
     }
 }
+
+/// Use only spare tiled slots. Iteration order breaks ties deterministically.
+pub(super) fn skimming_lights(
+    sim: &BlastRange,
+    events: &timeline::Timeline,
+    params: &mut render::gas::GasParams,
+    count: usize,
+    fraction: f32,
+) -> usize {
+    use render::gas::{EnergySource, ENERGY_SOURCES};
+    let limit = (ENERGY_SOURCES - count).min(4);
+    if limit == 0 {
+        return 0;
+    }
+    let now = timeline::seconds(sim.tick, fraction);
+    let mut best = [(f32::NEG_INFINITY, EnergySource::default()); 4];
+    let mut offer = |at: Vec3, strength: f32, colour: Vec3| {
+        let score = strength / (400.0 + at.distance_squared(params.camera.truncate()));
+        let index = best.partition_point(|(s, _)| *s >= score);
+        if index >= limit {
+            return;
+        }
+        best[index..limit].rotate_right(1);
+        best[index] = (
+            score,
+            EnergySource {
+                energy: at.extend(strength),
+                beam: Vec4::ZERO,
+                control: colour.extend(1.0),
+                weapon: Vec4::new(4.0, now, 0.0, 0.0),
+            },
+        );
+    };
+    for r in &sim.battle.rounds {
+        if !matches!(
+            r.weapon,
+            BattleWeapon::Blast
+                | BattleWeapon::Kinetic
+                | BattleWeapon::Canister
+                | BattleWeapon::Siege
+        ) {
+            continue;
+        }
+        let at = point(r.previous).lerp(point(r.pos), fraction);
+        let rail = r.weapon == BattleWeapon::Kinetic;
+        offer(
+            at,
+            if r.weapon == BattleWeapon::Siege {
+                1.2
+            } else {
+                0.87
+            },
+            if rail {
+                Vec3::new(0.55, 0.82, 1.0)
+            } else {
+                Vec3::new(1.0, 0.48, 0.12)
+            },
+        );
+    }
+    for e in events
+        .events
+        .iter()
+        .rev()
+        .take_while(|e| now - e.born < 0.09)
+    {
+        if e.kind == timeline::Kind::Muzzle && (e.source as usize) < sim.units.len() {
+            offer(
+                e.at + e.axis * 2.0,
+                1.2 * (1.0 - smooth01((now - e.born) / 0.09)),
+                Vec3::new(1.0, 0.56, 0.16),
+            );
+        }
+    }
+    let used = best
+        .iter()
+        .take_while(|(score, _)| score.is_finite())
+        .count();
+    for (slot, (_, light)) in params.energy_sources[count..]
+        .iter_mut()
+        .zip(best)
+        .take(used)
+    {
+        *slot = light;
+    }
+    used
+}
+
+pub(super) fn ribbons(out: &mut MeshBuf, sim: &BlastRange, eye: Vec3, fraction: f32, pixel: f32) {
+    for round in sim.battle.rounds.iter().take(TRACER_CAP) {
+        let colour = match round.weapon {
+            BattleWeapon::Energy => Vec3::new(0.35, 2.4, 6.0),
+            BattleWeapon::Kinetic => Vec3::new(2.6, 4.6, 6.5),
+            BattleWeapon::Blast | BattleWeapon::Canister | BattleWeapon::Siege => {
+                Vec3::new(5.5, 2.1, 0.4)
+            }
+            _ => continue,
+        };
+        let start = point(round.previous);
+        let delta = point(round.pos) - start;
+        let head = start + delta * fraction;
+        let tail = head - delta.clamp_length_max(60.0 / 0.44) * fraction.min(0.44);
+        let w = (pixel * 0.8).max(if round.weapon == BattleWeapon::Energy {
+            1.2
+        } else {
+            0.48
+        });
+        let fade = 1.0 - smooth01((pixel - 0.8) / 1.8);
+        if fade <= 0.0 {
+            continue;
+        }
+        render::splat::streak(
+            out,
+            tail,
+            head,
+            eye,
+            w * 3.1,
+            colour.extend(0.21 * fade).to_array(),
+        );
+        render::splat::streak(
+            out,
+            tail.lerp(head, 0.12),
+            head,
+            eye,
+            w,
+            colour.extend(0.86 * fade).to_array(),
+        );
+    }
+}

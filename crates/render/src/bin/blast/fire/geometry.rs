@@ -415,7 +415,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
         );
     }
     if sim.battle_mode() {
-        let tick = sim.tick.saturating_sub(1) as f32 + fraction;
+        let tick = timeline::ticks(sim.tick, fraction);
         for (id, unit) in sim.units.iter().enumerate() {
             if unit.kind != RangeUnitKind::ArtilleryTurretT3
                 || !unit.status.alive
@@ -437,7 +437,8 @@ fn hot(input: Input<'_>) -> MeshBuf {
         && sim.fire_tick >= sim.tick
     {
         let duration = sim.config.charge_ticks.max(1) as f32;
-        let charge = (1.0 - (sim.fire_tick as f32 - (sim.tick as f32 + fraction)) / duration)
+        let charge = (1.0
+            - (sim.fire_tick as f32 - timeline::ticks(sim.tick, fraction)) / duration)
             .clamp(0.0, 1.0);
         siege_ports(&mut hot, &sim.gun, charge);
     }
@@ -676,7 +677,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
     }
     for &(p, at, t) in particles.iter().filter(|(p, _, _)| !p.smoke) {
         if p.burst_flash {
-            blast_flash(&mut hot, at, p.edge, t);
+            blast_flash(&mut hot, at, eye, p, t, fx.timeline.first_after);
             continue;
         }
         if let Some(kind) = p.contact {
@@ -711,17 +712,16 @@ fn hot(input: Input<'_>) -> MeshBuf {
                 col,
             );
         } else if p.burst_flame {
-            // Impact fragments have a direction. A short, uneven cuboid
-            // makes each hot tongue read as an outward jet rather than a
-            // ring of equally shaped fire blocks.
-            let axis = p.velocity.normalize_or_zero();
-            let stretch = 0.85 + noise(p.seed.wrapping_add(43)) * 1.45;
-            beam(
+            let phase = noise(p.seed) * 6.283 + t * 4.2;
+            let lean = p.velocity.normalize_or_zero() * 0.32;
+            soft_billows(
                 &mut hot,
-                at - axis * edge * stretch,
-                at + axis * edge * 0.2,
-                edge * (0.38 + noise(p.seed.wrapping_add(51)) * 0.27),
+                at,
+                eye,
+                Vec2::new(0.94, 1.35) * edge,
+                lean,
                 col,
+                phase,
             );
         } else {
             let phase = noise(p.seed) * std::f32::consts::TAU + t * 3.2;
@@ -729,6 +729,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
             soft_billows(&mut hot, at, eye, Vec2::new(0.61, 1.10) * edge, lean, col, phase);
         }
     }
+    let mut wreck_flames = 0;
     for &(cell, heat) in &fx.heat_spots {
         let id = usize::from(cell.unit);
         let seg = cell.part.checked_sub(1).map(usize::from);
@@ -742,7 +743,6 @@ fn hot(input: Input<'_>) -> MeshBuf {
             continue;
         };
         let level = (heat as f32 / sim.thermal_tuning.glow as f32 - 1.0).clamp(0.0, 3.0);
-        let start = hot.pos.len();
         let unit = &sim.units[id];
         let pivot = if let Some(seg) = seg {
             render::model::pivot_centre(&unit.body.segments[seg].attach)
@@ -752,6 +752,21 @@ fn hot(input: Input<'_>) -> MeshBuf {
         let local = (Vec3::from(cell.at.map(|v| v as f32)) + Vec3::splat(0.5) - Vec3::from(pivot))
             * (body.mm as f32 / voxel::unit::WORLD_MM as f32);
         let centre = tr.translation + tr.rotation * local;
+        if !unit.status.alive && level > 0.4 && wreck_flames < 12 {
+            let phase = now * 5.0 + id as f32 + local.x;
+            let size = level.min(2.0) * (2.2 + 0.5 * phase.sin());
+            soft_billows(
+                &mut hot,
+                centre + Vec3::Y * size,
+                eye,
+                Vec2::new(size, size * 1.9),
+                Vec3::X * (0.22 * phase.cos()),
+                [3.4, 0.54, 0.018, 0.56],
+                phase,
+            );
+            wreck_flames += 1;
+        }
+        let start = hot.pos.len();
         cube(
             &mut hot,
             centre,
@@ -772,23 +787,50 @@ fn hot(input: Input<'_>) -> MeshBuf {
     hot
 }
 
-fn blast_flash(buf: &mut MeshBuf, at: Vec3, edge: f32, t: f32) {
+fn blast_flash(buf: &mut MeshBuf, at: Vec3, eye: Vec3, p: &Particle, t: f32, previous: f32) {
+    let age = t * p.life;
+    let r = p.edge * (0.36 + 1.50 * (1.0 - (-18.0 * age).exp()));
+    let centre = at + Vec3::Y * r * (0.18 + 0.33 * t);
     let fade = 1.0 - smooth01(t);
-    let spread = 0.75 + smooth01(t / 0.25) * 1.5;
-    let core = Vec3::new(16.0, 10.0, 3.0).lerp(Vec3::new(4.0, 0.65, 0.025), smooth01(t));
-    block(
+    let phase = noise(p.seed) * 6.283 + t * 2.7;
+    // The short exposure may fall wholly between two presented samples.
+    if age < 0.014 || (previous <= p.born && age < 0.11) {
+        soft_billows(
+            buf,
+            centre,
+            eye,
+            Vec2::new(0.83, 0.69) * p.edge,
+            Vec3::ZERO,
+            [22.0, 17.0, 9.0, 0.88],
+            phase,
+        );
+    }
+    let body = Vec3::new(7.5, 2.4, 0.14).lerp(Vec3::new(3.2, 0.32, 0.012), t);
+    soft_billows(
         buf,
-        at,
-        Vec3::splat(edge * (1.0 - t * 0.35)),
-        core.extend(fade * 0.96).to_array(),
+        centre,
+        eye,
+        Vec2::new(r, 0.93 * r),
+        Vec3::ZERO,
+        body.extend(0.78 * fade).to_array(),
+        phase,
     );
-    // Two short, low cubic lobes open out from the white centre. Their
-    // lifetime belongs to the original flash particle; no extra emitters.
-    for size in [
-        Vec3::new(spread, 0.23, 0.46),
-        Vec3::new(0.38, 0.28, spread * 0.87),
-    ] {
-        block(buf, at, size * edge, [6.0, 1.8, 0.08, fade * 0.42]);
+    for i in 0..8 {
+        let a = i as f32 * 2.39996 + phase * 0.19;
+        let n = noise(p.seed.wrapping_add(i * 11));
+        let offset = Vec3::new(a.cos(), n * 1.1 - 0.18, a.sin())
+            * r
+            * (0.44 + 0.17 * (a * 3.0 + phase).sin());
+        let col = Vec3::new(5.2, 0.95, 0.045).lerp(Vec3::new(1.7, 0.15, 0.006), t + n * 0.16);
+        soft_billows(
+            buf,
+            centre + offset,
+            eye,
+            Vec2::new(0.62, 0.73) * r * (0.67 + n * 0.55),
+            offset.normalize_or_zero() * 0.18,
+            col.extend(fade * 0.67).to_array(),
+            phase + a,
+        );
     }
 }
 #[cfg(test)]
@@ -798,15 +840,62 @@ fn smoke(input: Input<'_>) -> MeshBuf {
 fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> MeshBuf {
     let mut smoke = MeshBuf::default();
     nuclear::append_smoke(&mut smoke, input.effects, input.now, pool);
-    for &(p, at, t) in input.particles.iter().filter(|(p, _, _)| p.smoke) {
-        if p.trail_smoke {
+    // Emit soot in the same back-to-front stream as all other alpha layers.
+    for &(p, at, t) in input.particles {
+        if !p.smoke {
+            if t <= 0.36
+                || !(p.burst_flame
+                    || matches!(p.contact, Some(ContactKind::Spark | ContactKind::Chip)))
+            {
+                continue;
+            }
+            let cool = ((t - 0.36) / 0.64).clamp(0.0, 1.0);
+            let env = (std::f32::consts::PI * cool).sin();
+            if env <= 0.02 {
+                continue;
+            }
+            let is_flame_ember = p.burst_flame;
+            let shade = if is_flame_ember {
+                0.13 + cool * 0.07 + noise(p.seed) * 0.04
+            } else {
+                0.22 + cool * 0.10 + noise(p.seed) * 0.06
+            };
+            let scale = if is_flame_ember {
+                p.edge * (0.52 + cool * 0.55)
+            } else {
+                (p.edge * (1.15 + cool * 1.45)).clamp(0.55, 2.8)
+            };
+            let alpha = env * if is_flame_ember { 0.18 } else { 0.20 };
+            puff(
+                input.eye,
+                &mut smoke,
+                at,
+                scale,
+                [shade, shade * 0.94, shade * 0.86, alpha],
+                p,
+                cool,
+            );
+            continue;
+        }
+        if matches!(p.motion, Motion::Spray) {
+            let fade = (1.0 - smooth01((t - 0.4) / 0.6)) * 0.82;
+            soft_billows(
+                &mut smoke,
+                at,
+                input.eye,
+                Vec2::new(0.67, 1.45 - t * 0.7) * p.edge,
+                p.velocity.with_y(0.0).normalize_or_zero() * 0.21,
+                [0.84, 0.94, 1.0, fade],
+                noise(p.seed) * 6.28 + t,
+            );
+        } else if p.trail_smoke {
             let fade = (t * 12.0).min(1.0) * (1.0 - t).powi(2);
             puff(
                 input.eye,
                 &mut smoke,
                 at,
                 p.edge * (0.7 + t * 0.8),
-                [0.31, 0.32, 0.33, fade * 0.12],
+                [0.38, 0.39, 0.40, fade * 0.23],
                 p,
                 t,
             );
@@ -874,8 +963,8 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
                 input.eye,
                 &mut smoke,
                 at,
-                p.edge * (0.75 + t * 0.9),
-                [rgb[0], rgb[1], rgb[2], fade * 0.34],
+                p.edge * (1.05 + t * 1.6),
+                [rgb[0]*1.45, rgb[1]*1.32, rgb[2]*1.12, fade * 0.62],
                 p,
                 t,
             );
@@ -916,41 +1005,6 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
                 t,
             );
         }
-    }
-    // Hot impact/death sparks and embers cool naturally into dark soot and fine
-    // debris-dust puffs during their late trajectory without allocating extra
-    // Particle slots (`CAP = 2400` preserved).
-    for &(p, at, t) in input.particles.iter().filter(|(p, _, t)| {
-        !p.smoke
-            && *t > 0.36
-            && (p.burst_flame || matches!(p.contact, Some(ContactKind::Spark | ContactKind::Chip)))
-    }) {
-        let cool = ((t - 0.36) / 0.64).clamp(0.0, 1.0);
-        let env = (std::f32::consts::PI * cool).sin();
-        if env <= 0.02 {
-            continue;
-        }
-        let is_flame_ember = p.burst_flame;
-        let shade = if is_flame_ember {
-            0.13 + cool * 0.07 + noise(p.seed) * 0.04
-        } else {
-            0.22 + cool * 0.10 + noise(p.seed) * 0.06
-        };
-        let scale = if is_flame_ember {
-            p.edge * (0.52 + cool * 0.55)
-        } else {
-            (p.edge * (1.15 + cool * 1.45)).clamp(0.55, 2.8)
-        };
-        let alpha = env * if is_flame_ember { 0.18 } else { 0.20 };
-        puff(
-            input.eye,
-            &mut smoke,
-            at,
-            scale,
-            [shade, shade * 0.94, shade * 0.86, alpha],
-            p,
-            cool,
-        );
     }
     smoke
 }
@@ -1063,6 +1117,7 @@ fn splat(input: Input<'_>) -> MeshBuf {
         ..
     } = input;
     let mut out = MeshBuf::default();
+    projectiles::ribbons(&mut out, sim, eye, fraction, fx.nuclear_pixel);
 
     for trace in sim.construction_print_traces() {
         if let Some(from) = sim.commander_tool_tip(trace.actor) {
@@ -1215,6 +1270,97 @@ fn splat(input: Input<'_>) -> MeshBuf {
     }
 
     for &(p, at, t) in particles {
+        if let Motion::Muzzle(axis) = p.motion {
+            let u = axis.any_orthonormal_vector();
+            let v = axis.cross(u);
+            let len = p.edge * (4.25 + 1.1 * t);
+            let fade = 1.0 - smooth01(t);
+            for i in 0..5 {
+                let a = i as f32 * 1.256637 + noise(p.seed) * 2.1;
+                let tip = at
+                    + (axis + (u * a.cos() + v * a.sin()) * (0.21 + t * 0.12))
+                        * len
+                        * (0.72 + noise(p.seed.wrapping_add(i)) * 0.43);
+                render::splat::streak(
+                    &mut out,
+                    at - axis * 1.5,
+                    tip,
+                    eye,
+                    p.edge * 0.46,
+                    [5.8, 1.35, 0.09, fade * 0.64],
+                );
+            }
+            render::splat::streak(
+                &mut out,
+                at - axis * 2.0,
+                at + axis * len,
+                eye,
+                p.edge * 0.63,
+                [9.0, 5.2, 1.2, fade],
+            );
+        } else if matches!(p.motion, Motion::Track | Motion::Vortex(_)) {
+            // Sunlit upper edge of the moving puff. Keep the glow on the drive.
+            let weight = if matches!(p.motion, Motion::Track) {
+                0.34
+            } else {
+                0.083
+            };
+            let drift = p.velocity.with_y(0.0) * 0.18;
+            render::splat::streak(
+                &mut out,
+                at - drift,
+                at + drift,
+                eye,
+                p.edge * (1.6 + t),
+                [
+                    1.0,
+                    0.70,
+                    0.35,
+                    weight * (t * 12.0).min(1.0) * (1.0 - t).powi(2),
+                ],
+            );
+        } else if matches!(p.motion, Motion::Spray) {
+            render::splat::streak(
+                &mut out,
+                at,
+                at + (p.velocity - Vec3::Y * (144.0 * t * p.life)) * 0.056,
+                eye,
+                p.edge * 0.65,
+                [1.05, 1.27, 1.42, 0.86 * (1.0 - t)],
+            );
+            if p.edge < 3.0 {
+                // Thin separated drops reflect sky, even against a dark bed.
+                render::splat::streak(
+                    &mut out,
+                    at,
+                    at - p.velocity * 0.047,
+                    eye,
+                    0.45,
+                    [2.8, 3.8, 4.0, 0.9 * (1.0 - t)],
+                );
+            }
+            if p.velocity.y > 75.0 && p.edge > 3.0 {
+                // A foamy jet connects the leading spray to the water until
+                // the column breaks up near the apex.
+                let base = p.at.lerp(at, 0.10);
+                render::splat::streak(
+                    &mut out,
+                    base,
+                    at,
+                    eye,
+                    p.edge * 0.68,
+                    [0.92, 1.15, 1.22, 0.72 * (1.0 - smooth01(t * 1.65))],
+                );
+            }
+            render::splat::streak(
+                &mut out,
+                p.at,
+                p.at + (at - p.at).with_y(0.0) * 0.84,
+                eye,
+                p.edge * 0.64,
+                [0.38, 0.57, 0.62, 0.15 * (1.0 - t)],
+            );
+        }
         if !p.smoke {
             if let Some(kind) = p.contact {
                 let col = contact_colour(kind, t);
@@ -1224,7 +1370,15 @@ fn splat(input: Input<'_>) -> MeshBuf {
                             continue;
                         }
                         let age = (now - p.born).max(0.0);
-                        let velocity = p.velocity - Vec3::Y * contact_gravity(sim) * age;
+                        let g = contact_gravity(sim);
+                        let velocity = match p.motion {
+                            Motion::Bounce { time, .. } if age >= time => {
+                                p.velocity.with_y(0.0) * 0.62
+                                    + Vec3::Y
+                                        * ((g * time - p.velocity.y) * 0.32 - g * (age - time))
+                            }
+                            _ => p.velocity - Vec3::Y * g * age,
+                        };
                         let radius = (p.edge * (1.0 - t * 0.45) * 0.85).max(0.18);
                         render::splat::emit_anisotropic_splat(
                             &mut out,
@@ -1270,7 +1424,7 @@ fn splat(input: Input<'_>) -> MeshBuf {
                 let s = 0.28 + noise(p.seed) * 0.08;
                 [s, s * 0.88, s * 0.72]
             };
-            let radius = (p.edge * (0.65 + t * 0.75)).max(0.35);
+            let radius = (p.edge * (1.12 + t * 1.4)).max(0.35);
             render::splat::emit_anisotropic_splat(
                 &mut out,
                 at,
@@ -1279,7 +1433,7 @@ fn splat(input: Input<'_>) -> MeshBuf {
                 radius,
                 0.055,
                 2.4,
-                [rgb[0] * 0.48, rgb[1] * 0.44, rgb[2] * 0.38, fade * 0.14],
+                [rgb[0] * 0.85, rgb[1] * 0.72, rgb[2] * 0.56, fade * 0.36],
             );
         }
     }
@@ -1932,6 +2086,7 @@ mod tests {
         let effects = Effects::default();
         let poses = Poses::new();
         let spark = Particle {
+            motion: Motion::Free,
             at: Vec3::new(50.0, 20.0, 50.0),
             velocity: Vec3::new(6.0, 10.0, 2.0),
             born: 0.0,

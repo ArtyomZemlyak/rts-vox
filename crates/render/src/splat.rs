@@ -409,3 +409,14 @@ mod tests {
         assert!(src.contains("@group(3) @binding(0)"));
     }
 }
+
+/// Gaussian streak bounded by the visible segment, with a round end-on fallback.
+pub fn streak(buf: &mut MeshBuf, tail: Vec3, head: Vec3, eye: Vec3, width: f32, colour: [f32; 4]) {
+    let half = (head - tail) * 0.5;
+    let mid = tail + half;
+    let view = (eye - mid).normalize_or(Vec3::Z);
+    let extent = (half - view * half.dot(view)).length();
+    let radius = width.max(0.01);
+    let stretch = (1.0 / radius - 1.0 / extent.max(radius)).max(0.0);
+    emit_anisotropic_splat(buf, mid, half, eye, radius, stretch, 128.0, colour);
+}

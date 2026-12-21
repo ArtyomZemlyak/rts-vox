@@ -53,8 +53,7 @@ pub struct Cache {
 
 #[inline]
 pub(super) fn water_sim_time(scene: &Scene) -> f32 {
-    (scene.sim.tick as f32 - (1.0 - scene.visual_fraction())).max(0.0)
-        / sim_core::TICKS_PER_SECOND as f32
+    fire::timeline::seconds(scene.sim.tick, scene.visual_fraction())
 }
 
 /// Multi-frequency crossing gravity + capillary wave normal pyramid (`128..16`).
@@ -984,12 +983,20 @@ mod tests {
             scene.sim.tick = 40;
             scene.paused = true;
             scene.acc = 0.025;
-            scene.present_alpha = Some((scene.acc.to_bits(), 0.65));
+            scene.present_alpha = Some((scene.generation, 39, scene.acc.to_bits(), 0.65));
             let t_paused_a = water_sim_time(&scene);
             assert_eq!(t_paused_a, 40.0 / sim_core::TICKS_PER_SECOND as f32);
-            scene.present_alpha = Some((scene.acc.to_bits(), 0.15));
+            scene.present_alpha = Some((scene.generation, 39, scene.acc.to_bits(), 0.15));
             let t_paused_b = water_sim_time(&scene);
             assert_eq!(t_paused_a, t_paused_b);
+            scene.paused = false;
+            scene.present_alpha = Some((scene.generation, 40, scene.acc.to_bits(), 0.65));
+            let live = water_sim_time(&scene);
+            assert!((live - 39.65 / 20.0).abs() < 1e-6);
+            scene.paused = true;
+            assert_eq!(live, water_sim_time(&scene));
+            scene.paused = false;
+            assert_eq!(live, water_sim_time(&scene));
         }
     }
 

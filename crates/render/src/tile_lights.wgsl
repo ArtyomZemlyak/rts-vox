@@ -11,7 +11,8 @@ struct Params {
     terrain_wrap:vec4<f32>,
     section:vec4<f32>,
     gi_knobs:vec4<f32>,
-    key_rgb:vec4<f32>, world_quality:vec4<f32>,
+    key_rgb:vec4<f32>, world_quality:vec4<f32>, ripples:array<vec4<f32>,8>,
+    pressure:array<vec4<f32>,8>, pressure_age:array<vec4<f32>,2>,
 };
 
 @group(0) @binding(0) var depth_tex: texture_depth_2d;
@@ -71,6 +72,26 @@ fn seg_dist(ro: vec3<f32>, rd: vec3<f32>, a: vec3<f32>, b: vec3<f32>, limit: f32
     return length(ro + rd * t2 - (a + v * u2));
 }
 
+// The fourth word is independent of the 24 light bits. Reject a front only
+// when its enclosing volume lies wholly outside a clip-space tile plane.
+// The bound uses the maximum possible |ndc|, including a perspective near cut.
+fn pressure_mask(tile:vec2<u32>,dims:vec2<i32>)->u32 {
+    let size=vec2<f32>(dims);
+    let centre=(vec2<f32>(tile)*16.0+8.0)*2.0/size-1.0;
+    let m=transpose(p.clip_from_world);
+    let scale=vec2(length(m[0].xyz),length(m[1].xyz))+vec2(length(m[3].xyz));
+    var mask=0u;
+    for(var i=0u;i<8u;i++) {
+        let f=p.pressure[i];
+        if f.w==0.0 {break;}
+        let clip=p.clip_from_world*vec4(f.xyz,1.0);
+        let radius=select(2.0+1.21*abs(f.w),2.0*f.w,f.w>0.0);
+        let d=abs(vec2(clip.x,-clip.y)-centre*clip.w);
+        if all(d<=scale*radius+vec2(17.0)*abs(clip.w)/size) {mask|=1u<<i;}
+    }
+    return mask;
+}
+
 @compute @workgroup_size(16, 16, 1)
 fn build(
     @builtin(workgroup_id) gid: vec3<u32>,
@@ -85,7 +106,7 @@ fn build(
     if tile_idx >= arrayLength(&tile_masks) { return; }
     let count = min(u32(p.energy_count.x), 24u);
     if count == 0u {
-        if lane == 0u { tile_masks[tile_idx] = vec4(0u); }
+        if lane == 0u { tile_masks[tile_idx] = vec4(0u,0u,0u,pressure_mask(gid.xy,dims)); }
         return;
     }
     if lane == 0u {
@@ -155,6 +176,9 @@ fn build(
                 let dsq = dot(centre - closest, centre - closest);
                 var strength = select(e.beam.w * e.beam.w, 1.0, e.energy.w > 0.0);
                 if e.weapon.x > 2.5 { strength = e.energy.w; }
+                // AABB distance is a lower bound. Keep the same compact support
+                // as both receivers without attenuating at the tile centre.
+                if e.weapon.x > 3.5 && dsq >= 900.0 { strength = 0.0; }
                 var tint = select(vec3(0.65, 1.0, 1.9), vec3(1.1, 0.45, 2.0), e.weapon.x > 1.5);
                 if e.weapon.x > 2.5 { tint = select(vec3(1.8, 0.95, 0.32), e.control.xyz * 1.8, e.control.w > 0.5); }
                 let peak_tint = max(tint.x, max(tint.y, tint.z));
@@ -242,7 +266,7 @@ fn build(
             atomicLoad(&out_surf_terrain),
             atomicLoad(&out_surf_mesh),
             atomicLoad(&out_vol),
-            0u,
+            pressure_mask(gid.xy,dims),
         );
     }
 }

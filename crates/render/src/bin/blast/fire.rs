@@ -1,4 +1,4 @@
-//! Bounded cubic combustion: hot torn tongues, cooling embers and coarse smoke.
+//! Bounded combat effects, terrain contact and cooling debris.
 //! Pure presentation; body integrity and stream contacts come from sim-core.
 use super::*;
 #[path = "fire/geometry.rs"]
@@ -7,6 +7,12 @@ mod geometry;
 mod nuclear;
 #[path = "fire/projectiles.rs"]
 mod projectiles;
+#[path = "fire/surface_fx.rs"]
+mod surface_fx;
+pub(super) use surface_fx::submerged_contact;
+use surface_fx::Motion;
+#[path = "fire/timeline.rs"]
+pub(super) mod timeline;
 use sim_core::blast::battle::Weapon as BattleWeapon;
 use sim_core::blast::thermal::{temperature, Cell as HeatCell};
 const CAP: usize = 2400;
@@ -36,6 +42,7 @@ enum ContactKind {
 }
 #[derive(Clone, Copy)]
 struct Particle {
+    motion: Motion,
     at: Vec3,
     velocity: Vec3,
     born: f32,
@@ -71,6 +78,7 @@ const RECLAIM_FLIGHTS_CAP: usize = 256;
 const RECLAIM_FLIGHT_LIFE: f32 = 0.7;
 #[derive(Resource, Default, Clone)]
 pub struct Effects {
+    pub(super) timeline: timeline::Timeline,
     alive: Vec<bool>,
     shell_fired: Vec<u32>,
     deaths: Vec<(Vec3, f32)>,
@@ -195,6 +203,7 @@ impl Effects {
         restored.smoke = self.smoke.take();
         restored.splat = self.splat.take();
         restored.last_frame = None;
+        restored.timeline.restored();
         *self = restored;
     }
     #[cfg(test)]
@@ -231,6 +240,7 @@ impl Effects {
         })
     }
     pub fn clear(&mut self) {
+        self.timeline.reset();
         self.alive.clear();
         self.shell_fired.clear();
         self.deaths.clear();
@@ -252,6 +262,17 @@ impl Effects {
     /// Capture the live flags before the first tick too; loading a wreck
     /// establishes a baseline, it does not replay its destruction.
     pub fn before(&mut self, sim: &BlastRange) {
+        // A replaced wreck can be alive again at the very same tick. This
+        // is a new presentation generation, even without advancing the clock.
+        if self.timeline.tick == Some(sim.tick)
+            && sim
+                .units
+                .iter()
+                .zip(&self.alive)
+                .any(|(u, was_alive)| u.status.alive && !*was_alive)
+        {
+            self.clear();
+        }
         self.shell_fired.clear();
         self.shell_fired
             .extend(sim.battle.actors.iter().map(|a| a.fired));
@@ -269,11 +290,14 @@ impl Effects {
             .len()
             .saturating_add(DEATH_PARTICLES)
             .saturating_sub(CAP);
+        self.timeline.evict(needed);
         self.particles.drain(..needed);
         if self.deaths.len() == DEATH_LIGHTS {
             self.deaths.remove(0);
         }
         self.deaths.push((at, now));
+        self.timeline
+            .push(timeline::Kind::Wreck, self.serial, at, Vec3::Y, 16.0, now);
         self.add(at, Vec3::ZERO, now, 0.14, 16.0, false);
         for i in 0..18u32 {
             let seed = self.serial.wrapping_add(i * 13);
@@ -324,7 +348,9 @@ impl Effects {
         }
         let seed = self.serial;
         self.serial = self.serial.wrapping_add(1);
+        self.timeline.peak = self.timeline.peak.max(self.particles.len() + 1);
         self.particles.push(Particle {
+            motion: Motion::Free,
             at,
             velocity,
             born: now,
@@ -360,7 +386,8 @@ impl Effects {
         }
         let axis = direction.normalize_or(Vec3::X);
         let before = self.particles.len();
-        self.add(at + axis, Vec3::ZERO, now, 0.13, 4.0 * scale, false);
+        self.add(at + axis, Vec3::ZERO, now, 0.095, 4.0 * scale, false);
+        self.particles[before].motion = Motion::Muzzle(axis);
         if let Some(p) = self.particles.get_mut(before) {
             p.contact = Some(ContactKind::Flash);
         }
@@ -506,12 +533,21 @@ impl Effects {
             .saturating_add(BURST_PARTICLES)
             .saturating_sub(CAP);
         if needed > 0 {
+            self.timeline.evict(needed);
             self.particles.drain(..needed);
         }
         // Oversized charges must not all collapse to the same capped flash.
         // Follow the authored gas source, keeping the exact particle count.
         let scale = (energy as f32 / 2300.0).sqrt().clamp(0.55, 1.8)
             * (source_radius.clamp(1, 128) as f32 / 32.0).max(1.0);
+        self.timeline.push(
+            timeline::Kind::Blast,
+            self.serial,
+            at,
+            Vec3::Y,
+            22.0 * scale,
+            now,
+        );
         self.add(at, Vec3::ZERO, now, 0.16, 9.0 * scale, false);
         self.particles.last_mut().unwrap().burst_flash = true;
         // A ragged flash: a few broad tongues, many sharp sparks and unequal
@@ -575,13 +611,13 @@ impl Effects {
             let angle = std::f32::consts::TAU * (i as f32 + noise(seed) * 1.4) / 16.0;
             let outward = Vec3::new(angle.cos(), 0.0, angle.sin());
             self.add_burst_dust(
-                at + outward * (2.0 + noise(seed.wrapping_add(3)) * 4.0),
-                outward * (24.0 + noise(seed.wrapping_add(5)) * 37.0) * scale
-                    + Vec3::Y * (0.8 + noise(seed.wrapping_add(7)) * 4.0),
+                at,
+                outward,
                 now,
-                0.45 + noise(seed.wrapping_add(9)) * 0.65,
-                (2.0 + noise(seed.wrapping_add(11)) * 6.0) * scale,
+                0.75,
+                (4.0 + noise(seed.wrapping_add(11)) * 5.0) * scale,
             );
+            self.particles.last_mut().unwrap().motion = Motion::Front(22.0 * scale);
         }
     }
     /// Bounded presentation events; the simulation owns all damage.
@@ -637,8 +673,11 @@ impl Effects {
             .len()
             .saturating_add(KINETIC_PARTICLES)
             .saturating_sub(CAP);
+        self.timeline.evict(needed);
         self.particles.drain(..needed);
         let normal = normal.normalize_or(Vec3::Y);
+        self.timeline
+            .push(timeline::Kind::Metal, self.serial, at, normal, 6.4, now);
         let tangent = normal.any_orthonormal_vector();
         let side = normal.cross(tangent);
         for i in 0..KINETIC_PARTICLES {
@@ -652,6 +691,7 @@ impl Effects {
             let angle = noise(seed.wrapping_add(7)) * std::f32::consts::TAU;
             let radial = tangent * angle.cos() + side * angle.sin();
             let direction = (normal * (0.35 + noise(seed.wrapping_add(11)) * 0.85)
+                + Vec3::Y * if kind==ContactKind::Spark {0.32} else {0.0}
                 + radial * (0.6 + noise(seed.wrapping_add(13)) * 1.1))
                 .normalize_or_zero();
             let (speed, life, edge) = match kind {
@@ -704,7 +744,14 @@ impl Effects {
             .map_or(Vec3::Y, |(_, normal)| normal)
     }
     pub fn capture(&mut self, sim: &BlastRange) {
-        let now = sim.tick as f32 / sim_core::TICKS_PER_SECOND as f32;
+        if self.timeline.tick.is_some_and(|last| sim.tick < last) {
+            self.clear();
+            self.before(sim);
+        }
+        if !self.timeline.accept(sim.tick) {
+            return;
+        }
+        let now = timeline::seconds(sim.tick, 0.0);
         self.particles.retain(|p| now - p.born < p.life);
         self.nuclear.retain(|(_, born)| now - born < nuclear::LIFE);
         self.nuclear_fronts.retain(|f| now - f.born < nuclear::LIFE);
@@ -745,7 +792,26 @@ impl Effects {
         self.energy_impacts.retain(|(_, tick)| {
             sim.tick.saturating_sub(*tick) <= sim_core::TICKS_PER_SECOND as u32
         });
+        if !sim.water.is_empty() {
+            for round in sim.battle.rounds.iter().take(TRACER_CAP) {
+                self.water_entry(sim, point(round.previous), point(round.pos), now);
+            }
+            if let Some(to) = sim.shell {
+                self.water_entry(
+                    sim,
+                    self.last_kinetic_shell
+                        .unwrap_or_else(|| point(sim.muzzle())),
+                    point(to),
+                    now,
+                );
+            }
+        }
         for i in &sim.battle.impacts {
+            let from = Vec3::from(i.from.map(|v| v as f32));
+            let hit = Vec3::from(i.at.map(|v| v as f32));
+            if i.weapon != BattleWeapon::Nuclear && self.water_impact(sim, from, hit, now) {
+                continue;
+            }
             if i.weapon.energetic() {
                 if self.energy_impacts.len() == 8 {
                     self.energy_impacts.remove(0);
@@ -766,7 +832,13 @@ impl Effects {
                     self.nuclear_cloud(at, now, (c.half_cells as i32 * c.cell_units) as f32);
                 }
             } else if i.weapon == BattleWeapon::Kinetic {
-                self.kinetic_contact(at, self.kinetic_normal(at), now);
+                let incoming = (hit - from).normalize_or_zero();
+                let normal = if incoming.y < -0.5 {
+                    Vec3::Y
+                } else {
+                    self.kinetic_normal(at)
+                };
+                self.kinetic_contact(at, normal, now);
             }
         }
         if !sim.battle_mode()
@@ -775,12 +847,15 @@ impl Effects {
             && sim.tick == sim.impact_tick.saturating_add(1)
         {
             if let Some(at) = sim.impact {
-                self.shell_burst(
-                    Vec3::from(at.map(|v| v as f32)),
+                let hit = Vec3::from(at.map(|v| v as f32));
+                if !self.water_impact(
+                    sim,
+                    self.last_kinetic_shell.unwrap_or(hit + Vec3::Y),
+                    hit,
                     now,
-                    sim.config.energy,
-                    sim.config.gas_source_radius,
-                );
+                ) {
+                    self.shell_burst(hit, now, sim.config.energy, sim.config.gas_source_radius);
+                }
             }
         }
         if !sim.battle_mode()
@@ -789,7 +864,14 @@ impl Effects {
         {
             if let Some(at) = sim.impact {
                 let centre = Vec3::from(at.map(|v| v as f32));
-                self.kinetic_contact(centre, self.kinetic_normal(centre), now);
+                if !self.water_impact(
+                    sim,
+                    self.last_kinetic_shell.unwrap_or(centre + Vec3::Y),
+                    centre,
+                    now,
+                ) {
+                    self.kinetic_contact(centre, self.kinetic_normal(centre), now);
+                }
             }
         }
         let tuning = &sim.streams.tuning;
@@ -1078,7 +1160,18 @@ impl Effects {
                         1
                     };
                     for muzzle in sim.battle_muzzles(id).into_iter().take(barrels) {
-                        self.muzzle_flash(point(muzzle), axis, now, scale);
+                        let at = point(muzzle);
+                        self.timeline
+                            .push(timeline::Kind::Muzzle, id as u32, at, axis, scale, now);
+                        self.muzzle_flash(at, axis, now, scale);
+                        if matches!(
+                            unit.kind,
+                            RangeUnitKind::EclipseT1
+                                | RangeUnitKind::BehemothT3
+                                | RangeUnitKind::NimbusT4
+                        ) {
+                            self.muzzle_surface(sim, at, axis, scale, now);
+                        }
                     }
                 }
                 if unit.kind != RangeUnitKind::Strider {
@@ -1160,6 +1253,14 @@ impl Effects {
         {
             let from = point(sim.muzzle());
             let direction = point(sim.shell.unwrap()) - from;
+            self.timeline.push(
+                timeline::Kind::Muzzle,
+                u32::MAX,
+                from,
+                direction.normalize_or(Vec3::X),
+                1.0,
+                now,
+            );
             self.muzzle_flash(from, direction, now, 1.0);
         }
         self.kinetic_paths.clear();
@@ -1185,12 +1286,23 @@ impl Effects {
             }
         }
         self.last_kinetic_shell = shell;
+        for p in self
+            .particles
+            .iter_mut()
+            .rev()
+            .take_while(|p| p.born == now)
+            .filter(|p| p.contact == Some(ContactKind::Spark))
+            .take(64)
+        {
+            surface_fx::plan_bounce(sim, p);
+        }
     }
     /// One tracer and impact style for the selectable gun and every battle actor.
     fn capture_bullet(&mut self, trace: &sim_core::blast::weapons::Trace, now: f32) {
         let (a, b) = (point(trace.from), point(trace.to));
         if let Some(tail) = tracer_tail(a, b) {
             if self.tracers.len() == TRACER_CAP {
+                self.timeline.evict(1);
                 self.tracers.remove(0);
             }
             self.tracers.push(Tracer {
@@ -1224,11 +1336,12 @@ impl Effects {
         params: &mut render::gas::GasParams,
     ) {
         use render::gas::{EnergySource, ENERGY_SOURCES};
+        self.publish_surface(sim, params, timeline::seconds(sim.tick, fraction));
         params.energy_count = Vec4::new(0.0, 0.0, 0.0, f32::from(sim.battle_mode()));
         if !sim.battle_mode() {
             return;
         }
-        let now = sim.tick.saturating_sub(1) as f32 + fraction;
+        let now = timeline::ticks(sim.tick, fraction);
         let mut count = 0;
         let mut push = |weapon: BattleWeapon, energy: Vec4, beam: Vec4, control: Vec4| {
             if count == ENERGY_SOURCES {
@@ -1272,7 +1385,15 @@ impl Effects {
             push(
                 r.weapon,
                 at.extend(2.8),
-                (at - direction * 80.0).extend(0.0),
+                (at - direction
+                    * if r.weapon == BattleWeapon::Energy {
+                        at.distance(point(r.previous))
+                            .min(60.0)
+                            .min(point(r.pos).distance(point(r.previous)) * 0.44)
+                    } else {
+                        80.0
+                    })
+                .extend(0.0),
                 Vec4::ZERO,
             );
         }
@@ -1294,7 +1415,8 @@ impl Effects {
             push(weapon, Vec4::ZERO, point(muzzle).extend(charge), Vec4::ZERO);
         }
         for (impact, tick) in self.energy_impacts.iter().rev() {
-            let age = (now - *tick as f32).max(0.0) / sim_core::TICKS_PER_SECOND as f32;
+            let age =
+                (now - tick.saturating_sub(1) as f32).max(0.0) / sim_core::TICKS_PER_SECOND as f32;
             if age >= 1.0 {
                 continue;
             }
@@ -1306,6 +1428,7 @@ impl Effects {
                 Vec4::new(0.0, age * 60.0, 1.0, 0.0),
             );
         }
+        count += projectiles::skimming_lights(sim, &self.timeline, params, count, fraction);
         params.energy_count.x = count as f32;
     }
     /// Emit bounded 3D sunlit foliage clumps and canopy dust from authoritative
@@ -1321,7 +1444,7 @@ impl Effects {
             return;
         }
         let window = gas.window;
-        let now = sim.tick as f32 / sim_core::TICKS_PER_SECOND as f32;
+        let now = timeline::seconds(sim.tick, 0.0);
         if !burned.is_empty() && self.particles.len() < CAP - 96 {
             burned.sort_unstable();
             burned.dedup();
@@ -1476,13 +1599,25 @@ impl Effects {
             .iter()
             .chain((!sim.battle_mode()).then_some(&sim.gun))
         {
-            if !matches!(
-                u.kind,
-                RangeUnitKind::Tank | RangeUnitKind::Artillery | RangeUnitKind::ArtilleryT2
-            ) || !u.status.alive
-                || !u.motion.hull.grounded()
-            {
+            use render::gas::ground_detail::{classify_chassis, ChassisClass};
+            let budget = d
+                .max_particles
+                .min(192)
+                .saturating_sub(active)
+                .min((CAP * 4 / 5).saturating_sub(self.particles.len()));
+            if budget == 0 {
+                return;
+            }
+            if !u.status.alive {
                 continue;
+            }
+            match classify_chassis(u) {
+                ChassisClass::Hover => {
+                    active += self.hover(sim, u, now, budget);
+                    continue;
+                }
+                ChassisClass::Tracked if u.motion.hull.grounded() => {}
+                _ => continue,
             }
             let speed = u.motion.drive.vel.abs().to_f64_lossy() as f32;
             let turn = u.motion.drive.yaw_rate.abs() as f32;
@@ -1497,12 +1632,22 @@ impl Effects {
             let rear = fx::Fx::from_ratio(nx * d.rear_milli, 1000);
             let offset = fx::Fx::from_ratio(nz * d.lateral_milli, 1000);
             for sign in [-1.0f32, 1.0] {
-                if active >= d.max_particles || self.particles.len() >= CAP - 100 {
+                if active >= d.max_particles.min(192) || self.particles.len() >= CAP * 4 / 5 {
                     return;
                 }
                 let z = fx::Fx::from_ratio(nz, 2).add(offset.mul(fx::Fx::from_int(sign as i32)));
                 let p = u.pose.world([rear, fx::Fx::ZERO, z]);
                 let [x, y, z] = [p.x, p.y, p.z].map(fx::Fx::to_int_trunc);
+                let contact = Vec3::new(x as f32, y as f32, z as f32);
+                if let Some(surface) = surface_fx::water_at_foot(sim, contact) {
+                    self.splash(
+                        surface,
+                        point([u.pose.x.x, u.pose.x.y, u.pose.x.z]),
+                        now,
+                        false,
+                    );
+                    continue;
+                }
                 let Some((mat, floor)) = (1..=d.floor_probe).find_map(|drop| {
                     let floor = y - drop;
                     let mat = sim_core::blast::material(&sim.world, [x, floor, z]);
@@ -1517,7 +1662,7 @@ impl Effects {
                 let scale = (0.4 + 0.6 * motion) * strength;
                 let forward = point([u.pose.x.x, u.pose.x.y, u.pose.x.z]);
                 let side = point([u.pose.z.x, u.pose.z.y, u.pose.z.z]);
-                let drift = -forward * (d.trail_milli as f32 / 1000.0 * motion)
+                let drift = -forward * (d.trail_milli as f32 / 1000.0 * motion + speed * 0.19)
                     + Vec3::Y * (d.rise_milli as f32 / 1000.0 * scale)
                     + side * (sign * turn / d.full_turn_rate as f32 * 2.0);
                 self.add_dust(
@@ -1530,10 +1675,12 @@ impl Effects {
                     now,
                     d.life_milli as f32 / 1000.0 * (0.8 + 0.2 * motion),
                     d.edge_milli as f32 / 1000.0
+                        * (u.body.vol.nz as f32 * u.body.mm as f32 / voxel::unit::WORLD_MM as f32 / 12.0).clamp(1.0, 3.2)
                         * scale
-                        * (0.78 + 0.44 * noise(self.serial.wrapping_add(31))),
+                        * (1.22 + 0.66 * noise(self.serial.wrapping_add(31))),
                     mat,
                 );
+                self.particles.last_mut().unwrap().motion = Motion::Track;
                 active += 1;
             }
         }
@@ -1541,7 +1688,7 @@ impl Effects {
 }
 fn dust_strength(mat: u16) -> f32 {
     match mat {
-        1 | 7 => 1.0,
+        1 | 7 | 10 => 1.0,
         8 => 0.8,
         6 => 0.6,
         2 => 0.42,
@@ -1624,6 +1771,7 @@ pub fn draw(
     mut commands: Commands,
     scene: Res<Scene>,
     mut fx: ResMut<Effects>,
+    visual: Option<Res<moving::Visual>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut splat_materials: Option<ResMut<Assets<render::splat::SplatMaterial>>>,
@@ -1702,13 +1850,7 @@ pub fn draw(
             fx.splat = Some(handle);
         }
     }
-    let now = (scene.sim.tick as f32
-        + if scene.paused {
-            0.0
-        } else {
-            scene.visual_fraction()
-        })
-        / sim_core::TICKS_PER_SECOND as f32;
+    let now = timeline::seconds(scene.sim.tick, scene.visual_fraction());
     for (slot, mut light, mut transform) in &mut death_lights {
         if let Some(&(at, born)) = fx
             .nuclear
@@ -1745,14 +1887,14 @@ pub fn draw(
         return;
     }
     fx.last_frame = Some(frame);
+    fx.timeline.present(now);
     fx.nuclear_pixel = view.map_or(0.0, |v| v.world_per_pixel());
     let eye = camera
         .iter()
         .next()
         .map_or(Vec3::ZERO, |(t, _, _)| t.translation);
-    // Additive Gaussian splats are commutative; skip CPU depth-sorting for them.
+    // Cooling sparks also contribute alpha-blended soot. Sort the shared stream.
     let mut particles = Vec::with_capacity(fx.particles.len());
-    let mut unsorted_splats = Vec::new();
     for p in &fx.particles {
         let age = (now - p.born).max(0.0);
         let t = age / p.life;
@@ -1796,14 +1938,21 @@ pub fn draw(
                     wobble
                 }
         };
-        if !p.smoke && matches!(p.contact, Some(ContactKind::Spark | ContactKind::Flash)) {
-            unsorted_splats.push((p, at, t));
-        } else {
-            particles.push((p, at, t));
+        let Some(mut at) = surface_fx::position(&scene.sim, p, age, at) else {
+            continue;
+        };
+        if let (Motion::Muzzle(axis), Some(v)) = (p.motion, visual.as_deref()) {
+            if let Some(e) = fx.timeline.events.iter().rev().find(|e| {
+                e.kind == timeline::Kind::Muzzle
+                    && e.born == p.born
+                    && e.at.distance_squared(p.at - axis) < 0.001
+            }) {
+                at = moving::visible_muzzle_tip(&scene, v, e.source as usize, p.at, axis);
+            }
         }
+        particles.push((p, at, t));
     }
     sort_particles(&mut particles, eye);
-    particles.extend(unsorted_splats);
     // Use exactly the interpolated transforms already applied to visible meshes,
     // including solved legs. Current simulation poses can lead the picture by a tick.
     let mut poses = std::collections::BTreeMap::new();
@@ -2180,7 +2329,7 @@ mod tests {
             }
         }
         assert!(r.impact.is_some(), "the shell did not land");
-        let now = r.tick as f32 / sim_core::TICKS_PER_SECOND as f32;
+        let now = timeline::seconds(r.tick, 0.0);
         let hot = effects
             .particles
             .iter()
@@ -2236,7 +2385,7 @@ mod tests {
             }
         }
         assert!(r.impact.is_some(), "solid shell never landed");
-        let now = r.tick as f32 / sim_core::TICKS_PER_SECOND as f32;
+        let now = timeline::seconds(r.tick, 0.0);
         let sparks = effects
             .particles
             .iter()
@@ -2416,7 +2565,7 @@ mod tests {
         );
         for trace in &sim.battle.traces {
             let mut reference = Effects::default();
-            reference.capture_bullet(trace, sim.tick as f32 / sim_core::TICKS_PER_SECOND as f32);
+            reference.capture_bullet(trace, timeline::seconds(sim.tick, 0.0));
             let expected = reference.tracers.first().unwrap();
             assert!(effects
                 .tracers
@@ -2596,7 +2745,7 @@ mod tests {
         let (a, b) = (point(trace.from), point(trace.to));
         let direction = (b - a).normalize();
         let length = a.distance(b);
-        let now = r.tick as f32 / sim_core::TICKS_PER_SECOND as f32;
+        let now = timeline::seconds(r.tick, 0.0);
         let along: Vec<_> = effects
             .particles
             .iter()

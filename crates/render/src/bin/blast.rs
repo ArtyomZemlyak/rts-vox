@@ -44,6 +44,8 @@ mod compute;
 mod damage_art;
 #[path = "blast/fire.rs"]
 mod fire;
+#[path = "blast/camera_impulse.rs"]
+mod camera_impulse;
 #[path = "blast/fragments.rs"]
 mod fragments;
 #[path = "blast/battle_maps.rs"]
@@ -148,10 +150,10 @@ struct Scene {
     wait: u32,
     captured: usize,
     acc: f32,
-    /// Debt-decoupled presentation fraction `(acc_bits, alpha)` in `[0.0, 1.0]`.
+    /// Latch the last presented fraction for this exact generation, tick and debt.
     /// Automatically falls back to `(acc * 20.0).clamp(0.0, 1.0)` whenever `acc`
     /// is overwritten directly by resets, F9 seek, or unit tests.
-    present_alpha: Option<(u32, f32)>,
+    present_alpha: Option<(u64, u32, u32, f32)>,
     repeat: bool,
     view: u8,
     /// Deterministic zoom and pan path for the native camera stability capture.
@@ -308,12 +310,22 @@ fn a_fixture_save_loads_with_the_default_weapon() {
 impl Scene {
     #[inline]
     fn visual_fraction(&self) -> f32 {
-        if self.realtime && !self.paused {
+        if self.realtime {
             self.present_alpha
-                .filter(|(bits, _)| *bits == self.acc.to_bits())
+                .filter(|&(generation, tick, bits, _)| {
+                    generation == self.generation
+                        && tick == self.sim.tick
+                        && bits == self.acc.to_bits()
+                })
                 .map_or_else(
-                    || (self.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0),
-                    |(_, alpha)| alpha.clamp(0.0, 1.0),
+                    || {
+                        if self.paused {
+                            1.0
+                        } else {
+                            (self.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0)
+                        }
+                    },
+                    |(_, _, _, alpha)| alpha.clamp(0.0, 1.0),
                 )
         } else {
             1.0
@@ -2412,6 +2424,10 @@ fn setup(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn emit_battle_impacts_to_gas(sim: &BlastRange, gas: &mut GasInput) {
     for impact in sim.battle.impacts.iter().filter(|i| i.weapon.bursts()) {
+        if impact.weapon != sim_core::blast::battle::Weapon::Nuclear
+            && fire::submerged_contact(sim, Vec3::from(impact.from.map(|v|v as f32)), Vec3::from(impact.at.map(|v|v as f32))) {
+            continue;
+        }
         let mut params = gas.params;
         let c = sim.battle.config(impact.weapon);
         params.origin.w = c.gas_cell_units as f32;
@@ -2506,9 +2522,10 @@ fn emit_standalone_impact_and_fire_gas(
             // Solid shot contacts use their own bounded spark/spall layer.
             // An empty cold gas field still adds explosion lighting/soot,
             // so do not deposit one for a non-explosive projectile.
-            if sim.config.delivery != Delivery::Kinetic {
+            let point = Vec3::from(at.map(|v| v as f32));
+            if sim.config.delivery != Delivery::Kinetic &&
+                !fire::submerged_contact(sim,previous_shell.unwrap_or(point),point) {
                 gas.params.control.z = 1.0;
-                let point = Vec3::from(at.map(|v| v as f32));
                 let outward = previous_shell.map_or(Vec3::Y, |p| p - point);
                 gas.params.source = gas
                     .surface_source(point, outward)
@@ -3370,6 +3387,7 @@ fn advance(
         .filter(|l| l.active())
         .map_or(1.0, |l| l.time_scale());
     let mut raw_next_alpha = 1.0f32;
+    let step_alpha = scene.visual_fraction();
     let steps = if single_step {
         1
     } else if scene.realtime {
@@ -3405,7 +3423,8 @@ fn advance(
         }
         if debt_ticks + f32::EPSILON * 8.0 < 1.0 {
             let alpha = raw_next_alpha.max(debt_ticks).clamp(0.0, 1.0);
-            scene.present_alpha = Some((scene.acc.to_bits(), alpha));
+            scene.present_alpha =
+                Some((scene.generation, scene.sim.tick, scene.acc.to_bits(), alpha));
             return;
         }
         let max_catchup = if worker_active && lab_scale <= 1.0 {
@@ -3794,6 +3813,14 @@ fn advance(
             }
         }
     }
+    if single_step {
+        scene.present_alpha = Some((
+            scene.generation,
+            scene.sim.tick,
+            scene.acc.to_bits(),
+            step_alpha,
+        ));
+    }
     if scene.realtime && !single_step {
         let alpha = if completed > 0 {
             let debt_after = (scene.acc * sim_core::TICKS_PER_SECOND as f32).max(0.0);
@@ -3805,7 +3832,7 @@ fn advance(
         } else {
             raw_next_alpha.clamp(0.0, 1.0)
         };
-        scene.present_alpha = Some((scene.acc.to_bits(), alpha));
+        scene.present_alpha = Some((scene.generation, scene.sim.tick, scene.acc.to_bits(), alpha));
     }
     profile.record_batch(
         batch_started.elapsed(),
@@ -3904,7 +3931,7 @@ fn animate_energy(
     // Interpolation is presentation only; collision and ablation use the fixed simulation clock.
     let fraction = scene.visual_fraction();
     effects.battle_energy(&scene.sim, fraction, &mut gas.params);
-    let visual_tick = scene.sim.tick.saturating_sub(1) as f32 + fraction;
+    let visual_tick = fire::timeline::ticks(scene.sim.tick, fraction);
     gas.params.weapon.y = visual_tick / sim_core::TICKS_PER_SECOND as f32;
     let emitter =
         visible_muzzle(&scene, &visual) + visible_gun_rotation(&scene, &visual) * Vec3::X * 2.0;
@@ -4204,6 +4231,7 @@ fn framing(
             }
         }
         if pilot.camera(&scene, &visual, &mut transform, &mut projection, aspect) {
+            camera_impulse::apply(&scene, &effects, &mut transform, true);
             continue;
         }
         *transform = Transform::from_xyz(aim_x - 159.0, 240.0 + pullback * rise, 593.0)
@@ -4492,6 +4520,9 @@ fn framing(
                 }
             }
         }
+        if !workshop.editing && !laboratory.as_ref().is_some_and(|lab| lab.active()) {
+            camera_impulse::apply(&scene, &effects, &mut transform, false);
+        }
     }
 }
 
@@ -4519,6 +4550,8 @@ fn record(
 fn capture(
     mut commands: Commands,
     mut recorded_removal: Local<bool>,
+    effects: Res<fire::Effects>,
+    mut witness: Local<fire::timeline::Showcase>,
     mut scene: ResMut<Scene>,
     gas: Res<GasInput>,
     streaming: Res<streaming::Streaming>,
@@ -4646,10 +4679,18 @@ fn capture(
             (impact + 280, "08-sheltered-unit"),
         ]
     };
-    let stage = phases
+    let mut stage = phases
         .iter()
         .find(|(tick, _)| *tick > scene.last_capture && *tick <= scene.frame)
         .map(|(_, name)| *name);
+    if let Ok(mode) = std::env::var("RTS_VOX_FX_SHOTS") {
+        stage = witness.stage(&mode, &effects, &scene);
+        if let Some(name) = stage {
+            println!("FX_SHOT {name} frame={} tick={} seconds={:.4} rounds={} particles_peak={} evictions={} duplicate_ticks={}",
+                scene.frame,scene.sim.tick,water::water_sim_time(&scene),scene.sim.battle.rounds.len(),
+                effects.timeline.peak,effects.timeline.evictions,effects.timeline.duplicates);
+        }
+    }
     scene.last_capture = scene.frame;
     if scene.all_frames {
         if !*recorded_removal && scene.sim.removed > 0 {

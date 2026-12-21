@@ -6,7 +6,21 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let time=p.world_quality.y;
     let a=noise2_grad(pw.xz*0.19+vec2(time*0.53,time*0.19));
     let b=noise2_grad(pw.xz*0.48-vec2(time*0.22,time*0.74));
-    let wave=a.yz*0.064+b.yz*0.037+vec2(0.028,0.015)*sin(dot(pw.xz,vec2(0.48,0.22))+time*2.7);
+    var swell=vec2(0.0);
+    var crest=0.0;
+    for(var i=0u;i<8u;i++) {
+        let pulse=p.ripples[i];
+        if pulse.w<=0.0 {break;}
+        let delta=pw.xz-pulse.xy;
+        let r=length(delta);
+        let x=r-24.0*pulse.z;
+        if abs(x)>11.0 {continue;}
+        let env=pulse.w*exp(-pulse.z/1.3-x*x/18.0);
+        let phase=x*1.208305;
+        swell+=delta/max(r,0.001)*env*(x*cos(phase)/9.0+1.208305*sin(phase));
+        crest+=env*smoothstep(0.25,1.0,cos(phase));
+    }
+    let wave=clamp(swell,vec2(-0.45),vec2(0.45))+a.yz*0.064+b.yz*0.037+vec2(0.028,0.015)*sin(dot(pw.xz,vec2(0.48,0.22))+time*2.7);
     let above=rd.y<=0.0;
     let n=safe_direction(vec3(wave.x,1.0,wave.y))*select(-1.0,1.0,above);
     let outgoing=reflect(rd,n);
@@ -44,5 +58,5 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let lap=0.5+0.5*sin(2.2*thickness+5.0*a.x-time*2.8);
     let beach=1.0-smoothstep(0.12,1.15+0.55*lap,thickness);
     let foam=max(beach,edge*(0.30+0.45*lap))*smoothstep(0.22,0.74,0.6*b.x+0.4*a.x);
-    return mix(mix(body,sky,f)+glitter,vec3(0.69,0.83,0.88),0.78*foam);
+    return mix(mix(body,sky,f)+glitter,vec3(0.69,0.83,0.88),saturate(0.78*foam+crest*(0.78+0.44*b.x)));
 }

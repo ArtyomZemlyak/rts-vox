@@ -159,6 +159,10 @@ fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,base:vec3<f32>
         let delta=centre-pos;let dist=max(length(delta),0.001);let direction=delta/dist;
         var strength=select(e.beam.w*e.beam.w,1.0,e.energy.w>0.0);
         if e.weapon.x>2.5 {strength=e.energy.w;}
+        if e.weapon.x>3.5 {
+            if dist>=30.0 {continue;}
+            strength*=1.0-smoothstep(22.0,30.0,dist);
+        }
         var tint=select(vec3(0.65,1.0,1.9),vec3(1.1,0.45,2.0),e.weapon.x>1.5);
         if e.weapon.x>2.5 {tint=select(vec3(1.8,0.95,0.32),e.control.xyz*1.8,e.control.w>0.5);}
         let flux=tint*strength/(60.0+dist*dist);
@@ -166,7 +170,9 @@ fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,base:vec3<f32>
         if armor {direct=armor_flash_response(base,normal,view_dir,direction,flux*220.0);}
         let weight=impact_light_weight(direct);
         if weight>0.0 {
-            let visible=length(delta)<=0.25 || trace_terrain(pos+normal*offset,direction,max(0.0,dist-0.25),false).material==0u;
+            let origin=pos+normal*select(offset,min(offset,0.12),e.weapon.x>3.5);
+            let ray=centre-origin;
+            let visible=trace_terrain(origin,safe_direction(ray),max(0.0,length(ray)-0.02),false).material==0u;
             if visible {light+=direct*weight;}
         }
     }
@@ -981,6 +987,49 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
     }
     if section_face {lit=max(lit,c*0.72);}
     if water_front(px)>d {return vec4(lit,1.0);}
+    // Place pressure and cooling embers directly on reconstructed dry ground.
+    // No horizontal geometry can bridge a crater, cliff, or open water.
+    if !section_face && normal.y>0.28 && metric_mode==0u && p.pressure[0].w!=0.0 {
+        let tiles_x=(u32(full_dims.x)+15u)>>4u;
+        let tile_idx=(u32(px.x)>>4u)+tiles_x*(u32(px.y)>>4u);
+        var active_fronts=select(255u,tile_lights[tile_idx].w,tile_idx<arrayLength(&tile_lights));
+        while active_fronts!=0u {
+            let i=firstTrailingBit(active_fronts);
+            active_fronts&=active_fronts-1u;
+            let front=p.pressure[i];
+            if front.w==0.0 {break;}
+            let delta=pos-front.xyz;
+            if front.w<0.0 {
+                // Dry, supported grav-drive. Bend the ground shading in a
+                // rotating annulus. Never move depth, geometry or HUD pixels.
+                if abs(delta.y)>2.0 || dot(delta.xz,delta.xz)>1.45*front.w*front.w {continue;}
+                let uv=delta.xz/(-front.w);
+                let radius=length(uv);
+                let spin=vec2(-uv.y,uv.x);
+                let phase=p.world_quality.y*3.1+radius*5.0;
+                let curl=dot(spin,vec2(cos(phase),sin(phase)));
+                let env=smoothstep(0.30,0.82,radius)*(1.0-smoothstep(0.84,1.20,radius));
+                let grain=noise2_grad(pos.xz*0.45+spin*curl).x;
+                lit=lit*(1.0+env*(grain-0.5)*0.27)+vec3(0.045,0.13,0.19)*env*(0.6+curl*curl);
+                continue;
+            }
+            if abs(delta.y)>front.w*0.72 || dot(delta.xz,delta.xz)>3.4*front.w*front.w {continue;}
+            let age=p.pressure_age[i/4u][i&3u];
+            let r=length(delta.xz);
+            let edge=1.65*front.w*(1.0-exp(-4.5*age));
+            let x=(r-edge)/max(0.8,edge*0.09);
+            if age<0.75 && abs(x)<2.7 {
+                let crest=exp(-x*x*1.6)*smoothstep(0.015,0.06,age)*(1.0-smoothstep(0.12,0.75,age));
+                lit+=vec3(0.72,0.46,0.19)*crest*(0.5+noise(pos*0.38));
+            }
+            if age>0.25 && r<front.w {
+                let vein=noise(pos*0.18);
+                let coal=smoothstep(0.58,0.85,noise(pos*0.81))*smoothstep(0.39,0.70,vein);
+                let rim=smoothstep(0.35,0.62,r/front.w)*(1.0-smoothstep(0.78,1.0,r/front.w));
+                lit+=vec3(2.3,0.24,0.01)*(coal+0.07*vein)*rim*exp(-age*0.55)*smoothstep(0.25,0.38,age);
+            }
+        }
+    }
     let ground_albedo=clamp(c*3.6,vec3(0.12),vec3(1.0));
     if !section_face && p.weapon.x>0.5 && (p.energy.w>0.0 || p.beam.w>0.0) {
         let centre=select(p.beam.xyz,p.energy.xyz,p.energy.w>0.0);
