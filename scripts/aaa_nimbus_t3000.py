@@ -16,7 +16,7 @@ Faithful organic Catmull-Clark Subsurf + precision mechanical reconstruction of 
   faired teardrop mantlet + pre-accelerator coil chamber + 4-ring 550mm Quantum Railgun.
 
 Usage:
-    D:/rts-vox-tools/venv/Scripts/python.exe scripts/aaa_nimbus_t3000.py [--tex-size 1024|2048]
+    D:/rts-vox-tools/venv/Scripts/python.exe scripts/aaa_nimbus_t3000.py [--tex-size 1024|2048|4096]
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 import aaa_blender_kit as kit  # noqa: E402
-from aaa_recipe import NIMBUS_G, Finish
+from aaa_recipe import Finish
 
 TEX_DIR = Path("D:/rts-vox-aaa-20261219/textures")
 OUT_ROOT = Path("D:/rts-vox-aaa-20261219/nimbus")
@@ -124,6 +124,36 @@ def _inlay(shell, name, mat, path, width, lift, side=0.0):
             field.data[vertex.index].value = float(vertex.index % 6 in (1, 4))
     strip["smooth_angle"] = 48.0
     return strip
+
+
+def _service_hatch(shell, name, mats, objs, x, y, length, width, sweep):
+    """Fit a shallow tapered hatch and one countersunk lock to the finished skin."""
+    from mathutils import Vector
+
+    def hit(u, v):
+        ok, p, n, _ = shell.ray_cast((x+u, y+v, 4), (0,0,-1))
+        if not ok or n.z < .45:
+            raise ValueError(f"{name} outside dorsal shell")
+        return p, n
+
+    center, axis = hit(0, 0)
+    def surface(u, v, h):
+        p, _ = hit(u, v)
+        return p + Vector((0,0,.009+h))
+
+    edge, socket = [], []
+    for i in range(32):
+        angle = math.tau*i/32
+        a, b = math.cos(angle), math.sin(angle)
+        edge.append((length*a, width*b*(1-.23*a) + sweep*a))
+        socket.append((.015*a, .015*b))
+    cap = kit.armor_panel(name, surface, edge, mats["carapace_silver"],
+                          depth=.014, bevel=.002, socket=socket)
+    cap["smooth_angle"] = 42.
+    objs.append(cap)
+    # The .55-radius socket lip ends just below the surrounding skin.
+    objs.extend(kit.socket_bolt(name+"_flush", center+Vector((0,0,.002)), axis,
+                mats["carapace_slate"], mats["graphite_mech"], radius=.010))
 
 
 def build_fluidic_pod(prefix: str, cx: float, cy: float, is_front: bool, mats: dict, objs: list) -> None:
@@ -230,6 +260,9 @@ def build_fluidic_pod(prefix: str, cx: float, cy: float, is_front: bool, mats: d
     objs.append(_inlay(cowl_obj, f"{prefix}_team_band", mats["carapace_team"],
                        lambda t: (cx - .92 + 1.66 * t, cy + side * (.30 + .091 * math.sin(math.pi * t))),
                        .18, .018))
+
+    _service_hatch(cowl_obj, prefix+"_hatch", mats, objs,
+                   cx-.23, cy-side*.106, .353, .112, side*.027)
 
     # 3. Signature Glowing Cyan Aero Leading-Edge Splitter Lip wrapping pod nose (`01_nimbus.jpg`!)
     lip_pts = [
@@ -375,17 +408,15 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
     kit.reset_scene()
     output, tiles = out or OUT_ROOT, textures or TEX_DIR
 
-    albedo_nimbus = tiles / "nimbus_carapace_albedo.jpg"
     albedo_track = tiles / "track_tread_albedo.jpg"
     reg_cache = output / "baked" / "_reg_cache"
-    shell = Finish(paint=NIMBUS_G, grain=.12, scratches=True, rolled=.035, oxide=.09, seed=613)
+    shell = Finish(grain=.12, scratches=True, rolled=.035, oxide=.09, seed=613)
 
     mats = {
         # High-sheen satin liquid-titanium carapace (radically sleeker & more metallic than Behemoth's battle steel!)
         "carapace_silver": kit.make_pbr_material(
             "carapace_silver",
             finish=shell,
-            albedo_path=albedo_nimbus,
             reg_cache_dir=reg_cache,
             base_srgb=(0.681, 0.70, 0.735),
             metallic=0.84,
@@ -403,7 +434,6 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         "carapace_slate": kit.make_pbr_material(
             "carapace_slate",
             finish=shell,
-            albedo_path=albedo_nimbus,
             reg_cache_dir=reg_cache,
             base_srgb=(0.30, 0.36, 0.45),
             metallic=0.76,
@@ -420,8 +450,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         # Matte dark carbon-composite in shoulder cutouts, bays & mechanical frames (high contrast vs liquid titanium!)
         "graphite_mech": kit.make_pbr_material(
             "graphite_mech",
-            finish=Finish(paint=NIMBUS_G, lathe_pitch_m=.075),
-            albedo_path=albedo_nimbus,
+            finish=Finish(lathe_pitch_m=.075),
             reg_cache_dir=reg_cache,
             base_srgb=(0.09, 0.11, 0.14),
             metallic=0.14,
@@ -444,7 +473,6 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         ),
         "steel_machined": kit.make_pbr_material(
             "steel_machined",
-            albedo_path=albedo_nimbus,
             reg_cache_dir=reg_cache,
             base_srgb=(0.72, 0.77, 0.83),
             metallic=0.94,
@@ -491,11 +519,11 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         mats["carapace_silver"], "carapace_team", metallic_scale=.025, undercoat=.96)
     # Satin insulating enamel over neutral primer, independent of silver reflections.
     paint = mats["carapace_team"].node_tree
-    rough = paint.nodes["PanelRange"]
-    rough.inputs["To Min"].default_value = .33
-    rough.inputs["To Max"].default_value = .69
-    # A narrow graphite keyline keeps the blue pigment distinct from sky
-    # reflections at shallow camera angles. Retain the registered relief.
+    rough = paint.nodes["PanelRoughness"].inputs["A"]
+    for link in list(rough.links):
+        paint.links.remove(link)
+    rough.default_value = .51
+    # Graphite keyline at the rim of the team stripe.
     center = paint.nodes.new("ShaderNodeAttribute")
     center.attribute_name = "iff_center"
     rim = paint.nodes.new("ShaderNodeMapRange")
@@ -508,7 +536,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
     primer.inputs[1].default_value = (.018, .018, .018, 1.)
     paint.links.new(rim.outputs[0], primer.inputs[0])
     paint.links.new(paint.nodes["PanelPigment"].outputs[0], primer.inputs[2])
-    paint.links.new(primer.outputs[0], paint.nodes["PanelDetail"].inputs["A"])
+    paint.links.new(primer.outputs[0], paint.nodes["LinearGrain"].inputs[1])
     # Shade the lower crescent continuously, preserving its smooth normals.
     pod = mats["pod_shell"] = mats["carapace_silver"].copy()
     pod.name = "smoked_titanium"
@@ -523,7 +551,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
     shade = tree.nodes.new("ShaderNodeMixRGB")
     shade.blend_type = "MULTIPLY"
     shade.inputs[0].default_value = 1.
-    base = tree.nodes["PanelDetail"].inputs["A"]
+    base = tree.nodes["LinearGrain"].inputs[1]
     tree.links.new(base.links[0].from_socket, shade.inputs[1])
     tree.links.new(fade.outputs[0], shade.inputs[2])
     tree.links.new(shade.outputs[0], base)
@@ -620,6 +648,9 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         shoulder = lambda t: (2.65 - 1.95 * t, sy * (.32 + .89 * math.sin(1.38 * t)))
         objs.append(_inlay(hull_body, f"hull_shoulder_{sy}", mats["graphite_mech"], shoulder, .19, .016))
         objs.append(_inlay(hull_body, f"hull_seam_{sy}", mats["filament"], shoulder, .046, .032))
+
+        _service_hatch(hull_body, "hull_service", mats, objs,
+                       1.67, sy*.455, .266, .101, -sy*.062)
 
         # Upper glacis streamlined teardrop sensor blister + optical glass lens + glowing optic core
         sx_b, sy_b, sz_b = 1.48, sy * 0.84, 1.38
@@ -883,6 +914,9 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
         objs.append(_inlay(turret_shell, f"turret_seam_{sy}", mats["filament"], cheek, .042, .027, sy))
         objs.append(_inlay(turret_shell, f"turret_team_{sy}", mats["carapace_team"],
                            lambda t: (1.08 - 1.89 * t, 2.35 + .145 * t), .175, .018, sy))
+
+        _service_hatch(turret_shell, "turret_service", mats, objs,
+                       -1.27, sy*.332, .328, .128, sy*.057)
 
         # 4 glowing angled gill slats inside the rear-cheek radiator pocket (`01_nimbus.jpg`!)
         for g_i in range(4):
@@ -1154,7 +1188,7 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tex-size", type=int, default=2048)
+    ap.add_argument("--tex-size", type=int, default=4096)
     ap.add_argument("--no-compile", action="store_true")
     args = ap.parse_args()
     build_nimbus(tex_size=args.tex_size, run_compile=not args.no_compile)

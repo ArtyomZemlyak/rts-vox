@@ -12,6 +12,8 @@ use voxel::unit::UnitBody;
 #[cfg(feature = "foundry")]
 #[path = "foundry.rs"]
 pub mod foundry;
+#[path = "bc.rs"]
+pub mod bc;
 #[path = "pbr_mesh.rs"]
 pub mod pbr_mesh;
 #[path = "qoi.rs"]

@@ -325,6 +325,7 @@ pub fn clip_units(
             &Transform,
             &mut Mesh3d,
             Option<&mut MeshMaterial3d<StandardMaterial>>,
+            Option<&mut model_atlas::ShellBase>,
             Option<&bevy::camera::primitives::Aabb>,
             Option<&Witness>,
             Option<&Gun>,
@@ -346,7 +347,8 @@ pub fn clip_units(
             })
             .clone()
     });
-    for (entity, t, mut current, mut material, aabb, witness, gun, mut clipped) in &mut query {
+    for (entity, t, mut current, plain, shell, aabb, witness, gun, mut clipped) in &mut query {
+        let mut material = plain.or_else(|| shell.map(|s| s.map_unchanged(|base| &mut base.0)));
         let source_changed = clipped.as_ref().is_some_and(|c| current.0 != c.result);
         if source_changed {
             let c = clipped.as_mut().unwrap(); c.source = current.0.clone(); c.bounds = aabb.cloned();

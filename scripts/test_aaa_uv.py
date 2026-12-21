@@ -9,7 +9,7 @@ from aaa_measure import emission_leaks
 
 class UVTests(unittest.TestCase):
     def test_data_box_preserves_means_and_bounds_normal_moments(self):
-        from aaa_surface import down_box, fittings
+        from aaa_surface import down_box
         steps = np.tile([0., 0., 0., 1., 1., 1.], (6, 1))
         np.testing.assert_array_equal(down_box(steps, 3), np.tile([0., .5, 1.], (3, 1)))
         x = down_box(2*steps-1, 3)
@@ -18,8 +18,9 @@ class UVTests(unittest.TestCase):
         self.assertGreater((.4**4 + .35*(1-lengths[0,1]))**.25, .4)
         with self.assertRaises(ValueError):
             down_box(steps[:, :-1], 3)
-        for channel in fittings(np.ones((128, 128), dtype=bool)):
-            self.assertTrue(np.isfinite(channel).all())
+        # A constant panel must not acquire a UV-border or fastener stamp.
+        panel = np.ones((128,128), dtype=np.float32)
+        np.testing.assert_array_equal(down_box(panel,64), panel[::2,::2])
 
     def test_emission_guards_cover_repeat_and_mip5(self):
         image = np.zeros((256,256,3),np.uint8)

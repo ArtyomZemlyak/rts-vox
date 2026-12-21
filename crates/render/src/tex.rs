@@ -36,7 +36,12 @@ pub fn tile_image(t: look::Tile, srgb: bool) -> Image {
     );
     img.texture_descriptor.mip_level_count = t.mips;
     img.data = Some(t.rgba);
-    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+    img.sampler = tile_sampler();
+    img
+}
+
+pub(crate) fn tile_sampler() -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
         // Плитка повторяется каждые `TILE_VOXELS` вокселей — иначе она
         // растянулась бы на весь слитый квад, и рисунок получился бы
         // у чанка, а не у материала.
@@ -47,6 +52,5 @@ pub fn tile_image(t: look::Tile, srgb: bool) -> Image {
         mipmap_filter: ImageFilterMode::Linear,
         anisotropy_clamp: 16,
         ..Default::default()
-    });
-    img
+    })
 }

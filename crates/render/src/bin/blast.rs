@@ -1062,6 +1062,15 @@ fn main() {
     if let Some(p) = &out {
         std::fs::create_dir_all(p).expect("capture directory");
     }
+    let studio_camera = studio_dir.as_ref().and_then(|_| std::env::var("RTS_VOX_STUDIO_CAMERA").ok())
+        .map(|s| {
+            let xyz: [f32;6] = s.split(',').map(|x| x.parse().expect("camera coordinate"))
+                .collect::<Vec<_>>().try_into().expect("studio eye and target in local metres");
+            let eye = Vec3::from_slice(&xyz);
+            let aim = Vec3::from_slice(&xyz[3..]);
+            assert!(eye.is_finite() && aim.is_finite() && (eye-aim).cross(Vec3::Y).length() > 0.0001);
+            (eye,aim)
+        });
     let requested_pack = studio_dir.map(|dir| {
         if layout_file.is_none() && load_file.is_none() && play_recording.is_none() {
             layout_file = Some(dir.join("scene.ron").to_string_lossy().into_owned());
@@ -1616,6 +1625,7 @@ fn main() {
         .init_resource::<ui_snapshot::UiSnapshot>()
         .add_plugins((
             GasPlugin,
+            render::model::armor_ext::ArmorPlugin,
             render::fragment_gpu::FragmentGpuPlugin,
             OcclusionPlugin,
             render::splat::SplatPlugin,
@@ -1624,6 +1634,8 @@ fn main() {
             ui_acceptance::AcceptancePlugin,
         ))
         .init_resource::<model_atlas::PbrMaterialBank>()
+        .add_systems(Last, model_atlas::sync_armor)
+        .insert_resource(StudioCamera(studio_camera))
         .insert_resource(studio_maps)
         .insert_resource(PolygonModels(std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels")))
         .init_resource::<ModelFeedback>()
@@ -2156,6 +2168,7 @@ fn mesh(b: &MeshBuf) -> Mesh {
 }
 fn setup(
     mut commands: Commands,
+    device: Res<bevy::render::renderer::RenderDevice>,
     mut studio_maps: ResMut<model_atlas::StudioMaps>,
     mut pbr_bank: ResMut<model_atlas::PbrMaterialBank>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -2183,6 +2196,8 @@ fn setup(
     if atlas {
         commands.insert_resource(model_atlas::Atlas::from_materials(&mut images, &mut materials, &finishes));
     }
+    pbr_bank.hardware_bc = device.features().contains(
+        bevy::render::render_resource::WgpuFeatures::TEXTURE_COMPRESSION_BC);
     studio_maps.finish(&mut pbr_bank, &mut images, &mut materials);
     let [meridian, iris, fumarole, eclipse, aegis, behemoth, nimbus] =
         [RangeUnitKind::Meridian, RangeUnitKind::Iris, RangeUnitKind::Fumarole,
@@ -4129,7 +4144,13 @@ fn map_pan(base: Vec3, pan: &mut Vec2, size: [u32; 3]) -> Vec3 {
     Vec3::new(focus.x, base.y, focus.y)
 }
 
+/// Optional studio close-up, relative to the rendered turret in metres.
+#[derive(Resource)]
+struct StudioCamera(Option<(Vec3,Vec3)>);
+
 fn framing(
+    studio: Option<Res<StudioCamera>>,
+    parts: Query<(&Witness, &Transform), Without<GasCamera>>,
     scene: Res<Scene>,
     mut pilot: ResMut<pilot::Pilot>,
     effects: Res<fire::Effects>,
@@ -4160,6 +4181,16 @@ fn framing(
             .is_some_and(|l| l.tool_camera(&mut transform, &mut projection, aspect))
         {
             continue;
+        }
+        if let Some((eye, target)) = studio.as_ref().and_then(|s| s.0) {
+            if let Some((_, part)) = parts.iter().find(|(w,_)| w.0 == 0 && w.3 && w.2.is_none()) {
+                let world = |p| part.transform_point(p * (1000.0 / voxel::unit::WORLD_MM as f32));
+                *transform = Transform::from_translation(world(eye)).looking_at(world(target), Vec3::Y);
+                *projection = Projection::Perspective(PerspectiveProjection {
+                    fov: 20_f32.to_radians(), aspect_ratio: aspect, near: 0.1, ..default()
+                });
+                continue;
+            }
         }
         if pilot.camera(&scene, &visual, &mut transform, &mut projection, aspect) {
             continue;

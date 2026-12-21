@@ -5,12 +5,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 import math
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 from scipy import ndimage
 
 import aaa_blender_kit as kit
@@ -27,31 +25,15 @@ EMISSION = 5.4
 MAPS = ("albedo", "normal", "orm", "emissive")
 
 
-# Separate IFF faces. Mask the smooth paint inside each repeated octagonal
-# panel of the 1024px obsidian tile, keeping fasteners and seams outside G.
-ECLIPSE_G = tuple(
-    tuple((x+dx, y+dy) for x,y in ((68,119),(129,59),(153,59),(196,102),
-                                    (196,141),(141,195),(102,195),(68,159)))
-    for dx in (0,512) for dy in (0,512)
-)
-
-
 def materials(tiles, cache):
-    import bpy
-    armor = tiles / "eclipse_obsidian_albedo.jpg"
+    # The old obsidian bitmap itself contains stamped grooves and screws.
+    # Painted metal uses the procedural alloy field only.
     tread = tiles / "track_tread_albedo.jpg"
-    relief = tiles / "scifi_armor_height.jpg"
-    for path in (armor, tread, relief):
-        if not path.is_file():
-            raise FileNotFoundError(path)
-    # Reserve the second relief pattern for the power pack and recessed machinery.
-    height, _ = kit.prepare_registered_detail_maps(relief, cache)
-
-    shell = Finish(paint=ECLIPSE_G, grain=.12, scratches=True, rolled=.035, oxide=.09, seed=617)
-    race = Finish(paint=ECLIPSE_G, lathe_pitch_m=.065)
+    shell = Finish(grain=.12, scratches=True, rolled=.035, oxide=.09, seed=617)
+    race = Finish(lathe_pitch_m=.065)
 
     def alloy(name, rgb, metal, rough, blend=.68, wear=.12, scale=.33,
-              texture=armor, depth=.009, finish=None):
+              texture=None, depth=.009, finish=None):
         return kit.make_pbr_material(
             name, texture, cache, finish=finish, base_srgb=rgb, metallic=metal, roughness=rough,
             tex_scale=scale, texture_blend=blend, edge_wear=wear,
@@ -79,11 +61,6 @@ def materials(tiles, cache):
         "hub": light("rotor_heat", 10, 5, .007),
     }
     m["team"] = kit.aaa_materials.team_paint(m["shell"], "team_iff")
-    nodes = m["iron"].node_tree.nodes
-    bump = next(n for n in nodes if n.type == "BUMP")
-    sampler = bump.inputs["Height"].links[0].from_node
-    sampler.image = bpy.data.images.load(str(height), check_existing=True)
-    sampler.image.colorspace_settings.name = "Non-Color"
     return m
 
 
@@ -262,6 +239,9 @@ class Tank:
                 self.beam("wedge_seam", "red", plane(*a, -.008), plane(*b, -.008), .014, .012, .002)
             panel("iff_arrow", "team", [(1.52, .723), (1.52, .944),
                                          (2.303, .938), (2.128, .82)], .009, .018)
+            for x,y in ((1.38,.54),(2.12,.514),(2.39,.332),(2.635,.763),(2.884,.665)):
+                self.parts.extend(kit.socket_bolt("hull_glacis_lock",plane(x,y),
+                                  (.258,.052*s,1),self.m["steel"],self.m["shadow"]))
             for i in range(4):
                 x = 1.46+i*.109
                 self.beam("recess", "well", plane(x, .12), plane(x+.035, .328), .062, .021, .003)
@@ -366,8 +346,22 @@ class Tank:
                 for x,inner,high in ((.196,.691,1.946),(.689,.588,1.832),(1.013,.598,1.716))], .009)
             def roof(x, y, extra=0):
                 return (x, s*y, 2.008-.483*(x-.67)+extra)
-            self.plate("visor", "facet", [roof(.658,.019),roof(.668,.269),
-                       roof(1.244,.625),roof(1.408,.342),roof(1.412,.019)], (-.036,0,-.076))
+            # The original envelope is the datum for three serviceable caps.
+            # The dark backing is 9 mm below it, visible down the Y-shaped joint.
+            self.plate("visor_back", "well", [roof(x,y,-.009) for x,y in
+                       ((.658,.019),(.668,.269),(1.244,.625),(1.408,.342),(1.412,.019))],
+                       (-.036,0,-.067))
+            panels = [
+                [(.658,.019),(.668,.269),(.941,.438),(.941,.327),(1.114,.144),(1.114,.019)],
+                [(.949,.331),(.949,.442),(1.244,.625),(1.408,.342),(1.408,.153),(1.122,.153)],
+                [(1.123,.019),(1.123,.144),(1.412,.144),(1.412,.019)],
+            ]
+            for outline in panels:
+                self.add(kit.armor_panel("turret_visor", roof, outline, self.m["facet"]))
+            for x,y in ((.906,.365),(.910,.290),(.982,.352),(1.073,.131),
+                        (1.138,.192),(1.160,.107),(1.350,.088),(1.346,.258),(.733,.095)):
+                self.parts.extend(kit.socket_bolt("turret_visor_lock",roof(x,y),
+                                  (.483,0,1),self.m["steel"],self.m["shadow"]))
             self.plate("swept_cheek","shell",[(.294,s*.737,2.003),(.645,s*.297,2.01),
                        (1.224,s*.65,1.745),(.636,s*.972,1.658)], (-.06,-s*.05,-.092), .012)
             self.beam("trim", "well", roof(.697,.303), roof(1.221,.629), .05,.028)
@@ -403,6 +397,7 @@ class Tank:
 
 def bake(out, tiles, size, **options):
     import bpy
+    options.setdefault("emissive_size", 256)
     kit.reset_scene()
     scene = bpy.context.scene
     scene.render.threads_mode = "FIXED"
@@ -496,7 +491,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=ROOT/"eclipse_t1")
     parser.add_argument("--tiles", type=Path, default=ROOT/"textures")
-    parser.add_argument("--tex-size", type=int, choices=(1024,2048), default=2048)
+    parser.add_argument("--tex-size", type=int, choices=(1024,2048,4096), default=4096)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--compile-only", action="store_true")
     group.add_argument("--audit-only", action="store_true")

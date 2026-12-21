@@ -13,11 +13,10 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 from scipy import ndimage
 
 import aaa_blender_kit as kit
-from aaa_recipe import AEGIS_G, Finish, sha, fingerprint
+from aaa_recipe import Finish
 
 ROOT = Path(__file__).resolve().parent
 BASE = Path("D:/rts-vox-aaa-20261219")
@@ -28,11 +27,7 @@ SIDES = (-1, 1)
 
 
 def materials(tex, cache):
-    import bpy
-    desert = tex / "aegis_desert_armor_albedo.jpg"
-    relief = tex / "scifi_armor_height.jpg"
-    if not desert.is_file() or not relief.is_file():
-        raise FileNotFoundError(f"Missing Aegis tiles in {tex}")
+    # V8 uses geometric seams, including on the dark frame and team stripes.
     mats = {}
     for key, rgb, metal, rough, blend in [
         ("sand", (.76,.665,.505), .23,.56,.63),
@@ -49,50 +44,18 @@ def materials(tex, cache):
         # Convexity spans entire small plates. Limit wear on the elastomer
         # and replaceable end caps to retain their pigment under grazing light.
         wear = {"belt": .014, "rubber": .005, "ochre": .056, "gun": .035}.get(key, .19 if blend else .09)
-        finish = Finish(paint=AEGIS_G) if blend else None
+        finish = Finish(grain=.09) if blend else None
         if key in ("sand", "khaki", "ochre"):
-            finish = Finish(paint=AEGIS_G, grain=.19, scratches=True, rolled=.07, oxide=.18)
+            finish = Finish(grain=.19, scratches=True, rolled=.07, oxide=.18)
         if key == "steel":
             finish = Finish(lathe_pitch_m=.065)
         mats[key] = kit.make_pbr_material(
-            key, albedo_path=desert if blend else None, reg_cache_dir=cache,
+            key, reg_cache_dir=cache,
             base_srgb=rgb, metallic=metal, roughness=rough, tex_scale=.265,
             texture_blend=blend, edge_wear=wear,
             edge_srgb=(.78,.74,.66), bump_strength=.54, bump_distance=.012,
             cavity_darken=.43, finish=finish)
     mats["team_inlay"] = kit.aaa_materials.team_paint(mats["sand"], "team_inlay")
-    # Thin enamel softens the highest ridges but retains the relief field.
-    coating = mats["team_inlay"].node_tree
-    next(n for n in coating.nodes if n.type == "BUMP").inputs["Distance"].default_value = .007
-    # The mechanical relief is a different panel layout. Restrict it to bare
-    # metal. Keep the desert plates on the kit's pixel-registered relief.
-    h = np.asarray(Image.open(relief).convert("L"), dtype=np.float32) / 255
-    h = ndimage.gaussian_filter(h, .85, mode="wrap")
-    key = fingerprint(dict(source=sha(relief), sigma=.85, mode="wrap"))
-    path = cache / f"mechanical16_{key[:20]}.png"
-    Image.fromarray(np.rint(h * 65535).astype(np.uint16)).save(path)
-    tile = kit.load_tile(path)
-    tile.colorspace_settings.name = "Non-Color"
-    for name in ("gun", "steel"):
-        nt = mats[name].node_tree
-        sample = nt.nodes.new("ShaderNodeTexImage")
-        sample.image = tile
-        sample.projection = "BOX"
-        sample.interpolation = "Linear"
-        sample.projection_blend = .015
-        mapping = next(n for n in nt.nodes if n.type == "MAPPING")
-        mapping.inputs["Scale"].default_value = (.58,)*3
-        bump = nt.nodes.new("ShaderNodeBump")
-        bump.inputs["Strength"].default_value = .46
-        bump.inputs["Distance"].default_value = .009
-        bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
-        nt.links.new(mapping.outputs[0], sample.inputs[0])
-        nt.links.new(sample.outputs[0], bump.inputs["Height"])
-        if bsdf.inputs["Normal"].is_linked:
-            nt.links.new(bsdf.inputs["Normal"].links[0].from_socket, bump.inputs["Normal"])
-        mats[name]["recipe"] = json.dumps(dict(json.loads(mats[name]["recipe"]),
-            mechanical=dict(source=relief.name, repeat_m=1/.58, sigma=.85, strength=.46)))
-        nt.links.new(bump.outputs[0], bsdf.inputs["Normal"])
     for key, rgb in [("ion",(.008,.44,1)), ("cyan",(.015,.84,1)),
                      ("amber",(.91,.325,.025))]:
         mats[key] = kit.make_pbr_material(key, emissive_srgb=rgb, emissive_strength=1)
@@ -130,6 +93,20 @@ class Forge:
         points = [project(quad, u, v, h) for h in (bottom, top) for u, v in coords]
         k = len(coords)
         return self.loft(name, mat, [points[:k], points[k:]], bevel)
+
+    def lock(self, q, u, v, h, radius=.018):
+        # Twist of the flank quads makes the local normal vary along the chine.
+        a,b,c,d,n = q
+        axis = np.cross((1-v)*(b-a)+v*(d-c), (1-u)*(c-a)+u*(d-b))
+        if axis.dot(n) < 0:
+            axis = -axis
+        self.objects.extend(kit.socket_bolt(self.prefix+"lock", project(q,u,v,h),
+                            axis, self.m["steel"], self.m["gun"], radius))
+
+    def armor(self, name, mat, q, h, outline):
+        def surface(u, v, lift=0.):
+            return project(q, u, v, h+lift)
+        self.objects.append(kit.armor_panel(self.prefix+name, surface, outline, self.m[mat]))
 
     def disk(self, name, mat, quad, u, v, low, high, radius, sides=10):
         return self.add(kit.make_cylinder_between, name, mat,
@@ -244,10 +221,14 @@ def shoulders(f,s):
             f.plate("scute",mat,q,chamfer(.014,.019,.986,.981,.062),-.022,thick,.012)
             if k==2:
                 for u,v in ((.1,.19),(.9,.81)):
-                    f.disk("fastener","gun",q,u,v,thick-.012,thick+.003,.021,6)
+                    f.lock(q,u,v,thick,.016)
                 if i in (2,4,6,7):
                     f.plate("joint","rubber",q,chamfer(.29,.012,.76,.145),.032,.063)
                     f.plate("tell","amber",q,chamfer(.335,.04,.715,.09),.061,.067,.002)
+            if k==3 and i==4:
+                for lo,hi in ((.05,.48),(.493,.95)):
+                    f.armor("shoulder", "sand", q, .051, chamfer(lo,.07,hi,.93))
+                    f.lock(q,lo+.09,.81,.051)
             if k==3 and i in (2,6):
                 f.plate("ident","team_inlay",q,[(.24,.015),(.53,.015),(.73,.982),(.44,.982)],
                         .037,.051,.003)
@@ -283,6 +264,13 @@ def shoulders(f,s):
               [(2.86,.34),(3.025,.48),(3.14,.451),(end,z+.032),
                (end-.032,z),(3.025,z+.015)],yy-width/2,yy+width/2,bevel=bevel)
     blade("plow","shadow",0,.722,3.257,.259,.015)
+    # The outer ram cheek follows the blade rake, clear of the replaceable teeth.
+    edge = y+s*.361
+    q = patch((2.918,edge,.343),(3.202,edge,.292),
+              (3.03,edge,.451),(3.13,edge,.428),(0,s,0))
+    f.armor("ram_guard","khaki",q,.008,chamfer(.02,.02,.98,.98))
+    for u in (.21,.79):
+        f.lock(q,u,.43,.008,.014)
     for j in range(5):
         d = abs(j-2)
         blade("ripper","carbide" if d<2 else "gun",(j-2)*.154,
@@ -390,11 +378,17 @@ def turret(f):
             f.plate("deck","khaki" if i in (0,3) else "sand",q,
                     chamfer(.011,.005,.989,.985,.048),-.018,.023,.006)
             if i==2:
+                for lo,hi in ((.04,.47),(.485,.96)):
+                    f.armor("deck_insert","sand",q,.031,chamfer(.604,lo,.966,hi))
+                    for u in (.66,.91):
+                        f.lock(q,u,lo+.086,.031)
                 f.plate("roof_id","team_inlay",q,[(.19,.005),(.46,.005),(.55,.99),(.28,.99)],
                         .02,.032,.002)
             if i==3:
                 f.plate("hatch","gun",q,chamfer(.11,.08,.91,.852,.17),.016,.047,.009)
                 f.plate("hatch_cover","shadow",q,chamfer(.16,.16,.86,.776,.16),.042,.059,.006)
+                for u in (.25,.77):
+                    f.lock(q,u,.31,.059)
                 for u in (.29,.7):
                     f.plate("hinge","steel",q,chamfer(u,.687,u+.088,.892),.051,.077,.003)
     f.lathe("command","gun",(.577,0,0),[(2.044,.268),(2.087,.251)],n=10)
@@ -505,7 +499,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out",type=Path,default=BASE/"aegis_vortex_t1")
     parser.add_argument("--textures",type=Path,default=BASE/"textures")
-    parser.add_argument("--tex-size",type=int,choices=(1024,2048),default=2048)
+    parser.add_argument("--tex-size",type=int,choices=(1024,2048,4096),default=4096)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--audit-only",action="store_true")
     modes.add_argument("--proof-only",action="store_true")

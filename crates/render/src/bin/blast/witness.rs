@@ -1901,7 +1901,7 @@ pub(super) fn update(
     geometry: Option<Res<PolygonModels>>,
     atlas: Option<Res<model_atlas::Atlas>>,
     mut pbr: model_atlas::PbrAccess,
-    mut old: Query<(Entity, &Witness, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut old: Query<(Entity, &Witness, AnyOf<(&mut MeshMaterial3d<StandardMaterial>, &mut model_atlas::ShellBase)>)>,
 ) {
     let art = &mut *art;
     let polygonal = geometry.is_some_and(|g| g.0);
@@ -1951,7 +1951,8 @@ pub(super) fn update(
             cuts[id] = Some(tick);
         }
     }
-    for (entity, w, mut mat) in &mut old {
+    for (entity, w, (plain, shell)) in &mut old {
+        let mut mat = plain.or_else(|| shell.map(|s| s.map_unchanged(|base| &mut base.0))).unwrap();
         if let Some(unit) = art.geometry.units.get(w.0) {
             if unit.revision.dead {
                 // Darken immediately while the bounded mesh worker bakes soot.

@@ -1,0 +1,195 @@
+//! Render-only forward PBR adapter. Base material ownership stays in the atlas.
+use super::polygon::qoi;
+use bevy::{
+    asset::uuid_handle,
+    pbr::{ExtendedMaterial, MaterialExtension},
+    prelude::*,
+    render::render_resource::AsBindGroup,
+    shader::{ShaderRef, ValidateShader},
+};
+
+const SHADER: Handle<Shader> = uuid_handle!("e84bc830-8407-4ee3-bc77-544ec93dae91");
+pub type ArmorMaterial = ExtendedMaterial<StandardMaterial, ArmorExt>;
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct ArmorExt {
+    #[texture(100)]
+    #[sampler(101)]
+    pub grain: Handle<Image>,
+}
+
+impl MaterialExtension for ArmorExt {
+    fn fragment_shader() -> ShaderRef {
+        SHADER.into()
+    }
+}
+
+pub struct ArmorPlugin;
+impl Plugin for ArmorPlugin {
+    fn build(&self, app: &mut App) {
+        let mut shader =
+            Shader::from_wgsl(include_str!("armor_ext.wgsl"), "embedded/armor_ext.wgsl");
+        shader.validate_shader = ValidateShader::Enabled;
+        app.world_mut()
+            .resource_mut::<Assets<Shader>>()
+            .insert(SHADER.id(), shader)
+            .unwrap();
+        app.add_plugins(MaterialPlugin::<ArmorMaterial>::default());
+    }
+}
+
+// Integer periodic filters match scripts/aaa_micro.py, including flooring
+// negative gradients. Elongated machining marks ride on a softer paint field.
+fn grain() -> Vec<u8> {
+    let noise: Vec<i32> = (0..512 * 512u32)
+        .map(|i| {
+            let h = (i + 617).wrapping_mul(0x9e3779b9);
+            let h = (h ^ (h >> 16)).wrapping_mul(0x7feb352d);
+            ((h ^ (h >> 15)) >> 24) as i32 - 128
+        })
+        .collect();
+    let at = |x: i32, y: i32| ((y & 511) * 512 + (x & 511)) as usize;
+    let mut field = vec![0; noise.len()];
+    let mut data = vec![0; noise.len() * 4];
+    let code = |v: i32| (v + 128).clamp(0, 255) as u8;
+    for y in 0..512 {
+        for x in 0..512 {
+            let i = at(x, y);
+            let brush: i32 = (-8..=8).map(|k| noise[at(x + k, y)]).sum();
+            let peel: i32 = (-1..=1)
+                .map(|j| (-1..=1).map(|k| noise[at(x + k, y + j)]).sum::<i32>())
+                .sum();
+            field[i] = 2 * brush + 3 * peel + 6 * noise[i];
+            data[i * 4 + 2] = code((brush + peel + 5 * noise[i]).div_euclid(10));
+            data[i * 4 + 3] = code(field[i].div_euclid(24));
+        }
+    }
+    for y in 0..512 {
+        for x in 0..512 {
+            let i = at(x, y) * 4;
+            data[i] = code((field[at(x - 1, y)] - field[at(x + 1, y)]).div_euclid(176));
+            data[i + 1] = code((field[at(x, y - 1)] - field[at(x, y + 1)]).div_euclid(176));
+        }
+    }
+    data
+}
+
+pub fn detail_image() -> Image {
+    let tile = qoi::build_tile(
+        qoi::QoiImage {
+            width: 512,
+            height: 512,
+            rgba: grain(),
+        },
+        qoi::MipMode::LinearData,
+    );
+    crate::tex::tile_image(tile, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::{
+        camera::RenderTarget,
+        material::descriptor::PipelineDescriptor,
+        render::{
+            RenderApp, RenderPlugin,
+            pipelined_rendering::PipelinedRenderingPlugin,
+            render_resource::{CachedPipelineState, PipelineCache, TextureFormat},
+            settings::{Backends, WgpuSettings},
+        },
+        window::ExitCondition,
+        winit::WinitPlugin,
+    };
+
+    #[test]
+    fn armor_ext_grain_matches_showcase() {
+        let data = grain();
+        assert_eq!(data.len(), 512 * 512 * 4);
+        let checksum: u64 = data
+            .into_iter()
+            .zip(1_u64..)
+            .map(|(x, i)| u64::from(x) * i)
+            .sum();
+        assert_eq!(checksum, 69_681_985_046_819);
+    }
+
+    #[test]
+    fn armor_ext_shader_cache_naga_vulkan() {
+        // Use the real forward mesh specialization, bind group layouts, shader
+        // defs and imports. PipelineCache invokes ShaderCache and Naga validation.
+        assert!(include_str!("../../Cargo.toml").contains("bevy = { version = \"=0.19.1\""));
+        assert!(!include_str!("armor_ext.wgsl").contains('%'));
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .set(RenderPlugin {
+                    render_creation: WgpuSettings {
+                        backends: Some(Backends::VULKAN),
+                        ..default()
+                    }
+                    .into(),
+                    synchronous_pipeline_compilation: true,
+                    ..default()
+                })
+                .disable::<WinitPlugin>()
+                .disable::<PipelinedRenderingPlugin>()
+                .disable::<bevy::log::LogPlugin>(),
+        )
+        .add_plugins(ArmorPlugin);
+        while app.plugins_state() == bevy::app::PluginsState::Adding {
+            bevy::tasks::tick_global_task_pools_on_main_thread();
+        }
+        app.finish();
+        app.cleanup();
+        let world = app.world_mut();
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let target = images.add(Image::new_target_texture(
+            32,
+            32,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+        let grain = images.add(detail_image());
+        let mut cube = Mesh::from(Cuboid::default());
+        cube.generate_tangents().unwrap();
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(cube);
+        let material = world
+            .resource_mut::<Assets<ArmorMaterial>>()
+            .add(ArmorMaterial {
+                base: StandardMaterial {
+                    normal_map_texture: Some(grain.clone()),
+                    ..default()
+                },
+                extension: ArmorExt { grain },
+            });
+        world.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
+        world.spawn((
+            Camera3d::default(),
+            RenderTarget::Image(target.into()),
+            Transform::from_xyz(0., 0., 3.).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        for _ in 0..32 {
+            app.update();
+            let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
+            for pipeline in cache.pipelines() {
+                let PipelineDescriptor::RenderPipelineDescriptor(d) = &pipeline.descriptor else {
+                    continue;
+                };
+                if d.fragment.as_ref().is_some_and(|f| f.shader == SHADER) {
+                    match &pipeline.state {
+                        CachedPipelineState::Ok(_) => return,
+                        CachedPipelineState::Err(e) => panic!("ArmorExt shader compilation: {e:?}"),
+                        _ => (),
+                    }
+                }
+            }
+        }
+        panic!("no compiled ArmorExt pipeline");
+    }
+}

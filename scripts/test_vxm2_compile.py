@@ -107,6 +107,23 @@ def _parse_vxm2_geometry(blob: bytes) -> dict:
 
 
 class Vxm2CompileTests(unittest.TestCase):
+    def test_orm_refit_preserves_flat_blocks_and_reduces_peak(self):
+        import aaa_bc
+
+        rgb = np.full((2,16,3), (255,155,15), dtype=np.uint8)
+        rgb[1, :7] = (20,155,15)
+        rgb[1, -1] = (110,155,240)
+        blocks = aaa_bc.bc7(rgb)
+        flat = blocks[0].copy()
+
+        def peak():
+            return np.abs(rgb.astype(int)-aaa_bc.decode(blocks,False)).max()
+
+        before = peak()
+        vc.refine_orm_blocks(rgb, blocks)
+        np.testing.assert_array_equal(flat, blocks[0])
+        self.assertLess(peak(), before)
+
     def test_qoi_roundtrip_gradient_and_runs(self) -> None:
         h, w = 32, 32
         img = np.zeros((h, w, 4), dtype=np.uint8)

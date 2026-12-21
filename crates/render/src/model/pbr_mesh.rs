@@ -3,7 +3,7 @@
 //! Coexists cleanly alongside Classic Voxels, Legacy VXP, and Foundry VXM1:
 //! - Arbitrary smooth/hard-surface triangulated meshes (no convex-solid restriction)
 //! - Full per-vertex smooth normals, UV0, and tangents
-//! - Embedded lossless QOI PBR textures (Albedo, Normal, ORM, Emissive + HDR Bloom)
+//! - Embedded QOI (v1) or KTX2/Zstd BC + QOI emission (v2) textures (Albedo, Normal, ORM, Emissive + HDR Bloom)
 //! - Exact voxel ownership per triangle (Studio RON physics) + automatic charred-steel
 //!   scar caps when voxels are blasted away, plus `F3` voxel-cell inspection.
 use super::qoi;
@@ -24,9 +24,11 @@ const MAX_EMISSIVE_STRENGTH: f32 = 24.0;
 const TEAM_TINT_FLAG: u8 = 1;
 
 pub struct PbrTextures {
-    pub albedo_qoi: Box<[u8]>,
-    pub normal_qoi: Option<Box<[u8]>>,
-    pub orm_qoi: Option<Box<[u8]>>,
+    /// Present only on v2. First three slots then carry KTX2, in the same order as v1.
+    pub burned_orm: Option<Box<[u8]>>,
+    pub albedo: Box<[u8]>,
+    pub normal: Option<Box<[u8]>>,
+    pub orm: Option<Box<[u8]>>,
     pub emissive_qoi: Option<Box<[u8]>>,
     pub emissive_strength: f32,
     pub roughness_scale: f32,
@@ -309,7 +311,7 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
         return None;
     }
     let version = r.byte()?;
-    if version != 1 {
+    if !matches!(version, 1 | 2) {
         return None;
     }
     let flags = r.byte()?;
@@ -332,10 +334,28 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
     let callsign = read_label(&mut r)?;
 
     let mut total_tex_pixels = 0usize;
-    let albedo_qoi = read_qoi_blob(&mut r, true, &mut total_tex_pixels)??;
-    let normal_qoi = read_qoi_blob(&mut r, false, &mut total_tex_pixels)?;
-    let orm_qoi = read_qoi_blob(&mut r, false, &mut total_tex_pixels)?;
-    let emissive_qoi = read_qoi_blob(&mut r, false, &mut total_tex_pixels)?;
+    let mut block = |vk, side| {
+        let len = r.number()?;
+        let data = r.take(len)?;
+        super::bc::valid(data, vk, side)?;
+        Some(Box::<[u8]>::from(data))
+    };
+    let (albedo, normal, orm, emissive_qoi, burned_orm) = if version == 2 {
+        let a = block(146, 4096)?;
+        let n = block(141, 4096)?;
+        let o = block(145, 4096)?;
+        let e = read_qoi_blob(&mut r, true, &mut total_tex_pixels)??;
+        if total_tex_pixels != 256*256 { return None; }
+        let len = r.number()?;
+        let cold = r.take(len)?;
+        super::bc::valid(cold, 145, 2048)?;
+        (a, Some(n), Some(o), Some(e), Some(cold.into()))
+    } else {
+        (read_qoi_blob(&mut r, true, &mut total_tex_pixels)??,
+         read_qoi_blob(&mut r, false, &mut total_tex_pixels)?,
+         read_qoi_blob(&mut r, false, &mut total_tex_pixels)?,
+         read_qoi_blob(&mut r, false, &mut total_tex_pixels)?, None)
+    };
 
     if (flags & 1 != 0) != emissive_qoi.is_some() {
         return None;
@@ -379,10 +399,11 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
         data: MAGIC.as_slice().into(),
         pbr: Some(PbrPack {
             textures: PbrTextures {
-                albedo_qoi,
-                normal_qoi,
-                orm_qoi,
+                albedo,
+                normal,
+                orm,
                 emissive_qoi,
+                burned_orm,
                 emissive_strength,
                 roughness_scale,
                 metallic_scale,
@@ -1218,8 +1239,8 @@ mod tests {
         assert!(pack.is_pbr());
         let tex = pack.pbr_textures().unwrap();
         assert_eq!(tex.emissive_strength, 4.5);
-        assert!(tex.normal_qoi.is_some());
-        assert!(tex.orm_qoi.is_some());
+        assert!(tex.normal.is_some());
+        assert!(tex.orm.is_some());
         assert!(tex.emissive_qoi.is_some());
 
         // Pristine lower layer (y < 1) emits tri 0 and zero scars.

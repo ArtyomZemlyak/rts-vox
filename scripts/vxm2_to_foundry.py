@@ -17,12 +17,12 @@ FOUNDRY = Path(__file__).resolve().parents[1] / "data/asset-studio/foundry"
 
 def read_cells(data, stats):
     magic, version, _, mm, split, frames = struct.unpack_from("<4sBBHBB", data)
-    if (magic, version, mm, split, frames) != (b"VXM2", 1, 200, stats["turret_y"], 1):
+    if version not in (1, 2) or (magic, mm, split, frames) != (b"VXM2", 200, stats["turret_y"], 1):
         raise ValueError("Expected single-frame 200 mm VXM2")
     offset = 22  # header and three material scales
     for _ in range(2):
         offset += 1 + data[offset]
-    for _ in range(4):
+    for _ in range(4 if version == 1 else 5):
         offset += 4 + struct.unpack_from("<I", data, offset)[0]
     nx, ny, nz, count = struct.unpack_from("<BBBH", data, offset)
     if [nx, ny, nz] != stats["dims"] or count != stats["cells"] or mm != stats["mm"]:

@@ -119,7 +119,7 @@ def build(args, run):
     from PIL import Image
     from aaa_audit import audit_package, check_matched, check_survival
     spec, root = MODELS[args.model], run.path
-    size = 1024 if args.quality == "draft" else 2048
+    size = {"draft":1024, "final":2048, "pilot":4096, "v8":4096}[args.quality]
     provenance = run.data["provenance"]
     run.stage("preflight")
     provenance.update(python=sys.version, jobs=args.jobs,
@@ -247,7 +247,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=MODELS)
     parser.add_argument("--out", type=Path, default=BASE/"photoreal-v7/runs")
-    parser.add_argument("--quality", choices=("draft","final"), default="draft")
+    parser.add_argument("--quality", choices=("draft","final","pilot","v8"), default="draft")
     parser.add_argument("--stages", default="all", help="all, inspect, or comma-separated targets with dependencies")
     parser.add_argument("--jobs", type=int, choices=range(1,5), default=2)
     parser.add_argument("--gpu", help="Required OptiX device name substring")

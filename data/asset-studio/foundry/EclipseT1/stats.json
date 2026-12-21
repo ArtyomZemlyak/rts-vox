@@ -1,5 +1,6 @@
 {
   "format": "VXM2",
+  "version": 2,
   "title": "ECLIPSE T1",
   "callsign": "ECL-01",
   "mm": 200,
@@ -38,22 +39,25 @@
   "scale_m": 1.0,
   "ground_y": 0.0,
   "map_sizes": {
-    "albedo": 2048,
-    "normal": 2048,
-    "orm": 2048,
-    "emissive": 256
+    "albedo": 4096,
+    "normal": 4096,
+    "orm": 4096,
+    "emissive": 256,
+    "burned_orm": 2048
   },
   "decoded_bytes": {
-    "albedo": 16777216,
-    "normal": 16777216,
-    "orm": 16777216,
-    "emissive": 262144
+    "albedo": 67108864,
+    "normal": 67108864,
+    "orm": 67108864,
+    "emissive": 262144,
+    "burned_orm": 16777216
   },
   "mip_bytes": {
-    "albedo": 22369620,
-    "normal": 22369620,
-    "orm": 22369620,
-    "emissive": 349524
+    "albedo": 22369648,
+    "normal": 22369648,
+    "orm": 22369648,
+    "emissive": 349524,
+    "burned_orm": 5592432
   },
   "cells": 4519,
   "roles": {
@@ -90,9 +94,9 @@
       0
     ]
   ],
-  "input_tris": 40768,
-  "sliced_verts": 190025,
-  "sliced_tris": 195413,
+  "input_tris": 46328,
+  "sliced_verts": 200997,
+  "sliced_tris": 203238,
   "audit": {
     "max_tri_span": 1.0,
     "outside_owner_tris": 0,
@@ -105,25 +109,27 @@
     "min_t_len": 1.0,
     "team_tint_tris": 2076
   },
-  "tex_size": 2048,
+  "tex_size": 4096,
   "emissive_strength": 5.4,
   "roughness_scale": 1.0,
   "metallic_scale": 1.0,
-  "qoi_bytes": {
-    "albedo": 3689949,
-    "normal": 4577662,
-    "orm": 6070103,
-    "emissive": 1381
+  "vxm_bytes": 34722214,
+  "texture_bytes": {
+    "albedo": 8503789,
+    "normal": 1907322,
+    "orm": 9559226,
+    "emissive": 1381,
+    "burned_orm": 1828164
   },
-  "vxm_bytes": 26609567,
   "sections": {
-    "header": 69,
+    "header": 73,
     "cells": 22595,
-    "vertices": 9121200,
-    "triangles": 3126608,
-    "albedo": 3689949,
-    "normal": 4577662,
-    "orm": 6070103,
-    "emissive": 1381
+    "vertices": 9647856,
+    "triangles": 3251808,
+    "albedo": 8503789,
+    "normal": 1907322,
+    "orm": 9559226,
+    "emissive": 1381,
+    "burned_orm": 1828164
   }
 }

@@ -300,11 +300,20 @@ def layout(objects, side, emitters):
             else:
                 charts.append(g)
     # Detach folded triangles in the proxy, leaving source vertex order intact.
-    for attempt in range(5):
+    # At high density even a subpixel fold can reappear after repacking.
+    # Split reversed projections before the first packing pass.
+    if side >= 4096:
+        for chart in charts:
+            xy = chart["xy"]
+            det = np.linalg.det(xy[:,1:]-xy[:,:1])
+            for i in np.flatnonzero(det * det[np.argmax(abs(det))] < 0):
+                chart["tri"][i] = -np.arange(1,4)-3*i
+    for attempt in range(12):
         _pack_charts(charts,side)
         packed = np.concatenate([g["packed"] for g in charts])
         packed[:,:,1] = 1-packed[:,:,1]
         bad = np.union1d(raster(packed,side,conflicts=True), raster(packed,side*2,conflicts=True))
+        print("UV packing pass", attempt+1, "conflicting triangles", len(bad), flush=True)
         if not len(bad):
             # A fold repair or a cylindrical seam can put the same physical
             # corner at several UV coordinates. Never mirror across that cut.
@@ -342,7 +351,7 @@ def layout(objects, side, emitters):
         for chart in charts:
             tri = chart["tri"].copy()
             for index in bad[(bad>=pos)&(bad<pos+len(tri))]:
-                tri[index-pos] = -np.arange(1,4)-3*index
+                tri[index-pos] = -np.arange(1,4)-3*(index-pos)
             chart["tri"] = tri
             pos += len(tri)
     else:

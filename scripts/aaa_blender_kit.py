@@ -504,6 +504,8 @@ def make_loft(
     subsurf: int = 0,
     bevel: float = 0.0,
     bevel_segs: int = 1,
+    poke_caps: bool = True,
+    cyclic: bool = False,
 ):
     """Build a watertight lofted solid from ordered 3D rings with outward-guaranteed normals."""
     import bmesh
@@ -511,21 +513,21 @@ def make_loft(
     bm = bmesh.new()
     ring_verts = [[bm.verts.new(p) for p in ring] for ring in rings]
     n_pts = len(rings[0])
-    for r_i in range(len(ring_verts) - 1):
+    for r_i in range(len(ring_verts) if cyclic else len(ring_verts) - 1):
         a = ring_verts[r_i]
-        b = ring_verts[r_i + 1]
+        b = ring_verts[(r_i + 1) % len(ring_verts)]
         for k in range(n_pts):
             k2 = (k + 1) % n_pts
             try:
                 bm.faces.new((a[k], a[k2], b[k2], b[k]))
             except ValueError:
                 pass
-    if cap_ends and len(ring_verts) >= 2:
+    if cap_ends and not cyclic and len(ring_verts) >= 2:
         for end_rv in (list(reversed(ring_verts[0])), list(ring_verts[-1])):
             try:
                 f = bm.faces.new(end_rv)
                 # Triangulate/poke non-convex N-gon end caps cleanly if > 4 verts
-                if len(end_rv) > 4:
+                if poke_caps and len(end_rv) > 4:
                     bmesh.ops.poke(bm, faces=[f])
             except ValueError:
                 pass
@@ -536,6 +538,42 @@ def make_loft(
         add_subsurf(obj, subsurf)
         obj["smooth_angle"] = 48.0
     return obj
+
+
+def armor_panel(name, project, outline, material, *, depth=.012, bevel=.003, socket=None):
+    """Cap a backing plate. Gaps between independent caps expose its recessed floor."""
+    if socket is not None:
+        # A curved cap needs interior samples too. Sweep from a chamfered
+        # through-hole to the edge, then back along the underside.
+        rim = np.asarray(outline)
+        hole = np.asarray(socket)
+        if hole.shape != rim.shape:
+            raise ValueError("Socket and outline need corresponding vertices")
+        def row(t, h):
+            return [project(x,y,h) for x,y in hole+t*(rim-hole)]
+        steps = np.linspace(0,1,9)
+        rings = [row(t,0.) for t in steps] + [row(t,-depth) for t in reversed(steps)]
+        return make_loft(name, rings, material, cyclic=True, bevel=bevel, bevel_segs=2)
+    rings = [[project(x, y, z) for x, y in outline] for z in (-depth, 0.)]
+    return make_loft(name, rings, material, bevel=bevel, bevel_segs=2, poke_caps=False)
+
+
+def socket_bolt(name, center, normal, head, washer, radius=.018):
+    """Turned washer and a chamfered hex head with a blind hex socket, in metres."""
+    n = np.asarray(normal, dtype=float)
+    n /= np.linalg.norm(n)
+    u = np.eye(3)[np.argmin(abs(n))]
+    u = np.cross(n, u)
+    u /= np.linalg.norm(u)
+    v = np.cross(n, u)
+    def turn(suffix, sides, profile, mat):
+        angles = np.arange(sides)*math.tau/sides
+        rim = np.outer(np.cos(angles), u)+np.outer(np.sin(angles), v)
+        rings = [np.asarray(center)+radius*(r*rim+h*n) for h,r in profile]
+        return make_loft(name+suffix, rings, mat)
+    return (turn("_seat", 16, [(-.16,1.24),(.08,1.24),(.15,1.15)], washer),
+            turn("_head", 6, [(.10,1.),(.43,1.),(.55,.88),(.55,.49),
+                              (.47,.41),(.22,.41)], head))
 
 
 def make_lathe(
@@ -1430,7 +1468,9 @@ def smart_uv_and_bake_pbr(
              normals=np.float32(normals), colors=[list(m["em_rgb"]) for m in emitters])
     restore()
     from aaa_surface import resolve
-    paths = resolve(out_dir, tex_size, emissive_size or tex_size)
+    # Standalone V8 builds use the same palette as the recipe runner.
+    palette_side = emissive_size or (256 if tex_size == 4096 else tex_size)
+    paths = resolve(out_dir, tex_size, palette_side)
     p_emissive = paths["emissive"]
 
     stage("glb")

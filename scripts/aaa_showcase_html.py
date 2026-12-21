@@ -81,6 +81,8 @@ def manifest_entry(folder):
 
 def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".")) -> None:
     from aaa_blender_kit import embed_maps
+    from aaa_micro import grain
+    grain_data = base64.b64encode(grain().tobytes()).decode("ascii")
     cards_data = []
     for e in entries:
         stats = json.loads((Path(e["studio_dir"])/"stats.json").read_text(encoding="utf-8"))
@@ -96,14 +98,14 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
                                    concept_uri=_b64_uri(e.get("concept"),"image/jpeg"),
                                    shots=slots(e), glb_uri=_b64_uri(glb,"model/gltf-binary"), stats=stats))
 
-    payload = json.dumps(cards_data).replace("<", "\\u003c")
+    payload = json.dumps(cards_data, ensure_ascii=False).replace("<", "\\u003c")
     html = f"""<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src data: blob:">
-<title>rts-vox · V7 · Танковая мастерская</title>
+<title>rts-vox · V8 · Танковая мастерская</title>
 <style>
   :root {{ color-scheme: dark; --bg: #080c14; --card: #101726; --border: #22304a; --accent: #38bdf8; --text: #e2e8f0; --muted: #94a3b8; }}
   * {{ box-sizing: border-box; }}
@@ -139,7 +141,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
 </style>
 </head>
 <body>
-<h1>rts-vox · V7 · Танковая мастерская</h1>
+<h1>rts-vox · V8 · Танковая мастерская</h1>
 <div class="lead">
   Сравните концепт с игровыми кадрами и студийной моделью. Вращайте камеру мышью, меняйте масштаб колесом.
   В игре освещение зависит от сцены. Нажмите на снимок, чтобы увеличить его.
@@ -166,8 +168,37 @@ lightbox.addEventListener('click', () => {{ lightbox.style.display = 'none'; }})
 window.addEventListener('keydown', (e) => {{ if (e.key === 'Escape') lightbox.style.display = 'none'; }});
 
 const loader = new GLTFLoader();
+const grainPixels = Uint8Array.from(atob('{grain_data}'), c=>c.charCodeAt(0));
+function armorShader(shader, grain, strength) {{
+  shader.uniforms.armorGrain = {{value:grain}};
+  shader.uniforms.armorStrength = strength;
+  shader.fragmentShader = `uniform sampler2D armorGrain;
+uniform float armorStrength;
+` + shader.fragmentShader.replace('#include <normal_fragment_maps>', `
+#include <normal_fragment_maps>
+#ifdef USE_NORMALMAP_TANGENTSPACE
+  vec2 coord = vNormalMapUv * 100.0;
+  float footprint = max(length(dFdx(coord)),length(dFdy(coord))) * 512.0;
+  float fade = armorStrength * (1.0 - smoothstep(0.65, 3.5, footprint));
+  vec4 g = texture2D(armorGrain, coord);
+  vec2 xy = (g.rg * 2.0 - 1.0) * fade;
+  vec3 r = normalize(mapN) + vec3(0.,0.,1.);
+  vec3 u = vec3(-xy, sqrt(max(0.,1.-dot(xy,xy))));
+  normal = normalize(tbn * (r * (dot(r,u)/max(r.z,0.0001)) - u));
+  roughnessFactor = clamp(roughnessFactor + (g.b - 0.5) * 0.16 * fade, 0., 1.);
+  diffuseColor.rgb *= 1.0 + (g.a - 0.5) * 0.08 * fade;
+#endif
+`);
+}}
 const link = new URLSearchParams(location.hash.slice(1) || location.search);
 const modes = ['Final','Albedo','Normal','AO','Roughness','Metallic','Emission'];
+// Centred GLB coordinates, in metres. Keep the approved Eclipse pose.
+const macroViews = new Map([
+  ['eclipse_t1', [-10.16, 1.29439,2.45412,.63994, .596,1.79,.29656]],
+  ['aegis_vortex_t1', [0, -.244,2.804,.687, -.574,2.066,.385]],
+  ['behemoth', [0, -2.936,3.737,-.882, -2.660,2.969,-.560]],
+  ['nimbus', [0, -2.70,3.60,.665, -2.36,2.895,.332]]
+]);
 
 
 for (const item of DATA) {{
@@ -186,7 +217,7 @@ for (const item of DATA) {{
         <div style="font-size:12px;color:#94a3b8">${{item.subtitle}}</div>
       </div>
       <div class="pill-row">
-        <span class="pill accent">VXM2 v1 · PBR · AgX</span>
+        <span class="pill accent">VXM2 v${{st.version || 1}} · PBR · AgX</span>
         <span class="pill">Текстуры: ${{st.tex_size || '?'}}px · Em ${{st.map_sizes?.emissive || st.tex_size}}px</span>
         <span class="pill">Вокселей: ${{st.cells || '?'}} @ ${{st.mm || '?'}}мм</span>
         <span class="pill">Слайс: ${{st.sliced_tris || '?'}} tris (out_owner=${{st.audit ? st.audit.outside_owner_tris : '?'}})</span>
@@ -200,6 +231,8 @@ for (const item of DATA) {{
           <span>Студийный свет · WebGL · FOV 20°</span>
           <div style="display:flex;gap:5px;flex-wrap:wrap">
             <select class="ctrl channel" aria-label="Канал текстуры">${{modes.map(m=>`<option>${{m}}</option>`).join('')}}</select>
+            <button class="ctrl btn-micro" aria-pressed="true">Micro-Detail: ВКЛ</button>
+            ${{macroViews.has(item.id) && st.version===2 ? '<button class="ctrl btn-macro">Макро · крепёж</button>' : ''}}
             <button class="ctrl btn-bump">Bump ON</button>
             <button class="ctrl btn-strip">Strip-Light Studio</button>
             <button class="ctrl btn-front">3/4 Фронт</button>
@@ -272,9 +305,7 @@ for (const item of DATA) {{
   const key = new THREE.DirectionalLight(0xfff3e2, 3.15);
   key.position.set(14, 18, 12);
   key.castShadow = true;
-  key.shadow.mapSize.set(2048,2048);
-  key.shadow.bias = -.00012;
-  key.shadow.normalBias = .008;
+  key.shadow.mapSize.set(4096,4096);
   scene.add(key);
   const rim = new THREE.DirectionalLight(0x5ec8ff, 1.35);
   rim.position.set(-16, 10, -13);
@@ -306,6 +337,15 @@ for (const item of DATA) {{
   const selected = link.get('model') === item.id;
   const channel = sec.querySelector('.channel');
   if (selected && modes.includes(link.get('mode'))) channel.value = link.get('mode');
+  const grain = new THREE.DataTexture(grainPixels,512,512,THREE.RGBAFormat);
+  grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
+  grain.minFilter = THREE.LinearMipmapLinearFilter;
+  grain.magFilter = THREE.LinearFilter;
+  grain.generateMipmaps = true;
+  grain.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  grain.needsUpdate = true;
+  textures.add(grain);
+  const micro = {{value: Number(!selected || link.get('micro') !== '0')}};
   let bump = !selected || link.get('bump') !== '0';
   let studio = selected && link.get('strip') === '1', stripEnv, sweep = 0;
   const raw = new THREE.ShaderMaterial({{
@@ -355,6 +395,9 @@ for (const item of DATA) {{
     scene.environment = studio ? stripEnv.texture : envTex;
     scene.environmentRotation.set(0,0,0);
     for (const m of materials) m.normalScale.set(bump?1:0,bump?m.userData.normalY:0);
+    const toggle = sec.querySelector('.btn-micro');
+    toggle.textContent = 'Micro-Detail: ' + (micro.value ? 'ВКЛ' : 'ВЫКЛ');
+    toggle.setAttribute('aria-pressed',String(!!micro.value));
     sec.querySelector('.btn-bump').textContent = bump?'Bump ON':'Bump OFF';
     sec.querySelector('.btn-strip').setAttribute('aria-pressed',String(studio));
   }}
@@ -411,11 +454,12 @@ for (const item of DATA) {{
   if (!spinTurret && selected) snap = THREE.MathUtils.degToRad(Number(link.get('yaw')) || 0);
   function save() {{
     const cam = [...camera.position.toArray(),...controls.target.toArray()].map(x=>x.toFixed(5)).join(',');
-    const state = new URLSearchParams({{model:item.id,mode:channel.value,cam,bump:+bump,strip:+studio}});
-    if (!spinTurret) state.set('yaw',Math.round(THREE.MathUtils.radToDeg(snap)));
+    const state = new URLSearchParams({{model:item.id,mode:channel.value,cam,bump:+bump,strip:+studio,micro:micro.value}});
+    if (!spinTurret) state.set('yaw',THREE.MathUtils.radToDeg(snap).toFixed(2));
     history.replaceState(null,'','#'+state);
   }}
   channel.onchange = () => {{ inspect(); save(); }};
+  sec.querySelector('.btn-micro').onclick = () => {{ micro.value=1-micro.value; inspect(); }};
   sec.querySelector('.btn-bump').onclick = () => {{ bump=!bump; inspect(); }};
   sec.querySelector('.btn-strip').onclick = () => {{
     studio=!studio;
@@ -451,6 +495,7 @@ for (const item of DATA) {{
             throw new Error('Missing required PBR texture');
           const mat = obj.material = source.clone();
           mat.userData.team = /team/i.test([source.name,obj.name,obj.parent?.name].join(' '));
+          mat.onBeforeCompile = shader => armorShader(shader, grain, micro);
           mat.aoMapIntensity = .95;
           mat.normalScale.set(1,obj.geometry.attributes.tangent ? 1 : -1);
           mat.userData.normalY = mat.normalScale.y;
@@ -480,6 +525,10 @@ for (const item of DATA) {{
       const radius = size.length() * 0.50;
       const span = 1.04*radius;
       Object.assign(key.shadow.camera,{{left:-span,right:span,bottom:-span,top:span,near:12,far:42}});
+      // Size the PCF receiver offset in world texels, including the larger T3/T4.
+      const texel = 2*span/key.shadow.mapSize.x;
+      key.shadow.normalBias = 2.5*texel;
+      key.shadow.bias = -0.75*texel/(key.shadow.camera.far-key.shadow.camera.near);
       key.shadow.camera.updateProjectionMatrix();
       key.target.position.y = size.y*.5;
       scene.add(key.target);
@@ -511,6 +560,16 @@ for (const item of DATA) {{
     sec.querySelector('.btn-spin').textContent = 'Башня: стоп';
   }};
 
+  sec.querySelector('.btn-macro')?.addEventListener('click', () => {{
+    spinTurret = false;
+    const view = macroViews.get(item.id);
+    snap = THREE.MathUtils.degToRad(view[0]);
+    if (turretNode) turretNode.rotation.y = snap;
+    sec.querySelector('.btn-spin').textContent = 'Башня: стоп';
+    camera.position.fromArray(view,1);
+    controls.target.fromArray(view,4);
+    controls.update();
+  }});
   sec.querySelector('.btn-front').addEventListener('click', () => {{
     camera.position.copy(camFront);
     controls.target.copy(initTarget);

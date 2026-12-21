@@ -1,10 +1,14 @@
-"""Universal VXM2 compiler: arbitrary textured 3D GLB + 2K PBR maps -> voxel physics + VXM2 pack.
+"""Universal VXM2 compiler: arbitrary textured 3D GLB + PBR maps -> voxel physics + VXM2 pack.
 
 Supports ANY smooth/hard-surface triangulated mesh (Blender, C++, Python) while preserving
 100% deterministic voxel destruction (`scene.ron` / `duel.ron`), exact turret bearing pivot
 alignment, unconditional per-voxel triangle slicing with Gram-Schmidt orthonormal MikkTSpace
-tangents, canonical finish codes + `team_tint` faction accents, and lossless embedded QOI PBR maps
-(albedo, normal, ORM, emissive + HDR bloom).
+tangents, canonical finish codes and `team_tint` faction accents.
+
+V1 stores four length-prefixed QOI slots. With all three 4096 maps and a
+256 emissive palette, v2 writes KTX2/Zstd BC7 sRGB, BC5 XY and BC7 ORM,
+then QOI emission and an extra 2048 BC7 burned ORM slot. Both versions use
+the same physical frames and vertex/triangle streams.
 
 Run with the project's tools venv:
     D:/rts-vox-tools/venv/Scripts/python.exe scripts/vxm2_compile.py \
@@ -1235,6 +1239,8 @@ def map_sizes(tex_size, emissive_size, maps):
         if not isinstance(value, int) or not 16 <= value <= 4096 or value & (value - 1):
             raise ValueError("Texture side must be a power of two in [16, 4096]")
     sizes = {k: (side if k == "emissive" else tex_size) for k, v in maps.items() if v is not None}
+    if sizes == dict(albedo=4096, normal=4096, orm=4096, emissive=256):
+        return sizes
     if sum(s*s for s in sizes.values()) > MAX_TOTAL_TEX_PIXELS:
         raise ValueError("Texture pixel budget exceeded")
     return sizes
@@ -1273,6 +1279,7 @@ def write_vxm2(
     cell_records: list[tuple[int, int, int, int]],
     verts: np.ndarray,
     tris: list[tuple[int, int, int, int, int, int]],
+    *, burned_orm=None,
 ) -> None:
     nx, ny, nz = dims
     if mm not in ALLOWED_MM:
@@ -1295,20 +1302,27 @@ def write_vxm2(
     t_bytes = _validate_label(title, "title")
     c_bytes = _validate_label(callsign, "callsign")
 
-    # Enforce total decoded texture pixel budget across all 4 maps
-    if not albedo_qoi:
-        raise ValueError("Missing albedo QOI")
-    total_px = 0
-    for blob in (albedo_qoi, normal_qoi, orm_qoi, emissive_qoi):
-        if blob:
-            total_px += check_qoi(blob)
-    if total_px > MAX_TOTAL_TEX_PIXELS:
-        raise ValueError(f"Total texture pixels {total_px} exceed budget {MAX_TOTAL_TEX_PIXELS}")
+    blobs = (albedo_qoi, normal_qoi, orm_qoi, emissive_qoi)
+    if burned_orm is None:
+        version = 1
+        if not albedo_qoi:
+            raise ValueError("Missing albedo QOI")
+        if sum(check_qoi(blob) for blob in blobs if blob) > MAX_TOTAL_TEX_PIXELS:
+            raise ValueError("Total texture pixels exceed budget")
+    else:
+        version = 2
+        from aaa_bc import read_ktx
+        if check_qoi(emissive_qoi) != 256**2:
+            raise ValueError("Invalid v2 emissive palette")
+        blobs += (burned_orm,)
+        for name, blob in zip(("albedo","normal","orm","emissive","burned_orm"),blobs):
+            if name != "emissive":
+                read_ktx(name, blob)
 
     buf = bytearray()
     flags = 1 if len(emissive_qoi) > 0 else 0
     buf += VXM2_MAGIC
-    buf += struct.pack("<BBHBB", 1, flags, mm, turret_y, 1)
+    buf += struct.pack("<BBHBB", version, flags, mm, turret_y, 1)
     buf += struct.pack("<fff", emissive_strength, roughness_scale, metallic_scale)
 
     buf.append(len(t_bytes))
@@ -1316,7 +1330,7 @@ def write_vxm2(
     buf.append(len(c_bytes))
     buf += c_bytes
 
-    for blob in (albedo_qoi, normal_qoi, orm_qoi, emissive_qoi):
+    for blob in blobs:
         buf += struct.pack("<I", len(blob))
         buf += blob
 
@@ -1358,7 +1372,7 @@ def main() -> int:
     ap.add_argument("--turret-y-glb", type=float, default=None, help="Exact split plane Y in GLB metres (overrides --turret-y-frac)")
     ap.add_argument("--turret-pivot-x", type=float, default=None, help="Authored turret bearing pivot X in GLB metres")
     ap.add_argument("--turret-pivot-z", type=float, default=None, help="Authored turret bearing pivot Z in GLB metres")
-    ap.add_argument("--tex-size", type=int, default=1024, help="Power-of-two QOI texture resolution (1024 or 2048)")
+    ap.add_argument("--tex-size", type=int, default=1024, help="Power-of-two texture resolution (4096 uses v2 with 256px emission)")
     ap.add_argument("--emissive-strength", type=float, default=4.5)
     ap.add_argument("--roughness-scale", type=float, default=1.0)
     ap.add_argument("--metallic-scale", type=float, default=1.0)
@@ -1374,13 +1388,66 @@ def main() -> int:
     return 0
 
 
+def refine_orm_blocks(samples, blocks):
+    """Reduce mode-6 outliers where one colour line spans several materials."""
+    import aaa_bc
+
+    def errors(source, encoded):
+        diff = source - aaa_bc.decode(encoded, False).astype(np.float32)
+        return abs(diff).max((1, 2)), (diff*diff).sum((1, 2))
+
+    peak, energy = errors(samples, blocks)
+    bad = np.flatnonzero(peak > 112)
+    if not len(bad):
+        return
+    rgb = samples[bad].astype(np.float32)
+    # Refit a principal line with extra weight on minority texels. Project
+    # all original samples onto it, then use the same opaque mode-6 encoder.
+    weights = np.ones_like(rgb[:, :, :1])
+    for _ in range(8):
+        center = (rgb*weights).sum(1, keepdims=True)/weights.sum(1, keepdims=True)
+        d = rgb-center
+        covariance = (d*weights).transpose(0, 2, 1) @ d
+        axis = np.linalg.eigh(covariance)[1][:, None, :, -1]
+        line = center + axis*(d*axis).sum(2, keepdims=True)
+        delta = rgb-line
+        line += .35*(delta.max(1,keepdims=True)+delta.min(1,keepdims=True))
+        candidate = aaa_bc.bc7(np.clip(line, 0, 255))
+        worst, total = errors(rgb, candidate)
+        residual = abs(rgb-aaa_bc.decode(candidate, False)).max(2, keepdims=True)
+        weights *= .5+residual/np.maximum(1, residual.mean(1, keepdims=True))
+        # Prefer low total error, giving large isolated deviations extra weight.
+        better = (worst <= peak[bad]) & (total+16*worst**2 < energy[bad]+16*peak[bad]**2)
+        idx = bad[better]
+        blocks[idx], peak[idx], energy[idx] = candidate[better], worst[better], total[better]
+
+
+def refine_orm_level(blob, source):
+    """Refit the full-resolution ORM only. Keep the Toksvig mip chain intact."""
+    import zstandard as zstd
+    offset, count, size = struct.unpack_from("<3Q", blob, 80)
+    if offset+count != len(blob) or size != 4096**2:
+        raise ValueError("Expected the V8 KTX2 base level at the end of the file")
+    raw = zstd.ZstdDecompressor().decompress(blob[offset:], max_output_size=size)
+    blocks = np.frombuffer(raw, "<u8").reshape(-1, 2).copy()
+    with Image.open(source) as image:
+        rgb = np.asarray(image.convert("RGB"))
+    samples = rgb.reshape(1024,4,1024,4,3).transpose(0,2,1,3,4).reshape(-1,16,3)
+    for start in range(0, len(blocks), 32768):
+        refine_orm_blocks(samples[start:start+32768], blocks[start:start+32768])
+    frame = zstd.ZstdCompressor(level=12, write_checksum=True).compress(blocks.tobytes())
+    header = bytearray(blob[:offset])
+    struct.pack_into("<Q", header, 88, len(frame))
+    return bytes(header)+frame
+
+
 def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, emissive=None,
                   title="T-3000 BEHEMOTH", callsign="BHM-3K", mm=200, target_length=6.6,
                   turret_y_frac=.52, turret_y_glb=None, turret_pivot_x=None, turret_pivot_z=None,
                   tex_size=1024, emissive_size=None, emissive_strength=4.5,
                   roughness_scale=1., metallic_scale=1., no_slice=False,
                   authored_metres=False, role_override=None, impact_at=(350, 180), reference_glb=None) -> dict:
-    """Compile a one-frame v1 package. Diagnostic slicing never writes files."""
+    """Compile a one-frame v1 QOI or v2 BC package. Diagnostic slicing never writes files."""
     manual_y = turret_y_glb
     maps = dict(albedo=albedo, normal=normal, orm=orm, emissive=emissive)
     sizes = map_sizes(tex_size, emissive_size, maps)
@@ -1569,7 +1636,16 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
             return encode_qoi(image, sizes[name], channels=4 if name == "albedo" else 3,
                               mode={"normal": "normal", "orm": "linear"}.get(name, "srgb"))
 
-    albedo_qoi, normal_qoi, orm_qoi, emissive_qoi = map(encode, maps)
+    burned = None
+    if tex_size == 4096 and "normal" in sizes:
+        import aaa_bc
+        packed = aaa_bc.encode(maps)
+        packed["orm"] = refine_orm_level(packed["orm"], maps["orm"])
+        albedo_qoi, normal_qoi, orm_qoi, burned = (packed[k] for k in aaa_bc.PROFILE)
+        emissive_qoi = encode("emissive")
+        sizes["burned_orm"] = 2048
+    else:
+        albedo_qoi, normal_qoi, orm_qoi, emissive_qoi = map(encode, maps)
     out.mkdir(parents=True, exist_ok=True)
     vxm_path = out / "model.vxm"
     write_vxm2(
@@ -1588,12 +1664,12 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
         dims,
         cell_records,
         out_verts,
-        out_tris,
+        out_tris, burned_orm=burned,
     )
     write_studio_scenes(out, dims, mm, turret_y, core_box[3], cell_records, impact_at)
 
     stats = {
-        "format": "VXM2",
+        "format": "VXM2", "version": 2 if burned else 1,
         "title": title,
         "callsign": callsign,
         "mm": mm,
@@ -1631,10 +1707,15 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
         },
         "vxm_bytes": vxm_path.stat().st_size,
     }
+    if burned:
+        stats["mip_bytes"].update({k:aaa_bc.mip_bytes(sizes[k]) for k in aaa_bc.PROFILE})
+        packed_sizes = stats.pop("qoi_bytes")
+        packed_sizes["burned_orm"] = len(burned)
+        stats["texture_bytes"] = packed_sizes
     stats["sections"] = {
-        "header": 53 + len(title.encode()) + len(callsign.encode()),
+        "header": (57 if burned else 53) + len(title.encode()) + len(callsign.encode()),
         "cells": 5*len(cell_records), "vertices": 48*len(out_verts),
-        "triangles": 16*len(out_tris), **stats["qoi_bytes"],
+        "triangles": 16*len(out_tris), **stats["texture_bytes" if burned else "qoi_bytes"],
     }
     if sum(stats["sections"].values()) != stats["vxm_bytes"]:
         raise ValueError("VXM2 section accounting mismatch")

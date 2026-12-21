@@ -1,5 +1,6 @@
 {
   "format": "VXM2",
+  "version": 2,
   "title": "T-3000 NIMBUS",
   "callsign": "NMB-3K",
   "mm": 200,
@@ -38,22 +39,25 @@
   "scale_m": 0.989010989010989,
   "ground_y": 0.0,
   "map_sizes": {
-    "albedo": 2048,
-    "normal": 2048,
-    "orm": 2048,
-    "emissive": 256
+    "albedo": 4096,
+    "normal": 4096,
+    "orm": 4096,
+    "emissive": 256,
+    "burned_orm": 2048
   },
   "decoded_bytes": {
-    "albedo": 16777216,
-    "normal": 16777216,
-    "orm": 16777216,
-    "emissive": 262144
+    "albedo": 67108864,
+    "normal": 67108864,
+    "orm": 67108864,
+    "emissive": 262144,
+    "burned_orm": 16777216
   },
   "mip_bytes": {
-    "albedo": 22369620,
-    "normal": 22369620,
-    "orm": 22369620,
-    "emissive": 349524
+    "albedo": 22369648,
+    "normal": 22369648,
+    "orm": 22369648,
+    "emissive": 349524,
+    "burned_orm": 5592432
   },
   "cells": 6201,
   "roles": {
@@ -90,9 +94,9 @@
       0
     ]
   ],
-  "input_tris": 50988,
-  "sliced_verts": 177117,
-  "sliced_tris": 200595,
+  "input_tris": 65804,
+  "sliced_verts": 190712,
+  "sliced_tris": 222194,
   "audit": {
     "max_tri_span": 1.0,
     "outside_owner_tris": 0,
@@ -105,25 +109,27 @@
     "min_t_len": 1.0,
     "team_tint_tris": 4664
   },
-  "tex_size": 2048,
+  "tex_size": 4096,
   "emissive_strength": 6.6,
   "roughness_scale": 1.0,
   "metallic_scale": 1.0,
-  "qoi_bytes": {
-    "albedo": 3788510,
-    "normal": 3741742,
-    "orm": 4941972,
-    "emissive": 1345
+  "vxm_bytes": 30906864,
+  "texture_bytes": {
+    "albedo": 7046483,
+    "normal": 1010365,
+    "orm": 8189530,
+    "emissive": 1345,
+    "burned_orm": 1918780
   },
-  "vxm_bytes": 24215782,
   "sections": {
-    "header": 72,
+    "header": 76,
     "cells": 31005,
-    "vertices": 8501616,
-    "triangles": 3209520,
-    "albedo": 3788510,
-    "normal": 3741742,
-    "orm": 4941972,
-    "emissive": 1345
+    "vertices": 9154176,
+    "triangles": 3555104,
+    "albedo": 7046483,
+    "normal": 1010365,
+    "orm": 8189530,
+    "emissive": 1345,
+    "burned_orm": 1918780
   }
 }

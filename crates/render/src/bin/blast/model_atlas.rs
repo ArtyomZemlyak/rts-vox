@@ -63,8 +63,55 @@ impl Variants {
 /// One decode per VXM2 pack. Live fragments share all pristine maps except emission.
 #[derive(Resource, Default)]
 pub struct PbrMaterialBank {
+    pub hardware_bc: bool,
     cut: Option<CutMaterials>,
     entries: std::collections::BTreeMap<u8, Option<Variants>>,
+}
+
+/// Keep the state machine's original handle while the renderer owns exactly
+/// one material component. Diagnostics and molten cuts stay on StandardMaterial.
+#[derive(Component)]
+pub(super) struct ShellBase(pub MeshMaterial3d<StandardMaterial>);
+
+type Armor = render::model::armor_ext::ArmorMaterial;
+type Standard = MeshMaterial3d<StandardMaterial>;
+
+/// Resolve only new draws and material changes, including diagnostic restoration.
+/// Handles share all five atlas images and the one linear detail tile.
+pub(super) fn sync_armor(
+    mut commands: Commands,
+    bank: Res<PbrMaterialBank>,
+    materials: Res<Assets<StandardMaterial>>,
+    mut extended: ResMut<Assets<Armor>>,
+    mut images: ResMut<Assets<Image>>,
+    mut grain: Local<Option<Handle<Image>>>,
+    mut cache: Local<std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>>,
+    changes: Query<(Entity, Option<&Standard>, Option<&ShellBase>),
+        (Or<(With<Witness>, With<fragments::Surface>)>, Or<(Changed<Standard>, Changed<ShellBase>)>)>,
+) {
+    use render::model::armor_ext::{ArmorExt, detail_image};
+    if bank.entries.is_empty() { return; }
+    for (entity, plain, source) in &changes {
+        let Some(current) = plain.or_else(|| source.map(|s| &s.0)) else { continue };
+        let shell = bank.entries.values().flatten().any(|v|
+            [ &v.clean, &v.unpowered, &v.burned ].contains(&&current.0));
+        if !shell {
+            if source.is_some() {
+                commands.entity(entity).remove::<(ShellBase, MeshMaterial3d<Armor>)>().insert(current.clone());
+            }
+            continue;
+        }
+        let Some(base) = materials.get(&current.0) else { continue };
+        let handle = cache.entry(current.0.id()).or_insert_with(|| {
+            let grain = grain.get_or_insert_with(|| images.add(detail_image())).clone();
+            extended.add(Armor { base:base.clone(), extension: ArmorExt { grain } })
+        });
+        let mut draw = commands.entity(entity);
+        if plain.is_some() {
+            draw.remove::<Standard>().insert(ShellBase(current.clone()));
+        }
+        draw.insert(MeshMaterial3d(handle.clone()));
+    }
 }
 
 struct CutMaterials {
@@ -156,13 +203,23 @@ impl PreparedMaps {
             Some(data) => image(data, mode).map(Some),
             None => Some(None),
         };
-        let albedo = image(&tex.albedo_qoi, MipMode::SrgbColor)?;
+        if let Some(burned) = &tex.burned_orm {
+            use render::model::polygon::bc;
+            return Some(Self {
+                albedo: bc::decode(&tex.albedo, true)?,
+                normal: Some(bc::decode(tex.normal.as_ref()?, false)?),
+                orm: Some(bc::decode(tex.orm.as_ref()?, false)?),
+                burned_orm: Some(bc::decode(burned, false)?),
+                emissive: optional(tex.emissive_qoi.as_deref(), MipMode::SrgbColor)?,
+            });
+        }
+        let albedo = image(&tex.albedo, MipMode::SrgbColor)?;
         let decode = |raw: Option<&[u8]>| match raw {
             Some(data) => qoi::decode(data).map(Some),
             None => Some(None),
         };
         let (normal, orm) = qoi::normal_orm(
-            decode(tex.normal_qoi.as_deref())?, decode(tex.orm_qoi.as_deref())?,
+            decode(tex.normal.as_deref())?, decode(tex.orm.as_deref())?,
             tex.roughness_scale, tex.metallic_scale,
         );
         let normal = normal.map(|t| render::tex::tile_image(t, false));
@@ -219,8 +276,9 @@ impl StudioMaps {
             }
             for (id, maps) in packs {
                 let Some(tex) = render::model::polygon::catalog_pack(id).and_then(|p| p.pbr_textures()) else { continue };
+                let hardware_bc = bank.hardware_bc;
                 bank.get_or_insert_with(id, PbrState::Powered, || {
-                    PbrMaterialBank::publish(tex, maps, images, materials)
+                    PbrMaterialBank::publish(tex, maps, images, materials, hardware_bc)
                 });
             }
         }
@@ -337,27 +395,37 @@ impl PbrMaterialBank {
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
     ) -> Option<Handle<StandardMaterial>> {
+        let hardware_bc = self.hardware_bc;
         self.get_or_insert_with(pack_index, state, || {
             let pack = render::model::polygon::catalog_pack(pack_index)?;
             let tex = pack.pbr_textures()?;
-            Self::build_variants(tex, images, materials)
+            Self::publish(tex, PreparedMaps::decode(tex)?, images, materials, hardware_bc)
         })
     }
 
+    #[cfg(test)]
     fn build_variants(
         tex: &render::model::polygon::pbr_mesh::PbrTextures,
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
     ) -> Option<Variants> {
-        Self::publish(tex, PreparedMaps::decode(tex)?, images, materials)
+        Self::publish(tex, PreparedMaps::decode(tex)?, images, materials, false)
     }
 
     fn publish(
         tex: &render::model::polygon::pbr_mesh::PbrTextures,
-        prepared: PreparedMaps,
+        mut prepared: PreparedMaps,
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
+        hardware_bc: bool,
     ) -> Option<Variants> {
+        if tex.burned_orm.is_some() && !hardware_bc {
+            use render::model::polygon::bc::expand;
+            expand(&mut prepared.albedo);
+            for map in [&mut prepared.normal, &mut prepared.orm, &mut prepared.burned_orm].into_iter().flatten() {
+                expand(map);
+            }
+        }
         let albedo = images.add(prepared.albedo);
         let normal = prepared.normal.map(|img| images.add(img));
         let orm = prepared.orm.map(|img| images.add(img));
@@ -587,6 +655,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn armor_ext_fragment_switches_without_duplicate_draws_and_reuses_grain() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Armor>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<PbrMaterialBank>()
+            .add_systems(Last, sync_armor);
+        let mut bases = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+        let [live, off, burned, diagnostic] = std::array::from_fn(|_| bases.add(StandardMaterial::default()));
+        app.world_mut().resource_mut::<PbrMaterialBank>()
+            .insert_variants(1, live.clone(), off.clone(), burned.clone());
+        let id = app.world_mut().spawn((fragments::Surface, MeshMaterial3d(live.clone()))).id();
+        for expected in [live, off, diagnostic.clone(), burned] {
+            app.world_mut().entity_mut(id).insert(MeshMaterial3d(expected.clone()));
+            app.update();
+            let entity = app.world().entity(id);
+            if expected == diagnostic {
+                assert!(!entity.contains::<MeshMaterial3d<Armor>>());
+                assert!(!entity.contains::<ShellBase>());
+                assert_eq!(entity.get::<Standard>().unwrap().0, expected);
+            } else {
+                assert!(!entity.contains::<Standard>());
+                assert_eq!(entity.get::<ShellBase>().unwrap().0.0, expected);
+                assert!(entity.contains::<MeshMaterial3d<Armor>>());
+            }
+        }
+        assert_eq!(app.world().resource::<Assets<Armor>>().len(), 3);
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 1);
+    }
+
+    #[test]
     fn final_texel_of_each_painted_panel_comes_from_its_own_mip_pyramid() {
         let w = look::TILE as usize;
         let zeros = vec![0; ((4 * w * w - 1) / 3) * 4];
@@ -654,9 +753,10 @@ mod tests {
             out.into_boxed_slice()
         };
         let tex = PbrTextures {
-            albedo_qoi: make_solid_qoi([140, 155, 175, 255]),
-            normal_qoi: Some(make_solid_qoi([128, 128, 255, 255])),
-            orm_qoi: Some(make_solid_qoi([210, 95, 200, 255])),
+            burned_orm: None,
+            albedo: make_solid_qoi([140, 155, 175, 255]),
+            normal: Some(make_solid_qoi([128, 128, 255, 255])),
+            orm: Some(make_solid_qoi([210, 95, 200, 255])),
             emissive_qoi: Some(make_solid_qoi([0, 220, 255, 255])),
             emissive_strength: 5.0,
             roughness_scale: 1.0,
@@ -711,9 +811,10 @@ mod tests {
 
         // R7: Without ORM texture, burned material falls back to matte perceptual_roughness=0.85.
         let mut tex_no_orm = PbrTextures {
-            albedo_qoi: make_solid_qoi([140, 155, 175, 255]),
-            normal_qoi: None,
-            orm_qoi: None,
+            burned_orm: None,
+            albedo: make_solid_qoi([140, 155, 175, 255]),
+            normal: None,
+            orm: None,
             emissive_qoi: None,
             emissive_strength: 0.0,
             roughness_scale: 0.3,
@@ -726,11 +827,11 @@ mod tests {
         assert!((burned_no_orm.metallic - 0.36).abs() < 1e-6);
 
         // R4: Failed decode is cached as None and never re-invoked on subsequent requests.
-        tex_no_orm.normal_qoi = Some(b"corrupt".to_vec().into());
+        tex_no_orm.normal = Some(b"corrupt".to_vec().into());
         let before = images.len();
         assert!(PbrMaterialBank::build_variants(&tex_no_orm, &mut images, &mut materials).is_none());
         assert_eq!(images.len(), before, "failed optional map published partial assets");
-        tex_no_orm.albedo_qoi = b"corrupt".to_vec().into_boxed_slice();
+        tex_no_orm.albedo = b"corrupt".to_vec().into_boxed_slice();
         let mut bank = PbrMaterialBank::default();
         let mut attempts = 0usize;
         for _ in 0..3 {
@@ -762,6 +863,7 @@ mod tests {
             let template = sim_core::blast::foundry::template(kind).unwrap();
             render::model::polygon::bound(template).unwrap().catalog_index()
         }).collect();
+        bank.hardware_bc = true;
         let mut warm = StudioMaps::start(packs.iter().chain(&packs).copied());
         assert_eq!(warm.0.len(), 2);
         warm.finish(&mut bank, &mut images, &mut materials);
@@ -781,9 +883,15 @@ mod tests {
             assert!(materials.get(&live).unwrap().emissive_texture.is_some());
             let orm = materials.get(&dead).unwrap().metallic_roughness_texture.as_ref().unwrap();
             let burned = images.get(orm).unwrap();
-            assert_eq!(burned.texture_descriptor.size.width, 1024);
-            assert_eq!(burned.texture_descriptor.mip_level_count, 11);
-            assert_eq!(burned.data.as_ref().unwrap().len(), 5_592_404);
+            if pack.pbr_textures().unwrap().burned_orm.is_some() {
+                assert_eq!(burned.texture_descriptor.size.width, 2048);
+                assert_eq!(burned.texture_descriptor.mip_level_count, 12);
+                assert_eq!(burned.data.as_ref().unwrap().len(), 5_592_432);
+            } else {
+                assert_eq!(burned.texture_descriptor.size.width, 1024);
+                assert_eq!(burned.texture_descriptor.mip_level_count, 11);
+                assert_eq!(burned.data.as_ref().unwrap().len(), 5_592_404);
+            }
             for handle in [cold, dead] {
                 assert!(materials.get(&handle).unwrap().emissive_texture.is_none());
             }
@@ -841,9 +949,10 @@ mod tests {
         app.insert_resource(PbrMaterialBank::default());
 
         let tex = PbrTextures {
-            albedo_qoi: make_solid_qoi([180, 180, 180, 255]),
-            normal_qoi: None,
-            orm_qoi: Some(make_solid_qoi([255, 80, 180, 255])),
+            burned_orm: None,
+            albedo: make_solid_qoi([180, 180, 180, 255]),
+            normal: None,
+            orm: Some(make_solid_qoi([255, 80, 180, 255])),
             emissive_qoi: Some(make_solid_qoi([0, 200, 255, 255])),
             emissive_strength: 6.0,
             roughness_scale: 1.0,

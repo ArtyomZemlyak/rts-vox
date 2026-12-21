@@ -1,4 +1,4 @@
-"""Independent readback for VXM2 v1 and the V5 Blender/Studio package."""
+"""Read back VXM2 v1 QOI and v2 BC packages and check the Blender/Studio export."""
 from io import BytesIO
 import hashlib
 import json
@@ -126,16 +126,19 @@ def read_vxm(path):
         return struct.unpack("<"+fmt, take(struct.calcsize("<"+fmt)))
 
     magic, version, flags, mm, split, count, em, rough, metal = unpack("4sBBHBBfff")
-    require((magic, version) == (b"VXM2", 1) and flags <= 1 and count and mm in (100, 200), "Invalid header")
+    require(magic == b"VXM2" and version in (1,2) and flags <= 1 and count and mm in (100, 200), "Invalid header")
     require(0 <= em <= 24 and 0 <= rough <= 2 and 0 <= metal <= 2, "Bad material scale")
     labels = [take(unpack("B")[0]).decode() for _ in range(2)]
     require(all(s.strip() and s.isprintable() and len(s) <= 24 for s in labels), "Bad labels")
     maps, frames, sizes = {}, [], {}
     pixels = volume = vertices = triangles = 0
-    for name in MAPS:
+    for name in MAPS + (("burned_orm",) if version==2 else ()):
         blob = take(unpack("I")[0])
         sizes[name] = len(blob)
-        if blob:
+        if version==2 and name!="emissive":
+            from aaa_bc import read_ktx
+            maps[name] = read_ktx(name,blob)
+        elif blob:
             require(len(blob) >= 14, "Short QOI")
             pixels += math.prod(struct.unpack_from(">II", blob, 4))
             require(pixels <= 16777216, "Decoded pixel budget")
@@ -193,7 +196,7 @@ def read_vxm(path):
                            used=len(np.unique(t["v"])), max_nt=error,
                            mixed_w=int((np.ptp(v[t["v"],11], axis=1)>0).sum())))
     require(not f.read(), "Trailing VXM data")
-    return dict(mm=mm, split=split, frames=frames, maps=maps, qoi_bytes=sizes, labels=labels, scales=(em, rough, metal))
+    return dict(version=version, mm=mm, split=split, frames=frames, maps=maps, qoi_bytes=sizes, labels=labels, scales=(em, rough, metal))
 
 
 def glb_chunks(path):
@@ -398,7 +401,7 @@ def audit_package(root, spec):
             and frame["team"] == stats["audit"]["team_tint_tris"]
             and vx["labels"] == [spec.title,spec.callsign] and vx["mm"] == spec.physics.mm, "Stats mismatch")
     require(frame["used"] == frame["vertices"] and frame["mixed_w"] == 0, "Unused or mixed-handed vertices")
-    require(vx["qoi_bytes"] == stats["qoi_bytes"] and stats["turret_y"] == vx["split"] and stats["mm"] == vx["mm"]
+    require(vx["qoi_bytes"] == stats["texture_bytes" if vx["version"]==2 else "qoi_bytes"] and stats["turret_y"] == vx["split"] and stats["mm"] == vx["mm"]
             and stats["tex_size"] == len(vx["maps"]["albedo"])
             and stats["map_sizes"] == {k: len(v) for k,v in vx["maps"].items()}
             and stats["vxm_bytes"] == sum(stats["sections"].values()) == (studio/"model.vxm").stat().st_size
@@ -414,10 +417,17 @@ def audit_package(root, spec):
     require(error < .01 and stats["pivot_error_m"] is not None
             and math.dist(pivot, stats["measured_pivot_glb"]) < 1e-5
             and abs(error-stats["pivot_error_m"]) < 1e-5, "Unverified pivot")
+    quality = {}
     for key in MAPS:
         decoded = vx["maps"][key]
         with Image.open(BytesIO(pngs[key])) as im:
             require(im.format == "PNG" and im.size == (len(decoded),)*2, f"{key} resolution mismatch")
+            if vx["version"]==2 and key!="emissive":
+                delta = np.asarray(im.convert("RGB"),dtype="f")-decoded
+                rms = float(np.sqrt(np.mean(delta**2)))
+                require(rms < 6, f"High BC error in {key}: {rms}")
+                quality[key] = dict(rms=rms,peak=int(abs(delta).max()))
+                continue
             channels = 4 if key == "albedo" else 3
             require(np.array_equal(np.asarray(im.convert("RGBA"))[:,:,:channels],decoded[:,:,:channels]),
                     f"QOI differs from {key} PNG")
@@ -434,7 +444,7 @@ def audit_package(root, spec):
     density = np.sqrt(pixels[valid]/area[valid])
     order = np.argsort(density)
     weights = area[valid][order].cumsum()
-    return dict(frame=frame, layout=detail, physical_sha=hashlib.sha256(grid.tobytes()).hexdigest(),
+    return dict(frame=frame, layout=detail, compression=quality, physical_sha=hashlib.sha256(grid.tobytes()).hexdigest(),
                 templates=signatures, pivot_error_m=error, coverage=float((mask>0).mean()),
                 overlap=int((mask>1).sum()), missed=int((hits[valid]==0).sum()),
                 density=np.interp([.1,.5,.9], weights/weights[-1], density[order]).tolist(),

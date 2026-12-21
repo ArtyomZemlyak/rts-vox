@@ -126,16 +126,16 @@ RELIEF = "scifi_armor_height.jpg"
 MODELS = {s.id: s for s in (
     ModelSpec("eclipse_t1", "ECLIPSE T1", "ECL-01", "aaa_eclipse_t1",
               PhysicsSpec((-.125, 1.4, 0.), 6.84, scale="authored_metres", bore="port"),
-              5.4, ("eclipse_obsidian_albedo.jpg", TRACK, RELIEF)),
+              5.4, (TRACK,)),
     ModelSpec("aegis_vortex_t1", "T-3000 AEGIS-VORTEX", "AEG-T1", "aaa_aegis_vortex_t1",
               PhysicsSpec((0., 1.40625, 0.), 7., impact_at=(400, 130)),
-              6.5, ("aegis_desert_armor_albedo.jpg", RELIEF)),
+              6.5, ()),
     ModelSpec("behemoth", "T-3000 BEHEMOTH", "BHM-3K", "aaa_behemoth_t3000",
               PhysicsSpec((-.28, 1.84, 0.), 9.8), 6.5,
-              ("behemoth_armor_albedo.jpg", TRACK), "behemoth_t3000.glb"),
+              (TRACK,), "behemoth_t3000.glb"),
     ModelSpec("nimbus", "T-3000 NIMBUS", "NMB-3K", "aaa_nimbus_t3000",
               PhysicsSpec((-.18, 1.82, 0.), 9.8), 6.6,
-              ("nimbus_carapace_albedo.jpg", TRACK), "nimbus_t3000.glb"),
+              (TRACK,), "nimbus_t3000.glb"),
 )}
 
 

@@ -16,7 +16,7 @@ Faithful high-detail hard-surface reconstruction of `06_behemoth_quantum.jpg`:
   stealth mantlet + 6-ring 500mm Quantum Particle Railgun with slotted heavy muzzle brake.
 
 Usage:
-    D:/rts-vox-tools/venv/Scripts/python.exe scripts/aaa_behemoth_t3000.py [--tex-size 1024|2048]
+    D:/rts-vox-tools/venv/Scripts/python.exe scripts/aaa_behemoth_t3000.py [--tex-size 1024|2048|4096]
 """
 from __future__ import annotations
 
@@ -301,6 +301,8 @@ def build_track_pod(
                 bevel=0.016,
             )
         )
+        _cassette(objs, mats, prefix+"_shield", cx+ax0+.031, cx+ax1-.031,
+                  cy-.426, cy+.426, 1.315, "armor_light" if idx_ap else "armor_primary")
     # Leave dark cut edges around the painted top face of each shoulder.
     objs.append(
         kit.make_box(
@@ -420,13 +422,21 @@ def build_track_pod(
                 objs.append(part)
 
 
-# Protect flat coating in the repeated hatch centres. Leave the eight
-# surrounding bolts and the dark mechanical rails in registered relief.
-BEHEMOTH_G = tuple(
-    tuple((x+dx, y+dy) for x,y in ((197,226),(226,198),(286,198),(315,226),
-                                    (315,284),(286,313),(226,313),(197,284)))
-    for dx in (0,512) for dy in (0,512)
-)
+def _cassette(objs, mats, name, x0, x1, y0, y1, floor, mat):
+    """Two replaceable slabs above a recessed bed, with staggered inner edges."""
+    def face(x, y, h=0.):
+        return x, y, floor+.009+h
+    mid = (y0+y1)/2
+    for side in (-1, 1):
+        edge = y0 if side < 0 else y1
+        cut = edge-side*.038
+        seam = mid+side*.006
+        outline = [(x0,cut),(x0+.038,edge),(x1-.038,edge),(x1,cut),
+                   (x1,seam+.035),(x1-.14,seam+.035),(x1-.21,seam),(x0,seam)]
+        objs.append(kit.armor_panel(name, face, outline, mats[mat], depth=.016, bevel=.004))
+        for x in (x0+.069,x1-.069):
+            objs.extend(kit.socket_bolt(name+"_stud",face(x,edge-side*.068),
+                        (0,0,1),mats["steel_machined"],mats["gunmetal"],radius=.028))
 
 
 def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, textures=None, **options) -> dict:
@@ -434,19 +444,14 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
     output, tiles = out or OUT_ROOT, textures or TEX_DIR
 
     reg_cache = output / "baked" / "_reg_cache"
-    # Use the genuine Nano Banana 2K interlocking military armor plate sheet (real seams, rivets, weathering!)
-    albedo_armor = tiles / "behemoth_armor_albedo.jpg"
-    if not albedo_armor.exists():
-        albedo_armor = kit.generate_clean_stealth_armor_tile(reg_cache / "behemoth_stealth_clean.png", size=2048)
     albedo_track = tiles / "track_tread_albedo.jpg"
 
-    shell = Finish(paint=BEHEMOTH_G, grain=.19, scratches=True, rolled=.07, oxide=.18, seed=619)
+    shell = Finish(grain=.19, scratches=True, rolled=.07, oxide=.18, seed=619)
     mats = {
         # Heavy weathered battle-steel primary hull/turret armor (distinct warm gunmetal-steel vs Nimbus titanium!)
         "armor_primary": kit.make_pbr_material(
             "armor_primary",
             finish=shell,
-            albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
             base_srgb=(0.302, 0.312, 0.326),
             metallic=0.44,
@@ -465,7 +470,6 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         "armor_light": kit.make_pbr_material(
             "armor_light",
             finish=shell,
-            albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
             base_srgb=(0.47, 0.48, 0.49),
             metallic=0.56,
@@ -484,7 +488,6 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         "armor_dark": kit.make_pbr_material(
             "armor_dark",
             finish=shell,
-            albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
             base_srgb=(0.177, 0.174, 0.168),
             metallic=0.58,
@@ -501,7 +504,6 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         ),
         "subframe_dark": kit.make_pbr_material(
             "subframe_dark",
-            albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
             base_srgb=(0.107, 0.099, 0.094),
             metallic=0.34,
@@ -516,8 +518,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         ),
         "gunmetal": kit.make_pbr_material(
             "gunmetal",
-            finish=Finish(paint=BEHEMOTH_G, lathe_pitch_m=.075),
-            albedo_path=albedo_armor,
+            finish=Finish(lathe_pitch_m=.075),
             reg_cache_dir=reg_cache,
             base_srgb=(0.38, 0.37, 0.355),
             metallic=0.81,
@@ -532,7 +533,6 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         ),
         "steel_machined": kit.make_pbr_material(
             "steel_machined",
-            albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
             base_srgb=(0.56, 0.58, 0.61),
             metallic=0.92,
@@ -546,7 +546,6 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         ),
         "copper_accent": kit.make_pbr_material(
             "copper_accent",
-            albedo_path=albedo_armor,
             reg_cache_dir=reg_cache,
             base_srgb=(0.64, 0.43, 0.25),
             metallic=0.90,
@@ -711,6 +710,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
         kit.make_box("hull_visor_glow", (1.82, -0.32, 1.48), (2.18, 0.32, 1.57), mat=mats["cyan_core"], bevel=0.006)
     )
 
+    _cassette(objs, mats, "hull_visor_cap", 1.49, 1.93, -.406, .406, 1.67, "armor_primary")
     for sy in (-1.0, 1.0):
         # Stepped dual-plate forward cheek armor (outer ERA block + upper brow) instead of single flat slab
         p_cheek = kit.make_oriented_box(
@@ -1191,6 +1191,9 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             )
         )
 
+    # Offset to clear the commander's cupola and the shield collar.
+    _cassette(objs, mats, "turret_crown", -1.636, -1.014, .014, .651, 2.96, "armor_primary")
+
     # Rear Turret Bustle Rack + Team Bustle Band + Twin Whip Antennas
     objs.append(
         kit.make_prism_z(
@@ -1212,6 +1215,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
             bevel=0.010,
         )
     )
+    _cassette(objs, mats, "turret_bustle_lid", -2.836, -2.342, -.52, .52, 2.80, "armor_dark")
     for sy in (-1.0, 1.0):
         ax, ay = -2.35, sy * 0.66
         objs.append(
@@ -1479,7 +1483,7 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tex-size", type=int, default=2048)
+    ap.add_argument("--tex-size", type=int, default=4096)
     ap.add_argument("--no-compile", action="store_true")
     args = ap.parse_args()
     build_behemoth(tex_size=args.tex_size, run_compile=not args.no_compile)

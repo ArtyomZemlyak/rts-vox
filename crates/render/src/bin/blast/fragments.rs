@@ -732,6 +732,8 @@ pub fn draw(
                             let bank = if dead { &art.burned_materials } else { &art.materials };
                             bank[k].clone()
                         };
+                        // Keep the canonical state handle for cooling and metric restore.
+                        // sync_armor resolves the final visible shell after these swaps.
                         appearance.materials.push(original_material.clone());
                         let child = parent.spawn((
                             Surface,
