@@ -67,7 +67,7 @@ pub fn camera(commands: &mut Commands, entity: Entity, focus: f32) {
             intensity: sc.bloom,
             low_frequency_boost: 0.55,
             low_frequency_boost_curvature: 0.85,
-            prefilter: BloomPrefilter { threshold: 1.8, threshold_softness: 0.13 },
+            prefilter: BloomPrefilter { threshold: if sc.tonemap == look::Tonemap::AgX {1.90} else {1.8}, threshold_softness: 0.12 },
             composite_mode: BloomCompositeMode::Additive,
             ..Bloom::NATURAL
         },
@@ -99,7 +99,7 @@ pub fn camera(commands: &mut Commands, entity: Entity, focus: f32) {
     ));
     // play also uses this adapter, without GasPlugin. Initialize its
     // perspective camera once, and let blast track later pilot transitions.
-    if sc.ssao {
+    if sc.ssao && !o.on() {
         commands.entity(entity).queue(move |mut camera: EntityWorldMut| {
             if matches!(camera.get::<Projection>(), Some(Projection::Perspective(_))) {
                 camera.insert(perspective_ssao(sc.ssao_thickness));
@@ -109,7 +109,7 @@ pub fn camera(commands: &mut Commands, entity: Entity, focus: f32) {
     if sc.smaa {
         commands.entity(entity).insert((Smaa::default(), ContrastAdaptiveSharpening {
             enabled: true,
-            sharpening_strength: 0.28,
+            sharpening_strength: if sc.tonemap == look::Tonemap::AgX {0.24} else {0.28},
             denoise: false,
         }));
     }
@@ -189,11 +189,12 @@ fn perspective_ssao(thickness: f32) -> ScreenSpaceAmbientOcclusion {
 // prepasses independently of the perspective-only Bevy SSAO component.
 pub(crate) fn sync_ssao(
     mut commands: Commands,
-    cameras: Query<(Entity, &Projection, Has<ScreenSpaceAmbientOcclusion>), With<crate::gas::GasCamera>>,
+    cameras: Query<(Entity, &Projection, Has<ScreenSpaceAmbientOcclusion>, Option<&Occlusion>), With<crate::gas::GasCamera>>,
 ) {
     let sc = look::scene();
-    for (entity, projection, active) in &cameras {
-        let enabled = sc.ssao && matches!(projection, Projection::Perspective(_));
+    for (entity, projection, active, contact) in &cameras {
+        let custom = contact.is_some_and(|o| o.radius > 0.0 && o.strength > 0.0);
+        let enabled = sc.ssao && !custom && matches!(projection, Projection::Perspective(_));
         if enabled && !active {
             commands.entity(entity).insert(perspective_ssao(sc.ssao_thickness));
         } else if active && !enabled {
@@ -221,7 +222,7 @@ mod tests {
             app.world_mut().entity_mut(id).insert(projection);
             app.update();
             let e = app.world().entity(id);
-            assert_eq!(e.contains::<ScreenSpaceAmbientOcclusion>(), pilot && look::scene().ssao);
+            assert_eq!(e.contains::<ScreenSpaceAmbientOcclusion>(), pilot && look::scene().ssao && !look::scene().occlusion.on());
             assert!(e.contains::<DepthPrepass>() && e.contains::<NormalPrepass>() && e.contains::<Occlusion>());
             assert_eq!(e.contains::<Smaa>(), look::scene().smaa);
             assert_eq!(e.contains::<ContrastAdaptiveSharpening>(), look::scene().smaa);

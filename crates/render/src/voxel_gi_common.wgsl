@@ -5,6 +5,14 @@ struct VoxelGi {
 };
 fn sample_coarse_voxel(q: vec3<i32>) -> u32 {
     if local_contains(vec3<f32>(q)) && f32(q.y) >= p.terrain_origin.w { return 0u; }
+    if p.world_quality.x>0.5 && local_contains(vec3<f32>(q)) && all(p.terrain.xz<=vec2(1280.0)) {
+        let col=relief_at(vec2<u32>(q.xz));
+        let dy=q.y-i32(col&65535u);
+        if col!=0u && dy>= -2 && dy<=2 {
+            let dh=f32(i32((col>>21u)&1023u)-512)/128.0;
+            return select(0u,(col>>16u)&15u,f32(dy)+0.5<dh);
+        }
+    }
     let skip = brick_space(q);
     if q.y >= skip.x { return 0u; }
     return raw_material(q);
@@ -31,9 +39,9 @@ fn voxel_sky_and_bounce(pos: vec3<f32>, normal: vec3<f32>, sun: vec3<f32>, code:
         var dir = dirs[i];
         let low_probe = i == 1u || i == 3u;
         if normal.y >= -0.35 && dot(dir, normal) < 0.05 {
-            dir = normalize(dir - 2.0 * dot(dir, normal) * normal);
+            dir = safe_direction(dir - 2.0 * dot(dir, normal) * normal);
         } else if normal.y < -0.35 && low_probe {
-            dir = normalize(vec3(dir.x, -0.46, dir.z));
+            dir = safe_direction(vec3(dir.x, -0.46, dir.z));
         }
         var probe_sky = vec3(1.0);
         var leaf_hits = 0u;
@@ -81,5 +89,5 @@ fn voxel_sky_and_bounce(pos: vec3<f32>, normal: vec3<f32>, sun: vec3<f32>, code:
             }
         }
     }
-    return VoxelGi(sky_sum, bounce * (p.gi_knobs.z / 0.54));
+    return VoxelGi(sky_sum, bounce * select(vec3(1.0),p.key_rgb.rgb*0.78,p.world_quality.z>0.5) * (p.gi_knobs.z / 0.54));
 }

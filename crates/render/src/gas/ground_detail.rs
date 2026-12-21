@@ -12,13 +12,32 @@ pub const STAMP_GRID_SIDE: usize = 128;
 pub const STAMP_CELL_UNITS: f32 = 16.0;
 pub const INV_STAMP_CELL_UNITS: f32 = 1.0 / STAMP_CELL_UNITS;
 pub const MAX_CELL_REFS: usize = 12;
-pub const MAX_STAMP_REFS: usize = 16384;
+pub const MAX_STAMP_REFS: usize = 65536;
 
 pub const WATER_GRID_SIDE: usize = 256;
 
+fn stamp_quota(counts: &[u8]) -> usize {
+    let mut histogram = [0usize; MAX_CELL_REFS + 1];
+    for &n in counts { histogram[n as usize] += 1; }
+    let mut left = MAX_STAMP_REFS;
+    let mut occupied = counts.len();
+    for (limit, &n) in histogram.iter().enumerate() {
+        occupied -= n;
+        if occupied > left { return limit; }
+        left -= occupied;
+    }
+    MAX_CELL_REFS
+}
+
+#[test]
+fn uniform_pressure_keeps_the_southernmost_tile() {
+    assert_eq!(stamp_quota(&vec![12; GRID_WORDS]), 4);
+    assert_eq!(stamp_quota(&[12, 0, 3]), 12);
+}
+
 pub const HEADER_WORDS: usize = 4;
 pub const GRID_WORDS: usize = STAMP_GRID_SIDE * STAMP_GRID_SIDE; // 16384
-pub const REFS_WORDS: usize = MAX_STAMP_REFS; // 16384
+pub const REFS_WORDS: usize = MAX_STAMP_REFS;
 pub const STAMPS_WORDS: usize = MAX_STAMPS * 8; // 16384
 pub const WATER_WORDS: usize = (WATER_GRID_SIDE * WATER_GRID_SIDE) / 2; // 32768
 
@@ -26,7 +45,7 @@ pub const GRID_BASE: usize = HEADER_WORDS;
 pub const REFS_BASE: usize = GRID_BASE + GRID_WORDS;
 pub const STAMPS_BASE: usize = REFS_BASE + REFS_WORDS;
 pub const WATER_BASE: usize = STAMPS_BASE + STAMPS_WORDS;
-pub const TOTAL_WORDS: usize = WATER_BASE + WATER_WORDS; // 81924 u32s (~320 KiB)
+pub const TOTAL_WORDS: usize = WATER_BASE + WATER_WORDS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StampKind {
@@ -786,14 +805,17 @@ impl GroundDetail {
                 }
             }
 
+            // Water-fill the budget. Every occupied tile keeps at least
+            // four newest entries before any tile gets a fifth.
+            let quota = stamp_quota(&cell_counts);
             let mut ref_cursor = 0usize;
             for cell in 0..GRID_WORDS {
                 let c = usize::from(cell_counts[cell]);
-                if c == 0 || ref_cursor >= MAX_STAMP_REFS {
+                if c == 0 {
                     buf[GRID_BASE + cell] = 0;
                     continue;
                 }
-                let take = c.min(MAX_STAMP_REFS - ref_cursor);
+                let take = c.min(quota);
                 buf[GRID_BASE + cell] = ((ref_cursor as u32) << 8) | (take as u32);
                 for item in &cell_lists[cell][..take] {
                     buf[REFS_BASE + ref_cursor] = u32::from(*item);

@@ -44,7 +44,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let far = p.world_from_clip * vec4(ndc, 0.00001, 1.0);
     let ro = near.xyz / near.w;
     let rd = normalize(far.xyz / far.w - ro);
-    let d = textureLoad(depth, fp, 0);
+    let d = max(textureLoad(depth, fp, 0),water_front(fp));
     let opaque = p.world_from_clip * vec4(ndc, max(d, 0.00001), 1.0);
     let maxdist = length(opaque.xyz / opaque.w - ro);
     let inv = 1.0 / select(vec3(1e-30), rd, rd != vec3(0.0));

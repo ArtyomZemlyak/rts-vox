@@ -59,16 +59,19 @@ fn mesh_cascade_shadow(light_id:u32,cascade_id:u32,pos:vec3<f32>,normal:vec3<f32
         i32((*light).depth_texture_base_index+cascade_id),ndc.z);
 }
 
+fn shadow_direction(v:vec3<f32>)->vec3<f32> {
+    return v*inverseSqrt(max(1e-12,dot(v,v)));
+}
 fn mesh_sun_visibility(pos:vec3<f32>,normal:vec3<f32>)->f32 {
     // Two finite centre-ray points work for both orthographic and perspective
     // cameras, including projections whose far NDC point lies at infinity.
     let a=p.world_from_clip*vec4(0.0,0.0,1.0,1.0);
     let b=p.world_from_clip*vec4(0.0,0.0,0.5,1.0);
-    let forward=normalize(b.xyz/b.w-a.xyz/a.w);
+    let forward=shadow_direction(b.xyz/b.w-a.xyz/a.w);
     let view_depth=dot(pos-p.camera.xyz,forward);
     for(var l=0u;l<min(mesh_lights.n_directional_lights,$DIRECTIONALu);l++) {
         let light=&mesh_lights.directional_lights[l];
-        if ((*light).flags&1u)==0u || dot((*light).direction_to_light,normalize(p.sun.xyz))<0.99 {continue;}
+        if ((*light).flags&1u)==0u || dot((*light).direction_to_light,shadow_direction(p.sun.xyz))<0.99 {continue;}
         let count=min((*light).num_cascades,$CASCADESu);
         for(var i=0u;i<count;i++) {
             let far=(*light).cascades[i].far_bound;

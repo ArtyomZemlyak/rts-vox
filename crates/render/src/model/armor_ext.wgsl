@@ -8,6 +8,11 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var grain_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var grain_sampler: sampler;
 
+fn armor_unit(v:vec3<f32>,fallback:vec3<f32>)->vec3<f32> {
+    let len2=dot(v,v);
+    return select(fallback,v*inverseSqrt(max(len2,1e-10)),len2>1e-10);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var p = pbr_input_from_standard_material(in, front);
@@ -16,14 +21,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let footprint = max(length(dpdx(coord)), length(dpdy(coord))) * 512.0;
     let fade = 1.0 - smoothstep(0.65, 3.5, footprint);
     let g = textureSample(grain_texture, grain_sampler, coord);
-    let n = normalize(in.world_normal);
-    let t = normalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz));
-    let frame = mat3x3<f32>(t, cross(n, t) * in.world_tangent.w, n);
+    let n = armor_unit(in.world_normal,vec3(0.0,1.0,0.0));
+    let axis=select(vec3(0.0,1.0,0.0),vec3(1.0,0.0,0.0),abs(n.y)>0.9);
+    let ortho=armor_unit(cross(n,axis),vec3(1.0,0.0,0.0));
+    let t = armor_unit(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz),ortho);
+    let frame = mat3x3<f32>(t, cross(n, t) * select(1.0,-1.0,in.world_tangent.w<0.0), n);
     let base = transpose(frame) * p.N;
     let xy = (g.rg * 2.0 - 1.0) * fade;
     let r = base + vec3<f32>(0.0, 0.0, 1.0);
     let u = vec3<f32>(-xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
-    p.N = normalize(frame * (r * (dot(r, u) / max(r.z, 0.0001)) - u));
+    p.N = armor_unit(frame * (r * (dot(r, u) / max(r.z, 0.0001)) - u),n);
     p.material.perceptual_roughness = clamp(p.material.perceptual_roughness + (g.b - 0.5) * 0.16 * fade, 0.0, 1.0);
     p.material.base_color = vec4<f32>(p.material.base_color.rgb * (1.0 + (g.a - 0.5) * 0.08 * fade), p.material.base_color.a);
 #endif

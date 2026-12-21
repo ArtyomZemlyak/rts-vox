@@ -18,6 +18,7 @@ struct Params {
     terrain_wrap:vec4<f32>,
     section:vec4<f32>,
     gi_knobs:vec4<f32>,
+    key_rgb:vec4<f32>, world_quality:vec4<f32>,
 };
 struct Cell { flow: vec4<f32>, matter: vec4<f32> }; // v.xyz, pressure; excess kelvin/1000, fuel, O2, soot
 @group(0) @binding(0) var<uniform> p: Params;

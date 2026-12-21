@@ -217,7 +217,7 @@ fn prepare_pipeline(
         return Ok(());
     };
     for (entity, view, occlusion) in &views {
-        if occlusion.is_none() {
+        if occlusion.is_none_or(|o| o.radius <= 0.0 || o.strength <= 0.0) {
             commands.entity(entity).remove::<OcclusionPipelineId>();
             continue;
         }

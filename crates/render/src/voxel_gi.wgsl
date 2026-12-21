@@ -28,7 +28,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let opaque = p.world_from_clip * vec4(ndc, d, 1.0);
     let pos = opaque.xyz / opaque.w;
     let normal = textureLoad(normals, fp, 0).xyz * 2.0 - vec3(1.0);
-    let material = raw_material(vec3<i32>(floor(pos - normal * 0.08)));
+    let material = surface_material(fp);
     let m = select(material, 0u, material == 15u);
     let section_face = dot(p.section.xyz, p.section.xyz) > 0.5
         && abs(dot(pos, p.section.xyz) + p.section.w) < 0.04

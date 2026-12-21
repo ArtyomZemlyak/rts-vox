@@ -702,7 +702,16 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
     art: SectionArt<'_>,
     range: Option<(&modding::explosion::ExplosionConfig, Option<SectionModel<'_>>)>,
 ) -> Vec<(Surface, MeshBuf)> {
-    let model = range.and_then(|(_, pack)| pack);
+    // A preserved wreck can outlive a refit of its owner. Attaching the
+    // replacement pack to a different grid can index beyond the wreck.
+    let template = chunk
+        .segment
+        .map_or(template, |i| &template.segments[usize::from(i)].body);
+    let dims = |body: &UnitBody| (body.vol.nx, body.vol.ny, body.vol.nz, body.mm);
+    let replacement = chunk.body.as_deref().filter(|body| dims(body) != dims(template));
+    let template = replacement.unwrap_or(template);
+    let art = if replacement.is_some() { SectionArt::Plain } else { art };
+    let model = range.and_then(|(_, pack)| pack).filter(|_| replacement.is_none());
     let config = range.map(|(config, _)| config);
     let stock = match art {
         SectionArt::Stock(kind) | SectionArt::Equipped(kind) => Some(kind),
@@ -710,10 +719,6 @@ fn section_to_mesh_impl<const BOUNDED: bool>(
     };
     let paint = stock.and_then(|kind| stock_paint(kind, chunk.segment.map(usize::from)));
     let mut out = Vec::new();
-    // A shed segment's cells live in the segment's own volume (ADR-278).
-    let template = chunk
-        .segment
-        .map_or(template, |i| &template.segments[usize::from(i)].body);
     let corpse = chunk.body.as_deref();
     let source = corpse.unwrap_or(template);
     let mut removed = std::collections::BTreeSet::new();

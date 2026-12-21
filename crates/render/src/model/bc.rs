@@ -1,13 +1,18 @@
 //! VXM2 v2 has a fixed layout. Check the index and frame sizes before
 //! handing any bytes to Bevy's KTX2 reader. Only opaque BC7 mode 6 is legal.
+#[path = "bc/frame.rs"]
+mod frame;
 use bevy::{
     asset::RenderAssetUsages,
-    image::{CompressedImageFormats, ktx2_buffer_to_image},
+    image::{ktx2_buffer_to_image, CompressedImageFormats},
     prelude::Image,
     render::render_resource::TextureFormat,
 };
 
 pub fn valid(bytes: &[u8], vk: u32, side: u32) -> Option<()> {
+    if !matches!(vk, 141 | 145 | 146) || !side.is_power_of_two() || !(4..=4096).contains(&side) {
+        return None;
+    }
     let count = side.ilog2() + 1;
     let dfd = 80 + 24 * count;
     let len = if vk == 141 { 60 } else { 44 };
@@ -22,7 +27,30 @@ pub fn valid(bytes: &[u8], vk: u32, side: u32) -> Option<()> {
     {
         return None;
     }
+    // Fixed Khronos basic DFD, including transfer function and both BC5 channels.
+    let mut descriptor = [0u8; 60];
+    descriptor[0] = len as u8;
+    descriptor[8] = 2;
+    descriptor[10] = len as u8 - 4;
+    descriptor[12..17].copy_from_slice(&[
+        if vk == 141 { 132 } else { 134 },
+        1,
+        if vk == 146 { 2 } else { 1 },
+        0,
+        3,
+    ]);
+    descriptor[17] = 3;
+    descriptor[20] = 16;
+    descriptor[30] = if vk == 141 { 63 } else { 127 };
+    descriptor[40..44].fill(255);
+    if vk == 141 {
+        descriptor[44..48].copy_from_slice(&[64, 0, 63, 1]);
+        descriptor[56..].fill(255);
+    }
     let mut at = (dfd + len) as usize;
+    if bytes.get(dfd as usize..at)? != &descriptor[..len as usize] {
+        return None;
+    }
     for level in (0..count).rev() {
         let start = 80 + 24 * level as usize;
         let mut fields = bytes
@@ -58,7 +86,9 @@ pub fn valid(bytes: &[u8], vk: u32, side: u32) -> Option<()> {
         }
         let mut declared = [0; 4];
         declared[..n].copy_from_slice(frame.get(pos..pos + n)?);
-        if u32::from_le_bytes(declared) as usize + if n == 2 { 256 } else { 0 } != raw {
+        if u32::from_le_bytes(declared) as usize + if n == 2 { 256 } else { 0 } != raw
+            || !frame::fits(frame.get(pos + n..)?, raw)
+        {
             return None;
         }
     }
@@ -66,6 +96,10 @@ pub fn valid(bytes: &[u8], vk: u32, side: u32) -> Option<()> {
 }
 
 pub fn decode(bytes: &[u8], srgb: bool) -> Option<Image> {
+    // Also protect callers which did not enter via the model parser.
+    let vk = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?);
+    let side = u32::from_le_bytes(bytes.get(20..24)?.try_into().ok()?);
+    valid(bytes, vk, side)?;
     let mut image = ktx2_buffer_to_image(bytes, CompressedImageFormats::BC, srgb).ok()?;
     image.asset_usage = RenderAssetUsages::RENDER_WORLD;
     image.sampler = crate::tex::tile_sampler();
@@ -80,7 +114,7 @@ pub fn decode(bytes: &[u8], srgb: bool) -> Option<Image> {
     let normal = image.texture_descriptor.format == TextureFormat::Bc5RgUnorm;
     if data.chunks_exact(16).any(|b| {
         if normal {
-            b[0] < b[1] || b[8] < b[9]
+            !normal_block(b)
         } else {
             b[0] & 127 != 64 || b[6] & 254 != 254 || b[7] != 255 || b[8] & 1 == 0
         }
@@ -106,6 +140,25 @@ fn color(bits: u128, i: usize) -> [u8; 4] {
     })
 }
 
+fn normal_block(b: &[u8]) -> bool {
+    // All interpolants lie between endpoints, except selectors 6 and 7
+    // of six-value blocks. Reject those two extrema: even the nearest
+    // quantised centre of the other channel lies outside the unit disc.
+    let bound = |v: &[u8]| {
+        if v[0] <= v[1] {
+            let selectors = u64::from_le_bytes(v[..8].try_into().unwrap()) >> 16;
+            if selectors != 0 && (0..16).any(|i| (selectors >> (3 * i)) & 7 >= 6) {
+                return 65536;
+            }
+        }
+        let x = (2 * i32::from(v[0]) - 255)
+            .abs()
+            .max((2 * i32::from(v[1]) - 255).abs());
+        x * x
+    };
+    bound(b) + bound(&b[8..]) <= 255 * 255
+}
+
 fn normal(bits: u128, i: usize) -> [u8; 4] {
     let channel = |v: u128| {
         let a = v as u32 & 255;
@@ -113,6 +166,9 @@ fn normal(bits: u128, i: usize) -> [u8; 4] {
         match (v >> (16 + 3 * i)) as u32 & 7 {
             0 => a,
             1 => b,
+            6 if a <= b => 0,
+            7 if a <= b => 255,
+            k if a <= b => ((6 - k) * a + (k - 1) * b + 2) / 5,
             k => ((8 - k) * a + (k - 1) * b + 3) / 7,
         }
     };
@@ -160,6 +216,24 @@ mod tests {
     use crate::model::polygon::pbr_mesh;
 
     #[test]
+    fn six_value_and_out_of_disc_blocks() {
+        let mut b = [128u8; 16];
+        b[2..8].fill(0);
+        b[10..].fill(0);
+        assert!(normal_block(&b));
+        for code in [6, 7] {
+            b[2] = code;
+            assert_eq!(
+                normal(u128::from_le_bytes(b), 0)[0],
+                if code == 6 { 0 } else { 255 }
+            );
+            assert!(!normal_block(&b));
+        }
+        assert!(!normal_block(&[255; 16]));
+        assert!(valid(&[], 141, 0).is_none());
+    }
+
+    #[test]
     fn v2_validates_mips_and_expands_without_bc() {
         let mut bytes = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -205,7 +279,7 @@ mod tests {
         }
         assert_eq!(total, 3 * 22_369_648 + 5_592_432);
         let ktx = bytes.windows(4).position(|w| w == b"\xabKTX").unwrap();
-        for pos in [12, 20, 40, 44, 80, 88, 96] {
+        for pos in [12, 20, 40, 44, 80, 88, 96, 392 + 12, 392 + 30] {
             bytes[ktx + pos] ^= 1;
             assert!(pbr_mesh::parse(&bytes, 0).is_none());
             bytes[ktx + pos] ^= 1;

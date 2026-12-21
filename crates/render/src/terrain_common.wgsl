@@ -10,6 +10,7 @@ struct Params {
     terrain_wrap:vec4<f32>,
     section:vec4<f32>,
     gi_knobs:vec4<f32>,
+    key_rgb:vec4<f32>, world_quality:vec4<f32>,
 };
 @group(0) @binding(3) var<uniform> p: Params;
 @group(0) @binding(5) var<storage, read> terrain: array<u32>;
@@ -123,8 +124,13 @@ fn raw_material(q:vec3<i32>)->u32 {
     }
     return 0u;
 }
+// Set only by winning terrain fragments. Zero belongs to mesh or sky.
+@group(0) @binding(21) var surface_id:texture_2d<u32>;
+fn surface_material(pixel:vec2<i32>)->u32 {
+    return textureLoad(surface_id,pixel,0).x & 15u;
+}
 struct TerrainHit { t:f32, normal:vec3<f32>, material:u32 };
-fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->TerrainHit {
+fn trace_local_voxel(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->TerrainHit {
     let inv=1.0/select(vec3(1e-30),rd,rd!=vec3(0.0));
     let aa=(p.terrain_origin.xyz-ro)*inv;
     let bb=(p.terrain_origin.xyz+p.terrain.xyz-ro)*inv;
@@ -189,8 +195,8 @@ fn distant_tile_skip(
     let bb=(tile_hi-ro.xz)*inv.xz;
     let far=max(aa,bb);
     let tile_exit=min(far.x,far.y)+0.005;
-    let max_y=f32(mip_word>>16u);
-    if max_y<=0.0 {return tile_exit;}
+    if (mip_word>>16u)==0u {return tile_exit;}
+    let max_y=f32(mip_word>>16u)+select(0.0,2.0*p.distant.z,p.world_quality.x>0.5);
     if pos.y>max_y+0.01 {
         if rd.y>=0.0 {return tile_exit;}
         let ty=(max_y-ro.y)*inv.y;
@@ -205,6 +211,26 @@ fn distant_tile_skip(
         if next_t>t+0.005 {return next_t;}
     }
     return -1.0;
+}
+
+// Preserve the span bottoms, windows and gaps of the distant proxy.
+// A natural cap with matching neighbours uses the local B-spline basis
+// in coarse-grid units. A missing or architectural neighbour vetoes it.
+fn distant_cap(q:vec2<u32>,k:u32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,material:u32)->TerrainHit {
+    let edge=p.distant.z;
+    let fallback=TerrainHit(-2.0,vec3(0.0),0u);
+    var h:mat3x3<f32>;var low=2.0;var high= -2.0;
+    for(var i=0u;i<9u;i++) {
+        let w=distant_word(q+vec2(i%3u,i/3u)-vec2(1u),k);
+        let y=f32(w.x>>16u);
+        let dh=(y-top)/edge;
+        if abs(dh)>2.0 || !earth(span_material(w,y-0.5)) || y-f32(w.x&65535u)<2.0*edge {return fallback;}
+        h[i/3u][i%3u]=dh;low=min(low,dh);high=max(high,dh);
+    }
+    let off=org/edge-vec3(f32(q.x),top/edge,f32(q.y));
+    let entry=patch_hit(off,rd,span/edge,h,low,high,material|16u);
+    if entry.material==0u {return entry;}
+    return TerrainHit(entry.t*edge,entry.normal,entry.material);
 }
 
 fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
@@ -259,6 +285,17 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
             if word.x==0u {continue;}
             let y_lo=f32(word.x&65535u);
             let y_hi=f32(word.x>>16u);
+            let cap=span_material(word,y_hi-0.5);
+            let stop=min(column_end,min(end,best.t));
+            if p.world_quality.x>0.5 && earth(cap) && all(q>vec2(0)) && all(vec2<u32>(q)+vec2(1u)<cols)
+               && stop>t && (ro.y+rd.y*t)>y_lo && y_hi-y_lo>=2.0*edge {
+                if min(ro.y+rd.y*t,ro.y+rd.y*stop)>y_hi+2.0*edge {continue;}
+                let c=distant_cap(vec2<u32>(q),k,y_hi,ro+rd*t,rd,stop-t,cap);
+                if c.t> -1.5 {
+                    if c.material!=0u && !local_contains(ro+rd*(t+c.t)) {best=TerrainHit(t+c.t,c.normal,c.material);}
+                    continue;
+                }
+            }
             let ys=(vec2(y_lo,y_hi)-vec2(ro.y))*inv.y;
             let begin=max(near.x,max(near.y,min(ys.x,ys.y)));
             let finish=min(column_end,max(ys.x,ys.y));
@@ -309,4 +346,15 @@ fn trace_ground_sun(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
     let distant=trace_distant(ro,rd,close.t);
     if distant.material>0u {return distant;}
     return close;
+}
+
+fn safe_direction(v:vec3<f32>)->vec3<f32> {
+    return v*inverseSqrt(max(dot(v,v),1e-10));
+}
+
+
+@group(0) @binding(23) var water_depth:texture_depth_2d;
+fn water_front(pixel:vec2<i32>)->f32 {
+    if p.world_quality.w<0.5 {return 0.0;}
+    return textureLoad(water_depth,pixel,0);
 }

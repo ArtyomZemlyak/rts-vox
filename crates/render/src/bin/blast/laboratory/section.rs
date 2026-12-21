@@ -40,12 +40,16 @@ pub(super) fn section_mesh(b: &MeshBuf) -> Mesh {
 }
 impl Vertex {
     fn lerp(self, other: Self, t: f32) -> Self {
+        let normal = self.normal.lerp(other.normal, t).normalize_or(self.normal.normalize_or(Vec3::Y));
+        let axis = self.tangent.truncate().lerp(other.tangent.truncate(), t);
+        let tangent = (axis - normal * axis.dot(normal)).normalize_or(normal.any_orthonormal_vector());
+        let sign = if t <= 0.5 { self.tangent.w } else { other.tangent.w };
         Self {
             position: self.position.lerp(other.position, t),
-            normal: self.normal.lerp(other.normal, t).normalize_or_zero(),
+            normal,
             color: self.color.lerp(other.color, t),
             uv: self.uv.lerp(other.uv, t),
-            tangent: self.tangent.lerp(other.tangent, t),
+            tangent: tangent.extend(if sign < 0.0 { -1.0 } else { 1.0 }),
         }
     }
 }
@@ -319,6 +323,7 @@ pub fn clip_units(
     mut metric_material: Local<Option<Handle<StandardMaterial>>>,
     art: Option<Res<WitnessArt>>,
     atlas: Option<Res<model_atlas::Atlas>>,
+    pbr: Option<Res<model_atlas::PbrMaterialBank>>,
     mut query: Query<
         (
             Entity,
@@ -355,10 +360,18 @@ pub fn clip_units(
         }
         if let (Some(c), Some(w), Some(art)) = (clipped.as_mut(), witness, art.as_ref()) {
             if scene.sim.units.get(w.0).is_some_and(|u| !u.status.alive) {
-                if let Some(atlas) = atlas.as_ref().filter(|a| c.material.as_ref() == Some(&a.clean)) {
+                if let Some(burned) = pbr.as_ref().and_then(|b| b.burned_for(c.material.as_ref()?)) {
+                    c.material = Some(burned);
+                } else if let Some(atlas) = atlas.as_ref().filter(|a| c.material.as_ref() == Some(&a.clean)) {
                     c.material = Some(atlas.burned.clone());
                 } else {
                     burned_source(&mut c.material, &art.materials, &art.burned_materials);
+                }
+            } else if let Some(bank) = pbr.as_ref() {
+                let born = art.cuts.get(w.0).copied().flatten();
+                let heat = model_atlas::heat_bucket(born, scene.sim.tick);
+                if let Some(next) = c.material.as_ref().and_then(|m| bank.cooling(m, heat)) {
+                    c.material = Some(next);
                 }
             }
         }
@@ -769,6 +782,22 @@ pub fn camera(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mirrored_uv_seam_keeps_a_finite_orthonormal_frame() {
+        let v = Vertex {
+            position: Vec3::ZERO, normal: Vec3::Y, color: Vec4::ONE,
+            uv: Vec2::ZERO, tangent: Vec3::X.extend(-1.0),
+        };
+        let other = Vertex { tangent: -v.tangent, ..v };
+        for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let frame = v.lerp(other, t);
+            let axis = frame.tangent.truncate();
+            assert!((axis.length() - 1.0).abs() < 1e-5);
+            assert!(axis.dot(frame.normal).abs() < 1e-5);
+            assert_eq!(frame.tangent.w, if t <= 0.5 { -1.0 } else { 1.0 });
+        }
+    }
+
     #[test]
     fn unit_section_uses_one_colour_for_each_material_role_without_checkerboard() {
         let unit = sim_core::blast::RangeUnit::new([64, 20, 64]);

@@ -71,7 +71,7 @@ pub fn select(lab: &mut Laboratory, index: usize) -> Result<(), String> {
     let e = lab.experiments.get(index).ok_or("unknown experiment")?.clone();
     sim_core::blast::placement::Validator::default()
         .validate(&e.layout)
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| format!("{}: {error}", e.id))?;
     let parts = modding::laboratory::catalog::parts_of_layout(e.layout.clone())?;
     let mut base = e.layout.clone();
     base.blocks.clear();

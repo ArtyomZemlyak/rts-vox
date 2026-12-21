@@ -912,6 +912,7 @@ struct FragmentShadeParams {
     camera: vec4<f32>,
     sun: vec4<f32>,
     sky: vec4<f32>,
+    key_rgb: vec4<f32>,
     look: vec4<f32>,
     section: vec4<f32>,
 };
@@ -979,6 +980,7 @@ struct FragmentShadeParams {
     camera: Vec4,
     sun: Vec4,
     sky: Vec4,
+    key_rgb: Vec4,
     look: Vec4,
     section: Vec4,
 }
@@ -2021,6 +2023,7 @@ fn prepare_fragments(
             camera: view.world_from_view.translation().extend(1.0),
             sun: sun_vec,
             sky: sky_vec,
+            key_rgb: gas_params.map_or(Vec4::ONE, |p| p.key_rgb),
             look: Vec4::new(
                 gas_params.map_or(1.0, |p| p.look.x),
                 f32::from(input.metric_mode),
@@ -2307,7 +2310,8 @@ fn fragments_shadow(
                     depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                         view: &layer_view,
                         depth_ops: Some(Operations {
-                            load: LoadOp::Clear(0.0),
+                            // Preserve Bevy casters even if view matching failed.
+                            load: LoadOp::Load,
                             store: StoreOp::Store,
                         }),
                         stencil_ops: None,

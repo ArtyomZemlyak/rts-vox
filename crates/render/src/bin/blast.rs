@@ -63,6 +63,8 @@ mod gun_art;
 mod interaction_tests;
 #[path = "blast/knobs.rs"]
 mod knobs;
+#[path = "blast/world_quality.rs"]
+mod world_quality;
 #[path = "blast/laboratory.rs"]
 mod laboratory;
 #[path = "blast/moving.rs"]
@@ -184,6 +186,7 @@ struct WitnessArt {
     seen: Vec<Option<witness::Revision>>,
     pending: Vec<Option<witness::Pending>>,
     emitted: Vec<usize>,
+    cuts: Vec<Option<u32>>,
     geometry: sim_core::blast::read_model::geometry::View,
     next_mesh: usize,
     generation: u64,
@@ -542,7 +545,7 @@ fn model_shortcut(
             *feedback = ModelFeedback::default();
         }
     }
-    if !pressed || scene.as_ref().is_some_and(|s| {
+    if !pressed || grid_pressed && scene.as_ref().is_some_and(|s| {
         !(0..s.sim.units.len()).any(|i| unit_names::supports_models(&s.sim, i))
     }) {
         return;
@@ -622,6 +625,7 @@ fn model_shortcut_toggles_on_pause_and_replaces_then_expires_the_badge() {
 }
 
 fn main() {
+    let mut mood = render::world_light::Mood::default();
     let mut fps_limit = 200u32;
     let mut surround_enabled = true;
     let mut start_laboratory = false;
@@ -710,6 +714,10 @@ fn main() {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--look" => {
+                i += 1;
+                mood = knobs::world_mood(&args[i]);
+            }
             "--main-menu" | "--skip-menu" => {},
             "--menu-page" => {
                 i += 1;
@@ -1454,8 +1462,8 @@ fn main() {
         .store(profile_output.is_some(), Ordering::Relaxed);
     fill_terrain(&sim, &mut gas);
     gas.ground_detail.observe_sim(&sim, 0);
-    gas.params.sun = (-Vec3::from(look::sun_dir())).extend(1.8);
-    gas.params.sky = Vec4::new(0.28, 0.38, 0.50, 0.00048);
+    let lighting = mood.apply(look::scene(), &mut gas.params);
+    look::override_scene(Some(lighting));
     if requested_pack.is_some() {
         gas.params.terrain_wrap.w = -1.0;
     }
@@ -1637,6 +1645,8 @@ fn main() {
         .add_systems(Last, model_atlas::sync_armor)
         .insert_resource(StudioCamera(studio_camera))
         .insert_resource(studio_maps)
+        .insert_resource(mood)
+        .add_systems(PostUpdate, world_quality::publish)
         .insert_resource(PolygonModels(std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels")))
         .init_resource::<ModelFeedback>()
         .insert_resource(model_grid::Grid(std::env::var("RTS_VOX_GRID").as_deref() == Ok("1")))
@@ -2278,6 +2288,7 @@ fn setup(
         seen: Vec::new(),
         pending: Vec::new(),
         emitted: Vec::new(),
+        cuts: Vec::new(),
         geometry: default(),
         next_mesh: 0,
         generation: scene.generation,
@@ -2385,7 +2396,7 @@ fn setup(
         .entity(camera)
         .insert((
             bevy::core_pipeline::tonemapping::Tonemapping::AgX,
-            presentation::grading(look::live_range_grade()),
+            presentation::grading(look::range_grade()),
             render::occlusion::Occlusion {
                 radius: 4.0,
                 strength: 0.32,
@@ -4507,6 +4518,7 @@ fn record(
 
 fn capture(
     mut commands: Commands,
+    mut recorded_removal: Local<bool>,
     mut scene: ResMut<Scene>,
     gas: Res<GasInput>,
     streaming: Res<streaming::Streaming>,
@@ -4640,6 +4652,11 @@ fn capture(
         .map(|(_, name)| *name);
     scene.last_capture = scene.frame;
     if scene.all_frames {
+        if !*recorded_removal && scene.sim.removed > 0 {
+            println!("CAPTURE first removal frame={} tick={} revision={} removed={}",
+                scene.frame, scene.sim.tick, gas.terrain_revision, scene.sim.removed);
+            *recorded_removal = true;
+        }
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(format!("{dir}/{:04}.png", scene.frame)));

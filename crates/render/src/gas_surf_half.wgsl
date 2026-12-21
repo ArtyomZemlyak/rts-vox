@@ -62,8 +62,8 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let world_pos = opaque.xyz / opaque.w;
     let maxdist = length(world_pos - near.xyz / near.w);
     let world_normal = textureLoad(normals, fp, 0).xyz * 2.0 - vec3(1.0);
-    let m = raw_material(vec3<i32>(floor(world_pos - world_normal * 0.08)));
-    let sun = normalize(p.sun.xyz);
+    let m = surface_material(fp);
+    let sun = safe_direction(p.sun.xyz);
     let fog_atten = exp(-maxdist * p.sky.w);
 
     var packed = array<u32, 4>(0u, 0u, 0u, 0u);
@@ -85,10 +85,10 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
                 var reach = 950.0;
                 if reg.weapon.x > 1.5 { flash = vec3(1.1, 0.55, 2.1); reach = 400.0; }
                 let direct = flash * light_gain * exp(-age * decay) * reach / (110.0 + dot(delta, delta))
-                    * max(0.05, dot(world_normal, normalize(delta)));
+                    * max(0.05, dot(world_normal, safe_direction(delta)));
                 let peak = max(direct.x, max(direct.y, direct.z)) * reg.control.z * fog_atten;
                 if needs_soot || peak > SURF_IMPACT_EPS {
-                    let vis = trace_terrain(world_pos + world_normal * 0.45, normalize(delta), max(0.0, length(delta) - 5.0), true).material == 0u;
+                    let vis = length(delta)<=0.25 || trace_terrain(world_pos + world_normal * 0.45, safe_direction(delta), max(0.0, length(delta) - 5.0), true).material == 0u;
                     vis_bits = 0x4000u | select(0u, 0x8000u, vis);
                 }
             } else if reg.weapon.z > 0.5 {
@@ -97,9 +97,9 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
                 var pulse = 5.0 * exp(-age * select(1.15, 4.0, reg.weapon.x > 0.5)) * reg.control.z * light_gain;
                 var peak_tint = 1.9;
                 if reg.weapon.x > 1.5 { peak_tint = 2.0; pulse *= 0.7; }
-                let upper = 4.0 * peak_tint * pulse * 220.0 / (60.0 + dist * dist) * max(0.0, dot(world_normal, normalize(delta)));
+                let upper = 4.0 * peak_tint * pulse * 220.0 / (60.0 + dist * dist) * max(0.0, dot(world_normal, safe_direction(delta)));
                 if upper > SURF_IMPACT_EPS {
-                    let vis = trace_terrain(world_pos + world_normal * 0.15, normalize(delta), max(0.0, dist - 0.25), false).material == 0u;
+                    let vis = length(delta)<=0.25 || trace_terrain(world_pos + world_normal * 0.15, safe_direction(delta), max(0.0, dist - 0.25), false).material == 0u;
                     vis_bits = 0x4000u | select(0u, 0x8000u, vis);
                 }
             }

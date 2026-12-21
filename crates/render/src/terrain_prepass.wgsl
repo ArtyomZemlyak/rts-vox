@@ -1,9 +1,9 @@
-struct Out { @location(0) normal: vec4<f32>, @builtin(frag_depth) depth: f32 };
+struct Out { @location(1) surface_id:u32, @location(0) normal: vec4<f32>, @builtin(frag_depth) depth: f32 };
 @fragment fn fragment(input:In) -> Out {
     let ndc=vec2(input.uv.x*2.0-1.0,1.0-input.uv.y*2.0);
     let near=p.world_from_clip*vec4(ndc,1.0,1.0);
     let far=p.world_from_clip*vec4(ndc,0.00001,1.0);
-    let base=near.xyz/near.w;let rd=normalize(far.xyz/far.w-base);
+    let base=near.xyz/near.w;let rd=safe_direction(far.xyz/far.w-base);
     // Give the optional diagnostic section mesh a small depth interval in
     // front of the terrain ray. Normal rendering keeps this offset at zero.
     var ro=base+rd*p.look.z;
@@ -30,5 +30,24 @@ struct Out { @location(0) normal: vec4<f32>, @builtin(frag_depth) depth: f32 };
     if hit.material==0u {discard;}
     if cut_entry && hit.t<0.01 {hit.normal=-p.section.xyz;}
     let clip=p.clip_from_world*vec4(ro+rd*hit.t,1.0);
-    return Out(vec4(hit.normal*0.5+vec3(0.5),1.0),clip.z/clip.w);
+    return Out(hit.material,vec4(hit.normal*0.5+vec3(0.5),1.0),clip.z/clip.w);
+}
+
+// The second depth target uses the very same water batch as section mode.
+@group(0) @binding(22) var<storage,read> water_corners:array<vec4<f32>>;
+@vertex fn water_vertex(@builtin(vertex_index) vertex:u32,@builtin(instance_index) instance:u32)->@builtin(position) vec4<f32> {
+    let order=array<u32,6>(0u,1u,2u,0u,2u,3u);
+    let q=water_corners[instance*4u+order[vertex]];
+    var at=q.xyz;
+    if q.w>0.5 && p.world_quality.x>0.5 {
+        // A bank can retreat past the last wet cell during reconstruction.
+        // Overlap its first earthen cell only. Opaque depth then cuts the
+        // shoreline at the reconstructed slope, including in perspective.
+        let opposite=water_corners[instance*4u+((order[vertex]+2u)&3u)];
+        let corner=vec2<i32>(round(q.xz-opposite.xz));
+        let cell=vec3<i32>(floor(vec3(0.5*(q.x+opposite.x),q.y-0.01,0.5*(q.z+opposite.z))));
+        if earth(packed_material(cell+vec3(corner.x,0,0)).y) {at.x+=0.94*f32(corner.x);}
+        if earth(packed_material(cell+vec3(0,0,corner.y)).y) {at.z+=0.94*f32(corner.y);}
+    }
+    return p.clip_from_world*vec4(at,1.0);
 }

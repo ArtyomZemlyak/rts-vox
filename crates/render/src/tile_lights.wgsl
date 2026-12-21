@@ -11,6 +11,7 @@ struct Params {
     terrain_wrap:vec4<f32>,
     section:vec4<f32>,
     gi_knobs:vec4<f32>,
+    key_rgb:vec4<f32>, world_quality:vec4<f32>,
 };
 
 @group(0) @binding(0) var depth_tex: texture_depth_2d;

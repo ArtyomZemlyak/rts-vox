@@ -36,6 +36,7 @@ pub struct Cache {
     generation: u64,
     water_revision: u64,
     has_pending: bool,
+    optical: bool,
     switching: bool,
     cursor: Option<Chunk>,
     chunks: BTreeMap<Chunk, (u64, MeshBuf)>,
@@ -51,7 +52,7 @@ pub struct Cache {
 }
 
 #[inline]
-fn water_sim_time(scene: &Scene) -> f32 {
+pub(super) fn water_sim_time(scene: &Scene) -> f32 {
     (scene.sim.tick as f32 - (1.0 - scene.visual_fraction())).max(0.0)
         / sim_core::TICKS_PER_SECOND as f32
 }
@@ -424,7 +425,7 @@ fn surface_for(
                 for (axis, delta) in [(0, -1), (0, 1), (2, -1), (2, 1)] {
                     let mut q = p;
                     q[axis] = (p[axis] as i32 + delta).max(0) as u32;
-                    let neighbour = if retained(q, section) { h_at(q) } else { 0.0 };
+                    let neighbour = if q != p && retained(q, section) { h_at(q) } else { 0.0 };
                     if neighbour >= h {
                         continue;
                     }
@@ -487,6 +488,9 @@ pub fn draw(
     scene: Res<Scene>,
     lab: Option<Res<laboratory::Laboratory>>,
     mut cache: Local<Cache>,
+    mut gas: Option<ResMut<GasInput>>,
+    mood: Option<Res<render::world_light::Mood>>,
+    models: Option<Res<PolygonModels>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: Option<ResMut<Assets<Image>>>,
@@ -495,6 +499,15 @@ pub fn draw(
     let section_changed = cache.section != section;
     let reset = cache.generation != scene.generation;
     let mode = lab.as_ref().map_or(0, |l| l.metric_mode());
+    let optical = mode==0 && section.is_none() && gas.is_some()
+        && mood.is_some_and(|m| *m!=render::world_light::Mood::Legacy)
+        && models.is_some_and(|m| m.0);
+    let switch_optics=cache.optical!=optical;
+    cache.optical=optical;
+    if let Some(gas)=gas.as_mut() {
+        if reset || !optical && !gas.water_regions.is_empty() {gas.water_regions=default();}
+        gas.params.world_quality.w=if optical && !gas.water_regions.is_empty() {1.0} else {0.0};
+    }
     let tick = scene.sim.tick / 5;
     let metric_mode_changed = cache.metric != mode;
     let metric_tick_changed = matches!(mode, 6 | 9) && cache.metric_tick != tick;
@@ -502,7 +515,7 @@ pub fn draw(
     let rev = scene.sim.water.revision();
     let sim_time = water_sim_time(&scene);
     let wanted_wave_step = (sim_time * 30.0).floor() as i32;
-    if mode == 0 && !cache.regions.is_empty() && cache.wave_step != Some(wanted_wave_step) {
+    if !optical && mode == 0 && !cache.regions.is_empty() && cache.wave_step != Some(wanted_wave_step) {
         if let (Some(handle), Some(imgs)) = (cache.wave_normal_map.clone(), images.as_deref_mut()) {
             if let Some(mut img) = imgs.get_mut(&handle) {
                 fill_wave_normal_pyramid(sim_time, img.data.get_or_insert_default(), &mut cache.wave_slopes);
@@ -519,7 +532,7 @@ pub fn draw(
         }
     }
     // Fast idle path: zero allocations or ECS churn when water is dormant.
-    if !reset
+    if !reset && !switch_optics
         && !section_changed
         && !metric_changed
         && !cache.has_pending
@@ -571,7 +584,9 @@ pub fn draw(
         dirty_regions.insert(region_of(p));
     }
     cache.water_revision = rev;
+    if switch_optics {dirty_regions.extend(cache.regions.keys().copied());}
     if versions.is_empty() {
+        if let Some(gas)=gas.as_mut() {gas.water_regions=default();gas.params.world_quality.w=0.0;}
         cache.has_pending = false;
         cache.switching = false;
         for batch in cache.regions.values() {
@@ -588,7 +603,7 @@ pub fn draw(
             commands.entity(batch.entity).insert(Visibility::Hidden);
         }
     }
-    let wave_map = if let Some(imgs) = images.as_deref_mut() {
+    let wave_map = if optical {None} else if let Some(imgs) = images.as_deref_mut() {
         if cache.wave_normal_map.is_none() {
             cache.wave_step = Some(wanted_wave_step);
             cache.wave_normal_map = Some(imgs.add(make_wave_normal_image(sim_time, &mut cache.wave_slopes)));
@@ -613,6 +628,9 @@ pub fn draw(
             })
         })
         .clone();
+    if let Some(mut mat)=materials.get_mut(&ordinary).filter(|_|!optical) {
+        mat.normal_map_texture=cache.wave_normal_map.clone();
+    }
     let material = if mode == 0 {
         ordinary
     } else {
@@ -662,7 +680,7 @@ pub fn draw(
     if finished_switch {
         cache.switching = false;
     }
-    let visible = !cache.switching;
+    let visible = !cache.switching && !optical;
     for region in dirty_regions {
         let merged = merge_chunks(
             cache
@@ -671,6 +689,14 @@ pub fn draw(
                 .filter(|(&c, _)| region_of(c) == region)
                 .map(|(_, (_, b))| b),
         );
+        if let Some(gas)=gas.as_mut().filter(|_|optical) {
+            let regions=Arc::make_mut(&mut gas.water_regions);
+            if merged.pos.is_empty() {regions.remove(&region);} else {
+                let corners=merged.pos.iter().zip(&merged.nrm).map(|(p,n)|[p[0],p[1],p[2],n[1]]).collect();
+                regions.insert(region,Arc::new(corners));
+            }
+            gas.params.world_quality.w=if gas.water_regions.is_empty(){0.0}else{1.0};
+        }
         if merged.pos.is_empty() {
             let has_chunks = cache.chunks.keys().any(|&c| region_of(c) == region);
             if !has_chunks {
@@ -722,7 +748,7 @@ pub fn draw(
             );
         }
     }
-    if finished_switch {
+    if finished_switch && !optical {
         for batch in cache.regions.values() {
             if !batch.empty {
                 commands
@@ -806,6 +832,14 @@ mod tests {
         let w = Water::new();
         assert!(w.chunks().next().is_none());
         assert!(surface(&w, [0; 3]).pos.is_empty());
+    }
+    #[test]
+    fn boundary_water_has_both_outward_faces() {
+        let mut w=Water::new();
+        assert!(w.edit_volume([0,2,0],true));
+        let b=surface(&w,[0;3]);
+        assert!(b.nrm.contains(&[-1.,0.,0.]) && b.nrm.contains(&[0.,0.,-1.]));
+        assert_eq!(b.idx.len(),36);
     }
     #[test]
     fn surface_tints_are_continuous_across_chunk_edges_without_extra_faces() {

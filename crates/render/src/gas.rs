@@ -3,6 +3,8 @@
 
 mod bounds;
 mod bricks;
+#[cfg(test)]
+mod terrain_gpu_tests;
 mod display;
 pub mod distant;
 pub mod ground_detail;
@@ -133,6 +135,8 @@ pub struct GasParams {
     pub section: Vec4,
     /// Canopy transmission, sky occlusion, indirect gain and padding.
     pub gi_knobs: Vec4,
+    pub key_rgb: Vec4, // linear RGB and cloud amplitude
+    pub world_quality: Vec4, // smooth, simulation seconds, modern lighting, optical water
 }
 impl Default for GasParams {
     fn default() -> Self {
@@ -160,6 +164,8 @@ impl Default for GasParams {
             energy_sources: [EnergySource::default(); ENERGY_SOURCES],
             terrain_wrap: Vec4::ZERO,
             section: Vec4::ZERO,
+            key_rgb: Vec4::new(1.0,0.89,0.74,0.0),
+            world_quality: Vec4::ZERO,
             gi_knobs: Vec4::new(sc.canopy_transmittance, sc.voxel_sky_ao, sc.bounce_strength, 0.0),
         }
     }
@@ -227,6 +233,7 @@ pub struct GasInput {
     pub metric_revision: u64,
     /// Persistent bounded ring buffer of world-space ground stamps + water shoreline map.
     pub ground_detail: ground_detail::GroundDetail,
+    pub water_regions: Arc<crate::water_optics::Regions>,
     /// Conservative occupied height per toroidal x/z slot. Main-world only;
     /// extraction uploads words and does not copy this CPU work cache.
     pub terrain_column_top: Vec<u16>,
@@ -283,6 +290,7 @@ impl Default for GasInput {
             metric_words: Arc::new(vec![0; (8192 + 16) * 4]),
             metric_revision: 0,
             ground_detail: ground_detail::GroundDetail::default(),
+            water_regions: default(),
             terrain_column_top: Vec::new(),
             terrain_revision: 0,
             distant_uploads: default(),
@@ -364,6 +372,7 @@ impl ExtractResource for GasInput {
             metric_words: source.metric_words.clone(),
             metric_revision: source.metric_revision,
             ground_detail: source.ground_detail.extract_snapshot(),
+            water_regions: source.water_regions.clone(),
             terrain_column_top: Vec::new(),
             // One contiguous payload, even for 245760 disjoint rows of a
             // streamed x slab. A Vec allocation per row stalled extraction.
@@ -1508,7 +1517,8 @@ impl Plugin for GasPlugin {
                 embedded.to_owned()
             }
         };
-        let common = source("terrain_common.wgsl", include_str!("terrain_common.wgsl"));
+        let common = format!("{}\n{}", source("terrain_common.wgsl", include_str!("terrain_common.wgsl")),
+            source("terrain_surface.wgsl", include_str!("terrain_surface.wgsl")));
         let mut assets = app.world_mut().resource_mut::<Assets<Shader>>();
         let bounds = assets.add(Shader::from_wgsl(
             include_str!("gas_bounds.wgsl"),
@@ -1519,7 +1529,8 @@ impl Plugin for GasPlugin {
             "render/src/gas_mask.wgsl",
         ));
         let bricks = assets.add(Shader::from_wgsl(
-            source("terrain_bricks.wgsl", include_str!("terrain_bricks.wgsl")),
+            format!("{}\n{}", source("terrain_bricks.wgsl", include_str!("terrain_bricks.wgsl")),
+                source("terrain_relief.wgsl", include_str!("terrain_relief.wgsl"))),
             "render/src/terrain_bricks.wgsl",
         ));
         let distant_mip = assets.add(Shader::from_wgsl(
@@ -1554,7 +1565,8 @@ impl Plugin for GasPlugin {
                     "mesh_shadows.wgsl",
                     include_str!("mesh_shadows.wgsl")
                 )),
-                source("gas_draw.wgsl", include_str!("gas_draw.wgsl"))
+                format!("{}\n{}",source("gas_draw.wgsl", include_str!("gas_draw.wgsl")),
+                    source("water_optics.wgsl",include_str!("water_optics.wgsl")))
             ),
             "render/src/gas_draw.wgsl",
         ));
@@ -1671,6 +1683,8 @@ struct GpuRegionsUniform {
 const MAX_TILE_LIGHTS: usize = 512 * 512;
 
 struct HalfResTargets {
+    full_size: Extent3d,
+    surface_id: TextureView,
     half_dims: UVec2,
     _gi_sky: Texture,
     gi_sky_view: TextureView,
@@ -1682,7 +1696,14 @@ struct HalfResTargets {
     surf_half_view: TextureView,
 }
 impl HalfResTargets {
-    fn new(device: &RenderDevice, half_dims: UVec2) -> Self {
+    fn new(device: &RenderDevice, half_dims: UVec2, full_size: Extent3d) -> Self {
+        let surface_id = device.create_texture(&TextureDescriptor {
+            label: Some("terrain surface id"),
+            size: full_size, mip_level_count: 1, sample_count: 1,
+            dimension: TextureDimension::D2, format: TextureFormat::R8Uint,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }).create_view(&TextureViewDescriptor::default());
         let make_2d = |label: &'static str, format: TextureFormat| {
             let tex = device.create_texture(&TextureDescriptor {
                 label: Some(label),
@@ -1730,7 +1751,7 @@ impl HalfResTargets {
             ..default()
         });
         Self {
-            half_dims,
+            full_size, surface_id, half_dims,
             _gi_sky: gi_sky,
             gi_sky_view,
             _gi_bounce: gi_bounce,
@@ -1792,6 +1813,7 @@ struct Pipeline {
     ready_frames: u32,
     terrain_layout: BindGroupLayoutDescriptor,
     terrain_prepass: CachedRenderPipelineId,
+    water: crate::water_optics::WaterDepth,
 }
 impl Pipeline {
     fn ensure_half_targets(&mut self, device: &RenderDevice, full_size: Extent3d) -> &HalfResTargets {
@@ -1802,9 +1824,9 @@ impl Pipeline {
         if self
             .half_targets
             .as_ref()
-            .is_none_or(|t| t.half_dims != wanted)
+            .is_none_or(|t| t.full_size != full_size)
         {
-            self.half_targets = Some(HalfResTargets::new(device, wanted));
+            self.half_targets = Some(HalfResTargets::new(device, wanted, full_size));
         }
         self.half_targets.as_ref().expect("half-res targets")
     }
@@ -1914,6 +1936,8 @@ fn composite_layout() -> BindGroupLayoutDescriptor {
                 ),
                 (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
                 (19, texture_2d(TextureSampleType::Uint)),
+                (21, texture_2d(TextureSampleType::Uint)),
+                (23, texture_depth_2d()),
             ),
         ),
     )
@@ -1944,6 +1968,8 @@ fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
                 ),
                 (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
                 (20, storage_buffer_read_only::<Vec<u32>>(false)),
+                (21, texture_2d(TextureSampleType::Uint)),
+                (23, texture_depth_2d()),
             ),
         ),
     )
@@ -2054,6 +2080,7 @@ fn init(
                     16,
                     texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
                 ),
+                (21, texture_2d(TextureSampleType::Uint)),
             ),
         ),
     );
@@ -2082,6 +2109,7 @@ fn init(
                         StorageTextureAccess::WriteOnly,
                     ),
                 ),
+                (23, texture_depth_2d()),
             ),
         ),
     );
@@ -2108,6 +2136,7 @@ fn init(
                     19,
                     texture_storage_2d(TextureFormat::Rgba32Uint, StorageTextureAccess::WriteOnly),
                 ),
+                (21, texture_2d(TextureSampleType::Uint)),
             ),
         ),
     );
@@ -2165,6 +2194,10 @@ fn init(
                 format: NORMAL_PREPASS_FORMAT,
                 blend: None,
                 write_mask: ColorWrites::ALL,
+            }), Some(ColorTargetState {
+                format: TextureFormat::R8Uint,
+                blend: None,
+                write_mask: ColorWrites::RED,
             })],
             ..default()
         }),
@@ -2278,6 +2311,7 @@ fn init(
         ready_frames: 0,
         terrain_layout,
         terrain_prepass,
+        water: crate::water_optics::WaterDepth::new(&device,&cache,shaders.terrain.clone()),
     });
 }
 
@@ -2302,6 +2336,7 @@ fn prepare(
     trace: Option<Res<crate::timeline::RenderTrace>>,
 ) -> Result<(), BevyError> {
     let (device, queue) = gpu;
+    pipeline.water.prepare(&device,&queue,&input.water_regions);
     if pipeline.metric_revision != input.metric_revision {
         let bytes = input.metric_words.len() * 4;
         if bytes != pipeline.metric_bytes {
@@ -2756,6 +2791,7 @@ fn terrain_prepass(
             (7, pipeline.bricks.buffer.as_entire_binding()),
         )),
     );
+    let targets = pipeline.ensure_half_targets(ctx.render_device(), prepass.size);
     let span = diagnostics.time_span(ctx.command_encoder(), "terrain-prepass");
     {
         let mut pass = ctx
@@ -2770,6 +2806,10 @@ fn terrain_prepass(
                         load: LoadOp::Load,
                         store: StoreOp::Store,
                     },
+                }), Some(RenderPassColorAttachment {
+                    view: &targets.surface_id,
+                    depth_slice: None, resolve_target: None,
+                    ops: Operations { load: LoadOp::Clear(Default::default()), store: StoreOp::Store },
                 })],
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                     view: depth.view(),
@@ -2793,6 +2833,8 @@ fn terrain_prepass(
         copy.texture.texture.as_image_copy(),
         prepass.size,
     );
+    let pipeline=&mut *pipeline;
+    pipeline.water.draw(&mut ctx, &cache, &pipeline.uniform, &pipeline.terrain, prepass.size);
 }
 
 fn encode_tile_lights(
@@ -3071,6 +3113,7 @@ fn draw_gas(
             "gas surface shadow half-res",
             &cache.get_bind_group_layout(&pipeline.surf_half_layout),
             &BindGroupEntries::with_indices((
+            (21, &half_targets.surface_id),
                 (2, depth),
                 (3, pipeline.uniform.binding().unwrap()),
                 (4, pipeline.gas_pools[0].as_entire_binding()),
@@ -3105,6 +3148,7 @@ fn draw_gas(
                 (12, pipeline.bounds_pool.as_entire_binding()),
                 (14, pipeline.regions_uniform.binding().unwrap()),
                 (17, &half_targets.plume_half_view),
+                (23, &pipeline.water.view),
             )),
         );
         let plume_span = diagnostics.time_span(ctx.command_encoder(), "gas-plume-half");
@@ -3176,6 +3220,7 @@ fn shade_terrain(
             "voxel gi half-res",
             &cache.get_bind_group_layout(&pipeline.gi_layout),
             &BindGroupEntries::with_indices((
+            (21, &half_targets.surface_id),
                 (2, depth),
                 (3, pipeline.uniform.binding().unwrap()),
                 (5, pipeline.terrain.as_entire_binding()),
@@ -3203,6 +3248,8 @@ fn shade_terrain(
         "terrain colour",
         &cache.get_bind_group_layout(&pipeline.colour_layout),
         &BindGroupEntries::with_indices((
+            (23, &pipeline.water.view),
+            (21, &half_targets.surface_id),
             (2, depth),
             (3, pipeline.uniform.binding().unwrap()),
             (5, pipeline.terrain.as_entire_binding()),
@@ -3259,6 +3306,8 @@ fn composite(
         "gas draw",
         &cache.get_bind_group_layout(&pipeline.draw_layout),
         &BindGroupEntries::with_indices((
+            (23, &pipeline.water.view),
+            (21, &half_targets.surface_id),
             (0, post.source),
             (1, &pipeline.sampler),
             (2, depth),
@@ -3309,7 +3358,7 @@ mod lighting_tests {
         let sc = crate::look::scene();
         assert_eq!(GasParams::default().gi_knobs,
             Vec4::new(sc.canopy_transmittance, sc.voxel_sky_ao, sc.bounce_strength, 0.0));
-        assert_eq!(GasParams::min_size().get(), 128 + (20 + 4 * 24) * 16);
+        assert_eq!(GasParams::min_size().get(), 128 + (22 + 4 * 24) * 16);
         for src in [include_str!("terrain_common.wgsl"), include_str!("gas.wgsl"), include_str!("tile_lights.wgsl")] {
             assert!(src.contains("section:vec4<f32>,\n    gi_knobs:vec4<f32>,"));
         }
@@ -3323,7 +3372,7 @@ mod lighting_tests {
     fn composite_layout_exposes_gi_to_fragment_stage() {
         let layout = composite_layout();
         assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 14, 15, 16, 17, 18, 19]);
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 14, 15, 16, 17, 18, 19, 21, 23]);
         for e in layout.entries.iter().filter(|e| matches!(e.binding, 15 | 16)) {
             assert_eq!(e.visibility, ShaderStages::FRAGMENT);
             assert!(matches!(e.ty, BindingType::Texture {
@@ -3334,7 +3383,7 @@ mod lighting_tests {
         let terrain_layout = terrain_colour_layout();
         assert_eq!(
             terrain_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20]
+            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20, 21, 23]
         );
     }
 
@@ -3468,13 +3517,13 @@ mod lighting_tests {
 
     #[test]
     fn naga_validates_composed_lighting_passes() {
-        let common = include_str!("terrain_common.wgsl");
+        let common = concat!(include_str!("terrain_common.wgsl"), "\n", include_str!("terrain_surface.wgsl"));
         let sampling = include_str!("gas_sampling.wgsl");
         let shadow = shadows::source(include_str!("mesh_shadows.wgsl"));
         let gi = include_str!("voxel_gi_common.wgsl");
         let plume_sampling = include_str!("gas_plume_sampling.wgsl");
         let draw = format!("{common}\n{sampling}\n{}\n{shadow}\n{gi}\n{plume_sampling}\n{}",
-            include_str!("energy.wgsl"), include_str!("gas_draw.wgsl"));
+            include_str!("energy.wgsl"), concat!(include_str!("gas_draw.wgsl"),"\n",include_str!("water_optics.wgsl")));
         assert_eq!(draw.matches("fn voxel_sky_and_bounce(").count(), 1);
         assert_eq!(draw.matches("armor_flash_response(").count(), 4);
         assert!(draw.contains("let mesh_light_mask=tile_masks.y;"));
@@ -3487,6 +3536,8 @@ mod lighting_tests {
         assert!(!frag_shade.contains("physical_aerial_haze("));
         let mut cache = ShaderCache::<(), ()>::new((), WgpuFeatures::empty(), DownlevelFlags::all(), |_, _, _| Ok(()));
         for (i, (name, src)) in [
+            ("terrain_bricks.wgsl", concat!(include_str!("terrain_bricks.wgsl"),"\n",include_str!("terrain_relief.wgsl")).to_owned()),
+            ("terrain_prepass.wgsl", format!("{common}\n{}",include_str!("terrain_prepass.wgsl"))),
             ("gas_draw.wgsl", draw),
             ("gas_plume_half.wgsl", format!("{common}\n{sampling}\n{plume_sampling}\n{}", include_str!("gas_plume_half.wgsl"))),
             ("gas_display.wgsl", format!("{common}\n{sampling}\n{}", include_str!("gas_display.wgsl"))),

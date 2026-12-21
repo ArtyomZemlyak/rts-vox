@@ -84,7 +84,9 @@ fn occlusion_at(pos_px: vec2<f32>, uv: vec2<f32>) -> vec2<f32> {
     }
     let pos = view_pos(uv, d0);
     let nw = textureLoad(normal_tex, clamp(p, vec2<i32>(0, 0), hi), 0).xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
-    let n = normalize((cfg.view_from_world * vec4<f32>(nw, 0.0)).xyz);
+    let nv = (cfg.view_from_world * vec4<f32>(nw, 0.0)).xyz;
+    if dot(nv,nv) < 1e-8 {return vec2(-1.0,0.0);}
+    let n = nv * inverseSqrt(dot(nv,nv));
 
     // Полусфера выборок в касательном базисе нормали, повёрнутом
     // случайно вокруг неё.
@@ -94,7 +96,7 @@ fn occlusion_at(pos_px: vec2<f32>, uv: vec2<f32>) -> vec2<f32> {
     if (dot(t, t) < 1e-4) {
         t = vec3<f32>(0.0, 0.0, 1.0) - n * n.z;
     }
-    t = normalize(t);
+    t *= inverseSqrt(max(dot(t,t),1e-10));
     let b = cross(n, t);
 
     // Шестнадцать точек: гуще у центра, реже к краю полусферы.

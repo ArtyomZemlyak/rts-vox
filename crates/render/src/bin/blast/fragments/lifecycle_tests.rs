@@ -46,6 +46,7 @@ fn fixture(sim: BlastRange, template: voxel::unit::UnitBody) -> App {
         seen: Vec::new(),
         pending: Vec::new(),
         emitted: Vec::new(),
+        cuts: Vec::new(),
         geometry: default(),
         next_mesh: 0,
         generation: 0,

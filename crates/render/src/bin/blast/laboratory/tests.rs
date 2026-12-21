@@ -1365,6 +1365,11 @@ fn all_laboratory_experiments_reuse_core_inputs_and_the_same_physics_step() {
         for command in experiments::commands(plan) {
             assert!(direct.execute_command(command).admitted());
         }
+        // The limp course also injects a joint failure at launch, outside
+        // the command stream. Reproduce this input on the reference copy.
+        if lab.experiments[index].id == "walk-limp" {
+            assert!(direct.lab_buckle_next_leg(0).is_some());
+        }
         sim.step();
         direct.step();
         assert_eq!(

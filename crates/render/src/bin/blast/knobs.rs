@@ -645,6 +645,10 @@ const PICTURE: [Knob; 10] = [
     ),
 ];
 
+pub(super) fn world_mood(name: &str) -> render::world_light::Mood {
+    render::world_light::Mood::parse(name).expect("--look dramatic/golden, legacy, overcast or dusk")
+}
+
 /// Every knob, in the order the groups show them.
 pub fn knobs() -> impl Iterator<Item = &'static Knob> {
     WEAPON

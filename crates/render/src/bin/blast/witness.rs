@@ -1897,8 +1897,8 @@ pub(super) fn update(
     debris_art: Res<Art>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut cache: Local<PristineTemplateCache>,
-    mut cuts: Local<Vec<Option<u32>>>,
     geometry: Option<Res<PolygonModels>>,
+    lab: Option<Res<laboratory::Laboratory>>,
     atlas: Option<Res<model_atlas::Atlas>>,
     mut pbr: model_atlas::PbrAccess,
     mut old: Query<(Entity, &Witness, AnyOf<(&mut MeshMaterial3d<StandardMaterial>, &mut model_atlas::ShellBase)>)>,
@@ -1924,7 +1924,7 @@ pub(super) fn update(
         art.pending.clear();
         art.seen.clear();
         art.emitted.clear();
-        cuts.clear();
+        art.cuts.clear();
         art.generation = scene.generation;
     }
     art.geometry.update(
@@ -1942,13 +1942,13 @@ pub(super) fn update(
     // Timestamp the removal, not asynchronous mesh publication. Loaded
     // damage starts cold. Keeping this outside the mesh cache preserves F3.
     let tick = scene.sim.tick;
-    cuts.resize(art.geometry.units.len(), None);
+    art.cuts.resize(art.geometry.units.len(), None);
     for (id, unit) in art.geometry.units.iter().enumerate() {
         let removed = unit.revision.removed;
         if unit.revision.dead || removed == 0 {
-            cuts[id] = None;
+            art.cuts[id] = None;
         } else if art.emitted.get(id).is_some_and(|&last| removed > last) {
-            cuts[id] = Some(tick);
+            art.cuts[id] = Some(tick);
         }
     }
     for (entity, w, (plain, shell)) in &mut old {
@@ -1964,7 +1964,7 @@ pub(super) fn update(
                     mat.0 = art.burned_materials[finish].clone();
                 }
             } else if let Some(next) = pbr.bank.as_deref().and_then(|bank|
-                bank.cooling(&mat.0, model_atlas::heat_bucket(cuts[w.0], tick))) {
+                bank.cooling(&mat.0, model_atlas::heat_bucket(art.cuts[w.0], tick))) {
                 mat.0 = next;
             }
         } else {
@@ -2150,7 +2150,7 @@ pub(super) fn update(
             }
             replaced[id] = true;
             let base = Vec3::from(unit.anchor.map(|v| v as f32));
-            let heat = model_atlas::heat_bucket(cuts[id], tick);
+            let heat = model_atlas::heat_bucket(art.cuts[id], tick);
             for part in shared {
                 let mut transform = part.local;
                 transform.translation += base;
@@ -2162,10 +2162,9 @@ pub(super) fn update(
                 ));
             }
             for mut b in parts {
-                // Section view needs the original vertices in the main world,
-                // except unique damaged VXM2 PBR meshes which stay RENDER_WORLD
-                // so damaged units do not hoard gigabytes of CPU RAM.
-                if matches!(b.finish, Surface::Finish(_)) {
+                // Sections need damaged shell vertices too. Retain them only
+                // in the laboratory, not across the whole battle roster.
+                if matches!(b.finish, Surface::Finish(_)) || lab.as_ref().is_some_and(|l| l.active()) {
                     b.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
                 }
                 let mut transform = b.local;
@@ -2797,6 +2796,7 @@ mod tests {
                 seen: Vec::new(),
                 pending: Vec::new(),
                 emitted: Vec::new(),
+                cuts: Vec::new(),
                 geometry: default(),
                 next_mesh: 0,
                 generation,

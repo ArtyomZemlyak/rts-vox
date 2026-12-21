@@ -9,6 +9,29 @@ pub(super) const DISTANT_MIP_BASE: usize = MAX_BRICKS + MAX_BRICKS / 64;
 const DISTANT_L0_MAX: usize = (distant::MAX_SIDE as usize / 4) * (distant::MAX_SIDE as usize / 4);
 const DISTANT_L1_MAX: usize = (distant::MAX_SIDE as usize / 16) * (distant::MAX_SIDE as usize / 16);
 const DISTANT_MIP_WORDS: usize = DISTANT_L0_MAX + DISTANT_L1_MAX;
+const RELIEF_BASE: usize = DISTANT_MIP_BASE + DISTANT_MIP_WORDS;
+const RELIEF_COLUMNS: usize = 1280 * 1280;
+
+// Rebuild touched XZ tiles plus a four-column filter halo. Physical
+// addresses wrap. The shader rejects neighbours outside the logical window.
+fn relief_tiles(indices: &[u32], dims: [u32; 3]) -> Vec<u32> {
+    let [nx, ny, nz] = dims.map(|d| d / 8);
+    let mut dirty = vec![false; (nx * nz) as usize];
+    for &i in indices {
+        let x = i % nx;
+        let z = i / (nx * ny);
+        for dz in [nz - 1, 0, 1] {
+            for dx in [nx - 1, 0, 1] {
+                dirty[((x + dx) % nx + nx * ((z + dz) % nz)) as usize] = true;
+            }
+        }
+    }
+    dirty
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| v.then_some(i as u32))
+        .collect()
+}
 
 #[derive(Clone, Copy, Default, ShaderType)]
 struct DistantMipConfig {
@@ -25,6 +48,12 @@ pub(super) struct Bricks {
     layout: BindGroupLayoutDescriptor,
     build: CachedComputePipelineId,
     reduce: CachedComputePipelineId,
+    columns: CachedComputePipelineId,
+    filter: CachedComputePipelineId,
+    relief_indices: Buffer,
+    relief_pending: u32,
+    origin: UniformBuffer<UVec4>,
+    previous_origin: Option<[i32; 3]>,
     distant_config: UniformBuffer<DistantMipConfig>,
     distant_l0_indices: Buffer,
     distant_l1_indices: Buffer,
@@ -62,6 +91,8 @@ impl Bricks {
                     storage_buffer_read_only::<Vec<u32>>(false),
                     storage_buffer::<Vec<u32>>(false),
                     storage_buffer_read_only::<Vec<u32>>(false),
+                    storage_buffer_read_only::<Vec<u32>>(false),
+                    uniform_buffer::<UVec4>(false),
                 ),
             ),
         );
@@ -75,10 +106,21 @@ impl Bricks {
         let reduce = cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("terrain coarse brick build".into()),
             layout: vec![layout.clone()],
-            shader,
+            shader: shader.clone(),
             entry_point: Some("reduce".into()),
             ..default()
         });
+        let relief_pass = |name: &'static str| {
+            cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                label: Some(name.into()),
+                layout: vec![layout.clone()],
+                shader: shader.clone(),
+                entry_point: Some(name.into()),
+                ..default()
+            })
+        };
+        let columns = relief_pass("relief_columns");
+        let filter = relief_pass("relief_filter");
         let distant_layout = BindGroupLayoutDescriptor::new(
             "distant column mip build",
             &BindGroupLayoutEntries::sequential(
@@ -117,7 +159,7 @@ impl Bricks {
         Self {
             buffer: make_buffer(
                 "terrain occupied bricks and distant mip",
-                DISTANT_MIP_BASE + DISTANT_MIP_WORDS,
+                RELIEF_BASE + 2 * RELIEF_COLUMNS + 2 * (RELIEF_COLUMNS / 64),
             ),
             indices: make_buffer("terrain dirty bricks", DISTANT_MIP_BASE),
             coarse_indices: make_buffer("terrain dirty coarse bricks", DISTANT_MIP_BASE),
@@ -126,6 +168,12 @@ impl Bricks {
             layout,
             build,
             reduce,
+            columns,
+            filter,
+            relief_indices: make_buffer("dirty relief tiles", RELIEF_COLUMNS / 64),
+            relief_pending: 0,
+            origin: UniformBuffer::from(UVec4::ZERO),
+            previous_origin: None,
             distant_config: UniformBuffer::from(DistantMipConfig::default()),
             distant_l0_indices: make_buffer("distant dirty mip l0", DISTANT_L0_MAX),
             distant_l1_indices: make_buffer("distant dirty mip l1", DISTANT_L1_MAX),
@@ -310,10 +358,15 @@ impl Bricks {
             self.dirty = vec![0; count.div_ceil(64)];
             self.full = true;
         }
-        if patches.is_empty() && self.pending == 0 && !self.full {
+        // The wrapped addresses overlap after a stream shift. Fit tiles on
+        // both sides of the old and new window seams must be reclassified.
+        let moved = self.previous_origin != Some(window.origin);
+        if patches.is_empty() && self.pending == 0 && !self.full && !moved {
             return;
         }
-        if patches.iter().map(|r| r.len()).sum::<usize>() >= window.words() / 8 {
+        if moved && patches.is_empty()
+            || patches.iter().map(|r| r.len()).sum::<usize>() >= window.words() / 8
+        {
             self.full = true;
         }
         // Accumulate until submitted, even if a pipeline is still compiling.
@@ -363,6 +416,20 @@ impl Bricks {
                 queue.write_buffer(&self.coarse_indices, 0, super::le_bytes(&coarse).as_ref());
             }
         }
+        let reset = self.full || moved;
+        self.previous_origin = Some(window.origin);
+        let [ox, oy, oz] = window.origin.map(|v| v as u32);
+        self.origin.set(UVec4::new(ox, oy, oz, u32::from(reset)));
+        self.origin.write_buffer(device, queue);
+        self.relief_pending = if window.dims[0] > 1280 || window.dims[2] > 1280 {
+            0
+        } else if self.full {
+            window.dims[0] * window.dims[2] / 64
+        } else {
+            let tiles = relief_tiles(&indices, window.dims);
+            queue.write_buffer(&self.relief_indices, 0, super::le_bytes(&tiles).as_ref());
+            tiles.len() as u32
+        };
         self.config.set(UVec4::new(
             window.dims[0],
             window.dims[1],
@@ -382,6 +449,8 @@ impl Bricks {
                     self.indices.as_entire_binding(),
                     self.buffer.as_entire_binding(),
                     self.coarse_indices.as_entire_binding(),
+                    self.relief_indices.as_entire_binding(),
+                    self.origin.binding().unwrap(),
                 )),
             );
             self.group = Some((group_ids, bg));
@@ -424,6 +493,12 @@ impl Bricks {
         if self.pending == 0 {
             return true;
         }
+        let (Some(columns), Some(filter)) = (
+            cache.get_compute_pipeline(self.columns),
+            cache.get_compute_pipeline(self.filter),
+        ) else {
+            return false;
+        };
         let (Some(build), Some(reduce), Some((_, group))) = (
             cache.get_compute_pipeline(self.build),
             cache.get_compute_pipeline(self.reduce),
@@ -448,6 +523,17 @@ impl Bricks {
             pass.set_pipeline(reduce);
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(self.coarse_pending, 1, 1);
+        }
+        if self.relief_pending > 0 {
+            for kernel in [columns, filter] {
+                let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("terrain relief"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(kernel);
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(self.relief_pending, 1, 1);
+            }
         }
         self.pending = 0;
         self.coarse_pending = 0;
@@ -575,4 +661,13 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn dirty_relief_wraps_and_merges_vertical_edits() {
+    assert_eq!(RELIEF_BASE, 1059200);
+    assert_eq!(
+        relief_tiles(&[0, 4], [32, 32, 32]),
+        [0, 1, 3, 4, 5, 7, 12, 13, 15]
+    );
 }

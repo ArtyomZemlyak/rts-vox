@@ -1831,6 +1831,11 @@ impl Grade {
 /// отдельным набором, а не пятым направлением в `scene_of`. Но стоит он
 /// **здесь**: числа картинки живут в `look` и только в нём (ADR-175),
 /// иначе подбор превращается в поиск по бинарям.
+pub fn range_grade() -> Grade {
+    let s = scene();
+    if s.tonemap == Tonemap::AgX { s.grade } else { live_range_grade() }
+}
+
 pub fn live_range_grade() -> Grade {
     Grade {
         post_saturation: 1.24,

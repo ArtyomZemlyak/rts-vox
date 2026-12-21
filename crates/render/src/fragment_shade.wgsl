@@ -140,10 +140,10 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let diffuse = n_dot_l * mix(0.04, 1.0, visibility);
 
     let hemi = 0.5 + 0.5 * normal.y;
-    let sky_hemi = vec3<f32>(0.26, 0.34, 0.44);
+    let sky_hemi = select(vec3<f32>(0.26, 0.34, 0.44),p.sky.rgb,p.key_rgb.w>0.0);
     let ground_hemi = vec3<f32>(0.15, 0.11, 0.075);
     let ambient = mix(ground_hemi, sky_hemi, hemi);
-    let sun_colour = vec3<f32>(1.0, 0.89, 0.74) * p.sun.w;
+    let sun_colour = p.key_rgb.rgb * p.sun.w;
 
     let is_steel = in.material == 3u;
     var lit: vec3<f32>;
@@ -154,7 +154,7 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
         let half_vec = safe_normalize_v3(sun + view_dir);
         let n_dot_h = max(0.0, dot(normal, half_vec));
         let f0 = mix(vec3<f32>(0.04), in.albedo, 0.65);
-        let spec = f0 * pow(n_dot_h, 18.0) * 0.75 * n_dot_l * visibility * p.sun.w;
+        let spec = f0 * pow(n_dot_h, 18.0) * 0.75 * n_dot_l * visibility * sun_colour;
         lit = diffuse_part + env_refl + spec;
     } else {
         lit = in.albedo * (ambient + sun_colour * diffuse);
