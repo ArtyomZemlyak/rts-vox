@@ -537,6 +537,10 @@ def clip_polygon_plane(verts: list[np.ndarray], axis: int, plane_val: float, kee
             mid[axis] = plane_val
             _orthonormalize_vertex_inplace(mid)
             mid[11] = 1.0 if a[11] >= 0.0 else -1.0
+            if len(mid) == 24:
+                mid[12+axis] = plane_val
+                _orthonormalize_vertex_inplace(mid[12:])
+                mid[23] = a[23]
             out.append(mid)
     return out
 
@@ -599,6 +603,7 @@ def voxelize_and_assign(
     dims: tuple[int, int, int],
     turret_y: int,
     slice_to_cells: bool = True,
+    weld_reference=None,
 ):
     """Build solid voxel occupancy grid + 100% voxel-sliced triangles with exact owner bounds."""
     from scipy import ndimage
@@ -609,6 +614,10 @@ def voxelize_and_assign(
     # Ensure input tangents are strictly Gram-Schmidt orthonormal before slicing
     tan_ortho = _orthonormalize_tangents_batch(nrm, tan[:, :3], tan[:, 3])
     vert_attr = np.hstack([pos_cells, nrm, uv, tan_ortho]).astype(np.float64)
+    if weld_reference is not None:
+        ref_n, ref_uv, ref_t, ref_f = weld_reference
+        ref_t = _orthonormalize_tangents_batch(ref_n, ref_t[:,:3], ref_t[:,3])
+        ref_attrs = np.hstack([ref_n,ref_uv,ref_t])[ref_f]
     # Each entry: (poly_arr, owner_cell_xyz, layer, flags)
     sliced_polys: list[tuple[np.ndarray, tuple[int, int, int], int, int]] = []
 
@@ -651,6 +660,17 @@ def voxelize_and_assign(
             sign = -np.sign(det * orient) if det * orient else np.sign(a[11]+b[11]+c[11])
             for vertex in tri_v:
                 vertex[11] = sign
+        if weld_reference is not None:
+            # Clip both attribute sets with the very same intersections. Only
+            # the previous weld key chooses XYZ. UV and TBN remain independent.
+            ref = np.column_stack((pos_cells[faces[fi]],ref_attrs[fi]))
+            if np.ptp(ref[:,11]):
+                a,b,c = ref
+                du,dv = b[6:8]-a[6:8],c[6:8]-a[6:8]
+                orient = np.dot(np.cross(b[:3]-a[:3],c[:3]-a[:3]),ref[:,3:6].sum(0))
+                det = du[0]*dv[1]-du[1]*dv[0]
+                ref[:,11] = -np.sign(det*orient) if det*orient else np.sign(ref[:,11].sum())
+            tri_v = list(np.hstack((tri_v,ref)))
         authored_layer = int(face_layers[fi]) if turret_y > 0 else 0
         tflag = int(face_flags[fi])
 
@@ -779,11 +799,19 @@ def voxelize_and_assign(
         dtype=np.float32,
     )
 
+    locked_positions = {}
+
     def _intern_vert(v: np.ndarray) -> int:
-        v_clean = v.copy()
+        v_clean = v[:12].copy()
         _orthonormalize_vertex_inplace(v_clean)
         v32 = v_clean.astype(np.float32)
         q = np.round(v32 * q_scales).astype(np.int32).tobytes()
+        if weld_reference is not None:
+            old = v[12:].copy()
+            _orthonormalize_vertex_inplace(old)
+            key = np.round(old.astype(np.float32)*q_scales).astype(np.int32).tobytes()
+            v32[:3] = locked_positions.setdefault(key,v32[:3].copy())
+            q += v32[:3].tobytes()
         idx = vert_map.get(q)
         if idx is None:
             idx = len(out_verts)
@@ -1351,7 +1379,7 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
                   turret_y_frac=.52, turret_y_glb=None, turret_pivot_x=None, turret_pivot_z=None,
                   tex_size=1024, emissive_size=None, emissive_strength=4.5,
                   roughness_scale=1., metallic_scale=1., no_slice=False,
-                  authored_metres=False, role_override=None, impact_at=(350, 180)) -> dict:
+                  authored_metres=False, role_override=None, impact_at=(350, 180), reference_glb=None) -> dict:
     """Compile a one-frame v1 package. Diagnostic slicing never writes files."""
     manual_y = turret_y_glb
     maps = dict(albedo=albedo, normal=normal, orm=orm, emissive=emissive)
@@ -1374,6 +1402,13 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
     _validate_label(callsign, "callsign")
 
     pos, nrm, uv, tan, faces, face_layers, face_flags, detected_pivot = load_glb_merged(glb)
+    weld_reference = None
+    if reference_glb is not None:
+        rp,rn,ru,rt,rf,rl,flags,pivot = load_glb_merged(reference_glb)
+        if not (np.array_equal(rp[rf],pos[faces]) and np.array_equal(rl,face_layers)
+                and np.array_equal(flags,face_flags) and np.array_equal(pivot,detected_pivot)):
+            raise ValueError("Reference position, bearing or face ownership changed")
+        weld_reference = rn,ru,rt,rf
 
     bmin = pos.min(axis=0)
     bmax = pos.max(axis=0)
@@ -1476,6 +1511,7 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
         dims,
         turret_y,
         slice_to_cells=not no_slice,
+        weld_reference=weld_reference,
     )
     cell_records, core_box, fuel_cell, barrels, role_summary = assign_roles_and_finishes(
         occ, dims, turret_y, pivot_x_cell=pivot_x_cells

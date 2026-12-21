@@ -1,5 +1,8 @@
 //! Read-only chunk surfaces of authoritative finite-volume water.
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use super::*;
 use sim_core::blast::water::{Water, MESH_SIDE};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +13,9 @@ type Region = [u32; 3];
 const REGION_CHUNKS_SHIFT: u32 = 2;
 const FRAME_CHUNK_BUDGET: usize = 64;
 const FRAME_QUAD_BUDGET: usize = 4096;
+const WAVE_MAP_SIDE: usize = 128;
+const WAVE_MAP_MIPS: u32 = 4;
+const WAVE_UV_SCALE: f32 = 1.0 / 24.0;
 #[inline]
 fn region_of(chunk: Chunk) -> Region {
     [
@@ -35,11 +41,142 @@ pub struct Cache {
     chunks: BTreeMap<Chunk, (u64, MeshBuf)>,
     regions: BTreeMap<Region, RegionBatch>,
     material: Option<Handle<StandardMaterial>>,
+    wave_normal_map: Option<Handle<Image>>,
+    wave_step: Option<i32>,
     metric_material: Option<Handle<StandardMaterial>>,
     metric: u8,
     metric_tick: u32,
     section: Option<(usize, i32, bool)>,
 }
+
+#[inline]
+fn water_sim_time(scene: &Scene) -> f32 {
+    (scene.sim.tick as f32 - (1.0 - scene.visual_fraction())).max(0.0)
+        / sim_core::TICKS_PER_SECOND as f32
+}
+
+/// Multi-frequency crossing gravity + capillary wave normal pyramid (`128..16`).
+/// Driven strictly by simulation time so water ripples freeze 100% on pause.
+fn build_wave_normal_pyramid(sim_time: f32) -> Vec<u8> {
+    // `(freq_u, freq_v, temporal_speed, slope_amp)` with integer tile frequencies
+    // so the normal map wraps seamlessly across `ImageAddressMode::Repeat`.
+    const TRAINS: [(i32, i32, f32, f32); 6] = [
+        (2, 1, 1.35, 0.135),
+        (-1, 3, 1.85, 0.115),
+        (4, -2, 2.55, 0.085),
+        (3, 5, -2.95, 0.068),
+        (-6, 4, 3.80, 0.048),
+        (7, -8, -4.60, 0.034),
+    ];
+    let inv_n = std::f32::consts::TAU / WAVE_MAP_SIDE as f32;
+    let mut cos_u = [[0.0f32; WAVE_MAP_SIDE]; TRAINS.len()];
+    let mut sin_u = [[0.0f32; WAVE_MAP_SIDE]; TRAINS.len()];
+    let mut cos_v = [[0.0f32; WAVE_MAP_SIDE]; TRAINS.len()];
+    let mut sin_v = [[0.0f32; WAVE_MAP_SIDE]; TRAINS.len()];
+    for (ti, &(ku, kv, speed, _)) in TRAINS.iter().enumerate() {
+        let wt = sim_time * speed;
+        for i in 0..WAVE_MAP_SIDE {
+            let au = i as f32 * (ku as f32 * inv_n) + wt;
+            let av = i as f32 * (kv as f32 * inv_n);
+            cos_u[ti][i] = au.cos();
+            sin_u[ti][i] = au.sin();
+            cos_v[ti][i] = av.cos();
+            sin_v[ti][i] = av.sin();
+        }
+    }
+
+    let mut total_bytes = 0usize;
+    let mut s = WAVE_MAP_SIDE;
+    for _ in 0..WAVE_MAP_MIPS {
+        total_bytes += s * s * 4;
+        s >>= 1;
+    }
+    let mut out = Vec::with_capacity(total_bytes);
+    let mut prev_slopes = Vec::with_capacity(WAVE_MAP_SIDE * WAVE_MAP_SIDE);
+
+    for y in 0..WAVE_MAP_SIDE {
+        for x in 0..WAVE_MAP_SIDE {
+            let mut dx = 0.0f32;
+            let mut dz = 0.0f32;
+            for (ti, &(ku, kv, _, amp)) in TRAINS.iter().enumerate() {
+                // cos(au + av) = cos(au)*cos(av) - sin(au)*sin(av)
+                let c = cos_u[ti][x] * cos_v[ti][y] - sin_u[ti][x] * sin_v[ti][y];
+                // Steepened trochoidal harmonic sin(2*(au + av)) -> 2*sin*cos derivative
+                let s = sin_u[ti][x] * cos_v[ti][y] + cos_u[ti][x] * sin_v[ti][y];
+                let d_wave = (c + 0.36 * (c * c - s * s)) * amp;
+                dx += d_wave * (ku as f32 * 0.28);
+                dz += d_wave * (kv as f32 * 0.28);
+            }
+            prev_slopes.push([dx, dz]);
+            let inv_len = (dx * dx + dz * dz + 1.0).sqrt().recip();
+            let nx = (-dx * inv_len * 0.5 + 0.5).clamp(0.0, 1.0);
+            let ny = (-dz * inv_len * 0.5 + 0.5).clamp(0.0, 1.0);
+            let nz = (inv_len * 0.5 + 0.5).clamp(0.5, 1.0);
+            out.extend_from_slice(&[
+                (nx * 255.0).round() as u8,
+                (ny * 255.0).round() as u8,
+                (nz * 255.0).round() as u8,
+                255,
+            ]);
+        }
+    }
+
+    let mut side = WAVE_MAP_SIDE;
+    for _ in 1..WAVE_MAP_MIPS {
+        let next_side = side >> 1;
+        let mut next_slopes = Vec::with_capacity(next_side * next_side);
+        for y in 0..next_side {
+            for x in 0..next_side {
+                let s00 = prev_slopes[(y * 2) * side + (x * 2)];
+                let s10 = prev_slopes[(y * 2) * side + (x * 2 + 1)];
+                let s01 = prev_slopes[(y * 2 + 1) * side + (x * 2)];
+                let s11 = prev_slopes[(y * 2 + 1) * side + (x * 2 + 1)];
+                let dx = (s00[0] + s10[0] + s01[0] + s11[0]) * 0.25;
+                let dz = (s00[1] + s10[1] + s01[1] + s11[1]) * 0.25;
+                next_slopes.push([dx, dz]);
+                let inv_len = (dx * dx + dz * dz + 1.0).sqrt().recip();
+                let nx = (-dx * inv_len * 0.5 + 0.5).clamp(0.0, 1.0);
+                let ny = (-dz * inv_len * 0.5 + 0.5).clamp(0.0, 1.0);
+                let nz = (inv_len * 0.5 + 0.5).clamp(0.5, 1.0);
+                out.extend_from_slice(&[
+                    (nx * 255.0).round() as u8,
+                    (ny * 255.0).round() as u8,
+                    (nz * 255.0).round() as u8,
+                    255,
+                ]);
+            }
+        }
+        prev_slopes = next_slopes;
+        side = next_side;
+    }
+    out
+}
+
+fn make_wave_normal_image(sim_time: f32) -> Image {
+    let mut img = Image::new_uninit(
+        Extent3d {
+            width: WAVE_MAP_SIDE as u32,
+            height: WAVE_MAP_SIDE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    img.texture_descriptor.mip_level_count = WAVE_MAP_MIPS;
+    img.data = Some(build_wave_normal_pyramid(sim_time));
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..Default::default()
+    });
+    img
+}
+
 fn quad(b: &mut MeshBuf, normal: [f32; 3], corners: [[f32; 3]; 4], colour: [f32; 4]) {
     coloured_quad(b, normal, corners, [colour; 4]);
 }
@@ -50,25 +187,53 @@ fn coloured_quad(
     colours: [[f32; 4]; 4],
 ) {
     let first = b.pos.len() as u32;
+    let tangent = if normal[1].abs() > 0.5 {
+        [1.0, 0.0, 0.0, -normal[1].signum()]
+    } else if normal[0].abs() > 0.5 {
+        [0.0, 0.0, 1.0, -normal[0].signum()]
+    } else {
+        [1.0, 0.0, 0.0, normal[2].signum()]
+    };
+    let uvs = corners.map(|c| {
+        if normal[1].abs() > 0.5 {
+            [c[0] * WAVE_UV_SCALE, c[2] * WAVE_UV_SCALE]
+        } else if normal[0].abs() > 0.5 {
+            [c[2] * WAVE_UV_SCALE, c[1] * WAVE_UV_SCALE]
+        } else {
+            [c[0] * WAVE_UV_SCALE, c[1] * WAVE_UV_SCALE]
+        }
+    });
     b.pos.extend(corners);
     b.nrm.extend([normal; 4]);
     b.col.extend(colours);
+    b.uv.extend(uvs);
+    b.tan.extend([tangent; 4]);
     b.idx
         .extend([first, first + 1, first + 2, first, first + 2, first + 3]);
 }
-// A continuous, world-space tint avoids a noisy checkerboard and matches at
-// chunk boundaries. These are vertex colours on the existing surface mesh.
-fn top_colour(x: f32, z: f32, height: f32, edge: f32) -> [f32; 4] {
+// Continuous world-space tint with Beer-Lambert depth absorption and subtle shoreline meniscus.
+fn top_colour_depth(x: f32, z: f32, height: f32, edge: f32, column_depth: f32) -> [f32; 4] {
     let glint = (((x * 0.095 + z * 0.061).sin() + (z * 0.11 - x * 0.043).sin()) * 0.5 + 1.0) * 0.5;
     let shallow = (1.0 - height).clamp(0.0, 1.0);
-    let foam = edge.clamp(0.0, 1.0) * 0.20;
+    // Depth beyond 1 cell absorbs red/green wavelengths (Beer-Lambert law), shifting
+    // shallow aqua-turquoise banks into deep emerald-cerulean basins.
+    let deep = 1.0 - (-0.68 * (column_depth - 1.0).max(0.0)).exp();
+    let foam = edge.clamp(0.0, 1.0) * 0.18;
     let mix = |a: f32, b: f32| a + (b - a) * foam;
+    let base_r = (0.105 + glint * 0.040 + shallow * 0.038) * (1.0 - 0.54 * deep);
+    let base_g = (0.375 + glint * 0.058 + shallow * 0.055) * (1.0 - 0.28 * deep);
+    let base_b = (0.485 + glint * 0.068 + shallow * 0.050) * (1.0 - 0.14 * deep);
+    let alpha = (0.32 + height * 0.10 + deep * 0.075).clamp(0.32, 0.495);
     [
-        mix(0.12 + glint * 0.045 + shallow * 0.035, 0.50),
-        mix(0.39 + glint * 0.065 + shallow * 0.055, 0.73),
-        mix(0.49 + glint * 0.075 + shallow * 0.055, 0.78),
-        0.32 + height * 0.10,
+        mix(base_r, 0.48),
+        mix(base_g, 0.71),
+        mix(base_b, 0.77),
+        alpha,
     ]
+}
+#[cfg(test)]
+fn top_colour(x: f32, z: f32, height: f32, edge: f32) -> [f32; 4] {
+    top_colour_depth(x, z, height, edge, 1.0)
 }
 fn water_metric(
     water: &Water,
@@ -169,6 +334,17 @@ fn surface_for(
                 let metric = water_metric(water, p, mode, mats);
                 let colour = metric.unwrap_or([0.10, 0.31, 0.41, 0.36]);
                 if !retained([p[0], p[1] + 1, p[2]], section) || above_amt == 0 {
+                    let mut col_depth = h;
+                    for drop in 1..=3u32 {
+                        if p[1] < drop {
+                            break;
+                        }
+                        let below = amt([p[0], p[1] - drop, p[2]]);
+                        if below == 0 {
+                            break;
+                        }
+                        col_depth += (below as f32 / cap_f32).min(1.0);
+                    }
                     let colours = metric.map(|c| [c; 4]).unwrap_or_else(|| {
                         let edge = |dx: i32, dz: i32| {
                             let qx = p[0] as i32 + dx;
@@ -180,11 +356,40 @@ fn surface_for(
                         };
                         let (left, right, back, front) =
                             (edge(-1, 0), edge(1, 0), edge(0, -1), edge(0, 1));
+                        let corner_depth = |dx1: i32, dz1: i32, dx2: i32, dz2: i32| {
+                            let mut sum = col_depth;
+                            let mut count = 1.0f32;
+                            for (dx, dz) in [(dx1, dz1), (dx2, dz2), (dx1 + dx2, dz1 + dz2)] {
+                                let qx = p[0] as i32 + dx;
+                                let qz = p[2] as i32 + dz;
+                                if qx < 0 || qz < 0 {
+                                    continue;
+                                }
+                                let top_nb = h_at([qx as u32, p[1], qz as u32]);
+                                if top_nb <= 0.0 {
+                                    continue;
+                                }
+                                let mut d_nb = top_nb;
+                                for drop in 1..=3u32 {
+                                    if p[1] < drop {
+                                        break;
+                                    }
+                                    let b_amt = amt([qx as u32, p[1] - drop, qz as u32]);
+                                    if b_amt == 0 {
+                                        break;
+                                    }
+                                    d_nb += (b_amt as f32 / cap_f32).min(1.0);
+                                }
+                                sum += d_nb;
+                                count += 1.0;
+                            }
+                            sum / count
+                        };
                         [
-                            top_colour(x, z, h, left.max(back)),
-                            top_colour(x, z + 1.0, h, left.max(front)),
-                            top_colour(x + 1.0, z + 1.0, h, right.max(front)),
-                            top_colour(x + 1.0, z, h, right.max(back)),
+                            top_colour_depth(x, z, h, left.max(back), corner_depth(-1, 0, 0, -1)),
+                            top_colour_depth(x, z + 1.0, h, left.max(front), corner_depth(-1, 0, 0, 1)),
+                            top_colour_depth(x + 1.0, z + 1.0, h, right.max(front), corner_depth(1, 0, 0, 1)),
+                            top_colour_depth(x + 1.0, z, h, right.max(back), corner_depth(1, 0, 0, -1)),
                         ]
                     });
                     coloured_quad(
@@ -270,6 +475,8 @@ fn merge_chunks<'a>(chunks: impl Iterator<Item = &'a MeshBuf>) -> MeshBuf {
         out.pos.extend_from_slice(&b.pos);
         out.nrm.extend_from_slice(&b.nrm);
         out.col.extend_from_slice(&b.col);
+        out.uv.extend_from_slice(&b.uv);
+        out.tan.extend_from_slice(&b.tan);
         out.idx.extend(b.idx.iter().map(|&i| base + i));
     }
     out
@@ -281,6 +488,7 @@ pub fn draw(
     mut cache: Local<Cache>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: Option<ResMut<Assets<Image>>>,
 ) {
     let section = lab.as_ref().and_then(|l| l.section_cut());
     let section_changed = cache.section != section;
@@ -291,6 +499,24 @@ pub fn draw(
     let metric_tick_changed = matches!(mode, 6 | 9) && cache.metric_tick != tick;
     let metric_changed = metric_mode_changed || metric_tick_changed;
     let rev = scene.sim.water.revision();
+    let sim_time = water_sim_time(&scene);
+    let wanted_wave_step = (sim_time * 30.0).floor() as i32;
+    if mode == 0 && !cache.regions.is_empty() && cache.wave_step != Some(wanted_wave_step) {
+        if let (Some(handle), Some(imgs)) = (cache.wave_normal_map.clone(), images.as_deref_mut()) {
+            if let Some(mut img) = imgs.get_mut(&handle) {
+                img.data = Some(build_wave_normal_pyramid(sim_time));
+                cache.wave_step = Some(wanted_wave_step);
+            }
+        }
+        if let Some(mat_h) = cache.material.clone() {
+            if let Some(mut mat) = materials.get_mut(&mat_h) {
+                mat.uv_transform = bevy::math::Affine2::from_translation(Vec2::new(
+                    sim_time * 0.022,
+                    sim_time * 0.015,
+                ));
+            }
+        }
+    }
     // Fast idle path: zero allocations or ECS churn when water is dormant.
     if !reset
         && !section_changed
@@ -361,14 +587,26 @@ pub fn draw(
             commands.entity(batch.entity).insert(Visibility::Hidden);
         }
     }
+    let wave_map = if let Some(imgs) = images.as_deref_mut() {
+        if cache.wave_normal_map.is_none() {
+            cache.wave_step = Some(wanted_wave_step);
+            cache.wave_normal_map = Some(imgs.add(make_wave_normal_image(sim_time)));
+        }
+        cache.wave_normal_map.clone()
+    } else {
+        None
+    };
     let ordinary = cache
         .material
         .get_or_insert_with(|| {
             materials.add(StandardMaterial {
-                base_color: Color::srgba(0.90, 0.98, 1.0, 1.0),
+                base_color: Color::srgba(0.92, 0.99, 1.0, 1.0),
+                normal_map_texture: wave_map,
                 alpha_mode: AlphaMode::Blend,
-                perceptual_roughness: 0.24,
-                reflectance: 0.50,
+                metallic: 0.0,
+                perceptual_roughness: 0.068,
+                reflectance: 0.54,
+                ior: 1.333,
                 cull_mode: None,
                 ..default()
             })
@@ -680,5 +918,47 @@ mod tests {
         }
         app.update();
         assert_eq!(count_surfaces(&mut app), (0, 0));
+    }
+
+    #[test]
+    fn wave_normal_pyramid_is_unit_length_periodic_animated_and_freezes_on_pause() {
+        let map_t0 = build_wave_normal_pyramid(0.0);
+        let map_t1 = build_wave_normal_pyramid(0.45);
+        // 128^2 + 64^2 + 32^2 + 16^2 = 21760 texels * 4 bytes = 87040 bytes.
+        assert_eq!(map_t0.len(), 87040);
+        assert_ne!(map_t0, map_t1, "wave normal map must animate across simulation time");
+
+        for px in map_t0.chunks_exact(4) {
+            let nx = (px[0] as f32 / 255.0) * 2.0 - 1.0;
+            let ny = (px[1] as f32 / 255.0) * 2.0 - 1.0;
+            let nz = (px[2] as f32 / 255.0) * 2.0 - 1.0;
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            assert!((len - 1.0).abs() < 0.03, "expected unit normal, got len={len}");
+            assert!(nz > 0.70, "water ripples must stay upward-facing");
+        }
+
+        // The paused scene presents the completed tick, irrespective of stale alpha.
+        let mut app = panel::hud::tests::app();
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.tick = 40;
+            scene.paused = true;
+            scene.acc = 0.025;
+            scene.present_alpha = Some((scene.acc.to_bits(), 0.65));
+            let t_paused_a = water_sim_time(&scene);
+            assert_eq!(t_paused_a, 40.0 / sim_core::TICKS_PER_SECOND as f32);
+            scene.present_alpha = Some((scene.acc.to_bits(), 0.15));
+            let t_paused_b = water_sim_time(&scene);
+            assert_eq!(t_paused_a, t_paused_b);
+        }
+    }
+
+    #[test]
+    fn beer_lambert_depth_absorption_darkens_and_deepens_multi_cell_water() {
+        let shallow = top_colour_depth(16.0, 24.0, 0.5, 0.0, 0.5);
+        let deep = top_colour_depth(16.0, 24.0, 1.0, 0.0, 3.8);
+        assert!(deep[0] < shallow[0] && deep[1] < shallow[1]);
+        assert!(deep[3] > shallow[3], "deeper column must absorb more light");
+        assert!((0.30..=0.50).contains(&shallow[3]) && (0.30..=0.50).contains(&deep[3]));
     }
 }

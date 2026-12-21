@@ -257,7 +257,9 @@ impl PbrMaterialBank {
 
     pub fn cooling(&self, current: &Handle<StandardMaterial>, heat: Option<usize>) -> Option<Handle<StandardMaterial>> {
         let cut = self.cut.as_ref()?;
-        if !cut.hot.contains(current) { return None; }
+        if !cut.hot.contains(current) && *current != cut.cold.clean {
+            return None;
+        }
         let next = heat.map_or(&cut.cold.clean, |i| &cut.hot[i]);
         (next != current).then(|| next.clone())
     }
@@ -904,6 +906,10 @@ mod tests {
         let cold = select(PbrState::Powered, start + 4 * sim_core::TICKS_PER_SECOND as u32);
         assert_eq!(bank.burned_for(&paused), Some(burned.clone()));
         assert_eq!(bank.cooling(&paused, None), Some(cold.clone()));
+        assert_eq!(bank.cooling(&cold, None), None);
+        // Repeated hits on an alive unit re-ignite a cooled clean scar immediately,
+        // whereas burned dead wreckage never re-lights.
+        assert_eq!(bank.cooling(&cold, Some(0)), Some(fresh.clone()));
         assert_eq!(bank.cooling(&burned, Some(0)), None);
         assert_eq!(images.len(), 4);
         assert_eq!(mats.len(), 10);

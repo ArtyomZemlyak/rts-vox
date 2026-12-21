@@ -5,6 +5,25 @@ import numpy as np
 from scipy.ndimage import gaussian_filter
 
 
+PAINT = {"sand", "khaki", "ochre", "carbide", "obsidian", "satin_graphite",
+         "armor_primary", "armor_dark", "armor_light"}
+STEEL = {"gun", "steel", "gunmetal", "steel_machined", "brushed_gunmetal",
+         "machinery", "titanium", "exposed_alloy"}
+RUBBER = {"track_rubber", "vulcanized", "rubber", "belt"}
+
+
+def substrate(name, metal, rough):
+    if name in PAINT:
+        return .10, np.clip(rough, .44, .54).item()
+    if name in STEEL:
+        return .90, np.clip(rough, .235, .345).item()
+    if name in RUBBER:
+        return 0., .84
+    if name in {"carapace_silver", "carapace_slate", "smoked_titanium"}:
+        return .88, .22 if name == "carapace_silver" else .265
+    return metal, rough
+
+
 def part_phase(part_id):
     """Stable offsets in a periodic field, independent of join/clip order."""
     digest = hashlib.sha256(part_id.encode("utf8")).digest()
@@ -86,16 +105,16 @@ def weather(nt, bsdf, pigment, edge, dirt, gain, metal, team=False, *,
     noise.inputs["Scale"].default_value = 31.
     nt.links.new(geom.outputs["Position"], noise.inputs["Vector"])
     point = geom.outputs["Pointiness"]
-    convex = math_node("MULTIPLY", math_node("SUBTRACT", point, .52), 13.)
+    convex = math_node("MULTIPLY", math_node("SUBTRACT", point, .555), 16.)
     cavity = math_node("MULTIPLY", math_node("SUBTRACT", .48, point), 11.)
     ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
     ao.samples = 4
     ao.only_local = True
     ao.inputs["Distance"].default_value = .065
     exposed = ao.outputs["AO"]
-    breakup = math_node("MULTIPLY", noise.outputs["Fac"], 1.65)
+    breakup = math_node("MULTIPLY", math_node("SUBTRACT", noise.outputs["Fac"], .565), 6.)
     wear = math_node("MULTIPLY", math_node("MULTIPLY", convex, exposed),
-                     math_node("MULTIPLY", breakup, min(1., gain*3.5)))
+                     math_node("MULTIPLY", breakup, min(1., gain*2.7)))
     deposit = math_node("MULTIPLY", cavity, math_node("SUBTRACT", 1., exposed))
     grime = math_node("MULTIPLY", deposit, math_node("SUBTRACT", 1., wear))
     wear.node.label, grime.node.label = "W • exposed convex wear", "D • cavity deposits"
@@ -128,7 +147,8 @@ def weather(nt, bsdf, pigment, edge, dirt, gain, metal, team=False, *,
             enable = nt.nodes.new("ShaderNodeValue")
             enable.name = "ScoreEnable"
             enable.outputs[0].default_value = 1.
-            depth = math_node("MULTIPLY", enable.outputs[0], depth)
+            depth = math_node("MULTIPLY", enable.outputs[0],
+                              math_node("MULTIPLY", depth, math_node("MULTIPLY", convex, exposed)))
             def threshold(t):
                 return math_node("MULTIPLY", math_node("SUBTRACT", depth, t), 10.)
             primer, bare = threshold(finish.primer), threshold(finish.bare)
@@ -179,7 +199,10 @@ def team_paint(panel, name="team_paint", *, metallic_scale=.10, undercoat=.76):
     for key in ("ScoreEnable", "LinearGrain"):
         node = tree.nodes.get(key)
         if node:
-            (node.outputs if key == "ScoreEnable" else node.inputs)[0].default_value = 0.
+            if key == "ScoreEnable":
+                node.outputs[0].default_value = 0.
+            else:
+                node.inputs[0].default_value *= .4
     pigment = tree.nodes.get("PanelPigment")
     metallic = tree.nodes.get("PanelMetal")
     if pigment is None or metallic is None or "em_rgb" in mat or "team" not in name.lower():

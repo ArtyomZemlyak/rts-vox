@@ -703,7 +703,55 @@ impl Pack {
     ) -> impl Iterator<Item = (Surface, MeshBuf)> {
         let (mut shell, mut cut) = (MeshBuf::default(), MeshBuf::default());
         self.emit_pbr(
-            segment, pivot, tint, &mut shell, &mut cut, present, dent, selected, true,
+            segment,
+            pivot,
+            tint,
+            &mut shell,
+            &mut cut,
+            present,
+            dent,
+            selected,
+            true,
+            false,
+            |_| true,
+        );
+        [
+            (Surface::Shell(self.catalog_index()), shell),
+            (Surface::Cut, cut),
+        ]
+        .into_iter()
+        .filter(|(_, b)| !b.is_empty())
+    }
+
+    /// Partitioned VXM2 surface emitter for articulated sub-parts that share one
+    /// voxel volume (e.g. Foundry cannon barrels recoiling inside a turret mantlet).
+    /// Marks all `present` cells as occupied so internal joint seams never emit
+    /// fake `Surface::Cut` scars, while emitting only triangles and real blast
+    /// cuts belonging to `partition(cell) == want`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pbr_surfaces_partitioned_by(
+        &self,
+        segment: Option<usize>,
+        pivot: [f32; 3],
+        tint: [f32; 3],
+        present: impl Fn(Cell) -> bool,
+        partition: impl Fn(Cell) -> u8,
+        want: u8,
+        dent: impl Fn(Cell) -> f32,
+    ) -> impl Iterator<Item = (Surface, MeshBuf)> {
+        let (mut shell, mut cut) = (MeshBuf::default(), MeshBuf::default());
+        self.emit_pbr(
+            segment,
+            pivot,
+            tint,
+            &mut shell,
+            &mut cut,
+            present,
+            dent,
+            None,
+            true,
+            true,
+            |cell| partition(cell) == want,
         );
         [
             (Surface::Shell(self.catalog_index()), shell),
@@ -728,7 +776,17 @@ impl Pack {
     ) {
         let start = scars.pos.len();
         self.emit_pbr(
-            segment, pivot, tint, shell, scars, present, dent, selected, false,
+            segment,
+            pivot,
+            tint,
+            shell,
+            scars,
+            present,
+            dent,
+            selected,
+            false,
+            false,
+            |_| true,
         );
         for i in (start..scars.pos.len()).step_by(4) {
             scars.scars.push((i..i + 4, 0.));
@@ -747,6 +805,8 @@ impl Pack {
         dent: impl Fn(Cell) -> f32,
         selected: Option<&[Cell]>,
         record_rims: bool,
+        partitioned: bool,
+        want_cell: impl Fn(Cell) -> bool,
     ) {
         let Some(pbr) = &self.pbr else {
             return;
@@ -808,10 +868,10 @@ impl Pack {
             for &i in sel_owners.iter() {
                 let mask = open_mask(rigid, i, split, |j| state[j] >= 0.);
                 masks[i] = mask;
-                if mask == 0 {
+                let cell = rigid.cells[i].0;
+                if mask == 0 || (partitioned && !want_cell(cell)) {
                     continue;
                 }
-                let cell = rigid.cells[i].0;
                 let weight = 82 + 5 * mask.count_ones() - 9 * u32::from(pgroup.depth[i]);
                 for side in 0..6 {
                     if mask & (1 << side) == 0 {
@@ -894,7 +954,7 @@ impl Pack {
         };
 
         let both_layers = present_cells[0] > 0 && present_cells[1] > 0;
-        let mut remap = if selected.is_some() {
+        let mut remap = if selected.is_some() || partitioned {
             VertexRemap::Sparse(std::mem::take(sparse))
         } else {
             let stride = if both_layers { 4 } else { 2 };
@@ -982,7 +1042,9 @@ impl Pack {
         };
 
         for &i in sel_owners.iter() {
-            emit_owner(i);
+            if !partitioned || want_cell(rigid.cells[i].0) {
+                emit_owner(i);
+            }
         }
         if let VertexRemap::Sparse(map) = remap {
             scratch.sparse = map;

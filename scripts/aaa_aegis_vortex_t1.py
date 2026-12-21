@@ -78,8 +78,8 @@ def materials(tex, cache):
         sample = nt.nodes.new("ShaderNodeTexImage")
         sample.image = tile
         sample.projection = "BOX"
-        sample.interpolation = "Cubic"
-        sample.projection_blend = .085
+        sample.interpolation = "Linear"
+        sample.projection_blend = .015
         mapping = next(n for n in nt.nodes if n.type == "MAPPING")
         mapping.inputs["Scale"].default_value = (.58,)*3
         bump = nt.nodes.new("ShaderNodeBump")

@@ -65,6 +65,8 @@ pub struct Visual {
     mechanism_count: usize,
     jet_generation: Option<u64>,
     jet_count: usize,
+    recoil_generation: Option<u64>,
+    recoil: Vec<Recoil>,
 }
 
 #[derive(Component)]
@@ -363,6 +365,8 @@ struct PoseStamp {
     crawler_depth: u32,
     crawler_offset: [u32; 3],
     foundry_drum: bool,
+    recoil_bits: [u32; 2],
+    has_foundry_cannons: bool,
 }
 
 impl PartialEq for PoseStamp {
@@ -388,6 +392,8 @@ impl PartialEq for PoseStamp {
             && self.crawler_depth == other.crawler_depth
             && self.crawler_offset == other.crawler_offset
             && self.foundry_drum == other.foundry_drum
+            && self.recoil_bits == other.recoil_bits
+            && self.has_foundry_cannons == other.has_foundry_cannons
     }
 }
 
@@ -434,6 +440,8 @@ struct ActorFrame {
     cutter_offset: Vec3,
     foundry_drum_pivot: Option<Vec3>,
     foundry_bore_pivot: Option<Vec3>,
+    barrel_recoil: [f32; 2],
+    has_foundry_cannons: bool,
     unchanged: bool,
 }
 impl ActorFrame {
@@ -481,7 +489,13 @@ impl ActorFrame {
         }
         let rotation = if witness.3 { self.turret } else { self.hull };
         let mut local = witness.1;
-        if let Some(segment) = witness.2 {
+        if self.has_foundry_cannons && witness.3 && matches!(
+            witness.2,
+            Some(crate::witness::FOUNDRY_CANNON_0_SEG..=crate::witness::FOUNDRY_CANNON_1_SEG)
+        ) {
+            let index = witness.2.unwrap() - crate::witness::FOUNDRY_CANNON_0_SEG;
+            local.translation.x -= self.barrel_recoil[index];
+        } else if let Some(segment) = witness.2 {
             let mut posed_leg = false;
             if !self.legs.is_empty() {
                 if let Some(kind_rigs) = rigs.get(self.kind) {
@@ -498,7 +512,14 @@ impl ActorFrame {
             }
             if !posed_leg {
                 if let Some(tr) = self.walker_segments.get(segment) {
-                    return *tr;
+                    let mut out = *tr;
+                    if self.barrel_recoil[0] > 0.0
+                        && self.kind == RangeUnitKind::ArtilleryTurretT3.index()
+                        && segment == 0
+                    {
+                        out.translation -= out.rotation * (Vec3::X * self.barrel_recoil[0]);
+                    }
+                    return out;
                 }
             }
         }
@@ -511,6 +532,82 @@ impl ActorFrame {
             + rotation * local.translation;
         local.rotation = rotation * local.rotation;
         local
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Recoil {
+    last: Option<(RangeUnitKind, u32)>,
+    shot: Option<u32>,
+    // Retain the sub-tick pose on entering pause. A single-step still advances it.
+    sample: Option<(u32, f32)>,
+}
+
+impl Recoil {
+    fn observe(&mut self, kind: RangeUnitKind, fired: u32, enabled: bool,
+               tick: u32, fraction: f32, paused: bool) -> f32 {
+        let last = self.last.replace((kind, fired));
+        if !enabled || self.sample.is_some_and(|(prev, _)| prev > tick)
+            || last.is_none_or(|(k, n)| k != kind || n > fired)
+        {
+            self.shot = None;
+        } else if last != self.last {
+            self.shot = Some(tick);
+        }
+        let alpha = match self.sample {
+            Some((prev, alpha)) if paused && prev == tick => alpha,
+            _ => fraction,
+        };
+        self.sample = Some((tick, alpha));
+        let Some(start) = self.shot else { return 0.0 };
+        let age = (tick.saturating_sub(start) as f32 + alpha) / sim_core::TICKS_PER_SECOND as f32;
+        if age >= BARREL_RECOIL_WINDOW_SEC {
+            self.shot = None;
+        }
+        barrel_recoil_displacement(recoil_stroke_for_kind(kind), age)
+    }
+}
+
+const BARREL_RECOIL_KICK_SEC: f32 = 0.042;
+const BARREL_RECOIL_WINDOW_SEC: f32 = 0.85;
+
+/// Render-only physical barrel blowback + critically damped hydraulic recuperator
+/// return curve. Pure function of simulation age (`age_sec`), so recoil freezes
+/// cleanly mid-stroke when paused and never alters physics, hitboxes, or muzzles.
+fn barrel_recoil_displacement(stroke: f32, age_sec: f32) -> f32 {
+    if stroke <= 0.0 || !(0.0..BARREL_RECOIL_WINDOW_SEC).contains(&age_sec) {
+        return 0.0;
+    }
+    if age_sec < BARREL_RECOIL_KICK_SEC {
+        let u = (age_sec / BARREL_RECOIL_KICK_SEC).clamp(0.0, 1.0);
+        let one_minus = 1.0 - u;
+        stroke * (1.0 - one_minus * one_minus * one_minus)
+    } else {
+        let r = age_sec - BARREL_RECOIL_KICK_SEC;
+        let disp = stroke * (-r * 5.6).exp() * (1.0 + 3.8 * r);
+        let tail = ((BARREL_RECOIL_WINDOW_SEC - age_sec) / 0.18).clamp(0.0, 1.0);
+        disp * tail * tail * (3.0 - 2.0 * tail)
+    }
+}
+
+fn recoil_stroke_for_kind(kind: RangeUnitKind) -> f32 {
+    match kind {
+        RangeUnitKind::BehemothT3 => 2.8,
+        RangeUnitKind::NimbusT4 => 2.6,
+        RangeUnitKind::Artillery
+        | RangeUnitKind::ArtilleryT2
+        | RangeUnitKind::ArtilleryTurretT2
+        | RangeUnitKind::ArtilleryTurretT3
+        | RangeUnitKind::Fumarole => 2.2,
+        RangeUnitKind::EclipseT1 => 1.7,
+        RangeUnitKind::Tank
+        | RangeUnitKind::EidolonTank
+        | RangeUnitKind::Meridian
+        | RangeUnitKind::TurretT1
+        | RangeUnitKind::TurretT2 => 1.3,
+        RangeUnitKind::AegisVortexT1 => 1.15,
+        RangeUnitKind::LightningTank => 0.32,
+        _ => 0.0,
     }
 }
 
@@ -806,6 +903,74 @@ mod foundry_crawler_drum_pose_tests {
         assert_eq!(cutter, (0.0, 0.0));
         assert_eq!(depth, 0.0);
         assert_eq!(offset, Vec3::ZERO);
+    }
+
+    #[test]
+    fn recoil_freezes_at_fraction_and_resets_on_death_replacement_or_counter_reset() {
+        let mut r = Recoil::default();
+        let kind = RangeUnitKind::EclipseT1;
+        assert_eq!(r.observe(kind, 3, true, 20, 1.0, false), 0.0);
+        let hit = r.observe(kind, 4, true, 21, 0.57, false);
+        assert!(hit > 0.0);
+        assert_eq!(r.observe(kind, 4, true, 21, 1.0, true), hit);
+        assert_eq!(r.observe(kind, 4, false, 21, 1.0, true), 0.0);
+        assert_eq!(r.observe(kind, 4, true, 22, 1.0, false), 0.0);
+        assert_eq!(r.observe(kind, 0, true, 23, 1.0, false), 0.0);
+        assert_eq!(r.observe(RangeUnitKind::NimbusT4, 1, true, 24, 1.0, false), 0.0);
+    }
+
+    #[test]
+    fn barrel_recoil_kicks_fast_returns_critically_damped_and_slides_along_turret_axis() {
+        let stroke = recoil_stroke_for_kind(RangeUnitKind::BehemothT3);
+        assert!(stroke > 2.0);
+        assert_eq!(barrel_recoil_displacement(stroke, 0.0), 0.0);
+        let peak = barrel_recoil_displacement(stroke, BARREL_RECOIL_KICK_SEC);
+        assert!((peak - stroke).abs() < 1e-4);
+        let mid = barrel_recoil_displacement(stroke, 0.18);
+        let late = barrel_recoil_displacement(stroke, 0.45);
+        assert!(mid < peak && mid > late && late > 0.0);
+        assert_eq!(barrel_recoil_displacement(stroke, BARREL_RECOIL_WINDOW_SEC), 0.0);
+
+        let turret_rot = (Quat::from_rotation_y(0.65) * Quat::from_rotation_z(0.22)).normalize();
+        let frame = ActorFrame {
+            pos: Vec3::new(100.0, 16.0, 200.0),
+            hull: Quat::from_rotation_y(0.30),
+            turret: turret_rot,
+            turret_offset: Vec3::new(0.0, 4.0, 0.0),
+            kind: RangeUnitKind::EclipseT1.index(),
+            barrel_recoil: [1.5; 2],
+            has_foundry_cannons: true,
+            ..ActorFrame::default()
+        };
+        let turret_witness = Witness(0, Transform::IDENTITY, None, true);
+        let cannon0_witness = Witness(
+            0,
+            Transform::IDENTITY,
+            Some(crate::witness::FOUNDRY_CANNON_0_SEG),
+            true,
+        );
+        let cannon1_witness = Witness(
+            0,
+            Transform::IDENTITY,
+            Some(crate::witness::FOUNDRY_CANNON_1_SEG),
+            true,
+        );
+        let tr_turret = frame.transform(&turret_witness, &[]);
+        let tr_c0 = frame.transform(&cannon0_witness, &[]);
+        let tr_c1 = frame.transform(&cannon1_witness, &[]);
+        let expected_shift = -(turret_rot * (Vec3::X * 1.5));
+        assert!((tr_turret.translation - Vec3::new(100.0, 20.0, 200.0)).length() < 1e-5);
+        assert!(((tr_c0.translation - tr_turret.translation) - expected_shift).length() < 1e-5);
+        assert!(((tr_c1.translation - tr_turret.translation) - expected_shift).length() < 1e-5);
+        let mut frame = frame;
+        frame.barrel_recoil[1] = 0.0;
+        assert_eq!(frame.transform(&cannon1_witness, &[]), tr_turret);
+        assert_eq!(frame.transform(&cannon0_witness, &[]), tr_c0);
+        frame.has_foundry_cannons = false;
+        frame.walker_segments.resize(253, Transform::from_xyz(8.0, 1.0, 3.0));
+        assert_eq!(frame.transform(&cannon0_witness, &[]), frame.walker_segments[251]);
+        assert_eq!(frame.transform(&cannon1_witness, &[]), frame.walker_segments[252]);
+        assert_eq!(frame.transform(&turret_witness, &[]), tr_turret);
     }
 }
 /// Keep the previous shadow cells so replacement actors remove old silhouettes.
@@ -2074,6 +2239,8 @@ pub fn animate(
         cutters,
         cutter_depths,
         cutter_offsets,
+        recoil_generation,
+        recoil,
         ..
     } = &mut *v;
     let unit_count = scene.sim.units.len();
@@ -2082,6 +2249,11 @@ pub fn animate(
     cutters.resize(unit_count, (0.0, 0.0));
     cutter_depths.resize(unit_count, 0.0);
     cutter_offsets.resize(unit_count, Vec3::ZERO);
+    if *recoil_generation != Some(scene.generation) {
+        *recoil_generation = Some(scene.generation);
+        recoil.clear();
+    }
+    recoil.resize(unit_count, Recoil::default());
     let clock = scene.sim.tick as f32 + t;
     let dt = cutter_clock
         .filter(|(generation, previous)| *generation == scene.generation && clock >= *previous)
@@ -2165,6 +2337,22 @@ pub fn animate(
         };
         let foundry_drum_pivot = foundry_tools.map(crate::witness::FoundryCrawlerTools::drum_pivot);
         let foundry_bore_pivot = foundry_tools.map(crate::witness::FoundryCrawlerTools::bore_pivot);
+        let has_foundry_cannons = u.status.alive
+            && u.authored_template()
+                .and_then(crate::witness::foundry_cannons)
+                .is_some();
+        let cur_fired = scene.sim.battle.actors.get(i).map_or(0, |a| a.fired);
+        let displacement = recoil[i].observe(
+            u.kind, cur_fired, u.status.alive && u.status.weapon
+                && (has_foundry_cannons || articulated_siege),
+            scene.sim.tick, t, scene.paused,
+        );
+        // A disconnected barrel can remain visible until the mesh job finishes.
+        // Never translate a severed shell or a real Studio segment numbered 251/252.
+        let barrel_recoil = std::array::from_fn(|barrel| {
+            if displacement > 0.0 && u.barrel_connected(barrel) { displacement } else { 0.0 }
+        });
+        let recoil_bits = barrel_recoil.map(f32::to_bits);
         let crawler_idle = if foundry_tools.is_some() {
             let intact = u.status.alive
                 && u.removed.is_empty()
@@ -2503,6 +2691,8 @@ pub fn animate(
             crawler_depth,
             crawler_offset,
             foundry_drum: foundry_drum_pivot.is_some(),
+            recoil_bits,
+            has_foundry_cannons,
         };
         if cache.stamp == Some(stamp) && cache.witness_synced && has_any_witness {
             frame.unchanged = true;
@@ -2541,6 +2731,8 @@ pub fn animate(
         frame.kind = kind_idx;
         frame.foundry_drum_pivot = foundry_drum_pivot;
         frame.foundry_bore_pivot = foundry_bore_pivot;
+        frame.barrel_recoil = barrel_recoil;
+        frame.has_foundry_cannons = has_foundry_cannons;
         if u.kind == RangeUnitKind::Crawler {
             frame.cutter = cutters[i];
             frame.cutter_depth = cutter_depths[i];
@@ -3276,6 +3468,8 @@ mod tests {
             crawler_depth: 0,
             crawler_offset: [0, 0, 0],
             foundry_drum: false,
+            recoil_bits: [0; 2],
+            has_foundry_cannons: false,
         };
         let mut studio_stamp = base_stamp;
         studio_stamp.studio = true;

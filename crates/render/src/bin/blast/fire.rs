@@ -156,13 +156,18 @@ fn contact_colour(kind: ContactKind, t: f32) -> [f32; 4] {
     match kind {
         ContactKind::Flash => [12.0, 9.0, 4.5, (1.0 - t).powi(2) * 0.96],
         ContactKind::Spark => {
-            let hot = Vec3::new(8.0, 5.5, 2.3).lerp(Vec3::new(2.6, 0.75, 0.12), smooth01(t));
-            hot.extend((1.0 - smooth01((t - 0.55) / 0.45)) * 0.95)
-                .to_array()
+            // Two-stage blackbody cooling: incandescent white-orange -> bright orange -> cherry ember.
+            let mid = smooth01(t / 0.38);
+            let late = smooth01((t - 0.38) / 0.54);
+            let hot = Vec3::new(11.0, 7.8, 3.6)
+                .lerp(Vec3::new(4.6, 1.55, 0.24), mid)
+                .lerp(Vec3::new(0.85, 0.14, 0.025), late);
+            let alpha = (1.0 - smooth01((t - 0.44) / 0.46)) * 0.96;
+            hot.extend(alpha).to_array()
         }
         ContactKind::Chip => {
             let metal =
-                Vec3::new(1.3, 0.9, 0.45).lerp(Vec3::new(0.38, 0.43, 0.48), smooth01(t / 0.35));
+                Vec3::new(2.2, 1.45, 0.65).lerp(Vec3::new(0.32, 0.36, 0.40), smooth01(t / 0.42));
             metal.extend(1.0 - smooth01((t - 0.75) / 0.25)).to_array()
         }
         ContactKind::Dust | ContactKind::Foliage => [0.45, 0.43, 0.40, 0.0],

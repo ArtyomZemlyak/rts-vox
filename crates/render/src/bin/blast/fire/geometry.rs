@@ -875,33 +875,73 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             );
         } else if p.burst_dust {
             let fade = (t * 10.0).min(1.0) * (1.0 - t).powi(2);
-            let shade = 0.26 + noise(p.seed) * 0.09;
+            let shade = 0.25 + noise(p.seed) * 0.09;
+            let warm = (1.0 - smooth01(t / 0.30)).powi(2);
             puff(
                 &mut smoke,
                 at,
-                p.edge * (0.7 + t * 0.8),
-                [shade, shade * 0.88, shade * 0.72, fade * 0.18],
+                p.edge * (0.72 + t * 0.88),
+                [
+                    shade + warm * 0.16,
+                    shade * 0.89 + warm * 0.06,
+                    shade * 0.74,
+                    fade * 0.22,
+                ],
                 p,
                 t,
             );
         } else {
             let fade = (t * 8.0).min(1.0) * (1.0 - t).powi(2);
-            let shade = 0.14 + t * 0.11 + noise(p.seed) * 0.05;
-            let warm = 1.0 - smooth01(t * 2.0);
+            let shade = 0.12 + t * 0.12 + noise(p.seed) * 0.05;
+            let warm = (1.0 - smooth01(t * 2.2)).powi(2);
             puff(
                 &mut smoke,
                 at,
-                p.edge * (0.65 + t * 1.35),
+                p.edge * (0.68 + t * 1.40),
                 [
-                    shade * (0.98 + warm * 0.10),
-                    shade * 0.96,
-                    shade * (1.0 - warm * 0.22),
-                    fade * (0.14 + 0.07 * (1.0 - t)),
+                    shade * (0.98 + warm * 0.14) + warm * 0.14,
+                    shade * 0.95 + warm * 0.045,
+                    shade * (1.0 - warm * 0.25),
+                    fade * (0.16 + 0.08 * (1.0 - t)),
                 ],
                 p,
                 t,
             );
         }
+    }
+    // Hot impact/death sparks and embers cool naturally into dark soot and fine
+    // debris-dust puffs during their late trajectory without allocating extra
+    // Particle slots (`CAP = 2400` preserved).
+    for &(p, at, t) in input.particles.iter().filter(|(p, _, t)| {
+        !p.smoke
+            && *t > 0.36
+            && (p.burst_flame || matches!(p.contact, Some(ContactKind::Spark | ContactKind::Chip)))
+    }) {
+        let cool = ((t - 0.36) / 0.64).clamp(0.0, 1.0);
+        let env = (std::f32::consts::PI * cool).sin();
+        if env <= 0.02 {
+            continue;
+        }
+        let is_flame_ember = p.burst_flame;
+        let shade = if is_flame_ember {
+            0.13 + cool * 0.07 + noise(p.seed) * 0.04
+        } else {
+            0.22 + cool * 0.10 + noise(p.seed) * 0.06
+        };
+        let scale = if is_flame_ember {
+            p.edge * (0.52 + cool * 0.55)
+        } else {
+            (p.edge * (1.15 + cool * 1.45)).clamp(0.55, 2.8)
+        };
+        let alpha = env * if is_flame_ember { 0.18 } else { 0.20 };
+        puff(
+            &mut smoke,
+            at,
+            scale,
+            [shade, shade * 0.94, shade * 0.86, alpha],
+            p,
+            cool,
+        );
     }
     smoke
 }
@@ -1152,6 +1192,9 @@ fn splat(input: Input<'_>) -> MeshBuf {
                 let col = contact_colour(kind, t);
                 match kind {
                     ContactKind::Spark => {
+                        if col[3] <= 0.005 {
+                            continue;
+                        }
                         let age = (now - p.born).max(0.0);
                         let velocity = p.velocity - Vec3::Y * contact_gravity(sim) * age;
                         let radius = (p.edge * (1.0 - t * 0.45) * 0.85).max(0.18);
@@ -1842,5 +1885,59 @@ mod tests {
         } else {
             assert!(!buf.is_empty());
         }
+    }
+
+    #[test]
+    fn hot_sparks_cool_along_blackbody_curve_into_dark_smoke_and_dust_puffs_within_cap() {
+        assert_eq!(CAP, 2400);
+        let early = contact_colour(ContactKind::Spark, 0.05);
+        let mid = contact_colour(ContactKind::Spark, 0.45);
+        let late = contact_colour(ContactKind::Spark, 0.92);
+        assert!(early[0] > 9.0 && early[1] > 6.0 && early[3] > 0.9);
+        assert!(mid[0] < early[0] && mid[2] < early[2]);
+        assert!(late[3] < 0.05, "cooled spark additive glow must fade out");
+
+        let sim = BlastRange::new(config(false, false));
+        let effects = Effects::default();
+        let poses = Poses::new();
+        let spark = Particle {
+            at: Vec3::new(50.0, 20.0, 50.0),
+            velocity: Vec3::new(6.0, 10.0, 2.0),
+            born: 0.0,
+            life: 0.8,
+            edge: 0.9,
+            seed: 42,
+            smoke: false,
+            trail_smoke: false,
+            steam: false,
+            stream: false,
+            burst_flash: false,
+            burst_flame: false,
+            burst_dust: false,
+            dust_material: 0,
+            contact: Some(ContactKind::Spark),
+            floor_y: 16.0,
+        };
+        let early_slice = [(&spark, spark.at, 0.12f32)];
+        let cooled_slice = [(&spark, spark.at + Vec3::new(3.0, 2.0, 1.0), 0.68f32)];
+        let mk_input = |particles, now| Input {
+            sim: &sim,
+            effects: &effects,
+            particles,
+            eye: Vec3::new(0.0, 60.0, 120.0),
+            now,
+            fraction: 1.0,
+            poses: &poses,
+            markers: None,
+            single: (None, 2.0),
+            first_person_origin: None,
+        };
+        assert!(smoke(mk_input(&early_slice, 0.10)).is_empty());
+        let cooled_smoke = smoke(mk_input(&cooled_slice, 0.55));
+        assert!(
+            !cooled_smoke.is_empty(),
+            "cooling spark must transition into dark soot/dust smoke puff"
+        );
+        assert!(cooled_smoke.col.iter().all(|c| c[0] < 0.40 && c[3] > 0.05));
     }
 }

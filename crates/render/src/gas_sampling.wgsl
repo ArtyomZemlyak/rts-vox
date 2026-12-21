@@ -1,4 +1,5 @@
-// Exact per-display-cell samples shared by compute and fragment shading.
+// Exact per-display-cell samples and organic volumetric scattering helpers
+// shared by compute and fragment shading.
 struct Cell { flow:vec4<f32>, matter:vec4<f32> };
 @group(0) @binding(4) var<storage,read> gas:array<Cell>;
 const N:i32=48;
@@ -31,6 +32,10 @@ fn noise(v:vec3<f32>)->f32 {
 
 struct DisplayCell { matter:vec4<f32>, detail:vec4<f32> };
 fn display_side()->u32 {return u32(ceil(f32(N)*p.origin.w/p.charge.z));}
+
+// Build smooth organic billow density, continuous 3D density-gradient lobe normal,
+// and multi-step solar self-shadowing once per display cell (eliminating discontinuous
+// per-voxel hash cutoffs and cubic 2x2x2 block quantization).
 fn display_cell_at(
     gas_base:u32,
     vi:vec3<i32>,
@@ -40,33 +45,240 @@ fn display_cell_at(
     weapon_x:f32,
     source_w:f32,
 )->DisplayCell {
-    // Some groups of eight display cells share one coarse gas sample. Their
-    // silhouette reads as a large smoke cube while the other cells retain
-    // the finer edge. The transport grid and its mass are untouched.
-    let cluster=vi/2;
-    let coarse=control_y>21.0 && all(vi>=vec3(0)) && hash(cluster)>0.77;
-    let sample_cell=select(vec3<f32>(vi)+vec3(0.5),vec3<f32>(cluster*2)+vec3(1.0),coarse);
+    let sample_cell=vec3<f32>(vi)+vec3(0.5);
     let centre=sample_cell*charge_z;
-    let gas_pos=centre/origin_w;let m=field_at(gas_base,gas_pos);
+    let gas_pos=centre/origin_w;
+    let m=field_at(gas_base,gas_pos);
+    var packed_matter=vec4(m.x,0.5,0.75,m.w);
     var detail=vec4(0.0);
     if gas_may_show(m) {
-        detail.x=noise(gas_pos*1.15-vec3(0.0,p.weapon.y*0.9,0.0));
-        detail.y=hash(select(vi,cluster,coarse));
-        detail.w=(m.w*1.1+m.y*0.22)*mix(0.38,1.55,detail.x);
-        // Reuse the prepared noise to open irregular gaps in an older,
-        // high-charge shell cloud. Evaluate this once per display voxel.
+        let adv=vec3(0.0,p.weapon.y*0.85,0.0);
+        let b1=noise(gas_pos*1.22-adv);
+        let b2=noise(gas_pos*2.65-adv*1.45+vec3(5.7,2.3,8.1));
+        let billow=0.66*b1+0.34*b2;
+        detail.x=billow;
+        detail.y=b2;
+
+        // Smooth domain-border feather so plumes never clip hard against the 48^3 box.
+        let border_lo=smoothstep(vec3(0.2),vec3(3.2),gas_pos);
+        let border_hi=smoothstep(vec3(0.2),vec3(3.2),vec3(f32(N))-gas_pos);
+        let box_fade=min(min(border_lo.x,border_hi.x),min(min(border_lo.y,border_hi.y),min(border_lo.z,border_hi.z)));
+
+        let raw_mass=(m.w*1.12+m.y*0.24)*box_fade;
+        // Soft billow erosion at plume boundaries: thin edges break into round wisps
+        // while dense cores retain full body.
+        let erode_lo=mix(0.24,0.06,smoothstep(0.10,0.62,raw_mass));
+        var occ=raw_mass*mix(0.42,1.52,billow);
         if weapon_x<=0.5 && source_w>18.0 {
             let age=control_y/60.0;
-            let late=smoothstep(0.45,1.50,age);
-            detail.w*=mix(1.0,0.58*smoothstep(0.32,0.82,detail.x),late*0.8);
+            let late=smoothstep(0.42,1.55,age);
+            occ*=mix(1.0,0.60*smoothstep(0.28,0.82,billow),late*0.78);
         }
-        if detail.w>0.12+detail.y*0.15 {
+        let soft_density=max(0.0,occ-erode_lo)*smoothstep(erode_lo*0.65,erode_lo+0.20,occ)*1.18;
+        detail.w=soft_density;
+
+        if soft_density>0.002 {
             let sun=normalize(p.sun.xyz);
-            detail.z=exp(-(field_at(gas_base,gas_pos+sun*1.5).w+field_at(gas_base,gas_pos+sun*3.5).w)*0.64);
+            // Smooth 3D volumetric density gradient normal replaces cubic DDA face normals.
+            let gx=field_at(gas_base,gas_pos+vec3(0.95,0.0,0.0)).w-field_at(gas_base,gas_pos-vec3(0.95,0.0,0.0)).w;
+            let gy=field_at(gas_base,gas_pos+vec3(0.0,0.95,0.0)).w-field_at(gas_base,gas_pos-vec3(0.0,0.95,0.0)).w;
+            let gz=field_at(gas_base,gas_pos+vec3(0.0,0.0,0.95)).w-field_at(gas_base,gas_pos-vec3(0.0,0.0,0.95)).w;
+            let swirl=(vec3(b1,billow,b2)-vec3(0.5))*0.18;
+            let grad=-vec3(gx,gy,gz)+swirl+vec3(0.0,0.06,0.0);
+            let vol_n=grad*inverseSqrt(max(dot(grad,grad),1e-6));
+            packed_matter.y=clamp(0.5+0.5*dot(vol_n,sun),0.0,1.0);
+            packed_matter.z=clamp(0.5+0.5*vol_n.y,0.0,1.0);
+            let tau_sun=(field_at(gas_base,gas_pos+sun*1.4).w
+                +field_at(gas_base,gas_pos+sun*3.2).w
+                +field_at(gas_base,gas_pos+sun*5.8).w*0.55)*0.58;
+            detail.z=exp(-tau_sun);
         }
     }
-    return DisplayCell(m,detail);
+    return DisplayCell(packed_matter,detail);
 }
 fn display_cell(vi:vec3<i32>)->DisplayCell {
     return display_cell_at(0u,vi,p.origin.w,p.charge.z,p.control.y,p.weapon.x,p.source.w);
+}
+
+fn plume_hot_radiance(weapon_x:f32,t:f32)->vec3<f32> {
+    if weapon_x>1.5 {
+        return mix(mix(vec3(0.05,0.03,0.09),vec3(0.55,0.25,1.1),smoothstep(0.9,1.7,t)),
+            vec3(2.4,1.3,4.2),smoothstep(1.8,2.9,t));
+    }
+    if weapon_x>0.5 {
+        return mix(mix(vec3(0.045,0.09,0.17),vec3(0.20,0.55,1.8),smoothstep(0.9,1.8,t)),
+            vec3(0.45,1.65,5.2),smoothstep(2.2,3.2,t));
+    }
+    let red=vec3(1.3,0.025,0.001);let orange=vec3(3.8,0.42,0.008);
+    let gold=vec3(4.8,1.25,0.04);let white=vec3(9.0,5.8,2.0);
+    return mix(mix(red,orange,smoothstep(0.7,1.4,t)),mix(gold,white,smoothstep(2.5,3.1,t)),smoothstep(1.6,2.4,t));
+}
+
+// Dual-lobe Henyey-Greenstein phase function (normalized, clamped for numerical safety):
+// strong forward silver-lining peak toward the sun + soft back-scattering fill.
+fn hg_lobe(cos_theta:f32,g:f32)->f32 {
+    let g2=g*g;
+    let denom=max(1.0+g2-2.0*g*cos_theta,0.04);
+    return (1.0-g2)/(4.0*3.14159265*denom*sqrt(denom));
+}
+fn smoke_phase_sun(cos_theta:f32)->f32 {
+    return 0.72*hg_lobe(cos_theta,0.58)+0.28*hg_lobe(cos_theta,-0.22);
+}
+
+// Pre-filter active battle energy sources (bolts, muzzles, flashes) against the ray
+// segment [ro + rd*t0, ro + rd*t1] once per ray so empty plumes pay zero inner-loop cost.
+fn plume_ray_energy_mask(ro:vec3<f32>,rd:vec3<f32>,t0:f32,t1:f32)->u32 {
+    if p.energy_count.x<=0.0 {return 0u;}
+    let count=min(u32(p.energy_count.x),24u);
+    var mask=0u;
+    for(var i=0u;i<count;i++) {
+        let e=p.energy_sources[i];
+        if e.energy.w<=0.0 && e.beam.w<=0.0 {continue;}
+        var strength=select(e.beam.w*e.beam.w,1.0,e.energy.w>0.0);
+        if e.weapon.x>2.5 {strength=e.energy.w;}
+        if strength<=0.005 {continue;}
+        let centre=select(e.beam.xyz,e.energy.xyz,e.energy.w>0.0);
+        let proj=clamp(dot(centre-ro,rd),t0,t1);
+        let closest=ro+rd*proj;
+        let dsq=dot(centre-closest,centre-closest);
+        let reach_sq=select(4200.0,32000.0,e.weapon.x>2.5);
+        if dsq<reach_sq {
+            mask|=(1u<<i);
+        }
+    }
+    return mask;
+}
+
+// Evaluate bounded dynamic illumination inside a smoke sample from nearby flying bolts,
+// charging muzzles, and the region's own detonation flash.
+fn plume_dynamic_illumination(
+    mask_in:u32,
+    world_pos:vec3<f32>,
+    rd:vec3<f32>,
+    source_xyz:vec3<f32>,
+    source_w:f32,
+    charge_w:f32,
+    weapon_x:f32,
+    age:f32,
+    thinness:f32,
+)->vec3<f32> {
+    var dyn_light=vec3(0.0);
+    // Region's own transient explosion flash illuminating the cloud interior:
+    if weapon_x>=-0.2 {
+        let decay=select(1.35,3.8,weapon_x>0.5);
+        let pulse=exp(-age*decay);
+        if pulse>0.004 {
+            let gain=select(1.0,min(source_w/32.0,1.0)*min(source_w/32.0,1.0),charge_w>=0.5);
+            var flash=select(vec3(3.4,0.82,0.14),vec3(0.95,1.45,2.6),weapon_x>0.5);
+            if weapon_x>1.5 {flash=vec3(1.1,0.52,2.2);}
+            let ds=source_xyz-world_pos;
+            let dsq=dot(ds,ds);
+            let dir=ds*inverseSqrt(max(dsq,1e-4));
+            let phase=0.35+0.65*hg_lobe(dot(rd,dir),0.38)*3.2;
+            dyn_light+=flash*(pulse*gain*165.0/(42.0+dsq))*phase*thinness;
+        }
+    }
+    var mask=mask_in;
+    while mask!=0u {
+        let i=firstTrailingBit(mask);
+        mask&=mask-1u;
+        let e=p.energy_sources[i];
+        let centre=select(e.beam.xyz,e.energy.xyz,e.energy.w>0.0);
+        var strength=select(e.beam.w*e.beam.w,1.0,e.energy.w>0.0);
+        if e.weapon.x>2.5 {strength=e.energy.w;}
+        var tint=select(vec3(0.65,1.0,1.9),vec3(1.1,0.45,2.0),e.weapon.x>1.5);
+        if e.weapon.x>2.5 {tint=select(vec3(1.8,0.95,0.32),e.control.xyz*1.8,e.control.w>0.5);}
+        let delta=centre-world_pos;
+        let dsq=dot(delta,delta);
+        let dir=delta*inverseSqrt(max(dsq,1e-4));
+        let phase=0.38+0.62*hg_lobe(dot(rd,dir),0.42)*3.0;
+        dyn_light+=tint*(strength*95.0/(28.0+dsq))*phase*thinness;
+    }
+    return dyn_light;
+}
+
+// Unified organic volumetric smoke & fire sample shader (used identically by
+// half-res `gas_plume_half.wgsl` and full-res edge fallback in `gas_draw.wgsl`).
+fn shade_organic_plume_sample(
+    sample:DisplayCell,
+    gas_base:u32,
+    gas_pos:vec3<f32>,
+    world_pos:vec3<f32>,
+    rd:vec3<f32>,
+    sun:vec3<f32>,
+    origin_w:f32,
+    source_xyz:vec3<f32>,
+    source_w:f32,
+    charge_w:f32,
+    weapon_x:f32,
+    age:f32,
+    is_steam:bool,
+    light_mask:u32,
+    wisp_noise:f32,
+)->vec4<f32> {
+    let billow=clamp(sample.detail.x*0.78+wisp_noise*0.22,0.0,1.0);
+    let fine=sample.detail.y;
+    // Continuous subcell billow erosion completely dissolves voxel cell silhouettes.
+    let wisp_erode=mix(0.62,1.32,wisp_noise);
+    let density=max(0.0,sample.detail.w*wisp_erode-0.018*(1.0-billow));
+    if density<=0.0015 {
+        return vec4(0.0);
+    }
+    let lobe_sun=sample.matter.y*2.0-1.0;
+    let lobe_up=sample.matter.z*2.0-1.0;
+    let self_shadow=clamp(sample.detail.z,0.0,1.0);
+    let shade=0.32+0.68*clamp(0.5+0.5*lobe_sun,0.0,1.0);
+
+    // Beer-Powder multi-scattering + Henyey-Greenstein solar silver-lining rim:
+    let cos_sun=dot(rd,sun);
+    let phase=smoke_phase_sun(cos_sun);
+    let powder=1.0-0.50*exp(-density*2.8);
+    let sun_col=vec3(1.0,0.89,0.74)*p.sun.w;
+    let sky_amb=vec3(0.20,0.27,0.37)*(0.48+0.52*clamp(0.5+0.5*lobe_up,0.0,1.0));
+    let ground_amb=vec3(0.14,0.10,0.065)*(0.55-0.45*clamp(lobe_up,-1.0,1.0));
+
+    let dust=1.0-smoothstep(24.0,50.0,world_pos.y);
+    // Rich dark burning-oil charcoal soot aloft transitioning to warm kicked-up earth dust near ground.
+    let soot_albedo=mix(vec3(0.088,0.098,0.112),vec3(0.215,0.162,0.098),dust);
+    let silver_lining=sun_col*self_shadow*phase*powder*2.35;
+    let direct_lobe=sun_col*(shade*self_shadow*0.58);
+    let thinness=0.35+0.65*exp(-density*1.4);
+    let dyn_light=plume_dynamic_illumination(
+        light_mask,world_pos,rd,source_xyz,source_w,charge_w,weapon_x,age,thinness
+    );
+
+    let interior_glow=field_at(gas_base,gas_pos+rd*2.4).x;
+    var inner_colour=select(vec3(0.28,0.052,0.005),vec3(0.04,0.07,0.12),weapon_x>0.5);
+    if weapon_x>1.5 {inner_colour=vec3(0.07,0.03,0.13);}
+    var fire_phase=1.0;
+    if weapon_x<=0.5 {
+        let flame_pattern=smoothstep(0.40,0.78,billow*0.78+fine*0.22);
+        let fire_end=mix(0.65,1.20,clamp((source_w-24.0)/56.0,0.0,1.0));
+        fire_phase=(1.0-smoothstep(0.06,fire_end,age+(fine-0.5)*0.36))*flame_pattern;
+    }
+
+    let smoke=soot_albedo*(sky_amb+ground_amb+direct_lobe+silver_lining+dyn_light)
+        +dyn_light*0.085
+        +inner_colour*interior_glow*exp(-age*0.45)*fire_phase;
+
+    let temperature=sample.matter.x*1.6+0.3+(billow-0.45)*0.8;
+    let energy_mottle=smoothstep(0.36,0.79,billow*0.55+fine*0.45);
+    let glow=select(smoothstep(0.7,1.18,temperature)*fire_phase,
+        smoothstep(1.15,2.55,temperature)*mix(0.08,1.0,energy_mottle),weapon_x>0.5);
+    let radiance=plume_hot_radiance(weapon_x,select(min(temperature,2.35),temperature,weapon_x>0.5));
+    let flame_light=select(0.30+shade*0.40,0.48+shade*0.52,weapon_x>0.5);
+    var colour=mix(smoke,radiance*flame_light,glow);
+    if is_steam {
+        let steam_albedo=vec3(0.72,0.77,0.82);
+        colour=steam_albedo*(sky_amb*1.25+direct_lobe*0.85+silver_lining*1.15+dyn_light*0.65);
+    }
+    return vec4(colour,density);
+}
+
+// Compress only the dense part of the smoke response. Scale premultiplied
+// radiance with coverage so silhouettes and the half-res interior agree.
+fn plume_result(light:vec3<f32>, transmit:f32, steam:bool)->vec4<f32> {
+    let coverage=1.0-transmit;
+    let scale=select(1.0-0.115*coverage*coverage,1.0,steam);
+    return vec4(light*scale,1.0-coverage*scale);
 }

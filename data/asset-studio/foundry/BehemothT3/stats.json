@@ -91,7 +91,7 @@
     ]
   ],
   "input_tris": 41984,
-  "sliced_verts": 165572,
+  "sliced_verts": 200994,
   "sliced_tris": 211602,
   "audit": {
     "max_tri_span": 1.0,
@@ -110,20 +110,20 @@
   "roughness_scale": 1.0,
   "metallic_scale": 1.0,
   "qoi_bytes": {
-    "albedo": 4193655,
-    "normal": 5990630,
-    "orm": 6430564,
-    "emissive": 1201
+    "albedo": 4497287,
+    "normal": 5656124,
+    "orm": 6527136,
+    "emissive": 1279
   },
-  "vxm_bytes": 27991017,
+  "vxm_bytes": 29757049,
   "sections": {
     "header": 74,
     "cells": 41805,
-    "vertices": 7947456,
+    "vertices": 9647712,
     "triangles": 3385632,
-    "albedo": 4193655,
-    "normal": 5990630,
-    "orm": 6430564,
-    "emissive": 1201
+    "albedo": 4497287,
+    "normal": 5656124,
+    "orm": 6527136,
+    "emissive": 1279
   }
 }

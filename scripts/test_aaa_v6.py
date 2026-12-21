@@ -34,7 +34,7 @@ class MaterialTests(unittest.TestCase):
                 self.assertTrue(plain["finish"]["scratches"])
                 self.assertAlmostEqual(plain["finish"]["grain"], .15)
                 self.assertFalse(iff["finish"]["scratches"])
-                self.assertEqual(iff["finish"]["grain"], 0)
+                self.assertAlmostEqual(iff["finish"]["grain"], .15*.4)
                 self.assertAlmostEqual(iff["metallic"], .025)
             finally:
                 for mat in (team,panel):

@@ -103,7 +103,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src data: blob:">
-<title>rts-vox — AAA PBR (VXM2) In-Engine Showcase</title>
+<title>rts-vox · V7 · Танковая мастерская</title>
 <style>
   :root {{ color-scheme: dark; --bg: #080c14; --card: #101726; --border: #22304a; --accent: #38bdf8; --text: #e2e8f0; --muted: #94a3b8; }}
   * {{ box-sizing: border-box; }}
@@ -139,7 +139,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
 </style>
 </head>
 <body>
-<h1>rts-vox — AAA 3D PBR (VXM2) In-Engine Showcase</h1>
+<h1>rts-vox · V7 · Танковая мастерская</h1>
 <div class="lead">
   Сравните концепт с игровыми кадрами и студийной моделью. Вращайте камеру мышью, меняйте масштаб колесом.
   В игре освещение зависит от сцены. Нажмите на снимок, чтобы увеличить его.
@@ -186,7 +186,7 @@ for (const item of DATA) {{
         <div style="font-size:12px;color:#94a3b8">${{item.subtitle}}</div>
       </div>
       <div class="pill-row">
-        <span class="pill accent">VXM2 v1 · PBR · PMREM · AgX</span>
+        <span class="pill accent">VXM2 v1 · PBR · AgX</span>
         <span class="pill">Текстуры: ${{st.tex_size || '?'}}px · Em ${{st.map_sizes?.emissive || st.tex_size}}px</span>
         <span class="pill">Вокселей: ${{st.cells || '?'}} @ ${{st.mm || '?'}}мм</span>
         <span class="pill">Слайс: ${{st.sliced_tris || '?'}} tris (out_owner=${{st.audit ? st.audit.outside_owner_tris : '?'}})</span>
@@ -197,7 +197,7 @@ for (const item of DATA) {{
     <div class="grid">
       <div class="panel">
         <div class="panel-hdr">
-          <span>Студийный 3D предпросмотр (Three.js r170 PMREM + AgX + Bloom, FOV 20°)</span>
+          <span>Студийный свет · WebGL · FOV 20°</span>
           <div style="display:flex;gap:5px;flex-wrap:wrap">
             <select class="ctrl channel" aria-label="Канал текстуры">${{modes.map(m=>`<option>${{m}}</option>`).join('')}}</select>
             <button class="ctrl btn-bump">Bump ON</button>
@@ -239,7 +239,9 @@ for (const item of DATA) {{
 
   const vp = sec.querySelector(".viewport");
   const renderer = new THREE.WebGLRenderer({{ antialias: true, powerPreference: 'high-performance' }});
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 3));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.setSize(vp.clientWidth, vp.clientHeight);
   // Match blast.exe AgX tonemapping (`crates/render/src/bin/blast.rs:2341`)
   renderer.toneMapping = THREE.AgXToneMapping || THREE.ACESFilmicToneMapping;
@@ -256,7 +258,7 @@ for (const item of DATA) {{
   const envTex = environment.texture;
   room.dispose();
   scene.environment = envTex;
-  scene.environmentIntensity = 0.73;
+  scene.environmentIntensity = 0.56;
   pmrem.dispose();
 
   const camera = new THREE.PerspectiveCamera(20, vp.clientWidth / vp.clientHeight, 0.1, 250);
@@ -265,15 +267,19 @@ for (const item of DATA) {{
   controls.dampingFactor = 0.07;
 
   // Balanced 3-point key/rim/fill studio lighting matching Diorama sunlight + sky bounce
-  const hemi = new THREE.HemisphereLight(0xc2dcff, 0x2c251e, 0.85);
+  const hemi = new THREE.HemisphereLight(0xc2dcff, 0x2c251e, 0.39);
   scene.add(hemi);
-  const key = new THREE.DirectionalLight(0xfff3e2, 2.4);
+  const key = new THREE.DirectionalLight(0xfff3e2, 3.15);
   key.position.set(14, 18, 12);
+  key.castShadow = true;
+  key.shadow.mapSize.set(2048,2048);
+  key.shadow.bias = -.00012;
+  key.shadow.normalBias = .008;
   scene.add(key);
   const rim = new THREE.DirectionalLight(0x5ec8ff, 1.35);
   rim.position.set(-16, 10, -13);
   scene.add(rim);
-  const fill = new THREE.DirectionalLight(0x9fb4cc, 0.65);
+  const fill = new THREE.DirectionalLight(0x9fb4cc, 0.36);
   fill.position.set(-9, 5, 15);
   scene.add(fill);
 
@@ -281,13 +287,17 @@ for (const item of DATA) {{
   scene.add(grid);
 
   // Real HDR post-processing pipeline with UnrealBloomPass tuned for AgX emissive parity
-  const composer = new EffectComposer(renderer);
+  const target = new THREE.WebGLRenderTarget(vp.clientWidth,vp.clientHeight,{{
+    type:THREE.HalfFloatType, samples:Math.min(4,renderer.capabilities.maxSamples)
+  }});
+  const composer = new EffectComposer(renderer,target);
+  composer.setPixelRatio(renderer.getPixelRatio());
   composer.addPass(new RenderPass(scene, camera));
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(vp.clientWidth, vp.clientHeight),
-    0.145, // strength
-    0.25, // radius
-    1.2   // HDR threshold
+    0.105, // strength
+    0.12, // radius
+    1.45   // HDR threshold
   );
   composer.addPass(bloomPass);
   composer.addPass(new OutputPass());
@@ -435,6 +445,7 @@ for (const item of DATA) {{
           turretNode = obj;
         }}
         if (obj.isMesh) {{
+          obj.castShadow = obj.receiveShadow = true;
           const source = obj.material;
           if (!source.map || !source.normalMap || !source.roughnessMap || !source.aoMap || !source.emissiveMap)
             throw new Error('Missing required PBR texture');
@@ -445,7 +456,9 @@ for (const item of DATA) {{
           mat.userData.normalY = mat.normalScale.y;
           materials.add(mat);
           for (const tex of [mat.map,mat.normalMap,mat.roughnessMap,mat.aoMap,mat.emissiveMap]) {{
-            tex.anisotropy = 8; textures.add(tex);
+            tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+            tex.needsUpdate = true;
+            textures.add(tex);
           }}
           if (!coldORM) coldORM = burned(mat.roughnessMap);
           source.dispose();
@@ -465,6 +478,11 @@ for (const item of DATA) {{
       scene.add(model);
 
       const radius = size.length() * 0.50;
+      const span = 1.04*radius;
+      Object.assign(key.shadow.camera,{{left:-span,right:span,bottom:-span,top:span,near:12,far:42}});
+      key.shadow.camera.updateProjectionMatrix();
+      key.target.position.y = size.y*.5;
+      scene.add(key.target);
       const dist = radius / Math.sin(THREE.MathUtils.degToRad(10)) * Math.max(.69, 1.01 / camera.aspect);
       initTarget = new THREE.Vector3(0, size.y * 0.44, 0);
       camFront = new THREE.Vector3(dist * 0.68, dist * 0.34, dist * 0.64).add(initTarget);
@@ -545,7 +563,7 @@ for (const item of DATA) {{
     if (sec.isConnected) return;
     cancelAnimationFrame(frame);
     removal.disconnect(); observer.disconnect(); resize.disconnect(); controls.dispose();
-    stripEnv?.dispose(); raw.dispose();
+    stripEnv?.dispose(); raw.dispose(); key.shadow.dispose();
     for (const object of [...textures,...materials,...composer.passes,composer,environment,renderer]) object.dispose?.();
     scene.traverse(obj => obj.geometry?.dispose());
   }});

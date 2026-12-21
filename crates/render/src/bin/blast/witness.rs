@@ -162,6 +162,7 @@ struct ModelParts {
     ready: GroupMask,
     parts: Vec<CachedPart>,
     crawler_tools_with_root: bool,
+    foundry_cannons_with_root: bool,
 }
 
 impl ModelParts {
@@ -181,6 +182,7 @@ impl ModelParts {
 
     fn configure_crawler_tools(&mut self, key: ModelKey, template: &voxel::unit::UnitBody) {
         self.set_crawler_tools_with_root(caches_foundry_crawler_tools(key, template));
+        self.set_foundry_cannons_with_root(caches_foundry_cannons(key, template));
     }
 
     fn set_crawler_tools_with_root(&mut self, enabled: bool) {
@@ -190,8 +192,19 @@ impl ModelParts {
         }
     }
 
+    fn set_foundry_cannons_with_root(&mut self, enabled: bool) {
+        if self.foundry_cannons_with_root != enabled {
+            self.clear();
+            self.foundry_cannons_with_root = enabled;
+        }
+    }
+
     fn cache_group(&self, segment: Option<usize>) -> Option<usize> {
-        cache_group(segment, self.crawler_tools_with_root)
+        cache_group_parts(
+            segment,
+            self.crawler_tools_with_root,
+            self.foundry_cannons_with_root,
+        )
     }
 
     fn prepare(
@@ -249,6 +262,8 @@ impl ModelParts {
 pub(super) const FOUNDRY_CRAWLER_DRUM_SEG: usize = 255;
 pub(super) const FOUNDRY_CRAWLER_MAST_SEG: usize = 254;
 pub(super) const FOUNDRY_CRAWLER_BORE_SEG: usize = 253;
+pub(super) const FOUNDRY_CANNON_1_SEG: usize = 252;
+pub(super) const FOUNDRY_CANNON_0_SEG: usize = 251;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FoundryCrawlerPart {
@@ -258,11 +273,28 @@ pub(super) enum FoundryCrawlerPart {
     Bore,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FoundryCannonPart {
+    Turret = 0,
+    Cannon0 = 1,
+    Cannon1 = 2,
+}
+
+#[cfg(test)]
 fn cache_group(segment: Option<usize>, crawler_tools_with_root: bool) -> Option<usize> {
+    cache_group_parts(segment, crawler_tools_with_root, false)
+}
+
+fn cache_group_parts(
+    segment: Option<usize>,
+    crawler_tools_with_root: bool,
+    foundry_cannons_with_root: bool,
+) -> Option<usize> {
     match segment {
         Some(FOUNDRY_CRAWLER_BORE_SEG..=FOUNDRY_CRAWLER_DRUM_SEG) if crawler_tools_with_root => {
             None
         }
+        Some(FOUNDRY_CANNON_0_SEG..=FOUNDRY_CANNON_1_SEG) if foundry_cannons_with_root => None,
         other => other,
     }
 }
@@ -404,6 +436,134 @@ fn select_foundry_crawler_tools(
 ) -> Option<&'static FoundryCrawlerTools> {
     (polygonal && !dead && dents_empty && cols_match)
         .then(|| foundry_crawler_tools_ref(pristine))
+        .flatten()
+}
+
+pub(super) struct FoundryCannons {
+    template: &'static std::sync::Arc<voxel::unit::UnitBody>,
+    size: [u8; 3],
+    turret_y: u8,
+    owner: &'static voxel::topo::joints::Joints,
+    cannon_0_id: u8,
+    cannon_1_id: Option<u8>,
+}
+
+impl FoundryCannons {
+    #[cfg(feature = "foundry")]
+    fn build_for(kind: RangeUnitKind) -> Option<Self> {
+        let (template, plan, _) = sim_core::blast::foundry::export_joints(kind)?;
+        if !template.segments.is_empty() || template.turret_y == 0 {
+            return None;
+        }
+        let (_, joints) = plan.iter().find(|(frame, _)| *frame == 0)?;
+        if !joints.has_seams() {
+            return None;
+        }
+        let names = joints.names();
+        let cannon_0_id = u8::try_from(names.iter().position(|n| n == "cannon_0")?).ok()?;
+        let cannon_1_id = names
+            .iter()
+            .position(|n| n == "cannon_1")
+            .and_then(|idx| u8::try_from(idx).ok())
+            .filter(|&id| id != cannon_0_id);
+        let vol = &template.vol;
+        let size = [vol.nx, vol.ny, vol.nz];
+        let turret_y = template.turret_y;
+        let (mut has_turret, mut has_c0, mut has_c1) = (false, false, false);
+        for z in 0..vol.nz {
+            for y in turret_y..vol.ny {
+                for x in 0..vol.nx {
+                    if !vol.get(usize::from(x), usize::from(y), usize::from(z)) {
+                        continue;
+                    }
+                    let id = joints.owner([x, y, z]);
+                    if id == cannon_0_id {
+                        has_c0 = true;
+                    } else if Some(id) == cannon_1_id {
+                        has_c1 = true;
+                    } else {
+                        has_turret = true;
+                    }
+                }
+            }
+        }
+        if !has_turret || !has_c0 {
+            return None;
+        }
+        let cannon_1_id = cannon_1_id.filter(|_| has_c1);
+        Some(Self {
+            template,
+            size,
+            turret_y,
+            owner: joints,
+            cannon_0_id,
+            cannon_1_id,
+        })
+    }
+
+    #[cfg(not(feature = "foundry"))]
+    fn build_for(_kind: RangeUnitKind) -> Option<Self> {
+        None
+    }
+
+    pub(super) fn classify(&self, cell: [u8; 3]) -> FoundryCannonPart {
+        if cell[0] >= self.size[0]
+            || cell[1] < self.turret_y
+            || cell[1] >= self.size[1]
+            || cell[2] >= self.size[2]
+        {
+            return FoundryCannonPart::Turret;
+        }
+        let owner = self.owner.owner(cell);
+        if owner == self.cannon_0_id {
+            FoundryCannonPart::Cannon0
+        } else if Some(owner) == self.cannon_1_id {
+            FoundryCannonPart::Cannon1
+        } else {
+            FoundryCannonPart::Turret
+        }
+    }
+
+    pub(super) fn has_cannon_1(&self) -> bool {
+        self.cannon_1_id.is_some()
+    }
+}
+
+fn cached_foundry_cannons() -> &'static [FoundryCannons] {
+    static CACHE: std::sync::OnceLock<Vec<FoundryCannons>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        RangeUnitKind::ALL
+            .into_iter()
+            .filter_map(FoundryCannons::build_for)
+            .collect()
+    })
+}
+
+pub(super) fn foundry_cannons(
+    template: &std::sync::Arc<voxel::unit::UnitBody>,
+) -> Option<&'static FoundryCannons> {
+    cached_foundry_cannons()
+        .iter()
+        .find(|c| std::sync::Arc::ptr_eq(template, c.template))
+}
+
+fn foundry_cannons_ref(template: &voxel::unit::UnitBody) -> Option<&'static FoundryCannons> {
+    cached_foundry_cannons()
+        .iter()
+        .find(|c| std::ptr::eq(template, std::sync::Arc::as_ptr(c.template)))
+}
+
+fn caches_foundry_cannons(key: ModelKey, template: &voxel::unit::UnitBody) -> bool {
+    key.is_polygonal() && foundry_cannons_ref(template).is_some()
+}
+
+fn select_foundry_cannons(
+    pristine: &voxel::unit::UnitBody,
+    polygonal: bool,
+    dead: bool,
+) -> Option<&'static FoundryCannons> {
+    (polygonal && !dead)
+        .then(|| foundry_cannons_ref(pristine))
         .flatten()
 }
 
@@ -865,6 +1025,79 @@ mod foundry_crawler_drum_tests {
     }
 }
 
+#[cfg(all(test, feature = "foundry"))]
+mod foundry_cannon_recoil_tests {
+    use super::*;
+
+    #[test]
+    fn foundry_tanks_partition_cannons_with_zero_fake_scars_and_exact_triangle_conservation() {
+        for (kind, expect_twin) in [
+            (RangeUnitKind::EclipseT1, true),
+            (RangeUnitKind::AegisVortexT1, false),
+            (RangeUnitKind::BehemothT3, false),
+            (RangeUnitKind::NimbusT4, false),
+        ] {
+            let tpl = sim_core::blast::foundry::template(kind).expect("foundry tank template");
+            let pack = polygon::bound(tpl).expect("foundry tank pack");
+            assert!(pack.is_pbr(), "{kind:?} expected VXM2 PBR pack");
+            let cannons = foundry_cannons(tpl).expect("foundry tank cannons");
+            assert_eq!(cannons.has_cannon_1(), expect_twin, "{kind:?} twin cannon mismatch");
+
+            let pivot = render::model::root_centre(tpl);
+            let tint = [0.14, 0.30, 0.40];
+            let turret_y = tpl.turret_y;
+            let vol = &tpl.vol;
+            let present_upper = |[x, y, z]: [u8; 3]| {
+                y >= turret_y && vol.get(usize::from(x), usize::from(y), usize::from(z))
+            };
+
+            assert_eq!(tpl.weapon_paths().len(), if expect_twin { 2 } else { 1 });
+            assert!(select_foundry_cannons(tpl, true, true).is_none());
+            assert!(select_foundry_cannons(tpl, false, false).is_none());
+            // Compare multisets of oriented triangles. Counts alone would miss
+            // a duplicated face replacing a different one of equal area.
+            let faces = |surfaces: Vec<(Surface, MeshBuf)>| {
+                let mut out = Vec::new();
+                for (surface, mesh) in surfaces {
+                    assert_eq!(mesh.idx.len() % 3, 0);
+                    for tri in mesh.idx.chunks_exact(3) {
+                        let corner = |i: usize| mesh.pos[tri[i] as usize].map(f32::to_bits);
+                        out.push((surface == Surface::Cut, [corner(0), corner(1), corner(2)]));
+                    }
+                }
+                out.sort_unstable();
+                out
+            };
+            for severed in [false, true] {
+                let present = |cell| present_upper(cell)
+                    && !(severed && cannons.classify(cell) == FoundryCannonPart::Cannon0);
+                let reference = faces(pack.pbr_surfaces(None, pivot, tint, present, |_| 0.0, None)
+                    .collect());
+                let mut joined = Vec::new();
+                let mut counts = [0; 3];
+                for part in [FoundryCannonPart::Turret, FoundryCannonPart::Cannon0,
+                             FoundryCannonPart::Cannon1] {
+                    let meshes: Vec<_> = pack.pbr_surfaces_partitioned_by(
+                        None, pivot, tint, present, |c| cannons.classify(c) as u8,
+                        part as u8, |_| 0.0,
+                    ).collect();
+                    counts[part as usize] = meshes.iter().map(|(_, m)| m.idx.len() / 3).sum::<usize>();
+                    joined.extend(meshes);
+                }
+                let actual = faces(joined);
+                let cuts = actual.iter().filter(|(cut, _)| *cut).count();
+                eprintln!("{kind:?} severed={severed} turret/barrels={counts:?} cuts={cuts}");
+                assert!(counts[0] > 0);
+                assert_eq!(counts[1] > 0, !severed);
+                assert_eq!(counts[2] > 0, expect_twin);
+                if !severed { assert_eq!(cuts, 0); }
+                assert_eq!(actual.len(), reference.len(), "{kind:?} severed={severed}");
+                assert!(actual == reference, "{kind:?} shell/cut triangles changed");
+            }
+        }
+    }
+}
+
 // Cold loads admit one new model. On an explicit view change charge
 // individual cache misses by their cell count, including tint variants.
 // Small assets have a minimum charge so a custom catalogue stays bounded.
@@ -1219,6 +1452,9 @@ fn build_body(
             unit.body.vol.cols == pristine.vol.cols,
         )
     });
+    let split_cannons = model.and_then(|plan| {
+        select_foundry_cannons(pristine, plan.polygonal, unit.revision.dead)
+    });
     let mut draw = |body: &voxel::unit::UnitBody,
                     pivot: [f32; 3],
                     pos: Vec3,
@@ -1226,19 +1462,21 @@ fn build_body(
                     segment: Option<usize>,
                     rows: (usize, usize),
                     turret: bool| {
-        let group = cache_group(segment, split_tools.is_some());
+        let group = cache_group_parts(segment, split_tools.is_some(), split_cannons.is_some());
         if shared.contains(group) || (model.is_some() && rows.0 == rows.1) {
             return;
         }
         let mut bufs = std::array::from_fn(|_| MeshBuf::default());
-        // Every segment owns local cells. Only crawler tool sentinels share the
-        // chassis volume. Root dents can cross through explicit skin links.
-        let is_crawler_tool = |s: usize| {
+        // Every segment owns local cells. Only Foundry root sub-part sentinels
+        // share the chassis/turret volume. Root dents can cross through skin links.
+        let is_foundry_root_part = |s: usize| {
             s == FOUNDRY_CRAWLER_DRUM_SEG
                 || (split_tools.is_some()
                     && matches!(s, FOUNDRY_CRAWLER_BORE_SEG | FOUNDRY_CRAWLER_MAST_SEG))
+                || (split_cannons.is_some()
+                    && matches!(s, FOUNDRY_CANNON_0_SEG | FOUNDRY_CANNON_1_SEG))
         };
-        let local = segment.filter(|&s| !is_crawler_tool(s));
+        let local = segment.filter(|&s| !is_foundry_root_part(s));
         let (before, now) = match local {
             Some(s) => (&pristine.segments[s].body.vol, &body.vol),
             None => (&pristine.vol, &unit.body.vol),
@@ -1274,7 +1512,7 @@ fn build_body(
             None
         };
         let damaged_part =
-            segment.filter(|&s| raster.is_none() && !is_crawler_tool(s) && unit.revision.damage > 0);
+            segment.filter(|&s| raster.is_none() && !is_foundry_root_part(s) && unit.revision.damage > 0);
         let mut pbr_meshes = Vec::new();
         let owners = if let Some(plan) = model {
             let present = |[x, y, z]: [u8; 3]| {
@@ -1282,10 +1520,53 @@ fn build_body(
                     && body.vol.get(x as usize, y as usize, z as usize)
             };
             let view = polygon::View::select(plan.polygonal, plan.atlas);
+            let cannon_split = split_cannons.filter(|_| {
+                turret
+                    && matches!(
+                        segment,
+                        None | Some(FOUNDRY_CANNON_0_SEG..=FOUNDRY_CANNON_1_SEG)
+                    )
+            });
             if plan.pack.is_pbr() && plan.polygonal {
-                pbr_meshes.extend(plan.pack.pbr_surfaces(
-                    group, pivot, body_tint(unit.allied, id), present, dent, None,
-                ));
+                if let Some(cannons) = cannon_split {
+                    let want = match segment {
+                        None => FoundryCannonPart::Turret,
+                        Some(FOUNDRY_CANNON_0_SEG) => FoundryCannonPart::Cannon0,
+                        Some(FOUNDRY_CANNON_1_SEG) => FoundryCannonPart::Cannon1,
+                        _ => unreachable!(),
+                    };
+                    pbr_meshes.extend(plan.pack.pbr_surfaces_partitioned_by(
+                        group,
+                        pivot,
+                        body_tint(unit.allied, id),
+                        present,
+                        |cell| cannons.classify(cell) as u8,
+                        want as u8,
+                        dent,
+                    ));
+                } else {
+                    pbr_meshes.extend(plan.pack.pbr_surfaces(
+                        group, pivot, body_tint(unit.allied, id), present, dent, None,
+                    ));
+                }
+            } else if let Some(cannons) = cannon_split {
+                let want = match segment {
+                    None => FoundryCannonPart::Turret,
+                    Some(FOUNDRY_CANNON_0_SEG) => FoundryCannonPart::Cannon0,
+                    Some(FOUNDRY_CANNON_1_SEG) => FoundryCannonPart::Cannon1,
+                    _ => unreachable!(),
+                };
+                plan.pack.draw_partitioned_by(
+                    group,
+                    pivot,
+                    body_tint(unit.allied, id),
+                    &mut bufs,
+                    present,
+                    |cell| cannons.classify(cell) as u8,
+                    want as u8,
+                    dent,
+                    view,
+                );
             } else if let Some(tools) = split_tools.filter(|_| {
                 matches!(
                     segment,
@@ -1516,6 +1797,28 @@ fn build_body(
             (unit.body.turret_y as usize, usize::MAX),
             true,
         );
+        if let Some(cannons) = split_cannons {
+            draw(
+                root,
+                centre.to_array(),
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Some(FOUNDRY_CANNON_0_SEG),
+                (unit.body.turret_y as usize, usize::MAX),
+                true,
+            );
+            if cannons.has_cannon_1() {
+                draw(
+                    root,
+                    centre.to_array(),
+                    Vec3::ZERO,
+                    Quat::IDENTITY,
+                    Some(FOUNDRY_CANNON_1_SEG),
+                    (unit.body.turret_y as usize, usize::MAX),
+                    true,
+                );
+            }
+        }
     }
     if let Some(head) = &cutter {
         draw(

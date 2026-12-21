@@ -180,7 +180,14 @@ def read_vxm(path):
                        max_abs_nt=error, team_tint_tris=int(t["f"].sum()),
                        min_n_len=float(np.linalg.norm(v[:,3:6],axis=1).min()),
                        min_t_len=float(np.linalg.norm(v[:,8:11],axis=1).min()))
+        # UV splits may reorder vertices. Hash the ordered clipped positions,
+        # owner cells, tint and motion layers without vertex or material indices.
+        signature = hashlib.sha256(v[t["v"],:3].tobytes())
+        signature.update(owner.tobytes())
+        signature.update(t["l"].tobytes())
+        signature.update(t["f"].tobytes())
         frames.append(dict(grid=grid, vertices=nv, triangles=nt, team=int(t["f"].sum()),
+                           clipped_sha=signature.hexdigest(),
                            surface=surface_samples(v,t,cells,grid,maps,split_y),
                            geometry=metrics, span_m=(np.ptp(v[:,:3].astype(float),axis=0)*mm/1000).tolist(),
                            used=len(np.unique(t["v"])), max_nt=error,
@@ -311,6 +318,65 @@ def check_survival(replay, capture, cells, core):
     return dict(states=states, intact_core=core, bindings={" ".join(k):bindings.count(k) for k in sorted(set(bindings))})
 
 
+def tangent_response(p,n,u,t,f):
+    """Test unit tangent-space lights against +U and +V (image rows run down)."""
+    uv = u[f]
+    use = (uv[:,:,1].min(1) > .209) & (uv[:,:,1].max(1) < .937)
+    tr = p[f]
+    edges = tr[:,1:]-tr[:,:1]
+    face = np.cross(edges[:,0],edges[:,1])
+    area = np.linalg.norm(face,axis=1)
+    d = uv[:,1:]-uv[:,:1]
+    det = np.linalg.det(d)
+    use &= (np.abs(det)>1e-14) & (area>1e-10)
+    normal = n[f].mean(1)
+    tangent = t[f,:3].mean(1)
+    bitangent = np.cross(normal,tangent)*t[f[:,0],3,None]
+    du,dv = (np.linalg.pinv(d) @ edges).transpose(1,0,2)
+    expected = -np.sign(det*(face*normal).sum(1))
+    bad = (expected!=t[f[:,0],3]) | (np.ptp(t[f,3],axis=1)>0)
+    light_u = (tangent*du).sum(1)
+    light_v = -(bitangent*dv).sum(1)
+    return {str(w):dict(samples=int(mask.sum()),wrong_sign=int((mask&bad).sum()),
+                        inverted_u=int((mask&(light_u<=0)).sum()),
+                        inverted_v=int((mask&(light_v<=0)).sum()))
+            for w in (-1,1) for mask in [use & (t[f[:,0],3]==w)]}
+
+
+def audit_layout(glb, side, glow):
+    """Prove shared samples are reflections of the same UV/position corners."""
+    from scipy.spatial import cKDTree
+    from vxm2_compile import load_glb_merged
+    p,n,u,t,f,*_ = load_glb_merged(glb)
+    tr,uv = p[f],u[f]
+    ordinary = uv[:,:,1].min(1) > .209
+    emitter = uv[:,:,1].max(1) < .125
+    # Bilinear tap footprint at mip 5, including Repeat across V=1.
+    guard = 16/len(glow)
+    require(not glow[len(glow)//8:,:,:3].any() and
+            uv[~emitter,:,1].min() >= .125+guard and uv[~emitter,:,1].max() <= 1-guard,
+            "Emission taps on an ordinary surface")
+    right = ordinary & (tr[:,:,2].max(1) <= 1e-5)
+    left = ordinary & (tr[:,:,2].min(1) >= -1e-5) & ~right
+    def corners(which,reflect):
+        return np.concatenate([tr[which]*[1,1,reflect],uv[which]],2).reshape(-1,5)
+    tree = cKDTree(corners(right,1))
+    dist = tree.query(corners(left,-1),workers=2)[0].reshape(-1,3)
+    mirror = np.zeros(len(f),bool)
+    mirror[left] = dist.max(1)<2e-5
+    unique = ordinary & ~mirror
+    mask,hits = raster(uv[unique],side)
+    shared = raster(uv[mirror],side)[0]
+    require(not ((shared>0)&(mask==0)).any(), "Mirror outside source coverage")
+    require(mask.max()==1 and shared.max()<=1, "Unrelated UV overlap")
+    light = tangent_response(p,n,u,t,f)
+    require(all(row["wrong_sign"]==row["inverted_u"]==row["inverted_v"]==0 for row in light.values()),
+            "Tangent response inverted on exported mesh")
+    return mask,dict(mirror_triangles=int(mirror.sum()),shared_texels=int(shared.sum()),
+                     missed_unique=int((hits==0).sum()),emission_bleed_0_5=0,
+                     tangent_light=light)
+
+
 def audit_package(root, spec):
     root = Path(root)
     baked, studio = root/"baked", root/"studio"
@@ -358,14 +424,17 @@ def audit_package(root, spec):
     side = len(vx["maps"]["albedo"])
     mask, hits = raster(uv, side)
     mask[:side//16] = 0
+    detail = {}
+    if (baked/"layout.json").is_file():
+        mask,detail = audit_layout(baked/spec.glb,side,vx["maps"]["emissive"])
     a,b,c = uv.transpose(1,0,2)
     du,dv = b-a,c-a
     pixels = .5*side**2*np.abs(du[:,0]*dv[:,1]-du[:,1]*dv[:,0])
-    valid = (area > 1e-10) & (uv[:,:,1].max(1) >= 1/16)
+    valid = (area > 1e-10) & (uv[:,:,1].max(1) >= (.209 if detail else 1/16))
     density = np.sqrt(pixels[valid]/area[valid])
     order = np.argsort(density)
     weights = area[valid][order].cumsum()
-    return dict(frame=frame, physical_sha=hashlib.sha256(grid.tobytes()).hexdigest(),
+    return dict(frame=frame, layout=detail, physical_sha=hashlib.sha256(grid.tobytes()).hexdigest(),
                 templates=signatures, pivot_error_m=error, coverage=float((mask>0).mean()),
                 overlap=int((mask>1).sum()), missed=int((hits[valid]==0).sum()),
                 density=np.interp([.1,.5,.9], weights/weights[-1], density[order]).tolist(),

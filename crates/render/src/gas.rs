@@ -5,6 +5,7 @@ mod bounds;
 mod bricks;
 mod display;
 pub mod distant;
+pub mod ground_detail;
 mod regions;
 pub(crate) mod shadows;
 pub use regions::{Atmosphere, SuspendedAtmosphere};
@@ -147,7 +148,7 @@ impl Default for GasParams {
             terrain_origin: Vec4::ZERO,
             clip_from_world: Mat4::IDENTITY,
             sun: Vec4::new(-0.55, 0.6, -0.55, 1.5),
-            sky: Vec4::new(0.12, 0.16, 0.21, 0.0012),
+            sky: Vec4::new(0.28, 0.38, 0.50, 0.00048),
             energy: Vec4::ZERO,
             beam: Vec4::ZERO,
             weapon: Vec4::ZERO,
@@ -223,6 +224,8 @@ pub struct GasInput {
     /// Bounded sparse heat/burn table used only by laboratory diagnostics.
     pub metric_words: Arc<Vec<u32>>,
     pub metric_revision: u64,
+    /// Persistent bounded ring buffer of world-space ground stamps + water shoreline map.
+    pub ground_detail: ground_detail::GroundDetail,
     /// Conservative occupied height per toroidal x/z slot. Main-world only;
     /// extraction uploads words and does not copy this CPU work cache.
     pub terrain_column_top: Vec<u16>,
@@ -278,6 +281,7 @@ impl Default for GasInput {
             terrain_words: Arc::new(vec![]),
             metric_words: Arc::new(vec![0; (8192 + 16) * 4]),
             metric_revision: 0,
+            ground_detail: ground_detail::GroundDetail::default(),
             terrain_column_top: Vec::new(),
             terrain_revision: 0,
             distant_uploads: default(),
@@ -358,6 +362,7 @@ impl ExtractResource for GasInput {
             terrain_words: Arc::new(Vec::new()),
             metric_words: source.metric_words.clone(),
             metric_revision: source.metric_revision,
+            ground_detail: source.ground_detail.extract_snapshot(),
             terrain_column_top: Vec::new(),
             // One contiguous payload, even for 245760 disjoint rows of a
             // streamed x slab. A Vec allocation per row stalled extraction.
@@ -1775,6 +1780,8 @@ struct Pipeline {
     metric: Buffer,
     metric_bytes: usize,
     metric_revision: u64,
+    ground_detail_buf: Buffer,
+    ground_detail_revision: u64,
     terrain_revision: u64,
     distant_revision: u64,
     bricks: bricks::Bricks,
@@ -1905,6 +1912,36 @@ fn composite_layout() -> BindGroupLayoutDescriptor {
                 ),
                 (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
                 (19, texture_2d(TextureSampleType::Uint)),
+            ),
+        ),
+    )
+}
+
+fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "terrain colour",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::FRAGMENT,
+            (
+                (2, texture_depth_2d()),
+                (3, uniform_buffer::<GasParams>(false)),
+                (5, storage_buffer_read_only::<Vec<u32>>(false)),
+                (6, texture_2d(TextureSampleType::Float { filterable: true })),
+                (7, storage_buffer_read_only::<Vec<u32>>(false)),
+                (9, texture_2d_array(TextureSampleType::Depth)),
+                (10, sampler(SamplerBindingType::Comparison)),
+                (11, uniform_buffer::<GpuLights>(true)),
+                (13, storage_buffer_read_only::<Vec<u32>>(false)),
+                (
+                    15,
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                ),
+                (
+                    16,
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                ),
+                (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
+                (20, storage_buffer_read_only::<Vec<u32>>(false)),
             ),
         ),
     )
@@ -2097,32 +2134,7 @@ fn init(
     };
     // Terrain is an opaque surface. It writes directly into the main colour
     // attachment, without sampling or switching the postprocess targets.
-    let colour_layout = BindGroupLayoutDescriptor::new(
-        "terrain colour",
-        &BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (2, texture_depth_2d()),
-                (3, uniform_buffer::<GasParams>(false)),
-                (5, storage_buffer_read_only::<Vec<u32>>(false)),
-                (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                (7, storage_buffer_read_only::<Vec<u32>>(false)),
-                (9, texture_2d_array(TextureSampleType::Depth)),
-                (10, sampler(SamplerBindingType::Comparison)),
-                (11, uniform_buffer::<GpuLights>(true)),
-                (13, storage_buffer_read_only::<Vec<u32>>(false)),
-                (
-                    15,
-                    texture_2d(TextureSampleType::Float { filterable: false }),
-                ),
-                (
-                    16,
-                    texture_2d(TextureSampleType::Float { filterable: false }),
-                ),
-                (18, storage_buffer_read_only::<Vec<UVec4>>(false)),
-            ),
-        ),
-    );
+    let colour_layout = terrain_colour_layout();
     let mut colour_desc = desc.clone();
     colour_desc.label = Some("voxel world colour".into());
     colour_desc.layout = vec![colour_layout.clone()];
@@ -2205,6 +2217,12 @@ fn init(
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    let ground_detail_buf = device.create_buffer(&BufferDescriptor {
+        label: Some("ground stamps and water shoreline"),
+        size: (ground_detail::TOTAL_WORDS * 4) as u64,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     commands.insert_resource(Pipeline {
         mask_layout,
         mask_build,
@@ -2251,6 +2269,8 @@ fn init(
         metric,
         metric_bytes: (8192 + 16) * 4 * 4,
         metric_revision: u64::MAX,
+        ground_detail_buf,
+        ground_detail_revision: 0,
         terrain_revision: 0,
         distant_revision: 0,
         ready_frames: 0,
@@ -2293,6 +2313,20 @@ fn prepare(
         }
         queue.write_buffer(&pipeline.metric, 0, le_bytes(&input.metric_words).as_ref());
         pipeline.metric_revision = input.metric_revision;
+    }
+    if pipeline.ground_detail_revision != input.ground_detail.revision
+        && input.ground_detail.words.len() == ground_detail::TOTAL_WORDS
+    {
+        queue.write_buffer(
+            &pipeline.ground_detail_buf,
+            0,
+            le_bytes(&input.ground_detail.words).as_ref(),
+        );
+        pipeline.ground_detail_revision = input.ground_detail.revision;
+        input
+            .ground_detail
+            .uploaded
+            .store(input.ground_detail.revision, Ordering::Release);
     }
     let trace = trace.as_ref().and_then(|t| t.0.as_ref());
     let scope = trace.map(|t| t.scope("gas_prepare"));
@@ -3179,6 +3213,7 @@ fn shade_terrain(
             (15, &half_targets.gi_sky_view),
             (16, &half_targets.gi_bounce_view),
             (18, pipeline.tile_lights.as_entire_binding()),
+            (20, pipeline.ground_detail_buf.as_entire_binding()),
         )),
     );
     let span = diagnostics.time_span(ctx.command_encoder(), "terrain-colour");
@@ -3294,6 +3329,39 @@ mod lighting_tests {
                 view_dimension: TextureViewDimension::D2, multisampled: false,
             }));
         }
+        let terrain_layout = terrain_colour_layout();
+        assert_eq!(
+            terrain_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
+            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20]
+        );
+    }
+
+    #[test]
+    fn ground_detail_wgsl_offsets_and_syntax_invariants_match_host() {
+        let draw_src = include_str!("gas_draw.wgsl");
+        assert!(draw_src.contains(&format!("const STAMP_GRID_BASE:u32={}u;", ground_detail::GRID_BASE)));
+        assert!(draw_src.contains(&format!("const STAMP_REFS_BASE:u32={}u;", ground_detail::REFS_BASE)));
+        assert!(draw_src.contains(&format!("const STAMPS_BASE:u32={}u;", ground_detail::STAMPS_BASE)));
+        assert!(draw_src.contains(&format!("const WATER_BASE:u32={}u;", ground_detail::WATER_BASE)));
+        assert!(!draw_src.contains("324.5") && !draw_src.contains("347.5"));
+        for (name, src) in [
+            ("gas_sampling.wgsl", include_str!("gas_sampling.wgsl")),
+            ("gas_plume_half.wgsl", include_str!("gas_plume_half.wgsl")),
+            ("gas_draw.wgsl", draw_src),
+            ("fragment_shade.wgsl", include_str!("fragment_shade.wgsl")),
+        ] {
+            for (line_no, line) in src.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                assert!(!code.trim_start().starts_with('#'), "{name}:{line_no} directive");
+                for (idx, _) in code.match_indices('%') {
+                    let prev = code[..idx].trim_end();
+                    assert!(
+                        prev.ends_with('u') || prev.ends_with(')'),
+                        "{name}:{line_no} suspicious modulo in `{code}`"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -3307,10 +3375,19 @@ mod lighting_tests {
         assert_eq!(draw.matches("fn voxel_sky_and_bounce(").count(), 1);
         assert_eq!(draw.matches("armor_flash_response(").count(), 4);
         assert!(draw.contains("let mesh_light_mask=tile_masks.y;"));
-        assert!(!crate::fragment_gpu::shade_shader_source().contains("energy_sources"));
+        assert!(draw.contains("fn evaluate_terrain_pbr("));
+        assert!(draw.contains("fn physical_aerial_haze("));
+        assert!(draw.contains("fn sample_ground_stamps("));
+        assert!(draw.contains("fn sample_water_wetness("));
+        let frag_shade = crate::fragment_gpu::shade_shader_source();
+        assert!(!frag_shade.contains("energy_sources"));
+        assert!(frag_shade.contains("fn physical_aerial_haze("));
         let mut cache = ShaderCache::<(), ()>::new((), WgpuFeatures::empty(), DownlevelFlags::all(), |_, _, _| Ok(()));
         for (i, (name, src)) in [
             ("gas_draw.wgsl", draw),
+            ("gas_plume_half.wgsl", format!("{common}\n{sampling}\n{}", include_str!("gas_plume_half.wgsl"))),
+            ("gas_display.wgsl", format!("{common}\n{sampling}\n{}", include_str!("gas_display.wgsl"))),
+            ("fragment_shade.wgsl", frag_shade),
             ("voxel_gi.wgsl", format!("{common}\n{gi}\n{}", include_str!("voxel_gi.wgsl"))),
             ("gas_surf_half.wgsl", format!("{common}\n{sampling}\n{}", include_str!("gas_surf_half.wgsl"))),
             ("tile_lights.wgsl", include_str!("tile_lights.wgsl").to_owned()),

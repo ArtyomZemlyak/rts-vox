@@ -265,6 +265,18 @@ pub(super) fn sync(
                 .authored_template()
                 .and_then(witness::foundry_crawler_tools)
                 .is_some();
+        let foundry_cannons = unit
+            .authored_template()
+            .and_then(witness::foundry_cannons)
+            .is_some();
+        if foundry_cannons
+            && matches!(
+                seg,
+                Some(witness::FOUNDRY_CANNON_0_SEG..=witness::FOUNDRY_CANNON_1_SEG)
+            )
+        {
+            continue;
+        }
         let cutter;
         let (body, pivot) = match crawler_grid_mode(unit.kind, authored, foundry_tools, seg) {
             CrawlerGridMode::SkipFoundryDrum => continue,

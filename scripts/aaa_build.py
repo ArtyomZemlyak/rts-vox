@@ -76,7 +76,7 @@ class Run:
         return self.path
 
 
-def compile_recipe(root, spec, size):
+def compile_recipe(root, spec, size, reference_glb=None):
     from PIL import Image
     from vxm2_compile import compile_model
     physics, baked = spec.physics, Path(root)/"baked"
@@ -88,6 +88,7 @@ def compile_recipe(root, spec, size):
         raise ValueError("Unexpected emissive resolution")
     override = import_module(spec.builder).assign if physics.bore == "port" else None
     return compile_model(glb=baked/spec.glb, out=Path(root)/"studio", **maps, tex_size=size,
+                         reference_glb=reference_glb,
                          emissive_size=emission, title=spec.title, callsign=spec.callsign,
                          target_length=physics.length, mm=physics.mm, turret_y_glb=y, turret_pivot_x=x,
                          turret_pivot_z=z, authored_metres=physics.scale == "authored_metres",
@@ -140,6 +141,11 @@ def build(args, run):
         baked.mkdir()
         for p in sources:
             shutil.copyfile(p,baked/p.name)
+        for key in ("layout.json","bake.json","materials.json"):
+            p = args.from_baked/key
+            if p.is_file():
+                provenance["sources"][key] = sha(p)
+                shutil.copyfile(p,baked/key)
         with Image.open(baked/"albedo.png") as im:
             if im.size != (size,size):
                 raise ValueError("--quality does not match imported atlas")
@@ -175,7 +181,9 @@ def build(args, run):
             getattr(builder, "build_"+spec.id)(size, False, out=root, textures=textures, **opts)
         provenance["materials"] = json.loads((baked/"materials.json").read_text(encoding="utf8"))
     run.stage("compile")
-    compile_recipe(root, spec, size)
+    if args.reference_glb:
+        provenance["weld_reference"] = sha(args.reference_glb)
+    compile_recipe(root, spec, size, args.reference_glb)
     run.stage("readback")
     run.data["audit"] = audit_package(root, spec)
     (root/"audit.json").write_text(json.dumps(run.data["audit"], indent=2), encoding="utf8")
@@ -224,7 +232,7 @@ def build(args, run):
         provenance.setdefault("capture_modes", {})[slot] = mode
         provenance.setdefault("captures", {})[slot] = [str(x).replace(str(root),".") for x in cmd]
     run.stage("preview")
-    execute([sys.executable,"-B",HERE/"image-preview.py",*captures.values(),"--max-dimension","1100"],
+    execute([sys.executable,"-B",HERE/"image-preview.py",*captures.values(),"--max-dimension","1600"],
             root,"preview.log")
     run.stage("showcase")
     from aaa_showcase_html import build_showcase
@@ -238,11 +246,12 @@ def build(args, run):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=MODELS)
-    parser.add_argument("--out", type=Path, default=BASE/"pipeline-v5/runs")
+    parser.add_argument("--out", type=Path, default=BASE/"photoreal-v7/runs")
     parser.add_argument("--quality", choices=("draft","final"), default="draft")
     parser.add_argument("--stages", default="all", help="all, inspect, or comma-separated targets with dependencies")
     parser.add_argument("--jobs", type=int, choices=range(1,5), default=2)
     parser.add_argument("--gpu", help="Required OptiX device name substring")
+    parser.add_argument("--reference-glb", type=Path, help="Lock cut geometry to an identical authored mesh")
     parser.add_argument("--expect-survival", action="store_true",
                         help="Require a live breach and unpowered VXM2 debris during replay/capture")
     parser.add_argument("--textures", type=Path, default=BASE/"textures")

@@ -44,7 +44,7 @@ def neighbours(p):
             yield tuple(q)
 
 
-def convert(kind, source):
+def convert(kind, source, *, preserve_body=False, check_only=False):
     stats = json.loads((source / "stats.json").read_text("utf8"))
     data = (source / "model.vxm").read_bytes()
     cells = read_cells(data, stats)
@@ -121,7 +121,7 @@ def convert(kind, source):
             q = list(p)
             q[axis] += 1
             if owners.get(tuple(q)) == child:
-                contacts.append([p, axis])
+                    contacts.append([list(p), axis])
         if not contacts:
             raise ValueError(f"No mount for {names[child]}")
         # Distribute a bounded number of pins symmetrically across each interface.
@@ -134,17 +134,32 @@ def convert(kind, source):
     body = dict(kind=kind, mm=stats["mm"], core=stats["core"], split=split, fuel=stats["fuel"],
                 wheel_radius=0, rear_trailer=False, frames=[frame], legs=[])
     dest = FOUNDRY / kind
+    if preserve_body:
+        if json.loads((dest/"body.json").read_text("utf8")) != body:
+            raise ValueError(f"{kind} would change the physical body or attachments")
+        if read_cells((dest/"model.vxm").read_bytes(), stats) != cells:
+            raise ValueError(f"{kind} would change the playable cell grid")
+    if check_only:
+        return
     dest.mkdir(exist_ok=True)
-    (dest / "body.json").write_text(json.dumps(body, separators=(",", ":")) + "\n",
-                                    encoding="utf8", newline="\n")
+    if not preserve_body:
+        (dest / "body.json").write_text(json.dumps(body, separators=(",", ":")) + "\n",
+                                        encoding="utf8", newline="\n")
     for filename in ("model.vxm", "stats.json"):
-        shutil.copyfile(source / filename, dest / filename)
+        temporary = dest / (filename+".tmp")
+        shutil.copyfile(source / filename, temporary)
+        temporary.replace(dest / filename)
     print(kind, len(owners), "cells", len(pins), "pins", len(barrels), "barrels")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="directory containing the four Studio projects")
+    parser.add_argument("--preserve-body", action="store_true",
+                        help="Require every existing physical body and cell code to match before replacing artwork")
     args = parser.parse_args()
+    if args.preserve_body:
+        for model, folder in MODELS.items():
+            convert(model, args.root/folder/"studio", preserve_body=True, check_only=True)
     for model, folder in MODELS.items():
-        convert(model, args.root / folder / "studio")
+        convert(model, args.root / folder / "studio", preserve_body=args.preserve_body)

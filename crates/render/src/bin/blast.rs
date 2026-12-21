@@ -1441,8 +1441,9 @@ fn main() {
         .enabled
         .store(profile_output.is_some(), Ordering::Relaxed);
     fill_terrain(&sim, &mut gas);
+    gas.ground_detail.observe_sim(&sim, 0);
     gas.params.sun = (-Vec3::from(look::sun_dir())).extend(1.8);
-    gas.params.sky = Vec4::new(0.075, 0.105, 0.145, 0.00065);
+    gas.params.sky = Vec4::new(0.28, 0.38, 0.50, 0.00048);
     configure_gas(&sim, energy, anni, &mut gas);
     let mut app = App::new();
     #[cfg(feature = "render-tasks")]
@@ -2604,6 +2605,7 @@ fn drain_inflight_full_inner(
                 if advanced {
                     if let Some(g) = &mut gas_opt {
                         emit_battle_impacts_to_gas(sim, g);
+                        g.ground_detail.observe_sim(sim, gen);
                     }
                     fire_fx.capture(sim);
                 }
@@ -2740,6 +2742,7 @@ pub(crate) fn enter_exclusive_full(
     mut runtime_log: Option<&mut RuntimeLog>,
 ) {
     let gas_ready = gas.ready.load(Ordering::Relaxed);
+    let gen = scene.generation;
     let mut prev_shell = scene.previous_shell;
     let mut flame_cursor = scene.flame;
     let mut step_before_impact = (None, 0u32);
@@ -2769,6 +2772,7 @@ pub(crate) fn enter_exclusive_full(
                 if advanced && gas_ready {
                     if let Some(g) = &mut gas_opt {
                         emit_battle_impacts_to_gas(sim, g);
+                        g.ground_detail.observe_sim(sim, gen);
                     }
                     fire_fx.capture(sim);
                 }
@@ -2846,6 +2850,7 @@ fn drain_worker_outbox_full(
                 if advanced {
                     if let Some(g) = &mut gas_opt {
                         emit_battle_impacts_to_gas(sim, g);
+                        g.ground_detail.observe_sim(sim, gen);
                     }
                     fire_fx.capture(sim);
                 }
@@ -3189,6 +3194,7 @@ fn advance(
         gas.params.control.z = 0.0;
         gas.atmosphere.clear();
         configure_gas(&scene.sim, scene.energy, scene.anni, &mut gas);
+        gas.ground_detail.observe_sim(&scene.sim, scene.generation);
         if keep_terrain && !streaming.loading() {
             moving::occupancy(&scene.sim, &mut gas, &mut visual);
         } else {
@@ -3300,6 +3306,7 @@ fn advance(
                 false,
             );
         }
+        gas.ground_detail.observe_sim(&scene.sim, scene.generation);
         fire_fx.capture_tree_felling(&mut scene.sim, &gas);
         return;
     }
@@ -3505,6 +3512,7 @@ fn advance(
             None
         };
         emit_battle_impacts_to_gas(&scene.sim, &mut gas);
+        gas.ground_detail.observe_sim(&scene.sim, scene.generation);
         fire_fx.capture(&scene.sim);
         let us = step_us_override.unwrap_or_else(|| started.elapsed().as_micros());
         let lab_stopped = laboratory
@@ -3630,7 +3638,9 @@ fn advance(
             0.0
         };
         for mut tr in &mut flash {
-            if matches!(
+            // Battle actors emit their own flashes. The range gun is only a
+            // layout anchor here, even when its configured fire tick elapses.
+            if !scene.sim.battle_mode() && matches!(
                 scene.sim.config.delivery,
                 Delivery::Blast | Delivery::Kinetic
             ) && !scene.energy

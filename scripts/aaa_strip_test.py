@@ -26,11 +26,14 @@ def continuity(on, off):
     jump = np.abs(np.diff(a-b, axis=0)).mean(1)/peak
     lost = ((a < .20*b) & (b > .35*peak)).sum(1)/np.maximum(1,(b > .35*peak).sum(1))
     motion = np.abs(np.diff(b,axis=0)).mean()/peak
+    # A shifted matte panel can retain the highlight while sliding its edge.
+    # V6 calibrated matched P95 <= .118 vs deliberately shifted >= .259.
+    p95 = float(np.percentile(response,95)/peak)
     return dict(peak=float(peak), active_pixels=int(region.sum()), motion=float(motion),
-                mean_delta=float(response.mean()/peak), p95_delta=float(np.percentile(response,95)/peak),
+                mean_delta=float(response.mean()/peak), p95_delta=p95,
                 lost=lost.tolist(), jumps=jump.tolist(), worst_pair=int(jump.argmax()),
                 passed=bool(motion > .002 and response.mean()/peak > .0001
-                            and lost.max() < .03 and jump.max() < .15))
+                            and lost.max() < .03 and jump.max() < .15 and p95 < .16))
 
 
 def registration(reference, candidate):
