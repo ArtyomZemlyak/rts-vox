@@ -1830,8 +1830,8 @@ struct Pipeline {
     cached_gi_group: Option<([TextureViewId; 5], [BufferId; 3], BindGroup)>,
     cached_colour_group: Option<([TextureViewId; 7], SamplerId, [BufferId; 6], BindGroup)>,
     cached_surf_half_group: Option<([TextureViewId; 4], [BufferId; 5], BindGroup)>,
-    cached_plume_half_group: Option<([TextureViewId; 3], [BufferId; 6], BindGroup)>,
-    cached_composite_groups: [Option<([TextureViewId; 8], [BufferId; 8], BindGroup)>; 2],
+    cached_plume_half_group: Option<([TextureViewId; 3], [BufferId; 7], BindGroup)>,
+    cached_composite_groups: [Option<([TextureViewId; 9], SamplerId, [BufferId; 9], BindGroup)>; 2],
     composite_cursor: usize,
     metric: Buffer,
     metric_bytes: usize,
@@ -1962,6 +1962,9 @@ fn composite_layout() -> BindGroupLayoutDescriptor {
                 (6, texture_2d(TextureSampleType::Float { filterable: true })),
                 (7, storage_buffer_read_only::<Vec<u32>>(false)),
                 (8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
+                (9, texture_2d_array(TextureSampleType::Depth)),
+                (10, sampler(SamplerBindingType::Comparison)),
+                (11, uniform_buffer::<GpuLights>(true)),
                 (12, storage_buffer_read_only::<Vec<u32>>(false)),
                 (14, uniform_buffer::<GpuRegionsUniform>(false)),
                 (15, texture_2d(TextureSampleType::Float { filterable: false })),
@@ -2139,6 +2142,7 @@ fn init(
                 (3, uniform_buffer::<GasParams>(false)),
                 (4, storage_buffer_read_only::<Vec<GpuCell>>(false)),
                 (5, storage_buffer_read_only::<Vec<u32>>(false)),
+                (7, storage_buffer_read_only::<Vec<u32>>(false)),
                 (8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
                 (12, storage_buffer_read_only::<Vec<u32>>(false)),
                 (14, uniform_buffer::<GpuRegionsUniform>(false)),
@@ -3221,14 +3225,26 @@ fn step_gas_regions(
 }
 
 fn draw_gas(
-    view: ViewQuery<(Entity, &ViewTarget, &ViewPrepassTextures, &DrawId), With<GasCamera>>,
+    view: ViewQuery<
+        (
+            Entity,
+            &ViewTarget,
+            &ViewPrepassTextures,
+            &DrawId,
+            &ViewShadowBindings,
+            &ViewLightsUniformOffset,
+        ),
+        With<GasCamera>,
+    >,
     mut pipeline: ResMut<Pipeline>,
     input: Res<GasInput>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
+    lights: Res<LightMeta>,
+    samplers: Res<ShadowSamplers>,
     mut ctx: RenderContext,
 ) {
-    let (entity, target, prepass, id) = view.into_inner();
+    let (entity, target, prepass, id, shadows, offset) = view.into_inner();
     if !pipeline.bricks.is_ready() {
         return;
     }
@@ -3340,6 +3356,7 @@ fn draw_gas(
                 u_id,
                 pipeline.gas_pools[0].id(),
                 pipeline.terrain.id(),
+                pipeline.bricks.buffer.id(),
                 pipeline.display_pool.id(),
                 pipeline.bounds_pool.id(),
                 r_id,
@@ -3357,6 +3374,7 @@ fn draw_gas(
                         (3, pipeline.uniform.binding().unwrap()),
                         (4, pipeline.gas_pools[0].as_entire_binding()),
                         (5, pipeline.terrain.as_entire_binding()),
+                        (7, pipeline.bricks.buffer.as_entire_binding()),
                         (8, pipeline.display_pool.as_entire_binding()),
                         (12, pipeline.bounds_pool.as_entire_binding()),
                         (14, pipeline.regions_uniform.binding().unwrap()),
@@ -3391,7 +3409,18 @@ fn draw_gas(
     }
     // Projectile/refraction effects and all plumes follow the completed opaque,
     // sky and transparent passes in a single postprocess write.
-    composite(&mut ctx, &mut pipeline, &cache, target, prepass, id);
+    composite(
+        &mut ctx,
+        &mut pipeline,
+        &cache,
+        target,
+        prepass,
+        id,
+        shadows,
+        offset,
+        &lights,
+        &samplers,
+    );
 }
 
 /// Write opaque terrain before PBR and sky, with the normal attachment clear
@@ -3563,6 +3592,7 @@ fn shade_terrain(
     drop(pass);
     span.end(ctx.command_encoder());
 }
+#[allow(clippy::too_many_arguments)]
 fn composite(
     ctx: &mut RenderContext,
     pipeline: &mut Pipeline,
@@ -3570,6 +3600,10 @@ fn composite(
     target: &ViewTarget,
     prepass: &ViewPrepassTextures,
     id: &DrawId,
+    shadows: &ViewShadowBindings,
+    offset: &ViewLightsUniformOffset,
+    lights: &LightMeta,
+    samplers: &ShadowSamplers,
 ) {
     let (Some(draw), Some(depth), Some(normals)) = (
         cache.get_render_pipeline(id.gas),
@@ -3578,9 +3612,10 @@ fn composite(
     ) else {
         return;
     };
-    let (Some(u_buf), Some(r_buf)) = (
+    let (Some(u_buf), Some(r_buf), Some(lights_buf)) = (
         pipeline.uniform.buffer(),
         pipeline.regions_uniform.buffer(),
+        lights.view_gpu_lights.buffer(),
     ) else {
         return;
     };
@@ -3599,16 +3634,19 @@ fn composite(
             post.source.id(),
             depth.id(),
             normals.id(),
+            shadows.directional_light_depth_texture_view.id(),
             half_targets.gi_sky_view.id(),
             half_targets.gi_bounce_view.id(),
             half_targets.plume_half_view.id(),
         ];
+        let comp_smp = samplers.directional_light_comparison_sampler.id();
         let comp_buf = [
             u_buf.id(),
             pipeline.gas_pools[0].id(),
             pipeline.terrain.id(),
             pipeline.bricks.buffer.id(),
             pipeline.display_pool.id(),
+            lights_buf.id(),
             pipeline.bounds_pool.id(),
             r_buf.id(),
             pipeline.tile_lights.id(),
@@ -3616,7 +3654,10 @@ fn composite(
         if let Some(found) = pipeline
             .cached_composite_groups
             .iter()
-            .position(|s| s.as_ref().is_some_and(|(tk, bk, _)| *tk == comp_tex && *bk == comp_buf))
+            .position(|s| {
+                s.as_ref()
+                    .is_some_and(|(tk, sk, bk, _)| *tk == comp_tex && *sk == comp_smp && *bk == comp_buf)
+            })
         {
             found
         } else {
@@ -3637,6 +3678,9 @@ fn composite(
                     (6, normals),
                     (7, pipeline.bricks.buffer.as_entire_binding()),
                     (8, pipeline.display_pool.as_entire_binding()),
+                    (9, &shadows.directional_light_depth_texture_view),
+                    (10, &samplers.directional_light_comparison_sampler),
+                    (11, lights.view_gpu_lights.binding().unwrap()),
                     (12, pipeline.bounds_pool.as_entire_binding()),
                     (14, pipeline.regions_uniform.binding().unwrap()),
                     (15, &half_targets.gi_sky_view),
@@ -3646,11 +3690,11 @@ fn composite(
                     (19, &half_targets.surf_half_view),
                 )),
             );
-            pipeline.cached_composite_groups[idx] = Some((comp_tex, comp_buf, bg));
+            pipeline.cached_composite_groups[idx] = Some((comp_tex, comp_smp, comp_buf, bg));
             idx
         }
     };
-    let (_, _, group) = pipeline.cached_composite_groups[slot_idx]
+    let (_, _, _, group) = pipeline.cached_composite_groups[slot_idx]
         .as_ref()
         .expect("cached composite group");
     let mut pass = ctx
@@ -3669,7 +3713,7 @@ fn composite(
             multiview_mask: None,
         });
     pass.set_pipeline(draw);
-    pass.set_bind_group(0, group, &[]);
+    pass.set_bind_group(0, group, &[offset.offset]);
     pass.draw(0..3, 0..1);
     drop(pass);
     span.end(ctx.command_encoder());
@@ -3713,7 +3757,7 @@ mod lighting_tests {
     fn composite_layout_exposes_gi_to_fragment_stage() {
         let layout = composite_layout();
         assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 14, 15, 16, 17, 18, 19, 21, 23]);
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 21, 23]);
         for e in layout.entries.iter().filter(|e| matches!(e.binding, 15 | 16)) {
             assert_eq!(e.visibility, ShaderStages::FRAGMENT);
             assert!(matches!(e.ty, BindingType::Texture {

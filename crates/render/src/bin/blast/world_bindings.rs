@@ -260,6 +260,7 @@ enum SlotSpec {
 
 struct Slot {
     spec: SlotSpec,
+    #[allow(dead_code)]
     footprint_xz: [[i32; 2]; 2],
     out_of_window_y: bool,
     masked_rows: Vec<([i32; 3], i32)>,
