@@ -20,6 +20,52 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class MaterialTests(unittest.TestCase):
+    def test_tangent_split_compacts_all_glb_streams(self):
+        import struct
+        from aaa_audit import glb_chunks
+        from aaa_blender_kit import repair_tangent_lights
+        from vxm2_compile import _glb_read_accessor
+        doc = dict(asset={"version":"2.0"}, accessors=[], bufferViews=[])
+        buf = bytearray()
+
+        def accessor(rows, kind, component=5126):
+            data = np.asarray(rows, dtype="<f4" if component == 5126 else "<u2")
+            idx = len(doc["accessors"])
+            doc["accessors"].append(dict(bufferView=idx, componentType=component,
+                                         count=len(data), type=kind))
+            doc["bufferViews"].append(dict(buffer=0, byteLength=data.nbytes, byteOffset=len(buf)))
+            buf.extend(data.tobytes())
+            buf.extend(bytes(-len(buf) % 4))
+            return idx
+
+        attr = dict(POSITION=accessor([[0,0,0],[1,0,0],[0,1,0],[9,9,9]], "VEC3"),
+                    NORMAL=accessor([[0,0,1]]*4, "VEC3"),
+                    TANGENT=accessor([[-1,0,0,1]]*4, "VEC4"),
+                    TEXCOORD_0=accessor([[0,.3],[1,.3],[0,.8],[0,0]], "VEC2"))
+        doc["accessors"][0].update(min=[0,0,0], max=[9,9,9])
+        prim = dict(attributes=attr, indices=accessor([0,1,2], "SCALAR", 5123))
+        doc.update(meshes=[dict(primitives=[prim])], buffers=[dict(byteLength=len(buf))])
+        meta = json.dumps(doc).encode()
+        meta += b" "*(-len(meta) % 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"test.glb"
+            path.write_bytes(struct.pack("<4sIII4s", b"glTF", 2, 28+len(meta)+len(buf),
+                                         len(meta), b"JSON")+meta+struct.pack("<I4s",len(buf),b"BIN\0")+buf)
+            self.assertEqual(repair_tangent_lights(path), 3)
+            doc, buf = glb_chunks(path)
+            prim = doc["meshes"][0]["primitives"][0]
+            idx = _glb_read_accessor(doc, buf, prim["indices"]).ravel()
+            np.testing.assert_array_equal(idx, [0,1,2])
+            for i in prim["attributes"].values():
+                self.assertEqual(doc["accessors"][i]["count"], 3)
+            self.assertEqual(doc["accessors"][prim["attributes"]["POSITION"]]["max"], [1,1,0])
+            self.assertEqual(repair_tangent_lights(path), 0)
+
+    def test_showcase_wreck_uses_engine_linear_tint(self):
+        source = (ROOT/"scripts/aaa_showcase_html.py").read_text(encoding="utf8")
+        self.assertIn("if (cold) mat.color.setRGB(0.58, 0.53, 0.49)", source)
+        self.assertIn('btn-emission">\u041f\u0438\u0442\u0430\u043d\u0438\u0435 \u0432\u043a\u043b</button>', source)
+
     @unittest.skipUnless(importlib.util.find_spec("bpy"), "requires Blender shader nodes")
     def test_team_graph_overrides_in_provenance(self):
         import bpy

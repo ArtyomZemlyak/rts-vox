@@ -57,7 +57,7 @@ pub struct Visual {
     pose_caches: Vec<UnitPoseCache>,
     #[cfg(test)]
     pose_rebuilds: usize,
-    cutter_clock: Option<(u64, f32)>,
+    cutter_clock: Option<(u64, AnimationTime)>,
     cutters: Vec<(f32, f32)>,
     cutter_depths: Vec<f32>,
     cutter_offsets: Vec<Vec3>,
@@ -535,32 +535,53 @@ impl ActorFrame {
     }
 }
 
+// Keep the integral tick separate so long sessions retain sub-tick precision.
+// A paused frame repeats the last displayed sample until a real single-step.
+#[derive(Clone, Copy)]
+struct AnimationTime {
+    tick: u32,
+    alpha: f32,
+    stepped: bool,
+}
+
+impl AnimationTime {
+    fn sample(previous: Option<Self>, tick: u32, fraction: f32, realtime: bool, paused: bool) -> Self {
+        if let Some(last) = previous.filter(|last| paused && last.tick == tick) {
+            return last;
+        }
+        Self { tick, alpha: fraction, stepped: !realtime || paused }
+    }
+
+    fn elapsed(self, start: Self) -> f32 {
+        if self.tick < start.tick { return 0.0; }
+        let ticks = self.tick.saturating_sub(1) - start.tick.saturating_sub(1);
+        (ticks as f32 + (self.alpha - start.alpha)).max(0.0) / sim_core::TICKS_PER_SECOND as f32
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Recoil {
     last: Option<(RangeUnitKind, u32)>,
-    shot: Option<u32>,
-    // Retain the sub-tick pose on entering pause. A single-step still advances it.
-    sample: Option<(u32, f32)>,
+    shot: Option<AnimationTime>,
 }
 
 impl Recoil {
-    fn observe(&mut self, kind: RangeUnitKind, fired: u32, enabled: bool,
-               tick: u32, fraction: f32, paused: bool) -> f32 {
+    fn observe(&mut self, kind: RangeUnitKind, fired: u32, enabled: bool, now: AnimationTime) -> f32 {
         let last = self.last.replace((kind, fired));
-        if !enabled || self.sample.is_some_and(|(prev, _)| prev > tick)
+        if !enabled || self.shot.is_some_and(|start| start.tick > now.tick)
             || last.is_none_or(|(k, n)| k != kind || n > fired)
         {
             self.shot = None;
         } else if last != self.last {
-            self.shot = Some(tick);
+            // A capture has only one sample per tick. Align that sample with
+            // peak blowback. Live frames traverse the complete kick instead.
+            let alpha = if now.stepped {
+                now.alpha - BARREL_RECOIL_KICK_SEC * sim_core::TICKS_PER_SECOND as f32
+            } else { 0.0 };
+            self.shot = Some(AnimationTime { alpha, ..now });
         }
-        let alpha = match self.sample {
-            Some((prev, alpha)) if paused && prev == tick => alpha,
-            _ => fraction,
-        };
-        self.sample = Some((tick, alpha));
         let Some(start) = self.shot else { return 0.0 };
-        let age = (tick.saturating_sub(start) as f32 + alpha) / sim_core::TICKS_PER_SECOND as f32;
+        let age = now.elapsed(start);
         if age >= BARREL_RECOIL_WINDOW_SEC {
             self.shot = None;
         }
@@ -909,14 +930,39 @@ mod foundry_crawler_drum_pose_tests {
     fn recoil_freezes_at_fraction_and_resets_on_death_replacement_or_counter_reset() {
         let mut r = Recoil::default();
         let kind = RangeUnitKind::EclipseT1;
-        assert_eq!(r.observe(kind, 3, true, 20, 1.0, false), 0.0);
-        let hit = r.observe(kind, 4, true, 21, 0.57, false);
+        let live = |tick, alpha| AnimationTime::sample(None, tick, alpha, true, false);
+        assert_eq!(r.observe(kind, 3, true, live(20, 1.0)), 0.0);
+        let now = live(21, 0.57);
+        let hit = r.observe(kind, 4, true, now);
         assert!(hit > 0.0);
-        assert_eq!(r.observe(kind, 4, true, 21, 1.0, true), hit);
-        assert_eq!(r.observe(kind, 4, false, 21, 1.0, true), 0.0);
-        assert_eq!(r.observe(kind, 4, true, 22, 1.0, false), 0.0);
-        assert_eq!(r.observe(kind, 0, true, 23, 1.0, false), 0.0);
-        assert_eq!(r.observe(RangeUnitKind::NimbusT4, 1, true, 24, 1.0, false), 0.0);
+        let paused = AnimationTime::sample(Some(now), 21, 1.0, true, true);
+        assert_eq!(paused.elapsed(now), 0.0);
+        assert_eq!(r.observe(kind, 4, true, paused), hit);
+        assert_eq!(r.observe(kind, 4, false, paused), 0.0);
+        assert_eq!(r.observe(kind, 4, true, live(22, 1.0)), 0.0);
+        assert_eq!(r.observe(kind, 0, true, live(23, 1.0)), 0.0);
+        assert_eq!(r.observe(RangeUnitKind::NimbusT4, 1, true, live(24, 1.0)), 0.0);
+    }
+
+    #[test]
+    fn recoil_capture_and_single_step_hit_peak_while_live_kick_is_continuous() {
+        let kind = RangeUnitKind::BehemothT3;
+        let peak = recoil_stroke_for_kind(kind);
+        for (rt, paused) in [(false, false), (true, true), (true, false)] {
+            let mut r = Recoil::default();
+            let start = AnimationTime::sample(None, 20, 1.0, rt, paused);
+            r.observe(kind, 0, true, start);
+            let hit = AnimationTime::sample(Some(start), 21, 1.0, rt, paused);
+            let stroke = r.observe(kind, 1, true, hit);
+            if rt && !paused {
+                assert!(stroke < peak);
+                assert_eq!(stroke, barrel_recoil_displacement(peak, 0.05));
+            } else {
+                assert!((stroke - peak).abs() < 1e-5);
+            }
+            let next = AnimationTime::sample(Some(hit), 22, 1.0, rt, paused);
+            assert!(r.observe(kind, 1, true, next) < stroke);
+        }
     }
 
     #[test]
@@ -2254,12 +2300,10 @@ pub fn animate(
         recoil.clear();
     }
     recoil.resize(unit_count, Recoil::default());
-    let clock = scene.sim.tick as f32 + t;
-    let dt = cutter_clock
-        .filter(|(generation, previous)| *generation == scene.generation && clock >= *previous)
-        .map_or(0.0, |(_, previous)| {
-            (clock - previous) / sim_core::TICKS_PER_SECOND as f32
-        });
+    let previous_time = cutter_clock.filter(|(generation, _)| *generation == scene.generation)
+        .map(|(_, time)| time);
+    let clock = AnimationTime::sample(previous_time, scene.sim.tick, t, scene.realtime, scene.paused);
+    let dt = previous_time.map_or(0.0, |previous| clock.elapsed(previous));
     *cutter_clock = Some((scene.generation, clock));
     for (i, u) in scene.sim.units.iter().enumerate() {
         let frame = &mut frame_poses[i];
@@ -2345,7 +2389,7 @@ pub fn animate(
         let displacement = recoil[i].observe(
             u.kind, cur_fired, u.status.alive && u.status.weapon
                 && (has_foundry_cannons || articulated_siege),
-            scene.sim.tick, t, scene.paused,
+            clock,
         );
         // A disconnected barrel can remain visible until the mesh job finishes.
         // Never translate a severed shell or a real Studio segment numbered 251/252.

@@ -18,69 +18,6 @@ struct GasRegions {
 @group(0) @binding(14) var<uniform> gas_regions: GasRegions;
 @group(0) @binding(17) var plume_out: texture_storage_2d_array<rgba16float, write>;
 
-fn load_display_clamped(
-    display_base: u32,
-    side: u32,
-    gas_base: u32,
-    q: vec3<i32>,
-    reg_cells: vec3<i32>,
-    reg: GasRegionDraw,
-) -> DisplayCell {
-    if any(q < vec3(0)) || any(q >= reg_cells) {
-        return DisplayCell(vec4(0.0), vec4(0.0));
-    }
-    if side > 0u && side <= 64u && all(q < vec3(i32(side))) {
-        let c = vec3<u32>(q);
-        return display[display_base + c.x + side * (c.y + side * c.z)];
-    }
-    return display_cell_at(gas_base, q, reg.origin.w, reg.charge.z, reg.control.y, reg.weapon.x, reg.source.w);
-}
-
-// Trilinear interpolation over the 64^3 DisplayCell grid removes all axis-aligned
-// voxel steps and flat cubic cell faces from volumetric smoke plumes.
-fn sample_display_smooth(
-    pos_rel: vec3<f32>,
-    edge: f32,
-    reg_cells: vec3<i32>,
-    reg: GasRegionDraw,
-) -> DisplayCell {
-    let side = reg.offsets.w;
-    let gas_base = reg.offsets.x;
-    let display_base = reg.offsets.y;
-    let u = pos_rel / edge - vec3(0.5);
-    let b = vec3<i32>(floor(u));
-    // Fast empty-space skip: inspect the nearest cell first; if neither it nor the
-    // coarse trilinear gas field can show, skip the 8-corner trilinear fetch.
-    let nearest = clamp(vec3<i32>(floor(pos_rel / edge)), vec3(0), reg_cells - vec3(1));
-    let probe = load_display_clamped(display_base, side, gas_base, nearest, reg_cells, reg);
-    if !gas_may_show(field_at(gas_base, pos_rel / reg.origin.w)) && probe.detail.w <= 0.001 {
-        return DisplayCell(vec4(0.0), vec4(0.0));
-    }
-    let f = fract(u);
-    let s = f * f * (vec3(3.0) - 2.0 * f);
-    let c000 = load_display_clamped(display_base, side, gas_base, b, reg_cells, reg);
-    let c100 = load_display_clamped(display_base, side, gas_base, b + vec3(1, 0, 0), reg_cells, reg);
-    let c010 = load_display_clamped(display_base, side, gas_base, b + vec3(0, 1, 0), reg_cells, reg);
-    let c110 = load_display_clamped(display_base, side, gas_base, b + vec3(1, 1, 0), reg_cells, reg);
-    let c001 = load_display_clamped(display_base, side, gas_base, b + vec3(0, 0, 1), reg_cells, reg);
-    let c101 = load_display_clamped(display_base, side, gas_base, b + vec3(1, 0, 1), reg_cells, reg);
-    let c011 = load_display_clamped(display_base, side, gas_base, b + vec3(0, 1, 1), reg_cells, reg);
-    let c111 = load_display_clamped(display_base, side, gas_base, b + vec3(1, 1, 1), reg_cells, reg);
-
-    let m00 = mix(c000.matter, c100.matter, s.x);
-    let m10 = mix(c010.matter, c110.matter, s.x);
-    let m01 = mix(c001.matter, c101.matter, s.x);
-    let m11 = mix(c011.matter, c111.matter, s.x);
-    let matter = mix(mix(m00, m10, s.y), mix(m01, m11, s.y), s.z);
-
-    let d00 = mix(c000.detail, c100.detail, s.x);
-    let d10 = mix(c010.detail, c110.detail, s.x);
-    let d01 = mix(c001.detail, c101.detail, s.x);
-    let d11 = mix(c011.detail, c111.detail, s.x);
-    let detail = mix(mix(d00, d10, s.y), mix(d01, d11, s.y), s.z);
-    return DisplayCell(matter, detail);
-}
-
 @compute @workgroup_size(8, 8, 1)
 fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ri = gid.z;

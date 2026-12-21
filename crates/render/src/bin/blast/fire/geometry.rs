@@ -353,7 +353,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
         sim,
         effects: fx,
         particles,
-        eye: _,
+        eye,
         now,
         fraction,
         poses,
@@ -724,7 +724,9 @@ fn hot(input: Input<'_>) -> MeshBuf {
                 col,
             );
         } else {
-            cube(&mut hot, at, edge, col);
+            let phase = noise(p.seed) * std::f32::consts::TAU + t * 3.2;
+            let lean = Vec3::new(phase.sin(), 0.0, phase.cos()) * 0.24;
+            soft_billows(&mut hot, at, eye, Vec2::new(0.61, 1.10) * edge, lean, col, phase);
         }
     }
     for &(cell, heat) in &fx.heat_spots {
@@ -800,6 +802,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
         if p.trail_smoke {
             let fade = (t * 12.0).min(1.0) * (1.0 - t).powi(2);
             puff(
+                input.eye,
                 &mut smoke,
                 at,
                 p.edge * (0.7 + t * 0.8),
@@ -810,6 +813,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
         } else if p.steam {
             let fade = (t * 10.0).min(1.0) * (1.0 - t).powi(2);
             puff(
+                input.eye,
                 &mut smoke,
                 at,
                 p.edge * (0.75 + t * 0.9),
@@ -847,6 +851,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             let fade = (t * 12.0).min(1.0) * (1.0 - t).powi(2);
             let shade = 0.43 + noise(p.seed) * 0.08;
             puff(
+                input.eye,
                 &mut smoke,
                 at,
                 p.edge * (0.75 + t * 0.65),
@@ -866,6 +871,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             };
             let fade = (t * 9.0).min(1.0) * (1.0 - t).powi(2);
             puff(
+                input.eye,
                 &mut smoke,
                 at,
                 p.edge * (0.75 + t * 0.9),
@@ -878,6 +884,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             let shade = 0.25 + noise(p.seed) * 0.09;
             let warm = (1.0 - smooth01(t / 0.30)).powi(2);
             puff(
+                input.eye,
                 &mut smoke,
                 at,
                 p.edge * (0.72 + t * 0.88),
@@ -895,6 +902,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
             let shade = 0.12 + t * 0.12 + noise(p.seed) * 0.05;
             let warm = (1.0 - smooth01(t * 2.2)).powi(2);
             puff(
+                input.eye,
                 &mut smoke,
                 at,
                 p.edge * (0.68 + t * 1.40),
@@ -935,6 +943,7 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
         };
         let alpha = env * if is_flame_ember { 0.18 } else { 0.20 };
         puff(
+            input.eye,
             &mut smoke,
             at,
             scale,
@@ -946,25 +955,44 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
     smoke
 }
 
-fn puff(buf: &mut MeshBuf, at: Vec3, edge: f32, col: [f32; 4], p: &Particle, t: f32) {
+fn puff(eye: Vec3, buf: &mut MeshBuf, at: Vec3, edge: f32, col: [f32; 4], p: &Particle, t: f32) {
     let dust = p.burst_dust || p.dust_material != 0 || p.contact == Some(ContactKind::Dust);
-    // Stable proportions spread as smoke ages. Dust stays low; rising soot
-    // stretches vertically. Six cubic faces, no extra particles or sorting.
     let spread = smooth01(t);
-        block(
-            buf,
-            at,
-            Vec3::new(
-                0.80 + noise(p.seed.wrapping_add(119)) * 0.35 + spread * 0.15,
-                if dust {
-                    0.48 + spread * 0.28
-                } else {
-                    1.18 - spread * 0.22
-                },
-                0.80 + noise(p.seed.wrapping_add(157)) * 0.35 + spread * 0.15,
-            ) * edge,
-            col,
-        );
+    let radii = Vec2::new(
+        0.80 + noise(p.seed.wrapping_add(119)) * 0.24 + spread * 0.15,
+        if dust { 0.48 + spread * 0.28 } else { 1.12 - spread * 0.22 },
+    ) * edge;
+    let phase = noise(p.seed) * std::f32::consts::TAU + t * 0.8;
+    soft_billows(buf, at, eye, radii, Vec3::ZERO, col, phase);
+}
+
+// The smoke layer needs alpha blending (additive sparks cannot darken a wreck).
+// Two irregular rings fade to transparent with fewer vertices than a box.
+fn soft_billows(
+    buf: &mut MeshBuf, at: Vec3, eye: Vec3, radii: Vec2, lean: Vec3, col: [f32; 4], phase: f32,
+) {
+    let n = (eye - at).normalize_or(Vec3::Z);
+    let right = Vec3::Y.cross(n).normalize_or(Vec3::X);
+    let up = n.cross(right).normalize_or(Vec3::Y);
+    let base = buf.pos.len() as u32;
+    buf.pos.push(at.to_array());
+    buf.nrm.push(n.to_array());
+    buf.col.push(col);
+    for i in 0..10u32 {
+        let angle = phase + i as f32 * (std::f32::consts::TAU / 10.0);
+        let (y, x) = angle.sin_cos();
+        let rim = 1.0 + 0.12 * (angle * 3.0 + phase).sin();
+        let taper = 1.0 - lean.length() * y;
+        let delta = right * (x * radii.x * taper) + (up * y + lean * y.max(0.0)) * radii.y;
+        for (r, alpha) in [(0.47, 0.62), (1.0, 0.0)] {
+            buf.pos.push((at + delta * (rim * r)).to_array());
+            buf.nrm.push(n.to_array());
+            buf.col.push([col[0], col[1], col[2], col[3] * alpha]);
+        }
+        let a = base + 1 + 2 * i;
+        let b = if i == 9 { base + 1 } else { a + 2 };
+        buf.idx.extend_from_slice(&[base, a, b, a, a + 1, b, b, a + 1, b + 1]);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1356,7 +1384,7 @@ mod tests {
     #[test]
     fn siege_ports_follow_turret_and_disappear_with_their_backing() {
         let mut u =
-            sim_core::blast::RangeUnit::of_kind(RangeUnitKind::ArtilleryTurretT3, [128, 16, 128]);
+            sim_core::blast::RangeUnit::original_kind(RangeUnitKind::ArtilleryTurretT3, [128, 16, 128]);
         let mut off = MeshBuf::default();
         siege_ports(&mut off, &u, 0.0);
         assert!(off.pos.is_empty());
@@ -1387,6 +1415,11 @@ mod tests {
         layout.units[1].allied = false;
         layout.units[1].at = [540, 16, 320];
         let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        // Socket coordinates belong to the original turret. Authored turrets
+        // supply their own emissives, covered by the default-kind test below.
+        sim.units[0] = sim_core::blast::RangeUnit::original_kind(
+            RangeUnitKind::ArtilleryTurretT3, sim.units[0].at,
+        );
         sim.set_physics_workers(1);
         sim.set_navigation_workers(1);
         sim.start_battle().unwrap();
@@ -1422,9 +1455,7 @@ mod tests {
     }
 
     fn fixture(count: usize) -> (BlastRange, Effects, Poses) {
-        let mut layout =
-            RangeLayout::from_ron(include_str!("../../../../../../data/range-cover.ron")).unwrap();
-        layout.battle = true;
+        let layout = effects_battle_layout();
         let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
         sim.units = [
             RangeUnitKind::Tank,
@@ -1938,6 +1969,15 @@ mod tests {
             !cooled_smoke.is_empty(),
             "cooling spark must transition into dark soot/dust smoke puff"
         );
-        assert!(cooled_smoke.col.iter().all(|c| c[0] < 0.40 && c[3] > 0.05));
+        assert!(cooled_smoke.col.iter().all(|c| c[0] < 0.40));
+        assert!(cooled_smoke.col[0][3] > 0.05);
+        assert!(cooled_smoke.col[2..].iter().step_by(2).all(|c| c[3] == 0.0));
+        assert_eq!(cooled_smoke.pos.len(), 21);
+        let flame = Particle { contact: None, ..spark };
+        let burning = [(&flame, flame.at, 0.25)];
+        let fire = hot(mk_input(&burning, 0.20));
+        assert_eq!(fire.pos.len(), 21);
+        assert!(fire.col[0][3] > fire.col[1][3] && fire.col[2][3] == 0.0);
+        assert!(fire.idx.iter().all(|&i| i < 21));
     }
 }

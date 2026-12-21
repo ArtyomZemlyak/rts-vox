@@ -17,6 +17,14 @@ def down(field, size):
         (size,size),Image.Resampling.LANCZOS))
 
 
+def down_box(field, size):
+    """Average disjoint 2x2 footprints without negative filter weights."""
+    a = np.asarray(field, dtype=np.float32)
+    if a.shape != (2*size, 2*size):
+        raise ValueError("Expected a square 2x data channel")
+    return a.reshape(size, 2, size, 2).mean((1, 3))
+
+
 def fittings(plate):
     """Inset gasket, bevel, and recessed fasteners on broad hard plates."""
     ids, count = nd.label(plate)
@@ -38,6 +46,8 @@ def fittings(plate):
             k = np.argmax(a*xx+b*yy)
             v,u = yy[k]+sl[0].start,xx[k]+sl[1].start
             if any(np.hypot(v-h,u-w)<65 for h,w in targets):
+                continue
+            if not (9 <= v < plate.shape[0]-9 and 9 <= u < plate.shape[1]-9):
                 continue
             targets.append((v,u))
             patch = np.s_[v-9:v+10,u-9:u+10]
@@ -127,20 +137,20 @@ def resolve(folder, size=2048, emission=256):
         value *= 1+heat*(-.19,-.10,.15)[c]
         value += carbon*(.038,.042,.049)[c]*(1-.6*seal)
         value += dust*((.54,.425,.30)[c]-value)
-    # Extend nearest samples before Lanczos so clear pixels do not darken rims.
+    # Extend nearest samples before filtering so clear pixels do not darken rims.
     # A second Voronoi pass at target resolution supplies the mip guard.
     nearest = nd.distance_transform_edt(~mask,return_distances=False,return_indices=True)
-    def reduce(a):
-        return down(a[tuple(nearest)],size)
-    n = np.stack([reduce(c) for c in normal.transpose(2,0,1)],2)
+    def reduce_data(a):
+        return down_box(a[tuple(nearest)],size)
+    n = np.stack([reduce_data(c) for c in normal.transpose(2,0,1)],2)
     length = np.maximum(.001,np.linalg.norm(n,axis=2))
     n /= length[:,:,None]
     # GGX alpha = perceptual roughness squared. Add unresolved normal variance.
-    r = (np.clip(reduce(rough**4),0,1)+.35*np.maximum(0,1-length))**.25
-    orm = np.stack([np.maximum(.113,reduce(ao)),np.clip(r,.10,.95),reduce(metal)],2)
+    r = (np.clip(reduce_data(rough**4),0,1)+.35*np.maximum(0,1-length))**.25
+    orm = np.stack([np.maximum(.113,reduce_data(ao)),np.clip(r,.10,.95),np.clip(reduce_data(metal),0,1)],2)
     def srgb(c):
         linear = np.where(c<=.04045,c/12.92,((np.maximum(c,0)+.055)/1.055)**2.4)
-        l = np.maximum(0,reduce(linear))
+        l = np.maximum(0,down(linear[tuple(nearest)],size))
         return np.where(l<=.0031308,12.92*l,1.055*l**(1/2.4)-.055)
     albedo = np.stack([srgb(c) for c in rgb.transpose(2,0,1)],2)
     def encode(a):

@@ -15,8 +15,6 @@ pub const MAX_CELL_REFS: usize = 12;
 pub const MAX_STAMP_REFS: usize = 16384;
 
 pub const WATER_GRID_SIDE: usize = 256;
-pub const WATER_CELL_UNITS: f32 = 4.0;
-pub const INV_WATER_CELL_UNITS: f32 = 1.0 / WATER_CELL_UNITS;
 
 pub const HEADER_WORDS: usize = 4;
 pub const GRID_WORDS: usize = STAMP_GRID_SIDE * STAMP_GRID_SIDE; // 16384
@@ -67,6 +65,13 @@ struct UnitCursor {
     hover_last: Vec2,
 }
 
+#[derive(Clone, Default)]
+struct StampScratch {
+    pending: Vec<GroundStamp>,
+    cell_lists: Vec<[u16; MAX_CELL_REFS]>,
+    cell_counts: Vec<u8>,
+}
+
 #[derive(Clone)]
 pub struct GroundDetail {
     pub words: Arc<Vec<u32>>,
@@ -76,6 +81,8 @@ pub struct GroundDetail {
     write_cursor: usize,
     total_emitted: u64,
     stamps_dirty: bool,
+    scratch: StampScratch,
+    water_origin: [u32; 2],
     water_shift: u32,
     water_raw: Vec<u16>,
     water_dilated: Vec<u16>,
@@ -99,7 +106,9 @@ impl Default for GroundDetail {
             write_cursor: 0,
             total_emitted: 0,
             stamps_dirty: false,
-            water_shift: 2,
+            scratch: StampScratch::default(),
+            water_origin: [0; 2],
+            water_shift: 1,
             water_raw: vec![0u16; WATER_GRID_SIDE * WATER_GRID_SIDE],
             water_dilated: vec![0u16; WATER_GRID_SIDE * WATER_GRID_SIDE],
             water_active: false,
@@ -119,9 +128,34 @@ pub fn grid_cell_coord(v: f32) -> usize {
     (((v * INV_STAMP_CELL_UNITS).floor() as i32 as u32) & ((STAMP_GRID_SIDE as u32) - 1)) as usize
 }
 
-#[inline]
-pub fn water_cell_coord(v: f32) -> usize {
-    (((v * INV_WATER_CELL_UNITS).floor() as i32 as u32) & ((WATER_GRID_SIDE as u32) - 1)) as usize
+// Bounds are half-open in world voxels. Align before testing the span so
+// rounding the origin down cannot wrap the final column onto the first.
+fn water_window(lo: [u32; 2], hi: [u32; 2]) -> (u32, [u32; 2]) {
+    let mut shift = 1;
+    loop {
+        let origin = lo.map(|x| x.saturating_sub(16) >> shift);
+        if (0..2).all(|i| origin[i] <= u16::MAX as u32
+            && ((hi[i] + 15) >> shift) - origin[i] < WATER_GRID_SIDE as u32)
+        {
+            return (shift, origin);
+        }
+        shift += 1;
+    }
+}
+
+fn track_footprint_of(body: &voxel::unit::UnitBody, scale: f32) -> (f32, f32) {
+    let nz = usize::from(body.vol.nz);
+    let mut support = (nz.div_ceil(2)..nz)
+        .filter(|&z| body.vol.col(0, z).iter().any(|&bits| bits != 0));
+    if let Some(first) = support.next() {
+        let end = support.next_back().unwrap_or(first) + 1;
+        return (
+            (first + end - nz) as f32 * scale * 0.5,
+            ((end - first) as f32 * scale * 0.5).clamp(1.6, 7.5),
+        );
+    }
+    let width = (nz as f32 * scale).max(6.0);
+    ((width * 0.365).clamp(3.0, 26.0), (width * 0.082).clamp(1.6, 7.5))
 }
 
 fn classify_chassis(unit: &RangeUnit) -> ChassisClass {
@@ -196,6 +230,8 @@ impl GroundDetail {
             write_cursor: 0,
             total_emitted: 0,
             stamps_dirty: false,
+            scratch: StampScratch::default(),
+            water_origin: self.water_origin,
             water_shift: self.water_shift,
             water_raw: Vec::new(),
             water_dilated: Vec::new(),
@@ -331,13 +367,6 @@ impl GroundDetail {
             self.clear();
             self.generation = Some(generation);
         }
-        // A periodic height map duplicated wet banks every 1024 units.
-        let span = sim.world.nx.max(sim.world.nz) as u32;
-        let shift = span.div_ceil(WATER_GRID_SIDE as u32).max(4).next_power_of_two().ilog2();
-        if self.water_shift != shift {
-            self.water_shift = shift;
-            self.water_revision = u64::MAX;
-        }
         self.update_water_shoreline(&sim.water);
 
         if self.last_tick == Some(sim.tick) {
@@ -353,7 +382,7 @@ impl GroundDetail {
             self.units.truncate(sim.units.len());
         }
 
-        let mut pending = Vec::new();
+        let mut pending = std::mem::take(&mut self.scratch.pending);
         for (id, unit) in sim.units.iter().enumerate() {
             Self::observe_unit(&sim.world, unit, &mut self.units[id], &mut pending);
         }
@@ -383,9 +412,10 @@ impl GroundDetail {
         }
         self.last_standalone_impact = (sim.impact, sim.impact_tick);
 
-        for stamp in pending {
+        for stamp in pending.drain(..) {
             self.push_stamp(stamp);
         }
+        self.scratch.pending = pending;
         self.flush_words_if_dirty();
     }
 
@@ -422,8 +452,7 @@ impl GroundDetail {
                     cursor.seeded = false;
                     return;
                 }
-                let half_gauge = (world_wid * 0.365).clamp(3.0, 26.0);
-                let rut_half_w = (world_wid * 0.082).clamp(1.6, 4.4);
+                let (half_gauge, rut_half_w) = track_footprint_of(&unit.body, scale);
                 let step_dist = (rut_half_w * 0.92).clamp(1.8, 3.4);
                 let center_xz = Vec2::new(pos.x, pos.z);
                 let left_xz = center_xz - right * half_gauge;
@@ -606,8 +635,8 @@ impl GroundDetail {
         })
     }
 
-    /// Build a compact `256x256` (`4x4` world units) water surface height table
-    /// whenever `water.revision()` advances, dilated 1 cell outward so adjacent
+    /// Build an adaptive `256x256` water surface height table
+    /// whenever `water.revision()` advances, dilated by 1-2 cells so adjacent
     /// terrain shoreline cells know the exact local waterline height.
     pub fn update_water_shoreline(&mut self, water: &Water) {
         let rev = water.revision();
@@ -616,7 +645,16 @@ impl GroundDetail {
         }
         self.water_revision = rev;
         self.water_dirty = true;
-        if water.chunks().next().is_none() {
+        let side = sim_core::blast::water::MESH_SIDE;
+        let mut min_xz = [u32::MAX; 2];
+        let mut max_xz = [0; 2];
+        for (chunk, _) in water.chunks() {
+            for (i, axis) in [0, 2].into_iter().enumerate() {
+                min_xz[i] = min_xz[i].min(chunk[axis] * side);
+                max_xz[i] = max_xz[i].max((chunk[axis] + 1) * side);
+            }
+        }
+        if max_xz[0] == 0 {
             if self.water_active {
                 self.water_raw.fill(0);
                 self.water_dilated.fill(0);
@@ -626,7 +664,7 @@ impl GroundDetail {
         }
         self.water_raw.fill(0);
         let cap_f32 = water.tuning.units_per_voxel.max(1) as f32;
-        let side = sim_core::blast::water::MESH_SIDE;
+        (self.water_shift, self.water_origin) = water_window(min_xz, max_xz);
         let mut any = false;
         for (chunk, _) in water.chunks() {
             let Some((lo, hi, cells)) = water.chunk_cells(chunk) else {
@@ -635,10 +673,10 @@ impl GroundDetail {
             let origin = chunk.map(|v| v * side);
             for lz in lo[2]..=hi[2] {
                 let z_u = origin[2] + u32::from(lz);
-                let gz = ((z_u >> self.water_shift) & ((WATER_GRID_SIDE as u32) - 1)) as usize;
+                let gz = ((z_u >> self.water_shift) - self.water_origin[1]) as usize;
                 for lx in lo[0]..=hi[0] {
                     let x_u = origin[0] + u32::from(lx);
-                    let gx = ((x_u >> self.water_shift) & ((WATER_GRID_SIDE as u32) - 1)) as usize;
+                    let gx = ((x_u >> self.water_shift) - self.water_origin[0]) as usize;
                     let col_base = (usize::from(lx) << 6) | (usize::from(lz) << 3);
                     for ly in (lo[1]..=hi[1]).rev() {
                         let amt = cells[col_base | usize::from(ly)];
@@ -663,26 +701,24 @@ impl GroundDetail {
             self.water_dilated.fill(0);
             return;
         }
-        let mask = WATER_GRID_SIDE - 1;
-        for gz in 0..WATER_GRID_SIDE {
-            let z_prev = gz.saturating_sub(1) * WATER_GRID_SIDE;
-            let z_curr = gz * WATER_GRID_SIDE;
-            let z_next = (gz + 1).min(mask) * WATER_GRID_SIDE;
-            for gx in 0..WATER_GRID_SIDE {
-                let x_prev = gx.saturating_sub(1);
-                let x_next = (gx + 1).min(mask);
-                let mut hi = self.water_raw[z_curr + gx];
-                hi = hi.max(self.water_raw[z_curr + x_prev]);
-                hi = hi.max(self.water_raw[z_curr + x_next]);
-                hi = hi.max(self.water_raw[z_prev + gx]);
-                hi = hi.max(self.water_raw[z_next + gx]);
-                hi = hi.max(self.water_raw[z_prev + x_prev]);
-                hi = hi.max(self.water_raw[z_prev + x_next]);
-                hi = hi.max(self.water_raw[z_next + x_prev]);
-                hi = hi.max(self.water_raw[z_next + x_next]);
-                self.water_dilated[z_curr + gx] = hi;
+        // A separable max filter extends the shore by 40 cm at either fine scale.
+        // Reuse the raw map for the final vertical pass.
+        let radius = if self.water_shift == 1 { 2 } else { 1 };
+        let n = WATER_GRID_SIDE;
+        for (src, dst) in self.water_raw.chunks_exact(n).zip(self.water_dilated.chunks_exact_mut(n)) {
+            for (x, height) in dst.iter_mut().enumerate() {
+                *height = *src[x.saturating_sub(radius)..=(x + radius).min(n - 1)].iter().max().unwrap();
             }
         }
+        for (z, row) in self.water_raw.chunks_exact_mut(n).enumerate() {
+            row.fill(0);
+            for k in z.saturating_sub(radius)..=(z + radius).min(n - 1) {
+                for (height, &h) in row.iter_mut().zip(&self.water_dilated[k*n..(k+1)*n]) {
+                    *height = (*height).max(h);
+                }
+            }
+        }
+        std::mem::swap(&mut self.water_raw, &mut self.water_dilated);
     }
 
     pub fn flush_words_if_dirty(&mut self) {
@@ -699,11 +735,6 @@ impl GroundDetail {
             self.stamps_dirty = false;
             buf[GRID_BASE..REFS_BASE].fill(0);
             let count = self.ring.len();
-            // Pack stamp records and sort newest-first for cell binning so dense
-            // combat areas always retain the freshest ruts and blast craters.
-            let mut order: Vec<usize> = (0..count).collect();
-            order.sort_unstable_by(|&a, &b| self.ring[b].serial.cmp(&self.ring[a].serial));
-
             for (idx, stamp) in self.ring.iter().enumerate() {
                 let eff = effective_strength_of(total_emitted, stamp);
                 let encoded_kind = (stamp.kind as u32 as f32) + eff;
@@ -718,11 +749,14 @@ impl GroundDetail {
                 buf[base + 7] = encoded_kind.to_bits();
             }
 
-            let mut cell_lists: Vec<[u16; MAX_CELL_REFS]> =
-                vec![[0u16; MAX_CELL_REFS]; GRID_WORDS];
-            let mut cell_counts: Vec<u8> = vec![0u8; GRID_WORDS];
+            let StampScratch { cell_lists, cell_counts, .. } = &mut self.scratch;
+            cell_lists.resize(GRID_WORDS, [0; MAX_CELL_REFS]);
+            cell_counts.resize(GRID_WORDS, 0);
+            cell_counts.fill(0);
 
-            for &idx in &order {
+            // The ring is already chronological. Reverse both sides of the wrap
+            // to give new stamps priority without allocating or sorting indices.
+            for idx in (0..self.write_cursor).rev().chain((self.write_cursor..count).rev()) {
                 let s = &self.ring[idx];
                 if effective_strength_of(total_emitted, s) <= 0.001 {
                     continue;
@@ -771,8 +805,10 @@ impl GroundDetail {
 
         if self.water_dirty {
             self.water_dirty = false;
-            buf[1] = u32::from(self.water_active);
-            buf[3] = (1.0 / (1u32 << self.water_shift) as f32).to_bits();
+            buf[1] = self.water_origin[0] | (self.water_origin[1] << 16);
+            buf[3] = if self.water_active {
+                (1.0 / (1u32 << self.water_shift) as f32).to_bits()
+            } else { 0 };
             if self.water_active {
                 for i in 0..WATER_WORDS {
                     let lo = u32::from(self.water_dilated[i * 2]);
@@ -892,6 +928,9 @@ mod tests {
         // which also observes `sim.gun` (`Artillery`, tracked -> 2 track pads).
         let mut detail = GroundDetail::default();
         detail.observe_sim(&sim, 1);
+        let storage = |d: &GroundDetail| (d.scratch.cell_lists.as_ptr(), d.scratch.cell_counts.as_ptr());
+        let allocated = storage(&detail);
+        assert_eq!(detail.extract_snapshot().scratch.cell_lists.capacity(), 0);
         let initial_count = detail.stamp_count();
         let initial_rev = detail.revision;
         let paused_words = detail.words.clone();
@@ -922,6 +961,40 @@ mod tests {
         detail.observe_sim(&sim, 1);
         assert!(detail.stamp_count() > initial_count);
         assert!(detail.revision > initial_rev);
+        assert_eq!(storage(&detail), allocated);
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn ground_detail_tracks_use_whole_support_cells() {
+        for (kind, expected) in [
+            (RangeUnitKind::BehemothT3, (23.0, 7.0)),
+            (RangeUnitKind::NimbusT4, (22.0, 7.0)),
+            (RangeUnitKind::EclipseT1, (14.0, 4.0)),
+        ] {
+            let unit = RangeUnit::of_kind(kind, [170, 16, 336]);
+            let scale = unit.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+            assert_eq!(track_footprint_of(&unit.body, scale), expected, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn water_window_follows_remote_basin_and_resets_when_dry() {
+        let mut detail = GroundDetail::default();
+        let mut water = Water::new();
+        let p = [9400, 20, 8800];
+        assert!(water.edit_volume(p, true));
+        detail.update_water_shoreline(&water);
+        detail.flush_words_if_dirty();
+        assert_eq!(detail.words[1], 4692 | (4392 << 16));
+        assert_eq!(detail.words[3], 0.5f32.to_bits());
+        assert_eq!(detail.water_dilated[8 + 8 * WATER_GRID_SIDE], 21 * 16);
+        assert!(water.edit_volume(p, false));
+        detail.update_water_shoreline(&water);
+        detail.flush_words_if_dirty();
+        assert_eq!(detail.words[3], 0);
+        assert_eq!(water_window([9000, 9000], [9512, 9512]).0, 2);
+        assert_eq!(water_window([0, 0], [10000, 10000]).0, 6);
     }
 
     #[test]
@@ -937,10 +1010,11 @@ mod tests {
         detail.update_water_shoreline(&water);
         detail.flush_words_if_dirty();
         assert!(detail.water_active());
-        assert_eq!(detail.words[1], 1);
-
-        // Adjacent bank cell [11, 10] (x = 44..47, z = 40..43) receives dilated water height.
-        let adj_idx = 11 + 10 * WATER_GRID_SIDE;
+        assert_eq!(detail.words[3], 0.5f32.to_bits());
+        assert_eq!(detail.words[1], 12 | (12 << 16));
+        // x=44 is two cells from the wet column, x=46 is dry.
+        let adj_idx = 10 + 8 * WATER_GRID_SIDE;
+        assert_eq!(detail.water_dilated[adj_idx + 1], 0);
         let word = detail.words[WATER_BASE + adj_idx / 2];
         let unpacked = if adj_idx % 2 == 0 {
             (word & 0xffff) as u16

@@ -1889,6 +1889,25 @@ fn fire_mesh(mut buf: MeshBuf) -> Mesh {
     mesh
 }
 
+// A level, unobstructed battle field for effects tests. The old cover
+// layout places current Foundry hulls against the wall and course ramps.
+#[cfg(test)]
+fn effects_battle_layout() -> RangeLayout {
+    let mut layout = RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+    layout.battle = true;
+    layout.clear_min = [64, 64];
+    layout.clear_max = [600, 600];
+    layout.blocks.clear();
+    layout.shields.clear();
+    layout.course = None;
+    layout.units.truncate(2);
+    layout.units[0].at = [170, 16, 336];
+    layout.units[0].allied = true;
+    layout.units[1].at = [450, 16, 336];
+    layout.units[1].allied = false;
+    layout
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2247,9 +2266,7 @@ mod tests {
     #[test]
     fn battle_kinetic_contacts_survive_pool_pressure_overlap_and_expire_without_changing_simulation(
     ) {
-        let mut layout =
-            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
-        layout.battle = true;
+        let layout = effects_battle_layout();
         let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
         sim.tick = 30;
         sim.battle.impacts = vec![
@@ -2358,26 +2375,10 @@ mod tests {
     }
     #[test]
     fn battle_walkers_capture_the_same_tracers_and_paired_muzzle_flashes() {
-        let mut layout =
-            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
-        layout.battle = true;
-        layout.blocks.clear();
-        layout.shields.clear();
-        layout.course = None;
-        layout.units = vec![
-            modding::range::RangeUnitDef {
-                weapon: None,
-                kind: RangeUnitKind::Strider,
-                at: [170, 16, 336],
-                allied: true,
-            },
-            modding::range::RangeUnitDef {
-                weapon: None,
-                kind: RangeUnitKind::Strider,
-                at: [450, 16, 336],
-                allied: false,
-            },
-        ];
+        let mut layout = effects_battle_layout();
+        for unit in &mut layout.units {
+            unit.kind = RangeUnitKind::Strider;
+        }
         // The scene's selected experimental weapon must not affect battle effects.
         let cfg = weapon_config(false, false, 1000, Delivery::Blast);
         let mut sim = range_sim(cfg, Some(&layout), false, None).unwrap();
@@ -2494,9 +2495,7 @@ mod tests {
 
     #[test]
     fn nuclear_surface_lighting_follows_the_same_fireball_and_retires_when_cold() {
-        let mut layout =
-            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
-        layout.battle = true;
+        let layout = effects_battle_layout();
         let mut sim = range_sim(config(false, false), Some(&layout), false, None).unwrap();
         let mut effects = Effects::default();
         let at = Vec3::new(100.0, 80.0, 200.0);
@@ -2528,9 +2527,7 @@ mod tests {
     #[test]
     fn mixed_energy_impacts_keep_independent_visual_kinds_and_lifetimes() {
         use sim_core::blast::battle::Impact;
-        let mut layout =
-            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
-        layout.battle = true;
+        let layout = effects_battle_layout();
         let mut sim = range_sim(config(false, false), Some(&layout), false, None).unwrap();
         sim.tick = 100;
         sim.battle.impacts = vec![
@@ -2658,7 +2655,9 @@ mod tests {
             part: 0,
             at,
         };
-        r.thermals.deposit(cell, 250, &r.thermal_tuning);
+        let heat = 250 * (u32::from(body.mm) / u32::from(voxel::unit::WORLD_MM)).pow(3);
+        assert_eq!(temperature(heat, body.mm), 250);
+        r.thermals.deposit(cell, heat, &r.thermal_tuning);
         r.tick = 3;
         let mut effects = Effects::default();
         effects.capture(&r);
@@ -2750,14 +2749,15 @@ mod tests {
             fx.particles.is_empty(),
             "death alone must not create chemical fuel fire"
         );
-        let at = r.combustion.tuning.reservoir(r.units[0].kind).at;
+        let at = r.combustion.reservoir_cell(&r.units[0]);
+        let scale = u32::from(r.units[0].body.mm) / u32::from(voxel::unit::WORLD_MM);
         r.thermals.deposit(
             HeatCell {
                 unit: 0,
                 part: 0,
                 at,
             },
-            200,
+            200 * scale.pow(3),
             &r.thermal_tuning,
         );
         r.control();
@@ -2774,11 +2774,7 @@ mod tests {
 
     #[test]
     fn capture_tree_felling_excludes_fire_burnouts_and_same_tick_rollbacks() {
-        let mut layout = modding::range::RangeLayout::from_ron(include_str!(
-            "../../../../../data/range-cover.ron"
-        ))
-        .unwrap();
-        layout.battle = true;
+        let layout = effects_battle_layout();
         let mut r = BlastRange::with_layout(config(true, false), layout).unwrap();
         r.battle.autonomous = true;
         let mut gas = render::gas::GasInput::default();

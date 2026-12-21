@@ -461,6 +461,9 @@ fn configure_gas(sim: &BlastRange, energy: bool, anni: bool, gas: &mut GasInput)
     gas.params.weapon.z = if sim.layout.is_some() { 1.0 } else { 0.0 };
     gas.params.weapon.w = look::scene().smoke_extinction;
     gas.params.look.x = look::scene().ground_glow;
+    if gas.params.terrain_wrap.w >= 0.0 {
+        gas.params.terrain_wrap.w = sim.ground_level() as f32 + 1.0;
+    }
 }
 
 #[derive(Resource, Default)]
@@ -1444,6 +1447,9 @@ fn main() {
     gas.ground_detail.observe_sim(&sim, 0);
     gas.params.sun = (-Vec3::from(look::sun_dir())).extend(1.8);
     gas.params.sky = Vec4::new(0.28, 0.38, 0.50, 0.00048);
+    if requested_pack.is_some() {
+        gas.params.terrain_wrap.w = -1.0;
+    }
     configure_gas(&sim, energy, anni, &mut gas);
     let mut app = App::new();
     #[cfg(feature = "render-tasks")]

@@ -3,8 +3,11 @@
 struct Cell { flow:vec4<f32>, matter:vec4<f32> };
 @group(0) @binding(4) var<storage,read> gas:array<Cell>;
 const N:i32=48;
+fn visibility_potential(m:vec4<f32>)->f32 {
+    return (m.w*1.1+m.y*0.22)*1.55;
+}
 fn gas_may_show(m:vec4<f32>)->bool {
-    return (m.w*1.1+m.y*0.22)*1.55>0.12;
+    return visibility_potential(m)>0.12;
 }
 fn mat_at(base:u32,q:vec3<i32>)->vec4<f32> {
     if any(q<vec3(0)) || any(q>=vec3(N)) {return vec4(0.0);}
@@ -49,7 +52,7 @@ fn display_cell_at(
     let centre=sample_cell*charge_z;
     let gas_pos=centre/origin_w;
     let m=field_at(gas_base,gas_pos);
-    var packed_matter=vec4(m.x,0.5,0.75,m.w);
+    var packed_matter=vec4(m.x,0.5,0.75,visibility_potential(m));
     var detail=vec4(0.0);
     if gas_may_show(m) {
         let adv=vec3(0.0,p.weapon.y*0.85,0.0);
@@ -247,7 +250,10 @@ fn shade_organic_plume_sample(
         light_mask,world_pos,rd,source_xyz,source_w,charge_w,weapon_x,age,thinness
     );
 
-    let interior_glow=field_at(gas_base,gas_pos+rd*2.4).x;
+    if is_steam {
+        let steam=vec3(0.72,0.77,0.82)*(sky_amb*1.25+direct_lobe*0.85+silver_lining*1.15+dyn_light*0.65);
+        return vec4(steam,density);
+    }
     var inner_colour=select(vec3(0.28,0.052,0.005),vec3(0.04,0.07,0.12),weapon_x>0.5);
     if weapon_x>1.5 {inner_colour=vec3(0.07,0.03,0.13);}
     var fire_phase=1.0;
@@ -257,6 +263,10 @@ fn shade_organic_plume_sample(
         fire_phase=(1.0-smoothstep(0.06,fire_end,age+(fine-0.5)*0.36))*flame_pattern;
     }
 
+    var interior_glow=0.0;
+    if fire_phase>0.0 {
+        interior_glow=field_at(gas_base,gas_pos+rd*2.4).x;
+    }
     let smoke=soot_albedo*(sky_amb+ground_amb+direct_lobe+silver_lining+dyn_light)
         +dyn_light*0.085
         +inner_colour*interior_glow*exp(-age*0.45)*fire_phase;
@@ -267,11 +277,7 @@ fn shade_organic_plume_sample(
         smoothstep(1.15,2.55,temperature)*mix(0.08,1.0,energy_mottle),weapon_x>0.5);
     let radiance=plume_hot_radiance(weapon_x,select(min(temperature,2.35),temperature,weapon_x>0.5));
     let flame_light=select(0.30+shade*0.40,0.48+shade*0.52,weapon_x>0.5);
-    var colour=mix(smoke,radiance*flame_light,glow);
-    if is_steam {
-        let steam_albedo=vec3(0.72,0.77,0.82);
-        colour=steam_albedo*(sky_amb*1.25+direct_lobe*0.85+silver_lining*1.15+dyn_light*0.65);
-    }
+    let colour=mix(smoke,radiance*flame_light,glow);
     return vec4(colour,density);
 }
 

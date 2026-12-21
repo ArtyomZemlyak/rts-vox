@@ -43,6 +43,7 @@ pub struct Cache {
     material: Option<Handle<StandardMaterial>>,
     wave_normal_map: Option<Handle<Image>>,
     wave_step: Option<i32>,
+    wave_slopes: Vec<[f32; 2]>,
     metric_material: Option<Handle<StandardMaterial>>,
     metric: u8,
     metric_tick: u32,
@@ -57,7 +58,7 @@ fn water_sim_time(scene: &Scene) -> f32 {
 
 /// Multi-frequency crossing gravity + capillary wave normal pyramid (`128..16`).
 /// Driven strictly by simulation time so water ripples freeze 100% on pause.
-fn build_wave_normal_pyramid(sim_time: f32) -> Vec<u8> {
+fn fill_wave_normal_pyramid(sim_time: f32, out: &mut Vec<u8>, slopes: &mut Vec<[f32; 2]>) {
     // `(freq_u, freq_v, temporal_speed, slope_amp)` with integer tile frequencies
     // so the normal map wraps seamlessly across `ImageAddressMode::Repeat`.
     const TRAINS: [(i32, i32, f32, f32); 6] = [
@@ -91,8 +92,10 @@ fn build_wave_normal_pyramid(sim_time: f32) -> Vec<u8> {
         total_bytes += s * s * 4;
         s >>= 1;
     }
-    let mut out = Vec::with_capacity(total_bytes);
-    let mut prev_slopes = Vec::with_capacity(WAVE_MAP_SIDE * WAVE_MAP_SIDE);
+    out.clear();
+    out.reserve(total_bytes);
+    slopes.clear();
+    slopes.reserve(WAVE_MAP_SIDE * WAVE_MAP_SIDE);
 
     for y in 0..WAVE_MAP_SIDE {
         for x in 0..WAVE_MAP_SIDE {
@@ -107,7 +110,7 @@ fn build_wave_normal_pyramid(sim_time: f32) -> Vec<u8> {
                 dx += d_wave * (ku as f32 * 0.28);
                 dz += d_wave * (kv as f32 * 0.28);
             }
-            prev_slopes.push([dx, dz]);
+            slopes.push([dx, dz]);
             let inv_len = (dx * dx + dz * dz + 1.0).sqrt().recip();
             let nx = (-dx * inv_len * 0.5 + 0.5).clamp(0.0, 1.0);
             let ny = (-dz * inv_len * 0.5 + 0.5).clamp(0.0, 1.0);
@@ -124,16 +127,16 @@ fn build_wave_normal_pyramid(sim_time: f32) -> Vec<u8> {
     let mut side = WAVE_MAP_SIDE;
     for _ in 1..WAVE_MAP_MIPS {
         let next_side = side >> 1;
-        let mut next_slopes = Vec::with_capacity(next_side * next_side);
+        // Compact in place. Each output precedes all unread source blocks.
         for y in 0..next_side {
             for x in 0..next_side {
-                let s00 = prev_slopes[(y * 2) * side + (x * 2)];
-                let s10 = prev_slopes[(y * 2) * side + (x * 2 + 1)];
-                let s01 = prev_slopes[(y * 2 + 1) * side + (x * 2)];
-                let s11 = prev_slopes[(y * 2 + 1) * side + (x * 2 + 1)];
+                let s00 = slopes[(y * 2) * side + (x * 2)];
+                let s10 = slopes[(y * 2) * side + (x * 2 + 1)];
+                let s01 = slopes[(y * 2 + 1) * side + (x * 2)];
+                let s11 = slopes[(y * 2 + 1) * side + (x * 2 + 1)];
                 let dx = (s00[0] + s10[0] + s01[0] + s11[0]) * 0.25;
                 let dz = (s00[1] + s10[1] + s01[1] + s11[1]) * 0.25;
-                next_slopes.push([dx, dz]);
+                slopes[y * next_side + x] = [dx, dz];
                 let inv_len = (dx * dx + dz * dz + 1.0).sqrt().recip();
                 let nx = (-dx * inv_len * 0.5 + 0.5).clamp(0.0, 1.0);
                 let ny = (-dz * inv_len * 0.5 + 0.5).clamp(0.0, 1.0);
@@ -146,13 +149,11 @@ fn build_wave_normal_pyramid(sim_time: f32) -> Vec<u8> {
                 ]);
             }
         }
-        prev_slopes = next_slopes;
         side = next_side;
     }
-    out
 }
 
-fn make_wave_normal_image(sim_time: f32) -> Image {
+fn make_wave_normal_image(sim_time: f32, slopes: &mut Vec<[f32; 2]>) -> Image {
     let mut img = Image::new_uninit(
         Extent3d {
             width: WAVE_MAP_SIDE as u32,
@@ -164,7 +165,7 @@ fn make_wave_normal_image(sim_time: f32) -> Image {
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
     img.texture_descriptor.mip_level_count = WAVE_MAP_MIPS;
-    img.data = Some(build_wave_normal_pyramid(sim_time));
+    fill_wave_normal_pyramid(sim_time, img.data.get_or_insert_default(), slopes);
     img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
@@ -504,7 +505,7 @@ pub fn draw(
     if mode == 0 && !cache.regions.is_empty() && cache.wave_step != Some(wanted_wave_step) {
         if let (Some(handle), Some(imgs)) = (cache.wave_normal_map.clone(), images.as_deref_mut()) {
             if let Some(mut img) = imgs.get_mut(&handle) {
-                img.data = Some(build_wave_normal_pyramid(sim_time));
+                fill_wave_normal_pyramid(sim_time, img.data.get_or_insert_default(), &mut cache.wave_slopes);
                 cache.wave_step = Some(wanted_wave_step);
             }
         }
@@ -590,7 +591,7 @@ pub fn draw(
     let wave_map = if let Some(imgs) = images.as_deref_mut() {
         if cache.wave_normal_map.is_none() {
             cache.wave_step = Some(wanted_wave_step);
-            cache.wave_normal_map = Some(imgs.add(make_wave_normal_image(sim_time)));
+            cache.wave_normal_map = Some(imgs.add(make_wave_normal_image(sim_time, &mut cache.wave_slopes)));
         }
         cache.wave_normal_map.clone()
     } else {
@@ -922,8 +923,13 @@ mod tests {
 
     #[test]
     fn wave_normal_pyramid_is_unit_length_periodic_animated_and_freezes_on_pause() {
-        let map_t0 = build_wave_normal_pyramid(0.0);
-        let map_t1 = build_wave_normal_pyramid(0.45);
+        let mut slopes = Vec::new();
+        let mut map_t1 = Vec::new();
+        fill_wave_normal_pyramid(0.0, &mut map_t1, &mut slopes);
+        let map_t0 = map_t1.clone();
+        let allocated = (map_t1.as_ptr(), slopes.as_ptr());
+        fill_wave_normal_pyramid(0.45, &mut map_t1, &mut slopes);
+        assert_eq!((map_t1.as_ptr(), slopes.as_ptr()), allocated);
         // 128^2 + 64^2 + 32^2 + 16^2 = 21760 texels * 4 bytes = 87040 bytes.
         assert_eq!(map_t0.len(), 87040);
         assert_ne!(map_t0, map_t1, "wave normal map must animate across simulation time");

@@ -1137,7 +1137,10 @@ impl Plugin for FragmentGpuPlugin {
             Core3d,
             fragments_shade
                 .in_set(Core3dSystems::MainPass)
-                .after(main_opaque_pass_3d),
+                // Bevy's private render_sky runs after opaque. Write debris
+                // against prepass depth before both, just like terrain.
+                .after(GasSystems::ShadeTerrain)
+                .before(main_opaque_pass_3d),
         );
     }
 }
@@ -2321,7 +2324,7 @@ fn fragments_shadow(
     span.end(ctx.command_encoder());
 }
 
-/// Pass 3: Zero-overdraw opaque colour shading pass after `main_opaque_pass_3d`.
+/// Pass 3: Zero-overdraw opaque colour shading pass before `main_opaque_pass_3d`.
 fn fragments_shade(
     view: ViewQuery<
         (

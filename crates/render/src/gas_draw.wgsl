@@ -374,15 +374,18 @@ fn unpack_water_height(gx:u32,gz:u32)->f32 {
     return f32(raw)*(1.0/16.0);
 }
 
-// Wet dark glossy shoreline band adjacent to water volumes (`ground_detail[1u] != 0u`).
+// Wet dark glossy shoreline band adjacent to water volumes (`ground_detail[3u] != 0u`).
 fn sample_water_wetness(pos:vec3<f32>,code:u32)->f32 {
-    if arrayLength(&ground_detail)<=WATER_BASE || ground_detail[1u]==0u {
+    if arrayLength(&ground_detail)<=WATER_BASE || ground_detail[3u]==0u {
         return 0.0;
     }
     if code==4u || code==11u || code==13u || code==14u || code==16u {
         return 0.0;
     }
-    let wf=clamp(pos.xz*bitcast<f32>(ground_detail[3u])-vec2(0.5),vec2(0.0),vec2(255.0));
+    let origin=vec2<f32>(vec2(ground_detail[1u]&65535u,ground_detail[1u]>>16u));
+    let local=pos.xz*bitcast<f32>(ground_detail[3u])-origin;
+    if any(local<vec2(0.0)) || any(local>=vec2(256.0)) {return 0.0;}
+    let wf=clamp(local-vec2(0.5),vec2(0.0),vec2(255.0));
     let base_i=vec2<i32>(floor(wf));
     let f=fract(wf);
     let gx0=u32(base_i.x)&255u;
@@ -409,7 +412,7 @@ fn sample_water_wetness(pos:vec3<f32>,code:u32)->f32 {
     let water_y=(h00*w00+h10*w10+h01*w01+h11*w11)/w_sum;
     let lateral_reach=smoothstep(0.02,0.42,w_sum);
     let porous=(code==1u || code==5u || code==7u || code==8u);
-    let wick_hi=select(1.25,2.45,porous);
+    let wick_hi=select(2.65,4.35,porous);
     let meniscus_wave=(noise2_grad(pos.xz*0.42).x-0.5)*0.42;
     let rel_y=pos.y-water_y+meniscus_wave;
     let above_fade=1.0-smoothstep(0.08,wick_hi,rel_y);
@@ -551,6 +554,13 @@ fn evaluate_terrain_pbr(
     wet:f32,
 )->TerrainPbr {
     var albedo=surface_colour(code,pos,face_n,px_fp);
+    if abs(face_n.y)<0.5 && (code==1u || code==7u || code==8u) {
+        // Lift the extra artistic side tint only on exposed terrace lips.
+        let cell=vec3<i32>(floor(pos-face_n*0.08));
+        if raw_material(cell+vec3(0,1,0))==0u {
+            albedo*=0.88/0.73;
+        }
+    }
     let steel_damage=code>=9u && code<=10u;
     let concrete_damage=code==12u;
     let m=select(select(code,3u,steel_damage),2u,concrete_damage);
@@ -832,6 +842,23 @@ fn physical_aerial_haze(
     return mix(lit,inscatter*sun_scale,fog);
 }
 
+fn natural_ground(m:u32)->bool {
+    return m==1u || m==6u || m==7u || m==8u;
+}
+
+// Warp only the shading lookup. Surface depth, GI tags and occlusion stay
+// on the original voxel, and neither air nor structures can bleed into it.
+fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
+    let fade=octave_fade(0.38,footprint);
+    if !natural_ground(m) || fade<=0.01 {return m;}
+    let lo=noise2_grad(pos.xz*0.38+vec2(4.1,9.7));
+    let hi=noise2_grad(pos.xz*1.45+vec2(17.3,2.9));
+    let warp=(lo.yz*0.48+vec2(lo.x-0.5,(hi.x-0.5)*octave_fade(1.45,footprint))*1.18)*fade;
+    let q=vec3<i32>(floor(pos+vec3(warp.x,-0.08,warp.y)));
+    let neighbour=raw_material(q);
+    return select(m,neighbour,natural_ground(neighbour));
+}
+
 // Opaque colour is written before the mesh/sky passes. This entry point must
 // never read `scene`: the attachment is still being built, not postprocessed.
 @fragment fn terrain_fragment(input:In)->@location(0) vec4<f32> {
@@ -870,11 +897,17 @@ fn physical_aerial_haze(
     let v=safe_direction(ray_origin-pos);
     let footprint=gi_footprint/max(0.18,abs(dot(normal,v)));
 
-    var pbr=TerrainPbr(surface_colour(m,pos,normal,footprint),normal,0.78,0.04,1.0);
-    if !section_face {
-        let wet=sample_water_wetness(pos,m);
+    var shade_m=m;
+    var pbr:TerrainPbr;
+    if section_face {
+        pbr=TerrainPbr(surface_colour(m,pos,normal,footprint),normal,0.78,0.04,1.0);
+    } else {
+        if metric_mode==0u && normal.y>0.5 {
+            shade_m=biome_material(m,pos,footprint);
+        }
+        let wet=sample_water_wetness(pos,shade_m);
         let stamps=sample_ground_stamps(pos,normal,footprint);
-        pbr=evaluate_terrain_pbr(m,pos,normal,footprint,stamps,wet);
+        pbr=evaluate_terrain_pbr(shade_m,pos,normal,footprint,stamps,wet);
     }
     let c=pbr.albedo;
     let shade_n=pbr.normal;
@@ -897,10 +930,10 @@ fn physical_aerial_haze(
     }
     var lit=c*(ambient+gi_bounce+vec3(1.0,0.89,0.74)*diffuse*p.sun.w);
     if !section_face {
-        lit+=terrain_pbr_specular(m,pbr,v,sun,visibility,ambient,gi_footprint);
+        lit+=terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,gi_footprint);
         lit+=c*vec3(0.06,0.042,0.025)*(1.0-saturate(shade_n.y))*pbr.ao;
     }
-    if metric_mode==0u && !section_face && m==6u {
+    if metric_mode==0u && !section_face && shade_m==6u {
         // Cool indirect fill on shadowed cliff faces. Use the existing sky
         // visibility so subterranean cuts still recede.
         let sky=clamp(ambient.b*5.0,0.0,1.0);
@@ -932,6 +965,29 @@ fn physical_aerial_haze(
     let out_rgb=physical_aerial_haze(lit,pos,ray_origin,sun,p.sun.w,p.sky,vertical_scale,is_ortho);
     return vec4(out_rgb,1.0);
 }
+struct SurfaceCheck {
+    px:vec2<i32>, dims:vec2<i32>, pos:vec3<f32>, normal:vec3<f32>, mesh:bool,
+    plane_tol:f32, dsq_tol:f32,
+};
+fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
+    let fp=min(hp*2,check.dims-vec2(1));
+    if all(fp==check.px) {return 1.0;}
+    let d=textureLoad(depth,fp,0);
+    if d<=0.0 {return 0.0;}
+    let n=textureLoad(normals,fp,0).xyz*2.0-vec3(1.0);
+    let ndot=dot(n,check.normal);
+    if ndot<=0.90 {return 0.0;}
+    let uv=(vec2<f32>(fp)+vec2(0.5))/vec2<f32>(check.dims);
+    let op=p.world_from_clip*vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,d,1.0);
+    let pos=op.xyz/op.w;
+    let delta=pos-check.pos;
+    let err=abs(dot(delta,check.normal));
+    if err>check.plane_tol || dot(delta,delta)>check.dsq_tol {return 0.0;}
+    let m=raw_material(vec3<i32>(floor(pos-n*0.08)));
+    if (m==0u || m==15u)!=check.mesh {return 0.0;}
+    return (ndot*ndot)*(1.0-0.5*err/check.plane_tol);
+}
+
 @fragment fn fragment(input:In)->@location(0) vec4<f32> {
     var bg=textureSampleLevel(scene,scene_sampler,input.uv,0.0);
     if u32(p.look.y)!=0u {return bg;}
@@ -968,7 +1024,17 @@ fn physical_aerial_haze(
     let section_face=dot(p.section.xyz,p.section.xyz)>0.5 &&
         abs(dot(world_pos,p.section.xyz)+p.section.w)<0.04 && dot(world_normal,-p.section.xyz)>0.98;
     if section_face {return bg;}
-    let mesh=d>0.0 && (m==0u || m==15u);
+    let proj_w=vec3(p.clip_from_world[0].w,p.clip_from_world[1].w,p.clip_from_world[2].w);
+    let is_ortho=dot(proj_w,proj_w)<0.25;
+    // The distant backdrop can carry finite depth below the arena. Only
+    // replace it outside the world, behind the ground plane, in pilot views.
+    let ground_y=p.terrain_wrap.w-1.0;
+    let pilot_ground=!is_ortho && rd.y<0.0 && p.terrain_wrap.w>0.0 && ro.y>ground_y &&
+        dot(p.section.xyz,p.section.xyz)<=0.5;
+    let map_size=select(p.terrain.xz,p.distant_bounds.xz,p.distant.w>=0.5);
+    let outside=any(world_pos.xz<vec2(0.0)) || any(world_pos.xz>=map_size);
+    let beyond_map=pilot_ground && m==0u && outside && world_pos.y<ground_y;
+    let mesh=d>0.0 && (m==0u || m==15u) && !beyond_map;
     if mesh {
         let dy=p.world_from_clip*vec4(ndc+vec2(0.0,2.0/f32(full_dims.y)),d,1.0);
         let gi=sample_voxel_gi(px,full_dims,world_pos,world_normal,sun,0u,length(dy.xyz/dy.w-world_pos));
@@ -1018,6 +1084,23 @@ fn physical_aerial_haze(
     if p.energy_count.x>0.0 && mesh_light_mask!=0u && mesh {
         bg=vec4(bg.rgb+battle_energy_light(mesh_light_mask,world_pos,world_normal,base,-rd,true,0.15),bg.a);
     }
+    let vertical_scale=length(vec3(p.clip_from_world[0].y,p.clip_from_world[1].y,p.clip_from_world[2].y));
+    if mesh {
+        bg=vec4(physical_aerial_haze(bg.rgb,world_pos,ro,sun,p.sun.w,p.sky,vertical_scale,is_ortho),bg.a);
+    } else if pilot_ground && (d<=0.0 || beyond_map) {
+        // Colour only. Preserve reverse-Z depth and the sky at the tangent.
+        let distance=min((ro.y-ground_y)/max(-rd.y,1e-6),14000.0);
+        let plain=ro+rd*distance;
+        let fp=2.0*distance/max(vertical_scale*f32(full_dims.y),1e-4);
+        let up=vec3(0.0,1.0,0.0);
+        let albedo=surface_colour(8u,plain,up,fp/max(0.18,-rd.y));
+        let ambient=vec3(0.26,0.34,0.44);
+        let surface=TerrainPbr(albedo,up,0.63,0.04,1.0);
+        let lit=albedo*(ambient+vec3(1.0,0.89,0.74)*max(0.0,sun.y)*p.sun.w)
+            +terrain_pbr_specular(8u,surface,-rd,sun,1.0,ambient,fp);
+        let haze=physical_aerial_haze(lit,plain,ro,sun,p.sun.w,p.sky,vertical_scale,false);
+        bg=vec4(mix(bg.rgb,haze,smoothstep(0.0,0.0045,-rd.y)),bg.a);
+    }
     // Restrict ray-based effects and smoke to the retained half-space, just
     // as the terrain prepass does. The underlying simulation is untouched.
     var effect_start=0.0;var effect_end=maxdist;
@@ -1047,111 +1130,80 @@ fn physical_aerial_haze(
     let half_dims=vec2<i32>(textureDimensions(plume_half_tex));
     let hp_base=vec2<i32>(i32(u32(px.x)>>1u),i32(u32(px.y)>>1u));
     let hp_odd=vec2<f32>(f32(u32(px.x)&1u),f32(u32(px.y)&1u))*0.5;
-    let vertical_scale=length(vec3(p.clip_from_world[0].y,p.clip_from_world[1].y,p.clip_from_world[2].y));
     let ortho_fp=2.0/max(vertical_scale*f32(full_dims.y),0.0001);
     let op_dy=p.world_from_clip*vec4(ndc+vec2(0.0,2.0/max(f32(full_dims.y),1.0)),max(d,0.00001),1.0);
     let px_footprint=select(ortho_fp,max(ortho_fp,length(op_dy.xyz/op_dy.w-world_pos)),d>0.0);
     let plume_depth_tol=max(1.2,2.4*px_footprint);
-    var half_plume_ok=dot(p.section.xyz,p.section.xyz)<=0.5;
-    if half_plume_ok {
-        for(var oy=0;oy<2;oy++) {
-            let wy=select(1.0-hp_odd.y,hp_odd.y,oy==1);
-            if wy<=0.0 {continue;}
-            for(var ox=0;ox<2;ox++) {
-                let wx=select(1.0-hp_odd.x,hp_odd.x,ox==1);
-                if wx<=0.0 {continue;}
-                let hp_k=clamp(hp_base+vec2(ox,oy),vec2(0),half_dims-vec2(1));
+    let allow_half=dot(p.section.xyz,p.section.xyz)<=0.5;
+    var min_neighbor_dist=maxdist;
+    var max_neighbor_dist=maxdist;
+    var min_hit=world_pos;
+    var max_hit=world_pos;
+    var same_surface=true;
+    if allow_half {
+        for(var oy=0;oy<=i32(u32(px.y)&1u);oy++) {
+            for(var ox=0;ox<=i32(u32(px.x)&1u);ox++) {
+                let hp_k=min(hp_base+vec2(ox,oy),half_dims-vec2(1));
                 let fp_k=min(hp_k*2,full_dims-vec2(1));
                 if all(fp_k==px) {continue;}
                 let d_k=textureLoad(depth,fp_k,0);
-                if (d<=0.0)!=(d_k<=0.0) {half_plume_ok=false;break;}
-                if d>0.0 {
-                    let uv_k=(vec2<f32>(fp_k)+vec2(0.5))/vec2<f32>(full_dims);
-                    let ndc_k=vec2(uv_k.x*2.0-1.0,1.0-uv_k.y*2.0);
-                    let near_k=p.world_from_clip*vec4(ndc_k,1.0,1.0);
-                    let op_k=p.world_from_clip*vec4(ndc_k,max(d_k,0.00001),1.0);
-                    let maxdist_k=length(op_k.xyz/op_k.w-near_k.xyz/near_k.w);
-                    if abs(maxdist_k-maxdist)>plume_depth_tol {half_plume_ok=false;break;}
-                }
-            }
-            if !half_plume_ok {break;}
-        }
-    }
-    let inv=1.0/select(vec3(1e-30),rd,rd!=vec3(0.0));
-    let fog_atten=exp(-ground.t*p.sky.w);
-    let surf_is_mesh=(m==0u || m==15u);
-    let surf_plane_tol=max(1.5,1.5*px_footprint);
-    let surf_dsq_tol=max(12.0,16.0*px_footprint*px_footprint);
-    var surf_w=array<f32,4>(0.0,0.0,0.0,0.0);
-    var surf_fb=array<f32,4>(0.0,0.0,0.0,0.0);
-    var surf_p=array<vec4<u32>,4>(vec4(0u),vec4(0u),vec4(0u),vec4(0u));
-    var surf_w_sum=0.0;
-    var surf_fb_sum=0.0;
-    if d>0.0 && dot(p.section.xyz,p.section.xyz)<=0.5 {
-        for(var oy=0;oy<2;oy++) {
-            let wy=select(1.0-hp_odd.y,hp_odd.y,oy==1);
-            for(var ox=0;ox<2;ox++) {
-                let wx=select(1.0-hp_odd.x,hp_odd.x,ox==1);
-                let bw=wx*wy;
-                let k=ox+2*oy;
-                let hp_k=clamp(hp_base+vec2(ox,oy),vec2(0),half_dims-vec2(1));
-                let fp_k=min(hp_k*2,full_dims-vec2(1));
-                if all(fp_k==px) {
-                    surf_p[k]=textureLoad(surf_half_tex,hp_k,0);
-                    surf_w[k]=bw;
-                    surf_w_sum+=bw;
-                    surf_fb[k]=1.0;
-                    surf_fb_sum+=1.0;
-                    continue;
-                }
-                let d_k=textureLoad(depth,fp_k,0);
-                if d_k<=0.0 {continue;}
-                let n_k=textureLoad(normals,fp_k,0).xyz*2.0-vec3(1.0);
-                let ndot=dot(n_k,world_normal);
-                if ndot<=0.90 {continue;}
                 let uv_k=(vec2<f32>(fp_k)+vec2(0.5))/vec2<f32>(full_dims);
                 let ndc_k=vec2(uv_k.x*2.0-1.0,1.0-uv_k.y*2.0);
-                let op_k=p.world_from_clip*vec4(ndc_k,d_k,1.0);
-                let pos_k=op_k.xyz/op_k.w;
-                let delta_p=pos_k-world_pos;
-                let plane_err=abs(dot(delta_p,world_normal));
-                let dsq=dot(delta_p,delta_p);
-                if plane_err>surf_plane_tol || dsq>surf_dsq_tol {continue;}
-                let m_k=raw_material(vec3<i32>(floor(pos_k-n_k*0.08)));
-                if (m_k==0u || m_k==15u)!=surf_is_mesh {continue;}
-                let qual=(ndot*ndot)*(1.0-0.5*plane_err/surf_plane_tol);
-                let w=bw*qual;
-                surf_p[k]=textureLoad(surf_half_tex,hp_k,0);
-                surf_w[k]=w;
-                surf_w_sum+=w;
-                surf_fb[k]=qual;
-                surf_fb_sum+=qual;
+                let near_k=p.world_from_clip*vec4(ndc_k,1.0,1.0);
+                let op_k=p.world_from_clip*vec4(ndc_k,max(d_k,0.00001),1.0);
+                let hit=op_k.xyz/op_k.w;
+                let dist=length(hit-near_k.xyz/near_k.w);
+                min_hit=min(min_hit,hit);
+                max_hit=max(max_hit,hit);
+                min_neighbor_dist=min(min_neighbor_dist,dist);
+                max_neighbor_dist=max(max_neighbor_dist,dist);
+                same_surface=same_surface && ((d<=0.0)==(d_k<=0.0));
             }
         }
-        if surf_w_sum<=1e-4 && surf_fb_sum>1e-4 {
-            surf_w=surf_fb;
-            surf_w_sum=surf_fb_sum;
+    }
+    let smooth_depth=same_surface && (d<=0.0 ||
+        max(max_neighbor_dist-maxdist,maxdist-min_neighbor_dist)<=plume_depth_tol);
+    let inv=1.0/select(vec3(1e-30),rd,rd!=vec3(0.0));
+    let fog_atten=exp(-ground.t*p.sky.w);
+    var surf_w=vec4(0.0);
+    var surf_w_sum=0.0;
+    var surf_p:array<vec4<u32>,4>;
+    if d>0.0 && allow_half {
+        // Preserve the four fallback candidates even at even pixel coordinates.
+        let hp11=min(hp_base+vec2(1),half_dims-vec2(1));
+        let check=SurfaceCheck(px,full_dims,world_pos,world_normal,m==0u || m==15u,
+            max(1.5,1.5*px_footprint),max(12.0,16.0*px_footprint*px_footprint));
+        let hp10=vec2(hp11.x,hp_base.y);
+        let hp01=vec2(hp_base.x,hp11.y);
+        let quality=vec4(surface_quality(hp_base,check),surface_quality(hp10,check),
+                         surface_quality(hp01,check),surface_quality(hp11,check));
+        let x=hp_odd.x;let y=hp_odd.y;
+        surf_w=quality*vec4(1.0-x,x,1.0-x,x)*vec4(1.0-y,1.0-y,y,y);
+        surf_w_sum=dot(surf_w,vec4(1.0));
+        if surf_w_sum<=1e-4 {
+            surf_w=quality;
+            surf_w_sum=dot(quality,vec4(1.0));
         }
+        surf_p[0]=textureLoad(surf_half_tex,hp_base,0);
+        surf_p[1]=textureLoad(surf_half_tex,hp10,0);
+        surf_p[2]=textureLoad(surf_half_tex,hp01,0);
+        surf_p[3]=textureLoad(surf_half_tex,hp11,0);
     }
     for(var ri=0u;ri<region_count;ri++) {
         let reg=gas_regions.regions[ri];
         let is_steam=reg.weapon.x<-0.5;
         let r_comp=ri>>1u;
         let r_shift=(ri&1u)*16u;
+        // A lane per spatial tap. Invalid samples already have zero weight.
+        let slots=vec4(surf_p[0][r_comp],surf_p[1][r_comp],surf_p[2][r_comp],surf_p[3][r_comp])>>vec4(r_shift);
         if d>0.0 {
             // Every surviving region contributes a soft cloud shadow. Retiring
             // regions fade their shadow together with their visible density.
             let shadow_floor=select(0.4,0.72,is_steam);
             var sh=1.0;
             if surf_w_sum>1e-4 {
-                var sh_acc=0.0;
-                for(var k=0;k<4;k++) {
-                    if surf_w[k]>0.0 {
-                        let slot=(surf_p[k][r_comp]>>r_shift)&0xffffu;
-                        sh_acc+=surf_w[k]*f32(slot&0x3fffu)*(1.0/16383.0);
-                    }
-                }
-                sh=sh_acc/surf_w_sum;
+                let shadow=vec4<f32>(slots&vec4(0x3fffu))*(1.0/16383.0);
+                sh=dot(surf_w,shadow)/surf_w_sum;
             } else {
                 sh=gas_shadow_at(reg,world_pos,sun);
             }
@@ -1191,19 +1243,9 @@ fn physical_aerial_haze(
             let light_weight=impact_light_weight(direct*reg.control.z*fog_atten);
             let needs_light=light_weight>0.0;
             if needs_soot || needs_light {
-                var vw_sum=0.0;
-                var v_acc=0.0;
-                if surf_w_sum>1e-4 {
-                    for(var k=0;k<4;k++) {
-                        if surf_w[k]>0.0 {
-                            let slot=(surf_p[k][r_comp]>>r_shift)&0xffffu;
-                            if (slot&0x4000u)!=0u {
-                                vw_sum+=surf_w[k];
-                                if (slot&0x8000u)!=0u {v_acc+=surf_w[k];}
-                            }
-                        }
-                    }
-                }
+                let valid=select(vec4(0.0),surf_w,(slots&vec4(0x4000u))!=vec4(0u));
+                let vw_sum=dot(valid,vec4(1.0));
+                let v_acc=dot(valid,vec4<f32>((slots>>vec4(15u))&vec4(1u)));
                 var vis_f=0.0;
                 if vw_sum>=0.5*surf_w_sum && vw_sum>1e-4 {
                     vis_f=v_acc/vw_sum;
@@ -1234,19 +1276,9 @@ fn physical_aerial_haze(
             let direct=armor_flash_response(base,world_normal,-rd,safe_direction(delta),tint*pulse*220.0/(60.0+dist*dist));
             let weight=impact_light_weight(direct);
             if weight>0.0 && any(direct>vec3(LIGHT_EPSILON)) {
-                var vw_sum=0.0;
-                var v_acc=0.0;
-                if surf_w_sum>1e-4 {
-                    for(var k=0;k<4;k++) {
-                        if surf_w[k]>0.0 {
-                            let slot=(surf_p[k][r_comp]>>r_shift)&0xffffu;
-                            if (slot&0x4000u)!=0u {
-                                vw_sum+=surf_w[k];
-                                if (slot&0x8000u)!=0u {v_acc+=surf_w[k];}
-                            }
-                        }
-                    }
-                }
+                let valid=select(vec4(0.0),surf_w,(slots&vec4(0x4000u))!=vec4(0u));
+                let vw_sum=dot(valid,vec4(1.0));
+                let v_acc=dot(valid,vec4<f32>((slots>>vec4(15u))&vec4(1u)));
                 var vis_f=0.0;
                 if vw_sum>=0.5*surf_w_sum && vw_sum>1e-4 {
                     vis_f=v_acc/vw_sum;
@@ -1272,27 +1304,34 @@ fn physical_aerial_haze(
         let bhi=(reg.origin.xyz+high*reg.origin.w+padding-ro)*inv;
         let ba=min(blo,bhi);let bb=max(blo,bhi);
         let seg_start=max(t,max(ba.x,max(ba.y,ba.z)));
-        let seg_end=min(end,min(bb.x,min(bb.y,bb.z)));
+        let box_far=min(bb.x,min(bb.y,bb.z));
+        let seg_end=min(end,box_far);
         if seg_end<=seg_start {continue;}
-        if half_plume_ok {
-            let hp00=clamp(hp_base,vec2(0),half_dims-vec2(1));
-            let hp10=clamp(hp_base+vec2(1,0),vec2(0),half_dims-vec2(1));
-            let hp01=clamp(hp_base+vec2(0,1),vec2(0),half_dims-vec2(1));
-            let hp11=clamp(hp_base+vec2(1,1),vec2(0),half_dims-vec2(1));
-            let s00=textureLoad(plume_half_tex,hp00,i32(ri),0);
-            let s10=textureLoad(plume_half_tex,hp10,i32(ri),0);
-            let s01=textureLoad(plume_half_tex,hp01,i32(ri),0);
-            let s11=textureLoad(plume_half_tex,hp11,i32(ri),0);
-            let samp=mix(mix(s00,s10,hp_odd.x),mix(s01,s11,hp_odd.x),hp_odd.y);
+        // Neighbouring rays can leave a slanted view of the box at different
+        // distances. Require all endpoints beyond a common exit plane too.
+        let beyond=any(select(max_hit<=reg.origin.xyz+low*reg.origin.w-padding,
+                              min_hit>=reg.origin.xyz+high*reg.origin.w+padding,rd>vec3(0.0)));
+        if allow_half && (smooth_depth || (box_far<=min_neighbor_dist && beyond)) {
+            let hp00=min(hp_base,half_dims-vec2(1));
+            let hp11=min(hp00+vec2(1),half_dims-vec2(1));
+            var samp=textureLoad(plume_half_tex,hp00,i32(ri),0);
+            if hp_odd.x>0.0 {
+                samp=mix(samp,textureLoad(plume_half_tex,vec2(hp11.x,hp00.y),i32(ri),0),0.5);
+            }
+            if hp_odd.y>0.0 {
+                var row=textureLoad(plume_half_tex,vec2(hp00.x,hp11.y),i32(ri),0);
+                if hp_odd.x>0.0 {
+                    row=mix(row,textureLoad(plume_half_tex,hp11,i32(ri),0),0.5);
+                }
+                samp=mix(samp,row,0.5);
+            }
             bg=vec4(samp.xyz+bg.rgb*samp.w,1.0);
             continue;
         }
         var light=vec3(0.0);var transmit=1.0;
         let edge=max(reg.charge.z,0.5);
         let step_base=edge*0.92;
-        let side=reg.offsets.w;
         let gas_base=reg.offsets.x;
-        let display_base=reg.offsets.y;
         let reg_cells=max(vec3(1),vec3<i32>(round(vec3(f32(N)*reg.origin.w/edge))));
         let ro_rel=ro-reg.origin.xyz;
         let plume_lights=plume_ray_energy_mask(ro,rd,seg_start,seg_end);
@@ -1304,46 +1343,11 @@ fn physical_aerial_haze(
             let dt=min(step_base,rem);
             let sample_t=t+0.5*dt;
             let pos_rel=ro_rel+rd*sample_t;
-            let nearest=clamp(vec3<i32>(floor(pos_rel/edge)),vec3(0),reg_cells-vec3(1));
-            var probe:DisplayCell;
-            if side>0u && side<=64u && all(nearest<vec3(i32(side))) {
-                let c0=vec3<u32>(nearest);
-                probe=display[display_base+c0.x+side*(c0.y+side*c0.z)];
-            } else {
-                probe=display_cell_at(gas_base,nearest,reg.origin.w,reg.charge.z,reg.control.y,reg.weapon.x,reg.source.w);
-            }
-            if !gas_may_show(field_at(gas_base,pos_rel/reg.origin.w)) && probe.detail.w<=0.001 {
+            let sample=sample_display_smooth(pos_rel,edge,reg_cells,reg);
+            if sample.detail.w<0.0 {
                 t+=min(step_base*1.45,rem);
                 continue;
             }
-            let u=pos_rel/edge-vec3(0.5);
-            let b0=vec3<i32>(floor(u));
-            let f=fract(u);
-            let s=f*f*(vec3(3.0)-2.0*f);
-            var m_acc=vec4(0.0);
-            var d_acc=vec4(0.0);
-            for(var kz=0;kz<2;kz++) {
-                let wz=select(1.0-s.z,s.z,kz==1);
-                for(var ky=0;ky<2;ky++) {
-                    let wyz=wz*select(1.0-s.y,s.y,ky==1);
-                    for(var kx=0;kx<2;kx++) {
-                        let wxyz=wyz*select(1.0-s.x,s.x,kx==1);
-                        let q=b0+vec3(kx,ky,kz);
-                        if all(q>=vec3(0)) && all(q<reg_cells) {
-                            var sc:DisplayCell;
-                            if side>0u && side<=64u && all(q<vec3(i32(side))) {
-                                let cu=vec3<u32>(q);
-                                sc=display[display_base+cu.x+side*(cu.y+side*cu.z)];
-                            } else {
-                                sc=display_cell_at(gas_base,q,reg.origin.w,reg.charge.z,reg.control.y,reg.weapon.x,reg.source.w);
-                            }
-                            m_acc+=sc.matter*wxyz;
-                            d_acc+=sc.detail*wxyz;
-                        }
-                    }
-                }
-            }
-            let sample=DisplayCell(m_acc,d_acc);
             if sample.detail.w>0.001 {
                 let sample_world=ro+rd*sample_t;
                 let gas_pos=pos_rel/reg.origin.w;

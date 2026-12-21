@@ -1103,6 +1103,9 @@ def repair_tangent_lights(path):
         # Accessors can be shared by several materials on a Blender mesh.
         acc = dict(doc["accessors"][index], count=len(array), byteOffset=0,
                    bufferView=len(doc["bufferViews"]))
+        for key, op in (("min", np.min), ("max", np.max)):
+            if key in acc:
+                acc[key] = op(array.reshape(len(array), -1), axis=0).tolist()
         buf.extend(bytes(-len(buf)%4))
         doc["bufferViews"].append(dict(buffer=0,byteOffset=len(buf),byteLength=array.nbytes))
         buf.extend(array.tobytes())
@@ -1124,10 +1127,15 @@ def repair_tangent_lights(path):
             bad = ((t[:,:,3]!=w[:,None]).any(1) | ((tan*du).sum(1)<=0) |
                    ((np.cross(normal,tan)*dv).sum(1)*w>=0))
             bad &= (u[:,:,1].min(1)>.209) & (abs(det)>1e-14) & (np.linalg.norm(face,axis=1)>1e-10)
-            if not bad.any():
-                continue
+            # Split first, then remap every stream with the same referenced indices.
+            # Use u32 before appending corners so a u16 primitive can grow past 65535.
             ids = f[bad].ravel()
             start = len(values["POSITION"])
+            f = f.astype("<u4")
+            f[bad] = np.arange(start,start+len(ids)).reshape(-1,3)
+            used, inverse = np.unique(f.ravel(), return_inverse=True)
+            if not len(ids) and len(used) == start:
+                continue
             nn = n[bad]
             tangent = du[bad,None,:]-nn*(nn*du[bad,None,:]).sum(2,keepdims=True)
             tangent /= np.maximum(1e-15,np.linalg.norm(tangent,axis=2,keepdims=True))
@@ -1136,13 +1144,12 @@ def repair_tangent_lights(path):
                 if key=="TANGENT":
                     extra[:,:3] = tangent.reshape(-1,3)
                     extra[:,3] = np.repeat(w[bad],3)
-                attr[key] = replace(attr[key],np.concatenate([arr,extra]))
-            f = f.astype("<u4")
-            f[bad] = np.arange(start,start+len(ids)).reshape(-1,3)
-            prim["indices"] = replace(prim["indices"],f.ravel())
+                attr[key] = replace(attr[key], np.concatenate([arr,extra])[used])
+            f = inverse.astype("<u4")
+            prim["indices"] = replace(prim["indices"],f)
             doc["accessors"][prim["indices"]].update(componentType=5125,min=[int(f.min())],max=[int(f.max())])
             fixed += len(ids)
-    if fixed:
+    if len(buf) != len(original):
         buf.extend(bytes(-len(buf)%4))
         doc["buffers"] = [dict(byteLength=len(buf))]
         meta = json.dumps(doc,separators=(",",":")).encode()

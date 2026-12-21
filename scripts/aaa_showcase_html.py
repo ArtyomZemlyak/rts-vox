@@ -206,7 +206,7 @@ for (const item of DATA) {{
             <button class="ctrl btn-rear">3/4 Корма</button>
             <button class="ctrl btn-spin">Башня: вкл</button>
             <button class="ctrl btn-team">Сторона: свои</button>
-            <button class="ctrl btn-emission">Свет: вкл</button>
+            <button class="ctrl btn-emission">Питание вкл</button>
             <button class="ctrl btn-cold">Обугливание выкл</button>
             <button class="ctrl btn-neutral">Без окраски</button>
             ${{[0,90,180].map(a=>`<button class="ctrl snap" data-angle="${{a}}">${{a}}°</button>`).join('')}}
@@ -367,7 +367,7 @@ for (const item of DATA) {{
       return .20 + .80*c*(.45+.55*c);
     }});
     for (const mat of materials) {{
-      if (cold) mat.color.setRGB(.58*.69, .53*.65, .49*.61);
+      if (cold) mat.color.setRGB(0.58, 0.53, 0.49);
       else if (mat.userData.team && !neutral) mat.color.setRGB(...rgb, THREE.SRGBColorSpace);
       else mat.color.setRGB(1,1,1);
       mat.emissiveIntensity = powered && !cold && !mat.userData.team ? Number(st.emissive_strength ?? 1) : 0;

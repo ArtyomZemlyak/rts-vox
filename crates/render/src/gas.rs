@@ -128,6 +128,7 @@ pub struct GasParams {
     pub energy_count: Vec4,
     pub energy_sources: [EnergySource; ENERGY_SOURCES],
     /// Physical toroidal coordinate of the window origin, computed once on CPU.
+    /// w holds horizon height + 1 (zero disables the plain, negative for Studio).
     pub terrain_wrap: Vec4,
     pub section: Vec4,
     /// Canopy transmission, sky occlusion, indirect gain and padding.
@@ -1534,6 +1535,7 @@ impl Plugin for GasPlugin {
             "render/src/gas.wgsl",
         ));
         let sampling = source("gas_sampling.wgsl", include_str!("gas_sampling.wgsl"));
+        let plume_sampling = source("gas_plume_sampling.wgsl", include_str!("gas_plume_sampling.wgsl"));
         let display = assets.add(Shader::from_wgsl(
             format!(
                 "{common}\n{sampling}\n{}",
@@ -1544,7 +1546,7 @@ impl Plugin for GasPlugin {
         let gi_common = source("voxel_gi_common.wgsl", include_str!("voxel_gi_common.wgsl"));
         let draw = assets.add(Shader::from_wgsl(
             format!(
-                "{}\n{}\n{}\n{}\n{gi_common}\n{}",
+                "{}\n{}\n{}\n{}\n{gi_common}\n{plume_sampling}\n{}",
                 common,
                 sampling,
                 source("energy.wgsl", include_str!("energy.wgsl")),
@@ -1577,7 +1579,7 @@ impl Plugin for GasPlugin {
         ));
         let plume_half = assets.add(Shader::from_wgsl(
             format!(
-                "{common}\n{sampling}\n{}",
+                "{common}\n{sampling}\n{plume_sampling}\n{}",
                 source("gas_plume_half.wgsl", include_str!("gas_plume_half.wgsl"))
             ),
             "render/src/gas_plume_half.wgsl",
@@ -2343,7 +2345,7 @@ fn prepare(
         (input.window.origin[0] as u32 % input.window.dims[0].max(1)) as f32,
         (input.window.origin[1] as u32 % input.window.dims[1].max(1)) as f32,
         (input.window.origin[2] as u32 % input.window.dims[2].max(1)) as f32,
-        0.0,
+        input.params.terrain_wrap.w,
     );
     for (entity, view) in &views {
         params.world_from_clip = view.world_from_view.to_matrix() * view.clip_from_view.inverse();
@@ -3346,6 +3348,7 @@ mod lighting_tests {
         assert!(!draw_src.contains("324.5") && !draw_src.contains("347.5"));
         for (name, src) in [
             ("gas_sampling.wgsl", include_str!("gas_sampling.wgsl")),
+            ("gas_plume_sampling.wgsl", include_str!("gas_plume_sampling.wgsl")),
             ("gas_plume_half.wgsl", include_str!("gas_plume_half.wgsl")),
             ("gas_draw.wgsl", draw_src),
             ("fragment_shade.wgsl", include_str!("fragment_shade.wgsl")),
@@ -3365,12 +3368,112 @@ mod lighting_tests {
     }
 
     #[test]
+    fn aerial_haze_horizon_and_biomes_respect_diagnostic_and_depth_paths() {
+        let draw = include_str!("gas_draw.wgsl");
+        let (terrain, composite) = draw.split_once("@fragment fn fragment(").unwrap();
+        assert_eq!(terrain.matches("=physical_aerial_haze(").count(), 1);
+        assert!(terrain.contains("metric_mode==0u && normal.y>0.5"));
+        assert!(terrain.contains("select(m,neighbour,natural_ground(neighbour))"));
+        assert!(terrain.contains("sample_voxel_gi(px,full_dims,pos,normal,sun,m,gi_footprint)"));
+        assert!(terrain.contains("evaluate_terrain_pbr(shade_m,"));
+        let mesh = composite.find("physical_aerial_haze(bg.rgb,world_pos").unwrap();
+        for guard in ["if u32(p.look.y)!=0u", "if section_face", "bg.rgb*ambient", "battle_energy_light("] {
+            assert!(composite.find(guard).unwrap() < mesh);
+        }
+        assert!(composite.contains("!is_ortho && rd.y<0.0 && p.terrain_wrap.w>0.0 && ro.y>ground_y"));
+        assert!(composite.contains("pilot_ground && m==0u && outside && world_pos.y<ground_y"));
+        assert!(composite[mesh..].contains("pilot_ground && (d<=0.0 || beyond_map)"));
+        assert!(composite[mesh..].contains("anni_absorb_masked("));
+        assert!(terrain.contains("select(2.65,4.35,porous)"));
+        assert!(terrain.contains("any(local>=vec2(256.0))"));
+    }
+
+    #[test]
+    fn plume_parity_matches_bilinear_and_depth_reuse_is_region_local() {
+        let taps = [0.125_f32, 0.875, 0.50, 0.25];
+        let mut loads = 0;
+        for y in 0..2 {
+            for x in 0..2 {
+                let mut sum = 0.0;
+                for j in 0..=y {
+                    for i in 0..=x {
+                        sum += taps[i+2*j];
+                        loads += 1;
+                    }
+                }
+                let mix = |a: f32, b: f32, odd: usize| a + (b-a)*0.5*odd as f32;
+                assert_eq!(sum / ((x+1)*(y+1)) as f32,
+                    mix(mix(taps[0],taps[1],x), mix(taps[2],taps[3],x), y));
+            }
+        }
+        assert_eq!(loads, 9);
+        let draw = include_str!("gas_draw.wgsl");
+        assert!(draw.contains("box_far<=min_neighbor_dist && beyond"));
+        assert!(draw.contains("if allow_half && (smooth_depth"));
+        let sampling = include_str!("gas_sampling.wgsl");
+        assert!(sampling.find("if is_steam").unwrap() < sampling.find("if fire_phase>0.0").unwrap());
+        for shader in [draw, include_str!("gas_plume_half.wgsl")] {
+            assert!(shader.contains("sample_display_smooth("));
+        }
+    }
+
+    #[test]
+    fn plume_surface_lanes_preserve_shadow_and_visibility_bits() {
+        let weights = [0.0_f32, 0.125, 0.5, 0.25];
+        let packed = [0x8000_ffff_u32, 0x7fff_8001, 0xc246_4002, 0x0000_c003];
+        for shift in [0, 16] {
+            let mut reference = [0.0; 3];
+            let mut lanes = [0.0; 3];
+            for (tap, weight) in packed.into_iter().zip(weights) {
+                let slot = (tap >> shift) & 0xffff;
+                reference[0] += weight * (slot & 0x3fff) as f32;
+                if slot & 0x4000 != 0 {
+                    reference[1] += weight;
+                    if slot & 0x8000 != 0 {
+                        reference[2] += weight;
+                    }
+                }
+                let bits = tap >> shift;
+                let valid = weight * ((bits >> 14) & 1) as f32;
+                lanes[0] += weight * (bits & 0x3fff) as f32;
+                lanes[1] += valid;
+                lanes[2] += valid * ((bits >> 15) & 1) as f32;
+            }
+            assert_eq!(lanes, reference);
+        }
+        let draw = include_str!("gas_draw.wgsl");
+        assert!(draw.contains("surf_w=quality;"));
+        assert_eq!(draw.matches("dot(valid,vec4<f32>((slots>>vec4(15u))&vec4(1u)))").count(), 2);
+    }
+
+    #[test]
+    fn plume_empty_space_bound_covers_trilinear_support_even_at_clamped_edge() {
+        for ratio in [0.75_f32, 1.0, 1.28, 1.5, 2.0, 3.2] {
+            let count = (48.0 / ratio).round() as i32;
+            for k in 0..4800 {
+                let q = k as f32 * 0.01;
+                let nearest = ((q / ratio).floor() as i32).min(count-1);
+                let lo = (nearest as f32 * ratio - 0.5).floor() as i32;
+                let hi = if nearest == count-1 { 47 } else {
+                    (((nearest+1) as f32 * ratio - 0.5).floor() as i32 + 1).min(47)
+                };
+                let base = (q - 0.5).floor() as i32;
+                assert!(lo <= base && hi >= (base+1).min(47));
+            }
+        }
+        let display = include_str!("gas_display.wgsl");
+        assert!(display.contains("peak=max(peak,visibility_potential("));
+        assert!(display.contains("sample.matter.w=peak"));
+    }
+
+    #[test]
     fn naga_validates_composed_lighting_passes() {
         let common = include_str!("terrain_common.wgsl");
         let sampling = include_str!("gas_sampling.wgsl");
         let shadow = shadows::source(include_str!("mesh_shadows.wgsl"));
         let gi = include_str!("voxel_gi_common.wgsl");
-        let draw = format!("{common}\n{sampling}\n{}\n{shadow}\n{gi}\n{}",
+        let plume_sampling = include_str!("gas_plume_sampling.wgsl");
+        let draw = format!("{common}\n{sampling}\n{}\n{shadow}\n{gi}\n{plume_sampling}\n{}",
             include_str!("energy.wgsl"), include_str!("gas_draw.wgsl"));
         assert_eq!(draw.matches("fn voxel_sky_and_bounce(").count(), 1);
         assert_eq!(draw.matches("armor_flash_response(").count(), 4);
@@ -3381,11 +3484,11 @@ mod lighting_tests {
         assert!(draw.contains("fn sample_water_wetness("));
         let frag_shade = crate::fragment_gpu::shade_shader_source();
         assert!(!frag_shade.contains("energy_sources"));
-        assert!(frag_shade.contains("fn physical_aerial_haze("));
+        assert!(!frag_shade.contains("physical_aerial_haze("));
         let mut cache = ShaderCache::<(), ()>::new((), WgpuFeatures::empty(), DownlevelFlags::all(), |_, _, _| Ok(()));
         for (i, (name, src)) in [
             ("gas_draw.wgsl", draw),
-            ("gas_plume_half.wgsl", format!("{common}\n{sampling}\n{}", include_str!("gas_plume_half.wgsl"))),
+            ("gas_plume_half.wgsl", format!("{common}\n{sampling}\n{plume_sampling}\n{}", include_str!("gas_plume_half.wgsl"))),
             ("gas_display.wgsl", format!("{common}\n{sampling}\n{}", include_str!("gas_display.wgsl"))),
             ("fragment_shade.wgsl", frag_shade),
             ("voxel_gi.wgsl", format!("{common}\n{gi}\n{}", include_str!("voxel_gi.wgsl"))),

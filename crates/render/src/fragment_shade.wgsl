@@ -107,50 +107,6 @@ fn vs_shade(
     return ShadeVertexOut(clip_pos, world_pos, world_nrm, albedo, material);
 }
 
-fn physical_aerial_haze(
-    lit: vec3<f32>,
-    world_pos: vec3<f32>,
-    ray_origin: vec3<f32>,
-    sun_dir: vec3<f32>,
-    sun_strength: f32,
-    sky_param: vec4<f32>,
-    vertical_scale: f32,
-    is_ortho: bool,
-) -> vec3<f32> {
-    let delta = world_pos - ray_origin;
-    let dist = length(delta);
-    let clear_offset = select(45.0, 290.0, is_ortho);
-    let eff_dist = max(0.0, dist - clear_offset);
-    if eff_dist <= 1e-3 || sky_param.w <= 0.0 {
-        return lit;
-    }
-    let rd = delta / max(dist, 1e-4);
-    let h0 = clamp((ray_origin.y - 16.0) * (1.0 / 185.0), 0.0, 8.0);
-    let h1 = clamp((world_pos.y - 16.0) * (1.0 / 185.0), 0.0, 8.0);
-    let dh = h1 - h0;
-    var valley_integral = exp(-0.5 * (h0 + h1));
-    if abs(dh) > 1e-3 {
-        valley_integral = (exp(-h0) - exp(-h1)) / dh;
-    }
-    let zoom_scale = select(1.0, clamp(220.0 * vertical_scale, 0.16, 1.0), is_ortho);
-    let optical_depth = eff_dist * sky_param.w * zoom_scale * (0.40 + 0.85 * valley_integral);
-    let fog = clamp(1.0 - exp(-optical_depth), 0.0, 0.92);
-
-    let cos_sun = dot(rd, sun_dir);
-    let zenith_t = clamp(rd.y * 1.6 + 0.18, 0.0, 1.0);
-    let rayleigh_horizon = vec3<f32>(0.31, 0.41, 0.53);
-    let rayleigh_zenith = vec3<f32>(0.15, 0.27, 0.47);
-    var inscatter = mix(rayleigh_horizon, rayleigh_zenith, zenith_t);
-    let mie_broad = pow(clamp(cos_sun * 0.5 + 0.5, 0.0, 1.0), 3.0);
-    let mie_tight = pow(max(0.0, cos_sun), 6.0);
-    let horizon_band = 1.0 - clamp(abs(rd.y) * 2.4, 0.0, 1.0);
-    inscatter += vec3<f32>(0.34, 0.24, 0.12) * mie_broad * (0.45 + 0.55 * horizon_band);
-    inscatter += vec3<f32>(0.30, 0.19, 0.08) * mie_tight;
-    inscatter = mix(inscatter, vec3<f32>(0.33, 0.31, 0.27), 0.18 * valley_integral * horizon_band);
-    let sun_scale = clamp(sun_strength * (1.0 / 1.8), 0.25, 1.8);
-    return mix(lit, inscatter * sun_scale, fog);
-}
-
 @fragment
 fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     if dot(p.section.xyz, p.section.xyz) > 0.5 {
@@ -170,10 +126,9 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let b_pt = p.world_from_clip * vec4<f32>(0.0, 0.0, 0.5, 1.0);
     let cam_forward = safe_normalize_v3(b_pt.xyz / b_pt.w - a_pt.xyz / a_pt.w);
     var view_dir = -cam_forward;
-    var ray_dist = max(0.0, dot(in.world_pos - a_pt.xyz / a_pt.w, cam_forward));
     if p.look.w < 0.5 {
         let to_cam = p.camera.xyz - in.world_pos;
-        ray_dist = length(to_cam);
+        let ray_dist = length(to_cam);
         view_dir = to_cam / max(ray_dist, 1e-4);
     }
 
@@ -210,24 +165,6 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
         lit += vec3<f32>(2.0, 0.3, 0.025);
     }
 
-    // The gas composite owns tiled, wall-tested combat lighting.
-
-    let vertical_scale = length(vec3<f32>(
-        p.clip_from_world[0].y,
-        p.clip_from_world[1].y,
-        p.clip_from_world[2].y,
-    ));
-    let is_ortho = p.look.w >= 0.5;
-    let ray_origin = select(p.camera.xyz, in.world_pos - cam_forward * ray_dist, is_ortho);
-    let out_rgb = physical_aerial_haze(
-        lit,
-        in.world_pos,
-        ray_origin,
-        sun,
-        p.sun.w,
-        p.sky,
-        vertical_scale,
-        is_ortho,
-    );
-    return vec4<f32>(out_rgb, 1.0);
+    // The composite applies local shadows, flash response and aerial haze once.
+    return vec4<f32>(lit, 1.0);
 }
