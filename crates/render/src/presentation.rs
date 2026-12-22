@@ -65,10 +65,13 @@ pub fn camera(commands: &mut Commands, entity: Entity, focus: f32) {
         grading(g),
         Bloom {
             intensity: sc.bloom,
-            low_frequency_boost: 0.55,
-            low_frequency_boost_curvature: 0.85,
-            prefilter: BloomPrefilter { threshold: if sc.tonemap == look::Tonemap::AgX {1.90} else {1.8}, threshold_softness: 0.12 },
-            composite_mode: BloomCompositeMode::Additive,
+            low_frequency_boost: 0.24,
+            low_frequency_boost_curvature: 0.65,
+            prefilter: BloomPrefilter {
+                threshold: if sc.tonemap == look::Tonemap::AgX { 1.75 } else { 1.80 },
+                threshold_softness: 0.10,
+            },
+            composite_mode: BloomCompositeMode::EnergyConserving,
             ..Bloom::NATURAL
         },
         DepthPrepass,
@@ -109,8 +112,8 @@ pub fn camera(commands: &mut Commands, entity: Entity, focus: f32) {
     if sc.smaa {
         commands.entity(entity).insert((Smaa::default(), ContrastAdaptiveSharpening {
             enabled: true,
-            sharpening_strength: if sc.tonemap == look::Tonemap::AgX {0.24} else {0.28},
-            denoise: false,
+            sharpening_strength: 0.10,
+            denoise: true,
         }));
     }
     if sc.dof_f_stops > 0.0 {
@@ -227,8 +230,12 @@ mod tests {
             assert_eq!(e.contains::<Smaa>(), look::scene().smaa);
             assert_eq!(e.contains::<ContrastAdaptiveSharpening>(), look::scene().smaa);
             let bloom = e.get::<Bloom>().unwrap();
-            assert!(matches!(bloom.composite_mode, BloomCompositeMode::Additive));
+            assert!(matches!(bloom.composite_mode, BloomCompositeMode::EnergyConserving));
             assert!(bloom.prefilter.threshold * (1.0 - bloom.prefilter.threshold_softness) > 1.55);
+            if let Some(cas) = e.get::<ContrastAdaptiveSharpening>() {
+                assert!(cas.denoise);
+                assert!(cas.sharpening_strength <= 0.12);
+            }
         }
     }
 }

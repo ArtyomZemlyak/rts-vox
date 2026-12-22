@@ -519,7 +519,7 @@ impl WorldVfxGpu {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             mipmap_filter: MipmapFilterMode::Linear,
-            anisotropy_clamp: 1,
+            anisotropy_clamp: 16,
             ..default()
         });
         let pack = match load_from_disk() {

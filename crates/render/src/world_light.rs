@@ -165,7 +165,7 @@ impl Mood {
     }
 
     pub fn apply(self, mut s: Scene, gas: &mut crate::gas::GasParams) -> Scene {
-        let (e, a, lux, ev, ibl, rgb, fill, sigma, cloud) = match self {
+        let (e, a, lux, ev, ibl, rgb, sun_srgb, fill, cloud) = match self {
             Self::Legacy => {
                 gas.sun = (-Vec3::from(crate::look::sun_dir_at(s.sun_elevation, s.sun_azimuth)))
                     .extend(1.8);
@@ -176,37 +176,37 @@ impl Mood {
                 return s;
             }
             Self::Golden => (
-                0.36,
+                0.42,
                 -2.24,
-                90000.,
-                13.32,
-                1.36,
-                [1., 0.804, 0.588],
-                [0.118, 0.171, 0.267],
-                0.00015,
-                0.16,
+                105000.,
+                13.25,
+                0.82,
+                [1., 0.86, 0.68],
+                [1., 0.97, 0.93],
+                [0.072, 0.110, 0.180],
+                0.14,
             ),
             Self::Overcast => (
                 0.63,
                 -2.12,
-                24000.,
-                12.8,
-                1.82,
-                [0.87, 0.93, 1.],
-                [0.295, 0.357, 0.460],
-                0.00032,
-                0.52,
+                36000.,
+                12.60,
+                1.02,
+                [0.90, 0.94, 1.],
+                [0.93, 0.96, 1.],
+                [0.165, 0.205, 0.275],
+                0.42,
             ),
             Self::Dusk => (
-                0.21,
+                0.19,
                 -2.60,
-                18000.,
-                11.55,
-                1.72,
-                [1., 0.608, 0.366],
-                [0.148, 0.192, 0.318],
-                0.00022,
-                0.20,
+                32000.,
+                11.75,
+                0.72,
+                [1., 0.64, 0.36],
+                [1., 0.90, 0.80],
+                [0.052, 0.075, 0.145],
+                0.18,
             ),
         };
         s.sun_elevation = e;
@@ -214,38 +214,44 @@ impl Mood {
         s.sun_lux = lux;
         s.ev100 = ev;
         s.sky_ibl = ibl;
-        s.haze_metres_per_voxel = 0.45;
-        s.sun_srgb = rgb.map(|c: f32| 1.055 * c.powf(1.0 / 2.4) - 0.055);
+        // Physical voxel scale (1 voxel = 0.10 m); Bevy Atmosphere is the sole aerial
+        // perspective owner in modern moods (gas.sky.w == 0.0 disables duplicate analytic haze).
+        s.haze_metres_per_voxel = 0.10;
+        s.sun_srgb = sun_srgb;
         s.tonemap = Tonemap::AgX;
         s.vignette.intensity = s.vignette.intensity.min(0.20);
         s.vignette.radius = s.vignette.radius.max(0.88);
         s.vignette.smoothness = s.vignette.smoothness.max(0.58);
+        // AgX Punchy S-curve (arc-free with patched bevy_core_pipeline/tonemapping_shared.wgsl).
         s.grade = Grade {
-            post_saturation: if self == Self::Overcast { 1.02 } else { 1.10 },
+            post_saturation: if self == Self::Overcast { 1.06 } else { 1.18 },
             shadows: Section {
-                contrast: 1.02,
-                saturation: 1.06,
+                contrast: 1.14,
+                saturation: 1.10,
+                gamma: 1.03,
+                lift: -0.003,
                 ..Section::NEUTRAL
             },
             midtones: Section {
-                contrast: 1.08,
-                saturation: 1.04,
+                contrast: 1.15,
+                saturation: 1.06,
+                gamma: 0.99,
                 ..Section::NEUTRAL
             },
             highlights: Section {
-                contrast: 0.98,
-                saturation: 0.96,
+                contrast: 1.03,
+                saturation: 0.98,
                 ..Section::NEUTRAL
             },
             ..Grade::NEUTRAL
         };
-        s.bloom = 0.075;
+        s.bloom = 0.038;
         s.dof_f_stops = 0.0;
         // Match Bevy's exposed Lambert response to the same incident lux.
         let key = lux * bevy::camera::Exposure { ev100: ev }.exposure() / std::f32::consts::PI;
         let sun_dir = -Vec3::from(crate::look::sun_dir_at(e, a));
         gas.sun = sun_dir.extend(key);
-        gas.sky = Vec3::from(fill).extend(sigma);
+        gas.sky = Vec3::from(fill).extend(0.0);
         gas.key_rgb = Vec3::from(rgb).extend(cloud);
         gas.terrain_pbr.y = match self {
             Self::Overcast => 0.92,
@@ -264,8 +270,19 @@ fn golden_key_and_exposure_match_camera() {
     let scene = Mood::Golden.apply(crate::look::scene(), &mut gas);
     let scale = scene.sun_lux * 2.0_f32.powf(-scene.ev100) / (1.2 * std::f32::consts::PI);
     assert!((gas.sun.w / scale - 1.0).abs() < 0.002);
-    assert!((gas.sun.y - 0.35227).abs() < 0.001);
+    assert!((gas.sun.y - scene.sun_elevation.sin()).abs() < 0.001);
     assert!((gas.sun.truncate().length() - 1.0).abs() < 1e-5);
+    assert_eq!(gas.sky.w, 0.0);
+    // Verify high-contrast sunlit/shadow ratios: Golden >= 5:1, Dusk >= 3.5:1.
+    let luma = |v: Vec3| v.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    for (mood, min_ratio) in [(Mood::Golden, 5.0_f32), (Mood::Dusk, 3.5_f32)] {
+        let mut g = crate::gas::GasParams::default();
+        mood.apply(crate::look::scene(), &mut g);
+        let direct = luma(g.key_rgb.truncate()) * g.sun.y.max(0.0) * g.sun.w;
+        let shadow = luma(eval_sky_sh(&g.sky_sh, Vec3::Y));
+        let contrast = (direct + shadow) / shadow.max(1e-4);
+        assert!(contrast >= min_ratio, "{mood:?} contrast {contrast:.2}:1 < {min_ratio}:1");
+    }
 }
 
 #[test]
@@ -274,6 +291,7 @@ fn sky_sh_matches_mood_photometry_and_lifts_dusk_grazing_fill() {
         let mut gas = crate::gas::GasParams::default();
         Mood::apply(mood, crate::look::scene(), &mut gas);
         assert_eq!(gas.sky_sh[6].w, 1.0);
+        assert_eq!(gas.sky.w, 0.0);
         let up = eval_sky_sh(&gas.sky_sh, Vec3::Y);
         let side = eval_sky_sh(&gas.sky_sh, Vec3::X);
         let down = eval_sky_sh(&gas.sky_sh, Vec3::NEG_Y);
@@ -284,10 +302,11 @@ fn sky_sh_matches_mood_photometry_and_lifts_dusk_grazing_fill() {
         assert!((up_luma - sky_luma).abs() < 0.02, "{mood:?}: {up_luma} vs {sky_luma}");
         if mood == Mood::Dusk {
             let side_luma = side.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-            assert!(side_luma > 0.08, "Dusk grazing sky fill too dark: {side_luma}");
+            assert!(side_luma > 0.045, "Dusk grazing sky fill too dark: {side_luma}");
         }
     }
     let mut legacy = crate::gas::GasParams::default();
     Mood::Legacy.apply(crate::look::scene(), &mut legacy);
     assert_eq!(legacy.sky_sh[6].w, 0.0);
+    assert!(legacy.sky.w > 0.0);
 }

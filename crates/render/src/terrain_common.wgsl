@@ -196,36 +196,89 @@ fn trace_local_voxel(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool
     return TerrainHit(limit,normal,0u);
 }
 
-fn distant_tile_skip(
-    pos:vec3<f32>,
+struct DistantSkip {
+    kind:u32,
+    t:f32,
+    q:vec2<i32>,
+};
+
+// Exact integer Amanatides-Woo tile skipper: advances `q` across the exiting
+// tile face without reconstructing `q` from `floor((ro + rd * t) / edge)`,
+// eliminating 1-ULP f32 stalls on axis-grazing rays (|rd.x| or |rd.z| < 0.054).
+fn distant_tile_step(
     ro:vec3<f32>,
     rd:vec3<f32>,
     inv:vec3<f32>,
     t:f32,
-    tile_lo:vec2<f32>,
-    tile_hi:vec2<f32>,
+    q:vec2<i32>,
+    step_xz:vec2<i32>,
+    edge:f32,
+    tile_cols:i32,
+    cols_i:vec2<i32>,
     mip_word:u32,
-)->f32 {
-    let aa=(tile_lo-ro.xz)*inv.xz;
-    let bb=(tile_hi-ro.xz)*inv.xz;
-    let far=max(aa,bb);
-    let tile_exit=min(far.x,far.y)+0.005;
-    if (mip_word>>16u)==0u {return tile_exit;}
-    let max_y=f32(mip_word>>16u)+select(0.0,2.0*p.distant.z,p.world_quality.x>0.5);
-    if pos.y>max_y+0.01 {
-        if rd.y>=0.0 {return tile_exit;}
-        let ty=(max_y-ro.y)*inv.y;
-        let next_t=min(tile_exit,ty);
-        if next_t>t+0.005 {return next_t;}
+)->DistantSkip {
+    let qt=q/tile_cols;
+    let q_lo=qt*tile_cols;
+    let q_hi=min(q_lo+vec2(tile_cols),cols_i);
+    let tile_lo=vec2<f32>(q_lo)*edge;
+    let tile_hi=min(vec2<f32>(q_hi)*edge,p.distant_bounds.xz);
+    let exit_x=select(tile_lo.x,tile_hi.x,rd.x>0.0);
+    let exit_z=select(tile_lo.y,tile_hi.y,rd.z>0.0);
+    let far_x=select(1e30,(exit_x-ro.x)*inv.x,rd.x!=0.0);
+    let far_z=select(1e30,(exit_z-ro.z)*inv.z,rd.z!=0.0);
+    let tile_exit=min(far_x,far_z);
+
+    var do_exit=(mip_word>>16u)==0u;
+    var ty_target=-1.0;
+    if !do_exit {
+        let pos_y=ro.y+rd.y*t;
+        let max_y=f32(mip_word>>16u)+select(0.0,2.0*edge,p.world_quality.x>0.5);
+        if pos_y>max_y+0.01 {
+            if rd.y>=0.0 {
+                do_exit=true;
+            } else {
+                let ty=(max_y-ro.y)*inv.y;
+                if ty>=tile_exit {do_exit=true;} else if ty>t+0.005 {ty_target=ty;}
+            }
+        } else {
+            let min_y=f32(mip_word&0xffffu);
+            if pos_y<min_y-0.01 {
+                if rd.y<=0.0 {
+                    do_exit=true;
+                } else {
+                    let ty=(min_y-ro.y)*inv.y;
+                    if ty>=tile_exit {do_exit=true;} else if ty>t+0.005 {ty_target=ty;}
+                }
+            }
+        }
     }
-    let min_y=f32(mip_word&0xffffu);
-    if pos.y<min_y-0.01 {
-        if rd.y<=0.0 {return tile_exit;}
-        let ty=(min_y-ro.y)*inv.y;
-        let next_t=min(tile_exit,ty);
-        if next_t>t+0.005 {return next_t;}
+    if do_exit {
+        let next_t=max(t,tile_exit);
+        var nq=q;
+        let q_max=q_hi-vec2(1);
+        if far_x<far_z {
+            nq.x=select(q_lo.x-1,q_hi.x,rd.x>0.0);
+            let cz=clamp(i32(floor((ro.z+rd.z*next_t)/edge)),q_lo.y,q_max.y);
+            nq.y=select(select(min(q.y,cz),max(q.y,cz),step_xz.y>0),q.y,step_xz.y==0);
+        } else if far_z<far_x {
+            nq.y=select(q_lo.y-1,q_hi.y,rd.z>0.0);
+            let cx=clamp(i32(floor((ro.x+rd.x*next_t)/edge)),q_lo.x,q_max.x);
+            nq.x=select(select(min(q.x,cx),max(q.x,cx),step_xz.x>0),q.x,step_xz.x==0);
+        } else {
+            nq.x=select(q_lo.x-1,q_hi.x,rd.x>0.0);
+            nq.y=select(q_lo.y-1,q_hi.y,rd.z>0.0);
+        }
+        return DistantSkip(1u,next_t,nq);
     }
-    return -1.0;
+    if ty_target>0.0 {
+        let q_max=q_hi-vec2(1);
+        let cx=clamp(i32(floor((ro.x+rd.x*ty_target)/edge)),q_lo.x,q_max.x);
+        let cz=clamp(i32(floor((ro.z+rd.z*ty_target)/edge)),q_lo.y,q_max.y);
+        let nx=select(select(min(q.x,cx),max(q.x,cx),step_xz.x>0),q.x,step_xz.x==0);
+        let nz=select(select(min(q.y,cz),max(q.y,cz),step_xz.y>0),q.y,step_xz.y==0);
+        return DistantSkip(2u,ty_target,vec2(nx,nz));
+    }
+    return DistantSkip(0u,t,q);
 }
 
 // Preserve the span bottoms, windows and gaps of the distant proxy.
@@ -259,41 +312,74 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
     if t>=end {return miss;}
     let edge=p.distant.z;
     let cols=vec2<u32>(p.distant.xy);
+    let cols_i=vec2<i32>(cols);
+    if any(cols_i<=vec2(0)) {return miss;}
     let l0_dims=(cols+vec2(3u))>>vec2(2u);
     let l1_dims=(l0_dims+vec2(3u))>>vec2(2u);
     let l1_base=DISTANT_MIP_BASE+l0_dims.x*l0_dims.y;
     let has_mip=cols.x>0u && cols.y>0u && arrayLength(&bricks)>=l1_base+l1_dims.x*l1_dims.y;
+    let step_xz=vec2<i32>(
+        select(select(-1,1,rd.x>0.0),0,rd.x==0.0),
+        select(select(-1,1,rd.z>0.0),0,rd.z==0.0),
+    );
+    let init_pos=ro+rd*(t+min(0.004,0.5*(end-t)));
+    var q=clamp(vec2<i32>(floor(init_pos.xz/edge)),vec2(0),cols_i-vec2(1));
     for(var j=0;j<2048;j++) {
         let col_rem=end-t;
-        if col_rem<=1e-4 {break;}
-        let pos=ro+rd*(t+min(0.004,0.5*col_rem));
-        if local_contains(pos) {
+        if col_rem<=1e-4 || any(q<vec2(0)) || any(q>=cols_i) {break;}
+        let col_lo=vec2<f32>(q)*edge;
+        let col_hi=min(col_lo+vec2(edge),p.distant_bounds.xz);
+        let probe_xz=clamp(
+            ro.xz+rd.xz*(t+min(0.004,0.5*col_rem)),
+            col_lo+vec2(0.001),
+            max(col_lo+vec2(0.001),col_hi-vec2(0.001)),
+        );
+        let probe_pos=vec3(probe_xz.x,ro.y+rd.y*(t+min(0.004,0.5*col_rem)),probe_xz.y);
+        if local_contains(probe_pos) {
             let face=select(p.terrain_origin.xyz,p.terrain_origin.xyz+p.terrain.xyz,rd>vec3(0.0));
             let exits=select((face-ro)*inv,vec3(1e30),rd==vec3(0.0));
-            t=min(exits.x,min(exits.y,exits.z))+0.005;
+            if exits.x<=exits.y && exits.x<=exits.z {
+                t=max(t,exits.x);
+                let nx=select(i32(floor((face.x-0.001)/edge)),i32(floor((face.x+0.001)/edge)),rd.x>0.0);
+                q.x=select(min(q.x-1,nx),max(q.x+1,nx),rd.x>0.0);
+                let cz=i32(floor((ro.z+rd.z*t)/edge));
+                q.y=select(select(min(q.y,cz),max(q.y,cz),step_xz.y>0),q.y,step_xz.y==0);
+            } else if exits.z<=exits.y {
+                t=max(t,exits.z);
+                let nz=select(i32(floor((face.z-0.001)/edge)),i32(floor((face.z+0.001)/edge)),rd.z>0.0);
+                q.y=select(min(q.y-1,nz),max(q.y+1,nz),rd.z>0.0);
+                let cx=i32(floor((ro.x+rd.x*t)/edge));
+                q.x=select(select(min(q.x,cx),max(q.x,cx),step_xz.x>0),q.x,step_xz.x==0);
+            } else {
+                t=max(t,exits.y)+max(0.005,0.002/max(abs(rd.y),1e-4));
+                let cx=i32(floor((ro.x+rd.x*t)/edge));
+                let cz=i32(floor((ro.z+rd.z*t)/edge));
+                q.x=select(select(min(q.x,cx),max(q.x,cx),step_xz.x>0),q.x,step_xz.x==0);
+                q.y=select(select(min(q.y,cz),max(q.y,cz),step_xz.y>0),q.y,step_xz.y==0);
+            }
             continue;
         }
-        let q=vec2<i32>(floor(pos.xz/edge));
-        if any(q<vec2(0)) || any(q>=vec2<i32>(cols)) {break;}
         if has_mip {
-            let uq=vec2<u32>(q);
-            let q1=uq>>vec2(4u);
-            let c1_lo=vec2<f32>(q1*16u)*edge;
-            let c1_hi=min(c1_lo+vec2(16.0*edge),p.distant_bounds.xz);
+            let q1=vec2<u32>(q)>>vec2(4u);
             let w1=bricks[l1_base+q1.x+l1_dims.x*q1.y];
-            let s1=distant_tile_skip(pos,ro,rd,inv,t,c1_lo,c1_hi,w1);
-            if s1>0.0 {t=s1;continue;}
-            let q0=uq>>vec2(2u);
-            let c0_lo=vec2<f32>(q0*4u)*edge;
-            let c0_hi=min(c0_lo+vec2(4.0*edge),p.distant_bounds.xz);
+            let s1=distant_tile_step(ro,rd,inv,t,q,step_xz,edge,16,cols_i,w1);
+            if s1.kind==1u {t=s1.t;q=s1.q;continue;}
+            if s1.kind==2u {t=s1.t;q=s1.q;}
+            if t>=end-1e-4 {break;}
+            let q0=vec2<u32>(q)>>vec2(2u);
             let w0=bricks[DISTANT_MIP_BASE+q0.x+l0_dims.x*q0.y];
-            let s0=distant_tile_skip(pos,ro,rd,inv,t,c0_lo,c0_hi,w0);
-            if s0>0.0 {t=s0;continue;}
+            let s0=distant_tile_step(ro,rd,inv,t,q,step_xz,edge,4,cols_i,w0);
+            if s0.kind==1u {t=s0.t;q=s0.q;continue;}
+            if s0.kind==2u {t=s0.t;q=s0.q;}
+            if t>=end-1e-4 {break;}
         }
         let lo=vec2<f32>(q)*edge;let hi=min(lo+vec2(edge),p.distant_bounds.xz);
-        let aa=(lo-ro.xz)*inv.xz;let bb=(hi-ro.xz)*inv.xz;
-        let near=min(aa,bb);let far=max(aa,bb);
-        let column_end=min(far.x,far.y);
+        let enter_x=select(-1e30,(select(hi.x,lo.x,rd.x>0.0)-ro.x)*inv.x,rd.x!=0.0);
+        let enter_z=select(-1e30,(select(hi.y,lo.y,rd.z>0.0)-ro.z)*inv.z,rd.z!=0.0);
+        let far_x=select(1e30,(select(lo.x,hi.x,rd.x>0.0)-ro.x)*inv.x,rd.x!=0.0);
+        let far_z=select(1e30,(select(lo.y,hi.y,rd.z>0.0)-ro.z)*inv.z,rd.z!=0.0);
+        let near=vec2(enter_x,enter_z);
+        let column_end=min(far_x,far_z);
         var best=miss;
         for(var k=0u;k<4u;k++) {
             let word=distant_word(vec2<u32>(q),k);
@@ -332,7 +418,16 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
             best=TerrainHit(hit,normal,span_material(word,point.y));
         }
         if best.material>0u {return best;}
-        t=column_end+0.005;
+        if far_x<far_z {
+            q.x+=step_xz.x;
+            t=max(t,far_x);
+        } else if far_z<far_x {
+            q.y+=step_xz.y;
+            t=max(t,far_z);
+        } else {
+            q+=step_xz;
+            t=max(t,column_end);
+        }
     }
     return miss;
 }

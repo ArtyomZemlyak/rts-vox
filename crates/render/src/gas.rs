@@ -2370,7 +2370,16 @@ fn init(
         step,
         draws: Variants::new(GasSpecializer, desc),
         colours: Variants::new(GasSpecializer, colour_desc),
-        sampler: device.create_sampler(&SamplerDescriptor::default()),
+        sampler: device.create_sampler(&SamplerDescriptor {
+            label: Some("gas scene linear clamp"),
+            address_mode_u: AddressMode::ClampToEdge,
+            address_mode_v: AddressMode::ClampToEdge,
+            address_mode_w: AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: MipmapFilterMode::Linear,
+            ..default()
+        }),
         uniform: UniformBuffer::from(GasParams::default()),
         regions_uniform: UniformBuffer::from(GpuRegionsUniform::default()),
         gas_pools,
@@ -4132,6 +4141,70 @@ mod lighting_tests {
             shader.validate_shader = ValidateShader::Enabled;
             cache.set_shader(id, shader);
             cache.get(i, id, &[]).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn phase14_lighting_aa_and_distant_dda_invariants() {
+        let terrain = include_str!("terrain_common.wgsl");
+        assert!(terrain.contains("fn distant_tile_step("));
+        assert!(terrain.contains("q.x+=step_xz.x;"));
+        assert!(terrain.contains("q.y+=step_xz.y;"));
+        assert!(!terrain.contains("t=column_end+0.005;"));
+
+        let draw = include_str!("gas_draw.wgsl");
+        assert!(!draw.contains("ddx*0.78"));
+        assert!(!draw.contains("smoothstep(0.58,0.30"));
+        assert!(!draw.contains("let fill_sky="));
+        assert!(!draw.contains("bg.rgb*ambient+bounce+fill"));
+        assert!(draw.contains("smoothstep(0.0,0.035,-rd.y)"));
+        assert!(draw.contains("let stride=2.0;"));
+        assert!(draw.contains("terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ)"));
+
+        let water = include_str!("water_optics.wgsl");
+        assert_eq!(water.matches("textureSampleGrad(").count(), 4);
+        assert_eq!(water.matches("textureSampleLevel(").count(), 0);
+        assert!(!water.contains("pow(align,380.0)"));
+
+        // Mirror the exact integer Amanatides-Woo DDA on the Alpine/Quarries grazing rays
+        // (|rd.x| < 0.054 around X = 4928.0 where 1 ULP = 0.000488) to verify zero 2048-step stalls.
+        let edge = 4.0_f32;
+        let cols = [2500_i32, 2500_i32];
+        let bounds = [10000.0_f32, 10000.0_f32];
+        for (ro, rd) in [
+            ([4944.0_f32, 3050.0_f32], [-0.008_f32, 0.99_f32]),
+            ([5156.0_f32, 6800.0_f32], [-0.015_f32, 0.98_f32]),
+            ([4928.0005_f32, 4100.0_f32], [-0.005_f32, -0.99_f32]),
+        ] {
+            let inv = [1.0 / rd[0], 1.0 / rd[1]];
+            let step = [if rd[0] > 0.0 { 1 } else { -1 }, if rd[1] > 0.0 { 1 } else { -1 }];
+            let mut q = [(ro[0] / edge).floor() as i32, (ro[1] / edge).floor() as i32];
+            let mut t = 0.0_f32;
+            let mut steps = 0;
+            while steps < 2048 && q[0] >= 0 && q[1] >= 0 && q[0] < cols[0] && q[1] < cols[1] {
+                let lo = [q[0] as f32 * edge, q[1] as f32 * edge];
+                let hi = [(lo[0] + edge).min(bounds[0]), (lo[1] + edge).min(bounds[1])];
+                let far_x = ((if rd[0] > 0.0 { hi[0] } else { lo[0] }) - ro[0]) * inv[0];
+                let far_z = ((if rd[1] > 0.0 { hi[1] } else { lo[1] }) - ro[1]) * inv[1];
+                let prev_q = q;
+                if far_x < far_z {
+                    q[0] += step[0];
+                    t = t.max(far_x);
+                } else if far_z < far_x {
+                    q[1] += step[1];
+                    t = t.max(far_z);
+                } else {
+                    q[0] += step[0];
+                    q[1] += step[1];
+                    t = t.max(far_x.min(far_z));
+                }
+                assert_ne!(q, prev_q, "DDA stalled at step {steps} on q={prev_q:?}");
+                steps += 1;
+                if t > 3000.0 {
+                    break;
+                }
+            }
+            assert!(steps < 1000, "Grazing ray should traverse 3000 units cleanly without stalling (took {steps} steps)");
         }
     }
 }

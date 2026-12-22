@@ -4,6 +4,7 @@
 // all PBR lighting.
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_functions::get_local_from_world,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 }
@@ -209,18 +210,29 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let wp = in.world_position.xyz;
         let dwp_dx = dpdx(wp);
         let dwp_dy = dpdy(wp);
-        let dwn_dx = dpdx(in.world_normal);
-        let dwn_dy = dpdy(in.world_normal);
+        let dwn_dx = dpdx(wn);
+        let dwn_dy = dpdy(wn);
+        let px_world = max(length(dwp_dx), length(dwp_dy));
+        let wear_fade = 1.0 - smoothstep(0.6, 2.2, px_world);
+        let normal_var = dot(dwn_dx, dwn_dx) + dot(dwn_dy, dwn_dy);
+        let spec_aa_var = min(0.25 * normal_var, 0.14);
 
-        let scale = max(params.w, 0.05);
-        let p_s = wp * scale;
-        let dp_dx = dwp_dx * scale;
-        let dp_dy = dwp_dy * scale;
+        let local_from_world = get_local_from_world(in.instance_index);
+        let lp = (local_from_world * vec4<f32>(wp, 1.0)).xyz;
+        let dlp_dx = (local_from_world * vec4<f32>(dwp_dx, 0.0)).xyz;
+        let dlp_dy = (local_from_world * vec4<f32>(dwp_dy, 0.0)).xyz;
+        let ln = armor_unit((local_from_world * vec4<f32>(wn, 0.0)).xyz, vec3<f32>(0.0, 1.0, 0.0));
 
-        let abs_n = abs(wn);
-        let w_sq = abs_n * abs_n;
+        let scale = max(params.w, 0.05) * 0.1;
+        let p_s = lp * scale;
+        let dp_dx = dlp_dx * scale;
+        let dp_dy = dlp_dy * scale;
+
+        let abs_ln = abs(ln);
+        let w_sq = abs_ln * abs_ln;
         let w_raw = w_sq * w_sq;
         let tw = w_raw / max(w_raw.x + w_raw.y + w_raw.z, 1e-5);
+        let abs_n = abs(wn);
 
         let uv_x = vec2<f32>(p_s.z, p_s.y);
         let dux_dx = vec2<f32>(dp_dx.z, dp_dx.y);
@@ -254,22 +266,24 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             scan.normal_delta = mix(scan.normal_delta, scorch.normal_delta, burn_mix);
         }
 
-        // Broad grime (R) & edge-wear grain (B) at 0.18 * pos; vertical rain streaks (G) on side faces.
-        let grime_tri = sample_grime_triplanar(tw, wp * 0.18, dwp_dx * 0.18, dwp_dy * 0.18);
-        let rain_uv = vec2<f32>((wp.x + wp.z) * 0.32, wp.y * 0.22);
-        let drain_dx = vec2<f32>((dwp_dx.x + dwp_dx.z) * 0.32, dwp_dx.y * 0.22);
-        let drain_dy = vec2<f32>((dwp_dy.x + dwp_dy.z) * 0.32, dwp_dy.y * 0.22);
+        // Broad object-local grime (R) & edge-wear grain (B) at physical scale (10 units = 1 m).
+        let grime_tri = sample_grime_triplanar(tw, lp * 0.018, dlp_dx * 0.018, dlp_dy * 0.018);
+        let rain_uv = vec2<f32>((lp.x + lp.z) * 0.032, lp.y * 0.022);
+        let drain_dx = vec2<f32>((dlp_dx.x + dlp_dx.z) * 0.032, dlp_dx.y * 0.022);
+        let drain_dy = vec2<f32>((dlp_dy.x + dlp_dy.z) * 0.032, dlp_dy.y * 0.022);
         let side_mask = 1.0 - abs_n.y;
         let rain_g = textureSampleGrad(faction_grime, faction_sampler, rain_uv, drain_dx, drain_dy).g;
         let rain_streaks = rain_g * side_mask * side_mask;
 
-        let curvature = clamp((length(dwn_dx) + length(dwn_dy)) * 1.35, 0.0, 1.0);
+        // Fade curvature-driven edge wear out with camera distance so distant subpixel edges
+        // are NEVER polished into sparkling mirrors (fixes inverse-AA bug).
+        let curvature = clamp((length(dwn_dx) + length(dwn_dy)) * 1.15, 0.0, 1.0) * wear_fade;
         let grime_val = clamp(grime_tri.r * 0.65 + rain_streaks * 0.55, 0.0, 1.0);
         let edge_eligible = select(1.0, 0.0, is_glass || is_rubber);
         let edge_wear = clamp(
             curvature * (0.45 + 0.85 * grime_tri.b) * coat * edge_eligible * (1.0 - burned),
             0.0,
-            0.65,
+            0.55,
         );
 
         // Smooth scanned albedo contrast modulation keeping team IFF & value hierarchy clear.
@@ -280,7 +294,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let detail_tint = mix(vec3<f32>(1.0), chroma_mod, chroma_weight) * contrast_gain;
         var rgb = p.material.base_color.rgb * mix(vec3<f32>(1.0), detail_tint, coat);
         rgb = rgb * (1.0 - grime_val * 0.22 * coat);
-        rgb = mix(rgb, max(rgb, vec3<f32>(0.36, 0.39, 0.44)), edge_wear * 0.42);
+        rgb = mix(rgb, max(rgb, vec3<f32>(0.36, 0.39, 0.44)), edge_wear * 0.36);
         rgb = rgb * mix(1.0, 0.50, burned * 0.85 * coat);
         p.material.base_color = vec4<f32>(rgb, p.material.base_color.a);
 
@@ -298,20 +312,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         var r_new = p.material.perceptual_roughness;
         var m_new = p.material.metallic;
         if is_glass {
-            r_new = clamp(mix(r_new, scan.orm.g, 0.35 * coat), 0.06, 0.24);
+            r_new = clamp(sqrt(clamp(mix(r_new, scan.orm.g, 0.35 * coat) * mix(r_new, scan.orm.g, 0.35 * coat) + spec_aa_var, 0.0, 1.0)), 0.10, 0.38);
             m_new = 0.0;
         } else {
-            r_new = clamp(
-                mix(r_new, clamp(scan.orm.g, 0.14, 0.96), 0.65 * coat)
+            let r_base = clamp(
+                mix(r_new, clamp(scan.orm.g, 0.16, 0.96), 0.65 * coat)
                     + grime_val * 0.16 * coat
-                    - edge_wear * 0.22,
-                0.12,
+                    - edge_wear * 0.14 * wear_fade,
+                0.16,
                 0.98,
             );
+            let dist_floor = mix(0.16, 0.34, smoothstep(0.8, 3.5, px_world));
+            r_new = max(sqrt(clamp(r_base * r_base + spec_aa_var, 0.0, 1.0)), dist_floor);
             if is_rubber {
                 m_new = min(m_new, 0.08);
             } else {
-                m_new = clamp(mix(m_new, scan.orm.b, 0.55 * coat) + edge_wear * 0.35, 0.0, 0.98);
+                m_new = clamp(mix(m_new, scan.orm.b, 0.55 * coat) + edge_wear * 0.22 * wear_fade, 0.0, 0.96);
             }
         }
         if params.z >= 0.5 {
@@ -342,25 +358,35 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let wp = in.world_position.xyz;
         let dwp_dx = dpdx(wp);
         let dwp_dy = dpdy(wp);
+        let wn_vxm2 = armor_unit(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+        let dwn2_dx = dpdx(wn_vxm2);
+        let dwn2_dy = dpdy(wn_vxm2);
+        let px_world2 = max(length(dwp_dx), length(dwp_dy));
+        let spec_aa2 = min(0.25 * (dot(dwn2_dx, dwn2_dx) + dot(dwn2_dy, dwn2_dy)), 0.14);
         let burned = select(0.0, 1.0, params.z >= 0.5);
         // Protect dielectric glass/optics while keeping painted armor and bare metal active.
         let glass_guard = max(smoothstep(0.14, 0.22, rough), smoothstep(0.20, 0.55, p.material.metallic));
         let macro_mask = coat * params.x * (1.0 - burned) * glass_guard;
         if macro_mask > 0.001 {
-            let wn = armor_unit(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
-            let abs_n = abs(wn);
-            let w_sq = abs_n * abs_n;
+            let local_from_world = get_local_from_world(in.instance_index);
+            let lp = (local_from_world * vec4<f32>(wp, 1.0)).xyz;
+            let dlp_dx = (local_from_world * vec4<f32>(dwp_dx, 0.0)).xyz;
+            let dlp_dy = (local_from_world * vec4<f32>(dwp_dy, 0.0)).xyz;
+            let ln = armor_unit((local_from_world * vec4<f32>(wn_vxm2, 0.0)).xyz, vec3<f32>(0.0, 1.0, 0.0));
+            let abs_ln = abs(ln);
+            let w_sq = abs_ln * abs_ln;
             let w_raw = w_sq * w_sq;
             let tw = w_raw / max(w_raw.x + w_raw.y + w_raw.z, 1e-5);
+            let abs_n = abs(wn_vxm2);
 
-            // Low-frequency world-space macro dust/grime breakup (wp * 0.14) so adjacent
-            // identical VXM2 units never read as flat plastic clones on the battlefield.
-            let grime_tri = sample_grime_triplanar(tw, wp * 0.14, dwp_dx * 0.14, dwp_dy * 0.14);
-            let top_dust = smoothstep(0.45, 0.92, abs_n.y) * select(0.0, 1.0, wn.y > 0.0);
+            // Low-frequency object-local macro dust/grime breakup (lp * 0.014, physical 10 units = 1 m)
+            // anchored to the unit chassis so weathering never slides during driving or turret rotation.
+            let grime_tri = sample_grime_triplanar(tw, lp * 0.014, dlp_dx * 0.014, dlp_dy * 0.014);
+            let top_dust = smoothstep(0.45, 0.92, abs_n.y) * select(0.0, 1.0, wn_vxm2.y > 0.0);
             let side_mask = 1.0 - abs_n.y;
-            let rain_uv = vec2<f32>((wp.x + wp.z) * 0.26, wp.y * 0.18);
-            let drain_dx = vec2<f32>((dwp_dx.x + dwp_dx.z) * 0.26, dwp_dx.y * 0.18);
-            let drain_dy = vec2<f32>((dwp_dy.x + dwp_dy.z) * 0.26, dwp_dy.y * 0.18);
+            let rain_uv = vec2<f32>((lp.x + lp.z) * 0.026, lp.y * 0.018);
+            let drain_dx = vec2<f32>((dlp_dx.x + dlp_dx.z) * 0.026, dlp_dx.y * 0.018);
+            let drain_dy = vec2<f32>((dlp_dy.x + dlp_dy.z) * 0.026, dlp_dy.y * 0.018);
             let rain_g = textureSampleGrad(faction_grime, faction_sampler, rain_uv, drain_dx, drain_dy).g;
             let side_streaks = rain_g * side_mask * side_mask;
 
@@ -380,10 +406,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             // Subtle macro roughness breakup (+-0.05 max) + slight matte dust settle on top faces.
             let rough_jitter = (grime_tri.b - 0.5) * 0.08 + grime_tri.r * 0.015 + top_dust * 0.02 + side_streaks * 0.015;
             let rough_delta = clamp(rough_jitter, -0.05, 0.05) * macro_mask;
-            let floor_macro = select(0.105, 0.78, rough >= 0.78);
+            let floor_macro = select(0.12, 0.78, rough >= 0.78);
             r_cur = clamp(rough + rough_delta, floor_macro, 0.98);
-            p.material.perceptual_roughness = r_cur;
         }
+        // Geometric Specular AA & distance roughness floor keep metallic VXM2 hulls shimmer-free.
+        let dist_floor2 = mix(0.12, 0.30, smoothstep(0.8, 3.5, px_world2)) * glass_guard;
+        r_cur = max(sqrt(clamp(r_cur * r_cur + spec_aa2, 0.0, 1.0)), dist_floor2);
+        p.material.perceptual_roughness = r_cur;
 #endif
 #ifdef VERTEX_TANGENTS
 #ifdef VERTEX_UVS_A

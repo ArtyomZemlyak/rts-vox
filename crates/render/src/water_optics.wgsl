@@ -5,6 +5,18 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
                 rd:vec3<f32>,sun:vec3<f32>,under:vec3<f32>)->vec3<f32> {
     let time=p.world_quality.y;
     let dims=vec2<f32>(size);
+    // Exact analytical XZ screen gradients on the water plane (uniform-flow-safe
+    // for Naga inside `if wet_pixel`, with full 16x anisotropic mip selection).
+    let ndc_w=vec2(uv.x*2.0-1.0,1.0-uv.y*2.0);
+    let wf_cur=max(water_front(px),0.00001);
+    let near_w=p.world_from_clip*vec4(ndc_w,1.0,1.0);
+    let op_w=p.world_from_clip*vec4(ndc_w,wf_cur,1.0);
+    let op_w_dy=p.world_from_clip*vec4(ndc_w+vec2(0.0,2.0/max(dims.y,1.0)),wf_cur,1.0);
+    let water_gi_fp=max(0.02,length(op_w_dy.xyz/op_w_dy.w-pw));
+    let w_derivs=world_plane_derivs(near_w,op_w,pw,vec3(0.0,1.0,0.0),size,water_gi_fp);
+    let wx_dx=w_derivs.dpos_dx.xz;
+    let wx_dy=w_derivs.dpos_dy.xz;
+    let water_fp=max(length(wx_dx),length(wx_dy));
     let a=noise2_grad(pw.xz*0.19+vec2(time*0.53,time*0.19));
     let b=noise2_grad(pw.xz*0.48-vec2(time*0.22,time*0.74));
     var swell=vec2(0.0);
@@ -24,10 +36,16 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         swell+=delta/max(r,0.001)*env*(x*cos(phase)/9.0+1.208305*sin(phase));
         crest+=env*smoothstep(0.25,1.0,cos(phase));
     }
-    let wn1=textureSampleLevel(water_normal_tex,vfx_sampler,pw.xz*0.075+vec2(time*0.032,time*0.017),0.0).xy*2.0-vec2(1.0);
-    let wn2=textureSampleLevel(water_normal_tex,vfx_sampler,pw.xz*0.135-vec2(time*0.021,time*0.039),0.0).xy*2.0-vec2(1.0);
+    let wn1=textureSampleGrad(water_normal_tex,vfx_sampler,pw.xz*0.075+vec2(time*0.032,time*0.017),wx_dx*0.075,wx_dy*0.075).xy*2.0-vec2(1.0);
+    let wn2=textureSampleGrad(water_normal_tex,vfx_sampler,pw.xz*0.135-vec2(time*0.021,time*0.039),wx_dx*0.135,wx_dy*0.135).xy*2.0-vec2(1.0);
+    let ripple_fade_a=octave_fade(0.19,water_fp);
+    let ripple_fade_b=octave_fade(0.48,water_fp);
     let cap_wave=(wn1*0.62+wn2*0.48)*0.115;
-    let wave=clamp(swell,vec2(-0.45),vec2(0.45))+a.yz*0.042+b.yz*0.022+cap_wave+vec2(0.022,0.012)*sin(dot(pw.xz,vec2(0.48,0.22))+time*2.7);
+    let wave=clamp(swell,vec2(-0.45),vec2(0.45))
+        +a.yz*(0.042*ripple_fade_a)
+        +b.yz*(0.022*ripple_fade_b)
+        +cap_wave
+        +vec2(0.022,0.012)*(sin(dot(pw.xz,vec2(0.48,0.22))+time*2.7)*ripple_fade_b);
     var base_n=vec3(0.0,select(-1.0,1.0,rd.y<=0.0),0.0);
     let px_r=min(px+vec2(1,0),size-vec2(1));
     let px_d=min(px+vec2(0,1),size-vec2(1));
@@ -81,11 +99,25 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         let tir_under=mix(deep,floor_rgb,0.28);
         surface_rgb=mix(sky_snell,tir_under,f);
     }
-    let align=saturate(dot(outgoing,sun));
+    let v_w=-rd;
+    let nl_w=saturate(dot(n,sun));
+    let nv_w=max(0.04,saturate(dot(n,v_w)));
+    let h_w=safe_direction(sun+v_w);
+    let nh_w=saturate(dot(n,h_w));
     var glitter=vec3(0.0);
-    if above && align>0.55 && p.sun.w>0.0 && sun.y>0.0 {
+    if above && nl_w>0.0 && nh_w>0.55 && p.sun.w>0.0 && sun.y>0.0 {
         let sun_vis=select(0.0,mesh_sun_visibility(pw,vec3(0.0,1.0,0.0)),trace_shadow_voxel(pw+base_n*0.22,sun,240.0,true));
-        glitter=p.key_rgb.rgb*(p.sun.w*sun_vis*cloud_light(pw))*(pow(align,380.0)*2.4+pow(align,42.0)*0.08);
+        // Footprint-broadened GGX solar specular replaces un-antialiased pow(380) strobe.
+        let r_w=sqrt(clamp(0.065*0.065+clamp(water_fp*0.024,0.0,0.28),0.004,0.45));
+        let a_w=r_w*r_w;
+        let a2_w=max(a_w*a_w,0.0004);
+        let denom_w=1.0+nh_w*nh_w*(a2_w-1.0);
+        let d_ggx_w=a2_w/(3.14159265*denom_w*denom_w);
+        let vh_w=saturate(dot(v_w,h_w));
+        let f_w=0.02037+0.97963*pow(1.0-vh_w,5.0);
+        let vis_w=0.5/(nl_w*sqrt(nv_w*nv_w*(1.0-a2_w)+a2_w)+nv_w*sqrt(nl_w*nl_w*(1.0-a2_w)+a2_w));
+        let spec_w=min(d_ggx_w*vis_w*f_w,2.2);
+        glitter=p.key_rgb.rgb*(p.sun.w*sun_vis*cloud_light(pw)*nl_w*spec_w);
     }
     var edge=0.0;
     if above {
@@ -112,8 +144,8 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let lap=0.62*lap_a+0.38*lap_b;
     let shore_reach=1.05+0.62*lap+(a.x-0.5)*0.32;
     let beach=select(0.0,1.0-smoothstep(0.08,shore_reach,thickness),above);
-    let foam_base=textureSampleLevel(water_foam_tex,vfx_sampler,pw.xz*0.09+vec2(time*0.012,-time*0.009),0.0).r;
-    let foam_fine=textureSampleLevel(water_foam_tex,vfx_sampler,pw.xz*0.21-vec2(time*0.016,time*0.011)+a.yz*0.18,0.0).r;
+    let foam_base=textureSampleGrad(water_foam_tex,vfx_sampler,pw.xz*0.09+vec2(time*0.012,-time*0.009),wx_dx*0.09,wx_dy*0.09).r;
+    let foam_fine=textureSampleGrad(water_foam_tex,vfx_sampler,pw.xz*0.21-vec2(time*0.016,time*0.011)+a.yz*0.18,wx_dx*0.21,wx_dy*0.21).r;
     let foam_tex=select(foam_base,clamp(foam_base*0.64+foam_fine*0.52,0.0,1.0),vfx_smooth);
     let foam_lace=smoothstep(0.30,0.74,foam_tex*0.80+(0.55*b.x+0.45*a.x)*0.30);
     let shore_mask=max(beach,edge*(0.28+0.48*lap));

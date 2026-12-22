@@ -840,5 +840,21 @@ pbr_input.material.uv_transform = uv_transform;
 #endif
     }
 
+    // Geometric Specular Anti-Aliasing (Kaplanyan & Hill 2016) in uniform control flow:
+    // expands perceptual roughness across subpixel normal curvature to eliminate edge sparkle.
+    let g_len2 = dot(pbr_input.world_normal, pbr_input.world_normal);
+    let g_n = select(
+        vec3<f32>(0.0, 1.0, 0.0),
+        pbr_input.world_normal * inverseSqrt(max(g_len2, 1e-10)),
+        g_len2 > 1e-10,
+    );
+    let dndu = dpdx(g_n);
+    let dndv = dpdy(g_n);
+    let spec_aa_var = min(0.25 * (dot(dndu, dndu) + dot(dndv, dndv)), 0.12);
+    if ((flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u) {
+        let r_base = pbr_input.material.perceptual_roughness;
+        pbr_input.material.perceptual_roughness = sqrt(clamp(r_base * r_base + spec_aa_var, 0.0, 1.0));
+    }
+
     return pbr_input;
 }

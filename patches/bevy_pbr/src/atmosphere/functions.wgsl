@@ -154,6 +154,11 @@ fn sample_sky_view_lut(r: f32, ray_dir_as: vec3<f32>) -> vec3<f32> {
 fn ndc_to_camera_dist(ndc: vec3<f32>) -> f32 {
     let view_pos = view.view_from_clip * vec4(ndc, 1.0);
     let p_view = view_pos.xyz / view_pos.w;
+    if view.clip_from_view[3].w == 1.0 {
+        let delta_ws = (view.world_from_view * vec4(0.0, 0.0, p_view.z, 0.0)).xyz;
+        let delta_atmo = (atmosphere.world_to_atmosphere * vec4(delta_ws, 0.0)).xyz;
+        return length(delta_atmo);
+    }
     let p_world = (view.world_from_view * vec4(p_view, 1.0)).xyz;
     let p_atmo = (atmosphere.world_to_atmosphere * vec4(p_world, 1.0)).xyz;
     let cam_atmo = (atmosphere.world_to_atmosphere * vec4(view.world_position, 1.0)).xyz;
@@ -349,6 +354,9 @@ fn direction_atmosphere_to_world(dir_as: vec3<f32>) -> vec3<f32> {
 // Modified from skybox.wgsl. For this pass we don't need to apply a separate sky transform or consider camera viewport.
 // Returns a normalized ray direction in world space.
 fn uv_to_ray_direction(uv: vec2<f32>) -> vec3<f32> {
+    if view.clip_from_view[3].w == 1.0 {
+        return normalize(-view.world_from_view[2].xyz);
+    }
     // Using world positions of the fragment and camera to calculate a ray direction
     // breaks down at large translations. This code only needs to know the ray direction.
     // The ray direction is along the direction from the camera to the fragment position.
@@ -497,7 +505,7 @@ fn raymarch_atmosphere(
             let sphere_point = pos + ray_dir * t_end;
             let sphere_normal = normalize(sphere_point);
             let mu_light = dot(light_dir, sphere_normal);
-            let transmittance_to_light = sample_transmittance_lut(0.0, mu_light);
+            let transmittance_to_light = sample_transmittance_lut(atmosphere.inner_radius, mu_light);
             let light_luminance = transmittance_to_light * max(mu_light, 0.0) * light_color;
             // Normalized Lambert BRDF
             let ground_luminance = transmittance_to_ground * atmosphere.ground_albedo / PI;

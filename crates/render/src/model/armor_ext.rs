@@ -143,8 +143,10 @@ mod tests {
         assert!(shader.matches("textureSampleGrad(").count() >= 15);
         let (_, vxm2_branch) = shader.split_once("if params.y < 0.5").unwrap();
         assert!(vxm2_branch.contains("sample_grime_triplanar("));
-        assert!(vxm2_branch.contains("wp * 0.14"));
+        assert!(vxm2_branch.contains("lp * 0.014"));
         assert!(vxm2_branch.contains("smoothstep(0.45, 0.92, abs_n.y)"));
+        assert!(shader.contains("wear_fade"));
+        assert!(shader.contains("spec_aa_var"));
         // Holographic Surface::Energy Fresnel + sim-time scanline + impact ripple branch (params.y >= 1.5).
         assert!(shader.contains("params.y >= 1.5"));
         assert!(shader.contains("pow(max(1.0 - ndotv, 0.0), 2.35)"));

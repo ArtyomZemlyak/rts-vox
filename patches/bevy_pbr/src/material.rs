@@ -781,7 +781,12 @@ pub fn extract_entities_needs_specialization<M>(
         Query<
             Entity,
             (
-                Or<(Changed<Mesh3d>, Changed<MeshMaterial3d<M>>)>,
+                Or<(
+                    Changed<Mesh3d>,
+                    AssetChanged<Mesh3d>,
+                    Changed<MeshMaterial3d<M>>,
+                    AssetChanged<MeshMaterial3d<M>>,
+                )>,
                 With<MeshMaterial3d<M>>,
             ),
         >,
