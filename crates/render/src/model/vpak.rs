@@ -670,6 +670,46 @@ pub struct FactionPbrSet {
     pub loaded: bool,
 }
 
+static SW_BC_MIP_CAP_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Software-BC mip-1 cap (`N09`): when the GPU lacks hardware `TEXTURE_COMPRESSION_BC`,
+/// drop mip 0 of a BC5/BC7 texture before CPU expansion so software-expanded textures
+/// upload starting at mip 1 (`0.5x` per side = `-75%` VRAM and `-75%` CPU decode work),
+/// preventing multi-gigabyte OOM on 8 GB GPUs and iGPUs.
+pub fn expand_bc_software_capped(image: &mut Image) {
+    let is_bc = matches!(
+        image.texture_descriptor.format,
+        TextureFormat::Bc5RgUnorm
+            | TextureFormat::Bc7RgbaUnorm
+            | TextureFormat::Bc7RgbaUnormSrgb
+    );
+    if !is_bc {
+        return;
+    }
+    let w = image.texture_descriptor.size.width;
+    let h = image.texture_descriptor.size.height;
+    let mips = image.texture_descriptor.mip_level_count;
+    if w >= 8 && h >= 8 && mips > 1 {
+        let layers = image.texture_descriptor.size.depth_or_array_layers.max(1) as usize;
+        let level0_blocks = layers * (w as usize).div_ceil(4) * (h as usize).div_ceil(4);
+        let level0_bytes = level0_blocks * 16;
+        if let Some(data) = image.data.as_mut() {
+            if data.len() > level0_bytes {
+                if !SW_BC_MIP_CAP_LOGGED.swap(true, Ordering::Relaxed) {
+                    bevy::log::warn!(
+                        "Software BC fallback active (no hardware TEXTURE_COMPRESSION_BC): capping BC5/BC7 textures to mip 1 (0.5x per side, -75% VRAM)"
+                    );
+                }
+                data.drain(..level0_bytes);
+                image.texture_descriptor.size.width = (w >> 1).max(1);
+                image.texture_descriptor.size.height = (h >> 1).max(1);
+                image.texture_descriptor.mip_level_count = mips - 1;
+            }
+        }
+    }
+    bc::expand(image);
+}
+
 fn configure_d2_array_view(image: &mut Image) {
     image.texture_view_descriptor = Some(TextureViewDescriptor {
         dimension: Some(TextureViewDimension::D2Array),
@@ -767,13 +807,16 @@ impl FactionPbrSet {
         })
     }
 
-    /// Expand BC5/BC7 textures to RGBA8 when the GPU lacks `TEXTURE_COMPRESSION_BC`.
+    /// Expand BC5/BC7 textures to RGBA8 when the GPU lacks `TEXTURE_COMPRESSION_BC`,
+    /// automatically capping to mip 1 (`0.5x` per side = `-75%` VRAM, `N09`).
     pub fn expand_if_needed(&mut self, hardware_bc: bool) {
         if !hardware_bc {
-            bc::expand(&mut self.albedo);
-            bc::expand(&mut self.normal);
-            bc::expand(&mut self.orm);
-            bc::expand(&mut self.grime);
+            expand_bc_software_capped(&mut self.albedo);
+            expand_bc_software_capped(&mut self.normal);
+            expand_bc_software_capped(&mut self.orm);
+            expand_bc_software_capped(&mut self.grime);
+            self.side = self.albedo.width();
+            self.grime_side = self.grime.width();
         }
     }
 
@@ -1152,15 +1195,18 @@ impl HeroFxSet {
         })
     }
 
-    /// Expand BC5/BC7 textures to RGBA8 when the GPU lacks `TEXTURE_COMPRESSION_BC`.
+    /// Expand BC5/BC7 textures to RGBA8 when the GPU lacks `TEXTURE_COMPRESSION_BC`,
+    /// automatically capping to mip 1 (`0.5x` per side = `-75%` VRAM, `N09`).
     pub fn expand_if_needed(&mut self, hardware_bc: bool) {
         if !hardware_bc {
-            bc::expand(&mut self.cut_albedo);
-            bc::expand(&mut self.cut_normal);
-            bc::expand(&mut self.cut_orm);
-            bc::expand(&mut self.cut_rim);
-            bc::expand(&mut self.shield_albedo);
-            bc::expand(&mut self.shield_emissive);
+            expand_bc_software_capped(&mut self.cut_albedo);
+            expand_bc_software_capped(&mut self.cut_normal);
+            expand_bc_software_capped(&mut self.cut_orm);
+            expand_bc_software_capped(&mut self.cut_rim);
+            expand_bc_software_capped(&mut self.shield_albedo);
+            expand_bc_software_capped(&mut self.shield_emissive);
+            self.cut_side = self.cut_albedo.width();
+            self.shield_side = self.shield_albedo.width();
         }
     }
 
@@ -1586,6 +1632,13 @@ mod tests {
             assert_eq!(set.normal.texture_descriptor.format, TextureFormat::Rgba8Unorm);
             assert_eq!(set.orm.texture_descriptor.format, TextureFormat::Rgba8Unorm);
             assert_eq!(set.grime.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+            // Software BC automatically caps to mip 1 (16 -> 8, -75% VRAM).
+            assert_eq!(set.side, 8);
+            assert_eq!(set.grime_side, 8);
+            assert_eq!(set.albedo.width(), 8);
+            assert_eq!(set.albedo.texture_descriptor.mip_level_count, 4);
+            assert_eq!(set.grime.width(), 8);
+            assert_eq!(set.grime.texture_descriptor.mip_level_count, 4);
         }
 
         let blob = build_fpbr(16, 16, 0);
@@ -1698,7 +1751,14 @@ mod tests {
             assert_eq!(set.cut_rim.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
             assert_eq!(set.shield_albedo.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
             assert_eq!(set.shield_emissive.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
-            // Verify translucent alpha survived BC7 Mode-6 RGBA decode + expand.
+            // Software BC automatically caps to mip 1 (32 -> 16, 16 -> 8, -75% VRAM).
+            assert_eq!(set.cut_side, 16);
+            assert_eq!(set.shield_side, 8);
+            assert_eq!(set.cut_albedo.width(), 16);
+            assert_eq!(set.cut_albedo.texture_descriptor.mip_level_count, 5);
+            assert_eq!(set.shield_albedo.width(), 8);
+            assert_eq!(set.shield_albedo.texture_descriptor.mip_level_count, 4);
+            // Verify translucent alpha survived BC7 Mode-6 RGBA decode + mip-1 capped expand.
             let shield_px = set.shield_albedo.data.as_deref().unwrap();
             assert_eq!(shield_px[3], 60);
             assert_eq!(shield_px[7], 221);

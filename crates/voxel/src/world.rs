@@ -3793,9 +3793,54 @@ impl World {
         &self.applied
     }
 
+    /// Collects deduplicated, chunk-index-sorted `Arc<Paletted>` handles for all
+    /// materialized chunks touched by `edits` so an authoritative worker can hand
+    /// pre-built chunks directly to a client read-replica without serial
+    /// cold-chunk materialization on the UI thread (`N02`).
+    pub fn collect_edited_chunks(&self, edits: &[Edit], out: &mut Vec<(usize, Arc<Paletted>)>) {
+        out.clear();
+        if edits.is_empty() {
+            return;
+        }
+        let mut last_ci = usize::MAX;
+        let mut seen = Vec::new();
+        for &e in edits {
+            if !self.inside(e.x, e.y, e.z) {
+                continue;
+            }
+            let ci = self.chunk_index(e.x, e.y, e.z);
+            if ci == last_ci {
+                continue;
+            }
+            last_ci = ci;
+            seen.push(ci);
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        out.reserve(seen.len());
+        for ci in seen {
+            if let Some(chunk) = &self.chunks[ci] {
+                out.push((ci, Arc::clone(chunk)));
+            }
+        }
+    }
+
     /// Replays authoritative voxel edits onto a client read-replica without
     /// conditional requester filtering or pending-dig table allocations.
     pub fn apply_published_edits(&mut self, edits: &[Edit], queued: usize) {
+        self.apply_published_edits_with_chunks(edits, &[], queued);
+    }
+
+    /// Replays authoritative voxel edits onto a client read-replica, installing
+    /// pre-built authoritative `Arc<Paletted>` chunks directly (must be sorted
+    /// strictly ascending by chunk index, as produced by [`Self::collect_edited_chunks`])
+    /// to avoid serial procedural chunk materialization and palette writes on the UI thread.
+    pub fn apply_published_edits_with_chunks(
+        &mut self,
+        edits: &[Edit],
+        chunks: &[(usize, Arc<Paletted>)],
+        queued: usize,
+    ) {
         if !self.queue.is_empty() || !self.transfers.is_empty() {
             self.queue.clear();
             self.transfers.clear();
@@ -3807,11 +3852,102 @@ impl World {
         self.applied.clear();
         self.taken.clear();
         self.completed.clear();
+        if chunks.is_empty() {
+            let mut mutated = false;
+            for &e in edits {
+                let was = self.material(e.x, e.y, e.z);
+                if self.apply(e, was).is_some() {
+                    mutated = true;
+                }
+                self.applied.push(e);
+            }
+            self.flush_epoch = self.flush_epoch.wrapping_add(1);
+            if mutated {
+                self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+            }
+            self.published_queued = Some(queued);
+            return;
+        }
+
+        debug_assert!(
+            chunks.windows(2).all(|w| w[0].0 < w[1].0),
+            "published chunks must be strictly sorted by chunk index"
+        );
+        for (ci, chunk) in chunks {
+            let ci = *ci;
+            if ci < self.chunks.len() {
+                if self.chunks[ci].is_none() {
+                    self.touched_indices.insert(ci as u32);
+                    self.materialized += 1;
+                }
+                self.chunks[ci] = Some(Arc::clone(chunk));
+                self.chunk_epoch[ci] = self.chunk_epoch[ci].wrapping_add(1);
+            }
+        }
+
         let mut mutated = false;
+        let mut last_ci = usize::MAX;
+        let mut last_supplied = false;
+        let mut last_tile = (u32::MAX, u32::MAX);
+        self.applied.reserve(edits.len());
+        const RESET_LOG_LIMIT: usize = 65_536;
+
         for &e in edits {
-            let was = self.material(e.x, e.y, e.z);
-            if self.apply(e, was).is_some() {
+            if !self.inside(e.x, e.y, e.z) {
+                self.applied.push(e);
+                continue;
+            }
+            let ci = self.chunk_index(e.x, e.y, e.z);
+            let supplied = if ci == last_ci {
+                last_supplied
+            } else {
+                last_ci = ci;
+                last_supplied = chunks.binary_search_by_key(&ci, |&(id, _)| id).is_ok();
+                last_supplied
+            };
+            if supplied {
                 mutated = true;
+                let tile = (e.x >> 3, e.z >> 3);
+                if tile != last_tile {
+                    last_tile = tile;
+                    self.forget_floor_tile(e.x, e.z);
+                }
+                let (w, m) = self.bit_index(e.x, e.y, e.z);
+                let was_solid = self.bits[w] & m != 0;
+                let now_solid = e.mat != AIR;
+                if was_solid != now_solid {
+                    if now_solid {
+                        self.bits[w] |= m;
+                    } else {
+                        self.bits[w] &= !m;
+                    }
+                    let c = e.x as usize + self.nx as usize * e.z as usize;
+                    if now_solid {
+                        self.ceiling[c] = self.ceiling[c].max((e.y + 1) as u16);
+                    } else if u32::from(self.ceiling[c]) == e.y + 1 {
+                        let mut top = 0;
+                        for y in (0..e.y).rev() {
+                            let (bw, bm) = self.bit_index(e.x, y, e.z);
+                            if self.bits[bw] & bm != 0 {
+                                top = y + 1;
+                                break;
+                            }
+                        }
+                        self.ceiling[c] = top as u16;
+                    }
+                }
+                if let Some(positions) = &mut self.reset_dirty {
+                    if positions.len() < RESET_LOG_LIMIT {
+                        positions.push([e.x, e.y, e.z]);
+                    } else {
+                        self.reset_dirty = None;
+                    }
+                }
+            } else {
+                let was = self.material(e.x, e.y, e.z);
+                if self.apply(e, was).is_some() {
+                    mutated = true;
+                }
             }
             self.applied.push(e);
         }
@@ -5289,5 +5425,118 @@ mod fill_tests {
         let mut blob2 = fx::blob::Blob::new();
         w.save(&mut blob2);
         assert_eq!(blob.v, blob2.v);
+    }
+
+    #[test]
+    fn published_chunk_handoff_skips_replica_cold_chunk_materialization() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingGen {
+            calls: Arc<AtomicUsize>,
+        }
+        impl Generator for CountingGen {
+            fn material(&self, x: u32, y: u32, z: u32) -> Mat {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                if y < 12 {
+                    if (x + z) % 3 == 0 { 6 } else { 1 }
+                } else {
+                    AIR
+                }
+            }
+            fn column(&self, x: u32, z: u32, y0: u32, out: &mut [Mat]) {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                let mat = if (x + z) % 3 == 0 { 6 } else { 1 };
+                for (i, dst) in out.iter_mut().enumerate() {
+                    *dst = if y0 + i as u32 <= 11 { mat } else { AIR };
+                }
+            }
+        }
+
+        let worker_calls = Arc::new(AtomicUsize::new(0));
+        let replica_calls = Arc::new(AtomicUsize::new(0));
+        let slow_calls = Arc::new(AtomicUsize::new(0));
+        let mut worker = World::new(
+            96,
+            64,
+            96,
+            100_000,
+            Box::new(CountingGen {
+                calls: Arc::clone(&worker_calls),
+            }),
+        );
+        let mut replica = World::new(
+            96,
+            64,
+            96,
+            100_000,
+            Box::new(CountingGen {
+                calls: Arc::clone(&replica_calls),
+            }),
+        );
+        let mut replica_slow = World::new(
+            96,
+            64,
+            96,
+            100_000,
+            Box::new(CountingGen {
+                calls: Arc::clone(&slow_calls),
+            }),
+        );
+
+        // Reset generator counters after initial occupancy build.
+        replica_calls.store(0, Ordering::Relaxed);
+        slow_calls.store(0, Ordering::Relaxed);
+
+        // Authoritative worker digs, replaces, and fills across 4 cold chunks.
+        for &(x, z) in &[(10, 10), (42, 10), (10, 42), (42, 42)] {
+            worker.queue_dig(x, 11, z);
+            worker.queue_dig(x, 10, z);
+            worker.queue_edit(Edit::put(x, 8, z, 2)); // solid -> solid replacement
+            worker.queue_edit(Edit::put(x + 1, 14, z, 3)); // air -> solid fill raising ceiling
+        }
+        worker.flush();
+
+        let mut published_chunks = Vec::new();
+        worker.collect_edited_chunks(worker.edits(), &mut published_chunks);
+        assert_eq!(published_chunks.len(), 4);
+
+        replica.apply_published_edits_with_chunks(
+            worker.edits(),
+            &published_chunks,
+            worker.queued(),
+        );
+        replica_slow.apply_published_edits(worker.edits(), worker.queued());
+
+        assert_eq!(
+            replica_calls.load(Ordering::Relaxed),
+            0,
+            "replica must perform ZERO procedural generator calls when authoritative Arc<Paletted> chunks are handed off"
+        );
+        assert!(
+            slow_calls.load(Ordering::Relaxed) >= 4 * 32 * 32,
+            "legacy path without chunks materializes 4 cold chunks via generator"
+        );
+        assert_eq!(replica.touched_chunks(), worker.touched_chunks());
+        assert_eq!(replica.bits(), worker.bits());
+        assert_eq!(replica.edits(), worker.edits());
+        for &(x, z) in &[(10, 10), (42, 10), (10, 42), (42, 42)] {
+            assert_eq!(replica.column_ceiling(x, z), worker.column_ceiling(x, z));
+            assert_eq!(
+                replica.column_ceiling(x + 1, z),
+                worker.column_ceiling(x + 1, z)
+            );
+            for y in 0..20 {
+                assert_eq!(replica.material(x, y, z), worker.material(x, y, z));
+                assert_eq!(replica.material(x + 1, y, z), worker.material(x + 1, y, z));
+            }
+        }
+        let mut r_blob = fx::blob::Blob::new();
+        let mut slow_blob = fx::blob::Blob::new();
+        replica.save(&mut r_blob);
+        replica_slow.save(&mut slow_blob);
+        assert_eq!(
+            r_blob.v, slow_blob.v,
+            "fast Arc<Paletted> handoff must be bit-exact with legacy apply_published_edits"
+        );
     }
 }

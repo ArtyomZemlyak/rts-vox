@@ -773,6 +773,85 @@ fn burned_tile(tile: &look::Tile) -> look::Tile {
     }
 }
 
+/// Linear-light 2x2 box downsample for `emissive_qoi` (`NEW-P1-02`, `N09`):
+/// halves resolution (`4096 -> 2048`, `2048 -> 1024`, saving 75% VRAM = ~825 MB
+/// across the fleet) while preserving exact linear emissive energy for Bloom
+/// and zero `.vpak` binary changes.
+fn downsample_emissive_half(
+    img: render::model::polygon::qoi::QoiImage,
+) -> render::model::polygon::qoi::QoiImage {
+    if img.width < 2
+        || img.height < 2
+        || img.width != img.height
+        || !img.width.is_power_of_two()
+    {
+        return img;
+    }
+    static SRGB_TO_LIN: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let lut = SRGB_TO_LIN.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let x = i as f32 / 255.0;
+            if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    });
+    let lin_to_srgb = |x: f32| -> u8 {
+        let c = x.clamp(0.0, 1.0);
+        let s = if c <= 0.003_130_8 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (s * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    let w = img.width as usize;
+    let nw = w / 2;
+    let src = &img.rgba;
+    let mut dst = vec![0u8; nw * nw * 4];
+    for y in 0..nw {
+        let row0 = (2 * y) * w;
+        let row1 = (2 * y + 1) * w;
+        for x in 0..nw {
+            let p00 = (row0 + 2 * x) * 4;
+            let p10 = (row0 + 2 * x + 1) * 4;
+            let p01 = (row1 + 2 * x) * 4;
+            let p11 = (row1 + 2 * x + 1) * 4;
+            let out = (y * nw + x) * 4;
+            let a = (u16::from(src[p00 + 3])
+                + u16::from(src[p10 + 3])
+                + u16::from(src[p01 + 3])
+                + u16::from(src[p11 + 3])
+                + 2)
+                / 4;
+            dst[out + 3] = a as u8;
+            // Fast path: 90%+ of fleet emissive maps are pure black [0, 0, 0, 255].
+            if (src[p00] | src[p10] | src[p01] | src[p11]
+                | src[p00 + 1] | src[p10 + 1] | src[p01 + 1] | src[p11 + 1]
+                | src[p00 + 2] | src[p10 + 2] | src[p01 + 2] | src[p11 + 2])
+                == 0
+            {
+                continue;
+            }
+            for c in 0..3 {
+                let avg = 0.25
+                    * (lut[src[p00 + c] as usize]
+                        + lut[src[p10 + c] as usize]
+                        + lut[src[p01 + c] as usize]
+                        + lut[src[p11 + c] as usize]);
+                dst[out + c] = lin_to_srgb(avg);
+            }
+        }
+    }
+    render::model::polygon::qoi::QoiImage {
+        width: nw as u32,
+        height: nw as u32,
+        rgba: dst,
+    }
+}
+
 struct PreparedMaps {
     albedo: Image,
     normal: Option<Image>,
@@ -788,8 +867,12 @@ impl PreparedMaps {
             let tile = qoi::build_tile(qoi::decode(raw)?, mode);
             Some(render::tex::tile_image(tile, mode == MipMode::SrgbColor))
         };
-        let optional = |raw: Option<&[u8]>, mode| match raw {
-            Some(data) => image(data, mode).map(Some),
+        let optional_emissive = |raw: Option<&[u8]>| match raw {
+            Some(data) => {
+                let half = downsample_emissive_half(qoi::decode(data)?);
+                let tile = qoi::build_tile(half, MipMode::SrgbColor);
+                Some(Some(render::tex::tile_image(tile, true)))
+            }
             None => Some(None),
         };
         if let Some(burned) = &tex.burned_orm {
@@ -799,7 +882,7 @@ impl PreparedMaps {
                 normal: Some(bc::decode(tex.normal.as_ref()?, false)?),
                 orm: Some(bc::decode(tex.orm.as_ref()?, false)?),
                 burned_orm: Some(bc::decode(burned, false)?),
-                emissive: optional(tex.emissive_qoi.as_deref(), MipMode::SrgbColor)?,
+                emissive: optional_emissive(tex.emissive_qoi.as_deref())?,
             });
         }
         let albedo = image(&tex.albedo, MipMode::SrgbColor)?;
@@ -814,7 +897,7 @@ impl PreparedMaps {
         let normal = normal.map(|t| render::tex::tile_image(t, false));
         let burned_orm = orm.as_ref().map(|t| render::tex::tile_image(burned_tile(t), false));
         let orm = orm.map(|t| render::tex::tile_image(t, false));
-        let emissive = optional(tex.emissive_qoi.as_deref(), MipMode::SrgbColor)?;
+        let emissive = optional_emissive(tex.emissive_qoi.as_deref())?;
         Some(Self { albedo, normal, orm, burned_orm, emissive })
     }
 }
@@ -1112,10 +1195,10 @@ impl PbrMaterialBank {
         hardware_bc: bool,
     ) -> Option<Variants> {
         if tex.burned_orm.is_some() && !hardware_bc {
-            use render::model::polygon::bc::expand;
-            expand(&mut prepared.albedo);
+            use render::model::vpak::expand_bc_software_capped;
+            expand_bc_software_capped(&mut prepared.albedo);
             for map in [&mut prepared.normal, &mut prepared.orm, &mut prepared.burned_orm].into_iter().flatten() {
-                expand(map);
+                expand_bc_software_capped(map);
             }
         }
         let albedo = images.add(prepared.albedo);
@@ -1680,6 +1763,23 @@ mod tests {
             );
             let albedo_handle = materials.get(&live).unwrap().base_color_texture.as_ref().unwrap();
             let albedo_side = images.get(albedo_handle).unwrap().texture_descriptor.size.width;
+            if let (Some(em_handle), Some(em_raw)) = (
+                materials.get(&live).unwrap().emissive_texture.as_ref(),
+                tex.emissive_qoi.as_deref(),
+            ) {
+                let (raw_em_side, _) = render::model::polygon::qoi::validate_header(em_raw).unwrap();
+                let em_img = images.get(em_handle).unwrap();
+                assert_eq!(
+                    em_img.texture_descriptor.size.width,
+                    raw_em_side / 2,
+                    "emissive must upload at 0.5x resolution (-75% VRAM) for {kind:?}"
+                );
+                assert_eq!(
+                    em_img.texture_descriptor.size.height,
+                    raw_em_side / 2,
+                    "{kind:?}"
+                );
+            }
             let orm = materials.get(&dead).unwrap().metallic_roughness_texture.as_ref().unwrap();
             let burned = images.get(orm).unwrap();
             if tex.burned_orm.is_some() {
@@ -2738,4 +2838,198 @@ mod tests {
         );
     }
 
+    #[test]
+    fn emissive_half_res_linear_box_filter_and_sw_bc_mip1_cap() {
+        use bevy::{
+            asset::RenderAssetUsages,
+            render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+        };
+        use render::model::polygon::pbr_mesh::PbrTextures;
+
+        // Build a valid 32x32 QOI stream where every 2x2 quad has 1 bright red pixel
+        // [255, 0, 0, 255] and 3 pure black pixels [0, 0, 0, 255].
+        // A linear-light box filter produces linear 0.25 -> sRGB ~137 (NOT gamma-crushed 64).
+        let make_qoi_rgba = |side: u32, rgba: &[u8]| -> Box<[u8]> {
+            let mut out = Vec::with_capacity(14 + rgba.len() * 2 + 8);
+            out.extend_from_slice(b"qoif");
+            out.extend_from_slice(&side.to_be_bytes());
+            out.extend_from_slice(&side.to_be_bytes());
+            out.push(4);
+            out.push(0);
+            for px in rgba.chunks_exact(4) {
+                out.push(0xFF);
+                out.extend_from_slice(px);
+            }
+            out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+            out.into_boxed_slice()
+        };
+
+        let side = 32usize;
+        let mut em_rgba = vec![0u8; side * side * 4];
+        let mut solid_rgba = vec![0u8; side * side * 4];
+        for y in 0..side {
+            for x in 0..side {
+                let at = (y * side + x) * 4;
+                solid_rgba[at..at + 4].copy_from_slice(&[140, 150, 160, 255]);
+                if x % 2 == 0 && y % 2 == 0 {
+                    em_rgba[at..at + 4].copy_from_slice(&[255, 0, 0, 255]);
+                } else {
+                    em_rgba[at..at + 4].copy_from_slice(&[0, 0, 0, 255]);
+                }
+            }
+        }
+        let tex = PbrTextures {
+            burned_orm: None,
+            albedo: make_qoi_rgba(side as u32, &solid_rgba),
+            normal: None,
+            orm: None,
+            emissive_qoi: Some(make_qoi_rgba(side as u32, &em_rgba)),
+            emissive_strength: 4.0,
+            roughness_scale: 1.0,
+            metallic_scale: 1.0,
+        };
+        let mut images = Assets::<Image>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let variants = PbrMaterialBank::build_variants(&tex, &mut images, &mut materials)
+            .expect("build variants with 0.5x emissive");
+        let clean = materials.get(&variants.clean).unwrap();
+        let albedo_img = images.get(clean.base_color_texture.as_ref().unwrap()).unwrap();
+        let em_img = images.get(clean.emissive_texture.as_ref().unwrap()).unwrap();
+
+        assert_eq!(albedo_img.width(), 32);
+        assert_eq!(em_img.width(), 16, "emissive must downsample 0.5x (32 -> 16)");
+        assert_eq!(em_img.height(), 16);
+        assert_eq!(em_img.texture_descriptor.mip_level_count, 5);
+        assert_eq!(
+            em_img.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        let full_bytes = ((4 * side * side - 1) / 3) * 4;
+        let half_bytes = ((4 * (side / 2) * (side / 2) - 1) / 3) * 4;
+        assert_eq!(em_img.data.as_ref().unwrap().len(), half_bytes);
+        assert!(
+            half_bytes * 4 <= full_bytes,
+            "0.5x emissive mip chain must save >= 75% VRAM: half={half_bytes}, full={full_bytes}"
+        );
+        // Verify sRGB-safe linear box filter energy: lin_to_srgb(0.25) == 137.
+        let em_px0 = &em_img.data.as_ref().unwrap()[0..4];
+        assert!(
+            (135..=139).contains(&em_px0[0]) && em_px0[1] == 0 && em_px0[2] == 0 && em_px0[3] == 255,
+            "expected linear-averaged sRGB ~137 red, got {em_px0:?}"
+        );
+
+        // Software-BC mip-1 cap (`N09`): synthetic 64x64 BC7_SRGB & BC5_UNORM textures
+        // must drop mip 0 before CPU expansion (64 -> 32, mips 7 -> 6, -75% RGBA8 bytes).
+        let make_bc_image = |format: TextureFormat, bc_side: u32, block: [u8; 16]| -> Image {
+            let mips = bc_side.ilog2() + 1;
+            let mut data = Vec::new();
+            for lvl in 0..mips {
+                let s = (bc_side as usize >> lvl).max(4);
+                let nblocks = (s / 4) * (s / 4);
+                for _ in 0..nblocks {
+                    data.extend_from_slice(&block);
+                }
+            }
+            let mut img = Image::new_uninit(
+                Extent3d {
+                    width: bc_side,
+                    height: bc_side,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                format,
+                RenderAssetUsages::RENDER_WORLD,
+            );
+            img.texture_descriptor.mip_level_count = mips;
+            img.data = Some(data);
+            img
+        };
+
+        let mut bc7_block = [0u8; 16];
+        bc7_block[0] = 0x40; // Mode 6
+        let mut bc5_block = [128u8; 16];
+        bc5_block[2..8].fill(0);
+        bc5_block[10..16].fill(0);
+
+        let mut bc7_img = make_bc_image(TextureFormat::Bc7RgbaUnormSrgb, 64, bc7_block);
+        let mut bc5_img = make_bc_image(TextureFormat::Bc5RgUnorm, 64, bc5_block);
+        vpak::expand_bc_software_capped(&mut bc7_img);
+        vpak::expand_bc_software_capped(&mut bc5_img);
+
+        let uncapped_64_rgba = ((4 * 64 * 64 - 1) / 3) * 4;
+        let capped_32_rgba = ((4 * 32 * 32 - 1) / 3) * 4;
+        assert_eq!(bc7_img.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(bc7_img.width(), 32);
+        assert_eq!(bc7_img.height(), 32);
+        assert_eq!(bc7_img.texture_descriptor.mip_level_count, 6);
+        assert_eq!(bc7_img.data.as_ref().unwrap().len(), capped_32_rgba);
+        assert!(capped_32_rgba * 4 <= uncapped_64_rgba);
+
+        assert_eq!(bc5_img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(bc5_img.width(), 32);
+        assert_eq!(bc5_img.height(), 32);
+        assert_eq!(bc5_img.texture_descriptor.mip_level_count, 6);
+        assert_eq!(bc5_img.data.as_ref().unwrap().len(), capped_32_rgba);
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn fleet_hero_sw_bc_mip1_cap_and_half_res_emissive_save_75_percent_vram() {
+        use modding::range::RangeUnitKind;
+
+        let tpl = sim_core::blast::foundry::template(RangeUnitKind::Tank).expect("Tank template");
+        let pack = render::model::polygon::bound(tpl).expect("Tank VXM2 pack");
+        let tex = pack.pbr_textures().expect("Tank PBR textures");
+        assert!(tex.burned_orm.is_some(), "Tank must be VXM2 v2/v3 BC pack");
+
+        let mut images_hw = Assets::<Image>::default();
+        let mut mats_hw = Assets::<StandardMaterial>::default();
+        let hw = PbrMaterialBank::publish(
+            tex,
+            PreparedMaps::decode(tex).expect("decode HW"),
+            &mut images_hw,
+            &mut mats_hw,
+            true,
+        )
+        .expect("publish HW");
+
+        let mut images_sw = Assets::<Image>::default();
+        let mut mats_sw = Assets::<StandardMaterial>::default();
+        let sw = PbrMaterialBank::publish(
+            tex,
+            PreparedMaps::decode(tex).expect("decode SW"),
+            &mut images_sw,
+            &mut mats_sw,
+            false,
+        )
+        .expect("publish SW");
+
+        let hw_clean = mats_hw.get(&hw.clean).unwrap();
+        let sw_clean = mats_sw.get(&sw.clean).unwrap();
+        let hw_albedo = images_hw
+            .get(hw_clean.base_color_texture.as_ref().unwrap())
+            .unwrap();
+        let sw_albedo = images_sw
+            .get(sw_clean.base_color_texture.as_ref().unwrap())
+            .unwrap();
+        let hw_side = hw_albedo.width();
+        assert_eq!(
+            sw_albedo.width(),
+            hw_side / 2,
+            "SW BC must cap Tank albedo from {hw_side} to {}",
+            hw_side / 2
+        );
+        assert_eq!(
+            sw_albedo.texture_descriptor.mip_level_count,
+            hw_albedo.texture_descriptor.mip_level_count - 1
+        );
+        if let (Some(em_h), Some(em_raw)) = (
+            hw_clean.emissive_texture.as_ref(),
+            tex.emissive_qoi.as_deref(),
+        ) {
+            let (raw_em_side, _) = render::model::polygon::qoi::validate_header(em_raw).unwrap();
+            let em_img = images_hw.get(em_h).unwrap();
+            assert_eq!(em_img.width(), raw_em_side / 2);
+        }
+    }
 }

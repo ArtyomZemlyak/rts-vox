@@ -744,17 +744,17 @@ impl CollapseLayer {
         // но меняет рёбра: приземлившееся тело запекается засыпкой,
         // и то, что оно подпёрло, держаться обязано.
         self.face_todo.clear();
+        let mut fresh_batch = Vec::new();
         for k in 0..self.dirty.len() {
             let i = self.dirty[k] as usize;
-            let (cx, cy, cz) = self.coords(i);
+            let (_, cy, _) = self.coords(i);
             let fresh = self.chunks[i].is_none();
             if fresh {
-                self.chunks[i] = Some(Self::build(w, cx, cy, cz));
-                self.built += 1;
                 // Свежий чанк размечается сразу: у него ещё нет узлов,
                 // а отложить нечего — граф о нём не знает вовсе.
-                self.relabel(i);
-                self.mark_faces(i);
+                // Собираем их в пачку и строим/размечаем детерминированно
+                // через `chunk_map` вместе с очередью переразметки (`N02`).
+                fresh_batch.push(i as u32);
                 continue;
             }
             // Битовая карта обновляется всегда — это O(правок).
@@ -807,8 +807,9 @@ impl CollapseLayer {
             }
         }
         completed("collapse_edits");
-        // Переразметка по потолку. Порядок — по возрастанию индекса
-        // чанка, поэтому от порядка правок он не зависит.
+        // Переразметка свежих чанков и очереди по потолку. Порядок — строго
+        // по возрастанию индекса чанка, поэтому от порядка правок он не зависит.
+        fresh_batch.sort_unstable();
         self.pending.sort_unstable();
         let take = self.max_relabel_per_tick.min(self.pending.len());
         let batch: Vec<u32> = self.pending.drain(..take).collect();
@@ -816,7 +817,7 @@ impl CollapseLayer {
         for &ci in &batch {
             self.stale[ci as usize] = false;
         }
-        self.label_batch(w, &batch, false);
+        self.label_mixed_batch(w, &fresh_batch, &batch);
         self.rebuild_index();
         self.refresh_faces(w);
         completed("collapse_labels");
@@ -1315,30 +1316,55 @@ impl CollapseLayer {
     /// parallel where the caller supplied a map, then install them in
     /// batch order and mark their faces as the serial loop did.
     fn label_batch(&mut self, w: &World, batch: &[u32], build: bool) {
-        let coords: Vec<(u32, u32, u32)> =
-            batch.iter().map(|&ci| self.coords(ci as usize)).collect();
+        if build {
+            self.label_mixed_batch(w, batch, &[]);
+        } else {
+            self.label_mixed_batch(w, &[], batch);
+        }
+    }
+
+    /// Build and label `fresh` chunks alongside relabelling `stale` chunks in
+    /// one deterministic parallel `chunk_map` dispatch, then install results in
+    /// exact sorted batch order.
+    fn label_mixed_batch(&mut self, w: &World, fresh: &[u32], stale: &[u32]) {
+        let total = fresh.len() + stale.len();
+        if total == 0 {
+            return;
+        }
+        let coords: Vec<(u32, u32, u32)> = fresh
+            .iter()
+            .chain(stale.iter())
+            .map(|&ci| self.coords(ci as usize))
+            .collect();
+        let fresh_len = fresh.len();
         let size = [self.wx, self.wz];
         let chunks = &self.chunks;
         let work = |k: usize| -> ChunkWork {
             let (cx, cy, cz) = coords[k];
             LABEL_SCRATCH.with(|comps| {
                 let comps = &mut comps.borrow_mut();
-                if build {
+                if k < fresh_len {
                     let c = Self::build(w, cx, cy, cz);
                     let labels = Self::label(&c, (cx, cy, cz), size, comps);
                     ChunkWork(Some(c), labels)
                 } else {
-                    let c = chunks[batch[k] as usize].as_ref().expect("chunk present");
+                    let ci = stale[k - fresh_len] as usize;
+                    let c = chunks[ci].as_ref().expect("chunk present");
                     ChunkWork(None, Self::label(c, (cx, cy, cz), size, comps))
                 }
             })
         };
         let done: Vec<ChunkWork> = match &self.chunk_map {
-            Some(map) => map(batch.len(), &work),
-            None => (0..batch.len()).map(work).collect(),
+            Some(map) => map(total, &work),
+            None => (0..total).map(work).collect(),
         };
-        for (&ci, ChunkWork(chunk, labels)) in batch.iter().zip(done) {
-            let i = ci as usize;
+        for (k, ChunkWork(chunk, labels)) in done.into_iter().enumerate() {
+            let build = k < fresh_len;
+            let i = if build {
+                fresh[k] as usize
+            } else {
+                stale[k - fresh_len] as usize
+            };
             if let Some(c) = chunk {
                 self.chunks[i] = Some(c);
                 self.built += 1;
@@ -4228,5 +4254,108 @@ mod probe_equivalence {
             "rotated resting body's posed voxel outside unrotated AABB must support and fuse the column"
         );
         assert_eq!(bodies8.list[1].voxels.len(), 120 + 6);
+    }
+
+    #[test]
+    fn fresh_dirty_chunks_dispatch_through_parallel_chunk_map_deterministically() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        struct Pillars;
+        impl crate::Generator for Pillars {
+            fn material(&self, x: u32, y: u32, z: u32) -> crate::store::Mat {
+                if y < 4 {
+                    return 6;
+                }
+                // Six isolated pillars straddling distinct 32^3 chunks.
+                for &(px, pz) in &[
+                    (16, 16),
+                    (48, 16),
+                    (80, 16),
+                    (16, 48),
+                    (48, 48),
+                    (80, 48),
+                ] {
+                    if x == px && z == pz && y < 16 {
+                        return 6;
+                    }
+                    if x.abs_diff(px) <= 1 && z.abs_diff(pz) <= 1 && (10..=12).contains(&y) {
+                        return 6;
+                    }
+                }
+                crate::store::AIR
+            }
+        }
+
+        let make_world = || World::new(96, 64, 96, 100_000, Box::new(Pillars));
+        let mut w_serial = make_world();
+        let mut w_par = make_world();
+        let mut c_serial = CollapseLayer::new(&w_serial);
+        let mut c_par = CollapseLayer::new(&w_par);
+
+        let dispatched_batches = Arc::new(AtomicUsize::new(0));
+        let dispatched_items = Arc::new(AtomicUsize::new(0));
+        let db = Arc::clone(&dispatched_batches);
+        let di = Arc::clone(&dispatched_items);
+        c_par.set_chunk_map(Box::new(move |n, f| {
+            db.fetch_add(1, Ordering::Relaxed);
+            di.fetch_add(n, Ordering::Relaxed);
+            // Reverse worker execution order to verify index-ordered deterministic assembly.
+            let mut rev: Vec<_> = (0..n).rev().map(f).collect();
+            rev.reverse();
+            rev
+        }));
+
+        // Undercut all 6 pillars in reverse chunk order on a single tick so all 6
+        // touched chunks are fresh simultaneously.
+        let cuts = [
+            (80, 5, 48),
+            (48, 5, 48),
+            (16, 5, 48),
+            (80, 5, 16),
+            (48, 5, 16),
+            (16, 5, 16),
+        ];
+        for &(x, y, z) in &cuts {
+            w_serial.queue_dig(x, y, z);
+            w_par.queue_dig(x, y, z);
+        }
+        w_serial.flush();
+        w_par.flush();
+
+        let mut b_serial = Bodies::new(32, crate::bodies::test_gravity());
+        let mut b_par = Bodies::new(32, crate::bodies::test_gravity());
+        let e_serial = w_serial.edits().to_vec();
+        let e_par = w_par.edits().to_vec();
+        let s_serial = c_serial.apply(&mut w_serial, &e_serial, &mut b_serial);
+        let s_par = c_par.apply(&mut w_par, &e_par, &mut b_par);
+
+        assert!(
+            dispatched_batches.load(Ordering::Relaxed) >= 1,
+            "fresh dirty chunks must dispatch through chunk_map"
+        );
+        assert!(
+            dispatched_items.load(Ordering::Relaxed) >= 6,
+            "all 6 fresh dirty chunks must route through chunk_map, got {}",
+            dispatched_items.load(Ordering::Relaxed)
+        );
+        assert_eq!(s_par.built, s_serial.built);
+        assert_eq!(s_par.relabelled, s_serial.relabelled);
+        assert!(s_par.detached > 0);
+        assert_eq!(s_par.detached, s_serial.detached);
+        assert_eq!(s_par.cells, s_serial.cells);
+        assert_eq!(s_par.nodes, s_serial.nodes);
+        assert_eq!(s_par.edges, s_serial.edges);
+        assert_eq!(b_par.list.len(), b_serial.list.len());
+        let mut blob_s = fx::blob::Blob::new();
+        let mut blob_p = fx::blob::Blob::new();
+        c_serial.save(&mut blob_s);
+        c_par.save(&mut blob_p);
+        assert_eq!(
+            blob_p.v, blob_s.v,
+            "parallel fresh-chunk collapse state must be bit-exact with serial path"
+        );
     }
 }

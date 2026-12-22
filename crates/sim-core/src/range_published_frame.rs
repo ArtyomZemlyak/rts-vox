@@ -21,9 +21,10 @@ use modding::{
     explosion::ExplosionConfig,
     range::{RangeUnitDef, RangeUnitKind},
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use voxel::{
     bodies::Bodies,
+    store::Paletted,
     unit::{Status, UnitBody},
     Edit,
 };
@@ -261,11 +262,13 @@ pub struct PublishedSimFrame {
     coarse_work: u64,
     rubble_print_work: nav::vehicle::RubblePrintWork,
     world_edits: Vec<Edit>,
+    world_chunks: Vec<(usize, Arc<Paletted>)>,
     world_queued: usize,
     surface_changed: Vec<[i32; 3]>,
     surface_deltas: Vec<([i32; 3], Option<u32>)>,
     surface_full: Option<BTreeMap<[i32; 3], u32>>,
     surface_work_empty: bool,
+    surface_work_len: usize,
     gun: Option<PublishedUnit>,
     units: Vec<PublishedUnit>,
     motion_defaults: Vec<motion_tuning::Values>,
@@ -342,6 +345,8 @@ impl PublishedSimFrame {
             self.cached_epoch = epoch;
             self.surface_seeded = false;
             self.surface_full = None;
+            self.surface_work_len = 0;
+            self.world_chunks.clear();
             self.gun = None;
             self.units.clear();
             self.fragments.clear();
@@ -491,11 +496,14 @@ impl BlastRange {
 
         out.world_edits.clear();
         out.world_edits.extend_from_slice(self.world.edits());
+        self.world
+            .collect_edited_chunks(&out.world_edits, &mut out.world_chunks);
         out.world_queued = self.world.queued();
 
         out.surface_changed.clone_from(&self.surface_changed);
         out.surface_deltas.clear();
         out.surface_work_empty = self.surface_work.is_empty();
+        out.surface_work_len = self.surface_work.len();
         if !out.surface_seeded {
             out.surface_seeded = true;
             out.surface_full = (!self.surface_work.is_empty()).then(|| self.surface_work.clone());
@@ -923,8 +931,12 @@ impl BlastRange {
         self.coarse_work = frame.coarse_work;
         self.rubble_print_work = frame.rubble_print_work;
 
-        self.world
-            .apply_published_edits(&frame.world_edits, frame.world_queued);
+        self.world.apply_published_edits_with_chunks(
+            &frame.world_edits,
+            &frame.world_chunks,
+            frame.world_queued,
+        );
+        frame.world_chunks.clear();
 
         self.surface_changed.clone_from(&frame.surface_changed);
         if frame.surface_work_empty {
@@ -943,11 +955,28 @@ impl BlastRange {
                     }
                 }
             }
-            if !self.surface_work.is_empty() {
-                for e in &frame.world_edits {
-                    if e.mat == 0 {
-                        self.surface_work
-                            .remove(&[e.x as i32, e.y as i32, e.z as i32]);
+            // Authoritative `surface_work` only drops entries outside `surface_changed`
+            // when a cell is dug (`e.mat == 0`) or overwritten during melt/rebake.
+            // Skip scanning up to 65K `world_edits` whenever lengths already match;
+            // when extra dents remain, prune air cells in O(|surface_work|) first.
+            if self.surface_work.len() > frame.surface_work_len && !frame.world_edits.is_empty() {
+                if self.surface_work.len() * 4 <= frame.world_edits.len() {
+                    self.surface_work.retain(|&p, _| {
+                        p[0] >= 0
+                            && p[1] >= 0
+                            && p[2] >= 0
+                            && self.world.solid(p[0] as u32, p[1] as u32, p[2] as u32)
+                    });
+                }
+                if self.surface_work.len() > frame.surface_work_len {
+                    for e in &frame.world_edits {
+                        if e.mat == 0 {
+                            self.surface_work
+                                .remove(&[e.x as i32, e.y as i32, e.z as i32]);
+                            if self.surface_work.len() <= frame.surface_work_len {
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -1377,6 +1406,72 @@ mod tests {
         assert_eq!(
             replica.matter.body_quanta.len(),
             restored.world().matter.body_quanta.len()
+        );
+    }
+
+    #[test]
+    fn published_frame_prunes_dug_and_refilled_surface_work_without_full_edit_churn() {
+        let mut worker = small_battle_arena();
+        let mut replica = worker.build_replica().unwrap();
+        let mut frame = PublishedSimFrame::new();
+
+        // Seed 3 dented solid ground cells on worker and sync via initial epoch seed.
+        let p_keep = [120, 14, 120];
+        let p_dig = [121, 14, 120];
+        let p_dig_refill = [122, 14, 120];
+        for p in [p_keep, p_dig, p_dig_refill] {
+            assert!(worker.world.solid(p[0] as u32, p[1] as u32, p[2] as u32));
+            worker.surface_work.insert(p, 420);
+        }
+        worker.export_published_frame_for_epoch(1, &mut frame);
+        replica.apply_published_frame(&mut frame);
+        assert_eq!(replica.surface_work, worker.surface_work);
+
+        // Next tick: dig p_dig, dig-then-refill p_dig_refill, plus many unrelated digs
+        // so |surface_work| * 4 <= |world_edits| exercises both fast retain and dig-refill fallback.
+        worker.surface_changed.clear();
+        worker.world.queue_dig(p_dig[0] as u32, p_dig[1] as u32, p_dig[2] as u32);
+        worker
+            .world
+            .queue_dig(p_dig_refill[0] as u32, p_dig_refill[1] as u32, p_dig_refill[2] as u32);
+        worker.world.queue_edit(Edit::put(
+            p_dig_refill[0] as u32,
+            p_dig_refill[1] as u32,
+            p_dig_refill[2] as u32,
+            2,
+        ));
+        for dx in 0..32u32 {
+            worker.world.queue_dig(150 + dx, 14, 150);
+        }
+        worker.world.flush();
+        for e in worker.world.edits() {
+            if e.mat == 0 {
+                worker
+                    .surface_work
+                    .remove(&[e.x as i32, e.y as i32, e.z as i32]);
+            }
+        }
+        worker.tick += 1;
+
+        worker.export_published_frame_for_epoch(1, &mut frame);
+        assert!(
+            !frame.world_chunks.is_empty(),
+            "published frame must carry pre-built Arc<Paletted> chunks for edited chunks"
+        );
+        replica.apply_published_frame(&mut frame);
+        assert!(
+            frame.world_chunks.is_empty(),
+            "published frame releases temporary Arc<Paletted> handles after apply"
+        );
+        assert_eq!(replica.surface_work, worker.surface_work);
+        assert_eq!(replica.surface_work.len(), 1);
+        assert_eq!(replica.surface_work.get(&p_keep), Some(&420));
+        assert_eq!(replica.world.bits(), worker.world.bits());
+        assert_eq!(
+            replica
+                .world
+                .material(p_dig_refill[0] as u32, p_dig_refill[1] as u32, p_dig_refill[2] as u32),
+            2
         );
     }
 }
