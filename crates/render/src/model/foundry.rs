@@ -487,11 +487,130 @@ mod skoba_variant_tests {
             }
         }
     }
+
+    #[test]
+    fn skoba_vxm2_variants_parse_with_distinct_indices_and_pbr_textures() {
+        use super::super::pbr_mesh::{PbrVertex, MAGIC};
+        use super::super::qoi;
+        use crate::model::pbr_cut::Surface;
+
+        let make_vxm2 = |albedo_rgb: [u8; 3], emissive_strength: f32| -> Vec<u8> {
+            let albedo = qoi::encode_rgba(16, 16, &[albedo_rgb[0], albedo_rgb[1], albedo_rgb[2], 255].repeat(256));
+            let normal = qoi::encode_rgba(16, 16, &[128, 128, 255, 255].repeat(256));
+            let orm = qoi::encode_rgba(16, 16, &[220, 120, 180, 255].repeat(256));
+            let emissive = qoi::encode_rgba(16, 16, &[0, 220, 255, 255].repeat(256));
+            let mut out = Vec::new();
+            out.extend_from_slice(MAGIC);
+            out.push(1); // version 1 (QOI)
+            out.push(1); // has_emissive
+            out.extend_from_slice(&200u16.to_le_bytes()); // mm
+            out.push(0); // turret_y
+            out.push(1); // frame_count
+            out.extend_from_slice(&emissive_strength.to_le_bytes());
+            out.extend_from_slice(&1.0f32.to_le_bytes());
+            out.extend_from_slice(&1.0f32.to_le_bytes());
+            let title = b"Skoba Drone";
+            out.push(title.len() as u8);
+            out.extend_from_slice(title);
+            let call = b"SKB-D";
+            out.push(call.len() as u8);
+            out.extend_from_slice(call);
+            for blob in [&albedo, &normal, &orm, &emissive] {
+                out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+                out.extend_from_slice(blob);
+            }
+            // Frame 0: 2x1x1 with 2 cells (0,0,0) and (1,0,0)
+            out.extend_from_slice(&[2u8, 1, 1]);
+            out.extend_from_slice(&2u16.to_le_bytes());
+            for idx in 0u32..2 {
+                out.extend_from_slice(&idx.to_le_bytes());
+                out.push((1u8 << 4) | 1);
+            }
+            let verts = [
+                PbrVertex { pos: [0.0, 0.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [0.0, 0.0], tan: [1.0, 0.0, 0.0, 1.0] },
+                PbrVertex { pos: [1.0, 0.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [0.5, 0.0], tan: [1.0, 0.0, 0.0, 1.0] },
+                PbrVertex { pos: [0.0, 1.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [0.0, 1.0], tan: [1.0, 0.0, 0.0, 1.0] },
+                PbrVertex { pos: [2.0, 0.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [1.0, 0.0], tan: [1.0, 0.0, 0.0, 1.0] },
+                PbrVertex { pos: [1.0, 1.0, 0.0], nrm: [0.0, 0.0, 1.0], uv: [0.5, 1.0], tan: [1.0, 0.0, 0.0, 1.0] },
+            ];
+            out.extend_from_slice(&(verts.len() as u32).to_le_bytes());
+            for v in verts {
+                for f in v.pos { out.extend_from_slice(&f.to_le_bytes()); }
+                for f in v.nrm { out.extend_from_slice(&f.to_le_bytes()); }
+                for f in v.uv { out.extend_from_slice(&f.to_le_bytes()); }
+                for f in v.tan { out.extend_from_slice(&f.to_le_bytes()); }
+            }
+            // 2 tris: owner 0 and owner 1
+            out.extend_from_slice(&2u32.to_le_bytes());
+            for ([a, b, c], owner) in [([0u32, 1, 2], 0u16), ([1, 3, 4], 1)] {
+                out.extend_from_slice(&a.to_le_bytes());
+                out.extend_from_slice(&b.to_le_bytes());
+                out.extend_from_slice(&c.to_le_bytes());
+                out.extend_from_slice(&owner.to_le_bytes());
+                out.push(0); // layer
+                out.push(0); // flags
+            }
+            out
+        };
+
+        let raw0 = make_vxm2([120, 140, 160], 3.0);
+        let raw1 = make_vxm2([160, 120, 140], 4.0);
+        let raw2 = make_vxm2([140, 160, 120], 5.0);
+        let p0 = parse_variant(&raw0, RangeUnitKind::SkobaDrone, 0).expect("Skoba form 0 VXM2");
+        let p1 = parse_variant(&raw1, RangeUnitKind::SkobaDrone, 1).expect("Skoba compact VXM2");
+        let p2 = parse_variant(&raw2, RangeUnitKind::SkobaDrone, 2).expect("Skoba cargo VXM2");
+
+        let expected_ids = [
+            variant_index(RangeUnitKind::SkobaDrone, 0).unwrap(),
+            VARIANT_INDEX_BASE,
+            VARIANT_INDEX_BASE + 1,
+        ];
+        for ((pack, expected_id), expected_emissive) in
+            [(&p0, expected_ids[0]), (&p1, expected_ids[1]), (&p2, expected_ids[2])]
+                .into_iter()
+                .zip([3.0f32, 4.0, 5.0])
+        {
+            assert!(is_foundry(pack));
+            assert!(pack.is_pbr());
+            assert_eq!(pack.catalog_index(), expected_id);
+            assert_eq!(pack.pbr_textures().unwrap().emissive_strength, expected_emissive);
+            let intact: Vec<_> = pack
+                .pbr_surfaces(None, [0.0; 3], [0.2, 0.4, 0.8], |_| true, |_| 0.0, None)
+                .map(|(s, _)| s)
+                .collect();
+            assert_eq!(intact, vec![Surface::Shell(expected_id)]);
+            let damaged: Vec<_> = pack
+                .pbr_surfaces(None, [0.0; 3], [0.2, 0.4, 0.8], |c| c == [0, 0, 0], |_| 0.0, None)
+                .map(|(s, _)| s)
+                .collect();
+            assert!(damaged.contains(&Surface::Shell(expected_id)));
+            assert!(damaged.contains(&Surface::Cut));
+        }
+        assert_ne!(p0.pbr_textures().unwrap().albedo, p1.pbr_textures().unwrap().albedo);
+        assert_ne!(p1.pbr_textures().unwrap().albedo, p2.pbr_textures().unwrap().albedo);
+
+        // Corrupt VXM2 produces a VXM2-specific diagnostic rather than "invalid vxm magic".
+        let diag = diagnose_parse(RangeUnitKind::SkobaDrone, &raw0[..12]);
+        assert!(diag.contains("vxm2"), "expected VXM2 diagnostic, got: {diag}");
+    }
 }
 
 fn diagnose_parse(kind: RangeUnitKind, bytes: &[u8]) -> String {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return format!("{kind:?}: vxm size {} out of 1..={MAX_BYTES}", bytes.len());
+    }
+    if bytes.get(..4) == Some(super::pbr_mesh::MAGIC.as_slice()) {
+        if bytes.len() < 10 {
+            return format!("{kind:?}: truncated vxm2 header ({} bytes)", bytes.len());
+        }
+        let version = bytes[4];
+        let mm = u16::from_le_bytes([bytes[6], bytes[7]]);
+        let ty = bytes[8];
+        let frames = bytes[9];
+        return format!(
+            "{kind:?}: vxm2 v{version} parse failed (mm={mm}, split={ty}, frames={frames}, bytes={})",
+            bytes.len()
+        );
     }
     let mut r = Reader { data: bytes, at: 0 };
     if r.take(4) != Some(b"VXM1".as_slice()) {
@@ -934,6 +1053,67 @@ mod tests {
             mutated.turret_y = unit.body.turret_y;
             mutated.groups[0].cells[0].1 ^= 0x10;
             assert!(!mutated.matches(&unit.body));
+        }
+
+        // Verify SkobaDrone sub-forms (1 = compact, 2 = cargo) bind, register in catalog_pack,
+        // and render intact/damaged/sparse cleanly for both VXM1 and VXM2 packs.
+        for form in [1u8, 2u8] {
+            assert!(available_variant(RangeUnitKind::SkobaDrone, form));
+            let source = sim_core::blast::foundry::skoba_template(form)
+                .expect("SkobaDrone variant template");
+            assert_eq!(
+                sim_core::blast::foundry::variant_of(source),
+                Some((RangeUnitKind::SkobaDrone, form))
+            );
+            let pack = super::super::bound(source).expect("SkobaDrone variant pack");
+            let expected_idx = variant_index(RangeUnitKind::SkobaDrone, form).unwrap();
+            assert_eq!(pack.catalog_index(), expected_idx);
+            assert!(std::ptr::eq(
+                super::super::catalog_pack(expected_idx).unwrap(),
+                pack
+            ));
+            assert!(matches(pack, source), "SkobaDrone form {form} match");
+            assert_eq!(pack.pbr_textures().is_some(), pack.is_pbr());
+            let rigid = &pack.groups[0];
+            let sample = rigid.cells[rigid.cells.len() / 2].0;
+            if pack.is_pbr() {
+                use crate::model::pbr_cut::Surface;
+                let intact: Vec<_> = pack
+                    .pbr_surfaces(None, [0.; 3], [0.2, 0.4, 0.8], |_| true, |_| 0., None)
+                    .map(|(s, _)| s)
+                    .collect();
+                assert!(intact.contains(&Surface::Shell(expected_idx)));
+                assert!(!intact.contains(&Surface::Cut));
+                let damaged: Vec<_> = pack
+                    .pbr_surfaces(
+                        None,
+                        [0.; 3],
+                        [0.2, 0.4, 0.8],
+                        |p| p != sample,
+                        |_| 0.,
+                        None,
+                    )
+                    .map(|(s, _)| s)
+                    .collect();
+                assert!(damaged.contains(&Surface::Cut));
+                let sparse: Vec<_> = pack
+                    .pbr_surfaces(
+                        None,
+                        [0.; 3],
+                        [0.2, 0.4, 0.8],
+                        |p| p == sample,
+                        |_| 0.,
+                        Some(&[sample]),
+                    )
+                    .map(|(s, _)| s)
+                    .collect();
+                assert!(sparse.contains(&Surface::Cut));
+            } else {
+                let mut intact = std::array::from_fn(|_| MeshBuf::default());
+                pack.draw(None, [0.; 3], [0.2, 0.4, 0.8], &mut intact, |_| true, |_| 0., View::Mesh);
+                check_buffers(&intact);
+                assert!(intact.iter().any(|b| !b.idx.is_empty()));
+            }
         }
     }
 }

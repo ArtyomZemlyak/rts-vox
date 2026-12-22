@@ -380,13 +380,50 @@ pub struct StudioMaps(Vec<DecodeWorker>);
 impl StudioMaps {
     pub fn scene(sim: &BlastRange, requested: Option<u8>) -> Self {
         let mut templates = std::collections::BTreeSet::new();
-        let packs = sim.units.iter().enumerate().filter_map(|(id, unit)| {
-            let template = unit.authored_template()?;
-            if !templates.insert(std::sync::Arc::as_ptr(template)) { return None; }
-            let pack = unit_names::picture(sim, id)?;
-            pack.is_pbr().then(|| pack.catalog_index())
-        });
-        Self::start(requested.into_iter().chain(packs))
+        let mut ids = Vec::new();
+        if let Some(id) = requested {
+            ids.push(id);
+        }
+        #[cfg(feature = "foundry")]
+        let mut skoba_variants_queued = false;
+        for (id, unit) in sim.units.iter().enumerate() {
+            let Some(template) = unit.authored_template() else {
+                continue;
+            };
+            if !templates.insert(std::sync::Arc::as_ptr(template)) {
+                continue;
+            }
+            let Some(pack) = unit_names::picture(sim, id) else {
+                continue;
+            };
+            if pack.is_pbr() {
+                ids.push(pack.catalog_index());
+            }
+            // Pre-warm all 3 SkobaDrone forms (default/compact/cargo) off-thread
+            // so the first mid-game takeoff or cargo pickup never decodes 2048^2
+            // KTX2/Zstd maps synchronously on the main thread.
+            #[cfg(feature = "foundry")]
+            if !skoba_variants_queued
+                && sim_core::blast::foundry::kind_of(template)
+                    == Some(RangeUnitKind::SkobaDrone)
+            {
+                skoba_variants_queued = true;
+                for form in 0..=2u8 {
+                    let Some(variant_tpl) = sim_core::blast::foundry::skoba_template(form) else {
+                        continue;
+                    };
+                    if !templates.insert(std::sync::Arc::as_ptr(variant_tpl)) {
+                        continue;
+                    }
+                    if let Some(vpack) = render::model::polygon::bound(variant_tpl) {
+                        if vpack.is_pbr() {
+                            ids.push(vpack.catalog_index());
+                        }
+                    }
+                }
+            }
+        }
+        Self::start(ids)
     }
 
     fn start(ids: impl IntoIterator<Item = u8>) -> Self {
@@ -1451,6 +1488,189 @@ mod tests {
             assert_eq!(e.get::<Standard>().unwrap().0, mat);
         }
         assert!(app.world().resource::<Assets<Armor>>().is_empty());
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn skoba_multiform_vxm2_registers_distinct_materials_and_prewarms_all_three_forms() {
+        use render::model::polygon::foundry::{variant_index, VARIANT_INDEX_BASE};
+        use render::model::polygon::pbr_mesh::PbrTextures;
+        use std::collections::BTreeSet;
+
+        let idx0 = variant_index(RangeUnitKind::SkobaDrone, 0).expect("Skoba form 0 index");
+        let idx1 = variant_index(RangeUnitKind::SkobaDrone, 1).expect("Skoba compact index");
+        let idx2 = variant_index(RangeUnitKind::SkobaDrone, 2).expect("Skoba cargo index");
+        assert_eq!(idx1, VARIANT_INDEX_BASE);
+        assert_eq!(idx2, VARIANT_INDEX_BASE + 1);
+        assert_eq!([idx0, idx1, idx2].into_iter().collect::<BTreeSet<_>>().len(), 3);
+
+        // 1. PbrMaterialBank isolates 3 distinct VXM2 texture/material sets for forms 0/1/2,
+        //    maps burned_for independently per form, and sync_armor wraps all 3 onto distinct
+        //    ArmorMaterial handles while sharing the single grain + 4 faction PBR bank images.
+        let make_solid_qoi = |rgba: [u8; 4]| -> Box<[u8]> {
+            let mut out = Vec::new();
+            out.extend_from_slice(b"qoif");
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.push(4);
+            out.push(0);
+            out.push(0xFF);
+            out.extend_from_slice(&rgba);
+            for _ in 0..4 {
+                out.push(0xC0 | 61);
+            }
+            out.push(0xC0 | 6);
+            out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+            out.into_boxed_slice()
+        };
+        let make_tex = |rgb: [u8; 3], peak: f32| PbrTextures {
+            burned_orm: None,
+            albedo: make_solid_qoi([rgb[0], rgb[1], rgb[2], 255]),
+            normal: Some(make_solid_qoi([128, 128, 255, 255])),
+            orm: Some(make_solid_qoi([220, 110, 180, 255])),
+            emissive_qoi: Some(make_solid_qoi([0, 220, 255, 255])),
+            emissive_strength: peak,
+            roughness_scale: 1.0,
+            metallic_scale: 1.0,
+        };
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Armor>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<PbrMaterialBank>()
+            .add_systems(Last, sync_armor);
+
+        let form_handles: Vec<_> = [
+            (idx0, [130, 150, 175], 3.0f32),
+            (idx1, [160, 130, 175], 4.5f32),
+            (idx2, [175, 155, 125], 6.0f32),
+        ]
+        .into_iter()
+        .map(|(pack_id, rgb, peak)| {
+            let tex = make_tex(rgb, peak);
+            let w = app.world_mut();
+            let mut images = w.remove_resource::<Assets<Image>>().unwrap();
+            let mut mats = w.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let variants = PbrMaterialBank::build_variants(&tex, &mut images, &mut mats)
+                .expect("build Skoba variant PBR materials");
+            w.insert_resource(images);
+            w.insert_resource(mats);
+            w.resource_mut::<PbrMaterialBank>()
+                .insert_variants(
+                    pack_id,
+                    variants.clean.clone(),
+                    variants.unpowered.clone(),
+                    variants.burned.clone(),
+                );
+            (pack_id, variants)
+        })
+        .collect();
+
+        {
+            let w = app.world_mut();
+            let mut bank = w.remove_resource::<PbrMaterialBank>().unwrap();
+            let mut images = w.remove_resource::<Assets<Image>>().unwrap();
+            let mut mats = w.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let mut clean_ids = BTreeSet::new();
+            let mut burned_ids = BTreeSet::new();
+            for (pack_id, v) in &form_handles {
+                let got_clean = bank
+                    .surface(Surface::Shell(*pack_id), PbrState::Powered, &mut images, &mut mats)
+                    .unwrap();
+                let got_off = bank
+                    .surface(Surface::Shell(*pack_id), PbrState::Unpowered, &mut images, &mut mats)
+                    .unwrap();
+                let got_burned = bank
+                    .surface(Surface::Shell(*pack_id), PbrState::Burned, &mut images, &mut mats)
+                    .unwrap();
+                assert_eq!(got_clean, v.clean);
+                assert_eq!(got_off, v.unpowered);
+                assert_eq!(got_burned, v.burned);
+                assert_eq!(bank.burned_for(&got_clean), Some(got_burned.clone()));
+                assert_eq!(bank.burned_for(&got_off), Some(got_burned.clone()));
+                assert_eq!(bank.burned_for(&got_burned), None);
+                assert!(clean_ids.insert(got_clean.id()));
+                assert!(burned_ids.insert(got_burned.id()));
+            }
+            w.insert_resource(bank);
+            w.insert_resource(images);
+            w.insert_resource(mats);
+        }
+
+        // Switching a Witness entity through form 0 -> compact -> cargo -> burned updates
+        // ShellBase + ArmorMaterial cleanly on every form transition.
+        let witness_entity = app
+            .world_mut()
+            .spawn((
+                Witness(0, Transform::IDENTITY, None, false),
+                MeshMaterial3d(form_handles[0].1.clean.clone()),
+            ))
+            .id();
+        let mut armor_ids = Vec::new();
+        for (_, v) in &form_handles {
+            app.world_mut()
+                .entity_mut(witness_entity)
+                .insert(MeshMaterial3d(v.clean.clone()));
+            app.update();
+            let e = app.world().entity(witness_entity);
+            assert_eq!(e.get::<ShellBase>().unwrap().0.0, v.clean);
+            armor_ids.push(e.get::<MeshMaterial3d<Armor>>().unwrap().0.id());
+        }
+        assert_eq!(armor_ids.iter().copied().collect::<BTreeSet<_>>().len(), 3);
+
+        // Burn cargo form -> burned_mode = 1.0, cavity = 0.0.
+        app.world_mut()
+            .entity_mut(witness_entity)
+            .insert(MeshMaterial3d(form_handles[2].1.burned.clone()));
+        app.update();
+        let burned_armor = app
+            .world()
+            .entity(witness_entity)
+            .get::<MeshMaterial3d<Armor>>()
+            .unwrap()
+            .0
+            .clone();
+        let params = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&burned_armor)
+            .unwrap()
+            .extension
+            .params;
+        assert_eq!(params.x, 0.0);
+        assert_eq!(params.y, 0.0);
+        assert_eq!(params.z, 1.0);
+
+        // 2. StudioMaps::scene with a single form-0 SkobaDrone binds and pre-warms ALL 3 forms
+        //    (so every PBR form is registered in PbrMaterialBank without main-thread hitching).
+        let mut sim = BlastRange::new(scaled_config(true, false, 1000));
+        sim.units = vec![sim_core::blast::RangeUnit::of_kind(
+            RangeUnitKind::SkobaDrone,
+            [200, 30, 200],
+        )];
+        let mut warm = StudioMaps::scene(&sim, None);
+        let mut bank2 = PbrMaterialBank {
+            hardware_bc: true,
+            ..default()
+        };
+        let mut images2 = Assets::<Image>::default();
+        let mut mats2 = Assets::<StandardMaterial>::default();
+        warm.finish(&mut bank2, &mut images2, &mut mats2);
+        for form in 0..=2u8 {
+            let tpl = sim_core::blast::foundry::skoba_template(form).expect("Skoba template");
+            let pack = render::model::polygon::bound(tpl).expect("Skoba pack bound");
+            assert!(
+                render::model::polygon::catalog_pack(pack.catalog_index()).is_some(),
+                "Skoba form {form} must be registered in catalog_pack"
+            );
+            if pack.is_pbr() {
+                assert!(
+                    bank2.entries.contains_key(&pack.catalog_index()),
+                    "StudioMaps::scene must pre-warm PBR Skoba form {form} (pack={})",
+                    pack.catalog_index()
+                );
+            }
+        }
     }
 
 }

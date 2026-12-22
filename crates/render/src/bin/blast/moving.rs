@@ -244,7 +244,7 @@ pub(super) struct AegisHoverGlow {
 
 /// Strictly bounded cap on unit-attached non-shadow-casting ambient `PointLight` beacons
 /// (hover grav-drive bounce + Citadel Base + PowerPlant + KilFactory + GrebenStorage
-/// + LightningTank Tesla coil + NimbusT4 quantum core).
+/// + LightningTank + NimbusT4 + Tier-4/Hero structures & flagships).
 pub const MAX_UNIT_GLOWS: usize = 16;
 
 // World coordinates are 100 mm voxels (10 units = 1 m); AegisVortexT1 / EidolonTank hulls span
@@ -260,6 +260,12 @@ const KIL_FACTORY_BEACON_COLOR: Color = Color::srgb(1.0, 0.62, 0.22);
 const GREBEN_STORAGE_BEACON_COLOR: Color = Color::srgb(1.0, 0.68, 0.28);
 const LIGHTNING_TANK_BEACON_COLOR: Color = Color::srgb(0.26, 0.88, 1.0);
 const NIMBUS_T4_BEACON_COLOR: Color = Color::srgb(0.20, 0.84, 1.0);
+const KUPEL_T4_BEACON_COLOR: Color = Color::srgb(0.20, 0.86, 1.0);
+const PRYAHA_T4_BEACON_COLOR: Color = Color::srgb(0.22, 0.88, 1.0);
+const RAZLOM_T3_BEACON_COLOR: Color = Color::srgb(0.28, 0.90, 1.0);
+const NUCLEAR_SILO_BEACON_COLOR: Color = Color::srgb(0.88, 0.76, 0.48);
+const FLAGSHIP_CORE_BEACON_COLOR: Color = Color::srgb(0.22, 0.88, 1.0);
+const FUMAROLE_VENT_BEACON_COLOR: Color = Color::srgb(1.0, 0.46, 0.14);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct UnitGlowProfile {
@@ -356,6 +362,42 @@ fn unit_glow_profile(kind: RangeUnitKind) -> Option<UnitGlowProfile> {
             priority: 1,
             requires_engine: false,
         }),
+        RangeUnitKind::KupelT4 => Some(UnitGlowProfile {
+            color: KUPEL_T4_BEACON_COLOR,
+            intensity: 340_000.0,
+            range: 76.0,
+            radius: 4.5,
+            local_offset: Vec3::new(0.0, 28.0, 0.0),
+            priority: 1,
+            requires_engine: false,
+        }),
+        RangeUnitKind::PryahaT4 => Some(UnitGlowProfile {
+            color: PRYAHA_T4_BEACON_COLOR,
+            intensity: 320_000.0,
+            range: 72.0,
+            radius: 4.0,
+            local_offset: Vec3::new(0.0, 26.0, 0.0),
+            priority: 1,
+            requires_engine: false,
+        }),
+        RangeUnitKind::RazlomT3 => Some(UnitGlowProfile {
+            color: RAZLOM_T3_BEACON_COLOR,
+            intensity: 210_000.0,
+            range: 54.0,
+            radius: 3.0,
+            local_offset: Vec3::new(0.0, 18.0, 0.0),
+            priority: 2,
+            requires_engine: false,
+        }),
+        RangeUnitKind::NuclearSilo => Some(UnitGlowProfile {
+            color: NUCLEAR_SILO_BEACON_COLOR,
+            intensity: 220_000.0,
+            range: 56.0,
+            radius: 3.2,
+            local_offset: Vec3::new(0.0, 22.0, 0.0),
+            priority: 2,
+            requires_engine: false,
+        }),
         RangeUnitKind::GrebenStorage => Some(UnitGlowProfile {
             color: GREBEN_STORAGE_BEACON_COLOR,
             intensity: 165_000.0,
@@ -381,6 +423,33 @@ fn unit_glow_profile(kind: RangeUnitKind) -> Option<UnitGlowProfile> {
             radius: 4.0,
             local_offset: Vec3::new(0.0, 18.0, 0.0),
             priority: 1,
+            requires_engine: true,
+        }),
+        RangeUnitKind::Commander => Some(UnitGlowProfile {
+            color: FLAGSHIP_CORE_BEACON_COLOR,
+            intensity: 290_000.0,
+            range: 70.0,
+            radius: 4.0,
+            local_offset: Vec3::new(0.0, 44.0, 0.0),
+            priority: 1,
+            requires_engine: true,
+        }),
+        RangeUnitKind::Walker04 => Some(UnitGlowProfile {
+            color: FLAGSHIP_CORE_BEACON_COLOR,
+            intensity: 390_000.0,
+            range: 96.0,
+            radius: 5.5,
+            local_offset: Vec3::new(0.0, 120.0, 0.0),
+            priority: 1,
+            requires_engine: true,
+        }),
+        RangeUnitKind::Fumarole => Some(UnitGlowProfile {
+            color: FUMAROLE_VENT_BEACON_COLOR,
+            intensity: 175_000.0,
+            range: 46.0,
+            radius: 2.8,
+            local_offset: Vec3::new(0.0, 18.0, 0.0),
+            priority: 2,
             requires_engine: true,
         }),
         _ => None,
@@ -422,9 +491,12 @@ fn apply_unit_glow(candidate: &UnitGlowCandidate, light: &mut PointLight, transf
 /// Strictly bounded (`MAX_UNIT_GLOWS = 16`, zero shadow maps) unit-attached ambient
 /// `PointLight` beacons covering `AegisVortexT1`/`EidolonTank` ventral cyan hover bounce,
 /// `Base` Citadel cyan dome beacons, `PowerPlantT1..T3` cyan plasma-condenser glows,
-/// `KilFactoryT1..T4` warm amber welding-bay glows, `GrebenStorage` industrial amber dock
-/// markers, `LightningTank` electric-cyan Tesla coil auras, and `NimbusT4` cyan quantum-core
-/// auras. Gated off when dead, unpowered, in `F3` voxel mode, or in metric diagnostic overlays.
+/// `KilFactoryT1..T4` warm amber furnace/welding-bay glows, `KupelT4`/`PryahaT4` cyan
+/// shield/flux core glows, `RazlomT3` cyan tectonic rail & `NuclearSilo` tactical status
+/// beacons, `GrebenStorage` industrial amber dock markers, `LightningTank` electric-cyan
+/// Tesla coil auras, `NimbusT4`/`Commander`/`Walker04` flagship cyan core auras, and
+/// `Fumarole` volcanic molten-orange vent glows. Gated off when dead, unpowered, in `F3`
+/// voxel mode, or in metric diagnostic overlays.
 #[allow(clippy::too_many_arguments)]
 pub fn aegis_hover_glow(
     mut commands: Commands,
@@ -6523,5 +6595,162 @@ mod tests {
         app.world_mut().resource_mut::<PolygonModels>().0 = false;
         app.update();
         assert!(snapshot(&mut app).iter().all(|r| r.2 == 0.0));
+    }
+
+    #[test]
+    fn aegis_hover_glow_phase9_10_t4_and_hero_beacons_priority_and_off_gating() {
+        let kil4 = unit_glow_profile(RangeUnitKind::KilFactoryT4).expect("KilFactoryT4 profile");
+        assert_eq!(kil4.color, KIL_FACTORY_BEACON_COLOR);
+        assert_eq!(kil4.priority, 1);
+        assert!(!kil4.requires_engine);
+
+        let kupel = unit_glow_profile(RangeUnitKind::KupelT4).expect("KupelT4 profile");
+        assert_eq!(kupel.color, KUPEL_T4_BEACON_COLOR);
+        assert_eq!(kupel.priority, 1);
+        assert!(!kupel.requires_engine);
+
+        let pryaha = unit_glow_profile(RangeUnitKind::PryahaT4).expect("PryahaT4 profile");
+        assert_eq!(pryaha.color, PRYAHA_T4_BEACON_COLOR);
+        assert_eq!(pryaha.priority, 1);
+        assert!(!pryaha.requires_engine);
+
+        let razlom = unit_glow_profile(RangeUnitKind::RazlomT3).expect("RazlomT3 profile");
+        assert_eq!(razlom.color, RAZLOM_T3_BEACON_COLOR);
+        assert_eq!(razlom.priority, 2);
+        assert!(!razlom.requires_engine);
+
+        let silo = unit_glow_profile(RangeUnitKind::NuclearSilo).expect("NuclearSilo profile");
+        assert_eq!(silo.color, NUCLEAR_SILO_BEACON_COLOR);
+        assert_eq!(silo.priority, 2);
+        assert!(!silo.requires_engine);
+
+        let commander = unit_glow_profile(RangeUnitKind::Commander).expect("Commander profile");
+        assert_eq!(commander.color, FLAGSHIP_CORE_BEACON_COLOR);
+        assert_eq!(commander.priority, 1);
+        assert!(commander.requires_engine);
+
+        let walker04 = unit_glow_profile(RangeUnitKind::Walker04).expect("Walker04 profile");
+        assert_eq!(walker04.color, FLAGSHIP_CORE_BEACON_COLOR);
+        assert_eq!(walker04.priority, 1);
+        assert!(walker04.requires_engine);
+        assert!(walker04.local_offset.y > commander.local_offset.y);
+
+        let fumarole = unit_glow_profile(RangeUnitKind::Fumarole).expect("Fumarole profile");
+        assert_eq!(fumarole.color, FUMAROLE_VENT_BEACON_COLOR);
+        assert_eq!(fumarole.priority, 2);
+        assert!(fumarole.requires_engine);
+
+        // Spawn all 8 Phase 9-10 kinds and verify colors, zero shadows, static vs mobile engine gating,
+        // death shutdown, F3 shutdown, and metric diagnostic shutdown.
+        let mut scene = stationary_test_scene();
+        scene.sim.units = vec![
+            RangeUnit::of_kind(RangeUnitKind::KilFactoryT4, [100, 16, 100]),
+            RangeUnit::of_kind(RangeUnitKind::KupelT4, [180, 16, 100]),
+            RangeUnit::of_kind(RangeUnitKind::PryahaT4, [260, 16, 100]),
+            RangeUnit::of_kind(RangeUnitKind::RazlomT3, [340, 16, 100]),
+            RangeUnit::of_kind(RangeUnitKind::NuclearSilo, [420, 16, 100]),
+            RangeUnit::of_kind(RangeUnitKind::Commander, [500, 16, 100]),
+            RangeUnit::of_kind(RangeUnitKind::Walker04, [580, 16, 100]),
+            RangeUnit::of_kind(RangeUnitKind::Fumarole, [660, 16, 100]),
+        ];
+        // Static structures (0..5) must stay lit even with status.engine = false.
+        for id in 0..5 {
+            scene.sim.units[id].status.engine = false;
+        }
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .init_resource::<Visual>()
+            .insert_resource(PolygonModels(true))
+            .add_systems(Update, aegis_hover_glow);
+
+        let snapshot = |app: &mut App| -> Vec<(usize, Color, f32, bool)> {
+            let mut q = app.world_mut().query::<(&AegisHoverGlow, &PointLight)>();
+            let mut rows: Vec<_> = q
+                .iter(app.world())
+                .map(|(g, l)| (g.unit, l.color, l.intensity, l.shadow_maps_enabled))
+                .collect();
+            rows.sort_by_key(|r| r.0);
+            rows
+        };
+
+        app.update();
+        let rows = snapshot(&mut app);
+        assert_eq!(rows.len(), 8);
+        assert!(rows.iter().all(|r| !r.3 && r.2 > 0.0));
+        assert_eq!(rows[0].1, KIL_FACTORY_BEACON_COLOR);
+        assert_eq!(rows[1].1, KUPEL_T4_BEACON_COLOR);
+        assert_eq!(rows[2].1, PRYAHA_T4_BEACON_COLOR);
+        assert_eq!(rows[3].1, RAZLOM_T3_BEACON_COLOR);
+        assert_eq!(rows[4].1, NUCLEAR_SILO_BEACON_COLOR);
+        assert_eq!(rows[5].1, FLAGSHIP_CORE_BEACON_COLOR);
+        assert_eq!(rows[6].1, FLAGSHIP_CORE_BEACON_COLOR);
+        assert_eq!(rows[7].1, FUMAROLE_VENT_BEACON_COLOR);
+
+        // Unpower mobile units (5..8) -> Commander, Walker04, Fumarole drop to 0 while static buildings stay lit.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            for id in 5..8 {
+                s.sim.units[id].status.engine = false;
+            }
+        }
+        app.update();
+        let after_engine = snapshot(&mut app);
+        assert!(after_engine[0..5].iter().all(|r| r.2 > 0.0));
+        assert!(after_engine[5..8].iter().all(|r| r.2 == 0.0));
+
+        // Kill KupelT4 and PryahaT4 -> they drop to 0 while KilFactoryT4/RazlomT3/NuclearSilo stay lit.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.sim.units[1].status.alive = false;
+            s.sim.units[2].status.alive = false;
+        }
+        app.update();
+        let after_kill = snapshot(&mut app);
+        assert!(after_kill[0].2 > 0.0);
+        assert_eq!(after_kill[1].2, 0.0);
+        assert_eq!(after_kill[2].2, 0.0);
+        assert!(after_kill[3].2 > 0.0);
+        assert!(after_kill[4].2 > 0.0);
+
+        // Priority ordering under MAX_UNIT_GLOWS = 16:
+        // 16 priority-1 units (KupelT4/PryahaT4/Commander/Walker04) far from camera MUST beat
+        // closer priority-2 units (RazlomT3/NuclearSilo/Fumarole).
+        let mut prio_scene = stationary_test_scene();
+        let mut prio_units = Vec::new();
+        for i in 0..6 {
+            prio_units.push(RangeUnit::of_kind(RangeUnitKind::RazlomT3, [100 + i * 10, 16, 100]));
+            prio_units.push(RangeUnit::of_kind(RangeUnitKind::NuclearSilo, [100 + i * 10, 16, 110]));
+            prio_units.push(RangeUnit::of_kind(RangeUnitKind::Fumarole, [100 + i * 10, 16, 120]));
+        }
+        let first_p1 = prio_units.len();
+        for i in 0..4 {
+            prio_units.push(RangeUnit::of_kind(RangeUnitKind::KupelT4, [800 + i * 20, 16, 800]));
+            prio_units.push(RangeUnit::of_kind(RangeUnitKind::PryahaT4, [800 + i * 20, 16, 840]));
+            prio_units.push(RangeUnit::of_kind(RangeUnitKind::Commander, [800 + i * 20, 16, 880]));
+            prio_units.push(RangeUnit::of_kind(RangeUnitKind::Walker04, [800 + i * 20, 16, 920]));
+        }
+        prio_scene.sim.units = prio_units;
+        let mut prio_app = App::new();
+        prio_app
+            .insert_resource(prio_scene)
+            .init_resource::<Visual>()
+            .insert_resource(PolygonModels(true))
+            .add_systems(Update, aegis_hover_glow);
+        prio_app
+            .world_mut()
+            .spawn((GasCamera, Transform::from_xyz(100.0, 80.0, 100.0)));
+        prio_app.update();
+        let prio_rows = snapshot(&mut prio_app);
+        assert_eq!(prio_rows.len(), MAX_UNIT_GLOWS);
+        assert!(
+            prio_rows.iter().all(|r| r.0 >= first_p1 && r.2 > 0.0 && !r.3),
+            "all 16 priority-1 T4/flagship beacons must outrank closer priority-2 beacons"
+        );
+
+        // F3 voxel mode -> all beacons shut off cleanly.
+        prio_app.world_mut().resource_mut::<PolygonModels>().0 = false;
+        prio_app.update();
+        assert!(snapshot(&mut prio_app).iter().all(|r| r.2 == 0.0));
     }
 }
