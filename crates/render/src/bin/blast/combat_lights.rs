@@ -81,9 +81,52 @@ fn in_flight_round_profile(weapon: BattleWeapon) -> Option<(Color, f32, f32, f32
     }
 }
 
+/// Returns true when `gas_draw.wgsl` (`battle_energy_light` / solo direct flash)
+/// ALREADY shades PBR meshes for this energetic source, preventing double-lighting (`C09`).
+fn shaded_by_gas_energy(gas: Option<&GasInput>, pos: Vec3, is_impact: bool) -> bool {
+    let Some(gas) = gas else {
+        return false;
+    };
+    let params = &gas.params;
+    if params.energy_count.w > 0.5 {
+        let count = (params.energy_count.x.max(0.0) as usize).min(render::gas::ENERGY_SOURCES);
+        for src in &params.energy_sources[..count] {
+            if src.weapon.x < 0.5 || src.weapon.x > 3.5 {
+                continue;
+            }
+            if is_impact {
+                if src.control.z > 0.5 && src.energy.truncate().distance_squared(pos) <= 25.0 * 25.0
+                {
+                    return true;
+                }
+            } else if src.energy.w > 0.0 || src.beam.w > 0.0 {
+                let centre = if src.energy.w > 0.0 {
+                    src.energy.truncate()
+                } else {
+                    src.beam.truncate()
+                };
+                if centre.distance_squared(pos) <= 25.0 * 25.0 {
+                    return true;
+                }
+            }
+        }
+    } else if params.weapon.z > 0.5 && params.weapon.x > 0.5 {
+        let centre = if params.energy.w > 0.0 {
+            params.energy.truncate()
+        } else {
+            params.beam.truncate()
+        };
+        if centre.distance_squared(pos) <= 32.0 * 32.0 {
+            return true;
+        }
+    }
+    false
+}
+
 fn collect_active(
     scene: &Scene,
     fx: &fire::Effects,
+    gas: Option<&GasInput>,
     now: f32,
     fraction: f32,
     out: &mut Vec<ActiveLight>,
@@ -163,10 +206,14 @@ fn collect_active(
             BattleWeapon::Energy => (ELECTRIC_CYAN, 28_000_000.0, 88.0, 4.0, 5.0, 0.72, 4.5),
             _ => continue,
         };
+        let pos = Vec3::from(impact.at.map(|v| v as f32)) + Vec3::Y * lift;
+        if shaded_by_gas_energy(gas, pos, true) {
+            continue;
+        }
         let intensity = eval_intensity(peak, decay_rate, max_age, age);
         if intensity > 1.0 {
             out.push(ActiveLight {
-                pos: Vec3::from(impact.at.map(|v| v as f32)) + Vec3::Y * lift,
+                pos,
                 color,
                 intensity,
                 range,
@@ -178,6 +225,9 @@ fn collect_active(
 
     // Active nuclear flash illumination from `fx.nuclear` (pure sim-time age curve).
     for (pos, color, norm, born) in fx.nuclear_illumination(now) {
+        if shaded_by_gas_energy(gas, pos, false) {
+            continue;
+        }
         let intensity = 90_000_000.0 * norm;
         if intensity > 1.0 {
             out.push(ActiveLight {
@@ -205,6 +255,9 @@ fn collect_active(
             let start = Vec3::from(r.previous.map(|v| v.to_f64_lossy() as f32));
             let curr = Vec3::from(r.pos.map(|v| v.to_f64_lossy() as f32));
             let pos = start.lerp(curr, fraction);
+            if r.weapon.energetic() && shaded_by_gas_energy(gas, pos, false) {
+                continue;
+            }
             out.push(ActiveLight {
                 pos,
                 color,
@@ -227,16 +280,19 @@ fn collect_active(
             } else {
                 (ELECTRIC_CYAN, 28_000_000.0, 88.0, 4.0, 5.0, 0.72, 4.5)
             };
-            let intensity = eval_intensity(peak, decay_rate, max_age, age);
-            if intensity > 1.0 {
-                out.push(ActiveLight {
-                    pos: Vec3::from(at.map(|v| v as f32)) + Vec3::Y * lift,
-                    color,
-                    intensity,
-                    range,
-                    radius,
-                    born,
-                });
+            let pos = Vec3::from(at.map(|v| v as f32)) + Vec3::Y * lift;
+            if !shaded_by_gas_energy(gas, pos, true) {
+                let intensity = eval_intensity(peak, decay_rate, max_age, age);
+                if intensity > 1.0 {
+                    out.push(ActiveLight {
+                        pos,
+                        color,
+                        intensity,
+                        range,
+                        radius,
+                        born,
+                    });
+                }
             }
         }
         if sim.fire_tick > 0 {
@@ -248,14 +304,16 @@ fn collect_active(
             if intensity > 1.0 {
                 let muzzle = sim.muzzle();
                 let pos = Vec3::from(muzzle.map(|v| v.to_f64_lossy() as f32)) + Vec3::Y * 0.6;
-                out.push(ActiveLight {
-                    pos,
-                    color,
-                    intensity,
-                    range,
-                    radius,
-                    born,
-                });
+                if !shaded_by_gas_energy(gas, pos, false) {
+                    out.push(ActiveLight {
+                        pos,
+                        color,
+                        intensity,
+                        range,
+                        radius,
+                        born,
+                    });
+                }
             }
         }
     }
@@ -289,10 +347,12 @@ fn apply_slot(active: Option<&ActiveLight>, light: &mut PointLight, transform: &
 
 /// Synchronize the fixed `MAX_COMBAT_LIGHTS` (`12`) non-shadow-casting `PointLight`
 /// pool from authoritative simulation-timed combat events.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sync(
     mut commands: Commands,
     scene: Res<Scene>,
     fx: Res<fire::Effects>,
+    gas: Option<Res<GasInput>>,
     geometry: Option<Res<PolygonModels>>,
     lab: Option<Res<laboratory::Laboratory>>,
     mut pool: ResMut<CombatLightPool>,
@@ -312,7 +372,7 @@ pub(super) fn sync(
         pool.scratch.clear();
     } else {
         let mut scratch = std::mem::take(&mut pool.scratch);
-        collect_active(&scene, &fx, now, fraction, &mut scratch);
+        collect_active(&scene, &fx, gas.as_deref(), now, fraction, &mut scratch);
         pool.scratch = scratch;
     }
 
@@ -910,5 +970,58 @@ mod tests {
         for w in mixed.windows(2) {
             assert!(w[0].3 >= w[1].3);
         }
+    }
+
+    #[test]
+    fn combat_lights_avoids_double_lighting_gas_energy_sources() {
+        let (mut scene, template) = battle_scene_with_round_template();
+        let tick = scene.sim.tick;
+        let now = timeline::seconds(tick, 0.0);
+        scene.sim.battle.rounds = vec![
+            make_round(template, BattleWeapon::Energy, [120, 20, 120], [160, 20, 120]),
+            make_round(template, BattleWeapon::Annihilation, [220, 24, 140], [260, 24, 140]),
+            make_round(template, BattleWeapon::Nuclear, [320, 30, 160], [360, 30, 160]),
+        ];
+        let mut fx = fire::Effects::default();
+        // Kinetic blast & muzzle MUST stay lit by CombatLightPool.
+        fx.timeline
+            .push(Kind::Blast, 1, Vec3::new(500.0, 16.0, 200.0), Vec3::Y, 24.0, now);
+        fx.timeline
+            .push(Kind::Muzzle, u32::MAX, Vec3::new(600.0, 18.0, 200.0), Vec3::X, 1.2, now);
+        // Energy impact & nuclear flash will be populated into GasInput via battle_energy.
+        fx.push_energy_impact_for_test(
+            Impact {
+                at: [700, 16, 200],
+                from: [660, 16, 200],
+                weapon: BattleWeapon::Energy,
+            },
+            tick,
+        );
+        fx.push_nuclear_for_test(Vec3::new(820.0, 16.0, 200.0), now - 0.05);
+
+        let mut gas = GasInput::default();
+        fx.battle_energy(&scene.sim, 0.0, &mut gas.params);
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .insert_resource(fx)
+            .insert_resource(gas)
+            .insert_resource(PolygonModels(true))
+            .init_resource::<CombatLightPool>()
+            .add_systems(Update, sync);
+
+        app.update();
+        let rows = snapshot_lights(&mut app);
+        let active: Vec<_> = rows.iter().filter(|r| r.3 > 0.0).collect();
+        // Expect ONLY kinetic blast (x=500), kinetic muzzle (x=600), and in-flight Nuclear missile (x=320),
+        // NOT the Energy/Annihilation rounds, Energy impact, or Nuclear flash already in GasParams!
+        assert_eq!(
+            active.len(),
+            3,
+            "energetic sources already in GasParams must not be double-lit as PointLights: {active:?}"
+        );
+        assert!(active.iter().any(|r| (r.6.x - 500.0).abs() < 2.0 && r.2 == AMBER_ORANGE));
+        assert!(active.iter().any(|r| (r.6.x - 600.0).abs() < 3.0 && r.2 == AMBER_ORANGE));
+        assert!(active.iter().any(|r| (r.6.x - 320.0).abs() < 2.0 && r.2 == NUCLEAR_AMBER));
     }
 }

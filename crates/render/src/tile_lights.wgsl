@@ -203,9 +203,12 @@ fn build(
         let e = p.energy_sources[lane];
         // 1. Surface light culling against the tile's exact opaque world AABB.
         if atomicLoad(&has_surf) != 0u && (e.energy.w > 0.0 || e.beam.w > 0.0) {
+            let terrain_only = e.weapon.x > 4.5;
             if atomicLoad(&aabb_saturated) != 0u {
                 atomicOr(&out_surf_terrain, 1u << lane);
-                atomicOr(&out_surf_mesh, 1u << lane);
+                if !terrain_only {
+                    atomicOr(&out_surf_mesh, 1u << lane);
+                }
             } else {
                 let tmin = vec3(unbias(atomicLoad(&bmin_x)), unbias(atomicLoad(&bmin_y)), unbias(atomicLoad(&bmin_z)));
                 let tmax = vec3(unbias(atomicLoad(&bmax_x)), unbias(atomicLoad(&bmax_y)), unbias(atomicLoad(&bmax_z)));
@@ -216,7 +219,12 @@ fn build(
                 if e.weapon.x > 2.5 { strength = e.energy.w; }
                 // AABB distance is a lower bound. Keep the same compact support
                 // as both receivers without attenuating at the tile centre.
-                if e.weapon.x > 3.5 && dsq >= 900.0 { strength = 0.0; }
+                if terrain_only {
+                    let r_max = max(e.weapon.z, 1.0);
+                    if dsq >= r_max * r_max { strength = 0.0; }
+                } else if e.weapon.x > 3.5 && dsq >= 900.0 {
+                    strength = 0.0;
+                }
                 var tint = select(vec3(0.65, 1.0, 1.9), vec3(1.1, 0.45, 2.0), e.weapon.x > 1.5);
                 if e.weapon.x > 2.5 { tint = select(vec3(1.8, 0.95, 0.32), e.control.xyz * 1.8, e.control.w > 0.5); }
                 let peak_tint = max(tint.x, max(tint.y, tint.z));
@@ -225,7 +233,7 @@ fn build(
                     atomicOr(&out_surf_terrain, 1u << lane);
                 }
                 // 0.75 * 0.82 diffuse + 3.2 specular < 4, including dark paint.
-                if 4.0 * peak_tint * strength * 220.0 / (60.0 + dsq) > 0.00024 {
+                if !terrain_only && 4.0 * peak_tint * strength * 220.0 / (60.0 + dsq) > 0.00024 {
                     atomicOr(&out_surf_mesh, 1u << lane);
                 }
             }

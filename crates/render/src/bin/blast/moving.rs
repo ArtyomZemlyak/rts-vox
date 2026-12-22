@@ -267,6 +267,26 @@ const NUCLEAR_SILO_BEACON_COLOR: Color = Color::srgb(0.88, 0.76, 0.48);
 const FLAGSHIP_CORE_BEACON_COLOR: Color = Color::srgb(0.22, 0.88, 1.0);
 const FUMAROLE_VENT_BEACON_COLOR: Color = Color::srgb(1.0, 0.46, 0.14);
 
+/// Enemy IFF beacon/hover tints (`P0-05`): warm crimson/amber spectrum instead of allied cyan-blue.
+const ENEMY_HOVER_GLOW_COLOR: Color = Color::srgb(1.0, 0.28, 0.14);
+const ENEMY_BEACON_COLOR: Color = Color::srgb(1.0, 0.22, 0.12);
+const ENEMY_INDUSTRIAL_BEACON_COLOR: Color = Color::srgb(1.0, 0.40, 0.12);
+
+#[inline]
+fn enemy_beacon_color(kind: RangeUnitKind) -> Color {
+    match kind {
+        RangeUnitKind::AegisVortexT1 | RangeUnitKind::EidolonTank => ENEMY_HOVER_GLOW_COLOR,
+        RangeUnitKind::KilFactoryT1
+        | RangeUnitKind::KilFactoryT2
+        | RangeUnitKind::KilFactoryT3
+        | RangeUnitKind::KilFactoryT4
+        | RangeUnitKind::GrebenStorage
+        | RangeUnitKind::NuclearSilo
+        | RangeUnitKind::Fumarole => ENEMY_INDUSTRIAL_BEACON_COLOR,
+        _ => ENEMY_BEACON_COLOR,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct UnitGlowProfile {
     color: Color,
@@ -522,12 +542,17 @@ pub fn aegis_hover_glow(
 
     state.candidates.clear();
     if !diagnostic {
+        let battle = scene.sim.battle_mode();
         for (id, unit) in scene.sim.units.iter().enumerate() {
-            let Some(profile) = unit_glow_profile(unit.kind) else {
+            let Some(mut profile) = unit_glow_profile(unit.kind) else {
                 continue;
             };
             if !unit_glow_active(unit, profile) {
                 continue;
+            }
+            let enemy = battle && scene.sim.unit_def(id).is_some_and(|def| !def.allied);
+            if enemy {
+                profile.color = enemy_beacon_color(unit.kind);
             }
             let (pos, rot) = visual.frame_poses.get(id).map_or_else(
                 || {
@@ -6428,6 +6453,59 @@ mod tests {
         app.world_mut().resource_mut::<PolygonModels>().0 = false;
         app.update();
         assert!(snapshot(&mut app).iter().all(|r| r.2 == 0.0));
+    }
+
+    #[test]
+    fn aegis_hover_glow_separates_ally_cyan_and_enemy_crimson_iff() {
+        let mut layout = fire::effects_battle_layout();
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::AegisVortexT1,
+                allied: true,
+                at: [180, 16, 200],
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::AegisVortexT1,
+                allied: false,
+                at: [280, 16, 200],
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Base,
+                allied: true,
+                at: [140, 16, 260],
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Base,
+                allied: false,
+                at: [340, 16, 260],
+                weapon: None,
+            },
+        ];
+        let mut sim = BlastRange::with_layout(config(false, false), layout).unwrap();
+        sim.start_battle().unwrap();
+        let mut scene = stationary_test_scene();
+        scene.sim = sim;
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .init_resource::<Visual>()
+            .insert_resource(PolygonModels(true))
+            .add_systems(Update, aegis_hover_glow);
+
+        app.update();
+        let mut q = app
+            .world_mut()
+            .query::<(&AegisHoverGlow, &PointLight)>();
+        let mut by_unit: Vec<_> = q.iter(app.world()).map(|(g, l)| (g.unit, l.color)).collect();
+        by_unit.sort_by_key(|r| r.0);
+        assert_eq!(by_unit.len(), 4);
+        assert_eq!(by_unit[0].1, HOVER_GLOW_COLOR, "allied Aegis keeps cyan hover glow");
+        assert_eq!(by_unit[1].1, ENEMY_HOVER_GLOW_COLOR, "enemy Aegis uses crimson/amber IFF glow");
+        assert_eq!(by_unit[2].1, BASE_BEACON_COLOR, "allied Base keeps cyan beacon");
+        assert_eq!(by_unit[3].1, ENEMY_BEACON_COLOR, "enemy Base uses crimson/amber IFF beacon");
     }
 
     #[test]

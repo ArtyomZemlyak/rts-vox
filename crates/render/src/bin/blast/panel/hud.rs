@@ -68,6 +68,10 @@ pub(crate) struct RosterThumbSlot(RosterSlot);
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RosterHpSlot(RosterSlot);
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RosterShieldTrack(RosterSlot);
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RosterShieldSlot(RosterSlot);
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RosterBracketSlot(RosterSlot);
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RosterGroupText(RosterSlot);
@@ -388,20 +392,44 @@ fn spawn_roster_tile(
             thumb.insert(RosterThumb(id));
         }
         p.spawn((
+            RosterShieldTrack(slot),
             Node {
                 width: percent(100),
                 height: px(2),
                 flex_shrink: 0.,
+                display: Display::None,
                 ..default()
             },
-            BackgroundColor(theme::FRAME),
+            BackgroundColor(theme::PANEL.with_alpha(0.85)),
+            Pickable::IGNORE,
+        ))
+        .with_children(|p| {
+            p.spawn((
+                RosterShieldSlot(slot),
+                Node {
+                    height: px(2),
+                    width: percent(0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.38, 0.88, 1.0, 0.92)),
+                Pickable::IGNORE,
+            ));
+        });
+        p.spawn((
+            Node {
+                width: percent(100),
+                height: px(4),
+                flex_shrink: 0.,
+                ..default()
+            },
+            BackgroundColor(theme::PANEL.with_alpha(0.85)),
             Pickable::IGNORE,
         ))
         .with_children(|p| {
             let mut hp = p.spawn((
                 RosterHpSlot(slot),
                 Node {
-                    height: px(2),
+                    height: px(4),
                     width: percent(100),
                     ..default()
                 },
@@ -1652,17 +1680,76 @@ fn weapon_name(w: BattleWeapon) -> &'static str {
     }
 }
 
+fn unit_roster_hp_pct(u: &sim_core::blast::read_model::Unit) -> i32 {
+    if !u.status.alive {
+        return 0;
+    }
+    let pct = |v: fx::Fx| v.mul(fx::Fx::from_int(100)).to_int_trunc().clamp(0, 100);
+    let core = pct(u.integrity.core);
+    let eng = pct(u.integrity.engine);
+    let drv = pct(u.integrity.drive);
+    // Blend core + subsystem integrity for mobile units so exterior/subsystem battle damage
+    // shows clearly before sudden core collapse, while buildings report core directly.
+    let mut sum = core * 2;
+    let mut w = 2;
+    if eng > 0 || u.status.engine {
+        sum += eng;
+        w += 1;
+    }
+    if drv > 0 {
+        sum += drv;
+        w += 1;
+    }
+    (sum / w).min(core.clamp(0, 100)).clamp(0, 100)
+}
+
+fn unit_shield_state(
+    u: &sim_core::blast::read_model::Unit,
+    sim: Option<&BlastRange>,
+) -> Option<(i32, bool)> {
+    let sim = sim?;
+    if !u.status.alive || sim.shields.is_empty() {
+        return None;
+    }
+    let cap = sim.shield_tuning().capacity.max(1) as f32;
+    let ux = u.position[0].to_f64_lossy() as f32;
+    let uz = u.position[2].to_f64_lossy() as f32;
+    let mut best: Option<(i32, bool)> = None;
+    for s in &sim.shields {
+        let dx = ux - s.at[0] as f32;
+        let dz = uz - s.at[2] as f32;
+        let reach = s.radius as f32 + 12.0;
+        if dx * dx + dz * dz <= reach * reach {
+            let standing = s.down == 0 && s.charge > 0;
+            let pct = if standing {
+                ((s.charge as f32 / cap) * 100.0).round().clamp(0.0, 100.0) as i32
+            } else {
+                0
+            };
+            let better = match best {
+                None => true,
+                Some((bp, bs)) => (standing && !bs) || (standing == bs && pct > bp),
+            };
+            if better {
+                best = Some((pct, standing));
+            }
+        }
+    }
+    best
+}
+
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn refresh(
     scene: Res<super::super::ui_snapshot::UiSnapshot>,
     edit: Res<Workshop>,
     panel: Res<Panel>,
     _spatial: Option<Res<spatial_ui::State>>,
-    (catalog, control_groups, pilot, settings): (
+    (catalog, control_groups, pilot, settings, live_scene): (
         Option<Res<construction::Catalog>>,
         Option<Res<workbench::ControlGroups>>,
         Option<Res<pilot::Pilot>>,
         Option<Res<knobs::Overrides>>,
+        Option<Res<Scene>>,
     ),
     windows: Query<&Window>,
     (energy_cells, header_nodes, production_nodes): (
@@ -1705,6 +1792,8 @@ pub fn refresh(
         (
             Without<RosterThumbSlot>,
             Without<RosterHpSlot>,
+            Without<RosterShieldTrack>,
+            Without<RosterShieldSlot>,
             Without<RosterBracketSlot>,
         ),
     >,
@@ -1716,15 +1805,26 @@ pub fn refresh(
         mut header_meters,
         mut roster_thumbs,
         mut roster_hps,
+        mut roster_shield_tracks,
+        mut roster_shields,
         mut roster_brackets,
         mut pause_icons,
     ): (
-        Query<(&HeaderMeter, &mut BackgroundColor), Without<RosterHpSlot>>,
+        Query<
+            (&HeaderMeter, &mut BackgroundColor),
+            (
+                Without<RosterHpSlot>,
+                Without<RosterShieldTrack>,
+                Without<RosterShieldSlot>,
+            ),
+        >,
         Query<
             (&RosterThumbSlot, &mut Node, &mut ImageNode),
             (
                 Without<PauseIcon>,
                 Without<RosterHpSlot>,
+                Without<RosterShieldTrack>,
+                Without<RosterShieldSlot>,
                 Without<RosterBracketSlot>,
             ),
         >,
@@ -1733,10 +1833,39 @@ pub fn refresh(
             (
                 Without<HeaderMeter>,
                 Without<RosterThumbSlot>,
+                Without<RosterShieldTrack>,
+                Without<RosterShieldSlot>,
                 Without<RosterBracketSlot>,
             ),
         >,
-        Query<(&RosterBracketSlot, &mut Node), (Without<RosterThumbSlot>, Without<RosterHpSlot>)>,
+        Query<
+            (&RosterShieldTrack, &mut Node),
+            (
+                Without<RosterThumbSlot>,
+                Without<RosterHpSlot>,
+                Without<RosterShieldSlot>,
+                Without<RosterBracketSlot>,
+            ),
+        >,
+        Query<
+            (&RosterShieldSlot, &mut Node, &mut BackgroundColor),
+            (
+                Without<HeaderMeter>,
+                Without<RosterThumbSlot>,
+                Without<RosterHpSlot>,
+                Without<RosterShieldTrack>,
+                Without<RosterBracketSlot>,
+            ),
+        >,
+        Query<
+            (&RosterBracketSlot, &mut Node),
+            (
+                Without<RosterThumbSlot>,
+                Without<RosterHpSlot>,
+                Without<RosterShieldTrack>,
+                Without<RosterShieldSlot>,
+            ),
+        >,
         Query<(&PauseIcon, &mut ImageNode), Without<RosterThumbSlot>>,
     ),
 ) {
@@ -1785,8 +1914,12 @@ pub fn refresh(
         .map(|(i, _)| i)
         .collect();
 
+    let sim_ref = live_scene.as_deref().map(|s| &s.sim);
     let mut kind_counts = [0usize; RangeUnitKind::ALL.len()];
     let mut kind_hp_sum = [0i64; RangeUnitKind::ALL.len()];
+    let mut kind_shield_sum = [0i64; RangeUnitKind::ALL.len()];
+    let mut kind_shield_count = [0usize; RangeUnitKind::ALL.len()];
+    let mut kind_shield_standing = [false; RangeUnitKind::ALL.len()];
     let mut kind_selected = [false; RangeUnitKind::ALL.len()];
     let mut kind_group = [None::<u8>; RangeUnitKind::ALL.len()];
     if battle {
@@ -1797,13 +1930,15 @@ pub fn refresh(
                     .position(|&k| k == u.kind)
                     .unwrap_or(0);
                 kind_counts[idx] += 1;
-                let hp = u
-                    .integrity
-                    .core
-                    .mul(fx::Fx::from_int(100))
-                    .to_int_trunc()
-                    .clamp(0, 100);
+                let hp = unit_roster_hp_pct(u);
                 kind_hp_sum[idx] += i64::from(hp);
+                if let Some((sh_pct, standing)) = unit_shield_state(u, sim_ref) {
+                    kind_shield_sum[idx] += i64::from(sh_pct);
+                    kind_shield_count[idx] += 1;
+                    if standing {
+                        kind_shield_standing[idx] = true;
+                    }
+                }
                 if selected_ids.contains(&unit_id) {
                     kind_selected[idx] = true;
                 }
@@ -2282,16 +2417,11 @@ pub fn refresh(
         }
     }
 
+    // Always-visible combat roster HP/core + shield bars even when NOT selected (`NEW-P1-05`).
     for (RosterHpSlot(slot), mut node, mut bg) in &mut roster_hps {
         let (hp, sel) = match *slot {
             RosterSlot::Unit(id) => {
-                let hp = view.units.get(id).map_or(0, |u| {
-                    u.integrity
-                        .core
-                        .mul(fx::Fx::from_int(100))
-                        .to_int_trunc()
-                        .clamp(0, 100)
-                });
+                let hp = view.units.get(id).map_or(0, unit_roster_hp_pct);
                 (hp, selected_ids.contains(&id))
             }
             RosterSlot::Kind(idx) => {
@@ -2304,6 +2434,14 @@ pub fn refresh(
                 (avg, kind_selected[idx])
             }
         };
+        let display = if battle && hp > 0 {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
         let width = percent(if hp <= 0 {
             0.0
         } else {
@@ -2313,11 +2451,68 @@ pub fn refresh(
             node.width = width;
         }
         let next = if hp >= 65 {
-            theme::CYAN.with_alpha(if sel { 0.95 } else { 0.62 })
+            theme::CYAN.with_alpha(if sel { 1.0 } else { 0.90 })
         } else if hp >= 30 {
             theme::AMBER
         } else {
             theme::DANGER
+        };
+        if bg.0 != next {
+            bg.0 = next;
+        }
+    }
+
+    for (RosterShieldTrack(slot), mut node) in &mut roster_shield_tracks {
+        let has_shield = battle
+            && match *slot {
+                RosterSlot::Unit(id) => view
+                    .units
+                    .get(id)
+                    .is_some_and(|u| unit_shield_state(u, sim_ref).is_some()),
+                RosterSlot::Kind(idx) => kind_shield_count[idx] > 0,
+            };
+        let display = if has_shield {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+
+    for (RosterShieldSlot(slot), mut node, mut bg) in &mut roster_shields {
+        let (sh_state, sel) = match *slot {
+            RosterSlot::Unit(id) => (
+                view.units
+                    .get(id)
+                    .and_then(|u| unit_shield_state(u, sim_ref)),
+                selected_ids.contains(&id),
+            ),
+            RosterSlot::Kind(idx) => {
+                let c = kind_shield_count[idx];
+                let state = (c > 0).then(|| {
+                    (
+                        (kind_shield_sum[idx] / c as i64).clamp(0, 100) as i32,
+                        kind_shield_standing[idx],
+                    )
+                });
+                (state, kind_selected[idx])
+            }
+        };
+        let (pct, standing) = sh_state.unwrap_or((0, false));
+        let width = percent(if !battle || sh_state.is_none() || pct <= 0 {
+            0.0
+        } else {
+            (pct as f32).clamp(6.0, 100.0)
+        });
+        if node.width != width {
+            node.width = width;
+        }
+        let next = if standing {
+            Color::srgba(0.42, 0.90, 1.0, if sel { 1.0 } else { 0.90 })
+        } else {
+            theme::AMBER.with_alpha(0.65)
         };
         if bg.0 != next {
             bg.0 = next;

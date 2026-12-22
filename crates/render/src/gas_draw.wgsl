@@ -183,7 +183,13 @@ fn battle_energy_light(mask_in:u32,pos:vec3<f32>,normal:vec3<f32>,base:vec3<f32>
         let delta=centre-pos;let dist=max(length(delta),0.001);let direction=delta/dist;
         var strength=select(e.beam.w*e.beam.w,1.0,e.energy.w>0.0);
         if e.weapon.x>2.5 {strength=e.energy.w;}
-        if e.weapon.x>3.5 {
+        if e.weapon.x>4.5 {
+            // Terrain-only Dusk village spill & unit beacon lights (`PointLight` already shades PBR meshes).
+            if armor {continue;}
+            let r_max=max(e.weapon.z,1.0);
+            if dist>=r_max {continue;}
+            strength*=1.0-smoothstep(r_max*0.65,r_max,dist);
+        } else if e.weapon.x>3.5 {
             if dist>=30.0 {continue;}
             strength*=1.0-smoothstep(22.0,30.0,dist);
         }
@@ -711,7 +717,10 @@ fn voxel_to_terrain_layer(code:u32,macro_g:f32,canopy_w:f32,water_near:f32)->u32
     if code==7u {
         return select(1u,2u,canopy_w>0.42);
     }
-    if code==8u {return 4u;}
+    if code==8u {
+        // Keep sandy shores & open sand beds visually distinct from grey road gravel.
+        return select(4u,3u,water_near>0.12);
+    }
     if code==2u {return 10u;}
     if code==6u {return 6u;}
     if code==12u {return 10u;}
@@ -729,6 +738,15 @@ fn sample_pbr_layer(layer:u32,uv:vec2<f32>,ddx:vec2<f32>,ddy:vec2<f32>)->PbrLaye
     let n_xy=textureSampleGrad(terrain_normal,terrain_pbr_sampler,uv,idx,gx_n,gy_n).rg*2.0-vec2(1.0);
     let ra=textureSampleGrad(terrain_rough_ao,terrain_pbr_sampler,uv,idx,gx_n,gy_n);
     return PbrLayerSample(ah.rgb,ah.a,n_xy,clamp(ra.r,0.12,0.96),clamp(ra.g,0.45,1.0),ra.b);
+}
+
+fn rot_anti_tile(v:vec2<f32>)->vec2<f32> {
+    // 37-degree orthogonal rotation breaks axis-aligned wallpaper tiling on wide plains.
+    return vec2(v.x*0.7986355-v.y*0.6018150,v.x*0.6018150+v.y*0.7986355);
+}
+
+fn inv_rot_anti_tile(v:vec2<f32>)->vec2<f32> {
+    return vec2(v.x*0.7986355+v.y*0.6018150,-v.x*0.6018150+v.y*0.7986355);
 }
 
 // Frostbite height-based splat blend using scanned linear height in albedo_h.a.
@@ -749,6 +767,34 @@ fn height_blend_pbr(a:PbrLayerSample,b:PbrLayerSample,weight_b:f32,blend_depth:f
         mix(a.ao,b.ao,t),
         mix(a.wet_bias,b.wet_bias,t),
     );
+}
+
+// 2-octave rotated/offset macro-detail breakup with strictly analytical derivatives
+// (zero dpdx/dpdy in non-uniform control flow, zero %).
+fn sample_pbr_layer_broken(
+    layer:u32,
+    uv:vec2<f32>,
+    ddx:vec2<f32>,
+    ddy:vec2<f32>,
+    macro_g:f32,
+    px_fp:f32,
+)->PbrLayerSample {
+    let s1=sample_pbr_layer(layer,uv,ddx,ddy);
+    let s2_scale=0.382;
+    let uv2=rot_anti_tile(uv*s2_scale)+vec2(0.37,0.71);
+    let ddx2=rot_anti_tile(ddx*s2_scale);
+    let ddy2=rot_anti_tile(ddy*s2_scale);
+    let s2_raw=sample_pbr_layer(layer,uv2,ddx2,ddy2);
+    let s2=PbrLayerSample(
+        s2_raw.albedo,
+        s2_raw.height,
+        inv_rot_anti_tile(s2_raw.normal_xy),
+        s2_raw.roughness,
+        s2_raw.ao,
+        s2_raw.wet_bias,
+    );
+    let breakup_w=clamp(0.24+0.30*smoothstep(0.20,0.80,macro_g)+0.14*smoothstep(0.45,2.4,px_fp),0.20,0.58);
+    return height_blend_pbr(s1,s2,breakup_w,0.22);
 }
 
 // 2x2 neighborhood material lookup with instant 1-layer fast path (~82% flat pixels = 3 taps)
@@ -799,9 +845,13 @@ fn sample_planar_ground(
         let l11=voxel_to_terrain_layer(c11,macro_g,canopy_w,water_near);
 
         if l00==l10 && l00==l01 && l00==l11 {
-            // Fast path: 1-layer evaluation (only 3 TMU fetches).
+            // Fast path: 1-layer with 2-octave rotated macro-detail breakup on wide natural plains.
             let sc=layer_inv_scale(l00);
-            s=sample_pbr_layer(l00,uv_base*sc,ddx_base*sc,ddy_base*sc);
+            if natural_ground(code) {
+                s=sample_pbr_layer_broken(l00,uv_base*sc,ddx_base*sc,ddy_base*sc,macro_g,px_fp);
+            } else {
+                s=sample_pbr_layer(l00,uv_base*sc,ddx_base*sc,ddy_base*sc);
+            }
         } else {
             let w00=(1.0-f.x)*(1.0-f.y);
             let w10=f.x*(1.0-f.y);
@@ -837,6 +887,13 @@ fn sample_planar_ground(
         let sc_s=layer_inv_scale(3u);
         let ss=sample_pbr_layer(3u,uv_base*sc_s,ddx_base*sc_s,ddy_base*sc_s);
         s=height_blend_pbr(s,ss,smoothstep(0.60,0.88,macro_g)*0.72,0.24);
+    }
+    // Separate sandy verges & dry sand shoulders (layer 3) from compacted grey road gravel (layer 4).
+    if code==8u && water_near<=0.12 && (water_near>0.02 || macro_g>0.56) {
+        let sc_s=layer_inv_scale(3u);
+        let ss=sample_pbr_layer(3u,uv_base*sc_s,ddx_base*sc_s,ddy_base*sc_s);
+        let sand_w=max(smoothstep(0.02,0.12,water_near),smoothstep(0.56,0.86,macro_g)*0.55);
+        s=height_blend_pbr(s,ss,sand_w,0.22);
     }
     // Smoothly height-blend quarry basalt (7) into sedimentary rock (6) instead of a hard binary macro cut.
     if code==6u && macro_g<0.58 {
@@ -1741,29 +1798,42 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
     var bg=textureSampleLevel(scene,scene_sampler,input.uv,0.0);
     if u32(p.look.y)!=0u {return bg;}
     let base=bg.rgb;
-    if p.weapon.x>1.5 || p.energy_count.x>0.0 {
-        // The annihilation bolt refracts what is behind it, each channel a
-        // little differently (ADR-285).
-        let warp=anni_warp(input.uv);
-        if dot(warp,warp)>0.0 {
-            let lo=vec2(0.0);let hi=vec2(1.0);
-            bg=vec4(
-                textureSampleLevel(scene,scene_sampler,clamp(input.uv-warp*1.15,lo,hi),0.0).r,
-                textureSampleLevel(scene,scene_sampler,clamp(input.uv-warp,lo,hi),0.0).g,
-                textureSampleLevel(scene,scene_sampler,clamp(input.uv-warp*0.85,lo,hi),0.0).b,
-                bg.a);
-        }
-    }
     let px=vec2<i32>(input.position.xy);
     let full_dims=vec2<i32>(textureDimensions(depth));
-    let ndc=vec2(input.uv.x*2.0-1.0,1.0-input.uv.y*2.0);
-    let near=p.world_from_clip*vec4(ndc,1.0,1.0);
-    let far=p.world_from_clip*vec4(ndc,0.00001,1.0);
-    let ro=near.xyz/near.w;let rd=safe_direction(far.xyz/far.w-ro);
     let bed_depth=textureLoad(depth,px,0);
     let water_d=water_front(px);
     let wet_pixel=water_d>bed_depth;
     let d=max(water_d,bed_depth);
+    if p.weapon.x>1.5 || p.energy_count.x>0.0 {
+        // The annihilation bolt refracts only pixels behind it (reverse-Z depth guard),
+        // bounded to physical 6-10 px so foreground units/terrain never smear.
+        let dims_f=max(vec2<f32>(full_dims),vec2(1.0));
+        let warp_d=anni_warp_depth(input.uv,dims_f);
+        let warp=warp_d.xy;
+        let warp_depth=warp_d.z;
+        let depth_tol=1e-4;
+        if dot(warp,warp)>0.0 && d<=warp_depth+depth_tol {
+            let lo=vec2(0.0);let hi=vec2(1.0);
+            let uv_r=clamp(input.uv-warp*1.12,lo,hi);
+            let uv_g=clamp(input.uv-warp,lo,hi);
+            let uv_b=clamp(input.uv-warp*0.88,lo,hi);
+            let max_px=full_dims-vec2(1);
+            let px_r=clamp(vec2<i32>(uv_r*dims_f),vec2(0),max_px);
+            let px_g=clamp(vec2<i32>(uv_g*dims_f),vec2(0),max_px);
+            let px_b=clamp(vec2<i32>(uv_b*dims_f),vec2(0),max_px);
+            let d_r=max(textureLoad(depth,px_r,0),water_front(px_r));
+            let d_g=max(textureLoad(depth,px_g,0),water_front(px_g));
+            let d_b=max(textureLoad(depth,px_b,0),water_front(px_b));
+            let ch_r=select(bg.r,textureSampleLevel(scene,scene_sampler,uv_r,0.0).r,d_r<=warp_depth+depth_tol);
+            let ch_g=select(bg.g,textureSampleLevel(scene,scene_sampler,uv_g,0.0).g,d_g<=warp_depth+depth_tol);
+            let ch_b=select(bg.b,textureSampleLevel(scene,scene_sampler,uv_b,0.0).b,d_b<=warp_depth+depth_tol);
+            bg=vec4(ch_r,ch_g,ch_b,bg.a);
+        }
+    }
+    let ndc=vec2(input.uv.x*2.0-1.0,1.0-input.uv.y*2.0);
+    let near=p.world_from_clip*vec4(ndc,1.0,1.0);
+    let far=p.world_from_clip*vec4(ndc,0.00001,1.0);
+    let ro=near.xyz/near.w;let rd=safe_direction(far.xyz/far.w-ro);
     let d_pos=select(0.00001,d,d>0.0);
     let opaque=p.world_from_clip*vec4(ndc,d_pos,1.0);
     let maxdist=length(opaque.xyz/opaque.w-ro);
@@ -2147,6 +2217,8 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
         let box_far=min(bb.x,min(bb.y,bb.z));
         let seg_end=min(end,box_far);
         if seg_end<=seg_start {continue;}
+        let plume_front_clip=p.clip_from_world*vec4(ro+rd*seg_start,1.0);
+        let plume_depth=select(1.0,clamp(plume_front_clip.z/max(plume_front_clip.w,1e-4),0.0,1.0),plume_front_clip.w>0.0);
         // Neighbouring rays can leave a slanted view of the box at different
         // distances. Require all endpoints beyond a common exit plane too.
         let beyond=any(select(max_hit<=reg.origin.xyz+low*reg.origin.w-padding,
@@ -2165,7 +2237,7 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
                 }
                 samp=mix(samp,row,0.5);
             }
-            bg=composite_plume(samp,bg.rgb,base,input.uv,full_dims,age,reg.control.z,is_steam,wet_pixel);
+            bg=composite_plume(samp,bg.rgb,base,input.uv,full_dims,age,reg.control.z,is_steam,wet_pixel,d,plume_depth);
             continue;
         }
         var light=vec3(0.0);var transmit=1.0;var rim_exposure=0.0;
@@ -2213,7 +2285,7 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
         }
         light+=plume_silver_lining(rd,sun,transmit,rim_exposure,is_steam);
         let plume=plume_result(light,transmit,is_steam);
-        bg=composite_plume(plume,bg.rgb,base,input.uv,full_dims,age,reg.control.z,is_steam,wet_pixel);
+        bg=composite_plume(plume,bg.rgb,base,input.uv,full_dims,age,reg.control.z,is_steam,wet_pixel,d,plume_depth);
     }
     return bg;
 }
@@ -2225,7 +2297,12 @@ fn thermal_haze_bg(
     base_rgb:vec3<f32>,
     plume_hot:f32,
     sim_t:f32,
+    center_depth:f32,
+    plume_depth:f32,
 )->vec3<f32> {
+    let depth_tol=1e-4;
+    // Reverse-Z depth guard: reject foreground pixels strictly closer than the hot plume front.
+    if center_depth>plume_depth+depth_tol {return bg_rgb;}
     let strength=smoothstep(0.04,0.45,plume_hot);
     let dims_f=max(vec2<f32>(full_dims),vec2(1.0));
     let inv_dims=vec2(1.0)/dims_f;
@@ -2238,6 +2315,9 @@ fn thermal_haze_bg(
     let raw_off=vec2(w1*0.65+grad.x*0.45,w2*0.55+grad.y*0.45);
     let px_off=clamp(raw_off*(2.2*strength),vec2(-2.2),vec2(2.2));
     let uv_off=clamp(uv+px_off*inv_dims,vec2(0.0),vec2(1.0));
+    let spx=clamp(vec2<i32>(uv_off*dims_f),vec2(0),full_dims-vec2(1));
+    let sample_depth=max(textureLoad(depth,spx,0),water_front(spx));
+    if sample_depth>plume_depth+depth_tol {return bg_rgb;}
     let refracted=textureSampleLevel(scene,scene_sampler,uv_off,0.0).rgb;
     let refracted_lit=max(refracted+(bg_rgb-base_rgb),vec3(0.0));
     return mix(bg_rgb,refracted_lit,strength*0.72);
@@ -2253,6 +2333,8 @@ fn composite_plume(
     control_z:f32,
     is_steam:bool,
     wet_pixel:bool,
+    center_depth:f32,
+    plume_depth:f32,
 )->vec4<f32> {
     var back=bg_rgb;
     if p.world_quality.x>0.5 && !is_steam && !wet_pixel && plume.w>0.02 {
@@ -2260,7 +2342,7 @@ fn composite_plume(
         let plume_cov=clamp(1.0-plume.w,0.0,1.0);
         let plume_hot=(max(plume_peak-0.28,0.0)*0.55+plume_cov*exp(-age*0.85)*0.45)*control_z;
         if plume_hot>0.04 {
-            back=thermal_haze_bg(uv,full_dims,back,base_rgb,plume_hot,p.world_quality.y);
+            back=thermal_haze_bg(uv,full_dims,back,base_rgb,plume_hot,p.world_quality.y,center_depth,plume_depth);
         }
     }
     return vec4(plume.xyz+back*plume.w,1.0);

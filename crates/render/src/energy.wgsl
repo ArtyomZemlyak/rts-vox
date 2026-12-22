@@ -103,25 +103,47 @@ fn energy_ball(ro:vec3<f32>,rd:vec3<f32>,centre:vec3<f32>,radius:f32,limit:f32,t
     return result;
 }
 // Annihilation bolt (ADR-285, ADR-289): the picture bends around the bolt
-// and, for a moment, around the point it struck. Presentation only: the
-// offset is applied to the already-drawn scene before any light is added.
-fn anni_warp_one(uv:vec2<f32>,e:EnergySource)->vec2<f32> {
-    if e.weapon.x<1.5 || e.weapon.x>2.5 {return vec2(0.0);}
-    var centre=vec3(0.0);var strength=0.0;var radius=0.0;
+// and, for a moment, around the point it struck. Presentation only: displacement
+// is bounded to physical 6-10 px scaled by projected world radius (`clip.w`),
+// returning `(uv_offset.x, uv_offset.y, reverse_z_depth)` for depth-guarded sampling.
+fn anni_warp_one_depth(uv:vec2<f32>,dims:vec2<f32>,e:EnergySource)->vec3<f32> {
+    if e.weapon.x<1.5 || e.weapon.x>2.5 {return vec3(0.0);}
+    var centre=vec3(0.0);var world_r=0.0;var px_cap=0.0;var uv_max=0.0;
     if e.energy.w>0.0 {
-        centre=e.energy.xyz;strength=0.035;radius=0.13;
+        centre=e.energy.xyz;
+        world_r=max(e.energy.w*4.5,10.0);
+        px_cap=6.0;
+        uv_max=0.085;
     } else if e.control.z>0.5 {
         let age=e.control.y/60.0;
-        if age<0.9 {centre=e.energy.xyz;strength=0.065*(1.0-age/0.9);radius=0.12+age*0.3;}
+        if age<0.9 {
+            centre=e.energy.xyz;
+            world_r=12.0+age*46.0;
+            px_cap=9.5*(1.0-age/0.9);
+            uv_max=0.14;
+        }
     }
-    if strength<=0.0 {return vec2(0.0);}
+    if px_cap<=0.0 {return vec3(0.0);}
     let clip=p.clip_from_world*vec4(centre,1.0);
-    if clip.w<=0.0 {return vec2(0.0);}
+    if clip.w<=0.0 {return vec3(0.0);}
+    let v_scale=length(vec3(p.clip_from_world[0].y,p.clip_from_world[1].y,p.clip_from_world[2].y));
+    let proj_r=0.5*world_r*v_scale/max(clip.w,1e-4);
+    let radius=clamp(proj_r,0.012,uv_max);
     let cuv=vec2(clip.x/clip.w*0.5+0.5,0.5-clip.y/clip.w*0.5);
-    let d=uv-cuv;let r=length(d);
-    if r>=radius || r<1e-4 {return vec2(0.0);}
+    let safe_dims=max(dims,vec2(1.0));
+    let aspect=safe_dims.x/safe_dims.y;
+    let d_iso=vec2((uv.x-cuv.x)*aspect,uv.y-cuv.y);
+    let r=length(d_iso);
+    if r>=radius || r<1e-4 {return vec3(0.0);}
     let ring=sin(r/radius*9.42-e.weapon.y*30.0)*0.5+0.5;
-    return d/r*strength*(1.0-r/radius)*(0.6+0.4*ring);
+    let dist_scale=clamp(proj_r/0.065,0.35,1.05);
+    let px_mag=min(px_cap*dist_scale,9.5)*(1.0-r/radius)*(0.6+0.4*ring);
+    let off_uv=(d_iso/r)*px_mag/safe_dims;
+    let src_depth=clamp(clip.z/clip.w,0.0,1.0);
+    return vec3(off_uv.x,off_uv.y,src_depth);
+}
+fn anni_warp_one(uv:vec2<f32>,e:EnergySource)->vec2<f32> {
+    return anni_warp_one_depth(uv,vec2(1920.0,1080.0),e).xy;
 }
 // Annihilation bolt (ADR-289): a dark elongated core that swallows the
 // picture behind it, a cold violet rim, and after the strike a dark
@@ -262,11 +284,26 @@ fn energy_effect_one(ro:vec3<f32>,rd:vec3<f32>,limit:f32,e:EnergySource)->vec3<f
 
 // One-slot solo presentation and the bounded battle list share every effect.
 fn solo_energy()->EnergySource {return EnergySource(p.energy,p.beam,p.weapon,p.control);}
-fn anni_warp(uv:vec2<f32>)->vec2<f32> {
-    if p.energy_count.w<0.5 {return anni_warp_one(uv,solo_energy());}
+fn anni_warp_depth(uv:vec2<f32>,dims:vec2<f32>)->vec3<f32> {
+    let safe_dims=max(dims,vec2(1.0));
+    let max_uv=vec2(10.0)/safe_dims;
+    if p.energy_count.w<0.5 {
+        let w=anni_warp_one_depth(uv,safe_dims,solo_energy());
+        return vec3(clamp(w.xy,-max_uv,max_uv),w.z);
+    }
     var warp=vec2(0.0);
-    for(var i=0u;i<min(u32(p.energy_count.x),24u);i++) {warp+=anni_warp_one(uv,p.energy_sources[i]);}
-    return clamp(warp,vec2(-0.045),vec2(0.045));
+    var front_depth=0.0;
+    for(var i=0u;i<min(u32(p.energy_count.x),24u);i++) {
+        let w=anni_warp_one_depth(uv,safe_dims,p.energy_sources[i]);
+        if dot(w.xy,w.xy)>0.0 {
+            warp+=w.xy;
+            front_depth=max(front_depth,w.z);
+        }
+    }
+    return vec3(clamp(warp,-max_uv,max_uv),front_depth);
+}
+fn anni_warp(uv:vec2<f32>)->vec2<f32> {
+    return anni_warp_depth(uv,vec2(1920.0,1080.0)).xy;
 }
 fn anni_absorb(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->f32 {
     if p.energy_count.w<0.5 {return anni_absorb_one(ro,rd,limit,solo_energy());}

@@ -3449,25 +3449,40 @@ fn apply_village_light_slot(
 
 /// Maintain a strictly bounded `MAX_VILLAGE_LIGHTS` (`8`) zero-churn pool of warm tungsten
 /// non-shadow-casting `PointLight`s attached to up to 8 nearest intact `FacadeWindow` bays
-/// around the camera in `Mood::Dusk` (spatially deduplicated by `25` world cells).
+/// around the camera in `Mood::Dusk` (spatially deduplicated by `25` world cells), and publish
+/// active Dusk village spill lights plus active `UnitGlow` beacons into `gas.params.energy_sources`
+/// (`weapon.x = 5.0`, terrain-only) so raymarched voxel terrain receives matching warm tungsten
+/// street pools and IFF beacon light without double-lighting PBR meshes.
 /// Strictly `intensity = 0.0` in `Golden`, `Overcast`, `Legacy`, `F3` voxel mode, or metric mode.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn sync_village_lights(
     mut commands: Commands,
-    gas: Res<GasInput>,
+    mut gas: ResMut<GasInput>,
     mood: Option<Res<render::world_light::Mood>>,
     lab: Option<Res<laboratory::Laboratory>>,
     cameras: Query<&Transform, (With<GasCamera>, Without<VillageLightSlot>)>,
     windows: Query<(&FacadeWindow, &Transform), Without<VillageLightSlot>>,
+    unit_glows: Query<
+        (&PointLight, &Transform),
+        (
+            With<moving::AegisHoverGlow>,
+            Without<VillageLightSlot>,
+            Without<GasCamera>,
+        ),
+    >,
     mut pool: ResMut<VillageLightPool>,
     mut lights: Query<(&VillageLightSlot, &mut PointLight, &mut Transform)>,
 ) {
     let active_mood = mood.as_deref().copied().unwrap_or_default();
     let metric_active = gas.params.look.y != 0.0
         || lab.as_ref().is_some_and(|l| l.metric_mode() != 0);
-    let active = active_mood == render::world_light::Mood::Dusk
-        && gas.params.world_quality.x > 0.5
-        && !metric_active;
+    let terrain_modern = gas.params.world_quality.x > 0.5 && !metric_active;
+    let active = active_mood == render::world_light::Mood::Dusk && terrain_modern;
+
+    let cam_pos = cameras
+        .iter()
+        .next()
+        .map_or(Vec3::ZERO, |t| t.translation);
 
     let VillageLightPool {
         ref mut spawned,
@@ -3479,10 +3494,6 @@ pub(super) fn sync_village_lights(
     selected.clear();
 
     if active {
-        let cam_pos = cameras
-            .iter()
-            .next()
-            .map_or(Vec3::ZERO, |t| t.translation);
         for (win, tr) in &windows {
             let pos = if win.spill_pos != Vec3::ZERO {
                 win.spill_pos
@@ -3531,12 +3542,82 @@ pub(super) fn sync_village_lights(
             apply_village_light_slot(selected.get(slot), &mut light, &mut transform);
             commands.spawn((VillageLightSlot(slot), light, transform));
         }
-        return;
+    } else {
+        for (slot, mut light, mut transform) in &mut lights {
+            apply_village_light_slot(selected.get(slot.0), &mut light, &mut transform);
+        }
     }
 
-    for (slot, mut light, mut transform) in &mut lights {
-        apply_village_light_slot(selected.get(slot.0), &mut light, &mut transform);
+    // Publish active Dusk village spill lights and active unit beacons into the tiled
+    // terrain point-light path (`weapon.x = 5.0` = terrain-only, never double-lights PBR meshes).
+    let mut count = (gas.params.energy_count.x.max(0.0) as usize).min(render::gas::ENERGY_SOURCES);
+    while count > 0 && gas.params.energy_sources[count - 1].weapon.x >= 4.5 {
+        gas.params.energy_sources[count - 1] = render::gas::EnergySource::default();
+        count -= 1;
     }
+
+    if terrain_modern {
+        let village_lin = VILLAGE_LIGHT_COLOR.to_linear();
+        let village_tint = Vec4::new(
+            village_lin.red,
+            village_lin.green.max(0.42),
+            village_lin.blue.max(0.12),
+            1.0,
+        );
+        for cand in selected.iter() {
+            if count >= render::gas::ENERGY_SOURCES {
+                break;
+            }
+            let (range, intensity) = village_light_params(cand.seed);
+            let strength = (0.34 + 0.12 * ((intensity - 110_000.0) / 40_000.0)).clamp(0.25, 0.50);
+            gas.params.energy_sources[count] = render::gas::EnergySource {
+                energy: cand.pos.extend(strength),
+                beam: Vec4::ZERO,
+                weapon: Vec4::new(5.0, 0.0, range, 0.0),
+                control: village_tint,
+            };
+            count += 1;
+        }
+
+        if count < render::gas::ENERGY_SOURCES {
+            let mut beacons: Vec<(f32, Vec3, f32, f32, Vec4)> = unit_glows
+                .iter()
+                .filter(|(l, _)| l.intensity > 1.0 && l.range > 1.0)
+                .map(|(l, tr)| {
+                    let lin = l.color.to_linear();
+                    let peak = lin.red.max(lin.green).max(lin.blue).max(1e-3);
+                    let tint = Vec4::new(lin.red / peak, lin.green / peak, lin.blue / peak, 1.0);
+                    let strength = (l.intensity / 450_000.0).clamp(0.14, 0.55);
+                    (
+                        tr.translation.distance_squared(cam_pos),
+                        tr.translation,
+                        l.range,
+                        strength,
+                        tint,
+                    )
+                })
+                .collect();
+            beacons.sort_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then_with(|| a.1.x.to_bits().cmp(&b.1.x.to_bits()))
+                    .then_with(|| a.1.z.to_bits().cmp(&b.1.z.to_bits()))
+            });
+            for (_, pos, range, strength, tint) in beacons {
+                if count >= render::gas::ENERGY_SOURCES {
+                    break;
+                }
+                gas.params.energy_sources[count] = render::gas::EnergySource {
+                    energy: pos.extend(strength),
+                    beam: Vec4::ZERO,
+                    weapon: Vec4::new(5.0, 0.0, range, 0.0),
+                    control: tint,
+                };
+                count += 1;
+            }
+        }
+    }
+
+    gas.params.energy_count.x = count as f32;
 }
 
 #[cfg(test)]
@@ -4655,6 +4736,10 @@ mod tests {
             snapshot_lights(&mut app).iter().all(|r| r.3 == 0.0),
             "metric overlay mode must disable all village lights"
         );
+        assert_eq!(
+            app.world().resource::<GasInput>().params.energy_count.x, 0.0,
+            "metric overlay mode must clear terrain village lights from GasParams"
+        );
 
         // 4. Restore Dusk normal mode and blast house 0 (despawn its window + close neighbors)
         //    -> slot reassigns cleanly to the next intact house (x = 240)!
@@ -4667,6 +4752,20 @@ mod tests {
                 .count(),
             MAX_VILLAGE_LIGHTS
         );
+        {
+            let gas = app.world().resource::<GasInput>();
+            assert_eq!(
+                gas.params.energy_count.x as usize, MAX_VILLAGE_LIGHTS,
+                "active Dusk village spill lights must publish to GasParams terrain lights"
+            );
+            for slot in 0..MAX_VILLAGE_LIGHTS {
+                let src = gas.params.energy_sources[slot];
+                assert_eq!(src.weapon.x, 5.0, "terrain-only village spill tag");
+                assert!((36.0..=44.0).contains(&src.weapon.z));
+                assert!(src.energy.w > 0.0);
+                assert_eq!(src.control.w, 1.0);
+            }
+        }
 
         // Blast all 12 spaced windows and 2 close windows except 2 remaining intact houses.
         let all_wins: Vec<Entity> = app
@@ -4690,6 +4789,10 @@ mod tests {
             active_after.len(),
             2,
             "blasted houses must turn off/reassign so only 2 intact houses stay lit"
+        );
+        assert_eq!(
+            app.world().resource::<GasInput>().params.energy_count.x as usize, 2,
+            "blasted houses must also retire from GasParams terrain village lights"
         );
         assert!((active_after[0].6.x - 300.0).abs() < 1e-3);
         assert!((active_after[1].6.x - 330.0).abs() < 1e-3);

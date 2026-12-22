@@ -3508,6 +3508,8 @@ fn shield_field(giz: &mut Gizmos, centre: Vec3, radius: f32, charge: f32, tick: 
 pub fn overlay(
     _spatial: Option<Res<spatial_ui::State>>,
     pilot: Option<Res<pilot::Pilot>>,
+    geometry: Option<Res<PolygonModels>>,
+    lab: Option<Res<laboratory::Laboratory>>,
     mut giz: Gizmos,
     scene: Res<Scene>,
     edit: Res<Workshop>,
@@ -3518,6 +3520,8 @@ pub fn overlay(
     mut range_outline: Local<ranges::Outline>,
 ) {
     let pilot_active = pilot.as_ref().is_some_and(|p| p.active());
+    let wireframe_shields = geometry.is_some_and(|g| !g.0)
+        || lab.as_ref().is_some_and(|l| l.metric_mode() != 0);
     let flat = Quat::from_rotation_arc(Vec3::Z, Vec3::Y);
     if !pilot_active {
         if let Some((point, radius)) = panel.mission.as_ref().and_then(panel::MissionRun::waypoint) {
@@ -3797,15 +3801,33 @@ pub fn overlay(
             Color::srgba(0.48, 0.9, 1.0, 0.38),
         );
     }
-    // The charge keeps the idle field subdued; contacts travel along the
-    // actual dome surface instead of appearing as a free-floating flash.
+    // Real 3D holographic domes render live shields in modern view (`model_atlas::FieldShieldDome`);
+    // restrict wireframe Gizmos rings to selected shields/units, editor placement, or Classic/F3 fallback.
     let capacity = scene.sim.shield_tuning().capacity.max(1) as f32;
     let eye = camera
         .single()
         .map_or(Vec3::ZERO, |camera| camera.translation);
-    if !pilot_active {
-        for s in &scene.sim.shields {
+    if !pilot_active && !scene.sim.shields.is_empty() {
+        let selected_battle_units = if scene.sim.battle_mode() {
+            edit.battle_selected_ids(&scene.sim)
+        } else {
+            Vec::new()
+        };
+        for (idx, s) in scene.sim.shields.iter().enumerate() {
             let c = Vec3::from(s.at.map(|v| v as f32));
+            let shield_selected = edit.selected == Some(Selection::Shield(idx));
+            let unit_selected_inside = selected_battle_units.iter().any(|&uid| {
+                scene.sim.units.get(uid).is_some_and(|u| {
+                    let up = Vec3::from(u.motion.pos.map(|v| v.to_f64_lossy() as f32));
+                    let r = s.radius as f32 + 12.0;
+                    Vec2::new(up.x - c.x, up.z - c.z).length_squared() <= r * r
+                })
+            });
+            let draw_wireframe = wireframe_shields || edit.editing || shield_selected;
+            let draw_ring = draw_wireframe || unit_selected_inside;
+            if !draw_ring {
+                continue;
+            }
             let (colour, radius) = if s.down > 0 {
                 (Color::srgba(0.9, 0.35, 0.25, 0.4), s.radius as f32 * 0.3)
             } else {
@@ -3815,18 +3837,20 @@ pub fn overlay(
                     s.radius as f32,
                 )
             };
-            if s.down > 0 {
-                giz.sphere(Isometry3d::from_translation(c), radius, colour)
-                    .resolution(24);
-            } else {
-                shield_field(
-                    &mut giz,
-                    c,
-                    radius,
-                    s.charge as f32 / capacity,
-                    scene.sim.tick,
-                    eye,
-                );
+            if draw_wireframe {
+                if s.down > 0 {
+                    giz.sphere(Isometry3d::from_translation(c), radius, colour)
+                        .resolution(24);
+                } else {
+                    shield_field(
+                        &mut giz,
+                        c,
+                        radius,
+                        s.charge as f32 / capacity,
+                        scene.sim.tick,
+                        eye,
+                    );
+                }
             }
             giz.circle(Isometry3d::new(c + Vec3::Y * 0.5, flat), radius, colour);
         }
@@ -3847,32 +3871,34 @@ pub fn overlay(
             }
         }
     }
-    for flash in &flashes.live {
-        let age = scene.sim.tick.saturating_sub(flash.tick);
-        let life = if flash.collapsed { 18 } else { 12 };
-        if age >= life {
-            continue;
+    if wireframe_shields {
+        for flash in &flashes.live {
+            let age = scene.sim.tick.saturating_sub(flash.tick);
+            let life = if flash.collapsed { 18 } else { 12 };
+            if age >= life {
+                continue;
+            }
+            let t = 1.0 - age as f32 / life as f32;
+            let normal = (flash.at - flash.centre).normalize_or(Vec3::Y);
+            let orientation = Quat::from_rotation_arc(Vec3::Z, normal);
+            let glow = if flash.collapsed {
+                Color::srgba(1.0, 0.47, 0.23, 0.85 * t)
+            } else {
+                Color::srgba(0.53, 0.88, 1.0, 0.88 * t)
+            };
+            giz.sphere(
+                Isometry3d::from_translation(flash.at),
+                2.0 + 2.5 * (1.0 - t),
+                Color::srgba(1.0, 0.96, 0.8, t),
+            );
+            let wave = 4.0 + (1.0 - t) * 34.0;
+            giz.circle(Isometry3d::new(flash.at, orientation), wave, glow);
+            giz.circle(
+                Isometry3d::new(flash.at, orientation),
+                wave * 0.68,
+                Color::srgba(0.55, 0.88, 1.0, 0.35 * t),
+            );
         }
-        let t = 1.0 - age as f32 / life as f32;
-        let normal = (flash.at - flash.centre).normalize_or(Vec3::Y);
-        let orientation = Quat::from_rotation_arc(Vec3::Z, normal);
-        let glow = if flash.collapsed {
-            Color::srgba(1.0, 0.47, 0.23, 0.85 * t)
-        } else {
-            Color::srgba(0.53, 0.88, 1.0, 0.88 * t)
-        };
-        giz.sphere(
-            Isometry3d::from_translation(flash.at),
-            2.0 + 2.5 * (1.0 - t),
-            Color::srgba(1.0, 0.96, 0.8, t),
-        );
-        let wave = 4.0 + (1.0 - t) * 34.0;
-        giz.circle(Isometry3d::new(flash.at, orientation), wave, glow);
-        giz.circle(
-            Isometry3d::new(flash.at, orientation),
-            wave * 0.68,
-            Color::srgba(0.55, 0.88, 1.0, 0.35 * t),
-        );
     }
     flashes.live.retain(|flash| {
         scene.sim.tick.saturating_sub(flash.tick) < if flash.collapsed { 18 } else { 12 }
