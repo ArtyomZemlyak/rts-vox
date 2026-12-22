@@ -1,4 +1,5 @@
-use super::surface;
+use super::{surface, vpak};
+use crate::world_light::Mood;
 use bevy::{
     asset::RenderAssetUsages,
     mesh::VertexAttributeValues,
@@ -19,6 +20,16 @@ pub const MAPS: [&[u8]; 8] = [
     include_bytes!("../../../../data/asset-studio/world/caldera.bin"),
 ];
 
+/// `WKM3` per-mesh material flags (`mat_flags: u8`).
+pub const MAT_FLAG_ALPHA_MASK: u8 = 1 << 0;
+pub const MAT_FLAG_EMISSIVE_WINDOW: u8 = 1 << 1;
+pub const MAT_FLAG_NO_CAST_SHADOW: u8 = 1 << 2;
+pub const MAT_FLAGS_KNOWN: u8 =
+    MAT_FLAG_ALPHA_MASK | MAT_FLAG_EMISSIVE_WINDOW | MAT_FLAG_NO_CAST_SHADOW;
+
+/// Sentinel `surface_id` in `WKM3` that falls back to `surface::kind_for_mesh(name)`.
+pub const SURFACE_ID_INFER: u8 = 255;
+
 #[derive(serde::Deserialize)]
 pub struct Kit {
     pub schema: String,
@@ -27,7 +38,28 @@ pub struct Kit {
     pub kinds: Vec<String>,
 }
 
-pub type Library = BTreeMap<String, (Mesh, StandardMaterial)>;
+/// Decoded world-kit mesh, PBR material, and runtime shadow/window metadata.
+pub struct MeshEntry {
+    pub mesh: Mesh,
+    pub material: StandardMaterial,
+    pub surface: surface::SurfaceKind,
+    pub cast_shadow: bool,
+    pub is_window: bool,
+    pub alpha_mask: bool,
+}
+
+pub type Library = BTreeMap<String, MeshEntry>;
+
+/// Calibrated interior window glow scaled to the active photometric `Mood`.
+/// Dusk warms villages and hangars cleanly against twilight; Golden/Overcast stay subtle.
+pub fn window_emissive_for_mood(mood: Mood) -> LinearRgba {
+    match mood {
+        Mood::Dusk => LinearRgba::rgb(2.40, 1.55, 0.72),
+        Mood::Overcast => LinearRgba::rgb(0.68, 0.48, 0.24),
+        Mood::Golden => LinearRgba::rgb(0.42, 0.30, 0.16),
+        Mood::Legacy => LinearRgba::BLACK,
+    }
+}
 
 fn fallback_uv(p: [f32; 3], n: [f32; 3]) -> [f32; 2] {
     let [ax, ay, az] = n.map(f32::abs);
@@ -93,22 +125,62 @@ fn compute_tangents(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f32; 2
         .collect()
 }
 
-pub fn decode(bytes: &[u8]) -> Option<Library> {
-    let (mut src, stride) = if let Some(rest) = bytes.strip_prefix(b"WKM2") {
-        (rest, 36usize)
-    } else if let Some(rest) = bytes.strip_prefix(b"WKM1") {
-        (rest, 28usize)
-    } else {
-        return None;
-    };
+fn read_f32(bytes: &[u8]) -> f32 {
+    f32::from_le_bytes(bytes.try_into().unwrap())
+}
+
+fn decode_vertices(payload: &[u8], count: usize, stride: usize) -> Option<Mesh> {
+    let mut positions = Vec::with_capacity(count);
+    let mut normals = Vec::with_capacity(count);
+    let mut uvs = Vec::with_capacity(count);
+    let mut colors = Vec::with_capacity(count);
+    for v in payload.chunks_exact(stride) {
+        let vec3 = |i| [i, i + 4, i + 8].map(|j| read_f32(&v[j..j + 4]));
+        let (p, n) = (vec3(0), vec3(12));
+        if !p.iter().all(|x| x.is_finite() && x.abs() <= 2.0)
+            || !n.iter().all(|x| x.is_finite())
+            || !(0.998..=1.002).contains(&Vec3::from(n).length_squared())
+        {
+            return None;
+        }
+        let (uv, rgb_off) = if stride == 36 {
+            let uv = [read_f32(&v[24..28]), read_f32(&v[28..32])];
+            if !uv.iter().all(|x| x.is_finite() && x.abs() <= 32.0) {
+                return None;
+            }
+            (uv, 32)
+        } else {
+            (fallback_uv(p, n), 24)
+        };
+        positions.push(p);
+        normals.push(n);
+        uvs.push(uv);
+        colors.push(
+            LinearRgba::from(Color::srgb_u8(v[rgb_off + 2], v[rgb_off + 1], v[rgb_off]))
+                .to_f32_array(),
+        );
+    }
+    let tangents = compute_tangents(&positions, &normals, &uvs);
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    Some(mesh)
+}
+
+fn decode_wkm1_or_wkm2(mut src: &[u8], stride: usize) -> Option<Library> {
     let mut library = Library::default();
-    let number = |bytes: &[u8]| f32::from_le_bytes(bytes.try_into().unwrap());
     while !src.is_empty() {
         let header = src.get(..32)?;
         let name = std::str::from_utf8(&header[..16])
             .ok()?
             .trim_end_matches('\0');
-        let [rough, metal, transmission] = [16, 20, 24].map(|i| number(&header[i..i + 4]));
+        let [rough, metal, transmission] = [16, 20, 24].map(|i| read_f32(&header[i..i + 4]));
         let count = u32::from_le_bytes(header[28..].try_into().ok()?) as usize;
         if count == 0
             || count > 100_000
@@ -122,47 +194,8 @@ pub fn decode(bytes: &[u8]) -> Option<Library> {
             return None;
         }
         let payload_end = 32usize.checked_add(count.checked_mul(stride)?)?;
-        let mut positions = Vec::with_capacity(count);
-        let mut normals = Vec::with_capacity(count);
-        let mut uvs = Vec::with_capacity(count);
-        let mut colors = Vec::with_capacity(count);
-        for v in src.get(32..payload_end)?.chunks_exact(stride) {
-            let vec3 = |i| [i, i + 4, i + 8].map(|j| number(&v[j..j + 4]));
-            let (p, n) = (vec3(0), vec3(12));
-            if !p.iter().all(|x| x.is_finite() && x.abs() <= 2.0)
-                || !n.iter().all(|x| x.is_finite())
-                || !(0.998..=1.002).contains(&Vec3::from(n).length_squared())
-            {
-                return None;
-            }
-            let (uv, rgb_off) = if stride == 36 {
-                let uv = [number(&v[24..28]), number(&v[28..32])];
-                if !uv.iter().all(|x| x.is_finite() && x.abs() <= 32.0) {
-                    return None;
-                }
-                (uv, 32)
-            } else {
-                (fallback_uv(p, n), 24)
-            };
-            positions.push(p);
-            normals.push(n);
-            uvs.push(uv);
-            colors.push(
-                LinearRgba::from(Color::srgb_u8(v[rgb_off + 2], v[rgb_off + 1], v[rgb_off]))
-                    .to_f32_array(),
-            );
-        }
-        let tangents = compute_tangents(&positions, &normals, &uvs);
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-        // Only open grass blades are two-sided; closed pine/shrub volumes keep backface culling.
+        let mesh = decode_vertices(src.get(32..payload_end)?, count, stride)?;
+        // Only open grass blades are two-sided in WKM1/WKM2; closed pine/shrub volumes keep backface culling.
         let two_sided = name == "grass";
         let material = StandardMaterial {
             perceptual_roughness: rough,
@@ -172,29 +205,178 @@ pub fn decode(bytes: &[u8]) -> Option<Library> {
             cull_mode: (!two_sided).then_some(Face::Back),
             ..default()
         };
-        library.insert(name.to_owned(), (mesh, material));
+        library.insert(
+            name.to_owned(),
+            MeshEntry {
+                mesh,
+                material,
+                surface: surface::kind_for_mesh(name),
+                cast_shadow: name != "grass",
+                is_window: false,
+                alpha_mask: false,
+            },
+        );
         src = &src[payload_end..];
     }
     (!library.is_empty()).then_some(library)
 }
 
-/// Bind shared procedural PBR detail textures (albedo, normal, ORM) across all decoded materials.
-pub fn attach_surfaces(library: &mut Library, images: &mut Assets<Image>) {
-    let mut bank = BTreeMap::new();
-    for kind in surface::SurfaceKind::ALL {
-        let set = surface::build_surface(kind);
-        let albedo = images.add(set.albedo);
-        let normal = images.add(set.normal);
-        let orm = images.add(set.orm);
-        bank.insert(kind, (albedo, normal, orm));
+fn decode_wkm3_stream(mut src: &[u8], expected_meshes: Option<usize>) -> Option<Library> {
+    const STRIDE: usize = 36;
+    let mut library = Library::default();
+    while !src.is_empty() {
+        let name_len = u16::from_le_bytes(src.get(..2)?.try_into().ok()?) as usize;
+        if name_len == 0 || name_len > 64 {
+            return None;
+        }
+        let name_end = 2usize.checked_add(name_len)?;
+        let name = std::str::from_utf8(src.get(2..name_end)?).ok()?;
+        if name.is_empty()
+            || name.chars().any(char::is_control)
+            || library.contains_key(name)
+        {
+            return None;
+        }
+        let meta_end = name_end.checked_add(14)?;
+        let meta = src.get(name_end..meta_end)?;
+        let rough = read_f32(&meta[0..4]);
+        let metal = read_f32(&meta[4..8]);
+        let surface_id = meta[8];
+        let mat_flags = meta[9];
+        let count = u32::from_le_bytes(meta[10..14].try_into().ok()?) as usize;
+
+        if count == 0
+            || count > 100_000
+            || !count.is_multiple_of(3)
+            || (mat_flags & !MAT_FLAGS_KNOWN) != 0
+            || ![rough, metal]
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        {
+            return None;
+        }
+        let surface_kind = if surface_id == SURFACE_ID_INFER {
+            surface::kind_for_mesh(name)
+        } else {
+            surface::SurfaceKind::from_id(surface_id)?
+        };
+        let payload_end = meta_end.checked_add(count.checked_mul(STRIDE)?)?;
+        let mesh = decode_vertices(src.get(meta_end..payload_end)?, count, STRIDE)?;
+
+        let alpha_mask = (mat_flags & MAT_FLAG_ALPHA_MASK) != 0;
+        let is_window = (mat_flags & MAT_FLAG_EMISSIVE_WINDOW) != 0;
+        let cast_shadow = (mat_flags & MAT_FLAG_NO_CAST_SHADOW) == 0;
+
+        let mut material = StandardMaterial {
+            perceptual_roughness: if is_window { 0.08 } else { rough },
+            metallic: metal,
+            double_sided: alpha_mask,
+            cull_mode: (!alpha_mask).then_some(Face::Back),
+            alpha_mode: if alpha_mask {
+                AlphaMode::Mask(0.42)
+            } else {
+                AlphaMode::Opaque
+            },
+            ..default()
+        };
+        if is_window {
+            material.reflectance = 0.90;
+        }
+
+        library.insert(
+            name.to_owned(),
+            MeshEntry {
+                mesh,
+                material,
+                surface: surface_kind,
+                cast_shadow,
+                is_window,
+                alpha_mask,
+            },
+        );
+        src = &src[payload_end..];
     }
-    for (name, (_, mat)) in library.iter_mut() {
-        let (albedo, normal, orm) = bank[&surface::kind_for_mesh(name)].clone();
-        mat.base_color_texture = Some(albedo);
-        mat.normal_map_texture = Some(normal);
-        mat.metallic_roughness_texture = Some(orm.clone());
-        mat.occlusion_texture = Some(orm);
+    if let Some(expected) = expected_meshes {
+        if library.len() != expected {
+            return None;
+        }
     }
+    (!library.is_empty()).then_some(library)
+}
+
+pub fn decode(bytes: &[u8]) -> Option<Library> {
+    if let Some(rest) = bytes.strip_prefix(b"WKM3") {
+        // Primary WKM3 layout streams per-mesh headers immediately after `b"WKM3"`, matching `WKM2`.
+        if let Some(lib) = decode_wkm3_stream(rest, None) {
+            return Some(lib);
+        }
+        // Tolerate an explicit leading `u32` mesh count only when bytes `6..8` are NUL (`count in 1..=256`).
+        if rest.len() > 4 && rest[2] == 0 && rest[3] == 0 {
+            let count = u32::from_le_bytes(rest[..4].try_into().ok()?) as usize;
+            if (1..=256).contains(&count) {
+                return decode_wkm3_stream(&rest[4..], Some(count));
+            }
+        }
+        return None;
+    }
+    if let Some(rest) = bytes.strip_prefix(b"WKM2") {
+        return decode_wkm1_or_wkm2(rest, 36);
+    }
+    if let Some(rest) = bytes.strip_prefix(b"WKM1") {
+        return decode_wkm1_or_wkm2(rest, 28);
+    }
+    None
+}
+
+/// Bind an explicit array of 11 PBR surface sets (either from `WPK3` v1 or procedural fallback)
+/// across all decoded materials, including `WindowInterior` emissive textures scaled by `mood`.
+pub fn attach_surface_sets(
+    library: &mut Library,
+    sets: [surface::SurfaceSet; surface::SurfaceKind::COUNT],
+    images: &mut Assets<Image>,
+    mood: Mood,
+) {
+    let bank: Vec<(Handle<Image>, Handle<Image>, Handle<Image>, Option<Handle<Image>>)> = sets
+        .into_iter()
+        .map(|set| {
+            let albedo = images.add(set.albedo);
+            let normal = images.add(set.normal);
+            let orm = images.add(set.orm);
+            let emissive = set.emissive.map(|img| images.add(img));
+            (albedo, normal, orm, emissive)
+        })
+        .collect();
+
+    let win_glow = window_emissive_for_mood(mood);
+    for entry in library.values_mut() {
+        let (albedo, normal, orm, emissive) = &bank[entry.surface as usize];
+        entry.material.base_color_texture = Some(albedo.clone());
+        entry.material.normal_map_texture = Some(normal.clone());
+        entry.material.metallic_roughness_texture = Some(orm.clone());
+        entry.material.occlusion_texture = Some(orm.clone());
+        if entry.is_window {
+            entry.material.emissive_texture = emissive.clone();
+            entry.material.emissive = if emissive.is_some() {
+                win_glow
+            } else {
+                LinearRgba::BLACK
+            };
+        }
+    }
+}
+
+/// Load `assets/packs/world_props_pbr.vpak` (`WPK3` v1) with graceful 128px procedural fallback,
+/// and bind all 11 PBR surface sets across the decoded mesh library.
+/// Returns `true` when loaded from `.vpak`, `false` when using the 128px procedural fallback.
+pub fn attach_surfaces(
+    library: &mut Library,
+    images: &mut Assets<Image>,
+    hardware_bc: bool,
+    mood: Mood,
+) -> bool {
+    let (sets, from_vpak) = vpak::load_surfaces(hardware_bc);
+    attach_surface_sets(library, sets, images, mood);
+    from_vpak
 }
 
 pub fn mesh_triangles(mesh: &Mesh) -> usize {
@@ -208,8 +390,40 @@ pub fn pine_lod_triangles(library: &Library) -> [usize; 3] {
     ["pine", "pine_mid", "pine_far"].map(|name| {
         library
             .get(name)
-            .map_or(1, |(mesh, _)| mesh_triangles(mesh).max(1))
+            .map_or(1, |entry| mesh_triangles(&entry.mesh).max(1))
     })
+}
+
+#[cfg(test)]
+pub(crate) fn encode_wkm3_entry(
+    out: &mut Vec<u8>,
+    name: &str,
+    rough: f32,
+    metal: f32,
+    surface_id: u8,
+    mat_flags: u8,
+    verts: &[([f32; 3], [f32; 3], [f32; 2], u32)],
+) {
+    let name_bytes = name.as_bytes();
+    out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(name_bytes);
+    out.extend_from_slice(&rough.to_le_bytes());
+    out.extend_from_slice(&metal.to_le_bytes());
+    out.push(surface_id);
+    out.push(mat_flags);
+    out.extend_from_slice(&(verts.len() as u32).to_le_bytes());
+    for &(p, n, uv, col) in verts {
+        for c in p {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in n {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        for c in uv {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out.extend_from_slice(&col.to_le_bytes());
+    }
 }
 
 #[test]
@@ -217,10 +431,16 @@ fn world_props_readback_rejects_truncation_and_invalid_owners() {
     let lib = decode(SHAPES).unwrap();
     assert_eq!(lib.len(), 32);
     assert!(decode(&SHAPES[..SHAPES.len() - 1]).is_none());
-    for (name, (mesh, mat)) in &lib {
-        assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some(), "{name} missing UV_0");
-        assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some(), "{name} missing TANGENT");
-        assert_eq!(mat.cull_mode.is_none(), name == "grass");
+    for (name, entry) in &lib {
+        assert!(
+            entry.mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some(),
+            "{name} missing UV_0"
+        );
+        assert!(
+            entry.mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some(),
+            "{name} missing TANGENT"
+        );
+        assert_eq!(entry.material.cull_mode.is_none(), name == "grass");
     }
     let tri_weights = pine_lod_triangles(&lib);
     assert!(tri_weights[0] > tri_weights[1] && tri_weights[1] > tri_weights[2]);
@@ -254,9 +474,110 @@ fn world_props_legacy_wkm1_fallback_still_decodes_with_generated_uv_and_tangent(
         legacy.extend_from_slice(&0x00ce_b79au32.to_le_bytes());
     }
     let lib = decode(&legacy).unwrap();
-    let (mesh, mat) = &lib["wall"];
-    assert_eq!(mesh_triangles(mesh), 1);
-    assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
-    assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
-    assert_eq!(mat.cull_mode, Some(Face::Back));
+    let entry = &lib["wall"];
+    assert_eq!(mesh_triangles(&entry.mesh), 1);
+    assert!(entry.mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
+    assert!(entry.mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+    assert_eq!(entry.material.cull_mode, Some(Face::Back));
+    assert_eq!(entry.surface, surface::SurfaceKind::Stucco);
+    assert!(entry.cast_shadow);
+    assert!(!entry.is_window);
+}
+
+#[test]
+fn world_props_wkm3_roundtrip_alpha_mask_emissive_window_shadow_flags_and_rejection() {
+    let tri = [
+        ([0.0f32, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0], 0x00ff_ffff),
+        ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0], 0x00ff_ffff),
+        ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], 0x00ff_ffff),
+    ];
+
+    let mut wkm3 = Vec::from(&b"WKM3"[..]);
+    encode_wkm3_entry(&mut wkm3, "pine_trunk", 0.90, 0.0, 5, 0, &tri);
+    encode_wkm3_entry(&mut wkm3, "pine", 0.78, 0.0, 6, MAT_FLAG_ALPHA_MASK, &tri);
+    encode_wkm3_entry(
+        &mut wkm3,
+        "grass",
+        0.85,
+        0.0,
+        6,
+        MAT_FLAG_ALPHA_MASK | MAT_FLAG_NO_CAST_SHADOW,
+        &tri,
+    );
+    encode_wkm3_entry(
+        &mut wkm3,
+        "window",
+        0.40,
+        0.10,
+        8,
+        MAT_FLAG_EMISSIVE_WINDOW,
+        &tri,
+    );
+    encode_wkm3_entry(
+        &mut wkm3,
+        "rubble_skirt_01",
+        0.92,
+        0.0,
+        SURFACE_ID_INFER,
+        0,
+        &tri,
+    );
+
+    let mut lib = decode(&wkm3).expect("valid WKM3");
+    assert_eq!(lib.len(), 5);
+
+    let trunk = &lib["pine_trunk"];
+    assert_eq!(trunk.surface, surface::SurfaceKind::Bark);
+    assert_eq!(trunk.material.alpha_mode, AlphaMode::Opaque);
+    assert_eq!(trunk.material.cull_mode, Some(Face::Back));
+    assert!(trunk.cast_shadow);
+    assert!(!trunk.alpha_mask);
+
+    let pine = &lib["pine"];
+    assert_eq!(pine.surface, surface::SurfaceKind::FoliageCards);
+    assert_eq!(pine.material.alpha_mode, AlphaMode::Mask(0.42));
+    assert!(pine.material.double_sided);
+    assert_eq!(pine.material.cull_mode, None);
+    assert!(pine.cast_shadow);
+    assert!(pine.alpha_mask);
+
+    let grass = &lib["grass"];
+    assert_eq!(grass.material.alpha_mode, AlphaMode::Mask(0.42));
+    assert!(grass.material.double_sided);
+    assert_eq!(grass.material.cull_mode, None);
+    assert!(!grass.cast_shadow);
+
+    let win = &lib["window"];
+    assert_eq!(win.surface, surface::SurfaceKind::WindowInterior);
+    assert!(win.is_window);
+    assert!((win.material.perceptual_roughness - 0.08).abs() < 1e-5);
+    assert!((win.material.reflectance - 0.90).abs() < 1e-5);
+
+    let rubble = &lib["rubble_skirt_01"];
+    assert_eq!(rubble.surface, surface::SurfaceKind::Rubble);
+    assert!(rubble.cast_shadow);
+
+    // Attach procedural 128px surface sets with Dusk mood -> window receives emissive texture + warm Dusk glow!
+    let mut images = Assets::<Image>::default();
+    let sets = surface::SurfaceKind::ALL.map(surface::build_surface);
+    attach_surface_sets(&mut lib, sets, &mut images, Mood::Dusk);
+    let win = &lib["window"];
+    assert!(win.material.emissive_texture.is_some());
+    assert!(win.material.emissive.red > 2.0);
+    assert!(win.material.emissive.red > win.material.emissive.blue);
+    assert!(
+        window_emissive_for_mood(Mood::Dusk).red > window_emissive_for_mood(Mood::Golden).red
+    );
+    assert_eq!(window_emissive_for_mood(Mood::Legacy), LinearRgba::BLACK);
+
+    // Rejection checks: truncation, unknown mat_flag bit, invalid surface_id 11.
+    assert!(decode(&wkm3[..wkm3.len() - 1]).is_none());
+
+    let mut bad_flag = Vec::from(&b"WKM3"[..]);
+    encode_wkm3_entry(&mut bad_flag, "bad", 0.5, 0.0, 0, 1 << 4, &tri);
+    assert!(decode(&bad_flag).is_none());
+
+    let mut bad_surface = Vec::from(&b"WKM3"[..]);
+    encode_wkm3_entry(&mut bad_surface, "bad", 0.5, 0.0, 11, 0, &tri);
+    assert!(decode(&bad_surface).is_none());
 }

@@ -268,12 +268,27 @@ struct Slot {
     visit_stamp: u32,
 }
 
-type AssetsByName = BTreeMap<String, (Handle<Mesh>, Handle<StandardMaterial>)>;
+#[derive(Clone)]
+struct LibraryAsset {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+    cast_shadow: bool,
+    is_window: bool,
+}
+
+type AssetsByName = BTreeMap<String, LibraryAsset>;
+
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub(super) struct WorldProp;
+
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub(super) struct BreachRubble;
 
 #[derive(Resource, Default)]
 pub(super) struct Batch {
     library: AssetsByName,
     pine_tris: [usize; 3],
+    last_mood: Option<render::world_light::Mood>,
     generation: Option<u64>,
     window: TerrainWindow,
     terrain_revision: u64,
@@ -292,6 +307,7 @@ pub(super) struct Plant {
     rest: Quat,
     lod: usize,
     pine: bool,
+    trunk: bool,
     rigid: bool,
     wind_tick: i32,
 }
@@ -773,21 +789,220 @@ fn spawn_instances(
     out_entities: &mut Vec<Entity>,
 ) {
     for i in instances {
-        let Some((mesh, mat)) = library.get(&i.kind).cloned() else {
+        let Some(asset) = library.get(&i.kind) else {
             continue;
         };
-        let mut entity = commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat), i.pose));
+        let is_pine = matches!(i.kind.as_str(), "pine" | "pine_mid" | "pine_far");
+        let initial_lod = match i.kind.as_str() {
+            "pine_mid" => 1,
+            "pine_far" => 2,
+            _ => 0,
+        };
+        let mut entity = commands.spawn((
+            WorldProp,
+            Mesh3d(asset.mesh.clone()),
+            MeshMaterial3d(asset.material.clone()),
+            i.pose,
+            Visibility::Inherited,
+        ));
+        if i.kind.starts_with("rubble_skirt") {
+            entity.insert(BreachRubble);
+        }
+        // Cascade-0 foliage shadow optimization: skip distant shadows on mid/far alpha crowns & NO_CAST_SHADOW clutter.
+        if !asset.cast_shadow || (is_pine && initial_lod > 0) {
+            entity.insert(bevy::light::NotShadowCaster);
+        }
         let is_boulder = i.kind.starts_with("boulder");
-        if is_boulder || matches!(i.kind.as_str(), "pine" | "grass" | "shrub") {
+        if is_boulder || is_pine || matches!(i.kind.as_str(), "grass" | "shrub") {
             entity.insert(Plant {
                 rest: i.pose.rotation,
-                lod: 0,
-                pine: i.kind == "pine",
+                lod: initial_lod,
+                pine: is_pine,
+                trunk: false,
                 rigid: is_boulder,
                 wind_tick: i32::MIN,
             });
         }
         out_entities.push(entity.id());
+
+        // Pair alpha-masked pine crowns with the opaque solid `pine_trunk` at the exact same transform & slot.
+        if is_pine {
+            if let Some(trunk) = library.get("pine_trunk") {
+                let mut trunk_entity = commands.spawn((
+                    WorldProp,
+                    Mesh3d(trunk.mesh.clone()),
+                    MeshMaterial3d(trunk.material.clone()),
+                    i.pose,
+                    Visibility::Inherited,
+                    Plant {
+                        rest: i.pose.rotation,
+                        lod: 0,
+                        pine: false,
+                        trunk: true,
+                        rigid: false,
+                        wind_tick: i32::MIN,
+                    },
+                ));
+                if !trunk.cast_shadow {
+                    trunk_entity.insert(bevy::light::NotShadowCaster);
+                }
+                out_entities.push(trunk_entity.id());
+            }
+        }
+    }
+}
+
+fn breach_rubble_kinds(library: &AssetsByName) -> Vec<&'static str> {
+    ["rubble_skirt_01", "rubble_skirt_02", "rubble_skirt_03"]
+        .into_iter()
+        .filter(|name| library.contains_key(*name))
+        .collect()
+}
+
+fn probe_voxel(mask: &Mask, sim_world: Option<&voxel::World>, p: [i32; 3]) -> u32 {
+    if mask.window.holds(p) {
+        mask.cell(p)
+    } else if let Some(world) = sim_world {
+        if p[0] >= 0 && p[1] >= 0 && p[2] >= 0 {
+            u32::from(sim_core::blast::material(world, p))
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
+fn find_rubble_ground_y(
+    mask: &Mask,
+    sim_world: Option<&voxel::World>,
+    tops: &[u16],
+    x: i32,
+    z: i32,
+    base_y: i32,
+) -> Option<i32> {
+    let hi_y = base_y + 2;
+    let lo_y = (base_y - 12).max(1);
+    for y in (lo_y..=hi_y).rev() {
+        if probe_voxel(mask, sim_world, [x, y, z]) == 0
+            && probe_voxel(mask, sim_world, [x, y - 1, z]) != 0
+        {
+            return Some(y);
+        }
+    }
+    // When lower wall courses still stand on solid ground, anchor the rubble skirt cleanly at the grounded wall foot.
+    if base_y >= 1 && probe_voxel(mask, sim_world, [x, base_y - 1, z]) != 0 {
+        return Some(base_y);
+    }
+    let w = mask.window;
+    if w.holds([x, w.origin[1], z]) && !tops.is_empty() {
+        let top = tops[(x as u32 % w.dims[0] + w.dims[0] * (z as u32 % w.dims[2])) as usize] as i32;
+        if top >= lo_y && top <= base_y + 4 {
+            return Some(top);
+        }
+    }
+    None
+}
+
+/// Deterministically spawn 2-3 rotated/scaled rubble skirt piles anchored to the breach base
+/// whenever an architectural `ArchBay` transitions from intact to damaged/breached.
+#[allow(clippy::too_many_arguments)]
+fn append_breach_rubble_skirts(
+    library: &AssetsByName,
+    bounds: Bounds,
+    raw_mat: u16,
+    kind: &str,
+    mask: &Mask,
+    sim_world: Option<&voxel::World>,
+    tops: &[u16],
+    out: &mut Vec<Instance>,
+) {
+    if kind.starts_with("deck") || kind == "rail" || out.len() >= MAX_PROPS {
+        return;
+    }
+    let rubble_kinds = breach_rubble_kinds(library);
+    if rubble_kinds.is_empty() {
+        return;
+    }
+
+    let ext = [0, 1, 2].map(|i| (bounds.hi[i] - bounds.lo[i]).max(1));
+    let vol = i64::from(ext[0]) * i64::from(ext[1]) * i64::from(ext[2]);
+    let step = if vol > 4096 { 2 } else { 1 };
+    let nib = terrain_nibble(raw_mat);
+    let y_span = mask.window.span(1);
+    let mut sum_x = 0i64;
+    let mut sum_z = 0i64;
+    let mut missing = 0i64;
+    let mut z = bounds.lo[2];
+    while z < bounds.hi[2] {
+        let mut y = bounds.lo[1];
+        while y < bounds.hi[1] {
+            let mut x = bounds.lo[0];
+            while x < bounds.hi[0] {
+                let intact_cell = if y >= y_span.start && y < y_span.end && mask.window.holds([x, y, z]) {
+                    mask.cell([x, y, z]) == nib
+                } else if let Some(world) = sim_world {
+                    sim_core::blast::material(world, [x, y, z]) == raw_mat
+                } else {
+                    false
+                };
+                if !intact_cell {
+                    sum_x += i64::from(x);
+                    sum_z += i64::from(z);
+                    missing += 1;
+                }
+                x += step;
+            }
+            y += step;
+        }
+        z += step;
+    }
+    if missing == 0 {
+        return;
+    }
+    let bx = (sum_x / missing) as i32;
+    let bz = (sum_z / missing) as i32;
+
+    let seed = mix32(
+        (bounds.lo[0] as u32).wrapping_mul(0x9e37_79b9)
+            ^ (bounds.lo[1] as u32).wrapping_mul(0x85eb_ca6b)
+            ^ (bounds.lo[2] as u32).wrapping_mul(0xc2b2_ae3d)
+            ^ (bounds.hi[0] as u32).wrapping_mul(0x27d4_eb2f),
+    );
+    let pile_count = 2 + (seed & 1) as usize;
+    let max_span = ext[0].max(ext[2]).max(6) as f32;
+
+    for pi in 0..pile_count {
+        if out.len() >= MAX_PROPS {
+            break;
+        }
+        let s = mix32(seed.wrapping_add((pi as u32 + 1).wrapping_mul(0x9e37_79b9)));
+        let angle = (s & 1023) as f32 * (std::f32::consts::TAU / 1024.0);
+        let radius = if pi == 0 {
+            ((s >> 10) & 3) as f32 * 0.75
+        } else {
+            3.0 + ((s >> 10) & 7) as f32 * 0.70
+        };
+        let px = bx + (angle.cos() * radius).round() as i32;
+        let pz = bz + (angle.sin() * radius).round() as i32;
+        let Some(ground_y) = find_rubble_ground_y(mask, sim_world, tops, px, pz, bounds.lo[1]) else {
+            continue;
+        };
+        let width = (5.0 + ((s >> 14) & 15) as f32 * 0.35).min(max_span);
+        let depth = width * (0.78 + ((s >> 18) & 7) as f32 * 0.06);
+        let height = 2.6 + ((s >> 21) & 15) as f32 * 0.22;
+        let yaw = ((s >> 3) & 1023) as f32 * (std::f32::consts::TAU / 1024.0);
+        let chosen = rubble_kinds[(pi + ((s >> 25) as usize)) % rubble_kinds.len()];
+        out.push(Instance {
+            kind: chosen.into(),
+            pose: Transform::from_translation(Vec3::new(
+                px as f32 + 0.5,
+                ground_y as f32 - 0.15,
+                pz as f32 + 0.5,
+            ))
+            .with_rotation(Quat::from_rotation_y(yaw))
+            .with_scale(Vec3::new(width, height, depth)),
+        });
     }
 }
 
@@ -949,6 +1164,7 @@ fn road(map: &RangeLayout, x: i32, z: i32) -> bool {
 
 fn eval_ground_cell(
     map: &RangeLayout,
+    library: &AssetsByName,
     mask: &Mask,
     tops: &[u16],
     i: i32,
@@ -1005,8 +1221,25 @@ fn eval_ground_cell(
                 w.holds(p) && mask.cell(p) == 6
             });
 
-    let boulder_kinds = ["boulder", "boulder_slab", "boulder_angular"];
-    let b_kind = boulder_kinds[((seed >> 10) % 3) as usize];
+    let mut boulder_kinds = [""; 5];
+    let mut boulder_len = 0usize;
+    for cand in [
+        "boulder",
+        "boulder_slab",
+        "boulder_angular",
+        "boulder_tall",
+        "boulder_flat",
+    ] {
+        if library.contains_key(cand) {
+            boulder_kinds[boulder_len] = cand;
+            boulder_len += 1;
+        }
+    }
+    let b_kind = if boulder_len > 0 {
+        boulder_kinds[((seed >> 10) as usize) % boulder_len]
+    } else {
+        "boulder"
+    };
     let (kind, width, h, is_rock) = match mat {
         _ if shelf && seed % 4 == 0 => (b_kind, 7.2, 4.4, true),
         6 if (slope > 0 || y > map.ground_level + 3) && slope <= 6 && seed % 5 == 0 => {
@@ -1301,6 +1534,18 @@ fn rebuild_damaged_slot(
                 Some(&mut slot.masked_rows),
                 0,
             );
+            if !now_intact {
+                append_breach_rubble_skirts(
+                    library,
+                    *bounds,
+                    *mat,
+                    kind,
+                    mask,
+                    Some(sim_world),
+                    tops,
+                    &mut instances,
+                );
+            }
         }
         SlotSpec::PitchedRoof { tiers, .. } => {
             // Once any roof tier takes damage, hand back from the merged pitched mesh
@@ -1380,6 +1625,30 @@ fn teardown_batch(
     sync_distant_vertical_caps(sim, gas, batch, false);
 }
 
+fn sync_window_emissive(
+    batch: &mut Batch,
+    materials: &mut Assets<StandardMaterial>,
+    active_mood: render::world_light::Mood,
+) {
+    if batch.library.is_empty() || batch.last_mood == Some(active_mood) {
+        return;
+    }
+    let glow = pack::window_emissive_for_mood(active_mood);
+    for asset in batch.library.values() {
+        if !asset.is_window {
+            continue;
+        }
+        if let Some(mut mat) = materials.get_mut(&asset.material) {
+            mat.emissive = if mat.emissive_texture.is_some() {
+                glow
+            } else {
+                LinearRgba::BLACK
+            };
+        }
+    }
+    batch.last_mood = Some(active_mood);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn publish(
     mut commands: Commands,
@@ -1391,7 +1660,13 @@ pub(super) fn publish(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: Option<ResMut<Assets<Image>>>,
+    mood: Option<Res<render::world_light::Mood>>,
+    pbr_bank: Option<Res<model_atlas::PbrMaterialBank>>,
 ) {
+    let active_mood = mood.as_deref().copied().unwrap_or_default();
+    let hardware_bc = pbr_bank.as_deref().is_some_and(|b| b.hardware_bc);
+    sync_window_emissive(&mut batch, &mut materials, active_mood);
+
     let at_map_scale = stream.as_deref().is_some_and(|s| s.map_scale);
     let source = scene.sim.layout.as_ref().and_then(|map| {
         let kit = recipes.maps.iter().find(|k| matches_map(k, map));
@@ -1567,13 +1842,20 @@ pub(super) fn publish(
             return;
         };
         if let Some(ref mut imgs) = images {
-            pack::attach_surfaces(&mut lib, imgs);
+            pack::attach_surfaces(&mut lib, imgs, hardware_bc, active_mood);
         }
         batch.pine_tris = pack::pine_lod_triangles(&lib);
-        for (k, (mesh, material)) in lib {
-            batch
-                .library
-                .insert(k, (meshes.add(mesh), materials.add(material)));
+        batch.last_mood = Some(active_mood);
+        for (k, entry) in lib {
+            batch.library.insert(
+                k,
+                LibraryAsset {
+                    mesh: meshes.add(entry.mesh),
+                    material: materials.add(entry.material),
+                    cast_shadow: entry.cast_shadow,
+                    is_window: entry.is_window,
+                },
+            );
         }
     }
 
@@ -1709,6 +1991,18 @@ pub(super) fn publish(
                                     Some(&mut bay_rows),
                                     0,
                                 );
+                                if !is_intact {
+                                    append_breach_rubble_skirts(
+                                        &batch.library,
+                                        bay,
+                                        block.material,
+                                        k,
+                                        &mask,
+                                        Some(&scene.sim.world),
+                                        &gas.terrain_column_top,
+                                        &mut bay_instances,
+                                    );
+                                }
                                 let out_y = bay.lo[1] < y_span.start || bay.hi[1] > y_span.end;
                                 let xz = [[bay.lo[0], bay.lo[2]], [bay.hi[0], bay.hi[2]]];
                                 let slot_id = slots.len();
@@ -1866,9 +2160,14 @@ pub(super) fn publish(
                 if total_instances >= MAX_PROPS {
                     break;
                 }
-                if let Some((inst, anchor, support_mat)) =
-                    eval_ground_cell(map, &mask, &gas.terrain_column_top, i, j)
-                {
+                if let Some((inst, anchor, support_mat)) = eval_ground_cell(
+                    map,
+                    &batch.library,
+                    &mask,
+                    &gas.terrain_column_top,
+                    i,
+                    j,
+                ) {
                     let xz = [[anchor[0] - 4, anchor[2] - 4], [anchor[0] + 5, anchor[2] + 5]];
                     let slot_id = slots.len();
                     register_slot_tiles(w, xz, slot_id as u32, &mut tile_slots, &mut occupied_tiles);
@@ -1936,10 +2235,18 @@ pub(super) fn publish(
 }
 
 pub(super) fn animate(
+    mut commands: Commands,
     gas: Res<GasInput>,
     cameras: Query<(Option<&Camera>, &Transform, &Projection), With<GasCamera>>,
     mut plants: Query<
-        (&mut Plant, &mut Transform, &mut Mesh3d, &mut Visibility),
+        (
+            Entity,
+            &mut Plant,
+            &mut Transform,
+            &mut Mesh3d,
+            Option<&mut MeshMaterial3d<StandardMaterial>>,
+            &mut Visibility,
+        ),
         Without<GasCamera>,
     >,
     batch: Res<Batch>,
@@ -1971,7 +2278,7 @@ pub(super) fn animate(
     let mut bucket_near = 0usize;
     let mut bucket_mid = 0usize;
     let mut pine_count = 0usize;
-    for (plant, pose, _, _) in &plants {
+    for (_, plant, pose, _, _, _) in &plants {
         if !plant.pine {
             continue;
         }
@@ -2008,7 +2315,7 @@ pub(super) fn animate(
     let mut near_used = 0usize;
     let mut mid_used = 0usize;
 
-    for (mut plant, mut pose, mut mesh, mut visibility) in &mut plants {
+    for (entity, mut plant, mut pose, mut mesh, mat_opt, mut visibility) in &mut plants {
         let dist = pose.translation.distance(camera.translation);
         let pixels = match projection {
             Projection::Perspective(p) => {
@@ -2035,12 +2342,26 @@ pub(super) fn animate(
                 }
             }
             if plant.lod != lod {
-                if let Some((handle, _)) = batch.library.get(lod_names[lod]) {
-                    mesh.0 = handle.clone();
+                if let Some(asset) = batch.library.get(lod_names[lod]) {
+                    mesh.0 = asset.mesh.clone();
+                    if let Some(mut mat) = mat_opt {
+                        mat.0 = asset.material.clone();
+                    }
+                    // Only near Cascade-0 `pine` crowns cast foliage shadows; `pine_mid`/`pine_far` skip shadow pass
+                    // while the opaque paired `pine_trunk` continues casting crisp shadows.
+                    if lod == 0 && asset.cast_shadow {
+                        commands
+                            .entity(entity)
+                            .remove::<bevy::light::NotShadowCaster>();
+                    } else {
+                        commands
+                            .entity(entity)
+                            .insert(bevy::light::NotShadowCaster);
+                    }
                 }
                 plant.lod = lod;
             }
-        } else {
+        } else if !plant.trunk {
             let vis = if pixels < 3.0 {
                 Visibility::Hidden
             } else {
@@ -2213,6 +2534,7 @@ mod tests {
                     rest: Quat::IDENTITY,
                     lod: 0,
                     pine: true,
+                    trunk: false,
                     rigid: false,
                     wind_tick: i32::MIN,
                 },
@@ -2514,5 +2836,343 @@ mod tests {
             assert_eq!(out.len(), count);
             assert_eq!(mask.bits.len() == DIRECTORY, count == 0);
         }
+    }
+
+    #[test]
+    fn world_bindings_breach_rubble_spawns_on_damage_and_clears_on_f3() {
+        // Compact 256x64x256 synthetic village wall so this end-to-end test runs in milliseconds even in debug!
+        let layout = modding::range::RangeLayout::from_ron(
+            r#"(
+                size: (256, 128, 256),
+                ground_level: 16,
+                gun: (180, 16, 180),
+                gun_point: true,
+                target: (180, 16, 128),
+                airburst_on_target: false,
+                clear_min: (0, 0),
+                clear_max: (256, 256),
+                units: [],
+                power_milli: [1000],
+                unit_resistance: 100,
+                procedural_relief: false,
+                forest_regions: Some([]),
+                blocks: [
+                    (min: (32, 16, 48), max: (80, 44, 54), material: 2),
+                ],
+            )"#,
+        )
+        .unwrap();
+        let kit = pack::Kit {
+            schema: "world-kit/1".into(),
+            ground: 16,
+            blocks: vec![[32, 16, 48, 80, 44, 54, 2]],
+            kinds: vec!["wall".into()],
+        };
+        let sim =
+            BlastRange::with_layout(super::super::config(false, false), layout.clone()).unwrap();
+        let mut gas = GasInput::default();
+        gas.params.world_quality.x = 1.0;
+        let win = TerrainWindow {
+            origin: [0, 0, 0],
+            dims: [128, 64, 128],
+        };
+        gas.terrain_words = Arc::new(vec![0u32; win.words()]);
+        gas.terrain_column_top = vec![0; (win.dims[0] * win.dims[2]) as usize];
+        super::super::write_window(&sim, &mut gas, win, None);
+
+        let mut app = App::new();
+        app.insert_resource(test_scene(sim));
+        app.insert_resource(Recipes {
+            maps: vec![kit],
+            shapes: pack::SHAPES.to_vec(),
+        });
+        app.insert_resource(gas);
+        app.init_resource::<Batch>();
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.add_systems(Update, publish);
+
+        // Initial intact spawn.
+        app.update();
+        // Inject synthetic `rubble_skirt_01..03` assets into library (simulating WKM3 merged mesh.bin).
+        {
+            let dummy_mesh = app
+                .world_mut()
+                .resource_mut::<Assets<Mesh>>()
+                .add(Mesh::new(
+                    bevy::render::render_resource::PrimitiveTopology::TriangleList,
+                    bevy::asset::RenderAssetUsages::default(),
+                ));
+            let dummy_mat = app
+                .world_mut()
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial::default());
+            let mut batch = app.world_mut().resource_mut::<Batch>();
+            for name in ["rubble_skirt_01", "rubble_skirt_02", "rubble_skirt_03"] {
+                batch.library.insert(
+                    name.into(),
+                    LibraryAsset {
+                        mesh: dummy_mesh.clone(),
+                        material: dummy_mat.clone(),
+                        cast_shadow: true,
+                        is_window: false,
+                    },
+                );
+            }
+        }
+        let rubble_before = app
+            .world_mut()
+            .query_filtered::<Entity, With<BreachRubble>>()
+            .iter(app.world())
+            .count();
+        assert_eq!(rubble_before, 0, "intact buildings must spawn 0 breach rubble");
+
+        // Breach ONE wall voxel `[56, 26, 50]` -> transitions that ArchBay intact -> damaged!
+        let target_cell = [56, 26, 50];
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(voxel::Edit::dig(
+                target_cell[0] as u32,
+                target_cell[1] as u32,
+                target_cell[2] as u32,
+            ));
+            scene.sim.world.flush();
+        }
+        {
+            let mut g = app.world_mut().resource_mut::<GasInput>();
+            let idx = g.window.index(target_cell).unwrap();
+            let words = Arc::make_mut(&mut g.terrain_words);
+            words[idx / 8] &= !(15 << ((idx % 8) * 4));
+            let w_idx = idx / 8;
+            g.publish_terrain(std::iter::once(w_idx..w_idx + 1));
+            g.prop_dirty = true;
+        }
+        app.update();
+
+        let rubble_entities: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, (With<BreachRubble>, With<WorldProp>)>()
+            .iter(app.world())
+            .collect();
+        assert!(
+            (2..=3).contains(&rubble_entities.len()),
+            "expected 2..=3 breach rubble skirts tagged WorldProp, got {}",
+            rubble_entities.len()
+        );
+        // Every breach rubble entity MUST live inside `batch.slots[..].entities`!
+        {
+            let batch = app.world().resource::<Batch>();
+            let all_slot_entities: BTreeSet<Entity> = batch
+                .slots
+                .iter()
+                .flat_map(|s| s.entities.iter().copied())
+                .collect();
+            for e in &rubble_entities {
+                assert!(
+                    all_slot_entities.contains(e),
+                    "breach rubble entity must be owned by its damaged slot"
+                );
+            }
+        }
+
+        // Toggle F3 voxel mode (`world_quality.x = 0.0`) -> 100% of rubble & world props MUST disappear!
+        app.world_mut()
+            .resource_mut::<GasInput>()
+            .params
+            .world_quality
+            .x = 0.0;
+        app.update();
+        let rubble_after_f3 = app
+            .world_mut()
+            .query_filtered::<Entity, With<BreachRubble>>()
+            .iter(app.world())
+            .count();
+        let props_after_f3 = app
+            .world_mut()
+            .query_filtered::<Entity, With<WorldProp>>()
+            .iter(app.world())
+            .count();
+        assert_eq!(rubble_after_f3, 0, "F3 must despawn all breach rubble skirts");
+        assert_eq!(props_after_f3, 0, "F3 must despawn all WorldProp entities");
+    }
+
+    #[test]
+    fn world_bindings_pine_trunk_pairs_and_lod_toggles_crown_shadow_caster() {
+        let mut app = App::new();
+        app.insert_resource(GasInput::default());
+        app.init_resource::<Batch>();
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.add_systems(Update, animate);
+
+        let mk_mesh = |meshes: &mut Assets<Mesh>| {
+            meshes.add(Mesh::new(
+                bevy::render::render_resource::PrimitiveTopology::TriangleList,
+                bevy::asset::RenderAssetUsages::default(),
+            ))
+        };
+        let (m_pine, m_mid, m_far, m_trunk) = {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            (
+                mk_mesh(&mut meshes),
+                mk_mesh(&mut meshes),
+                mk_mesh(&mut meshes),
+                mk_mesh(&mut meshes),
+            )
+        };
+        let (mat_foliage, mat_trunk) = {
+            let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            (
+                mats.add(StandardMaterial::default()),
+                mats.add(StandardMaterial::default()),
+            )
+        };
+        {
+            let mut batch = app.world_mut().resource_mut::<Batch>();
+            batch.pine_tris = [420, 150, 28];
+            for (name, mesh, mat, shadow) in [
+                ("pine", m_pine.clone(), mat_foliage.clone(), true),
+                ("pine_mid", m_mid.clone(), mat_foliage.clone(), true),
+                ("pine_far", m_far.clone(), mat_foliage.clone(), true),
+                ("pine_trunk", m_trunk.clone(), mat_trunk.clone(), true),
+            ] {
+                batch.library.insert(
+                    name.into(),
+                    LibraryAsset {
+                        mesh,
+                        material: mat,
+                        cast_shadow: shadow,
+                        is_window: false,
+                    },
+                );
+            }
+        }
+
+        // Spawn pine via `spawn_instances` -> MUST produce paired crown + trunk with identical pose!
+        let pose = Transform::from_xyz(0.0, 0.0, 0.0)
+            .with_rotation(Quat::from_rotation_y(0.5))
+            .with_scale(Vec3::new(12.0, 28.0, 12.0));
+        let mut spawned = Vec::new();
+        {
+            let lib = app.world().resource::<Batch>().library.clone();
+            let mut commands = app.world_mut().commands();
+            spawn_instances(
+                &mut commands,
+                &lib,
+                vec![Instance {
+                    kind: "pine".into(),
+                    pose,
+                }],
+                &mut spawned,
+            );
+        }
+        app.world_mut().flush();
+        assert_eq!(spawned.len(), 2, "expected paired pine crown + pine_trunk");
+        let (crown, trunk) = (spawned[0], spawned[1]);
+        assert_eq!(
+            *app.world().get::<Transform>(crown).unwrap(),
+            *app.world().get::<Transform>(trunk).unwrap()
+        );
+        assert!(app.world().get::<bevy::light::NotShadowCaster>(crown).is_none());
+        assert!(app.world().get::<bevy::light::NotShadowCaster>(trunk).is_none());
+
+        // Place camera far away so pine switches to LOD 2 (`pine_far`) -> crown gains `NotShadowCaster`, trunk keeps casting shadows!
+        let cam = app
+            .world_mut()
+            .spawn((
+                GasCamera,
+                Transform::from_xyz(0.0, 20.0, 1200.0),
+                Projection::Perspective(PerspectiveProjection {
+                    fov: 75_f32.to_radians(),
+                    ..default()
+                }),
+            ))
+            .id();
+        app.update();
+        assert_eq!(app.world().get::<Plant>(crown).unwrap().lod, 2);
+        assert_eq!(app.world().get::<Mesh3d>(crown).unwrap().0, m_far);
+        assert!(
+            app.world().get::<bevy::light::NotShadowCaster>(crown).is_some(),
+            "distant pine_far crown must skip shadows"
+        );
+        assert!(
+            app.world().get::<bevy::light::NotShadowCaster>(trunk).is_none(),
+            "opaque pine_trunk must keep casting shadows"
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(trunk).unwrap(),
+            Visibility::Inherited
+        );
+
+        // Move camera close (Cascade-0) + advance wind time -> crown regains shadow casting & sways in lockstep with trunk!
+        app.world_mut().get_mut::<Transform>(cam).unwrap().translation =
+            Vec3::new(0.0, 5.0, 40.0);
+        app.world_mut()
+            .resource_mut::<GasInput>()
+            .params
+            .world_quality
+            .y = 2.0;
+        app.update();
+        assert_eq!(app.world().get::<Plant>(crown).unwrap().lod, 0);
+        assert_eq!(app.world().get::<Mesh3d>(crown).unwrap().0, m_pine);
+        assert!(
+            app.world().get::<bevy::light::NotShadowCaster>(crown).is_none(),
+            "near Cascade-0 pine crown must cast shadows"
+        );
+        assert_eq!(
+            app.world().get::<Transform>(crown).unwrap().rotation,
+            app.world().get::<Transform>(trunk).unwrap().rotation,
+            "paired pine crown and trunk must sway in exact wind lockstep"
+        );
+    }
+
+    #[test]
+    fn world_bindings_dusk_mood_boosts_window_emissive() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let dummy_em = images.add(Image::default());
+        let win_handle = materials.add(StandardMaterial {
+            emissive_texture: Some(dummy_em),
+            emissive: LinearRgba::BLACK,
+            ..default()
+        });
+        let wall_handle = materials.add(StandardMaterial::default());
+        let mut batch = Batch::default();
+        batch.library.insert(
+            "window".into(),
+            LibraryAsset {
+                mesh: Handle::default(),
+                material: win_handle.clone(),
+                cast_shadow: true,
+                is_window: true,
+            },
+        );
+        batch.library.insert(
+            "wall".into(),
+            LibraryAsset {
+                mesh: Handle::default(),
+                material: wall_handle.clone(),
+                cast_shadow: true,
+                is_window: false,
+            },
+        );
+
+        sync_window_emissive(&mut batch, &mut materials, render::world_light::Mood::Golden);
+        let golden_r = materials.get(&win_handle).unwrap().emissive.red;
+        assert!(golden_r > 0.1 && golden_r < 1.0);
+
+        sync_window_emissive(&mut batch, &mut materials, render::world_light::Mood::Dusk);
+        let dusk_em = materials.get(&win_handle).unwrap().emissive;
+        assert!(dusk_em.red > golden_r * 3.0 && dusk_em.red > dusk_em.blue);
+        assert_eq!(
+            materials.get(&wall_handle).unwrap().emissive,
+            LinearRgba::BLACK
+        );
+
+        sync_window_emissive(&mut batch, &mut materials, render::world_light::Mood::Legacy);
+        assert_eq!(
+            materials.get(&win_handle).unwrap().emissive,
+            LinearRgba::BLACK
+        );
     }
 }

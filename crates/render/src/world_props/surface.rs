@@ -1,43 +1,76 @@
 //! Procedural seamless mipmapped PBR detail textures for world-kit props.
 //! Keeps world-kit assets self-contained, crisp under 16x anisotropic filtering,
-//! and independent of optional `foundry` crates.
+//! and provides a 128px fallback when `assets/packs/world_props_pbr.vpak` is absent.
 use crate::{look, tex};
 use bevy::image::Image;
 
-const SIDE: usize = 128;
+pub const SIDE: usize = 128;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
 pub enum SurfaceKind {
-    Stucco,
-    Masonry,
-    RoofTile,
-    MetalSeam,
-    AsphaltDeck,
-    FoliageBark,
-    RockGranite,
+    Stucco = 0,
+    Masonry = 1,
+    RoofTile = 2,
+    MetalSeam = 3,
+    AsphaltDeck = 4,
+    Bark = 5,
+    FoliageCards = 6,
+    RockGranite = 7,
+    WindowInterior = 8,
+    Rubble = 9,
+    HangarTrim = 10,
 }
 
 impl SurfaceKind {
-    pub const ALL: [Self; 7] = [
+    pub const COUNT: usize = 11;
+
+    pub const ALL: [Self; Self::COUNT] = [
         Self::Stucco,
         Self::Masonry,
         Self::RoofTile,
         Self::MetalSeam,
         Self::AsphaltDeck,
-        Self::FoliageBark,
+        Self::Bark,
+        Self::FoliageCards,
         Self::RockGranite,
+        Self::WindowInterior,
+        Self::Rubble,
+        Self::HangarTrim,
     ];
+
+    pub const fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0 => Some(Self::Stucco),
+            1 => Some(Self::Masonry),
+            2 => Some(Self::RoofTile),
+            3 => Some(Self::MetalSeam),
+            4 => Some(Self::AsphaltDeck),
+            5 => Some(Self::Bark),
+            6 => Some(Self::FoliageCards),
+            7 => Some(Self::RockGranite),
+            8 => Some(Self::WindowInterior),
+            9 => Some(Self::Rubble),
+            10 => Some(Self::HangarTrim),
+            _ => None,
+        }
+    }
 }
 
 pub fn kind_for_mesh(name: &str) -> SurfaceKind {
     match name {
-        "wall" | "wall_plain" | "hangar" | "hangar_plain" => SurfaceKind::Stucco,
-        "masonry" | "masonry_plain" | "brick" | "stone" | "chimney" | "pier" | "window"
-        | "door" => SurfaceKind::Masonry,
+        "wall" | "wall_plain" => SurfaceKind::Stucco,
+        "hangar" | "hangar_plain" | "frame" | "door" => SurfaceKind::HangarTrim,
+        "masonry" | "masonry_plain" | "brick" | "stone" | "chimney" | "pier" => {
+            SurfaceKind::Masonry
+        }
+        "window" => SurfaceKind::WindowInterior,
         "roof" | "gable_roof" | "hip_roof" => SurfaceKind::RoofTile,
-        "zinc" | "gable_zinc" | "hip_zinc" | "rail" | "frame" => SurfaceKind::MetalSeam,
+        "zinc" | "gable_zinc" | "hip_zinc" | "rail" => SurfaceKind::MetalSeam,
         "deck" | "deck_center" | "deck_line" | "deck_edge" => SurfaceKind::AsphaltDeck,
-        "pine" | "pine_mid" | "pine_far" | "shrub" | "grass" => SurfaceKind::FoliageBark,
+        "pine_trunk" => SurfaceKind::Bark,
+        "pine" | "pine_mid" | "pine_far" | "shrub" | "grass" => SurfaceKind::FoliageCards,
+        n if n.starts_with("rubble") => SurfaceKind::Rubble,
         _ => SurfaceKind::RockGranite,
     }
 }
@@ -46,6 +79,7 @@ pub struct SurfaceSet {
     pub albedo: Image,
     pub normal: Image,
     pub orm: Image,
+    pub emissive: Option<Image>,
 }
 
 #[derive(Clone, Copy)]
@@ -145,7 +179,11 @@ fn build_mip_tile(level0: Vec<u8>, space: MipSpace) -> look::Tile {
                                     + srgb_to_lin(prev[p11 + c]));
                             next[dst + c] = lin_to_srgb(avg);
                         }
-                        next[dst + 3] = 255;
+                        let a_sum = u16::from(prev[p00 + 3])
+                            + u16::from(prev[p10 + 3])
+                            + u16::from(prev[p01 + 3])
+                            + u16::from(prev[p11 + 3]);
+                        next[dst + 3] = ((a_sum + 2) / 4) as u8;
                     }
                     MipSpace::Linear => {
                         for c in 0..4 {
@@ -190,8 +228,8 @@ fn build_mip_tile(level0: Vec<u8>, space: MipSpace) -> look::Tile {
     }
 }
 
-/// Sample height, neutral albedo detail `[r, g, b]` around `~0.92`, AO `[0..1]`, and roughness factor `[0..1]`.
-fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f32) {
+/// Sample height, albedo detail `[r, g, b]`, AO `[0..1]`, roughness `[0..1]`, and optional emissive `[r, g, b]`.
+fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f32, [f32; 3]) {
     let u = (x as f32 + 0.5) / SIDE as f32;
     let v = (y as f32 + 0.5) / SIDE as f32;
     match kind {
@@ -203,7 +241,7 @@ fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f
             let lum = 0.88 + 0.12 * grain - 0.04 * (1.0 - fine);
             let ao = (0.86 + 0.14 * h).clamp(0.0, 1.0);
             let rough = (0.86 + 0.14 * (1.0 - trowel) + 0.06 * (0.5 - fine)).clamp(0.55, 1.0);
-            (h * 0.55, [lum * 1.01, lum, lum * 0.98], ao, rough)
+            (h * 0.55, [lum * 1.01, lum, lum * 0.98], ao, rough, [0.0; 3])
         }
         SurfaceKind::Masonry => {
             let rows = 8.0f32;
@@ -226,7 +264,7 @@ fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f
                 + bevel * block_tone * (0.90 + 0.12 * stone_grain);
             let ao = (0.60 + 0.40 * bevel * (0.88 + 0.12 * stone_grain)).clamp(0.0, 1.0);
             let rough = (0.98 - 0.16 * bevel + 0.08 * (0.5 - stone_grain)).clamp(0.55, 1.0);
-            (h * 0.95, [lum * 1.01, lum, lum * 0.98], ao, rough)
+            (h * 0.95, [lum * 1.01, lum, lum * 0.98], ao, rough, [0.0; 3])
         }
         SurfaceKind::RoofTile => {
             let rows = 8.0f32;
@@ -246,7 +284,13 @@ fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f
             let ao = (0.56 + 0.30 * lip + 0.14 * groove).clamp(0.0, 1.0);
             let lum = tile_var * (0.76 + 0.22 * lip + 0.08 * grain) * (0.86 + 0.14 * groove);
             let rough = (0.84 + 0.14 * (1.0 - arch) + 0.06 * grain).clamp(0.50, 1.0);
-            (h * 0.95, [lum * 1.02, lum * 0.99, lum * 0.97], ao, rough)
+            (
+                h * 0.95,
+                [lum * 1.02, lum * 0.99, lum * 0.97],
+                ao,
+                rough,
+                [0.0; 3],
+            )
         }
         SurfaceKind::MetalSeam => {
             let seams = 8.0f32;
@@ -255,10 +299,17 @@ fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f
             let brush = value_noise(u, v, 16, 64, 401);
             let wear = fbm(u, v, 12, 409);
             let h = 0.72 * rib + 0.18 * brush + 0.10 * wear;
-            let ao = (0.74 + 0.18 * (1.0 - (rib * (1.0 - rib) * 4.0)) + 0.08 * wear).clamp(0.0, 1.0);
+            let ao = (0.74 + 0.18 * (1.0 - (rib * (1.0 - rib) * 4.0)) + 0.08 * wear)
+                .clamp(0.0, 1.0);
             let lum = 0.88 + 0.09 * rib + 0.07 * brush - 0.05 * (1.0 - wear);
             let rough = (0.78 + 0.18 * (1.0 - wear) - 0.10 * rib).clamp(0.35, 1.0);
-            (h * 0.75, [lum * 0.98, lum, lum * 1.02], ao, rough)
+            (
+                h * 0.75,
+                [lum * 0.98, lum, lum * 1.02],
+                ao,
+                rough,
+                [0.0; 3],
+            )
         }
         SurfaceKind::AsphaltDeck => {
             let grit = value_noise(u, v, 64, 64, 503);
@@ -268,49 +319,189 @@ fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f
             let ao = (0.76 + 0.24 * h).clamp(0.0, 1.0);
             let lum = 0.84 + 0.14 * grit + 0.06 * meso - 0.04 * track;
             let rough = (0.94 - 0.14 * track + 0.08 * (0.5 - grit)).clamp(0.55, 1.0);
-            (h * 0.65, [lum, lum, lum * 1.01], ao, rough)
+            (h * 0.65, [lum, lum, lum * 1.01], ao, rough, [0.0; 3])
         }
-        SurfaceKind::FoliageBark => {
-            if x < SIDE / 2 {
-                // Left half [0..0.5): Furrowed vertical conifer bark
-                let bu = (x as f32 + 0.5) / (SIDE as f32 * 0.5);
-                let furrow = (bu * std::f32::consts::TAU * 7.0
-                    + 2.2 * value_noise(bu, v, 8, 8, 601))
-                .cos()
+        SurfaceKind::Bark => {
+            let furrow =
+                (u * std::f32::consts::TAU * 10.0 + 2.4 * value_noise(u, v, 8, 8, 601)).cos()
                     * 0.5
                     + 0.5;
-                let plate = value_noise(bu, v, 12, 24, 607);
-                let h = 0.66 * furrow + 0.34 * plate;
-                let ao = (0.52 + 0.48 * h).clamp(0.0, 1.0);
-                let lum = 0.74 + 0.24 * furrow + 0.08 * plate;
-                let rough = (0.96 - 0.10 * furrow).clamp(0.65, 1.0);
-                (h * 0.90, [lum * 1.03, lum * 0.99, lum * 0.95], ao, rough)
-            } else {
-                // Right half [0.5..1.0): Radiating conifer needle sprays & leaf veins
-                let nu = ((x - SIDE / 2) as f32 + 0.5) / (SIDE as f32 * 0.5);
-                let fan = ((nu - 0.5) * 26.0 + (v * 9.0).sin() * 1.6).cos() * 0.5 + 0.5;
-                let sprig = value_noise(nu, v, 24, 32, 613);
-                let clump = fbm(nu, v, 10, 619);
-                let h = 0.54 * fan + 0.28 * sprig + 0.18 * clump;
-                let ao = (0.56 + 0.44 * h).clamp(0.0, 1.0);
-                let lum = 0.78 + 0.18 * fan + 0.10 * clump;
-                let rough = (0.88 - 0.14 * fan + 0.08 * sprig).clamp(0.55, 1.0);
-                (h * 0.85, [lum * 0.96, lum * 1.03, lum * 0.95], ao, rough)
-            }
+            let plate = value_noise(u, v, 12, 24, 607);
+            let grain = fbm(u, v, 16, 611);
+            let h = 0.58 * furrow + 0.26 * plate + 0.16 * grain;
+            let ao = (0.50 + 0.50 * h).clamp(0.0, 1.0);
+            let lum = 0.72 + 0.24 * furrow + 0.08 * plate;
+            let rough = (0.96 - 0.10 * furrow).clamp(0.65, 1.0);
+            (
+                h * 0.92,
+                [lum * 1.03, lum * 0.99, lum * 0.94],
+                ao,
+                rough,
+                [0.0; 3],
+            )
+        }
+        SurfaceKind::FoliageCards => {
+            let fan = ((u - 0.5) * 32.0 + (v * 11.0).sin() * 1.8).cos() * 0.5 + 0.5;
+            let sprig = value_noise(u, v, 24, 32, 613);
+            let clump = fbm(u, v, 10, 619);
+            let h = 0.54 * fan + 0.28 * sprig + 0.18 * clump;
+            let ao = (0.56 + 0.44 * h).clamp(0.0, 1.0);
+            let lum = 0.78 + 0.18 * fan + 0.10 * clump;
+            let rough = (0.88 - 0.14 * fan + 0.08 * sprig).clamp(0.55, 1.0);
+            (
+                h * 0.85,
+                [lum * 0.94, lum * 1.04, lum * 0.92],
+                ao,
+                rough,
+                [0.0; 3],
+            )
         }
         SurfaceKind::RockGranite => {
-            let strata = ((v * 5.0 + u * 2.0 + 1.4 * fbm(u, v, 8, 701)) * std::f32::consts::TAU)
-                .sin()
-                * 0.5
-                + 0.5;
+            let strata =
+                ((v * 5.0 + u * 2.0 + 1.4 * fbm(u, v, 8, 701)) * std::f32::consts::TAU).sin()
+                    * 0.5
+                    + 0.5;
             let grain = value_noise(u, v, 48, 48, 709);
             let crack_raw = (fbm(u, v, 12, 719) - 0.48).abs() * 8.0;
             let crack = crack_raw.clamp(0.0, 1.0);
-            let h = (0.46 * strata + 0.34 * grain + 0.20 * fbm(u, v, 16, 727)) * (0.45 + 0.55 * crack);
+            let h =
+                (0.46 * strata + 0.34 * grain + 0.20 * fbm(u, v, 16, 727)) * (0.45 + 0.55 * crack);
             let ao = (0.54 + 0.34 * crack + 0.12 * h).clamp(0.0, 1.0);
             let lum = (0.82 + 0.14 * grain + 0.08 * strata) * (0.76 + 0.24 * crack);
             let rough = (0.94 - 0.12 * grain + 0.08 * (1.0 - crack)).clamp(0.55, 1.0);
-            (h * 0.95, [lum * 1.01, lum, lum * 0.98], ao, rough)
+            (h * 0.95, [lum * 1.01, lum, lum * 0.98], ao, rough, [0.0; 3])
+        }
+        SurfaceKind::WindowInterior => {
+            // 4x4 interior room grid with dark mullions and warm/cool lit interior depth.
+            let gx = u * 4.0;
+            let gy = v * 4.0;
+            let cell_x = gx.floor() as i32;
+            let cell_y = gy.floor() as i32;
+            let fx = gx.fract();
+            let fy = gy.fract();
+            let frame_x = (fx.min(1.0 - fx) / 0.08).clamp(0.0, 1.0);
+            let frame_y = (fy.min(1.0 - fy) / 0.08).clamp(0.0, 1.0);
+            let glass = frame_x.min(frame_y);
+            let grain = value_noise(u, v, 32, 32, 809);
+            let room_seed = hash2(cell_x, cell_y, 4, 4, 811);
+            let lit = if cell_y == 3 {
+                0.08
+            } else {
+                0.35 + 0.65 * room_seed
+            };
+            let warm = cell_y != 1;
+            let pane_rgb = if warm {
+                [0.44 * lit + 0.08, 0.34 * lit + 0.08, 0.22 * lit + 0.09]
+            } else {
+                [0.18 * lit + 0.07, 0.36 * lit + 0.09, 0.44 * lit + 0.12]
+            };
+            let rgb = [
+                0.14 * (1.0 - glass) + pane_rgb[0] * glass,
+                0.15 * (1.0 - glass) + pane_rgb[1] * glass,
+                0.17 * (1.0 - glass) + pane_rgb[2] * glass,
+            ];
+            let glow_mask = glass * (0.55 + 0.45 * (1.0 - (fy - 0.42).abs() * 1.6).clamp(0.0, 1.0));
+            let emissive = if warm {
+                [
+                    glow_mask * lit * 0.95,
+                    glow_mask * lit * 0.72,
+                    glow_mask * lit * 0.38,
+                ]
+            } else {
+                [
+                    glow_mask * lit * 0.32,
+                    glow_mask * lit * 0.76,
+                    glow_mask * lit * 0.92,
+                ]
+            };
+            let h = (1.0 - glass) * 0.85 + glass * (0.18 + 0.16 * grain);
+            let ao = (0.72 + 0.28 * (1.0 - glass)).clamp(0.0, 1.0);
+            let rough = (0.62 * (1.0 - glass) + 0.12 * glass + 0.04 * grain).clamp(0.08, 0.92);
+            (h * 0.80, rgb, ao, rough, emissive)
+        }
+        SurfaceKind::Rubble => {
+            let cells = 6.0f32;
+            let cx = (u * cells).floor() as i32;
+            let cy = (v * cells).floor() as i32;
+            let fx = (u * cells).fract();
+            let fy = (v * cells).fract();
+            let edge = fx.min(1.0 - fx).min(fy.min(1.0 - fy));
+            let chunk = (edge / 0.16).clamp(0.0, 1.0);
+            let tone = 0.68 + 0.30 * hash2(cx, cy, 6, 6, 907);
+            let grit = fbm(u, v, 24, 911);
+            let dust = value_noise(u, v, 48, 48, 919);
+            let h = chunk * (0.55 + 0.45 * grit) + (1.0 - chunk) * 0.14 * dust;
+            let ao = (0.44 + 0.44 * chunk + 0.12 * grit).clamp(0.0, 1.0);
+            let lum = tone * (0.76 + 0.20 * grit + 0.06 * dust) * (0.74 + 0.26 * chunk);
+            let rough = (0.96 - 0.10 * chunk + 0.06 * (0.5 - dust)).clamp(0.65, 1.0);
+            (
+                h * 1.0,
+                [lum * 1.02, lum * 0.99, lum * 0.95],
+                ao,
+                rough,
+                [0.0; 3],
+            )
+        }
+        SurfaceKind::HangarTrim => {
+            // 5 horizontal military-industrial trim bands matching `hangar_bunker_trim.jpg`.
+            let band = (v * 5.0).floor().clamp(0.0, 4.0) as i32;
+            let bv = (v * 5.0).fract();
+            let band_edge = (bv.min(1.0 - bv) / 0.06).clamp(0.0, 1.0);
+            let grain = fbm(u, v, 20, 1009);
+            let fine = value_noise(u, v, 48, 48, 1013);
+            let (h_raw, lum, rough) = match band {
+                0 => {
+                    // Weathered concrete plinth
+                    let seam = ((u * 4.0).fract().min(1.0 - (u * 4.0).fract()) / 0.05).clamp(0.0, 1.0);
+                    (0.45 + 0.35 * seam * grain, 0.78 + 0.14 * grain, 0.88 - 0.08 * fine)
+                }
+                1 => {
+                    // Armored wall panels with pilasters
+                    let panel = ((u * 6.0).fract() - 0.5).abs();
+                    let pilaster = (1.0 - (panel / 0.10).clamp(0.0, 1.0)).max(0.0);
+                    (
+                        0.40 + 0.50 * pilaster + 0.10 * fine,
+                        0.82 + 0.10 * pilaster + 0.06 * grain,
+                        0.66 - 0.12 * pilaster + 0.10 * (1.0 - grain),
+                    )
+                }
+                2 => {
+                    // Recessed blast shutters / louvers
+                    let louver = ((bv * 10.0).fract() - 0.5).abs() * 2.0;
+                    (
+                        0.28 + 0.56 * louver + 0.12 * fine,
+                        0.72 + 0.18 * louver + 0.06 * grain,
+                        0.58 + 0.18 * (1.0 - louver),
+                    )
+                }
+                3 => {
+                    // Conduit / hazard truss strip
+                    let diag = (((u * 12.0 + bv * 2.0).fract()) - 0.5).abs() * 2.0;
+                    (
+                        0.42 + 0.44 * diag + 0.14 * grain,
+                        0.76 + 0.16 * diag,
+                        0.62 + 0.16 * (1.0 - grain),
+                    )
+                }
+                _ => {
+                    // Corrugated roof with ribs & weathering
+                    let rib = (u * std::f32::consts::TAU * 12.0).sin() * 0.5 + 0.5;
+                    (
+                        0.26 + 0.62 * rib + 0.12 * grain,
+                        0.78 + 0.14 * rib - 0.06 * (1.0 - grain),
+                        0.54 + 0.22 * (1.0 - rib),
+                    )
+                }
+            };
+            let h = h_raw * (0.55 + 0.45 * band_edge);
+            let ao = (0.58 + 0.28 * band_edge + 0.14 * h).clamp(0.0, 1.0);
+            (
+                h * 0.90,
+                [lum * 0.99, lum, lum * 1.01],
+                ao,
+                rough.clamp(0.32, 0.98),
+                [0.0; 3],
+            )
         }
     }
 }
@@ -319,11 +510,17 @@ pub fn build_surface(kind: SurfaceKind) -> SurfaceSet {
     let mut heights = vec![0.0f32; SIDE * SIDE];
     let mut albedo = vec![0u8; SIDE * SIDE * 4];
     let mut orm = vec![0u8; SIDE * SIDE * 4];
+    let has_emissive = kind == SurfaceKind::WindowInterior;
+    let mut emissive = if has_emissive {
+        vec![0u8; SIDE * SIDE * 4]
+    } else {
+        Vec::new()
+    };
 
     for y in 0..SIDE {
         for x in 0..SIDE {
             let idx = y * SIDE + x;
-            let (h, rgb, ao, rough) = eval_surface(kind, x, y);
+            let (h, rgb, ao, rough, em) = eval_surface(kind, x, y);
             heights[idx] = h;
             let p = idx * 4;
             albedo[p] = lin_to_srgb(rgb[0]);
@@ -335,6 +532,12 @@ pub fn build_surface(kind: SurfaceKind) -> SurfaceSet {
             orm[p + 1] = (rough * 255.0).round().clamp(0.0, 255.0) as u8;
             orm[p + 2] = 255;
             orm[p + 3] = 255;
+            if has_emissive {
+                emissive[p] = lin_to_srgb(em[0]);
+                emissive[p + 1] = lin_to_srgb(em[1]);
+                emissive[p + 2] = lin_to_srgb(em[2]);
+                emissive[p + 3] = 255;
+            }
         }
     }
 
@@ -342,19 +545,13 @@ pub fn build_surface(kind: SurfaceKind) -> SurfaceSet {
     let strength = match kind {
         SurfaceKind::Stucco => 1.8,
         SurfaceKind::AsphaltDeck => 2.2,
+        SurfaceKind::WindowInterior => 2.4,
         _ => 2.8,
     };
     for y in 0..SIDE {
         for x in 0..SIDE {
-            // Keep FoliageBark's left [0..64) and right [64..128) sub-atlases seam-isolated
-            let (xm, xp) = if kind == SurfaceKind::FoliageBark {
-                let base = if x < SIDE / 2 { 0 } else { SIDE / 2 };
-                let half = SIDE / 2;
-                let lx = x - base;
-                (base + (lx + half - 1) % half, base + (lx + 1) % half)
-            } else {
-                ((x + SIDE - 1) % SIDE, (x + 1) % SIDE)
-            };
+            let xm = (x + SIDE - 1) % SIDE;
+            let xp = (x + 1) % SIDE;
             let ym = (y + SIDE - 1) % SIDE;
             let yp = (y + 1) % SIDE;
             let dx = (heights[y * SIDE + xp] - heights[y * SIDE + xm]) * strength;
@@ -375,11 +572,21 @@ pub fn build_surface(kind: SurfaceKind) -> SurfaceSet {
         albedo: tex::tile_image(build_mip_tile(albedo, MipSpace::Srgb), true),
         normal: tex::tile_image(build_mip_tile(normal, MipSpace::Normal), false),
         orm: tex::tile_image(build_mip_tile(orm, MipSpace::Linear), false),
+        emissive: has_emissive
+            .then(|| tex::tile_image(build_mip_tile(emissive, MipSpace::Srgb), true)),
     }
 }
 
 #[test]
 fn world_props_procedural_pbr_surfaces_have_full_mips_and_unit_normals() {
+    assert_eq!(SurfaceKind::ALL.len(), 11);
+    for (i, kind) in SurfaceKind::ALL.into_iter().enumerate() {
+        assert_eq!(kind as usize, i);
+        assert_eq!(SurfaceKind::from_id(i as u8), Some(kind));
+    }
+    assert_eq!(SurfaceKind::from_id(11), None);
+    assert_eq!(SurfaceKind::from_id(255), None);
+
     let expected_bytes = (((4 * SIDE * SIDE) - 1) / 3) * 4;
     for kind in SurfaceKind::ALL {
         let set = build_surface(kind);
@@ -392,6 +599,13 @@ fn world_props_procedural_pbr_surfaces_have_full_mips_and_unit_normals() {
         assert_eq!(a_data.len(), expected_bytes);
         assert_eq!(n_data.len(), expected_bytes);
         assert_eq!(o_data.len(), expected_bytes);
+        if kind == SurfaceKind::WindowInterior {
+            let em = set.emissive.as_ref().expect("WindowInterior emissive");
+            assert_eq!(em.texture_descriptor.mip_level_count, 8);
+            assert_eq!(em.data.as_ref().unwrap().len(), expected_bytes);
+        } else {
+            assert!(set.emissive.is_none());
+        }
         let mut non_flat = 0usize;
         for px in n_data[..SIDE * SIDE * 4].chunks_exact(4) {
             let nx = f32::from(px[0]) / 127.5 - 1.0;
