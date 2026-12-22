@@ -1,1845 +1,828 @@
 {
-  "compile": {
-    "core_exposed_faces": 9,
-    "exposure_mismatch": 236,
-    "fallback_frames": 0,
-    "frame_count": 13,
-    "frames": [
-      {
-        "barrels": 2,
-        "base": "chassis",
-        "cells": 1373,
-        "core_exposed_faces": 9,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 1715,
-        "exposure_mismatch": 190,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 0,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 1.408e-07,
-        "members": 7,
-        "mesh_only_cells": [
-          [
-            2,
-            11,
-            9
-          ],
-          [
-            2,
-            11,
-            10
-          ],
-          [
-            2,
-            12,
-            8
-          ],
-          [
-            2,
-            12,
-            11
-          ],
-          [
-            2,
-            13,
-            8
-          ],
-          [
-            2,
-            13,
-            11
-          ],
-          [
-            2,
-            14,
-            9
-          ],
-          [
-            2,
-            14,
-            10
-          ],
-          [
-            3,
-            11,
-            8
-          ],
-          [
-            3,
-            11,
-            11
-          ],
-          [
-            3,
-            14,
-            8
-          ],
-          [
-            3,
-            14,
-            11
-          ],
-          [
-            4,
-            11,
-            8
-          ],
-          [
-            4,
-            11,
-            11
-          ],
-          [
-            4,
-            12,
-            5
-          ],
-          [
-            4,
-            12,
-            7
-          ],
-          [
-            4,
-            12,
-            12
-          ],
-          [
-            4,
-            13,
-            7
-          ],
-          [
-            4,
-            13,
-            12
-          ],
-          [
-            4,
-            14,
-            8
-          ],
-          [
-            4,
-            14,
-            11
-          ],
-          [
-            5,
-            11,
-            8
-          ],
-          [
-            5,
-            11,
-            10
-          ],
-          [
-            5,
-            12,
-            9
-          ],
-          [
-            5,
-            12,
-            10
-          ],
-          [
-            5,
-            13,
-            6
-          ],
-          [
-            5,
-            13,
-            9
-          ],
-          [
-            5,
-            13,
-            10
-          ],
-          [
-            5,
-            13,
-            13
-          ],
-          [
-            5,
-            14,
-            6
-          ],
-          [
-            5,
-            14,
-            9
-          ],
-          [
-            5,
-            14,
-            11
-          ],
-          [
-            5,
-            14,
-            13
-          ],
-          [
-            6,
-            11,
-            9
-          ],
-          [
-            6,
-            14,
-            10
-          ],
-          [
-            6,
-            15,
-            9
-          ],
-          [
-            6,
-            15,
-            10
-          ],
-          [
-            7,
-            12,
-            4
-          ],
-          [
-            7,
-            12,
-            5
-          ],
-          [
-            7,
-            12,
-            6
-          ],
-          [
-            7,
-            12,
-            13
-          ],
-          [
-            7,
-            12,
-            14
-          ],
-          [
-            7,
-            13,
-            5
-          ],
-          [
-            7,
-            13,
-            14
-          ],
-          [
-            7,
-            14,
-            9
-          ],
-          [
-            7,
-            14,
-            10
-          ],
-          [
-            7,
-            14,
-            11
-          ],
-          [
-            7,
-            15,
-            8
-          ],
-          [
-            7,
-            15,
-            9
-          ],
-          [
-            7,
-            15,
-            10
-          ],
-          [
-            7,
-            15,
-            11
-          ],
-          [
-            7,
-            18,
-            7
-          ],
-          [
-            7,
-            18,
-            12
-          ],
-          [
-            8,
-            9,
-            8
-          ],
-          [
-            8,
-            9,
-            9
-          ],
-          [
-            8,
-            9,
-            10
-          ],
-          [
-            8,
-            9,
-            11
-          ],
-          [
-            8,
-            9,
-            12
-          ],
-          [
-            8,
-            11,
-            8
-          ],
-          [
-            8,
-            11,
-            9
-          ],
-          [
-            8,
-            11,
-            10
-          ],
-          [
-            8,
-            11,
-            11
-          ],
-          [
-            8,
-            11,
-            12
-          ],
-          [
-            8,
-            12,
-            4
-          ],
-          [
-            8,
-            12,
-            15
-          ],
-          [
-            8,
-            13,
-            4
-          ],
-          [
-            8,
-            13,
-            5
-          ],
-          [
-            8,
-            13,
-            14
-          ],
-          [
-            8,
-            13,
-            15
-          ],
-          [
-            8,
-            14,
-            8
-          ],
-          [
-            8,
-            14,
-            12
-          ],
-          [
-            8,
-            15,
-            9
-          ],
-          [
-            8,
-            15,
-            10
-          ],
-          [
-            8,
-            15,
-            11
-          ],
-          [
-            9,
-            9,
-            8
-          ],
-          [
-            9,
-            9,
-            9
-          ],
-          [
-            9,
-            9,
-            10
-          ],
-          [
-            9,
-            9,
-            11
-          ],
-          [
-            9,
-            9,
-            12
-          ],
-          [
-            9,
-            10,
-            10
-          ],
-          [
-            9,
-            10,
-            11
-          ],
-          [
-            9,
-            11,
-            9
-          ],
-          [
-            9,
-            11,
-            10
-          ],
-          [
-            9,
-            11,
-            11
-          ],
-          [
-            9,
-            11,
-            12
-          ],
-          [
-            9,
-            12,
-            4
-          ],
-          [
-            9,
-            12,
-            15
-          ],
-          [
-            9,
-            13,
-            4
-          ],
-          [
-            9,
-            13,
-            5
-          ],
-          [
-            9,
-            13,
-            14
-          ],
-          [
-            9,
-            13,
-            15
-          ],
-          [
-            9,
-            14,
-            4
-          ],
-          [
-            9,
-            14,
-            15
-          ],
-          [
-            9,
-            20,
-            6
-          ],
-          [
-            10,
-            9,
-            8
-          ],
-          [
-            10,
-            9,
-            9
-          ],
-          [
-            10,
-            9,
-            10
-          ],
-          [
-            10,
-            9,
-            11
-          ],
-          [
-            10,
-            9,
-            12
-          ],
-          [
-            10,
-            10,
-            9
-          ],
-          [
-            10,
-            10,
-            10
-          ],
-          [
-            10,
-            10,
-            11
-          ],
-          [
-            10,
-            11,
-            9
-          ],
-          [
-            10,
-            11,
-            11
-          ],
-          [
-            10,
-            11,
-            12
-          ],
-          [
-            10,
-            12,
-            4
-          ],
-          [
-            10,
-            12,
-            5
-          ],
-          [
-            10,
-            12,
-            14
-          ],
-          [
-            10,
-            12,
-            15
-          ],
-          [
-            10,
-            13,
-            4
-          ],
-          [
-            10,
-            13,
-            5
-          ],
-          [
-            10,
-            13,
-            14
-          ],
-          [
-            10,
-            13,
-            15
-          ],
-          [
-            10,
-            14,
-            4
-          ],
-          [
-            10,
-            14,
-            15
-          ],
-          [
-            10,
-            20,
-            6
-          ],
-          [
-            11,
-            9,
-            8
-          ],
-          [
-            11,
-            9,
-            9
-          ],
-          [
-            11,
-            9,
-            10
-          ],
-          [
-            11,
-            9,
-            11
-          ],
-          [
-            11,
-            9,
-            12
-          ],
-          [
-            11,
-            10,
-            9
-          ],
-          [
-            11,
-            10,
-            10
-          ],
-          [
-            11,
-            11,
-            9
-          ],
-          [
-            11,
-            11,
-            10
-          ],
-          [
-            11,
-            11,
-            11
-          ],
-          [
-            11,
-            11,
-            12
-          ],
-          [
-            11,
-            12,
-            3
-          ],
-          [
-            11,
-            12,
-            4
-          ],
-          [
-            11,
-            12,
-            15
-          ],
-          [
-            11,
-            12,
-            16
-          ],
-          [
-            11,
-            13,
-            4
-          ],
-          [
-            11,
-            13,
-            15
-          ],
-          [
-            11,
-            18,
-            7
-          ],
-          [
-            11,
-            18,
-            8
-          ],
-          [
-            11,
-            18,
-            9
-          ],
-          [
-            11,
-            18,
-            10
-          ],
-          [
-            11,
-            18,
-            11
-          ],
-          [
-            11,
-            18,
-            12
-          ],
-          [
-            11,
-            20,
-            6
-          ],
-          [
-            11,
-            20,
-            12
-          ],
-          [
-            12,
-            9,
-            8
-          ],
-          [
-            12,
-            9,
-            9
-          ],
-          [
-            12,
-            9,
-            10
-          ],
-          [
-            12,
-            9,
-            11
-          ],
-          [
-            12,
-            9,
-            12
-          ],
-          [
-            12,
-            11,
-            8
-          ],
-          [
-            12,
-            11,
-            9
-          ],
-          [
-            12,
-            11,
-            10
-          ],
-          [
-            12,
-            11,
-            11
-          ],
-          [
-            12,
-            11,
-            12
-          ],
-          [
-            12,
-            12,
-            5
-          ],
-          [
-            12,
-            12,
-            14
-          ],
-          [
-            12,
-            13,
-            4
-          ],
-          [
-            12,
-            13,
-            5
-          ],
-          [
-            12,
-            13,
-            14
-          ],
-          [
-            12,
-            13,
-            15
-          ],
-          [
-            12,
-            14,
-            8
-          ],
-          [
-            12,
-            14,
-            12
-          ],
-          [
-            12,
-            15,
-            8
-          ],
-          [
-            12,
-            19,
-            7
-          ],
-          [
-            12,
-            19,
-            8
-          ],
-          [
-            12,
-            19,
-            9
-          ],
-          [
-            12,
-            19,
-            10
-          ],
-          [
-            12,
-            19,
-            11
-          ],
-          [
-            12,
-            19,
-            12
-          ],
-          [
-            12,
-            20,
-            6
-          ],
-          [
-            12,
-            20,
-            12
-          ],
-          [
-            12,
-            21,
-            9
-          ],
-          [
-            12,
-            21,
-            10
-          ],
-          [
-            13,
-            14,
-            7
-          ],
-          [
-            13,
-            14,
-            12
-          ],
-          [
-            13,
-            20,
-            6
-          ],
-          [
-            13,
-            20,
-            12
-          ],
-          [
-            13,
-            21,
-            7
-          ],
-          [
-            13,
-            21,
-            11
-          ],
-          [
-            13,
-            22,
-            8
-          ],
-          [
-            13,
-            22,
-            9
-          ],
-          [
-            13,
-            22,
-            10
-          ],
-          [
-            13,
-            22,
-            11
-          ],
-          [
-            14,
-            22,
-            11
-          ],
-          [
-            15,
-            22,
-            11
-          ],
-          [
-            18,
-            20,
-            6
-          ],
-          [
-            18,
-            20,
-            7
-          ],
-          [
-            18,
-            20,
-            11
-          ],
-          [
-            18,
-            20,
-            12
-          ],
-          [
-            18,
-            21,
-            6
-          ],
-          [
-            18,
-            21,
-            7
-          ],
-          [
-            18,
-            21,
-            11
-          ],
-          [
-            18,
-            21,
-            12
-          ]
-        ],
-        "mesh_only_exposed": 190,
-        "non_live": 342,
-        "pins": 52,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 143,
-        "threshold": 0.18,
-        "triangles": 5224,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      },
-      {
-        "barrels": 0,
-        "base": "ForePortThigh",
-        "cells": 76,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 137,
-        "exposure_mismatch": 7,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 1,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 2.1559e-06,
-        "members": 1,
-        "mesh_only_cells": [
-          [
-            13,
-            12,
-            3
-          ],
-          [
-            13,
-            12,
-            4
-          ],
-          [
-            13,
-            13,
-            3
-          ],
-          [
-            14,
-            12,
-            4
-          ],
-          [
-            14,
-            13,
-            3
-          ],
-          [
-            15,
-            9,
-            2
-          ],
-          [
-            16,
-            8,
-            1
-          ]
-        ],
-        "mesh_only_exposed": 7,
-        "non_live": 61,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 23,
-        "threshold": 0.18,
-        "triangles": 533,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      },
-      {
-        "barrels": 0,
-        "base": "ForePortShin",
-        "cells": 56,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 132,
-        "exposure_mismatch": 3,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 2,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 3.417e-07,
-        "members": 1,
-        "mesh_only_cells": [
-          [
-            15,
-            2,
-            1
-          ],
-          [
-            16,
-            5,
-            1
-          ]
-        ],
-        "mesh_only_exposed": 2,
-        "non_live": 76,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 23,
-        "threshold": 0.18,
-        "triangles": 552,
-        "voxel_only_cells": [
-          [
-            15,
-            3,
-            1
-          ]
-        ],
-        "voxel_only_exposed": 1
-      },
-      {
-        "barrels": 0,
-        "base": "ForePortFoot",
-        "cells": 32,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 64,
-        "exposure_mismatch": 2,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 3,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 3.9e-09,
-        "members": 1,
-        "mesh_only_cells": [
-          [
-            16,
-            1,
-            1
-          ],
-          [
-            16,
-            1,
-            2
-          ]
-        ],
-        "mesh_only_exposed": 2,
-        "non_live": 32,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 16,
-        "threshold": 0.18,
-        "triangles": 452,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      },
-      {
-        "barrels": 0,
-        "base": "ForeStarboardThigh",
-        "cells": 76,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 141,
-        "exposure_mismatch": 9,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 4,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 1.3246e-06,
-        "members": 1,
-        "mesh_only_cells": [
-          [
-            13,
-            13,
-            15
-          ],
-          [
-            13,
-            13,
-            16
-          ],
-          [
-            13,
-            14,
-            16
-          ],
-          [
-            14,
-            13,
-            15
-          ],
-          [
-            14,
-            14,
-            16
-          ],
-          [
-            15,
-            11,
-            16
-          ],
-          [
-            16,
-            11,
-            17
-          ],
-          [
-            17,
-            9,
-            18
-          ],
-          [
-            17,
-            10,
-            17
-          ]
-        ],
-        "mesh_only_exposed": 9,
-        "non_live": 65,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 23,
-        "threshold": 0.18,
-        "triangles": 534,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      },
-      {
-        "barrels": 0,
-        "base": "ForeStarboardShin",
-        "cells": 56,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 132,
-        "exposure_mismatch": 3,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 5,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 3.051e-07,
-        "members": 1,
-        "mesh_only_cells": [
-          [
-            16,
-            3,
-            18
-          ],
-          [
-            17,
-            6,
-            18
-          ]
-        ],
-        "mesh_only_exposed": 2,
-        "non_live": 76,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 23,
-        "threshold": 0.18,
-        "triangles": 552,
-        "voxel_only_cells": [
-          [
-            17,
-            7,
-            17
-          ]
-        ],
-        "voxel_only_exposed": 1
-      },
-      {
-        "barrels": 0,
-        "base": "ForeStarboardFoot",
-        "cells": 40,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 84,
-        "exposure_mismatch": 0,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 6,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 2.72e-08,
-        "members": 1,
-        "mesh_only_cells": [],
-        "mesh_only_exposed": 0,
-        "non_live": 44,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 16,
-        "threshold": 0.18,
-        "triangles": 458,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      },
-      {
-        "barrels": 0,
-        "base": "RearPortThigh",
-        "cells": 76,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 137,
-        "exposure_mismatch": 7,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 7,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 5.4092e-06,
-        "members": 1,
-        "mesh_only_cells": [
-          [
-            2,
-            8,
-            1
-          ],
-          [
-            3,
-            9,
-            2
-          ],
-          [
-            4,
-            12,
-            4
-          ],
-          [
-            4,
-            13,
-            3
-          ],
-          [
-            5,
-            12,
-            3
-          ],
-          [
-            5,
-            12,
-            4
-          ],
-          [
-            5,
-            13,
-            3
-          ]
-        ],
-        "mesh_only_exposed": 7,
-        "non_live": 61,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 23,
-        "threshold": 0.18,
-        "triangles": 522,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      },
-      {
-        "barrels": 0,
-        "base": "RearPortShin",
-        "cells": 57,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 136,
-        "exposure_mismatch": 4,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 8,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 6.396e-07,
-        "members": 1,
-        "mesh_only_cells": [
-          [
-            2,
-            6,
-            1
-          ],
-          [
-            3,
-            4,
-            1
-          ],
-          [
-            3,
-            5,
-            1
-          ],
-          [
-            4,
-            2,
-            1
-          ]
-        ],
-        "mesh_only_exposed": 4,
-        "non_live": 79,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 23,
-        "threshold": 0.18,
-        "triangles": 565,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      },
-      {
-        "barrels": 0,
-        "base": "RearPortFoot",
-        "cells": 32,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 64,
-        "exposure_mismatch": 2,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 9,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 3.9e-09,
-        "members": 1,
-        "mesh_only_cells": [
-          [
-            6,
-            1,
-            1
-          ],
-          [
-            6,
-            1,
-            2
-          ]
-        ],
-        "mesh_only_exposed": 2,
-        "non_live": 32,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 16,
-        "threshold": 0.18,
-        "triangles": 452,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      },
-      {
-        "barrels": 0,
-        "base": "RearStarboardThigh",
-        "cells": 87,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 145,
-        "exposure_mismatch": 7,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 10,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 5.3175e-06,
-        "members": 1,
-        "mesh_only_cells": [
-          [
-            3,
-            7,
-            18
-          ],
-          [
-            3,
-            10,
-            17
-          ],
-          [
-            4,
-            10,
-            16
-          ],
-          [
-            4,
-            13,
-            15
-          ],
-          [
-            4,
-            14,
-            16
-          ],
-          [
-            5,
-            13,
-            15
-          ],
-          [
-            5,
-            14,
-            16
-          ]
-        ],
-        "mesh_only_exposed": 7,
-        "non_live": 58,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 23,
-        "threshold": 0.18,
-        "triangles": 524,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      },
-      {
-        "barrels": 0,
-        "base": "RearStarboardShin",
-        "cells": 49,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 128,
-        "exposure_mismatch": 0,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 11,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 1.0805e-06,
-        "members": 1,
-        "mesh_only_cells": [],
-        "mesh_only_exposed": 0,
-        "non_live": 79,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 23,
-        "threshold": 0.18,
-        "triangles": 566,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      },
-      {
-        "barrels": 0,
-        "base": "RearStarboardFoot",
-        "cells": 32,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.18,
-        "evaluated": 64,
-        "exposure_mismatch": 2,
-        "fallback": false,
-        "fallback_reason": null,
-        "index": 12,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 3.9e-09,
-        "members": 1,
-        "mesh_only_cells": [
-          [
-            7,
-            1,
-            17
-          ],
-          [
-            7,
-            1,
-            18
-          ]
-        ],
-        "mesh_only_exposed": 2,
-        "non_live": 32,
-        "pins": 0,
-        "size": [
-          20,
-          25,
-          20
-        ],
-        "solids": 16,
-        "threshold": 0.18,
-        "triangles": 452,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      }
-    ],
-    "kind": "Strider",
-    "max_offset_cells": 1.414,
-    "max_volume_error": 5.4092e-06,
-    "mesh_only_exposed": 234,
-    "total_cells": 2042,
-    "total_disconnected": 0,
-    "total_evaluated": 3079,
-    "total_non_live": 1037,
-    "total_solids": 391,
-    "total_triangles": 11386,
-    "voxel_only_exposed": 2,
-    "vxm_bytes": 737591
-  },
-  "envelope_m": {
-    "max": [
-      4.0,
-      4.82964,
-      3.90452
-    ],
-    "min": [
-      0.158519,
-      0.0,
-      0.09548
-    ],
-    "size": [
-      3.841481,
-      4.82964,
-      3.80904
-    ]
-  },
-  "files": {
-    "body.json": {
-      "bytes": 269039,
-      "sha256": "da2db4c1ef89e48cab07cdac9430e422ab08327e5a15e016f6edd133e8087aaf"
-    },
-    "model.glb": {
-      "bytes": 953944,
-      "sha256": "94c40c71e47f1520f332ec564c43c37f1888505d3a14d7385e068abf5d8d0213"
-    },
-    "model.vxm": {
-      "bytes": 737591,
-      "sha256": "e716124015e99e19f2d3e9432f83b8bbe5e6645437227889c9ffba0b794826be"
-    }
-  },
-  "geometry": {
-    "frames": 13,
-    "solids": 391,
-    "triangles": 15100
-  },
   "kind": "Strider",
+  "format": "VXM2",
+  "version": 3,
+  "title": "Strider T1",
+  "callsign": "Autocannon walker",
   "mm": 200,
-  "semantic_members": {
-    "all": [
-      "chassis",
-      "keel",
-      "powerplant",
-      "port_cowl",
-      "starboard_cowl",
-      "crown",
-      "optic_yoke",
-      "ForePortThigh",
-      "ForePortShin",
-      "ForePortFoot",
-      "ForeStarboardThigh",
-      "ForeStarboardShin",
-      "ForeStarboardFoot",
-      "RearPortThigh",
-      "RearPortShin",
-      "RearPortFoot",
-      "RearStarboardThigh",
-      "RearStarboardShin",
-      "RearStarboardFoot"
-    ],
-    "by_frame": [
-      {
-        "base": "chassis",
-        "drive": [],
-        "frame": 0,
-        "names": [
-          "chassis",
-          "keel",
-          "powerplant",
-          "port_cowl",
-          "starboard_cowl",
-          "crown",
-          "optic_yoke"
-        ],
-        "size": [
-          20,
-          25,
-          20
-        ]
+  "frame_count": 13,
+  "frames": [
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 17,
+      "cells": 1373,
+      "input_tris": 8584,
+      "sliced_verts": 40243,
+      "sliced_tris": 38353,
+      "intact_verts": 22508,
+      "intact_tris": 8584,
+      "liner_tris": 2238,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 279,
+        "energy_shield_tris": 0
       },
-      {
-        "base": "ForePortThigh",
-        "drive": [],
-        "frame": 1,
-        "names": [
-          "ForePortThigh"
+      "attach": null,
+      "barrels": [
+        [
+          [
+            14,
+            20,
+            6
+          ],
+          [
+            20,
+            22,
+            8
+          ],
+          0
         ],
-        "size": [
-          20,
-          25,
-          20
+        [
+          [
+            14,
+            20,
+            11
+          ],
+          [
+            20,
+            22,
+            13
+          ],
+          0
         ]
+      ]
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 76,
+      "input_tris": 1324,
+      "sliced_verts": 5869,
+      "sliced_tris": 5489,
+      "intact_verts": 3496,
+      "intact_tris": 1324,
+      "liner_tris": 78,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
       },
-      {
-        "base": "ForePortShin",
-        "drive": [],
-        "frame": 2,
-        "names": [
-          "ForePortShin"
+      "attach": {
+        "at": [
+          14,
+          13,
+          4
         ],
-        "size": [
-          20,
-          25,
-          20
-        ]
+        "pivot": [
+          14,
+          13,
+          4
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 0,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
       },
-      {
-        "base": "ForePortFoot",
-        "drive": [],
-        "frame": 3,
-        "names": [
-          "ForePortFoot"
-        ],
-        "size": [
-          20,
-          25,
-          20
-        ]
+      "barrels": []
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 56,
+      "input_tris": 1324,
+      "sliced_verts": 5353,
+      "sliced_tris": 4710,
+      "intact_verts": 3609,
+      "intact_tris": 1324,
+      "liner_tris": 112,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
       },
-      {
-        "base": "ForeStarboardThigh",
-        "drive": [],
-        "frame": 4,
-        "names": [
-          "ForeStarboardThigh"
+      "attach": {
+        "at": [
+          17,
+          8,
+          2
         ],
-        "size": [
-          20,
-          25,
-          20
-        ]
+        "pivot": [
+          17,
+          8,
+          2
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 1,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
       },
-      {
-        "base": "ForeStarboardShin",
-        "drive": [],
-        "frame": 5,
-        "names": [
-          "ForeStarboardShin"
-        ],
-        "size": [
-          20,
-          25,
-          20
-        ]
+      "barrels": []
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 32,
+      "input_tris": 704,
+      "sliced_verts": 2355,
+      "sliced_tris": 2095,
+      "intact_verts": 1794,
+      "intact_tris": 704,
+      "liner_tris": 72,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
       },
-      {
-        "base": "ForeStarboardFoot",
-        "drive": [],
-        "frame": 6,
-        "names": [
-          "ForeStarboardFoot"
+      "attach": {
+        "at": [
+          15,
+          2,
+          2
         ],
-        "size": [
-          20,
-          25,
-          20
-        ]
+        "pivot": [
+          15,
+          2,
+          2
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 2,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
       },
-      {
-        "base": "RearPortThigh",
-        "drive": [],
-        "frame": 7,
-        "names": [
-          "RearPortThigh"
-        ],
-        "size": [
-          20,
-          25,
-          20
-        ]
+      "barrels": []
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 76,
+      "input_tris": 1324,
+      "sliced_verts": 6214,
+      "sliced_tris": 5790,
+      "intact_verts": 3603,
+      "intact_tris": 1324,
+      "liner_tris": 120,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
       },
-      {
-        "base": "RearPortShin",
-        "drive": [],
-        "frame": 8,
-        "names": [
-          "RearPortShin"
+      "attach": {
+        "at": [
+          14,
+          14,
+          16
         ],
-        "size": [
-          20,
-          25,
-          20
-        ]
+        "pivot": [
+          14,
+          14,
+          16
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 0,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
       },
-      {
-        "base": "RearPortFoot",
-        "drive": [],
-        "frame": 9,
-        "names": [
-          "RearPortFoot"
-        ],
-        "size": [
-          20,
-          25,
-          20
-        ]
+      "barrels": []
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 56,
+      "input_tris": 1324,
+      "sliced_verts": 5347,
+      "sliced_tris": 4700,
+      "intact_verts": 3588,
+      "intact_tris": 1324,
+      "liner_tris": 112,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
       },
-      {
-        "base": "RearStarboardThigh",
-        "drive": [],
-        "frame": 10,
-        "names": [
-          "RearStarboardThigh"
+      "attach": {
+        "at": [
+          18,
+          9,
+          18
         ],
-        "size": [
-          20,
-          25,
-          20
-        ]
+        "pivot": [
+          18,
+          9,
+          18
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 4,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
       },
-      {
-        "base": "RearStarboardShin",
-        "drive": [],
-        "frame": 11,
-        "names": [
-          "RearStarboardShin"
-        ],
-        "size": [
-          20,
-          25,
-          20
-        ]
+      "barrels": []
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 40,
+      "input_tris": 704,
+      "sliced_verts": 2385,
+      "sliced_tris": 2131,
+      "intact_verts": 1770,
+      "intact_tris": 704,
+      "liner_tris": 92,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
       },
-      {
-        "base": "RearStarboardFoot",
-        "drive": [],
-        "frame": 12,
-        "names": [
-          "RearStarboardFoot"
+      "attach": {
+        "at": [
+          16,
+          3,
+          18
         ],
-        "size": [
-          20,
-          25,
-          20
-        ]
-      }
-    ]
+        "pivot": [
+          16,
+          3,
+          18
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 5,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
+      },
+      "barrels": []
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 76,
+      "input_tris": 1324,
+      "sliced_verts": 5971,
+      "sliced_tris": 5594,
+      "intact_verts": 3504,
+      "intact_tris": 1324,
+      "liner_tris": 78,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
+      },
+      "attach": {
+        "at": [
+          5,
+          13,
+          4
+        ],
+        "pivot": [
+          5,
+          13,
+          4
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 0,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
+      },
+      "barrels": []
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 57,
+      "input_tris": 1324,
+      "sliced_verts": 5538,
+      "sliced_tris": 4944,
+      "intact_verts": 3602,
+      "intact_tris": 1324,
+      "liner_tris": 94,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
+      },
+      "attach": {
+        "at": [
+          2,
+          8,
+          2
+        ],
+        "pivot": [
+          2,
+          8,
+          2
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 7,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
+      },
+      "barrels": []
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 32,
+      "input_tris": 704,
+      "sliced_verts": 2355,
+      "sliced_tris": 2095,
+      "intact_verts": 1754,
+      "intact_tris": 704,
+      "liner_tris": 72,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
+      },
+      "attach": {
+        "at": [
+          5,
+          2,
+          2
+        ],
+        "pivot": [
+          5,
+          2,
+          2
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 8,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
+      },
+      "barrels": []
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 87,
+      "input_tris": 1324,
+      "sliced_verts": 6238,
+      "sliced_tris": 5627,
+      "intact_verts": 3524,
+      "intact_tris": 1324,
+      "liner_tris": 96,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
+      },
+      "attach": {
+        "at": [
+          5,
+          14,
+          16
+        ],
+        "pivot": [
+          5,
+          14,
+          16
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 0,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
+      },
+      "barrels": []
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 49,
+      "input_tris": 1324,
+      "sliced_verts": 5281,
+      "sliced_tris": 4518,
+      "intact_verts": 3522,
+      "intact_tris": 1324,
+      "liner_tris": 114,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
+      },
+      "attach": {
+        "at": [
+          3,
+          7,
+          18
+        ],
+        "pivot": [
+          3,
+          7,
+          18
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 10,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
+      },
+      "barrels": []
+    },
+    {
+      "dims": [
+        20,
+        25,
+        20
+      ],
+      "split": 0,
+      "cells": 32,
+      "input_tris": 704,
+      "sliced_verts": 2376,
+      "sliced_tris": 2106,
+      "intact_verts": 1752,
+      "intact_tris": 704,
+      "liner_tris": 72,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 0,
+        "energy_shield_tris": 0
+      },
+      "attach": {
+        "at": [
+          6,
+          2,
+          18
+        ],
+        "pivot": [
+          6,
+          2,
+          18
+        ],
+        "parent": 0,
+        "rot": [
+          0,
+          0,
+          0
+        ],
+        "turret": false,
+        "carrier": 11,
+        "pads": 2,
+        "faces": 4,
+        "hold": null
+      },
+      "barrels": []
+    }
+  ],
+  "dims": [
+    20,
+    25,
+    20
+  ],
+  "turret_y": 17,
+  "scale_m": 1.0,
+  "turret_pivot_cells": [
+    10.0,
+    17,
+    10.0
+  ],
+  "turret_pivot_glb": [
+    0,
+    3.4000000000000004,
+    0
+  ],
+  "core": [
+    9,
+    11,
+    9,
+    3
+  ],
+  "fuel": [
+    3,
+    13,
+    10
+  ],
+  "roles": {
+    "armour": 1667,
+    "core": 27,
+    "engine": 144,
+    "weapon": 181,
+    "sensor": 23
   },
-  "source": "authored",
-  "threshold": 0.18
+  "barrels": [
+    [
+      [
+        14,
+        20,
+        6
+      ],
+      [
+        20,
+        22,
+        8
+      ],
+      0
+    ],
+    [
+      [
+        14,
+        20,
+        11
+      ],
+      [
+        20,
+        22,
+        13
+      ],
+      0
+    ]
+  ],
+  "audit": {
+    "max_tri_span": 1.0,
+    "max_outside_owner_cells": 0.0,
+    "outside_owner_tris": 0,
+    "wrong_layer_tris": 0,
+    "cross_turret_y_tris": 0,
+    "degenerate_tris": 0,
+    "max_abs_nt": 5.960464477539063e-08,
+    "team_tint_tris": 279,
+    "energy_shield_tris": 0,
+    "min_n_len": 0.9999999403953552,
+    "min_t_len": 0.9999999403953552
+  },
+  "tex_size": 2048,
+  "emissive_strength": 4.5,
+  "roughness_scale": 1.0,
+  "metallic_scale": 1.0,
+  "texture_bytes": {
+    "albedo": 3480843,
+    "normal": 5298896,
+    "orm": 4096617,
+    "emissive": 1599,
+    "burned_orm": 870006
+  },
+  "sections": {
+    "header": 240,
+    "cells": 10210,
+    "vertices": 4585200,
+    "triangles": 1410432,
+    "intact_counts": 104,
+    "intact_vertices": 2785248,
+    "intact_triangles": 307888,
+    "albedo": 3480843,
+    "normal": 5298896,
+    "orm": 4096617,
+    "emissive": 1599,
+    "burned_orm": 870006
+  },
+  "map_sizes": {
+    "albedo": 2048,
+    "normal": 2048,
+    "orm": 2048,
+    "burned_orm": 1024,
+    "emissive": 256
+  },
+  "mip_bytes": {
+    "albedo": 5592432,
+    "normal": 5592432,
+    "orm": 5592432,
+    "burned_orm": 1398128,
+    "emissive": 349524
+  },
+  "decoded_bytes": {
+    "albedo": 4194304,
+    "normal": 4194304,
+    "orm": 4194304,
+    "burned_orm": 1048576,
+    "emissive": 262144
+  },
+  "envelope_m": [
+    3.7998,
+    4.7998,
+    3.809
+  ],
+  "vxm_bytes": 22847283,
+  "cells": 2042,
+  "input_tris": 21992,
+  "intact_tris": 21992,
+  "intact_verts": 58026,
+  "sliced_tris": 88152,
+  "sliced_verts": 95525,
+  "liner_tris": 3350,
+  "pivot_error_m": 0.0
 }

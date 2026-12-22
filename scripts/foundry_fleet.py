@@ -1306,56 +1306,42 @@ def _validate_existing_form(
     return body, stats
 
 
-def _validate_intact_hero(data: bytes, stats: dict[str, Any]) -> None:
-    """Keep catalog verification independent of the NumPy/Pillow asset toolchain."""
-    nv, nt = stats["intact_verts"], stats["intact_tris"]
-    start = len(data)-8-48*nv-14*nt
-    _require(start >= 22 and 3 <= nv <= 500_000 and 0 < nt <= 500_000
-             and struct.unpack_from("<II", data, start) == (nv, nt), "Invalid intact frame")
-    triangles = start+8+48*nv
-    view = memoryview(data)
-    split = stats["turret_y"]
-    heights = [y for (y,) in struct.iter_unpack("<4xf40x", view[start+8:triangles])]
-    groups = set()
-    for a, b, c, layer, flags in struct.iter_unpack("<3IBB", view[triangles:]):
-        _require(max(a, b, c) < nv and a != b and b != c and c != a and flags <= 3,
-                 "Invalid intact indices or material flags")
-        y = heights[a], heights[b], heights[c]
-        _require((layer == 0 and (not split or min(y) < split and max(y) <= split))
-                 or (layer == 1 and split and min(y) >= split), "Invalid intact turret split")
-        groups.add(flags)
-    sliced_flags = data[start-16*stats["sliced_tris"]+15:start:16]
-    _require(groups == set(sliced_flags), "Intact and sliced material groups disagree")
+def _verify_vxm2(folder: Path, kind: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Compare every local grid with its immutable physical control."""
+    from vxm2_to_foundry import read_frames, visual_stats
+
+    body = json.loads((folder / "body.json").read_bytes())
+    validate_body_json(body, expected_kind=kind)
+    data = (folder / "model.vxm").read_bytes()
+    frames = read_frames(data, expected_frames=len(body["frames"]))
+    stats = visual_stats(folder, data, require_binding=True, frames=frames)
+    _require(stats["format"] == "VXM2" and stats["version"] == data[4]
+             and stats["vxm_bytes"] == len(data), f"{folder}: stale VXM2 stats")
+    _require(body["mm"] == stats["mm"] and body["split"] == stats["turret_y"],
+             f"{folder}: VXM2/body mismatch")
+    for i, (frame, physical) in enumerate(zip(frames, body["frames"])):
+        _require(frame["dims"] == physical["size"]
+                 and frame["grid"] == bytes.fromhex(physical["cells"]),
+                 f"{folder}: VXM2/body mismatch at frame {i}")
+        if data[4] == 3:
+            _require(set(frame["flags"]) == set(frame["intact_flags"]),
+                     f"{folder}: material groups disagree at frame {i}")
+    return body, stats
 
 
 def validate_existing_kind(out_dir: Path, kind: str) -> dict[str, Any]:
     """Validate an already-compiled kind directory and required forms without recompiling."""
-    if _published_vxm2(out_dir, kind):
-        from vxm2_to_foundry import read_cells, visual_stats
-
-        folder = out_dir / kind
-        body = json.loads((folder / "body.json").read_text("utf8"))
-        validate_body_json(body, expected_kind=kind)
-        data = (folder / "model.vxm").read_bytes()
-        stats = visual_stats(folder, data, require_binding=True)
-        cells = read_cells(data, stats)
-        if data[4] == 3:
-            _validate_intact_hero(data, stats)
-        _require(stats["format"] == "VXM2" and stats["version"] == data[4]
-                 and stats["vxm_bytes"] == len(data), f"{kind}: stale VXM2 stats")
-        _require(body["mm"] == stats["mm"] and body["split"] == stats["turret_y"]
-                 and len(body["frames"]) == 1
-                 and body["frames"][0]["size"] == stats["dims"]
-                 and bytes.fromhex(body["frames"][0]["cells"]) == cells,
-                 f"{kind}: VXM2/body mismatch")
-        return stats
+    published = _published_vxm2(out_dir, kind)
     forms = _forms_for_kind(kind)
     form_bodies: list[tuple[str | None, dict[str, Any]]] = []
     base_stats: dict[str, Any] | None = None
     for _, subdir in forms:
         form_dir = _form_dir(out_dir, kind, subdir)
         label = _form_label(kind, subdir)
-        body, stats = _validate_existing_form(form_dir, kind, label=label)
+        if published:
+            body, stats = _verify_vxm2(form_dir, kind)
+        else:
+            body, stats = _validate_existing_form(form_dir, kind, label=label)
         form_bodies.append((subdir, body))
         if base_stats is None:
             base_stats = stats

@@ -1,281 +1,150 @@
 {
-  "compile": {
-    "core_exposed_faces": 0,
-    "exposure_mismatch": 30,
-    "fallback_frames": 1,
-    "frame_count": 1,
-    "frames": [
-      {
-        "barrels": 0,
-        "base": "chassis",
-        "cells": 670,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.08,
-        "evaluated": 942,
-        "exposure_mismatch": 30,
-        "fallback": true,
-        "fallback_reason": "frame 0 (chassis): detached sensor (role=5) member 'shuttle_eye' at cell (0, 4, 7) (12 detached functional cell(s))",
-        "index": 0,
-        "max_offset_cells": 1.732,
-        "max_volume_error": 2.31e-08,
-        "members": 10,
-        "mesh_only_cells": [
-          [
-            9,
-            4,
-            3
-          ],
-          [
-            9,
-            4,
-            4
-          ],
-          [
-            9,
-            4,
-            11
-          ],
-          [
-            9,
-            4,
-            12
-          ],
-          [
-            11,
-            3,
-            2
-          ],
-          [
-            11,
-            3,
-            3
-          ],
-          [
-            11,
-            3,
-            12
-          ],
-          [
-            11,
-            3,
-            13
-          ],
-          [
-            12,
-            3,
-            2
-          ],
-          [
-            12,
-            3,
-            13
-          ],
-          [
-            12,
-            4,
-            7
-          ],
-          [
-            12,
-            4,
-            8
-          ],
-          [
-            13,
-            3,
-            2
-          ],
-          [
-            13,
-            3,
-            13
-          ],
-          [
-            14,
-            4,
-            7
-          ],
-          [
-            14,
-            4,
-            8
-          ],
-          [
-            15,
-            4,
-            7
-          ],
-          [
-            15,
-            4,
-            8
-          ],
-          [
-            16,
-            4,
-            7
-          ],
-          [
-            16,
-            4,
-            8
-          ],
-          [
-            19,
-            3,
-            2
-          ],
-          [
-            19,
-            3,
-            13
-          ],
-          [
-            20,
-            3,
-            2
-          ],
-          [
-            20,
-            3,
-            13
-          ],
-          [
-            21,
-            3,
-            2
-          ],
-          [
-            21,
-            3,
-            13
-          ],
-          [
-            22,
-            3,
-            2
-          ],
-          [
-            22,
-            3,
-            13
-          ],
-          [
-            24,
-            4,
-            7
-          ],
-          [
-            24,
-            4,
-            8
-          ]
-        ],
-        "mesh_only_exposed": 30,
-        "non_live": 272,
-        "pins": 58,
-        "size": [
-          32,
-          6,
-          16
-        ],
-        "solids": 257,
-        "threshold": 0.18,
-        "triangles": 11256,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      }
-    ],
-    "kind": "SkobaDrone",
-    "max_offset_cells": 1.732,
-    "max_volume_error": 2.31e-08,
-    "mesh_only_exposed": 30,
-    "total_cells": 670,
-    "total_disconnected": 0,
-    "total_evaluated": 942,
-    "total_non_live": 272,
-    "total_solids": 257,
-    "total_triangles": 11256,
-    "voxel_only_exposed": 0,
-    "vxm_bytes": 377998
-  },
-  "envelope_m": {
-    "max": [
-      6.33,
-      1.188,
-      2.894
-    ],
-    "min": [
-      0.072,
-      0.084,
-      0.306
-    ],
-    "size": [
-      6.258,
-      1.104,
-      2.588
-    ]
-  },
-  "files": {
-    "body.json": {
-      "bytes": 8959,
-      "sha256": "323ea822b9c1db15115ff9da85a767c17ab58dac63677fce0673b5a320c52715"
-    },
-    "model.glb": {
-      "bytes": 765228,
-      "sha256": "1583668cf9de31c14ebd42c3d0c3d8bf2f5dabd55f363ebc17dc5c9a1a99b0d5"
-    },
-    "model.vxm": {
-      "bytes": 377998,
-      "sha256": "d6bde8ce3c58f17eead7552d73eb97dcc51d07c2f6265b75c82db396b6c30827"
-    }
-  },
-  "geometry": {
-    "frames": 1,
-    "solids": 257,
-    "triangles": 12556
-  },
-  "kind": "SkobaDrone",
+  "kind": "SkobaDrone/cargo",
+  "format": "VXM2",
+  "version": 3,
+  "title": "Skoba \u00b7 Cargo",
+  "callsign": "Secured freight",
   "mm": 200,
-  "semantic_members": {
-    "all": [
-      "chassis",
-      "turbine_port",
-      "turbine_starboard",
-      "shuttle_eye",
-      "prong_port",
-      "prong_starboard",
-      "cargo_port_aft",
-      "cargo_port_fore",
-      "cargo_starboard_aft",
-      "cargo_starboard_fore"
-    ],
-    "by_frame": [
-      {
-        "base": "chassis",
-        "drive": [],
-        "frame": 0,
-        "names": [
-          "chassis",
-          "turbine_port",
-          "turbine_starboard",
-          "shuttle_eye",
-          "prong_port",
-          "prong_starboard",
-          "cargo_port_aft",
-          "cargo_port_fore",
-          "cargo_starboard_aft",
-          "cargo_starboard_fore"
-        ],
-        "size": [
-          32,
-          6,
-          16
-        ]
-      }
-    ]
+  "frame_count": 1,
+  "frames": [
+    {
+      "dims": [
+        32,
+        6,
+        16
+      ],
+      "split": 0,
+      "cells": 670,
+      "input_tris": 17848,
+      "sliced_verts": 53524,
+      "sliced_tris": 47553,
+      "intact_verts": 46244,
+      "intact_tris": 17848,
+      "liner_tris": 1032,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 232,
+        "energy_shield_tris": 0
+      },
+      "attach": null,
+      "barrels": []
+    }
+  ],
+  "dims": [
+    32,
+    6,
+    16
+  ],
+  "turret_y": 0,
+  "scale_m": 1.0,
+  "turret_pivot_cells": [
+    16.0,
+    0,
+    8.0
+  ],
+  "turret_pivot_glb": [
+    0,
+    0.0,
+    0
+  ],
+  "core": [
+    15,
+    4,
+    7,
+    1
+  ],
+  "fuel": [
+    5,
+    4,
+    4
+  ],
+  "roles": {
+    "armour": 507,
+    "core": 1,
+    "engine": 136,
+    "weapon": 0,
+    "sensor": 26
   },
-  "source": "authored",
-  "threshold": 0.18
+  "barrels": [],
+  "audit": {
+    "max_tri_span": 1.0,
+    "max_outside_owner_cells": 0.0,
+    "outside_owner_tris": 0,
+    "wrong_layer_tris": 0,
+    "cross_turret_y_tris": 0,
+    "degenerate_tris": 0,
+    "max_abs_nt": 5.960464477539063e-08,
+    "team_tint_tris": 232,
+    "energy_shield_tris": 0,
+    "min_n_len": 0.9999999403953552,
+    "min_t_len": 0.9999999403953552
+  },
+  "tex_size": 2048,
+  "emissive_strength": 4.5,
+  "roughness_scale": 1.0,
+  "metallic_scale": 1.0,
+  "texture_bytes": {
+    "albedo": 3473582,
+    "normal": 5298897,
+    "orm": 4097101,
+    "emissive": 1599,
+    "burned_orm": 870017
+  },
+  "sections": {
+    "header": 86,
+    "cells": 3350,
+    "vertices": 2569152,
+    "triangles": 760848,
+    "intact_counts": 8,
+    "intact_vertices": 2219712,
+    "intact_triangles": 249872,
+    "albedo": 3473582,
+    "normal": 5298897,
+    "orm": 4097101,
+    "emissive": 1599,
+    "burned_orm": 870017
+  },
+  "map_sizes": {
+    "albedo": 2048,
+    "normal": 2048,
+    "orm": 2048,
+    "burned_orm": 1024,
+    "emissive": 256
+  },
+  "mip_bytes": {
+    "albedo": 5592432,
+    "normal": 5592432,
+    "orm": 5592432,
+    "burned_orm": 1398128,
+    "emissive": 349524
+  },
+  "decoded_bytes": {
+    "albedo": 4194304,
+    "normal": 4194304,
+    "orm": 4194304,
+    "burned_orm": 1048576,
+    "emissive": 262144
+  },
+  "envelope_m": [
+    6.278,
+    1.104,
+    2.588
+  ],
+  "vxm_bytes": 19544224,
+  "cells": 670,
+  "input_tris": 17848,
+  "intact_tris": 17848,
+  "intact_verts": 46244,
+  "sliced_tris": 47553,
+  "sliced_verts": 53524,
+  "liner_tris": 1032,
+  "pivot_error_m": 0.0
 }

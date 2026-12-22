@@ -21,6 +21,7 @@ Run with the project's tools venv:
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
@@ -67,6 +68,10 @@ MAX_DIM = 128
 MAX_VOLUME = 96**3  # 884,736 cells
 MAX_VERTS = 500_000
 MAX_TRIS = 500_000
+# Preserve the Studio single-mesh limits above. Rust budgets each of the
+# sliced and intact streams independently across all articulated frames.
+MAX_PACK_VERTS = 750_000
+MAX_PACK_TRIS = 750_000
 MAX_TOTAL_TEX_PIXELS = 4 * 2048 * 2048  # 16,777,216 pixels total across all 4 maps
 MAX_VXM_BYTES = 64 * 1024 * 1024
 MAX_EMISSIVE_STRENGTH = 24.0
@@ -621,9 +626,6 @@ def voxelize_and_assign(
     fixed_grid=None,
 ):
     """Build solid voxel occupancy grid + 100% voxel-sliced triangles with exact owner bounds."""
-    from scipy import ndimage
-    from scipy.spatial import cKDTree
-
     nx, ny, nz = dims
 
     # Ensure input tangents are strictly Gram-Schmidt orthonormal before slicing
@@ -742,65 +744,69 @@ def voxelize_and_assign(
             sliced_polys.append((poly_arr, cell_xyz, lay, tflag))
 
     # 2. Build 3D solid voxel grid: dense surface + 3D interior cavity fill
-    grid = _sample_triangles_dense(pos_cells, faces, dims)
-    grid |= ndimage.binary_fill_holes(grid)
+    if fixed_grid is None:
+        from scipy import ndimage
+        from scipy.spatial import cKDTree
 
-    # Mark EVERY exact cell owning a sliced polygon so 100% of sliced polygons map to their own cell!
-    for _poly_arr, (ix, iy, iz), _lay, _tflag in sliced_polys:
-        grid[ix, iy, iz] = True
+        grid = _sample_triangles_dense(pos_cells, faces, dims)
+        grid |= ndimage.binary_fill_holes(grid)
 
-    # Ensure single 6-connected component overall AND per bearing half when turret_y > 0
-    # (only ADDS bridge voxels, NEVER deletes occupied surface voxels!)
-    struct6 = ndimage.generate_binary_structure(3, 1)
+        # Mark EVERY exact cell owning a sliced polygon so 100% of sliced polygons map to their own cell!
+        for _poly_arr, (ix, iy, iz), _lay, _tflag in sliced_polys:
+            grid[ix, iy, iz] = True
 
-    def _connect_6_keep_all(sub: np.ndarray) -> np.ndarray:
-        for _ in range(8):
-            labeled, n_comp = ndimage.label(sub, structure=struct6)
-            if n_comp <= 1:
-                return sub
-            sizes = ndimage.sum(sub, labeled, range(1, n_comp + 1))
-            main_label = int(np.argmax(sizes)) + 1
-            pts_m = np.argwhere(labeled == main_label)
-            tree_m = cKDTree(pts_m)
-            for cid in range(1, n_comp + 1):
-                if cid == main_label:
-                    continue
-                pts_c = np.argwhere(labeled == cid)
-                dists, idxs = tree_m.query(pts_c)
-                best_i = int(np.argmin(dists))
-                ax, ay, az = [int(v) for v in pts_c[best_i]]
-                bx, by, bz = [int(v) for v in pts_m[int(idxs[best_i])]]
-                cx, cy, cz = ax, ay, az
-                while cx != bx:
-                    cx += 1 if bx > cx else -1
-                    sub[cx, cy, cz] = True
-                while cy != by:
-                    cy += 1 if by > cy else -1
-                    sub[cx, cy, cz] = True
-                while cz != bz:
-                    cz += 1 if bz > cz else -1
-                    sub[cx, cy, cz] = True
-        return sub
+        # Ensure single 6-connected component overall AND per bearing half when turret_y > 0
+        # (only ADDS bridge voxels, NEVER deletes occupied surface voxels!)
+        struct6 = ndimage.generate_binary_structure(3, 1)
 
-    if turret_y > 0:
-        if not np.any(grid[:, :turret_y, :]):
-            grid[nx // 2, max(0, turret_y - 1), nz // 2] = True
-        if not np.any(grid[:, turret_y:, :]):
-            grid[nx // 2, turret_y, nz // 2] = True
-        grid[:, :turret_y, :] = _connect_6_keep_all(grid[:, :turret_y, :].copy())
-        grid[:, turret_y:, :] = _connect_6_keep_all(grid[:, turret_y:, :].copy())
-        if not np.any(grid[:, turret_y - 1, :] & grid[:, turret_y, :]):
-            pts_hi = np.argwhere(grid[:, turret_y:, :])
-            tx = int(round(float(pts_hi[:, 0].mean())))
-            tz = int(round(float(pts_hi[:, 2].mean())))
-            grid[tx, turret_y - 1, tz] = True
-            grid[tx, turret_y, tz] = True
+        def _connect_6_keep_all(sub: np.ndarray) -> np.ndarray:
+            for _ in range(8):
+                labeled, n_comp = ndimage.label(sub, structure=struct6)
+                if n_comp <= 1:
+                    return sub
+                sizes = ndimage.sum(sub, labeled, range(1, n_comp + 1))
+                main_label = int(np.argmax(sizes)) + 1
+                pts_m = np.argwhere(labeled == main_label)
+                tree_m = cKDTree(pts_m)
+                for cid in range(1, n_comp + 1):
+                    if cid == main_label:
+                        continue
+                    pts_c = np.argwhere(labeled == cid)
+                    dists, idxs = tree_m.query(pts_c)
+                    best_i = int(np.argmin(dists))
+                    ax, ay, az = [int(v) for v in pts_c[best_i]]
+                    bx, by, bz = [int(v) for v in pts_m[int(idxs[best_i])]]
+                    cx, cy, cz = ax, ay, az
+                    while cx != bx:
+                        cx += 1 if bx > cx else -1
+                        sub[cx, cy, cz] = True
+                    while cy != by:
+                        cy += 1 if by > cy else -1
+                        sub[cx, cy, cz] = True
+                    while cz != bz:
+                        cz += 1 if bz > cz else -1
+                        sub[cx, cy, cz] = True
+            return sub
+
+        if turret_y > 0:
+            if not np.any(grid[:, :turret_y, :]):
+                grid[nx // 2, max(0, turret_y - 1), nz // 2] = True
+            if not np.any(grid[:, turret_y:, :]):
+                grid[nx // 2, turret_y, nz // 2] = True
             grid[:, :turret_y, :] = _connect_6_keep_all(grid[:, :turret_y, :].copy())
             grid[:, turret_y:, :] = _connect_6_keep_all(grid[:, turret_y:, :].copy())
-    else:
-        grid = _connect_6_keep_all(grid)
+            if not np.any(grid[:, turret_y - 1, :] & grid[:, turret_y, :]):
+                pts_hi = np.argwhere(grid[:, turret_y:, :])
+                tx = int(round(float(pts_hi[:, 0].mean())))
+                tz = int(round(float(pts_hi[:, 2].mean())))
+                grid[tx, turret_y - 1, tz] = True
+                grid[tx, turret_y, tz] = True
+                grid[:, :turret_y, :] = _connect_6_keep_all(grid[:, :turret_y, :].copy())
+                grid[:, turret_y:, :] = _connect_6_keep_all(grid[:, turret_y:, :].copy())
+        else:
+            grid = _connect_6_keep_all(grid)
 
-    if fixed_grid is not None:
+    else:
         if fixed_grid.shape != dims or fixed_grid.dtype != np.bool_:
             raise ValueError("Incompatible authoritative grid")
         grid = fixed_grid
@@ -828,6 +834,9 @@ def voxelize_and_assign(
         if fixed_grid is not None:
             # Never weld a boundary onto a point just beyond its owner plane.
             q += (v32[:3] == np.rint(v32[:3])).tobytes()
+            # Near-coincident points on opposite sides of a cell wall have
+            # the same quantized position but cannot share an owner.
+            q += np.floor(v32[:3]).astype("u1").tobytes()
         if weld_reference is not None:
             old = v[12:].copy()
             _orthonormalize_vertex_inplace(old)
@@ -1394,16 +1403,32 @@ def append_intact_frames(v2, blocks):
         offset += 1+v2[offset]
     for _ in range(5):
         offset += 4+struct.unpack_from("<I", v2, offset)[0]
+    vertices = triangles = 0
     for i, block in enumerate(blocks):
         x, y, z, cells = struct.unpack_from("<BBBH", v2, offset)
         offset += 5+5*cells
         for stride in (48, 16):
             offset += 4+stride*struct.unpack_from("<I", v2, offset)[0]
-        if read_intact(block, 0, (x, y, z), v2[8] if i == 0 else 0)[2] != len(block):
+        v, t, end = read_intact(block, 0, (x, y, z), v2[8] if i == 0 else 0)
+        vertices += len(v)
+        triangles += len(t)
+        if vertices > MAX_PACK_VERTS or triangles > MAX_PACK_TRIS:
+            raise ValueError("Aggregate intact budget exceeded")
+        if end != len(block):
             raise ValueError("Trailing intact bytes")
     if offset != len(v2) or offset+sum(map(len, blocks)) > MAX_VXM_BYTES:
         raise ValueError("Invalid v3 frame extent")
     return b"".join((b"VXM2\x03", memoryview(v2)[5:], *blocks))
+
+
+@dataclass
+class MeshFrame:
+    """One local cell grid, its damage mesh and optional serialized intact mesh."""
+    dims: tuple[int, int, int]
+    cell_records: list[tuple[int, int, int, int]]
+    verts: np.ndarray
+    tris: list[tuple[int, int, int, int, int, int]]
+    intact: bytes | None = None
 
 
 def write_vxm2(
@@ -1425,30 +1450,84 @@ def write_vxm2(
     tris: list[tuple[int, int, int, int, int, int]],
     *, burned_orm=None, intact=None,
 ) -> None:
-    nx, ny, nz = dims
-    if mm not in ALLOWED_MM:
-        raise ValueError(f"Pitch mm={mm} not in allowed engine pitches {ALLOWED_MM}")
-    if max(dims) > MAX_DIM or (nx * ny * nz) > MAX_VOLUME:
-        raise ValueError(f"Grid dims {dims} (vol={nx*ny*nz}) exceed engine limits ({MAX_DIM}, {MAX_VOLUME})")
-    if min(dims) <= 0 or not 0 <= turret_y < ny or not 0 < len(cell_records) < 65535:
-        raise ValueError("Invalid grid, turret split or u16 cell count")
-    if not (0 <= roughness_scale <= 2 and 0 <= metallic_scale <= 2):
-        raise ValueError("Material scales must be finite and in [0, 2]")
-    if not np.isfinite(verts).all() or not np.all(np.abs(verts[:, 11]) == 1):
-        raise ValueError("Invalid vertex attributes or tangent handedness")
-    if not (0.0 <= emissive_strength <= MAX_EMISSIVE_STRENGTH):
-        raise ValueError(f"emissive_strength={emissive_strength} out of [0, {MAX_EMISSIVE_STRENGTH}]")
-    if len(verts) < 3 or len(verts) > MAX_VERTS:
-        raise ValueError(f"Vertex count {len(verts)} out of [3, {MAX_VERTS}]")
-    if len(tris) == 0 or len(tris) > MAX_TRIS:
-        raise ValueError(f"Triangle count {len(tris)} out of [1, {MAX_TRIS}]")
+    frame = MeshFrame(dims, cell_records, verts, tris, intact)
+    write_vxm2_frames(out_path, mm, turret_y, emissive_strength, roughness_scale,
+                      metallic_scale, title, callsign, albedo_qoi, normal_qoi,
+                      orm_qoi, emissive_qoi, [frame], burned_orm=burned_orm)
 
+
+def _write_sliced(buf, frame, turret_y, version):
+    dims, cell_records, verts, tris = frame.dims, frame.cell_records, frame.verts, frame.tris
+    nx, ny, nz = dims
+    if not 0 < min(dims) <= max(dims) <= MAX_DIM or not 0 <= turret_y < ny:
+        raise ValueError("Invalid grid or turret split")
+    if (not 0 < len(cell_records) < 65535 or not 3 <= len(verts) <= MAX_VERTS
+            or not 0 < len(tris) <= MAX_TRIS):
+        raise ValueError("Invalid frame counts")
+    if (verts.shape != (len(verts), 12) or not np.isfinite(verts).all()
+            or not np.all(np.abs(verts[:, 11]) == 1)):
+        raise ValueError("Invalid vertex attributes or tangent handedness")
+    seen = set()
+    buf += struct.pack("<BBBH", nx, ny, nz, len(cell_records))
+    for x, y, z, code in cell_records:
+        idx = (z * ny + y) * nx + x
+        if (not (0 <= x < nx and 0 <= y < ny and 0 <= z < nz) or idx in seen
+                or not 1 <= code >> 4 <= 15 or not 1 <= code & 15 <= 5):
+            raise ValueError("Invalid or duplicate cell")
+        seen.add(idx)
+        buf += struct.pack("<IB", idx, code)
+
+    buf += struct.pack("<I", len(verts))
+    buf += verts.astype("<f4").tobytes()
+
+    buf += struct.pack("<I", len(tris))
+    for v0, v1, v2, owner, layer, tflags in tris:
+        allowed = TEAM_TINT_FLAG | (ENERGY_SHIELD_FLAG if version >= 2 else 0)
+        if (tflags & ~allowed or min(v0, v1, v2) < 0 or max(v0, v1, v2) >= len(verts)
+                or not 0 <= owner < len(cell_records)
+                or layer != int(turret_y > 0 and cell_records[owner][1] >= turret_y)):
+            raise ValueError("Bad triangle flags, index, owner or layer")
+        buf += struct.pack("<IIIHBB", v0, v1, v2, owner, layer, tflags)
+
+
+def write_vxm2_frames(
+    out_path: Path,
+    mm: int,
+    turret_y: int,
+    emissive_strength: float,
+    roughness_scale: float,
+    metallic_scale: float,
+    title: str,
+    callsign: str,
+    albedo_qoi: bytes,
+    normal_qoi: bytes,
+    orm_qoi: bytes,
+    emissive_qoi: bytes,
+    frames: list[MeshFrame],
+    *, burned_orm=None,
+) -> None:
+    """One shared material set, all sliced frames, then all intact frames.
+
+    Rust derives the owner CSR offsets and stable ordering from the owner IDs.
+    """
+    if not 1 <= len(frames) <= 255 or mm not in ALLOWED_MM:
+        raise ValueError("Invalid frame count or pitch")
+    if (sum(math.prod(f.dims) for f in frames) > MAX_VOLUME
+            or sum(len(f.verts) for f in frames) > MAX_PACK_VERTS
+            or sum(len(f.tris) for f in frames) > MAX_PACK_TRIS):
+        raise ValueError("Aggregate frame budget exceeded")
+    blocks = [f.intact for f in frames if f.intact is not None]
+    if blocks and len(blocks) != len(frames):
+        raise ValueError("Missing intact frame")
+    if not (0 <= roughness_scale <= 2 and 0 <= metallic_scale <= 2
+            and 0 <= emissive_strength <= MAX_EMISSIVE_STRENGTH):
+        raise ValueError("Invalid material scales")
     t_bytes = _validate_label(title, "title")
     c_bytes = _validate_label(callsign, "callsign")
 
     blobs = (albedo_qoi, normal_qoi, orm_qoi, emissive_qoi)
     if burned_orm is None:
-        if intact is not None:
+        if blocks:
             raise ValueError("Intact frames require v2 BC textures")
         version = 1
         if not albedo_qoi:
@@ -1469,7 +1548,7 @@ def write_vxm2(
     buf = bytearray()
     flags = 1 if len(emissive_qoi) > 0 else 0
     buf += VXM2_MAGIC
-    buf += struct.pack("<BBHBB", version, flags, mm, turret_y, 1)
+    buf += struct.pack("<BBHBB", version, flags, mm, turret_y, len(frames))
     buf += struct.pack("<fff", emissive_strength, roughness_scale, metallic_scale)
 
     buf.append(len(t_bytes))
@@ -1481,25 +1560,10 @@ def write_vxm2(
         buf += struct.pack("<I", len(blob))
         buf += blob
 
-    buf += struct.pack("<BBBH", nx, ny, nz, len(cell_records))
-    for x, y, z, code in cell_records:
-        idx = (z * ny + y) * nx + x
-        buf += struct.pack("<IB", idx, code)
-
-    buf += struct.pack("<I", len(verts))
-    buf += verts.astype("<f4").tobytes()
-
-    buf += struct.pack("<I", len(tris))
-    for v0, v1, v2, owner, layer, tflags in tris:
-        allowed = TEAM_TINT_FLAG | (ENERGY_SHIELD_FLAG if version >= 2 else 0)
-        if (tflags & ~allowed or min(v0, v1, v2) < 0 or max(v0, v1, v2) >= len(verts)
-                or not 0 <= owner < len(cell_records)
-                or layer != int(turret_y > 0 and cell_records[owner][1] >= turret_y)):
-            raise ValueError("Bad triangle flags, index, owner or layer")
-        buf += struct.pack("<IIIHBB", v0, v1, v2, owner, layer, tflags)
-
-    if intact is not None:
-        buf = append_intact_frames(buf, [intact])
+    for i, frame in enumerate(frames):
+        _write_sliced(buf, frame, 0 if i else turret_y, version)
+    if blocks:
+        buf = append_intact_frames(buf, blocks)
     if len(buf) > MAX_VXM_BYTES:
         raise ValueError(f"Compiled VXM2 size {len(buf)} exceeds {MAX_VXM_BYTES} byte limit")
 

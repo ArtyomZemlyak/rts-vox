@@ -1,273 +1,150 @@
 {
-  "compile": {
-    "core_exposed_faces": 0,
-    "exposure_mismatch": 30,
-    "fallback_frames": 1,
-    "frame_count": 1,
-    "frames": [
-      {
-        "barrels": 0,
-        "base": "chassis",
-        "cells": 670,
-        "core_exposed_faces": 0,
-        "disconnected": 0,
-        "effective_threshold": 0.08,
-        "evaluated": 880,
-        "exposure_mismatch": 30,
-        "fallback": true,
-        "fallback_reason": "frame 0 (chassis): detached sensor (role=5) member 'shuttle_eye' at cell (0, 4, 7) (12 detached functional cell(s))",
-        "index": 0,
-        "max_offset_cells": 1.414,
-        "max_volume_error": 2.31e-08,
-        "members": 6,
-        "mesh_only_cells": [
-          [
-            9,
-            4,
-            3
-          ],
-          [
-            9,
-            4,
-            4
-          ],
-          [
-            9,
-            4,
-            11
-          ],
-          [
-            9,
-            4,
-            12
-          ],
-          [
-            11,
-            3,
-            2
-          ],
-          [
-            11,
-            3,
-            3
-          ],
-          [
-            11,
-            3,
-            12
-          ],
-          [
-            11,
-            3,
-            13
-          ],
-          [
-            12,
-            3,
-            2
-          ],
-          [
-            12,
-            3,
-            13
-          ],
-          [
-            12,
-            4,
-            7
-          ],
-          [
-            12,
-            4,
-            8
-          ],
-          [
-            13,
-            3,
-            2
-          ],
-          [
-            13,
-            3,
-            13
-          ],
-          [
-            14,
-            4,
-            7
-          ],
-          [
-            14,
-            4,
-            8
-          ],
-          [
-            15,
-            4,
-            7
-          ],
-          [
-            15,
-            4,
-            8
-          ],
-          [
-            16,
-            4,
-            7
-          ],
-          [
-            16,
-            4,
-            8
-          ],
-          [
-            19,
-            3,
-            2
-          ],
-          [
-            19,
-            3,
-            13
-          ],
-          [
-            20,
-            3,
-            2
-          ],
-          [
-            20,
-            3,
-            13
-          ],
-          [
-            21,
-            3,
-            2
-          ],
-          [
-            21,
-            3,
-            13
-          ],
-          [
-            22,
-            3,
-            2
-          ],
-          [
-            22,
-            3,
-            13
-          ],
-          [
-            24,
-            4,
-            7
-          ],
-          [
-            24,
-            4,
-            8
-          ]
-        ],
-        "mesh_only_exposed": 30,
-        "non_live": 210,
-        "pins": 34,
-        "size": [
-          32,
-          6,
-          16
-        ],
-        "solids": 201,
-        "threshold": 0.18,
-        "triangles": 8844,
-        "voxel_only_cells": [],
-        "voxel_only_exposed": 0
-      }
-    ],
-    "kind": "SkobaDrone",
-    "max_offset_cells": 1.414,
-    "max_volume_error": 2.31e-08,
-    "mesh_only_exposed": 30,
-    "total_cells": 670,
-    "total_disconnected": 0,
-    "total_evaluated": 880,
-    "total_non_live": 210,
-    "total_solids": 201,
-    "total_triangles": 8844,
-    "voxel_only_exposed": 0,
-    "vxm_bytes": 314130
-  },
-  "envelope_m": {
-    "max": [
-      6.33,
-      1.188,
-      2.894
-    ],
-    "min": [
-      0.072,
-      0.0,
-      0.306
-    ],
-    "size": [
-      6.258,
-      1.188,
-      2.588
-    ]
-  },
-  "files": {
-    "body.json": {
-      "bytes": 8397,
-      "sha256": "50821632c166388b6ce6a94a66de56fae33fa56ee4a3f37fdc26d73facf819af"
-    },
-    "model.glb": {
-      "bytes": 613348,
-      "sha256": "79dd0a01dc261f51f95eeeef764b9e85e8bc3c1712f06dd834d58f39831afe78"
-    },
-    "model.vxm": {
-      "bytes": 314130,
-      "sha256": "28021c47d6779d02cf6579899dcf7de087458b84de437c41b07c1167ef2ef4ab"
-    }
-  },
-  "geometry": {
-    "frames": 1,
-    "solids": 201,
-    "triangles": 10092
-  },
   "kind": "SkobaDrone",
+  "format": "VXM2",
+  "version": 3,
+  "title": "Skoba \u00b7 Open",
+  "callsign": "Utility drone",
   "mm": 200,
-  "semantic_members": {
-    "all": [
-      "chassis",
-      "turbine_port",
-      "turbine_starboard",
-      "shuttle_eye",
-      "prong_port",
-      "prong_starboard"
-    ],
-    "by_frame": [
-      {
-        "base": "chassis",
-        "drive": [],
-        "frame": 0,
-        "names": [
-          "chassis",
-          "turbine_port",
-          "turbine_starboard",
-          "shuttle_eye",
-          "prong_port",
-          "prong_starboard"
-        ],
-        "size": [
-          32,
-          6,
-          16
-        ]
-      }
-    ]
+  "frame_count": 1,
+  "frames": [
+    {
+      "dims": [
+        32,
+        6,
+        16
+      ],
+      "split": 0,
+      "cells": 670,
+      "input_tris": 15192,
+      "sliced_verts": 47249,
+      "sliced_tris": 42315,
+      "intact_verts": 39643,
+      "intact_tris": 15192,
+      "liner_tris": 1164,
+      "audit": {
+        "max_tri_span": 1.0,
+        "outside_owner_tris": 0,
+        "max_outside_owner_cells": 0.0,
+        "cross_turret_y_tris": 0,
+        "wrong_layer_tris": 0,
+        "degenerate_tris": 0,
+        "max_abs_nt": 0.0,
+        "min_n_len": 1.0,
+        "min_t_len": 1.0,
+        "team_tint_tris": 232,
+        "energy_shield_tris": 0
+      },
+      "attach": null,
+      "barrels": []
+    }
+  ],
+  "dims": [
+    32,
+    6,
+    16
+  ],
+  "turret_y": 0,
+  "scale_m": 1.0,
+  "turret_pivot_cells": [
+    16.0,
+    0,
+    8.0
+  ],
+  "turret_pivot_glb": [
+    0,
+    0.0,
+    0
+  ],
+  "core": [
+    15,
+    4,
+    7,
+    1
+  ],
+  "fuel": [
+    8,
+    4,
+    4
+  ],
+  "roles": {
+    "armour": 443,
+    "core": 1,
+    "engine": 200,
+    "weapon": 0,
+    "sensor": 26
   },
-  "source": "authored",
-  "threshold": 0.18
+  "barrels": [],
+  "audit": {
+    "max_tri_span": 1.0,
+    "max_outside_owner_cells": 0.0,
+    "outside_owner_tris": 0,
+    "wrong_layer_tris": 0,
+    "cross_turret_y_tris": 0,
+    "degenerate_tris": 0,
+    "max_abs_nt": 5.960464477539063e-08,
+    "team_tint_tris": 232,
+    "energy_shield_tris": 0,
+    "min_n_len": 0.9999999403953552,
+    "min_t_len": 0.9999999403953552
+  },
+  "tex_size": 2048,
+  "emissive_strength": 4.5,
+  "roughness_scale": 1.0,
+  "metallic_scale": 1.0,
+  "texture_bytes": {
+    "albedo": 3473582,
+    "normal": 5298897,
+    "orm": 4097101,
+    "emissive": 1599,
+    "burned_orm": 870017
+  },
+  "sections": {
+    "header": 83,
+    "cells": 3350,
+    "vertices": 2267952,
+    "triangles": 677040,
+    "intact_counts": 8,
+    "intact_vertices": 1902864,
+    "intact_triangles": 212688,
+    "albedo": 3473582,
+    "normal": 5298897,
+    "orm": 4097101,
+    "emissive": 1599,
+    "burned_orm": 870017
+  },
+  "map_sizes": {
+    "albedo": 2048,
+    "normal": 2048,
+    "orm": 2048,
+    "burned_orm": 1024,
+    "emissive": 256
+  },
+  "mip_bytes": {
+    "albedo": 5592432,
+    "normal": 5592432,
+    "orm": 5592432,
+    "burned_orm": 1398128,
+    "emissive": 349524
+  },
+  "decoded_bytes": {
+    "albedo": 4194304,
+    "normal": 4194304,
+    "orm": 4194304,
+    "burned_orm": 1048576,
+    "emissive": 262144
+  },
+  "envelope_m": [
+    6.278,
+    1.188,
+    2.588
+  ],
+  "vxm_bytes": 18805181,
+  "cells": 670,
+  "input_tris": 15192,
+  "intact_tris": 15192,
+  "intact_verts": 39643,
+  "sliced_tris": 42315,
+  "sliced_verts": 47249,
+  "liner_tris": 1164,
+  "pivot_error_m": 0.0
 }

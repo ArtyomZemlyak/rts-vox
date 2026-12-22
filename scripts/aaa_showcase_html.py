@@ -200,7 +200,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
     generation = "V9" if all((Path(e["baked_dir"])/"story.json").is_file() for e in entries) else "V8"
     phase4 = all(e.get("phase4") for e in entries)
     if phase4:
-        generation = next((f"Phase {n}" for n in (9,8,7,6,4)
+        generation = next((f"Phase {n}" for n in ("10A",9,8,7,6,4)
                            if any(e.get(f"phase{n}") for e in entries)), "Phase 4")
     shots_title = "Ракурсы модели · VXM2" if phase4 else "Игровые кадры · blast.exe · AgX"
     # Keep the large binary strings out of the initial JSON parse. The viewer
@@ -280,7 +280,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
   Нажмите на 3D-панель для осмотра модели или на снимок для увеличения.
 </div>
 <nav id="fleet-nav" hidden></nav>
-<div id="root" class="{'fleet' if generation in ('Phase 6','Phase 7','Phase 8','Phase 9') else ''}"></div>
+<div id="root" class="{'fleet' if generation in ('Phase 6','Phase 7','Phase 8','Phase 9','Phase 10A') else ''}"></div>
 <div id="lightbox"><img id="lightbox-img" src="" alt="Zoomed view"></div>
 
 <!-- embedded models -->
@@ -1267,24 +1267,27 @@ def main() -> None:
             from aaa_fleet_p7 import UNITS as WAVE2, PROOF as P7
             from aaa_fleet_p8 import UNITS as WAVE3, PROOF as P8, VIEWS
             from aaa_fleet_p9 import UNITS as WAVE4, PROOF as P9, VIEWS as VIEWS9
+            from aaa_fleet_p10a import UNITS as WAVE5, PROOF as P10, VIEWS as VIEWS10, stem
             from aaa_fleet_surface import LIBRARY
             frontline = []
             waves = [(WAVE3,P8),(WAVE2,P7),(UNITS,P6)]
             # Keep --fleet usable on a Wave 3 checkout before the first Wave 4 build.
             if all((P9/f"{kind}-damage.preview.jpg").is_file() for kind in WAVE4):
                 waves.insert(0,(WAVE4,P9))
+            if all((P10/f"{stem(kind)}-damage.preview.jpg").is_file() for kind in WAVE5):
+                waves.insert(0,(WAVE5,P10))
             for wave,proof in waves:
                 for kind,(title,call,*_) in wave.items():
                     folder = str(FOUNDRY/kind)
-                    shots = {slot:proof/f"{kind}-{view}.preview.jpg" for slot,view in
+                    shots = {slot:proof/f"{stem(kind)}-{view}.preview.jpg" for slot,view in
                              (("clean","front"),("rear","rear"),("damage_mesh","damage"))}
-                    card = dict(id=kind,title=title,subtitle=call,phase4=True,phase6=proof==P6,
+                    card = dict(id=stem(kind),title=title,subtitle=call,phase4=True,phase6=proof==P6,
                                 phase7=proof==P7,studio_dir=folder,baked_dir=folder,
                                 glb_name="model.glb",slots=shots)
-                    if proof in (P8,P9):
+                    if proof in (P8,P9,P10):
                         shots["breach"] = shots.pop("damage_mesh")
-                        card.update(phase8=proof==P8, phase9=proof==P9,
-                                    views=(VIEWS9 if proof==P9 else VIEWS)[kind][:2])
+                        card.update(phase8=proof==P8, phase9=proof==P9, phase10A=proof==P10,
+                                    views={P8:VIEWS,P9:VIEWS9,P10:VIEWS10}[proof][kind][:2])
                     if kind=="EidolonTank":
                         card["concept"] = LIBRARY/".user_uploaded/media_1797687510369_dd91328c.jpg"
                     frontline.append(card)
