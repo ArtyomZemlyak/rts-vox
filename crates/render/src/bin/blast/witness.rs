@@ -817,48 +817,282 @@ mod foundry_crawler_drum_tests {
 
         let centre = render::model::root_centre(tpl);
         let tint = tint_of_bucket(0);
-        for view in [polygon::View::Mesh, polygon::View::Atlas] {
-            let mut unsplit = std::array::from_fn(|_| MeshBuf::default());
-            pack.draw(None, centre, tint, &mut unsplit, present, |_| 0., view);
+        if pack.is_pbr() {
+            let faces = |surfaces: &[(Surface, MeshBuf)]| {
+                let mut out = Vec::new();
+                for (surface, mesh) in surfaces {
+                    assert_eq!(mesh.idx.len() % 3, 0);
+                    let tag = match *surface {
+                        Surface::Shell(i) => (0u8, i),
+                        Surface::Energy(i) => (1, i),
+                        Surface::Cut => (2, 0),
+                        Surface::Finish(i) => (3, i as u8),
+                    };
+                    for tri in mesh.idx.chunks_exact(3) {
+                        let corner = |i: usize| mesh.pos[tri[i] as usize].map(f32::to_bits);
+                        out.push((tag, [corner(0), corner(1), corner(2)]));
+                    }
+                }
+                out.sort_unstable();
+                out
+            };
 
-            let draw_part = |want: FoundryCrawlerPart| {
-                let mut bufs = std::array::from_fn(|_| MeshBuf::default());
-                pack.draw_partitioned_by(
+            let unsplit: Vec<_> =
+                pack.pbr_surfaces(None, centre, tint, present, |_| 0.0, None).collect();
+            let draw_part = |want: FoundryCrawlerPart| -> Vec<_> {
+                pack.pbr_surfaces_partitioned_by(
                     None,
                     centre,
                     tint,
-                    &mut bufs,
                     present,
                     |c| tools.classify(c) as u8,
                     want as u8,
-                    |_| 0.,
-                    view,
-                );
-                bufs
+                    |_| 0.0,
+                )
+                .collect()
             };
             let hull = draw_part(FoundryCrawlerPart::Hull);
             let drum = draw_part(FoundryCrawlerPart::Drum);
             let mast = draw_part(FoundryCrawlerPart::Mast);
             let bore = draw_part(FoundryCrawlerPart::Bore);
 
-            for bufs in [&unsplit, &hull, &drum, &mast, &bore] {
-                assert!(bufs.iter().all(|b| b.scars.is_empty()));
+            for surfaces in [&unsplit, &hull, &drum, &mast, &bore] {
+                assert!(
+                    surfaces.iter().all(|(surface, _)| *surface != Surface::Cut),
+                    "intact PBR crawler partition emitted fake Surface::Cut scars"
+                );
             }
 
-            let tris = |bufs: &[MeshBuf]| -> usize { bufs.iter().map(|b| b.idx.len() / 3).sum() };
+            let tris = |surfaces: &[(Surface, MeshBuf)]| -> usize {
+                surfaces.iter().map(|(_, m)| m.idx.len() / 3).sum()
+            };
             let unsplit_tris = tris(&unsplit);
             let hull_tris = tris(&hull);
             let drum_tris = tris(&drum);
             let mast_tris = tris(&mast);
             let bore_tris = tris(&bore);
-            assert!(hull_tris > 0 && drum_tris > 0 && mast_tris > 0 && bore_tris > 0);
+            assert!(
+                hull_tris > 0 && drum_tris > 0 && mast_tris > 0 && bore_tris > 0,
+                "expected non-empty PBR crawler partitions: hull={hull_tris} drum={drum_tris} mast={mast_tris} bore={bore_tris}"
+            );
             let total_tris = hull_tris + drum_tris + mast_tris + bore_tris;
             assert!(
                 total_tris <= unsplit_tris + boundary_tris,
                 "hull={hull_tris} + drum={drum_tris} + mast={mast_tris} + bore={bore_tris} exceeded unsplit={unsplit_tris} + boundary={boundary_tris}"
             );
             assert_eq!(total_tris, unsplit_tris);
+
+            let mut joined = Vec::new();
+            joined.extend(hull);
+            joined.extend(drum);
+            joined.extend(mast);
+            joined.extend(bore);
+            assert!(
+                faces(&joined) == faces(&unsplit),
+                "PBR crawler partitioned triangles diverged from unsplit intact mesh"
+            );
+
+            // Verify F3 voxel cell mode still builds cleanly for PBR Crawler.
+            let mut cells = std::array::from_fn(|_| MeshBuf::default());
+            pack.draw(None, centre, tint, &mut cells, present, |_| 0.0, polygon::View::Cells);
+            let cell_tris: usize = cells.iter().map(|b| b.idx.len() / 3).sum();
+            assert!(cell_tris > 0, "F3 View::Cells produced empty mesh for PBR crawler");
+        } else {
+            for view in [polygon::View::Mesh, polygon::View::Atlas] {
+                let mut unsplit = std::array::from_fn(|_| MeshBuf::default());
+                pack.draw(None, centre, tint, &mut unsplit, present, |_| 0., view);
+
+                let draw_part = |want: FoundryCrawlerPart| {
+                    let mut bufs = std::array::from_fn(|_| MeshBuf::default());
+                    pack.draw_partitioned_by(
+                        None,
+                        centre,
+                        tint,
+                        &mut bufs,
+                        present,
+                        |c| tools.classify(c) as u8,
+                        want as u8,
+                        |_| 0.,
+                        view,
+                    );
+                    bufs
+                };
+                let hull = draw_part(FoundryCrawlerPart::Hull);
+                let drum = draw_part(FoundryCrawlerPart::Drum);
+                let mast = draw_part(FoundryCrawlerPart::Mast);
+                let bore = draw_part(FoundryCrawlerPart::Bore);
+
+                for bufs in [&unsplit, &hull, &drum, &mast, &bore] {
+                    assert!(bufs.iter().all(|b| b.scars.is_empty()));
+                }
+
+                let tris = |bufs: &[MeshBuf]| -> usize { bufs.iter().map(|b| b.idx.len() / 3).sum() };
+                let unsplit_tris = tris(&unsplit);
+                let hull_tris = tris(&hull);
+                let drum_tris = tris(&drum);
+                let mast_tris = tris(&mast);
+                let bore_tris = tris(&bore);
+                assert!(hull_tris > 0 && drum_tris > 0 && mast_tris > 0 && bore_tris > 0);
+                let total_tris = hull_tris + drum_tris + mast_tris + bore_tris;
+                assert!(
+                    total_tris <= unsplit_tris + boundary_tris,
+                    "hull={hull_tris} + drum={drum_tris} + mast={mast_tris} + bore={bore_tris} exceeded unsplit={unsplit_tris} + boundary={boundary_tris}"
+                );
+                assert_eq!(total_tris, unsplit_tris);
+            }
         }
+    }
+
+    #[cfg(feature = "foundry")]
+    #[test]
+    fn foundry_crawler_pbr_build_body_partitions_and_caches_distinct_tool_handles_and_f3() {
+        use std::collections::BTreeSet;
+
+        let tpl = sim_core::blast::foundry::template(RangeUnitKind::Crawler)
+            .expect("foundry crawler template");
+        let pack = polygon::bound(tpl).expect("foundry crawler pack");
+        assert!(pack.is_pbr(), "foundry crawler expected VXM2 PBR pack");
+        let skins = SkinBindings::structural(tpl);
+        let config = scaled_config(true, false, 1000);
+        let snap = Snapshot {
+            generation: 1,
+            tick: 0,
+            id: 0,
+            revision: Revision {
+                removed: 0,
+                damage: 0,
+                kind: RangeUnitKind::Crawler,
+                dead: false,
+                resistance: config.unit_ablation_resistance,
+                role_resistance_milli: config.unit_role_resistance_milli,
+            },
+            body: (**tpl).clone(),
+            dents: Default::default(),
+            segment_dents: Default::default(),
+            seg_gone: vec![false; tpl.segments.len()],
+            allied: Some(true),
+            config,
+        };
+
+        // 1. Polygonal PBR build emits 4 partitioned parts (Hull, Drum, Mast, Bore)
+        //    with exact triangle conservation against unsplit PBR surfaces and
+        //    distinct cached Handle<Mesh> entries in IntactPbrMeshCache.
+        let built = build_body(
+            &snap,
+            tpl,
+            &skins,
+            Some(""),
+            StockView::Imported,
+            Some(ModelDraw {
+                pack,
+                polygonal: true,
+                shared: GroupMask::EMPTY,
+                atlas: true,
+            }),
+        );
+        let expected_segs = [
+            None,
+            Some(FOUNDRY_CRAWLER_DRUM_SEG),
+            Some(FOUNDRY_CRAWLER_MAST_SEG),
+            Some(FOUNDRY_CRAWLER_BORE_SEG),
+        ];
+        assert!(
+            built.iter().all(|b| matches!(b.finish, Surface::Shell(_) | Surface::Energy(_))),
+            "intact polygonal PBR crawler must emit only Shell/Energy surfaces"
+        );
+        let mut total_built_tris = 0usize;
+        for seg in expected_segs {
+            let seg_tris: usize = built
+                .iter()
+                .filter(|b| b.segment == seg)
+                .map(|b| b.mesh.indices().map_or(0, |i| i.len() / 3))
+                .sum();
+            assert!(seg_tris > 0, "expected non-empty PBR mesh for segment {seg:?}");
+            total_built_tris += seg_tris;
+        }
+        let vol = &tpl.vol;
+        let present = |[x, y, z]: [u8; 3]| vol.get(usize::from(x), usize::from(y), usize::from(z));
+        let unsplit_tris: usize = pack
+            .pbr_surfaces(
+                None,
+                render::model::root_centre(tpl),
+                body_tint(snap.allied, snap.id),
+                present,
+                |_| 0.0,
+                None,
+            )
+            .map(|(_, m)| m.idx.len() / 3)
+            .sum();
+        assert_eq!(
+            total_built_tris, unsplit_tris,
+            "build_body PBR crawler Hull+Drum+Mast+Bore must conserve exact triangle count"
+        );
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut pbr_cache = IntactPbrMeshCache::default();
+        let key = ModelKey::new(pack, true, true, tint_bucket(snap.allied, snap.id));
+        let mut slot = ModelParts::default();
+        slot.configure_crawler_tools(key, tpl);
+        assert!(slot.crawler_tools_with_root);
+        let epoch = slot.epoch;
+        let all = GroupMask::all_groups(tpl.segments.len());
+        let unique = slot
+            .publish_with_pbr_cache(
+                built,
+                all,
+                epoch,
+                &mut meshes,
+                Some((&mut pbr_cache, body_tint(snap.allied, snap.id))),
+            )
+            .expect("publish current epoch");
+        assert!(unique.is_empty());
+        assert_eq!(slot.ready, all);
+        let shell_handles: BTreeSet<_> = slot
+            .parts
+            .iter()
+            .filter(|p| matches!(p.finish, Surface::Shell(_)))
+            .map(|p| p.handle.id())
+            .collect();
+        assert_eq!(
+            shell_handles.len(),
+            4,
+            "Hull/Drum/Mast/Bore must cache 4 distinct PBR Shell Handle<Mesh> entries"
+        );
+
+        // 2. F3 voxel mode (!polygonal) emits only Finish surfaces on root segment None
+        //    and never enters IntactPbrMeshCache.
+        let cache_len_before_f3 = pbr_cache.entries.len();
+        let f3_built = build_body(
+            &snap,
+            tpl,
+            &skins,
+            Some(""),
+            StockView::Imported,
+            Some(ModelDraw {
+                pack,
+                polygonal: false,
+                shared: GroupMask::EMPTY,
+                atlas: true,
+            }),
+        );
+        assert!(!f3_built.is_empty());
+        assert!(f3_built.iter().all(|b| b.segment.is_none() && matches!(b.finish, Surface::Finish(_))));
+        let f3_key = ModelKey::new(pack, false, true, tint_bucket(snap.allied, snap.id));
+        let mut f3_slot = ModelParts::default();
+        f3_slot.configure_crawler_tools(f3_key, tpl);
+        assert!(!f3_slot.crawler_tools_with_root);
+        let f3_epoch = f3_slot.epoch;
+        let f3_unique = f3_slot
+            .publish_with_pbr_cache(
+                f3_built,
+                all,
+                f3_epoch,
+                &mut meshes,
+                Some((&mut pbr_cache, body_tint(snap.allied, snap.id))),
+            )
+            .expect("publish F3 epoch");
+        assert!(f3_unique.is_empty());
+        assert_eq!(pbr_cache.entries.len(), cache_len_before_f3);
     }
 
     #[test]
@@ -1797,6 +2031,12 @@ fn build_body(
                         None | Some(FOUNDRY_CANNON_0_SEG..=FOUNDRY_CANNON_1_SEG)
                     )
             });
+            let tool_split = split_tools.filter(|_| {
+                matches!(
+                    segment,
+                    None | Some(FOUNDRY_CRAWLER_BORE_SEG..=FOUNDRY_CRAWLER_DRUM_SEG)
+                )
+            });
             if plan.pack.is_pbr() && plan.polygonal {
                 if let Some(cannons) = cannon_split {
                     let want = match segment {
@@ -1811,6 +2051,23 @@ fn build_body(
                         body_tint(unit.allied, id),
                         present,
                         |cell| cannons.classify(cell) as u8,
+                        want as u8,
+                        dent,
+                    ));
+                } else if let Some(tools) = tool_split {
+                    let want = match segment {
+                        None => FoundryCrawlerPart::Hull,
+                        Some(FOUNDRY_CRAWLER_DRUM_SEG) => FoundryCrawlerPart::Drum,
+                        Some(FOUNDRY_CRAWLER_MAST_SEG) => FoundryCrawlerPart::Mast,
+                        Some(FOUNDRY_CRAWLER_BORE_SEG) => FoundryCrawlerPart::Bore,
+                        _ => unreachable!(),
+                    };
+                    pbr_meshes.extend(plan.pack.pbr_surfaces_partitioned_by(
+                        group,
+                        pivot,
+                        body_tint(unit.allied, id),
+                        present,
+                        |cell| tools.classify(cell) as u8,
                         want as u8,
                         dent,
                     ));
@@ -1837,12 +2094,7 @@ fn build_body(
                     dent,
                     view,
                 );
-            } else if let Some(tools) = split_tools.filter(|_| {
-                matches!(
-                    segment,
-                    None | Some(FOUNDRY_CRAWLER_BORE_SEG..=FOUNDRY_CRAWLER_DRUM_SEG)
-                )
-            }) {
+            } else if let Some(tools) = tool_split {
                 let want = match segment {
                     None => FoundryCrawlerPart::Hull,
                     Some(FOUNDRY_CRAWLER_DRUM_SEG) => FoundryCrawlerPart::Drum,
