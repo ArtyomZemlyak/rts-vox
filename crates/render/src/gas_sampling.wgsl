@@ -113,15 +113,15 @@ fn plume_hot_radiance(weapon_x:f32,t:f32)->vec3<f32> {
             vec3(0.45,1.65,5.2),smoothstep(2.2,3.2,t));
     }
     // High-contrast blackbody incandescence: deep crimson cracks -> molten amber ->
-    // bright gold -> blinding > 6.0 HDR white-gold core.
-    let crimson=vec3(1.15,0.045,0.004);
-    let amber=vec3(4.2,0.52,0.025);
-    let gold=vec3(7.4,2.65,0.28);
-    let white_gold=vec3(13.5,9.6,4.4);
+    // bright gold -> tight > 6.0 HDR white-gold blast heart.
+    let crimson=vec3(1.05,0.035,0.003);
+    let amber=vec3(3.6,0.38,0.015);
+    let gold=vec3(6.2,1.95,0.16);
+    let white_gold=vec3(10.5,6.8,2.6);
     return mix(
-        mix(crimson,amber,smoothstep(0.65,1.35,t)),
-        mix(gold,white_gold,smoothstep(2.05,2.85,t)),
-        smoothstep(1.35,2.10,t),
+        mix(crimson,amber,smoothstep(0.75,1.45,t)),
+        mix(gold,white_gold,smoothstep(2.35,3.15,t)),
+        smoothstep(1.55,2.30,t),
     );
 }
 
@@ -300,10 +300,10 @@ fn shade_organic_plume_sample(
     let dust=1.0-smoothstep(24.0,50.0,world_pos.y);
     // Deep charcoal-grey pyroclastic soot mantle aloft with cauliflower crevice depth,
     // transitioning to warm kicked-up earth dust near ground.
-    let cavity=mix(0.76,1.12,worley);
-    let soot_albedo=mix(vec3(0.052,0.058,0.068),vec3(0.185,0.142,0.088),dust)*cavity;
-    let silver_lining=sun_col*self_shadow*phase*powder*2.85*exp(-density*0.52);
-    let direct_lobe=sun_col*(shade*self_shadow*0.58);
+    let cavity=mix(0.66,1.06,worley);
+    let soot_albedo=mix(vec3(0.036,0.040,0.047),vec3(0.115,0.094,0.070),dust)*cavity;
+    let silver_lining=sun_col*self_shadow*phase*powder*1.75*exp(-density*0.58);
+    let direct_lobe=sun_col*(shade*self_shadow*0.48);
     let thinness=0.35+0.65*exp(-density*1.4);
     let dyn_light=plume_dynamic_illumination(
         light_mask,world_pos,rd,source_xyz,source_w,charge_w,weapon_x,age,thinness
@@ -315,12 +315,14 @@ fn shade_organic_plume_sample(
     }
     var inner_colour=select(vec3(0.32,0.042,0.004),vec3(0.04,0.07,0.12),weapon_x>0.5);
     if weapon_x>1.5 {inner_colour=vec3(0.07,0.03,0.13);}
-    let fissure=smoothstep(0.32,0.78,curl*0.64+(1.0-worley)*0.36);
+    // Sharp glowing fissures peek through recessed dark soot crevices only in the denser inner core.
+    let fissure=smoothstep(0.46,0.88,curl*0.58+(1.0-worley)*0.42);
+    let dense_core=smoothstep(0.14,0.68,sample.detail.w);
     var fire_phase=1.0;
     if weapon_x<=0.5 {
-        let flame_pattern=smoothstep(0.34,0.76,billow*0.45+fissure*0.55);
-        let fire_end=mix(0.65,1.20,clamp((source_w-24.0)/56.0,0.0,1.0));
-        fire_phase=(1.0-smoothstep(0.06,fire_end,age+(fine-0.5)*0.36))*flame_pattern;
+        let flame_pattern=smoothstep(0.42,0.82,billow*0.35+fissure*0.65)*dense_core;
+        let fire_end=mix(0.62,1.15,clamp((source_w-24.0)/56.0,0.0,1.0));
+        fire_phase=(1.0-smoothstep(0.05,fire_end,age+(fine-0.5)*0.34))*flame_pattern;
     }
 
     var interior_glow=0.0;
@@ -328,16 +330,16 @@ fn shade_organic_plume_sample(
         interior_glow=field_at(gas_base,gas_pos+rd*2.4).x;
     }
     let smoke=soot_albedo*(sky_amb+ground_amb+direct_lobe+silver_lining+dyn_light)
-        +dyn_light*0.085
+        +dyn_light*0.065
         +inner_colour*interior_glow*exp(-age*0.45)*fire_phase;
 
-    let core_heat=sample.matter.x*1.85+0.25+(fissure-0.42)*0.95;
+    let core_heat=sample.matter.x*1.55+0.15+(fissure-0.52)*0.85;
     let temperature=select(core_heat,sample.matter.x*1.6+0.3+(billow-0.45)*0.8,weapon_x>0.5);
     let energy_mottle=smoothstep(0.36,0.79,billow*0.55+fine*0.45);
-    let glow=select(smoothstep(0.88,1.52,temperature)*fire_phase,
+    let glow=select(smoothstep(0.95,1.65,temperature)*fire_phase,
         smoothstep(1.15,2.55,temperature)*mix(0.08,1.0,energy_mottle),weapon_x>0.5);
-    let radiance=plume_hot_radiance(weapon_x,select(min(temperature,2.95),temperature,weapon_x>0.5));
-    let flame_light=select(0.62+0.38*fissure+shade*0.24,0.48+shade*0.52,weapon_x>0.5);
+    let radiance=plume_hot_radiance(weapon_x,select(min(temperature,2.85),temperature,weapon_x>0.5));
+    let flame_light=select(0.42+0.36*fissure+shade*0.18,0.48+shade*0.52,weapon_x>0.5);
     let colour=mix(smoke,radiance*flame_light,glow);
     return vec4(colour,density);
 }

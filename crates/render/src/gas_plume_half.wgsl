@@ -108,7 +108,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cw = textureSampleLevel(
             curl_worley_3d,
             vfx_sampler,
-            world_pos * 0.028 + vec3(0.0, -p.world_quality.y * 0.06, 0.0),
+            world_pos * 0.011 + vec3(0.0, -p.world_quality.y * 0.025, 0.0),
             0.0,
         ).rg;
         let shaded = shade_organic_plume_sample(

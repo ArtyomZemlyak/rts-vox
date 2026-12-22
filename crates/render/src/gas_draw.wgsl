@@ -2078,7 +2078,7 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
                 let cw=textureSampleLevel(
                     curl_worley_3d,
                     vfx_sampler,
-                    sample_world*0.028+vec3(0.0,-p.world_quality.y*0.06,0.0),
+                    sample_world*0.011+vec3(0.0,-p.world_quality.y*0.025,0.0),
                     0.0,
                 ).rg;
                 let shaded=shade_organic_plume_sample(
