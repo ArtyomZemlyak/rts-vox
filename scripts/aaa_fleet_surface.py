@@ -35,9 +35,11 @@ def source(path, n, index):
         return np.asarray(im.crop(box).convert("L").resize((TILE,TILE),Image.Resampling.LANCZOS),"f")/255
 
 
-def materials(kind, library=LIBRARY):
+def materials(kind, library=LIBRARY, *, finish=None, code=None, seed=None, trim=None):
     colors = FINISH.copy()
-    if kind == "EidolonTank":
+    if finish is not None:
+        colors.update(finish)
+    elif kind == "EidolonTank":
         colors.update(plate=(133,147,169,78,206), slab=(170,178,192,89,201),
                       dark=(74,85,111,86,202), inset=(95,111,139,92,195))
     elif kind == "Artillery":
@@ -52,7 +54,7 @@ def materials(kind, library=LIBRARY):
     bolt, vents = [source(relief,3,i) for i in (2,6)]
     maps = {k:np.empty((2048,2048,3),"u1") for k in ("albedo","normal","orm")}
     glow = np.zeros((256,256,3),"u1")
-    rng = np.random.default_rng(600+list(("Tank","Base","Artillery","EidolonTank")).index(kind))
+    rng = np.random.default_rng(seed if seed is not None else 600+list(("Tank","Base","Artillery","EidolonTank")).index(kind))
     y,x = np.indices((TILE,TILE),dtype="f")
     rim = np.minimum.reduce([x-43,y-43,468-x,468-y])
     for i,(name,(*rgb,r,m)) in enumerate(colors.items()):
@@ -81,11 +83,15 @@ def materials(kind, library=LIBRARY):
                 label = Image.new("L",(512,512))
                 draw = ImageDraw.Draw(label)
                 font = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf",146)
-                draw.text((256,237),dict(Tank="07",Artillery="36",Base="01",EidolonTank="H")[kind],
+                draw.text((256,237),code or dict(Tank="07",Artillery="36",Base="01",EidolonTank="H")[kind],
                           fill=255,anchor="mm",font=font)
                 for j in range(5):
                     draw.rectangle((148+j*45,338,176+j*45,350),fill=240)
                 wear += np.asarray(label,"f")/255
+        if trim is not None and name in ("inset","gun","bronze"):
+            strip = trim[name]
+            variation += (strip-strip.mean())*65
+            h += (strip-strip.mean())*2.7
         if kind=="EidolonTank" or i < 4:
             variation *= .46
             h *= .54

@@ -97,15 +97,18 @@ def visual_stats(folder, data, *, require_binding=False):
 
 def read_cells(data, stats):
     magic, version, _, mm, split, frames = struct.unpack_from("<4sBBHBB", data)
-    if version not in (1, 2, 3) or (magic, mm, split, frames) != (b"VXM2", 200, stats["turret_y"], 1):
-        raise ValueError("Expected single-frame 200 mm VXM2")
+    # Keep catalog verification usable without NumPy or the asset compiler.
+    if (version not in (1, 2, 3) or mm not in (100, 200, 250, 300, 400, 500)
+            or (magic, split, frames) != (b"VXM2", stats["turret_y"], 1)):
+        raise ValueError("Expected a single-frame VXM2 at a supported pitch")
     offset = 22  # header and three material scales
     for _ in range(2):
         offset += 1 + data[offset]
     for _ in range(4 if version == 1 else 5):
         offset += 4 + struct.unpack_from("<I", data, offset)[0]
     nx, ny, nz, count = struct.unpack_from("<BBBH", data, offset)
-    if [nx, ny, nz] != stats["dims"] or count != stats["cells"] or mm != stats["mm"]:
+    if (min(nx, ny, nz) < 1 or max(nx, ny, nz) > 128 or nx*ny*nz > 96**3
+            or [nx, ny, nz] != stats["dims"] or count != stats["cells"] or mm != stats["mm"]):
         raise ValueError("Geometry differs from stats.json")
     cells = bytearray(nx * ny * nz)
     for i in range(count):

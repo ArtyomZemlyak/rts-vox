@@ -198,8 +198,12 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
     generation = "V9" if all((Path(e["baked_dir"])/"story.json").is_file() for e in entries) else "V8"
     phase4 = all(e.get("phase4") for e in entries)
     if phase4:
-        generation = "Phase 6" if any(e.get("phase6") for e in entries) else "Phase 4"
+        generation = "Phase 7" if any(e.get("phase7") for e in entries) else (
+            "Phase 6" if any(e.get("phase6") for e in entries) else "Phase 4")
     shots_title = "Ракурсы модели · VXM2" if phase4 else "Игровые кадры · blast.exe · AgX"
+    # Keep the large binary strings out of the initial JSON parse. The viewer
+    # reads only the selected GLB, and the builder writes them one at a time.
+    models = [card.pop("glb_uri") for card in cards_data]
     payload = json.dumps(cards_data, ensure_ascii=False).replace("<", "\\u003c")
     html = f"""<!doctype html>
 <html lang="ru">
@@ -274,9 +278,10 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
   Нажмите на 3D-панель для осмотра модели или на снимок для увеличения.
 </div>
 <nav id="fleet-nav" hidden></nav>
-<div id="root" class="{'fleet' if generation=='Phase 6' else ''}"></div>
+<div id="root" class="{'fleet' if generation in ('Phase 6','Phase 7') else ''}"></div>
 <div id="lightbox"><img id="lightbox-img" src="" alt="Zoomed view"></div>
 
+<!-- embedded models -->
 <script id="unit-data" type="application/json">{payload}</script>
 <script type="module">
 import * as THREE from 'three';
@@ -288,6 +293,9 @@ import {{ UnrealBloomPass }} from 'three/addons/postprocessing/UnrealBloomPass.j
 import {{ OutputPass }} from 'three/addons/postprocessing/OutputPass.js';
 
 const DATA = JSON.parse(document.getElementById('unit-data').textContent);
+DATA.forEach((card, index) => Object.defineProperty(card,'glb_uri',{{
+  get: () => document.getElementById('glb-'+index).textContent
+}}));
 const root = document.getElementById('root');
 const lightbox = document.getElementById('lightbox');
 const lightboxImg = document.getElementById('lightbox-img');
@@ -356,7 +364,45 @@ const macroViews = new Map([
 // Single shared WebGL2 Renderer + HDR EffectComposer + Sky/Strip PMREM (1 context total!)
 const canvas = document.createElement('canvas');
 const context = canvas.getContext('webgl2', {{antialias:true, powerPreference:'high-performance', preserveDrawingBuffer:true}});
+function setupComparison(cards) {{
+  if (!root.classList.contains('fleet')) return;
+  const nav = document.getElementById('fleet-nav');
+  nav.hidden = false;
+  const selectors = ['Слева','Справа'].map((label,i) => {{
+    const el = document.createElement('select');
+    el.className = 'ctrl';
+    el.setAttribute('aria-label',label);
+    for (const item of DATA) el.add(new Option(item.title,item.id));
+    el.selectedIndex = i;
+    nav.append(label,el);
+    return el;
+  }});
+  const compare = document.createElement('button');
+  compare.className = 'ctrl';
+  compare.textContent = 'Сравнить';
+  compare.onclick = () => selectors[0].onchange();
+  nav.appendChild(compare);
+  const all = document.createElement('button');
+  all.className = 'ctrl';
+  all.textContent = 'Показать все';
+  all.onclick = () => {{
+    for (const card of cards.values()) {{ card.sec.hidden = false; card.sec.style.order = ''; }}
+  }};
+  nav.appendChild(all);
+  selectors.forEach((select,index) => select.onchange = () => {{
+    const other = selectors[1-index];
+    if (other.value === select.value) other.selectedIndex = (select.selectedIndex+1)%DATA.length;
+    const selected = selectors.map(el => el.value);
+    for (const card of cards.values()) {{
+      card.sec.hidden = !selected.includes(card.id);
+      card.sec.style.order = String(selected.indexOf(card.id));
+    }}
+    cards.get(select.value).activate();
+    selectors[index].focus({{preventScroll:true}});
+  }});
+}}
 if (!context) {{
+  const posters = new Map();
   document.querySelector('.lead').textContent = 'Для вращения модели нужен WebGL 2. Доступны ракурсы спереди и сзади.';
   for (const item of DATA) {{
     const sec = document.createElement('section');
@@ -370,7 +416,9 @@ if (!context) {{
       sec.appendChild(img);
     }}
     root.appendChild(sec);
+    posters.set(item.id,{{id:item.id,sec,activate() {{}}}});
   }}
+  setupComparison(posters);
 }} else {{
 const renderer = new THREE.WebGLRenderer({{canvas,context}});
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2.5));
@@ -1133,42 +1181,7 @@ for (const api of cards.values()) {{
   scrollObs.observe(api.vp);
 }}
 
-if (root.classList.contains('fleet')) {{
-  const nav = document.getElementById('fleet-nav');
-  nav.hidden = false;
-  const selectors = ['Слева','Справа'].map((label,i) => {{
-    const el = document.createElement('select');
-    el.className = 'ctrl';
-    el.setAttribute('aria-label',label);
-    for (const item of DATA) el.add(new Option(item.title,item.id));
-    el.selectedIndex = i;
-    nav.append(label,el);
-    return el;
-  }});
-  const compare = document.createElement('button');
-  compare.className = 'ctrl';
-  compare.textContent = 'Сравнить';
-  compare.onclick = () => selectors[0].onchange();
-  nav.appendChild(compare);
-  const all = document.createElement('button');
-  all.className = 'ctrl';
-  all.textContent = 'Показать все';
-  all.onclick = () => {{
-    for (const card of cards.values()) {{ card.sec.hidden = false; card.sec.style.order = ''; }}
-  }};
-  nav.appendChild(all);
-  selectors.forEach((select,index) => select.onchange = () => {{
-    const other = selectors[1-index];
-    if (other.value === select.value) other.selectedIndex = (select.selectedIndex+1)%DATA.length;
-    const selected = selectors.map(el => el.value);
-    for (const card of cards.values()) {{
-      card.sec.hidden = !selected.includes(card.id);
-      card.sec.style.order = String(selected.indexOf(card.id));
-    }}
-    cards.get(select.value).activate();
-    selectors[index].focus({{preventScroll:true}});
-  }});
-}}
+setupComparison(cards);
 const initial = cards.get(link.get('model')) || cards.values().next().value;
 if (initial) {{
   initial.activate(() => {{
@@ -1185,7 +1198,14 @@ if (initial) {{
     source, tail = script.split("</script>", 1)
     html = head + "<script>" + _bundle(source, web_root) + "</script>" + tail
     out_html.parent.mkdir(parents=True, exist_ok=True)
-    out_html.write_text(html, encoding="utf-8")
+    before,after = html.split("<!-- embedded models -->",1)
+    with out_html.open("w",encoding="utf-8",newline="\n") as out:
+        out.write(before)
+        for i,uri in enumerate(models):
+            out.write(f'<script type="application/octet-stream" id="glb-{i}">')
+            out.write(uri)
+            out.write("</script>\n")
+        out.write(after)
     print(f"[OK] Wrote interactive AAA PBR showcase -> {out_html} ({out_html.stat().st_size/1048576:.2f} MB)")
 
 
@@ -1195,7 +1215,7 @@ def main() -> None:
     source.add_argument("--config", type=Path)
     source.add_argument("--manifest", type=Path)
     source.add_argument("--heroes", type=Path, help="Phase 4 using the V9 concept config and published foundry GLBs")
-    ap.add_argument("--fleet", action="store_true", help="Include Phase 6 alongside --heroes")
+    ap.add_argument("--fleet", action="store_true", help="Include both frontline waves alongside --heroes")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--web-root", type=Path, default=Path("."),
                     help="Local npm prefix containing three@0.170.0 and esbuild@0.25.12")
@@ -1217,16 +1237,20 @@ def main() -> None:
                                                       "rear":PROOF/f"{kind}-rear.preview.jpg"})
         if args.fleet:
             from aaa_fleet_p6 import UNITS, PROOF as P6
+            from aaa_fleet_p7 import UNITS as WAVE2, PROOF as P7
             from aaa_fleet_surface import LIBRARY
             frontline = []
-            for kind,(title,call,*_) in UNITS.items():
-                folder = str(FOUNDRY/kind)
-                frontline.append(dict(id=kind,title=title,subtitle=call,phase4=True,phase6=True,
-                                      studio_dir=folder,baked_dir=folder,glb_name="model.glb",
-                                      slots={"clean":P6/f"{kind}-front.preview.jpg",
-                                             "rear":P6/f"{kind}-rear.preview.jpg",
-                                             "damage_mesh":P6/f"{kind}-damage.preview.jpg"}))
-            frontline[0]["concept"] = LIBRARY/".user_uploaded/media_1797687510369_dd91328c.jpg"
+            for wave,proof in ((WAVE2,P7),(UNITS,P6)):
+                for kind,(title,call,*_) in wave.items():
+                    folder = str(FOUNDRY/kind)
+                    shots = {slot:proof/f"{kind}-{view}.preview.jpg" for slot,view in
+                             (("clean","front"),("rear","rear"),("damage_mesh","damage"))}
+                    card = dict(id=kind,title=title,subtitle=call,phase4=True,phase6=proof==P6,
+                                phase7=proof==P7,studio_dir=folder,baked_dir=folder,
+                                glb_name="model.glb",slots=shots)
+                    if kind=="EidolonTank":
+                        card["concept"] = LIBRARY/".user_uploaded/media_1797687510369_dd91328c.jpg"
+                    frontline.append(card)
             entries = frontline+entries
     build_showcase(entries, args.out, args.web_root)
 

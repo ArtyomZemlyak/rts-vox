@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+from vxm2_compile import ALLOWED_MM, MAX_VOLUME
 from aaa_recipe import MAPS, SCENES, fingerprint
 from aaa_uv import island_ids, mip_bleed, raster
 
@@ -126,7 +127,7 @@ def read_vxm(path, *, include_mesh=False):
         return struct.unpack("<"+fmt, take(struct.calcsize("<"+fmt)))
 
     magic, version, flags, mm, split, count, em, rough, metal = unpack("4sBBHBBfff")
-    require(magic == b"VXM2" and version in (1,2,3) and flags <= 1 and count and mm in (100, 200), "Invalid header")
+    require(magic == b"VXM2" and version in (1,2,3) and flags <= 1 and count and mm in ALLOWED_MM, "Invalid header")
     require(0 <= em <= 24 and 0 <= rough <= 2 and 0 <= metal <= 2, "Bad material scale")
     labels = [take(unpack("B")[0]).decode() for _ in range(2)]
     require(all(s.strip() and s.isprintable() and len(s) <= 24 for s in labels), "Bad labels")
@@ -152,7 +153,7 @@ def read_vxm(path, *, include_mesh=False):
         x, y, z, n = unpack("BBBH")
         split_y = 0 if frame else split
         volume += x*y*z
-        require(0 < min(x,y,z) and max(x,y,z) <= 128 and volume <= 64**3
+        require(0 < min(x,y,z) and max(x,y,z) <= 128 and volume <= MAX_VOLUME
                 and split_y < y and 0 < n < 65535, "Invalid frame")
         grid = np.zeros((z,y,x), np.uint8)
         cells = np.empty((n,3), np.int32)

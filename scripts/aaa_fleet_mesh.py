@@ -1,4 +1,4 @@
-"""Centred +X forward, +Z up. Dimensions are in authored 200 mm cells."""
+"""Centred +X forward, +Z up. Dimensions are in authored cells."""
 import numpy as np
 from aaa_hero_mesh import Sculpt, convert, unit
 from aaa_fleet_surface import uv_tile
@@ -10,7 +10,7 @@ QUAD = np.array([[0,1,2],[0,2,3]])
 UV = np.array([[0,0],[1,0],[1,1],[0,1]],float)
 
 
-def fracture_liner(occ, grid, p, f, uv, flags, split, vertices, triangles):
+def fracture_liner(occ, grid, p, f, uv, flags, split, vertices, triangles, *, compact=False):
     """Close clipped hollow shells with recessed, chamfered armour.
 
     Only the damage path needs these faces. Limit them to exposed solid cells
@@ -80,8 +80,11 @@ def fracture_liner(occ, grid, p, f, uv, flags, split, vertices, triangles):
             st = atlas[ids]
             tile = np.floor(st*4)
             st = (tile+np.clip(st*4-tile,.22,.78))*.25
-            for k in range(5):
+            # Wide industrial shells use a single recessed face per exposed cell.
+            for k in ((4,) if compact else range(5)):
                 ring = inner if k==4 else np.stack((outer[:,k-1],outer[:,k],inner[:,k],inner[:,k-1]),1)
+                if compact:
+                    ring = outer
                 a,b = ring[:,1]-ring[:,0],ring[:,3]-ring[:,0]
                 attr = np.zeros((len(ids),4,12),"<f4")
                 attr[:,:,:3] = ring
@@ -184,3 +187,31 @@ class FleetMesh(Sculpt):
         layers = ((p[f,1].mean(1)>=split)&bool(split)).astype("u1")
         tangent = vx.compute_tangents(p,n,uv,f)
         return p,n,uv,tangent,f,layers,flags
+
+
+def exterior_skin(p,f,v,t,dims,recesses):
+    """Discard buried cuts under overlapping panels.
+
+    Measure depth against the six outer elevations. Preserve deep recesses and
+    flagged surfaces independently of the depth mask.
+    The damage liner adds the new faces exposed by the physical cell mask.
+    """
+    from aaa_measure import front_faces
+    records = np.asarray(t)
+    centre = v[records[:,:3],:3].mean(1)
+    normal = v[records[:,:3],3:6].mean(1)
+    keep = (records[:,5]!=0) | recesses(centre.T)
+    scale = 5
+    for axis in range(3):
+        ij = [(axis+1)%3,(axis+2)%3]
+        w,h = np.array(dims)[ij]*scale
+        xy = p[f][:,:,ij]*scale
+        u,b = np.clip((centre[:,ij]*scale).astype(int),0,[w-1,h-1]).T
+        for sign in SIGNS:
+            pix,face,inv = front_faces(xy,100+sign*p[f,axis],w,h)
+            delta = np.stack((pix%w,pix//w),1)+.5-xy[face,0]
+            bc = np.einsum("ij,ijk->ik",delta,inv[face])
+            depth = np.full(w*h,-np.inf)
+            depth[pix] = np.einsum("ij,ij->i",np.c_[1-bc.sum(1),bc],sign*p[f[face],axis])
+            keep |= (sign*normal[:,axis]>.08)&(depth[b*w+u]-sign*centre[:,axis]<.55)
+    return vx.compact_vertices(v,[tri for tri,visible in zip(t,keep) if visible])

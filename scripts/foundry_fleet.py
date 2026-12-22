@@ -61,7 +61,8 @@ REGISTRY: dict[str, list[str]] = {
 }
 
 EXTERNAL_VXM2_KINDS = ("EclipseT1", "AegisVortexT1", "BehemothT3", "NimbusT4")
-REMASTERED = ("EidolonTank", "Tank", "Base", "Artillery")
+REMASTERED = ("EidolonTank", "Tank", "Base", "Artillery", "TurretT1", "TurretT2",
+              "PowerPlantT1", "KilFactoryT1", "LightningTank")
 
 
 def _published_vxm2(root: Path, kind: str) -> bool:

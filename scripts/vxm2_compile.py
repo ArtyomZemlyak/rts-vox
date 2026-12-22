@@ -62,9 +62,9 @@ def surface_flags(node, mesh, material):
     return flags
 
 # Engine & Studio hard limits (crates/modding/src/range.rs + crates/render/src/model/pbr_mesh.rs)
-ALLOWED_MM = (100, 200)
+ALLOWED_MM = (100, 200, 250, 300, 400, 500)
 MAX_DIM = 128
-MAX_VOLUME = 64**3  # 262,144 cells
+MAX_VOLUME = 96**3  # 884,736 cells
 MAX_VERTS = 500_000
 MAX_TRIS = 500_000
 MAX_TOTAL_TEX_PIXELS = 4 * 2048 * 2048  # 16,777,216 pixels total across all 4 maps

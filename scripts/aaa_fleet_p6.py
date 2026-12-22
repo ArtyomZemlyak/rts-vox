@@ -15,7 +15,7 @@ from PIL import Image
 
 import aaa_bc
 from aaa_audit import read_vxm
-from aaa_fleet_mesh import FleetMesh, fracture_liner
+from aaa_fleet_mesh import FleetMesh, fracture_liner, exterior_skin
 from aaa_fleet_surface import materials, LIBRARY
 from aaa_hero_export import glb, render
 import hero_fx_pack as fx
@@ -83,9 +83,9 @@ def sculpt(kind):
     return m
 
 
-def metres(v,dims):
+def metres(v,dims,pitch=.2):
     out = v.copy()
-    out[:,:3] = (out[:,:3]-[dims[0]/2,0,dims[2]/2])*.2
+    out[:,:3] = (out[:,:3]-[dims[0]/2,0,dims[2]/2])*pitch
     return out
 
 
@@ -100,39 +100,48 @@ def proofs(kind, v, t, maps, proof):
 
 def build(kind,args):
     body = frozen(kind)
-    title,call,dims,split,sha = UNITS[kind]
+    compile_asset(kind,args,body,UNITS[kind],sculpt(kind),materials,proofs)
+
+
+def compile_asset(kind,args,body,spec,mesh,make_maps,make_proofs,*,compact=False,recesses=None):
+    """Shared frozen-grid compiler for both frontline waves."""
+    title,call,dims,split,sha = spec
+    mm = body["mm"]
+    pitch = mm/1000
     frame = body["frames"][0]
     grid = np.frombuffer(bytes.fromhex(frame["cells"]),"u1").reshape(dims[::-1]).T
-    p,n,uv,tan,f,layers,flags = sculpt(kind).arrays(dims,split)
+    p,n,uv,tan,f,layers,flags = mesh.arrays(dims,split)
     block = vx.intact_block(p,n,uv,tan,f,flags,dims,split)
     iv,it,_ = vx.read_intact(block,0,dims,split)
     print(kind,"intact",len(it),"shield",np.count_nonzero(it["f"]&2),flush=True)
     if args.study:
-        proofs(kind,metres(iv,dims),it,materials(kind,args.library),args.proof)
+        make_proofs(kind,metres(iv,dims,pitch),it,make_maps(kind,args.library),args.proof)
         return
     occ,_,v,t = vx.voxelize_and_assign(p,n,uv,tan,f,layers,flags,dims,split,fixed_grid=grid!=0)
+    if recesses:
+        v,t = exterior_skin(p,f,v,t,dims,recesses)
     cut_count = len(t)
-    v,t = fracture_liner(occ,grid,p,f,uv,flags,split,v,t)
+    v,t = fracture_liner(occ,grid,p,f,uv,flags,split,v,t,compact=compact)
     cells = [(int(x),int(y),int(z),int(grid[x,y,z])) for x,y,z in occ]
     audit = vx.audit_geometry(dims,split,cells,v,t)
     if any(audit[k] for k in ("outside_owner_tris","wrong_layer_tris","cross_turret_y_tris",
                               "degenerate_tris","max_outside_owner_cells")):
         raise ValueError(audit)
-    print(kind,"sliced",len(t),"ratio",round(len(t)/len(it),3),"shield",audit["energy_shield_tris"],
+    print(kind,"sliced",len(t),"cut",cut_count,"verts",len(v),"ratio",round(len(t)/len(it),3),"shield",audit["energy_shield_tris"],
           "team",audit["team_tint_tris"],flush=True)
     if args.measure:
         return
     if args.reuse_maps:
         blobs = published_maps(kind)
     else:
-        maps = materials(kind,args.library)
+        maps = make_maps(kind,args.library)
         blobs = aaa_bc.encode(maps)
         blobs["emissive"] = vx.encode_qoi(Image.fromarray(maps["emissive"]),channels=3)
         del maps
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
         path = folder/"model.vxm"
-        vx.write_vxm2(path,200,split,4.5,1,1,title,call,blobs["albedo"],blobs["normal"],
+        vx.write_vxm2(path,mm,split,4.5,1,1,title,call,blobs["albedo"],blobs["normal"],
                       blobs["orm"],blobs["emissive"],dims,cells,v,t,
                       burned_orm=blobs["burned_orm"],intact=block)
         data = read_vxm(path,include_mesh=True)
@@ -147,8 +156,8 @@ def build(kind,args):
         sizes["emissive"] = 256
         sections = dict(header=57+len(title.encode())+len(call.encode()),cells=5*len(cells),
                         vertices=48*len(v),triangles=16*len(t),**data["qoi_bytes"])
-        pivot = [0,split*.2,0]
-        stats = dict(kind=kind,format="VXM2",title=title,callsign=call,mm=200,dims=list(dims),
+        pivot = [0,split*pitch,0]
+        stats = dict(kind=kind,format="VXM2",title=title,callsign=call,mm=mm,dims=list(dims),
                      scale_m=1.,turret_y=split,turret_pivot_cells=[dims[0]/2,split,dims[2]/2],
                      turret_pivot_glb=pivot,cells=len(cells),core=body["core"],fuel=body["fuel"],
                      roles={role:int(((grid&15)==i).sum()) for i,role in
@@ -159,17 +168,17 @@ def build(kind,args):
                      metallic_scale=1.,texture_bytes=data["qoi_bytes"],sections=sections,
                      map_sizes=sizes,mip_bytes=mip,vxm_bytes=path.stat().st_size,
                      decoded_bytes={k:s*s*(4 if k=="emissive" else 1) for k,s in sizes.items()},
-                     envelope_m=np.round(np.ptp(iv[:,:3].astype(float),axis=0)*.2,4).tolist())
+                     envelope_m=np.round(np.ptp(iv[:,:3].astype(float),axis=0)*pitch,4).tolist())
         vx.intact_stats(stats,block)
-        intact = metres(a["intact_vertices"],dims),a["intact_triangles"]
-        shield = proofs(kind,*intact,data["maps"],args.proof)
-        render(metres(a["mesh_vertices"],dims),a["mesh_triangles"],data["maps"],shield,
+        intact = metres(a["intact_vertices"],dims,pitch),a["intact_triangles"]
+        shield = make_proofs(kind,*intact,data["maps"],args.proof)
+        render(metres(a["mesh_vertices"],dims,pitch),a["mesh_triangles"],data["maps"],shield,
                args.proof/f"{kind}-damage.preview.jpg",(.63,.51,.89))
         # Measure the actual serialized GLB bearing before sealing its provenance.
         from aaa_hero_export import encode_glb
         from aaa_audit import glb_chunks
         asset = folder/"model.glb"
-        asset.write_bytes(glb(metres(a["mesh_vertices"],dims),a["mesh_triangles"],
+        asset.write_bytes(glb(metres(a["mesh_vertices"],dims,pitch),a["mesh_triangles"],
                               data["maps"],shield,stats,{},intact=intact))
         pos,_,_,_,indices,groups,bits,bearing = vx.load_glb_merged(asset)
         order = np.argsort(it["l"]*4+it["f"],kind="stable")
@@ -177,9 +186,11 @@ def build(kind,args):
         np.testing.assert_array_equal(bits,it["f"][order])
         np.testing.assert_array_equal(groups,it["l"][order])
         if not split and bearing is not None:
-            raise ValueError("Unexpected turret on command hub")
+            raise ValueError("Unexpected turret on static structure")
         error = np.linalg.norm(np.asarray(bearing if split else [0,0,0])-pivot)
         stats["pivot_error_m"] = round(float(error),6)
+        if stats["pivot_error_m"] or sum(sections.values())!=stats["vxm_bytes"]:
+            raise ValueError("Pivot or section accounting mismatch")
         baseline = json.dumps(stats,indent=2,allow_nan=False).encode()+b"\n"
         doc,binary = glb_chunks(asset)
         doc["extras"].update(vxm2=stats,vxm_sha256=digest(path.read_bytes()),
