@@ -111,13 +111,21 @@ fn shaded_by_gas_energy(gas: Option<&GasInput>, pos: Vec3, is_impact: bool) -> b
             }
         }
     } else if params.weapon.z > 0.5 && params.weapon.x > 0.5 {
-        let centre = if params.energy.w > 0.0 {
-            params.energy.truncate()
-        } else {
-            params.beam.truncate()
-        };
-        if centre.distance_squared(pos) <= 32.0 * 32.0 {
-            return true;
+        if is_impact {
+            if params.control.z > 0.5
+                && params.energy.truncate().distance_squared(pos) <= 32.0 * 32.0
+            {
+                return true;
+            }
+        } else if params.energy.w > 0.0 || params.beam.w > 0.0 {
+            let centre = if params.energy.w > 0.0 {
+                params.energy.truncate()
+            } else {
+                params.beam.truncate()
+            };
+            if centre.distance_squared(pos) <= 32.0 * 32.0 {
+                return true;
+            }
         }
     }
     false
@@ -1023,5 +1031,98 @@ mod tests {
         assert!(active.iter().any(|r| (r.6.x - 500.0).abs() < 2.0 && r.2 == AMBER_ORANGE));
         assert!(active.iter().any(|r| (r.6.x - 600.0).abs() < 3.0 && r.2 == AMBER_ORANGE));
         assert!(active.iter().any(|r| (r.6.x - 320.0).abs() < 2.0 && r.2 == NUCLEAR_AMBER));
+    }
+
+    #[test]
+    fn combat_lights_solo_range_dedups_impact_without_suppressing_post_fire_muzzle() {
+        let mut layout = fire::effects_battle_layout();
+        layout.battle = false;
+        layout.units.clear();
+        let mut sim = BlastRange::with_layout(config(true, false), layout).unwrap();
+        assert!(!sim.battle_mode() && sim.layout.is_some());
+
+        let tick = 40;
+        sim.tick = tick;
+        sim.fire_tick = tick - 2; // fresh post-fire muzzle flash (`age = 1/30 s`)
+        let muzzle = Vec3::from(sim.muzzle().map(|v| v.to_f64_lossy() as f32));
+        // Far impact > 32 units away from muzzle so legacy fallback to `params.beam` would fail.
+        let impact_at = [
+            muzzle.x.round() as i32 + 120,
+            muzzle.y.round() as i32,
+            muzzle.z.round() as i32,
+        ];
+        sim.shell = None;
+        sim.impact = Some(impact_at);
+        sim.impact_tick = tick - 1;
+
+        let mut scene = test_scene_at(tick, 0.0, false);
+        scene.sim = sim;
+        scene.energy = true;
+        scene.anni = false;
+
+        // Exact solo-range `gas.params` contract after land impact (`blast.rs:475-480, 2597-2607, 2628`):
+        // `energy_count.w == 0.0`, `weapon.x == 1.0`, `weapon.z == 1.0`, `control.z == 1.0`,
+        // `energy = (impact_at, 0.0)`, `beam = (muzzle, 0.0)`.
+        let mut gas = GasInput::default();
+        gas.params.energy_count = Vec4::ZERO;
+        gas.params.weapon = Vec4::new(1.0, timeline::seconds(tick, 0.0), 1.0, 0.0);
+        gas.params.control.z = 1.0;
+        gas.params.energy = Vec4::new(impact_at[0] as f32, impact_at[1] as f32, impact_at[2] as f32, 0.0);
+        gas.params.beam = Vec4::new(muzzle.x, muzzle.y, muzzle.z, 0.0);
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .insert_resource(fire::Effects::default())
+            .insert_resource(gas)
+            .insert_resource(PolygonModels(true))
+            .init_resource::<CombatLightPool>()
+            .add_systems(Update, sync);
+
+        // 1. Land impact deduped against `params.energy.truncate()` even when `energy.w == 0.0` and far from muzzle;
+        //    post-fire muzzle light NOT suppressed when `energy.w == 0.0 && beam.w == 0.0`.
+        app.update();
+        let rows = snapshot_lights(&mut app);
+        let active: Vec<_> = rows.iter().filter(|r| r.3 > 0.0).collect();
+        assert_eq!(
+            active.len(),
+            1,
+            "expected only post-fire muzzle PointLight (far land impact deduped by gas): {active:?}"
+        );
+        assert_eq!(active[0].2, ELECTRIC_CYAN);
+        assert!(
+            (active[0].6 - (muzzle + Vec3::Y * 0.6)).length() < 1e-3,
+            "active solo light must be at gun muzzle, got {:?}",
+            active[0].6
+        );
+
+        // 2. While charging (`beam.w > 0.0`), direct muzzle flash IS shaded by `gas_draw.wgsl:1885` -> suppressed.
+        app.world_mut().resource_mut::<GasInput>().params.beam.w = 0.65;
+        app.update();
+        let active_charging: Vec<_> = snapshot_lights(&mut app)
+            .into_iter()
+            .filter(|r| r.3 > 0.0)
+            .collect();
+        assert!(
+            active_charging.is_empty(),
+            "active solo beam charge must suppress duplicate muzzle PointLight: {active_charging:?}"
+        );
+
+        // 3. Submerged solo impact (`control.z == 0.0`, no gas region emitted) & post-fire muzzle (`beam.w == 0.0`):
+        //    BOTH impact and post-fire muzzle PointLights must remain active.
+        {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            gas.params.beam.w = 0.0;
+            gas.params.control.z = 0.0;
+        }
+        app.update();
+        let active_submerged: Vec<_> = snapshot_lights(&mut app)
+            .into_iter()
+            .filter(|r| r.3 > 0.0)
+            .collect();
+        assert_eq!(
+            active_submerged.len(),
+            2,
+            "submerged solo impact without gas region + post-fire muzzle must both stay lit: {active_submerged:?}"
+        );
     }
 }

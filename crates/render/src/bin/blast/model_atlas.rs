@@ -127,43 +127,55 @@ struct RecordedShieldHit {
 }
 
 #[derive(Default)]
+struct ShieldHitHistory {
+    shield_hits: Vec<RecordedShieldHit>,
+    last_hit_generation: Option<u64>,
+    last_hit_tick: Option<u32>,
+}
+
+#[derive(Default)]
 pub(super) struct ArmorSyncLocals {
     grain: Option<Handle<Image>>,
     fallback_faction: Option<FactionPbrHandles>,
     cache: std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>,
     shield_positions: Vec<Vec3>,
-    shield_hits: Vec<RecordedShieldHit>,
-    last_hit_generation: Option<u64>,
-    last_hit_tick: Option<u32>,
+    hits: ShieldHitHistory,
+}
+
+#[derive(Default)]
+pub(super) struct FieldShieldDomeLocals {
+    grain: Option<Handle<Image>>,
+    fallback_faction: Option<FactionPbrHandles>,
+    hits: ShieldHitHistory,
     dome_mesh: Option<Handle<Mesh>>,
     dome_generation: Option<u64>,
     dome_entities: Vec<Entity>,
     dome_materials: Vec<Handle<Armor>>,
 }
 
-fn record_real_shield_hits(locals: &mut ArmorSyncLocals, scene: Option<&Scene>, sim_time: f32) {
+fn record_real_shield_hits(history: &mut ShieldHitHistory, scene: Option<&Scene>, sim_time: f32) {
     let Some(s) = scene else {
-        locals.shield_hits.clear();
-        locals.last_hit_generation = None;
-        locals.last_hit_tick = None;
+        history.shield_hits.clear();
+        history.last_hit_generation = None;
+        history.last_hit_tick = None;
         return;
     };
-    if locals.last_hit_generation != Some(s.generation)
-        || locals.last_hit_tick.is_some_and(|prev| s.sim.tick < prev)
+    if history.last_hit_generation != Some(s.generation)
+        || history.last_hit_tick.is_some_and(|prev| s.sim.tick < prev)
     {
-        locals.shield_hits.clear();
+        history.shield_hits.clear();
     }
-    locals.last_hit_generation = Some(s.generation);
-    locals.last_hit_tick = Some(s.sim.tick);
+    history.last_hit_generation = Some(s.generation);
+    history.last_hit_tick = Some(s.sim.tick);
     let hit_born = sim_time;
     for hit in &s.sim.shield_hits {
         let at = Vec3::from(hit.at.map(|v| v as f32));
-        let already_recorded = locals
+        let already_recorded = history
             .shield_hits
             .iter()
             .any(|r| r.tick == s.sim.tick && r.shield == hit.shield && r.at == at);
         if !already_recorded {
-            locals.shield_hits.push(RecordedShieldHit {
+            history.shield_hits.push(RecordedShieldHit {
                 tick: s.sim.tick,
                 shield: hit.shield,
                 at,
@@ -171,13 +183,13 @@ fn record_real_shield_hits(locals: &mut ArmorSyncLocals, scene: Option<&Scene>, 
             });
         }
     }
-    locals.shield_hits.retain(|h| {
+    history.shield_hits.retain(|h| {
         let age = sim_time - h.born;
         (0.0..SHIELD_IMPACT_WINDOW).contains(&age)
     });
-    if locals.shield_hits.len() > SHIELD_IMPACT_HISTORY_CAP {
-        let drop_n = locals.shield_hits.len() - SHIELD_IMPACT_HISTORY_CAP;
-        locals.shield_hits.drain(..drop_n);
+    if history.shield_hits.len() > SHIELD_IMPACT_HISTORY_CAP {
+        let drop_n = history.shield_hits.len() - SHIELD_IMPACT_HISTORY_CAP;
+        history.shield_hits.drain(..drop_n);
     }
 }
 
@@ -267,26 +279,22 @@ fn dome_charge_appearance(charge_ratio: f32) -> (Color, LinearRgba) {
 
 /// Resolve only new draws and material changes, including diagnostic restoration.
 /// Wraps `PbrMaterialBank` shells (`VXM2`, `layered_mode = 0.0`), `Atlas` hulls
-/// (`VXM1`, `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`), `Surface::Energy`
-/// `Powered` shields, and pooled 3D field shield domes (`sim.shields`, individual
-/// `Handle<Armor>` per shield slot, `layered_mode = 2.0`, `AlphaMode::Blend`,
-/// `params.w = sim_time`, `impact = xyz + age` strictly matched to `h.shield == i`)
-/// onto `ArmorMaterial` while sharing the single micro-grain image and 4 Shared
-/// Faction PBR Bank textures. `Unpowered`/`Burned` shields, Lab metric diagnostics,
-/// and `F3` stay on static opaque non-emissive `StandardMaterial` (and hide field domes).
+/// (`VXM1`, `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`), and `Surface::Energy`
+/// `Powered` shields onto `ArmorMaterial` while sharing the single micro-grain image
+/// and 4 Shared Faction PBR Bank textures. `Unpowered`/`Burned` shields, Lab metric
+/// diagnostics, and `F3` stay on static opaque non-emissive `StandardMaterial`.
+/// Pooled 3D field shield domes (`sim.shields`) are synced separately in `PostUpdate`
+/// via `sync_field_shield_domes` before transform and visibility propagation.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn sync_armor(
     mut commands: Commands,
-    mut bank: ResMut<PbrMaterialBank>,
+    bank: Res<PbrMaterialBank>,
     atlas: Option<Res<Atlas>>,
     faction: Option<Res<FactionPbrHandles>>,
     scene: Option<Res<Scene>>,
-    geometry: Option<Res<PolygonModels>>,
-    lab: Option<Res<laboratory::Laboratory>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    materials: Res<Assets<StandardMaterial>>,
     mut extended: ResMut<Assets<Armor>>,
     mut images: ResMut<Assets<Image>>,
-    mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut locals: Local<ArmorSyncLocals>,
     changes: Query<
         (Entity, Option<&Standard>, Option<&ShellBase>),
@@ -302,25 +310,18 @@ pub(super) fn sync_armor(
             Without<FieldShieldDome>,
         ),
     >,
-    mut domes: Query<(&FieldShieldDome, &mut Transform, &mut Visibility)>,
 ) {
     use render::model::armor_ext::{
         ArmorExt, DEFAULT_DETAIL_SCALE, SHIELD_IMPACT_IDLE, detail_image,
     };
-    let has_field_shields = scene.as_deref().is_some_and(|s| !s.sim.shields.is_empty());
-    if bank.entries.is_empty()
-        && bank.energy.is_none()
-        && atlas.is_none()
-        && !has_field_shields
-        && locals.dome_entities.is_empty()
-    {
+    if bank.entries.is_empty() && bank.energy.is_none() && atlas.is_none() {
         return;
     }
     let sim_time = scene
         .as_deref()
         .map_or(0.0, |s| fire::timeline::seconds(s.sim.tick, s.visual_fraction()));
 
-    record_real_shield_hits(&mut locals, scene.as_deref(), sim_time);
+    record_real_shield_hits(&mut locals.hits, scene.as_deref(), sim_time);
     locals.shield_positions.clear();
     if let Some(energy) = bank.energy.as_ref() {
         for (base, gt, tr) in &shield_entities {
@@ -344,7 +345,7 @@ pub(super) fn sync_armor(
             }
         }
     }
-    let shield_impact = select_shield_impact(sim_time, &locals.shield_hits, &locals.shield_positions);
+    let shield_impact = select_shield_impact(sim_time, &locals.hits.shield_hits, &locals.shield_positions);
 
     for (entity, plain, source) in &changes {
         let Some(current) = plain.or_else(|| source.map(|s| &s.0)) else {
@@ -455,6 +456,37 @@ pub(super) fn sync_armor(
             }
         }
     }
+}
+
+/// Sync pooled 3D holographic field shield domes (`sim.shields`) in `PostUpdate`
+/// BEFORE `TransformSystems::Propagate` and `VisibilitySystems` (`CalculateBounds`,
+/// `VisibilityPropagate`, `CheckVisibility`) so dome pose/visibility changes
+/// (collapse, restore, F3/metric hide, Workshop drag/resize) land with zero 1-frame lag.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn sync_field_shield_domes(
+    mut commands: Commands,
+    mut bank: ResMut<PbrMaterialBank>,
+    faction: Option<Res<FactionPbrHandles>>,
+    scene: Option<Res<Scene>>,
+    geometry: Option<Res<PolygonModels>>,
+    lab: Option<Res<laboratory::Laboratory>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut extended: ResMut<Assets<Armor>>,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: Option<ResMut<Assets<Mesh>>>,
+    mut locals: Local<FieldShieldDomeLocals>,
+    mut domes: Query<(&FieldShieldDome, &mut Transform, &mut Visibility)>,
+) {
+    use render::model::armor_ext::{ArmorExt, detail_image};
+
+    let has_field_shields = scene.as_deref().is_some_and(|s| !s.sim.shields.is_empty());
+    if !has_field_shields && locals.dome_entities.is_empty() {
+        return;
+    }
+    let sim_time = scene
+        .as_deref()
+        .map_or(0.0, |s| fire::timeline::seconds(s.sim.tick, s.visual_fraction()));
+    record_real_shield_hits(&mut locals.hits, scene.as_deref(), sim_time);
 
     // Real 3D holographic field shield domes (`P0-06`, `C06`, `C07`):
     // Pool one translucent Fresnel sphere (`layered_mode = 2.0`) with an individual
@@ -498,13 +530,13 @@ pub(super) fn sync_armor(
         let Some(base_energy) = materials.get(&energy_clean).cloned() else {
             return;
         };
-        let ArmorSyncLocals {
+        let FieldShieldDomeLocals {
             ref mut grain,
             ref mut fallback_faction,
             ref mut dome_mesh,
             ref mut dome_entities,
             ref mut dome_materials,
-            ref shield_hits,
+            ref hits,
             ..
         } = *locals;
         let grain_h = grain
@@ -528,7 +560,7 @@ pub(super) fn sync_armor(
             base.base_color = base_color;
             base.emissive = emissive;
             base.uv_transform = bevy::math::Affine2::from_scale(Vec2::new(6.0, 3.0));
-            let impact = select_shield_impact_for(sim_time, shield_hits, idx);
+            let impact = select_shield_impact_for(sim_time, &hits.shield_hits, idx);
             let mat_h = extended.add(Armor {
                 base,
                 extension: ArmorExt {
@@ -596,7 +628,7 @@ pub(super) fn sync_armor(
         };
         let k = (sh.charge as f32 / capacity).clamp(0.0, 1.0);
         let (base_color, emissive) = dome_charge_appearance(k);
-        let impact = select_shield_impact_for(sim_time, &locals.shield_hits, dome.0);
+        let impact = select_shield_impact_for(sim_time, &locals.hits.shield_hits, dome.0);
         let needs_update = extended.get(mat_h).is_some_and(|m| {
             (m.extension.params.w - sim_time).abs() > 1e-6
                 || (m.extension.impact - impact).abs().max_element() > 1e-4
@@ -2464,13 +2496,26 @@ mod tests {
     #[test]
     fn field_shield_domes_pool_per_shield_ripples_lifecycle_and_reset() {
         let mut app = App::new();
-        app.init_resource::<Assets<Image>>()
-            .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<Armor>>()
-            .init_resource::<Assets<StandardMaterial>>()
-            .init_resource::<PbrMaterialBank>()
-            .insert_resource(PolygonModels(true))
-            .add_systems(Last, sync_armor);
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::camera::visibility::VisibilityPlugin,
+        ))
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+        .init_resource::<Assets<Armor>>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<PbrMaterialBank>()
+        .insert_resource(PolygonModels(true))
+        .add_systems(
+            PostUpdate,
+            sync_field_shield_domes
+                .before(bevy::transform::TransformSystems::Propagate)
+                .before(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
+                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+        );
 
         let mut sim = BlastRange::new(config(false, false));
         sim.tick = 20;
@@ -2524,19 +2569,34 @@ mod tests {
             notice: String::new(),
         });
 
-        let snapshot = |app: &mut App| -> Vec<(usize, Entity, Handle<Armor>, Transform, Visibility)> {
-            let mut q = app
-                .world_mut()
-                .query::<(Entity, &FieldShieldDome, &MeshMaterial3d<Armor>, &Transform, &Visibility)>();
+        let snapshot = |app: &mut App| -> Vec<(
+            usize,
+            Entity,
+            Handle<Armor>,
+            Transform,
+            GlobalTransform,
+            Visibility,
+            InheritedVisibility,
+        )> {
+            let mut q = app.world_mut().query::<(
+                Entity,
+                &FieldShieldDome,
+                &MeshMaterial3d<Armor>,
+                &Transform,
+                &GlobalTransform,
+                &Visibility,
+                &InheritedVisibility,
+            )>();
             let mut rows: Vec<_> = q
                 .iter(app.world())
-                .map(|(e, d, m, t, v)| (d.0, e, m.0.clone(), *t, *v))
+                .map(|(e, d, m, t, gt, v, iv)| (d.0, e, m.0.clone(), *t, *gt, *v, *iv))
                 .collect();
             rows.sort_by_key(|r| r.0);
             rows
         };
 
-        // 1. Both domes spawn with distinct individual Armor handles (layered_mode = 2.0) and exact radii.
+        // 1. Both domes spawn with distinct individual Armor handles (layered_mode = 2.0),
+        //    and PostUpdate propagates GlobalTransform + InheritedVisibility on the SAME frame!
         app.update();
         let rows = snapshot(&mut app);
         assert_eq!(rows.len(), 2);
@@ -2545,10 +2605,21 @@ mod tests {
             rows[1].2.id(),
             "each field shield dome must own an individual Handle<Armor>"
         );
-        assert_eq!(rows[0].4, Visibility::Visible);
-        assert_eq!(rows[1].4, Visibility::Visible);
+        assert_eq!(rows[0].5, Visibility::Visible);
+        assert_eq!(rows[1].5, Visibility::Visible);
+        assert!(rows[0].6.get(), "Shield 0 InheritedVisibility must propagate on spawn frame");
+        assert!(rows[1].6.get(), "Shield 1 InheritedVisibility must propagate on spawn frame");
         assert!((rows[0].3.scale.x - 48.0).abs() < 1e-3);
         assert!((rows[1].3.scale.x - 64.0).abs() < 1e-3);
+        assert!(
+            (rows[0].4.translation() - Vec3::new(120.0, 20.0, 120.0)).length() < 1e-3,
+            "Shield 0 GlobalTransform must match spawn translation on same frame, got {:?}",
+            rows[0].4.translation()
+        );
+        assert!(
+            (rows[1].4.to_scale_rotation_translation().0.x - 64.0).abs() < 1e-3,
+            "Shield 1 GlobalTransform scale must match spawn radius on same frame"
+        );
         {
             let armor_assets = app.world().resource::<Assets<Armor>>();
             for r in &rows {
@@ -2604,7 +2675,26 @@ mod tests {
             );
         }
 
-        // 4. Collapsing Shield 0 (`down > 0`) or draining Shield 1 (`charge == 0`) hides domes cleanly.
+        // 3b. Moving & resizing Shield 0 (Workshop drag/resize) updates GlobalTransform on the SAME frame (zero 1-frame lag).
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.sim.shields[0].at = [180, 26, 150];
+            s.sim.shields[0].radius = 72;
+        }
+        app.update();
+        let moved_rows = snapshot(&mut app);
+        assert!(
+            (moved_rows[0].4.translation() - Vec3::new(180.0, 26.0, 150.0)).length() < 1e-3,
+            "Shield 0 GlobalTransform must update on same frame as drag, got {:?}",
+            moved_rows[0].4.translation()
+        );
+        assert!(
+            (moved_rows[0].4.to_scale_rotation_translation().0.x - 72.0).abs() < 1e-3,
+            "Shield 0 GlobalTransform scale must update on same frame as resize"
+        );
+
+        // 4. Collapsing Shield 0 (`down > 0`) or draining Shield 1 (`charge == 0`) hides domes
+        //    and propagates InheritedVisibility == false on the SAME frame (zero 1-frame lag).
         {
             let mut s = app.world_mut().resource_mut::<Scene>();
             s.sim.shield_hits.clear();
@@ -2613,20 +2703,26 @@ mod tests {
         }
         app.update();
         let down_rows = snapshot(&mut app);
-        assert_eq!(down_rows[0].4, Visibility::Hidden);
-        assert_eq!(down_rows[1].4, Visibility::Hidden);
+        assert_eq!(down_rows[0].5, Visibility::Hidden);
+        assert_eq!(down_rows[1].5, Visibility::Hidden);
+        assert!(!down_rows[0].6.get(), "collapsed Shield 0 InheritedVisibility must hide on same frame");
+        assert!(!down_rows[1].6.get(), "drained Shield 1 InheritedVisibility must hide on same frame");
 
-        // Restoring Shield 0 brings it back visible; F3 hides it cleanly.
+        // Restoring Shield 0 brings it back visible on the SAME frame; F3 hides it on the SAME frame.
         {
             let mut s = app.world_mut().resource_mut::<Scene>();
             s.sim.shields[0].down = 0;
         }
         app.update();
-        assert_eq!(snapshot(&mut app)[0].4, Visibility::Visible);
+        let restored = snapshot(&mut app);
+        assert_eq!(restored[0].5, Visibility::Visible);
+        assert!(restored[0].6.get(), "restored Shield 0 InheritedVisibility must show on same frame");
 
         app.world_mut().resource_mut::<PolygonModels>().0 = false;
         app.update();
-        assert_eq!(snapshot(&mut app)[0].4, Visibility::Hidden);
+        let f3_rows = snapshot(&mut app);
+        assert_eq!(f3_rows[0].5, Visibility::Hidden);
+        assert!(!f3_rows[0].6.get(), "F3 hide must propagate InheritedVisibility == false on same frame");
         app.world_mut().resource_mut::<PolygonModels>().0 = true;
 
         // 5. Scene reset (`generation += 1`) cleanly despawns stale domes and respawns only new shields.

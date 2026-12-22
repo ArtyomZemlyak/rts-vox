@@ -1711,6 +1711,14 @@ fn main() {
         ))
         .init_resource::<model_atlas::PbrMaterialBank>()
         .add_systems(Last, model_atlas::sync_armor)
+        .add_systems(
+            PostUpdate,
+            model_atlas::sync_field_shield_domes
+                .before(bevy::transform::TransformSystems::Propagate)
+                .before(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
+                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+        )
         .insert_resource(StudioCamera(studio_camera))
         .insert_resource(studio_maps)
         .insert_resource(preloaded_faction)
@@ -1796,9 +1804,7 @@ fn main() {
                         streaming::camera,
                     )
                         .chain(),
-                    (fire::draw, combat_lights::sync).chain(),
-                    weapon_art,
-                    animate_energy,
+                    (fire::draw, weapon_art, animate_energy, combat_lights::sync).chain(),
                     overview::sync,
                     overview::atmosphere,
                     workbench::camera.run_if(frontend::in_session),
