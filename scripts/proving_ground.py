@@ -51,6 +51,15 @@ SHORE_ROCKS = (
     (-26,56, 12,9,8), (-37,49, 7,6,3), (48,38, 6,8,4),
 )
 
+# Backstop outcrops in dm. Crest X/Z, widths on either side of the
+# fracture, horizontal drift towards the toe, and uplift above the bank.
+RIDGE_SPURS = (
+    (5240,4504, 104,48, -56,48),
+    (5512,4616,  48,80,  64,39),
+    (5784,4520,  64,40, -32,52),
+    (5960,4600,  40,96,  72,43),
+)
+
 # Road centre lines are graded by the engine. A broad central advance,
 # two flanking routes and a return loop through the acceleration straight.
 VALLEY_ROAD = (56, [(2900,6160), (3270,5740), (3540,5340), (3860,4960), (4430,4430)])
@@ -105,6 +114,14 @@ def sample(x, z):
         bank = smooth((z-4290)/(crest-4290)) * smooth((5140-z)/(5140-crest))
         bank *= smooth((x-4860)/490) * smooth((6720-x)/720)
         crown = bank * (214 + 36*grain + 48*sin(x/170))
+        # A long, slanting talus fan faces the bays. The shorter reverse
+        # slope rejoins the existing skyline just behind each broken rib.
+        for cx, cz, left, right, drift, lift in RIDGE_SPURS:
+            t = (cz-z) / (cz-4344 if z < cz else 96)
+            if -1 < t < 1:
+                dx = x - cx - drift*t
+                flank = abs(dx) / (left if dx < 0 else right)
+                crown += lift * (1-abs(t)) * max(0, 1-flank)
         if crown > 0:
             rise = max(rise, crown)
             if crown > 53 + 21*grain:

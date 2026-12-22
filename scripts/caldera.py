@@ -56,6 +56,43 @@ peaks = [
     (4210, 6960, 790, 830, 246), (3520, 6080, 810, 760, 202),
     (1670, 2010, 1190, 1090, 213), (1510, 7680, 1370, 1210, 255),
 ]
+
+# The rim already uses all 16 mounds. Canyon ramps give us tapered rock
+# sections with a gravel skin. At a junction the higher section wins.
+# West bank control points: x, z, half-width, absolute surface height (dm).
+QUARRY = (
+    # Broken crown. Stagger the joints across the strike of the face.
+    ((4310,8916,36,39), (4376,8902,118,86), (4412,8934,107,146),
+     (4474,8910,123,166), (4503,8948,101,193), (4550,8926,109,158),
+     (4608,8908,129,174), (4636,8943,113,204), (4661,8935,104,197),
+     (4694,8917,119,166), (4750,8947,97,157), (4792,8924,112,152),
+     (4842,8903,127,116), (4880,8939,96,125), (4918,8952,72,86),
+     (4916,8866,67,84)),
+    # Buttresses project towards the haul road, with a notch below the
+    # highest joint and a lower shelf at the zone's basalt target.
+    ((4288,8802,24,29), (4368,8798,119,67), (4424,8762,93,105),
+     (4460,8786,108,136), (4505,8740,81,91), (4558,8762,111,118),
+     (4584,8712,51,72), (4610,8790,72,148), (4656,8782,117,96),
+     (4704,8768,79,123), (4710,8712,43,78), (4766,8792,118,97),
+     (4820,8758,91,88), (4874,8780,103,114), (4908,8762,76,88),
+     (4923,8744,66,51)),
+    # Talus fans taper down to the working floor. Low saddles separate
+    # the smaller boulders at the western end.
+    ((4370,8658,21,24), (4414,8630,26,47), (4442,8642,18,17),
+     (4487,8676,48,54), (4506,8612,16,19), (4530,8610,19,32),
+     (4562,8600,16,16), (4603,8612,24,37), (4642,8652,73,71),
+     (4681,8590,17,30), (4704,8627,19,27), (4764,8686,80,54),
+     (4802,8596,22,25), (4840,8661,60,66), (4878,8649,32,43),
+     (4912,8604,17,17)),
+    # Shorter return face across the road, clear of the crane apron.
+    ((4264,8138,28,30), (4312,8124,94,66), (4354,8098,108,93),
+     (4394,8106,121,125), (4434,8080,106,147), (4464,8106,119,116),
+     (4504,8088,117,132), (4544,8114,125,110), (4586,8092,101,99),
+     (4628,8116,107,87), (4666,8156,50,64), (4700,8172,18,24),
+     (4672,8232,19,17), (4618,8256,34,46), (4586,8252,17,19),
+     (4566,8276,19,32)),
+)
+
 # Each zone makes a clearing, preserving the authored hills where they overlap.
 zones = [
     ("Кальдера", (4160, 4210), (5840, 5790), (4370, 5000), (5000, 116, 5000)),
@@ -129,13 +166,15 @@ def architecture():
     box(AIR, 4400, 1834, 80, 24, 62, 16)
     box(STEEL, 4400, 1900, 170, 154, 90, 82)
     box(STEEL, 4440, 1930, 24, 24, 145, 90)
-    # South. Offset quarry benches, scree piles and two loading cranes.
+    # Buried rock and sand cores retain the world kit's block identities.
+    # QUARRY defines the exposed face and scree above them.
     for i in range(4):
         box(ROCK, 4670-i*22, 8850+i*32, 584-i*92, 314-i*64, 46+i*34)
         box(ROCK, 4490-i*12, 8110-i*14, 300-i*54, 184-i*28, 44+i*22)
     for x, z, w in [(4840, 8660, 104), (4760, 8660, 62), (4640, 8620, 78)]:
         box(SAND, x, z, w, 46, 27)
         box(SAND, x, z, w-24, 28, 36, 27)
+    # Loading cranes.
     box(CONCRETE, 4800, 8240, 112, 112, 54)
     box(STEEL, 4800, 8240, 32, 32, 212, 54)
     box(STEEL, 4800, 8280, 24, 304, 195, 181)
@@ -201,6 +240,10 @@ def bake():
     for x, z, rx, rz, h in peaks:
         for cx in [x, SIDE-x]:
             lines.append(f"        (min: {(cx-rx, 16, z-rz)}, max: {(cx+rx, h, z+rz)}),")
+    lines += ["    ],", "    canyon_ramps: ["]
+    for spine in QUARRY:
+        for points in (list(spine), [(SIDE-x, z, r, h) for x,z,r,h in spine]):
+            lines.append(f"        (points: {points}),")
     lines += ["    ],", "    units: ["]
     for west in [True, False]:
         for kind, x, z in company:

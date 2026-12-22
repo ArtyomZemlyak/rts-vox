@@ -77,6 +77,17 @@ class ProvingGroundTests(unittest.TestCase):
         for x in (5304,5480,5640,5816):
             self.assertGreater(min(self.heights(x,3890,x+1,3900)), 292)
 
+    def test_backstop_spurs(self):
+        # Sample the published surface. Each rib should crest in exposed
+        # rock and fall away on both sides within 4.8 m.
+        for x,z,*_ in pg.RIDGE_SPURS:
+            with self.subTest(x=x, z=z):
+                crest = self.ground_at(x,z)
+                self.assertEqual(self.samples[z//16*625+x//16] & 15, 6)
+                self.assertEqual(crest, max(self.ground_at(x,w) for w in range(4344,4800,pg.CELL)))
+                for dx in (-48,48):
+                    self.assertGreaterEqual(crest - self.ground_at(x+dx,z), 16)
+
     def test_shelved_pond(self):
         water, = [b for b in self.owners["blocks"] if b[6] == 11]
         x,y,z,u,v,w,_ = water
