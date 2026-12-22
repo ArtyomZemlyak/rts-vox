@@ -24,8 +24,10 @@ else:
 
 OUTPUT = codec.ROOT / "assets/packs/world_props_pbr.vpak"
 ART = Path("D:/rts-vox-aaa-20261219/phase2-world-props")
-NAMES = ("Stucco", "Masonry", "RoofTile", "MetalSeam", "AsphaltDeck", "Bark",
-         "FoliageCards", "RockGranite", "WindowInterior", "Rubble", "HangarTrim")
+LOCKED_NAMES = ("Stucco", "Masonry", "RoofTile", "MetalSeam", "AsphaltDeck", "Bark",
+                "FoliageCards", "RockGranite", "WindowInterior", "Rubble", "HangarTrim")
+NAMES = LOCKED_NAMES + ("PavingCobble", "ConcretePad")
+GROUND_SCANS = {"Rock063", "Plaster007", "Ground111", "Asphalt033"}
 FORMATS = (146, 141, 145, 146)
 HEADER = struct.Struct("<4sIII16s")
 ROW = struct.Struct("<6I")
@@ -138,6 +140,128 @@ def material(entry, cache, sheets, offline):
     return generated(entry["index"], read_image(raw, profile(entry["index"])[0], "RGB"))
 
 
+def ground_detail(maps):
+    """Keep the mineral grain and GL slopes, discarding the scan's colour cast."""
+    albedo, normal, orm, _ = maps
+
+    def contrast(a):
+        return ((a - a.mean()) / max(.015, a.std())).clip(-3, 3)
+
+    tone = contrast(np.log(.03 + codec.linear(albedo[..., :3]) @ codec.LUMA))
+    return np.dstack((tone, contrast(orm[..., 1]), -contrast(orm[..., 0]), normal[..., :2]))
+
+
+def smooth(t):
+    t = t.clip(0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def field(rng, side, columns, rows=None):
+    """Smooth value noise, interpolating across the last/first lattice nodes."""
+    rows = rows or columns
+    lattice = rng.uniform(-1, 1, (rows, columns)).astype("f")
+
+    def axis(count):
+        u = np.arange(side, dtype="f") * (count / side)
+        i = u.astype("i")
+        return i, (i + 1) % count, smooth(u % 1)
+
+    x, x1, fx = axis(columns)
+    y, y1, fy = axis(rows)
+    along = lattice[:, x] * (1 - fx) + lattice[:, x1] * fx
+    return along[y] * (1 - fy[:, None]) + along[y1] * fy[:, None]
+
+
+def ground_maps(rgb, height, slopes, ao, rough):
+    # Height in texels. Central differences cross the tile boundary and follow
+    # OpenGL's +Y up convention. Keep the scan's sub-texel normal detail.
+    dx = .5 * (np.roll(height, 1, 1) - np.roll(height, -1, 1)) + slopes[..., 0]
+    dy = .5 * (np.roll(height, -1, 0) - np.roll(height, 1, 0)) + slopes[..., 1]
+    one = np.ones_like(height)
+    normal = codec.unit(np.dstack((dx, dy, one)))
+    orm = np.dstack((ao.clip(0, 1), rough, np.zeros_like(height)))
+    return np.dstack((codec.srgb(rgb), one)), normal, orm, None
+
+
+def paving_cobble(scans):
+    detail = .55 * scans["Rock063"] + .27 * scans["Ground111"] + .18 * scans["Asphalt033"]
+    grain, finish, cavity = detail[..., :3].transpose(2, 0, 1)
+    side = len(grain)
+    rng = np.random.default_rng(1911)
+    y, x = np.indices(grain.shape, dtype="f")
+    # Even courses close the half-sett stagger. Jitter shared boundaries, then
+    # use the signed distance to the nearest one to identify the owning stone.
+    rows, cols = 16, 12
+    v = (y + 23 + 4 * field(rng, side, 11) + 1.4 * field(rng, side, 49)) * (rows / side)
+    row = np.floor(v).astype("i") % rows
+    u = (x + 29 + 4 * field(rng, side, 13) + 1.6 * field(rng, side, 52)) * (cols / side)
+    u += .5 * (row % 2)
+    jitter = rng.uniform(-.15, .15, (rows, cols)).astype("f")
+    edge = np.rint(u).astype("i")
+    offset = u - np.rint(u)
+    left = offset < jitter[row, edge % cols]
+    col = (edge - left) % cols
+
+    def stone():
+        return rng.uniform(-1, 1, (rows, cols)).astype("f")[row, col]
+
+    local = offset + left - jitter[row, col]
+    width = 1 + jitter[row, (col + 1) % cols] - jitter[row, col]
+    dx = np.minimum(local, width - local) * (side / cols)
+    dy = (.5 - abs(v % 1 - .5)) * (side / rows)
+    radius = 8 + 3 * stone()
+    dist = np.maximum(radius, np.minimum(dx, dy)) - np.hypot(
+        np.maximum(0, radius - dx), np.maximum(0, radius - dy))
+    chips = field(rng, side, 160)
+    dist += 1.5 * chips + .38 * grain - .58 * np.maximum(0, cavity)
+    face = smooth((dist - 1.1) / 2.4)
+    bevel = smooth((dist - .6) / 6.5)
+    joint = 1 - face
+    moss = joint * smooth(1.7 * field(rng, side, 9) + .4 * chips)
+    pits = smooth((rng.random(grain.shape, dtype="f") - .957) * 32)
+    # Grey granite through buff limestone. Mortar carries grit, dust and lichen.
+    warmth = stone()
+    value = .211 + .056 * stone() + .026 * grain + .015 * chips - .042 * pits
+    value = face * value + joint * (.069 + .014 * grain + .019 * chips)
+    tint = (face * warmth)[..., None] * np.array([.094, .012, -.105], "f")
+    tint += moss[..., None] * np.array([-.05, .095, -.19], "f")
+    rgb = value.clip(.025, .39)[..., None] * (1 + tint)
+    height = (4.1 + .68 * stone()) * bevel + .24 * grain + .23 * chips - .47 * pits
+    ao = .956 - .41 * (1 - bevel) - .053 * cavity - .13 * pits
+    rough = .717 + .045 * stone() + .067 * finish + .11 * joint + .055 * pits
+    return ground_maps(rgb, height, .58 * detail[..., 3:], ao, rough.clip(.58, .88))
+
+
+def concrete_pad(scans):
+    detail = .52 * scans["Plaster007"] + .21 * scans["Ground111"] + .27 * scans["Asphalt033"]
+    grain, finish, cavity = detail[..., :3].transpose(2, 0, 1)
+    side = len(grain)
+    rng = np.random.default_rng(1912)
+    y, x = np.indices(grain.shape, dtype="f")
+    # Offset the saw cuts so the repeat passes through the middle of a slab.
+    pitch = side / 4
+    u, v = (x + 89) / pitch, (y + 117) / pitch
+    slab = rng.uniform(-1, 1, (4, 4)).astype("f")[v.astype("i") % 4, u.astype("i") % 4]
+    dist = pitch * np.minimum(abs(u - np.rint(u)), abs(v - np.rint(v)))
+    joint = 1 - smooth((dist - 1.3) / 1.5)
+    bevel = ((dist - 1.5) / 4).clip(0, 1)
+    clouds = field(rng, side, 9)
+    rain = smooth(field(rng, side, 147, 6) + .47 * clouds)
+    # A broken pair of wheel paths with longitudinal ribs and oily patches.
+    path = abs(x - .48 * side + 32 * np.sin(y * (2 * np.pi / side)))
+    tread = smooth((36 - abs(path - 151)) / 9) * (.8 + .2 * np.cos(path * .77))
+    wear = tread * smooth(.53 + field(rng, side, 8, 15) + .22 * grain)
+    oil = smooth(3 * (clouds + .32 * field(rng, side, 35) - .81))
+    grit = rng.standard_normal(grain.shape, dtype="f")
+    value = (.242 + .013 * slab + .019 * grain + .009 * grit + .014 * clouds
+             - .014 * rain - .032 * wear - .033 * oil - .066 * joint)
+    rgb = (value[..., None] * np.array([1.019, 1., .967], "f")).clip(.18, .30)
+    height = 2.3 * bevel - .6 * joint + .15 * grain + .064 * grit + .24 * slab * bevel
+    ao = .966 - .39 * joint - .12 * (1 - bevel) - .049 * cavity
+    rough = .763 + .061 * finish + .022 * grit + .08 * joint - .064 * wear - .11 * oil
+    return ground_maps(rgb, height, .41 * detail[..., 3:], ao, rough.clip(.64, .88))
+
+
 def quadrants(a):
     half = len(a) // 2
     for y in (0, half):
@@ -210,7 +334,21 @@ def mips(maps, cutout):
             emissive = codec.bc.reduce(emissive)
 
 
-def encode(maps, cutout):
+def limit_bc7(raw, channels, low, high):
+    """Keep the least-squares fit inside the material range, including at coarse LODs."""
+    # Opaque mode 6 stores two 7-bit endpoints per channel with both P-bits
+    # set. Every decoded byte interpolates between odd values 2*q + 1.
+    lo = int(np.ceil((255 * low - 1) / 2))
+    hi = int(np.floor((255 * high - 1) / 2))
+    words = np.frombuffer(raw, "<u8").reshape(-1, 2).copy()
+    for channel in channels:
+        for shift in (7 + 14 * channel, 14 + 14 * channel):
+            q = (words[:, 0] >> shift) & 127
+            words[:, 0] ^= (q ^ q.clip(lo, hi)) << shift
+    return words.tobytes()
+
+
+def encode(maps, cutout, *, ground=None):
     side = len(maps[0])
     levels = [[] for _ in range(3 + (maps[3] is not None))]
     for row in mips(maps, cutout):
@@ -218,7 +356,13 @@ def encode(maps, cutout):
             # The TPBR sRGB fitter clamps dark endpoints for terrain. Use its
             # unrestricted RGB fit for emission so black stays dark.
             fmt = 145 if j == 3 else FORMATS[j]
-            levels[j].append(codec.compress(pixels, fmt, opaque=not (cutout and j == 0)))
+            raw = codec.compress(pixels, fmt, opaque=not (cutout and j == 0),
+                                 periodic=ground is not None)
+            if ground is not None and j == 2:
+                raw = limit_bc7(raw, (1,), .58 if ground == "PavingCobble" else .64, .88)
+            if ground == "ConcretePad" and j == 0:
+                raw = limit_bc7(raw, (0, 1, 2), *codec.srgb(np.array([.18, .30])))
+            levels[j].append(raw)
     blobs = []
     for fmt, chain in zip(FORMATS, levels):
         # TPBR computes byte extents for one layer. KTX2 represents a non-array
@@ -231,7 +375,7 @@ def encode(maps, cutout):
 
 def package(rows):
     if len(rows) != len(NAMES):
-        raise ValueError("Expected 11 surfaces")
+        raise ValueError(f"Expected {len(NAMES)} surfaces")
     table = bytearray(HEADER.pack(b"WPK3", 1, len(NAMES), 0, bytes(16)))
     payload = bytearray()
     for i, blobs in enumerate(rows):
@@ -246,7 +390,7 @@ def package(rows):
 
 def unpack(data):
     at = HEADER.size + ROW.size * len(NAMES)
-    if len(data) < at + 32 or HEADER.unpack_from(data) != (b"WPK3", 1, 11, 0, bytes(16)):
+    if len(data) < at + 32 or HEADER.unpack_from(data) != (b"WPK3", 1, len(NAMES), 0, bytes(16)):
         raise ValueError("Invalid WPK3 header")
     if sha256(data[:-32]).digest() != data[-32:]:
         raise ValueError("Invalid WPK3 digest")
@@ -270,12 +414,21 @@ def unpack(data):
 
 def build(cache, sheets, offline):
     entries = json.loads(codec.LOCK.read_bytes())["world_props"]
-    if [(e["index"], e["name"]) for e in entries] != list(enumerate(NAMES)):
+    if [(e["index"], e["name"]) for e in entries] != list(enumerate(LOCKED_NAMES)):
         raise ValueError("Wrong WPK3 source order")
     rows = []
+    scans = {}
     for i, entry in enumerate(entries):
         print(i, entry["name"], entry["id"], flush=True)
-        rows.append(encode(material(entry, cache, sheets, offline), i == 6))
+        maps = material(entry, cache, sheets, offline)
+        if entry["id"] in GROUND_SCANS:
+            scans[entry["id"]] = ground_detail(maps)
+        rows.append(encode(maps, i == 6))
+    # Derived rows consume only the hash-checked scans already in memory.
+    for generate in (paving_cobble, concrete_pad):
+        name = NAMES[len(rows)]
+        print(len(rows), name, flush=True)
+        rows.append(encode(generate(scans), False, ground=name))
     result = package(rows)
     unpack(result)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
@@ -368,17 +521,17 @@ def swatches(directory):
     label(48, 23, "WORLD PROPS    /    MATERIAL & MESH PROOFS", 46, bold=True)
     label(1660, 41, "WPK3   v1     +     WKM3     /     " + sha256(pack).hexdigest()[:12], 28, "#8ccfc4")
     for i, name in enumerate((*NAMES, "Interior emission")):
-        x, y = 48 + (i % 6)*387, 112 + (i // 6)*435
-        pixels = textures[i][0] if i < 11 else textures[8][3]
+        x, y = 48 + (i % 7)*331, 136 + (i // 7)*416
+        pixels = textures[i][0] if i < len(NAMES) else textures[8][3]
         image = Image.fromarray(pixels)
         if i == 6:
             bg = Image.new("RGB", image.size, "#c8cec5")
             bg.paste(image, mask=image.getchannel("A"))
             image = bg
-        tile(image.convert("RGB"), x, y, (368, 368))
-        label(x, y+374, f"{i:02}" if i < 11 else "08", 25, "#83c9bd", True)
-        label(x+50, y+372, name, 27, bold=True)
-        label(x+298, y+376, str(len(pixels)), 22, "#9cb2bd")
+        tile(image.convert("RGB"), x, y, (312, 312))
+        label(x, y+318, f"{i:02}" if i < len(NAMES) else "08", 23, "#83c9bd", True)
+        label(x+41, y+316, name, 24, bold=True)
+        label(x+258, y+320, str(len(pixels)), 20, "#9cb2bd")
 
     draw.line((48, 979, 2350, 979), fill="#486370", width=2)
     label(48, 998, "CARD EDGES     /     MASK 0.42", 26, "#8ccfc4", True)
@@ -412,9 +565,9 @@ def swatches(directory):
         tile(im, x, 1530, (368, 243))
         label(x, 1783, f"Rubble   /   0{i+1}" if i < 3 else f"Skirt   /   {tris[name]} tris", 25)
     draw.line((48, 1862, 2350, 1862), fill="#486370", width=2)
-    label(48, 1890, "11 surfaces     /     BC7 sRGB   +   BC5 OpenGL   +   BC7 ORM     /     Zstandard     /     34 KTX2 textures", 30, bold=True)
+    label(48, 1890, f"{len(NAMES)} surfaces     /     BC7 sRGB   +   BC5 OpenGL   +   BC7 ORM     /     Zstandard     /     {sum(map(len, textures))} KTX2 textures", 30, bold=True)
     lods = " / ".join(str(tris[k]) for k in ("pine", "pine_mid", "pine_far"))
-    label(48, 1950, f"Decoded base levels and CPU mesh previews     /     8 CC0 materials     /     3 staged Nano Banana sheets     /     Pine LODs {lods} triangles", 25, "#9cb2bd")
+    label(48, 1950, f"Decoded base levels and CPU mesh previews     /     8 CC0 scans + 2 blends     /     3 staged Nano Banana sheets     /     Pine LODs {lods} triangles", 25, "#9cb2bd")
     directory.mkdir(parents=True, exist_ok=True)
     canvas.save(directory / "world_props_swatches.png")
 
