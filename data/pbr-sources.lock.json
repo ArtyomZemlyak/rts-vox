@@ -543,5 +543,157 @@
         }
       }
     }
-  ]
+  ],
+  "faction_pbr": [
+    {
+      "index": 0,
+      "name": "MilitaryPaint",
+      "provider": "ambientCG",
+      "id": "PaintedPlaster017",
+      "license": "CC0-1.0",
+      "creationMethod": "PBRPhotogrammetry",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=PaintedPlaster017_1K-JPG.zip",
+          "sha256": "bae0380d82b6ccac8943b4980417cb3c9de5c896218339c108056f1dfb8e886c"
+        }
+      }
+    },
+    {
+      "index": 1,
+      "name": "GunSteel",
+      "provider": "ambientCG",
+      "id": "Metal063",
+      "license": "CC0-1.0",
+      "creationMethod": "PBRApproximated",
+      "detailScan": "CorrugatedSteel009",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Metal063_1K-JPG.zip",
+          "sha256": "cc0a7f83d4bfd6c5d38638d17a0c214a004ccd295b8c554c959537bc278167ed"
+        }
+      }
+    },
+    {
+      "index": 2,
+      "name": "BrushedTitanium",
+      "provider": "ambientCG",
+      "id": "CorrugatedSteel009",
+      "license": "CC0-1.0",
+      "creationMethod": "PBRPhotogrammetry",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=CorrugatedSteel009_1K-JPG.zip",
+          "sha256": "fa917cba8bbf4ceb645cf27e4c1a4a17621d3b1ad44a4125997cdd05662711fb"
+        }
+      }
+    },
+    {
+      "index": 3,
+      "name": "AnodizedObsidian",
+      "provider": "ambientCG",
+      "id": "Fabric077",
+      "license": "CC0-1.0",
+      "creationMethod": "PBRMultiAngle",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Fabric077_1K-JPG.zip",
+          "sha256": "16c5940065834373352c0e390819ad9e392e176ff4962689a17d053b2219a782"
+        }
+      }
+    },
+    {
+      "index": 4,
+      "name": "CeramicComposite",
+      "provider": "ambientCG",
+      "id": "Plaster007",
+      "license": "CC0-1.0",
+      "creationMethod": "PBRPhotogrammetry",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Plaster007_1K-JPG.zip",
+          "sha256": "75c7d96a8e60c4c5073767508e34e88c73677a3641e40bb8aaa0f1d6674391c0"
+        }
+      }
+    },
+    {
+      "index": 5,
+      "name": "IndustrialEnamel",
+      "provider": "ambientCG",
+      "id": "PaintedPlaster018",
+      "license": "CC0-1.0",
+      "creationMethod": "PBRPhotogrammetry",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=PaintedPlaster018_1K-JPG.zip",
+          "sha256": "37c3ecaaa6cad55d825658421d77e03cc8d4d32c4bdbcdf752c41744faeea30d"
+        }
+      }
+    },
+    {
+      "index": 6,
+      "name": "VulcanizedRubber",
+      "provider": "ambientCG",
+      "id": "Leather038",
+      "license": "CC0-1.0",
+      "creationMethod": "PBRMultiAngle",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Leather038_1K-JPG.zip",
+          "sha256": "05761841ed358161a15a007e379d7b2b3fb15379ae7911d8ad47d7e5fd04c342"
+        }
+      }
+    },
+    {
+      "index": 7,
+      "name": "OxidizedCopper",
+      "provider": "ambientCG",
+      "id": "Metal064",
+      "license": "CC0-1.0",
+      "creationMethod": "PBRApproximated",
+      "detailScan": "CorrugatedSteel009",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Metal064_1K-JPG.zip",
+          "sha256": "1628646a22490dd21cce631144eccbd686b8a94ed8f50e7537a725b58ca7eda5"
+        }
+      }
+    },
+    {
+      "index": 8,
+      "name": "ArmoredGlass",
+      "provider": "ambientCG",
+      "id": "SurfaceImperfections013",
+      "license": "CC0-1.0",
+      "creationMethod": "PBRApproximated",
+      "detailScan": "PaintedPlaster017",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=SurfaceImperfections013_1K-JPG.zip",
+          "sha256": "915f5b0d86bf943d7f0b99ea576e555736dbab265b1b4f80553d6c848e1c468a"
+        }
+      }
+    },
+    {
+      "index": 9,
+      "name": "IndustrialConcreteScorched",
+      "provider": "ambientCG",
+      "id": "Concrete039",
+      "license": "CC0-1.0",
+      "creationMethod": "PBRPhotogrammetry",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Concrete039_1K-JPG.zip",
+          "sha256": "ae199ce61dfba22b047d3c2de8277c0a94be0d734b9c73ba6644f71fd1b572a9"
+        }
+      }
+    }
+  ],
+  "faction_grime": {
+    "provider": "Nano Banana",
+    "id": "08_deposit_masks",
+    "filename": "weathering_opacity_masks_3x3_1797893723399.jpg",
+    "sha256": "999e8964a3c467721e3c38b9e4183fe8fd1794b11c81e757c4aba0fef94248a6",
+    "seed": 31008
+  }
 }
