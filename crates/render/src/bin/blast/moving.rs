@@ -242,83 +242,261 @@ pub(super) struct AegisHoverGlow {
     unit: usize,
 }
 
+/// Strictly bounded cap on unit-attached non-shadow-casting ambient `PointLight` beacons
+/// (hover grav-drive bounce + Citadel Base + PowerPlant + KilFactory welding bays).
+pub const MAX_UNIT_GLOWS: usize = 16;
+
 const AEGIS_HOVER_GLOW_INTENSITY: f32 = 24_000.0;
 const AEGIS_HOVER_GLOW_RANGE: f32 = 5.5;
 
-#[inline]
-fn has_hover_glow(kind: RangeUnitKind) -> bool {
-    matches!(
-        kind,
-        RangeUnitKind::AegisVortexT1 | RangeUnitKind::EidolonTank
-    )
+const HOVER_GLOW_COLOR: Color = Color::srgb(0.22, 0.85, 1.0);
+const BASE_BEACON_COLOR: Color = Color::srgb(0.24, 0.88, 1.0);
+const POWER_PLANT_BEACON_COLOR: Color = Color::srgb(0.18, 0.82, 1.0);
+const KIL_FACTORY_BEACON_COLOR: Color = Color::srgb(1.0, 0.62, 0.22);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct UnitGlowProfile {
+    color: Color,
+    intensity: f32,
+    range: f32,
+    radius: f32,
+    local_offset: Vec3,
+    priority: u8,
+    requires_engine: bool,
 }
 
-/// Non-shadow-casting ventral cyan grav-drive bounce light under alive, powered
-/// `AegisVortexT1` and `EidolonTank` (`NIMBUS-H`) hover tanks; disabled when
-/// dead, unpowered, or in `F3` voxel mode.
+#[inline]
+fn unit_glow_profile(kind: RangeUnitKind) -> Option<UnitGlowProfile> {
+    match kind {
+        RangeUnitKind::AegisVortexT1 | RangeUnitKind::EidolonTank => Some(UnitGlowProfile {
+            color: HOVER_GLOW_COLOR,
+            intensity: AEGIS_HOVER_GLOW_INTENSITY,
+            range: AEGIS_HOVER_GLOW_RANGE,
+            radius: 0.5,
+            local_offset: Vec3::new(0.0, 0.6, 0.0),
+            priority: 2,
+            requires_engine: true,
+        }),
+        RangeUnitKind::Base => Some(UnitGlowProfile {
+            color: BASE_BEACON_COLOR,
+            intensity: 420_000.0,
+            range: 92.0,
+            radius: 5.0,
+            local_offset: Vec3::new(0.0, 26.0, 0.0),
+            priority: 0,
+            requires_engine: false,
+        }),
+        RangeUnitKind::PowerPlantT1 => Some(UnitGlowProfile {
+            color: POWER_PLANT_BEACON_COLOR,
+            intensity: 180_000.0,
+            range: 48.0,
+            radius: 3.0,
+            local_offset: Vec3::new(0.0, 14.0, 0.0),
+            priority: 1,
+            requires_engine: false,
+        }),
+        RangeUnitKind::PowerPlantT2 => Some(UnitGlowProfile {
+            color: POWER_PLANT_BEACON_COLOR,
+            intensity: 240_000.0,
+            range: 56.0,
+            radius: 3.0,
+            local_offset: Vec3::new(0.0, 16.0, 0.0),
+            priority: 1,
+            requires_engine: false,
+        }),
+        RangeUnitKind::PowerPlantT3 => Some(UnitGlowProfile {
+            color: POWER_PLANT_BEACON_COLOR,
+            intensity: 300_000.0,
+            range: 64.0,
+            radius: 3.0,
+            local_offset: Vec3::new(0.0, 18.0, 0.0),
+            priority: 1,
+            requires_engine: false,
+        }),
+        RangeUnitKind::KilFactoryT1 => Some(UnitGlowProfile {
+            color: KIL_FACTORY_BEACON_COLOR,
+            intensity: 210_000.0,
+            range: 52.0,
+            radius: 3.5,
+            local_offset: Vec3::new(0.0, 11.0, 0.0),
+            priority: 1,
+            requires_engine: false,
+        }),
+        RangeUnitKind::KilFactoryT2 => Some(UnitGlowProfile {
+            color: KIL_FACTORY_BEACON_COLOR,
+            intensity: 260_000.0,
+            range: 60.0,
+            radius: 3.5,
+            local_offset: Vec3::new(0.0, 13.0, 0.0),
+            priority: 1,
+            requires_engine: false,
+        }),
+        RangeUnitKind::KilFactoryT3 => Some(UnitGlowProfile {
+            color: KIL_FACTORY_BEACON_COLOR,
+            intensity: 310_000.0,
+            range: 68.0,
+            radius: 3.5,
+            local_offset: Vec3::new(0.0, 15.0, 0.0),
+            priority: 1,
+            requires_engine: false,
+        }),
+        RangeUnitKind::KilFactoryT4 => Some(UnitGlowProfile {
+            color: KIL_FACTORY_BEACON_COLOR,
+            intensity: 380_000.0,
+            range: 78.0,
+            radius: 3.5,
+            local_offset: Vec3::new(0.0, 18.0, 0.0),
+            priority: 1,
+            requires_engine: false,
+        }),
+        _ => None,
+    }
+}
+
+#[inline]
+fn unit_glow_active(unit: &RangeUnit, profile: UnitGlowProfile) -> bool {
+    unit.status.alive
+        && unit.status.get(voxel::unit::Part::Core)
+        && (!profile.requires_engine || unit.status.engine)
+}
+
+#[derive(Clone, Copy)]
+struct UnitGlowCandidate {
+    unit: usize,
+    profile: UnitGlowProfile,
+    world_pos: Vec3,
+    dist_sq: f32,
+}
+
+#[derive(Default)]
+pub struct UnitGlowState {
+    generation: Option<u64>,
+    candidates: Vec<UnitGlowCandidate>,
+    assigned: Vec<bool>,
+}
+
+#[inline]
+fn apply_unit_glow(candidate: &UnitGlowCandidate, light: &mut PointLight, transform: &mut Transform) {
+    light.color = candidate.profile.color;
+    light.intensity = candidate.profile.intensity;
+    light.range = candidate.profile.range;
+    light.radius = candidate.profile.radius;
+    light.shadow_maps_enabled = false;
+    *transform = Transform::from_translation(candidate.world_pos);
+}
+
+/// Strictly bounded (`MAX_UNIT_GLOWS = 16`, zero shadow maps) unit-attached ambient
+/// `PointLight` beacons covering `AegisVortexT1`/`EidolonTank` ventral cyan hover bounce,
+/// `Base` Citadel cyan dome beacons, `PowerPlantT1..T3` cyan plasma-condenser glows, and
+/// `KilFactoryT1..T4` warm amber welding-bay glows. Gated off when dead, unpowered, in
+/// `F3` voxel mode, or in metric diagnostic overlays.
+#[allow(clippy::too_many_arguments)]
 pub fn aegis_hover_glow(
     mut commands: Commands,
     scene: Res<Scene>,
     visual: Res<Visual>,
     geometry: Option<Res<PolygonModels>>,
-    mut state: Local<(Option<u64>, usize)>,
-    mut lights: Query<(Entity, &AegisHoverGlow, &mut PointLight, &mut Transform)>,
+    lab: Option<Res<laboratory::Laboratory>>,
+    cameras: Query<&Transform, (With<GasCamera>, Without<AegisHoverGlow>)>,
+    mut state: Local<UnitGlowState>,
+    mut lights: Query<(Entity, &mut AegisHoverGlow, &mut PointLight, &mut Transform)>,
 ) {
-    if state.0 != Some(scene.generation) || state.1 > scene.sim.units.len() {
+    let reset = state.generation != Some(scene.generation);
+    if reset {
         for (entity, _, _, _) in &mut lights {
             commands.entity(entity).despawn();
         }
-        *state = (Some(scene.generation), 0);
+        state.generation = Some(scene.generation);
     }
-    let f3_voxels = geometry.is_some_and(|g| !g.0);
-    for id in state.1..scene.sim.units.len() {
-        if !has_hover_glow(scene.sim.units[id].kind) {
+
+    let diagnostic = geometry.is_some_and(|g| !g.0)
+        || lab.as_ref().is_some_and(|l| l.metric_mode() != 0);
+    let cam_pos = cameras.iter().next().map(|t| t.translation);
+
+    state.candidates.clear();
+    if !diagnostic {
+        for (id, unit) in scene.sim.units.iter().enumerate() {
+            let Some(profile) = unit_glow_profile(unit.kind) else {
+                continue;
+            };
+            if !unit_glow_active(unit, profile) {
+                continue;
+            }
+            let (pos, rot) = visual.frame_poses.get(id).map_or_else(
+                || {
+                    let p = pose(unit);
+                    (p.pos, Quat::from_rotation_y(p.yaw))
+                },
+                |f| (f.pos, f.hull),
+            );
+            let world_pos = pos + rot * profile.local_offset;
+            let dist_sq = cam_pos.map_or(0.0, |c| world_pos.distance_squared(c));
+            state.candidates.push(UnitGlowCandidate {
+                unit: id,
+                profile,
+                world_pos,
+                dist_sq,
+            });
+        }
+        state.candidates.sort_by(|a, b| {
+            a.profile
+                .priority
+                .cmp(&b.profile.priority)
+                .then_with(|| a.dist_sq.total_cmp(&b.dist_sq))
+                .then_with(|| a.unit.cmp(&b.unit))
+        });
+        state.candidates.truncate(MAX_UNIT_GLOWS);
+    }
+
+    let UnitGlowState {
+        ref candidates,
+        ref mut assigned,
+        ..
+    } = *state;
+    assigned.clear();
+    assigned.resize(candidates.len(), false);
+
+    if !reset {
+        // Pass 1: preserve existing `(entity, unit)` assignments in-place.
+        for (_, glow, mut light, mut transform) in &mut lights {
+            if let Some(idx) = candidates
+                .iter()
+                .enumerate()
+                .find_map(|(idx, c)| (!assigned[idx] && c.unit == glow.unit).then_some(idx))
+            {
+                assigned[idx] = true;
+                apply_unit_glow(&candidates[idx], &mut light, &mut transform);
+            }
+        }
+        // Pass 2: reuse idle entities for newly prioritized units, or gate remaining slots off.
+        for (_, mut glow, mut light, mut transform) in &mut lights {
+            if candidates.iter().any(|c| c.unit == glow.unit) {
+                continue;
+            }
+            if let Some(idx) = assigned.iter().position(|used| !*used) {
+                assigned[idx] = true;
+                glow.unit = candidates[idx].unit;
+                apply_unit_glow(&candidates[idx], &mut light, &mut transform);
+            } else {
+                light.intensity = 0.0;
+                light.shadow_maps_enabled = false;
+            }
+        }
+    }
+
+    // Pass 3: spawn entities only up to `candidates.len() <= MAX_UNIT_GLOWS`.
+    for (idx, &used) in assigned.iter().enumerate() {
+        if used {
             continue;
         }
-        let unit = &scene.sim.units[id];
-        let active = !f3_voxels && unit.status.alive && unit.status.engine;
-        let (pos, rot) = visual.frame_poses.get(id).map_or_else(
-            || {
-                let p = pose(unit);
-                (p.pos, Quat::from_rotation_y(p.yaw))
-            },
-            |f| (f.pos, f.hull),
-        );
-        commands.spawn((
-            PointLight {
-                color: Color::srgb(0.22, 0.85, 1.0),
-                intensity: if active { AEGIS_HOVER_GLOW_INTENSITY } else { 0.0 },
-                range: AEGIS_HOVER_GLOW_RANGE,
-                shadow_maps_enabled: false,
-                ..default()
-            },
-            Transform::from_translation(pos + rot * Vec3::new(0.0, 0.6, 0.0)),
-            AegisHoverGlow { unit: id },
-        ));
-    }
-    state.1 = scene.sim.units.len();
-    for (_, glow, mut light, mut transform) in &mut lights {
-        let Some(unit) = scene.sim.units.get(glow.unit) else {
-            light.intensity = 0.0;
-            continue;
+        let candidate = &candidates[idx];
+        let mut light = PointLight {
+            shadow_maps_enabled: false,
+            ..default()
         };
-        if f3_voxels
-            || !has_hover_glow(unit.kind)
-            || !unit.status.alive
-            || !unit.status.engine
-        {
-            light.intensity = 0.0;
-            continue;
-        }
-        let (pos, rot) = visual.frame_poses.get(glow.unit).map_or_else(
-            || {
-                let p = pose(unit);
-                (p.pos, Quat::from_rotation_y(p.yaw))
-            },
-            |f| (f.pos, f.hull),
-        );
-        light.intensity = AEGIS_HOVER_GLOW_INTENSITY;
-        *transform = Transform::from_translation(pos + rot * Vec3::new(0.0, 0.6, 0.0));
+        let mut transform = Transform::default();
+        apply_unit_glow(candidate, &mut light, &mut transform);
+        commands.spawn((light, transform, AegisHoverGlow { unit: candidate.unit }));
     }
 }
 
@@ -6072,5 +6250,160 @@ mod tests {
         app.update();
         assert_eq!(query_lights(&mut app)[0].1, 0.0);
         assert_eq!(query_lights(&mut app)[1].1, 0.0);
+    }
+
+    #[test]
+    fn aegis_hover_glow_industrial_base_beacons_colors_elevation_and_shutdown() {
+        let mut scene = stationary_test_scene();
+        scene.sim.units = vec![
+            RangeUnit::of_kind(RangeUnitKind::Base, [200, 16, 200]),
+            RangeUnit::of_kind(RangeUnitKind::PowerPlantT1, [260, 16, 200]),
+            RangeUnit::of_kind(RangeUnitKind::PowerPlantT3, [300, 16, 200]),
+            RangeUnit::of_kind(RangeUnitKind::KilFactoryT1, [340, 16, 200]),
+            RangeUnit::of_kind(RangeUnitKind::KilFactoryT4, [400, 16, 200]),
+            RangeUnit::of_kind(RangeUnitKind::Tank, [460, 16, 200]),
+        ];
+        // Buildings must stay lit even when `status.engine` is false (gated on core/alive, not mobile engine).
+        scene.sim.units[0].status.engine = false;
+        scene.sim.units[3].status.engine = false;
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .init_resource::<Visual>()
+            .insert_resource(PolygonModels(true))
+            .add_systems(Update, aegis_hover_glow);
+
+        let snapshot = |app: &mut App| -> Vec<(usize, Color, f32, bool, Vec3)> {
+            let mut q = app
+                .world_mut()
+                .query::<(&AegisHoverGlow, &PointLight, &Transform)>();
+            let mut rows: Vec<_> = q
+                .iter(app.world())
+                .map(|(g, l, t)| (g.unit, l.color, l.intensity, l.shadow_maps_enabled, t.translation))
+                .collect();
+            rows.sort_by_key(|r| r.0);
+            rows
+        };
+
+        app.update();
+        let rows = snapshot(&mut app);
+        assert_eq!(rows.len(), 5, "Base + 2 PowerPlants + 2 KilFactories (no Tank)");
+        assert!(rows.iter().all(|r| !r.3), "shadow_maps_enabled must be false");
+        assert!(rows.iter().all(|r| r.2 > 0.0), "all 5 alive buildings must glow");
+
+        // Verify exact calibrated colors & elevated Base core dome position.
+        assert_eq!(rows[0].1, BASE_BEACON_COLOR);
+        assert!(
+            rows[0].4.y >= 16.0 + 25.0,
+            "Base beacon must be elevated above plinth, got y={}",
+            rows[0].4.y
+        );
+        assert_eq!(rows[1].1, POWER_PLANT_BEACON_COLOR);
+        assert_eq!(rows[2].1, POWER_PLANT_BEACON_COLOR);
+        assert_eq!(rows[3].1, KIL_FACTORY_BEACON_COLOR);
+        assert_eq!(rows[4].1, KIL_FACTORY_BEACON_COLOR);
+
+        // Kill Base and KilFactoryT1 -> their lights drop to 0.0 while others remain active.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.sim.units[0].status.alive = false;
+            s.sim.units[3].status.alive = false;
+        }
+        app.update();
+        let after_kill = snapshot(&mut app);
+        assert_eq!(after_kill[0].2, 0.0);
+        assert!(after_kill[1].2 > 0.0);
+        assert!(after_kill[2].2 > 0.0);
+        assert_eq!(after_kill[3].2, 0.0);
+        assert!(after_kill[4].2 > 0.0);
+
+        // F3 voxel mode -> ALL beacons shut off immediately!
+        app.world_mut().resource_mut::<PolygonModels>().0 = false;
+        app.update();
+        assert!(snapshot(&mut app).iter().all(|r| r.2 == 0.0));
+    }
+
+    #[test]
+    fn aegis_hover_glow_enforces_max_unit_glows_cap_priority_and_camera_distance() {
+        let mut scene = stationary_test_scene();
+        let mut units = Vec::new();
+        // 12 Aegis hover tanks near camera (priority 2)
+        for i in 0..12 {
+            units.push(RangeUnit::of_kind(
+                RangeUnitKind::AegisVortexT1,
+                [100 + i * 6, 16, 100],
+            ));
+        }
+        // 10 KilFactories at increasing X distances from camera at (100, 80, 100) (priority 1)
+        for i in 0..10 {
+            units.push(RangeUnit::of_kind(
+                RangeUnitKind::KilFactoryT2,
+                [120 + i * 40, 16, 100],
+            ));
+        }
+        // 6 PowerPlants at moderate distances (priority 1)
+        for i in 0..6 {
+            units.push(RangeUnit::of_kind(
+                RangeUnitKind::PowerPlantT2,
+                [140 + i * 35, 16, 140],
+            ));
+        }
+        // 2 Bases placed far away (priority 0 -> MUST still claim top slots!)
+        let base_a = units.len();
+        units.push(RangeUnit::of_kind(RangeUnitKind::Base, [900, 16, 900]));
+        let base_b = units.len();
+        units.push(RangeUnit::of_kind(RangeUnitKind::Base, [960, 16, 960]));
+        scene.sim.units = units;
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .init_resource::<Visual>()
+            .insert_resource(PolygonModels(true))
+            .add_systems(Update, aegis_hover_glow);
+        app.world_mut()
+            .spawn((GasCamera, Transform::from_xyz(100.0, 80.0, 100.0)));
+
+        app.update();
+        let mut q = app
+            .world_mut()
+            .query::<(Entity, &AegisHoverGlow, &PointLight)>();
+        let rows: Vec<_> = q
+            .iter(app.world())
+            .map(|(e, g, l)| (e, g.unit, l.intensity, l.shadow_maps_enabled))
+            .collect();
+        assert_eq!(
+            rows.len(),
+            MAX_UNIT_GLOWS,
+            "total spawned unit glow PointLights must never exceed MAX_UNIT_GLOWS ({MAX_UNIT_GLOWS})"
+        );
+        assert!(rows.iter().all(|r| r.2 > 0.0 && !r.3));
+        let lit_units: std::collections::BTreeSet<usize> = rows.iter().map(|r| r.1).collect();
+        assert!(lit_units.contains(&base_a) && lit_units.contains(&base_b), "both Bases must win top priority slots");
+        // Remaining 14 slots must go to the 14 closest priority-1 industrial buildings (none to priority-2 Aegis tanks).
+        assert!(
+            lit_units.iter().all(|&u| u >= 12),
+            "priority-0 Bases + 14 priority-1 buildings should fill all 16 slots ahead of priority-2 hover tanks"
+        );
+        let entities_before: std::collections::BTreeSet<Entity> = rows.iter().map(|r| r.0).collect();
+
+        // Kill both Bases -> 2 slots are reused in-place with ZERO entity churn!
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.sim.units[base_a].status.alive = false;
+            s.sim.units[base_b].status.alive = false;
+        }
+        app.update();
+        let mut q2 = app
+            .world_mut()
+            .query::<(Entity, &AegisHoverGlow, &PointLight)>();
+        let rows2: Vec<_> = q2.iter(app.world()).map(|(e, g, l)| (e, g.unit, l.intensity)).collect();
+        assert_eq!(rows2.len(), MAX_UNIT_GLOWS);
+        let entities_after: std::collections::BTreeSet<Entity> = rows2.iter().map(|r| r.0).collect();
+        assert_eq!(
+            entities_before, entities_after,
+            "reprioritizing beacons must reuse existing pool entities with zero spawn/despawn churn"
+        );
+        assert!(rows2.iter().all(|r| r.2 > 0.0));
+        assert!(rows2.iter().all(|r| r.1 != base_a && r.1 != base_b));
     }
 }

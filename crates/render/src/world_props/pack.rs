@@ -328,6 +328,168 @@ pub fn decode(bytes: &[u8]) -> Option<Library> {
     None
 }
 
+/// Built-in facade casement window-pane variants synthesized in code so village
+/// `wall` and `masonry` bays glow warm amber at `Mood::Dusk` with zero `.vpak`
+/// or `WKM3` binary format changes.
+pub const WALL_WINDOW_VARIANTS: [&str; 4] = [
+    "wall_windows",
+    "wall_windows_1",
+    "wall_windows_2",
+    "wall_windows_3",
+];
+
+pub const MASONRY_WINDOW_VARIANTS: [&str; 2] = ["masonry_windows", "masonry_windows_1"];
+
+fn push_window_pane_quad(
+    positions: &mut Vec<[f32; 3]>,
+    normals: &mut Vec<[f32; 3]>,
+    uvs: &mut Vec<[f32; 2]>,
+    colors: &mut Vec<[f32; 4]>,
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    z: f32,
+    front_pos_z: bool,
+    cell: (u8, u8),
+) {
+    let u0 = f32::from(cell.0) * 0.25 + 0.008;
+    let u1 = f32::from(cell.0 + 1) * 0.25 - 0.008;
+    let v0 = f32::from(cell.1) * 0.25 + 0.008;
+    let v1 = f32::from(cell.1 + 1) * 0.25 - 0.008;
+    let (n, quad_pos, quad_uv) = if front_pos_z {
+        (
+            [0.0, 0.0, 1.0],
+            [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]],
+            [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+        )
+    } else {
+        (
+            [0.0, 0.0, -1.0],
+            [[x1, y0, z], [x0, y0, z], [x0, y1, z], [x1, y1, z]],
+            [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+        )
+    };
+    for idx in [0usize, 1, 2, 0, 2, 3] {
+        positions.push(quad_pos[idx]);
+        normals.push(n);
+        uvs.push(quad_uv[idx]);
+        colors.push([1.0, 1.0, 1.0, 1.0]);
+    }
+}
+
+fn build_facade_window_entry(
+    front_cells: [(u8, u8); 2],
+    back_cells: Option<[(u8, u8); 2]>,
+) -> MeshEntry {
+    // Matches the exact casement glass insets of `wall` and `masonry` in `mesh.bin`
+    // (`wx in {0.125, 0.605}`, `w = 0.27`, `win_y = 0.34`, `win_h = 0.42`, glass inset
+    // `8%..92%` in X and `7%..92%` in Y). Placed at `z = 1.0165` so the pane sits cleanly
+    // in front of the `z = 1.015` dark glass box and behind the `z = 1.019..1.020` mullions.
+    const PANES: [(f32, f32); 2] = [(0.1466, 0.3734), (0.6266, 0.8534)];
+    const Y0: f32 = 0.3694;
+    const Y1: f32 = 0.7264;
+    const FRONT_Z: f32 = 1.0165;
+    const BACK_Z: f32 = -0.0215;
+
+    let quad_count = if back_cells.is_some() { 4 } else { 2 };
+    let vcap = quad_count * 6;
+    let mut positions = Vec::with_capacity(vcap);
+    let mut normals = Vec::with_capacity(vcap);
+    let mut uvs = Vec::with_capacity(vcap);
+    let mut colors = Vec::with_capacity(vcap);
+
+    for (&(x0, x1), &cell) in PANES.iter().zip(front_cells.iter()) {
+        push_window_pane_quad(
+            &mut positions,
+            &mut normals,
+            &mut uvs,
+            &mut colors,
+            x0,
+            x1,
+            Y0,
+            Y1,
+            FRONT_Z,
+            true,
+            cell,
+        );
+    }
+    if let Some(back) = back_cells {
+        for (&(x0, x1), &cell) in PANES.iter().zip(back.iter()) {
+            push_window_pane_quad(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut colors,
+                x0,
+                x1,
+                Y0,
+                Y1,
+                BACK_Z,
+                false,
+                cell,
+            );
+        }
+    }
+
+    let tangents = compute_tangents(&positions, &normals, &uvs);
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+
+    let material = StandardMaterial {
+        perceptual_roughness: 0.08,
+        metallic: 0.10,
+        reflectance: 0.90,
+        double_sided: false,
+        cull_mode: Some(Face::Back),
+        alpha_mode: AlphaMode::Opaque,
+        ..default()
+    };
+
+    MeshEntry {
+        mesh,
+        material,
+        surface: surface::SurfaceKind::WindowInterior,
+        cast_shadow: false,
+        is_window: true,
+        alpha_mask: false,
+    }
+}
+
+/// Insert built-in `wall_windows*` and `masonry_windows*` companion meshes into a decoded
+/// `Library` before `attach_surfaces` / `attach_surface_sets` so village house facades
+/// receive `WindowInterior` textures and warm `Mood::Dusk` glow without changing `.vpak`/`WKM3`.
+pub fn insert_facade_windows(library: &mut Library) {
+    let wall_specs: [(&str, [(u8, u8); 2]); 4] = [
+        (WALL_WINDOW_VARIANTS[0], [(0, 0), (2, 2)]),
+        (WALL_WINDOW_VARIANTS[1], [(1, 0), (3, 0)]),
+        (WALL_WINDOW_VARIANTS[2], [(0, 2), (2, 0)]),
+        (WALL_WINDOW_VARIANTS[3], [(3, 2), (1, 3)]),
+    ];
+    for (name, cells) in wall_specs {
+        library
+            .entry(name.to_owned())
+            .or_insert_with(|| build_facade_window_entry(cells, None));
+    }
+
+    let masonry_specs: [(&str, [(u8, u8); 2], [(u8, u8); 2]); 2] = [
+        (MASONRY_WINDOW_VARIANTS[0], [(2, 0), (0, 2)], [(1, 0), (3, 2)]),
+        (MASONRY_WINDOW_VARIANTS[1], [(3, 0), (1, 2)], [(0, 0), (2, 2)]),
+    ];
+    for (name, front, back) in masonry_specs {
+        library
+            .entry(name.to_owned())
+            .or_insert_with(|| build_facade_window_entry(front, Some(back)));
+    }
+}
+
 /// Bind an explicit array of 11 PBR surface sets (either from `WPK3` v1 or procedural fallback)
 /// across all decoded materials, including `WindowInterior` emissive textures scaled by `mood`.
 pub fn attach_surface_sets(
@@ -584,4 +746,40 @@ fn world_props_wkm3_roundtrip_alpha_mask_emissive_window_shadow_flags_and_reject
     let mut bad_surface = Vec::from(&b"WKM3"[..]);
     encode_wkm3_entry(&mut bad_surface, "bad", 0.5, 0.0, 11, 0, &tri);
     assert!(decode(&bad_surface).is_none());
+}
+
+#[test]
+fn world_props_synthesized_facade_windows_match_casements_and_glow_at_dusk() {
+    let mut lib = decode(SHAPES).expect("builtin SHAPES");
+    assert_eq!(lib.len(), 38);
+    insert_facade_windows(&mut lib);
+
+    for name in WALL_WINDOW_VARIANTS
+        .iter()
+        .chain(MASONRY_WINDOW_VARIANTS.iter())
+    {
+        let entry = lib.get(*name).unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(entry.surface, surface::SurfaceKind::WindowInterior);
+        assert!(entry.is_window);
+        assert!(!entry.cast_shadow);
+        assert!(!entry.alpha_mask);
+        assert_eq!(entry.material.cull_mode, Some(Face::Back));
+        let expected_tris = if name.starts_with("masonry") { 8 } else { 4 };
+        assert_eq!(mesh_triangles(&entry.mesh), expected_tris);
+        assert!(entry.mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+        assert!(entry.mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some());
+        let Some(VertexAttributeValues::Float32x2(uvs)) = entry.mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("{name} missing UV_0");
+        };
+        assert!(uvs.iter().all(|[u, v]| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v)));
+    }
+
+    let mut images = Assets::<Image>::default();
+    let sets = surface::SurfaceKind::ALL.map(surface::build_surface);
+    attach_surface_sets(&mut lib, sets, &mut images, Mood::Dusk);
+    let ww = &lib["wall_windows"];
+    assert!(ww.material.emissive_texture.is_some());
+    assert_eq!(ww.material.emissive, window_emissive_for_mood(Mood::Dusk));
+    assert!(ww.material.emissive.red > 2.0 && ww.material.emissive.red > ww.material.emissive.blue);
 }

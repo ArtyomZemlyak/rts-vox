@@ -65,6 +65,9 @@ pub fn kind_for_mesh(name: &str) -> SurfaceKind {
             SurfaceKind::Masonry
         }
         "window" => SurfaceKind::WindowInterior,
+        n if n.starts_with("wall_windows") || n.starts_with("masonry_windows") => {
+            SurfaceKind::WindowInterior
+        }
         "roof" | "gable_roof" | "hip_roof" => SurfaceKind::RoofTile,
         "zinc" | "gable_zinc" | "hip_zinc" | "rail" => SurfaceKind::MetalSeam,
         "deck" | "deck_center" | "deck_line" | "deck_edge" => SurfaceKind::AsphaltDeck,

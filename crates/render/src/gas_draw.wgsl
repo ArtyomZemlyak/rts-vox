@@ -453,13 +453,14 @@ struct GroundStampSample {
     albedo_mul:f32,
     roughness_delta:f32,
     blast_fracture:f32,
+    scorch_matte:f32,
     normal_xz:vec2<f32>,
 };
 
 // Bounded O(1) spatial-grid evaluation of dynamic vehicle tread ruts, hover vortex
 // disturbance rings, and persistent scorched blast craters with height & normal gating.
 fn sample_ground_stamps(pos:vec3<f32>,face_n:vec3<f32>,px_fp:f32)->GroundStampSample {
-    var out=GroundStampSample(1.0,0.0,0.0,vec2(0.0));
+    var out=GroundStampSample(1.0,0.0,0.0,0.0,vec2(0.0));
     if arrayLength(&ground_detail)<=STAMPS_BASE || ground_detail[0u]==0u {
         return out;
     }
@@ -519,15 +520,26 @@ fn sample_ground_stamps(pos:vec3<f32>,face_n:vec3<f32>,px_fp:f32)->GroundStampSa
             var cleat_normal=vec2(0.0);
             var tread_r_delta=-0.16*w*w_trough;
             if p.terrain_pbr.x>0.5 && p.world_quality.x>0.5 {
-                let t_uv=vec2(along*0.26,across/max(secondary*2.2,0.5)+0.5);
-                let t_ddx=vec2(px_fp*0.26,0.0);
-                let t_ddy=vec2(0.0,px_fp/max(secondary*2.2,0.5));
-                let ts=textureSampleGrad(terrain_macro_tread,terrain_pbr_sampler,t_uv,1,t_ddx,t_ddy);
+                // Layer 1 of `terrain_macro_tread` (`512^2` BC7) encodes U across-track
+                // (symmetric about 0.5 with center split & shoulder pads) and V along-track
+                // (4 repeating chevron lugs per V tile). Anchor V in world XZ along `sdir`
+                // so overlapping track stamps stay phase-continuous without seam jumps.
+                let inv_w=1.0/max(secondary*2.15,0.5);
+                let v_scale=0.25/max(secondary*1.15,1.8);
+                let tread_u=clamp(across*inv_w+0.5,0.02,0.98);
+                let tread_v=dot(pos.xz,sdir)*v_scale;
+                let t_ddx=vec2(px_fp*inv_w,0.0);
+                let t_ddy=vec2(0.0,px_fp*v_scale);
+                let ts=textureSampleGrad(terrain_macro_tread,terrain_pbr_sampler,vec2(tread_u,tread_v),1,t_ddx,t_ddy);
                 let tn=ts.rg*2.0-vec2(1.0);
                 let th=ts.b;
-                lug_dark=0.11*(1.0-th)*lug_fade;
-                cleat_normal=(sdir*tn.x+perp*tn.y)*(0.24*w_trough*lug_fade);
-                tread_r_delta=(ts.a-0.5)*0.34*w*w_trough-0.12*w*w_trough;
+                let cleat_fade=octave_fade(v_scale*2.2,px_fp);
+                // Depressed rubber chevron cleat grooves darken & compact damp loam (`th -> 1.0`),
+                // leaving raised disturbed soil ridges between lugs (`th -> 0.0`).
+                lug_dark=(0.05+0.17*th)*cleat_fade;
+                cleat_normal=(perp*tn.x-sdir*tn.y)*(0.36*w_trough*cleat_fade);
+                let damp_sheen=max(0.5-ts.a,0.0)*0.56;
+                tread_r_delta=-(0.09+damp_sheen*cleat_fade)*w*w_trough;
             } else {
                 let lug_phase=dot(pos.xz,sdir)*2.35;
                 let lug_wave=sin(lug_phase);
@@ -535,7 +547,7 @@ fn sample_ground_stamps(pos:vec3<f32>,face_n:vec3<f32>,px_fp:f32)->GroundStampSa
                 lug_dark=0.07*(0.5+0.5*lug_wave)*lug_fade;
                 cleat_normal=sdir*(lug_deriv*w_trough*0.095);
             }
-            let rut_dark=w*w_trough*(0.31+lug_dark);
+            let rut_dark=w*w_trough*(0.28+lug_dark);
             if rut_dark>darkening {
                 darkening=rut_dark;
             }
@@ -573,14 +585,28 @@ fn sample_ground_stamps(pos:vec3<f32>,face_n:vec3<f32>,px_fp:f32)->GroundStampSa
             let r_dir=d_xz*inverseSqrt(max(r*r,0.04));
             let ray_n=noise2_grad(r_dir*4.2+spos.xz*0.07).x;
             let fine_n=noise2_grad(pos.xz*0.28).x;
-            let outer_mod=extent*mix(0.76,1.0,0.62*ray_n+0.38*fine_n);
+            var ash_grit=fine_n;
+            if p.terrain_pbr.x>0.5 && p.world_quality.x>0.5 {
+                let grit_s=textureSampleGrad(
+                    terrain_macro_tread,
+                    terrain_pbr_sampler,
+                    pos.xz*0.045,
+                    0,
+                    vec2(px_fp*0.045,0.0),
+                    vec2(0.0,px_fp*0.045),
+                );
+                ash_grit=clamp(0.52*fine_n+0.48*grit_s.b,0.0,1.0);
+            }
+            let outer_mod=extent*mix(0.76,1.0,0.62*ray_n+0.38*ash_grit);
             let rim=smoothstep(secondary*0.38,secondary*0.98,r)*(1.0-smoothstep(secondary*1.05,max(secondary*1.12,outer_mod),r));
-            let w=strength*max(h_gate*n_gate*rim,pit*(0.62+0.38*fine_n));
+            let w=strength*max(h_gate*n_gate*rim,pit*(0.62+0.38*ash_grit));
             let is_energy=sdir.y>0.5;
-            let soot_cap=select(0.56,0.24,is_energy);
-            darkening=max(darkening,w*soot_cap*(0.75+0.25*fine_n));
+            let soot_cap=select(0.64,0.28,is_energy);
+            darkening=max(darkening,w*soot_cap*(0.68+0.32*ash_grit));
             out.blast_fracture=max(out.blast_fracture,max(pit,w));
-            out.roughness_delta+=0.11*w;
+            out.scorch_matte=max(out.scorch_matte,w*select(1.0,0.65,is_energy));
+            out.normal_xz+=r_dir*((ash_grit-0.5)*0.16*w*octave_fade(0.28,px_fp));
+            out.roughness_delta+=0.14*w;
         }
     }
     out.albedo_mul=1.0-clamp(darkening,0.0,0.68);
@@ -1112,6 +1138,10 @@ fn evaluate_terrain_pbr_procedural(
     }
     albedo*=stamps.albedo_mul;
     roughness=clamp(roughness+stamps.roughness_delta,0.08,0.96);
+    if stamps.scorch_matte>0.01 {
+        let ash_rough=clamp(0.88+0.07*stamps.scorch_matte,0.88,0.95);
+        roughness=mix(roughness,max(roughness,ash_rough),clamp(stamps.scorch_matte*1.15,0.0,1.0));
+    }
     var n_world=face_n-t_u*grad_uv.x-t_v*grad_uv.y;
     if abs(face_n.y)>0.5 {
         n_world-=vec3(stamps.normal_xz.x,0.0,stamps.normal_xz.y);
@@ -1180,7 +1210,7 @@ fn evaluate_terrain_pbr(
         if stamps.blast_fracture>0.04 {
             let sc_ash=layer_inv_scale(9u);
             let ash=sample_pbr_layer(9u,uv_xz*sc_ash,ddx_xz*sc_ash,ddy_xz*sc_ash);
-            samp=height_blend_pbr(samp,ash,clamp(stamps.blast_fracture*0.62,0.0,0.78),0.16);
+            samp=height_blend_pbr(samp,ash,clamp(stamps.blast_fracture*0.70,0.0,0.84),0.16);
         }
         if wet>0.04 {
             let sc_mud=layer_inv_scale(8u);
@@ -1245,6 +1275,10 @@ fn evaluate_terrain_pbr(
 
     albedo*=stamps.albedo_mul;
     roughness=clamp(roughness+stamps.roughness_delta,0.08,0.96);
+    if stamps.scorch_matte>0.01 {
+        let ash_rough=clamp(0.88+0.07*stamps.scorch_matte,0.88,0.95);
+        roughness=mix(roughness,max(roughness,ash_rough),clamp(stamps.scorch_matte*1.15,0.0,1.0));
+    }
 
     // Shoreline Angstrom wet darkening + specular water-film gloss modulated by cavity wetness bias.
     if wet>0.001 {
@@ -1470,7 +1504,7 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
         let wet=select(sample_water_wetness(pos,shade_m),0.0,submerged);
         var stamps=sample_ground_stamps(pos,normal,footprint);
         if submerged {
-            stamps=GroundStampSample(1.0,0.0,0.0,vec2(0.0));
+            stamps=GroundStampSample(1.0,0.0,0.0,0.0,vec2(0.0));
         }
         if natural_ground(m) && !submerged {
             let scar=excavation_weight(pos);

@@ -284,6 +284,9 @@ pub(super) struct WorldProp;
 #[derive(Component, Default, Clone, Copy, Debug)]
 pub(super) struct BreachRubble;
 
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub(super) struct FacadeWindow;
+
 #[derive(Resource, Default)]
 pub(super) struct Batch {
     library: AssetsByName,
@@ -782,6 +785,32 @@ fn try_detect_roof_stack(
     Some((end, envelope, pitched_kind.into(), yaw))
 }
 
+fn facade_window_asset<'a>(
+    library: &'a AssetsByName,
+    kind: &str,
+    pose: Transform,
+) -> Option<&'a LibraryAsset> {
+    let seed = mix32(
+        (pose.translation.x.round() as i32 as u32).wrapping_mul(0x9e37_79b9)
+            ^ (pose.translation.y.round() as i32 as u32).wrapping_mul(0x85eb_ca6b)
+            ^ (pose.translation.z.round() as i32 as u32).wrapping_mul(0xc2b2_ae3d),
+    ) as usize;
+    match kind {
+        "wall" => {
+            let name = pack::WALL_WINDOW_VARIANTS[seed % pack::WALL_WINDOW_VARIANTS.len()];
+            library.get(name).or_else(|| library.get("wall_windows"))
+        }
+        "masonry" => {
+            let name = pack::MASONRY_WINDOW_VARIANTS[seed % pack::MASONRY_WINDOW_VARIANTS.len()];
+            library
+                .get(name)
+                .or_else(|| library.get("masonry_windows"))
+                .or_else(|| library.get("wall_windows"))
+        }
+        _ => None,
+    }
+}
+
 fn spawn_instances(
     commands: &mut Commands,
     library: &AssetsByName,
@@ -821,6 +850,23 @@ fn spawn_instances(
                 trunk: false,
                 rigid: is_boulder,
                 wind_tick: i32::MIN,
+            });
+        }
+        // Pair `wall` and `masonry` bays with synthesized `WindowInterior` casement panes
+        // as a child entity so transforms, damage teardown, and F3 voxel toggles stay in lockstep.
+        if let Some(win_asset) = facade_window_asset(library, &i.kind, i.pose) {
+            entity.with_children(|parent| {
+                let mut pane = parent.spawn((
+                    WorldProp,
+                    FacadeWindow,
+                    Mesh3d(win_asset.mesh.clone()),
+                    MeshMaterial3d(win_asset.material.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                ));
+                if !win_asset.cast_shadow {
+                    pane.insert(bevy::light::NotShadowCaster);
+                }
             });
         }
         out_entities.push(entity.id());
@@ -1841,17 +1887,29 @@ pub(super) fn publish(
         let Some(mut lib) = pack::decode(&recipes.shapes) else {
             return;
         };
+        pack::insert_facade_windows(&mut lib);
         if let Some(ref mut imgs) = images {
             pack::attach_surfaces(&mut lib, imgs, hardware_bc, active_mood);
         }
         batch.pine_tris = pack::pine_lod_triangles(&lib);
         batch.last_mood = Some(active_mood);
+        let shared_window_mat = lib
+            .get("window")
+            .filter(|entry| entry.is_window)
+            .map(|entry| materials.add(entry.material.clone()));
         for (k, entry) in lib {
+            let material = if entry.is_window {
+                shared_window_mat
+                    .clone()
+                    .unwrap_or_else(|| materials.add(entry.material))
+            } else {
+                materials.add(entry.material)
+            };
             batch.library.insert(
                 k,
                 LibraryAsset {
                     mesh: meshes.add(entry.mesh),
-                    material: materials.add(entry.material),
+                    material,
                     cast_shadow: entry.cast_shadow,
                     is_window: entry.is_window,
                 },
@@ -3174,5 +3232,182 @@ mod tests {
             materials.get(&win_handle).unwrap().emissive,
             LinearRgba::BLACK
         );
+    }
+
+    #[test]
+    fn world_bindings_wall_facade_windows_glow_at_dusk_and_teardown_on_damage_and_f3() {
+        let layout = modding::range::RangeLayout::from_ron(
+            r#"(
+                size: (256, 128, 256),
+                ground_level: 16,
+                gun: (180, 16, 180),
+                gun_point: true,
+                target: (180, 16, 128),
+                airburst_on_target: false,
+                clear_min: (0, 0),
+                clear_max: (256, 256),
+                units: [],
+                power_milli: [1000],
+                unit_resistance: 100,
+                procedural_relief: false,
+                forest_regions: Some([]),
+                blocks: [
+                    (min: (24, 16, 40), max: (72, 46, 46), material: 2),
+                    (min: (24, 16, 80), max: (72, 46, 86), material: 2),
+                ],
+            )"#,
+        )
+        .unwrap();
+        let kit = pack::Kit {
+            schema: "world-kit/1".into(),
+            ground: 16,
+            blocks: vec![
+                [24, 16, 40, 72, 46, 46, 2],
+                [24, 16, 80, 72, 46, 86, 2],
+            ],
+            kinds: vec!["wall".into(), "masonry".into()],
+        };
+        let sim =
+            BlastRange::with_layout(super::super::config(false, false), layout.clone()).unwrap();
+        let mut gas = GasInput::default();
+        gas.params.world_quality.x = 1.0;
+        let win = TerrainWindow {
+            origin: [0, 0, 0],
+            dims: [128, 64, 128],
+        };
+        gas.terrain_words = Arc::new(vec![0u32; win.words()]);
+        gas.terrain_column_top = vec![0; (win.dims[0] * win.dims[2]) as usize];
+        super::super::write_window(&sim, &mut gas, win, None);
+
+        let mut app = App::new();
+        app.insert_resource(test_scene(sim));
+        app.insert_resource(Recipes {
+            maps: vec![kit],
+            shapes: pack::SHAPES.to_vec(),
+        });
+        app.insert_resource(gas);
+        app.insert_resource(render::world_light::Mood::Golden);
+        app.init_resource::<Batch>();
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.init_resource::<Assets<Image>>();
+        app.add_systems(Update, publish);
+
+        // 1. Spawn intact `wall` + `masonry` bays in Golden mood -> 2 paired FacadeWindow children.
+        app.update();
+        let panes: Vec<(Entity, Handle<StandardMaterial>, bool)> = app
+            .world_mut()
+            .query_filtered::<(Entity, &MeshMaterial3d<StandardMaterial>, Option<&bevy::light::NotShadowCaster>), (With<FacadeWindow>, With<WorldProp>)>()
+            .iter(app.world())
+            .map(|(e, mat, nsc)| (e, mat.0.clone(), nsc.is_some()))
+            .collect();
+        assert_eq!(panes.len(), 2, "expected 1 FacadeWindow for wall and 1 for masonry");
+        assert!(panes.iter().all(|p| p.2), "facade windows must not cast shadows");
+        assert_eq!(panes[0].1, panes[1].1, "facade windows should share WindowInterior material");
+        let golden_em = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(&panes[0].1)
+            .unwrap()
+            .emissive;
+        assert!(golden_em.red > 0.1 && golden_em.red < 1.0);
+
+        // 2. Switch Mood -> Dusk: boosts paired FacadeWindow emissive to warm cozy amber!
+        *app.world_mut().resource_mut::<render::world_light::Mood>() =
+            render::world_light::Mood::Dusk;
+        app.update();
+        let dusk_em = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(&panes[0].1)
+            .unwrap()
+            .emissive;
+        assert!(
+            dusk_em.red > golden_em.red * 3.0 && dusk_em.red > dusk_em.blue,
+            "Dusk must boost facade window amber glow: {dusk_em:?} vs {golden_em:?}"
+        );
+
+        // 3. Distant edit outside both walls -> ZERO respawns of FacadeWindow entities!
+        let distant_cell = [110, 15, 110];
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(voxel::Edit::dig(
+                distant_cell[0] as u32,
+                distant_cell[1] as u32,
+                distant_cell[2] as u32,
+            ));
+            scene.sim.world.flush();
+        }
+        {
+            let mut g = app.world_mut().resource_mut::<GasInput>();
+            let idx = g.window.index(distant_cell).unwrap();
+            let words = Arc::make_mut(&mut g.terrain_words);
+            words[idx / 8] &= !(15 << ((idx % 8) * 4));
+            let w_idx = idx / 8;
+            g.publish_terrain(std::iter::once(w_idx..w_idx + 1));
+            g.prop_dirty = true;
+        }
+        app.update();
+        let panes_after_distant: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, With<FacadeWindow>>()
+            .iter(app.world())
+            .collect();
+        assert_eq!(panes_after_distant.len(), 2);
+        assert!(
+            panes.iter().all(|(e, _, _)| panes_after_distant.contains(e)),
+            "distant terrain edits must not respawn facade windows"
+        );
+
+        // 4. Damage the first wall (`z in 40..46`) -> its FacadeWindow despawns while masonry's stays!
+        let wall_cell = [48, 28, 42];
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(voxel::Edit::dig(
+                wall_cell[0] as u32,
+                wall_cell[1] as u32,
+                wall_cell[2] as u32,
+            ));
+            scene.sim.world.flush();
+        }
+        {
+            let mut g = app.world_mut().resource_mut::<GasInput>();
+            let idx = g.window.index(wall_cell).unwrap();
+            let words = Arc::make_mut(&mut g.terrain_words);
+            words[idx / 8] &= !(15 << ((idx % 8) * 4));
+            let w_idx = idx / 8;
+            g.publish_terrain(std::iter::once(w_idx..w_idx + 1));
+            g.prop_dirty = true;
+        }
+        app.update();
+        let panes_after_hit = app
+            .world_mut()
+            .query_filtered::<Entity, With<FacadeWindow>>()
+            .iter(app.world())
+            .count();
+        assert_eq!(
+            panes_after_hit, 1,
+            "damaging wall section must despawn its FacadeWindow while leaving masonry intact"
+        );
+
+        // 5. Toggle F3 voxel mode -> ALL remaining FacadeWindow & WorldProp entities disappear!
+        app.world_mut()
+            .resource_mut::<GasInput>()
+            .params
+            .world_quality
+            .x = 0.0;
+        app.update();
+        let panes_after_f3 = app
+            .world_mut()
+            .query_filtered::<Entity, With<FacadeWindow>>()
+            .iter(app.world())
+            .count();
+        let props_after_f3 = app
+            .world_mut()
+            .query_filtered::<Entity, With<WorldProp>>()
+            .iter(app.world())
+            .count();
+        assert_eq!(panes_after_f3, 0, "F3 must despawn all FacadeWindow entities");
+        assert_eq!(props_after_f3, 0, "F3 must despawn all WorldProp entities");
     }
 }
