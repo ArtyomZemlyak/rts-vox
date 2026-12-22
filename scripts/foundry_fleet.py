@@ -1294,13 +1294,13 @@ def _validate_existing_form(
 def validate_existing_kind(out_dir: Path, kind: str) -> dict[str, Any]:
     """Validate an already-compiled kind directory and required forms without recompiling."""
     if kind in EXTERNAL_VXM2_KINDS:
-        from vxm2_to_foundry import read_cells
+        from vxm2_to_foundry import read_cells, visual_stats
 
         folder = out_dir / kind
         body = json.loads((folder / "body.json").read_text("utf8"))
         validate_body_json(body, expected_kind=kind)
-        stats = json.loads((folder / "stats.json").read_text("utf8"))
         data = (folder / "model.vxm").read_bytes()
+        stats = visual_stats(folder, data)
         cells = read_cells(data, stats)
         _require(stats["format"] == "VXM2" and stats["version"] == data[4]
                  and stats["vxm_bytes"] == len(data), f"{kind}: stale VXM2 stats")

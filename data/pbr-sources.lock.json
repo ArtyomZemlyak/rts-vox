@@ -689,6 +689,14 @@
       }
     }
   ],
+  "hero_fx": {
+    "provider": "Nano Banana",
+    "sha256": {
+      "hex_shield_lattice.jpg": "cc361e30dd0139ad8176f86424d36ce3d26a482d26bd68cf454de43263b455e3",
+      "interior_cut_2x2.jpg": "8f94e9533e019232ef408f4df5ca7be70bf04bdfaa1f1ea15b333ef8975ff391",
+      "t3000_trim_sheet.jpg": "91fbe7dd7f8ac5593a0006c9abf6f574e1592e76628229800fffd726b5e295bc"
+    }
+  },
   "faction_grime": {
     "provider": "Nano Banana",
     "id": "08_deposit_masks",

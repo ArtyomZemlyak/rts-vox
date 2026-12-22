@@ -1,5 +1,6 @@
 """Import the four single-frame Studio tanks. Run the Rust foundry checks afterwards."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -13,6 +14,58 @@ MODELS = {
     "NimbusT4": "nimbus",
 }
 FOUNDRY = Path(__file__).resolve().parents[1] / "data/asset-studio/foundry"
+
+
+def visual_stats(folder, data):
+    """Keep immutable physical control metadata separate from new shell measurements.
+
+    Phase 4 GLBs carry the measurements of the sliced mesh, with a binding to
+    each of the three exact input files. Older VXM2-only imports use stats.json.
+    """
+    baseline = (folder/"stats.json").read_bytes()
+    control = json.loads(baseline)
+    path = folder/"model.glb"
+    if not path.exists():
+        return control
+    with path.open("rb") as stream:
+        magic, version, size, length, tag = struct.unpack("<4sIII4s", stream.read(20))
+        if (magic, version, size, tag) != (b"glTF", 2, path.stat().st_size, b"JSON") or length > size-28:
+            raise ValueError("Invalid hero GLB")
+        doc = json.loads(stream.read(length))
+    meta = doc.get("extras", {})
+    if "vxm2" not in meta:
+        return control
+    for key, raw in (("control",baseline),("body",(folder/"body.json").read_bytes()),("vxm",data)):
+        if meta[key+"_sha256"] != hashlib.sha256(raw).hexdigest():
+            raise ValueError(f"Stale hero {key} digest")
+    current = meta["vxm2"]
+    for key in ("format","version","mm","dims","cells","turret_y","turret_pivot_cells",
+                "scale_m","core","fuel","roles","barrels"):
+        if current[key] != control[key]:
+            raise ValueError(f"Hero changed physical control field {key}")
+    parts = current["sections"]
+    if (sum(parts.values()) != len(data) or current["vxm_bytes"] != len(data)
+            or current["pivot_error_m"] != 0 or current["audit"]["outside_owner_tris"]
+            or current["audit"]["cross_turret_y_tris"]):
+        raise ValueError("Invalid hero visual measurements")
+    start = len(data)-parts["triangles"]-parts["vertices"]-8
+    nv, = struct.unpack_from("<I",data,start)
+    nt, = struct.unpack_from("<I",data,start+4+48*nv)
+    if (nv != current["sliced_verts"] or 48*nv != parts["vertices"]
+            or nt != current["sliced_tris"] or 16*nt != parts["triangles"]):
+        raise ValueError("Stale VXM2 mesh counts")
+    counts = [0]*4
+    for mesh in doc["meshes"]:
+        for prim in mesh["primitives"]:
+            name = doc["materials"][prim["material"]]["name"]
+            flag = int("team" in name) | (2 if "shield_dome" in name else 0)
+            counts[flag] += doc["accessors"][prim["indices"]]["count"]//3
+    flags = data[len(data)-16*nt+15::16]
+    if (sum(counts) != nt or any(flags.count(i) != n for i,n in enumerate(counts))
+            or current["audit"]["energy_shield_tris"] != counts[2]+counts[3]
+            or current["audit"]["team_tint_tris"] != counts[1]+counts[3]):
+        raise ValueError("GLB and VXM2 material groups disagree")
+    return current
 
 
 def read_cells(data, stats):

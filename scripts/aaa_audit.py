@@ -72,7 +72,7 @@ def surface_samples(v, t, cells, grid, maps, split, reference=None):
             return {k:im[tuple(np.floor(at[::-1]*im.shape[:2]).astype(int) % im.shape[:2])].tolist()
                     for k, im in maps.items()}
         sample = dict(triangle=ref["triangle"], bary=ref["bary"], owner=owner.tolist(),
-                      owner_id=int(face["o"]), layer=int(face["l"]), tint=int(face["f"]),
+                      owner_id=int(face["o"]), layer=int(face["l"]), tint=int(face["f"] & 1),
                       code=int(grid[tuple(owner[::-1])]), local=(point[:3]-owner).tolist(),
                       uv=uv.tolist(), material=channels(uv))
         if "owner" in ref:
@@ -112,7 +112,7 @@ def surface_samples(v, t, cells, grid, maps, split, reference=None):
     return dict(poses=[0,90,180,"fragment"], max_error=worst, samples=samples)
 
 
-def read_vxm(path):
+def read_vxm(path, *, include_mesh=False):
     raw = Path(path).read_bytes()
     require(len(raw) <= 64*1024**2, "Oversize VXM")
     f = BytesIO(raw)
@@ -168,7 +168,8 @@ def read_vxm(path):
         triangles += nt
         require(nt and triangles <= 500000, "Triangle budget")
         t = np.frombuffer(take(nt*16), [("v","<u4",3),("o","<u2"),("l","u1"),("f","u1")])
-        require(t["v"].max() < nv and t["o"].max() < n and t["f"].max() <= 1, "Triangle flags or indices")
+        require(t["v"].max() < nv and t["o"].max() < n and t["f"].max() <= (3 if version == 2 else 1),
+                "Triangle flags or indices")
         owner = cells[t["o"]]
         tri = v[t["v"], :3].astype(float)
         local = tri-owner[:,None]
@@ -180,7 +181,8 @@ def read_vxm(path):
         metrics = dict(max_tri_span=float(np.ptp(tri, axis=1).max()),
                        max_outside_owner_cells=float(max(0., -local.min(), local.max()-1)),
                        outside_owner_tris=0, wrong_layer_tris=0, cross_turret_y_tris=0, degenerate_tris=0,
-                       max_abs_nt=error, team_tint_tris=int(t["f"].sum()),
+                       max_abs_nt=error, team_tint_tris=int((t["f"] & 1).sum()),
+                       energy_shield_tris=int(np.count_nonzero(t["f"] & 2)),
                        min_n_len=float(np.linalg.norm(v[:,3:6],axis=1).min()),
                        min_t_len=float(np.linalg.norm(v[:,8:11],axis=1).min()))
         # UV splits may reorder vertices. Hash the ordered clipped positions,
@@ -189,12 +191,14 @@ def read_vxm(path):
         signature.update(owner.tobytes())
         signature.update(t["l"].tobytes())
         signature.update(t["f"].tobytes())
-        frames.append(dict(grid=grid, vertices=nv, triangles=nt, team=int(t["f"].sum()),
+        frames.append(dict(grid=grid, vertices=nv, triangles=nt, team=int((t["f"] & 1).sum()),
                            clipped_sha=signature.hexdigest(),
                            surface=surface_samples(v,t,cells,grid,maps,split_y),
                            geometry=metrics, span_m=(np.ptp(v[:,:3].astype(float),axis=0)*mm/1000).tolist(),
                            used=len(np.unique(t["v"])), max_nt=error,
                            mixed_w=int((np.ptp(v[t["v"],11], axis=1)>0).sum())))
+        if include_mesh:
+            frames[-1].update(mesh_vertices=v, mesh_triangles=t)
     require(not f.read(), "Trailing VXM data")
     return dict(version=version, mm=mm, split=split, frames=frames, maps=maps, qoi_bytes=sizes, labels=labels, scales=(em, rough, metal))
 

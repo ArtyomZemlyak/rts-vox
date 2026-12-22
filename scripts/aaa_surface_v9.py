@@ -319,6 +319,76 @@ def relief_normal(height, owner, pitch, normal):
     return normal/np.maximum(.001,np.linalg.norm(normal,axis=2,keepdims=True))
 
 
+def hero_maps(folder, model, sheet):
+    """Refinish the control in its registered UVs. Reuse its empty bottom 1/16 for trim."""
+    from aaa_hero_mesh import TRIMS
+    out = {}
+    for key in ("albedo", "normal", "orm", "emissive"):
+        with Image.open(folder/(key+".png")) as im:
+            out[key] = np.array(im.convert("RGB"))
+    albedo, orm, em = out["albedo"], out["orm"], out["emissive"]
+    if model in ("behemoth", "eclipse_t1"):
+        # The entire serial receiver is relaminated from its clean Cycles samples.
+        serial = json.loads((folder/"story.json").read_text("utf8"))["serial"]
+        plan = json.loads((folder/"surface-plan.json").read_text("utf8"))
+        receiver = next(i for i, row in enumerate(plan) if row["id"] == serial)
+        with np.load(folder/"samples/surface.npz") as samples:
+            uv = samples["uv"][samples["panel"] == receiver]
+        mask = nd.binary_dilation(raster(uv, 4096, owners=True) != 0, iterations=4)
+        with Image.open(folder/"samples/albedo.png") as clean:
+            base = np.asarray(clean.convert("RGB").resize((4096,4096), Image.Resampling.BOX))
+        albedo[mask] = base[mask]
+        orm[mask, 1] = 125
+    for start in range(768, 3840, 256):
+        block = albedo[start:start+256]
+        surface = orm[start:start+256]
+        level = (block.astype("f") @ np.float32([.265,.61,.125]))[..., None]
+        if model == "nimbus":
+            block[:] = np.clip(block*[.78,.84,.91],0,255)
+        if model == "behemoth":
+            block[:] = np.clip(.21*block+.79*level*[.88,.985,1.10],0,255)
+            surface[...,1] = np.maximum(54,surface[...,1]*.92)
+        if model == "aegis_vortex_t1":
+            # Keep worn aluminium desaturated. Bias warm ochres toward olive drab.
+            pigment = sat((block[..., :1].astype("f")-block[..., 2:])/35)
+            block[:] = np.clip(.48*block + level*(.52 + pigment*[-.045,.025,-.105]),0,255)
+        if model == "eclipse_t1":
+            exposed = sat((surface[...,2].astype("f")-75)/105)
+            surface[...,1] = np.maximum(45,surface[...,1]*(1-.27*exposed))
+            block[:] = np.clip(.75*block+.25*level*[.86,.94,1.14],0,255)
+    if model == "eclipse_t1":
+        em[...,1:] = em[...,1:]//3
+    # A single rectified 2K sheet feeds the baked VXM2 channels. Do not bind a
+    # sixth texture or change the v2 4096/256/2048 profiles.
+    sheet = sheet.resize((2048,2048),Image.Resampling.LANCZOS)
+    colors = [(22,28,34),(68,80,93),(155,173,187),(184,193,201),(5,47,82),
+              (15,91,117),(56,7,5),(85,108,124),(44,48,53),(95,111,125),
+              (74,83,93),(166,158,121),(119,113,85),(52,56,66),(154,110,66),(110,119,123)]
+    emission = {"blue":(0,115,234),"ice":(35,211,255),"hot":(201,9,2)}
+    crops = {"bay":(2,1236,516,1631), "tread":(2,1742,272,1952),
+             "hydraulic":(0,412,1024,815), "vent":(0,0,254,403)}
+    for i, name in enumerate(TRIMS):
+        rect = crops.get(name,(298,969,670,1135))
+        lum = np.asarray(sheet.crop(rect).convert("L").resize((256,256)), "f")/255
+        grain = lum-lum.mean()
+        strength = 1.65 if name in crops else .42
+        tone = np.float32(colors[i])*(1+strength*grain[...,None])
+        if name == "iff":
+            tone *= np.clip(.88+2.6*grain[...,None],.32,1.1)
+        if name == "slab":
+            tone *= 1+.17*np.exp(-np.abs(np.arange(256)[:,None,None]-21)/9)
+        slot = np.s_[3840:, i*256:(i+1)*256]
+        albedo[slot] = np.clip(tone,0,255)
+        relief = nd.gaussian_filter(lum,.8)*strength
+        dx, dy = nd.sobel(relief,axis=1), nd.sobel(relief,axis=0)
+        n = np.stack((-dx,dy,np.ones_like(dx)),axis=-1)
+        out["normal"][slot] = 127.5+127.5*n/np.linalg.norm(n,axis=-1,keepdims=True)
+        orm[slot] = np.clip(np.stack((228+105*grain, (79 if name in ("steel","slab") else 132)-64*grain,
+                                     np.full_like(grain, 64 if name in emission or name=="iff" else 198)),axis=-1),0,255)
+        em[240:,16*i:16*(i+1)] = emission.get(name, (0,0,0))
+    return out
+
+
 def resolve(folder, size, emission, surface):
     work = Path(folder)/"samples"
     recipe = surface["finish"]

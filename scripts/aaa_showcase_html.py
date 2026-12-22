@@ -158,17 +158,28 @@ def _pack_showcase_glb(src_glb: Path, studio_dir: Path, baked_dir: Path, out_glb
 
 def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".")) -> None:
     from aaa_micro import grain
+    from vxm2_to_foundry import visual_stats
 
     grain_data = base64.b64encode(grain().tobytes()).decode("ascii")
     cards_data = []
     for e in entries:
         studio = Path(e["studio_dir"])
-        stats = json.loads((studio / "stats.json").read_text(encoding="utf-8"))
         baked = Path(e["baked_dir"])
         with tempfile.TemporaryDirectory() as tmp:
             glb = Path(tmp) / "asset.glb"
             cold = Path(tmp) / "cold.webp"
-            tex_origin = _pack_showcase_glb(baked / e["glb_name"], studio, baked, glb, cold=cold)
+            if e.get("phase4"):
+                from aaa_audit import read_vxm
+                glb = studio/"model.glb"
+                raw = (studio/"model.vxm").read_bytes()
+                stats = visual_stats(studio, raw)
+                decoded = read_vxm(studio/"model.vxm")
+                Image.fromarray(decoded["maps"]["burned_orm"]).save(cold, "WEBP", lossless=True, method=3)
+                del decoded, raw
+                tex_origin = "BC7/BC5 · HFX1" if stats["audit"]["energy_shield_tris"] else "BC7/BC5"
+            else:
+                stats = json.loads((studio / "stats.json").read_text(encoding="utf-8"))
+                tex_origin = _pack_showcase_glb(baked / e["glb_name"], studio, baked, glb, cold=cold)
             cards_data.append(
                 dict(
                     id=e["id"],
@@ -184,6 +195,10 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
             )
 
     generation = "V9" if all((Path(e["baked_dir"])/"story.json").is_file() for e in entries) else "V8"
+    phase4 = all(e.get("phase4") for e in entries)
+    if phase4:
+        generation = "Phase 4"
+    shots_title = "Ракурсы модели · VXM2" if phase4 else "Игровые кадры · blast.exe · AgX"
     payload = json.dumps(cards_data, ensure_ascii=False).replace("<", "\\u003c")
     html = f"""<!doctype html>
 <html lang="ru">
@@ -235,7 +250,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
 <h1>rts-vox · {generation} · Танковая мастерская</h1>
 <div class="lead">
   Честный показ декодированных карт <b>BC7 / BC5</b> напрямую из опубликованных пакетов <code>model.vxm</code> с единым активным WebGL-контекстом (~320 МиБ VRAM вместо 4× контекстов).
-  Нажмите на любую 3D-панель или кнопку управления карточки, чтобы переключить активный WebGL-вьюпорт; нажмите на игровой снимок для увеличения.
+  Нажмите на 3D-панель для осмотра модели или на снимок для увеличения.
 </div>
 <div id="root"></div>
 <div id="lightbox"><img id="lightbox-img" src="" alt="Zoomed view"></div>
@@ -506,7 +521,7 @@ for (const item of DATA) {{
         </div>
       </div>
       <div class="panel">
-        <div class="panel-hdr"><span>Игровые кадры · blast.exe · AgX</span></div>
+        <div class="panel-hdr"><span>{shots_title}</span></div>
         ${{shotsHtml}}
       </div>
       <div class="panel">
@@ -580,6 +595,7 @@ for (const item of DATA) {{
     sec.querySelector('.distance').textContent = '';
   }}
   const materials = new Set(), textures = new Set();
+  const shields = new Set();
 
   if (selected) {{
     const cam = (link.get('cam') || '').split(',').map(Number);
@@ -617,6 +633,7 @@ for (const item of DATA) {{
       sharedRaw.uniforms.atlas.value = [null, mat.map, mat.normalMap, activeOrm, mat.roughnessMap, mat.metalnessMap, mat.emissiveMap][mode];
     }}
     scene.overrideMaterial = mode && mat ? sharedRaw : null;
+    for (const mesh of shields) mesh.visible = powered && !cold && !mode;
     if (grid) grid.visible = !mode && !studio;
     const sEnv = studio ? ensureStripEnv() : skyEnv;
     for (const light of [hemi, key, rim, fill]) if (light) light.visible = !studio;
@@ -678,6 +695,8 @@ for (const item of DATA) {{
       scene.traverse(obj => obj.geometry?.dispose?.());
     }}
     for (const tex of textures) tex.dispose?.();
+    for (const mesh of shields) mesh.material.dispose();
+    shields.clear();
     for (const mat of materials) mat.dispose?.();
     textures.clear();
     materials.clear();
@@ -738,6 +757,21 @@ for (const item of DATA) {{
           if (obj.isMesh) {{
             obj.castShadow = obj.receiveShadow = true;
             const source = obj.material;
+            if (/shield_dome/i.test(source.name)) {{
+              if (!source.map || !source.emissiveMap) throw new Error('Missing HFX1 lattice');
+              obj.castShadow = obj.receiveShadow = false;
+              obj.renderOrder = 2;
+              const veil = obj.material = source.clone();
+              veil.transparent = true;
+              veil.depthWrite = false;
+              veil.emissiveIntensity = 3.8;
+              veil.side = THREE.FrontSide;
+              shields.add(obj);
+              textures.add(veil.map);
+              textures.add(veil.emissiveMap);
+              source.dispose();
+              return;
+            }}
             if (!source.map || !source.normalMap || !source.roughnessMap || !source.aoMap || !source.emissiveMap)
               throw new Error('Missing required PBR texture');
             const mat = obj.material = source.clone();
@@ -1082,13 +1116,24 @@ def main() -> None:
     source = ap.add_mutually_exclusive_group(required=True)
     source.add_argument("--config", type=Path)
     source.add_argument("--manifest", type=Path)
+    source.add_argument("--heroes", type=Path, help="Phase 4 using the V9 concept config and published foundry GLBs")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--web-root", type=Path, default=Path("."),
                     help="Local npm prefix containing three@0.170.0 and esbuild@0.25.12")
     args = ap.parse_args()
     if args.manifest and args.manifest.name != "manifest.json":
         ap.error("Expected a V5 run manifest.json")
-    entries = [manifest_entry(args.manifest.parent)] if args.manifest else json.loads(args.config.read_text(encoding="utf-8-sig"))
+    entries = [manifest_entry(args.manifest.parent)] if args.manifest else json.loads(
+        (args.heroes or args.config).read_text(encoding="utf-8-sig"))
+    if args.heroes:
+        from vxm2_to_foundry import FOUNDRY, MODELS
+        from hero_fx_pack import PROOF
+        kinds = {v:k for k,v in MODELS.items()}
+        for entry in entries:
+            kind = kinds[entry["id"]]
+            entry.update(phase4=True, studio_dir=str(FOUNDRY/kind), baked_dir=str(FOUNDRY/kind),
+                         glb_name="model.glb", slots={"clean":PROOF/f"{kind}-front.preview.jpg",
+                                                      "rear":PROOF/f"{kind}-rear.preview.jpg"})
     build_showcase(entries, args.out, args.web_root)
 
 

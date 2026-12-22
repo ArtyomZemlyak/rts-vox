@@ -487,6 +487,55 @@ def audit(studio):
                 sliced_tris=nt, audit=check, qoi_bytes=package["qoi_bytes"], vxm_bytes=path.stat().st_size)
 
 
+def phase4(m):
+    # Broaden the faceted jacket around each existing independent bore.
+    jacket = m.select("turret_cooling_jacket")
+    m.trim(m.flags == 1, "slab")
+    y = m.p[jacket, :, 1]
+    axis = np.sign(y)*BORE_Y
+    m.p[jacket, :, 1] = axis + (y-axis)*1.25
+    m.keep &= ~m.select("turret_flux_bed")
+    x, y, z = m.center.T
+    m.keep &= ~((m.mat == "fracture") & (x > 2.23) & (z > 1.5))
+    for side in (-1, 1):
+        cy = side*BORE_Y
+        for sign in (-1, 1):
+            # Two interlocking slabs shelter a narrower, shadowed hot channel.
+            m.beam((2.178,cy,1.7+sign*.095),(3.568,cy,1.7+sign*.088),.386,.122,"slab",.029)
+            sy = cy+sign*.151
+            m.beam((2.23,sy,1.70),(3.55,sy,1.70),.046,.10,"well",.013)
+            m.beam((2.26,cy+sign*.175,1.70),(3.51,cy+sign*.175,1.70),.009,.022,"hot",.003)
+            for x0 in (2.43, 3.23):
+                m.beam((x0,cy+sign*.181,1.64),(x0+.055,cy+sign*.181,1.76),.024,.029,"gun")
+    # Fit chamfered dark lips to the long plasma joints on the actual armour.
+    from scipy.spatial import cKDTree
+    emit = np.flatnonzero((m.mat == "fracture") & m.keep)
+    if len(emit):
+        from scipy.sparse.csgraph import connected_components
+        tree = cKDTree(m.p[emit].reshape(-1,3))
+        edges = tree.sparse_distance_matrix(tree, .0002, output_type="coo_matrix")
+        from scipy.sparse import coo_matrix
+        graph = coo_matrix((np.ones(edges.nnz), (edges.row//3,edges.col//3)), shape=(len(emit),)*2)
+        count, labels = connected_components(graph, directed=False)
+        for j in range(count):
+            ids = emit[labels==j]
+            pts = m.p[ids].reshape(-1,3)
+            center = pts.mean(0)
+            axis = np.linalg.svd(pts-center, full_matrices=False)[2][0]
+            t = (pts-center) @ axis
+            if np.ptp(t) < .20:
+                continue
+            a, b = center+t.min()*axis, center+t.max()*axis
+            m.keep[ids] = False
+            v = np.cross([0,0,1], axis)
+            v /= max(np.linalg.norm(v),1e-8)
+            m.beam(a,b,.055,.017,"well",.005)
+            for sign in (-1,1):
+                off = v*.023*sign + [0,0,.010]
+                m.beam(a+off,b+off,.023,.023,"gun",.006)
+            m.beam(a+[0,0,.010], b+[0,0,.010], .014,.006,"hot",.002)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=ROOT/"eclipse_t1")

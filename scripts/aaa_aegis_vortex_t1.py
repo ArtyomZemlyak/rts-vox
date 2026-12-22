@@ -495,6 +495,37 @@ def build(out, tex, size, run_compile=True, **options):
     return maps
 
 
+def phase4(m):
+    # The long identification strips become worn olive metal. Only two
+    # compact, swept arrows on the actual shoulder planes receive team tint.
+    ident = m.flags == 1
+    m.trim(ident, "olive")
+    m.flags[ident] = 0
+    for side in SIDES:
+        ids = m.select("^hull_ident$|^hull_ident[.]") & (m.center[:, 1]*side > 0)
+        cloud = m.p[ids].reshape(-1, 3)
+        plane = np.linalg.lstsq(np.c_[cloud[:, :2], np.ones(len(cloud))], cloud[:, 2], rcond=None)[0]
+        def point(x, y):
+            return (x, y*side, plane @ [x, y*side, 1]+.016)
+        for s in SIDES:
+            arrow = [point(-1.61,.835), point(-1.74,.835+s*.16),
+                     point(-1.81,.835+s*.16), point(-1.68,.835)]
+            m.quad(arrow[::s*side], "iff", flags=1)
+
+    # Mill a longitudinal slot between two tapered rails. Keep the seven ferrules.
+    x,y,z = m.center.T
+    m.keep &= ~((x > 1.96) & (x < 3.40) & (np.abs(y)<.10) & (z > 1.74) &
+                (np.isin(m.mat, ["ion", "amber"]) | m.select("turret_barrel")))
+    for s in SIDES:
+        m.beam((1.917,0,1.837+s*.056), (3.446,0,1.837+s*.046), .124,.055,"gun",.013)
+        m.beam((1.95,s*.040,1.837), (3.425,s*.031,1.837), .022,.038,"blue")
+        m.beam((1.95,s*.051,1.837), (3.425,s*.042,1.837), .008,.012,"ice")
+    for x,y,r in [(1.08,0,.75), (-1.29,-.778,.525), (-1.29,.778,.525)]:
+        for lo,hi,outer,inner,mat in [(.075,.131,.968,.932,"blue"),(.091,.114,.976,.961,"ice"),
+                                       (.013,.045,.73,.60,"ice"),(.019,.046,.53,.44,"blue")]:
+            m.tube((x,y,lo),(x,y,hi),r*outer,mat,r*inner,36)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out",type=Path,default=BASE/"aegis_vortex_t1")

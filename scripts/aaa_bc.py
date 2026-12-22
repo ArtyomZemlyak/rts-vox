@@ -398,6 +398,11 @@ def reduce(a):
 
 def encode(maps):
     def load(key):
+        if isinstance(maps[key], np.ndarray):
+            image = maps[key]
+            if image.shape != (4096,4096,3) or image.dtype != np.uint8:
+                raise ValueError("V2 requires opaque 4096-square RGB8 inputs")
+            return image
         with Image.open(maps[key]) as im:
             if im.size!=(4096,4096) or ("A" in im.getbands() and im.getextrema()[3]!=(255,255)):
                 raise ValueError("V2 requires opaque 4096-square inputs")

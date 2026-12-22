@@ -49,6 +49,16 @@ FINISH_CORE = 5
 FINISH_STEEL = 6
 
 TEAM_TINT_FLAG = 1
+ENERGY_SHIELD_FLAG = 2
+
+
+def surface_flags(node, mesh, material):
+    names = [obj.get("name", "").lower() for obj in (node, mesh, material)]
+    flags = TEAM_TINT_FLAG if any("team" in name for name in names) else 0
+    if any(tag in name for name in names
+           for tag in ("shield_dome", "forcefield_dome", "energy_dome")):
+        flags |= ENERGY_SHIELD_FLAG
+    return flags
 
 # Engine & Studio hard limits (crates/modding/src/range.rs + crates/render/src/model/pbr_mesh.rs)
 ALLOWED_MM = (100, 200)
@@ -441,10 +451,9 @@ def load_glb_merged(
                 else:
                     t_world = compute_tangents(v_world, n_world, uv, f).astype(np.float64)
 
-                mat_name = ""
+                material = {}
                 if "material" in prim and 0 <= prim["material"] < len(materials):
-                    mat_name = materials[prim["material"]].get("name", "").lower()
-                is_team = ("team" in mat_name) or ("team" in low_name)
+                    material = materials[prim["material"]]
 
                 pos_list.append(v_world)
                 nrm_list.append(n_world)
@@ -452,7 +461,7 @@ def load_glb_merged(
                 tan_list.append(t_world)
                 face_list.append((f[:, ::-1] if det_rot < 0 else f) + vert_offset)
                 layer_list.append(np.full(len(f), 1 if is_turret else 0, dtype=np.uint8))
-                flag_list.append(np.full(len(f), TEAM_TINT_FLAG if is_team else 0, dtype=np.uint8))
+                flag_list.append(np.full(len(f), surface_flags(node, mesh, material), dtype=np.uint8))
                 vert_offset += len(v_world)
 
         for child in node.get("children", []):
@@ -608,6 +617,7 @@ def voxelize_and_assign(
     turret_y: int,
     slice_to_cells: bool = True,
     weld_reference=None,
+    fixed_grid=None,
 ):
     """Build solid voxel occupancy grid + 100% voxel-sliced triangles with exact owner bounds."""
     from scipy import ndimage
@@ -789,6 +799,10 @@ def voxelize_and_assign(
     else:
         grid = _connect_6_keep_all(grid)
 
+    if fixed_grid is not None:
+        if fixed_grid.shape != dims or fixed_grid.dtype != np.bool_:
+            raise ValueError("Incompatible authoritative grid")
+        grid = fixed_grid
     occ = np.argwhere(grid)
     order = np.lexsort((occ[:, 0], occ[:, 1], occ[:, 2]))
     occ = occ[order]
@@ -810,6 +824,9 @@ def voxelize_and_assign(
         _orthonormalize_vertex_inplace(v_clean)
         v32 = v_clean.astype(np.float32)
         q = np.round(v32 * q_scales).astype(np.int32).tobytes()
+        if fixed_grid is not None:
+            # Never weld a boundary onto a point just beyond its owner plane.
+            q += (v32[:3] == np.rint(v32[:3])).tobytes()
         if weld_reference is not None:
             old = v[12:].copy()
             _orthonormalize_vertex_inplace(old)
@@ -824,7 +841,12 @@ def voxelize_and_assign(
         return idx
 
     for poly_arr, cell_xyz, lay, tflag in sliced_polys:
+        if fixed_grid is not None and cell_xyz not in cell_to_id:
+            # Intersect the detail mesh with the authoritative union of cells.
+            continue
         owner = cell_to_id[cell_xyz]
+        if fixed_grid is not None:
+            poly_arr[:, :3] = np.clip(poly_arr[:, :3], cell_xyz, np.add(cell_xyz, 1))
         v_ids = [_intern_vert(v) for v in poly_arr]
         for k in range(2, len(v_ids)):
             a, b, d_v = v_ids[0], v_ids[k - 1], v_ids[k]
@@ -1176,6 +1198,7 @@ def audit_geometry(
         "min_n_len": round(min_n_len, 6),
         "min_t_len": round(min_t_len, 6),
         "team_tint_tris": int(np.sum((flags & TEAM_TINT_FLAG) != 0)),
+        "energy_shield_tris": int(np.count_nonzero(flags & ENERGY_SHIELD_FLAG)),
     }
 
 
@@ -1344,7 +1367,8 @@ def write_vxm2(
 
     buf += struct.pack("<I", len(tris))
     for v0, v1, v2, owner, layer, tflags in tris:
-        if (tflags & ~TEAM_TINT_FLAG or min(v0, v1, v2) < 0 or max(v0, v1, v2) >= len(verts)
+        allowed = TEAM_TINT_FLAG | (ENERGY_SHIELD_FLAG if version == 2 else 0)
+        if (tflags & ~allowed or min(v0, v1, v2) < 0 or max(v0, v1, v2) >= len(verts)
                 or not 0 <= owner < len(cell_records)
                 or layer != int(turret_y > 0 and cell_records[owner][1] >= turret_y)):
             raise ValueError("Bad triangle flags, index, owner or layer")

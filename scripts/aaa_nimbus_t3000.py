@@ -1306,6 +1306,97 @@ def build_nimbus(tex_size: int = 1024, run_compile: bool = True, *, out=None, te
     return baked
 
 
+def phase4(m):
+    import numpy as np
+    m.dome(-.24,0,3.001,.483,.396)
+    x, y, z = m.center.T
+    m.keep &= ~m.select("flank_fairing|drone_disc|railgun_float_ring|railgun_containment|railgun_muzzle_shroud")
+    m.keep &= ~((x>2.54) & (x<5.18) & (abs(y)<.45) & (abs(z-2.38)<.445) &
+                np.isin(m.mat, ["cyan_core","cyan_deep","filament"]))
+    # Fold the port and starboard chines into flatter, stepped reflections.
+    for pattern, h in [("droplet_carapace",1.17), ("stingray_carapace",2.32)]:
+        k = m.select(pattern)
+        p = m.p[k].copy()
+        fold = np.maximum(0, 1-abs(p[...,2]-h)/.185)
+        p[...,1] *= 1-.022*(1-fold)
+        m.p[k] = p
+        normal = m.n[k]
+        normal[...,2] += .45*np.sign(p[...,2]-h)*fold
+        m.n[k] = normal/np.linalg.norm(normal,axis=-1,keepdims=True)
+        # Pick the outermost skin along a swept line in each elevation. Split
+        # the inlay at the drone door and gills instead of bridging apertures.
+        for side in (-1, 1):
+            last = None
+            for u in np.linspace(-2.75, 2.85 if h<2 else 1.48, 70):
+                level = h-.12+.038*u*u
+                hit = ((p[...,0].min(1) <= u) & (p[...,0].max(1) >= u) &
+                       (p[...,2].min(1) <= level) & (p[...,2].max(1) >= level))
+                q = p[hit]
+                if not len(q):
+                    last = None
+                    continue
+                proj = q[..., [0,2]]
+                weight = np.einsum("ij,ijk->ik", [u,level]-proj[:,0],
+                                   np.linalg.pinv(proj[:,1:]-proj[:,:1]))
+                bary = np.c_[1-weight.sum(1),weight]
+                depth = (bary*q[...,1]).sum(1)*side
+                extent = depth[bary.min(1)>-1e-5].max(initial=0)
+                point = np.array([u,side*(extent+.003),level])
+                if last is not None and extent>.32 and np.linalg.norm(point-last)<.155:
+                    m.beam(last, point, .021,.036,"gun",.005)
+                    if u>.86 or u< -1.84:
+                        offset = np.array([0,side*.012,.004])
+                        m.beam(last+offset,point+offset,.01,.012,"blue",.002)
+                last = point if extent>.32 else None
+    cowl = m.select("fluidic_cowl")
+    p = m.p[cowl]
+    centers = np.where(p[...,0]>0,1.94,-2.12)
+    fade = np.clip((1.48-abs(p[...,0]-centers))/.65,0,1)
+    p[...,2] += .191*fade*np.clip((.97-p[...,2])/.52,0,1)
+    m.p[cowl] = p
+    for s in (-1,1):
+        for cx,cy in [(1.94,2.24),(-2.12,2.20)]:
+            for j in range(-6,7):
+                t = j/6
+                h = .187+.28*t**6
+                mid = (cx+t*1.286,s*(cy+.501),h)
+                for d in (-1,1):
+                    end = (mid[0]+d*.083, s*(cy+.495), h+.088)
+                    m.beam(mid,end,.104,.082,"well",.013)
+                a = (mid[0]-.084, s*(cy+.552),h+.119)
+                b = (mid[0]+.084, s*(cy+.552),h+.119)
+                m.beam(a,b,.03,.044,"ice")
+            # Chamfered approach cleats bend around both ends of each track.
+            for d in (-1,1):
+                for i in range(4):
+                    u = cx+d*(1.15+.095*i)
+                    h = .107+.112*i
+                    for j in (-1,1):
+                        m.beam((u+.068*d,s*cy,h),(u-.046*d,s*cy+j*.40,h),.109,.091,"tread",.012)
+        m.quad([(-.90,1.26*s,1.035),(-.04,1.26*s,1.035),(-.04,1.26*s,1.374),
+                (-.90,1.26*s,1.374)][::-s], "bay")
+        for h in (1.066,1.344):
+            m.beam((-.88,1.32*s,h),(-.06,1.32*s,h),.036,.025,"blue")
+        m.drone(-.445,1.424*s,1.20,s)
+    # Open the entire pre-accelerator run. Keep both support rails and the
+    # physical muzzle at the original 550 mm hardpoint.
+    m.keep &= ~m.select("railgun_plasma")
+    m.tube((2.47,0,2.38),(5.72,0,2.38),.052,"ice")
+    m.tube((5.69,0,2.38),(5.9,0,2.38),.231,"steel",.164,28)
+    m.tube((5.76,0,2.38),(5.82,0,2.38),.237,"gun",.228,28)
+    for s in (-1,1):
+        m.beam((5.16,0,2.38+s*.185),(5.79,0,2.38+s*.175),.296,.132,"steel",.034)
+        m.beam((2.49,.066*s,2.38),(5.71,.066*s,2.38),.022,.046,"blue")
+        m.beam((2.49,.092*s,2.497),(5.30,.092*s,2.497),.042,.035,"gun")
+    for i, x0 in enumerate((2.83,3.29,3.75,4.18)):
+        r = .382-.011*i
+        for a,b,outer,inner,mat in [(-.092,.092,r,r-.060,"steel"),
+                                    (-.038,.038,r+.006,r-.026,"gun"),
+                                    (-.066,.066,r-.058,r-.088,"blue"),
+                                    (.080,.094,r-.013,r-.033,"ice")]:
+            m.tube((x0+a,0,2.38),(x0+b,0,2.38),outer,mat,inner,28)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tex-size", type=int, default=4096)

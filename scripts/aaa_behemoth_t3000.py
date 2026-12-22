@@ -1565,6 +1565,56 @@ def build_behemoth(tex_size: int = 1024, run_compile: bool = True, *, out=None, 
     return baked
 
 
+def phase4(m):
+    import numpy as np
+    x, y, z = m.center.T
+    m.dome(-.34,.06,3.051,.537,.422)
+    # Clear the buried cylinders and lift both parallel actuators out of the
+    # pod deck. Their common pin sits across the axis of extension.
+    m.keep &= ~m.select("_pist_|trunnion_pin|nanite_drone|vls_(collar|missile)")
+    m.keep &= ~((abs(x-.28)<.39) & (abs(abs(y)-.85)<.235) & (z>2.54) &
+                np.isin(m.mat, ["cyan_core","cyan_deep"]))
+    for s in (-1,1):
+        for d, hx, px in [(1,1.24,2.16), (-1,-1.28,-2.20)]:
+            m.tube((hx,1.30*s,1.146), (hx,1.59*s,1.146), .271,"gun",.145,20)
+            m.tube((hx,1.56*s,1.146), (hx,1.64*s,1.146), .198,"steel",.092,20)
+            m.tube((hx,1.61*s,1.146), (hx,1.65*s,1.146), .094,"well")
+            for j in (-1,1):
+                a = np.array([hx+j*.12*d, (1.45-j*.148)*s, 1.256+j*.008])
+                b = np.array([px+j*.14*d, (1.74-j*.143)*s, 1.088+j*.041])
+                def at(t):
+                    return a+(b-a)*t
+                for lo,hi,r,mat in [(0,.25,.147,"gun"),(.20,.29,.154,"steel"),
+                                     (.29,.68,.101,"blue"),(.41,.49,.109,"ice"),
+                                     (.68,.79,.124,"steel"),(.77,.85,.147,"gun"),
+                                     (.84,1,.135,"steel")]:
+                    m.tube(at(lo),at(hi),r,mat,segments=12)
+        m.quad([(-.54,1.276*s,.82),(.38,1.276*s,.82),(.38,1.276*s,1.33),
+                (-.54,1.276*s,1.33)][::-s], "bay")
+        for h in (.85,1.302):
+            m.beam((-.51,1.31*s,h),(.36,1.31*s,h),.037,.031,"blue")
+        m.drone(-.06,1.49*s,1.087,s)
+        # Reuse the boolean-cut coaming, with a bore wall and cap below the lip.
+        for j in range(3):
+            c = np.array([.52-.24*j,s*(.80+.045*j),2.697+.065*j])
+            n = np.array([.24,.15*s,.959])
+            for lo, hi, r, inner, mat in [(-.127,.012,.111,.077,"well"),
+                                          (-.019,.021,.112,.088,"gun"),
+                                          (-.063,-.048,.076,0,"steel"),
+                                          (-.048,-.039,.055,.04,"blue")]:
+                m.tube(c+lo*n,c+hi*n,r,mat,inner)
+        # Brake port lips pick up a thin reflected highlight around each vent.
+        for x0 in (5.55,5.73,5.91):
+            m.beam((x0-.035,.258*s,2.305),(x0+.025,.258*s,2.498),.056,.058,"well")
+            m.beam((x0-.035,.276*s,2.33),(x0+.025,.276*s,2.482),.028,.028,"blue")
+    m.keep &= ~((x>3.74) & (x<5.35) & (abs(y)<.153) & (abs(z-2.40)<.116))
+    m.tube((3.60,0,2.4),(5.43,0,2.4),.065,"blue")
+    for s in (-1,1):
+        m.beam((3.67,s*.066,2.4),(5.43,s*.066,2.4),.016,.031,"ice")
+        for x0 in (3.85,4.31,4.77,5.23):
+            m.beam((x0-.036,s*.128,2.288),(x0+.036,s*.128,2.512),.045,.047,"steel")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tex-size", type=int, default=4096)
