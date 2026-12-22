@@ -284,6 +284,54 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
 #endif
 
     if params.y < 0.5 {
+        var r_cur = rough;
+#ifdef VERTEX_POSITIONS
+        let wp = in.world_position.xyz;
+        let dwp_dx = dpdx(wp);
+        let dwp_dy = dpdy(wp);
+        let burned = select(0.0, 1.0, params.z >= 0.5);
+        // Protect dielectric glass/optics while keeping painted armor and bare metal active.
+        let glass_guard = max(smoothstep(0.14, 0.22, rough), smoothstep(0.20, 0.55, p.material.metallic));
+        let macro_mask = coat * params.x * (1.0 - burned) * glass_guard;
+        if macro_mask > 0.001 {
+            let wn = armor_unit(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+            let abs_n = abs(wn);
+            let w_sq = abs_n * abs_n;
+            let w_raw = w_sq * w_sq;
+            let tw = w_raw / max(w_raw.x + w_raw.y + w_raw.z, 1e-5);
+
+            // Low-frequency world-space macro dust/grime breakup (wp * 0.14) so adjacent
+            // identical VXM2 units never read as flat plastic clones on the battlefield.
+            let grime_tri = sample_grime_triplanar(tw, wp * 0.14, dwp_dx * 0.14, dwp_dy * 0.14);
+            let top_dust = smoothstep(0.45, 0.92, abs_n.y) * select(0.0, 1.0, wn.y > 0.0);
+            let side_mask = 1.0 - abs_n.y;
+            let rain_uv = vec2<f32>((wp.x + wp.z) * 0.26, wp.y * 0.18);
+            let drain_dx = vec2<f32>((dwp_dx.x + dwp_dx.z) * 0.26, dwp_dx.y * 0.18);
+            let drain_dy = vec2<f32>((dwp_dy.x + dwp_dy.z) * 0.26, dwp_dy.y * 0.18);
+            let rain_g = textureSampleGrad(faction_grime, faction_sampler, rain_uv, drain_dx, drain_dy).g;
+            let side_streaks = rain_g * side_mask * side_mask;
+
+            // Preserve vivid team IFF panels while modulating neutral hull plates (~5-9 pct max).
+            let rgb_max = max(p.material.base_color.r, max(p.material.base_color.g, p.material.base_color.b));
+            let rgb_min = min(p.material.base_color.r, min(p.material.base_color.g, p.material.base_color.b));
+            let chroma = clamp((rgb_max - rgb_min) / max(rgb_max, 0.05), 0.0, 1.0);
+            let iff_guard = 1.0 - smoothstep(0.45, 0.80, chroma) * 0.55;
+
+            let grime_darken = clamp(grime_tri.r * 0.055 + side_streaks * 0.030, 0.0, 0.085);
+            let dust_tint = vec3<f32>(0.54, 0.50, 0.44);
+            let dust_blend = clamp(top_dust * (0.35 + 0.65 * grime_tri.r) * 0.055, 0.0, 0.055) * iff_guard;
+            var rgb = p.material.base_color.rgb * (1.0 - grime_darken * macro_mask * iff_guard);
+            rgb = mix(rgb, dust_tint, dust_blend * macro_mask);
+            p.material.base_color = vec4<f32>(rgb, p.material.base_color.a);
+
+            // Subtle macro roughness breakup (+-0.05 max) + slight matte dust settle on top faces.
+            let rough_jitter = (grime_tri.b - 0.5) * 0.08 + grime_tri.r * 0.015 + top_dust * 0.02 + side_streaks * 0.015;
+            let rough_delta = clamp(rough_jitter, -0.05, 0.05) * macro_mask;
+            let floor_macro = select(0.105, 0.78, rough >= 0.78);
+            r_cur = clamp(rough + rough_delta, floor_macro, 0.98);
+            p.material.perceptual_roughness = r_cur;
+        }
+#endif
 #ifdef VERTEX_TANGENTS
 #ifdef VERTEX_UVS_A
         let coord = in.uv * 100.0;
@@ -292,11 +340,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let footprint = max(length(dcdx), length(dcdy)) * 512.0;
         var scale_guard = 1.0;
 #ifdef VERTEX_POSITIONS
-        let w_deriv = max(max(length(dpdx(in.world_position.xyz)), length(dpdy(in.world_position.xyz))), 1e-4);
+        let w_deriv = max(max(length(dwp_dx), length(dwp_dy)), 1e-4);
         let uv_per_world = max(length(dcdx), length(dcdy)) / w_deriv;
         scale_guard = smoothstep(0.12, 0.55, uv_per_world);
 #endif
-        let surface_mask = smoothstep(0.14, 0.42, rough) * coat;
+        let surface_mask = smoothstep(0.14, 0.42, r_cur) * coat;
         let fade = (1.0 - smoothstep(0.65, 3.5, footprint)) * surface_mask * scale_guard;
         if fade > 0.001 {
             let g = textureSampleGrad(grain_texture, grain_sampler, coord, dcdx, dcdy);
@@ -307,14 +355,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             let frame = mat3x3<f32>(t, cross(n, t) * select(1.0, -1.0, in.world_tangent.w < 0.0), n);
             let base_raw = transpose(frame) * p.N;
             let base = armor_unit(vec3<f32>(base_raw.xy, max(base_raw.z, 0.05)), vec3<f32>(0.0, 0.0, 1.0));
-            let rnm_gain = mix(0.20, 0.68, smoothstep(0.20, 0.65, rough));
+            let rnm_gain = mix(0.20, 0.68, smoothstep(0.20, 0.65, r_cur));
             let xy = (g.rg * 2.0 - 1.0) * (fade * rnm_gain);
             let r = base + vec3<f32>(0.0, 0.0, 1.0);
             let u = vec3<f32>(-xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
             p.N = armor_unit(frame * (r * (dot(r, u) / max(r.z, 0.05)) - u), n);
-            let gain = mix(0.08, 0.18, smoothstep(0.24, 0.55, rough));
-            let floor_r = select(0.105, 0.78, rough >= 0.78);
-            p.material.perceptual_roughness = clamp(rough + (g.b - 0.5) * gain * fade, floor_r, 1.0);
+            let gain = mix(0.08, 0.18, smoothstep(0.24, 0.55, r_cur));
+            let floor_r = select(0.105, 0.78, r_cur >= 0.78);
+            p.material.perceptual_roughness = clamp(r_cur + (g.b - 0.5) * gain * fade, floor_r, 1.0);
             p.material.base_color = vec4<f32>(p.material.base_color.rgb * (1.0 + (g.a - 0.5) * 0.035 * fade), p.material.base_color.a);
         }
 #endif

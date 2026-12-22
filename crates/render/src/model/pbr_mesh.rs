@@ -16,8 +16,11 @@ use std::collections::HashMap;
 pub const MAGIC: &[u8; 4] = b"VXM2";
 /// Finish channel base for VXM2 PBR meshes (`CHANNEL + 1 = FINISHES + 1`).
 pub const PBR_FINISH_BASE: usize = look::FINISHES + 1;
-const MAX_VERTS: usize = 500_000;
-const MAX_TRIS: usize = 500_000;
+/// Per-pack vertex/triangle budgets (separately tracked for CSR and v3 intact streams).
+/// Sized for 25-31 frame articulated walkers (`Spider` 25f, `Walker04` 31f) while
+/// `MAX_BYTES` (64 MiB) and per-frame remaining-byte checks cap actual allocations.
+const MAX_VERTS: usize = 750_000;
+const MAX_TRIS: usize = 750_000;
 /// Total decoded texture pixel budget across all 4 maps (`4 * 2048 * 2048`).
 const MAX_TEX_PIXELS: usize = 16_777_216;
 const MAX_EMISSIVE_STRENGTH: f32 = 24.0;
@@ -272,7 +275,8 @@ fn parse_frame(
 
     let vert_count = r.number()?;
     budget.vertices = budget.vertices.checked_add(vert_count)?;
-    if vert_count < 3 || budget.vertices > MAX_VERTS || vert_count * 48 > r.data.len() - r.at {
+    let vert_bytes = vert_count.checked_mul(48)?;
+    if vert_count < 3 || budget.vertices > MAX_VERTS || vert_bytes > r.data.len() - r.at {
         return None;
     }
     let bounds = size.map(|d| f32::from(d) + 0.001);
@@ -283,7 +287,8 @@ fn parse_frame(
 
     let tri_count = r.number()?;
     budget.triangles = budget.triangles.checked_add(tri_count)?;
-    if tri_count == 0 || budget.triangles > MAX_TRIS || tri_count * 16 > r.data.len() - r.at {
+    let tri_bytes = tri_count.checked_mul(16)?;
+    if tri_count == 0 || budget.triangles > MAX_TRIS || tri_bytes > r.data.len() - r.at {
         return None;
     }
     let mut raw_tris = Vec::with_capacity(tri_count);
@@ -976,7 +981,11 @@ impl Pack {
                 };
                 if let Some(part) = part {
                     for (i, &([x, y, z], _)) in rigid.cells.iter().enumerate() {
-                        if part.vol.get(x.into(), y.into(), z.into()) {
+                        if x < part.vol.nx
+                            && y < part.vol.ny
+                            && z < part.vol.nz
+                            && part.vol.get(x.into(), y.into(), z.into())
+                        {
                             s.state[i] = 0.;
                             s.touched.push(i);
                         }
@@ -2878,5 +2887,376 @@ mod tests {
             Pack::parse(oversized.into_boxed_slice()).is_none(),
             "[100, 100, 100] exceeds 96^3 budget and must be rejected"
         );
+    }
+
+    #[test]
+    fn v3_multiframe_intact_and_partial_damage_per_segment() {
+        #[derive(Clone)]
+        struct FrameSpec {
+            dims: Cell,
+            cells: Vec<(Cell, u8)>,
+            csr_verts: Vec<PbrVertex>,
+            csr_tris: Vec<([u32; 3], u16, u8, u8)>,
+            intact_verts: Vec<PbrVertex>,
+            intact_tris: Vec<([u32; 3], u8, u8)>,
+        }
+
+        let mk_v = |pos: [f32; 3], uv: [f32; 2]| PbrVertex {
+            pos,
+            nrm: [0.0, 0.0, 1.0],
+            uv,
+            tan: [1.0, 0.0, 0.0, 1.0],
+        };
+
+        let build_multiframe_v3 = |turret_y: u8, frames: &[FrameSpec]| -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(MAGIC);
+            out.push(3); // VXM2 v3
+            out.push(1); // has_emissive
+            out.extend_from_slice(&200u16.to_le_bytes());
+            out.push(turret_y);
+            out.push(frames.len() as u8);
+            out.extend_from_slice(&4.5f32.to_le_bytes());
+            out.extend_from_slice(&1.0f32.to_le_bytes());
+            out.extend_from_slice(&1.0f32.to_le_bytes());
+            let title = b"Walker-31";
+            out.push(title.len() as u8);
+            out.extend_from_slice(title);
+            let call = b"WLK-31";
+            out.push(call.len() as u8);
+            out.extend_from_slice(call);
+
+            let k_albedo = synth_strict_v2_ktx2(146, 2048);
+            let k_normal = synth_strict_v2_ktx2(141, 2048);
+            let k_orm = synth_strict_v2_ktx2(145, 2048);
+            let q_emissive = make_solid_qoi(256);
+            let k_burned = synth_strict_v2_ktx2(145, 1024);
+            for blob in [&k_albedo, &k_normal, &k_orm, &q_emissive, &k_burned] {
+                out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+                out.extend_from_slice(blob);
+            }
+
+            for f in frames {
+                let [nx, ny, _] = f.dims.map(u32::from);
+                out.extend_from_slice(&f.dims);
+                out.extend_from_slice(&(f.cells.len() as u16).to_le_bytes());
+                for &(c, code) in &f.cells {
+                    let idx = u32::from(c[0]) + nx * (u32::from(c[1]) + ny * u32::from(c[2]));
+                    out.extend_from_slice(&idx.to_le_bytes());
+                    out.push(code);
+                }
+                out.extend_from_slice(&(f.csr_verts.len() as u32).to_le_bytes());
+                for v in &f.csr_verts {
+                    for val in v.pos.into_iter().chain(v.nrm).chain(v.uv).chain(v.tan) {
+                        out.extend_from_slice(&val.to_le_bytes());
+                    }
+                }
+                out.extend_from_slice(&(f.csr_tris.len() as u32).to_le_bytes());
+                for &(v, owner, layer, flags) in &f.csr_tris {
+                    for vi in v {
+                        out.extend_from_slice(&vi.to_le_bytes());
+                    }
+                    out.extend_from_slice(&owner.to_le_bytes());
+                    out.push(layer);
+                    out.push(flags);
+                }
+            }
+            for f in frames {
+                out.extend_from_slice(&(f.intact_verts.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(f.intact_tris.len() as u32).to_le_bytes());
+                for v in &f.intact_verts {
+                    for val in v.pos.into_iter().chain(v.nrm).chain(v.uv).chain(v.tan) {
+                        out.extend_from_slice(&val.to_le_bytes());
+                    }
+                }
+                for &(v, layer, flags) in &f.intact_tris {
+                    for vi in v {
+                        out.extend_from_slice(&vi.to_le_bytes());
+                    }
+                    out.push(layer);
+                    out.push(flags);
+                }
+            }
+            out
+        };
+
+        // Frame 0 (root): dims [2, 3, 1] with turret_y = 1 (lower y=0, upper y=1..2).
+        let frame0 = FrameSpec {
+            dims: [2, 3, 1],
+            cells: vec![
+                ([0, 0, 0], 0x11),
+                ([1, 0, 0], 0x11),
+                ([0, 1, 0], 0x11),
+                ([1, 1, 0], 0x11),
+            ],
+            csr_verts: vec![
+                mk_v([0.0, 0.0, 0.0], [0.0, 0.0]), // 0
+                mk_v([1.0, 0.0, 0.0], [0.5, 0.0]), // 1
+                mk_v([2.0, 0.0, 0.0], [1.0, 0.0]), // 2
+                mk_v([0.0, 1.0, 0.0], [0.0, 0.5]), // 3
+                mk_v([1.0, 1.0, 0.0], [0.5, 0.5]), // 4
+                mk_v([2.0, 1.0, 0.0], [1.0, 0.5]), // 5
+                mk_v([0.0, 2.0, 0.0], [0.0, 1.0]), // 6
+                mk_v([1.0, 2.0, 0.0], [0.5, 1.0]), // 7
+                mk_v([2.0, 2.0, 0.0], [1.0, 1.0]), // 8
+            ],
+            csr_tris: vec![
+                ([0, 1, 4], 0, 0, 0),
+                ([0, 4, 3], 0, 0, 0),
+                ([1, 2, 5], 1, 0, 0),
+                ([1, 5, 4], 1, 0, 0),
+                ([3, 4, 7], 2, 1, TEAM_TINT_FLAG),
+                ([4, 5, 8], 3, 1, ENERGY_SHIELD_FLAG),
+            ],
+            intact_verts: vec![
+                mk_v([0.0, 0.0, 0.0], [0.0, 0.0]), // 0
+                mk_v([2.0, 0.0, 0.0], [1.0, 0.0]), // 1
+                mk_v([2.0, 1.0, 0.0], [1.0, 0.5]), // 2
+                mk_v([0.0, 1.0, 0.0], [0.0, 0.5]), // 3
+                mk_v([0.0, 2.0, 0.0], [0.0, 1.0]), // 4
+                mk_v([2.0, 2.0, 0.0], [1.0, 1.0]), // 5
+            ],
+            intact_tris: vec![
+                ([0, 1, 2], 0, 0),
+                ([3, 2, 4], 1, TEAM_TINT_FLAG),
+                ([2, 5, 4], 1, ENERGY_SHIELD_FLAG),
+            ],
+        };
+
+        // Frame 1 (segment 0): distinct dims [3, 2, 1] with split = 0.
+        // 3 cells along X with 6 CSR tris vs 2 unsliced intact tris (1 shell + 1 energy).
+        let frame1 = FrameSpec {
+            dims: [3, 2, 1],
+            cells: vec![([0, 0, 0], 0x11), ([1, 0, 0], 0x13), ([2, 0, 0], 0x12)],
+            csr_verts: vec![
+                mk_v([0.0, 0.0, 0.0], [0.0, 0.0]), // 0
+                mk_v([1.0, 0.0, 0.0], [0.3, 0.0]), // 1
+                mk_v([2.0, 0.0, 0.0], [0.6, 0.0]), // 2
+                mk_v([3.0, 0.0, 0.0], [1.0, 0.0]), // 3
+                mk_v([0.0, 1.0, 0.0], [0.0, 1.0]), // 4
+                mk_v([1.0, 1.0, 0.0], [0.3, 1.0]), // 5
+                mk_v([2.0, 1.0, 0.0], [0.6, 1.0]), // 6
+                mk_v([3.0, 1.0, 0.0], [1.0, 1.0]), // 7
+            ],
+            csr_tris: vec![
+                ([0, 1, 5], 0, 0, 0),
+                ([0, 5, 4], 0, 0, 0),
+                ([1, 2, 6], 1, 0, TEAM_TINT_FLAG),
+                ([1, 6, 5], 1, 0, TEAM_TINT_FLAG),
+                ([2, 3, 7], 2, 0, ENERGY_SHIELD_FLAG),
+                ([2, 7, 6], 2, 0, ENERGY_SHIELD_FLAG),
+            ],
+            intact_verts: vec![
+                mk_v([0.0, 0.0, 0.0], [0.0, 0.0]), // 0
+                mk_v([2.0, 0.0, 0.0], [0.6, 0.0]), // 1
+                mk_v([3.0, 0.0, 0.0], [1.0, 0.0]), // 2
+                mk_v([0.0, 1.0, 0.0], [0.0, 1.0]), // 3
+                mk_v([2.0, 1.0, 0.0], [0.6, 1.0]), // 4
+                mk_v([3.0, 1.0, 0.0], [1.0, 1.0]), // 5
+            ],
+            intact_tris: vec![
+                ([0, 1, 4], 0, TEAM_TINT_FLAG),
+                ([1, 2, 5], 0, ENERGY_SHIELD_FLAG),
+            ],
+        };
+
+        // Frame 2 (segment 1): distinct dims [2, 1, 2] with split = 0.
+        // 2 cells along Z with 4 CSR tris vs 1 unsliced intact tri.
+        let frame2 = FrameSpec {
+            dims: [2, 1, 2],
+            cells: vec![([0, 0, 0], 0x11), ([0, 0, 1], 0x11)],
+            csr_verts: vec![
+                mk_v([0.0, 0.0, 0.0], [0.0, 0.0]), // 0
+                mk_v([1.0, 0.0, 0.0], [1.0, 0.0]), // 1
+                mk_v([1.0, 1.0, 0.0], [1.0, 1.0]), // 2
+                mk_v([0.0, 1.0, 0.0], [0.0, 1.0]), // 3
+                mk_v([0.0, 0.0, 1.0], [0.0, 0.0]), // 4
+                mk_v([1.0, 0.0, 1.0], [1.0, 0.0]), // 5
+                mk_v([1.0, 1.0, 1.0], [1.0, 1.0]), // 6
+                mk_v([0.0, 1.0, 1.0], [0.0, 1.0]), // 7
+            ],
+            csr_tris: vec![
+                ([0, 1, 2], 0, 0, 0),
+                ([0, 2, 3], 0, 0, 0),
+                ([4, 5, 6], 1, 0, 0),
+                ([4, 6, 7], 1, 0, 0),
+            ],
+            intact_verts: vec![
+                mk_v([0.0, 0.0, 0.0], [0.0, 0.0]),
+                mk_v([1.0, 0.0, 1.0], [1.0, 0.0]),
+                mk_v([1.0, 1.0, 1.0], [1.0, 1.0]),
+            ],
+            intact_tris: vec![([0, 1, 2], 0, 0)],
+        };
+
+        // Build a 31-frame pack (1 root + 30 articulated segments, simulating Walker04 31f).
+        let mut frames_31 = vec![frame0, frame1];
+        for _ in 2..31 {
+            frames_31.push(FrameSpec {
+                dims: frame2.dims,
+                cells: frame2.cells.clone(),
+                csr_verts: frame2.csr_verts.clone(),
+                csr_tris: frame2.csr_tris.clone(),
+                intact_verts: frame2.intact_verts.clone(),
+                intact_tris: frame2.intact_tris.clone(),
+            });
+        }
+        let pack = Pack::parse(build_multiframe_v3(1, &frames_31).into_boxed_slice())
+            .expect("31-frame VXM2 v3 must parse");
+        assert_eq!(pack.groups.len(), 31);
+        assert_eq!(pack.groups[0].origin, [2, 3, 1]);
+        assert_eq!(pack.groups[1].origin, [3, 2, 1]);
+        assert_eq!(pack.groups[30].origin, [2, 1, 2]);
+        assert!(pack
+            .pbr
+            .as_ref()
+            .unwrap()
+            .groups
+            .iter()
+            .all(|g| g.intact.is_some()));
+
+        // Verify per-segment CSR triangle counts & section bytes use each frame's own dims.
+        assert_eq!(pack.pbr_section_triangles(None, None), 6 + 6 + 29 * 4);
+        assert_eq!(pack.pbr_section_triangles(Some(0), None), 6);
+        assert_eq!(pack.pbr_section_triangles(Some(29), None), 4);
+        assert_eq!(pack.pbr_section_triangles(Some(30), None), 0);
+        assert_eq!(
+            pack.pbr_section_triangles(Some(0), Some(&[[2, 0, 0], [99, 0, 0]])),
+            2
+        );
+        // Segment 0 selecting [0, 0, 0] has 2 CSR tris + 1 exposed +X cut face (5 quads).
+        assert_eq!(
+            pack.pbr_section_bytes(Some(0), &[[0, 0, 0]], None),
+            204 * 2 + 280 * SCAR_FACE_QUADS
+        );
+        assert_eq!(pack.pbr_section_bytes(Some(30), &[[0, 0, 0]], None), 0);
+
+        let tint = [0.1, 0.4, 0.9];
+
+        // 1. Undamaged segment 0 takes intact fast-path (1 tinted Shell tri + 1 Energy tri, 0 cuts).
+        let seg0_intact: Vec<_> = pack
+            .pbr_surfaces(Some(0), [0.0; 3], tint, |_| true, |_| 0.0, None)
+            .collect();
+        assert_eq!(seg0_intact.len(), 2);
+        assert_eq!(seg0_intact[0].0, Surface::Shell(pack.catalog_index()));
+        assert_eq!(seg0_intact[1].0, Surface::Energy(pack.catalog_index()));
+        assert_eq!(seg0_intact[0].1.idx.len(), 3, "segment 0 intact fast-path shell");
+        assert_eq!(seg0_intact[1].1.idx.len(), 3, "segment 0 intact fast-path energy");
+        assert!(seg0_intact[0].1.col[0][2] > seg0_intact[0].1.col[0][0] * 3.0);
+
+        // 2. Undamaged sibling segment 29 (frame 30) takes intact fast-path (1 tri vs 4 CSR).
+        let seg29_intact: Vec<_> = pack
+            .pbr_surfaces(Some(29), [0.0; 3], tint, |_| true, |_| 0.0, None)
+            .collect();
+        assert_eq!(seg29_intact.len(), 1);
+        assert_eq!(seg29_intact[0].1.idx.len(), 3, "segment 29 intact fast-path");
+
+        // 3. Partial damage on segment 0 (cell [1, 0, 0] blasted away) falls back to CSR
+        //    + recessed/torn-lip breach caps (2 exposed faces on [0,0,0] +X and [2,0,0] -X),
+        //    while root and sibling segment 29 STILL use their intact fast-paths!
+        let seg0_hit: Vec<_> = pack
+            .pbr_surfaces(
+                Some(0),
+                [0.0; 3],
+                tint,
+                |p| p != [1, 0, 0],
+                |_| 0.0,
+                None,
+            )
+            .collect();
+        assert_eq!(seg0_hit.len(), 3);
+        assert_eq!(seg0_hit[0].0, Surface::Shell(pack.catalog_index()));
+        assert_eq!(seg0_hit[1].0, Surface::Energy(pack.catalog_index()));
+        assert_eq!(seg0_hit[2].0, Surface::Cut);
+        assert_eq!(seg0_hit[0].1.idx.len(), 6, "CSR owner 0 emits 2 shell tris");
+        assert_eq!(seg0_hit[1].1.idx.len(), 6, "CSR owner 2 emits 2 energy tris");
+        assert_eq!(
+            seg0_hit[2].1.pos.len(),
+            2 * SCAR_FACE_VERTS,
+            "missing middle cell exposes 2 breach faces with torn-armor lips"
+        );
+        // Sibling segment 29 & root remain on intact fast-path unaffected by segment 0 damage.
+        let seg29_still_intact: Vec<_> = pack
+            .pbr_surfaces(Some(29), [0.0; 3], tint, |_| true, |_| 0.0, None)
+            .collect();
+        assert_eq!(seg29_still_intact[0].1.idx.len(), 3);
+        let root_lower_intact: Vec<_> = pack
+            .pbr_surfaces(None, [0.0; 3], tint, |p| p[1] == 0, |_| 0.0, None)
+            .collect();
+        assert_eq!(root_lower_intact[0].1.idx.len(), 3);
+
+        // 4. Dent on segment 0 swaps to CSR (4 shell tris + 2 energy tris, 0 cuts).
+        let seg0_dented: Vec<_> = pack
+            .pbr_surfaces(
+                Some(0),
+                [0.0; 3],
+                tint,
+                |_| true,
+                |p| if p == [0, 0, 0] { 0.4 } else { 0.0 },
+                None,
+            )
+            .collect();
+        assert_eq!(seg0_dented.len(), 2);
+        assert_eq!(seg0_dented[0].1.idx.len(), 12, "dented segment 0 uses 4 CSR shell tris");
+        assert_eq!(seg0_dented[1].1.idx.len(), 6, "dented segment 0 uses 2 CSR energy tris");
+
+        // 5. Partitioned emission on segment 0 conserves intact triangles with zero cuts.
+        let p_tris: usize = (0..=2u8)
+            .flat_map(|want| {
+                pack.pbr_surfaces_partitioned_by(
+                    Some(0),
+                    [0.0; 3],
+                    tint,
+                    |_| true,
+                    |c| c[0],
+                    want,
+                    |_| 0.0,
+                )
+            })
+            .map(|(surf, buf)| {
+                assert_ne!(surf, Surface::Cut);
+                buf.idx.len() / 3
+            })
+            .sum();
+        assert_eq!(p_tris, 2, "partitioned intact segment 0 conserves exact 2 intact tris");
+
+        // 6. draw_pbr appends cleanly across root, segments, and ignores out-of-range segments.
+        let mut draw_shell = MeshBuf::default();
+        let mut draw_scars = MeshBuf::default();
+        for seg in [None, Some(0), Some(29), Some(30), Some(usize::MAX)] {
+            pack.draw_pbr(
+                seg,
+                [0.0; 3],
+                tint,
+                &mut draw_shell,
+                &mut draw_scars,
+                |_| true,
+                |_| 0.0,
+                None,
+            );
+        }
+        // Intact shell tris: root (1 lower + 1 upper) + seg0 (1) + seg29 (1) = 4 tris = 12 indices.
+        assert_eq!(draw_shell.idx.len(), 12);
+        assert!(draw_scars.idx.is_empty());
+
+        // 7. Frame >= 1 validation: rejects layer != 0 in intact frame 1 (split == 0)
+        //    and rejects vertex exceeding frame 1's own dims [3, 2, 1] (even if < frame 0's y=3!).
+        {
+            let mut bad_frames = frames_31[..2].to_vec();
+            bad_frames[1].intact_tris[0].1 = 1; // illegal layer 1 when split == 0
+            assert!(
+                Pack::parse(build_multiframe_v3(1, &bad_frames).into_boxed_slice()).is_none(),
+                "frame >= 1 must reject intact layer != 0"
+            );
+        }
+        {
+            let mut bad_frames = frames_31[..2].to_vec();
+            // Frame 0 has ny=3, frame 1 has ny=2; y=2.5 is inside frame 0 dims but outside frame 1!
+            bad_frames[1].intact_verts[3].pos[1] = 2.5;
+            assert!(
+                Pack::parse(build_multiframe_v3(1, &bad_frames).into_boxed_slice()).is_none(),
+                "frame 1 must validate vertices against its own dims, not frame 0"
+            );
+        }
     }
 }

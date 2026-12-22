@@ -188,7 +188,7 @@ impl IntactPbrMeshKey {
             segment,
             turret,
             dead,
-            team_tint_bits: team_tint.map(f32::to_bits),
+            team_tint_bits: team_tint.map(|v| if v == 0.0 { 0 } else { v.to_bits() }),
         })
     }
 }
@@ -1154,6 +1154,141 @@ mod foundry_crawler_drum_tests {
         assert_ne!(h3.id(), h1.id());
         assert!(meshes.contains(&h3));
     }
+
+    #[test]
+    fn intact_pbr_mesh_cache_isolates_multiframe_segments_energy_and_partial_damage() {
+        use std::collections::BTreeSet;
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut cache = IntactPbrMeshCache::default();
+        let tint_blue = [0.14, 0.30, 0.40];
+        let tint_red = [0.44, 0.17, 0.12];
+        let pack_id = 178u8;
+
+        // 1. All 31 frames (root None + 30 segments Some(0..30)) x Shell/Energy x turret
+        //    must map to strictly unique GPU Handle<Mesh> entries and reuse cleanly.
+        let mut unique_ids = BTreeSet::new();
+        for seg in std::iter::once(None).chain((0..30).map(Some)) {
+            for (surface, turret) in [
+                (Surface::Shell(pack_id), false),
+                (Surface::Energy(pack_id), false),
+                (Surface::Shell(pack_id), true),
+            ] {
+                let key = IntactPbrMeshKey::for_surface(surface, seg, turret, false, tint_blue)
+                    .expect("intact PBR surface key");
+                let h_first = cache.get_or_insert(key, mesh(&mut MeshBuf::default()), &mut meshes);
+                let h_reuse = cache.get_or_insert(key, mesh(&mut MeshBuf::default()), &mut meshes);
+                assert_eq!(
+                    h_first.id(),
+                    h_reuse.id(),
+                    "frame {seg:?} surface {surface:?} turret={turret} must reuse cached Handle<Mesh>"
+                );
+                assert!(
+                    unique_ids.insert(h_first.id()),
+                    "collision across multi-frame keys for seg={seg:?} surface={surface:?} turret={turret}"
+                );
+            }
+        }
+        assert_eq!(unique_ids.len(), 31 * 3);
+
+        // Team tint and pack index remain strictly isolated on segments too.
+        let seg5_blue =
+            IntactPbrMeshKey::for_surface(Surface::Shell(pack_id), Some(5), false, false, tint_blue)
+                .unwrap();
+        let seg5_red =
+            IntactPbrMeshKey::for_surface(Surface::Shell(pack_id), Some(5), false, false, tint_red)
+                .unwrap();
+        let seg5_other_pack = IntactPbrMeshKey::for_surface(
+            Surface::Shell(pack_id + 1),
+            Some(5),
+            false,
+            false,
+            tint_blue,
+        )
+        .unwrap();
+        let h_seg5_blue = cache.get_or_insert(seg5_blue, mesh(&mut MeshBuf::default()), &mut meshes);
+        let h_seg5_red = cache.get_or_insert(seg5_red, mesh(&mut MeshBuf::default()), &mut meshes);
+        let h_seg5_other =
+            cache.get_or_insert(seg5_other_pack, mesh(&mut MeshBuf::default()), &mut meshes);
+        assert_ne!(h_seg5_blue.id(), h_seg5_red.id());
+        assert_ne!(h_seg5_blue.id(), h_seg5_other.id());
+        assert_ne!(h_seg5_red.id(), h_seg5_other.id());
+
+        // -0.0 and +0.0 tint channels canonicalize to the same key.
+        let k_pos_zero = IntactPbrMeshKey::for_surface(
+            Surface::Shell(pack_id),
+            Some(0),
+            false,
+            false,
+            [0.0, 0.3, 0.4],
+        )
+        .unwrap();
+        let k_neg_zero = IntactPbrMeshKey::for_surface(
+            Surface::Shell(pack_id),
+            Some(0),
+            false,
+            false,
+            [-0.0, 0.3, 0.4],
+        )
+        .unwrap();
+        assert_eq!(k_pos_zero, k_neg_zero);
+
+        // 2. End-to-end ModelParts::publish_with_pbr_cache on a 31-frame PBR unit where
+        //    segment 5 is damaged (Shell + Cut) while root + 29 sibling segments (including
+        //    an Energy dome on segment 12) remain intact and share cached handles.
+        let mut slot = ModelParts::default();
+        let epoch = slot.epoch;
+        let mut reusable = GroupMask::single(None);
+        for seg in 0..30 {
+            if seg != 5 {
+                reusable.insert(Some(seg));
+            }
+        }
+        let make = |finish, segment, turret| Built {
+            mesh: mesh(&mut MeshBuf::default()),
+            finish,
+            local: Transform::IDENTITY,
+            segment,
+            turret,
+        };
+        let mut built = vec![
+            make(Surface::Shell(pack_id), None, false),
+            make(Surface::Shell(pack_id), None, true),
+            make(Surface::Energy(pack_id), None, true),
+        ];
+        for seg in 0..30 {
+            built.push(make(Surface::Shell(pack_id), Some(seg), false));
+            if seg == 5 {
+                built.push(make(Surface::Cut, Some(seg), false));
+            }
+            if seg == 12 {
+                built.push(make(Surface::Energy(pack_id), Some(seg), false));
+            }
+        }
+        let unique = slot
+            .publish_with_pbr_cache(built, reusable, epoch, &mut meshes, Some((&mut cache, tint_blue)))
+            .expect("publish current epoch");
+        // Damaged segment 5 (Shell + Cut) stays unique and never enters slot.parts.
+        assert_eq!(unique.len(), 2);
+        assert!(unique.iter().all(|p| p.segment == Some(5)));
+        assert!(unique.iter().any(|p| p.finish == Surface::Shell(pack_id)));
+        assert!(unique.iter().any(|p| p.finish == Surface::Cut));
+        assert!(slot.parts.iter().all(|p| p.segment != Some(5)));
+        assert_eq!(slot.ready, reusable);
+
+        // Every undamaged cached segment reuses the exact Handle<Mesh> already stored in `cache`.
+        let seg12_energy = slot
+            .parts
+            .iter()
+            .find(|p| p.segment == Some(12) && p.finish == Surface::Energy(pack_id))
+            .expect("cached segment 12 energy part");
+        let expected_energy_key =
+            IntactPbrMeshKey::for_surface(Surface::Energy(pack_id), Some(12), false, false, tint_blue)
+                .unwrap();
+        let expected_energy_h =
+            cache.get_or_insert(expected_energy_key, mesh(&mut MeshBuf::default()), &mut meshes);
+        assert_eq!(seg12_energy.handle.id(), expected_energy_h.id());
+    }
 }
 
 #[cfg(all(test, feature = "foundry"))]
@@ -2062,9 +2197,14 @@ pub(super) fn update(
         cache.lab_active = lab_active;
         if entering_lab {
             // Pre-damaged VXM2 shells dropped MAIN_WORLD CPU geometry in normal
-            // combat; rebuild only damaged/dead model units so Lab section cuts work.
+            // combat; rebuild only damaged/dead model units (including multi-frame
+            // segment-only damage or dents) so Lab section cuts work.
             for (id, u) in scene.sim.units.iter().enumerate() {
-                if (!u.removed.is_empty() || !u.status.alive)
+                if (!u.removed.is_empty()
+                    || !u.seg_removed.is_empty()
+                    || !u.dents.is_empty()
+                    || !u.segment_dents().is_empty()
+                    || !u.status.alive)
                     && unit_names::supports_models(&scene.sim, id)
                 {
                     if let Some(entry) = art.seen.get_mut(id) { *entry = None; }
@@ -2341,12 +2481,18 @@ pub(super) fn update(
             for mut b in parts {
                 // Sections need damaged shell vertices too. Retain them only
                 // in the laboratory, not across the whole battle roster.
-                let handle = if unit.revision.damage == 0 && !unit.revision.dead {
+                // Check `built_revision` (not `unit.revision`) so an in-flight
+                // damaged/dead worker result can never poison `intact_pbr` if
+                // the unit repaired or reset before completion.
+                let handle = if built_revision.damage == 0
+                    && built_revision.removed == 0
+                    && !built_revision.dead
+                {
                     if let Some(key) = IntactPbrMeshKey::for_surface(
                         b.finish,
                         b.segment,
                         b.turret,
-                        unit.revision.dead,
+                        built_revision.dead,
                         team_tint,
                     ) {
                         cache.intact_pbr.get_or_insert(key, b.mesh, &mut meshes)

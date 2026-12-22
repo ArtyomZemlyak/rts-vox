@@ -130,9 +130,14 @@ mod tests {
         assert!(!correction.contains("textureSample"));
         assert!(lighting.contains("apply_pbr_lighting(p)"));
         // Every texture read in ArmorExt v2 uses explicit gradients (`textureSampleGrad`),
-        // with zero bare implicit-derivative `textureSample(` calls.
+        // with zero bare implicit-derivative `textureSample(` calls, and both VXM1 and
+        // VXM2 branches sample `sample_grime_triplanar` for world-space weathering breakup.
         assert_eq!(shader.matches("textureSample(").count(), 0);
-        assert!(shader.matches("textureSampleGrad(").count() >= 14);
+        assert!(shader.matches("textureSampleGrad(").count() >= 15);
+        let (_, vxm2_branch) = shader.split_once("if params.y < 0.5").unwrap();
+        assert!(vxm2_branch.contains("sample_grime_triplanar("));
+        assert!(vxm2_branch.contains("wp * 0.14"));
+        assert!(vxm2_branch.contains("smoothstep(0.45, 0.92, abs_n.y)"));
     }
 
     #[test]

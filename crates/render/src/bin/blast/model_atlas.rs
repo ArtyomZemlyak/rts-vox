@@ -171,7 +171,12 @@ pub(super) fn sync_armor(
                 )
             } else {
                 let burned = bank.entries.values().flatten().any(|v| v.burned == current.0);
-                Vec4::new(if burned { 0.0 } else { 1.0 }, 0.0, 0.0, DEFAULT_DETAIL_SCALE)
+                Vec4::new(
+                    if burned { 0.0 } else { 1.0 },
+                    0.0,
+                    if burned { 1.0 } else { 0.0 },
+                    DEFAULT_DETAIL_SCALE,
+                )
             };
             extended.add(Armor {
                 base: base.clone(),
@@ -245,34 +250,49 @@ fn build_energy_variants(
 ) -> Variants {
     let albedo = images.add(shield_albedo);
     let emissive = images.add(shield_emissive);
+    // Calibrated translucent holographic hex forcefield across Golden (90 klux),
+    // Overcast (24 klux), and Dusk (18 klux) with AgX + Additive Bloom (threshold 1.90):
+    // - Low-red electric cyan emissive (0.65, 3.45, 5.40) triggers crisp strut bloom
+    //   without AgX whiteout on hex intersections at Dusk.
+    // - Sapphire optical Fresnel (`reflectance: 0.62`, `perceptual_roughness: 0.14`)
+    //   catches jewel-like dome highlights without solid-white sun glare or IBL washout.
+    // - Slightly lifted translucent membrane (`alpha: 0.56`) stays legible in daylight
+    //   while keeping interior hull armor and reactor cores clearly visible.
     let clean = materials.add(StandardMaterial {
         alpha_mode: AlphaMode::Blend,
-        base_color: Color::srgba(0.28, 0.90, 1.0, 0.48),
+        base_color: Color::srgba(0.32, 0.88, 1.0, 0.56),
         base_color_texture: Some(albedo),
-        emissive: LinearRgba::rgb(2.6, 7.6, 10.5),
+        emissive: LinearRgba::rgb(0.65, 3.45, 5.40),
         emissive_texture: Some(emissive),
         cull_mode: None,
-        perceptual_roughness: 0.08,
-        reflectance: 0.90,
+        metallic: 0.0,
+        perceptual_roughness: 0.14,
+        reflectance: 0.62,
         double_sided: true,
         ..default()
     });
     let unpowered = materials.add(StandardMaterial {
         alpha_mode: AlphaMode::Opaque,
-        base_color: Color::srgb(0.09, 0.11, 0.14),
-        perceptual_roughness: 0.45,
-        metallic: 0.25,
+        base_color: Color::srgb(0.11, 0.14, 0.18),
+        perceptual_roughness: 0.34,
+        metallic: 0.28,
+        reflectance: 0.55,
         emissive: LinearRgba::BLACK,
         emissive_texture: None,
+        cull_mode: None,
+        double_sided: true,
         ..default()
     });
     let burned = materials.add(StandardMaterial {
         alpha_mode: AlphaMode::Opaque,
-        base_color: Color::srgb(0.09, 0.11, 0.14),
-        perceptual_roughness: 0.85,
-        metallic: 0.10,
+        base_color: Color::srgb(0.07, 0.08, 0.09),
+        perceptual_roughness: 0.88,
+        metallic: 0.08,
+        reflectance: 0.25,
         emissive: LinearRgba::BLACK,
         emissive_texture: None,
+        cull_mode: None,
+        double_sided: true,
         ..default()
     });
     Variants {
@@ -845,7 +865,12 @@ mod tests {
         app.world_mut().resource_mut::<PbrMaterialBank>()
             .insert_variants(1, live.clone(), off.clone(), burned.clone());
         let id = app.world_mut().spawn((fragments::Surface, MeshMaterial3d(live.clone()))).id();
-        for expected in [live, off, diagnostic.clone(), burned] {
+        for (expected, is_burned) in [
+            (live, false),
+            (off, false),
+            (diagnostic.clone(), false),
+            (burned, true),
+        ] {
             app.world_mut().entity_mut(id).insert(MeshMaterial3d(expected.clone()));
             app.update();
             let entity = app.world().entity(id);
@@ -856,7 +881,17 @@ mod tests {
             } else {
                 assert!(!entity.contains::<Standard>());
                 assert_eq!(entity.get::<ShellBase>().unwrap().0.0, expected);
-                assert!(entity.contains::<MeshMaterial3d<Armor>>());
+                let armor_h = &entity.get::<MeshMaterial3d<Armor>>().unwrap().0;
+                let params = app
+                    .world()
+                    .resource::<Assets<Armor>>()
+                    .get(armor_h)
+                    .unwrap()
+                    .extension
+                    .params;
+                assert_eq!(params.x, if is_burned { 0.0 } else { 1.0 });
+                assert_eq!(params.y, 0.0);
+                assert_eq!(params.z, if is_burned { 1.0 } else { 0.0 });
             }
         }
         assert_eq!(app.world().resource::<Assets<Armor>>().len(), 3);
@@ -1365,16 +1400,32 @@ mod tests {
             assert_eq!(pm.alpha_mode, AlphaMode::Blend);
             assert!(pm.base_color_texture.is_some());
             assert!(pm.emissive_texture.is_some());
-            assert!(pm.emissive.blue > 9.0);
+            assert!(
+                (4.0..=6.5).contains(&pm.emissive.blue)
+                    && pm.emissive.green > pm.emissive.red * 3.0
+                    && pm.emissive.blue > pm.emissive.green,
+                "energy emissive must stay jewel cyan above bloom threshold without AgX whiteout: {:?}",
+                pm.emissive
+            );
+            assert!((0.10..=0.20).contains(&pm.perceptual_roughness));
+            assert!((0.50..=0.75).contains(&pm.reflectance));
+            assert_eq!(pm.metallic, 0.0);
             assert!(pm.cull_mode.is_none());
             assert!(pm.double_sided);
 
-            for h in [&u, &b] {
-                let dm = mats.get(h).unwrap();
+            let um = mats.get(&u).unwrap();
+            let bm = mats.get(&b).unwrap();
+            for dm in [um, bm] {
                 assert_eq!(dm.alpha_mode, AlphaMode::Opaque);
                 assert_eq!(dm.emissive, LinearRgba::BLACK);
                 assert!(dm.emissive_texture.is_none());
+                assert!(dm.cull_mode.is_none());
+                assert!(dm.double_sided);
             }
+            assert!(
+                bm.perceptual_roughness > um.perceptual_roughness,
+                "burned shield wreck must be more matte than unpowered emitter"
+            );
 
             // Also insert a dummy opaque shell so sync_armor does not early-out.
             let [s_live, s_off, s_burned] =
