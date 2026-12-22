@@ -67,6 +67,26 @@ pub struct Visual {
     jet_count: usize,
     recoil_generation: Option<u64>,
     recoil: Vec<Recoil>,
+    /// Render-only tracked/wheeled chassis recoil kick trackers (synced to `AnimationTime`).
+    chassis_recoil: Vec<Recoil>,
+    /// Accumulated ground travel distance (world units, 10 units = 1 m) per unit for track-scroll kinematics.
+    track_distances: Vec<f32>,
+}
+
+impl Visual {
+    /// Pack live opaque-vehicle kinematics (`track_distance`, `load_heat`, `hull_base_y = 0.0`)
+    /// into the shared `ArmorExt::impact` uniform slot (`layered_mode < 1.5`), or return
+    /// [`render::model::armor_ext::SHIELD_IMPACT_IDLE`] for non-vehicles / out-of-range units.
+    #[allow(dead_code)]
+    pub fn vehicle_kinematics(&self, unit_id: usize) -> Vec4 {
+        let Some(frame) = self.frame_poses.get(unit_id) else {
+            return render::model::armor_ext::SHIELD_IMPACT_IDLE;
+        };
+        if !frame.has_vehicle_suspension {
+            return render::model::armor_ext::SHIELD_IMPACT_IDLE;
+        }
+        render::model::armor_ext::vehicle_kinematics(frame.track_distance, frame.load_heat, 0.0)
+    }
 }
 
 #[derive(Component)]
@@ -761,6 +781,7 @@ struct PoseStamp {
     crawler_offset: [u32; 3],
     foundry_drum: bool,
     recoil_bits: [u32; 2],
+    chassis_recoil_bits: u32,
     has_foundry_cannons: bool,
 }
 
@@ -788,6 +809,7 @@ impl PartialEq for PoseStamp {
             && self.crawler_offset == other.crawler_offset
             && self.foundry_drum == other.foundry_drum
             && self.recoil_bits == other.recoil_bits
+            && self.chassis_recoil_bits == other.chassis_recoil_bits
             && self.has_foundry_cannons == other.has_foundry_cannons
     }
 }
@@ -837,6 +859,12 @@ struct ActorFrame {
     foundry_bore_pivot: Option<Vec3>,
     barrel_recoil: [f32; 2],
     has_foundry_cannons: bool,
+    has_vehicle_suspension: bool,
+    suspension_pitch: f32,
+    suspension_roll: f32,
+    suspension_heave: f32,
+    track_distance: f32,
+    load_heat: f32,
     unchanged: bool,
 }
 impl ActorFrame {
@@ -1040,6 +1068,275 @@ fn recoil_stroke_for_kind(kind: RangeUnitKind) -> f32 {
         RangeUnitKind::LightningTank => 0.32,
         _ => 0.0,
     }
+}
+
+/// World-to-meter scale (`100 mm` voxels => `10` world units = `1.0 m`).
+const SUSPENSION_WORLD_UNITS_PER_METER: f32 = 10.0;
+/// Maximum acceleration squat / braking nose-dive pitch (`±2.6°`).
+const SUSPENSION_MAX_PITCH_RAD: f32 = 2.6 * std::f32::consts::PI / 180.0;
+/// Maximum turn centrifugal body roll (`±2.2°`).
+const SUSPENSION_MAX_ROLL_RAD: f32 = 2.2 * std::f32::consts::PI / 180.0;
+/// Maximum cannon recoil chassis kick (`<= 3.2°`).
+const SUSPENSION_MAX_RECOIL_RAD: f32 = 3.2 * std::f32::consts::PI / 180.0;
+/// Maximum micro-terrain rumble heave (`±0.03 m` = `±0.30` world units).
+const SUSPENSION_MAX_HEAVE_UNITS: f32 = 0.03 * SUSPENSION_WORLD_UNITS_PER_METER;
+const SUSPENSION_TOTAL_PITCH_MAX_RAD: f32 = 4.8 * std::f32::consts::PI / 180.0;
+const SUSPENSION_TOTAL_ROLL_MAX_RAD: f32 = 4.0 * std::f32::consts::PI / 180.0;
+const CHASSIS_RECOIL_KICK_SEC: f32 = 0.065;
+const CHASSIS_RECOIL_WINDOW_SEC: f32 = 0.95;
+const SUSPENSION_PITCH_ACCEL_GAIN: f32 = 0.055;
+const SUSPENSION_ROLL_TURN_GAIN: f32 = 0.32;
+
+/// Tracked, wheeled, and ground-skimming heavy vehicles that receive render-only
+/// torsion-bar suspension pitch/roll/heave and cannon recoil rock. Legged walkers
+/// (`has_legs`), stationary buildings/turrets, and airborne drones are excluded.
+fn has_vehicle_suspension(kind: RangeUnitKind, has_legs: bool) -> bool {
+    !has_legs
+        && matches!(
+            kind,
+            RangeUnitKind::Tank
+                | RangeUnitKind::Artillery
+                | RangeUnitKind::ArtilleryT2
+                | RangeUnitKind::Crawler
+                | RangeUnitKind::LightningTank
+                | RangeUnitKind::EidolonTank
+                | RangeUnitKind::EclipseT1
+                | RangeUnitKind::AegisVortexT1
+                | RangeUnitKind::BehemothT3
+                | RangeUnitKind::NimbusT4
+                | RangeUnitKind::Meridian
+        )
+}
+
+fn chassis_recoil_peak_rad(kind: RangeUnitKind) -> f32 {
+    let deg: f32 = match kind {
+        RangeUnitKind::Artillery | RangeUnitKind::ArtilleryT2 => 3.1,
+        RangeUnitKind::BehemothT3 | RangeUnitKind::NimbusT4 => 2.9,
+        RangeUnitKind::EclipseT1
+        | RangeUnitKind::Tank
+        | RangeUnitKind::EidolonTank
+        | RangeUnitKind::Meridian => 2.2,
+        RangeUnitKind::AegisVortexT1 => 1.8,
+        RangeUnitKind::LightningTank => 0.65,
+        _ => 0.0,
+    };
+    (deg * std::f32::consts::PI / 180.0).min(SUSPENSION_MAX_RECOIL_RAD)
+}
+
+/// Smooth render-only cannon recoil chassis kick curve (radians, strictly `<= 3.2°`).
+/// Pure function of simulation age (`age_sec`), freezing cleanly on pause.
+fn chassis_recoil_kick_rad(kind: RangeUnitKind, age_sec: f32) -> f32 {
+    let peak = chassis_recoil_peak_rad(kind);
+    if peak <= 0.0 || !age_sec.is_finite() || !(0.0..CHASSIS_RECOIL_WINDOW_SEC).contains(&age_sec) {
+        return 0.0;
+    }
+    if age_sec < CHASSIS_RECOIL_KICK_SEC {
+        let u = (age_sec / CHASSIS_RECOIL_KICK_SEC).clamp(0.0, 1.0);
+        let one_minus = 1.0 - u;
+        (peak * (1.0 - one_minus * one_minus * one_minus))
+            .clamp(-SUSPENSION_MAX_RECOIL_RAD, SUSPENSION_MAX_RECOIL_RAD)
+    } else {
+        let r = age_sec - CHASSIS_RECOIL_KICK_SEC;
+        let wave = (-r * 4.4).exp() * (r * 6.8).cos();
+        let tail = ((CHASSIS_RECOIL_WINDOW_SEC - age_sec) / 0.20).clamp(0.0, 1.0);
+        let smooth_tail = tail * tail * (3.0 - 2.0 * tail);
+        (peak * wave * smooth_tail).clamp(-SUSPENSION_MAX_RECOIL_RAD, SUSPENSION_MAX_RECOIL_RAD)
+    }
+}
+
+impl Recoil {
+    fn observe_chassis_kick(
+        &mut self,
+        kind: RangeUnitKind,
+        fired: u32,
+        enabled: bool,
+        now: AnimationTime,
+    ) -> f32 {
+        let last = self.last.replace((kind, fired));
+        if !enabled
+            || chassis_recoil_peak_rad(kind) <= 0.0
+            || self.shot.is_some_and(|start| start.tick > now.tick)
+            || last.is_none_or(|(k, n)| k != kind || n > fired)
+        {
+            self.shot = None;
+        } else if last != self.last {
+            let alpha = if now.stepped {
+                now.alpha - CHASSIS_RECOIL_KICK_SEC * sim_core::TICKS_PER_SECOND as f32
+            } else {
+                0.0
+            };
+            self.shot = Some(AnimationTime { alpha, ..now });
+            self.age = 0.0;
+        }
+        let Some(start) = self.shot else {
+            return 0.0;
+        };
+        self.age = self.age.max(now.elapsed(start));
+        let age = self.age;
+        if age >= CHASSIS_RECOIL_WINDOW_SEC {
+            self.shot = None;
+        }
+        chassis_recoil_kick_rad(kind, age)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SuspensionResponse {
+    /// Forward-accel squat (+) / braking nose-dive (-) in radians, clamped to `±2.6°`.
+    drive_pitch: f32,
+    /// Centrifugal turn roll in radians (`+` leans right on left turn), clamped to `±2.2°`.
+    drive_roll: f32,
+    /// Directional cannon recoil pitch component (radians), magnitude `<= 3.2°`.
+    recoil_pitch: f32,
+    /// Directional cannon recoil roll component (radians), magnitude `<= 3.2°`.
+    recoil_roll: f32,
+    /// Micro-terrain rumble heave along hull up (world units, `<= ±0.30` = `±0.03 m`, `0` at rest).
+    heave_units: f32,
+    /// Normalized engine thermal/drive load `[0.0, 1.0]` for shader vent warmth.
+    load_heat: f32,
+}
+
+impl SuspensionResponse {
+    #[inline]
+    fn total_pitch(self) -> f32 {
+        (self.drive_pitch + self.recoil_pitch)
+            .clamp(-SUSPENSION_TOTAL_PITCH_MAX_RAD, SUSPENSION_TOTAL_PITCH_MAX_RAD)
+    }
+
+    #[inline]
+    fn total_roll(self) -> f32 {
+        (self.drive_roll + self.recoil_roll)
+            .clamp(-SUSPENSION_TOTAL_ROLL_MAX_RAD, SUSPENSION_TOTAL_ROLL_MAX_RAD)
+    }
+
+    #[inline]
+    fn local_rotation(self) -> Quat {
+        let pitch = self.total_pitch();
+        let roll = self.total_roll();
+        if pitch.abs() <= 1e-6 && roll.abs() <= 1e-6 {
+            Quat::IDENTITY
+        } else {
+            (Quat::from_rotation_z(pitch) * Quat::from_rotation_x(roll)).normalize()
+        }
+    }
+}
+
+/// Deterministic, render-only damped torsion-bar suspension response computed solely from
+/// causal pose/tangent history and `Recoil` kick. Guaranteed `0` at rest, dead, pinned,
+/// paused-stationary, or on walkers/buildings, and `C^0` continuous across 50 ms tick bounds.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_vehicle_suspension(
+    unit_id: usize,
+    kind: RangeUnitKind,
+    has_legs: bool,
+    pinned: bool,
+    prev_prev: Option<&Pose>,
+    prev: Option<&Pose>,
+    cur: &Pose,
+    m0: PoseTangent,
+    m1: PoseTangent,
+    pose_interpolating: bool,
+    unit_t: f32,
+    vis_pos: Vec3,
+    base_hull: Quat,
+    base_turret: Quat,
+    recoil_kick_rad: f32,
+) -> SuspensionResponse {
+    if !has_vehicle_suspension(kind, has_legs) || !cur.alive || pinned {
+        return SuspensionResponse::default();
+    }
+    let t = unit_t.clamp(0.0, 1.0);
+    let w = t * t * (3.0 - 2.0 * t);
+
+    let mut out = SuspensionResponse::default();
+    if pose_interpolating {
+        if let Some(p0) = prev.filter(|p| p.alive) {
+            let d1 = cur.pos - p0.pos;
+            if d1.length_squared() <= 1600.0 {
+                let d0 = prev_prev
+                    .filter(|pp| pp.alive && (p0.pos - pp.pos).length_squared() <= 1600.0)
+                    .map_or(Vec3::ZERO, |pp| p0.pos - pp.pos);
+                let f0 = Vec3::new(p0.yaw.cos(), 0.0, -p0.yaw.sin());
+                let f1 = Vec3::new(cur.yaw.cos(), 0.0, -cur.yaw.sin());
+
+                // Causal endpoint forward accelerations (u/tick^2):
+                // m - d equals +0.5 * accel during smooth acceleration/deceleration and -d on hard stop.
+                let a0 = if d0.length_squared() > 1e-8 || m0.vel.length_squared() > 1e-8 {
+                    2.0 * (m0.vel - d0).dot(f0)
+                } else {
+                    0.0
+                };
+                let a1 = if d1.length_squared() > 1e-8 || m1.vel.length_squared() > 1e-8 {
+                    2.0 * (m1.vel - d1).dot(f1)
+                } else {
+                    0.0
+                };
+                let d0_fwd = d0.dot(f0);
+                let d1_fwd = d1.dot(f1);
+                // Symmetric interior squat pulse on the initial launch-from-rest tick (0 at t=0 and t=1).
+                let launch_pitch = if d0_fwd.abs() < 0.05
+                    && m0.vel.length_squared() < 1e-6
+                    && d1_fwd.abs() > 0.05
+                {
+                    let bell = 4.0 * t * (1.0 - t);
+                    d1_fwd * SUSPENSION_PITCH_ACCEL_GAIN * 0.85 * bell
+                } else {
+                    0.0
+                };
+                let pitch0 = (a0 * SUSPENSION_PITCH_ACCEL_GAIN)
+                    .clamp(-SUSPENSION_MAX_PITCH_RAD, SUSPENSION_MAX_PITCH_RAD);
+                let pitch1 = (a1 * SUSPENSION_PITCH_ACCEL_GAIN)
+                    .clamp(-SUSPENSION_MAX_PITCH_RAD, SUSPENSION_MAX_PITCH_RAD);
+                out.drive_pitch = (pitch0 + (pitch1 - pitch0) * w + launch_pitch)
+                    .clamp(-SUSPENSION_MAX_PITCH_RAD, SUSPENSION_MAX_PITCH_RAD);
+
+                // Centrifugal turn roll: +v_fwd * yaw_rate leans toward the outside of the turn.
+                let v0_fwd = m0.vel.dot(f0);
+                let v1_fwd = m1.vel.dot(f1);
+                let roll0 = (v0_fwd * m0.yaw_rate * SUSPENSION_ROLL_TURN_GAIN)
+                    .clamp(-SUSPENSION_MAX_ROLL_RAD, SUSPENSION_MAX_ROLL_RAD);
+                let roll1 = (v1_fwd * m1.yaw_rate * SUSPENSION_ROLL_TURN_GAIN)
+                    .clamp(-SUSPENSION_MAX_ROLL_RAD, SUSPENSION_MAX_ROLL_RAD);
+                out.drive_roll = (roll0 + (roll1 - roll0) * w)
+                    .clamp(-SUSPENSION_MAX_ROLL_RAD, SUSPENSION_MAX_ROLL_RAD);
+
+                // Terrain-locked micro-rumble heave (<= +-0.03 m = +-0.30 world units, strictly 0 at rest).
+                let v_interp = m0.vel.lerp(m1.vel, t);
+                let speed = Vec2::new(v_interp.x, v_interp.z).length();
+                let move_t = ((speed - 0.05) / 0.80).clamp(0.0, 1.0);
+                let move_gain = move_t * move_t * (3.0 - 2.0 * move_t);
+                if move_gain > 0.0 {
+                    let seed = (unit_id as f32) * 1.618_034;
+                    let bump = 0.62 * (vis_pos.x * 0.42 + vis_pos.z * 0.37 + seed).sin()
+                        + 0.38 * (vis_pos.x * 0.91 - vis_pos.z * 0.83 + seed * 1.73).sin();
+                    out.heave_units = (bump * 0.26 * move_gain)
+                        .clamp(-SUSPENSION_MAX_HEAVE_UNITS, SUSPENSION_MAX_HEAVE_UNITS);
+                }
+
+                let accel_mag = (a0 + (a1 - a0) * w).abs();
+                let turn_mag = (m0.yaw_rate + (m1.yaw_rate - m0.yaw_rate) * t).abs();
+                out.load_heat = (speed * 0.24 + accel_mag * 0.35 + turn_mag * 3.5).clamp(0.0, 1.0);
+            }
+        }
+    }
+
+    let kick = if recoil_kick_rad.is_finite() {
+        recoil_kick_rad.clamp(-SUSPENSION_MAX_RECOIL_RAD, SUSPENSION_MAX_RECOIL_RAD)
+    } else {
+        0.0
+    };
+    if kick.abs() > 1e-6 {
+        let local_fire = base_hull.inverse() * (base_turret * Vec3::X);
+        let horiz = Vec2::new(local_fire.x, local_fire.z).normalize_or(Vec2::X);
+        // Firing forward (+X) lifts nose (+pitch about +Z); firing right (+Z) rolls left (-roll about +X).
+        out.recoil_pitch = kick * horiz.x;
+        out.recoil_roll = -kick * horiz.y;
+        out.load_heat = out
+            .load_heat
+            .max((kick.abs() / SUSPENSION_MAX_RECOIL_RAD).clamp(0.0, 1.0) * 0.85);
+    }
+
+    out
 }
 
 fn step_foundry_drum_spin(
@@ -1971,6 +2268,7 @@ pub fn before(sim: &BlastRange, v: &mut Visual, window: &render::gas::TerrainWin
     let cur_driving: Vec<(bool, bool)> = actors.map(unit_drive_state).collect();
     v.previous_tangents.clear();
     v.previous_tangents.reserve(cur_poses.len());
+    v.track_distances.resize(cur_poses.len(), 0.0);
     for (idx, &cur_p) in cur_poses.iter().enumerate() {
         let prev_p = v.previous.get(idx).copied();
         let prev_prev_p = v.prev_previous.get(idx).copied();
@@ -1990,6 +2288,17 @@ pub fn before(sim: &BlastRange, v: &mut Visual, window: &render::gas::TerrainWin
             )
         });
         v.previous_tangents.push(tangent);
+        if let Some(p0) = prev_p.filter(|p| p.alive && cur_p.alive) {
+            let step = cur_p.pos - p0.pos;
+            if step.length_squared() <= 1600.0 {
+                let fwd = Vec3::new(cur_p.yaw.cos(), 0.0, -cur_p.yaw.sin());
+                v.track_distances[idx] += step.dot(fwd);
+            } else {
+                v.track_distances[idx] = 0.0;
+            }
+        } else if !cur_p.alive {
+            v.track_distances[idx] = 0.0;
+        }
     }
     v.prev_previous = std::mem::replace(&mut v.previous, cur_poses);
     v.previous_driving = cur_driving;
@@ -2754,6 +3063,8 @@ pub fn animate(
         cutter_offsets,
         recoil_generation,
         recoil,
+        chassis_recoil,
+        track_distances,
         ..
     } = &mut *v;
     let unit_count = scene.sim.units.len();
@@ -2765,8 +3076,10 @@ pub fn animate(
     if *recoil_generation != Some(scene.generation) {
         *recoil_generation = Some(scene.generation);
         recoil.clear();
+        chassis_recoil.clear();
     }
     recoil.resize(unit_count, Recoil::default());
+    chassis_recoil.resize(unit_count, Recoil::default());
     let previous_time = cutter_clock.filter(|(generation, _)| *generation == scene.generation)
         .map(|(_, time)| time);
     let clock = AnimationTime::sample(previous_time, scene.sim.tick, t, scene.realtime, scene.paused);
@@ -3174,6 +3487,16 @@ pub fn animate(
             interp
         };
 
+        let susp_enabled = has_vehicle_suspension(u.kind, has_legs);
+        let susp_pinned = u.kind == RangeUnitKind::Crawler && cutter_depths[i] > 0.0;
+        let chassis_kick_rad = chassis_recoil[i].observe_chassis_kick(
+            u.kind,
+            cur_fired,
+            susp_enabled && !susp_pinned && u.status.alive && u.status.weapon,
+            clock,
+        );
+        let chassis_recoil_bits = chassis_kick_rad.to_bits();
+
         let interpolating = pose_interpolating
             || head_interpolating
             || pitch_interpolating
@@ -3203,6 +3526,7 @@ pub fn animate(
             crawler_offset,
             foundry_drum: foundry_drum_pivot.is_some(),
             recoil_bits,
+            chassis_recoil_bits,
             has_foundry_cannons,
         };
         if cache.stamp == Some(stamp) && cache.witness_synced && has_any_witness {
@@ -3223,9 +3547,65 @@ pub fn animate(
             (Some(prev), None) => gait::lerp(&prev, &cur_pose, unit_t),
             (None, _) => cur_pose,
         };
-        frame.pos = p.pos;
-        frame.hull = render::realtime::hull_rotation(p.up, p.yaw);
+        let base_hull = render::realtime::hull_rotation(p.up, p.yaw);
         let was = was_opt.unwrap_or(now);
+        let base_turret = if let Some(prev) = prev_pose_opt.filter(|pr| pr.alive && cur_pose.alive)
+        {
+            let prev_hull = render::realtime::hull_rotation(prev.up, prev.yaw);
+            let cur_hull = render::realtime::hull_rotation(cur_pose.up, cur_pose.yaw);
+            let rel_rot_0 = prev_hull.inverse() * was.0;
+            let rel_rot_1 = cur_hull.inverse() * now.0;
+            (base_hull * rel_rot_0.slerp(rel_rot_1, unit_t)).normalize()
+        } else {
+            was.0.slerp(now.0, unit_t)
+        };
+        let (susp_m0, susp_m1) = pose_tangents.unwrap_or_else(|| {
+            if let Some(prev) = prev_pose_opt.filter(|pr| pose_interpolating && pr.alive && cur_pose.alive) {
+                let (was_trans, was_turn) =
+                    previous_driving.get(i).copied().unwrap_or((false, false));
+                let (now_trans, now_turn) = unit_drive_state(u);
+                (
+                    PoseTangent::default(),
+                    PoseTangent::causal_split(
+                        prev_previous.get(i),
+                        &prev,
+                        &cur_pose,
+                        was_trans && !now_trans,
+                        was_turn && !now_turn,
+                    ),
+                )
+            } else {
+                (PoseTangent::default(), PoseTangent::default())
+            }
+        });
+        let susp = evaluate_vehicle_suspension(
+            i,
+            u.kind,
+            has_legs,
+            susp_pinned,
+            prev_previous.get(i),
+            prev_pose_opt.as_ref(),
+            &cur_pose,
+            susp_m0,
+            susp_m1,
+            pose_interpolating,
+            unit_t,
+            p.pos,
+            base_hull,
+            base_turret,
+            chassis_kick_rad,
+        );
+        let susp_rot = susp.local_rotation();
+        frame.pos = if susp.heave_units.abs() > 1e-6 {
+            p.pos + base_hull * Vec3::new(0.0, susp.heave_units, 0.0)
+        } else {
+            p.pos
+        };
+        frame.hull = if susp_rot == Quat::IDENTITY {
+            base_hull
+        } else {
+            (base_hull * susp_rot).normalize()
+        };
         if let Some(prev) = prev_pose_opt.filter(|pr| pr.alive && cur_pose.alive) {
             let prev_hull = render::realtime::hull_rotation(prev.up, prev.yaw);
             let cur_hull = render::realtime::hull_rotation(cur_pose.up, cur_pose.yaw);
@@ -3235,10 +3615,32 @@ pub fn animate(
             let rel_off_1 = cur_hull.inverse() * now.1;
             frame.turret = (frame.hull * rel_rot_0.slerp(rel_rot_1, unit_t)).normalize();
             frame.turret_offset = frame.hull * rel_off_0.lerp(rel_off_1, unit_t);
+        } else if susp_rot != Quat::IDENTITY {
+            let susp_world = frame.hull * base_hull.inverse();
+            frame.turret = (susp_world * was.0.slerp(now.0, unit_t)).normalize();
+            frame.turret_offset = susp_world * was.1.lerp(now.1, unit_t);
         } else {
             frame.turret = was.0.slerp(now.0, unit_t);
             frame.turret_offset = was.1.lerp(now.1, unit_t);
         }
+        frame.has_vehicle_suspension = susp_enabled && u.status.alive;
+        frame.suspension_pitch = susp.total_pitch();
+        frame.suspension_roll = susp.total_roll();
+        frame.suspension_heave = susp.heave_units;
+        frame.load_heat = susp.load_heat;
+        let base_track_dist = track_distances.get(i).copied().unwrap_or(0.0);
+        let step_track = if susp_enabled && pose_interpolating {
+            prev_pose_opt
+                .filter(|pr| pr.alive && cur_pose.alive)
+                .map_or(0.0, |pr| {
+                    let step = cur_pose.pos - pr.pos;
+                    let fwd = Vec3::new(cur_pose.yaw.cos(), 0.0, -cur_pose.yaw.sin());
+                    step.dot(fwd) * unit_t
+                })
+        } else {
+            0.0
+        };
+        frame.track_distance = base_track_dist + step_track;
         frame.kind = kind_idx;
         frame.foundry_drum_pivot = foundry_drum_pivot;
         frame.foundry_bore_pivot = foundry_bore_pivot;
@@ -3980,6 +4382,7 @@ mod tests {
             crawler_offset: [0, 0, 0],
             foundry_drum: false,
             recoil_bits: [0; 2],
+            chassis_recoil_bits: 0,
             has_foundry_cannons: false,
         };
         let mut studio_stamp = base_stamp;

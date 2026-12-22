@@ -13,6 +13,33 @@ pub const DEFAULT_DETAIL_SCALE: f32 = 0.45;
 pub const SHIELD_IMPACT_IDLE: Vec4 = Vec4::new(0.0, 0.0, 0.0, -1.0);
 pub type ArmorMaterial = ExtendedMaterial<StandardMaterial, ArmorExt>;
 
+/// Pack opaque-unit living vehicle kinematics into the shared `@binding(108)` `impact`
+/// uniform slot (`layered_mode < 1.5`, zero extra shader bindings).
+///
+/// - `x = track_distance`: accumulated track travel distance in world units (`10 units = 1 m`)
+/// - `y = load_heat`: normalized engine load / exhaust crevice warmth `[0.0, 1.0]`
+/// - `z = hull_base_y`: local chassis bottom `y` reference (`0.0` default)
+/// - `w = 1.0`: kinematics-active flag (`< 0.0` idle leaves static units at zero scroll/heat
+///   while preserving the vertical lower-hull mud/field-dust weathering gradient)
+pub fn vehicle_kinematics(track_distance: f32, load_heat: f32, hull_base_y: f32) -> Vec4 {
+    let dist = if track_distance.is_finite() {
+        track_distance
+    } else {
+        0.0
+    };
+    let heat = if load_heat.is_finite() {
+        load_heat.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let base_y = if hull_base_y.is_finite() {
+        hull_base_y
+    } else {
+        0.0
+    };
+    Vec4::new(dist, heat, base_y, 1.0)
+}
+
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct ArmorExt {
     #[texture(100)]
@@ -32,9 +59,12 @@ pub struct ArmorExt {
     #[texture(106)]
     #[sampler(107)]
     pub faction_grime: Handle<Image>,
-    /// Live shield impact ripple source: `xyz` = world position of the freshest blast/hit near an
-    /// active `Surface::Energy` shield, `w` = simulation-time age in seconds (`< 0.0` when idle,
-    /// active window `[0.0, 0.75]`).
+    /// Dual-purpose uniform slot (zero extra bindings):
+    /// - When `layered_mode >= 1.5` (`Surface::Energy` shield): `xyz` = world position of the
+    ///   freshest blast/hit, `w` = simulation-time age in seconds (`< 0.0` idle, `[0.0, 0.75]` active).
+    /// - When `layered_mode < 1.5` (opaque units): see [`vehicle_kinematics`]. Default
+    ///   [`SHIELD_IMPACT_IDLE`] (`w < 0.0`) keeps scroll/heat at `0` while keeping the lower-hull
+    ///   mud/field-dust gradient active.
     #[uniform(108)]
     pub impact: Vec4,
 }
@@ -159,6 +189,49 @@ mod tests {
         assert!(shader.contains("9, ln, tw,"));
         assert!(shader.contains("let local_normal_to_world = transpose(mat3x3<f32>("));
         assert!(shader.contains("let tan_delta = world_delta - p.N * dot(p.N, world_delta);"));
+    }
+
+    #[test]
+    fn armor_ext_living_vehicle_weathering_reuses_impact_with_zero_new_bindings() {
+        let shader = include_str!("armor_ext.wgsl");
+        // Strictly 9 existing bindings (100..=108), zero new bindings added.
+        assert_eq!(shader.matches("@binding(").count(), 9);
+        assert!(!shader.contains("@binding(109)"));
+        assert!(!shader.contains('%'));
+        assert!(!shader.contains("normalize("));
+
+        // Lower-hull mud/field-dust gradient, track scroll & vent warmth helpers exist and
+        // are wired in both VXM1 (layered_mode == 1.0) and VXM2 (layered_mode == 0.0) branches.
+        assert!(shader.contains("fn compute_lower_hull_mud("));
+        assert!(shader.contains("fn compute_track_scroll("));
+        assert!(shader.contains("fn compute_vent_warmth("));
+        let (before_vxm2, vxm2_branch) = shader.split_once("if params.y < 0.5").unwrap();
+        let (_, vxm1_branch) = before_vxm2.split_once("} else if params.y >= 0.5 {").unwrap();
+        for (name, branch) in [("VXM1", vxm1_branch), ("VXM2", vxm2_branch)] {
+            assert!(
+                branch.contains("compute_lower_hull_mud("),
+                "{name} missing lower-hull mud gradient"
+            );
+            assert!(
+                branch.contains("compute_track_scroll("),
+                "{name} missing track belt scroll"
+            );
+            assert!(
+                branch.contains("compute_vent_warmth("),
+                "{name} missing engine-vent warmth"
+            );
+            assert!(
+                branch.contains("impact.w >= 0.0"),
+                "{name} missing idle impact.w guard"
+            );
+        }
+
+        // `vehicle_kinematics` packs finite/clamped fields and keeps idle default separate.
+        assert!(SHIELD_IMPACT_IDLE.w < 0.0);
+        let kin = vehicle_kinematics(42.5, 1.4, -0.5);
+        assert_eq!(kin, Vec4::new(42.5, 1.0, -0.5, 1.0));
+        let sanitized = vehicle_kinematics(f32::NAN, f32::NEG_INFINITY, f32::INFINITY);
+        assert_eq!(sanitized, Vec4::new(0.0, 0.0, 0.0, 1.0));
     }
 
     #[test]
@@ -312,7 +385,7 @@ mod tests {
                     faction_normal: faction_normal.clone(),
                     faction_orm: faction_orm.clone(),
                     faction_grime: faction_grime.clone(),
-                    impact: SHIELD_IMPACT_IDLE,
+                    impact: vehicle_kinematics(18.5, 0.75, 0.0),
                 },
             });
         let shield_material = world

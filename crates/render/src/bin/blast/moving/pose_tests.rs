@@ -748,3 +748,482 @@ fn crawler_head_deployment_catches_up_after_skipped_frames() {
     let frame = &app.world().resource::<Visual>().frame_poses[0];
     assert!(frame.cutter.0 >= 0.70, "head failed to catch up after a frame gap: {}", frame.cutter.0);
 }
+
+#[test]
+fn vehicle_suspension_pitch_roll_heave_respects_bounds_and_rest_stability() {
+    let mk_pose = |x: f32, yaw: f32| Pose {
+        pos: Vec3::new(x, 16.0, 120.0),
+        yaw,
+        up: Vec3::Y,
+        phase: 0.0,
+        alive: true,
+    };
+
+    // 1. Exact zero at rest (both non-interpolating and zero-speed).
+    let rest = mk_pose(100.0, 0.0);
+    let rest_resp = evaluate_vehicle_suspension(
+        0,
+        RangeUnitKind::Tank,
+        false,
+        false,
+        Some(&rest),
+        Some(&rest),
+        &rest,
+        PoseTangent::default(),
+        PoseTangent::default(),
+        false,
+        0.5,
+        rest.pos,
+        Quat::IDENTITY,
+        Quat::IDENTITY,
+        0.0,
+    );
+    assert_eq!(rest_resp, SuspensionResponse::default());
+    assert_eq!(rest_resp.local_rotation(), Quat::IDENTITY);
+    assert_eq!(rest_resp.heave_units, 0.0);
+
+    // 2. Acceleration squat (pitch > 0, <= +2.6 deg) & extreme accel clamp.
+    let pp = mk_pose(100.0, 0.0);
+    let p0 = mk_pose(101.0, 0.0);
+    let p1 = mk_pose(102.5, 0.0);
+    let m0 = PoseTangent {
+        vel: Vec3::new(1.0, 0.0, 0.0),
+        yaw_rate: 0.0,
+        up_rate: Vec3::ZERO,
+    };
+    let m1 = PoseTangent::causal_split(Some(&pp), &p0, &p1, false, false);
+    let accel_resp = evaluate_vehicle_suspension(
+        0,
+        RangeUnitKind::EclipseT1,
+        false,
+        false,
+        Some(&pp),
+        Some(&p0),
+        &p1,
+        m0,
+        m1,
+        true,
+        0.75,
+        p0.pos.lerp(p1.pos, 0.75),
+        Quat::IDENTITY,
+        Quat::IDENTITY,
+        0.0,
+    );
+    assert!(
+        accel_resp.drive_pitch > 0.0 && accel_resp.drive_pitch <= SUSPENSION_MAX_PITCH_RAD + 1e-6,
+        "expected positive accel squat within +2.6 deg, got {} deg",
+        accel_resp.drive_pitch.to_degrees()
+    );
+    assert!(
+        accel_resp.heave_units.abs() <= SUSPENSION_MAX_HEAVE_UNITS + 1e-6,
+        "heave exceeded +-0.03 m: {}",
+        accel_resp.heave_units
+    );
+    // Exact determinism.
+    let accel_repeat = evaluate_vehicle_suspension(
+        0,
+        RangeUnitKind::EclipseT1,
+        false,
+        false,
+        Some(&pp),
+        Some(&p0),
+        &p1,
+        m0,
+        m1,
+        true,
+        0.75,
+        p0.pos.lerp(p1.pos, 0.75),
+        Quat::IDENTITY,
+        Quat::IDENTITY,
+        0.0,
+    );
+    assert_eq!(accel_resp, accel_repeat);
+
+    // 3. Hard braking nose-dive (pitch < 0, clamped >= -2.6 deg).
+    let b_pp = mk_pose(100.0, 0.0);
+    let b_p0 = mk_pose(105.0, 0.0);
+    let b_p1 = mk_pose(108.0, 0.0);
+    let b_m0 = PoseTangent {
+        vel: Vec3::new(5.0, 0.0, 0.0),
+        yaw_rate: 0.0,
+        up_rate: Vec3::ZERO,
+    };
+    let b_m1 = PoseTangent::causal_split(Some(&b_pp), &b_p0, &b_p1, true, false);
+    let brake_resp = evaluate_vehicle_suspension(
+        1,
+        RangeUnitKind::BehemothT3,
+        false,
+        false,
+        Some(&b_pp),
+        Some(&b_p0),
+        &b_p1,
+        b_m0,
+        b_m1,
+        true,
+        1.0,
+        b_p1.pos,
+        Quat::IDENTITY,
+        Quat::IDENTITY,
+        0.0,
+    );
+    assert!(
+        brake_resp.drive_pitch < -0.01 && brake_resp.drive_pitch >= -SUSPENSION_MAX_PITCH_RAD - 1e-6,
+        "expected braking nose-dive clamped to -2.6 deg, got {} deg",
+        brake_resp.drive_pitch.to_degrees()
+    );
+
+    // 4. Turn body roll: left turn (+yaw_rate) leans right (+roll <= 2.2 deg),
+    // right turn (-yaw_rate) leans left (-roll >= -2.2 deg), extreme turns strictly clamped.
+    let t_p0 = mk_pose(100.0, 0.0);
+    let t_p1 = mk_pose(103.0, 0.08);
+    let left_m = PoseTangent {
+        vel: Vec3::new(3.0, 0.0, 0.0),
+        yaw_rate: 0.08,
+        up_rate: Vec3::ZERO,
+    };
+    let left_roll = evaluate_vehicle_suspension(
+        2,
+        RangeUnitKind::NimbusT4,
+        false,
+        false,
+        Some(&mk_pose(97.0, -0.08)),
+        Some(&t_p0),
+        &t_p1,
+        left_m,
+        left_m,
+        true,
+        0.5,
+        Vec3::new(101.5, 16.0, 120.0),
+        Quat::IDENTITY,
+        Quat::IDENTITY,
+        0.0,
+    );
+    assert!(
+        left_roll.drive_roll > 0.0 && left_roll.drive_roll <= SUSPENSION_MAX_ROLL_RAD + 1e-6,
+        "expected outward right lean on left turn within +2.2 deg, got {} deg",
+        left_roll.drive_roll.to_degrees()
+    );
+    let right_extreme_m = PoseTangent {
+        vel: Vec3::new(12.0, 0.0, 0.0),
+        yaw_rate: -0.9,
+        up_rate: Vec3::ZERO,
+    };
+    let right_roll = evaluate_vehicle_suspension(
+        2,
+        RangeUnitKind::AegisVortexT1,
+        false,
+        false,
+        Some(&mk_pose(88.0, 0.9)),
+        Some(&t_p0),
+        &mk_pose(112.0, -0.9),
+        right_extreme_m,
+        right_extreme_m,
+        true,
+        0.5,
+        Vec3::new(106.0, 16.0, 120.0),
+        Quat::IDENTITY,
+        Quat::IDENTITY,
+        0.0,
+    );
+    assert!(
+        (right_roll.drive_roll + SUSPENSION_MAX_ROLL_RAD).abs() < 1e-5,
+        "expected extreme right turn clamped to -2.2 deg, got {} deg",
+        right_roll.drive_roll.to_degrees()
+    );
+}
+
+#[test]
+fn vehicle_suspension_recoil_kick_directions_decay_pause_freeze_and_turret_coherence() {
+    // 1. All vehicle recoil peaks strictly <= 3.2 deg and smoothly decay to 0.
+    for kind in [
+        RangeUnitKind::Tank,
+        RangeUnitKind::Artillery,
+        RangeUnitKind::ArtilleryT2,
+        RangeUnitKind::EclipseT1,
+        RangeUnitKind::BehemothT3,
+        RangeUnitKind::NimbusT4,
+        RangeUnitKind::AegisVortexT1,
+        RangeUnitKind::LightningTank,
+        RangeUnitKind::EidolonTank,
+        RangeUnitKind::Meridian,
+    ] {
+        assert_eq!(chassis_recoil_kick_rad(kind, 0.0), 0.0);
+        let peak = chassis_recoil_kick_rad(kind, CHASSIS_RECOIL_KICK_SEC);
+        assert!(
+            peak > 0.0 && peak <= SUSPENSION_MAX_RECOIL_RAD + 1e-6,
+            "{kind:?} peak {} deg out of (0, 3.2]",
+            peak.to_degrees()
+        );
+        let late = chassis_recoil_kick_rad(kind, 0.30).abs();
+        assert!(late < peak, "{kind:?} recoil did not decay: {late} vs {peak}");
+        assert_eq!(chassis_recoil_kick_rad(kind, CHASSIS_RECOIL_WINDOW_SEC), 0.0);
+    }
+
+    // 2. Forward vs broadside directional recoil projection.
+    let rest = Pose {
+        pos: Vec3::new(100.0, 16.0, 100.0),
+        yaw: 0.0,
+        up: Vec3::Y,
+        phase: 0.0,
+        alive: true,
+    };
+    let kick = chassis_recoil_kick_rad(RangeUnitKind::Artillery, CHASSIS_RECOIL_KICK_SEC);
+    let fwd_fire = evaluate_vehicle_suspension(
+        0,
+        RangeUnitKind::Artillery,
+        false,
+        false,
+        None,
+        None,
+        &rest,
+        PoseTangent::default(),
+        PoseTangent::default(),
+        false,
+        1.0,
+        rest.pos,
+        Quat::IDENTITY,
+        Quat::IDENTITY,
+        kick,
+    );
+    assert!((fwd_fire.recoil_pitch - kick).abs() < 1e-5);
+    assert!(fwd_fire.recoil_roll.abs() < 1e-5);
+
+    // Turret aimed right (+Z): Quat::from_rotation_y(-FRAC_PI_2) maps +X -> +Z.
+    let right_turret = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    let broadside_fire = evaluate_vehicle_suspension(
+        0,
+        RangeUnitKind::Artillery,
+        false,
+        false,
+        None,
+        None,
+        &rest,
+        PoseTangent::default(),
+        PoseTangent::default(),
+        false,
+        1.0,
+        rest.pos,
+        Quat::IDENTITY,
+        right_turret,
+        kick,
+    );
+    assert!(broadside_fire.recoil_pitch.abs() < 1e-5);
+    assert!((broadside_fire.recoil_roll + kick).abs() < 1e-5);
+
+    // 3. Live ECS animate: firing rocks hull & turret coherently, freezes on pause, returns to rest.
+    let mut s = scene();
+    s.sim.units.truncate(1);
+    s.sim.units[0] = RangeUnit::of_kind(RangeUnitKind::Tank, [200, 16, 200]);
+    s.sim.battle = sim_core::blast::battle::Battle::new(
+        &s.sim.units,
+        s.sim.config.unit_ablation_resistance,
+    );
+    s.paused = false;
+    s.realtime = true;
+    s.sim.tick = 10;
+    s.acc = 0.0;
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin))
+        .insert_resource(s)
+        .init_resource::<Visual>()
+        .add_systems(Update, animate);
+    let hull_e = app
+        .world_mut()
+        .spawn((Witness(0, Transform::IDENTITY, None, false), Transform::default()))
+        .id();
+    let turret_e = app
+        .world_mut()
+        .spawn((Witness(0, Transform::IDENTITY, None, true), Transform::default()))
+        .id();
+
+    // Baseline frame at rest.
+    app.update();
+    let rest_hull = *app.world().get::<Transform>(hull_e).unwrap();
+    let rest_turret = *app.world().get::<Transform>(turret_e).unwrap();
+    assert_eq!(app.world().resource::<Visual>().frame_poses[0].suspension_pitch, 0.0);
+
+    // Tank fires on tick 11 -> chassis kicks back and turret follows hull coherently.
+    {
+        let mut sc = app.world_mut().resource_mut::<Scene>();
+        sc.sim.tick = 11;
+        sc.acc = 0.85 / sim_core::TICKS_PER_SECOND as f32;
+        sc.sim.battle.actors[0].fired = 1;
+    }
+    app.update();
+    let kick_hull = *app.world().get::<Transform>(hull_e).unwrap();
+    let kick_turret = *app.world().get::<Transform>(turret_e).unwrap();
+    let kick_pitch = app.world().resource::<Visual>().frame_poses[0].suspension_pitch;
+    assert!(
+        kick_pitch > 0.01 && kick_pitch <= SUSPENSION_MAX_RECOIL_RAD + 1e-6,
+        "expected cannon recoil pitch kick, got {} deg",
+        kick_pitch.to_degrees()
+    );
+    assert!(kick_hull.rotation.angle_between(rest_hull.rotation) > 0.01);
+    // Turret ring pivot remains coherent with the pitched hull (zero separation).
+    let ring_local = Vec3::new(
+        0.0,
+        app.world().resource::<Scene>().sim.units[0].body.turret_y as f32,
+        0.0,
+    );
+    let hull_ring = kick_hull.transform_point(ring_local);
+    let turret_ring = kick_turret.transform_point(ring_local);
+    assert!(
+        (hull_ring - turret_ring).length() < 1e-3,
+        "turret separated from pitching hull: hull={hull_ring:?} turret={turret_ring:?}"
+    );
+
+    // Pause freezes suspension & recoil bit-identically.
+    app.world_mut().resource_mut::<Scene>().paused = true;
+    app.update();
+    assert_eq!(*app.world().get::<Transform>(hull_e).unwrap(), kick_hull);
+    assert_eq!(*app.world().get::<Transform>(turret_e).unwrap(), kick_turret);
+
+    // Unpause & advance well past CHASSIS_RECOIL_WINDOW_SEC -> settles back to exact rest.
+    {
+        let mut sc = app.world_mut().resource_mut::<Scene>();
+        sc.paused = false;
+        sc.sim.tick = 40;
+        sc.acc = 0.0;
+    }
+    app.update();
+    assert_eq!(app.world().resource::<Visual>().frame_poses[0].suspension_pitch, 0.0);
+    assert_eq!(*app.world().get::<Transform>(hull_e).unwrap(), rest_hull);
+    assert_eq!(*app.world().get::<Transform>(turret_e).unwrap(), rest_turret);
+}
+
+#[test]
+fn vehicle_suspension_excludes_walkers_buildings_drones_and_dead_units() {
+    let pp = Pose {
+        pos: Vec3::new(100.0, 16.0, 100.0),
+        yaw: 0.0,
+        up: Vec3::Y,
+        phase: 0.0,
+        alive: true,
+    };
+    let p0 = Pose {
+        pos: Vec3::new(102.0, 16.0, 100.0),
+        yaw: 0.1,
+        up: Vec3::Y,
+        phase: 0.0,
+        alive: true,
+    };
+    let p1 = Pose {
+        pos: Vec3::new(106.0, 16.0, 100.0),
+        yaw: 0.25,
+        up: Vec3::Y,
+        phase: 0.0,
+        alive: true,
+    };
+    let m = PoseTangent {
+        vel: Vec3::new(4.0, 0.0, 0.0),
+        yaw_rate: 0.15,
+        up_rate: Vec3::ZERO,
+    };
+    let excluded = [
+        (RangeUnitKind::Strider, true),
+        (RangeUnitKind::Spider, true),
+        (RangeUnitKind::Walker04, true),
+        (RangeUnitKind::Commander, true),
+        (RangeUnitKind::Iris, true),
+        (RangeUnitKind::Base, false),
+        (RangeUnitKind::TurretT1, false),
+        (RangeUnitKind::TurretT2, false),
+        (RangeUnitKind::ArtilleryTurretT3, false),
+        (RangeUnitKind::KilFactoryT1, false),
+        (RangeUnitKind::PowerPlantT1, false),
+        (RangeUnitKind::NuclearSilo, false),
+        (RangeUnitKind::SkobaDrone, false),
+    ];
+    for (kind, has_legs) in excluded {
+        let resp = evaluate_vehicle_suspension(
+            0,
+            kind,
+            has_legs,
+            false,
+            Some(&pp),
+            Some(&p0),
+            &p1,
+            m,
+            m,
+            true,
+            0.5,
+            p0.pos.lerp(p1.pos, 0.5),
+            Quat::IDENTITY,
+            Quat::IDENTITY,
+            SUSPENSION_MAX_RECOIL_RAD,
+        );
+        assert_eq!(
+            resp,
+            SuspensionResponse::default(),
+            "excluded kind {kind:?} must have zero suspension"
+        );
+    }
+
+    // Dead tank and pinned boring crawler also get exact zero suspension.
+    let mut dead = p1;
+    dead.alive = false;
+    assert_eq!(
+        evaluate_vehicle_suspension(
+            0,
+            RangeUnitKind::Tank,
+            false,
+            false,
+            Some(&pp),
+            Some(&p0),
+            &dead,
+            m,
+            m,
+            true,
+            0.5,
+            dead.pos,
+            Quat::IDENTITY,
+            Quat::IDENTITY,
+            SUSPENSION_MAX_RECOIL_RAD,
+        ),
+        SuspensionResponse::default()
+    );
+    assert_eq!(
+        evaluate_vehicle_suspension(
+            0,
+            RangeUnitKind::Crawler,
+            false,
+            true,
+            Some(&pp),
+            Some(&p0),
+            &p1,
+            m,
+            m,
+            true,
+            0.5,
+            p1.pos,
+            Quat::IDENTITY,
+            Quat::IDENTITY,
+            0.0,
+        ),
+        SuspensionResponse::default()
+    );
+
+    // Visual::vehicle_kinematics returns active Vec4 for alive tracked vehicles and idle for walkers/buildings.
+    let mut v = Visual::default();
+    v.frame_poses.push(ActorFrame {
+        has_vehicle_suspension: true,
+        track_distance: 25.0,
+        load_heat: 0.6,
+        ..ActorFrame::default()
+    });
+    v.frame_poses.push(ActorFrame {
+        has_vehicle_suspension: false,
+        track_distance: 10.0,
+        load_heat: 0.9,
+        ..ActorFrame::default()
+    });
+    assert_eq!(v.vehicle_kinematics(0), Vec4::new(25.0, 0.6, 0.0, 1.0));
+    assert_eq!(
+        v.vehicle_kinematics(1),
+        render::model::armor_ext::SHIELD_IMPACT_IDLE
+    );
+    assert_eq!(
+        v.vehicle_kinematics(99),
+        render::model::armor_ext::SHIELD_IMPACT_IDLE
+    );
+}

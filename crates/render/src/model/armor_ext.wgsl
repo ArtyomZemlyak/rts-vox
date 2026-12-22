@@ -20,13 +20,126 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(105) var faction_orm: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(106) var faction_grime: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(107) var faction_sampler: sampler;
-// xyz = freshest blast/hit world position near an active Surface::Energy shield,
-// w = simulation-time age in seconds (< 0.0 when idle, active window [0.0, 0.75]).
+// Dual-purpose uniform slot (zero extra bindings):
+// - When layered_mode >= 1.5 (Surface::Energy shield): xyz = freshest blast/hit world position,
+//   w = simulation-time age in seconds (< 0.0 when idle, active window [0.0, 0.75]).
+// - When layered_mode < 1.5 (opaque units): when w >= 0.0, x = accumulated track travel distance
+//   (world units), y = normalized engine load / thermal heat [0..1], z = chassis bottom local y
+//   reference (default 0.0). Default idle vec4(0, 0, 0, -1) keeps static units at 0 scroll/heat
+//   while still applying the vertical lower-hull mud/dust weathering gradient.
 @group(#{MATERIAL_BIND_GROUP}) @binding(108) var<uniform> impact: vec4<f32>;
 
 fn armor_unit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     let len2 = dot(v, v);
     return select(fallback, v * inverseSqrt(max(len2, 1e-10)), len2 > 1e-10);
+}
+
+struct LowerHullMud {
+    amount: f32,
+    wet_low: f32,
+    noise: f32,
+}
+
+// Physically grounded vertical lower-hull mud & field-dust gradient anchored in object-local space.
+// Bottom ~25-30 pct of a 3-4 m chassis (lp.y in ~0..11 units at 10 units = 1 m) picks up irregular
+// matte olive-brown field dust/dried mud, respecting burned wrecks and sharp scratched metal edges.
+fn compute_lower_hull_mud(
+    lp: vec3<f32>,
+    ln: vec3<f32>,
+    grime_tri: vec3<f32>,
+    base_y: f32,
+    edge_wear: f32,
+    burned: f32,
+    coat: f32,
+    glass_guard: f32,
+) -> LowerHullMud {
+    let h = lp.y - base_y;
+    let splash_wave = 0.5 + 0.5 * sin(lp.x * 0.17 + lp.z * 0.23);
+    let mud_noise = clamp(grime_tri.r * 0.58 + grime_tri.b * 0.27 + splash_wave * 0.15, 0.0, 1.0);
+    // Irregular splash ceiling (~6.8..12.4 units = 0.68..1.24 m) so transition is organic, not ruler-flat.
+    let mud_ceiling = 6.8 + mud_noise * 5.6;
+    let ground_guard = smoothstep(-1.4, 0.15, h);
+    let height_grad = (1.0 - smoothstep(1.0, mud_ceiling, h)) * ground_guard;
+    let skirt_bias = mix(0.68, 1.0, 1.0 - max(ln.y, 0.0) * 0.65);
+    let edge_cut = 1.0 - clamp(edge_wear * 1.15, 0.0, 0.72);
+    let raw_mud = height_grad * skirt_bias * (0.42 + 0.58 * mud_noise) * edge_cut;
+    let amount = clamp(raw_mud * 0.78, 0.0, 0.76) * coat * (1.0 - burned) * glass_guard;
+    let wet_low = 1.0 - smoothstep(0.4, 4.2, h);
+    return LowerHullMud(amount, wet_low, mud_noise);
+}
+
+fn apply_mud_albedo(rgb: vec3<f32>, mud: LowerHullMud, iff_guard: f32) -> vec3<f32> {
+    let mud_col = mix(vec3<f32>(0.34, 0.30, 0.22), vec3<f32>(0.20, 0.17, 0.125), mud.wet_low);
+    let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let desat = mix(rgb, vec3<f32>(luma), mud.amount * 0.34 * iff_guard);
+    return mix(desat, mud_col, mud.amount * 0.56 * iff_guard);
+}
+
+fn apply_mud_roughness(rough: f32, mud: LowerHullMud) -> f32 {
+    let mud_rough = mix(0.79, 0.92, mud.wet_low * 0.35 + mud.noise * 0.65);
+    return mix(rough, max(rough, mud_rough), mud.amount * 0.86);
+}
+
+fn apply_mud_metallic(metallic: f32, mud: LowerHullMud) -> f32 {
+    return metallic * (1.0 - mud.amount * 0.66);
+}
+
+struct TrackScrollDelta {
+    albedo_mul: f32,
+    rough_add: f32,
+    local_slope_x: f32,
+}
+
+// Band-limited scrolling track-cleat micro-relief along local +X (forward) when kinematics are active
+// (impact.w >= 0.0, impact.x = accumulated travel distance). Zero effect on idle/static units.
+fn compute_track_scroll(
+    lp: vec3<f32>,
+    base_y: f32,
+    track_scroll: f32,
+    px_world: f32,
+    rubber_or_dark_outer: f32,
+    mask_gate: f32,
+) -> TrackScrollDelta {
+    let h = lp.y - base_y;
+    let y_mask = (1.0 - smoothstep(7.5, 11.2, h)) * smoothstep(-0.8, 0.2, h);
+    let cleat_aa = 1.0 - smoothstep(0.35, 1.35, px_world);
+    let w = clamp(rubber_or_dark_outer * y_mask * cleat_aa * mask_gate, 0.0, 1.0);
+    if w <= 0.001 {
+        return TrackScrollDelta(1.0, 0.0, 0.0);
+    }
+    let belt_dir = mix(-1.0, 1.0, smoothstep(3.2, 5.8, h));
+    let phase = (lp.x - track_scroll * belt_dir) * 2.6;
+    let rib = 0.5 + 0.5 * cos(phase);
+    let albedo_mul = mix(1.0, mix(0.84, 1.08, rib), w);
+    let rough_add = (0.5 - rib) * 0.09 * w;
+    let local_slope_x = -sin(phase) * 0.30 * w;
+    return TrackScrollDelta(albedo_mul, rough_add, local_slope_x);
+}
+
+// Restrained photorealistic warm amber-orange engine-vent/exhaust crevice shimmer driven by
+// normalized engine load/heat (impact.y in [0..1] when impact.w >= 0.0). Subdued, never neon.
+fn compute_vent_warmth(
+    lp: vec3<f32>,
+    base_y: f32,
+    base_luma: f32,
+    ao: f32,
+    grime_b: f32,
+    vent_heat: f32,
+    mask_gate: f32,
+) -> vec3<f32> {
+    let heat = clamp(vent_heat, 0.0, 1.0);
+    if heat <= 0.001 || mask_gate <= 0.001 {
+        return vec3<f32>(0.0);
+    }
+    let h = lp.y - base_y;
+    let cavity_v = clamp(1.0 - ao, 0.0, 1.0);
+    let rear_mask = 1.0 - smoothstep(-2.0, 8.0, lp.x);
+    let deck_band = smoothstep(2.5, 5.5, h) * (1.0 - smoothstep(13.0, 19.0, h));
+    let dark_vent = 1.0 - smoothstep(0.08, 0.26, base_luma);
+    let louver = 0.55 + 0.45 * grime_b;
+    let vent_mask = smoothstep(0.18, 0.52, cavity_v) * rear_mask * deck_band * dark_vent * louver * mask_gate;
+    let heat_curve = heat * heat;
+    return vec3<f32>(0.68, 0.24, 0.045) * (vent_mask * heat_curve * 0.52);
 }
 
 struct FactionSample {
@@ -295,6 +408,27 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         var rgb = p.material.base_color.rgb * mix(vec3<f32>(1.0), detail_tint, coat);
         rgb = rgb * (1.0 - grime_val * 0.22 * coat);
         rgb = mix(rgb, max(rgb, vec3<f32>(0.36, 0.39, 0.44)), edge_wear * 0.36);
+
+        // Living vehicle lower-hull mud/field-dust weathering, track belt scroll & engine-vent warmth.
+        let kin_active = impact.w >= 0.0;
+        let track_scroll = select(0.0, impact.x, kin_active);
+        let vent_heat = select(0.0, clamp(impact.y, 0.0, 1.0), kin_active);
+        let hull_base_y = select(0.0, impact.z, kin_active);
+        let glass_guard_v1 = select(1.0, 0.0, is_glass);
+        let pre_mud_luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let mud = compute_lower_hull_mud(
+            lp, ln, grime_tri, hull_base_y, edge_wear, burned, coat, glass_guard_v1,
+        );
+        let iff_mud_guard = select(1.0, 0.82, is_livery);
+        let rubber_or_dark_outer = max(
+            select(0.0, 1.0, is_rubber),
+            smoothstep(4.5, 8.5, abs(lp.z)) * smoothstep(0.30, 0.12, pre_mud_luma),
+        );
+        let track_gate = select(0.0, 1.0, kin_active) * coat * (1.0 - burned) * glass_guard_v1;
+        let track = compute_track_scroll(
+            lp, hull_base_y, track_scroll, px_world, rubber_or_dark_outer, track_gate,
+        );
+        rgb = apply_mud_albedo(rgb, mud, iff_mud_guard) * track.albedo_mul;
         rgb = rgb * mix(1.0, 0.50, burned * 0.85 * coat);
         p.material.base_color = vec4<f32>(rgb, p.material.base_color.a);
 
@@ -304,7 +438,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             local_from_world[1].xyz,
             local_from_world[2].xyz,
         ));
-        let world_delta = (local_normal_to_world * scan.normal_delta)
+        let local_relief = scan.normal_delta + vec3<f32>(track.local_slope_x, 0.0, 0.0);
+        let world_delta = (local_normal_to_world * local_relief)
             / max(length(local_normal_to_world * ln), 1e-5);
         let normal_gain = select(0.55, 0.14, is_glass) * coat;
         let tan_delta = world_delta - p.N * dot(p.N, world_delta);
@@ -313,8 +448,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         // Apply scanned AO, roughness, and metallic while protecting glass & emissives.
         let ao_mod = mix(1.0, clamp(scan.orm.r, 0.35, 1.0), 0.75 * coat)
             * (1.0 - grime_val * 0.16 * coat)
+            * (1.0 - mud.amount * 0.14)
             * mix(1.0, 0.78, burned * coat);
         p.diffuse_occlusion = p.diffuse_occlusion * ao_mod;
+
+        let vent_glow = compute_vent_warmth(
+            lp,
+            hull_base_y,
+            pre_mud_luma,
+            p.diffuse_occlusion.r,
+            grime_tri.b,
+            vent_heat,
+            track_gate,
+        );
+        p.material.emissive = vec4<f32>(p.material.emissive.rgb + vent_glow, p.material.emissive.a);
 
         var r_new = p.material.perceptual_roughness;
         var m_new = p.material.metallic;
@@ -329,12 +476,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
                 0.16,
                 0.98,
             );
+            let r_weathered = clamp(apply_mud_roughness(r_base, mud) + track.rough_add, 0.16, 0.98);
             let dist_floor = mix(0.16, 0.34, smoothstep(0.8, 3.5, px_world));
-            r_new = max(sqrt(clamp(r_base * r_base + spec_aa_var, 0.0, 1.0)), dist_floor);
+            r_new = max(sqrt(clamp(r_weathered * r_weathered + spec_aa_var, 0.0, 1.0)), dist_floor);
             if is_rubber {
                 m_new = min(m_new, 0.08);
             } else {
-                m_new = clamp(mix(m_new, scan.orm.b, 0.55 * coat) + edge_wear * 0.22 * wear_fade, 0.0, 0.96);
+                let m_base = clamp(mix(m_new, scan.orm.b, 0.55 * coat) + edge_wear * 0.22 * wear_fade, 0.0, 0.96);
+                m_new = apply_mud_metallic(m_base, mud);
             }
         }
         if params.z >= 0.5 {
@@ -408,13 +557,59 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             let dust_blend = clamp(top_dust * (0.35 + 0.65 * grime_tri.r) * 0.055, 0.0, 0.055) * iff_guard;
             var rgb = p.material.base_color.rgb * (1.0 - grime_darken * macro_mask * iff_guard);
             rgb = mix(rgb, dust_tint, dust_blend * macro_mask);
+
+            // Living vehicle lower-hull mud/field-dust weathering, track belt scroll & engine-vent warmth.
+            let kin_active2 = impact.w >= 0.0;
+            let track_scroll2 = select(0.0, impact.x, kin_active2);
+            let vent_heat2 = select(0.0, clamp(impact.y, 0.0, 1.0), kin_active2);
+            let hull_base_y2 = select(0.0, impact.z, kin_active2);
+            let wear_fade2 = 1.0 - smoothstep(0.6, 2.2, px_world2);
+            let edge_wear2 = clamp((length(dwn2_dx) + length(dwn2_dy)) * 1.15 * wear_fade2 * (0.45 + 0.55 * grime_tri.b), 0.0, 0.55);
+            let pre_mud_luma2 = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let mud2 = compute_lower_hull_mud(
+                lp, ln, grime_tri, hull_base_y2, edge_wear2, burned, coat * params.x, glass_guard,
+            );
+            let dark_outer2 = smoothstep(4.5, 8.5, abs(lp.z))
+                * smoothstep(0.32, 0.12, pre_mud_luma2)
+                * smoothstep(0.42, 0.72, rough);
+            let track_gate2 = select(0.0, 1.0, kin_active2) * macro_mask;
+            let track2 = compute_track_scroll(
+                lp, hull_base_y2, track_scroll2, px_world2, dark_outer2, track_gate2,
+            );
+            rgb = apply_mud_albedo(rgb, mud2, iff_guard) * track2.albedo_mul;
             p.material.base_color = vec4<f32>(rgb, p.material.base_color.a);
 
-            // Subtle macro roughness breakup (+-0.05 max) + slight matte dust settle on top faces.
+            if abs(track2.local_slope_x) > 0.001 {
+                let local_n2w = transpose(mat3x3<f32>(
+                    local_from_world[0].xyz,
+                    local_from_world[1].xyz,
+                    local_from_world[2].xyz,
+                ));
+                let world_slope = (local_n2w * vec3<f32>(track2.local_slope_x, 0.0, 0.0))
+                    / max(length(local_n2w * ln), 1e-5);
+                let tan_slope = world_slope - p.N * dot(p.N, world_slope);
+                p.N = armor_unit(p.N + tan_slope, wn_vxm2);
+            }
+
+            p.diffuse_occlusion = p.diffuse_occlusion * (1.0 - mud2.amount * 0.14);
+            p.material.metallic = apply_mud_metallic(p.material.metallic, mud2);
+            let vent_glow2 = compute_vent_warmth(
+                lp,
+                hull_base_y2,
+                pre_mud_luma2,
+                p.diffuse_occlusion.r,
+                grime_tri.b,
+                vent_heat2,
+                track_gate2,
+            );
+            p.material.emissive = vec4<f32>(p.material.emissive.rgb + vent_glow2, p.material.emissive.a);
+
+            // Subtle macro roughness breakup (+-0.05 max) + slight matte dust settle on top faces + lower-hull mud roughness.
             let rough_jitter = (grime_tri.b - 0.5) * 0.08 + grime_tri.r * 0.015 + top_dust * 0.02 + side_streaks * 0.015;
             let rough_delta = clamp(rough_jitter, -0.05, 0.05) * macro_mask;
             let floor_macro = select(0.12, 0.78, rough >= 0.78);
-            r_cur = clamp(rough + rough_delta, floor_macro, 0.98);
+            let r_macro = clamp(rough + rough_delta, floor_macro, 0.98);
+            r_cur = clamp(apply_mud_roughness(r_macro, mud2) + track2.rough_add, floor_macro, 0.98);
         }
         // Geometric Specular AA & distance roughness floor keep metallic VXM2 hulls shimmer-free.
         let dist_floor2 = mix(0.12, 0.30, smoothstep(0.8, 3.5, px_world2)) * glass_guard;
