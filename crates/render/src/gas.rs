@@ -4295,11 +4295,18 @@ mod lighting_tests {
         assert!(common.contains("if max(abs(low),abs(high))>2.0 && max_curv>3.2 {return fallback;}"));
         assert!(common.contains("y_hi+3.5*edge"));
         assert!(common.contains("select(0.0,3.5*edge,p.world_quality.x>0.5)"));
-        // Shadow rays must keep smooth patch_hit active rather than dropping to raw voxels at 3.5.
+        // Shadow rays must use the elevation-aware bounded smooth near-field handoff
+        // (wider for grazing Dusk rays, tight 3.5 for Golden/Overcast) and preserve
+        // fast brick-accelerated trace_local_voxel for the remainder of the ray.
         let sun_fn = common.split_once("fn trace_ground_sun(").unwrap().1;
         let sun_body = sun_fn.split_once("fn safe_direction(").unwrap().0;
-        assert!(!sun_body.contains("trace_local_voxel("));
+        assert!(sun_body.contains("let near_len=mix(14.0,3.5,smoothstep(0.18,0.40,rd.y));"));
+        assert!(sun_body.contains("if rd.y>=0.0 && limit>near_len"));
+        assert!(sun_body.contains("trace_local(ro,rd,near_len,true,false)"));
+        assert!(sun_body.contains("trace_local_voxel(ro+rd*near_len,rd,limit-near_len,true,false)"));
         assert!(sun_body.contains("trace_local(ro,rd,limit,true,false)"));
+        assert!(sun_body.contains("distant_can_precede(ro,rd,close)"));
+        assert!(sun_body.contains("trace_distant(ro,rd,close.t)"));
 
         assert!(draw.contains("(is_natural && face_n.y>=0.88) || (!is_natural && abs(face_n.y)>=0.78)"));
         assert!(draw.contains("(is_natural && face_n.y<=0.42) || !is_natural"));
@@ -4502,5 +4509,20 @@ mod lighting_tests {
                 assert!(w_mid_low.is_finite() && (0.0..=1.0).contains(&w_mid_low));
             }
         }
+
+        // 5. Elevation-aware smooth shadow handoff distance: Dusk gets >= 13 voxels
+        //    (>= 2.5 voxels vertical rise), while Golden and Overcast switch at 3.5.
+        let shadow_near_len = |rd_y: f32| -> f32 {
+            let t = smoothstep(0.18, 0.40, rd_y);
+            14.0 + (3.5 - 14.0) * t
+        };
+        let dusk_y = 0.19_f32.sin();
+        let golden_y = 0.42_f32.sin();
+        let overcast_y = 0.63_f32.sin();
+        let dusk_near = shadow_near_len(dusk_y);
+        assert!(dusk_near >= 13.5 && dusk_near <= 14.0, "dusk near_len={dusk_near}");
+        assert!(dusk_near * dusk_y >= 2.5, "dusk vertical rise={}", dusk_near * dusk_y);
+        assert!((shadow_near_len(golden_y) - 3.5).abs() < 1e-6);
+        assert!((shadow_near_len(overcast_y) - 3.5).abs() < 1e-6);
     }
 }

@@ -466,10 +466,23 @@ fn trace_shadow_voxel(ro:vec3<f32>,rd:vec3<f32>,limit:f32,actors:bool)->bool {
     return close.material==0u;
 }
 fn trace_ground_sun(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
-    // Keep smooth relief patch_hit active for the full sun shadow ray so dusk
-    // hillside shadows match the primary smooth slope surface without stair-steps
-    // (3D stencil fallback is already skipped past t > 3.5 inside trace_local).
-    let close=trace_local(ro,rd,limit,true,false);
+    var close:TerrainHit;
+    // Bounded elevation-aware near-field smooth relief shadow trace: grazing Dusk
+    // rays keep ~14 voxels of smooth patch_hit (>= 2.5 voxels vertical rise above
+    // adjacent hillside steps), while Golden/Overcast rays switch to fast
+    // brick-accelerated trace_local_voxel after 3.5 voxels.
+    let near_len=mix(14.0,3.5,smoothstep(0.18,0.40,rd.y));
+    if rd.y>=0.0 && limit>near_len {
+        let near=trace_local(ro,rd,near_len,true,false);
+        if near.material>0u {
+            close=near;
+        } else {
+            let far=trace_local_voxel(ro+rd*near_len,rd,limit-near_len,true,false);
+            close=TerrainHit(select(limit,near_len+far.t,far.material>0u),far.normal,far.material);
+        }
+    } else {
+        close=trace_local(ro,rd,limit,true,false);
+    }
     if !distant_can_precede(ro,rd,close) {return close;}
     let distant=trace_distant(ro,rd,close.t);
     if distant.material>0u {return distant;}
