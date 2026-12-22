@@ -360,8 +360,9 @@ def ktx(name, levels):
     return header+b"".join(reversed(index))+data
 
 
-def read_ktx(name, blob):
-    fmt,side = PROFILE[name]
+def read_ktx(name, blob, *, side=None):
+    fmt, default_side = PROFILE[name]
+    side = default_side if side is None else side
     normal = name == "normal"
     count = side.bit_length()
     dfd = _expected_dfd(fmt, normal)
@@ -379,7 +380,8 @@ def read_ktx(name, blob):
         if offset != at or size != max(n,4)**2 or offset+frame_len > len(blob):
             raise ValueError("Invalid mip extent")
         at += frame_len
-        raw = zstd.ZstdDecompressor().decompress(blob[offset:offset+frame_len],max_output_size=size)
+        raw = zstd.ZstdDecompressor().decompress(blob[offset:offset+frame_len],max_output_size=size,
+                                                 allow_extra_data=False)
         if len(raw)!=size:
             raise ValueError("Invalid mip payload")
         blocks = np.frombuffer(raw,'<u8').reshape(-1,2)
@@ -392,6 +394,10 @@ def read_ktx(name, blob):
             my = np.maximum(np.abs(2*ay - 255), np.abs(2*by - 255))
             if np.any(mx*mx + my*my > 255*255):
                 raise ValueError("BC5 block exceeds engine normal_block disc")
+            # Six-value BC4 blocks reserve selectors 6 and 7 for 0 and 255.
+            words = blocks[(blocks & 255) <= ((blocks >> 8) & 255)]
+            if any(np.any(((words >> shift) & 7) >= 6) for shift in range(16, 64, 3)):
+                raise ValueError("BC5 block uses an extreme six-value selector")
         pixels = np.concatenate([decode(blocks[i:i+32768],normal)
                                  for i in range(0,len(blocks),32768)])
         if normal and np.any(((pixels[:,:,:2].astype('f')-127.5)**2).sum(2)>127.5**2):

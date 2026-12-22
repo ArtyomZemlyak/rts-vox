@@ -8,7 +8,8 @@ tangents, canonical finish codes and `team_tint` faction accents.
 V1 stores four length-prefixed QOI slots. With all three 4096 maps and a
 256 emissive palette, v2 writes KTX2/Zstd BC7 sRGB, BC5 XY and BC7 ORM,
 then QOI emission and an extra 2048 BC7 burned ORM slot. Both versions use
-the same physical frames and vertex/triangle streams.
+the same physical frames and vertex/triangle streams. V3 appends intact
+meshes after all v2 frames, split only at the turret bearing.
 
 Run with the project's tools venv:
     D:/rts-vox-tools/venv/Scripts/python.exe scripts/vxm2_compile.py \
@@ -1285,6 +1286,121 @@ def check_qoi(blob):
     return w*h
 
 
+INTACT_COUNTS = struct.Struct("<II")
+INTACT_TRI = np.dtype([("v", "<u4", 3), ("l", "u1"), ("f", "u1")])
+
+
+def valid_areas(p):
+    cross = np.cross(p[:, 1]-p[:, 0], p[:, 2]-p[:, 0])
+    return (cross*cross).sum(1) >= 4e-16
+
+
+def read_intact(data, offset, dims, split):
+    """Validate the actual serialized f32 geometry, including the last split edge."""
+    if offset < 0 or offset+8 > len(data):
+        raise ValueError("Missing intact counts")
+    nv, nt = INTACT_COUNTS.unpack_from(data, offset)
+    start = offset+8
+    end = start+48*nv+INTACT_TRI.itemsize*nt
+    if (end > len(data) or nv > MAX_VERTS or nt > MAX_TRIS
+            or bool(nv) != bool(nt) or (nt and nv < 3)):
+        raise ValueError("Invalid intact extent")
+    v = np.frombuffer(data, "<f4", 12*nv, start).reshape(nv, 12)
+    t = np.frombuffer(data, INTACT_TRI, nt, start+nv*48)
+    if not nv:
+        return v, t, end
+    n, tangent = v[:, 3:6], v[:, 8:11]
+    if (not np.isfinite(v).all() or np.any(abs(v[:, 6:8]) > 65536)
+            or np.any(v[:, :3] < -.001) or np.any(v[:, :3] > np.asarray(dims)+.001)
+            or np.any(abs(v[:, 11]) != 1) or np.any(abs((n*tangent).sum(1)) >= .01)
+            or any(np.any(abs(np.linalg.norm(a, axis=1)-1) >= .01) for a in (n, tangent))):
+        raise ValueError("Invalid intact vertex")
+    if t["v"].max() >= nv or t["f"].max() > (TEAM_TINT_FLAG | ENERGY_SHIELD_FLAG):
+        raise ValueError("Invalid intact indices or flags")
+    p = v[t["v"], :3]
+    y = p[..., 1]
+    upper = (y.min(1) >= split) & bool(split)
+    if (np.any(t["l"] != upper) or (split and np.any(~upper & (y.max(1) > split)))):
+        raise ValueError("Invalid intact turret split")
+    if not (valid_areas(p).all() and valid_areas(p.astype(float)).all()):
+        raise ValueError("Degenerate intact triangle")
+    return v, t, end
+
+
+def intact_block(pos, normals, uv, tan, faces, flags, dims, split):
+    """Build a rigid mesh in cell units. Keep UV seams and sharp normals when indexing."""
+    flags = np.asarray(flags)
+    if (flags.shape != (len(faces),) or flags.dtype.kind not in "iu"
+            or np.any(flags < 0) or np.any(flags > (TEAM_TINT_FLAG | ENERGY_SHIELD_FLAG))):
+        raise ValueError("Invalid intact flags")
+    n = normals / np.maximum(1e-12, np.linalg.norm(normals, axis=1, keepdims=True))
+    tangent = _orthonormalize_tangents_batch(n, tan[:, :3], tan[:, 3])
+    tri = np.column_stack((pos, n, uv, tangent))[faces].astype(float)
+    # Resolve mirrored seams per primitive, just as on the sliced surface.
+    for i in np.flatnonzero(np.ptp(tri[..., 11], axis=1)):
+        a, b, c = tri[i]
+        u, v = b[6:8]-a[6:8], c[6:8]-a[6:8]
+        orient = np.dot(np.cross(b[:3]-a[:3], c[:3]-a[:3]), a[3:6]+b[3:6]+c[3:6])
+        sign = -np.sign((u[0]*v[1]-u[1]*v[0])*orient)
+        tri[i, :, 11] = sign or np.sign(a[11]+b[11]+c[11])
+    y = tri[..., 1]
+    crossing = (y.min(1) < split) & (y.max(1) > split) & bool(split)
+    pieces, materials = [], []
+    for i in np.flatnonzero(crossing):
+        for upper in (False, True):
+            poly = clip_polygon_plane(list(tri[i]), 1, split, upper)
+            for j in range(2, len(poly)):
+                pieces.append((poly[0], poly[j-1], poly[j]))
+                materials.append(flags[i])
+    if pieces:
+        tri = np.concatenate((tri[~crossing], pieces))
+        flags = np.concatenate((flags[~crossing], materials))
+    tri = tri.astype("<f4")
+    p = tri[..., :3]
+    keep = valid_areas(p) & valid_areas(p.astype(float))
+    tri = tri[keep]
+    if not len(tri):
+        raise ValueError("No intact geometry")
+    flat = np.ascontiguousarray(tri.reshape(-1, 12))
+    flat[flat == 0] = 0  # Canonicalize signed zero before bytewise welding.
+    _, first, indices = np.unique(flat.view("V48"), return_index=True, return_inverse=True)
+    vertices = flat[first]
+    records = np.empty(len(tri), INTACT_TRI)
+    records["v"] = indices.reshape(-1, 3)
+    records["l"] = (tri[..., 1].min(1) >= split) & bool(split)
+    records["f"] = flags[keep]
+    block = INTACT_COUNTS.pack(len(vertices), len(records))+vertices.tobytes()+records.tobytes()
+    read_intact(block, 0, dims, split)
+    return block
+
+
+def intact_stats(stats, block):
+    nv, nt = INTACT_COUNTS.unpack_from(block)
+    stats.update(version=3, intact_verts=nv, intact_tris=nt)
+    stats["sections"].update(intact_counts=8, intact_vertices=48*nv, intact_triangles=14*nt)
+
+
+def append_intact_frames(v2, blocks):
+    """Upgrade a verified v2 prefix. Frame dimensions come from each CSR header."""
+    if len(v2) < 22 or v2[:5] != b"VXM2\x02" or not blocks or len(blocks) != v2[9]:
+        raise ValueError("Expected one intact block per v2 frame")
+    offset = 22
+    for _ in range(2):
+        offset += 1+v2[offset]
+    for _ in range(5):
+        offset += 4+struct.unpack_from("<I", v2, offset)[0]
+    for i, block in enumerate(blocks):
+        x, y, z, cells = struct.unpack_from("<BBBH", v2, offset)
+        offset += 5+5*cells
+        for stride in (48, 16):
+            offset += 4+stride*struct.unpack_from("<I", v2, offset)[0]
+        if read_intact(block, 0, (x, y, z), v2[8] if i == 0 else 0)[2] != len(block):
+            raise ValueError("Trailing intact bytes")
+    if offset != len(v2) or offset+sum(map(len, blocks)) > MAX_VXM_BYTES:
+        raise ValueError("Invalid v3 frame extent")
+    return b"".join((b"VXM2\x03", memoryview(v2)[5:], *blocks))
+
+
 def write_vxm2(
     out_path: Path,
     mm: int,
@@ -1302,7 +1418,7 @@ def write_vxm2(
     cell_records: list[tuple[int, int, int, int]],
     verts: np.ndarray,
     tris: list[tuple[int, int, int, int, int, int]],
-    *, burned_orm=None,
+    *, burned_orm=None, intact=None,
 ) -> None:
     nx, ny, nz = dims
     if mm not in ALLOWED_MM:
@@ -1327,6 +1443,8 @@ def write_vxm2(
 
     blobs = (albedo_qoi, normal_qoi, orm_qoi, emissive_qoi)
     if burned_orm is None:
+        if intact is not None:
+            raise ValueError("Intact frames require v2 BC textures")
         version = 1
         if not albedo_qoi:
             raise ValueError("Missing albedo QOI")
@@ -1367,13 +1485,15 @@ def write_vxm2(
 
     buf += struct.pack("<I", len(tris))
     for v0, v1, v2, owner, layer, tflags in tris:
-        allowed = TEAM_TINT_FLAG | (ENERGY_SHIELD_FLAG if version == 2 else 0)
+        allowed = TEAM_TINT_FLAG | (ENERGY_SHIELD_FLAG if version >= 2 else 0)
         if (tflags & ~allowed or min(v0, v1, v2) < 0 or max(v0, v1, v2) >= len(verts)
                 or not 0 <= owner < len(cell_records)
                 or layer != int(turret_y > 0 and cell_records[owner][1] >= turret_y)):
             raise ValueError("Bad triangle flags, index, owner or layer")
         buf += struct.pack("<IIIHBB", v0, v1, v2, owner, layer, tflags)
 
+    if intact is not None:
+        buf = append_intact_frames(buf, [intact])
     if len(buf) > MAX_VXM_BYTES:
         raise ValueError(f"Compiled VXM2 size {len(buf)} exceeds {MAX_VXM_BYTES} byte limit")
 
@@ -1401,6 +1521,7 @@ def main() -> int:
     ap.add_argument("--roughness-scale", type=float, default=1.0)
     ap.add_argument("--metallic-scale", type=float, default=1.0)
     ap.add_argument("--no-slice", action="store_true", help="Diagnostic only: skip voxel-plane slicing")
+    ap.add_argument("--intact", action="store_true", help="Append a VXM2 v3 intact frame to a BC package")
     ap.add_argument("--emissive-size", type=int, help="Override emissive side, defaults to --tex-size")
     stats = compile_model(**vars(ap.parse_args()))
     if "audit" not in stats:
@@ -1471,9 +1592,9 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
                   title="T-3000 BEHEMOTH", callsign="BHM-3K", mm=200, target_length=6.6,
                   turret_y_frac=.52, turret_y_glb=None, turret_pivot_x=None, turret_pivot_z=None,
                   tex_size=1024, emissive_size=None, emissive_strength=4.5,
-                  roughness_scale=1., metallic_scale=1., no_slice=False,
+                  roughness_scale=1., metallic_scale=1., no_slice=False, intact=False,
                   authored_metres=False, role_override=None, impact_at=(350, 180), reference_glb=None) -> dict:
-    """Compile a one-frame v1 QOI or v2 BC package. Diagnostic slicing never writes files."""
+    """Compile a one-frame v1 QOI or v2/v3 BC package. Diagnostic slicing never writes files."""
     manual_y = turret_y_glb
     maps = dict(albedo=albedo, normal=normal, orm=orm, emissive=emissive)
     sizes = map_sizes(tex_size, emissive_size, maps)
@@ -1653,6 +1774,7 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
         albedo_qoi, normal_qoi, orm_qoi, emissive_qoi = map(encode, maps)
     out.mkdir(parents=True, exist_ok=True)
     vxm_path = out / "model.vxm"
+    block = intact_block(pos_cells, nrm, uv, tan, faces, face_flags, dims, turret_y) if intact else None
     write_vxm2(
         vxm_path,
         mm,
@@ -1669,7 +1791,7 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
         dims,
         cell_records,
         out_verts,
-        out_tris, burned_orm=burned,
+        out_tris, burned_orm=burned, intact=block,
     )
     write_studio_scenes(out, dims, mm, turret_y, core_box[3], cell_records, impact_at)
 
@@ -1723,6 +1845,8 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
         "cells": 5*len(cell_records), "vertices": 48*len(out_verts),
         "triangles": 16*len(out_tris), **stats["texture_bytes" if burned else "qoi_bytes"],
     }
+    if block is not None:
+        intact_stats(stats, block)
     if sum(stats["sections"].values()) != stats["vxm_bytes"]:
         raise ValueError("VXM2 section accounting mismatch")
     (out / "stats.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")

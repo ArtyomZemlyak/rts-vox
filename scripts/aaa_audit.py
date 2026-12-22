@@ -1,4 +1,4 @@
-"""Read back VXM2 v1 QOI and v2 BC packages and check the Blender/Studio export."""
+"""Read back VXM2 v1 QOI and v2/v3 BC packages and check the Blender/Studio export."""
 from io import BytesIO
 import hashlib
 import json
@@ -126,16 +126,16 @@ def read_vxm(path, *, include_mesh=False):
         return struct.unpack("<"+fmt, take(struct.calcsize("<"+fmt)))
 
     magic, version, flags, mm, split, count, em, rough, metal = unpack("4sBBHBBfff")
-    require(magic == b"VXM2" and version in (1,2) and flags <= 1 and count and mm in (100, 200), "Invalid header")
+    require(magic == b"VXM2" and version in (1,2,3) and flags <= 1 and count and mm in (100, 200), "Invalid header")
     require(0 <= em <= 24 and 0 <= rough <= 2 and 0 <= metal <= 2, "Bad material scale")
     labels = [take(unpack("B")[0]).decode() for _ in range(2)]
     require(all(s.strip() and s.isprintable() and len(s) <= 24 for s in labels), "Bad labels")
     maps, frames, sizes = {}, [], {}
     pixels = volume = vertices = triangles = 0
-    for name in MAPS + (("burned_orm",) if version==2 else ()):
+    for name in MAPS + (("burned_orm",) if version>=2 else ()):
         blob = take(unpack("I")[0])
         sizes[name] = len(blob)
-        if version==2 and name!="emissive":
+        if version>=2 and name!="emissive":
             from aaa_bc import read_ktx
             maps[name] = read_ktx(name,blob)
         elif blob:
@@ -168,7 +168,7 @@ def read_vxm(path, *, include_mesh=False):
         triangles += nt
         require(nt and triangles <= 500000, "Triangle budget")
         t = np.frombuffer(take(nt*16), [("v","<u4",3),("o","<u2"),("l","u1"),("f","u1")])
-        require(t["v"].max() < nv and t["o"].max() < n and t["f"].max() <= (3 if version == 2 else 1),
+        require(t["v"].max() < nv and t["o"].max() < n and t["f"].max() <= (3 if version >= 2 else 1),
                 "Triangle flags or indices")
         owner = cells[t["o"]]
         tri = v[t["v"], :3].astype(float)
@@ -199,6 +199,14 @@ def read_vxm(path, *, include_mesh=False):
                            mixed_w=int((np.ptp(v[t["v"],11], axis=1)>0).sum())))
         if include_mesh:
             frames[-1].update(mesh_vertices=v, mesh_triangles=t)
+    if version == 3:
+        from vxm2_compile import read_intact
+        for i, frame in enumerate(frames):
+            v, t, end = read_intact(raw, f.tell(), frame["grid"].shape[::-1], 0 if i else split)
+            f.seek(end)
+            frame.update(intact_verts=len(v), intact_tris=len(t))
+            if include_mesh:
+                frame.update(intact_vertices=v, intact_triangles=t)
     require(not f.read(), "Trailing VXM data")
     return dict(version=version, mm=mm, split=split, frames=frames, maps=maps, qoi_bytes=sizes, labels=labels, scales=(em, rough, metal))
 
@@ -391,6 +399,9 @@ def audit_package(root, spec):
     vx = read_vxm(studio/"model.vxm")
     require(len(vx["frames"]) == 1, "V5 tank recipes require one body frame")
     frame = vx["frames"][0]
+    if vx["version"] == 3:
+        require(frame["intact_verts"] == stats["intact_verts"] and
+                frame["intact_tris"] == stats["intact_tris"], "Stale intact counts")
     grid = frame.pop("grid")
     require({s["layer"] for s in frame["surface"]["samples"]} == {0,1}, "Missing surface layer")
     roles = grid % 16
@@ -405,7 +416,7 @@ def audit_package(root, spec):
             and frame["team"] == stats["audit"]["team_tint_tris"]
             and vx["labels"] == [spec.title,spec.callsign] and vx["mm"] == spec.physics.mm, "Stats mismatch")
     require(frame["used"] == frame["vertices"] and frame["mixed_w"] == 0, "Unused or mixed-handed vertices")
-    require(vx["qoi_bytes"] == stats["texture_bytes" if vx["version"]==2 else "qoi_bytes"] and stats["turret_y"] == vx["split"] and stats["mm"] == vx["mm"]
+    require(vx["qoi_bytes"] == stats["texture_bytes" if vx["version"]>=2 else "qoi_bytes"] and stats["turret_y"] == vx["split"] and stats["mm"] == vx["mm"]
             and stats["tex_size"] == len(vx["maps"]["albedo"])
             and stats["map_sizes"] == {k: len(v) for k,v in vx["maps"].items()}
             and stats["vxm_bytes"] == sum(stats["sections"].values()) == (studio/"model.vxm").stat().st_size
@@ -426,7 +437,7 @@ def audit_package(root, spec):
         decoded = vx["maps"][key]
         with Image.open(BytesIO(pngs[key])) as im:
             require(im.format == "PNG" and im.size == (len(decoded),)*2, f"{key} resolution mismatch")
-            if vx["version"]==2 and key!="emissive":
+            if vx["version"]>=2 and key!="emissive":
                 delta = np.asarray(im.convert("RGB"),dtype="f")-decoded
                 rms = float(np.sqrt(np.mean(delta**2)))
                 require(rms < 6, f"High BC error in {key}: {rms}")

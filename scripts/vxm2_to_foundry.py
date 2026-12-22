@@ -39,7 +39,10 @@ def visual_stats(folder, data):
         if meta[key+"_sha256"] != hashlib.sha256(raw).hexdigest():
             raise ValueError(f"Stale hero {key} digest")
     current = meta["vxm2"]
-    for key in ("format","version","mm","dims","cells","turret_y","turret_pivot_cells",
+    if current["version"] != data[4] or (current["version"] != control["version"]
+                                         and (control["version"], data[4]) != (2, 3)):
+        raise ValueError("Unexpected hero format version")
+    for key in ("format","mm","dims","cells","turret_y","turret_pivot_cells",
                 "scale_m","core","fuel","roles","barrels"):
         if current[key] != control[key]:
             raise ValueError(f"Hero changed physical control field {key}")
@@ -48,7 +51,15 @@ def visual_stats(folder, data):
             or current["pivot_error_m"] != 0 or current["audit"]["outside_owner_tris"]
             or current["audit"]["cross_turret_y_tris"]):
         raise ValueError("Invalid hero visual measurements")
-    start = len(data)-parts["triangles"]-parts["vertices"]-8
+    end = len(data)
+    if data[4] == 3:
+        end -= parts["intact_counts"]+parts["intact_vertices"]+parts["intact_triangles"]
+        nv, nt = struct.unpack_from("<II", data, end)
+        if (parts["intact_counts"] != 8 or not nt or nv != current["intact_verts"]
+                or nt != current["intact_tris"] or 48*nv != parts["intact_vertices"]
+                or 14*nt != parts["intact_triangles"]):
+            raise ValueError("Stale VXM2 intact counts")
+    start = end-parts["triangles"]-parts["vertices"]-8
     nv, = struct.unpack_from("<I",data,start)
     nt, = struct.unpack_from("<I",data,start+4+48*nv)
     if (nv != current["sliced_verts"] or 48*nv != parts["vertices"]
@@ -60,7 +71,7 @@ def visual_stats(folder, data):
             name = doc["materials"][prim["material"]]["name"]
             flag = int("team" in name) | (2 if "shield_dome" in name else 0)
             counts[flag] += doc["accessors"][prim["indices"]]["count"]//3
-    flags = data[len(data)-16*nt+15::16]
+    flags = data[end-16*nt+15:end:16]
     if (sum(counts) != nt or any(flags.count(i) != n for i,n in enumerate(counts))
             or current["audit"]["energy_shield_tris"] != counts[2]+counts[3]
             or current["audit"]["team_tint_tris"] != counts[1]+counts[3]):
@@ -70,7 +81,7 @@ def visual_stats(folder, data):
 
 def read_cells(data, stats):
     magic, version, _, mm, split, frames = struct.unpack_from("<4sBBHBB", data)
-    if version not in (1, 2) or (magic, mm, split, frames) != (b"VXM2", 200, stats["turret_y"], 1):
+    if version not in (1, 2, 3) or (magic, mm, split, frames) != (b"VXM2", 200, stats["turret_y"], 1):
         raise ValueError("Expected single-frame 200 mm VXM2")
     offset = 22  # header and three material scales
     for _ in range(2):

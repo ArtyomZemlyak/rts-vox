@@ -71,11 +71,15 @@ def glb(v, t, maps, shield, stats, provenance):
         nodes.append(dict(name=node, mesh=len(meshes), translation=offset))
         meshes.append(dict(name=node, primitives=primitives))
     buf.extend(bytes(-len(buf)%4))
-    doc = dict(asset=dict(version="2.0",generator="RTS VOX / Phase 4"),
+    doc = dict(asset=dict(version="2.0",generator="RTS VOX / Phase 5"),
                scenes=[dict(nodes=[0,1])],scene=0,nodes=nodes,meshes=meshes,materials=materials,
                buffers=[dict(byteLength=len(buf))],bufferViews=views,accessors=accessors,
                images=images,textures=textures,extensionsUsed=["EXT_texture_webp"],
                extensionsRequired=["EXT_texture_webp"],extras=dict(vxm2=stats,**provenance))
+    return encode_glb(doc, buf)
+
+
+def encode_glb(doc, buf):
     meta = json.dumps(doc,separators=(",",":"),allow_nan=False).encode()
     meta += b" "*(-len(meta)%4)
     return (struct.pack("<4sIII4s",b"glTF",2,28+len(meta)+len(buf),len(meta),b"JSON")+
@@ -169,10 +173,14 @@ def export(entry, folder, stats=None):
     body = json.loads((folder/"body.json").read_bytes())
     stats["barrels"] = body["frames"][0]["barrels"]
     v, t = frame["mesh_vertices"].copy(), frame["mesh_triangles"]
-    stats.update(sliced_verts=len(v),sliced_tris=len(t),vxm_bytes=vxm.stat().st_size,
+    stats.update(version=data["version"],sliced_verts=len(v),sliced_tris=len(t),vxm_bytes=vxm.stat().st_size,
                  texture_bytes=data["qoi_bytes"],audit=frame["geometry"],
                  envelope_m=np.round(frame["span_m"],3).tolist())
     stats["sections"].update(vertices=v.nbytes,triangles=t.nbytes,**data["qoi_bytes"])
+    if data["version"] == 3:
+        iv, it = frame["intact_vertices"], frame["intact_triangles"]
+        stats.update(intact_verts=len(iv), intact_tris=len(it))
+        stats["sections"].update(intact_counts=8, intact_vertices=iv.nbytes, intact_triangles=it.nbytes)
     if sum(stats["sections"].values()) != stats["vxm_bytes"] or stats["pivot_error_m"]:
         raise ValueError("Invalid VXM2 geometry accounting")
     v[:,:3] = ((v[:,:3]-stats["turret_pivot_cells"])*stats["mm"]/(1000*stats["scale_m"])

@@ -1291,6 +1291,28 @@ def _validate_existing_form(
     return body, stats
 
 
+def _validate_intact_hero(data: bytes, stats: dict[str, Any]) -> None:
+    """Keep catalog verification independent of the NumPy/Pillow asset toolchain."""
+    nv, nt = stats["intact_verts"], stats["intact_tris"]
+    start = len(data)-8-48*nv-14*nt
+    _require(start >= 22 and 3 <= nv <= 500_000 and 0 < nt <= 500_000
+             and struct.unpack_from("<II", data, start) == (nv, nt), "Invalid intact frame")
+    triangles = start+8+48*nv
+    view = memoryview(data)
+    split = stats["turret_y"]
+    heights = [y for (y,) in struct.iter_unpack("<4xf40x", view[start+8:triangles])]
+    groups = set()
+    for a, b, c, layer, flags in struct.iter_unpack("<3IBB", view[triangles:]):
+        _require(max(a, b, c) < nv and a != b and b != c and c != a and flags <= 3,
+                 "Invalid intact indices or material flags")
+        y = heights[a], heights[b], heights[c]
+        _require((layer == 0 and min(y) < split and max(y) <= split)
+                 or (layer == 1 and min(y) >= split), "Invalid intact turret split")
+        groups.add(flags)
+    sliced_flags = data[start-16*stats["sliced_tris"]+15:start:16]
+    _require(groups == set(sliced_flags), "Intact and sliced material groups disagree")
+
+
 def validate_existing_kind(out_dir: Path, kind: str) -> dict[str, Any]:
     """Validate an already-compiled kind directory and required forms without recompiling."""
     if kind in EXTERNAL_VXM2_KINDS:
@@ -1302,9 +1324,12 @@ def validate_existing_kind(out_dir: Path, kind: str) -> dict[str, Any]:
         data = (folder / "model.vxm").read_bytes()
         stats = visual_stats(folder, data)
         cells = read_cells(data, stats)
+        if data[4] == 3:
+            _validate_intact_hero(data, stats)
         _require(stats["format"] == "VXM2" and stats["version"] == data[4]
                  and stats["vxm_bytes"] == len(data), f"{kind}: stale VXM2 stats")
-        _require(body["mm"] == stats["mm"] and len(body["frames"]) == 1
+        _require(body["mm"] == stats["mm"] and body["split"] == stats["turret_y"]
+                 and len(body["frames"]) == 1
                  and body["frames"][0]["size"] == stats["dims"]
                  and bytes.fromhex(body["frames"][0]["cells"]) == cells,
                  f"{kind}: VXM2/body mismatch")
