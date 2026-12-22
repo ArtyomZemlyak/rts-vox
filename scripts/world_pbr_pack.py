@@ -13,6 +13,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+from typing import NamedTuple
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
@@ -34,14 +35,34 @@ HEADER = struct.Struct("<4s9IQ")
 MACRO_SIDE = 1024
 PROFILES = ((146, 1024, 12), (141, 1024, 12), (145, 1024, 12), (145, MACRO_SIDE, 2))
 TPBR_PREFIX = (b"TPBR", 1, 12, 1024, MACRO_SIDE, 0)
-# Local detail only. Keep the lockfile's broad slopes and reflectance targets.
-RELIEF = {"steppe_loam": .14, "meadow_turf": .10, "forest_floor": .10,
-          "road_gravel": .16, "sedimentary_cliff": .12, "quarry_basalt": .12}
-NAMES = ("steppe_loam", "meadow_turf", "forest_floor", "dry_sand", "road_gravel",
-         "weathered_road", "sedimentary_cliff", "quarry_basalt", "wet_mud",
-         "charred_ash", "concrete_rubble", "cooled_slag")
 LUMA = np.array([.2126, .7152, .0722], "f")
 W = bc.WEIGHTS
+
+
+class Grade(NamedTuple):
+    reflectance: float   # Mean linear Y. Individual stones can be much brighter.
+    flatten: float       # Fraction of the slow log-exposure field removed.
+    contrast: float      # Gain on local log-luminance detail.
+    relief: float        # High-frequency XY and displacement gain.
+
+
+# Phase 15 art direction, separate from the immutable CC0 source calibration.
+# Insertion order is the TPBR layer order, checked against the lock at build time.
+GRADES = {
+    "steppe_loam":       Grade(.108, .36, .08, .14),
+    "meadow_turf":       Grade(.152, .41, .15, .10),
+    "forest_floor":      Grade(.085, .38, .14, .12),
+    "dry_sand":          Grade(.315, .34, .32, .06),
+    "road_gravel":       Grade(.204, .36, .18, .18),
+    "weathered_road":    Grade(.092, .44, .22, .14),
+    "sedimentary_cliff": Grade(.237, .35, .16, .20),
+    "quarry_basalt":     Grade(.112, .36, .16, .18),
+    "wet_mud":           Grade(.078, .40, .10, .08),
+    "charred_ash":       Grade(.050, .44, .09, .06),
+    "concrete_rubble":   Grade(.221, .38, .15, .14),
+    "cooled_slag":       Grade(.087, .39, .14, .12),
+}
+NAMES = tuple(GRADES)
 
 
 def source(entry, cache, offline):
@@ -106,22 +127,38 @@ def lowpass(a, width=129):
 
 def calibrate(maps, c, layer_name=None):
     rgb, norm, height, rough, ao = maps
-    # Keep chromatic detail, set the palette in linear light and remove only
-    # slow variation in exposure. A shoulder retains bright mineral flecks.
+    # An unnamed scan is the original lockfile reference for A/B checks.
+    grade = (GRADES[layer_name] if layer_name is not None else
+             Grade(c["reflectance"], c["flatten"], 0, 0))
+    # Separate scan colour from illumination. Limit grass chroma relative to
+    # local brightness so even strong yellow highlights stay muted olive.
     rgb = linear(rgb)
     rgb /= np.maximum(.001, rgb.mean((0, 1), dtype="d")).astype("f")
     lum = (rgb * LUMA).sum(2)
-    rgb = lum[..., None] + c["saturation"] * (rgb - lum[..., None])
-    rgb *= np.asarray(c["tint"], "f")
-    exposure = lowpass(np.log(.03 + lum))
-    rgb *= np.exp(c["flatten"] * (exposure.mean() - exposure))[..., None]
-    gain = c["reflectance"] / (rgb * LUMA).sum(2).mean()
-    for _ in range(5):
+    chroma = c["saturation"] * (rgb - lum[..., None])
+    tint = c["tint"]
+    if layer_name == "meadow_turf":
+        limit = .18 * np.maximum(.001, lum[..., None])
+        chroma = limit * np.tanh(chroma / limit)
+        tint = (.88, 1.10, .56)
+    rgb = (lum[..., None] + chroma) * np.asarray(tint, "f")
+    # Recover the scan's fine grain without baking AO or displacement into RGB.
+    log_y = np.log(.03 + lum)
+    exposure = lowpass(log_y)
+    grain = log_y - uniform_filter(log_y, 7, mode="wrap")
+    correction = grade.flatten * (exposure.mean() - exposure) + grade.contrast * grain
+    rgb *= np.exp(correction)[..., None]
+    # Solve for the mean *after* the soft shoulder. Leave headroom for BC7.
+    gain = grade.reflectance / (rgb * LUMA).sum(2).mean()
+    for _ in range(12):
         albedo = .006 + .84 * np.tanh(rgb * (gain / .84))
-        gain *= c["reflectance"] / (albedo * LUMA).sum(2).mean()
+        mean = (albedo * LUMA).sum(2).mean(dtype="d")
+        if abs(mean - grade.reflectance) < .00001:
+            break
+        gain *= grade.reflectance / mean
 
     normal = 2 * norm - 1
-    detail = RELIEF.get(layer_name, 0)
+    detail = grade.relief
     if detail:
         # A periodic 5-texel unsharp mask, never filtering between X and Y.
         xy = normal[..., :2]
@@ -139,6 +176,9 @@ def calibrate(maps, c, layer_name=None):
     h = ((h - lo) / (hi - lo)).clip(0, 1)
     ao = .24 + .76 * ao
     wet = (.62 * (1 - h) + .38 * (1 - ao)).clip(0, 1)
+    # Retain polished aggregate and coarse chips in the two compacted surfaces.
+    if layer_name in ("road_gravel", "weathered_road"):
+        rough = rough + .28 * (rough - uniform_filter(rough, 7, mode="wrap"))
     rough = (c["roughness"] + .72 * (rough - rough.mean()) - .07 * (wet - wet.mean())).clip(.18, .98)
     return np.dstack((albedo, h)), normal, np.dstack((rough**4, ao, wet))
 
@@ -175,8 +215,8 @@ def macro_tread(seed):
     # Draw the original low octaves first so the locked seed keeps its landmarks.
     tint, luma, grain = noise(), noise(), noise()
     flecks = np.tanh(.65 * field(193) + .32 * field(389))
-    macro = np.dstack((.5 + .36*tint + .012*flecks, .5 + .38*luma + .023*flecks,
-                       .5 + .23*grain - .09*luma - .025*flecks, np.ones_like(tint)))
+    macro = np.dstack((.5 + .39*tint + .020*flecks, .5 + .40*luma + .036*flecks,
+                       .5 + .26*grain - .09*luma - .042*flecks, np.ones_like(tint)))
 
     # Four pitches along V, U across the track. Distances in mip-0 texels.
     # Keep the centre joint, split outer lugs and staggered shoulder pads.
@@ -191,12 +231,15 @@ def macro_tread(seed):
     ramp = np.clip(.5 - distance/14, 0, 1)
     stamp = ramp*ramp*(3 - 2*ramp)
     # Compacted faces are smoother than the broken soil between them.
-    h = stamp + (.038 - .018*stamp)*grit
-    h = h.clip(0, 1)
+    h = stamp * (.99 + .01*grit) + (1 - stamp) * (.02 + .02*grit)
     dx, dy = [np.roll(h, -1, k) - np.roll(h, 1, k) for k in (1, 0)]
     n = unit(np.dstack((-8*dx, 8*dy, np.ones_like(h))))
     while True:
-        yield quant(macro), quant(np.dstack((.5 + .5*unit(n)[..., :2], h, .5 - .32*h)))
+        # Alpha is a signed roughness offset about .5. Fade the sheen towards
+        # neutral as opposing lug normals cancel within the mip footprint.
+        coherence = np.linalg.norm(n, axis=2)
+        delta = .5 - .32*h*coherence
+        yield quant(macro), quant(np.dstack((.5 + .5*unit(n)[..., :2], h, delta)))
         if len(h) == 1:
             break
         macro, n = bc.reduce(macro), bc.reduce(n)
@@ -278,10 +321,13 @@ def bc7(pixels, opaque=False, albedo=False):
     return out
 
 
-def compress(image, fmt, opaque=False):
+def compress(image, fmt, opaque=False, *, periodic=False):
     n, _, channels = image.shape
     if n < 4:
-        image = np.pad(image, ((0, 4-n), (0, 4-n), (0, 0)), mode="edge")
+        # Give all four texels of a 2x2 tile equal weight in the final block.
+        # Non-terrain atlas callers retain their existing edge padding.
+        mode = "wrap" if periodic else "edge"
+        image = np.pad(image, ((0, 4-n), (0, 4-n), (0, 0)), mode=mode)
     tiles = image.reshape(-1, 4, max(1, n//4), 4, channels).transpose(0, 2, 1, 3, 4)
     pixels = tiles.reshape(-1, 16, channels)
     result = bytearray()
@@ -374,15 +420,26 @@ def seam_ratio(p):
 
 def measure(layer, originals, decoded):
     a, n, s = decoded
-    y = (linear(a[..., :3].astype("f") / 255) * LUMA).sum(2).mean(dtype="d")
+    name = layer["name"]
+    rgb = a[..., :3].astype("f")
+    luma = (linear(rgb / 255) * LUMA).sum(2)
+    y = luma.mean(dtype="d")
+    dark, light = np.percentile(luma, (5, 95))
     h = a[..., 3]
     lo, hi = np.percentile(h, (5, 95))
     seam = max(map(seam_ratio, (a[..., :3], h, n, s)))
-    bounds = {"charred_ash": (.035, .06), "dry_sand": (.24, .30)}.get(layer["name"], (.08, .28))
-    if not bounds[0] <= y <= bounds[1] or hi - lo < 75 or seam > 2.2:
-        raise ValueError(f"{layer['name']} out of spec: Y={y} H={lo}..{hi} wrap={seam}")
+    # Fine, nearly uniform sand has a much narrower distribution than rock.
+    min_span = .05 if name == "dry_sand" else .45
+    if (abs(y - GRADES[name].reflectance) > .003 or light - dark < min_span*y
+            or rgb.min() == 0 or rgb.max() == 255 or hi - lo < 75 or seam > 2.2):
+        raise ValueError(f"{name} out of spec: Y={y} ({dark}..{light}) H={lo}..{hi} wrap={seam}")
+    if name == "meadow_turf":
+        r, g, b = rgb.mean((0, 1), dtype="d")
+        if not b < r < g or np.any(rgb.min(2) < .45 * rgb.max(2)):
+            raise ValueError(f"Out-of-palette meadow turf: mean sRGB={r}, {g}, {b}")
     scores = [psnr(src, result) for src, result in zip(originals, decoded)]
     return (f"| {layer['index']:02} {layer['name']} | {layer['id']} | {y:.5f} | "
+            f"{dark:.4f}–{light:.4f} | "
             f"{s[..., 0].mean()/255:.4f} | {h.min()}–{h.max()} | {lo:.0f}–{hi:.0f} | "
             f"{scores[0]:.2f} | {psnr(originals[0][..., 3], h):.2f} | "
             f"{scores[1]:.2f} | {scores[2]:.2f} | {seam:.2f} |")
@@ -448,7 +505,7 @@ def report(directory, sheet, rows, pack, extra_scores):
     png = directory / "terrain_12layer_swatches.png"
     sheet.image.save(png)
     subprocess.run([sys.executable, str(ROOT / "scripts/image-preview.py"), str(png)], check=True)
-    summary = f"""# Phase 1 terrain visuals
+    summary = f"""# Phase 15 terrain visuals
 
 The pack contains {len(pack):,} bytes. Its complete SHA-256 is `{hashlib.sha256(pack).hexdigest()}`.
 The embedded SHA-256 over the header and payload is `{pack[-32:].hex()}`.
@@ -459,8 +516,8 @@ The table measures mip 0 after decoding. Y is mean linear Rec.709 reflectance.
 R is mean perceptual roughness. H is 8-bit height. PSNR uses a 255 peak and the calibrated
 uncompressed maps. The last column compares the worst mean wrap step with interior BC block boundaries.
 
-| Layer | Scan | Y | R | H range | H p05–95 | BC7 RGBA dB | H dB | BC5 XY dB | BC7 surface dB | Wrap |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Layer | Scan | Y | Y p05–95 | R | H range | H p05–95 | BC7 RGBA dB | H dB | BC5 XY dB | BC7 surface dB | Wrap |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 {chr(10).join(rows)}
 
 The two authored {MACRO_SIDE}² tiles score {extra_scores[0]:.2f} dB for macro variation and
@@ -468,7 +525,8 @@ The two authored {MACRO_SIDE}² tiles score {extra_scores[0]:.2f} dB for macro v
 
 [ambientCG](https://docs.ambientcg.com/license/) supplies the capitalized IDs.
 [Poly Haven](https://polyhaven.com/license) supplies sparse_grass and asphalt_04.
-All sources are CC0-1.0. The lockfile records each URL, SHA-256 and calibration.
+All sources are CC0-1.0. The lockfile records each URL, SHA-256 and base calibration.
+The packer's GRADES table sets the Phase 15 exposure, contrast and relief.
 The selections replace procedural or mismatched suggestions with soil, turf, pine litter,
 sand, crushed gravel, cracked asphalt, layered stone, wet clay and construction debris.
 Rock041 uses periodic vertical resampling from 1024×512. The 2×2 views use diffuse
@@ -478,7 +536,7 @@ Rebuild with the asset tools venv and `python -B scripts/world_pbr_pack.py --off
 Pass `--report-dir` to regenerate the sheet and report. The KTX2 arrays use the engine's
 44-byte BC7 and 60-byte two-channel BC5 descriptors. All levels have checksummed Zstd frames.
 """
-    (directory / "ASTRA_PHASE1_VISUALS_REPORT.md").write_text(summary, encoding="utf-8")
+    (directory / "ASTRA_PHASE15_VISUALS_REPORT.md").write_text(summary, encoding="utf-8")
 
 
 def build(cache, offline, report_dir):
@@ -496,7 +554,7 @@ def build(cache, offline, report_dir):
             decoded = []
             for j, image in enumerate(images):
                 fmt = PROFILES[j][0]
-                raw = compress(image, fmt, opaque=j == 2)
+                raw = compress(image, fmt, opaque=j == 2, periodic=True)
                 levels[j][m].extend(raw)
                 if m == 0:
                     decoded.append(decode(raw, len(image), fmt))
@@ -510,13 +568,16 @@ def build(cache, offline, report_dir):
     for m, images in enumerate(macro_tread(lock["macro_seed"])):
         decoded = []
         for j, image in enumerate(images):
-            raw = compress(image, 145, opaque=j == 0)
+            raw = compress(image, 145, opaque=j == 0, periodic=True)
             levels[3][m].extend(raw)
             if m == 0:
                 decoded.append(decode(raw, len(image), 145))
                 extra_scores.append(psnr(image, decoded[-1]))
-        if m == 0 and sheet:
-            sheet.extras(*decoded)
+        if m == 0:
+            if max(map(seam_ratio, decoded)) > 2.2:
+                raise ValueError("Macro or chevron wrap exceeds interior BC7 boundaries")
+            if sheet:
+                sheet.extras(*decoded)
 
     pack = package([ktx(p, chain) for p, chain in zip(PROFILES, levels)])
     unpack(pack)

@@ -76,6 +76,14 @@ class Codec(unittest.TestCase):
             decoded = t.decode(raw, 2, 141).astype("i")*2 - 255
             self.assertTrue(np.all((decoded**2).sum(2) <= 255**2))
 
+    def test_periodic_tail_block(self):
+        tile = np.array([[[110, 150, 73, 14], [180, 130, 100, 217]],
+                         [[122, 91, 82, 196], [90, 110, 41, 96]]], "u1")
+        for fmt in (141, 145, 146):
+            image = tile[..., :2] if fmt == 141 else tile
+            expected = t.compress(np.tile(image, (2, 2, 1)), fmt)
+            self.assertEqual(t.compress(image, fmt, periodic=True), expected)
+
     def test_toksvig_full_footprint_and_linear_color(self):
         a = np.zeros((8, 8, 4), "f")
         a[::2] = 1
@@ -90,6 +98,26 @@ class Codec(unittest.TestCase):
             self.assertTrue(np.all(xy == 128))
             r = (.4**4 + .35*(1-.8)/.8)**.25
             self.assertTrue(np.all(surface[..., 0] == round(r*255)))
+
+    def test_toksvig_monotone_over_eleven_octaves(self):
+        # Each successive 2x2 reduction cancels one independent +/- tilt.
+        # The exact length of the unnormalised first moment is cos(tilt)**m.
+        x = np.arange(1024)
+        theta = .12 * sum(2*((x >> bit) & 1) - 1 for bit in range(10))
+        row = np.stack((np.sin(theta), np.zeros_like(theta), np.cos(theta)), 1)
+        normals = np.broadcast_to(row.astype("f"), (1024, 1024, 3))
+        albedo = np.full((1024, 1024, 4), .15, "f")
+        surface = np.full_like(normals, [.4**4, .75, .2])
+        means = []
+        for m, (_, xy, s) in enumerate(t.terrain_mips(albedo, normals, surface)):
+            self.assertEqual(xy.shape, (1024 >> m, 1024 >> m, 2))
+            length = np.cos(.12)**m
+            expected = 255 * (.4**4 + .35*(1-length)/length)**.25
+            np.testing.assert_allclose(s[..., 0], expected, atol=.51)
+            means.append(s[..., 0].mean())
+        self.assertEqual(len(means), 11)
+        self.assertTrue(np.all(np.diff(means) >= 0), means)
+        self.assertGreater(means[-1] - means[0], 15)
 
     def test_seam_detector_and_macro(self):
         seed = json.loads(t.LOCK.read_text())["macro_seed"]
@@ -122,8 +150,13 @@ class Codec(unittest.TestCase):
                 self.assertGreater(np.ptp(decoded[..., 2]), 240)
                 self.assertGreater(np.ptp(decoded[..., 3]), 60)
         for side in (512, 256, 128, 64, 32, 16, 8, 4, 2, 1):
-            for image in next(mips):
+            small_macro, small_tread = next(mips)
+            for image in (small_macro, small_tread):
                 self.assertEqual(image.shape, (side, side, 4))
+            self.assertTrue(np.all(small_macro[..., 3] == 255))
+        np.testing.assert_allclose(small_macro[0, 0], macro.mean((0, 1)), atol=1)
+        self.assertAlmostEqual(small_tread[0, 0, 2], tread[..., 2].mean(), delta=1)
+        self.assertGreater(small_tread[0, 0, 3], tread[..., 3].mean())
         self.assertIsNone(next(mips, None))
         macro[0] = 0
         self.assertGreater(t.seam_ratio(macro), 3)
@@ -136,30 +169,73 @@ class Codec(unittest.TestCase):
         maps = [np.dstack((h, h, h)), normal, h, h, h]
         for layer in json.loads(t.LOCK.read_text())["layers"]:
             name, c = layer["name"], layer["calibration"]
-            if name not in ("steppe_loam", "meadow_turf", "road_gravel", "sedimentary_cliff"):
-                continue
             base, smooth, _ = t.calibrate(maps, c)
             a, n, s = t.calibrate(maps, c, name)
-            np.testing.assert_array_equal(a[..., :3], base[..., :3])
             self.assertGreater(n[..., 0].std(), smooth[..., 0].std())
             self.assertGreater(abs(np.diff(a[..., 3], axis=0)).mean(),
                                abs(np.diff(base[..., 3], axis=0)).mean())
             for _, xy, _ in t.terrain_mips(a, n, s):
-                check_normals(self, t.compress(xy, 141))
+                check_normals(self, t.compress(xy, 141, periodic=True))
 
     def test_calibration(self):
         y, x = np.indices((64, 64), dtype="f")
         h = .5 + .35*np.sin(x*np.pi/8)*np.cos(y*np.pi/16)
         maps = [np.dstack((h, h, h)), np.full((64, 64, 3), [.5, .5, 1], "f"), h, h, h]
+        means = {}
         for layer in json.loads(t.LOCK.read_text())["layers"]:
-            c = layer["calibration"]
-            a, _, _ = t.calibrate(maps, c, layer["name"])
-            self.assertAlmostEqual((a[..., :3]*t.LUMA).sum(2).mean(), c["reflectance"], delta=.002)
+            name, c = layer["name"], layer["calibration"]
+            grade = t.GRADES[name]
+            self.assertTrue(.34 <= grade.flatten <= .44)
+            a, n, s = t.calibrate(maps, c, name)
+            means[name] = (a[..., :3]*t.LUMA).sum(2).mean()
+            self.assertAlmostEqual(means[name], grade.reflectance, delta=.002)
+            self.assertTrue(np.all((a[..., :3] > 0) & (a[..., :3] < 1)))
             self.assertEqual(np.ptp(a[..., 3]), 1)
-            # Flat-field correction must be invariant to the position of the seam.
+            # Every spatial operation must commute with moving the wrap seam.
             shifted = [np.roll(v, (7, 11), axis=(0, 1)) for v in maps]
-            result, _, _ = t.calibrate(shifted, c, layer["name"])
-            np.testing.assert_allclose(result, np.roll(a, (7, 11), axis=(0, 1)), atol=1e-6)
+            for result, original in zip(t.calibrate(shifted, c, name), (a, n, s)):
+                np.testing.assert_allclose(result, np.roll(original, (7, 11), axis=(0, 1)), atol=1e-6)
+        self.assertAlmostEqual(min(means.values()), .05, delta=.005)
+        self.assertAlmostEqual(max(means.values()), .32, delta=.01)
+        self.assertLess(means["forest_floor"], means["steppe_loam"])
+        self.assertLess(means["steppe_loam"], means["meadow_turf"])
+        self.assertGreater(means["sedimentary_cliff"], 1.7 * means["quarry_basalt"])
+
+    def test_road_exposure_grain_and_roughness(self):
+        # Broad exposure and fine aggregate occupy orthogonal axes. Compare
+        # relative contrast so changing the target mean alone cannot pass.
+        y, x = np.indices((32, 512), dtype="f")
+        grain = (y % 2 - .5)
+        h = .5 + .09*np.cos(x*np.pi/256) + .04*grain
+        maps = [np.dstack((h, h, h)), np.full((*h.shape, 3), [.5, .5, 1], "f"),
+                h, .5 + .12*grain, np.ones_like(h)]
+        for layer in json.loads(t.LOCK.read_text())["layers"]:
+            if layer["name"] not in ("weathered_road", "road_gravel"):
+                continue
+            c = layer["calibration"]
+            base, _, smooth = t.calibrate(maps, c)
+            a, _, s = t.calibrate(maps, c, layer["name"])
+            old, new = [(v[..., :3]*t.LUMA).sum(2) for v in (base, a)]
+            for axis in (0, 1):
+                self.assertGreater(new.mean(axis).std()/new.mean(),
+                                   1.10 * old.mean(axis).std()/old.mean())
+            self.assertGreater((s[..., 0]**.25).std(), 1.15 * (smooth[..., 0]**.25).std())
+
+    def test_turf_rejects_neon_even_after_bc7(self):
+        layer = json.loads(t.LOCK.read_text())["layers"][1]
+        y, x = np.indices((64, 64), dtype="f")
+        h = .5 + .32*np.sin(x*np.pi/16)
+        rgb = np.dstack((h, h, h))
+        rgb[y % 8 == 0] = [0, 1, 0]
+        rgb[y % 8 == 4] = [1, 1, 0]
+        maps = [rgb, np.full_like(rgb, [.5, .5, 1]), h, h, h]
+        images = next(t.terrain_mips(*t.calibrate(maps, layer["calibration"], "meadow_turf")))
+        decoded = t.decode(t.compress(images[0], 146), 64, 146)
+        for image in (images[0], decoded):
+            colors = image[..., :3].astype("f")
+            r, g, b = colors.mean((0, 1))
+            self.assertTrue(b < r < g)
+            self.assertLessEqual((1 - colors.min(2)/colors.max(2)).max(), .55)
 
 
 class Container(unittest.TestCase):
@@ -263,7 +339,9 @@ class Container(unittest.TestCase):
         profiles = ((146, 1024, 12), (141, 1024, 12), (145, 1024, 12), (145, 1024, 2))
         self.assertEqual(t.PROFILES, profiles)
         if real:
-            blobs = t.unpack(t.OUTPUT.read_bytes())
+            data = t.OUTPUT.read_bytes()
+            self.assertEqual(hashlib.sha256(data[:-32]).digest(), data[-32:])
+            blobs = t.unpack(data)
         else:
             blobs = []
             for fmt, side, count in profiles:
@@ -272,6 +350,8 @@ class Container(unittest.TestCase):
                 blobs.append(t.ktx((fmt, side, count), levels))
         layers = json.loads(t.LOCK.read_text())["layers"]
         for j, (fmt, side, count) in enumerate(profiles):
+            self.assertEqual(struct.unpack_from("<I", blobs[j], 40)[0], 11)
+            coarser = {}
             for m, raw in self.read_array(blobs[j], fmt, side, count):
                 if not real:
                     continue
@@ -280,23 +360,40 @@ class Container(unittest.TestCase):
                     words = np.frombuffer(raw if j == 2 else raw[:stride], "<u8").reshape(-1, 2)
                     self.assertTrue(np.all(words[:, 0] >> 49 == 32767))
                     self.assertTrue(np.all(words[:, 1] & 1 == 1))
-                if m:
+                if m and j != 2:
                     continue
                 for i in range(count):
-                    p = t.decode(raw[i*stride:(i+1)*stride], side, fmt)
+                    p = t.decode(raw[i*stride:(i+1)*stride], side >> m, fmt)
+                    if j == 2:
+                        # read_array walks coarse to fine. Allow two 8-bit codes
+                        # for independent BC7 endpoint fits on adjacent levels.
+                        rough = p[..., 0].mean()
+                        if i in coarser:
+                            self.assertLessEqual(rough, coarser[i] + 2, (i, m))
+                        coarser[i] = rough
+                        if m:
+                            continue
                     self.assertLess(t.seam_ratio(p), 2.2, (j, i))
                     if j == 0:
                         rgb = p[..., :3]
                         self.assertGreater(rgb.min(), 0)
                         self.assertLess(rgb.max(), 255)
-                        y = (t.linear(rgb/255)*t.LUMA).sum(2).mean()
-                        self.assertAlmostEqual(y, layers[i]["calibration"]["reflectance"], delta=.003)
-                        lo, hi = {3: (.24, .30), 9: (.035, .06)}.get(i, (.08, .28))
-                        self.assertTrue(lo <= y <= hi)
+                        name = layers[i]["name"]
+                        y = (t.linear(rgb.astype("f")/255)*t.LUMA).sum(2)
+                        self.assertAlmostEqual(y.mean(), t.GRADES[name].reflectance, delta=.003)
+                        lo, hi = np.percentile(y, (5, 95))
+                        self.assertGreater(hi - lo, (.05 if name == "dry_sand" else .45)*y.mean(), name)
+                        if name == "meadow_turf":
+                            r, g, b = rgb.mean((0, 1))
+                            self.assertTrue(b < r < g)
+                            self.assertTrue(np.all(rgb.min(2) >= .45*rgb.max(2)))
                         self.assertGreaterEqual(np.ptp(p[..., 3]), 250)
                         self.assertLess(t.seam_ratio(p[..., 3]), 2.2)
                     if j == 2:
                         self.assertAlmostEqual(p[..., 0].mean()/255, layers[i]["calibration"]["roughness"], delta=.01)
+                    if j == 3 and i == 0:
+                        self.assertTrue(np.all(p[..., :3].std((0, 1)) > 20))
+                        self.assertTrue(np.all(p[..., 3] == 255))
                     if j == 3 and i == 1:
                         self.assertGreater(np.ptp(p[..., 2]), 240)
                         self.assertGreater(np.ptp(p[..., 1]), 200)
