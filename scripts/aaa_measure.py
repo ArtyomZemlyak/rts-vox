@@ -124,6 +124,91 @@ def measure(root, model, shot=None):
     return result
 
 
+def measure_v9(maps, samples, tr, uv, scale, zoom, primary, original):
+    """Decoded mip-zero comparator. Preserve the Phase 1 screen-hit weighting."""
+    from aaa_uv import raster
+    side = len(maps["orm"])
+    owner = raster(samples["uv"],side,owners=True)
+    surface = owner>0
+    primary_mask = np.r_[False,samples["materials"]==primary][owner]
+    primary_mask[:round(side*920/4096)] = False
+    labels,_ = nd.label(primary_mask,np.ones((3,3)))
+    labels[~nd.binary_erosion(primary_mask,iterations=5)] = 0
+    labels[np.bincount(labels.ravel())[labels]<512] = 0
+    _,x,y = visible(tr,uv,scale,zoom,side)
+    selected = labels[y,x]>0
+    result = dict(buried_visible=int(((y>=.188*side)&(y<.209*side)).sum()),
+                  emission_leaks=emission_leaks(uv[uv[:,:,1].min(1)>.125],maps["emissive"],side))
+    result["visible"] = int(selected.sum())
+    sx,sy = x[selected],y[selected]
+    rgb = maps["albedo"][sy,sx,:3].astype(float)/255
+    linear = np.where(rgb<=.04045,rgb/12.92,((rgb+.055)/1.055)**2.4)
+    Y = linear @ [.2126,.7152,.0722]
+    L = np.where(Y>(6/29)**3,116*np.cbrt(Y)-16,903.2963*Y)
+    A,R,M = maps["orm"][sy,sx,:3].T.astype(float)/255
+    components = labels[sy,sx]
+    def spans(ids,a):
+        return [np.ptp(np.percentile(a[ids==i],[10,90])) for i in np.flatnonzero(np.bincount(ids)>=512)]
+    for key,a in (("L",L),("rough",R),("ao",A),("metal",M)):
+        result[key] = np.percentile(a,[10,50,90]).tolist()
+        ranges = spans(components,a)
+        if not ranges:
+            raise ValueError("No visible primary regions")
+        result["regions"] = len(ranges)
+        result[key+"_span"] = float(np.median(ranges))
+    if "panel" in samples:
+        ids = samples["panel"][owner[sy,sx]-1]
+        result["panels"] = {str(i):dict(hits=int((ids==i).sum()),
+                            rough=np.percentile(R[ids==i],[10,50,90]).tolist(),
+                            light=np.percentile(L[ids==i],[10,50,90]).tolist())
+                            for i in np.flatnonzero(np.bincount(ids)>=512)}
+    for key in ("albedo","orm","normal"):
+        src = original[key][surface,:3].astype("f")
+        dst = maps[key][surface,:3].astype("f")
+        err = abs(src-dst)
+        rms = float(np.sqrt(np.mean(err**2,dtype=float)))
+        result[key] = dict(rms=rms,psnr=float(20*np.log10(255/max(rms,1e-10))),
+                           peak=int(err.max()),over64=int((err.max(1)>64).sum()))
+        if key=="normal":
+            result[key]["nonflat"] = float((np.linalg.norm(dst[:,:2]-127.5,axis=1)>2).mean())
+            def unit(a):
+                n = a/127.5-1
+                return n/np.maximum(np.linalg.norm(n,axis=1,keepdims=True),.001)
+            dot = (unit(src)*unit(dst)).sum(1)
+            result[key]["angle99"] = float(np.percentile(np.degrees(np.arccos(np.clip(dot,-1,1))),99))
+    return result
+
+
+def validate_v9(result, audit):
+    if (result["layout"]["mirror_charts"] or audit["layout"]["shared_texels"]
+            or audit["overlap"] or result["buried_visible"] or any(result["emission_leaks"])):
+        raise ValueError("V9 exterior visibility or UV ownership violation")
+    for key in ("albedo","orm"):
+        if result[key]["over64"]:
+            raise ValueError(f"V9 occupied {key} error above 64 levels")
+
+
+def compare_package(root, model):
+    from aaa_audit import read_vxm
+    from aaa_recipe import FINISHES,sha
+    root = Path(root)
+    baked = root/"baked"
+    vx = root/"studio/model.vxm"
+    stats = json.loads((root/"studio/stats.json").read_text(encoding="utf8"))
+    maps = read_vxm(vx)["maps"]
+    p,_,u,_,f,*_ = load_glb_merged(baked/MODELS[model].glb)
+    original = {}
+    for key in ("normal","orm","albedo"):
+        with Image.open(baked/(key+".png")) as im:
+            original[key] = np.asarray(im.convert("RGB"))
+    with np.load(baked/"samples/surface.npz") as samples:
+        result = measure_v9(maps,samples,p[f],u[f],stats["scale_m"],.49 if model.endswith("t1") else .72,
+                            FINISHES[model].primary,original)
+    return dict(result, sha=sha(vx), size=vx.stat().st_size, cells=stats["cells"],
+                vertices=stats["sliced_verts"],triangles=stats["sliced_tris"],
+                layout=json.loads((baked/"layout.json").read_text()))
+
+
 def _measure_one(model, package, shot=None):
     metrics = measure(package, model, shot)
     baked = Path(package)/"baked"
@@ -141,6 +226,7 @@ if __name__ == "__main__":
     parser.add_argument("model",nargs="?",choices=MODELS)
     parser.add_argument("package",nargs="?",type=Path,help="Directory containing baked and studio")
     parser.add_argument("shot",nargs="?",type=Path,help="Original 1600x900 exposed-view capture")
+    parser.add_argument("--v9",action="store_true",help="Measure decoded v2 maps against archived Cycles ownership")
     parser.add_argument("--root",type=Path,default=Path("D:/rts-vox-aaa-20261219/v8-macro-crisp"),
                         help="V8 workspace root when measuring all four flagship models")
     args = parser.parse_args()
@@ -167,4 +253,5 @@ if __name__ == "__main__":
             with Image.open(args.shot) as capture:
                 if capture.size!=(1600,900):
                     parser.error("Use a native 1600x900 capture")
-        print(json.dumps(_measure_one(args.model, args.package, args.shot), indent=2))
+        report = compare_package(args.package,args.model) if args.v9 else _measure_one(args.model,args.package,args.shot)
+        print(json.dumps(report, indent=2))

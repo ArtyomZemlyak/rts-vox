@@ -16,6 +16,17 @@ fn armor_unit(v:vec3<f32>,fallback:vec3<f32>)->vec3<f32> {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var p = pbr_input_from_standard_material(in, front);
+    let rough = p.material.perceptual_roughness;
+    let emissive_peak = max(p.material.emissive.r, max(p.material.emissive.g, p.material.emissive.b));
+    let coat = 1.0 - smoothstep(0.05, 0.35, emissive_peak);
+#ifndef SCREEN_SPACE_AMBIENT_OCCLUSION
+    // Bevy already estimates specular visibility in its SSAO variant. Else
+    // reuse the filtered ORM read, excluding glass, lights and cold wrecks.
+    let cavity = 1.0 - clamp(p.diffuse_occlusion.r, 0.0, 1.0);
+    let shell = coat * smoothstep(0.12, 0.20, rough) * (1.0 - smoothstep(0.72, 0.78, rough));
+    let visibility = 1.0 - shell * cavity * (0.32 + 0.48 * cavity);
+    p.specular_occlusion = min(p.specular_occlusion, visibility);
+#endif
 #ifdef VERTEX_TANGENTS
 #ifdef VERTEX_UVS_A
     let coord = in.uv * 100.0;
@@ -28,9 +39,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let uv_per_world = max(length(dcdx), length(dcdy)) / w_deriv;
     scale_guard = smoothstep(0.12, 0.55, uv_per_world);
 #endif
-    let rough = p.material.perceptual_roughness;
-    let emissive_peak = max(p.material.emissive.r, max(p.material.emissive.g, p.material.emissive.b));
-    let surface_mask = smoothstep(0.14, 0.42, rough) * (1.0 - smoothstep(0.05, 0.35, emissive_peak));
+    let surface_mask = smoothstep(0.14, 0.42, rough) * coat;
     let fade = (1.0 - smoothstep(0.65, 3.5, footprint)) * surface_mask * scale_guard;
     if fade > 0.001 {
         let g = textureSampleGrad(grain_texture, grain_sampler, coord, dcdx, dcdy);
@@ -46,8 +55,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let r = base + vec3<f32>(0.0, 0.0, 1.0);
         let u = vec3<f32>(-xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
         p.N = armor_unit(frame * (r * (dot(r, u) / max(r.z, 0.05)) - u), n);
-        p.material.perceptual_roughness = clamp(rough + (g.b - 0.5) * 0.14 * fade, 0.0, 1.0);
-        p.material.base_color = vec4<f32>(p.material.base_color.rgb * (1.0 + (g.a - 0.5) * 0.065 * fade), p.material.base_color.a);
+        let gain = mix(0.08, 0.18, smoothstep(0.24, 0.55, rough));
+        let floor_r = select(0.105, 0.78, rough >= 0.78);
+        p.material.perceptual_roughness = clamp(rough + (g.b - 0.5) * gain * fade, floor_r, 1.0);
+        p.material.base_color = vec4<f32>(p.material.base_color.rgb * (1.0 + (g.a - 0.5) * 0.035 * fade), p.material.base_color.a);
     }
 #endif
 #endif

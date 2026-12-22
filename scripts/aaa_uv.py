@@ -18,7 +18,7 @@ def mark_faces(objects):
                 f.value = value
 
 
-def raster(uv, side, *, conflicts=False, owners=False):
+def raster(uv, side, *, conflicts=False, owners=False, hits_only=False):
     """Half-open edge rule. Return overlap counts and per-triangle sample counts."""
     tr = np.asarray(uv, dtype=np.float64).reshape(-1, 3, 2)
     if not np.isfinite(tr).all() or (tr < -1e-5).any() or (tr > 1.00001).any():
@@ -38,6 +38,8 @@ def raster(uv, side, *, conflicts=False, owners=False):
         left = np.where(use, np.minimum(left, z), left)
         right = np.where(use, np.maximum(right, z), right)
     a, b = [np.ceil(v-.5).astype(int) for v in (left, right)]
+    if hits_only:
+        return np.bincount(ids, b-a, minlength=len(tr))
     img = np.zeros((side, side+1), np.int32)
     np.add.at(img, (ys, a), 1)
     np.add.at(img, (ys, b), -1)
@@ -316,7 +318,7 @@ def _snap_missed_charts(charts, side):
     for idx, chart in enumerate(charts):
         img_uv = chart["packed"].copy()
         img_uv[:, :, 1] = 1.0 - img_uv[:, :, 1]
-        _, h1 = raster(img_uv, side)
+        h1 = raster(img_uv, side, hits_only=True)
         if h1.sum() > 0:
             continue
         det = np.abs(np.linalg.det(img_uv[:, 1:] - img_uv[:, :1]))
@@ -334,7 +336,8 @@ def _snap_missed_charts(charts, side):
             continue
         test_img = shifted.copy()
         test_img[:, :, 1] = 1.0 - test_img[:, :, 1]
-        if raster(test_img, side)[1].sum() > 0 and raster(test_img, side * 2)[1].sum() > 0:
+        if (raster(test_img, side, hits_only=True).sum() > 0
+                and raster(test_img, side * 2, hits_only=True).sum() > 0):
             saved.append((idx, chart["packed"]))
             chart["packed"] = shifted
     if saved:
@@ -345,12 +348,12 @@ def _snap_missed_charts(charts, side):
                 charts[idx]["packed"] = orig
 
 
-def layout(objects, side, emitters):
+def layout(objects, side, emitters, *, share_mirrors=True):
     import bpy
     charts, copies, buried = [], [], {}
     for obj in objects:
         groups, buried[obj] = _charts(obj, emitters)
-        partners = {g["signature"]:g for g in groups if g["side"] == 1}
+        partners = {g["signature"]:g for g in groups if share_mirrors and g["side"] == 1}
         for g in groups:
             src = partners.pop(g["signature"],None) if g["side"] == -1 else None
             if src and len(set(src["keys"])) == len(np.unique(src["tri"])) and (

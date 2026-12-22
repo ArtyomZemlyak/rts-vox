@@ -9,6 +9,28 @@ SCHEMA = "rts-vox.aaa/5"
 MAPS = ("albedo", "normal", "orm", "emissive")
 SCENES = ("scene", "duel", "rear", "rot90", "impact")
 
+
+@dataclass(frozen=True)
+class Bespoke:
+    seed: int
+    quadrant: int
+    pigment: str
+    primary: str
+    roughness: float
+    spread: float
+    lightness: float
+    dust: float
+    serial: str
+    vehicle_panel: str
+
+
+FINISHES = {
+    "eclipse_t1": Bespoke(61709, 0, "eclipse", "obsidian", .49, .26, 23, .19, "E-01", "wing|skirt|cheek"),
+    "aegis_vortex_t1": Bespoke(90217, 1, "aegis", "sand", .55, .30, 69, .28, "AV-17", "scute"),
+    "behemoth": Bespoke(61909, 2, "behemoth", "armor_primary", .53, .34, 36, .37, "07", "shield|cassette"),
+    "nimbus": Bespoke(61309, 3, "nimbus", "carapace_silver", .255, .185, 72, .08, "N-04", "cowl|carapace"),
+}
+
 # Hand-traced paint keep-outs in the 1024² source, including wrap partners.
 # Leave the diagonal joints and their fasteners outside the polygons.
 AEGIS_G = (

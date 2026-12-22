@@ -3,7 +3,7 @@ name: aaa-3d-pbr
 description: Build and verify Blender hero units with VXM2 v2 and v1 voxel ownership, Cycles PBR atlases, independent Studio readback, native fracture captures and an offline showcase.
 ---
 
-# AAA 3D PBR · V8
+# AAA 3D PBR · V8 and V9
 
 Use [Voxel Studio](../voxel-studio/SKILL.md) for shared capture rules, Classic and VXP.
 [Foundry](../foundry-3d/SKILL.md) owns fleet registration. Loading a Studio VXM2
@@ -73,6 +73,24 @@ own directory. Run `scripts/test_vxm2_compile.py` and
   Use 256² emission for verified swatches, preserve full resolution for mixed art.
   The standalone compiler inherits `--tex-size` unless `--emissive-size` is set.
   Only in v1, the four streams share 16,777,216 decoded pixels and a 64 MiB package limit.
+
+## Bespoke exterior finish
+
+Select `--quality v8 --surface v9 --surface-root "$v9/nanobanana"` for
+independently packed plates. Omitting both surface flags retains V8.
+Use the [V9 recipe and publication checklist](references/bespoke-armor.md)
+for the exact source contract, cache, readback and Foundry commands.
+
+- Establish frame, stable part ID, clean finish, serviced area, exposed edge
+  and quiet area before joining. Bind explicit IDs on new mirrored parts.
+  Keep the source recipe and the nine reviewed JPEGs together.
+- Inspect the per-part crop and finish plan, then check both UV resolutions.
+  Bake hull and turret contact independently. Check the direction of runoff,
+  tangent relief, worn metal and IFF keep-outs at the same physical station.
+- Validate the decoded package, genuine negative UV control, native Golden
+  captures and moving highlights. Always use matching run slots. Compare
+  unpaused frame times separately and follow [Voxel Studio](../voxel-studio/SKILL.md#shared-checks)
+  for damage and [Foundry](../foundry-3d/SKILL.md) for registry checks.
 
 ## Legacy V6 finish and inspection
 

@@ -103,6 +103,21 @@ mod tests {
     };
 
     #[test]
+    fn armor_cavity_reuses_visibility_before_lighting() {
+        let shader = include_str!("armor_ext.wgsl");
+        let branch = shader
+            .split_once("#ifndef SCREEN_SPACE_AMBIENT_OCCLUSION")
+            .unwrap()
+            .1;
+        let (correction, lighting) = branch.split_once("#endif").unwrap();
+        assert!(correction.contains("p.diffuse_occlusion.r"));
+        assert!(correction.contains("min(p.specular_occlusion, visibility)"));
+        assert!(!correction.contains("textureSample"));
+        assert!(lighting.contains("apply_pbr_lighting(p)"));
+        assert_eq!(shader.matches("textureSample").count(), 1);
+    }
+
+    #[test]
     fn armor_ext_grain_matches_showcase() {
         let data = grain();
         assert_eq!(data.len(), 512 * 512 * 4);

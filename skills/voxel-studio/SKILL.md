@@ -44,7 +44,12 @@ python scripts/image-preview.py "$shots/0000.png"
 Inspect the companion `*.preview.jpg` first. Use a targeted crop only for a specific
 detail. Paused frames show appearance. Compare performance in identical unpaused runs.
 
-## V8 and world rendering
+## V8, V9 and world rendering
+
+For unique exterior UVs and localized paint, contact, relief and runoff use
+the [V9 bespoke armor workflow](../aaa-3d-pbr/references/bespoke-armor.md).
+Publish all four projects with `--preserve-body` and check the body hashes.
+Use the same Golden camera and binary revision for both sides of a comparison.
 
 VXM2 v2 uses 4096x4096 KTX2 BC7 sRGB albedo, BC5 tangent normal and BC7
 linear ORM, with 256x256 QOI emission and a 2048x2048 BC7 burned ORM.

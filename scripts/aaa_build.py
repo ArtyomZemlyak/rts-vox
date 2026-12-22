@@ -133,7 +133,40 @@ def build(args, run):
     if run.last == "showcase":
         provenance["web"] = {k:sha(args.web_root/"node_modules"/k/"package.json") for k in ("three","esbuild")}
     baked = root/"baked"
-    if args.from_baked:
+    surface = None
+    if args.surface == "v9":
+        from aaa_sources import preflight
+        surface = preflight(args.surface_root, spec.id, root)
+        provenance["surface"] = surface
+    if args.from_samples:
+        from aaa_blender_kit import embed_maps
+        from aaa_surface_v9 import resolve
+        source = args.from_samples.resolve()
+        cached = verify_manifest(source)
+        old = cached["provenance"]
+        if (cached["quality"] != args.quality or old.get("surface") != surface
+                or cached["stages"]["glb"]["status"] != "skipped"
+                or cached["stages"]["bake"]["status"] != "ok"
+                or any(old["scripts"][k] != provenance["scripts"][k] for k in
+                       ("aaa_blender_kit.py", "aaa_uv.py", "aaa_materials.py", "aaa_panels.py",
+                        "aaa_recipe.py", spec.builder+".py"))):
+            raise ValueError("Incompatible V9 sample cache")
+        for name in spec.sources:
+            if old["sources"][name]["sha"] != sha(args.textures/name):
+                raise ValueError(f"V9 bake source changed: {name}")
+        provenance["sample_cache"] = dict(key=cached["key"], path=str(source))
+        for key in ("blender", "backend", "devices", "sources"):
+            provenance[key] = old[key]
+        for step in ("geometry", "uv", "bake"):
+            run.stage(step)
+        shutil.copytree(source/"baked", baked)
+        run.stage("glb")
+        for step in ("geometry", "uv", "bake"):
+            run.data["stages"][step].update(status="imported", reason=cached["key"])
+        provenance["materials"] = json.loads((baked/"materials.json").read_text(encoding="utf8"))
+        paths = resolve(baked, size, spec.emissive_size, surface)
+        embed_maps(baked/spec.glb, paths)
+    elif args.from_baked:
         from aaa_blender_kit import embed_maps, correct_export_tangents
         sources = [args.from_baked/f for f in [spec.glb, *(k+".png" for k in MAPS)]]
         provenance["sources"] = {p.name:sha(p) for p in sources}
@@ -172,7 +205,7 @@ def build(args, run):
             raise RuntimeError(f"OptiX device unavailable, detected {gpus}")
         run.stage("geometry")
         builder = import_module(spec.builder)
-        opts = dict(stage=run.stage, jobs=args.jobs, emissive_size=spec.emissive_size)
+        opts = dict(stage=run.stage, jobs=args.jobs, emissive_size=spec.emissive_size, surface=surface)
         if spec.id == "eclipse_t1":
             builder.bake(root, textures, size, **opts)
         elif spec.id == "aegis_vortex_t1":
@@ -187,6 +220,11 @@ def build(args, run):
     run.stage("readback")
     run.data["audit"] = audit_package(root, spec)
     (root/"audit.json").write_text(json.dumps(run.data["audit"], indent=2), encoding="utf8")
+    if surface:
+        from aaa_measure import compare_package, validate_v9
+        measured = compare_package(root,spec.id)
+        (root/"panel-metrics.json").write_text(json.dumps(measured,indent=2),encoding="utf8")
+        validate_v9(measured,run.data["audit"])
     run.stage("replay")
     studio = root/"studio"
     for name in ("scene","impact"):
@@ -210,6 +248,8 @@ def build(args, run):
         cmd = [blast,"--profile-background","--window","1600,900","--fps-limit","200",
                "--compute-workers","2","--physics-workers","2","--nav-workers","2",
                "--studio",studio,"--view","exposed","--shots",folder]
+        if surface:
+            cmd.extend(["--look", "golden"])
         if slot == "rot90":
             cmd.extend(["--start-battle","--range",studio/"rot90.ron","--zoom",
                         "1.28" if spec.id.endswith("_t1") else "1.62","--frames","65"])
@@ -258,7 +298,15 @@ def main():
     parser.add_argument("--web-root", type=Path, default=BASE/"astra-review/web")
     parser.add_argument("--bin-dir", type=Path, default=Path(os.getenv("CARGO_TARGET_DIR","target"))/"sim-test")
     parser.add_argument("--from-baked", type=Path, help="Reuse an existing GLB and PNGs in a new run")
+    parser.add_argument("--surface", choices=("v8", "v9"), default="v8")
+    parser.add_argument("--surface-root", type=Path, help="Directory containing the nine original JPEG sheets")
+    parser.add_argument("--from-samples", type=Path, help="Verified V9 --stages bake run directory")
     args = parser.parse_args()
+    if args.surface == "v9":
+        if args.quality != "v8" or not args.surface_root or args.from_baked:
+            parser.error("V9 requires --quality v8, --surface-root and fresh or verified V9 samples")
+    elif args.surface_root or args.from_samples:
+        parser.error("--surface-root and --from-samples require --surface v9")
     spec = MODELS[args.model]
     if args.stages == "inspect":
         from aaa_audit import audit_package

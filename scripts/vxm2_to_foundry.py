@@ -56,7 +56,7 @@ def convert(kind, source, *, preserve_body=False, check_only=False):
     nx, ny, nz = stats["dims"]
     split = stats["turret_y"]
     barrels = stats["barrels"]
-    if kind == "EclipseT1":
+    if kind == "EclipseT1" and len(barrels) == 1:
         # Studio exports just the first bore. The opposite one is armoured
         # in the original cells. Keep those roles intact and test both paths.
         (x, y, z), (ex, ey, ez), axis = barrels[0]
@@ -147,7 +147,12 @@ def convert(kind, source, *, preserve_body=False, check_only=False):
                                         encoding="utf8", newline="\n")
     for filename in ("model.vxm", "stats.json"):
         temporary = dest / (filename+".tmp")
-        shutil.copyfile(source / filename, temporary)
+        if filename == "stats.json" and kind == "EclipseT1":
+            # Publish the same two bores that passed the physical body check.
+            temporary.write_text(json.dumps(stats, indent=2, ensure_ascii=False),
+                                 encoding="utf8", newline="\n")
+        else:
+            shutil.copyfile(source / filename, temporary)
         temporary.replace(dest / filename)
     print(kind, len(owners), "cells", len(pins), "pins", len(barrels), "barrels")
 

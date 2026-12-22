@@ -199,10 +199,17 @@ def resolve(folder, size=2048, emission=256):
     def encode(a):
         return np.uint8(np.clip(a*255+.5,0,255))
     maps = dict(albedo=encode(albedo),normal=encode(.5+.5*n),orm=encode(orm))
+    return publish_maps(folder, maps, uv, size, emission, colors)
+
+
+def publish_maps(folder, maps, uv, size, emission, colors, *, prefilter=None):
+    """Shared V8/V9 guard bands, BC block isolation and optical palette."""
     ids = island_ids(raster(uv,size)[0]>0)
     strip_row = int(.206*size)
     padded_ids = dilate(ids,maps,36,strip=strip_row)
     _enforce_bc7_block_purity(ids,padded_ids,maps,strip_row)
+    if prefilter:
+        prefilter(maps,ids)
     for key,base,dark in (("normal",(128,128,255),(128,128,255)),
                           ("albedo",(8,15,26),(44,46,49)),("orm",(255,31,13),(42,156,165))):
         maps[key][:size//8] = base

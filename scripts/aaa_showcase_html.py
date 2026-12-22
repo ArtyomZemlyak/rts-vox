@@ -85,7 +85,7 @@ def manifest_entry(folder):
                 slots={k:folder/v for k,v in data["slots"].items()})
 
 
-def _pack_showcase_glb(src_glb: Path, studio_dir: Path, baked_dir: Path, out_glb: Path) -> str:
+def _pack_showcase_glb(src_glb: Path, studio_dir: Path, baked_dir: Path, out_glb: Path, *, cold=None) -> str:
     """Embed genuine BC7/BC5-decoded textures from `model.vxm` using lossless WebP (`EXT_texture_webp`)."""
     from aaa_audit import glb_chunks, read_vxm, view_bytes
 
@@ -114,6 +114,8 @@ def _pack_showcase_glb(src_glb: Path, studio_dir: Path, baked_dir: Path, out_glb
         vx = read_vxm(vxm_path)
         decoded_maps = vx["maps"]
         tex_origin = "BC7/BC5" if vx["version"] == 2 else "QOI"
+        if cold is not None and "burned_orm" in decoded_maps:
+            Image.fromarray(decoded_maps["burned_orm"]).save(cold, "WEBP", lossless=True, method=4)
 
     doc["images"], doc["textures"] = [], []
     for i, key in enumerate(MAPS):
@@ -165,7 +167,8 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
         baked = Path(e["baked_dir"])
         with tempfile.TemporaryDirectory() as tmp:
             glb = Path(tmp) / "asset.glb"
-            tex_origin = _pack_showcase_glb(baked / e["glb_name"], studio, baked, glb)
+            cold = Path(tmp) / "cold.webp"
+            tex_origin = _pack_showcase_glb(baked / e["glb_name"], studio, baked, glb, cold=cold)
             cards_data.append(
                 dict(
                     id=e["id"],
@@ -175,10 +178,12 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
                     concept_uri=_b64_uri(e.get("concept"), "image/jpeg"),
                     shots=slots(e),
                     glb_uri=_b64_uri(glb, "model/gltf-binary"),
+                    cold_uri=_b64_uri(cold, "image/webp") if cold.exists() else None,
                     stats=stats,
                 )
             )
 
+    generation = "V9" if all((Path(e["baked_dir"])/"story.json").is_file() for e in entries) else "V8"
     payload = json.dumps(cards_data, ensure_ascii=False).replace("<", "\\u003c")
     html = f"""<!doctype html>
 <html lang="ru">
@@ -186,7 +191,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src data: blob:">
-<title>rts-vox · V8 · Танковая мастерская</title>
+<title>rts-vox · {generation} · Танковая мастерская</title>
 <style>
   :root {{ color-scheme: dark; --bg: #080c14; --card: #101726; --border: #22304a; --accent: #38bdf8; --text: #e2e8f0; --muted: #94a3b8; }}
   * {{ box-sizing: border-box; }}
@@ -227,7 +232,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
 </style>
 </head>
 <body>
-<h1>rts-vox · V8 · Танковая мастерская</h1>
+<h1>rts-vox · {generation} · Танковая мастерская</h1>
 <div class="lead">
   Честный показ декодированных карт <b>BC7 / BC5</b> напрямую из опубликованных пакетов <code>model.vxm</code> с единым активным WebGL-контекстом (~320 МиБ VRAM вместо 4× контекстов).
   Нажмите на любую 3D-панель или кнопку управления карточки, чтобы переключить активный WebGL-вьюпорт; нажмите на игровой снимок для увеличения.
@@ -254,27 +259,49 @@ window.addEventListener('keydown', (e) => {{ if (e.key === 'Escape') lightbox.st
 
 const loader = new GLTFLoader();
 const grainPixels = Uint8Array.from(atob('{grain_data}'), c => c.charCodeAt(0));
-function armorShader(shader, grain, strength) {{
+function armorShader(shader, grain, strength, metres) {{
   shader.uniforms.armorGrain = {{value: grain}};
   shader.uniforms.armorStrength = strength;
+  shader.uniforms.armorMetres = {{value: metres}};
+  function once(src, hook, replacement) {{
+    if (src.split(hook).length !== 2) throw new Error('Armor shader hook mismatch: ' + hook);
+    return src.replace(hook, replacement);
+  }}
   shader.fragmentShader = `uniform sampler2D armorGrain;
 uniform float armorStrength;
-` + shader.fragmentShader.replace('#include <normal_fragment_maps>', `
-#include <normal_fragment_maps>
+uniform float armorMetres;
+` + once(shader.fragmentShader, '#include <emissivemap_fragment>', `
+#include <emissivemap_fragment>
+float armorR = roughnessFactor;
+float armorPeak = max(totalEmissiveRadiance.r, max(totalEmissiveRadiance.g, totalEmissiveRadiance.b));
+float coat = 1.0 - smoothstep(0.05, 0.35, armorPeak);
+float shell = coat * smoothstep(0.12, 0.20, armorR) * (1.0 - smoothstep(0.72, 0.78, armorR));
 #ifdef USE_NORMALMAP_TANGENTSPACE
   vec2 coord = vNormalMapUv * 100.0;
-  float footprint = max(length(dFdx(coord)), length(dFdy(coord))) * 512.0;
-  float fade = armorStrength * (1.0 - smoothstep(0.65, 3.5, footprint));
-  vec4 g = texture2D(armorGrain, coord);
-  vec2 xy = (g.rg * 2.0 - 1.0) * fade;
-  vec3 baseN = mapN / max(length(mapN), 0.0001);
-  vec3 r = baseN + vec3(0., 0., 1.);
-  vec3 u = vec3(-xy, sqrt(max(0., 1. - dot(xy, xy))));
-  normal = normalize(tbn * (r * (dot(r, u) / max(r.z, 0.0001)) - u));
-  roughnessFactor = clamp(roughnessFactor + (g.b - 0.5) * 0.16 * fade, 0., 1.);
-  diffuseColor.rgb *= 1.0 + (g.a - 0.5) * 0.08 * fade;
+  vec2 dx9 = dFdx(coord), dy9 = dFdy(coord);
+  float grad9 = max(length(dx9), length(dy9));
+  float metres9 = max(max(length(dFdx(vViewPosition)), length(dFdy(vViewPosition))) * armorMetres, 1e-4);
+  float fade = armorStrength * (1.0 - smoothstep(0.65, 3.5, grad9 * 512.0))
+             * smoothstep(0.14, 0.42, armorR) * coat * smoothstep(0.12, 0.55, grad9 / metres9);
+  if (fade > 0.001) {{
+    vec4 g = textureGrad(armorGrain, coord, dx9, dy9);
+    vec2 xy = (g.rg * 2.0 - 1.0) * fade * mix(0.20, 0.68, smoothstep(0.20, 0.65, armorR));
+    vec3 baseN = vec3(mapN.xy, max(mapN.z, 0.05));
+    vec3 r = baseN / max(length(baseN), 1e-5) + vec3(0., 0., 1.);
+    vec3 u = vec3(-xy, sqrt(max(0., 1. - dot(xy, xy))));
+    vec3 detailN = tbn * (r * (dot(r, u) / max(r.z, 0.05)) - u);
+    normal = length(detailN) > 1e-5 ? detailN / max(length(detailN), 1e-5) : normal;
+    float gain9 = mix(0.08, 0.18, smoothstep(0.24, 0.55, armorR));
+    roughnessFactor = clamp(armorR + (g.b - 0.5) * gain9 * fade, armorR >= .78 ? .78 : .105, 1.);
+    diffuseColor.rgb *= 1.0 + (g.a - 0.5) * 0.035 * fade;
+  }}
 #endif
 `);
+  const ao = once(THREE.ShaderChunk.aomap_fragment,
+    'reflectedLight.indirectSpecular *= computeSpecularOcclusion( dotNV, ambientOcclusion, material.roughness );',
+    `float cavity = 1.0 - clamp(ambientOcclusion, 0.0, 1.0);
+     reflectedLight.indirectSpecular *= 1.0 - shell * cavity * (0.32 + 0.48 * cavity);`);
+  shader.fragmentShader = once(shader.fragmentShader, '#include <aomap_fragment>', ao);
 }}
 
 const link = new URLSearchParams(location.hash.slice(1) || location.search);
@@ -444,7 +471,7 @@ for (const item of DATA) {{
     <div class="grid">
       <div class="panel">
         <div class="panel-hdr">
-          <span>Дневной свет · WebGL (${{item.tex_origin || 'BC7/BC5'}}) · FOV 20°</span>
+          <span>Дневной свет · WebGL (${{item.tex_origin || 'BC7/BC5'}})</span>
           <div style="display:flex;gap:5px;flex-wrap:wrap">
             <select class="ctrl channel" aria-label="Канал текстуры">${{modes.map(m=>`<option>${{m}}</option>`).join('')}}</select>
             <button class="ctrl btn-micro" aria-pressed="true">Micro-Detail: ВКЛ</button>
@@ -453,6 +480,12 @@ for (const item of DATA) {{
             <button class="ctrl btn-strip">Strip-Light Studio</button>
             <button class="ctrl btn-front">3/4 Фронт</button>
             <button class="ctrl btn-rear">3/4 Корма</button>
+            <button class="ctrl btn-ortho" aria-pressed="false">Орто</button>
+            <select class="ctrl detail-size" aria-label="Размер макро">
+              <option value="">Макро · 20°</option>
+              ${{[10,20,30].map(cm=>`<option value="${{cm}}">Поле ${{cm}} см</option><option value="-${{cm}}">До брони ${{cm}} см</option>`).join('')}}
+            </select>
+            <output class="distance"></output>
             <button class="ctrl btn-spin">Башня: вкл</button>
             <button class="ctrl btn-team">Сторона: свои</button>
             <button class="ctrl btn-emission">Питание вкл</button>
@@ -511,6 +544,36 @@ for (const item of DATA) {{
   let radius = 4.5, camFront = new THREE.Vector3(14, 7.5, 13), camRear = new THREE.Vector3(-14, 8.0, 12), initTarget = new THREE.Vector3(0, 1.3, 0);
   let savedCamPos = null, savedTarget = null;
   let loading = false, loaded = false, cameraPresetApplied = false;
+  const metres = Number(st.scale_m ?? 1);
+  const ortho = sec.querySelector('.btn-ortho');
+  let parallel = selected && link.get('ortho') === '1';
+
+  function resizeCamera(aspect) {{
+    camera.aspect = aspect;
+    if (camera.isOrthographicCamera) {{
+      camera.right = camera.top * aspect;
+      camera.left = -camera.right;
+    }}
+    camera.updateProjectionMatrix();
+  }}
+
+  function projection(enabled) {{
+    parallel = enabled;
+    ortho.setAttribute('aria-pressed',String(enabled));
+    const aspect = vp.clientWidth / Math.max(1,vp.clientHeight);
+    const half = (item.id.endsWith('_t1') ? 2.45 : 3.60) / metres;
+    camera = enabled ? new THREE.OrthographicCamera(-half*aspect,half*aspect,half,-half,.005,250)
+                     : new THREE.PerspectiveCamera(20,aspect,.005,250);
+    controls?.dispose();
+    controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.addEventListener('change', updateShadowFrustum);
+    controls.addEventListener('end', save);
+    renderPass.camera = camera;
+    sec.querySelector('.detail-size').value = '';
+    sec.querySelector('.distance').textContent = '';
+  }}
   const materials = new Set(), textures = new Set();
 
   if (selected) {{
@@ -560,7 +623,9 @@ for (const item of DATA) {{
 
   function paint() {{
     if (cold && !coldORM && baseORM) {{
-      coldORM = burned(baseORM);
+      coldORM = item.cold_uri ? new THREE.TextureLoader().load(item.cold_uri) : burned(baseORM);
+      coldORM.flipY = false;
+      coldORM.anisotropy = baseORM.anisotropy;
       textures.add(coldORM);
     }}
     const tint = allied ? [.14, .30, .40] : [.44, .17, .12];
@@ -573,7 +638,7 @@ for (const item of DATA) {{
       else if (mat.userData.team && !neutral) mat.color.setRGB(...rgb, THREE.SRGBColorSpace);
       else mat.color.setRGB(1, 1, 1);
       mat.emissiveIntensity = powered && !cold && !mat.userData.team ? Number(st.emissive_strength ?? 1) : 0;
-      mat.roughnessMap = mat.metalnessMap = (cold && coldORM) ? coldORM : mat.aoMap;
+      mat.aoMap = mat.roughnessMap = mat.metalnessMap = (cold && coldORM) ? coldORM : baseORM;
       mat.roughness = cold ? 1 : Number(st.roughness_scale ?? 1);
       mat.metalness = Number(st.metallic_scale ?? 1);
     }}
@@ -585,6 +650,8 @@ for (const item of DATA) {{
     const cam = [...camera.position.toArray(), ...controls.target.toArray()].map(x => x.toFixed(5)).join(',');
     const state = new URLSearchParams({{ model: item.id, mode: channel.value, cam, bump: +bump, strip: +studio, micro: micro.value }});
     if (!spinTurret) state.set('yaw', THREE.MathUtils.radToDeg(snap).toFixed(2));
+    if (parallel) state.set('ortho','1');
+    if (studio && link.has('angle')) state.set('angle',link.get('angle'));
     history.replaceState(null, '', '#' + state);
   }}
 
@@ -632,12 +699,7 @@ for (const item of DATA) {{
 
     const w = Math.max(320, vp.clientWidth);
     const h = Math.max(240, vp.clientHeight);
-    camera = new THREE.PerspectiveCamera(20, w / h, 0.05, 250);
-    controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.07;
-    controls.addEventListener('change', updateShadowFrustum);
-    controls.addEventListener('end', save);
+    projection(parallel);
 
     hemi = new THREE.HemisphereLight(0xbfd9ff, 0x2b2620, 0.48);
     scene.add(hemi);
@@ -674,8 +736,9 @@ for (const item of DATA) {{
               throw new Error('Missing required PBR texture');
             const mat = obj.material = source.clone();
             mat.userData.team = /team/i.test([source.name, obj.name, obj.parent?.name].join(' '));
-            mat.onBeforeCompile = shader => armorShader(shader, sharedGrain, micro);
-            mat.aoMapIntensity = .95;
+            mat.onBeforeCompile = shader => armorShader(shader, sharedGrain, micro, Number(st.scale_m ?? 1));
+            mat.customProgramCacheKey = () => 'armor-v9';
+            mat.aoMapIntensity = 1;
             mat.normalScale.set(1, obj.geometry.attributes.tangent ? 1 : -1);
             mat.userData.normalY = mat.normalScale.y;
             materials.add(mat);
@@ -757,14 +820,13 @@ for (const item of DATA) {{
       const h = Math.max(240, vp.clientHeight);
       renderer.setSize(w, h);
       composer.setSize(w, h);
-      bloomPass.enabled = useBloom;
+      bloomPass.enabled = useBloom && !studio;
       if (renderer.domElement.parentElement !== vp) {{
         vp.appendChild(renderer.domElement);
       }}
       mountSceneAndLoad(() => {{
         if (activeCard !== cardApi || !scene || !camera) return;
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
+        resizeCamera(w / h);
         renderPass.scene = scene;
         renderPass.camera = camera;
         updateShadowFrustum();
@@ -791,7 +853,7 @@ for (const item of DATA) {{
       if (spinTurret) tSpin += dt * .00072;
       if (studio && !scene.overrideMaterial) {{
         sweep += dt * .0011;
-        scene.environmentRotation.z = 1.24 * Math.sin(sweep);
+        scene.environmentRotation.z = link.has('angle') ? THREE.MathUtils.degToRad(Number(link.get('angle'))) : 1.24 * Math.sin(sweep);
       }}
       if (turretNode && spinTurret) turretNode.rotation.y = Math.sin(tSpin) * 0.45;
       controls.update();
@@ -800,8 +862,7 @@ for (const item of DATA) {{
     }},
     resize() {{
       if (activeCard !== cardApi || !camera || vp.clientWidth <= 0 || vp.clientHeight <= 0) return;
-      camera.aspect = vp.clientWidth / vp.clientHeight;
-      camera.updateProjectionMatrix();
+      resizeCamera(vp.clientWidth / vp.clientHeight);
       renderer.setSize(vp.clientWidth, vp.clientHeight);
       composer.setSize(vp.clientWidth, vp.clientHeight);
     }},
@@ -835,6 +896,7 @@ for (const item of DATA) {{
   }};
   sec.querySelector('.btn-strip').onclick = () => {{
     studio = !studio;
+    bloomPass.enabled = useBloom && !studio;
     if (studio) {{
       channel.value = 'Final';
       spinTurret = false;
@@ -852,6 +914,40 @@ for (const item of DATA) {{
       save();
     }});
   }};
+  ortho.onclick = () => cardApi.activate(() => {{
+    projection(!parallel);
+    camera.position.copy(parallel ? new THREE.Vector3(190,170,-245).setLength(24).add(initTarget) : camFront);
+    controls.target.copy(initTarget);
+    controls.update();
+    save();
+  }});
+  const detail = sec.querySelector('.detail-size');
+  detail.onchange = () => cardApi.activate(() => {{
+    const cm = Number(detail.value);
+    if (!cm) return;
+    const ray = new THREE.Raycaster();
+    // A view preset can replace the camera before the next animation frame.
+    camera.updateMatrixWorld(true);
+    modelRoot.updateWorldMatrix(true,true);
+    ray.setFromCamera(new THREE.Vector2(0,0),camera);
+    const hit = ray.intersectObject(modelRoot,true)[0];
+    if (!hit) {{
+      detail.value = '';
+      sec.querySelector('.distance').textContent = 'Наведите центр на броню';
+      return;
+    }}
+    spinTurret = false;
+    snap = turretNode?.rotation.y || 0;
+    const dist = cm < 0 ? -cm : cm/(2*Math.tan(Math.PI/18));
+    projection(false);
+    detail.value = String(cm);
+    controls.target.copy(hit.point);
+    camera.position.copy(hit.point).addScaledVector(ray.ray.direction,-dist/(100*metres));
+    controls.update();
+    sec.querySelector('.distance').textContent = dist.toFixed(1)+' см до поверхности';
+    sec.querySelector('.btn-spin').textContent = 'Башня: стоп';
+    save();
+  }});
   sec.querySelector('.btn-macro')?.addEventListener('click', () => {{
     spinTurret = false;
     const view = macroViews.get(item.id);
@@ -862,6 +958,7 @@ for (const item of DATA) {{
     cardApi.activate();
     if (camera && controls) {{
       cameraPresetApplied = true;
+      projection(false);
       camera.position.copy(savedCamPos);
       controls.target.copy(savedTarget);
       controls.update();
@@ -872,6 +969,7 @@ for (const item of DATA) {{
   }});
   sec.querySelector('.btn-front').addEventListener('click', () => {{
     cardApi.activate(() => {{
+      projection(false);
       camera.position.copy(camFront);
       controls.target.copy(initTarget);
       controls.update();
@@ -881,6 +979,7 @@ for (const item of DATA) {{
   }});
   sec.querySelector('.btn-rear').addEventListener('click', () => {{
     cardApi.activate(() => {{
+      projection(false);
       camera.position.copy(camRear);
       controls.target.copy(initTarget);
       controls.update();
@@ -896,7 +995,7 @@ for (const item of DATA) {{
   sec.querySelector('.btn-bloom').addEventListener('click', (ev) => {{
     useBloom = !useBloom;
     ev.target.textContent = useBloom ? 'Bloom: вкл' : 'Bloom: выкл';
-    cardApi.activate(() => {{ bloomPass.enabled = useBloom; save(); }});
+    cardApi.activate(() => {{ bloomPass.enabled = useBloom && !studio; save(); }});
   }});
 
   const resizeObs = new ResizeObserver(() => cardApi.resize());
@@ -932,6 +1031,7 @@ function loop(now) {{
 animFrame = requestAnimationFrame(loop);
 
 const visRatios = new Map();
+let initialLoading = true;
 const scrollObs = new IntersectionObserver((entries) => {{
   for (const ent of entries) {{
     const api = ent.target._cardApi;
@@ -942,7 +1042,7 @@ const scrollObs = new IntersectionObserver((entries) => {{
     if (r > bestR) {{ bestR = r; best = api; }}
   }}
   const curR = activeCard ? (visRatios.get(activeCard) ?? 0) : 0;
-  if (best && best !== activeCard && curR < 0.35) {{
+  if (!initialLoading && best && best !== activeCard && curR < 0.35) {{
     best.activate();
   }}
 }}, {{ threshold: [0, 0.25, 0.35, 0.55, 0.8] }});
@@ -955,6 +1055,7 @@ const initial = cards.get(link.get('model')) || cards.values().next().value;
 if (initial) {{
   initial.activate(() => {{
     if (link.get('model') === initial.id) initial.sec.scrollIntoView();
+    initialLoading = false;
   }});
 }}
 </script>

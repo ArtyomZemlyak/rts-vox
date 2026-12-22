@@ -1330,7 +1330,7 @@ def smart_uv_and_bake_pbr(
     turret_pivot: tuple[float, float, float] = (0.0, 0.0, 1.8),
     default_smooth_angle: float = 38.0,
     use_weighted_normals: bool = True,
-    *, stage=None, emissive_size=None, jobs=4,
+    *, stage=None, emissive_size=None, jobs=4, surface=None,
 ) -> dict[str, Path]:
     """Apply modifiers, face-area weighted normals, hero-prioritized UV packing,
     Cycles GPU 4-map PBR baking (albedo, normal, orm, emissive), and GLB export.
@@ -1369,6 +1369,10 @@ def smart_uv_and_bake_pbr(
 
     hull_objs = [o for o in valid_objs if not rotates(o)]
     turret_objs = [o for o in valid_objs if rotates(o)]
+    if surface:
+        from aaa_panels import plan
+        panels = plan(valid_objs, rotates, surface)
+        (out_dir/"surface-plan.json").write_text(json.dumps(panels, indent=2), encoding="utf8")
 
     def _join_group(group: list, merged_name: str, pivot_xyz: tuple[float, float, float]):
         if not group:
@@ -1437,7 +1441,7 @@ def smart_uv_and_bake_pbr(
     for obj in objects:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = objects[0]
-    layout, restore, uv_stats = aaa_uv.layout(objects, tex_size, emitters)
+    layout, restore, uv_stats = aaa_uv.layout(objects, tex_size, emitters, share_mirrors=not surface)
     (out_dir/"layout.json").write_text(json.dumps(uv_stats, indent=2))
     stage("bake")
     bake_side = tex_size*2
@@ -1495,6 +1499,25 @@ def smart_uv_and_bake_pbr(
             timings[img_emissive.name] = 0.
         bake(img_normal, "NORMAL", 8)
         bake(img_ao, "AO", 64)
+        if surface:
+            from aaa_panels import probes
+            contact = make_target("contact", False)
+            with probes(all_mats, surface["model"].endswith("_t1")):
+                # The turret moves. Never imprint its initial yaw into a hull seat.
+                for index, frame in enumerate(objects):
+                    for obj in objects:
+                        obj.select_set(obj == frame)
+                        obj.hide_render = obj != frame
+                    bpy.context.view_layer.objects.active = frame
+                    settings.use_clear = index == 0
+                    try:
+                        bake(contact, "EMIT", 4)
+                        timings[frame.name+"_contact"] = timings.pop(contact.name)
+                    finally:
+                        for obj in objects:
+                            obj.hide_render = False
+                            obj.select_set(True)
+                        bpy.context.view_layer.objects.active = objects[0]
     (out_dir/"bake.json").write_text(json.dumps(dict(seconds=timings, palette_only=palette_only,
                                                       bake_side=bake_side, atlas_side=tex_size), indent=2))
     if not palette_only:
@@ -1507,7 +1530,11 @@ def smart_uv_and_bake_pbr(
         image.filepath_raw = str(work/(name+".png"))
         image.file_format = "PNG"
         image.save()
-    xyz, mats, normals = [], [], []
+    if surface:
+        contact.filepath_raw = str(work/"contact.png")
+        contact.file_format = "PNG"
+        contact.save()
+    xyz, mats, normals, ids = [], [], [], []
     for obj,arr in layout.items():
         mesh = obj.data
         for face in mesh.polygons:
@@ -1515,16 +1542,18 @@ def smart_uv_and_bake_pbr(
                 xyz.append([tuple(obj.matrix_world @ mesh.vertices[i].co) for i in face.vertices])
                 mats.append(mesh.materials[face.material_index].name.split(".")[0])
                 normals.append(tuple(face.normal))
+                if surface:
+                    ids.append(mesh.attributes["aaa_part"].data[face.index].value-1)
     np.savez(work/"surface.npz", uv=triangles, xyz=np.float32(xyz), materials=mats,
-             normals=np.float32(normals), colors=[list(m["em_rgb"]) for m in emitters])
+             normals=np.float32(normals), colors=[list(m["em_rgb"]) for m in emitters],
+             **({"panel":np.int32(ids)} if surface else {}))
     restore()
     from aaa_surface import resolve
     # Standalone V8 builds use the same palette as the recipe runner.
     palette_side = emissive_size or (256 if tex_size == 4096 else tex_size)
-    paths = resolve(out_dir, tex_size, palette_side)
-    p_emissive = paths["emissive"]
-
-    stage("glb")
+    if not surface:
+        paths = resolve(out_dir, tex_size, palette_side)
+        stage("glb")
     p_glb = out_dir / glb_name
     bpy.ops.object.select_all(action="DESELECT")
     for obj in objects:
@@ -1549,6 +1578,11 @@ def smart_uv_and_bake_pbr(
         for stub in stubs.values():
             bpy.data.materials.remove(stub)
     print("Corrected GLB tangents", correct_export_tangents(p_glb), flush=True)
+    if surface:
+        stage("glb")
+        from aaa_surface_v9 import resolve
+        paths = resolve(out_dir, tex_size, palette_side, surface)
+    p_emissive = paths["emissive"]
     embed_maps(p_glb, paths)
     with Image.open(p_emissive) as emitted:
         print(f"[aaa_blender_kit] Exported {p_glb}, PBR {tex_size}px, emission {emitted.width}px", flush=True)
