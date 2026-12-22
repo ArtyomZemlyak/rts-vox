@@ -27,8 +27,33 @@ BINDINGS = HOME / f"{SLUG}.bin"
 OUTPUT = kit.ROOT / "out" / SLUG
 GROUND, SIDE, CELL = 272, 10000, 16
 
+# Heights relative to the waterline, at 1.6 m sample spacing. The shallow
+# eastern tongue separates the two lobes. Keep the whole wet contour inside
+# one seed box, including after the engine rounds the bilinear surface.
+POND_X, POND_Z, WATERLINE = 4968, 3800, -5
+POND_BED = (
+    (4,  4,   4,   4,   4,  4, 4),
+    (4,  2,  -1,  -2,   1,  3, 4),
+    (3, -3,  -9, -13,  -9, -4, 4),
+    (3, -5, -18, -24, -10,  1, 4),
+    (3, -6, -20, -27, -11,  4, 4),
+    (4, -3, -14, -24, -17, -4, 3),
+    (4,  1,  -6, -13, -12, -6, 3),
+    (4,  4,   1,  -2,  -3, -1, 3),
+    (4,  4,   4,   4,   4,  4, 4),
+)
+
+# Small overlapping rock mounds, independent of the architectural owners.
+# Centre offsets, horizontal radii and crest above grade, in 100 mm units.
+SHORE_ROCKS = (
+    (-52,-24, 10,14,7), (-47,-37, 7,8,4), (-56,-14, 6,5,3),
+    (38,-5, 7,9,5), (44,2, 6,7,3),
+    (-26,56, 12,9,8), (-37,49, 7,6,3), (48,38, 6,8,4),
+)
+
 # Road centre lines are graded by the engine. A broad central advance,
 # two flanking routes and a return loop through the acceleration straight.
+VALLEY_ROAD = (56, [(2900,6160), (3270,5740), (3540,5340), (3860,4960), (4430,4430)])
 ROADS = (
     (96, [(1480,1480), (3040,3040), (4600,4600), (5700,5700), (8520,8520)]),
     (80, [(2040,1680), (2860,1900), (3720,2490), (4490,2970), (4860,3160),
@@ -42,7 +67,7 @@ ROADS = (
     (56, [(6140,3240), (6090,3350), (6080,3520), (6080,3660)]),
     (64, [(7120,4500), (6990,4820), (6740,5100), (6390,5320),
           (5850,5460), (5650,5650)]),
-    (56, [(2900,6160), (3270,5740), (3540,5340), (3860,4960), (4430,4430)]),
+    VALLEY_ROAD,
 )
 
 # Feathered ellipses leave gaps for the tank route and both deployment squares.
@@ -90,17 +115,35 @@ def sample(x, z):
         if 3690 < z < 4250 and min(abs(x-c) for c in (5400,5560,5720)) < 34 + 6*grain:
             mat = 10
 
-    # A shallow, winding drainage cut runs west of the control tower.
-    # The collecting pool has a level bed and a lip above the waterline.
+    # Keep the winding swale above the waterline on both sides of the pond.
     if 4500 < x < 5160 and 3170 < z < 4250:
         channel = 4976 + 75*sin((z-3800)/155)
         cut = smooth((105-abs(x-channel))/95) * smooth((z-3220)/400) * smooth((4230-z)/360)
-        pool = smooth((160-hypot(x-4976, (z-3800)*.81))/62)
-        wet = max(.76*cut, pool)
-        rise = rise*(1-wet) - 32*wet
-        if wet > .18:
-            mat = 6 if wet < .48 else 10
+        dx, dz = x-POND_X, z-POND_Z
+        shore = hypot(dx - 12*sin(dz/37), dz*.78)
+        bank = max(cut, smooth((166-shore)/92))
+        rise = rise*(1-bank) - 2*bank
+        gravel = bank + .13*sin(dx/17 + dz/29) + .09*cos(dz/13)
+        if gravel > .32:
+            mat = 10 if gravel > .66 else 6
+        if abs(dx) <= 3*CELL and abs(dz) <= 4*CELL:
+            bed = POND_BED[4 + dz//CELL][3 + dx//CELL]
+            rise = WATERLINE + bed
+            mat = 6 if bed <= -17 else 10
     return GROUND + round(rise), mat
+
+
+def road_distances(road, margin):
+    """Yield signed distances from each nearby sample to each segment's verge."""
+    width, points = road
+    axis = range(CELL // 2, SIDE, CELL)
+    for (x,z), (u,w) in zip(points, points[1:]):
+        dx, dz = u-x, w-z
+        for j in range(max(0,(min(z,w)-margin)//CELL), min(len(axis),(max(z,w)+margin)//CELL)):
+            for i in range(max(0,(min(x,u)-margin)//CELL), min(len(axis),(max(x,u)+margin)//CELL)):
+                a, b = axis[i]-x, axis[j]-z
+                t = min(1., max(0., (a*dx+b*dz)/(dx*dx+dz*dz)))
+                yield i, j, hypot(a-t*dx, b-t*dz) - width/2
 
 
 def heightfield():
@@ -108,18 +151,25 @@ def heightfield():
     grid = [[sample(x, z) for x in axis] for z in axis]
     # Blend the acceleration loop into the hills outside the engine's
     # short road grade. Sample only the neighbourhood of each segment.
-    for width, points in ROADS[1:3]:
-        for (x,z), (u,w) in zip(points, points[1:]):
-            dx, dz = u-x, w-z
-            for j in range(max(0,(min(z,w)-400)//CELL), min(len(axis),(max(z,w)+400)//CELL)):
-                for i in range(max(0,(min(x,u)-400)//CELL), min(len(axis),(max(x,u)+400)//CELL)):
-                    a, b = axis[i]-x, axis[j]-z
-                    t = min(1., max(0., (a*dx+b*dz)/(dx*dx+dz*dz)))
-                    d = hypot(a-t*dx, b-t*dz) - width/2
-                    if d < 340:
-                        h, m = grid[j][i]
-                        h = GROUND + round((h-GROUND)*smooth((d-34)/306))
-                        grid[j][i] = h, 10 if d < 28+6*sin(i+j) else (0 if d < 150 else m)
+    for road in ROADS[1:3]:
+        for i, j, d in road_distances(road, 400):
+            if d < 340:
+                h, m = grid[j][i]
+                h = GROUND + round((h-GROUND)*smooth((d-34)/306))
+                grid[j][i] = h, 10 if d < 28+6*sin(i+j) else (0 if d < 150 else m)
+
+    # The western spur crosses a ridge almost 30 m above the road. Give
+    # it a broad, varying valley beyond the engine's 8 m grading shoulder.
+    # Use the nearest segment there so bends don't get cut several times.
+    valley = {}
+    for i, j, d in road_distances(VALLEY_ROAD, 900):
+        valley[i,j] = min(d, valley.get((i,j), 900))
+    for (i,j), d in valley.items():
+        span = 620 + 80*sin(axis[i]/243) + 60*cos(axis[j]/319)
+        if d < 80 + span:
+            h, m = grid[j][i]
+            h = GROUND + round((h-GROUND)*smooth((d-80)/span))
+            grid[j][i] = h, 0 if m == 6 and h < GROUND+180 else m
     return "".join(f"{h << 4 | m:04x}" for row in grid for h, m in row)
 
 
@@ -181,8 +231,9 @@ def structures():
         add("wall_plain", 2, x,0,z, x+72,25,z+10)
         add("rail", 3, x,25,z, x+72,28,z+10)
 
-    # 12 x 15 m, 1 m deep. Water is simulated and never owns a mesh.
-    add("", 11, 4916,-32,3725, 5036,-22,3875)
+    # Solid terrain clips the fill at seed time. The loader budgets the
+    # entire bounding box (88 x 110 x 27), including its dry corners.
+    add("", 11, POND_X-44,WATERLINE-27,POND_Z-55, POND_X+44,WATERLINE,POND_Z+55)
     return blocks, owners
 
 
@@ -207,6 +258,9 @@ def scenes():
     rows = [f"        (min: ({x},{y},{z}), max: ({u},{v},{w}), material: {m}),"
             for x,y,z,u,v,w,m in blocks]
     roads = [f"        (width: {width}, points: {points})," for width, points in ROADS]
+    rocks = [f"        (min: ({POND_X+dx-rx},{GROUND+WATERLINE},{POND_Z+dz-rz}), "
+             f"max: ({POND_X+dx+rx},{GROUND+h},{POND_Z+dz+rz})),"
+             for dx,dz,rx,rz,h in SHORE_ROCKS]
     woods = [f"        (min: ({x},{z}), max: ({u},{w}), density: {d}, fade_at_edge: true),"
              for x,z,u,w,d in WOODS]
     n = SIDE // CELL
@@ -237,6 +291,10 @@ def scenes():
     roads: [
 {lines(roads)}
     ],
+    mounds: [
+{lines(rocks)}
+    ],
+    rock_mounds: {list(range(len(rocks)))},
     forest_regions: Some([
 {lines(woods)}
     ]),

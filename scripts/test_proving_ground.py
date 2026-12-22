@@ -39,7 +39,8 @@ class ProvingGroundTests(unittest.TestCase):
         blocks, ground = kit.legacy._parse_scene_blocks_and_ground(self.text)
         self.assertEqual(self.owners["blocks"], blocks)
         self.assertEqual(self.owners["ground"], ground)
-        self.assertLessEqual(len(blocks), 384)
+        self.assertEqual(len(blocks), 98)
+        self.assertEqual(sum(bool(k) for k in self.owners["kinds"]), 89)
         for block, kind in zip(blocks, self.owners["kinds"], strict=True):
             self.assertEqual(bool(kind), block[6] not in (0, 11))
             for lo, hi, limit in zip(block[:3], block[3:6], (10000, 1024, 10000)):
@@ -52,7 +53,19 @@ class ProvingGroundTests(unittest.TestCase):
                 for j in range((z-8)//16, (w-9)//16+2)
                 for i in range((x-8)//16, (u-9)//16+2)}
 
-    def test_terrain_and_water(self):
+    def ground_at(self, x, z):
+        # Match RangeHeightfield::height at voxel resolution. Round only
+        # once, after interpolating both axes around the sample centres.
+        i, dx = divmod(x-8, 16)
+        j, dz = divmod(z-8, 16)
+        k = j*625+i
+
+        def row(index):
+            return (self.samples[index] >> 4)*(16-dx) + (self.samples[index+1] >> 4)*dx
+
+        return (row(k)*(16-dz) + row(k+625)*dz + 128)//256
+
+    def test_terrain(self):
         self.assertIn("authored_surface: true", self.text)
         self.assertIn("procedural_relief: false", self.text)
         self.assertTrue(all(0 < v >> 4 < 1024 and v & 15 in (0, 6, 7, 8, 10)
@@ -63,11 +76,63 @@ class ProvingGroundTests(unittest.TestCase):
         self.assertGreater(max(self.heights(5300,4400,5900,4700)), 460)
         for x in (5304,5480,5640,5816):
             self.assertGreater(min(self.heights(x,3890,x+1,3900)), 292)
+
+    def test_shelved_pond(self):
         water, = [b for b in self.owners["blocks"] if b[6] == 11]
         x,y,z,u,v,w,_ = water
-        self.assertEqual(self.heights(x,z,u,w), {y})
         self.assertLess(v, pg.GROUND)
         self.assertLessEqual((u-x)*(v-y)*(w-z), 262144)
+        # Seeding skips solid terrain. A dry border on every side means
+        # no visible face of the water can be a clipped box edge.
+        depth = {(a,b): v-self.ground_at(a,b) for a in range(x,u) for b in range(z,w)}
+        wet = {p for p,d in depth.items() if d > 0}
+        self.assertTrue(all(x < a < u-1 and z < b < w-1 for a,b in wet))
+        self.assertGreater(len(wet), (u-x)*(w-z)//2)
+        self.assertEqual(max(depth.values()), v-y)
+        self.assertTrue(25 <= depth[pg.POND_X,pg.POND_Z] <= 35)
+        self.assertGreater(sum(0 < d <= 5 for d in depth.values()), len(wet)//4)
+        self.assertGreater(sum(d >= 20 for d in depth.values()), len(wet)//20)
+
+        seen = set()
+        todo = [(pg.POND_X, pg.POND_Z)]
+        while todo:
+            a,b = todo.pop()
+            if (a,b) in seen:
+                continue
+            seen.add((a,b))
+            for q in ((a-1,b), (a+1,b), (a,b-1), (a,b+1)):
+                self.assertLessEqual(abs(depth[a,b]-depth[q]), 1)
+                if q in wet:
+                    todo.append(q)
+                else:
+                    self.assertEqual(self.samples[q[1]//16*625+q[0]//16] & 15, 10)
+        self.assertEqual(seen, wet)
+        # The eastern bank curves inward between the two lobes.
+        east = [max(a for a,b in wet if b == pg.POND_Z+dz) for dz in (-32,0,32)]
+        self.assertLess(east[1]+6, min(east[0],east[2]))
+
+    def test_shore_rocks(self):
+        (x,_,z,u,v,w,_), = [b for b in self.owners["blocks"] if b[6] == 11]
+        mounds = self.text.split("    mounds: [", 1)[1].split("],", 1)[0]
+        rocks = re.findall(r'min: \((\d+),(\d+),(\d+)\), max: \((\d+),(\d+),(\d+)\)', mounds)
+        self.assertTrue(3 <= len(rocks) <= 16)
+        self.assertIn(f"rock_mounds: {list(range(len(rocks)))}", self.text)
+        for rock in rocks:
+            a,lo,b,c,hi,d = map(int, rock)
+            self.assertTrue(lo <= v < pg.GROUND < hi)
+            self.assertTrue(x-32 <= a < c <= u+32 and z-32 <= b < d <= w+32)
+            self.assertGreaterEqual(min(self.ground_at(i,j) for i in range(a,c) for j in range(b,d)), v)
+
+    def test_western_pass(self):
+        # Cross the high ridge on both sides of the spur. The engine's
+        # short grade must meet a low shoulder, with hills still beyond it.
+        for x,z in ((3297,5700), (3405,5540), (3513,5380)):
+            for side in (-1,1):
+                profile = [self.ground_at(x+side*d,z+side*d)-pg.GROUND
+                           for d in range(0,401,16)]
+                self.assertEqual(profile[:5], [0]*5)
+                self.assertGreater(max(profile), 50)
+                self.assertLessEqual(max(abs(a-b) for a,b in zip(profile,profile[1:])), 25)
 
     def test_bases_and_firing_lines(self):
         self.assertIn("battle: true", self.text)

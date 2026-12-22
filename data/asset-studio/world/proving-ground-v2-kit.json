@@ -2,7 +2,7 @@
   "schema": "world-kit/1",
   "world_mm": 100,
   "map": "data/range-proving-ground-v2.ron",
-  "blocks_sha256": "7c7b72dfedddcb7b7c0a4050589e84c6466d07a2b66edc89fcdc7900b4137fe3",
+  "blocks_sha256": "05b4236935cbd4a80b84c6844d25fc68efc3f75a537ad84c679539bec4bd8bef",
   "owners": {
     "stone": [
       0,
