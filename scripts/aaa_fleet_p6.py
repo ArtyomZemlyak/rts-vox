@@ -103,7 +103,8 @@ def build(kind,args):
     compile_asset(kind,args,body,UNITS[kind],sculpt(kind),materials,proofs)
 
 
-def compile_asset(kind,args,body,spec,mesh,make_maps,make_proofs,*,compact=False,recesses=None):
+def compile_asset(kind,args,body,spec,mesh,make_maps,make_proofs,*,compact=False,recesses=None,
+                  damage_proof=None):
     """Shared frozen-grid compiler for both frontline waves."""
     title,call,dims,split,sha = spec
     mm = body["mm"]
@@ -172,8 +173,11 @@ def compile_asset(kind,args,body,spec,mesh,make_maps,make_proofs,*,compact=False
         vx.intact_stats(stats,block)
         intact = metres(a["intact_vertices"],dims,pitch),a["intact_triangles"]
         shield = make_proofs(kind,*intact,data["maps"],args.proof)
-        render(metres(a["mesh_vertices"],dims,pitch),a["mesh_triangles"],data["maps"],shield,
-               args.proof/f"{kind}-damage.preview.jpg",(.63,.51,.89))
+        if damage_proof:
+            damage_proof(kind,a,data["maps"],shield,args.proof)
+        else:
+            render(metres(a["mesh_vertices"],dims,pitch),a["mesh_triangles"],data["maps"],shield,
+                   args.proof/f"{kind}-damage.preview.jpg",(.63,.51,.89))
         # Measure the actual serialized GLB bearing before sealing its provenance.
         from aaa_hero_export import encode_glb
         from aaa_audit import glb_chunks

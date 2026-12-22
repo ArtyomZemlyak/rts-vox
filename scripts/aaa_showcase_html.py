@@ -56,6 +56,7 @@ def _bundle(source: str, web_root: Path) -> str:
 CAPTIONS = {"clean":"Целая модель · вид спереди", "rear":"Корма", "duel":"Дуэль", "ready":"Исходная позиция",
             "scene_break":"Разрушение · центральный удар",
             "damage_mesh":"Сетка повреждений · привязка к вокселям",
+            "breach":"Студийный разрез · локальное разрушение",
             "cells":"F3 · Воксели", "grid":"F4 · Сетка", "break":"Момент разрушения",
             "after6":"Через 6 тиков", "after180":"Через 180 тиков", "cold":"Остывший остов",
             "survival":"Повреждённая машина · ядро цело",
@@ -189,6 +190,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
                     tex_origin=tex_origin,
                     concept_uri=_b64_uri(e.get("concept"), "image/jpeg"),
                     shots=slots(e),
+                    views=e.get("views"),
                     glb_uri=_b64_uri(glb, "model/gltf-binary"),
                     cold_uri=_b64_uri(cold, "image/webp") if cold.exists() else None,
                     stats=stats,
@@ -198,8 +200,8 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
     generation = "V9" if all((Path(e["baked_dir"])/"story.json").is_file() for e in entries) else "V8"
     phase4 = all(e.get("phase4") for e in entries)
     if phase4:
-        generation = "Phase 7" if any(e.get("phase7") for e in entries) else (
-            "Phase 6" if any(e.get("phase6") for e in entries) else "Phase 4")
+        generation = next((f"Phase {n}" for n in (8,7,6,4)
+                           if any(e.get(f"phase{n}") for e in entries)), "Phase 4")
     shots_title = "Ракурсы модели · VXM2" if phase4 else "Игровые кадры · blast.exe · AgX"
     # Keep the large binary strings out of the initial JSON parse. The viewer
     # reads only the selected GLB, and the builder writes them one at a time.
@@ -211,7 +213,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src data: blob:">
-<title>rts-vox · {generation} · Танковая мастерская</title>
+<title>rts-vox · {generation} · Мастерская техники и сооружений</title>
 <style>
   :root {{ color-scheme: dark; --bg: #080c14; --card: #101726; --border: #22304a; --accent: #38bdf8; --text: #e2e8f0; --muted: #94a3b8; }}
   * {{ box-sizing: border-box; }}
@@ -272,13 +274,13 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
 </style>
 </head>
 <body>
-<h1>rts-vox · {generation} · Танковая мастерская</h1>
+<h1>rts-vox · {generation} · Мастерская техники и сооружений · {len(entries)}</h1>
 <div class="lead">
   Материалы <b>BC7 / BC5</b> из опубликованных пакетов <code>model.vxm</code>. Один активный контекст WebGL.
   Нажмите на 3D-панель для осмотра модели или на снимок для увеличения.
 </div>
 <nav id="fleet-nav" hidden></nav>
-<div id="root" class="{'fleet' if generation in ('Phase 6','Phase 7') else ''}"></div>
+<div id="root" class="{'fleet' if generation in ('Phase 6','Phase 7','Phase 8') else ''}"></div>
 <div id="lightbox"><img id="lightbox-img" src="" alt="Zoomed view"></div>
 
 <!-- embedded models -->
@@ -655,11 +657,16 @@ for (const item of DATA) {{
   const cavityEnabled = {{ value: 1 }};
   const ortho = sec.querySelector('.btn-ortho');
   let parallel = selected && link.get('ortho') === '1';
-  const homePosition = () => parallel ? new THREE.Vector3(190,170,-245).setLength(24).add(initTarget) : camFront;
+  const homePosition = () => parallel ? new THREE.Vector3(190,170,-245)
+    .setLength(item.views ? Math.max(24,2*radius) : 24).add(initTarget) : camFront;
 
   function resizeCamera(aspect) {{
     camera.aspect = aspect;
     if (camera.isOrthographicCamera) {{
+      if (item.views) {{
+        camera.top = 1.04 * radius / Math.min(1, aspect);
+        camera.bottom = -camera.top;
+      }}
       camera.right = camera.top * aspect;
       camera.left = -camera.right;
     }}
@@ -673,6 +680,7 @@ for (const item of DATA) {{
     const half = (item.id.endsWith('_t1') ? 2.45 : 3.60) / metres;
     camera = enabled ? new THREE.OrthographicCamera(-half*aspect,half*aspect,half,-half,.005,250)
                      : new THREE.PerspectiveCamera(20,aspect,.005,250);
+    resizeCamera(aspect);
     controls?.dispose();
     controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -896,6 +904,25 @@ for (const item of DATA) {{
         initTarget = new THREE.Vector3(0, size.y * 0.44, 0);
         camFront = new THREE.Vector3(dist * 0.68, dist * 0.34, dist * 0.64).add(initTarget);
         camRear = new THREE.Vector3(-dist * 0.66, dist * 0.38, dist * 0.64).add(initTarget);
+        if (item.views) {{
+          initTarget.y = size.y * .5;
+          // Project all eight envelope corners to fit both the tall plants and wide bays.
+          const fit = direction => {{
+            const eye = new THREE.Vector3(...direction).normalize();
+            const right = new THREE.Vector3().crossVectors(camera.up, eye).normalize();
+            const up = new THREE.Vector3().crossVectors(eye, right);
+            const slope = Math.tan(THREE.MathUtils.degToRad(10));
+            let range = 0;
+            for (let i=0; i<8; ++i) {{
+              const p = new THREE.Vector3(i&1 ? .5 : -.5, i&2 ? .5 : -.5, i&4 ? .5 : -.5).multiply(size);
+              range = Math.max(range, p.dot(eye) + Math.max(Math.abs(p.dot(up)),
+                               Math.abs(p.dot(right))/camera.aspect)/slope);
+            }}
+            return eye.multiplyScalar(range * 1.05).add(initTarget);
+          }};
+          [camFront,camRear] = item.views.map(fit);
+          resizeCamera(camera.aspect);
+        }}
         if (!cameraPresetApplied) {{
           if (savedCamPos && savedTarget) {{
             camera.position.copy(savedCamPos);
@@ -1215,7 +1242,7 @@ def main() -> None:
     source.add_argument("--config", type=Path)
     source.add_argument("--manifest", type=Path)
     source.add_argument("--heroes", type=Path, help="Phase 4 using the V9 concept config and published foundry GLBs")
-    ap.add_argument("--fleet", action="store_true", help="Include both frontline waves alongside --heroes")
+    ap.add_argument("--fleet", action="store_true", help="Include all three fleet waves alongside --heroes")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--web-root", type=Path, default=Path("."),
                     help="Local npm prefix containing three@0.170.0 and esbuild@0.25.12")
@@ -1238,9 +1265,10 @@ def main() -> None:
         if args.fleet:
             from aaa_fleet_p6 import UNITS, PROOF as P6
             from aaa_fleet_p7 import UNITS as WAVE2, PROOF as P7
+            from aaa_fleet_p8 import UNITS as WAVE3, PROOF as P8, VIEWS
             from aaa_fleet_surface import LIBRARY
             frontline = []
-            for wave,proof in ((WAVE2,P7),(UNITS,P6)):
+            for wave,proof in ((WAVE3,P8),(WAVE2,P7),(UNITS,P6)):
                 for kind,(title,call,*_) in wave.items():
                     folder = str(FOUNDRY/kind)
                     shots = {slot:proof/f"{kind}-{view}.preview.jpg" for slot,view in
@@ -1248,6 +1276,9 @@ def main() -> None:
                     card = dict(id=kind,title=title,subtitle=call,phase4=True,phase6=proof==P6,
                                 phase7=proof==P7,studio_dir=folder,baked_dir=folder,
                                 glb_name="model.glb",slots=shots)
+                    if proof==P8:
+                        shots["breach"] = shots.pop("damage_mesh")
+                        card.update(phase8=True, views=VIEWS[kind][:2])
                     if kind=="EidolonTank":
                         card["concept"] = LIBRARY/".user_uploaded/media_1797687510369_dd91328c.jpg"
                     frontline.append(card)

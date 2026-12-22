@@ -96,7 +96,7 @@ def encode_glb(doc, buf):
             meta+struct.pack("<I4s",len(buf),b"BIN\0")+buf)
 
 
-def render(v, t, maps, shield, path, direction):
+def render(v, t, maps, shield, path, direction, *, studio=False):
     """Orthographic material study. Rasterize the transparent surface separately."""
     width, height = 1536, 864
     eye = np.array(direction, float)
@@ -158,7 +158,7 @@ def render(v, t, maps, shield, path, direction):
             env = (sky+strip*(1-r)**2)*[.64,.82,1.]
             canvas[pix] = ao*(c*illumination*(1-.65*m) + (.038+m*c)*(spec*1.85+env) + fresnel*[.11,.16,.22])
             glow[pix] = tex(maps["emissive"])[:,:3]**2.2 * 3.2
-    if path.name.endswith(".preview.jpg"):
+    if studio or path.name.endswith(".preview.jpg"):
         # Depth-aware contact shading on the decoded mesh. Ignore the backdrop
         # and large discontinuities, where a silhouette is not an occluder.
         depth = z.reshape(height,width)
