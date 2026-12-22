@@ -1870,13 +1870,13 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
         let gi=sample_voxel_gi(px,full_dims,mesh_pos,world_normal,sun,0u,length(dy.xyz/dy.w-mesh_pos));
         let mask=flash_mask(base);
         let sky=dot(gi.sky_filter,vec3(1.0/3.0));
-        var ambient=mix(1.0,mix(0.44,1.0,sky),0.85*mask);
+        var ambient=mix(1.0,mix(0.56,1.0,sky),0.85*mask);
         // Ignore the render-only occupancy of the hull itself (material 15).
         let facing=dot(world_normal,sun);
         if facing>0.05 && trace_ground_sun(mesh_pos+world_normal*0.25,sun,240.0).material!=0u {
-            ambient*=mix(1.0,0.36,mask*smoothstep(0.05,0.32,facing));
+            ambient*=mix(1.0,0.48,mask*smoothstep(0.05,0.32,facing));
         }
-        let bounce=armor_albedo(base,world_normal)*gi.bounce*(0.85*mask);
+        let bounce=armor_albedo(base,world_normal)*gi.bounce*(1.15*mask);
         ambient*=mix(1.0,cloud_light(mesh_pos),mask*saturate(facing*1.65));
         bg=vec4(bg.rgb*ambient+bounce,bg.a);
     }

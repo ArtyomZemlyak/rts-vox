@@ -147,7 +147,9 @@ pub fn daylight_scaled(
     let sc = look::scene();
     let k = 1.0 / metres;
     let mut earth = Atmosphere::earth(mediums.add(ScatteringMedium::earth(256, 256)));
-    earth.ground_albedo = Vec3::new(0.065, 0.052, 0.038);
+    // Sunlit-earth bounce albedo lifts the lower IBL hemisphere so dark metallic hulls,
+    // tracks, wheel wells, and shadowed facades keep crisp form instead of crushing to black.
+    earth.ground_albedo = Vec3::new(0.22, 0.20, 0.17);
     let atmo = commands.spawn(earth).id();
     commands.entity(atmo).insert(GlobalTransform::from(
         Transform::from_scale(Vec3::splat(k)).with_translation(Vec3::new(
@@ -237,5 +239,23 @@ mod tests {
                 assert!(cas.sharpening_strength <= 0.12);
             }
         }
+    }
+
+    #[test]
+    fn daylight_atmosphere_lifts_ground_albedo_above_black_crush() {
+        let mut world = World::new();
+        world.init_resource::<Assets<ScatteringMedium>>();
+        world.resource_scope(|world, mut mediums: Mut<Assets<ScatteringMedium>>| {
+            let mut cmds = world.commands();
+            daylight_scaled(&mut cmds, &mut mediums, 0.0, 1.0, 1280.0);
+        });
+        world.flush();
+        let mut q = world.query::<&Atmosphere>();
+        let atmo = q.single(&world).expect("Atmosphere spawned");
+        assert!(
+            (atmo.ground_albedo - Vec3::new(0.22, 0.20, 0.17)).length() < 1e-5,
+            "unexpected ground_albedo: {:?}",
+            atmo.ground_albedo
+        );
     }
 }

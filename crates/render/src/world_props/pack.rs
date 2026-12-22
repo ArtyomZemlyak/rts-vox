@@ -259,6 +259,22 @@ fn decode_wkm1_or_wkm2(mut src: &[u8], stride: usize) -> Option<Library> {
     (!library.is_empty()).then_some(library)
 }
 
+/// Upgrade legacy baked `WKM3` surface IDs for horizontal paving & concrete pads:
+/// older `mesh.bin` builds encoded `"stone"` and `"pier"` as `Masonry` (1, `Bricks105`)
+/// and `"deck*"` as `AsphaltDeck` (4). Keep vertical masonry walls on `Masonry` and
+/// preserve any explicit new `PavingCobble` (11) / `ConcretePad` (12) IDs unchanged.
+fn remap_legacy_surface(name: &str, surface: surface::SurfaceKind) -> surface::SurfaceKind {
+    match (name, surface) {
+        ("stone", surface::SurfaceKind::Masonry) => surface::SurfaceKind::PavingCobble,
+        ("pier", surface::SurfaceKind::Masonry) => surface::SurfaceKind::ConcretePad,
+        (
+            "deck" | "deck_center" | "deck_line" | "deck_edge",
+            surface::SurfaceKind::AsphaltDeck,
+        ) => surface::SurfaceKind::ConcretePad,
+        _ => surface,
+    }
+}
+
 fn decode_wkm3_stream(mut src: &[u8], expected_meshes: Option<usize>) -> Option<Library> {
     const STRIDE: usize = 36;
     let mut library = Library::default();
@@ -293,11 +309,12 @@ fn decode_wkm3_stream(mut src: &[u8], expected_meshes: Option<usize>) -> Option<
         {
             return None;
         }
-        let surface_kind = if surface_id == SURFACE_ID_INFER {
+        let raw_surface = if surface_id == SURFACE_ID_INFER {
             surface::kind_for_mesh(name)
         } else {
             surface::SurfaceKind::from_id(surface_id)?
         };
+        let surface_kind = remap_legacy_surface(name, raw_surface);
         let payload_end = meta_end.checked_add(count.checked_mul(STRIDE)?)?;
         let mesh = decode_vertices(src.get(meta_end..payload_end)?, count, STRIDE)?;
 
@@ -528,7 +545,7 @@ pub fn insert_facade_windows(library: &mut Library) {
     }
 }
 
-/// Bind an explicit array of 11 PBR surface sets (either from `WPK3` v1 or procedural fallback)
+/// Bind an explicit array of all `SurfaceKind::COUNT` PBR surface sets (either from `WPK3` v1 or procedural fallback)
 /// across all decoded materials, including `WindowInterior` emissive textures scaled by `mood`.
 pub fn attach_surface_sets(
     library: &mut Library,
@@ -566,7 +583,7 @@ pub fn attach_surface_sets(
 }
 
 /// Load `assets/packs/world_props_pbr.vpak` (`WPK3` v1) with graceful 128px procedural fallback,
-/// and bind all 11 PBR surface sets across the decoded mesh library.
+/// and bind all `SurfaceKind::COUNT` PBR surface sets across the decoded mesh library.
 /// Returns `true` when loaded from `.vpak`, `false` when using the 128px procedural fallback.
 pub fn attach_surfaces(
     library: &mut Library,
@@ -648,6 +665,19 @@ fn world_props_readback_rejects_truncation_and_invalid_owners() {
     }
     let tri_weights = pine_lod_triangles(&lib);
     assert!(tri_weights[0] > tri_weights[1] && tri_weights[1] > tri_weights[2]);
+    // Verify paving/concrete surface fix (`G2`) on the embedded `mesh.bin` library:
+    // plazas (`stone`) use `PavingCobble`, firing aprons/piers (`deck*`/`pier`) use `ConcretePad`,
+    // and vertical brick/stucco facades remain `Masonry` / `Stucco`.
+    assert_eq!(lib["stone"].surface, surface::SurfaceKind::PavingCobble);
+    for pad in ["deck", "deck_center", "deck_line", "deck_edge", "pier"] {
+        assert_eq!(lib[pad].surface, surface::SurfaceKind::ConcretePad, "{pad}");
+    }
+    for brick in ["masonry", "masonry_plain", "brick", "chimney"] {
+        assert_eq!(lib[brick].surface, surface::SurfaceKind::Masonry, "{brick}");
+    }
+    for stucco in ["wall", "wall_plain"] {
+        assert_eq!(lib[stucco].surface, surface::SurfaceKind::Stucco, "{stucco}");
+    }
     for bytes in MAPS {
         let kit: Kit = serde_json::from_slice(bytes).unwrap();
         assert_eq!(kit.schema, "world-kit/1");
@@ -726,9 +756,11 @@ fn world_props_wkm3_roundtrip_alpha_mask_emissive_window_shadow_flags_and_reject
         0,
         &tri,
     );
+    encode_wkm3_entry(&mut wkm3, "plaza_cobble", 0.88, 0.0, 11, 0, &tri);
+    encode_wkm3_entry(&mut wkm3, "firing_pad", 0.86, 0.0, 12, 0, &tri);
 
     let mut lib = decode(&wkm3).expect("valid WKM3");
-    assert_eq!(lib.len(), 5);
+    assert_eq!(lib.len(), 7);
 
     let trunk = &lib["pine_trunk"];
     assert_eq!(trunk.surface, surface::SurfaceKind::Bark);
@@ -761,6 +793,12 @@ fn world_props_wkm3_roundtrip_alpha_mask_emissive_window_shadow_flags_and_reject
     assert_eq!(rubble.surface, surface::SurfaceKind::Rubble);
     assert!(rubble.cast_shadow);
 
+    assert_eq!(
+        lib["plaza_cobble"].surface,
+        surface::SurfaceKind::PavingCobble
+    );
+    assert_eq!(lib["firing_pad"].surface, surface::SurfaceKind::ConcretePad);
+
     // Attach procedural 128px surface sets with Dusk mood -> window receives emissive texture + warm Dusk glow!
     let mut images = Assets::<Image>::default();
     let sets = surface::SurfaceKind::ALL.map(surface::build_surface);
@@ -774,7 +812,7 @@ fn world_props_wkm3_roundtrip_alpha_mask_emissive_window_shadow_flags_and_reject
     );
     assert_eq!(window_emissive_for_mood(Mood::Legacy), LinearRgba::BLACK);
 
-    // Rejection checks: truncation, unknown mat_flag bit, invalid surface_id 11.
+    // Rejection checks: truncation, unknown mat_flag bit, invalid surface_id 13.
     assert!(decode(&wkm3[..wkm3.len() - 1]).is_none());
 
     let mut bad_flag = Vec::from(&b"WKM3"[..]);
@@ -782,7 +820,7 @@ fn world_props_wkm3_roundtrip_alpha_mask_emissive_window_shadow_flags_and_reject
     assert!(decode(&bad_flag).is_none());
 
     let mut bad_surface = Vec::from(&b"WKM3"[..]);
-    encode_wkm3_entry(&mut bad_surface, "bad", 0.5, 0.0, 11, 0, &tri);
+    encode_wkm3_entry(&mut bad_surface, "bad", 0.5, 0.0, 13, 0, &tri);
     assert!(decode(&bad_surface).is_none());
 }
 

@@ -4209,4 +4209,32 @@ mod lighting_tests {
             assert!(steps < 1000, "Grazing ray should traverse 3000 units cleanly without stalling (took {steps} steps)");
         }
     }
+
+    #[test]
+    fn phase19_shadow_crush_bilateral_occlusion_and_concrete_gi_invariants() {
+        let occ = include_str!("occlusion.wgsl");
+        let occ_code: String = occ
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(occ_code.contains("fn bilateral_weight("));
+        assert!(occ_code.contains("let shadow_protect ="));
+        assert!(occ_code.contains("let hdr_protect ="));
+        assert!(!occ_code.contains("dpdx"));
+        assert!(!occ_code.contains("dpdy"));
+        assert!(!occ_code.contains('%'));
+        assert!(!occ_code.contains("#import"));
+
+        let draw = include_str!("gas_draw.wgsl");
+        assert!(draw.contains("mix(0.56,1.0,sky)"));
+        assert!(draw.contains("mix(1.0,0.48,mask*smoothstep(0.05,0.32,facing))"));
+        assert!(draw.contains("gi.bounce*(1.15*mask)"));
+
+        let gi = include_str!("voxel_gi_common.wgsl");
+        assert!(gi.contains("if hm == 2u"));
+        assert!(gi.contains("if hm == 7u"));
+        assert!(gi.contains("fn is_bounce_ground("));
+        assert!(gi.contains("42.0"));
+    }
 }

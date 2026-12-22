@@ -20,10 +20,14 @@ pub enum SurfaceKind {
     WindowInterior = 8,
     Rubble = 9,
     HangarTrim = 10,
+    PavingCobble = 11,
+    ConcretePad = 12,
 }
 
 impl SurfaceKind {
-    pub const COUNT: usize = 11;
+    /// Legacy `WPK3` v1 surface count before `PavingCobble` (11) and `ConcretePad` (12).
+    pub const LEGACY_COUNT: usize = 11;
+    pub const COUNT: usize = 13;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::Stucco,
@@ -37,6 +41,8 @@ impl SurfaceKind {
         Self::WindowInterior,
         Self::Rubble,
         Self::HangarTrim,
+        Self::PavingCobble,
+        Self::ConcretePad,
     ];
 
     pub const fn from_id(id: u8) -> Option<Self> {
@@ -52,6 +58,8 @@ impl SurfaceKind {
             8 => Some(Self::WindowInterior),
             9 => Some(Self::Rubble),
             10 => Some(Self::HangarTrim),
+            11 => Some(Self::PavingCobble),
+            12 => Some(Self::ConcretePad),
             _ => None,
         }
     }
@@ -61,17 +69,22 @@ pub fn kind_for_mesh(name: &str) -> SurfaceKind {
     match name {
         "wall" | "wall_plain" => SurfaceKind::Stucco,
         "hangar" | "hangar_plain" | "frame" | "door" => SurfaceKind::HangarTrim,
-        "masonry" | "masonry_plain" | "brick" | "stone" | "chimney" | "pier" => {
-            SurfaceKind::Masonry
+        "masonry" | "masonry_plain" | "brick" | "chimney" => SurfaceKind::Masonry,
+        "stone" | "paving" | "cobble" | "plaza" => SurfaceKind::PavingCobble,
+        n if n.starts_with("paving") || n.starts_with("cobble") => SurfaceKind::PavingCobble,
+        "deck" | "deck_center" | "deck_line" | "deck_edge" | "pier" | "pad" | "apron" => {
+            SurfaceKind::ConcretePad
         }
+        n if n.starts_with("concrete_pad") || n.starts_with("pad_") => SurfaceKind::ConcretePad,
+        "asphalt" | "road" => SurfaceKind::AsphaltDeck,
+        n if n.starts_with("asphalt") || n.starts_with("road") => SurfaceKind::AsphaltDeck,
         "window" => SurfaceKind::WindowInterior,
         n if n.starts_with("wall_windows") || n.starts_with("masonry_windows") => {
             SurfaceKind::WindowInterior
         }
         "roof" | "gable_roof" | "hip_roof" => SurfaceKind::RoofTile,
         "zinc" | "gable_zinc" | "hip_zinc" | "rail" => SurfaceKind::MetalSeam,
-        "deck" | "deck_center" | "deck_line" | "deck_edge" => SurfaceKind::AsphaltDeck,
-        "pine_trunk" => SurfaceKind::Bark,
+        "pine_trunk" | "pine_stump" => SurfaceKind::Bark,
         "pine" | "pine_mid" | "pine_far" | "shrub" | "grass" => SurfaceKind::FoliageCards,
         n if n.starts_with("rubble") => SurfaceKind::Rubble,
         _ => SurfaceKind::RockGranite,
@@ -506,6 +519,87 @@ fn eval_surface(kind: SurfaceKind, x: usize, y: usize) -> (f32, [f32; 3], f32, f
                 [0.0; 3],
             )
         }
+        SurfaceKind::PavingCobble => {
+            // Weathered European granite cobblestone / stone courtyard pavers.
+            let rows = 8.0f32;
+            let cols = 6.0f32;
+            let warp_u = (fbm(u, v, 8, 1103) - 0.5) * 0.032;
+            let warp_v = (fbm(u, v, 8, 1109) - 0.5) * 0.032;
+            let ry = (v + warp_v) * rows;
+            let row_i = ry.floor() as i32;
+            let fy = ry.fract();
+            let row_shift = 0.5 * ((row_i & 1) as f32) + 0.14 * (hash2(0, row_i, 1, 8, 1117) - 0.5);
+            let rx = (u + warp_u) * cols + row_shift;
+            let col_i = rx.floor() as i32;
+            let fx = rx.fract();
+
+            let edge_x = (fx.min(1.0 - fx) / 0.11).clamp(0.0, 1.0);
+            let edge_y = (fy.min(1.0 - fy) / 0.12).clamp(0.0, 1.0);
+            let stone_mask = edge_x.min(edge_y);
+            let bevel = stone_mask * stone_mask * (3.0 - 2.0 * stone_mask);
+            // Gently pillowed cobblestone crown.
+            let dx = (fx - 0.5) * 2.0;
+            let dy = (fy - 0.5) * 2.0;
+            let crown = (1.0 - 0.28 * (dx * dx + dy * dy)).clamp(0.45, 1.0);
+
+            let tone = 0.78 + 0.28 * hash2(col_i, row_i, 6, 8, 1123);
+            let warm_shift = hash2(col_i, row_i, 6, 8, 1129) - 0.5;
+            let grain = fbm(u, v, 24, 1151);
+            let speckle = value_noise(u, v, 64, 64, 1153);
+            let h = bevel * crown * (0.68 + 0.22 * grain + 0.10 * speckle)
+                + (1.0 - bevel) * (0.14 + 0.12 * speckle);
+
+            let stone_lum = 0.34 * tone * (0.86 + 0.18 * grain + 0.08 * (speckle - 0.5));
+            let joint_lum = 0.18 * (0.85 + 0.25 * speckle);
+            let lum = joint_lum * (1.0 - bevel) + stone_lum * bevel;
+            let rgb = [
+                (lum * (0.99 + 0.05 * warm_shift)).clamp(0.08, 0.72),
+                (lum * (0.98 + 0.01 * warm_shift)).clamp(0.08, 0.72),
+                (lum * (0.95 - 0.05 * warm_shift)).clamp(0.08, 0.72),
+            ];
+            let ao = (0.50 + 0.44 * bevel + 0.06 * grain).clamp(0.0, 1.0);
+            let rough = (0.95 - 0.18 * bevel * crown + 0.07 * (0.5 - speckle)).clamp(0.58, 0.99);
+            (h * 0.92, rgb, ao, rough, [0.0; 3])
+        }
+        SurfaceKind::ConcretePad => {
+            // Heavy military poured-concrete firing slabs with expansion joints, aggregate & wear.
+            let slabs = 2.0f32;
+            let sx = u * slabs;
+            let sy = v * slabs;
+            let cx = sx.floor() as i32;
+            let cy = sy.floor() as i32;
+            let fx = sx.fract();
+            let fy = sy.fract();
+
+            let seam_x = (fx.min(1.0 - fx) / 0.028).clamp(0.0, 1.0);
+            let seam_y = (fy.min(1.0 - fy) / 0.028).clamp(0.0, 1.0);
+            let joint = seam_x.min(seam_y);
+            let slab_mask = joint * joint * (3.0 - 2.0 * joint);
+
+            let slab_var = 0.92 + 0.12 * hash2(cx, cy, 2, 2, 1201);
+            let blotch = fbm(u, v, 8, 1213);
+            let meso = fbm(u, v, 20, 1217);
+            let agg = value_noise(u, v, 64, 64, 1223);
+            // Subtle wear / tire-scuff bands across the apron.
+            let scuff = ((u * std::f32::consts::TAU * 2.0 + 0.4 * blotch).sin() * 0.5 + 0.5)
+                * (0.4 + 0.6 * meso);
+
+            let h = slab_mask * (0.68 + 0.18 * meso + 0.14 * agg)
+                + (1.0 - slab_mask) * (0.10 + 0.08 * agg);
+            let pad_lum = 0.40 * slab_var * (0.86 + 0.18 * blotch + 0.08 * (agg - 0.5))
+                * (1.0 - 0.10 * scuff);
+            let seam_lum = 0.15 * (0.85 + 0.20 * agg);
+            let lum = seam_lum * (1.0 - slab_mask) + pad_lum * slab_mask;
+            let rgb = [
+                (lum * 1.00).clamp(0.08, 0.78),
+                (lum * 0.99).clamp(0.08, 0.78),
+                (lum * 0.95).clamp(0.08, 0.78),
+            ];
+            let ao = (0.58 + 0.36 * slab_mask + 0.06 * meso).clamp(0.0, 1.0);
+            let rough = (0.94 - 0.14 * slab_mask - 0.08 * scuff + 0.08 * (0.5 - agg))
+                .clamp(0.55, 0.98);
+            (h * 0.78, rgb, ao, rough, [0.0; 3])
+        }
     }
 }
 
@@ -547,8 +641,10 @@ pub fn build_surface(kind: SurfaceKind) -> SurfaceSet {
     let mut normal = vec![0u8; SIDE * SIDE * 4];
     let strength = match kind {
         SurfaceKind::Stucco => 1.8,
+        SurfaceKind::ConcretePad => 2.1,
         SurfaceKind::AsphaltDeck => 2.2,
         SurfaceKind::WindowInterior => 2.4,
+        SurfaceKind::PavingCobble => 2.6,
         _ => 2.8,
     };
     for y in 0..SIDE {
@@ -582,13 +678,33 @@ pub fn build_surface(kind: SurfaceKind) -> SurfaceSet {
 
 #[test]
 fn world_props_procedural_pbr_surfaces_have_full_mips_and_unit_normals() {
-    assert_eq!(SurfaceKind::ALL.len(), 11);
+    assert_eq!(SurfaceKind::ALL.len(), 13);
+    assert_eq!(SurfaceKind::LEGACY_COUNT, 11);
     for (i, kind) in SurfaceKind::ALL.into_iter().enumerate() {
         assert_eq!(kind as usize, i);
         assert_eq!(SurfaceKind::from_id(i as u8), Some(kind));
     }
-    assert_eq!(SurfaceKind::from_id(11), None);
+    assert_eq!(SurfaceKind::from_id(11), Some(SurfaceKind::PavingCobble));
+    assert_eq!(SurfaceKind::from_id(12), Some(SurfaceKind::ConcretePad));
+    assert_eq!(SurfaceKind::from_id(13), None);
     assert_eq!(SurfaceKind::from_id(255), None);
+
+    // Paving/concrete bug fix (`G2`): plazas & concrete pads never map to Bricks105 `Masonry`.
+    assert_eq!(kind_for_mesh("stone"), SurfaceKind::PavingCobble);
+    assert_eq!(kind_for_mesh("paving"), SurfaceKind::PavingCobble);
+    assert_eq!(kind_for_mesh("deck"), SurfaceKind::ConcretePad);
+    assert_eq!(kind_for_mesh("deck_center"), SurfaceKind::ConcretePad);
+    assert_eq!(kind_for_mesh("deck_line"), SurfaceKind::ConcretePad);
+    assert_eq!(kind_for_mesh("deck_edge"), SurfaceKind::ConcretePad);
+    assert_eq!(kind_for_mesh("pier"), SurfaceKind::ConcretePad);
+    assert_eq!(kind_for_mesh("pad"), SurfaceKind::ConcretePad);
+    // Vertical brick/stucco walls stay on Masonry / Stucco.
+    assert_eq!(kind_for_mesh("masonry"), SurfaceKind::Masonry);
+    assert_eq!(kind_for_mesh("masonry_plain"), SurfaceKind::Masonry);
+    assert_eq!(kind_for_mesh("brick"), SurfaceKind::Masonry);
+    assert_eq!(kind_for_mesh("chimney"), SurfaceKind::Masonry);
+    assert_eq!(kind_for_mesh("wall"), SurfaceKind::Stucco);
+    assert_eq!(kind_for_mesh("wall_plain"), SurfaceKind::Stucco);
 
     let expected_bytes = (((4 * SIDE * SIDE) - 1) / 3) * 4;
     for kind in SurfaceKind::ALL {

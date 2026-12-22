@@ -14,9 +14,11 @@ use std::path::{Path, PathBuf};
 
 pub const MAGIC: &[u8; 4] = b"WPK3";
 pub const VERSION: u32 = 1;
+pub const LEGACY_SURFACE_COUNT: u32 = SurfaceKind::LEGACY_COUNT as u32;
 pub const SURFACE_COUNT: u32 = SurfaceKind::COUNT as u32;
 pub const HEADER_BYTES: usize = 32;
 pub const ENTRY_BYTES: usize = 24;
+pub const LEGACY_TABLE_BYTES: usize = SurfaceKind::LEGACY_COUNT * ENTRY_BYTES;
 pub const TABLE_BYTES: usize = SurfaceKind::COUNT * ENTRY_BYTES;
 pub const TRAILER_BYTES: usize = 32;
 
@@ -33,8 +35,11 @@ pub struct ParsedSurface {
     pub set: SurfaceSet,
 }
 
-/// Validated `WPK3` v1 pack holding all 11 world-prop PBR surfaces.
+/// Validated `WPK3` v1 pack holding all `SurfaceKind::COUNT` (13) world-prop PBR surfaces.
+/// Legacy 11-surface `WPK3` files are upgraded transparently with 128px procedural fallback
+/// textures for `PavingCobble` (11) and `ConcretePad` (12).
 pub struct ParsedWorldPropsPack {
+    pub vpak_surface_count: u32,
     pub surfaces: [ParsedSurface; SurfaceKind::COUNT],
 }
 
@@ -172,8 +177,10 @@ fn decode_bc7_single_layer(
 }
 
 /// Parse, SHA-256 verify, and validate a `WPK3` v1 `.vpak` binary buffer.
+/// Accepts both the current 13-surface `WPK3` layout and legacy 11-surface `WPK3` packs
+/// (filling appended `PavingCobble`/`ConcretePad` slots with 128px procedural fallbacks).
 pub fn parse(bytes: &[u8]) -> Result<ParsedWorldPropsPack, ParseError> {
-    if bytes.len() < HEADER_BYTES + TABLE_BYTES + TRAILER_BYTES {
+    if bytes.len() < HEADER_BYTES + LEGACY_TABLE_BYTES + TRAILER_BYTES {
         return Err(ParseError::TooShort);
     }
     if &bytes[0..4] != MAGIC {
@@ -184,8 +191,13 @@ pub fn parse(bytes: &[u8]) -> Result<ParsedWorldPropsPack, ParseError> {
         return Err(ParseError::BadVersion(version));
     }
     let surface_count = read_u32(bytes, 8);
-    if surface_count != SURFACE_COUNT {
+    if surface_count != SURFACE_COUNT && surface_count != LEGACY_SURFACE_COUNT {
         return Err(ParseError::BadSurfaceCount(surface_count));
+    }
+    let count = surface_count as usize;
+    let table_bytes = count * ENTRY_BYTES;
+    if bytes.len() < HEADER_BYTES + table_bytes + TRAILER_BYTES {
+        return Err(ParseError::TooShort);
     }
     let flags = read_u32(bytes, 12);
     if flags != 0 {
@@ -195,16 +207,9 @@ pub fn parse(bytes: &[u8]) -> Result<ParsedWorldPropsPack, ParseError> {
         return Err(ParseError::BadReserved);
     }
 
-    let mut entries = [TableEntry {
-        side: 0,
-        flags: 0,
-        len_albedo: 0,
-        len_normal: 0,
-        len_orm: 0,
-        len_emissive: 0,
-    }; SurfaceKind::COUNT];
-    let mut payload_end = HEADER_BYTES + TABLE_BYTES;
-    for (s, slot) in entries.iter_mut().enumerate() {
+    let mut entries = Vec::with_capacity(count);
+    let mut payload_end = HEADER_BYTES + table_bytes;
+    for s in 0..count {
         let base = HEADER_BYTES + s * ENTRY_BYTES;
         let side = read_u32(bytes, base);
         if !side.is_power_of_two() || !(16..=2048).contains(&side) {
@@ -251,14 +256,14 @@ pub fn parse(bytes: &[u8]) -> Result<ParsedWorldPropsPack, ParseError> {
             .and_then(|v| v.checked_add(len_orm))
             .and_then(|v| v.checked_add(len_emissive))
             .ok_or(ParseError::LengthMismatch)?;
-        *slot = TableEntry {
+        entries.push(TableEntry {
             side,
             flags: s_flags,
             len_albedo,
             len_normal,
             len_orm,
             len_emissive,
-        };
+        });
     }
 
     if payload_end.checked_add(TRAILER_BYTES) != Some(bytes.len()) {
@@ -269,7 +274,7 @@ pub fn parse(bytes: &[u8]) -> Result<ParsedWorldPropsPack, ParseError> {
         return Err(ParseError::BadSha256);
     }
 
-    let mut at = HEADER_BYTES + TABLE_BYTES;
+    let mut at = HEADER_BYTES + table_bytes;
     let mut parsed_vec = Vec::with_capacity(SurfaceKind::COUNT);
     for (s, entry) in entries.into_iter().enumerate() {
         let kind = SurfaceKind::ALL[s];
@@ -326,11 +331,22 @@ pub fn parse(bytes: &[u8]) -> Result<ParsedWorldPropsPack, ParseError> {
             },
         });
     }
+    for &kind in &SurfaceKind::ALL[count..] {
+        parsed_vec.push(ParsedSurface {
+            kind,
+            side: surface::SIDE as u32,
+            flags: 0,
+            set: surface::build_surface(kind),
+        });
+    }
 
     let surfaces: [ParsedSurface; SurfaceKind::COUNT] = parsed_vec
         .try_into()
-        .unwrap_or_else(|_| unreachable!("exact 11 surfaces parsed"));
-    Ok(ParsedWorldPropsPack { surfaces })
+        .unwrap_or_else(|_| unreachable!("exact SurfaceKind::COUNT surfaces parsed"));
+    Ok(ParsedWorldPropsPack {
+        vpak_surface_count: surface_count,
+        surfaces,
+    })
 }
 
 /// Expand BC5/BC7 GPU textures to RGBA8 on adapters lacking `TEXTURE_COMPRESSION_BC`.
@@ -396,14 +412,17 @@ pub fn load_from_disk() -> Option<(PathBuf, ParsedWorldPropsPack)> {
     None
 }
 
-/// Load all 11 world-prop PBR surfaces from `world_props_pbr.vpak` when available,
-/// falling back gracefully to 128px procedural `surface.rs` textures when absent or invalid.
+/// Load all `SurfaceKind::COUNT` world-prop PBR surfaces from `world_props_pbr.vpak` when available,
+/// falling back gracefully to 128px procedural `surface.rs` textures when absent or invalid
+/// (and for appended surfaces `11..13` when loading a legacy 11-surface `WPK3` pack).
 /// Returns `(surfaces, loaded_from_vpak)`.
 pub fn load_surfaces(hardware_bc: bool) -> ([SurfaceSet; SurfaceKind::COUNT], bool) {
     if let Some((path, parsed)) = load_from_disk() {
         bevy::log::info!(
-            "Loaded world-props PBR pack {} (11 surfaces, hardware_bc={})",
+            "Loaded world-props PBR pack {} ({}/{} vpak surfaces, hardware_bc={})",
             path.display(),
+            parsed.vpak_surface_count,
+            SurfaceKind::COUNT,
             hardware_bc
         );
         let sets = parsed.surfaces.map(|mut entry| {
@@ -604,7 +623,7 @@ mod tests {
         out
     }
 
-    fn build_synthetic_wpk3(side: u32, header_layers: u32) -> Vec<u8> {
+    fn build_synthetic_wpk3_with_count(side: u32, header_layers: u32, count: usize) -> Vec<u8> {
         let opaque_bc7 = pack_mode6([80, 90, 100, 127], [110, 115, 120, 127], 1, 1);
         let cutout_bc7 = pack_mode6([40, 80, 30, 0], [60, 110, 45, 127], 0, 1);
         let mut bc5 = [128u8; 16];
@@ -614,13 +633,13 @@ mod tests {
         let mut blob = Vec::new();
         blob.extend_from_slice(MAGIC);
         blob.extend_from_slice(&VERSION.to_le_bytes());
-        blob.extend_from_slice(&SURFACE_COUNT.to_le_bytes());
+        blob.extend_from_slice(&(count as u32).to_le_bytes());
         blob.extend_from_slice(&0u32.to_le_bytes());
         blob.extend_from_slice(&[0u8; 16]);
         assert_eq!(blob.len(), HEADER_BYTES);
 
-        let mut payloads = Vec::with_capacity(SurfaceKind::COUNT);
-        for s in 0..SurfaceKind::COUNT {
+        let mut payloads = Vec::with_capacity(count);
+        for s in 0..count {
             let flags = match s {
                 6 => FLAG_HAS_ALPHA_CUTOUT,
                 8 => FLAG_EMISSIVE_INTERIOR,
@@ -651,7 +670,7 @@ mod tests {
             blob.extend_from_slice(&(k_emissive.len() as u32).to_le_bytes());
             payloads.push((k_albedo, k_normal, k_orm, k_emissive));
         }
-        assert_eq!(blob.len(), HEADER_BYTES + TABLE_BYTES);
+        assert_eq!(blob.len(), HEADER_BYTES + count * ENTRY_BYTES);
         for (a, n, o, e) in payloads {
             blob.extend_from_slice(&a);
             blob.extend_from_slice(&n);
@@ -663,12 +682,17 @@ mod tests {
         blob
     }
 
+    fn build_synthetic_wpk3(side: u32, header_layers: u32) -> Vec<u8> {
+        build_synthetic_wpk3_with_count(side, header_layers, SurfaceKind::COUNT)
+    }
+
     #[test]
     fn world_props_wpk3_v1_roundtrip_alpha_cutout_emissive_and_software_expand() {
         for header_layers in [0u32, 1u32] {
             let blob = build_synthetic_wpk3(16, header_layers);
-            let mut parsed = parse(&blob).expect("valid WPK3 v1");
-            assert_eq!(parsed.surfaces.len(), 11);
+            let mut parsed = parse(&blob).expect("valid 13-surface WPK3 v1");
+            assert_eq!(parsed.vpak_surface_count, SURFACE_COUNT);
+            assert_eq!(parsed.surfaces.len(), 13);
             assert_eq!(parsed.surfaces[6].kind, SurfaceKind::FoliageCards);
             assert_eq!(parsed.surfaces[6].flags, FLAG_HAS_ALPHA_CUTOUT);
             assert_eq!(
@@ -679,6 +703,16 @@ mod tests {
             assert_eq!(parsed.surfaces[8].flags, FLAG_EMISSIVE_INTERIOR);
             assert!(parsed.surfaces[8].set.emissive.is_some());
             assert!(parsed.surfaces[0].set.emissive.is_none());
+            assert_eq!(parsed.surfaces[11].kind, SurfaceKind::PavingCobble);
+            assert_eq!(parsed.surfaces[12].kind, SurfaceKind::ConcretePad);
+            assert_eq!(
+                parsed.surfaces[11].set.albedo.texture_descriptor.format,
+                TextureFormat::Bc7RgbaUnormSrgb
+            );
+            assert_eq!(
+                parsed.surfaces[12].set.albedo.texture_descriptor.format,
+                TextureFormat::Bc7RgbaUnormSrgb
+            );
 
             // Verify non-BC software GPU expansion preserves alpha=0 on FoliageCards cutout & expands all maps.
             expand_if_needed(&mut parsed.surfaces[6].set, false);
@@ -712,6 +746,44 @@ mod tests {
     }
 
     #[test]
+    fn world_props_wpk3_legacy_11_surface_upgrades_with_procedural_paving_and_concrete() {
+        let legacy_blob = build_synthetic_wpk3_with_count(16, 0, SurfaceKind::LEGACY_COUNT);
+        let mut parsed = parse(&legacy_blob).expect("legacy 11-surface WPK3 must load cleanly");
+        assert_eq!(parsed.vpak_surface_count, LEGACY_SURFACE_COUNT);
+        assert_eq!(parsed.surfaces.len(), SurfaceKind::COUNT);
+        // Existing 11 slots decoded from BC7/BC5 KTX2.
+        assert_eq!(parsed.surfaces[10].kind, SurfaceKind::HangarTrim);
+        assert_eq!(
+            parsed.surfaces[10].set.albedo.texture_descriptor.format,
+            TextureFormat::Bc7RgbaUnormSrgb
+        );
+        // Appended slots 11 & 12 filled gracefully with 128px procedural textures.
+        assert_eq!(parsed.surfaces[11].kind, SurfaceKind::PavingCobble);
+        assert_eq!(parsed.surfaces[11].side, surface::SIDE as u32);
+        assert_eq!(
+            parsed.surfaces[11].set.albedo.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert_eq!(parsed.surfaces[12].kind, SurfaceKind::ConcretePad);
+        assert_eq!(parsed.surfaces[12].side, surface::SIDE as u32);
+        assert_eq!(
+            parsed.surfaces[12].set.albedo.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        // Non-BC expansion is a safe no-op on procedural RGBA8 fallback slots.
+        expand_if_needed(&mut parsed.surfaces[11].set, false);
+        expand_if_needed(&mut parsed.surfaces[12].set, false);
+        assert_eq!(
+            parsed.surfaces[11].set.albedo.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert_eq!(
+            parsed.surfaces[12].set.albedo.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+    }
+
+    #[test]
     fn world_props_wpk3_rejects_corrupted_sha256_magic_truncation_and_invalid_alpha() {
         let blob = build_synthetic_wpk3(16, 0);
 
@@ -729,6 +801,16 @@ mod tests {
         let mut bad_ver = blob.clone();
         bad_ver[4..8].copy_from_slice(&2u32.to_le_bytes());
         assert_eq!(parse(&bad_ver).err(), Some(ParseError::BadVersion(2)));
+
+        // Unsupported surface counts (anything other than 11 or 13) -> BadSurfaceCount.
+        for bad_count in [10u32, 12u32, 14u32] {
+            let mut bad_cnt = blob.clone();
+            bad_cnt[8..12].copy_from_slice(&bad_count.to_le_bytes());
+            assert_eq!(
+                parse(&bad_cnt).err(),
+                Some(ParseError::BadSurfaceCount(bad_count))
+            );
+        }
 
         // Truncated trailer.
         assert_eq!(

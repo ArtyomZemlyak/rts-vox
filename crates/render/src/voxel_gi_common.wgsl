@@ -18,10 +18,15 @@ fn sample_coarse_voxel(q: vec3<i32>) -> u32 {
     return raw_material(q);
 }
 fn ground_bounce_tint(hm: u32) -> vec3<f32> {
+    if hm == 2u { return vec3(0.46, 0.43, 0.37); }
+    if hm == 12u { return vec3(0.38, 0.35, 0.30); }
     if hm == 6u { return vec3(0.38, 0.35, 0.29); }
-    if hm == 7u { return vec3(0.26, 0.38, 0.14); }
+    if hm == 7u { return vec3(0.28, 0.38, 0.16); }
     if hm == 8u { return vec3(0.50, 0.36, 0.19); }
     return vec3(0.42, 0.26, 0.13);
+}
+fn is_bounce_ground(hm: u32) -> bool {
+    return hm == 1u || hm == 2u || hm == 6u || hm == 7u || hm == 8u || hm == 12u;
 }
 fn voxel_sky_and_bounce(pos: vec3<f32>, normal: vec3<f32>, sun: vec3<f32>, code: u32) -> VoxelGi {
     let probe_origin = pos + normal * 0.38 + vec3(0.0, 0.12, 0.0);
@@ -34,7 +39,7 @@ fn voxel_sky_and_bounce(pos: vec3<f32>, normal: vec3<f32>, sun: vec3<f32>, code:
         vec3(-0.5798, 0.7610, -0.2909),
         vec3(0.3796, 0.4201, -0.8242)
     );
-    var dists = array<f32, 4>(4.0, 10.0, 18.0, 28.0);
+    var dists = array<f32, 4>(4.5, 13.0, 25.5, 42.0);
     for (var i = 0u; i < 4u; i++) {
         var dir = dirs[i];
         let low_probe = i == 1u || i == 3u;
@@ -55,16 +60,16 @@ fn voxel_sky_and_bounce(pos: vec3<f32>, normal: vec3<f32>, sun: vec3<f32>, code:
                 leaf_hits += 1u;
                 continue;
             }
-            let occ = 1.0 - 0.52 * (dist - 4.0) / 24.0;
+            let occ = 1.0 - 0.52 * (dist - 4.5) / 37.5;
             probe_sky *= 1.0 - p.gi_knobs.y * occ;
             if hm == 13u || hm == 14u || hm == 16u {
                 var slag = select(vec3(0.55, 0.17, 0.035), vec3(1.15, 0.28, 0.045), hm == 13u);
                 if hm == 16u { slag = vec3(0.92, 0.44, 0.09); }
-                bounce += slag * (1.0 - dist / 32.0) * 0.26 * vert_weight;
-            } else if low_probe && vert_weight > 0.02 && (hm == 1u || hm == 6u || hm == 7u || hm == 8u) {
-                let prev_sp = probe_origin + dir * max(1.0, dist - 4.5);
+                bounce += slag * (1.0 - dist / 48.0) * 0.26 * vert_weight;
+            } else if low_probe && vert_weight > 0.02 && is_bounce_ground(hm) {
+                let prev_sp = probe_origin + dir * max(1.0, dist - 5.0);
                 if sample_coarse_voxel(vec3<i32>(floor(prev_sp + sun * 6.0))) == 0u {
-                    bounce += ground_bounce_tint(hm) * p.sun.w * (1.0 - dist / 32.0) * 0.22 * vert_weight;
+                    bounce += ground_bounce_tint(hm) * p.sun.w * (1.0 - dist / 48.0) * 0.24 * vert_weight;
                 }
             }
             break;
@@ -77,15 +82,15 @@ fn voxel_sky_and_bounce(pos: vec3<f32>, normal: vec3<f32>, sun: vec3<f32>, code:
             bounce += vec3(0.32, 0.62, 0.22) * p.sun.w * (0.26 + 0.38 * wrap);
         }
     } else if vert_weight > 0.15 {
-        let foot_p = pos + normal * 5.0 - vec3(0.0, 4.0, 0.0);
+        let foot_p = pos + normal * 6.0 - vec3(0.0, 4.5, 0.0);
         let fm = sample_coarse_voxel(vec3<i32>(floor(foot_p)));
         if fm == 13u || fm == 14u || fm == 16u {
             var slag_foot = select(vec3(0.50, 0.15, 0.03), vec3(1.05, 0.26, 0.04), fm == 13u);
             if fm == 16u { slag_foot = vec3(0.84, 0.40, 0.08); }
             bounce += slag_foot * 0.22 * vert_weight;
-        } else if fm == 1u || fm == 6u || fm == 7u || fm == 8u {
-            if sample_coarse_voxel(vec3<i32>(floor(pos + normal * 5.0 + sun * 6.0))) == 0u {
-                bounce += ground_bounce_tint(fm) * p.sun.w * 0.14 * vert_weight;
+        } else if is_bounce_ground(fm) {
+            if sample_coarse_voxel(vec3<i32>(floor(pos + normal * 6.0 + sun * 6.0))) == 0u {
+                bounce += ground_bounce_tint(fm) * p.sun.w * 0.16 * vert_weight;
             }
         }
     }
