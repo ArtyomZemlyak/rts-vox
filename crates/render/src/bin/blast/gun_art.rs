@@ -1,17 +1,42 @@
-//! Player chassis presentation, rebuilt only when the chosen template changes.
+//! Player chassis presentation, rebuilt when the chosen template or F3 model mode changes.
 use super::*;
+use render::model::pbr_cut::Surface;
+
 #[derive(Resource)]
-pub struct Chassis(pub RangeUnitKind);
+pub struct Chassis {
+    pub kind: RangeUnitKind,
+    pub polygonal: bool,
+}
+
+impl Chassis {
+    pub fn new(kind: RangeUnitKind, polygonal: bool) -> Self {
+        Self { kind, polygonal }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn spawn(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     finishes: &[Handle<StandardMaterial>; look::FINISHES],
     scene: &Scene,
+    polygonal: bool,
+    mut pbr: Option<(&mut model_atlas::PbrMaterialBank, &mut Assets<Image>, &mut Assets<StandardMaterial>)>,
+    atlas_clean: Option<&Handle<StandardMaterial>>,
 ) {
     let body = &scene.sim.gun.body;
     let tint = [0.16, 0.25, 0.34];
     let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
     let frames = render::model::segment_frames(body, 1.0 / voxel::unit::WORLD_MM as f32);
+    let bound_pack = polygonal
+        .then(|| {
+            scene
+                .sim
+                .gun
+                .authored_template()
+                .and_then(render::model::polygon::bound)
+        })
+        .flatten();
     let mut add_body = |b: &voxel::unit::UnitBody,
                         centre: [f32; 3],
                         pos: Vec3,
@@ -19,9 +44,91 @@ pub fn spawn(
                         rows: (usize, usize),
                         turret: bool,
                         segment: Option<usize>| {
-        let mut bufs = std::array::from_fn(|_| MeshBuf::default());
+        if rows.0 >= rows.1 {
+            return;
+        }
         let kind = scene.sim.gun.kind;
         let scale = b.mm as f32 / voxel::unit::WORLD_MM as f32;
+        let base = Transform::from_translation(
+            Vec3::new(GUN[0] as f32, GUN[1] as f32, GUN[2] as f32) + pos,
+        )
+        .with_rotation(rot);
+
+        // Render the player gun/tank with its real VXM2 PBR pack from `fleet.vpak`
+        // whenever `PolygonModels(true)` is enabled, falling back to voxel meshes on F3/Classic.
+        if let Some(pack) = bound_pack {
+            let present = |[x, y, z]: [u8; 3]| {
+                (rows.0..rows.1).contains(&usize::from(y))
+                    && b.vol.get(x as usize, y as usize, z as usize)
+            };
+            if pack.is_pbr() {
+                let pbr_meshes: Vec<_> = pack
+                    .pbr_surfaces(segment, centre, tint, present, |_| 0.0, None)
+                    .collect();
+                if !pbr_meshes.is_empty() {
+                    for (surface, mut pbuf) in pbr_meshes {
+                        for p in &mut pbuf.pos {
+                            *p = p.map(|v| v * scale);
+                        }
+                        let mut model = model_atlas::into_pbr_mesh(pbuf);
+                        model.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                        let mat = match surface {
+                            Surface::Finish(f) => finishes[f.min(finishes.len() - 1)].clone(),
+                            other => pbr
+                                .as_mut()
+                                .and_then(|(bank, images, materials)| {
+                                    bank.surface_at(
+                                        other,
+                                        model_atlas::PbrState::Powered,
+                                        None,
+                                        images,
+                                        materials,
+                                    )
+                                })
+                                .unwrap_or_else(|| finishes[look::Finish::Plate as usize].clone()),
+                        };
+                        commands.spawn((
+                            Mesh3d(meshes.add(model)),
+                            MeshMaterial3d(mat),
+                            base,
+                            Gun {
+                                base,
+                                turret,
+                                segment,
+                            },
+                        ));
+                    }
+                    return;
+                }
+            } else {
+                let mut bufs = std::array::from_fn(|_| MeshBuf::default());
+                let view = render::model::polygon::View::select(true, atlas_clean.is_some());
+                pack.draw(segment, centre, tint, &mut bufs, present, |_| 0.0, view);
+                if let Some(clean_atlas) = atlas_clean {
+                    let mut combined = model_atlas::buffer(bufs.iter());
+                    if !combined.idx.is_empty() {
+                        for p in &mut combined.pos {
+                            *p = p.map(|v| v * scale);
+                        }
+                        let mut model = mesh(&combined);
+                        model.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                        commands.spawn((
+                            Mesh3d(meshes.add(model)),
+                            MeshMaterial3d(clean_atlas.clone()),
+                            base,
+                            Gun {
+                                base,
+                                turret,
+                                segment,
+                            },
+                        ));
+                        return;
+                    }
+                }
+            }
+        }
+
+        let mut bufs = std::array::from_fn(|_| MeshBuf::default());
         if segment.is_some()
             || render::model::tower_mesh(kind, b, turret, tint, &mut bufs, |_| 0.0).is_none()
         {
@@ -48,10 +155,6 @@ pub fn spawn(
             for p in &mut buf.pos {
                 *p = p.map(|v| v * scale);
             }
-            let base = Transform::from_translation(
-                Vec3::new(GUN[0] as f32, GUN[1] as f32, GUN[2] as f32) + pos,
-            )
-            .with_rotation(rot);
             let mut model = mesh(buf);
             model.asset_usage |= RenderAssetUsages::MAIN_WORLD;
             commands.spawn((
@@ -96,9 +199,10 @@ pub fn spawn(
         );
     }
     println!(
-        "gun: {} mm voxels, scale {scale}, {} segments",
+        "gun: {} mm voxels, scale {scale}, {} segments, polygonal={}",
         body.mm,
-        body.segments.len()
+        body.segments.len(),
+        bound_pack.is_some(),
     );
 }
 /// Build the energy collars from authored weapon paths, so a chassis switch
@@ -184,22 +288,43 @@ pub fn emitters(
         }
     }
 }
+#[allow(clippy::too_many_arguments)]
 pub fn refresh(
     mut commands: Commands,
     scene: Res<Scene>,
+    models: Res<PolygonModels>,
     witness: Res<WitnessArt>,
     art: Res<Art>,
+    atlas: Option<Res<model_atlas::Atlas>>,
+    mut pbr: model_atlas::PbrAccess,
     mut meshes: ResMut<Assets<Mesh>>,
     mut chassis: ResMut<Chassis>,
     old: Query<Entity, With<Gun>>,
 ) {
-    if chassis.0 == scene.sim.gun.kind {
+    if chassis.kind == scene.sim.gun.kind && chassis.polygonal == models.0 {
         return;
     }
     for e in &old {
         commands.entity(e).despawn();
     }
-    spawn(&mut commands, &mut meshes, &witness.materials, &scene);
+    let pbr_tuple = match (
+        pbr.bank.as_deref_mut(),
+        pbr.images.as_deref_mut(),
+        pbr.materials.as_deref_mut(),
+    ) {
+        (Some(bank), Some(images), Some(materials)) => Some((bank, images, materials)),
+        _ => None,
+    };
+    spawn(
+        &mut commands,
+        &mut meshes,
+        &witness.materials,
+        &scene,
+        models.0,
+        pbr_tuple,
+        atlas.as_deref().map(|a| &a.clean),
+    );
     emitters(&mut commands, &scene, &art.cube, &art.coil);
-    chassis.0 = scene.sim.gun.kind;
+    chassis.kind = scene.sim.gun.kind;
+    chassis.polygonal = models.0;
 }

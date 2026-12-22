@@ -40,6 +40,76 @@ fn compact(buffer: MeshBuf) -> Option<Mesh> {
     Some(mesh)
 }
 
+fn push_crossed_frond(
+    buf: &mut MeshBuf,
+    center: Vec3,
+    axis: Vec3,
+    right: Vec3,
+    normal: Vec3,
+    half_len: f32,
+    half_w: f32,
+    col: [f32; 4],
+) {
+    let tip_a = center + axis * half_len;
+    let tip_b = center - axis * (half_len * 0.82);
+    let side_l = center - right * half_w;
+    let side_r = center + right * half_w;
+    let n = normal.normalize_or(Vec3::Y);
+    for (pts, nrm) in [
+        ([tip_a, side_r, tip_b, side_l], n),
+        ([tip_a, side_l, tip_b, side_r], -n),
+    ] {
+        let first = buf.pos.len() as u32;
+        buf.pos.extend(pts.map(|v| v.to_array()));
+        buf.nrm.extend([nrm.to_array(); 4]);
+        buf.col.extend([col; 4]);
+        buf.idx
+            .extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+    }
+}
+
+/// Crossed tapered conifer needle tufts (3 intersecting pine bough cards, zero sharp cubes).
+fn conifer_needle_cluster(buf: &mut MeshBuf, at: Vec3, edge: f32, col: [f32; 4], seed: u32) {
+    let half_len = edge * 0.85;
+    let half_w = edge * 0.36;
+    for i in 0..3 {
+        let yaw = (i as f32) * (std::f32::consts::TAU / 3.0) + noise(seed.wrapping_add(i * 13)) * 0.55;
+        let tilt = 0.25 + noise(seed.wrapping_add(i * 29 + 5)) * 0.55;
+        let axis = Vec3::new(yaw.cos() * tilt.cos(), tilt.sin(), yaw.sin() * tilt.cos())
+            .normalize_or(Vec3::X);
+        let up = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        let right = up.cross(axis).normalize_or(Vec3::Z);
+        let normal = axis.cross(right).normalize_or(Vec3::Y);
+        let shade = 0.84 + (i as f32) * 0.11;
+        let c = [
+            (col[0] * shade).clamp(0.0, 1.0),
+            (col[1] * shade).clamp(0.0, 1.0),
+            (col[2] * shade).clamp(0.0, 1.0),
+            col[3],
+        ];
+        push_crossed_frond(buf, at, axis, right, normal, half_len, half_w, c);
+    }
+}
+
+/// Tapered bark/timber splinter chip (two crossed elongated splinters, zero cubes).
+fn wood_splinter_chip(buf: &mut MeshBuf, at: Vec3, edge: f32, col: [f32; 4], seed: u32) {
+    let yaw = noise(seed) * std::f32::consts::TAU;
+    let axis = Vec3::new(yaw.cos(), 0.22 * (noise(seed.wrapping_add(3)) - 0.5), yaw.sin())
+        .normalize_or(Vec3::X);
+    let right = Vec3::Y.cross(axis).normalize_or(Vec3::Z);
+    let up = axis.cross(right).normalize_or(Vec3::Y);
+    let half_len = edge * 1.15;
+    let half_w = edge * 0.22;
+    push_crossed_frond(buf, at, axis, right, up, half_len, half_w, col);
+    let inner = [
+        (col[0] * 1.12).clamp(0.0, 1.0),
+        (col[1] * 1.10).clamp(0.0, 1.0),
+        (col[2] * 1.05).clamp(0.0, 1.0),
+        col[3],
+    ];
+    push_crossed_frond(buf, at, axis, up, right, half_len * 0.92, half_w * 0.85, inner);
+}
+
 /// Green nested charge frames inside the three physical T3 sockets.
 /// Everything uses the turret's actual damaged, rotating voxel frame.
 fn siege_ports(buf: &mut MeshBuf, unit: &sim_core::blast::RangeUnit, charge: f32) {
@@ -953,14 +1023,27 @@ fn smoke_with_pool(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Me
                 t,
             );
         } else if p.contact == Some(ContactKind::Foliage) {
-            let mut base = fragments::material_colour(u16::from(p.dust_material.max(4)));
-            let grain = 0.84 + noise(p.seed) * 0.30;
+            let mat = u16::from(p.dust_material.max(4));
+            let mut base = if mat == 4 {
+                let tone = fragments::woodland_foliage_tone(
+                    p.at.x.floor() as i32,
+                    p.at.z.floor() as i32,
+                );
+                fragments::tinted_foliage_colour(tone)
+            } else {
+                fragments::material_colour(mat)
+            };
+            let grain = 0.88 + noise(p.seed) * 0.24;
             base[0] = (base[0] * grain).clamp(0.0, 1.0);
-            base[1] = (base[1] * (0.88 + noise(p.seed.wrapping_add(7)) * 0.28)).clamp(0.0, 1.0);
+            base[1] = (base[1] * (0.90 + noise(p.seed.wrapping_add(7)) * 0.22)).clamp(0.0, 1.0);
             base[2] = (base[2] * grain).clamp(0.0, 1.0);
             base[3] = 0.94 * (1.0 - smooth01((t - 0.70) / 0.30));
             let start = smoke.pos.len();
-            cube(&mut smoke, at, p.edge, base);
+            if mat == 5 {
+                wood_splinter_chip(&mut smoke, at, p.edge, base, p.seed);
+            } else {
+                conifer_needle_cluster(&mut smoke, at, p.edge, base, p.seed);
+            }
             let age = (input.now - p.born).max(0.0);
             let rot_age = if p.floor_y > 0.0 && at.y <= p.floor_y + 0.02 {
                 let g = contact_gravity(input.sim).max(1.0);

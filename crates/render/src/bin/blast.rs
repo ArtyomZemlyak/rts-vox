@@ -1754,6 +1754,7 @@ fn main() {
                         framing,
                         laboratory::section_camera,
                         laboratory::metrics_terrain_offset,
+                        streaming::camera,
                     )
                         .chain(),
                     (fire::draw, combat_lights::sync).chain(),
@@ -1761,7 +1762,6 @@ fn main() {
                     animate_energy,
                     overview::sync,
                     overview::atmosphere,
-                    streaming::camera,
                     workbench::camera.run_if(frontend::in_session),
                     surround::update,
                     laboratory::first_person_draw,
@@ -2239,9 +2239,14 @@ fn setup(
             scene.sim.units[i].body.mm, models.0, models.0 && atlas, grid.0
         );
     }
-    if atlas {
-        commands.insert_resource(model_atlas::Atlas::from_materials(&mut images, &mut materials, &finishes));
-    }
+    let atlas_clean = if atlas {
+        let a = model_atlas::Atlas::from_materials(&mut images, &mut materials, &finishes);
+        let clean = a.clean.clone();
+        commands.insert_resource(a);
+        Some(clean)
+    } else {
+        None
+    };
     pbr_bank.hardware_bc = device.features().contains(
         bevy::render::render_resource::WgpuFeatures::TEXTURE_COMPRESSION_BC);
     commands.insert_resource(model_atlas::FactionPbrHandles::load(
@@ -2333,8 +2338,16 @@ fn setup(
         next_mesh: 0,
         generation: scene.generation,
     });
-    gun_art::spawn(&mut commands, &mut meshes, &finishes, &scene);
-    commands.insert_resource(gun_art::Chassis(scene.sim.gun.kind));
+    gun_art::spawn(
+        &mut commands,
+        &mut meshes,
+        &finishes,
+        &scene,
+        models.0,
+        Some((&mut pbr_bank, &mut images, &mut materials)),
+        atlas_clean.as_ref(),
+    );
+    commands.insert_resource(gun_art::Chassis::new(scene.sim.gun.kind, models.0));
     let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let coil = materials.add(StandardMaterial {
         base_color: Color::srgb(0.05, 0.20, 0.38),
@@ -2438,10 +2451,10 @@ fn setup(
             bevy::core_pipeline::tonemapping::Tonemapping::AgX,
             presentation::grading(look::range_grade()),
             render::occlusion::Occlusion {
-                radius: 4.0,
-                strength: 0.32,
+                radius: 5.5,
+                strength: 0.65,
                 bias: 0.06,
-                power: 1.2,
+                power: 1.45,
             },
         ))
         .remove::<bevy::post_process::dof::DepthOfField>();
@@ -4520,12 +4533,13 @@ fn framing(
                     } else {
                         height * zoom
                     };
-                if scene.view == 1 && height > local_limit {
+                if scene.view == 1 && height > local_limit * 1.25 {
                     let (whole_aim, whole_height) =
                         whole_map_frame(scene.sim.size(), scene.sim.ground_level(), offset, aspect);
                     let full = whole_height / (1.0 - panel_fraction);
-                    let progress =
-                        ((height - local_limit) / (full - local_limit).max(1.0)).clamp(0.0, 1.0);
+                    let start = local_limit * 1.25;
+                    let t = ((height - start) / (full - start).max(1.0)).clamp(0.0, 1.0);
+                    let progress = t * t * (3.0 - 2.0 * t);
                     aim = aim.lerp(whole_aim, progress);
                 }
                 let full_height =

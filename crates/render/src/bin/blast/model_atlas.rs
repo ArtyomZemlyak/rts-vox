@@ -112,7 +112,15 @@ type Armor = render::model::armor_ext::ArmorMaterial;
 type Standard = MeshMaterial3d<StandardMaterial>;
 
 const SHIELD_IMPACT_WINDOW: f32 = 0.75;
-const SHIELD_IMPACT_REACH_SQ: f32 = 96.0 * 96.0;
+const SHIELD_IMPACT_HISTORY_CAP: usize = 16;
+
+#[derive(Clone, Copy, PartialEq)]
+struct RecordedShieldHit {
+    tick: u32,
+    shield: usize,
+    at: Vec3,
+    born: f32,
+}
 
 #[derive(Default)]
 pub(super) struct ArmorSyncLocals {
@@ -120,54 +128,84 @@ pub(super) struct ArmorSyncLocals {
     fallback_faction: Option<FactionPbrHandles>,
     cache: std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>,
     shield_positions: Vec<Vec3>,
+    shield_hits: Vec<RecordedShieldHit>,
+    last_hit_generation: Option<u64>,
+    last_hit_tick: Option<u32>,
+}
+
+fn record_real_shield_hits(locals: &mut ArmorSyncLocals, scene: Option<&Scene>, sim_time: f32) {
+    let Some(s) = scene else {
+        locals.shield_hits.clear();
+        locals.last_hit_generation = None;
+        locals.last_hit_tick = None;
+        return;
+    };
+    if locals.last_hit_generation != Some(s.generation)
+        || locals.last_hit_tick.is_some_and(|prev| s.sim.tick < prev)
+    {
+        locals.shield_hits.clear();
+    }
+    locals.last_hit_generation = Some(s.generation);
+    locals.last_hit_tick = Some(s.sim.tick);
+    let hit_born = sim_time;
+    for hit in &s.sim.shield_hits {
+        let at = Vec3::from(hit.at.map(|v| v as f32));
+        let already_recorded = locals
+            .shield_hits
+            .iter()
+            .any(|r| r.tick == s.sim.tick && r.shield == hit.shield && r.at == at);
+        if !already_recorded {
+            locals.shield_hits.push(RecordedShieldHit {
+                tick: s.sim.tick,
+                shield: hit.shield,
+                at,
+                born: hit_born,
+            });
+        }
+    }
+    locals.shield_hits.retain(|h| {
+        let age = sim_time - h.born;
+        (0.0..SHIELD_IMPACT_WINDOW).contains(&age)
+    });
+    if locals.shield_hits.len() > SHIELD_IMPACT_HISTORY_CAP {
+        let drop_n = locals.shield_hits.len() - SHIELD_IMPACT_HISTORY_CAP;
+        locals.shield_hits.drain(..drop_n);
+    }
 }
 
 fn select_shield_impact(
     sim_time: f32,
-    fx: Option<&fire::Effects>,
+    hits: &[RecordedShieldHit],
     shield_positions: &[Vec3],
 ) -> Vec4 {
     use render::model::armor_ext::SHIELD_IMPACT_IDLE;
-    let Some(fx) = fx else {
-        return SHIELD_IMPACT_IDLE;
-    };
-    let mut best: Option<(bool, bool, f32, f32, Vec3)> = None;
-    for e in &fx.timeline.events {
-        if !matches!(
-            e.kind,
-            fire::timeline::Kind::Blast | fire::timeline::Kind::Muzzle
-        ) {
-            continue;
-        }
-        let age = sim_time - e.born;
+    let mut best: Option<(f32, f32, Vec3)> = None;
+    for h in hits {
+        let age = sim_time - h.born;
         if !(0.0..SHIELD_IMPACT_WINDOW).contains(&age) {
             continue;
         }
-        let is_blast = e.kind == fire::timeline::Kind::Blast;
         let dist_sq = if shield_positions.is_empty() {
             0.0
         } else {
             shield_positions
                 .iter()
-                .map(|p| p.distance_squared(e.at))
+                .map(|p| p.distance_squared(h.at))
                 .fold(f32::INFINITY, f32::min)
         };
-        let near_shield = shield_positions.is_empty() || dist_sq <= SHIELD_IMPACT_REACH_SQ;
         let better = match best {
             None => true,
-            Some((best_near, best_blast, best_age, best_dist_sq, _)) => {
-                (near_shield, is_blast) > (best_near, best_blast)
-                    || ((near_shield, is_blast) == (best_near, best_blast)
-                        && (age + 1e-4 < best_age
-                            || ((age - best_age).abs() <= 1e-4 && dist_sq < best_dist_sq)))
+            Some((best_age, best_dist_sq, _)) => {
+                age + 1e-4 < best_age
+                    || ((age - best_age).abs() <= 1e-4 && dist_sq < best_dist_sq)
             }
         };
         if better {
-            best = Some((near_shield, is_blast, age, dist_sq, e.at));
+            best = Some((age, dist_sq, h.at));
         }
     }
     match best {
-        Some((_, _, age, _, at)) => Vec4::new(at.x, at.y, at.z, age),
+        Some((age, _, at)) => Vec4::new(at.x, at.y, at.z, age),
         None => SHIELD_IMPACT_IDLE,
     }
 }
@@ -186,7 +224,6 @@ pub(super) fn sync_armor(
     atlas: Option<Res<Atlas>>,
     faction: Option<Res<FactionPbrHandles>>,
     scene: Option<Res<Scene>>,
-    fx: Option<Res<fire::Effects>>,
     materials: Res<Assets<StandardMaterial>>,
     mut extended: ResMut<Assets<Armor>>,
     mut images: ResMut<Assets<Image>>,
@@ -194,13 +231,13 @@ pub(super) fn sync_armor(
     changes: Query<
         (Entity, Option<&Standard>, Option<&ShellBase>),
         (
-            Or<(With<Witness>, With<fragments::Surface>)>,
+            Or<(With<Witness>, With<fragments::Surface>, With<Gun>)>,
             Or<(Changed<Standard>, Changed<ShellBase>)>,
         ),
     >,
     shield_entities: Query<
         (&ShellBase, Option<&GlobalTransform>, Option<&Transform>),
-        Or<(With<Witness>, With<fragments::Surface>)>,
+        Or<(With<Witness>, With<fragments::Surface>, With<Gun>)>,
     >,
 ) {
     use render::model::armor_ext::{
@@ -213,6 +250,7 @@ pub(super) fn sync_armor(
         .as_deref()
         .map_or(0.0, |s| fire::timeline::seconds(s.sim.tick, s.visual_fraction()));
 
+    record_real_shield_hits(&mut locals, scene.as_deref(), sim_time);
     locals.shield_positions.clear();
     if let Some(energy) = bank.energy.as_ref() {
         for (base, gt, tr) in &shield_entities {
@@ -234,16 +272,9 @@ pub(super) fn sync_armor(
                         .push(Vec3::from(sh.at.map(|v| v as f32)));
                 }
             }
-            if locals.shield_positions.is_empty() {
-                for u in &s.sim.units {
-                    if u.status.alive {
-                        locals.shield_positions.push(moving::pose(u).pos);
-                    }
-                }
-            }
         }
     }
-    let shield_impact = select_shield_impact(sim_time, fx.as_deref(), &locals.shield_positions);
+    let shield_impact = select_shield_impact(sim_time, &locals.shield_hits, &locals.shield_positions);
 
     for (entity, plain, source) in &changes {
         let Some(current) = plain.or_else(|| source.map(|s| &s.0)) else {
@@ -541,6 +572,15 @@ impl StudioMaps {
         let mut ids = Vec::new();
         if let Some(id) = requested {
             ids.push(id);
+        }
+        if let Some(gun_tpl) = sim.gun.authored_template() {
+            if templates.insert(std::sync::Arc::as_ptr(gun_tpl)) {
+                if let Some(pack) = render::model::polygon::bound(gun_tpl) {
+                    if pack.is_pbr() {
+                        ids.push(pack.catalog_index());
+                    }
+                }
+            }
         }
         #[cfg(feature = "foundry")]
         let mut skoba_variants_queued = false;
@@ -2051,8 +2091,8 @@ mod tests {
             "idle frame must not mutate Assets<Armor>"
         );
 
-        // 2. Push two simultaneous blasts (one far, one near shield) + a distant fresher muzzle:
-        //    near-shield blast must win cleanly!
+        // 2. Allied Kind::Muzzle and unrelated Kind::Blast in fire::Effects MUST NEVER
+        //    false-trigger a shield impact ripple (`P0-06` / `C07`).
         let t_now = {
             let s = app.world().resource::<Scene>();
             fire::timeline::seconds(s.sim.tick, s.visual_fraction())
@@ -2064,27 +2104,49 @@ mod tests {
             fx.timeline.push(
                 fire::timeline::Kind::Blast,
                 1,
-                far_hit,
-                Vec3::Y,
-                16.0,
-                t_now - 0.10,
-            );
-            fx.timeline.push(
-                fire::timeline::Kind::Blast,
-                2,
                 near_hit,
                 Vec3::Y,
                 16.0,
-                t_now - 0.10,
+                t_now - 0.05,
             );
             fx.timeline.push(
                 fire::timeline::Kind::Muzzle,
-                3,
-                far_hit,
+                2,
+                shield_pos,
                 Vec3::X,
                 1.0,
                 t_now - 0.02,
             );
+        }
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Assets<Armor>>()
+                .get(&armor_h)
+                .unwrap()
+                .extension
+                .impact
+                .w
+                < 0.0,
+            "allied muzzle and unrelated blast events must NOT trigger shield impact ripples"
+        );
+
+        // 3. Authoritative `sim.shield_hits` triggers the exact ripple at hit.at,
+        //    preferring the hit closest to our active shield when tied on tick.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.sim.shield_hits.push(sim_core::blast::ShieldHit {
+                shield: 1,
+                at: [far_hit.x as i32, far_hit.y as i32, far_hit.z as i32],
+                drained: 50,
+                collapsed: false,
+            });
+            s.sim.shield_hits.push(sim_core::blast::ShieldHit {
+                shield: 0,
+                at: [near_hit.x as i32, near_hit.y as i32, near_hit.z as i32],
+                drained: 50,
+                collapsed: false,
+            });
         }
         app.update();
         let imp = app
@@ -2094,10 +2156,39 @@ mod tests {
             .unwrap()
             .extension
             .impact;
-        assert!((imp.truncate() - near_hit).length() < 1e-4, "expected near hit {near_hit:?}, got {imp:?}");
-        assert!((imp.w - 0.10).abs() < 1e-4, "expected age ~0.10s, got {}", imp.w);
+        assert!(
+            (imp.truncate() - near_hit).length() < 1e-4,
+            "expected near ShieldHit {near_hit:?}, got {imp:?}"
+        );
+        assert!(
+            imp.w.abs() < 1e-4,
+            "expected age ~0.0s on hit tick, got {}",
+            imp.w
+        );
 
-        // 3. Pause freeze: unchanged sim_time must keep exact impact and NEVER mutate Assets<Armor>.
+        // 4. Advance 2 ticks with empty transient `sim.shield_hits`: recorded hit stays active and ages smoothly.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.sim.shield_hits.clear();
+            s.sim.tick += 2; // +0.10s at 20 TPS
+        }
+        app.update();
+        let aged_imp = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&armor_h)
+            .unwrap()
+            .extension
+            .impact;
+        assert!((aged_imp.truncate() - near_hit).length() < 1e-4);
+        let expected_dt = 2.0 / sim_core::TICKS_PER_SECOND as f32;
+        assert!(
+            (aged_imp.w - expected_dt).abs() < 1e-3,
+            "expected aged ripple ~{expected_dt}s, got {}",
+            aged_imp.w
+        );
+
+        // 5. Pause freeze: unchanged sim_time must keep exact impact and NEVER mutate Assets<Armor>.
         let tick_paused = app
             .world()
             .get_resource_ref::<Assets<Armor>>()
@@ -2113,7 +2204,7 @@ mod tests {
             "paused frame during active ripple must not mutate Assets<Armor>"
         );
 
-        // 4. Advance sim_time past the 0.75s active window -> impact cleanly resets to idle (< 0.0).
+        // 6. Advance sim_time past the 0.75s active window -> impact cleanly resets to idle (< 0.0).
         app.world_mut().resource_mut::<Scene>().sim.tick += 30; // +1.0s
         app.update();
         let reset_imp = app

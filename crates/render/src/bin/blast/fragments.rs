@@ -31,7 +31,7 @@ fn retained_mesh(buf: &render::geom::MeshBuf) -> Mesh {
 #[derive(Default)]
 pub struct Cache {
     generation: Option<u64>,
-    meshes: BTreeMap<(render::model::FragmentMeshKey, u8), Handle<Mesh>>,
+    meshes: BTreeMap<(render::model::FragmentMeshKey, u8, u8), Handle<Mesh>>,
     materials: BTreeMap<u16, Handle<StandardMaterial>>,
     metric_materials: BTreeMap<[u8; 3], Handle<StandardMaterial>>,
     chunks: BTreeMap<u64, Vec<Handle<Mesh>>>,
@@ -208,33 +208,88 @@ pub fn material_colour(material: u16) -> [f32; 4] {
         13 => [1.0, 0.33, 0.055],
         14 => [1.0, 0.45, 0.11],
         16 => [0.95, 0.70, 0.22],
-        4 => [0.17, 0.22, 0.10],
-        5 => [0.27, 0.20, 0.12],
+        // Calibrated to WKM3 `FoliageCards` (`~[0.055, 0.080, 0.032]` linear) and
+        // `Bark014` (`~[0.125, 0.082, 0.048]` linear) so crushed-forest debris matches living pines.
+        4 => [0.260, 0.312, 0.197],
+        5 => [0.388, 0.318, 0.244],
         7 => [0.23, 0.25, 0.12],
         _ => [0.33, 0.33, 0.29],
     })
 }
+
+/// Deterministic 4-tone woodland foliage tint index derived from the enclosing
+/// `28x28` procedural forest cell's tree anchor so felled pine needles/boughs
+/// inherit the exact botanical shade of their source WKM3 tree.
+pub fn woodland_foliage_tone(x: i32, z: i32) -> u8 {
+    let cx = x.div_euclid(28);
+    let cz = z.div_euclid(28);
+    let seed = (cx as u32).wrapping_mul(73_856_093) ^ (cz as u32).wrapping_mul(19_349_663);
+    let tx = cx * 28 + 8 + (seed % 11) as i32;
+    let tz = cz * 28 + 8 + ((seed >> 7) % 11) as i32;
+    if (x - tx).abs() <= 11 && (z - tz).abs() <= 11 {
+        render::world_props::pack::foliage_tone_index(tx, tz) as u8
+    } else {
+        render::world_props::pack::foliage_tone_index(x, z) as u8
+    }
+}
+
+pub fn tinted_foliage_colour(tone: u8) -> [f32; 4] {
+    let mut base = material_colour(4);
+    let tint = render::world_props::pack::FOLIAGE_TONE_TINTS[(tone & 3) as usize];
+    base[0] *= tint[0];
+    base[1] *= tint[1];
+    base[2] *= tint[2];
+    base
+}
+
 pub fn pos(v: [fx::Fx; 3]) -> Vec3 {
     Vec3::from(v.map(|a| a.to_f64_lossy() as f32))
 }
 fn piece_mesh(shape: u64, side: u8, colour: [f32; 4]) -> Mesh {
     retained_mesh(&render::model::fragment_to_mesh(shape, side, colour))
 }
+pub(super) fn variant_mesh_buf(variant: u8, colour: [f32; 4]) -> render::geom::MeshBuf {
+    match variant {
+        1..=16 => render::model::rubble_pile_to_mesh(variant - 1, colour),
+        17..=24 => render::model::foliage_tuft_to_mesh(variant - 17, 1.95, colour),
+        25..=32 => render::model::wood_splinter_to_mesh(variant - 25, 1.95, colour),
+        33..=40 => render::model::foliage_tuft_to_mesh(variant - 33, 0.56, colour),
+        41..=48 => render::model::wood_splinter_to_mesh(variant - 41, 0.56, colour),
+        49..=56 => render::model::foliage_tuft_to_mesh(variant - 49, 1.05, colour),
+        57..=64 => render::model::wood_splinter_to_mesh(variant - 57, 1.05, colour),
+        _ => render::model::rubble_pile_to_mesh(0, colour),
+    }
+}
 fn rubble_variant(f: &sim_core::burst::Fragment) -> u8 {
-    if f.chunk.is_some()
-        || f.paint.is_some()
-        || f.side != 4
-        || f.shape != u64::MAX
-        || !matches!(f.material, 1 | 2 | 6 | 7 | 8)
-    {
+    if f.chunk.is_some() || f.paint.is_some() {
+        return 0;
+    }
+    let mut hash = f.id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let h = hash ^ (hash >> 27);
+    if matches!(f.material, 4 | 5) {
+        let is_wood = f.material == 5;
+        let sub = (h & 7) as u8;
+        return match f.side {
+            4 if f.shape == u64::MAX => (if is_wood { 25 } else { 17 }) + sub,
+            1 => (if is_wood { 41 } else { 33 }) + sub,
+            2 => (if is_wood { 57 } else { 49 }) + sub,
+            _ => 0,
+        };
+    }
+    if f.side != 4 || f.shape != u64::MAX || !matches!(f.material, 1 | 2 | 6 | 7 | 8) {
         return 0;
     }
     // Stable per-piece variety, with just sixteen shared meshes per material.
-    let mut hash = f.id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    1 + ((hash ^ (hash >> 27)) & 15) as u8
+    1 + (h & 15) as u8
 }
 fn piece_colour(f: &sim_core::burst::Fragment) -> [f32; 4] {
+    piece_colour_with_tone(f, None)
+}
+pub(super) fn piece_colour_with_tone(
+    f: &sim_core::burst::Fragment,
+    foliage_tone: Option<u8>,
+) -> [f32; 4] {
     if matches!(f.material, 13 | 14 | 16) { return material_colour(f.material); }
     if let Some(p) = f.paint {
         let part = match p[2] {
@@ -248,6 +303,14 @@ fn piece_colour(f: &sim_core::burst::Fragment) -> [f32; 4] {
             look::finish_of(p[1], part),
             [0.22, 0.32, 0.27],
         ))
+    } else if f.material == 4 {
+        let tone = foliage_tone.unwrap_or_else(|| {
+            woodland_foliage_tone(
+                f.position.x.to_int_trunc(),
+                f.position.z.to_int_trunc(),
+            )
+        });
+        tinted_foliage_colour(tone)
     } else {
         material_colour(f.material)
     }
@@ -763,14 +826,23 @@ pub fn draw(
         }
         let colour = if diagnostic { [1.0; 4] } else { piece_colour(f) };
         let variant = rubble_variant(f);
-        let key = ((f.material, f.shape, f.side, f.paint), variant | if diagnostic { 128 } else { 0 });
+        let tone_key = if !diagnostic && f.material == 4 && f.paint.is_none() {
+            woodland_foliage_tone(f.position.x.to_int_trunc(), f.position.z.to_int_trunc())
+        } else {
+            0
+        };
+        let key = (
+            (f.material, f.shape, f.side, f.paint),
+            variant | if diagnostic { 128 } else { 0 },
+            tone_key,
+        );
         let mesh = cached_meshes
             .entry(key)
             .or_insert_with(|| {
                 meshes.add(if variant == 0 {
                     piece_mesh(f.shape, f.side, colour)
                 } else {
-                    retained_mesh(&render::model::rubble_pile_to_mesh(variant - 1, colour))
+                    retained_mesh(&variant_mesh_buf(variant, colour))
                 })
             })
             .clone();

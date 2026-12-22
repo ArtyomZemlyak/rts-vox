@@ -253,6 +253,15 @@ pub struct MegaMesh {
     infos: Vec<[u32; 4]>,
     rubble_ids: [u32; 16],
     rubble_radii: [f32; 16],
+    /// Non-cube organic debris variants (`17..=64`):
+    /// - `0..8`: conifer foliage tufts (`side=4`, variant `17..=24`)
+    /// - `8..16`: wood splinters (`side=4`, variant `25..=32`)
+    /// - `16..24`: conifer foliage tufts (`side=1`, variant `33..=40`)
+    /// - `24..32`: wood splinters (`side=1`, variant `41..=48`)
+    /// - `32..40`: conifer foliage tufts (`side=2`, variant `49..=56`)
+    /// - `40..48`: wood splinters (`side=2`, variant `57..=64`)
+    organic_ids: [u32; 48],
+    organic_radii: [f32; 48],
     shapes: HashMap<(u64, u8), (u32, f32)>,
     lod1_boxes: HashMap<[i16; 6], u32>,
 }
@@ -267,9 +276,11 @@ impl MegaMesh {
     pub fn new() -> Self {
         let mut me = Self {
             vertices: Vec::with_capacity(64 * MESHLET_VERTICES),
-            infos: Vec::with_capacity(64),
+            infos: Vec::with_capacity(96),
             rubble_ids: [0; 16],
             rubble_radii: [0.0; 16],
+            organic_ids: [0; 48],
+            organic_radii: [0.0; 48],
             shapes: HashMap::default(),
             lod1_boxes: HashMap::default(),
         };
@@ -288,6 +299,29 @@ impl MegaMesh {
         me.shapes.insert((1, 1), single);
         let single_2 = me.register_shape_inner(1, 2);
         me.shapes.insert((1, 2), single_2);
+        let lod1_box1 = me.infos[single.0 as usize][0];
+        let lod1_box2 = me.infos[single_2.0 as usize][0];
+        let specs = [
+            (0usize, false, 1.95f32, box4_first_meshlet),
+            (8usize, true, 1.95f32, box4_first_meshlet),
+            (16usize, false, 0.56f32, lod1_box1),
+            (24usize, true, 0.56f32, lod1_box1),
+            (32usize, false, 1.05f32, lod1_box2),
+            (40usize, true, 1.05f32, lod1_box2),
+        ];
+        for (base, is_wood, half_extent, lod1_first) in specs {
+            for i in 0..8u8 {
+                let buf = if is_wood {
+                    crate::model::wood_splinter_to_mesh(i, half_extent, [1.0; 4])
+                } else {
+                    crate::model::foliage_tuft_to_mesh(i, half_extent, [1.0; 4])
+                };
+                let (first_meshlet, meshlet_count, tri_count, radius) = me.append_raw_meshlets(&buf);
+                let id = me.push_mesh_info(first_meshlet, meshlet_count, tri_count, lod1_first);
+                me.organic_ids[base + i as usize] = id;
+                me.organic_radii[base + i as usize] = radius;
+            }
+        }
         me
     }
 
@@ -381,6 +415,10 @@ impl MegaMesh {
         if (1..=16).contains(&rubble_variant) {
             let idx = (rubble_variant - 1) as usize;
             return (self.rubble_ids[idx], self.rubble_radii[idx]);
+        }
+        if (17..=64).contains(&rubble_variant) {
+            let idx = (rubble_variant - 17) as usize;
+            return (self.organic_ids[idx], self.organic_radii[idx]);
         }
         let key = (shape, side.clamp(1, 4));
         if let Some(&entry) = self.shapes.get(&key) {
@@ -915,6 +953,8 @@ struct FragmentShadeParams {
     key_rgb: vec4<f32>,
     look: vec4<f32>,
     section: vec4<f32>,
+    world_quality: vec4<f32>,
+    sky_sh: array<vec4<f32>, 7>,
 };
 
 @group(0) @binding(0) var<uniform> p: FragmentShadeParams;
@@ -983,6 +1023,8 @@ struct FragmentShadeParams {
     key_rgb: Vec4,
     look: Vec4,
     section: Vec4,
+    world_quality: Vec4,
+    sky_sh: [Vec4; 7],
 }
 
 struct FragmentShadeSpecializer;
@@ -2031,6 +2073,8 @@ fn prepare_fragments(
                 is_ortho,
             ),
             section: section_vec,
+            world_quality: gas_params.map_or(Vec4::ZERO, |p| p.world_quality),
+            sky_sh: gas_params.map_or([Vec4::ZERO; 7], |p| p.sky_sh),
         };
         let shade_offset = pipeline.shade_uniforms.push(&shade_params);
 

@@ -9,13 +9,14 @@ use sim_core::blast::read_model::terrain::{Budget, Changes, Header, Request, Row
 #[cfg(test)]
 const ROWS_PER_FRAME: i32 = 8;
 const PARALLEL_ROW_SLOTS: i32 = 32;
-const PREFETCH_STAGE_ROWS: i32 = 64;
-const ACTIVE_STAGE_ROWS: i32 = 128;
+const PREFETCH_STAGE_ROWS: i32 = 128;
+const ACTIVE_STAGE_ROWS: i32 = 256;
 const PREFETCH_SHIFT_STEPS: i32 = 2;
 const ACTIVE_SHIFT_STEPS: i32 = 4;
-const GLIDE_LIMIT_STEPS: i32 = 48;
+const GLIDE_LIMIT_STEPS: i32 = 96;
 const RETARGET_STEPS: i32 = 48;
 const MAX_DISTANT_CELL_EDGE_PX: f32 = 1.0;
+const PERSPECTIVE_FORWARD_LEAD: f32 = 420.0;
 
 fn prefetch_height_limit(size: [u32; 3], local_limit: f32, physical_height_px: f32) -> f32 {
     let step = render::gas::distant::grid(size)[2] as f32;
@@ -111,10 +112,63 @@ pub(super) fn map_scale(
     }
 }
 
+pub(super) fn props_suspended(
+    size: [u32; 3],
+    height: f32,
+    local_limit: f32,
+    prefetch_limit: f32,
+    was_suspended: bool,
+) -> bool {
+    if size[0] <= TERRAIN_WINDOW[0] && size[2] <= TERRAIN_WINDOW[2] {
+        return false;
+    }
+    // Keep WKM3 roofs, windows, dormers, and 3D pines active through Kamenets (h=535)
+    // and tactical zoom-outs (~1200) where the local window is still valid, with wide
+    // hysteresis (`2.6x` enter / `2.0x` exit) so zooming near the boundary never flickers.
+    let enter = (local_limit * 2.6).min(prefetch_limit);
+    let exit = (local_limit * 2.0).min(prefetch_limit * 0.85);
+    if was_suspended {
+        height > exit
+    } else {
+        height >= enter
+    }
+}
+
+pub(super) fn perspective_window_focus(
+    eye: Vec3,
+    forward: Vec3,
+    ground_level: f32,
+    size: [u32; 3],
+) -> Vec3 {
+    let horiz = Vec3::new(forward.x, 0.0, forward.z);
+    let horiz_len = horiz.length();
+    let max_lead = (TERRAIN_WINDOW[0].min(TERRAIN_WINDOW[2]) as f32 * 0.35).min(PERSPECTIVE_FORWARD_LEAD);
+    let lead = if horiz_len <= 1e-4 {
+        0.0
+    } else if forward.y < -0.01 {
+        let ground_dist = ((ground_level - eye.y) / forward.y).max(0.0);
+        (ground_dist * horiz_len).clamp(0.0, max_lead)
+    } else {
+        max_lead
+    };
+    let forward_xz = if horiz_len > 1e-4 {
+        horiz / horiz_len
+    } else {
+        Vec3::ZERO
+    };
+    let target = eye + forward_xz * lead;
+    Vec3::new(
+        target.x.clamp(0.0, size[0].saturating_sub(1) as f32),
+        target.y,
+        target.z.clamp(0.0, size[2].saturating_sub(1) as f32),
+    )
+}
+
 #[derive(Resource, Default)]
 pub struct Streaming {
     invalid: bool,
     pub(super) map_scale: bool,
+    pub(super) props_suspended: bool,
     allocation: Option<Allocation>,
     job: Option<Job>,
     displayed: Option<(Transform, Projection)>,
@@ -729,6 +783,16 @@ pub fn camera(
     let at_map_scale = !stream.invalid
         && viewport_height
             .is_some_and(|h| map_scale(scene.sim.size(), h, local_limit, stream.map_scale));
+    let next_props_suspended = !stream.invalid
+        && viewport_height.is_some_and(|h| {
+            props_suspended(
+                scene.sim.size(),
+                h,
+                local_limit,
+                prefetch_limit,
+                stream.props_suspended,
+            )
+        });
     // Above `prefetch_limit`, 4x4 distant columns project below 1.0 physical pixel
     // per edge (< 1.5 px across their 45-degree diagonal); suspend streaming so
     // whole-map pans cost nothing. Below `prefetch_limit`, keep `stream.map_scale`
@@ -743,6 +807,7 @@ pub fn camera(
         });
         work.kind = "map";
         stream.map_scale = true;
+        stream.props_suspended = true;
         stream.displayed = None;
         stream.prev_want = None;
         gas.params.terrain.w = 0.0;
@@ -753,14 +818,24 @@ pub fn camera(
         return;
     }
     stream.map_scale = at_map_scale;
+    stream.props_suspended = next_props_suspended;
     if at_map_scale {
         stream.displayed = None;
     }
-    gas.params.terrain.w = 0.0;
-    let ray = transform.forward();
+    // Keep the previous valid local window & prop mask mounted while an async Job
+    // is in flight so zoom-out/pan NEVER drops to coarse 4x4 blocks mid-transition.
+    if stream.props_suspended || !gas.terrain_valid {
+        gas.params.terrain.w = 0.0;
+    }
+    let ray = *transform.forward();
     let distance = (scene.sim.ground_level() as f32 - transform.translation.y) / ray.y.min(-0.01);
     let p = if matches!(*projection, Projection::Perspective(_)) {
-        transform.translation
+        perspective_window_focus(
+            transform.translation,
+            ray,
+            scene.sim.ground_level() as f32,
+            scene.sim.size(),
+        )
     } else {
         transform.translation + ray * distance
     };
@@ -1391,7 +1466,7 @@ mod tests {
             assert_eq!(frames, expected_frames);
         }
         let far = TerrainWindow {
-            origin: [1024 + 400, 0, 2048],
+            origin: [1024 + WINDOW_STEP * (GLIDE_LIMIT_STEPS + 2), 0, 2048],
             dims: TERRAIN_WINDOW,
         };
         assert!(glide_step_window(current, far, WINDOW_STEP * ACTIVE_SHIFT_STEPS).is_none());
@@ -1400,16 +1475,67 @@ mod tests {
     }
 
     #[test]
+    fn perspective_window_focus_offsets_forward_along_look_ray_and_clamps() {
+        let size = [10_000, 192, 10_000];
+        let eye = Vec3::new(4000.0, 360.0, 3050.0);
+        // Shallow forward look along +Z -> shifts window center forward by +420 units (+42 m).
+        let fwd = Vec3::new(0.0, -0.20, 0.98).normalize();
+        let focus = perspective_window_focus(eye, fwd, 256.0, size);
+        assert!((focus.z - (eye.z + 420.0)).abs() < 1.0, "got {focus:?}");
+        assert!((focus.x - eye.x).abs() < 1e-3);
+
+        // Medium downward look hitting ground within 420 units -> stops at ground hit cleanly.
+        let low_focus = perspective_window_focus(Vec3::new(4000.0, 320.0, 3050.0), fwd, 256.0, size);
+        assert!(low_focus.z > 3350.0 && low_focus.z < 3380.0, "got {low_focus:?}");
+
+        // Steep downward look close to ground -> clamped to ground hit distance, never overshoots.
+        let steep = Vec3::new(0.0, -0.95, 0.31225).normalize();
+        let near_focus = perspective_window_focus(Vec3::new(4000.0, 296.0, 3050.0), steep, 256.0, size);
+        assert!(near_focus.z > 3050.0 && near_focus.z < 3080.0, "got {near_focus:?}");
+
+        // Near map edge -> clamped cleanly inside [0, size - 1].
+        let edge_focus = perspective_window_focus(Vec3::new(9900.0, 360.0, 9900.0), fwd, 256.0, size);
+        assert!(edge_focus.z <= 9999.0);
+    }
+
+    #[test]
+    fn props_suspended_hysteresis_keeps_kamenets_and_tactical_zoom_active() {
+        let size = [10_000, 192, 10_000];
+        let local_limit = 463.5;
+        let prefetch_limit = 4320.0;
+        // Kamenets at height 535 and tactical views up to ~1200 keep WKM3 props active.
+        assert!(!props_suspended(size, 535.0, local_limit, prefetch_limit, false));
+        assert!(!props_suspended(size, 1180.0, local_limit, prefetch_limit, false));
+        // Entering strategic zoom >= 2.6 * local_limit suspends props.
+        assert!(props_suspended(size, 1220.0, local_limit, prefetch_limit, false));
+        // Wide 30% hysteresis band prevents oscillation between 2.0x and 2.6x.
+        assert!(props_suspended(size, 1050.0, local_limit, prefetch_limit, true));
+        assert!(!props_suspended(size, 920.0, local_limit, prefetch_limit, true));
+        // Small maps never suspend props.
+        assert!(!props_suspended([640, 192, 640], 10_000.0, local_limit, prefetch_limit, false));
+    }
+
+    #[test]
     fn continuous_fast_pan_publishes_on_schedule_and_settles_via_retarget() {
         let mk = |x: i32| TerrainWindow {
             origin: [x, 0, 1024],
             dims: TERRAIN_WINDOW,
         };
-        // Active pan at 48 voxels/frame (and prefetch at 24 voxels/frame) must never
-        // retarget a running job mid-pass, guaranteeing publication on frame 10 / 20.
+        // Fast pan speeds that exceed `WINDOW_STEP * RETARGET_STEPS` within one cycle
+        // must never retarget a running job mid-pass, guaranteeing publication on schedule.
         for (speed, shift_steps, stage_rows, expected_frames) in [
-            (48, ACTIVE_SHIFT_STEPS, ACTIVE_STAGE_ROWS, 10),
-            (24, PREFETCH_SHIFT_STEPS, PREFETCH_STAGE_ROWS, 20),
+            (
+                128,
+                ACTIVE_SHIFT_STEPS,
+                ACTIVE_STAGE_ROWS,
+                (TERRAIN_WINDOW[2] as i32) / ACTIVE_STAGE_ROWS,
+            ),
+            (
+                48,
+                PREFETCH_SHIFT_STEPS,
+                PREFETCH_STAGE_ROWS,
+                (TERRAIN_WINDOW[2] as i32) / PREFETCH_STAGE_ROWS,
+            ),
         ] {
             let max_shift = WINDOW_STEP * shift_steps;
             // 1. Cold async-allocation start (`row == origin[2]` before frame 1 steps):

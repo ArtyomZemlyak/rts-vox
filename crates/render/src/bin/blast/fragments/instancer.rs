@@ -18,6 +18,7 @@ struct SlotCpuMeta {
     mm: u16,
     material: u16,
     paint: Option<[u8; 3]>,
+    foliage_tone: u8,
     mesh_id: u32,
     local_radius: f32,
     colour_id: u16,
@@ -117,6 +118,7 @@ impl Instancer {
         gpu: &mut FragmentGpuInput,
         scene: &Scene,
         f: &Fragment,
+        foliage_tone: u8,
         mode: u8,
         look_id: u8,
     ) -> u16 {
@@ -126,6 +128,8 @@ impl Instancer {
         }
         let paint_key = if matches!(f.material, 13 | 14 | 16) {
             None
+        } else if f.material == 4 && f.paint.is_none() {
+            Some([0xFE, foliage_tone & 3])
         } else {
             f.paint.map(|p| [p[1], p[2]])
         };
@@ -133,7 +137,7 @@ impl Instancer {
         if let Some(&id) = colour_cache.get(&cache_key) {
             return id;
         }
-        let c = super::piece_colour(f);
+        let c = super::piece_colour_with_tone(f, Some(foliage_tone));
         let id = gpu.palette.intern(c);
         colour_cache.insert(cache_key, id);
         id
@@ -340,8 +344,21 @@ impl Instancer {
                 || meta.material != f.material
                 || meta.paint != f.paint
             {
-                meta.colour_id =
-                    Self::resolve_colour(&mut self.colour_cache, gpu, scene, f, mode, look_id);
+                if meta.material != f.material && f.material == 4 {
+                    meta.foliage_tone = super::woodland_foliage_tone(
+                        f.position.x.to_int_trunc(),
+                        f.position.z.to_int_trunc(),
+                    );
+                }
+                meta.colour_id = Self::resolve_colour(
+                    &mut self.colour_cache,
+                    gpu,
+                    scene,
+                    f,
+                    meta.foliage_tone,
+                    mode,
+                    look_id,
+                );
             }
 
             let curr_rot = if meta.basis == f.basis {
@@ -461,6 +478,7 @@ impl Instancer {
                     mm: 100,
                     material: 0,
                     paint: None,
+                    foliage_tone: 1,
                     mesh_id: 0,
                     local_radius: 0.0,
                     colour_id: 0,
@@ -470,10 +488,25 @@ impl Instancer {
                 s
             });
 
+            let foliage_tone = if f.material == 4 {
+                super::woodland_foliage_tone(
+                    f.position.x.to_int_trunc(),
+                    f.position.z.to_int_trunc(),
+                )
+            } else {
+                1
+            };
             let variant = super::rubble_variant(f);
             let (mesh_id, local_radius) = gpu.mega_mesh.ensure_shape(f.shape, f.side, variant);
-            let colour_id =
-                Self::resolve_colour(&mut self.colour_cache, gpu, scene, f, mode, look_id);
+            let colour_id = Self::resolve_colour(
+                &mut self.colour_cache,
+                gpu,
+                scene,
+                f,
+                foliage_tone,
+                mode,
+                look_id,
+            );
             let curr_rot = basis_quat(f);
             let scale = render::model::fragment_scale(f);
             let world_radius = local_radius * scale;
@@ -514,6 +547,7 @@ impl Instancer {
                 mm: f.mm,
                 material: f.material,
                 paint: f.paint,
+                foliage_tone,
                 mesh_id,
                 local_radius,
                 colour_id,

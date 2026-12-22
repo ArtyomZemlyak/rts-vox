@@ -57,7 +57,7 @@ pub struct Batches {
     input: Vec<Stamp>,
     scratch: Vec<Stamp>,
     groups: BTreeMap<Key, Group>,
-    sources: BTreeMap<(render::model::FragmentMeshKey, u8), render::geom::MeshBuf>,
+    sources: BTreeMap<(render::model::FragmentMeshKey, u8, u8), render::geom::MeshBuf>,
     pub flags: Vec<bool>,
     generation: Option<u64>,
     metric_mode: u8,
@@ -66,14 +66,19 @@ pub struct Batches {
 impl Batches {
     fn source(&mut self, f: &Fragment) -> &render::geom::MeshBuf {
         let variant = rubble_variant(f);
+        let tone_key = if f.material == 4 && f.paint.is_none() {
+            woodland_foliage_tone(f.position.x.to_int_trunc(), f.position.z.to_int_trunc())
+        } else {
+            0
+        };
         self.sources
-            .entry(((f.material, f.shape, f.side, f.paint), variant))
+            .entry(((f.material, f.shape, f.side, f.paint), variant, tone_key))
             .or_insert_with(|| {
-                let colour = piece_colour(f);
+                let colour = piece_colour_with_tone(f, Some(tone_key));
                 if variant == 0 {
                     render::model::fragment_to_mesh(f.shape, f.side, colour)
                 } else {
-                    render::model::rubble_pile_to_mesh(variant - 1, colour)
+                    variant_mesh_buf(variant, colour)
                 }
             })
     }

@@ -30,7 +30,18 @@ struct ShadeVertexOut {
     @location(1) world_normal: vec3<f32>,
     @location(2) albedo: vec3<f32>,
     @location(3) @interpolate(flat) material: u32,
+    @location(4) local_pos: vec3<f32>,
 };
+
+fn eval_sky_sh(n: vec3<f32>) -> vec3<f32> {
+    let v = vec4<f32>(n, 1.0);
+    let q = vec4<f32>(n.x * n.y, n.y * n.z, n.z * n.z, n.z * n.x);
+    let c1 = n.x * n.x - n.y * n.y;
+    let r = dot(p.sky_sh[0], v) + dot(p.sky_sh[3], q) + p.sky_sh[6].x * c1;
+    let g = dot(p.sky_sh[1], v) + dot(p.sky_sh[4], q) + p.sky_sh[6].y * c1;
+    let b = dot(p.sky_sh[2], v) + dot(p.sky_sh[5], q) + p.sky_sh[6].z * c1;
+    return max(vec3<f32>(r, g, b), vec3<f32>(0.0));
+}
 
 fn safe_normalize_v3(v: vec3<f32>) -> vec3<f32> {
     let len_sq = dot(v, v);
@@ -106,7 +117,7 @@ fn vs_shade(
     let vert_len = arrayLength(&mesh_vertices);
     let pal_len = arrayLength(&palette);
     if vis_len == 0u || slots_len == 0u || info_len == 0u || vert_len == 0u || pal_len == 0u {
-        return ShadeVertexOut(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0u);
+        return ShadeVertexOut(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0u, vec3<f32>(0.0));
     }
 
     let packed = visible_meshlets[min(instance_index, vis_len - 1u)];
@@ -117,7 +128,7 @@ fn vs_shade(
     let slot = slots[min(slot_idx, slots_len - 1u)];
     let scale = slot.pos_scale.w;
     if scale <= 0.0 {
-        return ShadeVertexOut(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0u);
+        return ShadeVertexOut(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 0u, vec3<f32>(0.0));
     }
 
     var pos = slot.pos_scale.xyz;
@@ -143,10 +154,17 @@ fn vs_shade(
     let shade = select(v.pos_shade.w, 1.0, metric_mode > 0u);
     let albedo = base_col * shade;
 
-    let world_pos = pos + quat_rotate(rot, v.pos_shade.xyz * scale);
+    let local_scaled = v.pos_shade.xyz * scale;
+    let seed_off = vec3<f32>(
+        f32(slot_idx & 63u) * 1.73,
+        f32((slot_idx >> 6u) & 63u) * 2.17,
+        f32((slot_idx >> 12u) & 63u) * 1.39,
+    );
+    let local_pos = local_scaled + seed_off;
+    let world_pos = pos + quat_rotate(rot, local_scaled);
     let world_nrm = safe_normalize_v3(quat_rotate(rot, v.normal_pad.xyz));
     let clip_pos = p.clip_from_world * vec4<f32>(world_pos, 1.0);
-    return ShadeVertexOut(clip_pos, world_pos, world_nrm, albedo, material);
+    return ShadeVertexOut(clip_pos, world_pos, world_nrm, albedo, material, local_pos);
 }
 
 @fragment
@@ -180,16 +198,17 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
         visibility = mesh_sun_visibility(in.world_pos, normal);
     }
 
+    let use_sh = p.world_quality.z > 0.5 && p.sky_sh[6].w > 0.5;
     let hemi = 0.5 + 0.5 * normal.y;
     let sky_hemi = select(vec3<f32>(0.26, 0.34, 0.44), p.sky.rgb, p.key_rgb.w > 0.0);
     let ground_hemi = vec3<f32>(0.15, 0.11, 0.075);
-    let ambient = mix(ground_hemi, sky_hemi, hemi);
+    let ambient = select(mix(ground_hemi, sky_hemi, hemi), eval_sky_sh(normal), use_sh);
     let sun_colour = p.key_rgb.rgb * p.sun.w;
 
-    // World-space procedural micro-roughness breakup so tumbling steel and masonry
-    // fragments catch varied glints rather than reading as flat uniform cubes.
-    let micro_n = frag_noise3(in.world_pos * 1.45) * 0.65
-        + frag_noise3(in.world_pos * 4.10 + vec3<f32>(3.7, 9.2, 5.1)) * 0.35;
+    // Local-space procedural micro-roughness breakup so tumbling steel and masonry
+    // fragments keep stable surface grain instead of swimming in world space (`NEW-P2-01`).
+    let micro_n = frag_noise3(in.local_pos * 1.45) * 0.65
+        + frag_noise3(in.local_pos * 4.10 + vec3<f32>(3.7, 9.2, 5.1)) * 0.35;
     let is_steel = in.material == 3u;
     let is_damaged_steel = in.material == 9u || in.material == 10u;
     var metallic = 0.0;
@@ -230,15 +249,16 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     let f_env = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * fresnel_v;
     let refl_dir = reflect(-view_dir, normal);
     let refl_hemi = 0.5 + 0.5 * refl_dir.y;
-    let env_sky = mix(ground_hemi, sky_hemi * 1.15, refl_hemi);
+    let env_sky = select(mix(ground_hemi, sky_hemi * 1.15, refl_hemi), eval_sky_sh(refl_dir), use_sh);
     let env_diff = in.albedo * (1.0 - metallic) * ambient;
     let env_spec = f_env * env_sky * mix(1.0, 0.35, roughness * roughness);
 
     var lit = env_diff + env_spec + direct_diff + direct_spec;
 
-    // Multi-tone cellular blackbody incandescence for molten slag/shrapnel (13 | 14 | 16).
+    // Multi-tone cellular blackbody incandescence for molten slag/shrapnel (13 | 14 | 16)
+    // anchored in local fragment coordinates so seams never swim while tumbling (`NEW-P2-01`).
     if in.material == 13u || in.material == 14u || in.material == 16u {
-        lit += molten_blackbody(in.world_pos, normal, view_dir, in.material);
+        lit += molten_blackbody(in.local_pos, normal, view_dir, in.material);
     }
 
     // The composite applies local shadows, flash response and aerial haze once.

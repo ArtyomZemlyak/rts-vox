@@ -119,3 +119,126 @@ pub fn rubble_pile_to_mesh(variant: u8, colour: [f32; 4]) -> MeshBuf {
     debug_assert_eq!(out.idx.len(), 44 * 3);
     out
 }
+
+fn push_bipyramid(
+    out: &mut MeshBuf,
+    center: Vec3,
+    axis: Vec3,
+    right: Vec3,
+    up: Vec3,
+    half_len: f32,
+    half_w: f32,
+    half_t: f32,
+    tint: [f32; 4],
+) {
+    let tip_a = center + axis * half_len;
+    let tip_b = center - axis * (half_len * 0.85);
+    let r0 = center + right * half_w;
+    let r1 = center + up * half_t;
+    let r2 = center - right * half_w;
+    let r3 = center - up * half_t;
+    let ring = [r0, r1, r2, r3];
+    for i in 0..4 {
+        let a = ring[i];
+        let b = ring[(i + 1) & 3];
+        for (p0, p1, p2) in [(tip_a, a, b), (tip_b, b, a)] {
+            let mut verts = [p0.to_array(), p1.to_array(), p2.to_array()];
+            let mut n = (p1 - p0).cross(p2 - p0).normalize_or_zero();
+            if n.dot((p0 + p1 + p2) / 3.0 - center) < 0.0 {
+                verts.swap(1, 2);
+                n = -n;
+            }
+            tri(verts, n.to_array(), tint, out);
+        }
+    }
+}
+
+/// Crossed irregular conifer needle-tuft cluster for felled `mat == 4` foliage debris.
+pub fn foliage_tuft_to_mesh(variant: u8, half_extent: f32, colour: [f32; 4]) -> MeshBuf {
+    let mut seed = u32::from(variant)
+        .wrapping_add(17)
+        .wrapping_mul(0x9e37_79b9);
+    let mut noise = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed & 0xffff) as f32 / 65535.0
+    };
+    let mut out = MeshBuf::default();
+    let e = half_extent.max(0.2);
+    for idx in 0..4 {
+        let yaw = (idx as f32) * 1.57 + (noise() - 0.5) * 0.75;
+        let pitch = (noise() - 0.35) * 1.15;
+        let axis = Vec3::new(
+            yaw.cos() * pitch.cos(),
+            pitch.sin(),
+            yaw.sin() * pitch.cos(),
+        )
+        .normalize_or(Vec3::X);
+        let ref_up = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        let right = ref_up.cross(axis).normalize_or(Vec3::Z);
+        let up = axis.cross(right).normalize_or(Vec3::Y);
+        let offset = Vec3::new(
+            (noise() - 0.5) * e * 0.45,
+            (noise() - 0.5) * e * 0.38,
+            (noise() - 0.5) * e * 0.45,
+        );
+        let half_len = e * (0.68 + noise() * 0.32);
+        let half_w = e * (0.28 + noise() * 0.16);
+        let half_t = e * (0.14 + noise() * 0.10);
+        let shade = 0.76 + noise() * 0.34;
+        let tint = [
+            colour[0] * shade,
+            colour[1] * shade,
+            colour[2] * shade,
+            colour[3],
+        ];
+        push_bipyramid(&mut out, offset, axis, right, up, half_len, half_w, half_t, tint);
+    }
+    out
+}
+
+/// Jagged elongated bark/timber splinters for felled `mat == 5` wood debris.
+pub fn wood_splinter_to_mesh(variant: u8, half_extent: f32, colour: [f32; 4]) -> MeshBuf {
+    let mut seed = u32::from(variant)
+        .wrapping_add(41)
+        .wrapping_mul(0x85eb_ca6b);
+    let mut noise = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed & 0xffff) as f32 / 65535.0
+    };
+    let mut out = MeshBuf::default();
+    let e = half_extent.max(0.2);
+    for idx in 0..3 {
+        let yaw = (idx as f32) * 2.09 + (noise() - 0.5) * 0.65;
+        let pitch = (noise() - 0.5) * 0.75;
+        let axis = Vec3::new(
+            yaw.cos() * pitch.cos(),
+            pitch.sin(),
+            yaw.sin() * pitch.cos(),
+        )
+        .normalize_or(Vec3::X);
+        let ref_up = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        let right = ref_up.cross(axis).normalize_or(Vec3::Z);
+        let up = axis.cross(right).normalize_or(Vec3::Y);
+        let offset = Vec3::new(
+            (noise() - 0.5) * e * 0.36,
+            (noise() - 0.5) * e * 0.28,
+            (noise() - 0.5) * e * 0.36,
+        );
+        let half_len = e * (0.85 + noise() * 0.28);
+        let half_w = e * (0.16 + noise() * 0.10);
+        let half_t = e * (0.12 + noise() * 0.08);
+        let shade = 0.78 + noise() * 0.34;
+        let tint = [
+            colour[0] * shade,
+            colour[1] * shade,
+            colour[2] * shade,
+            colour[3],
+        ];
+        push_bipyramid(&mut out, offset, axis, right, up, half_len, half_w, half_t, tint);
+    }
+    out
+}

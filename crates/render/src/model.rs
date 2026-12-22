@@ -76,7 +76,7 @@ pub use raster::{imported_body_to_mesh, raster_body_to_mesh, segment_micro, Face
 
 #[path = "model/rubble.rs"]
 mod rubble;
-pub use rubble::rubble_pile_to_mesh;
+pub use rubble::{foliage_tuft_to_mesh, rubble_pile_to_mesh, wood_splinter_to_mesh};
 
 /// Шесть направлений: смещение соседа, ось и сторона.
 const SIDES: [([i32; 3], usize, bool); 6] = [
