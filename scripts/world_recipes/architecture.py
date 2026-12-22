@@ -3,30 +3,25 @@ from .geometry import box, quad, shade, triangle
 
 
 PALETTE = dict(
-    wall=0xb3a592,
-    wall_plain=0xb3a592,
-    hangar=0x7f8b8d,
-    hangar_plain=0x7f8b8d,
-    masonry=0x988976,
-    masonry_plain=0x988976,
-    brick=0x8f5b48,
-    stone=0x7e7a72,
-    chimney=0x786f66,
-    window=0x9e9383,
-    door=0x583e2d,
-    roof=0x8b4837,
-    gable_roof=0x8b4837,
-    hip_roof=0x8b4837,
-    zinc=0x566570,
-    gable_zinc=0x566570,
-    hip_zinc=0x566570,
-    deck=0x5c5e62,
-    deck_center=0x5c5e62,
-    deck_line=0x5c5e62,
-    deck_edge=0x5c5e62,
-    pier=0x8d887e,
-    rail=0x73797b,
-    frame=0x4e5558,
+    wall=0xfff4e5,
+    wall_plain=0xfff4e5,
+    masonry=0xf4ece2,
+    masonry_plain=0xf4ece2,
+    brick=0xe5a487,
+    stone=0xdededb,
+    chimney=0xcdc3b5,
+    roof=0xfff3e8,
+    gable_roof=0xfff3e8,
+    hip_roof=0xfff3e8,
+    zinc=0xdceaf5,
+    gable_zinc=0xdceaf5,
+    hip_zinc=0xdceaf5,
+    deck=0xeeeeee,
+    deck_center=0xeeeeee,
+    deck_line=0xeeeeee,
+    deck_edge=0xeeeeee,
+    pier=0xded8d2,
+    rail=0xdce1e4,
 )
 
 
@@ -107,14 +102,14 @@ def _pitched_gable(out, is_zinc):
         out,
         (xL, y_eave, zF), (xL, y_eave, zB), (0.50, y_peak, zB), (0.50, y_peak, zF),
         roof_col,
-        uvs=((0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)),
+        uvs=((0.0, 0.0), (4.0, 0.0), (4.0, -3.0), (0.0, -3.0)),
         colors=(c_eave, c_eave, c_peak, c_peak),
     )
     quad(
         out,
         (1.0 - xL, y_eave, zB), (1.0 - xL, y_eave, zF), (0.50, y_peak, zF), (0.50, y_peak, zB),
         roof_col,
-        uvs=((0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)),
+        uvs=((0.0, 0.0), (4.0, 0.0), (4.0, -3.0), (0.0, -3.0)),
         colors=(c_eave, c_eave, c_peak, c_peak),
     )
     # Gable raking bargeboards along front and back slopes
@@ -151,31 +146,109 @@ def _pitched_hip(out, is_zinc):
     r1 = (0.62, y_peak, 0.50)
     # Front (-Z) and Back (+Z) trapezoidal hip slopes
     quad(out, (xL, y_eave, zF), (r0[0], y_peak, r0[2]), (r1[0], y_peak, r1[2]), (xR, y_eave, zF),
-         roof_col, uvs=((0.0, 0.0), (1.4, 2.6), (2.6, 2.6), (4.0, 0.0)),
+         roof_col, uvs=((0.0, 0.0), (1.4, -2.6), (2.6, -2.6), (4.0, 0.0)),
          colors=(c_eave, c_peak, c_peak, c_eave))
     quad(out, (xR, y_eave, zB), (r1[0], y_peak, r1[2]), (r0[0], y_peak, r0[2]), (xL, y_eave, zB),
-         roof_col, uvs=((0.0, 0.0), (1.4, 2.6), (2.6, 2.6), (4.0, 0.0)),
+         roof_col, uvs=((0.0, 0.0), (1.4, -2.6), (2.6, -2.6), (4.0, 0.0)),
          colors=(c_eave, c_peak, c_peak, c_eave))
     # Left (-X) and Right (+X) triangular hip slopes
     triangle(out, (xL, y_eave, zB), (r0[0], y_peak, r0[2]), (xL, y_eave, zF),
-             roof_col, uvs=((0.0, 0.0), (2.0, 2.6), (4.0, 0.0)),
+             roof_col, uvs=((0.0, 0.0), (2.0, -2.6), (4.0, 0.0)),
              colors=(c_eave, c_peak, c_eave))
     triangle(out, (xR, y_eave, zF), (r1[0], y_peak, r1[2]), (xR, y_eave, zB),
-             roof_col, uvs=((0.0, 0.0), (2.0, 2.6), (4.0, 0.0)),
+             roof_col, uvs=((0.0, 0.0), (2.0, -2.6), (4.0, 0.0)),
              colors=(c_eave, c_peak, c_eave))
     box(out, (0.35, y_peak - 0.03, 0.472), (0.65, 1.02, 0.528), ridge_col,
         uv_scale=(2.0, 1.0), ao_bottom=0.84, ao_top=1.06)
 
 
+# Rectangles are inset from the five measured horizontal strip boundaries.
+PLINTH = (.008, .008, .992, .192)
+ARMOR = (.008, .206, .992, .394)
+BAY = (.008, .407, .992, .594)
+CONDUIT = (.008, .608, .992, .648)
+HAZARD = (.008, .664, .992, .690)
+TRUSS = (.008, .709, .992, .748)
+CAP = (.008, .807, .992, .992)
+
+
+def _industrial(kind):
+    out = []
+
+    def part(lo, hi, rect, bottom=.89, tint=0xFFFFFF):
+        box(out, lo, hi, tint, uv_rect=rect, ao_bottom=bottom)
+
+    if kind == "frame":
+        part((0, 0, 0), (1, .84, 1), TRUSS, .74)
+        part((0, .84, 0), (1, 1, 1), HAZARD)
+    elif kind == "door":
+        part((0, 0, 0), (1, .075, 1), PLINTH, .59)
+        part((.07, .075, .07), (.93, .91, .93), (.013, .417, .229, .592))
+        for x in (0, .93):
+            part((x, .075, 0), (x+.07, .91, 1), (.235, .21, .262, .39))
+        part((0, .91, 0), (1, 1, 1), HAZARD)
+    else:
+        part((0, 0, 0), (1, .165, 1.012), PLINTH, .51)
+        part((0, .165, 0), (1, .84, 1), ARMOR, .79)
+        part((0, .84, 0), (1, .91, 1.012), CONDUIT)
+        part((0, .91, 0), (1, .97, 1.009), TRUSS)
+        part((0, .97, 0), (1, 1, 1.018), CAP)
+        if kind == "hangar":
+            # Raised bay surround, shutter and paired ventilation grilles.
+            part((.249, .165, 1), (.751, .775, 1.014), (.249, BAY[1], .75, BAY[3]))
+            part((.249, .775, 1), (.751, .84, 1.02), HAZARD)
+            for x in (.008, .486, .958):
+                part((x, .165, 1), (x+.034, .84, 1.021), (.235, .21, .262, .39))
+    return out
+
+
+def _window():
+    out = []
+    # The single-material casing samples a non-emitting plaster patch inside
+    # the ruined row. Both faces get a complete room behind physical mullions.
+    def frame(lo, hi):
+        box(out, lo, hi, 0xD4DAD8, uv_rect=(.304, .909, .334, .927), ao_bottom=.77)
+
+    frame((0, 0, 0), (1, .09, 1.014))
+    frame((0, .91, .01), (1, 1, 1))
+    for x in (0, .925):
+        frame((x, .09, .04), (x+.075, .91, .96))
+    frame((.481, .09, .10), (.519, .91, .90))
+    frame((.075, .625, .12), (.925, .66, .88))
+    for front, cell in ((True, (2, 0)), (False, (1, 1))):
+        x0, x1, z = (.075, .925, .73) if front else (.925, .075, .27)
+        u, v = (c * .25 for c in cell)
+        quad(out, (x0, .09, z), (x1, .09, z), (x1, .91, z), (x0, .91, z), 0xFFFFFF,
+             uvs=((u+.006, v+.244), (u+.244, v+.244), (u+.244, v+.006), (u+.006, v+.006)))
+    return out
+
+
+def _vent(out, y, z):
+    box(out, (.405, y, z), (.48, y+.17, z+.105), 0xB9B7AD, ao_bottom=.59)
+    for h in (.17, .218):
+        box(out, (.415, y+h, z+.01), (.47, y+h+.048, z+.095), 0x5D6767)
+        box(out, (.394, y+h+.029, z-.009), (.49, y+h+.049, z+.114), 0xDDD9CF)
+
+
 def module(kind):
     out = []
+    if kind in ("hangar", "hangar_plain", "frame", "door"):
+        return _industrial(kind)
+    if kind == "window":
+        return _window()
     color = PALETTE[kind]
 
-    if kind in ("gable_roof", "gable_zinc"):
-        _pitched_gable(out, kind == "gable_zinc")
-        return out
-    if kind in ("hip_roof", "hip_zinc"):
-        _pitched_hip(out, kind == "hip_zinc")
+    if kind.startswith(("gable_", "hip_")):
+        gable = kind.startswith("gable_")
+        is_zinc = kind.endswith("_zinc")
+        (_pitched_gable if gable else _pitched_hip)(out, is_zinc)
+        if is_zinc:
+            # The scanned corrugations run along U. Turn only the roof slopes
+            # so their ridges drain towards the eaves, leaving fascias intact.
+            for i, v in enumerate(out):
+                if .1 < v[4] < .99:
+                    out[i] = (*v[:6], -v[7], v[6], v[8])
+        _vent(out, .815 if gable else .827, .69 if gable else .53)
         return out
     if kind.startswith("deck"):
         _bridge_deck(out, kind, color)
@@ -205,47 +278,6 @@ def module(kind):
         box(out, (0.28, 1.02, 0.28), (0.72, 1.055, 0.72), 0x222326, uv_scale=(1.0, 1.0))
         return out
 
-    if kind == "window":
-        # Explicit 3D protruding window casement block (Kamenets)
-        box(out, (0.0, 0.0, 0.0), (1.0, 1.0, 0.42), 0x9b9080,
-            uv_scale=(2.0, 2.0), ao_bottom=0.82, ao_top=1.02)
-        for side in (0, 1):
-            zf = 0.42 if side else -0.018
-            if side:
-                box(out, (0.08, 0.10, 0.42), (0.92, 0.90, 0.78), 0x243844,
-                    uv_scale=(2.0, 2.0), ao_bottom=0.78, ao_top=1.05)
-                box(out, (0.47, 0.10, 0.78), (0.53, 0.90, 0.92), 0xcac0ad, uv_scale=(1.0, 2.0))
-                box(out, (0.08, 0.58, 0.78), (0.92, 0.64, 0.90), 0xcac0ad, uv_scale=(2.0, 1.0))
-                # Top & side casing + bottom projecting stone sill
-                box(out, (0.0, 0.90, 0.42), (1.0, 1.0, 0.96), 0xa89c8a, uv_scale=(2.0, 1.0))
-                box(out, (0.0, 0.0, 0.42), (1.0, 0.11, 1.02), 0xb8ac98,
-                    uv_scale=(2.0, 1.0), ao_bottom=0.72, ao_top=1.05)
-                box(out, (0.0, 0.10, 0.42), (0.09, 0.90, 0.92), 0xa09483, uv_scale=(1.0, 2.0))
-                box(out, (0.91, 0.10, 0.42), (1.0, 0.90, 0.92), 0xa09483, uv_scale=(1.0, 2.0))
-            else:
-                # Symmetric glass & mullions so either block orientation renders cleanly
-                box(out, (0.08, 0.10, zf), (0.92, 0.90, 0.0), 0x243844, uv_scale=(2.0, 2.0))
-                box(out, (0.47, 0.10, zf - 0.01), (0.53, 0.90, zf), 0xcac0ad, uv_scale=(1.0, 2.0))
-        return out
-
-    if kind == "door":
-        # Explicit 3D paneled timber door with stone architrave & threshold
-        box(out, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0), 0x968b7c,
-            uv_scale=(2.0, 2.5), ao_bottom=0.76, ao_top=1.02)
-        for z0, z1 in ((-0.015, 0.005), (0.92, 1.02)):
-            box(out, (0.10, 0.05, z0), (0.90, 0.91, z1), color,
-                uv_scale=(2.0, 2.5), ao_bottom=0.74, ao_top=1.0)
-            for px0, px1 in ((0.16, 0.46), (0.54, 0.84)):
-                box(out, (px0, 0.11, z0 - 0.004), (px1, 0.46, z1 + 0.004),
-                    shade(color, 0.84), uv_scale=(1.0, 1.5))
-                box(out, (px0, 0.53, z0 - 0.004), (px1, 0.74, z1 + 0.004),
-                    shade(color, 0.88), uv_scale=(1.0, 1.0))
-            # Upper glazed transom light
-            box(out, (0.16, 0.79, z0 - 0.004), (0.84, 0.88, z1 + 0.004),
-                0x263944, uv_scale=(2.0, 0.5))
-        box(out, (-0.02, 0.0, -0.02), (1.02, 0.055, 1.03), 0x7c7870, uv_scale=(2.0, 1.0))
-        return out
-
     if kind == "stone":
         box(out, (0.0, 0.0, 0.0), (1.0, 0.86, 1.0), color,
             uv_scale=(3.0, 1.5), ao_bottom=0.72, ao_top=0.98)
@@ -255,9 +287,14 @@ def module(kind):
 
     # Base structural volume with vertical ground-contact AO gradient
     box(out, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0), color,
-        uv_scale=(2.5, 2.5), ao_bottom=0.80, ao_top=1.02)
+        uv_scale=(2.5, 2.5), ao_bottom=0.63, ao_top=1.02)
 
     if kind in ("roof", "zinc"):
+        if kind == "zinc":
+            for i, v in enumerate(out):
+                if v[4] > .99:
+                    out[i] = (*v[:6], -v[7], v[6], v[8])
+        _vent(out, 1, .62)
         rib_col = 0x41494e if kind == "zinc" else 0x693528
         for i in range(5):
             rx = 0.08 + i * 0.205
@@ -265,10 +302,6 @@ def module(kind):
         box(out, (0.0, 1.0, 0.0), (1.0, 1.015, 0.016), 0x383e44, uv_scale=(3.0, 1.0))
         for z0, z1 in ((-0.004, 0.0), (1.0, 1.004)):
             box(out, (0.0, 0.04, z0), (1.0, 0.30, z1), 0x4a3d36, uv_scale=(3.0, 1.0))
-        return out
-
-    if kind == "frame":
-        box(out, (0.0, 0.88, 0.0), (1.0, 1.004, 1.0), shade(color, 1.10), uv_scale=(2.0, 2.0))
         return out
 
     if kind == "pier":
@@ -282,11 +315,11 @@ def module(kind):
                 box(out, (px, 0.14, zf), (px + 0.10, 0.90, zf + 0.007), 0x77736b, uv_scale=(1.0, 2.5))
         return out
 
-    # Building wall modules (`wall`, `wall_plain`, `hangar`, `hangar_plain`, `masonry`, `masonry_plain`, `brick`):
+    # Full-story and plain wall modules.
     # Local +Z (`z = 1.0`) is ALWAYS oriented outward by `world_bindings.rs`; `-Z` faces interior rooms!
-    plinth_h = 0.20 if kind.startswith("hangar") else 0.14
-    plinth_col = 0x5d6162 if kind.startswith("hangar") else 0x6a655d
-    cornice_col = 0x4b5256 if kind.startswith("hangar") else (0xa89d8c if kind == "brick" else 0x5e5a53)
+    plinth_h = 0.14
+    plinth_col = 0x958D81
+    cornice_col = 0xCDBBA8 if kind == "brick" else 0xA29D93
 
     # Exterior (+Z) plinth, cornice, and flush corner pilasters (clamped strictly to x in [0.004, 0.996])
     box(out, (0.002, 0.0, 1.0), (0.998, plinth_h, 1.008), plinth_col,
@@ -313,12 +346,12 @@ def module(kind):
         box(out, (0.956, plinth_h, 1.0), (0.996, 0.91, 1.006), shade(color, 0.86), uv_scale=(0.5, 2.0))
         return out
 
-    # Full-story outward (+Z) windowed bay (`wall`, `hangar`, `masonry`)
-    pilaster_col = 0x616a6d if kind == "hangar" else 0x7b7163
-    sill_col = 0x9aa2a4 if kind == "hangar" else 0xc4b8a3
-    frame_col = 0x454c4f if kind == "hangar" else 0x524e48
-    win_y = 0.50 if kind == "hangar" else 0.34
-    win_h = 0.33 if kind == "hangar" else 0.42
+    # Full-story outward (+Z) windowed bay (`wall`, `masonry`)
+    pilaster_col = 0x7b7163
+    sill_col = 0xc4b8a3
+    frame_col = 0x524e48
+    win_y = 0.34
+    win_h = 0.42
     for px in (0.004, 0.482, 0.960):
         box(out, (px, plinth_h, 1.0), (px + 0.036, 0.91, 1.010), pilaster_col,
             uv_scale=(0.5, 2.5), ao_bottom=0.84, ao_top=1.0)

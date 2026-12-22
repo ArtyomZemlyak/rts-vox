@@ -21,9 +21,9 @@ def _planar_uv(p, fn, uv_scale):
     if ay >= ax and ay >= az:
         u, v = p[0], p[2]
     elif ax >= az:
-        u, v = p[2] * (-1.0 if fn[0] < 0.0 else 1.0), p[1]
+        u, v = p[2] * (1.0 if fn[0] < 0.0 else -1.0), -p[1]
     else:
-        u, v = p[0] * (1.0 if fn[2] >= 0.0 else -1.0), p[1]
+        u, v = p[0] * (1.0 if fn[2] >= 0.0 else -1.0), -p[1]
     return (u * uv_scale[0], v * uv_scale[1])
 
 
@@ -59,7 +59,7 @@ def quad(out, p0, p1, p2, p3, tint, uvs=None, colors=None, uv_scale=(2.0, 2.0)):
     triangle(out, p2, p3, p0, tint, uvs=uv1, colors=c1, uv_scale=uv_scale)
 
 
-def box(out, lo, hi, tint, uv_scale=(2.0, 2.0), ao_bottom=1.0, ao_top=1.0, skip_faces=()):
+def box(out, lo, hi, tint, uv_scale=(2.0, 2.0), ao_bottom=1.0, ao_top=1.0, skip_faces=(), uv_rect=None):
     for axis in range(3):
         for side in range(2):
             if (axis, side) in skip_faces:
@@ -79,7 +79,18 @@ def box(out, lo, hi, tint, uv_scale=(2.0, 2.0), ao_bottom=1.0, ao_top=1.0, skip_
                     shade(tint, ao_bottom + (ao_top - ao_bottom) * ((p[1] - lo[1]) / span_y))
                     for p in pts
                 )
-            quad(out, *pts, tint, colors=cols, uv_scale=uv_scale)
+            uvs = None
+            if uv_rect is not None:
+                # Remap each face separately, preserving upright, outward-facing
+                # fronts and backs. Avoid stretching across unrelated atlas rows.
+                fn = [0, 0, 0]
+                fn[axis] = 2 * side - 1
+                local = [_planar_uv(p, fn, (1, 1)) for p in pts]
+                bounds = [(min(q), max(q)) for q in zip(*local)]
+                uvs = [tuple(uv_rect[k] + (uv_rect[k+2] - uv_rect[k])
+                             * (uv[k] - a) / (b - a) for k, (a, b) in enumerate(bounds))
+                       for uv in local]
+            quad(out, *pts, tint, uvs=uvs, colors=cols, uv_scale=uv_scale)
 
 
 def weld_normals(vertices, start=0, end=None, crease_cos=0.45):
@@ -120,42 +131,11 @@ def weld_normals(vertices, start=0, end=None, crease_cos=0.45):
                     vertices[idx_a] = (v[0], v[1], v[2], nx, ny, nz, v[6], v[7], v[8])
 
 
-def ring(x, y, z, radius, count, angle=0.0, ragged=0.0, droop=0.0):
-    for i in range(count):
-        a = angle + math.tau * i / count
-        # Smooth organic harmonic modulation that closes cleanly on any ring count (odd or even).
-        wave = 0.5 * (1.0 - math.cos(math.tau * ((i * 3) % count) / count))
-        r = radius * (1.0 - ragged * 0.65 * wave)
-        dy = ragged * 0.24 * radius * wave - droop * radius * (1.0 - 0.35 * wave)
-        yield (x + r * math.cos(a), y + dy, z + r * math.sin(a))
-
-
-def cone(out, points, tip, tint, close=True, uv_range=(0.52, 0.98), ao_inner=0.72, smooth=True):
-    start = len(out)
-    n = len(points)
-    cx = tip[0]
-    cz = tip[2]
-    base_y = sum(p[1] for p in points) / max(n, 1)
-    col_tip = shade(tint, 1.08, warm=0.3)
-    col_rim = shade(tint, 0.96)
-    col_under = shade(tint, ao_inner)
-    u_lo, u_hi = uv_range
-    u_mid = 0.5 * (u_lo + u_hi)
-    for i in range(n):
-        a = points[i]
-        b = points[(i + 1) % n]
-        u0 = u_lo + (u_hi - u_lo) * (i / n)
-        u1 = u_lo + (u_hi - u_lo) * ((i + 1) / n)
-        triangle(
-            out, b, a, tip, tint,
-            uvs=((u1, 0.08), (u0, 0.08), (u_mid, 0.95)),
-            colors=(col_rim, col_rim, col_tip),
-        )
-        if close:
-            triangle(
-                out, a, b, (cx, base_y, cz), tint,
-                uvs=((u0, 0.08), (u1, 0.08), (u_mid, 0.5)),
-                colors=(col_under, col_under, shade(tint, ao_inner * 0.85)),
-            )
-    if smooth:
-        weld_normals(out, start, len(out), crease_cos=0.30)
+def canopy_normals(out, start, center_y, vertical):
+    """Transfer an ellipsoidal crown normal across the two-sided branch cards."""
+    for i in range(start, len(out)):
+        x, y, z, *rest = out[i]
+        ny = (y - center_y) * vertical
+        length = math.hypot(x, ny, z)
+        normal = (x / length, ny / length, z / length) if length else (0, 1, 0)
+        out[i] = (x, y, z, *normal, *rest[3:])

@@ -1,60 +1,76 @@
-"""Compile an existing RON map and explicit owner assignments into world-kit/1 (WKM2)."""
+"""Compile an existing RON map and explicit owner assignments into world-kit/1 (WKM3)."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from html import escape
 import json
+import math
 from pathlib import Path
 import re
 import struct
 import tempfile
 from uuid import uuid4
 
-from world_recipes import architecture, nature
-from world_kit_readback import ALLOWED_OWNER_MATERIALS, VERTEX_STRIDE, strip_ron_comments, verify
+if __package__:
+    from .world_recipes import architecture, nature
+    from . import world_kit_readback as legacy
+else:
+    from world_recipes import architecture, nature
+    import world_kit_readback as legacy
+
+ALLOWED_OWNER_MATERIALS = legacy.ALLOWED_OWNER_MATERIALS
+VERTEX_STRIDE = legacy.VERTEX_STRIDE
+strip_ron_comments = legacy.strip_ron_comments
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MATERIALS = {
-    # roughness, metallic, diffuse transmission
-    "wall": (.84, .00, .00),
-    "wall_plain": (.84, .00, .00),
-    "hangar": (.54, .40, .00),
-    "hangar_plain": (.54, .40, .00),
-    "masonry": (.89, .00, .00),
-    "masonry_plain": (.89, .00, .00),
-    "brick": (.87, .00, .00),
-    "stone": (.88, .00, .00),
-    "chimney": (.90, .00, .00),
-    "window": (.34, .18, .00),
-    "door": (.76, .04, .00),
-    "roof": (.78, .04, .00),
-    "gable_roof": (.78, .04, .00),
-    "hip_roof": (.78, .04, .00),
-    "zinc": (.47, .55, .00),
-    "gable_zinc": (.47, .55, .00),
-    "hip_zinc": (.47, .55, .00),
-    "deck": (.72, .16, .00),
-    "deck_center": (.72, .16, .00),
-    "deck_line": (.72, .16, .00),
-    "deck_edge": (.70, .20, .00),
-    "pier": (.85, .00, .00),
-    "rail": (.48, .46, .00),
-    "frame": (.42, .46, .00),
-    "pine": (.83, .00, .16),
-    "pine_mid": (.83, .00, .16),
-    "pine_far": (.83, .00, .16),
-    "shrub": (.86, .00, .14),
-    "grass": (.92, .00, .19),
-    "boulder": (.91, .02, .00),
-    "boulder_slab": (.91, .02, .00),
-    "boulder_angular": (.90, .02, .00),
+    # roughness, metallic, WPK3 surface, material flags (mask, emission, no shadow)
+    "wall": (.84, 0, 0, 0),
+    "wall_plain": (.84, 0, 0, 0),
+    "hangar": (.74, .88, 10, 0),
+    "hangar_plain": (.74, .88, 10, 0),
+    "masonry": (.89, 0, 1, 0),
+    "masonry_plain": (.89, 0, 1, 0),
+    "brick": (.87, 0, 1, 0),
+    "stone": (.88, 0, 1, 0),
+    "chimney": (.9, 0, 1, 0),
+    "window": (.8, 0, 8, 2),
+    "door": (.8, .87, 10, 0),
+    "roof": (.87, 0, 2, 0),
+    "gable_roof": (.87, 0, 2, 0),
+    "hip_roof": (.87, 0, 2, 0),
+    "zinc": (.82, .9, 3, 0),
+    "gable_zinc": (.82, .9, 3, 0),
+    "hip_zinc": (.82, .9, 3, 0),
+    "deck": (.92, 0, 4, 0),
+    "deck_center": (.92, 0, 4, 0),
+    "deck_line": (.92, 0, 4, 0),
+    "deck_edge": (.92, 0, 4, 0),
+    "pier": (.85, 0, 1, 0),
+    "rail": (.77, .87, 3, 0),
+    "frame": (.79, .9, 10, 0),
+    "pine": (.93, 0, 6, 1),
+    "pine_mid": (.93, 0, 6, 1),
+    "pine_far": (.93, 0, 6, 1),
+    "pine_trunk": (.91, 0, 5, 0),
+    "shrub": (.92, 0, 6, 1),
+    "grass": (.95, 0, 6, 5),
+    "boulder": (.91, 0, 7, 0),
+    "boulder_slab": (.91, 0, 7, 0),
+    "boulder_angular": (.9, 0, 7, 0),
+    "boulder_tall": (.9, 0, 7, 0),
+    "boulder_flat": (.91, 0, 7, 0),
+    "rubble_skirt_01": (.94, 0, 9, 0),
+    "rubble_skirt_02": (.94, 0, 9, 0),
+    "rubble_skirt_03": (.94, 0, 9, 0),
 }
 NON_OWNER_MODULES = frozenset((
     "gable_roof", "hip_roof", "gable_zinc", "hip_zinc",
     "deck_center", "deck_line", "deck_edge",
     "pine_mid", "pine_far", "shrub", "grass",
-    "boulder", "boulder_slab", "boulder_angular",
+    "pine_trunk", "boulder", "boulder_slab", "boulder_angular", "boulder_tall", "boulder_flat",
+    "rubble_skirt_01", "rubble_skirt_02", "rubble_skirt_03",
 ))
 
 
@@ -93,18 +109,96 @@ def extract_ground_level(scene):
 
 def mesh(name):
     encoded = name.encode("utf8")
-    if not (1 <= len(encoded) <= 16):
-        raise ValueError(f"mesh name {name!r} exceeds 16-byte header field")
-    if name.startswith("pine"):
+    if name in ("pine", "pine_mid", "pine_far"):
         vertices = nature.pine(("pine", "pine_mid", "pine_far").index(name))
-    elif name in ("shrub", "grass", "boulder", "boulder_slab", "boulder_angular"):
+    elif name.startswith("rubble_skirt_"):
+        vertices = nature.rubble(int(name[-2:]))
+    elif name.startswith("boulder") or name in ("shrub", "grass", "pine_trunk"):
         vertices = getattr(nature, name)()
     else:
         vertices = architecture.module(name)
     return (
-        struct.pack("<16s3fI", encoded, *MATERIALS[name], len(vertices))
+        struct.pack("<H", len(encoded)) + encoded
+        + struct.pack("<ffBBI", *MATERIALS[name], len(vertices))
+        # WKM2 colors are little-endian packed 0x00RRGGBB.
         + b"".join(struct.pack("<8fI", *v) for v in vertices)
     )
+
+
+def read_meshes(raw):
+    """Check WKM3 records to EOF. Two-sided cards have transferred normals."""
+    if raw[:4] != b"WKM3":
+        raise ValueError("mesh header")
+    at, library = 4, {}
+    while at < len(raw):
+        if at + 2 > len(raw):
+            raise ValueError("missing name length")
+        size, = struct.unpack_from("<H", raw, at)
+        at += 2
+        if not size or at + size + 14 > len(raw):
+            raise ValueError("truncated mesh header")
+        name = raw[at:at+size].decode("utf8")
+        at += size
+        rough, metal, surface, flags, n = struct.unpack_from("<ffBBI", raw, at)
+        at += 14
+        end = at + n * VERTEX_STRIDE
+        if (name not in MATERIALS or name in library or n % 3 or not 0 < n <= 100_000
+                or end > len(raw) or not (0 <= rough <= 1 and 0 <= metal <= 1)
+                or (surface, flags) != MATERIALS[name][2:]):
+            raise ValueError(f"invalid mesh {name}")
+        vertices = list(struct.iter_unpack("<8fI", raw[at:end]))
+        for p in vertices:
+            if (not all(abs(x) <= 2 for x in p[:6]) or not all(abs(x) <= 32 for x in p[6:8])
+                    or abs(math.hypot(*p[3:6]) - 1) > .001):
+                raise ValueError(f"invalid vertex in {name}")
+        for i in range(0, n, 3):
+            a, b, c = vertices[i:i+3]
+            u, v = [[p[j] - a[j] for j in range(3)] for p in (b, c)]
+            cross = [u[j-2]*v[j-1] - v[j-2]*u[j-1] for j in range(3)]
+            det = (b[6]-a[6])*(c[7]-a[7]) - (c[6]-a[6])*(b[7]-a[7])
+            if math.hypot(*cross) < 1e-10 or abs(det) < 1e-8:
+                raise ValueError(f"degenerate face or UV in {name} triangle {i//3}")
+            if not flags & 1 and any(sum(x*y for x, y in zip(cross, p[3:6])) <= 0
+                                     for p in (a, b, c)):
+                raise ValueError(f"normal/winding in {name}")
+        library[name] = vertices
+        at = end
+    if library.keys() != MATERIALS.keys():
+        raise ValueError("incomplete WKM3 library")
+    return library
+
+
+def verify(folder):
+    """Validate the staged WKM3 kit without changing the standalone WKM2 reader."""
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    if (manifest["schema"], manifest["world_mm"], manifest["vertex_stride"],
+            manifest["tile_size"]) != ("world-kit/1", 100, 36, 128):
+        raise ValueError("world kit ABI")
+    for name in ("mesh.bin", "owners.bin", "scene.ron", "world.json", "tiles/index.json",
+                 "inspection.html"):
+        data = (folder / name).read_bytes()
+        if len(data) != manifest["bytes"][name] or sha256(data).hexdigest() != manifest["sha256"][name]:
+            raise ValueError(f"{name} checksum")
+    shapes = read_meshes((folder / "mesh.bin").read_bytes())
+    owners = json.loads((folder / "owners.bin").read_bytes())
+    spec = json.loads((folder / "world.json").read_bytes())
+    physical, ground = legacy._parse_scene_blocks_and_ground((folder / "scene.ron").read_text("utf8"))
+    if not physical or owners["blocks"] != physical or ground != owners["ground"] or ground != manifest["ground"]:
+        raise ValueError("owner layout differs from scene")
+    required = [(i, k) for k, ids in spec["owners"].items() for i in ids]
+    if not required or sorted(required) != [(i, k) for i, k in enumerate(owners["kinds"]) if k]:
+        raise ValueError("owner assignment differs from recipe")
+    tiles = {}
+    for i, (block, kind) in enumerate(zip(physical, owners["kinds"], strict=True)):
+        if any(block[j] >= block[j+3] for j in range(3)) or (
+                kind and (kind not in shapes or kind in NON_OWNER_MODULES
+                          or block[6] not in ALLOWED_OWNER_MATERIALS)):
+            raise ValueError("invalid owner")
+        for x in range(block[0] // 128, math.ceil(block[3] / 128)):
+            for z in range(block[2] // 128, math.ceil(block[5] / 128)):
+                tiles.setdefault(f"{x},{z}", []).append(i)
+    if tiles != json.loads((folder / "tiles/index.json").read_bytes()):
+        raise ValueError("tile ownership order")
 
 
 def compile_kit(spec, scene, jobs):
@@ -133,7 +227,7 @@ def compile_kit(spec, scene, jobs):
         kinds=[assigned.get(i, "") for i in range(len(physical))],
     )
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        geometry = b"WKM2" + b"".join(pool.map(mesh, MATERIALS))
+        geometry = b"WKM3" + b"".join(pool.map(mesh, MATERIALS))
     # Keep an inspectable reverse index, including later air cuts in source order.
     tiles = {}
     rows = []

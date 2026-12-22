@@ -1,306 +1,206 @@
-"""Organic smooth-welded conifers, multi-lobed shrubs, arched grass tufts, and 3 chiseled rock variants."""
+"""Y-up tree cards, fractured stone and breach debris. All roots are centered on XZ."""
 import math
-from .geometry import cone, quad, ring, shade, triangle, weld_normals
+import random
+
+from .geometry import canopy_normals, quad, shade, triangle, weld_normals
 
 
-def _bark_trunk(out, r_base, r_mid, y0, y_mid, y_top, sides, tint):
-    start = len(out)
-    ring0 = []
-    ring1 = []
-    for i in range(sides):
-        a = math.tau * i / sides
-        flare = 1.0 + 0.16 * math.cos(3.0 * a + 0.4)
-        ring0.append((r_base * flare * math.cos(a), y0, r_base * flare * math.sin(a)))
-        ring1.append((r_mid * math.cos(a) + 0.008, y_mid, r_mid * math.sin(a) - 0.006))
-    c0 = shade(tint, 0.64)
-    c1 = shade(tint, 0.95)
-    c2 = shade(tint, 0.82)
+def pine_trunk():
+    out = []
+    sides = 9
+    rings = []
+    for y, radius, lean in ((-.045, .066, 0), (.11, .047, .004), (.56, .029, -.005)):
+        points = []
+        for i in range(sides):
+            a = math.tau * i / sides
+            r = radius * (1 + (.17 if y < 0 else .04) * math.cos(3*a))
+            points.append((r * math.cos(a) + lean, y, r * math.sin(a)))
+        rings.append(points)
     for i in range(sides):
         j = (i + 1) % sides
-        u0 = 0.03 + 0.44 * (i / sides)
-        u1 = 0.03 + 0.44 * ((i + 1) / sides)
-        quad(
-            out, ring0[i], ring0[j], ring1[j], ring1[i], tint,
-            uvs=((u0, 0.0), (u1, 0.0), (u1, 1.8), (u0, 1.8)),
-            colors=(c0, c0, c1, c1),
-        )
-        triangle(
-            out, ring1[i], ring1[j], (0.0, y_top, 0.0), tint,
-            uvs=((u0, 1.8), (u1, 1.8), (0.5 * (u0 + u1), 3.4)),
-            colors=(c1, c1, c2),
-        )
-        triangle(
-            out, ring0[j], ring0[i], (0.0, y0, 0.0), tint,
-            uvs=((u1, 0.0), (u0, 0.0), (0.25, 0.0)),
-            colors=(c0, c0, c0),
-        )
-    weld_normals(out, start, len(out), crease_cos=0.20)
+        u, v = i / sides, (i + 1) / sides
+        for low, high in zip(rings, rings[1:]):
+            a, b = -low[i][1] * 4, -high[i][1] * 4
+            c = 0x938776 if a > 0 else 0xF5EFE8
+            quad(out, low[i], high[i], high[j], low[j], 0xFFFFFF,
+                 uvs=((u, a), (u, b), (v, b), (v, a)), colors=(c, 0xF5EFE8, 0xF5EFE8, c))
+        triangle(out, rings[-1][i], (0, .98, 0), rings[-1][j], 0xDBD4C7,
+                 uvs=((u, -2.24), ((u+v)/2, -3.92), (v, -2.24)))
+        triangle(out, rings[0][i], rings[0][j], (0, -.045, 0), 0x988A76)
+    weld_normals(out, crease_cos=.55)
+    return out
 
 
-def _drooping_whorl(out, cx, cz, y_tip, r_outer, h_whorl, count, phase, tint):
-    """Curved 2-stage drooping conifer bough whorl with scalloped tips and closed dark soffit."""
-    start = len(out)
-    apex = (cx, y_tip + h_whorl, cz)
-    mid_ring = []
-    outer_ring = []
-    for i in range(count):
-        a = phase + math.tau * i / count
-        lobe = 0.5 * (1.0 + math.sin(math.tau * ((i * 5) % count) / count + phase * 0.7))
-        scallop = 0.5 * (1.0 - math.cos(math.tau * ((i * 3) % count) / count))
-        r_o = r_outer * (0.76 + 0.28 * lobe - 0.14 * scallop)
-        r_m = r_o * 0.54
-        y_o = y_tip - 0.045 * r_outer * (1.0 - 0.5 * lobe) + 0.03 * r_outer * scallop
-        y_m = y_tip + h_whorl * 0.52 + 0.015 * r_outer * lobe
-        mid_ring.append((cx + r_m * math.cos(a), y_m, cz + r_m * math.sin(a)))
-        outer_ring.append((cx + r_o * math.cos(a), y_o, cz + r_o * math.sin(a)))
+def _uv(cell, u, v):
+    # The green boughs and sparse twig grow down the sheet from the cut stem.
+    # Inset a few texels to protect the atlas gutter at distance.
+    return (.5 * (cell % 2) + .008 + .484*u, .5 * (cell // 2) + .008 + .484*v)
 
-    c_apex = shade(tint, 0.86)
-    c_mid = shade(tint, 1.06, warm=0.25)
-    c_tip = shade(tint, 0.96, warm=0.15)
-    c_under = shade(tint, 0.58)
-    c_core = shade(tint, 0.48)
-    y_core = y_tip + h_whorl * 0.16
 
-    for i in range(count):
-        j = (i + 1) % count
-        u0 = 0.53 + 0.44 * (i / count)
-        u1 = 0.53 + 0.44 * ((i + 1) / count)
-        um = 0.5 * (u0 + u1)
-        triangle(
-            out, mid_ring[i], mid_ring[j], apex, tint,
-            uvs=((u0, 0.55), (u1, 0.55), (um, 0.96)),
-            colors=(c_mid, c_mid, c_apex),
-        )
-        quad(
-            out, outer_ring[i], outer_ring[j], mid_ring[j], mid_ring[i], tint,
-            uvs=((u0, 0.06), (u1, 0.06), (u1, 0.55), (u0, 0.55)),
-            colors=(c_tip, c_tip, c_mid, c_mid),
-        )
-        triangle(
-            out, outer_ring[j], outer_ring[i], (cx, y_core, cz), tint,
-            uvs=((u1, 0.06), (u0, 0.06), (um, 0.45)),
-            colors=(c_under, c_under, c_core),
-        )
-    weld_normals(out, start, len(out), crease_cos=0.22)
+def _branch(out, cell, y, radius, drop, angle, segments, tint, roll=0):
+    dx, dz = math.cos(angle), math.sin(angle)
+    # Card width is tangent to the trunk. Arch the spine, curl the ends and
+    # alternate bank angle to expose needles to both horizon and overhead views.
+    def point(t, edge):
+        w = radius * .53 * edge
+        r = radius * (t - .05)
+        h = y + .045 * math.sin(t * math.pi) - drop * t**1.45 + w * roll
+        return (r*dx - w*dz, h, r*dz + w*dx)
+
+    for j in range(segments):
+        a, b = j / segments, (j+1) / segments
+        ca, cb = (shade(tint, .69 + .33*t) for t in (a, b))
+        quad(out, point(a, -1), point(a, 1), point(b, 1), point(b, -1), tint,
+             uvs=tuple(_uv(cell, u, v) for u, v in ((0, a), (1, a), (1, b), (0, b))),
+             colors=(ca, ca, cb, cb))
+
+
+def _star(out, y, radius, angle, folded):
+    def p(i, j):
+        x, z = (2*i - 1)*radius, (2*j - 1)*radius
+        return (x*math.cos(angle) - z*math.sin(angle), y - .17*(abs(x)+abs(z)),
+                z*math.cos(angle) + x*math.sin(angle))
+    n = 2 if folded else 1
+    for i in range(n):
+        for j in range(n):
+            corners = [((i+u)/n, (j+v)/n) for u, v in ((0, 0), (0, 1), (1, 1), (1, 0))]
+            quad(out, *(p(*q) for q in corners), 0xF4FFF1,
+                 uvs=[_uv(2, *q) for q in corners])
+
+
+def _tuft(out, angle, radius, width, bottom, height, lean, cell, tint):
+    dx, dz = math.cos(angle), math.sin(angle)
+    def p(edge, top):
+        r = radius + lean * top
+        return (dx*r - dz*width*edge, bottom + height*top, dz*r + dx*width*edge)
+    root = shade(tint, .62)
+    quad(out, p(-1, 0), p(1, 0), p(1, 1), p(-1, 1), tint,
+         uvs=tuple(_uv(cell, u, v) for u, v in ((0, 0), (1, 0), (1, 1), (0, 1))),
+         colors=(root, root, tint, tint))
 
 
 def pine(lod):
     out = []
-    _bark_trunk(
-        out,
-        r_base=(0.095, 0.088, 0.082)[lod],
-        r_mid=(0.056, 0.052, 0.048)[lod],
-        y0=-0.035,
-        y_mid=0.46,
-        y_top=0.97,
-        sides=(10, 6, 5)[lod],
-        tint=0x664834,
-    )
-    palette = [0x1f3d2f, 0x264b38, 0x2f5840, 0x396547, 0x44714c, 0x4f7c51]
-    if lod == 2:
-        # Compact closed (`close=True`) far LOD matching near/mid silhouette & color gradient
-        for j in range(4):
-            t = j / 4.0
-            y = 0.19 + 0.63 * t
-            radius = 0.50 * (1.0 - 0.76 * t)
-            tip = (0.0, min(1.0, y + 0.34 - 0.10 * t), 0.0)
-            shade_col = palette[min(int(6 * t), 5)]
-            pts = list(ring(0.0, y, 0.0, radius, 6, j * 2.39996, ragged=0.22, droop=0.06))
-            cone(out, pts, tip, shade_col, close=True, ao_inner=0.60, smooth=True)
-        return out
-
-    tiers, count = [(8, 14), (5, 10)][lod]
-    for j in range(tiers):
-        t = j / tiers
-        y = 0.18 + 0.68 * t
-        # Slightly fuller lower-mid crown tapering organically to the spire leader
-        envelope = (1.0 - 0.80 * t) * (0.94 + 0.12 * math.sin(t * math.pi))
-        radius = 0.51 * envelope
-        h_whorl = min(1.0 - y, 0.30 - 0.11 * t)
-        shade_col = palette[min(int(len(palette) * t), len(palette) - 1)]
-        phase = j * 2.39996
-        _drooping_whorl(out, 0.0, 0.0, y, radius, h_whorl, count, phase, shade_col)
-        if lod == 0 and j < tiers - 1:
-            tufts = 6 if j < 5 else 4
-            for i in range(tufts):
-                a = phase + 0.35 + math.tau * i / tufts
-                reach = radius * (0.58 + 0.10 * ((i + j) % 2))
-                tx, tz = reach * math.cos(a), reach * math.sin(a)
-                sub_pts = list(ring(tx, y + 0.015, tz, radius * 0.30, 6, a, ragged=0.24, droop=0.08))
-                cone(
-                    out, sub_pts,
-                    (0.32 * tx, min(0.99, y + h_whorl * 0.68), 0.32 * tz),
-                    shade(shade_col, 1.04, warm=0.15),
-                    close=True, ao_inner=0.58, smooth=True,
-                )
+    counts = ((9, 9, 8, 7, 6, 5), (8, 8, 7, 6, 5), (3, 3, 3, 3))[lod]
+    for layer, count in enumerate(counts):
+        t = layer / (len(counts) - 1)
+        radius = .51 - .37*t
+        y = .415 + .535*t
+        phase = layer * 2.4
+        for i in range(count):
+            angle = phase + math.tau * i / count + .09*math.sin(i*12.3)
+            cell = 3 if layer == 0 and i % 3 == 0 else (i + layer) % 2
+            _branch(out, cell, y + .018*math.sin(angle*5), radius*(1 + .095*math.cos(3*angle)),
+                    .235 - .128*t, angle, (4, 2, 1)[lod], shade(0xF5FFF9, .88 + .12*t),
+                    .38 * math.cos(i*2.7 + layer))
+        _star(out, y + .019, radius * .89, phase, lod == 0)
+    # Crossed vertical leader, visible above the last whorl from the side.
+    for a in (0, math.pi / 2):
+        _tuft(out, a, 0, .098, .82, .217, .008, 0, 0xFFFFFF)
+    canopy_normals(out, 0, .35, .76)
     return out
-
-
-def _foliage_dome(out, cx, y0, cz, rx, h, sides, phase, tint):
-    start = len(out)
-    low = []
-    mid = []
-    for i in range(sides):
-        a = phase + math.tau * i / sides
-        wobble = 0.86 + 0.20 * math.sin(3.0 * a + phase)
-        r0 = rx * 0.82 * wobble
-        r1 = rx * 1.02 * wobble
-        low.append((cx + r0 * math.cos(a), y0, cz + r0 * math.sin(a)))
-        mid.append((cx + r1 * math.cos(a), y0 + h * 0.46, cz + r1 * math.sin(a)))
-    top = (cx + 0.04 * rx * math.cos(phase), y0 + h, cz + 0.04 * rx * math.sin(phase))
-    c_bot = shade(tint, 0.62)
-    c_mid = shade(tint, 0.96)
-    c_top = shade(tint, 1.10, warm=0.25)
-    for i in range(sides):
-        j = (i + 1) % sides
-        u0 = 0.54 + 0.42 * (i / sides)
-        u1 = 0.54 + 0.42 * ((i + 1) / sides)
-        quad(
-            out, low[i], low[j], mid[j], mid[i], tint,
-            uvs=((u0, 0.05), (u1, 0.05), (u1, 0.52), (u0, 0.52)),
-            colors=(c_bot, c_bot, c_mid, c_mid),
-        )
-        triangle(
-            out, mid[i], mid[j], top, tint,
-            uvs=((u0, 0.52), (u1, 0.52), (0.5 * (u0 + u1), 0.96)),
-            colors=(c_mid, c_mid, c_top),
-        )
-        triangle(
-            out, low[j], low[i], (cx, y0, cz), tint,
-            uvs=((u1, 0.05), (u0, 0.05), (0.75, 0.25)),
-            colors=(c_bot, c_bot, c_bot),
-        )
-    weld_normals(out, start, len(out), crease_cos=0.15)
 
 
 def shrub():
     out = []
-    _bark_trunk(out, 0.085, 0.045, -0.18, 0.24, 0.48, 5, 0x54422e)
-    shades = [0x3d5830, 0x4c6633, 0x5c753b, 0x456033]
-    # Central crown + 6 surrounding rounded organic foliage cushions
-    _foliage_dome(out, 0.0, 0.08, 0.0, 0.32, 0.72, 8, 0.5, 0x4f6b36)
-    for i in range(6):
-        a = i * 1.0472 + 0.18 * ((i * 3) % 4)
-        dist = 0.23 + 0.04 * (i % 2)
-        cx, cz = dist * math.cos(a), dist * math.sin(a)
-        rx = 0.25 + 0.03 * ((i + 1) % 3)
-        h = 0.54 + 0.07 * (i % 3)
-        _foliage_dome(out, cx, -0.05, cz, rx, h, 7, a * 1.7, shades[i % len(shades)])
+    for i in range(11):
+        _tuft(out, i*2.4, .11, .27, -.07, .64 + .13*math.cos(i*3), .21, i % 2, 0xF1FFBD)
+    _star(out, .57, .41, .47, True)
+    _star(out, .71, .29, 1.65, True)
+    canopy_normals(out, 0, .15, .85)
     return out
 
 
 def grass():
     out = []
-    palette = [0x6b7f3e, 0x829149, 0x586f38, 0x93944f]
-    for i in range(12):
-        a = i * 2.39996
-        dx, dz = math.cos(a), math.sin(a)
-        px, pz = -dz, dx
-        r0 = 0.06 + 0.08 * ((i % 3) / 2.0)
-        bx, bz = r0 * dx, r0 * dz
-        lean = 0.24 + 0.16 * ((i * 5) % 4) / 3.0
-        h = 0.54 + 0.36 * ((i * 3) % 5) / 4.0
-        w0, w1 = 0.055, 0.032
-        col = palette[i % len(palette)]
-        c_root = shade(col, 0.66)
-        c_mid = shade(col, 0.96)
-        c_tip = shade(col, 1.12, warm=0.3)
-        p0 = (bx - w0 * px, -0.14, bz - w0 * pz)
-        p1 = (bx + w0 * px, -0.14, bz + w0 * pz)
-        m0 = (bx + 0.42 * lean * dx - w1 * px, 0.42 * h, bz + 0.42 * lean * dz - w1 * pz)
-        m1 = (bx + 0.42 * lean * dx + w1 * px, 0.42 * h, bz + 0.42 * lean * dz + w1 * pz)
-        tip = (bx + lean * dx, h, bz + lean * dz)
-        quad(
-            out, p0, p1, m1, m0, col,
-            uvs=((0.56, 0.04), (0.72, 0.04), (0.70, 0.52), (0.58, 0.52)),
-            colors=(c_root, c_root, c_mid, c_mid),
-        )
-        triangle(
-            out, m0, m1, tip, col,
-            uvs=((0.58, 0.52), (0.70, 0.52), (0.64, 0.96)),
-            colors=(c_mid, c_mid, c_tip),
-        )
+    for i in range(5):
+        _tuft(out, i*2.4, .032, .22, -.12, .91 - .058*i, .16 + .065*i, i % 2, 0xFFF9A2)
+    canopy_normals(out, 0, -.22, .58)
     return out
 
 
-def _rock_polyhedron(sides, radii, heights, skew, base_tint, crease=0.70):
-    """Stratified chiseled rock solid with beveled fracture planes and contact AO."""
-    out = []
-    rings = []
-    for li, (ry, h_y, sx, sz, ph) in enumerate(zip(radii, heights, skew[0], skew[1], skew[2])):
-        pts = []
-        for i in range(sides):
-            a = ph + math.tau * i / sides
-            # Asymmetric chiseled rock facets (no regular pup-tent symmetry!)
-            facet = (
-                1.0
-                + 0.16 * math.cos(2.0 * a + 0.7 * li)
-                - 0.11 * math.sin(3.0 * a + 1.3)
-                + 0.07 * math.cos(5.0 * a - 0.9 * li)
-            )
-            rx = ry * facet * (1.0 + sx * math.cos(a))
-            rz = ry * facet * (0.92 + sz * math.sin(a))
-            dy = 0.055 * ry * math.sin(2.0 * a + li * 1.1)
-            pts.append((rx * math.cos(a) + sx * 0.04, h_y + dy, rz * math.sin(a) + sz * 0.03))
-        rings.append(pts)
-
-    ring_ao = [0.60, 0.76, 0.94, 1.05]
-    for li in range(len(rings) - 1):
-        r_lo, r_hi = rings[li], rings[li + 1]
-        c_lo = shade(base_tint, ring_ao[li])
-        c_hi = shade(base_tint, ring_ao[li + 1], warm=0.1 if li >= 1 else 0.0)
-        for i in range(sides):
-            j = (i + 1) % sides
-            quad(
-                out, r_lo[i], r_lo[j], r_hi[j], r_hi[i], base_tint,
-                colors=(c_lo, c_lo, c_hi, c_hi),
-                uv_scale=(2.2, 2.2),
-            )
-    top_ring = rings[-1]
-    bot_ring = rings[0]
-    apex = (skew[0][-1] * 0.06, heights[-1] + 0.11, skew[1][-1] * 0.05)
-    nadir = (0.0, heights[0] - 0.18, 0.0)
-    c_top = shade(base_tint, 1.08, warm=0.15)
-    c_rim = shade(base_tint, ring_ao[-1])
-    c_bot = shade(base_tint, 0.54)
-    for i in range(sides):
-        j = (i + 1) % sides
-        triangle(out, top_ring[i], top_ring[j], apex, base_tint,
-                 colors=(c_rim, c_rim, c_top), uv_scale=(2.2, 2.2))
-        triangle(out, bot_ring[j], bot_ring[i], nadir, base_tint,
-                 colors=(c_bot, c_bot, c_bot), uv_scale=(2.0, 2.0))
-    weld_normals(out, 0, len(out), crease_cos=crease)
+def _rock(seed, rx, height, rz):
+    """Fracture a skewed outcrop along persistent radial faults and tilted strata."""
+    rng = random.Random(seed)
+    out, rings = [], []
+    n = 13
+    faults = [(math.tau*(i + rng.uniform(-.24, .24))/n, rng.uniform(.78, 1.09))
+              for i in range(n)]
+    for level, scale, drift in ((-.19, .84, 0), (.09, 1, -.06), (.54, .93, .05),
+                                (.83, .74, .17), (.96, .51, .28)):
+        points = []
+        for a, fault in faults:
+            r = scale * fault * rng.uniform(.9, 1.08)
+            x, z = math.cos(a)*r, math.sin(a)*r
+            y = level + .105*x - .095*z + rng.uniform(-.046, .046)
+            points.append((rx*(x + drift), height*y, rz*(z - drift*.28)))
+        rings.append(points)
+    for k, (low, high) in enumerate(zip(rings, rings[1:])):
+        for i in range(n):
+            j = (i+1) % n
+            base = shade(0xF4F2ED, rng.uniform(.9, 1.04))
+            a, b = (shade(base, f) for f in (.48, .71, .91, .99, 1.04)[k:k+2])
+            quad(out, low[i], high[i], high[j], low[j], base, colors=(a, b, b, a),
+                 uv_scale=(1.35, 1.35))
+    for i in range(n):
+        j = (i+1) % n
+        triangle(out, rings[-1][i], (.24*rx, height, -.09*rz), rings[-1][j],
+                 0xFFFDF6, uv_scale=(1.35, 1.35))
+        triangle(out, rings[0][i], rings[0][j], (0, -.26*height, 0), 0x756D67)
+    weld_normals(out, crease_cos=.91)
     return out
 
 
 def boulder():
-    return _rock_polyhedron(
-        sides=11,
-        radii=(0.46, 0.53, 0.41, 0.22),
-        heights=(-0.22, 0.12, 0.56, 0.84),
-        skew=((0.06, 0.10, -0.08, 0.12), (-0.05, 0.08, 0.11, -0.06), (0.0, 0.18, 0.34, 0.52)),
-        base_tint=0x827f77,
-        crease=0.68,
-    )
+    return _rock(157, .51, .83, .48)
 
 
-def boulder_slab():
-    return _rock_polyhedron(
-        sides=10,
-        radii=(0.50, 0.56, 0.48, 0.30),
-        heights=(-0.20, 0.08, 0.42, 0.64),
-        skew=((-0.10, -0.12, 0.09, 0.14), (0.08, -0.06, -0.10, 0.08), (0.3, 0.35, 0.42, 0.50)),
-        base_tint=0x888379,
-        crease=0.74,
-    )
+def boulder_tall():
+    return _rock(232, .42, 1.08, .39)
 
 
-def boulder_angular():
-    return _rock_polyhedron(
-        sides=9,
-        radii=(0.42, 0.51, 0.35, 0.16),
-        heights=(-0.22, 0.16, 0.62, 0.90),
-        skew=((0.12, -0.09, 0.15, -0.14), (0.09, 0.12, -0.08, 0.11), (0.6, 0.82, 1.05, 1.25)),
-        base_tint=0x7b7972,
-        crease=0.78,
-    )
+def boulder_flat():
+    return _rock(407, .57, .48, .41)
+
+
+# Preserve the existing scatter vocabulary while the runtime migrates.
+boulder_slab = boulder_flat
+boulder_angular = boulder_tall
+
+
+def rubble(variant):
+    """Split slabs at the breach, rolled brick ends and a trail of spalled chips."""
+    rng = random.Random(901 + variant)
+    out = []
+    for i in range(11):
+        a = i * 2.4 + variant * .79
+        distance = 0 if not i else .15 + .035*i
+        cx, cz = distance * math.cos(a), .69*distance * math.sin(a)
+        # The long axes of the two larger slabs intersect obliquely.
+        yaw = rng.uniform(-.6, .6) + .43*variant + 1.28*i
+        n = 5 if i == 0 else 4 if i < 4 else 3
+        w = (.38, .29, .205, .17, .15, .12, .13, .08, .11, .073, .09)[i]
+        h = (.23, .18, .16, .127)[i] if i < 4 else w * rng.uniform(.72, 1.28)
+        tint = rng.choice((0xFAECDC, 0xC58161, 0xD4D5CF)) if i else 0xE8E6DF
+        low, high = [], []
+        for j in range(n):
+            theta = math.tau * (j+.5)/n + rng.uniform(-.29, .29)
+            x, z = w * math.cos(theta), w * .62 * math.sin(theta)
+            dx = x * math.cos(yaw) - z * math.sin(yaw)
+            dz = x * math.sin(yaw) + z * math.cos(yaw)
+            low.append((cx+dx, -.043, cz+dz))
+            bevel = rng.uniform(.59, .93)
+            high.append((cx+bevel*dx-.14*w, h + .38*x - .19*z, cz+bevel*dz))
+        dark = shade(tint, .45)
+        for j in range(n):
+            k = (j+1) % n
+            if n == 3:
+                triangle(out, low[j], (cx+.18*w, h, cz-.24*w), low[k], tint,
+                         colors=(dark, tint, dark), uv_scale=(2.7, 2.7))
+            else:
+                quad(out, low[j], high[j], high[k], low[k], tint,
+                     colors=(dark, tint, tint, dark), uv_scale=(2.7, 2.7))
+        if n > 3:
+            for j in range(1, n-1):
+                triangle(out, high[0], high[j+1], high[j], tint, uv_scale=(2.7, 2.7))
+    return out

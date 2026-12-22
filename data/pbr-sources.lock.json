@@ -386,5 +386,162 @@
       }
     }
   ],
-  "macro_seed": 710446
+  "macro_seed": 710446,
+  "world_props": [
+    {
+      "index": 0,
+      "name": "Stucco",
+      "provider": "ambientCG",
+      "id": "Plaster007",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Plaster007_1K-JPG.zip",
+          "sha256": "75c7d96a8e60c4c5073767508e34e88c73677a3641e40bb8aaa0f1d6674391c0"
+        }
+      }
+    },
+    {
+      "index": 1,
+      "name": "Masonry",
+      "provider": "ambientCG",
+      "id": "Bricks105",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Bricks105_1K-JPG.zip",
+          "sha256": "d81326d3193b279c226d24eb0dd311fa0126ff208f9e7248adfb9f8dc94be0db"
+        }
+      }
+    },
+    {
+      "index": 2,
+      "name": "RoofTile",
+      "provider": "Poly Haven",
+      "id": "clay_roof_tiles_02",
+      "license": "CC0-1.0",
+      "files": {
+        "Color": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/clay_roof_tiles_02/clay_roof_tiles_02_diff_1k.jpg",
+          "sha256": "227a062b38b170e02c27eaa513dae45dc8bc893a62cbd8d0c08e2c32b381fc25"
+        },
+        "NormalGL": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/clay_roof_tiles_02/clay_roof_tiles_02_nor_gl_1k.jpg",
+          "sha256": "1548d3ebce335a4590d9e421556c4189a7b63852c793a568c71b9e533f8b62d5"
+        },
+        "Roughness": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/clay_roof_tiles_02/clay_roof_tiles_02_rough_1k.jpg",
+          "sha256": "6d7596c4f3644ac50237381aeadf58f9b68a6dddeb66b6eef4f64462dcbbf82f"
+        },
+        "AmbientOcclusion": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/clay_roof_tiles_02/clay_roof_tiles_02_ao_1k.jpg",
+          "sha256": "c4e1bf5a1b51bb49ec08a3afa68941a4d74c4792d38d85576f81ada86d5d8214"
+        }
+      }
+    },
+    {
+      "index": 3,
+      "name": "MetalSeam",
+      "provider": "ambientCG",
+      "id": "CorrugatedSteel009",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=CorrugatedSteel009_1K-JPG.zip",
+          "sha256": "fa917cba8bbf4ceb645cf27e4c1a4a17621d3b1ad44a4125997cdd05662711fb"
+        }
+      }
+    },
+    {
+      "index": 4,
+      "name": "AsphaltDeck",
+      "provider": "ambientCG",
+      "id": "Asphalt033",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Asphalt033_1K-JPG.zip",
+          "sha256": "c71801b342dbea594dbdd0bd2ddc0a6d13f813c923fca408b9f5b9ee5e58aba2"
+        }
+      }
+    },
+    {
+      "index": 5,
+      "name": "Bark",
+      "provider": "ambientCG",
+      "id": "Bark014",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Bark014_1K-JPG.zip",
+          "sha256": "c73728c32d6f0f3610f9db204448eff7e3acc74da0f8c1878920419772397670"
+        }
+      }
+    },
+    {
+      "index": 6,
+      "name": "FoliageCards",
+      "provider": "Nano Banana",
+      "id": "pine_foliage_cards",
+      "provenance": "User-staged generated sheet",
+      "files": {
+        "sheet": {
+          "filename": "pine_foliage_cards.jpg",
+          "sha256": "d4ad024fd596f15474544e5067db36fa0d8757a4957d5c3563cb031fe5cc1665"
+        }
+      }
+    },
+    {
+      "index": 7,
+      "name": "RockGranite",
+      "provider": "ambientCG",
+      "id": "Rock063",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Rock063_1K-JPG.zip",
+          "sha256": "e2974a91631ea872cf0ecfc3755650c970ef0e6bf4fed5777847e63884319656"
+        }
+      }
+    },
+    {
+      "index": 8,
+      "name": "WindowInterior",
+      "provider": "Nano Banana",
+      "id": "interior_rooms_4x4",
+      "provenance": "User-staged generated sheet",
+      "files": {
+        "sheet": {
+          "filename": "interior_rooms_4x4.jpg",
+          "sha256": "8d57d25804aae080f7fbd1c6a934a633ce0e12fad0f1beebb0e142fcf4208dba"
+        }
+      }
+    },
+    {
+      "index": 9,
+      "name": "Rubble",
+      "provider": "ambientCG",
+      "id": "Ground111",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Ground111_1K-JPG.zip",
+          "sha256": "ca2ce3b1fb92db615225b6b2f7ecf14cd2d3d8374e070fedfb092bba62b35084"
+        }
+      }
+    },
+    {
+      "index": 10,
+      "name": "HangarTrim",
+      "provider": "Nano Banana",
+      "id": "hangar_bunker_trim",
+      "provenance": "User-staged generated sheet",
+      "files": {
+        "sheet": {
+          "filename": "hangar_bunker_trim.jpg",
+          "sha256": "165ad7e3e96e333d45a6cd791ae46ba61e68b0812144cbf3d814768522b9ed2d"
+        }
+      }
+    }
+  ]
 }
