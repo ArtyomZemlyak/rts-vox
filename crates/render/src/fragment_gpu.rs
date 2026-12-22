@@ -2497,6 +2497,15 @@ mod tests {
         assert!(shade_src.contains("d_ggx") && shade_src.contains("vis_ggx"));
         assert!(shade_src.contains("molten_blackbody("));
         assert!(!shade_src.contains('%'), "fragment_shade.wgsl must not use %");
+        assert!(
+            shade_src.contains("let n_dot_v = clamp(dot(normal, view_dir), 0.001, 1.0);"),
+            "n_dot_v must clamp both ends so pow(1.0 - n_dot_v, 5.0) cannot produce NaN"
+        );
+        assert!(
+            shade_src.contains("let ridge0 = max(1.0 - abs(n0 * 2.0 - 1.0), 0.0);")
+                && shade_src.contains("let ridge1 = max(1.0 - abs(n1 * 2.0 - 1.0), 0.0);"),
+            "molten_blackbody ridge bases must clamp non-negative before pow()"
+        );
 
         for (i, (name, src)) in sources.iter().enumerate() {
             assert!(!src.contains("#import"), "{name} contains forbidden #import");

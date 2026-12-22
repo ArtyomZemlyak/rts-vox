@@ -82,8 +82,8 @@ fn molten_blackbody(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>
     // Two-octave ridged cellular fracture pattern: blazing white-hot seams inside cooling slag crust.
     let n0 = frag_noise3(world_pos * 1.15);
     let n1 = frag_noise3(world_pos * 2.85 + vec3<f32>(7.3, 13.1, 4.7));
-    let ridge0 = 1.0 - abs(n0 * 2.0 - 1.0);
-    let ridge1 = 1.0 - abs(n1 * 2.0 - 1.0);
+    let ridge0 = max(1.0 - abs(n0 * 2.0 - 1.0), 0.0);
+    let ridge1 = max(1.0 - abs(n1 * 2.0 - 1.0), 0.0);
     let seam = clamp(pow(ridge0, 2.2) * 0.68 + pow(ridge1, 2.6) * 0.42, 0.0, 1.0);
     let ndotv = saturate(dot(normal, view_dir));
     let mat_bias = select(select(0.0, -0.08, mat_id == 14u), 0.10, mat_id == 16u);
@@ -204,7 +204,7 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
 
     // Full GGX Cook-Torrance microfacet PBR with height-correlated Smith visibility
     // and Schlick Fresnel rim.
-    let n_dot_v = max(dot(normal, view_dir), 0.001);
+    let n_dot_v = clamp(dot(normal, view_dir), 0.001, 1.0);
     let half_vec = safe_normalize_v3(sun + view_dir);
     let n_dot_h = saturate(dot(normal, half_vec));
     let v_dot_h = saturate(dot(view_dir, half_vec));
