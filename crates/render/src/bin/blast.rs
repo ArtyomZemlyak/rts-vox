@@ -35,6 +35,8 @@ use render::{look, presentation};
 use sim_core::blast::{BlastRange, SnapshotLimits, GUN};
 #[path = "../../../snapshot_file.rs"]
 mod snapshot_file;
+#[path = "blast/audio.rs"]
+mod audio;
 #[path = "blast/bodies.rs"]
 mod bodies;
 #[cfg(test)]
@@ -663,6 +665,7 @@ fn main() {
     let mut object_tools = false;
     let mut object_tooltip = None;
     let mut profile_background = false;
+    let mut audio_muted = false;
     let mut out = None;
     let mut all_frames = false;
     let mut finish = None;
@@ -876,6 +879,7 @@ fn main() {
                 profile_seconds = args[i].parse().expect("profile seconds");
             }
             "--profile-background" => profile_background = true,
+            "--mute" => audio_muted = true,
             "--fps-limit" => {
                 i += 1;
                 fps_limit = args
@@ -1587,15 +1591,19 @@ fn main() {
         println!("PROFILE fps_limit={fps_limit}");
         println!("PROFILE background={profile_background}");
     }
-    app.add_plugins(
-        DefaultPlugins
-            .set(compute::plugin(compute_workers))
-            .set(log_plugin)
-            .set(WindowPlugin {
-                primary_window: Some(primary_window),
-                ..default()
-            }),
-    );
+    let headless_audio_silent = out.is_some() || profile_background || profile_output.is_some();
+    let default_plugins = DefaultPlugins
+        .set(compute::plugin(compute_workers))
+        .set(log_plugin)
+        .set(WindowPlugin {
+            primary_window: Some(primary_window),
+            ..default()
+        });
+    if headless_audio_silent {
+        app.add_plugins(default_plugins.disable::<bevy::audio::AudioPlugin>());
+    } else {
+        app.add_plugins(default_plugins);
+    }
     if profile_render {
         app.add_plugins(render::timeline::TimelinePlugin {
             sample: profile::render_sample,
@@ -1708,6 +1716,7 @@ fn main() {
             optical_ui::OpticalUiPlugin,
             ui_motion::MotionPlugin,
             ui_acceptance::AcceptancePlugin,
+            audio::plugin(audio::AudioConfig::new(headless_audio_silent, audio_muted)),
         ))
         .init_resource::<model_atlas::PbrMaterialBank>()
         .add_systems(Last, model_atlas::sync_armor)
