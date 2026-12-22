@@ -37,7 +37,7 @@ struct FactionSample {
 
 fn sample_faction_layer(
     layer: i32,
-    wn: vec3<f32>,
+    ln: vec3<f32>,
     tw: vec3<f32>,
     uv_x: vec2<f32>,
     dux_dx: vec2<f32>,
@@ -58,7 +58,7 @@ fn sample_faction_layer(
         let a = textureSampleGrad(faction_albedo, faction_sampler, uv_x, layer, dux_dx, dux_dy).rgb;
         let n_xy = textureSampleGrad(faction_normal, faction_sampler, uv_x, layer, dux_dx, dux_dy).rg * 2.0 - vec2<f32>(1.0);
         let o = textureSampleGrad(faction_orm, faction_sampler, uv_x, layer, dux_dx, dux_dy).rgb;
-        let sx = select(-1.0, 1.0, wn.x >= 0.0);
+        let sx = select(-1.0, 1.0, ln.x >= 0.0);
         acc_albedo += a * tw.x;
         acc_orm += o * tw.x;
         acc_delta += vec3<f32>(0.0, n_xy.y, n_xy.x * sx) * tw.x;
@@ -68,7 +68,7 @@ fn sample_faction_layer(
         let a = textureSampleGrad(faction_albedo, faction_sampler, uv_y, layer, duy_dx, duy_dy).rgb;
         let n_xy = textureSampleGrad(faction_normal, faction_sampler, uv_y, layer, duy_dx, duy_dy).rg * 2.0 - vec2<f32>(1.0);
         let o = textureSampleGrad(faction_orm, faction_sampler, uv_y, layer, duy_dx, duy_dy).rgb;
-        let sy = select(-1.0, 1.0, wn.y >= 0.0);
+        let sy = select(-1.0, 1.0, ln.y >= 0.0);
         acc_albedo += a * tw.y;
         acc_orm += o * tw.y;
         acc_delta += vec3<f32>(n_xy.x, 0.0, n_xy.y * sy) * tw.y;
@@ -78,7 +78,7 @@ fn sample_faction_layer(
         let a = textureSampleGrad(faction_albedo, faction_sampler, uv_z, layer, duz_dx, duz_dy).rgb;
         let n_xy = textureSampleGrad(faction_normal, faction_sampler, uv_z, layer, duz_dx, duz_dy).rg * 2.0 - vec2<f32>(1.0);
         let o = textureSampleGrad(faction_orm, faction_sampler, uv_z, layer, duz_dx, duz_dy).rgb;
-        let sz = select(-1.0, 1.0, wn.z >= 0.0);
+        let sz = select(-1.0, 1.0, ln.z >= 0.0);
         acc_albedo += a * tw.z;
         acc_orm += o * tw.z;
         acc_delta += vec3<f32>(n_xy.x * sz, n_xy.y, 0.0) * tw.z;
@@ -247,7 +247,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let duz_dy = vec2<f32>(dp_dy.x, dp_dy.y);
 
         var scan = sample_faction_layer(
-            layer, wn, tw,
+            layer, ln, tw,
             uv_x, dux_dx, dux_dy,
             uv_y, duy_dx, duy_dy,
             uv_z, duz_dx, duz_dy,
@@ -255,7 +255,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let burned = select(0.0, 1.0, params.z >= 0.5);
         if params.z >= 0.5 {
             let scorch = sample_faction_layer(
-                9, wn, tw,
+                9, ln, tw,
                 uv_x, dux_dx, dux_dy,
                 uv_y, duy_dx, duy_dy,
                 uv_z, duz_dx, duz_dy,
@@ -298,9 +298,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         rgb = rgb * mix(1.0, 0.50, burned * 0.85 * coat);
         p.material.base_color = vec4<f32>(rgb, p.material.base_color.a);
 
-        // Blend world-space scanned normal relief into p.N.
+        // Rotate object-local triplanar normal relief into world space before projecting onto p.N.
+        let local_normal_to_world = transpose(mat3x3<f32>(
+            local_from_world[0].xyz,
+            local_from_world[1].xyz,
+            local_from_world[2].xyz,
+        ));
+        let world_delta = (local_normal_to_world * scan.normal_delta)
+            / max(length(local_normal_to_world * ln), 1e-5);
         let normal_gain = select(0.55, 0.14, is_glass) * coat;
-        let tan_delta = scan.normal_delta - p.N * dot(p.N, scan.normal_delta);
+        let tan_delta = world_delta - p.N * dot(p.N, world_delta);
         p.N = armor_unit(p.N + tan_delta * normal_gain, wn);
 
         // Apply scanned AO, roughness, and metallic while protecting glass & emissives.

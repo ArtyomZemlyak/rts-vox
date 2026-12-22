@@ -153,6 +153,12 @@ mod tests {
         assert!(shader.contains("mix(0.84, 1.26, sweep)"));
         assert!(shader.contains("@binding(108) var<uniform> impact: vec4<f32>;"));
         assert!(shader.contains("exp(-band * band)"));
+        // VXM1 triplanar normal perturbation stays anchored in object-local axes and rotates
+        // into world space via `local_normal_to_world` before projecting onto `p.N`.
+        assert!(shader.contains("layer, ln, tw,"));
+        assert!(shader.contains("9, ln, tw,"));
+        assert!(shader.contains("let local_normal_to_world = transpose(mat3x3<f32>("));
+        assert!(shader.contains("let tan_delta = world_delta - p.N * dot(p.N, world_delta);"));
     }
 
     #[test]

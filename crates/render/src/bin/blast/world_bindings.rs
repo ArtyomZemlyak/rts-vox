@@ -244,6 +244,7 @@ enum SlotSpec {
     },
     PitchedRoof {
         block_idx: usize,
+        end_idx: usize,
         envelope: Bounds,
         tiers: Vec<(Bounds, Bounds, u16, String)>,
     },
@@ -2650,6 +2651,7 @@ pub(super) fn publish(
     let mut retained_planted: BTreeSet<usize> = BTreeSet::new();
     let mut retained_forest: BTreeSet<(i32, i32)> = BTreeSet::new();
     let mut retained_ground: BTreeSet<(i32, i32)> = BTreeSet::new();
+    let mut evicted_slots: BTreeSet<usize> = BTreeSet::new();
 
     if incremental_shift {
         // Incremental window diff (`NEW-P1-03`): retain all surviving slots & their live
@@ -2661,9 +2663,15 @@ pub(super) fn publish(
                     mask.mark_row(p, end);
                 }
                 match &slot.spec {
-                    SlotSpec::ArchBay { block_idx, .. }
-                    | SlotSpec::PitchedRoof { block_idx, .. } => {
+                    SlotSpec::ArchBay { block_idx, .. } => {
                         retained_arch_blocks.insert(*block_idx);
+                    }
+                    SlotSpec::PitchedRoof {
+                        block_idx, end_idx, ..
+                    } => {
+                        for ti in *block_idx..*end_idx {
+                            retained_arch_blocks.insert(ti);
+                        }
                     }
                     SlotSpec::PlantedTree { block_idx, .. } => {
                         retained_planted.insert(*block_idx);
@@ -2677,14 +2685,6 @@ pub(super) fn publish(
                 }
                 slot.visit_stamp = 0;
                 total_instances += slot.entities.len().max(1);
-                let slot_id = slots.len();
-                register_slot_tiles(
-                    w,
-                    slot.footprint_xz,
-                    slot_id as u32,
-                    &mut tile_slots,
-                    &mut occupied_tiles,
-                );
                 slots.push(slot);
             } else {
                 for entity in slot.entities.drain(..) {
@@ -2720,6 +2720,7 @@ pub(super) fn publish(
             }
         }
     }
+    let retained_slot_count = slots.len();
 
     let y_span = w.span(1);
     // Clip horizontally to `w.span(0) x w.span(2)` while allowing vertical height `0..max_y`
@@ -2741,7 +2742,22 @@ pub(super) fn publish(
             if let Some((end_idx, envelope, pitched_kind, yaw)) =
                 try_detect_roof_stack(map, kit, idx, clip_xz)
             {
-                if retained_arch_blocks.contains(&idx) {
+                let exact_retained_roof =
+                    slots[..retained_slot_count]
+                        .iter()
+                        .enumerate()
+                        .any(|(si, slot)| {
+                            !evicted_slots.contains(&si)
+                                && matches!(
+                                    slot.spec,
+                                    SlotSpec::PitchedRoof {
+                                        block_idx,
+                                        end_idx: r_end,
+                                        ..
+                                    } if block_idx == idx && r_end == end_idx
+                                )
+                        });
+                if exact_retained_roof {
                     idx = end_idx;
                     continue;
                 }
@@ -2765,6 +2781,46 @@ pub(super) fn publish(
                     && batch.library.contains_key(&pitched_kind)
                     && mask.bits.len() + 256 <= CAP
                 {
+                    // If the lower eave just scrolled into view while upper tier(s) survived
+                    // retention as partial `PitchedRoof(ti..end_idx)` or `ArchBay(ti)` slots,
+                    // evict those partial slots and release their `masked_rows` first so we
+                    // never leak duplicate roof entities or overlapping mask ownership.
+                    if (idx..end_idx).any(|ti| retained_arch_blocks.contains(&ti)) {
+                        for si in 0..retained_slot_count {
+                            if evicted_slots.contains(&si) {
+                                continue;
+                            }
+                            let overlap_range = match &slots[si].spec {
+                                SlotSpec::ArchBay { block_idx, .. }
+                                    if *block_idx >= idx && *block_idx < end_idx =>
+                                {
+                                    Some(*block_idx..*block_idx + 1)
+                                }
+                                SlotSpec::PitchedRoof {
+                                    block_idx,
+                                    end_idx: r_end,
+                                    ..
+                                } if *block_idx < end_idx && *r_end > idx => {
+                                    Some(*block_idx..*r_end)
+                                }
+                                _ => None,
+                            };
+                            if let Some(range) = overlap_range {
+                                for ti in range {
+                                    retained_arch_blocks.remove(&ti);
+                                }
+                                total_instances = total_instances
+                                    .saturating_sub(slots[si].entities.len().max(1));
+                                for entity in slots[si].entities.drain(..) {
+                                    commands.entity(entity).despawn();
+                                }
+                                for (p, end) in slots[si].masked_rows.drain(..) {
+                                    mask.clear_row(p, end);
+                                }
+                                evicted_slots.insert(si);
+                            }
+                        }
+                    }
                     let mut rows = Vec::new();
                     for (p, _, _, _) in &tier_specs {
                         cover_clipped_rows(&mut mask, *p, Some(&mut rows));
@@ -2776,10 +2832,10 @@ pub(super) fn publish(
                     let out_y = envelope.lo[1] < y_span.start || envelope.hi[1] > y_span.end;
                     let xz = [[envelope.lo[0], envelope.lo[2]], [envelope.hi[0], envelope.hi[2]]];
                     let slot_id = slots.len();
-                    register_slot_tiles(w, xz, slot_id as u32, &mut tile_slots, &mut occupied_tiles);
                     slots.push(Slot {
                         spec: SlotSpec::PitchedRoof {
                             block_idx: idx,
+                            end_idx,
                             envelope,
                             tiers: tier_specs,
                         },
@@ -2875,13 +2931,6 @@ pub(super) fn publish(
                                 let out_y = bay.lo[1] < y_span.start || bay.hi[1] > y_span.end;
                                 let xz = [[bay.lo[0], bay.lo[2]], [bay.hi[0], bay.hi[2]]];
                                 let slot_id = slots.len();
-                                register_slot_tiles(
-                                    w,
-                                    xz,
-                                    slot_id as u32,
-                                    &mut tile_slots,
-                                    &mut occupied_tiles,
-                                );
                                 total_instances += bay_instances.len();
                                 slots.push(Slot {
                                     spec: SlotSpec::ArchBay {
@@ -2970,13 +3019,6 @@ pub(super) fn publish(
                             [crown.max[0], crown.max[2]],
                         ];
                         let slot_id = slots.len();
-                        register_slot_tiles(
-                            w,
-                            xz,
-                            slot_id as u32,
-                            &mut tile_slots,
-                            &mut occupied_tiles,
-                        );
                         total_instances += 1;
                         slots.push(Slot {
                             spec: SlotSpec::PlantedTree {
@@ -3031,13 +3073,6 @@ pub(super) fn publish(
                             [ev.anchor[0] + 10, ev.anchor[2] + 10],
                         ];
                         let slot_id = slots.len();
-                        register_slot_tiles(
-                            w,
-                            xz,
-                            slot_id as u32,
-                            &mut tile_slots,
-                            &mut occupied_tiles,
-                        );
                         total_instances += 1;
                         slots.push(Slot {
                             spec: SlotSpec::ForestCell {
@@ -3086,7 +3121,6 @@ pub(super) fn publish(
                     }
                     let xz = [[anchor[0] - 4, anchor[2] - 4], [anchor[0] + 5, anchor[2] + 5]];
                     let slot_id = slots.len();
-                    register_slot_tiles(w, xz, slot_id as u32, &mut tile_slots, &mut occupied_tiles);
                     total_instances += 1;
                     slots.push(Slot {
                         spec: SlotSpec::GroundProp {
@@ -3139,6 +3173,24 @@ pub(super) fn publish(
             &batch.library,
             list,
             &mut slots[slot_id].entities,
+        );
+    }
+
+    if !evicted_slots.is_empty() {
+        let mut slot_idx = 0usize;
+        slots.retain(|_| {
+            let keep = !evicted_slots.contains(&slot_idx);
+            slot_idx += 1;
+            keep
+        });
+    }
+    for (slot_id, slot) in slots.iter().enumerate() {
+        register_slot_tiles(
+            w,
+            slot.footprint_xz,
+            slot_id as u32,
+            &mut tile_slots,
+            &mut occupied_tiles,
         );
     }
 
@@ -5043,6 +5095,249 @@ mod tests {
             app.world_mut().query::<&FallingPine>().iter(app.world()).count(),
             0,
             "FallingPine must despawn cleanly after settling"
+        );
+    }
+
+    #[test]
+    fn world_bindings_pitched_roof_incremental_pan_no_duplicates_or_mask_overlap() {
+        // Reproduces audit Finding #1 for BOTH a 3-tier inset roof stack (0..3 -> retained
+        // partial PitchedRoof(1..3)) and a 2-tier inset roof stack (3..5 -> retained ArchBay(4))
+        // when Frame N clips each lower eave (`lo.x = 40 < origin.x = 48`) and Frame N+1 pans left
+        // so both full roof stacks enter the window via `incremental_shift = true`.
+        let layout = modding::range::RangeLayout::from_ron(
+            r#"(
+                size: (512, 128, 256),
+                ground_level: 16,
+                gun: (380, 16, 128),
+                gun_point: true,
+                target: (320, 16, 128),
+                airburst_on_target: false,
+                clear_min: (0, 0),
+                clear_max: (512, 256),
+                units: [],
+                power_milli: [1000],
+                unit_resistance: 100,
+                procedural_relief: false,
+                forest_regions: Some([]),
+                blocks: [
+                    (min: (40, 24, 40), max: (184, 30, 120), material: 8),
+                    (min: (58, 30, 50), max: (166, 36, 110), material: 8),
+                    (min: (76, 36, 60), max: (148, 42, 100), material: 8),
+                    (min: (40, 24, 140), max: (160, 30, 200), material: 8),
+                    (min: (58, 30, 140), max: (142, 36, 200), material: 8),
+                ],
+            )"#,
+        )
+        .unwrap();
+        let kit = pack::Kit {
+            schema: "world-kit/1".into(),
+            ground: 16,
+            blocks: vec![
+                [40, 24, 40, 184, 30, 120, 8],
+                [58, 30, 50, 166, 36, 110, 8],
+                [76, 36, 60, 148, 42, 100, 8],
+                [40, 24, 140, 160, 30, 200, 8],
+                [58, 30, 140, 142, 36, 200, 8],
+            ],
+            kinds: vec![
+                "roof".into(),
+                "roof".into(),
+                "roof".into(),
+                "zinc".into(),
+                "zinc".into(),
+            ],
+        };
+        let sim =
+            BlastRange::with_layout(super::super::config(false, false), layout.clone()).unwrap();
+        let mut gas = GasInput::default();
+        gas.params.world_quality.x = 1.0;
+        let win0 = TerrainWindow {
+            origin: [48, 0, 0],
+            dims: [256, 128, 256],
+        };
+        gas.terrain_words = Arc::new(vec![0u32; win0.words()]);
+        gas.terrain_column_top = vec![0; (win0.dims[0] * win0.dims[2]) as usize];
+        super::super::write_window(&sim, &mut gas, win0, None);
+
+        let mut app = App::new();
+        app.insert_resource(test_scene(sim));
+        app.insert_resource(Recipes {
+            maps: vec![kit],
+            shapes: pack::SHAPES.to_vec(),
+        });
+        app.insert_resource(gas);
+        app.init_resource::<Batch>();
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.add_systems(Update, publish);
+
+        let assert_no_mask_overlap_and_exact_entities = |app: &mut App, stage: &str| {
+            let live_props: BTreeSet<Entity> = app
+                .world_mut()
+                .query_filtered::<Entity, With<WorldProp>>()
+                .iter(app.world())
+                .collect();
+            let batch = app.world().resource::<Batch>();
+            let mut slot_entities: BTreeSet<Entity> = BTreeSet::new();
+            let mut seen_cells: BTreeSet<[i32; 3]> = BTreeSet::new();
+            for (sid, slot) in batch.slots.iter().enumerate() {
+                for &e in &slot.entities {
+                    assert!(
+                        slot_entities.insert(e),
+                        "{stage}: duplicate entity {e:?} referenced by multiple slots"
+                    );
+                }
+                for &([x0, y, z], x1) in &slot.masked_rows {
+                    for x in x0..x1 {
+                        assert!(
+                            seen_cells.insert([x, y, z]),
+                            "{stage}: overlapping masked_rows cell [{x}, {y}, {z}] in slot {sid}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(
+                live_props, slot_entities,
+                "{stage}: live WorldProp entities must match Batch::slots with zero leaks"
+            );
+        };
+
+        // Frame N: origin.x = 48 clips lower eaves 0 and 3, while upper tiers (1..3 as PitchedRoof,
+        // 4 as ArchBay) sit completely inside the window.
+        app.update();
+        assert_no_mask_overlap_and_exact_entities(&mut app, "frame N (clipped eave)");
+        {
+            let batch = app.world().resource::<Batch>();
+            assert!(
+                batch.slots.iter().any(|s| matches!(
+                    s.spec,
+                    SlotSpec::PitchedRoof {
+                        block_idx: 1,
+                        end_idx: 3,
+                        ..
+                    }
+                )),
+                "frame N should spawn partial upper PitchedRoof(1..3)"
+            );
+            assert!(
+                batch
+                    .slots
+                    .iter()
+                    .any(|s| matches!(s.spec, SlotSpec::ArchBay { block_idx: 4, .. })),
+                "frame N should spawn upper ArchBay(4) for clipped 2-tier stack"
+            );
+        }
+
+        // Frame N+1: pan left to origin.x = 16 -> both 0..3 and 3..5 now fit fully inside `win1`.
+        // Partial upper slots MUST be evicted (despawned + mask cleared) before spawning the
+        // merged full PitchedRoof(0..3) and PitchedRoof(3..5)!
+        let win1 = TerrainWindow {
+            origin: [16, 0, 0],
+            dims: [256, 128, 256],
+        };
+        {
+            let sim_ref = app.world().resource::<Scene>();
+            let mut tmp_gas = app.world().resource::<GasInput>().clone();
+            super::super::write_window(&sim_ref.sim, &mut tmp_gas, win1, Some(win0));
+            *app.world_mut().resource_mut::<GasInput>() = tmp_gas;
+        }
+        app.update();
+        assert_no_mask_overlap_and_exact_entities(&mut app, "frame N+1 (full stack pan)");
+        let (roof0_entities, roof3_entities) = {
+            let batch = app.world().resource::<Batch>();
+            let pitched: Vec<(usize, usize, Vec<Entity>)> = batch
+                .slots
+                .iter()
+                .filter_map(|s| match &s.spec {
+                    SlotSpec::PitchedRoof {
+                        block_idx, end_idx, ..
+                    } => Some((*block_idx, *end_idx, s.entities.clone())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                pitched.len(),
+                2,
+                "frame N+1 must have exactly 2 full PitchedRoof slots (0..3 and 3..5), got {pitched:?}"
+            );
+            assert_eq!((pitched[0].0, pitched[0].1), (0, 3));
+            assert_eq!((pitched[1].0, pitched[1].1), (3, 5));
+            let leftover_arch = batch
+                .slots
+                .iter()
+                .filter(|s| matches!(s.spec, SlotSpec::ArchBay { .. }))
+                .count();
+            assert_eq!(
+                leftover_arch, 0,
+                "frame N+1 must evict all partial ArchBay roof slots"
+            );
+            (pitched[0].2.clone(), pitched[1].2.clone())
+        };
+
+        // Frame N+2: pan slightly right to origin.x = 24 (both full stacks still inside) ->
+        // both full PitchedRoof slots survive untouched with identical Entity IDs and zero overlap.
+        let win2 = TerrainWindow {
+            origin: [24, 0, 0],
+            dims: [256, 128, 256],
+        };
+        {
+            let sim_ref = app.world().resource::<Scene>();
+            let mut tmp_gas = app.world().resource::<GasInput>().clone();
+            super::super::write_window(&sim_ref.sim, &mut tmp_gas, win2, Some(win1));
+            *app.world_mut().resource_mut::<GasInput>() = tmp_gas;
+        }
+        app.update();
+        assert_no_mask_overlap_and_exact_entities(&mut app, "frame N+2 (retained full stack)");
+        {
+            let batch = app.world().resource::<Batch>();
+            assert_eq!(batch.slots.len(), 2);
+            assert_eq!(batch.slots[0].entities, roof0_entities);
+            assert_eq!(batch.slots[1].entities, roof3_entities);
+        }
+
+        // Verify prop_mask is still set on a middle-tier roof voxel and clears cleanly on damage.
+        let hit_cell = [100, 32, 80];
+        {
+            let g = app.world().resource::<GasInput>();
+            let [nx, ny, nz] = g.window.dims;
+            let (u, v, q) = (
+                hit_cell[0] as u32 % nx,
+                hit_cell[1] as u32 % ny,
+                hit_cell[2] as u32 % nz,
+            );
+            let brick = ((u >> 3) + (nx >> 3) * ((v >> 3) + (ny >> 3) * (q >> 3))) as usize;
+            let addr = g.prop_mask[brick] as usize;
+            assert_ne!(addr, 0, "intact merged roof voxel must be masked in prop_mask");
+            let bit = (u & 7) + 8 * ((v & 7) + 8 * (q & 7));
+            assert_ne!(
+                g.prop_mask[addr + (bit / 32) as usize] & (1u32 << (bit & 31)),
+                0,
+                "intact merged roof voxel bit must be set"
+            );
+        }
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.world.queue_edit(voxel::Edit::dig(
+                hit_cell[0] as u32,
+                hit_cell[1] as u32,
+                hit_cell[2] as u32,
+            ));
+            scene.sim.world.flush();
+        }
+        {
+            let mut g = app.world_mut().resource_mut::<GasInput>();
+            let idx = g.window.index(hit_cell).unwrap();
+            let words = Arc::make_mut(&mut g.terrain_words);
+            words[idx / 8] &= !(15 << ((idx % 8) * 4));
+            g.publish_terrain(std::iter::once(idx / 8..idx / 8 + 1));
+            g.prop_dirty = true;
+        }
+        app.update();
+        assert_no_mask_overlap_and_exact_entities(&mut app, "post-damage rebuild");
+        // Second roof stack (3..5) must be completely unaffected by damage to stack 0..3.
+        assert_eq!(
+            app.world().resource::<Batch>().slots[1].entities,
+            roof3_entities
         );
     }
 
