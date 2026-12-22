@@ -5,15 +5,50 @@ import random
 from .geometry import canopy_normals, quad, shade, triangle, weld_normals
 
 
+# Published WKM3 local extents. Keep scatter anchors at X=Z=0 and fit each
+# side independently so a longer branch cannot pull the stem off its trunk.
+PINE_BOUNDS = (
+    ((-.548245013, .548245013), (.0637000799, 1.037), (-.602282166, .605769753)),
+    ((-.570772052, .530527472), (.0675281733, 1.037), (-.543061674, .585138679)),
+    ((-.534839988, .530527472), (.063924, 1.037), (-.605902672, .607347786)),
+)
+SHRUB_BOUNDS = ((-.551226377, .551226377), (-.07, .71), (-.551226377, .551226377))
+GRASS_BOUNDS = ((-.483430803, .410038888), (-.12, .79), (-.340014786, .440986753))
+
+
+def _fit(points, bounds):
+    """Map control points before computing normals and projected UVs."""
+    xs, ys, zs = zip(*points)
+    (x0, x1), (y0, y1), (z0, z1) = bounds
+    sx = x0 / min(xs), x1 / max(xs)
+    sz = z0 / min(zs), z1 / max(zs)
+    bottom = min(ys)
+    sy = (y1 - y0) / (max(ys) - bottom)
+    return {(x, y, z): (x * sx[x > 0], y0 + (y - bottom) * sy, z * sz[z > 0])
+            for x, y, z in points}
+
+
+def _crown(out, bounds, center, vertical):
+    positions = _fit({v[:3] for v in out}, bounds)
+    out = [(*positions[v[:3]], *v[3:]) for v in out]
+    canopy_normals(out, 0, center, vertical)
+    return out
+
+
 def pine_trunk():
     out = []
-    sides = 9
+    sides = 12
     rings = []
-    for y, radius, lean in ((-.045, .066, 0), (.11, .047, .004), (.56, .029, -.005)):
+    # Four root fins blend into a thicker, gently bowed bole above ground.
+    for y, radius, flare, lean in ((-.045, .053, .014, 0), (.046, .051, .012, .002),
+                                   (.18, .049, .003, .005), (.56, .034, .001, -.005)):
         points = []
         for i in range(sides):
             a = math.tau * i / sides
-            r = radius * (1 + (.17 if y < 0 else .04) * math.cos(3*a))
+            fin = .5 if i == 6 else 1  # Short root on the negative X side.
+            r = radius + flare * (fin if i % 3 == 0 else -.28)
+            if y < 0 and i % 3 == 0:
+                r = (.07722, .0668744817, .0567480363, .0668744817)[i // 3]
             points.append((r * math.cos(a) + lean, y, r * math.sin(a)))
         rings.append(points)
     for i in range(sides):
@@ -21,13 +56,13 @@ def pine_trunk():
         u, v = i / sides, (i + 1) / sides
         for low, high in zip(rings, rings[1:]):
             a, b = -low[i][1] * 4, -high[i][1] * 4
-            c = 0x938776 if a > 0 else 0xF5EFE8
+            c, d = (shade(0xF5EFE8, min(1, .68 + 1.9*p[1])) for p in (low[i], high[i]))
             quad(out, low[i], high[i], high[j], low[j], 0xFFFFFF,
-                 uvs=((u, a), (u, b), (v, b), (v, a)), colors=(c, 0xF5EFE8, 0xF5EFE8, c))
+                 uvs=((u, a), (u, b), (v, b), (v, a)), colors=(c, d, d, c))
         triangle(out, rings[-1][i], (0, .98, 0), rings[-1][j], 0xDBD4C7,
                  uvs=((u, -2.24), ((u+v)/2, -3.92), (v, -2.24)))
         triangle(out, rings[0][i], rings[0][j], (0, -.045, 0), 0x988A76)
-    weld_normals(out, crease_cos=.55)
+    weld_normals(out, crease_cos=.74)
     return out
 
 
@@ -42,10 +77,12 @@ def _branch(out, cell, y, radius, drop, angle, segments, tint, roll=0):
     # Card width is tangent to the trunk. Arch the spine, curl the ends and
     # alternate bank angle to expose needles to both horizon and overhead views.
     def point(t, edge):
-        w = radius * .53 * edge
-        r = radius * (t - .05)
-        h = y + .045 * math.sin(t * math.pi) - drop * t**1.45 + w * roll
-        return (r*dx - w*dz, h, r*dz + w*dx)
+        arch = math.sin(t * math.pi)
+        w = radius * (.39 + .21*arch + .06*t) * edge
+        r = radius * (t - .035)
+        h = y + radius*.115*arch - drop*t**1.55 + w*roll*(.4 + .6*t)
+        sweep = w + .13*radius*t*t*math.sin(3*angle + y)
+        return (r*dx - sweep*dz, h, r*dz + sweep*dx)
 
     for j in range(segments):
         a, b = j / segments, (j+1) / segments
@@ -68,11 +105,12 @@ def _star(out, y, radius, angle, folded):
                  uvs=[_uv(2, *q) for q in corners])
 
 
-def _tuft(out, angle, radius, width, bottom, height, lean, cell, tint):
+def _tuft(out, angle, radius, width, bottom, height, lean, cell, tint, bank=0):
     dx, dz = math.cos(angle), math.sin(angle)
     def p(edge, top):
         r = radius + lean * top
-        return (dx*r - dz*width*edge, bottom + height*top, dz*r + dx*width*edge)
+        w = width*edge*(.76 + .24*top)
+        return (dx*r - dz*w, bottom + top*(height + w*bank), dz*r + dx*w)
     root = shade(tint, .62)
     quad(out, p(-1, 0), p(1, 0), p(1, 1), p(-1, 1), tint,
          uvs=tuple(_uv(cell, u, v) for u, v in ((0, 0), (1, 0), (1, 1), (0, 1))),
@@ -81,126 +119,177 @@ def _tuft(out, angle, radius, width, bottom, height, lean, cell, tint):
 
 def pine(lod):
     out = []
-    counts = ((9, 9, 8, 7, 6, 5), (8, 8, 7, 6, 5), (3, 3, 3, 3))[lod]
+    counts = ((10, 10, 9, 9, 8, 7, 6, 5), (8, 8, 7, 6, 5, 4), (3, 3, 3, 3))[lod]
     for layer, count in enumerate(counts):
         t = layer / (len(counts) - 1)
-        radius = .51 - .37*t
-        y = .415 + .535*t
-        phase = layer * 2.4
+        radius = .51 - .39*t**1.23 + .016*math.sin(layer*2.7)
+        y = .397 + .551*t + .012*math.sin(layer*2)
+        phase = layer * 2.4 + .16*math.cos(layer*3)
+        segments = ((4 if layer < 2 else 3), 2, 1)[lod]
         for i in range(count):
-            angle = phase + math.tau * i / count + .09*math.sin(i*12.3)
+            angle = phase + math.tau * i / count + .105*math.sin(i*4.3 + layer)
             cell = 3 if layer == 0 and i % 3 == 0 else (i + layer) % 2
-            _branch(out, cell, y + .018*math.sin(angle*5), radius*(1 + .095*math.cos(3*angle)),
-                    .235 - .128*t, angle, (4, 2, 1)[lod], shade(0xF5FFF9, .88 + .12*t),
-                    .38 * math.cos(i*2.7 + layer))
-        _star(out, y + .019, radius * .89, phase, lod == 0)
-    # Crossed vertical leader, visible above the last whorl from the side.
-    for a in (0, math.pi / 2):
-        _tuft(out, a, 0, .098, .82, .217, .008, 0, 0xFFFFFF)
-    canopy_normals(out, 0, .35, .76)
-    return out
+            reach = radius*(1 + .12*math.cos(3*angle + layer) + .05*math.sin(angle))
+            drop = (.237 - .149*t)*(1 + .16*math.sin(2*angle + layer))
+            _branch(out, cell, y + .018*math.sin(angle*5), reach, drop, angle, segments,
+                    shade(0xF5FFF9, .88 + .12*t), .34*math.cos(i*2.7 + layer))
+        _star(out, y + .019, radius * .82, phase, lod == 0)
+    leaders = 2 if lod == 2 else 3
+    for i in range(leaders):
+        _tuft(out, math.pi*i/leaders, 0, .088, .82, .217-.014*i, .016, i % 2, 0xFFFFFF, .12)
+    return _crown(out, PINE_BOUNDS[lod], .35, .76)
 
 
 def shrub():
     out = []
-    for i in range(11):
-        _tuft(out, i*2.4, .11, .27, -.07, .64 + .13*math.cos(i*3), .21, i % 2, 0xF1FFBD)
-    _star(out, .57, .41, .47, True)
-    _star(out, .71, .29, 1.65, True)
-    canopy_normals(out, 0, .15, .85)
-    return out
+    # Low spreading fans, upright inner shoots and a broken canopy of sprays.
+    for layer, (count, height, lean, width) in enumerate(((10, .45, .34, .24),
+                                                          (7, .63, .19, .23),
+                                                          (4, .73, .08, .18))):
+        for i in range(count):
+            a = math.tau*i/count + layer*2.4 + .14*math.sin(4*i)
+            _tuft(out, a, .097-.03*layer, width, -.07, height + .068*math.cos(3*a),
+                  lean + .04*math.sin(5*a), (i+layer) % 2, shade(0xF1FFBD, .86+.07*layer),
+                  .36*math.sin(a*4))
+    for i in range(7):
+        _branch(out, i % 2, .54 + .08*math.sin(5*i), .43 + .06*math.cos(i*3),
+                .18, i*2.4, 2, 0xE2F8B7, .32*math.sin(i*2))
+    _star(out, .68, .26, 1.65, True)
+    return _crown(out, SHRUB_BOUNDS, .15, .85)
 
 
 def grass():
     out = []
-    for i in range(5):
-        _tuft(out, i*2.4, .032, .22, -.12, .91 - .058*i, .16 + .065*i, i % 2, 0xFFF9A2)
-    canopy_normals(out, 0, -.22, .58)
-    return out
+    for i in range(9):
+        spread = .5 + .5*math.cos(i*2.7)
+        _tuft(out, i*2.4, .035, .14 + .07*spread, -.12, .89 - .39*spread,
+              .058 + .34*spread, i % 2, shade(0xFFF9A2, 1-.17*spread), .45*math.sin(4*i))
+    return _crown(out, GRASS_BOUNDS, -.22, .58)
 
 
-def _rock(seed, rx, height, rz):
-    """Fracture a skewed outcrop along persistent radial faults and tilted strata."""
+CRAG = ((-.511745095, .44716081), (-.278844118, .85786432), (-.47356382, .420307428))
+UPRIGHT = ((-.428558022, .39529106), (-.358251184, 1.12794244), (-.382543087, .33519581))
+LOW = ((-.604237318, .477600843), (-.168877617, .509321809), (-.407968462, .414637119))
+
+
+def _rock(seed, bounds, n, dip, shear, shelf):
+    """Carry the same faults through two tilted beds and their chipped lips."""
     rng = random.Random(seed)
     out, rings = [], []
-    n = 13
-    faults = [(math.tau*(i + rng.uniform(-.24, .24))/n, rng.uniform(.78, 1.09))
+    faults = [(math.tau*(i + rng.uniform(-.22, .22))/n, rng.uniform(.80, 1.09),
+               rng.uniform(-.038, .038), rng.uniform(.55, 1.25))
               for i in range(n)]
-    for level, scale, drift in ((-.19, .84, 0), (.09, 1, -.06), (.54, .93, .05),
-                                (.83, .74, .17), (.96, .51, .28)):
+    # Height, radius, exposed shelf width, ambient light. The short reverse
+    # step casts a dark seam under the next bed, with a bright edge above.
+    beds = ((-.19, .84, 0, .48), (.08, 1, 0, .71), (.32, .98, 0, .90),
+            (.37, .98, -shelf, .79), (.413, .98, -.52*shelf, .68),
+            (.69, .88, -.34*shelf, .99), (.735, .88, -1.15*shelf, .83),
+            (.89, .65, -.38*shelf, .96), (.97, .49, 0, 1.04))
+    for level, scale, ledge, _ in beds:
         points = []
-        for a, fault in faults:
-            r = scale * fault * rng.uniform(.9, 1.08)
+        for a, fault, split, depth in faults:
+            r = (scale + ledge*depth) * fault + rng.uniform(-.022, .022)
             x, z = math.cos(a)*r, math.sin(a)*r
-            y = level + .105*x - .095*z + rng.uniform(-.046, .046)
-            points.append((rx*(x + drift), height*y, rz*(z - drift*.28)))
+            y = level + dip*(x - .75*z) + split + rng.uniform(-.009, .009)
+            points.append((x + shear*level, y, z - shear*level*.28))
         rings.append(points)
+    top, base = (shear, 1, -.28*shear), (0, -.26, 0)
+    fit = _fit([top, base] + [p for ring in rings for p in ring], bounds)
+    rings = [[fit[p] for p in ring] for ring in rings]
     for k, (low, high) in enumerate(zip(rings, rings[1:])):
         for i in range(n):
             j = (i+1) % n
-            base = shade(0xF4F2ED, rng.uniform(.9, 1.04))
-            a, b = (shade(base, f) for f in (.48, .71, .91, .99, 1.04)[k:k+2])
-            quad(out, low[i], high[i], high[j], low[j], base, colors=(a, b, b, a),
+            tint = shade(0xF4F2ED, rng.uniform(.9, 1.04))
+            a, b = (shade(tint, bed[3]) for bed in beds[k:k+2])
+            quad(out, low[i], high[i], high[j], low[j], tint, colors=(a, b, b, a),
                  uv_scale=(1.35, 1.35))
     for i in range(n):
         j = (i+1) % n
-        triangle(out, rings[-1][i], (.24*rx, height, -.09*rz), rings[-1][j],
+        triangle(out, rings[-1][i], fit[top], rings[-1][j],
                  0xFFFDF6, uv_scale=(1.35, 1.35))
-        triangle(out, rings[0][i], rings[0][j], (0, -.26*height, 0), 0x756D67)
-    weld_normals(out, crease_cos=.91)
+        triangle(out, rings[0][i], rings[0][j], fit[base], 0x756D67)
+    weld_normals(out, crease_cos=.976)
     return out
 
 
 def boulder():
-    return _rock(157, .51, .83, .48)
+    return _rock(157, CRAG, 13, .105, .21, .16)
 
 
 def boulder_tall():
-    return _rock(232, .42, 1.08, .39)
+    return _rock(232, UPRIGHT, 12, .085, .32, .13)
 
 
 def boulder_flat():
-    return _rock(407, .57, .48, .41)
+    return _rock(407, LOW, 13, .052, .13, .20)
 
 
-# Preserve the existing scatter vocabulary while the runtime migrates.
-boulder_slab = boulder_flat
-boulder_angular = boulder_tall
+def boulder_slab():
+    return _rock(813, LOW, 10, -.135, -.19, .24)
+
+
+def boulder_angular():
+    return _rock(628, UPRIGHT, 9, -.16, -.26, .18)
+
+
+SKIRT_BOUNDS = (
+    ((-.497994572, .53484726), (-.043, .373478442), (-.333544075, .378866315)),
+    ((-.409283876, .515546918), (-.043, .380402625), (-.340052903, .38229534)),
+    ((-.480807245, .446873903), (-.043, .380975544), (-.366242677, .378405392)),
+)
 
 
 def rubble(variant):
     """Split slabs at the breach, rolled brick ends and a trail of spalled chips."""
     rng = random.Random(901 + variant)
-    out = []
-    for i in range(11):
+    out, pieces = [], []
+    for i, w in enumerate((.38, .29, .205, .17, .14, .09, .12, .075)):
         a = i * 2.4 + variant * .79
-        distance = 0 if not i else .15 + .035*i
+        distance = 0 if not i else .145 + .047*i
         cx, cz = distance * math.cos(a), .69*distance * math.sin(a)
         # The long axes of the two larger slabs intersect obliquely.
         yaw = rng.uniform(-.6, .6) + .43*variant + 1.28*i
         n = 5 if i == 0 else 4 if i < 4 else 3
-        w = (.38, .29, .205, .17, .15, .12, .13, .08, .11, .073, .09)[i]
         h = (.23, .18, .16, .127)[i] if i < 4 else w * rng.uniform(.72, 1.28)
-        tint = rng.choice((0xFAECDC, 0xC58161, 0xD4D5CF)) if i else 0xE8E6DF
+        tint = (0xE8E6DF, 0xC58161, 0xABA9A2, 0xDBAD88)[i % 4]
+        pitch = (.39, -.36, .51, -.42)[i % 4]
         low, high = [], []
         for j in range(n):
             theta = math.tau * (j+.5)/n + rng.uniform(-.29, .29)
-            x, z = w * math.cos(theta), w * .62 * math.sin(theta)
+            x, z = w * math.cos(theta), w * (.47 if i % 2 else .67) * math.sin(theta)
             dx = x * math.cos(yaw) - z * math.sin(yaw)
             dz = x * math.sin(yaw) + z * math.cos(yaw)
             low.append((cx+dx, -.043, cz+dz))
             bevel = rng.uniform(.59, .93)
-            high.append((cx+bevel*dx-.14*w, h + .38*x - .19*z, cz+bevel*dz))
+            high.append((cx+bevel*dx-.14*w, h + pitch*x - .19*z, cz+bevel*dz))
+        if n == 3:
+            high = [(cx+.18*w, h, cz-.24*w)]
+        pieces.append((low, high, tint))
+        if i == 0:
+            # Two rusty, snapped reinforcing rods embedded in the tilted slab.
+            for side in (-1, 1):
+                foot, tip = [], []
+                for j in range(3):
+                    theta = math.tau*j/3
+                    x = -.05 + side*.074*math.sin(yaw) + .014*math.cos(theta)
+                    z = -side*.074*math.cos(yaw) + .014*math.sin(theta)
+                    foot.append((x, .11, z))
+                    tip.append((x+.094*math.cos(yaw), .356+.036*side, z+.094*math.sin(yaw)))
+                pieces.append((foot, tip, 0x80503B))
+
+    fit = _fit([p for low, high, _ in pieces for p in low+high], SKIRT_BOUNDS[variant-1])
+    for low, high, tint in pieces:
+        low, high = [fit[p] for p in low], [fit[p] for p in high]
+        n = len(low)
         dark = shade(tint, .45)
         for j in range(n):
             k = (j+1) % n
-            if n == 3:
-                triangle(out, low[j], (cx+.18*w, h, cz-.24*w), low[k], tint,
+            if len(high) == 1:
+                triangle(out, low[j], high[0], low[k], tint,
                          colors=(dark, tint, dark), uv_scale=(2.7, 2.7))
             else:
                 quad(out, low[j], high[j], high[k], low[k], tint,
                      colors=(dark, tint, tint, dark), uv_scale=(2.7, 2.7))
-        if n > 3:
-            for j in range(1, n-1):
-                triangle(out, high[0], high[j+1], high[j], tint, uv_scale=(2.7, 2.7))
+        for j in range(1, len(high)-1):
+            triangle(out, high[0], high[j+1], high[j], tint, uv_scale=(2.7, 2.7))
     return out

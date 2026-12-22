@@ -1,4 +1,6 @@
 """UV-mapped, vertex-AO-shaded architectural modules. Interior tile seams stay flush in [0, 1]."""
+import math
+
 from .geometry import box, quad, shade, triangle
 
 
@@ -72,6 +74,74 @@ def _bridge_deck(out, kind, base):
             box(out, (1.0, 0.24, z), (1.016, 0.76, z + 0.045), 0x485056, uv_scale=(1.0, 2.0))
 
 
+def _eaves(out, z0, z1, height, color):
+    # Recessed soffit, shadow line and projecting drip edge within the old overhang.
+    for inset, bottom, top, value in ((.021, 0, height-.064, .67),
+                                      (.009, height-.064, height-.021, 1.0),
+                                      (0, height-.021, height, 1.34)):
+        box(out, (-.025+inset, bottom, z0+inset), (1.025-inset, top, z1-inset),
+            shade(color, value), uv_scale=(4, 1), ao_bottom=.72,
+            skip_faces=((1, 1),) if top < height else ())
+
+
+def _ridge(out, start, end, width, rise, color):
+    """Fold a metal or tile cap over a horizontal ridge or sloping hip."""
+    dx, dz = end[0]-start[0], end[2]-start[2]
+    length = math.hypot(dx, dz)
+    # The section runs from the left skirt over the crown to the right skirt.
+    def section(x, y, z):
+        return [(x+dz*w/length, y+h, z-dx*w/length)
+                for w, h in ((-width, -.055), (-width, .004), (0, rise),
+                             (width, .004), (width, -.055))]
+
+    a, b = section(*start), section(*end)
+    for i in range(4):
+        quad(out, a[i], b[i], b[i+1], a[i+1], shade(color, (.78, 1.17, 1.08, .83)[i]),
+             uv_scale=(4, 1))
+    for i in range(1, 4):
+        triangle(out, a[0], a[i], a[i+1], color)
+        triangle(out, b[0], b[i+1], b[i], color)
+
+
+def _stack(out, x, z, bottom, top, metal):
+    # Corbel, throat and projecting coping around a dark flue. WKM3 assigns
+    # one surface per roof, so masonry and flashing use vertex tints.
+    shaft = 0x929DA2 if metal else 0xC68A6F
+    for radius, y0, y1, color in (
+            (.041, bottom, top-.103, shaft), (.048, top-.103, top-.076, shade(shaft, .76)),
+            (.040, top-.076, top-.037, shaft), (.054, top-.037, top-.008, 0xC3BAB0),
+            (.029, top-.008, top, 0x29292B)):
+        box(out, (x-radius, y0, z-radius), (x+radius, y1, z+radius),
+            color, uv_scale=(3, 3), ao_bottom=.66)
+
+
+def _dormer(out, gable, metal):
+    # Local +Z points down the roof pitch. Bury the rear edge in the slope.
+    def p(x, y, z):
+        return (.5+z, y, .31-x) if gable else (.53-x, y, .5-z)
+
+    casing = 0x96A3AA if metal else 0xB99D83
+    cap = 0x46525B if metal else 0x914932
+    face = .328
+    left, right = p(-.085, .43, face), p(.085, .43, face)
+    a, b = p(-.085, .702, face), p(.085, .702, face)
+    quad(out, left, right, b, a, casing)
+    triangle(out, a, b, p(0, .802, face), casing)
+    for side in (-1, 1):
+        x = .085*side
+        panel = [p(x, .43, face), p(x, .43, .105), p(x, .702, .105), p(x, .702, face)]
+        slope = [p(0, .802, .352), p(.102*side, .682, .352),
+                 p(.102*side, .682, .105), p(0, .802, .105)]
+        quad(out, *(panel if side > 0 else panel[::-1]), casing)
+        quad(out, *(slope if side > 0 else slope[::-1]), cap, uv_scale=(4, 3))
+    for w, y0, y1, depth, tint in ((.058, .52, .677, .332, 0x303C42),
+                                    (.061, .557, .571, .339, casing),
+                                    (.061, .612, .626, .339, casing)):
+        corners = list(zip(p(-w, y0, face), p(w, y1, depth)))
+        box(out, tuple(map(min, corners)), tuple(map(max, corners)), tint,
+            skip_faces=((0, 0),) if gable else ((2, 1),))
+
+
 def _pitched_gable(out, is_zinc):
     roof_col = PALETTE["gable_zinc" if is_zinc else "gable_roof"]
     ridge_col = 0x3e4950 if is_zinc else 0x6e3527
@@ -82,17 +152,16 @@ def _pitched_gable(out, is_zinc):
     zF, zB = -0.018, 1.018
     y_eave = 0.16
     y_peak = 0.98
-    box(out, (xL, 0.0, zF), (xR, y_eave, zB), eaves_col,
-        uv_scale=(4.0, 1.0), ao_bottom=0.62, ao_top=0.94)
+    _eaves(out, zF, zB, y_eave, eaves_col)
     # Triangular gable end walls at z = 0.004 and z = 0.996
     g_lo = shade(gable_col, 0.86)
     g_hi = shade(gable_col, 1.02)
-    triangle(out, (0.01, y_eave, 0.004), (0.50, y_peak - 0.02, 0.004), (0.99, y_eave, 0.004),
+    triangle(out, (xL, y_eave, 0.004), (0.50, y_peak, 0.004), (xR, y_eave, 0.004),
              gable_col, colors=(g_lo, g_hi, g_lo), uv_scale=(3.0, 2.5))
-    triangle(out, (0.01, y_eave, 0.996), (0.99, y_eave, 0.996), (0.50, y_peak - 0.02, 0.996),
+    triangle(out, (xL, y_eave, 0.996), (xR, y_eave, 0.996), (0.50, y_peak, 0.996),
              gable_col, colors=(g_lo, g_lo, g_hi), uv_scale=(3.0, 2.5))
     # Attic louver vent on both gable ends
-    for z_v, dz in ((0.0, -0.008), (0.996, 0.008)):
+    for z_v, dz in ((0.004, -0.012), (0.996, 0.008)):
         z0, z1 = min(z_v, z_v + dz), max(z_v, z_v + dz)
         box(out, (0.455, 0.44, z0), (0.545, 0.66, z1), 0x353c40, uv_scale=(1.0, 1.0))
     # Continuous left (-X) and right (+X) pitched roof slopes with slope-aligned tile/seam UVs
@@ -114,20 +183,15 @@ def _pitched_gable(out, is_zinc):
     )
     # Gable raking bargeboards along front and back slopes
     c_barge = shade(eaves_col, 0.82)
-    for z0, z1, front in ((zF, 0.004, True), (0.996, zB, False)):
-        if front:
-            quad(out, (xL, y_eave - 0.03, z0), (0.50, y_peak - 0.04, z0),
-                 (0.50, y_peak, z0), (xL, y_eave, z0), eaves_col, colors=(c_barge,) * 4)
-            quad(out, (0.50, y_peak - 0.04, z0), (xR, y_eave - 0.03, z0),
-                 (xR, y_eave, z0), (0.50, y_peak, z0), eaves_col, colors=(c_barge,) * 4)
-        else:
-            quad(out, (0.50, y_peak - 0.04, z1), (xL, y_eave - 0.03, z1),
-                 (xL, y_eave, z1), (0.50, y_peak, z1), eaves_col, colors=(c_barge,) * 4)
-            quad(out, (xR, y_eave - 0.03, z1), (0.50, y_peak - 0.04, z1),
-                 (0.50, y_peak, z1), (xR, y_eave, z1), eaves_col, colors=(c_barge,) * 4)
+    for z in (zF, zB):
+        for x in (xL, xR):
+            foot = x + (.5-x)*.04/(y_peak-y_eave)
+            board = [(x, y_eave, z), (.5, y_peak, z), (.5, y_peak-.04, z), (foot, y_eave, z)]
+            if (x == xL) == (z == zB):
+                board.reverse()
+            quad(out, *board, c_barge)
     # Raised ridge cap / zinc ridge vent
-    box(out, (0.474, y_peak - 0.03, zF), (0.526, 1.02, zB), ridge_col,
-        uv_scale=(1.0, 4.0), ao_bottom=0.84, ao_top=1.06)
+    _ridge(out, (.5, y_peak, zF+.002), (.5, y_peak, zB-.002), .029, .04, ridge_col)
 
 
 def _pitched_hip(out, is_zinc):
@@ -138,8 +202,7 @@ def _pitched_hip(out, is_zinc):
     zF, zB = -0.025, 1.025
     y_eave = 0.18
     y_peak = 0.98
-    box(out, (xL, 0.0, zF), (xR, y_eave, zB), eaves_col,
-        uv_scale=(4.0, 1.0), ao_bottom=0.62, ao_top=0.94)
+    _eaves(out, zF, zB, y_eave, eaves_col)
     c_eave = shade(roof_col, 0.86)
     c_peak = shade(roof_col, 1.06, warm=0.2)
     r0 = (0.38, y_peak, 0.50)
@@ -158,8 +221,10 @@ def _pitched_hip(out, is_zinc):
     triangle(out, (xR, y_eave, zF), (r1[0], y_peak, r1[2]), (xR, y_eave, zB),
              roof_col, uvs=((0.0, 0.0), (2.0, -2.6), (4.0, 0.0)),
              colors=(c_eave, c_peak, c_eave))
-    box(out, (0.35, y_peak - 0.03, 0.472), (0.65, 1.02, 0.528), ridge_col,
-        uv_scale=(2.0, 1.0), ao_bottom=0.84, ao_top=1.06)
+    _ridge(out, (.36, y_peak, .5), (.64, y_peak, .5), .028, .04, ridge_col)
+    for x, end in ((-.011, r0), (1.011, r1)):
+        for z in (-.007, 1.007):
+            _ridge(out, (x, .207, z), end, .016, .023, ridge_col)
 
 
 # Rectangles are inset from the five measured horizontal strip boundaries.
@@ -190,15 +255,25 @@ def _industrial(kind):
     else:
         part((0, 0, 0), (1, .165, 1.012), PLINTH, .51)
         part((0, .165, 0), (1, .84, 1), ARMOR, .79)
-        part((0, .84, 0), (1, .91, 1.012), CONDUIT)
-        part((0, .91, 0), (1, .97, 1.009), TRUSS)
-        part((0, .97, 0), (1, 1, 1.018), CAP)
+        part((0, .84, 0), (1, .88, 1.012), CONDUIT)
+        part((0, .88, 0), (1, .921, 1.009), TRUSS)
+        part((0, .921, 0), (1, .951, 1.018), CAP)
+        # A continuous raised monitor, with a recessed grille under its hood.
+        part((.12, .951, .35), (.88, .964, .65), TRUSS, .63)
+        part((.14, .964, .37), (.86, .988, .63), BAY, .56, 0x79868C)
+        part((.11, .988, .34), (.89, 1, .66), CAP)
+        # Buttresses flank the shutter. Keep the module mating edges flush.
+        rib = (.235, .21, .262, .39)
+        depth = 1.021 if kind == "hangar" else 1.018
+        for x in (.012, .206, .756, .95):
+            part((x, .165, 1), (x+.038, .84, depth-.005), rib, .68)
+            part((x-.006, .165, 1), (x+.044, .274, depth), PLINTH, .64, 0xB6B8B8)
+        part((.192, .778, 1), (.808, .835, depth-.001), TRUSS, .70)
+        part((.188, .835, 1), (.812, .852, depth), CAP, .81)
         if kind == "hangar":
-            # Raised bay surround, shutter and paired ventilation grilles.
-            part((.249, .165, 1), (.751, .775, 1.014), (.249, BAY[1], .75, BAY[3]))
-            part((.249, .775, 1), (.751, .84, 1.02), HAZARD)
-            for x in (.008, .486, .958):
-                part((x, .165, 1), (x+.034, .84, 1.021), (.235, .21, .262, .39))
+            part((.249, .165, 1), (.751, .746, 1.014), (.249, BAY[1], .75, BAY[3]))
+            part((.246, .746, 1), (.754, .778, 1.019), HAZARD)
+            part((.486, .165, 1.012), (.514, .746, depth), rib)
     return out
 
 
@@ -248,7 +323,11 @@ def module(kind):
             for i, v in enumerate(out):
                 if .1 < v[4] < .99:
                     out[i] = (*v[:6], -v[7], v[6], v[8])
-        _vent(out, .815 if gable else .827, .69 if gable else .53)
+        if gable:
+            _stack(out, .371, .73, .66, 1.082, is_zinc)
+        else:
+            _stack(out, .41, .661, .61, 1.094, is_zinc)
+        _dormer(out, gable, is_zinc)
         return out
     if kind.startswith("deck"):
         _bridge_deck(out, kind, color)
@@ -294,7 +373,14 @@ def module(kind):
             for i, v in enumerate(out):
                 if v[4] > .99:
                     out[i] = (*v[:6], -v[7], v[6], v[8])
-        _vent(out, 1, .62)
+        if kind == "roof":
+            _stack(out, .395, .67, 1, 1.267, False)
+            for z0, z1 in ((-.004, .002), (.998, 1.004)):
+                box(out, (0, .81, z0), (1, .94, z1), 0x7C5844,
+                    uv_scale=(4, 1), ao_bottom=.63)
+            _ridge(out, (.02, 1.041, .49), (.98, 1.041, .49), .038, .053, 0x9B5641)
+        else:
+            _vent(out, 1, .62)
         rib_col = 0x41494e if kind == "zinc" else 0x693528
         for i in range(5):
             rx = 0.08 + i * 0.205
