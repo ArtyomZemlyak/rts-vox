@@ -1,6 +1,6 @@
 {
   "format": "VXM2",
-  "version": 2,
+  "version": 3,
   "title": "T-3000 AEGIS-VORTEX",
   "callsign": "AEG-T1",
   "mm": 200,
@@ -94,42 +94,48 @@
       0
     ]
   ],
-  "input_tris": 46256,
-  "sliced_verts": 161033,
-  "sliced_tris": 159884,
+  "input_tris": 51428,
+  "sliced_verts": 182375,
+  "sliced_tris": 170403,
   "audit": {
-    "max_tri_span": 1.000072,
+    "max_tri_span": 1.0,
+    "max_outside_owner_cells": 0.0,
     "outside_owner_tris": 0,
-    "max_outside_owner_cells": 0.000117,
-    "cross_turret_y_tris": 0,
     "wrong_layer_tris": 0,
+    "cross_turret_y_tris": 0,
     "degenerate_tris": 0,
-    "max_abs_nt": 0.0,
-    "min_n_len": 1.0,
-    "min_t_len": 1.0,
-    "team_tint_tris": 2570
+    "max_abs_nt": 8.940696716308594e-08,
+    "team_tint_tris": 32,
+    "energy_shield_tris": 0,
+    "min_n_len": 0.9999999403953552,
+    "min_t_len": 0.9999999403953552
   },
   "tex_size": 4096,
   "emissive_strength": 6.5,
   "roughness_scale": 1.0,
   "metallic_scale": 1.0,
-  "vxm_bytes": 32054609,
+  "vxm_bytes": 38256764,
   "texture_bytes": {
-    "albedo": 6793598,
-    "normal": 4633631,
-    "orm": 8467402,
-    "emissive": 1345,
-    "burned_orm": 1854163
+    "albedo": 6224668,
+    "normal": 5133317,
+    "orm": 8244844,
+    "emissive": 1464,
+    "burned_orm": 1818341
   },
   "sections": {
     "header": 82,
     "cells": 16660,
-    "vertices": 7729584,
-    "triangles": 2558144,
-    "albedo": 6793598,
-    "normal": 4633631,
-    "orm": 8467402,
-    "emissive": 1345,
-    "burned_orm": 1854163
-  }
+    "vertices": 8754000,
+    "triangles": 2726448,
+    "albedo": 6224668,
+    "normal": 5133317,
+    "orm": 8244844,
+    "emissive": 1464,
+    "burned_orm": 1818341,
+    "intact_counts": 8,
+    "intact_vertices": 4617696,
+    "intact_triangles": 719236
+  },
+  "intact_verts": 96202,
+  "intact_tris": 51374
 }

@@ -1,6 +1,6 @@
 {
   "format": "VXM2",
-  "version": 2,
+  "version": 3,
   "title": "ECLIPSE T1",
   "callsign": "ECL-01",
   "mm": 200,
@@ -107,42 +107,48 @@
       0
     ]
   ],
-  "input_tris": 48344,
-  "sliced_verts": 203929,
-  "sliced_tris": 205434,
+  "input_tris": 50324,
+  "sliced_verts": 214547,
+  "sliced_tris": 215651,
   "audit": {
     "max_tri_span": 1.0,
+    "max_outside_owner_cells": 0.0,
     "outside_owner_tris": 0,
-    "max_outside_owner_cells": 9.3e-05,
-    "cross_turret_y_tris": 0,
     "wrong_layer_tris": 0,
+    "cross_turret_y_tris": 0,
     "degenerate_tris": 0,
-    "max_abs_nt": 0.0,
-    "min_n_len": 1.0,
-    "min_t_len": 1.0,
-    "team_tint_tris": 2076
+    "max_abs_nt": 8.940696716308594e-08,
+    "team_tint_tris": 2076,
+    "energy_shield_tris": 0,
+    "min_n_len": 0.9999999403953552,
+    "min_t_len": 0.9999999403953552
   },
   "tex_size": 4096,
   "emissive_strength": 5.4,
   "roughness_scale": 1.0,
   "metallic_scale": 1.0,
-  "vxm_bytes": 34956264,
+  "vxm_bytes": 41291398,
   "texture_bytes": {
-    "albedo": 6801910,
-    "normal": 4997280,
-    "orm": 8399837,
-    "emissive": 1381,
-    "burned_orm": 1657652
+    "albedo": 6696773,
+    "normal": 5281337,
+    "orm": 8389664,
+    "emissive": 1500,
+    "burned_orm": 1754432
   },
   "sections": {
     "header": 73,
     "cells": 22595,
-    "vertices": 9788592,
-    "triangles": 3286944,
-    "albedo": 6801910,
-    "normal": 4997280,
-    "orm": 8399837,
-    "emissive": 1381,
-    "burned_orm": 1657652
-  }
+    "vertices": 10298256,
+    "triangles": 3450416,
+    "albedo": 6696773,
+    "normal": 5281337,
+    "orm": 8389664,
+    "emissive": 1500,
+    "burned_orm": 1754432,
+    "intact_counts": 8,
+    "intact_vertices": 4691808,
+    "intact_triangles": 704536
+  },
+  "intact_verts": 97746,
+  "intact_tris": 50324
 }

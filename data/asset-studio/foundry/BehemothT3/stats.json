@@ -1,6 +1,6 @@
 {
   "format": "VXM2",
-  "version": 2,
+  "version": 3,
   "title": "T-3000 BEHEMOTH",
   "callsign": "BHM-3K",
   "mm": 200,
@@ -94,42 +94,48 @@
       0
     ]
   ],
-  "input_tris": 58276,
-  "sliced_verts": 233165,
-  "sliced_tris": 236350,
+  "input_tris": 70330,
+  "sliced_verts": 286790,
+  "sliced_tris": 259403,
   "audit": {
     "max_tri_span": 1.0,
+    "max_outside_owner_cells": 0.0,
     "outside_owner_tris": 0,
-    "max_outside_owner_cells": 9.9e-05,
-    "cross_turret_y_tris": 0,
     "wrong_layer_tris": 0,
+    "cross_turret_y_tris": 0,
     "degenerate_tris": 0,
-    "max_abs_nt": 0.0,
-    "min_n_len": 1.0,
-    "min_t_len": 1.0,
-    "team_tint_tris": 1469
+    "max_abs_nt": 8.940696716308594e-08,
+    "team_tint_tris": 1469,
+    "energy_shield_tris": 2670,
+    "min_n_len": 0.9999999403953552,
+    "min_t_len": 0.9999999403953552
   },
   "tex_size": 4096,
   "emissive_strength": 6.5,
   "roughness_scale": 1.0,
   "metallic_scale": 1.0,
-  "vxm_bytes": 38441703,
+  "vxm_bytes": 48267543,
   "texture_bytes": {
-    "albedo": 7170013,
-    "normal": 6208855,
-    "orm": 8265032,
-    "emissive": 1279,
-    "burned_orm": 1781121
+    "albedo": 6616248,
+    "normal": 5775310,
+    "orm": 8161897,
+    "emissive": 1398,
+    "burned_orm": 1685347
   },
   "sections": {
     "header": 78,
     "cells": 41805,
-    "vertices": 11191920,
-    "triangles": 3781600,
-    "albedo": 7170013,
-    "normal": 6208855,
-    "orm": 8265032,
-    "emissive": 1279,
-    "burned_orm": 1781121
-  }
+    "vertices": 13765920,
+    "triangles": 4150448,
+    "albedo": 6616248,
+    "normal": 5775310,
+    "orm": 8161897,
+    "emissive": 1398,
+    "burned_orm": 1685347,
+    "intact_counts": 8,
+    "intact_vertices": 7084800,
+    "intact_triangles": 984284
+  },
+  "intact_verts": 147600,
+  "intact_tris": 70306
 }

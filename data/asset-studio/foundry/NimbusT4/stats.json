@@ -1,6 +1,6 @@
 {
   "format": "VXM2",
-  "version": 2,
+  "version": 3,
   "title": "T-3000 NIMBUS",
   "callsign": "NMB-3K",
   "mm": 200,
@@ -94,42 +94,48 @@
       0
     ]
   ],
-  "input_tris": 101482,
-  "sliced_verts": 225830,
-  "sliced_tris": 269396,
+  "input_tris": 125974,
+  "sliced_verts": 315126,
+  "sliced_tris": 319293,
   "audit": {
     "max_tri_span": 1.0,
+    "max_outside_owner_cells": 0.0,
     "outside_owner_tris": 0,
-    "max_outside_owner_cells": 0.000118,
-    "cross_turret_y_tris": 0,
     "wrong_layer_tris": 0,
+    "cross_turret_y_tris": 0,
     "degenerate_tris": 0,
-    "max_abs_nt": 0.0,
-    "min_n_len": 1.0,
-    "min_t_len": 1.0,
-    "team_tint_tris": 4664
+    "max_abs_nt": 8.940696716308594e-08,
+    "team_tint_tris": 4669,
+    "energy_shield_tris": 2582,
+    "min_n_len": 0.9999999403953552,
+    "min_t_len": 0.9999999403953552
   },
   "tex_size": 4096,
   "emissive_strength": 6.6,
   "roughness_scale": 1.0,
   "metallic_scale": 1.0,
-  "vxm_bytes": 35075737,
+  "vxm_bytes": 51534909,
   "texture_bytes": {
-    "albedo": 6623162,
-    "normal": 3397334,
-    "orm": 8305802,
-    "emissive": 1345,
-    "burned_orm": 1566837
+    "albedo": 6262424,
+    "normal": 4155666,
+    "orm": 8330986,
+    "emissive": 1464,
+    "burned_orm": 1677324
   },
   "sections": {
     "header": 76,
     "cells": 31005,
-    "vertices": 10839840,
-    "triangles": 4310336,
-    "albedo": 6623162,
-    "normal": 3397334,
-    "orm": 8305802,
-    "emissive": 1345,
-    "burned_orm": 1566837
-  }
+    "vertices": 15126048,
+    "triangles": 5108688,
+    "albedo": 6262424,
+    "normal": 4155666,
+    "orm": 8330986,
+    "emissive": 1464,
+    "burned_orm": 1677324,
+    "intact_counts": 8,
+    "intact_vertices": 9078144,
+    "intact_triangles": 1763076
+  },
+  "intact_verts": 189128,
+  "intact_tris": 125934
 }

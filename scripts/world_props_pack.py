@@ -33,7 +33,7 @@ CUTOFF = .42
 
 
 def profile(i):
-    return (512 if i in (5, 9) else 1024, {6: 1, 8: 2}.get(i, 0))
+    return (1024, {6: 1, 8: 2}.get(i, 0))
 
 
 def read_image(raw, side, mode):
@@ -80,12 +80,16 @@ def foliage(rgb):
             raise ValueError("Empty foliage quadrant")
         nearest = distance_transform_edt(mask, return_distances=False, return_indices=True)
         part[mask] = part[tuple(nearest[:, mask])]
+    # Measure fine highlights against nearby needles, not the black matte.
+    # Leave coverage and dilated RGB independent of the lighting adjustment.
+    needle = color @ codec.LUMA
+    detail = (needle - gaussian_filter(needle, 1.4)).clip(-.18, .18) * alpha
     color = (color * [1.19, 1.32, 1.24]).clip(0, 1).astype("f")
     mass = gaussian_filter(alpha, 4)
-    height = .28 * gaussian_filter(alpha, .8) + .5 * mass + .22 * luma
-    ao = 1 - .24 * mass
-    rough = (.86 - .34 * luma - .06 * alpha).clip(.49, .9)
-    return np.dstack((color, alpha)), relief(height, .6), np.dstack((ao, rough, ao * 0)), None
+    height = .28 * gaussian_filter(alpha, .8) + .5 * mass + .22 * luma + .18 * detail
+    ao = (1 - .26 * mass + .32 * detail).clip(.65, 1)
+    rough = (.86 - .34 * needle - .06 * alpha - .4 * detail).clip(.49, .9)
+    return np.dstack((color, alpha)), relief(height, .74), np.dstack((ao, rough, ao * 0)), None
 
 
 def generated(i, rgb):
@@ -99,6 +103,10 @@ def generated(i, rgb):
         r, g, b = rgb.transpose(2, 0, 1)
         cyan = ((np.minimum(g, b) - r - .065) * 6).clip(0, 1)
         light = ((y - .44) * 4).clip(0, 1)
+        # Raise amber lamp cores above their falloff without expanding the
+        # lit footprint onto dim plaster or shifting the cooler screens.
+        warm = ((r - b - .10) * 4).clip(0, 1) * ((r - .57) * 4).clip(0, 1)
+        light += .85 * warm * light * (1 - light)
         mask = np.maximum(light, cyan * ((g - .23) * 3.8).clip(0, 1))
         mask[3 * len(y) // 4:] = 0
         emissive = rgb * mask[..., None]
@@ -107,12 +115,14 @@ def generated(i, rgb):
     else:
         # Broad relief for armor reveals, narrow relief for seams, bolts and rust.
         blur = gaussian_filter(y, 3)
+        fine = gaussian_filter(y, .55)
+        edge = (fine - blur).clip(-.25, .25)
         cavity = (blur - y).clip(0, .35)
-        normal = relief(.76 * gaussian_filter(y, .65) + .24 * blur, 1.35)
+        normal = relief(.76 * fine + .24 * blur + .16 * edge, 1.55)
         rust = ((rgb[..., 0] - rgb[..., 2]) * 6).clip(0, 1)
         metal = (.46 + .65 * y) * (1 - rust)
         metal[:len(y) // 5] = 0
-        rough = .7 - .31 * metal + .22 * rust + .4 * cavity
+        rough = .7 - .31 * metal + .22 * rust + .58 * cavity - .48 * metal * edge
         orm = np.dstack((1 - 1.65 * cavity, rough, metal)).clip(0, 1)
         emissive = None
     return np.dstack((rgb, one)), normal, orm, emissive
@@ -125,7 +135,7 @@ def material(entry, cache, sheets, offline):
     raw = (sheets / spec["filename"]).read_bytes()
     if sha256(raw).hexdigest() != spec["sha256"]:
         raise ValueError("SHA-256 mismatch for " + spec["filename"])
-    return generated(entry["index"], read_image(raw, 1024, "RGB"))
+    return generated(entry["index"], read_image(raw, profile(entry["index"])[0], "RGB"))
 
 
 def quadrants(a):

@@ -1,8 +1,10 @@
 """Offline WPK3 checks. Use synthetic maps if the external pack is absent."""
 from hashlib import sha256
 import json
+from pathlib import Path
 import struct
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import zstandard as zstd
@@ -14,6 +16,13 @@ else:
 
 
 class PackTests(unittest.TestCase):
+    def test_offline_never_fetches_on_cache_miss(self):
+        entry = json.loads(w.codec.LOCK.read_bytes())["world_props"][5]
+        with patch.object(w.codec, "urlopen", side_effect=AssertionError("network access")) as fetch:
+            with self.assertRaises(FileNotFoundError):
+                w.scan(entry, Path(__file__).parent / "nonexistent-props-cache", True)
+            fetch.assert_not_called()
+
     def test_locked_sources(self):
         lock = json.loads(w.codec.LOCK.read_bytes())
         self.assertEqual(len(lock["layers"]), 12)
@@ -42,7 +51,7 @@ class PackTests(unittest.TestCase):
         self.assertEqual(w.unpack(data), rows)
         for i in range(11):
             self.assertEqual(struct.unpack_from("<6I", data, 32+24*i),
-                             (512 if i in (5, 9) else 1024, {6: 1, 8: 2}.get(i, 0),
+                             (1024, {6: 1, 8: 2}.get(i, 0),
                               2, 4, 6, 8 if i == 8 else 0))
         for at in (0, 4, 8, 12, 16, 32, 36, 40, 52, 296, -1):
             bad = bytearray(data)
@@ -70,15 +79,40 @@ class PackTests(unittest.TestCase):
         rgb = np.full((32, 32, 3), .16, "f")
         rgb[1, 1] = (1, .84, .5)
         rgb[10, 10] = (.08, .53, .68)
+        rgb[12, 12] = (.82, .53, .24)
+        rgb[12, 13] = rgb[12, 12] @ w.codec.LUMA
         rgb[29, 2] = 1
         e = w.generated(8, rgb)[3]
         self.assertGreater(e[1, 1, 0], .9)
         self.assertGreater(e[10, 10, 2], .45)
+        self.assertGreater(e[12, 12, 0] / .82, e[12, 13, 0] / rgb[12, 13, 0] + .1)
         self.assertFalse(e[24:].any())
         self.assertFalse(e[0, 0].any())
         y, x = np.indices((8, 8), dtype="f")
         nx, ny, nz = w.relief(x + y, .5)[4, 4]
         self.assertTrue(nx < 0 < ny and nz > 0)
+
+    def test_needle_and_trim_relief(self):
+        rgb = np.full((32, 32, 3), .45, "f")
+        rgb[:, 10:12] = .21
+        rgb[:, 20:22] = .69
+        for i in (6, 10):
+            with self.subTest(surface=i):
+                albedo, normal, orm, _ = w.generated(i, rgb)
+                self.assertTrue(np.all(albedo[..., 3] == 1))
+                self.assertGreater(normal[16, 9, 0], .15)
+                self.assertLess(normal[16, 19, 0], -.15)
+                self.assertLess(orm[16, 10, 0], orm[16, 20, 0])
+                self.assertGreater(orm[16, 10, 1], orm[16, 20, 1] + .15)
+                self.assertTrue(np.all((orm >= 0) & (orm <= 1)))
+
+    def test_bc5_orthogonal_extremes(self):
+        # Unit slopes in different texels can still span an unsafe rectangle.
+        axes = np.array([[1, 0, .01], [-1, 0, .01], [0, 1, .01], [0, -1, .01]], "f")
+        normals = w.codec.unit(np.tile(axes, (4, 1, 1)))
+        albedo, _, orm, _ = w.generated(10, np.full((4, 4, 3), .5, "f"))
+        blob = w.encode((albedo, normals, orm, None), False)[1]
+        self.check_texture(blob, 4, 141, False)
 
     def check_texture(self, blob, side, fmt, mask):
         count = side.bit_length()
@@ -124,7 +158,7 @@ class PackTests(unittest.TestCase):
         for i, row in enumerate(rows):
             for j, blob in enumerate(row):
                 with self.subTest(surface=i, channel=j):
-                    self.check_texture(blob, 512 if i in (5, 9) else 1024,
+                    self.check_texture(blob, 1024,
                                        (146, 141, 145, 146)[j], i == 6 and j == 0)
         card = w.decode_level(rows[6][0])
         base = [np.mean(q[..., 3] >= 108) for q in w.quadrants(card)]
