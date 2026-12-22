@@ -111,33 +111,13 @@ pub(super) struct ShellBase(pub MeshMaterial3d<StandardMaterial>);
 type Armor = render::model::armor_ext::ArmorMaterial;
 type Standard = MeshMaterial3d<StandardMaterial>;
 
-const ENERGY_BASE_COLOR_RGB: [f32; 3] = [0.32, 0.88, 1.0];
-const ENERGY_BASE_ALPHA: f32 = 0.56;
-const ENERGY_BASE_EMISSIVE: [f32; 3] = [0.65, 3.45, 5.40];
-
-/// Simulation-time-locked holographic pulse for `Surface::Energy` `Powered`:
-/// returns `(emissive_scale in 0.84..=1.20, alpha in 0.50..=0.62)`.
-fn energy_pulse_params(sim_time: f32) -> (f32, f32) {
-    let primary = (sim_time * 2.15).sin();
-    let harmonic = (sim_time * 1.10).sin();
-    let sweep = (0.5 + 0.5 * (0.72 * primary + 0.28 * harmonic)).clamp(0.0, 1.0);
-    let emissive_scale = 0.84 + (1.20 - 0.84) * sweep;
-    let alpha = 0.50 + (0.62 - 0.50) * sweep;
-    (emissive_scale, alpha)
-}
-
 /// Resolve only new draws and material changes, including diagnostic restoration.
-/// Wraps opaque `PbrMaterialBank` shells (`VXM2`, `layered_mode = 0.0`) and opaque
-/// `Atlas` hulls (`VXM1`, `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`) onto
-/// `ArmorMaterial` while sharing the single micro-grain image and 4 Shared Faction
-/// PBR Bank textures.
-///
-/// `Surface::Energy` (`AlphaMode::Blend`) strictly stays on `StandardMaterial` and
-/// NEVER enters `ArmorExt`: in Bevy 0.19.1, `Transparent3d` `DrawIndirect` batching
-/// mismatches bindless `StandardMaterial` group 3 against non-bindless `ArmorExt`
-/// group 3 when translucent combat particles/FX draw in the same pass. Instead,
-/// powered shields receive a simulation-time-locked holographic pulse directly on
-/// `bank.energy.clean` with zero mutation while paused.
+/// Wraps `PbrMaterialBank` shells (`VXM2`, `layered_mode = 0.0`), `Atlas` hulls
+/// (`VXM1`, `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`), and `Surface::Energy`
+/// `Powered` shields (`layered_mode = 2.0`, `AlphaMode::Blend`, `params.w = sim_time`)
+/// onto `ArmorMaterial` while sharing the single micro-grain image and 4 Shared
+/// Faction PBR Bank textures. `Unpowered`/`Burned` shields, Lab metric diagnostics,
+/// and `F3` stay on static opaque non-emissive `StandardMaterial`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sync_armor(
     mut commands: Commands,
@@ -145,18 +125,20 @@ pub(super) fn sync_armor(
     atlas: Option<Res<Atlas>>,
     faction: Option<Res<FactionPbrHandles>>,
     scene: Option<Res<Scene>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    materials: Res<Assets<StandardMaterial>>,
     mut extended: ResMut<Assets<Armor>>,
     mut images: ResMut<Assets<Image>>,
     mut grain: Local<Option<Handle<Image>>>,
     mut fallback_faction: Local<Option<FactionPbrHandles>>,
     mut cache: Local<std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>>,
-    mut last_energy_pulse: Local<Option<(AssetId<StandardMaterial>, f32)>>,
     changes: Query<(Entity, Option<&Standard>, Option<&ShellBase>),
         (Or<(With<Witness>, With<fragments::Surface>)>, Or<(Changed<Standard>, Changed<ShellBase>)>)>,
 ) {
     use render::model::armor_ext::{ArmorExt, DEFAULT_DETAIL_SCALE, detail_image};
     if bank.entries.is_empty() && bank.energy.is_none() && atlas.is_none() { return; }
+    let sim_time = scene
+        .as_deref()
+        .map_or(0.0, |s| fire::timeline::seconds(s.sim.tick, s.visual_fraction()));
     for (entity, plain, source) in &changes {
         let Some(current) = plain.or_else(|| source.map(|s| &s.0)) else { continue };
         let vxm2_shell = bank.entries.values().flatten().any(|v|
@@ -170,7 +152,8 @@ pub(super) fn sync_armor(
                 None
             }
         });
-        if !vxm2_shell && vxm1_atlas.is_none() {
+        let energy_powered = bank.energy.as_ref().is_some_and(|v| v.clean == current.0);
+        if !vxm2_shell && vxm1_atlas.is_none() && !energy_powered {
             if source.is_some() {
                 commands.entity(entity).remove::<(ShellBase, MeshMaterial3d<Armor>)>().insert(current.clone());
             }
@@ -187,7 +170,9 @@ pub(super) fn sync_armor(
                         .get_or_insert_with(|| FactionPbrHandles::fallback(&mut images))
                         .clone()
                 });
-            let params = if let Some(burned) = vxm1_atlas {
+            let params = if energy_powered {
+                Vec4::new(0.0, 2.0, 0.0, sim_time)
+            } else if let Some(burned) = vxm1_atlas {
                 Vec4::new(
                     if burned { 0.0 } else { 1.0 },
                     1.0,
@@ -221,26 +206,17 @@ pub(super) fn sync_armor(
         }
         draw.insert(MeshMaterial3d(handle.clone()));
     }
-    if let (Some(energy), Some(scene)) = (bank.energy.as_ref(), scene.as_deref()) {
-        let sim_time = fire::timeline::seconds(scene.sim.tick, scene.visual_fraction());
-        let id = energy.clean.id();
-        let needs_update = last_energy_pulse
-            .is_none_or(|(prev_id, prev_t)| prev_id != id || (prev_t - sim_time).abs() > 1e-6);
-        if needs_update {
-            if let Some(mut mat) = materials.get_mut(&energy.clean) {
-                let (pulse, alpha) = energy_pulse_params(sim_time);
-                mat.emissive = LinearRgba::rgb(
-                    ENERGY_BASE_EMISSIVE[0] * pulse,
-                    ENERGY_BASE_EMISSIVE[1] * pulse,
-                    ENERGY_BASE_EMISSIVE[2] * pulse,
-                );
-                mat.base_color = Color::srgba(
-                    ENERGY_BASE_COLOR_RGB[0],
-                    ENERGY_BASE_COLOR_RGB[1],
-                    ENERGY_BASE_COLOR_RGB[2],
-                    alpha,
-                );
-                *last_energy_pulse = Some((id, sim_time));
+    // Strictly frozen while paused: only touch `Assets<Armor>` when authoritative
+    // sim_time actually advances.
+    if let Some(energy) = bank.energy.as_ref() {
+        if let Some(armor_h) = cache.get(&energy.clean.id()) {
+            let needs_update = extended
+                .get(armor_h)
+                .is_some_and(|m| (m.extension.params.w - sim_time).abs() > 1e-6);
+            if needs_update {
+                if let Some(mut mat) = extended.get_mut(armor_h) {
+                    mat.extension.params.w = sim_time;
+                }
             }
         }
     }
@@ -308,18 +284,9 @@ fn build_energy_variants(
     //   while keeping interior hull armor and reactor cores clearly visible.
     let clean = materials.add(StandardMaterial {
         alpha_mode: AlphaMode::Blend,
-        base_color: Color::srgba(
-            ENERGY_BASE_COLOR_RGB[0],
-            ENERGY_BASE_COLOR_RGB[1],
-            ENERGY_BASE_COLOR_RGB[2],
-            ENERGY_BASE_ALPHA,
-        ),
+        base_color: Color::srgba(0.32, 0.88, 1.0, 0.54),
         base_color_texture: Some(albedo),
-        emissive: LinearRgba::rgb(
-            ENERGY_BASE_EMISSIVE[0],
-            ENERGY_BASE_EMISSIVE[1],
-            ENERGY_BASE_EMISSIVE[2],
-        ),
+        emissive: LinearRgba::rgb(0.65, 3.45, 5.40),
         emissive_texture: Some(emissive),
         cull_mode: None,
         metallic: 0.0,
@@ -1462,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn energy_surface_stays_on_standard_material_and_pulses_with_sim_time() {
+    fn energy_surface_uses_holographic_armor_ext_and_freezes_when_paused() {
         let mut app = App::new();
         app.init_resource::<Assets<Image>>()
             .init_resource::<Assets<Armor>>()
@@ -1530,21 +1497,7 @@ mod tests {
             (p, u, b, s_live)
         };
 
-        // Verify energy_pulse_params stays strictly within calibrated bounds across cycles.
-        for step in 0..200 {
-            let t = step as f32 * 0.07;
-            let (pulse, alpha) = energy_pulse_params(t);
-            assert!(
-                (0.84..=1.20).contains(&pulse),
-                "pulse out of 0.84..=1.20 at t={t}: {pulse}"
-            );
-            assert!(
-                (0.50..=0.62).contains(&alpha),
-                "alpha out of 0.50..=0.62 at t={t}: {alpha}"
-            );
-        }
-
-        // Insert a Scene so sync_armor drives bank.energy.clean directly from authoritative sim time.
+        // Insert a Scene so sync_armor drives holographic ArmorExt params.w from sim time.
         let mut sim = BlastRange::new(config(false, false));
         sim.tick = 15;
         let scene = Scene {
@@ -1582,66 +1535,47 @@ mod tests {
         let t_paused = fire::timeline::seconds(15, scene.visual_fraction());
         app.insert_resource(scene);
 
-        // Powered Surface::Energy MUST stay on StandardMaterial and NEVER enter ArmorExt.
+        // Powered Surface::Energy wraps onto holographic ArmorMaterial (layered_mode == 2.0, AlphaMode::Blend).
         let id = app
             .world_mut()
             .spawn((fragments::Surface, MeshMaterial3d(powered.clone())))
             .id();
         app.update();
-        {
+        let armor_handle = {
             let e = app.world().entity(id);
             assert!(
-                !e.contains::<MeshMaterial3d<Armor>>(),
-                "Surface::Energy (AlphaMode::Blend) must never receive MeshMaterial3d<Armor>"
+                !e.contains::<Standard>(),
+                "wrapped powered shield must not carry duplicate StandardMaterial"
             );
-            assert!(!e.contains::<ShellBase>());
-            assert_eq!(e.get::<Standard>().unwrap().0, powered);
-            assert_eq!(app.world().resource::<Assets<Armor>>().len(), 0);
-        }
-
-        // First update at t_paused applies the exact calibrated pulse to bank.energy.clean.
-        let (expected_pulse_0, expected_alpha_0) = energy_pulse_params(t_paused);
-        let (emissive_0, color_0) = {
-            let pm = app
-                .world()
-                .resource::<Assets<StandardMaterial>>()
-                .get(&powered)
-                .unwrap();
-            assert!((pm.emissive.red - ENERGY_BASE_EMISSIVE[0] * expected_pulse_0).abs() < 1e-5);
-            assert!((pm.emissive.green - ENERGY_BASE_EMISSIVE[1] * expected_pulse_0).abs() < 1e-5);
-            assert!((pm.emissive.blue - ENERGY_BASE_EMISSIVE[2] * expected_pulse_0).abs() < 1e-5);
-            assert!((pm.base_color.alpha() - expected_alpha_0).abs() < 1e-5);
-            (pm.emissive, pm.base_color)
+            assert_eq!(e.get::<ShellBase>().unwrap().0.0, powered);
+            let ah = e.get::<MeshMaterial3d<Armor>>().unwrap().0.clone();
+            let am = app.world().resource::<Assets<Armor>>().get(&ah).unwrap();
+            assert_eq!(am.base.alpha_mode, AlphaMode::Blend);
+            assert_eq!(am.extension.params.x, 0.0);
+            assert_eq!(am.extension.params.y, 2.0);
+            assert_eq!(am.extension.params.z, 0.0);
+            assert!((am.extension.params.w - t_paused).abs() < 1e-5);
+            ah
         };
 
-        // While paused (unchanged sim_time), subsequent updates MUST NOT mutate Assets<StandardMaterial>.
+        // While paused (unchanged sim_time), subsequent updates MUST NOT mutate Assets<Armor>.
         let tick_after_first = app
             .world()
-            .get_resource_ref::<Assets<StandardMaterial>>()
+            .get_resource_ref::<Assets<Armor>>()
             .unwrap()
             .last_changed();
         app.update();
         let tick_after_paused = app
             .world()
-            .get_resource_ref::<Assets<StandardMaterial>>()
+            .get_resource_ref::<Assets<Armor>>()
             .unwrap()
             .last_changed();
         assert_eq!(
             tick_after_paused, tick_after_first,
-            "paused frame with unchanged sim_time must not mutate Assets<StandardMaterial>"
+            "paused frame with unchanged sim_time must not mutate Assets<Armor>"
         );
-        {
-            let pm = app
-                .world()
-                .resource::<Assets<StandardMaterial>>()
-                .get(&powered)
-                .unwrap();
-            assert_eq!(pm.emissive, emissive_0);
-            assert_eq!(pm.base_color, color_0);
-        }
 
-        // Advancing authoritative simulation time smoothly updates Powered emissive + alpha,
-        // while Unpowered and Burned stay strictly static dark opaque non-emissive.
+        // Advancing authoritative simulation time updates params.w cleanly.
         let t_later = {
             let mut s = app.world_mut().resource_mut::<Scene>();
             s.sim.tick = 45;
@@ -1651,57 +1585,49 @@ mod tests {
         app.update();
         let tick_after_advance = app
             .world()
-            .get_resource_ref::<Assets<StandardMaterial>>()
+            .get_resource_ref::<Assets<Armor>>()
             .unwrap()
             .last_changed();
         assert_ne!(
             tick_after_advance, tick_after_paused,
-            "advancing sim_time must update powered energy StandardMaterial"
-        );
-        let (expected_pulse_1, expected_alpha_1) = energy_pulse_params(t_later);
-        assert!(
-            (expected_pulse_1 - expected_pulse_0).abs() > 1e-3,
-            "test ticks must produce a visible pulse delta"
+            "advancing sim_time must update holographic ArmorExt params.w"
         );
         {
-            let mats = app.world().resource::<Assets<StandardMaterial>>();
-            let pm = mats.get(&powered).unwrap();
-            assert!((pm.emissive.red - ENERGY_BASE_EMISSIVE[0] * expected_pulse_1).abs() < 1e-5);
-            assert!((pm.emissive.green - ENERGY_BASE_EMISSIVE[1] * expected_pulse_1).abs() < 1e-5);
-            assert!((pm.emissive.blue - ENERGY_BASE_EMISSIVE[2] * expected_pulse_1).abs() < 1e-5);
-            assert!((pm.base_color.alpha() - expected_alpha_1).abs() < 1e-5);
-            assert_ne!(pm.emissive, emissive_0);
-            for static_h in [&unpowered, &burned] {
-                let dm = mats.get(static_h).unwrap();
-                assert_eq!(dm.alpha_mode, AlphaMode::Opaque);
-                assert_eq!(dm.emissive, LinearRgba::BLACK);
-                assert!(dm.emissive_texture.is_none());
-            }
+            let am = app.world().resource::<Assets<Armor>>().get(&armor_handle).unwrap();
+            assert!((am.extension.params.w - t_later).abs() < 1e-5);
         }
 
-        // Even an entity transitioning from an opaque VXM2 ArmorMaterial to Surface::Energy
-        // (Powered, Unpowered, or Burned) strips MeshMaterial3d<Armor> and stays StandardMaterial.
+        // Unpowered, Burned, and diagnostic overrides strip ArmorMaterial and stay static StandardMaterial.
+        for static_mat in [unpowered, burned] {
+            app.world_mut()
+                .entity_mut(id)
+                .insert(MeshMaterial3d(static_mat.clone()));
+            app.update();
+            let e = app.world().entity(id);
+            assert!(
+                !e.contains::<MeshMaterial3d<Armor>>(),
+                "Unpowered/Burned shield must remain static opaque StandardMaterial"
+            );
+            assert!(!e.contains::<ShellBase>());
+            assert_eq!(e.get::<Standard>().unwrap().0, static_mat);
+        }
+
+        // Returning from opaque VXM2 shell back to Powered shield reuses the cached holographic Armor handle.
         app.world_mut()
             .entity_mut(id)
             .insert(MeshMaterial3d(shell_live));
         app.update();
         assert!(app.world().entity(id).contains::<MeshMaterial3d<Armor>>());
 
-        for mat in [powered, unpowered, burned] {
-            app.world_mut()
-                .entity_mut(id)
-                .insert(MeshMaterial3d(mat.clone()));
-            app.update();
-            let e = app.world().entity(id);
-            assert!(
-                !e.contains::<MeshMaterial3d<Armor>>(),
-                "Surface::Energy must never carry MeshMaterial3d<Armor>"
-            );
-            assert!(!e.contains::<ShellBase>());
-            assert_eq!(e.get::<Standard>().unwrap().0, mat);
-        }
-        // Only the opaque VXM2 shell entered Assets<Armor>.
-        assert_eq!(app.world().resource::<Assets<Armor>>().len(), 1);
+        app.world_mut()
+            .entity_mut(id)
+            .insert(MeshMaterial3d(powered));
+        app.update();
+        assert_eq!(
+            app.world().entity(id).get::<MeshMaterial3d<Armor>>().unwrap().0,
+            armor_handle
+        );
+        assert_eq!(app.world().resource::<Assets<Armor>>().len(), 2);
     }
 
     #[cfg(feature = "foundry")]

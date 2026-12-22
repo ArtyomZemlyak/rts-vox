@@ -17,10 +17,9 @@ pub struct ArmorExt {
     #[texture(100)]
     #[sampler(101)]
     pub grain: Handle<Image>,
-    /// `x = cavity_enabled`, `y = layered_mode` (`0.0` = VXM2 legacy, `1.0` = VXM1 Faction PBR Array),
-    /// `z = burned_mode` (`0.0` = live, `1.0` = charred wreck), `w = detail_scale` (default `0.45` tiles/m).
-    /// Strictly for opaque meshes (`Opaque3d`); translucent `AlphaMode::Blend` surfaces must stay on
-    /// `StandardMaterial` in Bevy 0.19.1 to avoid `Transparent3d` `DrawIndirect` group-3 mismatches.
+    /// `x = cavity_enabled`, `y = layered_mode` (`0.0` = VXM2 legacy, `1.0` = VXM1 Faction PBR Array,
+    /// `2.0` = Holographic `Surface::Energy` shield), `z = burned_mode` (`0.0` = live, `1.0` = charred wreck),
+    /// `w = detail_scale` (default `0.45` tiles/m) or simulation-time seconds when `layered_mode == 2.0`.
     #[uniform(102)]
     pub params: Vec4,
     #[texture(103, dimension = "2d_array")]
@@ -140,9 +139,10 @@ mod tests {
         assert!(vxm2_branch.contains("sample_grime_triplanar("));
         assert!(vxm2_branch.contains("wp * 0.14"));
         assert!(vxm2_branch.contains("smoothstep(0.45, 0.92, abs_n.y)"));
-        // ArmorExt is strictly opaque (VXM2 params.y < 0.5 and VXM1 params.y >= 0.5);
-        // translucent AlphaMode::Blend surfaces stay on StandardMaterial in Bevy 0.19.1.
-        assert!(!shader.contains("params.y >= 1.5"));
+        // Holographic Surface::Energy Fresnel + sim-time scanline shield branch (params.y >= 1.5).
+        assert!(shader.contains("params.y >= 1.5"));
+        assert!(shader.contains("pow(max(1.0 - ndotv, 0.0), 2.35)"));
+        assert!(shader.contains("mix(0.84, 1.26, sweep)"));
     }
 
     #[test]
@@ -161,10 +161,63 @@ mod tests {
     fn armor_ext_shader_cache_naga_vulkan() {
         // Use the real forward mesh specialization, bind group layouts, shader
         // defs and imports. PipelineCache invokes ShaderCache and Naga validation
-        // for BOTH layered_mode=0.0 (VXM2 legacy) and layered_mode=1.0 (VXM1 Faction PBR Array).
+        // for BOTH opaque (layered_mode=0.0 VXM2, 1.0 VXM1) and AlphaMode::Blend
+        // (layered_mode=2.0 Holographic Surface::Energy) ArmorExt pipelines, and
+        // exercises live `Last`-schedule ArmorExt<->StandardMaterial Transparent3d
+        // swaps alongside translucent StandardMaterial meshes via patched `bevy_pbr`.
         assert!(include_str!("../../Cargo.toml").contains("bevy = { version = \"=0.19.1\""));
         assert!(!include_str!("armor_ext.wgsl").contains('%'));
         assert!(!include_str!("armor_ext.wgsl").contains("normalize("));
+
+        #[derive(Component)]
+        struct SwapProbe;
+
+        #[derive(Resource, Default)]
+        struct SwapState {
+            step: u32,
+            armor_blend: Handle<ArmorMaterial>,
+            std_blend: Handle<StandardMaterial>,
+            std_opaque: Handle<StandardMaterial>,
+        }
+
+        fn swap_in_last(
+            mut commands: Commands,
+            mut state: ResMut<SwapState>,
+            probes: Query<Entity, With<SwapProbe>>,
+        ) {
+            state.step += 1;
+            let Ok(entity) = probes.single() else {
+                return;
+            };
+            match state.step {
+                6 => {
+                    commands
+                        .entity(entity)
+                        .remove::<MeshMaterial3d<ArmorMaterial>>()
+                        .insert(MeshMaterial3d(state.std_opaque.clone()));
+                }
+                8 => {
+                    commands
+                        .entity(entity)
+                        .remove::<MeshMaterial3d<StandardMaterial>>()
+                        .insert(MeshMaterial3d(state.armor_blend.clone()));
+                }
+                10 => {
+                    commands
+                        .entity(entity)
+                        .remove::<MeshMaterial3d<ArmorMaterial>>()
+                        .insert(MeshMaterial3d(state.std_blend.clone()));
+                }
+                12 => {
+                    commands
+                        .entity(entity)
+                        .remove::<MeshMaterial3d<StandardMaterial>>()
+                        .insert(MeshMaterial3d(state.armor_blend.clone()));
+                }
+                _ => {}
+            }
+        }
+
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
@@ -186,7 +239,9 @@ mod tests {
                 .disable::<PipelinedRenderingPlugin>()
                 .disable::<bevy::log::LogPlugin>(),
         )
-        .add_plugins(ArmorPlugin);
+        .add_plugins(ArmorPlugin)
+        .init_resource::<SwapState>()
+        .add_systems(Last, swap_in_last);
         while app.plugins_state() == bevy::app::PluginsState::Adding {
             bevy::tasks::tick_global_task_pools_on_main_thread();
         }
@@ -234,31 +289,84 @@ mod tests {
                     ..default()
                 },
                 extension: ArmorExt {
-                    grain,
+                    grain: grain.clone(),
                     params: Vec4::new(1.0, 1.0, 0.0, DEFAULT_DETAIL_SCALE),
+                    faction_albedo: faction_albedo.clone(),
+                    faction_normal: faction_normal.clone(),
+                    faction_orm: faction_orm.clone(),
+                    faction_grime: faction_grime.clone(),
+                },
+            });
+        let shield_material = world
+            .resource_mut::<Assets<ArmorMaterial>>()
+            .add(ArmorMaterial {
+                base: StandardMaterial {
+                    alpha_mode: AlphaMode::Blend,
+                    base_color: Color::srgba(0.32, 0.88, 1.0, 0.54),
+                    emissive: LinearRgba::rgb(0.65, 3.45, 5.40),
+                    cull_mode: None,
+                    double_sided: true,
+                    ..default()
+                },
+                extension: ArmorExt {
+                    grain,
+                    params: Vec4::new(0.0, 2.0, 0.0, 1.25),
                     faction_albedo,
                     faction_normal,
                     faction_orm,
                     faction_grime,
                 },
             });
+        let std_blend = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                alpha_mode: AlphaMode::Blend,
+                base_color: Color::srgba(1.0, 0.5, 0.1, 0.45),
+                ..default()
+            });
+        let std_opaque = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                alpha_mode: AlphaMode::Opaque,
+                base_color: Color::srgb(0.11, 0.14, 0.18),
+                ..default()
+            });
+        {
+            let mut st = world.resource_mut::<SwapState>();
+            st.armor_blend = shield_material.clone();
+            st.std_blend = std_blend.clone();
+            st.std_opaque = std_opaque;
+        }
 
         world.spawn((
             Mesh3d(mesh.clone()),
             MeshMaterial3d(legacy_material),
-            Transform::from_xyz(-0.8, 0.0, 0.0),
+            Transform::from_xyz(-1.2, 0.0, 0.0),
+        ));
+        world.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(layered_material),
+            Transform::from_xyz(-0.4, 0.0, 0.0),
+        ));
+        world.spawn((
+            SwapProbe,
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(shield_material),
+            Transform::from_xyz(0.4, 0.0, 0.0),
         ));
         world.spawn((
             Mesh3d(mesh),
-            MeshMaterial3d(layered_material),
-            Transform::from_xyz(0.8, 0.0, 0.0),
+            MeshMaterial3d(std_blend),
+            Transform::from_xyz(1.2, 0.0, 0.0),
         ));
         world.spawn((
             Camera3d::default(),
             RenderTarget::Image(target.into()),
-            Transform::from_xyz(0., 0., 3.5).looking_at(Vec3::ZERO, Vec3::Y),
+            Transform::from_xyz(0., 0., 4.0).looking_at(Vec3::ZERO, Vec3::Y),
         ));
-        for _ in 0..32 {
+        let mut opaque_ok = false;
+        let mut blend_ok = false;
+        for frame in 0..20 {
             app.update();
             let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
             for pipeline in cache.pipelines() {
@@ -274,15 +382,21 @@ mod tests {
                                 .and_then(|f| f.targets.first())
                                 .and_then(|t| t.as_ref())
                                 .is_some_and(|t| t.blend.is_some());
-                            assert!(!is_blend, "ArmorExt pipeline must remain opaque");
-                            return;
+                            if is_blend {
+                                blend_ok = true;
+                            } else {
+                                opaque_ok = true;
+                            }
                         }
                         CachedPipelineState::Err(e) => panic!("ArmorExt shader compilation: {e:?}"),
                         _ => (),
                     }
                 }
             }
+            if opaque_ok && blend_ok && frame >= 15 {
+                return;
+            }
         }
-        panic!("no compiled opaque ArmorExt pipeline");
+        panic!("no compiled opaque ({opaque_ok}) + translucent ({blend_ok}) ArmorExt pipelines");
     }
 }

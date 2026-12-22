@@ -898,9 +898,49 @@ fn sample_triplanar_cliff(
     return TerrainPbr(albedo,n_world,clamp(roughness,0.14,0.96),0.044,clamp(ao,0.48,1.0));
 }
 
-// 6-step screen-space contact shadow raymarch against the full-res depth buffer.
-// Returns (direct_sun_contact_vis, ambient_mesh_contact_ao) so tanks and buildings
-// plant firmly into the terrain across Golden, Dusk, and Overcast.
+// Single screen-space depth occlusion probe used by `screen_contact_shadow`.
+// Returns vec3(sun_occ, mesh_occ, near_crevice_occ).
+fn contact_shadow_probe(
+    sample_pos:vec3<f32>,
+    origin_pos:vec3<f32>,
+    v:vec3<f32>,
+    t:f32,
+    max_dist:f32,
+    thickness:f32,
+    fdims:vec2<f32>,
+    full_dims:vec2<i32>,
+    allow_mesh_ao:bool,
+)->vec3<f32> {
+    let clip=p.clip_from_world*vec4(sample_pos,1.0);
+    if clip.w<=0.0 {return vec3(0.0);}
+    let ndc_s=clip.xyz/clip.w;
+    let uv_s=vec2(ndc_s.x*0.5+0.5,0.5-ndc_s.y*0.5);
+    if any(uv_s<=vec2(0.002)) || any(uv_s>=vec2(0.998)) {return vec3(0.0);}
+    let spx=clamp(vec2<i32>(uv_s*fdims),vec2(0),full_dims-vec2(1));
+    let scene_d=textureLoad(depth,spx,0);
+    if scene_d<=ndc_s.z+0.00001 {return vec3(0.0);}
+    let hit_w=p.world_from_clip*vec4(ndc_s.xy,scene_d,1.0);
+    let hit_pos=hit_w.xyz/hit_w.w;
+    let delta_v=dot(hit_pos-sample_pos,v);
+    if delta_v<=0.12 || delta_v>=thickness {return vec3(0.0);}
+    let sid=surface_material(spx);
+    let is_mesh=(sid==0u || sid==15u);
+    let dist_fade=1.0-smoothstep(0.55,1.0,t/max_dist);
+    let thick_fade=1.0-smoothstep(thickness*0.55,thickness,delta_v);
+    let base_w=dist_fade*thick_fade;
+    let sun_w=base_w*select(0.52,1.0,is_mesh);
+    let mesh_w=select(0.0,base_w,is_mesh && allow_mesh_ao);
+    let hit_dist=length(hit_pos-origin_pos);
+    // Crisp near-ground crevice contact AO (<= 1.2 m) for tracks, spider claws,
+    // Walker04 footplates, and building plinths across Golden, Dusk, and Overcast.
+    let crevice_w=select(0.0,(1.0-smoothstep(0.18,1.2,hit_dist))*thick_fade,is_mesh && hit_dist<=1.2);
+    return vec3(sun_w,mesh_w,crevice_w);
+}
+
+// 6-step screen-space contact shadow raymarch + 2-tap normal/tangent-offset penumbra
+// softening and crisp <=1.2m crevice contact AO against the full-res depth buffer.
+// Returns (direct_sun_contact_vis, ambient_mesh_contact_ao) so tracks, claws,
+// footplates, and building plinths plant firmly across Golden, Dusk, and Overcast.
 fn screen_contact_shadow(
     px:vec2<i32>,
     full_dims:vec2<i32>,
@@ -921,34 +961,32 @@ fn screen_contact_shadow(
 
     var sun_occ=0.0;
     var mesh_occ=0.0;
+    var crevice_occ=0.0;
     for(var k=1;k<=6;k++) {
         let t=(f32(k)-0.55+0.45*ign)*step_len;
-        let sample_pos=p0+sun*t;
-        let clip=p.clip_from_world*vec4(sample_pos,1.0);
-        if clip.w<=0.0 {break;}
-        let ndc_s=clip.xyz/clip.w;
-        let uv_s=vec2(ndc_s.x*0.5+0.5,0.5-ndc_s.y*0.5);
-        if any(uv_s<=vec2(0.002)) || any(uv_s>=vec2(0.998)) {break;}
-        let spx=clamp(vec2<i32>(uv_s*fdims),vec2(0),full_dims-vec2(1));
-        let scene_d=textureLoad(depth,spx,0);
-        if scene_d>ndc_s.z+0.00001 {
-            let hit_w=p.world_from_clip*vec4(ndc_s.xy,scene_d,1.0);
-            let hit_pos=hit_w.xyz/hit_w.w;
-            let delta_v=dot(hit_pos-sample_pos,v);
-            if delta_v>0.12 && delta_v<thickness {
-                let sid=surface_material(spx);
-                let is_mesh=(sid==0u || sid==15u);
-                let dist_fade=1.0-smoothstep(0.55,1.0,t/max_dist);
-                let thick_fade=1.0-smoothstep(thickness*0.55,thickness,delta_v);
-                let w=dist_fade*thick_fade*select(0.52,1.0,is_mesh);
-                sun_occ=max(sun_occ,w);
-                if is_mesh && k<=4 {
-                    mesh_occ=max(mesh_occ,dist_fade*thick_fade);
-                }
-            }
-        }
+        let probe=contact_shadow_probe(p0+sun*t,pos,v,t,max_dist,thickness,fdims,full_dims,k<=4);
+        sun_occ=max(sun_occ,probe.x);
+        mesh_occ=max(mesh_occ,probe.y);
+        crevice_occ=max(crevice_occ,probe.z);
     }
-    return vec2(1.0-sun_occ*strength,1.0-mesh_occ*strength*0.34);
+
+    // 2-tap normal-offset penumbra softening orthogonal to the sun direction:
+    // feathers outer shadow silhouettes while preserving crisp near-ground crevices.
+    let side_raw=cross(normal,sun);
+    let side_fallback=select(vec3(1.0,0.0,0.0),vec3(0.0,0.0,1.0),abs(normal.x)>0.9);
+    let sun_side=safe_direction(select(side_fallback,side_raw,dot(side_raw,side_raw)>1e-5));
+    let pen_t=clamp(max_dist*(0.30+0.20*ign),0.55,2.8);
+    let pen_spread=clamp(0.16+footprint*0.38,0.16,0.72);
+    let n_lift=normal*clamp(0.06+footprint*0.05,0.06,0.18);
+    let pen_a=contact_shadow_probe(p0+sun*pen_t+sun_side*pen_spread+n_lift,pos,v,pen_t,max_dist,thickness,fdims,full_dims,true);
+    let pen_b=contact_shadow_probe(p0+sun*pen_t-sun_side*pen_spread+n_lift,pos,v,pen_t,max_dist,thickness,fdims,full_dims,true);
+
+    let pen_avg=(sun_occ+pen_a.x+pen_b.x)*(1.0/3.0);
+    let soft_weight=0.38*(1.0-crevice_occ*0.75);
+    let final_sun_occ=clamp(max(mix(sun_occ,pen_avg,soft_weight),crevice_occ*0.92),0.0,1.0);
+    let soft_mesh=max(mesh_occ,(pen_a.y+pen_b.y)*0.5);
+    let final_ambient=clamp(1.0-soft_mesh*strength*0.38-crevice_occ*strength*0.20,0.40,1.0);
+    return vec2(1.0-final_sun_occ*strength,final_ambient);
 }
 
 // Analytical procedural fallback retained for F3 voxel mode, Legacy mood,
