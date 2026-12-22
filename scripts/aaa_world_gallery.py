@@ -1,6 +1,7 @@
-"""Capture six native world views and publish a self-contained biome gallery."""
+"""Capture native world views and publish a self-contained biome gallery."""
 from __future__ import annotations
 
+import argparse
 from base64 import b64encode
 from dataclasses import dataclass
 from html import escape
@@ -10,7 +11,12 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
-import tempfile
+from uuid import uuid4
+
+if __package__:
+    from . import proving_ground
+else:
+    import proving_ground
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +52,10 @@ SCENES = (
     Scene("quarries", "Quarries", "Industrial valley",
           "Compare the light along the roof ribs and across the loading yard.",
           3, (5160, 443, 6920, 5420, 304, 7230, 0)),
+    # Just behind the firing line, looking over the bays towards the rock face.
+    Scene(proving_ground.SLUG, "Proving Ground · Полигон", "Military range",
+          "Follow the three firing lanes from the concrete apron to the armoured targets under the ridge.",
+          1, (5670, 495, 3160, 5590, 292, 3920, 0)),
     # The kilometre layout has no named zones. Frame the masonry tower and square.
     Scene("kamenets-km", "Kamenets", "Fortress town",
           "The last light catches the masonry around the town square.",
@@ -61,10 +71,19 @@ def capture(scene, look, directory):
     # blast's paused branch waits for distant columns, streaming and gas,
     # requests 0000.png once, then drains the asynchronous writer for 35 frames.
     # Ordinary --shots would not reach 00-ready within five simulation frames.
-    cmd = [BLAST, "--scene", scene.path, "--capture", directory, "--paused",
+    scene_path, extra = scene.path, []
+    if scene.slug == proving_ground.SLUG:
+        # The renderer's built-in table predates this map. Use the same
+        # checked owners as the distributed .bin for both light settings.
+        folder = directory.parent / "world-kit"
+        if not folder.exists():
+            proving_ground.external_kit(folder)
+        scene_path = folder / "solo.ron"
+        extra = ["--world-kit", folder / "manifest.json"]
+    cmd = [BLAST, "--scene", scene_path, "--capture", directory, "--paused",
            "--frames", "5", "--window", "1920,1080", "--profile-background",
            "--fps-limit", "200", "--compute-workers", "2", "--nav-workers", "2",
-           "--physics-workers", "2", "--view", "overview", "--look", look]
+           "--physics-workers", "2", "--view", "overview", "--look", look, *extra]
     if scene.zone is not None:
         cmd += ["--zone", str(scene.zone)]
     env = dict(os.environ, RAYON_NUM_THREADS="2", RTS_VOX_MODEL="mesh",
@@ -83,14 +102,21 @@ def capture(scene, look, directory):
         header = stream.read(24)
     if header != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 1920, 1080):
         raise ValueError(f"Expected a 1920x1080 PNG at {png}, see {log}")
+    bound = False
     with log.open("rb") as stream:
-        if any(b"Ignoring invalid terrain PBR pack" in line for line in stream):
-            raise RuntimeError(f"Renderer rejected the terrain pack, see {log}")
+        for line in stream:
+            if b"Ignoring invalid terrain PBR pack" in line or line.startswith(b"world-kit "):
+                raise RuntimeError(f"Renderer rejected a world asset, see {log}")
+            if b"WORLD_KIT " in line and b'"hangar"' in line and b'"door"' in line:
+                bound = True
+    if scene.slug == proving_ground.SLUG and not bound:
+        raise RuntimeError(f"Missing proving ground architecture, see {log}")
     return png
 
 
 def previews(paths):
-    subprocess.run([sys.executable, "-B", ROOT / "scripts/image-preview.py", *paths.values()],
+    subprocess.run([sys.executable, "-B", ROOT / "scripts/image-preview.py",
+                    "--max-dimension", "1600", *paths.values()],
                    cwd=ROOT, check=True, timeout=300)
     images = {}
     for key, path in paths.items():
@@ -99,7 +125,8 @@ def previews(paths):
             raise ValueError(f"Invalid JPEG preview for {path}")
         images[key] = raw
     for scene in SCENES:
-        if len(scene.looks) == 2 and images[scene.slug, "golden"] == images[scene.slug, "dusk"]:
+        if (len(scene.looks) == 2 and (scene.slug, "golden") in images
+                and images[scene.slug, "golden"] == images[scene.slug, "dusk"]):
             raise ValueError(f"Identical Golden and Dusk frames for {scene.title}")
     return images
 
@@ -120,6 +147,7 @@ article{border-top:1px solid #374446;padding-top:20px}.pair{grid-column:1/-1}
 .badge{padding:4px 10px;border:1px solid #506963;color:#b1d6c9;border-radius:20px}
 .view{position:relative;aspect-ratio:16/9;margin:18px 0 12px;overflow:hidden;border-radius:6px;background:#182324}
 img{display:block;width:100%;height:auto}.view img{position:absolute;inset:0}
+.framed{position:absolute;inset:0;overflow:hidden}.view .framed img{width:140%;left:-20%;top:-10%}
 .pair .dusk{clip-path:inset(0 0 0 var(--split,50%))}
 .label{position:absolute;top:12px;left:12px;background:#0b141ad9;padding:5px 10px;color:#ffcf91;border-radius:3px}
 .label.dusk-tag{color:#bfd4ff;left:auto;right:12px}
@@ -137,7 +165,7 @@ dialog footer{margin-bottom:10px}dialog button{margin-left:auto}
 button{font-size:14px;padding:7px 9px}.label,.badge{font-size:10px}.divider:after{width:30px;font:18px/30px system-ui}}
 </style></head>
 <body><header><small>RTS VOX &nbsp; / &nbsp; Field notes &nbsp; 13</small>
-<h1>World biomes</h1><p>Four landscapes, six frames. Drag the divider to trace the change from golden light to dusk.</p>
+<h1>World biomes</h1><p>Drag the divider to trace the change from golden light to dusk across five landscapes.</p>
 </header><main>__CARDS__</main>
 <dialog aria-label="Enlarged frame"><footer><span></span><button>Close ×</button></footer></dialog>
 <script>
@@ -184,7 +212,13 @@ def gallery(images):
                      f'</div><p>{escape(scene.caption)}</p><div class="view">')
         for look in scene.looks:
             data = b64encode(images[scene.slug, look]).decode("ascii")
-            cards.append(f'<img class="{look}" alt="{title} · {look.title()}" src="data:image/jpeg;base64,{data}">')
+            alt = f'{title} · {look.title()}'
+            if scene.slug == proving_ground.SLUG:
+                # The range HUD occupies the edges. Clip inside each layer
+                # so the divider stays aligned at every slider position.
+                cards.append(f'<div class="framed {look}"><img alt="{alt}" src="data:image/jpeg;base64,{data}"></div>')
+            else:
+                cards.append(f'<img class="{look}" alt="{alt}" src="data:image/jpeg;base64,{data}">')
         for look in scene.looks:
             cards.append(f'<span class="label {look}-tag">{look.title()}</span>')
         if pair:
@@ -219,24 +253,27 @@ def sized_gallery(images):
     raise ValueError("Gallery exceeds 5 MB")
 
 
-def main():
+def main(output=OUTPUT):
     for path in (BLAST, *(scene.path for scene in SCENES)):
         if not path.is_file():
             raise FileNotFoundError(path)
     with PACK.open("rb") as stream:
         if stream.read(24) != struct.pack("<4s5I", b"TPBR", 1, 12, 1024, 1024, 0):
             raise ValueError("Rebuild the 1024px terrain pack with world_pbr_pack.py --offline first")
-    work = OUTPUT.parent / "phase13-world-gallery"
+    work = output.parent / "phase13-world-gallery"
     work.mkdir(parents=True, exist_ok=True)
-    run = Path(tempfile.mkdtemp(prefix="shots-", dir=work))
+    # Inherit the output directory's Windows ACL. A file moved from a
+    # private mkdtemp directory otherwise retains its restricted ACL.
+    run = work / f"shots-{uuid4().hex}"
+    run.mkdir()
     paths = {(s.slug, look): capture(s, look, run / f"{s.slug}-{look}")
              for s in SCENES for look in s.looks}
     page = sized_gallery(previews(paths))
-    temporary = run / "gallery.tmp"
-    temporary.write_bytes(page)
-    temporary.replace(OUTPUT)
-    print(f"{OUTPUT} ({len(paths)} frames, {len(page):,} bytes)")
+    proving_ground.publish(output, page)
+    print(f"{output} ({len(paths)} frames, {len(page):,} bytes)")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=OUTPUT)
+    main(parser.parse_args().out.resolve())
