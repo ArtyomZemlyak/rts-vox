@@ -4157,7 +4157,9 @@ mod lighting_tests {
         assert!(!draw.contains("smoothstep(0.58,0.30"));
         assert!(!draw.contains("let fill_sky="));
         assert!(!draw.contains("bg.rgb*ambient+bounce+fill"));
-        assert!(draw.contains("smoothstep(0.0,0.035,-rd.y)"));
+        assert!(!draw.contains("mix(bg.rgb,lit,exp(-distance*0.00022))"));
+        assert!(draw.contains("fn horizon_sky_radiance("));
+        assert!(draw.contains("smoothstep(0.0,0.018,-rd.y)"));
         assert!(draw.contains("let stride=2.0;"));
         assert!(draw.contains("terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ)"));
 

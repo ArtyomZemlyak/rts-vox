@@ -994,7 +994,7 @@ fn screen_contact_shadow(
     let soft_weight=0.38*(1.0-crevice_occ*0.75);
     let final_sun_occ=clamp(max(mix(sun_occ,pen_avg,soft_weight),crevice_occ*0.92),0.0,1.0);
     let soft_mesh=max(mesh_occ,(pen_a.y+pen_b.y)*0.5);
-    let final_ambient=clamp(1.0-soft_mesh*strength*0.48-crevice_occ*strength*0.28,0.28,1.0);
+    let final_ambient=clamp(1.0-soft_mesh*strength*0.30-crevice_occ*strength*0.22,0.55,1.0);
     return vec2(1.0-final_sun_occ*strength,final_ambient);
 }
 
@@ -1423,6 +1423,17 @@ fn cloud_light(pos:vec3<f32>)->f32 {
 
 struct AerialHaze { inscatter:vec3<f32>, transmittance:f32 };
 
+fn horizon_sky_radiance(rd:vec3<f32>,sun_dir:vec3<f32>,sun_strength:f32)->vec3<f32> {
+    let h_dir=safe_direction(vec3(rd.x,0.08,rd.z));
+    let sh_h=select(p.sky.rgb*1.25,eval_sky_sh(h_dir),p.sky_sh[6].w>0.5);
+    let sh_gain=mix(1.62,2.15,smoothstep(0.12,0.45,sun_dir.y));
+    let cos_sun=dot(h_dir,sun_dir);
+    let mie_broad=pow(clamp(cos_sun*0.5+0.5,0.0,1.0),3.0);
+    let mie_tight=pow(max(0.0,cos_sun),8.0);
+    let sun_scale=clamp(sun_strength*(1.0/3.0),0.35,1.35);
+    return sh_h*sh_gain+p.key_rgb.rgb*((0.20*mie_broad+0.36*mie_tight)*sun_scale);
+}
+
 fn aerial_haze_factors(
     world_pos:vec3<f32>,
     ray_origin:vec3<f32>,
@@ -1434,9 +1445,20 @@ fn aerial_haze_factors(
 )->AerialHaze {
     let delta=world_pos-ray_origin;
     let dist=length(delta);
+    if sky_param.w<=0.0 {
+        // Modern moods: zero haze closer than 1800 voxels (180 m) or in ortho views so
+        // foreground/midground stays razor-sharp; subtle horizon perspective beyond 180 m.
+        if is_ortho || p.world_quality.z<=0.5 || dist<=1800.0 {
+            return AerialHaze(vec3(0.0),1.0);
+        }
+        let rd_far=delta/max(dist,1e-4);
+        let far_fog=clamp(1.0-exp(-(dist-1800.0)*0.00022),0.0,0.72);
+        let h_rad=horizon_sky_radiance(rd_far,sun_dir,sun_strength);
+        return AerialHaze(h_rad*far_fog,1.0-far_fog);
+    }
     let clear_offset=select(45.0,290.0,is_ortho);
     let eff_dist=max(0.0,dist-clear_offset);
-    if eff_dist<=1e-3 || sky_param.w<=0.0 {
+    if eff_dist<=1e-3 {
         return AerialHaze(vec3(0.0),1.0);
     }
     let rd=delta/max(dist,1e-4);
@@ -1778,11 +1800,11 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
         let gi=sample_voxel_gi(px,full_dims,mesh_pos,world_normal,sun,0u,length(dy.xyz/dy.w-mesh_pos));
         let mask=flash_mask(base);
         let sky=dot(gi.sky_filter,vec3(1.0/3.0));
-        var ambient=mix(1.0,mix(0.22,1.0,sky),0.85*mask);
+        var ambient=mix(1.0,mix(0.44,1.0,sky),0.85*mask);
         // Ignore the render-only occupancy of the hull itself (material 15).
         let facing=dot(world_normal,sun);
         if facing>0.05 && trace_ground_sun(mesh_pos+world_normal*0.25,sun,240.0).material!=0u {
-            ambient*=mix(1.0,0.18,mask*smoothstep(0.05,0.32,facing));
+            ambient*=mix(1.0,0.36,mask*smoothstep(0.05,0.32,facing));
         }
         let bounce=armor_albedo(base,world_normal)*gi.bounce*(0.85*mask);
         ambient*=mix(1.0,cloud_light(mesh_pos),mask*saturate(facing*1.65));
@@ -1842,14 +1864,19 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
         let surface=TerrainPbr(albedo,up,select(0.76,0.63,horizon_m==8u),0.04,1.0);
         let lit=albedo*(ambient+p.key_rgb.rgb*max(0.0,sun.y)*vis_h*p.sun.w)
             +terrain_pbr_specular(horizon_m,surface,-rd,sun,vis_h,ambient,fp,1.0);
-        // In modern moods (p.sky.w == 0.0), blend smoothly into Bevy render_sky's exact
-        // horizon radiance (bg.rgb) over a 2-degree band so no cold blue seam appears.
+        // In modern moods (p.sky.w == 0.0), Bevy render_sky renders a dark planet ground disc
+        // below rd.y == 0.0, so never blend into sub-horizon bg.rgb. Fade into true atmospheric
+        // horizon radiance (eval_sky_sh along the horizontal ray + warm solar Mie glow).
+        let modern_sky=p.world_quality.z>0.5 && p.sky.w<=0.0;
+        let horizon_col=horizon_sky_radiance(rd,sun,p.sun.w);
+        let far_trans=exp(-max(distance-1400.0,0.0)*0.00028);
         let haze=select(
             physical_aerial_haze(lit,plain,ro,sun,p.sun.w,p.sky,vertical_scale,false),
-            mix(bg.rgb,lit,exp(-distance*0.00022)),
-            p.world_quality.z>0.5 && p.sky.w<=0.0,
+            mix(horizon_col,lit,far_trans),
+            modern_sky,
         );
-        bg=vec4(mix(bg.rgb,haze,smoothstep(0.0,0.035,-rd.y)),bg.a);
+        let tangent_col=select(bg.rgb,horizon_col,modern_sky);
+        bg=vec4(mix(tangent_col,haze,smoothstep(0.0,0.018,-rd.y)),bg.a);
     }
     // Restrict ray-based effects and smoke to the retained half-space, just
     // as the terrain prepass does. The underlying simulation is untouched.

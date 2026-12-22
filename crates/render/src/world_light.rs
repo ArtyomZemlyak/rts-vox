@@ -178,34 +178,34 @@ impl Mood {
             Self::Golden => (
                 0.42,
                 -2.24,
-                105000.,
-                13.25,
-                0.82,
-                [1., 0.86, 0.68],
+                92000.,
+                13.00,
+                1.08,
+                [1., 0.91, 0.79],
                 [1., 0.97, 0.93],
-                [0.072, 0.110, 0.180],
+                [0.180, 0.245, 0.348],
                 0.14,
             ),
             Self::Overcast => (
                 0.63,
                 -2.12,
-                36000.,
-                12.60,
-                1.02,
+                38000.,
+                12.40,
+                1.18,
                 [0.90, 0.94, 1.],
                 [0.93, 0.96, 1.],
-                [0.165, 0.205, 0.275],
+                [0.220, 0.265, 0.340],
                 0.42,
             ),
             Self::Dusk => (
                 0.19,
                 -2.60,
-                32000.,
-                11.75,
-                0.72,
-                [1., 0.64, 0.36],
-                [1., 0.90, 0.80],
-                [0.052, 0.075, 0.145],
+                33000.,
+                11.40,
+                0.98,
+                [1., 0.80, 0.56],
+                [1., 0.92, 0.82],
+                [0.132, 0.175, 0.290],
                 0.18,
             ),
         };
@@ -222,24 +222,24 @@ impl Mood {
         s.vignette.intensity = s.vignette.intensity.min(0.20);
         s.vignette.radius = s.vignette.radius.max(0.88);
         s.vignette.smoothness = s.vignette.smoothness.max(0.58);
-        // AgX Punchy S-curve (arc-free with patched bevy_core_pipeline/tonemapping_shared.wgsl).
+        // Photorealistic filmic AgX curve without crushing outdoor shadows or frying foliage.
         s.grade = Grade {
-            post_saturation: if self == Self::Overcast { 1.06 } else { 1.18 },
+            post_saturation: if self == Self::Overcast { 1.00 } else { 1.03 },
             shadows: Section {
-                contrast: 1.14,
-                saturation: 1.10,
-                gamma: 1.03,
-                lift: -0.003,
+                contrast: 1.03,
+                saturation: 1.00,
+                gamma: 0.98,
+                lift: 0.0,
                 ..Section::NEUTRAL
             },
             midtones: Section {
-                contrast: 1.15,
-                saturation: 1.06,
+                contrast: 1.05,
+                saturation: 1.01,
                 gamma: 0.99,
                 ..Section::NEUTRAL
             },
             highlights: Section {
-                contrast: 1.03,
+                contrast: 1.02,
                 saturation: 0.98,
                 ..Section::NEUTRAL
             },
@@ -273,15 +273,18 @@ fn golden_key_and_exposure_match_camera() {
     assert!((gas.sun.y - scene.sun_elevation.sin()).abs() < 0.001);
     assert!((gas.sun.truncate().length() - 1.0).abs() < 1e-5);
     assert_eq!(gas.sky.w, 0.0);
-    // Verify high-contrast sunlit/shadow ratios: Golden >= 5:1, Dusk >= 3.5:1.
+    // Verify balanced sunlit/shadow contrast ratios: Golden 5.2-6.0:1, Dusk 3.6-4.2:1.
     let luma = |v: Vec3| v.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-    for (mood, min_ratio) in [(Mood::Golden, 5.0_f32), (Mood::Dusk, 3.5_f32)] {
+    for (mood, min_ratio, max_ratio) in [(Mood::Golden, 5.2_f32, 6.0_f32), (Mood::Dusk, 3.6_f32, 4.2_f32)] {
         let mut g = crate::gas::GasParams::default();
         mood.apply(crate::look::scene(), &mut g);
         let direct = luma(g.key_rgb.truncate()) * g.sun.y.max(0.0) * g.sun.w;
         let shadow = luma(eval_sky_sh(&g.sky_sh, Vec3::Y));
         let contrast = (direct + shadow) / shadow.max(1e-4);
-        assert!(contrast >= min_ratio, "{mood:?} contrast {contrast:.2}:1 < {min_ratio}:1");
+        assert!(
+            (min_ratio..=max_ratio).contains(&contrast),
+            "{mood:?} contrast {contrast:.2}:1 outside [{min_ratio}, {max_ratio}]"
+        );
     }
 }
 
