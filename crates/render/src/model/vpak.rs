@@ -23,7 +23,10 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
 };
 
 pub const FLPK_MAGIC: &[u8; 4] = b"FLPK";
@@ -346,11 +349,20 @@ fn parse_flpk_entries(
 }
 
 impl FleetPack {
-    /// Open and validate an `FLPK v1` pack from disk (header, directory, bounds,
-    /// and streaming full-file trailer SHA-256 verification).
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, FlpkError> {
-        let path = path.as_ref().to_path_buf();
-        let mut file = File::open(&path).map_err(|e| FlpkError::Io(e.to_string()))?;
+    fn open_directory(
+        path: &Path,
+    ) -> Result<
+        (
+            File,
+            [u8; FLPK_HEADER_BYTES],
+            Vec<u8>,
+            u64,
+            u64,
+            BTreeMap<String, FlpkEntry>,
+        ),
+        FlpkError,
+    > {
+        let mut file = File::open(path).map_err(|e| FlpkError::Io(e.to_string()))?;
         let file_len = file
             .metadata()
             .map_err(|e| FlpkError::Io(e.to_string()))?
@@ -370,6 +382,31 @@ impl FleetPack {
         file.read_exact(&mut dir_buf)
             .map_err(|e| FlpkError::Io(e.to_string()))?;
         let entries = parse_flpk_entries(&dir_buf, entry_count, dir_end, payload_end)?;
+        Ok((file, header, dir_buf, dir_end, payload_end, entries))
+    }
+
+    /// Fast open for normal game startup: validates header magic, version, flags,
+    /// reserved bytes, entry count, directory bounds, and all entry records without
+    /// streaming the entire multi-GB payload through SHA-256. Each entry still
+    /// verifies its own per-entry SHA-256 digest when read via `read_entry`.
+    pub fn open_fast(path: impl AsRef<Path>) -> Result<Self, FlpkError> {
+        let path = path.as_ref().to_path_buf();
+        let (_, _, _, _, _, entries) = Self::open_directory(&path)?;
+        Ok(Self { path, entries })
+    }
+
+    /// Open and validate an `FLPK v1` pack from disk using fast header/directory
+    /// validation; per-entry SHA-256 is verified on every `read_entry` decode.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, FlpkError> {
+        Self::open_fast(path)
+    }
+
+    /// Full integrity open: validates header, directory, bounds, and streaming
+    /// full-file trailer SHA-256 verification (used by `--verify-packs` and tests).
+    pub fn open_verified(path: impl AsRef<Path>) -> Result<Self, FlpkError> {
+        let path = path.as_ref().to_path_buf();
+        let (mut file, header, dir_buf, dir_end, payload_end, entries) =
+            Self::open_directory(&path)?;
 
         // Stream-hash `[0 .. payload_end]` and verify 32-byte SHA-256 trailer.
         let mut hasher = Sha256::new();
@@ -458,17 +495,59 @@ pub fn parse_flpk_slice(bytes: &[u8]) -> Result<BTreeMap<String, &[u8]>, FlpkErr
     Ok(out)
 }
 
-fn open_default_fleet_pack() -> Option<FleetPack> {
+static VERIFY_FLEET_PACK: AtomicBool = AtomicBool::new(false);
+static FLEET_PACK: OnceLock<Option<FleetPack>> = OnceLock::new();
+
+/// Opt into full-file trailer SHA-256 verification when `fleet.vpak` is opened
+/// (used by `--verify-packs`). Normal launches use fast header/directory open
+/// and rely on per-entry SHA-256 verification in `FleetPack::read_entry`.
+pub fn set_verify_fleet_pack(verify: bool) {
+    VERIFY_FLEET_PACK.store(verify, Ordering::Relaxed);
+}
+
+/// Immediately verify the active `fleet.vpak` with full-file trailer SHA-256
+/// (used by `--verify-packs`), caching the verified handle on success.
+pub fn verify_default_fleet_pack() -> Result<Option<(PathBuf, usize)>, (PathBuf, FlpkError)> {
+    set_verify_fleet_pack(true);
     for path in pack_candidate_paths(ENV_FLEET_VPAK, "fleet.vpak") {
         if !path.is_file() {
             continue;
         }
-        match FleetPack::open(&path) {
+        return match FleetPack::open_verified(&path) {
+            Ok(pack) => {
+                let count = pack.len();
+                bevy::log::info!(
+                    "Verified fleet.vpak at {} ({} entries, full trailer SHA-256)",
+                    path.display(),
+                    count
+                );
+                let _ = FLEET_PACK.set(Some(pack));
+                Ok(Some((path, count)))
+            }
+            Err(err) => Err((path, err)),
+        };
+    }
+    Ok(None)
+}
+
+fn open_default_fleet_pack() -> Option<FleetPack> {
+    let verify = VERIFY_FLEET_PACK.load(Ordering::Relaxed);
+    for path in pack_candidate_paths(ENV_FLEET_VPAK, "fleet.vpak") {
+        if !path.is_file() {
+            continue;
+        }
+        let result = if verify {
+            FleetPack::open_verified(&path)
+        } else {
+            FleetPack::open_fast(&path)
+        };
+        match result {
             Ok(pack) => {
                 bevy::log::info!(
-                    "Opened fleet.vpak at {} ({} entries)",
+                    "Opened fleet.vpak at {} ({} entries, mode={})",
                     path.display(),
-                    pack.len()
+                    pack.len(),
+                    if verify { "verified" } else { "fast" }
                 );
                 return Some(pack);
             }
@@ -485,7 +564,6 @@ fn open_default_fleet_pack() -> Option<FleetPack> {
 }
 
 fn cached_fleet_pack() -> Option<&'static FleetPack> {
-    static FLEET_PACK: OnceLock<Option<FleetPack>> = OnceLock::new();
     FLEET_PACK.get_or_init(open_default_fleet_pack).as_ref()
 }
 
@@ -817,25 +895,23 @@ impl FactionPbrSet {
     }
 }
 
-/// Load `assets/packs/faction_pbr.vpak` (`FPBR v1`) from disk with SHA-256 & KTX2
-/// validation and optional software BC expansion; falls back cleanly to
-/// `FactionPbrSet::fallback()` if absent or corrupt.
-pub fn load_faction_pbr(hardware_bc: bool) -> FactionPbrSet {
+/// Load `assets/packs/faction_pbr.vpak` (`FPBR v1`) from disk without BC expansion
+/// (useful on background loader threads before `hardware_bc` is queried); falls
+/// back cleanly to `FactionPbrSet::fallback()` if absent or corrupt.
+pub fn load_faction_pbr_compressed() -> FactionPbrSet {
     for path in pack_candidate_paths(ENV_FACTION_PBR_VPAK, "faction_pbr.vpak") {
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
         match FactionPbrSet::parse(&bytes) {
-            Ok(mut set) => {
-                set.expand_if_needed(hardware_bc);
+            Ok(set) => {
                 bevy::log::info!(
-                    "Loaded faction_pbr.vpak from {} ({}x{}, grime {}x{}, hardware_bc={})",
+                    "Loaded faction_pbr.vpak from {} ({}x{}, grime {}x{})",
                     path.display(),
                     set.side,
                     set.side,
                     set.grime_side,
                     set.grime_side,
-                    hardware_bc
                 );
                 return set;
             }
@@ -849,6 +925,15 @@ pub fn load_faction_pbr(hardware_bc: bool) -> FactionPbrSet {
         }
     }
     FactionPbrSet::fallback()
+}
+
+/// Load `assets/packs/faction_pbr.vpak` (`FPBR v1`) from disk with SHA-256 & KTX2
+/// validation and optional software BC expansion; falls back cleanly to
+/// `FactionPbrSet::fallback()` if absent or corrupt.
+pub fn load_faction_pbr(hardware_bc: bool) -> FactionPbrSet {
+    let mut set = load_faction_pbr_compressed();
+    set.expand_if_needed(hardware_bc);
+    set
 }
 
 // ---------------------------------------------------------------------------
@@ -1333,14 +1418,14 @@ mod tests {
             Some(b"VXM1_SKOBA_COMPACT_DATA_123456".as_slice())
         );
 
-        // Disk open + per-entry read roundtrip.
+        // Disk verified open + per-entry read roundtrip.
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let tmp_path = std::env::temp_dir().join(format!("rts_vox_test_flpk_{nonce}.vpak"));
         std::fs::write(&tmp_path, &blob).unwrap();
-        let pack = FleetPack::open(&tmp_path).expect("open valid FLPK");
+        let pack = FleetPack::open_verified(&tmp_path).expect("open_verified valid FLPK");
         assert_eq!(pack.len(), 2);
         assert!(pack.contains("Tank"));
         assert!(!pack.contains("Missing"));
@@ -1359,8 +1444,11 @@ mod tests {
             pack.read_entry("SkobaDrone/compact").err(),
             Some(FlpkError::BadEntrySha256("SkobaDrone/compact".into()))
         );
-        // Re-opening tampered file must fail trailer SHA-256!
-        assert_eq!(FleetPack::open(&tmp_path).err(), Some(FlpkError::BadTrailerSha256));
+        // Re-opening tampered file with open_verified must fail trailer SHA-256!
+        assert_eq!(
+            FleetPack::open_verified(&tmp_path).err(),
+            Some(FlpkError::BadTrailerSha256)
+        );
         let _ = std::fs::remove_file(&tmp_path);
 
         // Corrupt magic, version, flags, reserved, truncation, entry digest, duplicate key.
@@ -1406,6 +1494,74 @@ mod tests {
         // Missing key returns None cleanly.
         assert!(load_fleet_vxm("NonExistentUnit_XYZ_999").is_none());
         assert!(load_fleet_vxm("../escape").is_none());
+    }
+
+    #[test]
+    fn flpk_v1_open_fast_rejects_bad_headers_and_corrupted_entry_payloads() {
+        let blob = build_flpk(&[
+            ("Tank", b"VXM2_TANK_FAST_OPEN_PAYLOAD"),
+            ("AegisVortexT1", b"VXM2_AEGIS_FAST_OPEN_PAYLOAD_999"),
+        ]);
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp_path = std::env::temp_dir().join(format!("rts_vox_test_flpk_fast_{nonce}.vpak"));
+
+        // Valid fast open (and default FleetPack::open alias) reads entries cleanly.
+        std::fs::write(&tmp_path, &blob).unwrap();
+        let fast = FleetPack::open_fast(&tmp_path).expect("open_fast valid FLPK");
+        assert_eq!(fast.len(), 2);
+        assert_eq!(
+            fast.read_entry("Tank").unwrap().as_deref(),
+            Some(b"VXM2_TANK_FAST_OPEN_PAYLOAD".as_slice())
+        );
+        assert_eq!(
+            FleetPack::open(&tmp_path)
+                .expect("default open uses fast path")
+                .read_entry("AegisVortexT1")
+                .unwrap()
+                .as_deref(),
+            Some(b"VXM2_AEGIS_FAST_OPEN_PAYLOAD_999".as_slice())
+        );
+
+        // Bad magic must fail immediately on fast open.
+        let mut bad_magic = blob.clone();
+        bad_magic[0] = b'Z';
+        std::fs::write(&tmp_path, &bad_magic).unwrap();
+        assert_eq!(FleetPack::open_fast(&tmp_path).err(), Some(FlpkError::BadMagic));
+
+        // Truncated header and truncated payload/table bounds must fail on fast open.
+        std::fs::write(&tmp_path, &blob[..16]).unwrap();
+        assert_eq!(FleetPack::open_fast(&tmp_path).err(), Some(FlpkError::TooShort));
+        std::fs::write(&tmp_path, &blob[..blob.len() - 1]).unwrap();
+        assert_eq!(
+            FleetPack::open_fast(&tmp_path).err(),
+            Some(FlpkError::InvalidBounds)
+        );
+
+        // Corrupted payload byte: fast open skips full-file trailer scan, but
+        // reading the tampered entry MUST still fail via per-entry SHA-256!
+        let mut tampered = blob.clone();
+        let last_payload_idx = tampered.len() - TRAILER_BYTES - 1;
+        tampered[last_payload_idx] ^= 0x5A;
+        std::fs::write(&tmp_path, &tampered).unwrap();
+        let reopened = FleetPack::open_fast(&tmp_path)
+            .expect("open_fast accepts intact header/directory without full-file trailer scan");
+        assert_eq!(
+            reopened.read_entry("Tank").unwrap().as_deref(),
+            Some(b"VXM2_TANK_FAST_OPEN_PAYLOAD".as_slice())
+        );
+        assert_eq!(
+            reopened.read_entry("AegisVortexT1").err(),
+            Some(FlpkError::BadEntrySha256("AegisVortexT1".into()))
+        );
+        assert_eq!(
+            FleetPack::open_verified(&tmp_path).err(),
+            Some(FlpkError::BadTrailerSha256)
+        );
+
+        let _ = std::fs::remove_file(&tmp_path);
     }
 
     #[test]

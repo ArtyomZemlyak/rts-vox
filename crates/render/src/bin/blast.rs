@@ -731,6 +731,7 @@ fn main() {
     let mut physics_workers = None;
     let mut compute_workers = None;
     let mut gas_cell_mm = None;
+    let mut verify_packs = false;
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
@@ -1088,9 +1089,27 @@ fn main() {
                 i += 1;
                 finish = Some(args[i].parse().expect("frame count"));
             }
+            "--verify-packs" => verify_packs = true,
             _ => panic!("unknown argument {}", args[i]),
         };
         i += 1;
+    }
+    if verify_packs {
+        match render::model::vpak::verify_default_fleet_pack() {
+            Ok(Some((path, count))) => {
+                println!("VERIFY_PACKS ok fleet={} entries={count}", path.display());
+            }
+            Ok(None) => {
+                println!("VERIFY_PACKS ok fleet=absent");
+            }
+            Err((path, err)) => {
+                eprintln!(
+                    "VERIFY_PACKS failed fleet={} error={err:?}",
+                    path.display()
+                );
+                std::process::exit(2);
+            }
+        }
     }
     if let Some(p) = &out {
         std::fs::create_dir_all(p).expect("capture directory");
@@ -1308,7 +1327,18 @@ fn main() {
             std::process::exit(2);
         }),
     };
-    let studio_maps = model_atlas::StudioMaps::scene(&sim, requested_pack);
+    let polygon_models = std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels");
+    let studio_maps = if polygon_models || requested_pack.is_some() {
+        model_atlas::StudioMaps::scene(&sim, requested_pack)
+    } else {
+        model_atlas::StudioMaps::default()
+    };
+    let preloaded_faction = PreloadedFactionPbr(
+        std::thread::Builder::new()
+            .name("faction-pbr".into())
+            .spawn(render::model::vpak::load_faction_pbr_compressed)
+            .ok(),
+    );
     if let Some(selected) = requested_pack {
         let count = (0..sim.units.len()).filter(|&id|
             unit_names::picture(&sim, id).is_some_and(|p| p.catalog_index() == selected)
@@ -1485,8 +1515,19 @@ fn main() {
     gas.timings
         .enabled
         .store(profile_output.is_some(), Ordering::Relaxed);
-    fill_terrain(&sim, &mut gas);
-    gas.ground_detail.observe_sim(&sim, 0);
+    let (replica_sim, world_recipes) = std::thread::scope(|scope| {
+        let replica = scope.spawn(|| {
+            sim.build_replica()
+                .expect("initial client replica simulation")
+        });
+        let recipes = scope.spawn(|| world_bindings::Recipes::load(world_kit, &sim));
+        fill_terrain(&sim, &mut gas);
+        gas.ground_detail.observe_sim(&sim, 0);
+        (
+            replica.join().expect("client replica worker"),
+            recipes.join().expect("world recipes worker"),
+        )
+    });
     let lighting = mood.apply(look::scene(), &mut gas.params);
     look::override_scene(Some(lighting));
     if requested_pack.is_some() {
@@ -1566,9 +1607,6 @@ fn main() {
     if profile_gpu {
         app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
     }
-    let replica_sim = sim
-        .build_replica()
-        .expect("initial client replica simulation");
     let sim_worker_client = sim_worker::SimWorkerClient::spawn(sim, 0);
     let sim = replica_sim;
     app.insert_resource(ClearColor(Color::srgb(0.12, 0.15, 0.19)))
@@ -1582,7 +1620,7 @@ fn main() {
         })
         .init_resource::<world_bindings::Batch>()
         .init_resource::<world_bindings::VillageLightPool>()
-        .insert_resource(world_bindings::Recipes::load(world_kit, &sim))
+        .insert_resource(world_recipes)
         .insert_resource(sim_worker_client)
         .insert_resource(Scene {
             sim,
@@ -1675,10 +1713,11 @@ fn main() {
         .add_systems(Last, model_atlas::sync_armor)
         .insert_resource(StudioCamera(studio_camera))
         .insert_resource(studio_maps)
+        .insert_resource(preloaded_faction)
         .insert_resource(mood)
         .add_systems(PostUpdate, (world_quality::publish, world_bindings::publish, world_bindings::animate, world_bindings::sync_village_lights, camera_impulse::post_apply)
             .chain().before(bevy::transform::TransformSystems::Propagate))
-        .insert_resource(PolygonModels(std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels")))
+        .insert_resource(PolygonModels(polygon_models))
         .init_resource::<ModelFeedback>()
         .insert_resource(model_grid::Grid(std::env::var("RTS_VOX_GRID").as_deref() == Ok("1")))
         .add_systems(PreUpdate, model_shortcut.after(bevy::input::InputSystems))
@@ -2212,10 +2251,14 @@ fn mesh(b: &MeshBuf) -> Mesh {
     }
     mesh
 }
+#[derive(Resource, Default)]
+struct PreloadedFactionPbr(Option<std::thread::JoinHandle<render::model::vpak::FactionPbrSet>>);
+
 fn setup(
     mut commands: Commands,
     device: Res<bevy::render::renderer::RenderDevice>,
     mut studio_maps: ResMut<model_atlas::StudioMaps>,
+    mut preloaded_faction: ResMut<PreloadedFactionPbr>,
     mut pbr_bank: ResMut<model_atlas::PbrMaterialBank>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -2249,11 +2292,23 @@ fn setup(
     };
     pbr_bank.hardware_bc = device.features().contains(
         bevy::render::render_resource::WgpuFeatures::TEXTURE_COMPRESSION_BC);
-    commands.insert_resource(model_atlas::FactionPbrHandles::load(
-        &mut images,
-        pbr_bank.hardware_bc,
-    ));
-    studio_maps.finish(&mut pbr_bank, &mut images, &mut materials);
+    let faction_handles = match preloaded_faction
+        .0
+        .take()
+        .and_then(|worker| worker.join().ok())
+    {
+        Some(mut faction_set) => {
+            faction_set.expand_if_needed(pbr_bank.hardware_bc);
+            model_atlas::FactionPbrHandles {
+                albedo: images.add(faction_set.albedo),
+                normal: images.add(faction_set.normal),
+                orm: images.add(faction_set.orm),
+                grime: images.add(faction_set.grime),
+            }
+        }
+        None => model_atlas::FactionPbrHandles::load(&mut images, pbr_bank.hardware_bc),
+    };
+    commands.insert_resource(faction_handles);
     let [meridian, iris, fumarole, eclipse, aegis, behemoth, nimbus] =
         [RangeUnitKind::Meridian, RangeUnitKind::Iris, RangeUnitKind::Fumarole,
          RangeUnitKind::EclipseT1, RangeUnitKind::AegisVortexT1,
@@ -2338,6 +2393,10 @@ fn setup(
         next_mesh: 0,
         generation: scene.generation,
     });
+    // Join background scene-pbr workers after WitnessArt construction so skin
+    // binding preparation overlaps with remaining KTX2/QOI decoding, while
+    // guaranteeing all PBR materials are published before frame 0 captures.
+    studio_maps.finish(&mut pbr_bank, &mut images, &mut materials);
     gun_art::spawn(
         &mut commands,
         &mut meshes,

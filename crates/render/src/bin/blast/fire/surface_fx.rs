@@ -58,6 +58,24 @@ pub(super) fn water_at_foot(sim: &BlastRange, at: Vec3) -> Option<Vec3> {
     }
     (0..=3).find_map(|i| water_top(sim, at - Vec3::Y * i as f32))
 }
+/// Scan downward from `at.y + up` to `at.y - down` for exposed water before any
+/// solid roof/bridge. Mirrors `dry_floor`'s probe range for hovering hulls.
+fn water_below(sim: &BlastRange, at: Vec3, up: i32, down: i32) -> Option<Vec3> {
+    if sim.water.is_empty() {
+        return None;
+    }
+    let q = at.floor().as_ivec3();
+    for h in (-down..=up).rev() {
+        let p = q + IVec3::Y * h;
+        if wet(sim, p) {
+            return water_top(sim, Vec3::new(at.x, p.y as f32, at.z));
+        }
+        if solid(sim, p) != 0 {
+            return None;
+        }
+    }
+    None
+}
 fn dry_floor(sim: &BlastRange, at: Vec3, up: i32, down: i32) -> Option<(Vec3, u16)> {
     let q = at.floor().as_ivec3();
     for h in (-down..=up).rev() {
@@ -202,24 +220,34 @@ impl Effects {
         }
         // A negative radius identifies a live cushion in spare surface slots.
         // Old dust travels independently. A luminous trail must never follow it.
+        // Hover units skimming over water emit crisp downdraft ripples into spare
+        // ripple slots without disturbing dry-ground pressure or ordnance splashes.
         use render::gas::ground_detail::{classify_chassis, ChassisClass};
         for u in sim
             .units
             .iter()
             .chain((!sim.battle_mode()).then_some(&sim.gun))
         {
-            if waves == params.pressure.len() {
+            if waves == params.pressure.len() && rings == params.ripples.len() {
                 break;
             }
             if !u.status.alive || classify_chassis(u) != ChassisClass::Hover {
                 continue;
             }
-            if let Some((floor, mat)) = dry_floor(sim, point(u.motion.pos), 2, 12) {
-                if dust_strength(mat) > 0.0 {
-                    let width =
-                        u.body.vol.nz as f32 * u.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+            let pos = point(u.motion.pos);
+            let width =
+                u.body.vol.nz as f32 * u.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+            if let Some((floor, mat)) = dry_floor(sim, pos, 2, 12) {
+                if waves < params.pressure.len() && dust_strength(mat) > 0.0 {
                     params.pressure[waves] = floor.extend(-0.74 * width);
                     waves += 1;
+                }
+            } else if rings < params.ripples.len() {
+                if let Some(surface) = water_below(sim, pos, 2, 12) {
+                    let pulse_age = now.rem_euclid(0.75) * 0.55;
+                    let strength = (0.18 + width * 0.012).clamp(0.22, 0.42);
+                    params.ripples[rings] = Vec4::new(surface.x, surface.z, pulse_age, strength);
+                    rings += 1;
                 }
             }
         }
@@ -326,6 +354,61 @@ impl Effects {
             return;
         }
     }
+    fn hover_water(
+        &mut self,
+        sim: &BlastRange,
+        u: &sim_core::blast::RangeUnit,
+        surface: Vec3,
+        width: f32,
+        now: f32,
+        remaining: usize,
+    ) -> usize {
+        if remaining == 0 || self.particles.len() >= CAP - 128 {
+            return 0;
+        }
+        let heading = point([u.pose.x.x, u.pose.x.y, u.pose.x.z]).with_y(0.0);
+        let speed = u.motion.drive.vel.to_f64_lossy() as f32;
+        let has_recent_wake = self.timeline.events.iter().rev().any(|e| {
+            matches!(e.kind, Kind::Wake)
+                && (now - e.born).abs() < 0.28
+                && Vec2::new(e.at.x - surface.x, e.at.z - surface.z).length_squared()
+                    <= (width * 0.75).max(4.0).powi(2)
+        });
+        if !has_recent_wake {
+            self.timeline.push(
+                Kind::Wake,
+                self.serial,
+                surface,
+                heading,
+                (0.22 + width * 0.012).clamp(0.24, 0.42),
+                now,
+            );
+        }
+        let mut emitted = 0;
+        for i in 0..remaining.min(3) {
+            let a = now * 2.6 + i as f32 * (std::f32::consts::TAU / 3.0);
+            let radial = Vec3::new(a.cos(), 0.0, a.sin());
+            let probe = surface + radial * width * 0.56;
+            let spray_pos = water_below(sim, probe + Vec3::Y * 2.0, 2, 6).unwrap_or(surface);
+            let n = noise(self.serial.wrapping_add(17));
+            let rise = 11.0 + n * 7.0;
+            let spread = 7.5 + width * 0.45;
+            let vel = radial * spread
+                + Vec3::Y * rise
+                + heading * (speed * 0.35).clamp(-12.0, 12.0);
+            self.add(
+                spray_pos + Vec3::Y * 0.25,
+                vel,
+                now,
+                rise / 72.0,
+                1.8 + n * 1.1,
+                true,
+            );
+            self.particles.last_mut().unwrap().motion = Motion::Spray;
+            emitted += 1;
+        }
+        emitted
+    }
     pub(super) fn hover(
         &mut self,
         sim: &BlastRange,
@@ -335,6 +418,9 @@ impl Effects {
     ) -> usize {
         let centre = point(u.motion.pos);
         let width = u.body.vol.nz as f32 * u.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+        if let Some(surface) = water_below(sim, centre, 2, 12) {
+            return self.hover_water(sim, u, surface, width, now, remaining);
+        }
         let Some((floor, _)) = dry_floor(sim, centre, 2, 12) else {
             return 0;
         };
@@ -412,5 +498,100 @@ mod tests {
         fx.publish_surface(&sim, &mut params, 4.0);
         assert_eq!(params.ripples, [Vec4::ZERO; 8]);
         assert_eq!(hash, sim.state_hash());
+    }
+
+    #[test]
+    fn hover_over_water_emits_water_spray_and_ripples_without_dirt_dust() {
+        use render::gas::ground_detail::{classify_chassis, ChassisClass};
+        let mut sim = BlastRange::new(config(false, false));
+        let base = point(sim.gun.motion.pos);
+        let (floor, _) = dry_floor(&sim, base, 3, 12).expect("open range floor");
+        let bx = floor.x.floor() as i32;
+        let by = floor.y.floor() as i32;
+        let bz = floor.z.floor() as i32;
+        // Fill a shallow 5x5x2 water basin directly on the open floor under the hover craft.
+        for x in (bx - 2)..=(bx + 2) {
+            for z in (bz - 2)..=(bz + 2) {
+                for y in by..=(by + 1) {
+                    assert!(
+                        sim.water.edit_volume([x as u32, y as u32, z as u32], true),
+                        "expected water cell insertion at ({x}, {y}, {z})"
+                    );
+                }
+            }
+        }
+        for kind in [RangeUnitKind::EidolonTank, RangeUnitKind::AegisVortexT1] {
+            let mut unit = sim_core::blast::RangeUnit::of_kind(kind, [bx, by + 4, bz]);
+            unit.motion.pos = [
+                fx::Fx::from_int(bx),
+                fx::Fx::from_int(by + 4),
+                fx::Fx::from_int(bz),
+            ];
+            assert_eq!(classify_chassis(&unit), ChassisClass::Hover);
+            sim.units = vec![unit];
+            let hash = sim.state_hash();
+
+            let mut fx = Effects::default();
+            let emitted = fx.hover(&sim, &sim.units[0], 0.5, 8);
+            assert!(emitted > 0, "{kind:?} hovering over water must emit spray particles");
+            assert_eq!(fx.particles.len(), emitted);
+            assert!(
+                fx.particles.iter().all(|p| {
+                    matches!(p.motion, Motion::Spray)
+                        && p.dust_material == 0
+                        && !p.burst_dust
+                }),
+                "{kind:?} over water must emit crisp water spray, never dirt dust"
+            );
+            assert!(
+                fx.timeline
+                    .events
+                    .iter()
+                    .any(|e| matches!(e.kind, Kind::Wake)),
+                "{kind:?} over water must push a Kind::Wake ripple event"
+            );
+
+            let mut params = render::gas::GasParams::default();
+            fx.publish_surface(&sim, &mut params, 0.5);
+            assert!(
+                params.ripples[0].w > 0.0,
+                "{kind:?} over water must publish a water ripple"
+            );
+            assert_eq!(
+                params.pressure,
+                [Vec4::ZERO; 8],
+                "{kind:?} over water must not emit a dry-ground dust pressure cushion"
+            );
+
+            // Moving the same hover unit over dry terrain must restore dry-ground cushion & dust.
+            sim.units[0].motion.pos = [
+                fx::Fx::from_int(bx + 16),
+                fx::Fx::from_int(by + 2),
+                fx::Fx::from_int(bz),
+            ];
+            let mut dry_fx = Effects::default();
+            let dry_emitted = dry_fx.hover(&sim, &sim.units[0], 0.5, 8);
+            assert!(dry_emitted > 0);
+            assert!(
+                dry_fx
+                    .particles
+                    .iter()
+                    .all(|p| matches!(p.motion, Motion::Vortex(_)) && p.dust_material != 0),
+                "{kind:?} over dry ground must still emit dust vortex"
+            );
+            let mut dry_params = render::gas::GasParams::default();
+            dry_fx.publish_surface(&sim, &mut dry_params, 0.5);
+            assert!(
+                dry_params.pressure[0].w < 0.0,
+                "{kind:?} over dry ground must publish a dry cushion pressure slot"
+            );
+            assert_eq!(dry_params.ripples, [Vec4::ZERO; 8]);
+            sim.units[0].motion.pos = [
+                fx::Fx::from_int(bx),
+                fx::Fx::from_int(by + 4),
+                fx::Fx::from_int(bz),
+            ];
+            assert_eq!(hash, sim.state_hash());
+        }
     }
 }

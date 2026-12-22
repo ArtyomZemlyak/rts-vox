@@ -335,6 +335,10 @@ fn piece_material(
 // Handoff has a separate bounded reserve. The previous hull disappears in
 // the same tick, often *after* scores of small pieces in the physical array.
 // Never let those pieces consume the budget for its replacement.
+const MAX_PBR_BYTES_PER_FRAME: usize = 6 * 1024 * 1024;
+const MAX_HEAVY_SECTIONS_PER_FRAME: usize = 4;
+const MAX_SECTION_BUILD_TIME_US: u64 = 1_500;
+
 #[derive(Default)]
 struct SectionBudget {
     pbr_bytes: usize,
@@ -342,6 +346,9 @@ struct SectionBudget {
     transfers: usize,
     cells: usize,
     swap_work: usize,
+    sections_built: usize,
+    heavy_sections_built: usize,
+    build_us: u64,
 }
 
 impl SectionBudget {
@@ -373,6 +380,38 @@ impl SectionBudget {
         }
         self.work += work;
         true
+    }
+
+    /// Cap per-frame synchronous `section_geometry()` / PBR mesh uploads so
+    /// massive flagship explosions drain smoothly across frames instead of
+    /// spiking `fragments_ms`. Always admits the first section (`sections_built == 0`)
+    /// so no single oversized wreck can ever starve.
+    fn exceeds_frame_cap(
+        &self,
+        bytes: usize,
+        heavy: bool,
+        is_switch: bool,
+        time_budget_us: Option<u64>,
+    ) -> bool {
+        if self.sections_built == 0 {
+            return false;
+        }
+        if bytes > 0 && self.pbr_bytes > 0 && self.pbr_bytes + bytes > MAX_PBR_BYTES_PER_FRAME {
+            return true;
+        }
+        if heavy && !is_switch && self.heavy_sections_built >= MAX_HEAVY_SECTIONS_PER_FRAME {
+            return true;
+        }
+        time_budget_us.is_some_and(|limit| self.build_us >= limit)
+    }
+
+    fn record_section_build(&mut self, bytes: usize, heavy: bool, elapsed: std::time::Duration) {
+        self.pbr_bytes += bytes;
+        self.sections_built += 1;
+        if heavy {
+            self.heavy_sections_built += 1;
+        }
+        self.build_us = self.build_us.saturating_add(elapsed.as_micros() as u64);
     }
 }
 
@@ -683,13 +722,17 @@ pub fn draw(
                 .then_some(c.cells.len())
         });
         // Charge the worst-case upload (three 64-byte vertices and three
-        // u32 indices). Permit one oversized mesh so it cannot starve.
+        // u32 indices) plus a per-frame section count and live wall-clock cap.
+        // Always permit the first oversized mesh so it cannot starve.
         let bytes = f.chunk.as_ref().zip(picture).filter(|(_, p)| polygonal && p.is_pbr())
             .map_or(0, |(c, p)| p.pbr_section_bytes(
                 c.segment, &c.cells, c.body.as_deref(),
             ));
-        let deferred = bytes > 0 && section_budget.pbr_bytes > 0
-            && section_budget.pbr_bytes + bytes > 48 * 1024 * 1024;
+        let heavy_section = bytes > 0 || handoff.is_some();
+        let time_budget_us = (!scene.paused && scene.out.is_none())
+            .then_some(MAX_SECTION_BUILD_TIME_US);
+        let deferred = f.chunk.is_some()
+            && section_budget.exceeds_frame_cap(bytes, heavy_section, switch, time_budget_us);
         let swapping = !deferred && switch && f.chunk.as_ref().is_some_and(|c| section_budget.swap(c.cells.len()));
         if deferred || (!swapping && f.chunk.is_some() && !section_budget.admit(mesh_work, handoff)) {
             if switch {
@@ -704,7 +747,6 @@ pub fn draw(
             }
             continue;
         }
-        section_budget.pbr_bytes += bytes;
         if let Some(slot) = entry.slot.take() {
             let entity = slot.entity;
             if old.contains(entity) {
@@ -714,6 +756,7 @@ pub fn draw(
         }
         if let Some(chunk) = &f.chunk {
             let Some(unit) = scene.sim.units.get(usize::from(chunk.template)) else { continue };
+            let build_start = std::time::Instant::now();
             let dead = !unit.status.alive;
             let kind = section_kind(chunk, unit.kind);
             let template = &art.pristine[kind.index()];
@@ -822,6 +865,7 @@ pub fn draw(
                 commands.entity(entity).insert(model_grid::Section(f.id));
             }
             chunks.insert(f.id, handles);
+            section_budget.record_section_build(bytes, heavy_section, build_start.elapsed());
             continue;
         }
         let colour = if diagnostic { [1.0; 4] } else { piece_colour(f) };
@@ -1024,5 +1068,55 @@ mod tests {
     }
     fn phys_v3_zero() -> sim_core::damage::V3 {
         phys_v3(0, 0, 0)
+    }
+
+    #[test]
+    fn section_budget_caps_pbr_bytes_count_and_live_build_time_without_starving_first_mesh() {
+        use std::time::Duration;
+        // 1. Oversized first PBR mesh is admitted; second mesh exceeding 6 MB defers cleanly.
+        let mut budget = SectionBudget::default();
+        assert!(!budget.exceeds_frame_cap(
+            10 * 1024 * 1024,
+            true,
+            false,
+            Some(MAX_SECTION_BUILD_TIME_US),
+        ));
+        budget.record_section_build(10 * 1024 * 1024, true, Duration::from_micros(400));
+        assert!(budget.exceeds_frame_cap(
+            1024 * 1024,
+            true,
+            false,
+            Some(MAX_SECTION_BUILD_TIME_US),
+        ));
+        assert!(budget.exceeds_frame_cap(
+            1024 * 1024,
+            true,
+            true,
+            Some(MAX_SECTION_BUILD_TIME_US),
+        ));
+
+        // 2. Heavy/handoff non-swap builds are capped at MAX_HEAVY_SECTIONS_PER_FRAME.
+        let mut count_budget = SectionBudget::default();
+        for _ in 0..MAX_HEAVY_SECTIONS_PER_FRAME {
+            assert!(!count_budget.exceeds_frame_cap(0, true, false, None));
+            count_budget.record_section_build(0, true, Duration::from_micros(50));
+        }
+        assert!(count_budget.exceeds_frame_cap(0, true, false, None));
+        // F3 view swaps remain unblocked by the non-swap heavy ceiling when bytes/time allow.
+        assert!(!count_budget.exceeds_frame_cap(0, true, true, None));
+        // Small non-heavy panels continue using the work budget without hitting the heavy cap.
+        assert!(!count_budget.exceeds_frame_cap(0, false, false, None));
+
+        // 3. Live wall-clock time budget defers subsequent builds once exceeded.
+        let mut time_budget = SectionBudget::default();
+        assert!(!time_budget.exceeds_frame_cap(0, false, false, Some(MAX_SECTION_BUILD_TIME_US)));
+        time_budget.record_section_build(
+            0,
+            false,
+            Duration::from_micros(MAX_SECTION_BUILD_TIME_US + 100),
+        );
+        assert!(time_budget.exceeds_frame_cap(0, false, false, Some(MAX_SECTION_BUILD_TIME_US)));
+        // Deterministic offline/paused mode (`None`) ignores wall-clock jitter.
+        assert!(!time_budget.exceeds_frame_cap(0, false, false, None));
     }
 }

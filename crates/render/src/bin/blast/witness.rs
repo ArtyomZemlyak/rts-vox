@@ -19,6 +19,15 @@ struct Built {
     segment: Option<usize>,
     turret: bool,
 }
+fn max_concurrent_mesh_jobs() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).clamp(2, 6))
+            .unwrap_or(2)
+    })
+}
+
 pub(super) const TINT_BUCKETS: usize = 4;
 
 pub(super) fn tint_bucket(allied: Option<bool>, id: usize) -> u8 {
@@ -2793,8 +2802,9 @@ pub(super) fn update(
         }
     }
     let first = art.next_mesh;
+    let max_active = max_concurrent_mesh_jobs();
     for offset in 0..count {
-        if active >= 2 {
+        if active >= max_active {
             break;
         }
         let id = (first + offset) % count;
@@ -4183,7 +4193,7 @@ mod tests {
                 art.seen[64..].iter().all(Option::is_none),
                 "second cold Foundry template must respect the 1-per-tick cold build budget"
             );
-            assert!(art.pending[64..].iter().filter(|p| p.is_some()).count() <= 2);
+            assert!(art.pending[64..].iter().filter(|p| p.is_some()).count() <= max_concurrent_mesh_jobs());
         }
         let tank_template = unit_mesh_ids(app.world_mut(), 0);
         assert!(!tank_template.is_empty());
@@ -4199,9 +4209,10 @@ mod tests {
         app.update();
         {
             let art = app.world().resource::<WitnessArt>();
+            let first_unqueued = 64 + max_concurrent_mesh_jobs();
             assert!(
-                art.seen[66..].iter().all(Option::is_some)
-                    && art.pending[66..].iter().all(Option::is_none),
+                art.seen[first_unqueued..].iter().all(Option::is_some)
+                    && art.pending[first_unqueued..].iter().all(Option::is_none),
                 "cached Foundry strider template must populate non-pending striders in tick 2"
             );
         }
@@ -4820,5 +4831,15 @@ mod tests {
         assert_eq!(model_keys.len(), 3);
         assert_eq!(pbr_key_ids.len(), 3);
         assert!(mesh_handles.len() >= 3);
+    }
+
+    #[test]
+    fn concurrent_mesh_job_limit_is_bounded_between_two_and_six() {
+        let limit = max_concurrent_mesh_jobs();
+        let expected = std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).clamp(2, 6))
+            .unwrap_or(2);
+        assert_eq!(limit, expected);
+        assert!((2..=6).contains(&limit));
     }
 }
