@@ -3,7 +3,7 @@ use super::*;
 use render::gas::distant;
 use render::world_props::{
     damage::{Bounds, CAP, DIRECTORY, Mask},
-    instances::{pine_lod, wind},
+    instances::{PineVariation, pine_lod, pine_lod_xz_boost, pine_variation, wind},
     pack,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -368,7 +368,7 @@ struct Slot {
 struct LibraryAsset {
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
-    foliage_tones: Option<[Handle<StandardMaterial>; 4]>,
+    foliage_tones: Option<[Handle<StandardMaterial>; pack::FOLIAGE_TONE_COUNT]>,
     cast_shadow: bool,
     is_window: bool,
 }
@@ -425,6 +425,7 @@ pub(super) struct Batch {
 #[derive(Component)]
 pub(super) struct Plant {
     rest: Quat,
+    base_scale: Vec3,
     lod: usize,
     pine: bool,
     trunk: bool,
@@ -953,11 +954,21 @@ fn spawn_instances(
         } else {
             asset.material.clone()
         };
+        let base_scale = i.pose.scale;
+        let mut spawn_pose = i.pose;
+        if is_pine && initial_lod > 0 {
+            let xz_boost = pine_lod_xz_boost(initial_lod);
+            spawn_pose.scale = Vec3::new(
+                base_scale.x * xz_boost,
+                base_scale.y,
+                base_scale.z * xz_boost,
+            );
+        }
         let mut entity = commands.spawn((
             WorldProp,
             Mesh3d(asset.mesh.clone()),
             MeshMaterial3d(material),
-            i.pose,
+            spawn_pose,
             Visibility::Inherited,
         ));
         if i.kind.starts_with("rubble_skirt") {
@@ -971,6 +982,7 @@ fn spawn_instances(
         if is_boulder || is_pine || matches!(i.kind.as_str(), "grass" | "shrub") {
             entity.insert(Plant {
                 rest: i.pose.rotation,
+                base_scale,
                 lod: initial_lod,
                 pine: is_pine,
                 trunk: false,
@@ -1008,7 +1020,7 @@ fn spawn_instances(
         }
         out_entities.push(entity.id());
 
-        // Pair alpha-masked pine crowns with the opaque solid `pine_trunk` at the exact same transform & slot.
+        // Pair alpha-masked pine crowns with the opaque solid `pine_trunk` at the exact same base transform & slot.
         if is_pine {
             if let Some(trunk) = library.get("pine_trunk") {
                 let mut trunk_entity = commands.spawn((
@@ -1019,6 +1031,7 @@ fn spawn_instances(
                     Visibility::Inherited,
                     Plant {
                         rest: i.pose.rotation,
+                        base_scale,
                         lod: 0,
                         pine: false,
                         trunk: true,
@@ -1193,10 +1206,42 @@ fn plant(out: &mut Vec<Instance>, kind: &str, at: Vec3, width: f32, height: f32,
     if out.len() >= MAX_PROPS {
         return;
     }
+    let (sx, sz) = if kind == "shrub" {
+        let rx = 0.88 + ((seed >> 17) & 15) as f32 * 0.018;
+        let rz = 0.88 + ((seed >> 21) & 15) as f32 * 0.018;
+        (width * rx, width * rz)
+    } else {
+        (width, width)
+    };
     out.push(Instance {
         kind: kind.into(),
         pose: Transform::from_translation(at)
             .with_rotation(Quat::from_rotation_y((seed & 1023) as f32 * 0.00614))
+            .with_scale(Vec3::new(sx, height, sz)),
+    });
+}
+
+fn plant_pine(
+    out: &mut Vec<Instance>,
+    base_at: Vec3,
+    base_width: f32,
+    base_height: f32,
+    var: PineVariation,
+) {
+    if out.len() >= MAX_PROPS {
+        return;
+    }
+    let at = Vec3::new(
+        base_at.x + var.jitter_xz.x,
+        base_at.y + var.base_sink,
+        base_at.z + var.jitter_xz.y,
+    );
+    let width = base_width * var.width_scale;
+    let height = base_height * var.height_scale;
+    out.push(Instance {
+        kind: "pine".into(),
+        pose: Transform::from_translation(at)
+            .with_rotation(var.rest_rotation())
             .with_scale(Vec3::new(width, height, width)),
     });
 }
@@ -1340,14 +1385,14 @@ fn eval_forest_slot_standing(
         return None;
     }
     let width = (tree_height as f32 * 0.61).min(18.) * (leaves as f32 / expected as f32).sqrt();
+    let var = pine_variation(ax, az);
     let mut tmp = Vec::with_capacity(1);
-    plant(
+    plant_pine(
         &mut tmp,
-        "pine",
         Vec3::new(ax as f32 + 0.5, root as f32, az as f32 + 0.5),
         width,
         (top_y - root) as f32,
-        seed,
+        var,
     );
     Some(ForestEval {
         inst: tmp.pop()?,
@@ -1427,15 +1472,16 @@ fn eval_planted_tree_standing(
     if expected <= 0 || leaves * 2 < expected {
         return None;
     }
+    let _ = seed;
     let scaled_w = width * (leaves as f32 / expected as f32).sqrt();
+    let var = pine_variation(origin[0], origin[2]);
     let mut tmp = Vec::with_capacity(1);
-    plant(
+    plant_pine(
         &mut tmp,
-        "pine",
         Vec3::from(origin.map(|v| v as f32)),
         scaled_w,
         height,
-        seed,
+        var,
     );
     Some((tmp.pop()?, leaves, expected, rows))
 }
@@ -1472,18 +1518,25 @@ fn eval_stump(
             }
         }
     }
+    let _ = seed;
+    let var = pine_variation(ax, az);
+    let eff_width = width * var.width_scale;
     let (kind, sx, sy) = if library.contains_key("pine_stump") {
-        ("pine_stump", (width * 0.42).clamp(3.2, 7.5), 3.8)
+        ("pine_stump", (eff_width * 0.42).clamp(3.2, 7.5), 3.8)
     } else if library.contains_key("pine_trunk") {
-        ("pine_trunk", (width * 1.15).clamp(7.0, 18.0), 3.8)
+        ("pine_trunk", (eff_width * 1.15).clamp(7.0, 18.0), 3.8)
     } else {
         return None;
     };
     let inst = Instance {
         kind: kind.into(),
-        pose: Transform::from_translation(Vec3::new(ax as f32 + 0.5, root as f32, az as f32 + 0.5))
-            .with_rotation(Quat::from_rotation_y((seed & 1023) as f32 * 0.00614))
-            .with_scale(Vec3::new(sx, sy, sx)),
+        pose: Transform::from_translation(Vec3::new(
+            ax as f32 + 0.5 + var.jitter_xz.x,
+            root as f32 + var.base_sink,
+            az as f32 + 0.5 + var.jitter_xz.y,
+        ))
+        .with_rotation(Quat::from_rotation_y(var.yaw))
+        .with_scale(Vec3::new(sx, sy, sx)),
     };
     Some((inst, rows))
 }
@@ -2963,8 +3016,9 @@ pub(super) fn publish(
         }
 
         // 2. Authored planted pines (supports 1 stem `mat=5` + 1..=3 crown blocks `mat=4`)
+        let pine_entities = 1 + usize::from(batch.library.contains_key("pine_trunk"));
         let mut p_idx = 0usize;
-        while p_idx < kit.kinds.len() && total_instances < MAX_PROPS {
+        while p_idx < kit.kinds.len() && total_instances + pine_entities <= MAX_PROPS {
             if kit.kinds[p_idx] != "pine" || map.blocks[p_idx].material != 5 {
                 p_idx += 1;
                 continue;
@@ -3019,7 +3073,7 @@ pub(super) fn publish(
                             [crown.max[0], crown.max[2]],
                         ];
                         let slot_id = slots.len();
-                        total_instances += 1;
+                        total_instances += pine_entities;
                         slots.push(Slot {
                             spec: SlotSpec::PlantedTree {
                                 block_idx: p_idx,
@@ -3050,10 +3104,11 @@ pub(super) fn publish(
     //    AND layout-less default Полигон `BlastRange::new`!)
     if source.has_procedural_nature() {
         let zones = source.zones();
+        let pine_entities = 1 + usize::from(batch.library.contains_key("pine_trunk"));
         if batch.library.contains_key("pine") {
             for cz in w.origin[2].div_euclid(28)..=(w.span(2).end - 1).div_euclid(28) {
                 for cx in w.origin[0].div_euclid(28)..=(w.span(0).end - 1).div_euclid(28) {
-                    if total_instances >= MAX_PROPS {
+                    if total_instances + pine_entities > MAX_PROPS {
                         break;
                     }
                     if retained_forest.contains(&(cx, cz)) {
@@ -3073,7 +3128,7 @@ pub(super) fn publish(
                             [ev.anchor[0] + 10, ev.anchor[2] + 10],
                         ];
                         let slot_id = slots.len();
-                        total_instances += 1;
+                        total_instances += pine_entities;
                         slots.push(Slot {
                             spec: SlotSpec::ForestCell {
                                 cx,
@@ -3294,7 +3349,7 @@ pub(super) fn animate(
             }
             Projection::Orthographic(p) => viewport_px / p.area.height().max(1.0),
             _ => 1.0,
-        } * pose.scale.x;
+        } * plant.base_scale.x;
         match pine_lod(px, plant.lod) {
             0 => bucket_near += 1,
             1 => bucket_mid += 1,
@@ -3326,19 +3381,19 @@ pub(super) fn animate(
             }
             Projection::Orthographic(p) => viewport_px / p.area.height().max(1.0),
             _ => 1.0,
-        } * pose.scale.x;
+        } * plant.base_scale.x;
 
         if plant.pine {
             let mut lod = pine_lod(pixels, plant.lod);
             if lod == 0 {
-                if force_near_demote && (pixels < 120.0 || near_used >= allow_near) {
+                if force_near_demote && (pixels < 100.0 || near_used >= allow_near) {
                     lod = 1;
                 } else {
                     near_used += 1;
                 }
             }
             if lod == 1 {
-                if force_mid_demote && (pixels < 40.0 || mid_used >= allow_mid) {
+                if force_mid_demote && (pixels < 32.0 || mid_used >= allow_mid) {
                     lod = 2;
                 } else {
                     mid_used += 1;
@@ -3358,6 +3413,14 @@ pub(super) fn animate(
                             asset.material.clone()
                         };
                     }
+                    // Apply lateral XZ canopy fullness boost on mid/far LOD crowns while keeping
+                    // vertical height and paired opaque `pine_trunk` dimensions unchanged.
+                    let xz_boost = pine_lod_xz_boost(lod);
+                    pose.scale = Vec3::new(
+                        plant.base_scale.x * xz_boost,
+                        plant.base_scale.y,
+                        plant.base_scale.z * xz_boost,
+                    );
                     // Only near Cascade-0 `pine` crowns cast foliage shadows; `pine_mid`/`pine_far` skip shadow pass
                     // while the opaque paired `pine_trunk` continues casting crisp shadows.
                     if lod == 0 && asset.cast_shadow {
@@ -3766,6 +3829,7 @@ mod tests {
             .spawn((
                 Plant {
                     rest: Quat::IDENTITY,
+                    base_scale: Vec3::new(12., 28., 12.),
                     lod: 0,
                     pine: true,
                     trunk: false,
@@ -4323,12 +4387,12 @@ mod tests {
         assert!(app.world().get::<bevy::light::NotShadowCaster>(crown).is_none());
         assert!(app.world().get::<bevy::light::NotShadowCaster>(trunk).is_none());
 
-        // Place camera far away so pine switches to LOD 2 (`pine_far`) -> crown gains `NotShadowCaster`, trunk keeps casting shadows!
+        // Place camera at mid range (`z = 260`, ~32px -> LOD 1 `pine_mid`) -> crown gets 1.04x XZ boost, trunk stays unchanged!
         let cam = app
             .world_mut()
             .spawn((
                 GasCamera,
-                Transform::from_xyz(0.0, 20.0, 1200.0),
+                Transform::from_xyz(0.0, 15.0, 260.0),
                 Projection::Perspective(PerspectiveProjection {
                     fov: 75_f32.to_radians(),
                     ..default()
@@ -4336,8 +4400,32 @@ mod tests {
             ))
             .id();
         app.update();
+        assert_eq!(app.world().get::<Plant>(crown).unwrap().lod, 1);
+        assert_eq!(app.world().get::<Mesh3d>(crown).unwrap().0, m_mid);
+        let mid_scale = app.world().get::<Transform>(crown).unwrap().scale;
+        assert!((mid_scale.x - 12.0 * pine_lod_xz_boost(1)).abs() < 1e-4);
+        assert!((mid_scale.y - 28.0).abs() < 1e-4);
+        assert!((mid_scale.z - 12.0 * pine_lod_xz_boost(1)).abs() < 1e-4);
+        assert_eq!(
+            app.world().get::<Transform>(trunk).unwrap().scale,
+            Vec3::new(12.0, 28.0, 12.0),
+            "opaque pine_trunk must not inherit lateral canopy LOD boost"
+        );
+
+        // Place camera far away so pine switches to LOD 2 (`pine_far`) -> crown gains lateral XZ canopy boost + `NotShadowCaster`, trunk keeps casting shadows!
+        app.world_mut().get_mut::<Transform>(cam).unwrap().translation =
+            Vec3::new(0.0, 20.0, 1200.0);
+        app.update();
         assert_eq!(app.world().get::<Plant>(crown).unwrap().lod, 2);
         assert_eq!(app.world().get::<Mesh3d>(crown).unwrap().0, m_far);
+        let far_scale = app.world().get::<Transform>(crown).unwrap().scale;
+        assert!((far_scale.x - 12.0 * pine_lod_xz_boost(2)).abs() < 1e-4);
+        assert!((far_scale.y - 28.0).abs() < 1e-4);
+        assert!((far_scale.z - 12.0 * pine_lod_xz_boost(2)).abs() < 1e-4);
+        assert_eq!(
+            app.world().get::<Transform>(trunk).unwrap().scale,
+            Vec3::new(12.0, 28.0, 12.0)
+        );
         assert!(
             app.world().get::<bevy::light::NotShadowCaster>(crown).is_some(),
             "distant pine_far crown must skip shadows"
@@ -4351,7 +4439,7 @@ mod tests {
             Visibility::Inherited
         );
 
-        // Move camera close (Cascade-0) + advance wind time -> crown regains shadow casting & sways in lockstep with trunk!
+        // Move camera close (Cascade-0) + advance wind time -> crown restores exact base_scale, regains shadow casting & sways in lockstep with trunk!
         app.world_mut().get_mut::<Transform>(cam).unwrap().translation =
             Vec3::new(0.0, 5.0, 40.0);
         app.world_mut()
@@ -4362,6 +4450,11 @@ mod tests {
         app.update();
         assert_eq!(app.world().get::<Plant>(crown).unwrap().lod, 0);
         assert_eq!(app.world().get::<Mesh3d>(crown).unwrap().0, m_pine);
+        assert_eq!(
+            app.world().get::<Transform>(crown).unwrap().scale,
+            Vec3::new(12.0, 28.0, 12.0),
+            "returning to LOD 0 must restore exact base_scale with zero drift"
+        );
         assert!(
             app.world().get::<bevy::light::NotShadowCaster>(crown).is_none(),
             "near Cascade-0 pine crown must cast shadows"
@@ -4810,7 +4903,7 @@ mod tests {
     }
 
     #[test]
-    fn world_bindings_woodland_foliage_uses_deterministic_four_tone_shared_handles() {
+    fn world_bindings_woodland_foliage_uses_deterministic_six_tone_shared_handles() {
         let layout = modding::range::RangeLayout::from_ron(
             r#"(
                 size: (256, 128, 256),
@@ -4876,22 +4969,23 @@ mod tests {
         let pine_tones = lib["pine"]
             .foliage_tones
             .as_ref()
-            .expect("pine must have 4 shared foliage tones");
+            .expect("pine must have 6 shared foliage tones");
+        assert_eq!(pine_tones.len(), pack::FOLIAGE_TONE_COUNT);
         for k in ["pine_mid", "pine_far", "shrub"] {
             assert_eq!(
                 lib[k].foliage_tones.as_ref(),
                 Some(pine_tones),
-                "{k} must share the exact same 4 FoliageCards material handles as pine"
+                "{k} must share the exact same 6 FoliageCards material handles as pine"
             );
         }
 
-        // Spawn 16 woodland foliage instances on a 4x4 world-cell grid across pine/pine_mid/pine_far/shrub
-        // and verify deterministic hash assignment and total unique material handle count <= 4.
+        // Spawn 36 woodland foliage instances on a 6x6 world-cell grid across pine/pine_mid/pine_far/shrub
+        // and verify deterministic hash assignment and total unique material handle count == 6.
         let mut instances = Vec::new();
         let kinds = ["pine", "pine_mid", "pine_far", "shrub"];
-        for row in 0..4i32 {
-            for col in 0..4i32 {
-                let idx = (row * 4 + col) as usize;
+        for row in 0..6i32 {
+            for col in 0..6i32 {
+                let idx = (row * 6 + col) as usize;
                 let x = 10 + col * 7;
                 let z = 13 + row * 11;
                 instances.push(Instance {
@@ -4930,18 +5024,20 @@ mod tests {
             unique_foliage_handles.insert(mat_h.id());
         }
         assert!(
-            !unique_foliage_handles.is_empty() && unique_foliage_handles.len() <= 4,
-            "shared woodland foliage material handles must be <= 4, got {}",
+            !unique_foliage_handles.is_empty()
+                && unique_foliage_handles.len() <= pack::FOLIAGE_TONE_COUNT,
+            "shared woodland foliage material handles must be <= {}, got {}",
+            pack::FOLIAGE_TONE_COUNT,
             unique_foliage_handles.len()
         );
         assert_eq!(
             unique_foliage_handles.len(),
-            4,
-            "16 varied world cells should exercise all 4 woodland foliage tones"
+            pack::FOLIAGE_TONE_COUNT,
+            "36 varied world cells should exercise all 6 woodland foliage tones"
         );
 
         // Run animate() with far camera -> pine switches to LOD 2 (`pine_far`) while
-        // preserving its exact assigned foliage tone handle!
+        // preserving its exact assigned foliage tone handle and boosting XZ canopy volume!
         app.update();
         for &e in &spawned {
             let Some(plant) = app.world().get::<Plant>(e) else {
@@ -4951,7 +5047,10 @@ mod tests {
                 continue;
             }
             assert_eq!(plant.lod, 2, "far camera should switch pine to pine_far");
-            let pos = app.world().get::<Transform>(e).unwrap().translation;
+            let tr = app.world().get::<Transform>(e).unwrap();
+            let pos = tr.translation;
+            assert!((tr.scale.x - 12.0 * pine_lod_xz_boost(2)).abs() < 1e-4);
+            assert!((tr.scale.y - 24.0).abs() < 1e-4);
             let expected_idx = pack::foliage_tone_index(pos.x.floor() as i32, pos.z.floor() as i32);
             let mat_h = &app
                 .world()
@@ -5469,6 +5568,163 @@ mod tests {
             app.world().resource::<GasInput>().params.world_quality.x,
             1.0,
             "F3 PolygonModels(false) must keep world_quality.x == 1.0 in modern moods"
+        );
+    }
+
+    #[test]
+    fn world_bindings_living_forest_variation_grounded_and_falling_pine_matches_pose() {
+        let sim = BlastRange::new(super::super::config(false, false));
+        let mut gas = GasInput::default();
+        gas.params.world_quality.x = 1.0;
+        gas.params.world_quality.y = 1.0;
+        let win = TerrainWindow {
+            origin: [64, 0, 64],
+            dims: [256, 128, 256],
+        };
+        gas.terrain_words = Arc::new(vec![0u32; win.words()]);
+        gas.terrain_column_top = vec![0; (win.dims[0] * win.dims[2]) as usize];
+        super::super::write_window(&sim, &mut gas, win, None);
+
+        let mut app = App::new();
+        app.insert_resource(test_scene(sim));
+        app.insert_resource(Recipes {
+            maps: Vec::new(),
+            shapes: pack::SHAPES.to_vec(),
+        });
+        app.insert_resource(gas);
+        app.init_resource::<Batch>();
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.add_systems(Update, (publish, animate).chain());
+        // Distant camera so forest pines enter `pine_far` (LOD 2) with lateral canopy boost.
+        app.world_mut().spawn((
+            GasCamera,
+            Transform::from_xyz(192.0, 120.0, 1450.0)
+                .looking_at(Vec3::new(192.0, 20.0, 192.0), Vec3::Y),
+            Projection::Perspective(PerspectiveProjection {
+                fov: 75_f32.to_radians(),
+                ..default()
+            }),
+        ));
+        app.update();
+
+        let live_total = app
+            .world_mut()
+            .query_filtered::<Entity, With<WorldProp>>()
+            .iter(app.world())
+            .count();
+        assert!(live_total <= MAX_PROPS, "entity count must stay <= MAX_PROPS");
+
+        // Inspect standing ForestCell slots: every pine must have grounded base sink,
+        // bounded organic lean <= 3.8 deg, horizontal jitter <= +-0.35 staying inside its anchor cell,
+        // and crown + trunk sharing exact translation & rotation!
+        let mut target_slot: Option<([i32; 3], Vec<(Entity, Transform)>)> = None;
+        let mut heights = Vec::new();
+        {
+            let batch = app.world().resource::<Batch>();
+            for slot in &batch.slots {
+                let SlotSpec::ForestCell {
+                    anchor,
+                    stump: false,
+                    ..
+                } = slot.spec
+                else {
+                    continue;
+                };
+                assert_eq!(slot.entities.len(), 2, "standing pine must pair crown + trunk");
+                let crown = slot.entities[0];
+                let trunk = slot.entities[1];
+                let c_tr = *app.world().get::<Transform>(crown).unwrap();
+                let t_tr = *app.world().get::<Transform>(trunk).unwrap();
+                let c_plant = app.world().get::<Plant>(crown).unwrap();
+                let var = pine_variation(anchor[0], anchor[2]);
+
+                assert_eq!(c_tr.translation, t_tr.translation);
+                assert_eq!(c_tr.rotation, t_tr.rotation);
+                assert_eq!(c_tr.translation.x.floor() as i32, anchor[0]);
+                assert_eq!(c_tr.translation.z.floor() as i32, anchor[2]);
+                let dy = c_tr.translation.y - anchor[1] as f32;
+                assert!(
+                    (render::world_props::instances::PINE_BASE_SINK_MIN - 1e-5
+                        ..=render::world_props::instances::PINE_BASE_SINK_MAX + 1e-5)
+                        .contains(&dy),
+                    "pine base sink {dy} out of grounded range"
+                );
+                assert!((c_tr.translation.x - (anchor[0] as f32 + 0.5)).abs() <= 0.351);
+                assert!((c_tr.translation.z - (anchor[2] as f32 + 0.5)).abs() <= 0.351);
+                let up = c_tr.rotation * Vec3::Y;
+                let lean = up.y.clamp(-1.0, 1.0).acos();
+                assert!(
+                    lean <= render::world_props::instances::PINE_MAX_LEAN_RAD + 1e-3,
+                    "pine lean {lean} exceeded 3.8 deg"
+                );
+                assert_eq!(c_plant.lod, 2, "far camera should switch forest pine to pine_far");
+                assert!(
+                    (c_tr.scale.x - c_plant.base_scale.x * pine_lod_xz_boost(2)).abs() < 1e-4,
+                    "pine_far crown must apply lateral XZ boost"
+                );
+                assert_eq!(
+                    t_tr.scale, c_plant.base_scale,
+                    "paired pine_trunk must keep unboosted base_scale"
+                );
+                assert!((c_tr.scale.y - t_tr.scale.y).abs() < 1e-4);
+                let _ = var;
+                heights.push(c_tr.scale.y);
+                if target_slot.is_none() {
+                    target_slot = Some((anchor, vec![(crown, c_tr), (trunk, t_tr)]));
+                }
+            }
+        }
+        assert!(heights.len() >= 4, "expected multiple forest pines, got {}", heights.len());
+        let min_h = heights.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_h = heights.iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            max_h > min_h * 1.15,
+            "living forest pines should show clear height diversity (min={min_h}, max={max_h})"
+        );
+
+        // Sever trunk of target pine while in LOD 2 -> FallingPine must inherit EXACT live pose!
+        let (target_anchor, before_poses) = target_slot.unwrap();
+        let cut = [target_anchor[0], target_anchor[1] + 2, target_anchor[2]];
+        {
+            let mut g = app.world_mut().resource_mut::<GasInput>();
+            let idx = g.window.index(cut).unwrap();
+            let words = Arc::make_mut(&mut g.terrain_words);
+            words[idx / 8] &= !(15 << ((idx % 8) * 4));
+            g.publish_terrain(std::iter::once(idx / 8..idx / 8 + 1));
+            g.prop_dirty = true;
+        }
+        app.update();
+        for (entity, expected_tr) in before_poses {
+            let fp = app
+                .world()
+                .get::<FallingPine>(entity)
+                .expect("felled pine entity must become FallingPine");
+            assert_eq!(fp.pivot, expected_tr.translation);
+            assert_eq!(fp.rest, expected_tr.rotation);
+            assert_eq!(fp.base_scale, expected_tr.scale);
+        }
+
+        // Teardown via F3 -> zero leaked WorldProp or FallingPine entities!
+        app.world_mut()
+            .resource_mut::<GasInput>()
+            .params
+            .world_quality
+            .x = 0.0;
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<WorldProp>>()
+                .iter(app.world())
+                .count(),
+            0
+        );
+        assert_eq!(
+            app.world_mut()
+                .query::<&FallingPine>()
+                .iter(app.world())
+                .count(),
+            0
         );
     }
 }

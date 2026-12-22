@@ -62,30 +62,39 @@ pub fn window_emissive_for_mood(mood: Mood) -> LinearRgba {
     }
 }
 
-/// 4 subtle natural botanical tint multipliers for woodland foliage (`pine`, `pine_mid`,
-/// `pine_far`, and `shrub`), sharing the exact same `FoliageCards` PBR textures.
-pub const FOLIAGE_TONE_TINTS: [[f32; 3]; 4] = [
-    [0.90, 0.95, 0.92], // 0: deep spruce
-    [1.00, 1.00, 1.00], // 1: sunlit pine
-    [1.06, 1.01, 0.86], // 2: alpine olive
-    [1.12, 0.96, 0.78], // 3: warm autumn-tinted spruce
+/// Number of pre-baked woodland foliage botanical tone variants sharing the same `FoliageCards` PBR textures.
+pub const FOLIAGE_TONE_COUNT: usize = 6;
+
+/// 6 natural botanical tint multipliers for woodland foliage (`pine`, `pine_mid`,
+/// `pine_far`, and `shrub`), sharing the exact same `FoliageCards` PBR textures (0 extra VRAM).
+pub const FOLIAGE_TONE_TINTS: [[f32; 3]; FOLIAGE_TONE_COUNT] = [
+    [0.86, 0.93, 0.91], // 0: deep blue-spruce
+    [1.00, 1.00, 1.00], // 1: sunlit highland pine
+    [1.05, 1.01, 0.85], // 2: alpine olive
+    [1.12, 0.97, 0.79], // 3: sun-warmed conifer
+    [0.80, 0.88, 0.81], // 4: mossy-dark old-growth fir
+    [0.93, 0.99, 0.88], // 5: fresh young conifer
 ];
 
-/// Deterministic 4-tone woodland foliage variant index from integer world-cell `(x, z)`.
+/// Deterministic 6-tone woodland foliage variant index from integer world-cell `(x, z)`.
 #[inline]
 pub const fn foliage_tone_index(x: i32, z: i32) -> usize {
-    (((x as u32).wrapping_mul(73_856_093) ^ (z as u32).wrapping_mul(19_349_663)) & 3) as usize
+    let mut h = (x as u32).wrapping_mul(73_856_093) ^ (z as u32).wrapping_mul(19_349_663);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    (h % FOLIAGE_TONE_COUNT as u32) as usize
 }
 
-/// True for woodland canopy/understory props that share the 4-tone `FoliageCards` palette.
+/// True for woodland canopy/understory props that share the 6-tone `FoliageCards` palette.
 #[inline]
 pub fn is_woodland_foliage_kind(kind: &str) -> bool {
     matches!(kind, "pine" | "pine_mid" | "pine_far" | "shrub")
 }
 
-/// Build 4 pre-baked `StandardMaterial` variants from a base `FoliageCards` material,
+/// Build 6 pre-baked `StandardMaterial` variants from a base `FoliageCards` material,
 /// sharing every texture handle while applying subtle natural botanical tints.
-pub fn foliage_tone_materials(base: &StandardMaterial) -> [StandardMaterial; 4] {
+pub fn foliage_tone_materials(base: &StandardMaterial) -> [StandardMaterial; FOLIAGE_TONE_COUNT] {
     let base_lin = base.base_color.to_linear();
     FOLIAGE_TONE_TINTS.map(|[r, g, b]| {
         let mut m = base.clone();
@@ -861,7 +870,7 @@ fn world_props_synthesized_facade_windows_match_casements_and_glow_at_dusk() {
 }
 
 #[test]
-fn world_props_foliage_four_tone_variants_share_textures_and_hash_deterministically() {
+fn world_props_foliage_six_tone_variants_share_textures_and_hash_deterministically() {
     let mut lib = decode(SHAPES).expect("builtin SHAPES");
     let mut images = Assets::<Image>::default();
     let sets = surface::SurfaceKind::ALL.map(surface::build_surface);
@@ -869,7 +878,8 @@ fn world_props_foliage_four_tone_variants_share_textures_and_hash_deterministica
 
     let pine = &lib["pine"];
     let variants = foliage_tone_materials(&pine.material);
-    assert_eq!(variants.len(), 4);
+    assert_eq!(variants.len(), FOLIAGE_TONE_COUNT);
+    assert_eq!(FOLIAGE_TONE_COUNT, 6);
     for (i, mat) in variants.iter().enumerate() {
         assert_eq!(mat.base_color_texture, pine.material.base_color_texture);
         assert_eq!(mat.normal_map_texture, pine.material.normal_map_texture);
@@ -884,15 +894,16 @@ fn world_props_foliage_four_tone_variants_share_textures_and_hash_deterministica
         assert!((lin.blue - FOLIAGE_TONE_TINTS[i][2]).abs() < 1e-5);
     }
 
-    let mut seen = [false; 4];
-    for z in 0..16 {
-        for x in 0..16 {
+    let mut seen = [false; FOLIAGE_TONE_COUNT];
+    for z in -8..16 {
+        for x in -8..16 {
             let idx = foliage_tone_index(x, z);
+            assert!(idx < FOLIAGE_TONE_COUNT);
             assert_eq!(idx, foliage_tone_index(x, z));
             seen[idx] = true;
         }
     }
-    assert!(seen.iter().all(|&v| v), "hash must cover all 4 botanical tones");
+    assert!(seen.iter().all(|&v| v), "hash must cover all 6 botanical tones");
     for k in ["pine", "pine_mid", "pine_far", "shrub"] {
         assert!(is_woodland_foliage_kind(k));
     }
