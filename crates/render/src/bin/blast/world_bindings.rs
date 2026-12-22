@@ -3817,6 +3817,17 @@ mod tests {
     }
 
     #[test]
+    fn world_bindings_proving_ground_v2_matches_embedded_pack() {
+        let kit: pack::Kit = serde_json::from_slice(pack::MAPS[8]).unwrap();
+        let raw = include_str!("../../../../../data/range-proving-ground-v2.ron");
+        let layout = modding::range::RangeLayout::from_ron(raw).unwrap();
+        assert!(
+            matches_map(&kit, &layout),
+            "proving-ground-v2.bin must match data/range-proving-ground-v2.ron"
+        );
+    }
+
+    #[test]
     fn world_bindings_recipes_load_gracefully_handles_bad_manifest_and_retains_builtins() {
         let sim = BlastRange::new(super::super::config(false, false));
         let missing = std::path::PathBuf::from("out/__nonexistent_world_kit__/manifest.json");

@@ -4,10 +4,15 @@
 //! at startup (`< 15 ms`, zero external files required) with an optional override hook for
 //! future `assets/packs/audio_sfx.vpak` (`ASFX` v1) content packs.
 
+use bevy::audio::{AudioSource, Decodable};
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 use std::path::Path;
 use std::sync::Arc;
+
+const MAX_PACK_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_ENTRY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PACK_ENTRIES: usize = 256;
 
 pub const SAMPLE_RATE: u32 = 44_100;
 const SAMPLE_RATE_F: f32 = SAMPLE_RATE as f32;
@@ -726,55 +731,117 @@ pub fn try_load_override_pack() -> BTreeMap<SfxKind, Arc<[u8]>> {
     try_load_override_pack_from(Path::new("assets/packs/audio_sfx.vpak"))
 }
 
-pub fn try_load_override_pack_from(path: &Path) -> BTreeMap<SfxKind, Arc<[u8]>> {
-    let mut out = BTreeMap::new();
-    let Ok(bytes) = std::fs::read(path) else {
-        return out;
+fn is_decodable_audio(bytes: &Arc<[u8]>) -> bool {
+    let source = AudioSource {
+        bytes: Arc::clone(bytes),
     };
-    if bytes.len() < 12 || &bytes[0..4] != b"ASFX" {
-        return out;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let mut decoder = source.decoder();
+        decoder.next().is_some()
+    }))
+    .unwrap_or(false)
+}
+
+pub fn try_load_override_pack_from(path: &Path) -> BTreeMap<SfxKind, Arc<[u8]>> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return BTreeMap::new();
+    };
+    if !meta.is_file() || meta.len() < 12 || meta.len() > MAX_PACK_BYTES {
+        return BTreeMap::new();
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return BTreeMap::new();
+    };
+    if bytes.len() < 12 || (bytes.len() as u64) > MAX_PACK_BYTES || &bytes[0..4] != b"ASFX" {
+        return BTreeMap::new();
     }
     let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
     if version != 1 {
-        return out;
+        return BTreeMap::new();
     }
     let count = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    if count > MAX_PACK_ENTRIES {
+        return BTreeMap::new();
+    }
+
     let mut pos = 12usize;
-    for _ in 0..count.min(256) {
-        if pos + 2 > bytes.len() {
-            break;
+    let mut parsed: Vec<(Option<SfxKind>, std::ops::Range<usize>)> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let Some(key_len_end) = pos.checked_add(2) else {
+            return BTreeMap::new();
+        };
+        if key_len_end > bytes.len() {
+            return BTreeMap::new();
         }
         let key_len = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
-        pos += 2;
-        if pos + key_len + 4 > bytes.len() {
-            break;
+        pos = key_len_end;
+        if key_len == 0 {
+            return BTreeMap::new();
         }
-        let Ok(key) = std::str::from_utf8(&bytes[pos..pos + key_len]) else {
-            break;
+        let Some(key_end) = pos.checked_add(key_len) else {
+            return BTreeMap::new();
         };
-        pos += key_len;
-        let data_len =
-            u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
-                as usize;
-        pos += 4;
-        if pos + data_len > bytes.len() {
-            break;
+        let Some(data_len_end) = key_end.checked_add(4) else {
+            return BTreeMap::new();
+        };
+        if data_len_end > bytes.len() {
+            return BTreeMap::new();
         }
-        if let Some(kind) = SfxKind::ALL.iter().copied().find(|k| k.pack_key() == key) {
-            out.insert(kind, Arc::from(&bytes[pos..pos + data_len]));
+        let Ok(key) = std::str::from_utf8(&bytes[pos..key_end]) else {
+            return BTreeMap::new();
+        };
+        let data_len = u32::from_le_bytes([
+            bytes[key_end],
+            bytes[key_end + 1],
+            bytes[key_end + 2],
+            bytes[key_end + 3],
+        ]) as usize;
+        pos = data_len_end;
+        if data_len == 0 || data_len > MAX_ENTRY_BYTES {
+            return BTreeMap::new();
         }
-        pos += data_len;
+        let Some(data_end) = pos.checked_add(data_len) else {
+            return BTreeMap::new();
+        };
+        if data_end > bytes.len() {
+            return BTreeMap::new();
+        }
+        let kind = SfxKind::ALL.iter().copied().find(|k| k.pack_key() == key);
+        parsed.push((kind, pos..data_end));
+        pos = data_end;
+    }
+
+    // Reject truncated or trailing-garbage containers atomically.
+    if pos != bytes.len() {
+        return BTreeMap::new();
+    }
+
+    let mut out = BTreeMap::new();
+    for (kind, range) in parsed {
+        let Some(kind) = kind else {
+            continue;
+        };
+        let audio: Arc<[u8]> = Arc::from(&bytes[range]);
+        if is_decodable_audio(&audio) {
+            out.insert(kind, audio);
+        }
     }
     out
 }
 
-/// Build the full studio SFX bank in memory (procedural synth + optional `.vpak` overrides).
-pub fn build_wav_bank() -> [Arc<[u8]>; SfxKind::COUNT] {
-    let mut overrides = try_load_override_pack();
+/// Build the full studio SFX bank in memory using pre-loaded overrides (falling back to procedural synth).
+pub fn build_wav_bank_with_overrides(
+    mut overrides: BTreeMap<SfxKind, Arc<[u8]>>,
+) -> [Arc<[u8]>; SfxKind::COUNT] {
     std::array::from_fn(|i| {
         let kind = SfxKind::ALL[i];
         overrides
             .remove(&kind)
             .unwrap_or_else(|| synthesize_wav(kind))
     })
+}
+
+/// Build the full studio SFX bank in memory (procedural synth + optional `.vpak` overrides).
+pub fn build_wav_bank() -> [Arc<[u8]>; SfxKind::COUNT] {
+    build_wav_bank_with_overrides(try_load_override_pack())
 }

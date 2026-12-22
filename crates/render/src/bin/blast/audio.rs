@@ -245,6 +245,7 @@ pub fn pitch_jitter(kind: SfxKind, seed: u32) -> f32 {
 #[derive(Resource, Default)]
 pub struct VoicePool {
     voices: Vec<ActiveVoice>,
+    pending_expired: Vec<Entity>,
     dedup: VecDeque<DedupEntry>,
     next_id: u64,
     pub total_admitted: u64,
@@ -268,9 +269,18 @@ impl VoicePool {
         self.voices.iter().filter(|v| v.is_world).count()
     }
 
-    /// Expire finished voices and stale dedup entries at time `now` (seconds).
-    pub fn prune(&mut self, now: f32) {
-        self.voices.retain(|v| now < v.expires_at);
+    fn expire_slots(&mut self, now: f32) {
+        let pending = &mut self.pending_expired;
+        self.voices.retain(|v| {
+            if now < v.expires_at {
+                true
+            } else {
+                if let Some(e) = v.entity {
+                    pending.push(e);
+                }
+                false
+            }
+        });
         while let Some(front) = self.dedup.front() {
             if now - front.time > DEDUP_WINDOW_SECS {
                 self.dedup.pop_front();
@@ -280,10 +290,18 @@ impl VoicePool {
         }
     }
 
+    /// Expire finished voices and stale dedup entries at time `now` (seconds).
+    /// Returns any ECS `Entity` handles owned by expired slots so the caller can stop/despawn them.
+    pub fn prune(&mut self, now: f32) -> Vec<Entity> {
+        self.expire_slots(now);
+        std::mem::take(&mut self.pending_expired)
+    }
+
     /// Remove a voice entry whose ECS entity already finished and despawned.
     pub fn retain_entities<F: Fn(Entity) -> bool>(&mut self, is_alive: F) {
         self.voices
             .retain(|v| v.entity.map_or(true, |e| is_alive(e)));
+        self.pending_expired.retain(|&e| is_alive(e));
     }
 
     /// Attach the spawned Bevy `Entity` to a freshly admitted voice slot.
@@ -313,7 +331,8 @@ impl VoicePool {
 
     /// Silence and remove ALL active voices (world + UI), e.g. on mute.
     pub fn silence_all(&mut self) -> Vec<Entity> {
-        let removed = self.voices.iter().filter_map(|v| v.entity).collect();
+        let mut removed = std::mem::take(&mut self.pending_expired);
+        removed.extend(self.voices.iter().filter_map(|v| v.entity));
         self.voices.clear();
         self.dedup.clear();
         removed
@@ -340,7 +359,7 @@ impl VoicePool {
             return None;
         }
 
-        self.prune(now);
+        self.expire_slots(now);
 
         // 1. Spatial / temporal deduplication
         if let Some(pos) = req.pos {
@@ -679,44 +698,63 @@ fn observe_and_play(
     mut pool: ResMut<VoicePool>,
     mut obs: ResMut<AudioObserver>,
     ui_clicks: Query<&Interaction, Changed<Interaction>>,
-    live_world_voices: Query<(Entity, Option<&AudioSink>), With<WorldSfxVoice>>,
-    live_ui_voices: Query<(Entity, Option<&AudioSink>), With<UiSfxVoice>>,
-    mut ambient_sinks: Query<(Entity, Option<&mut AudioSink>), With<AmbientBedVoice>>,
+    live_world_voices: Query<
+        (Entity, Option<&AudioSink>),
+        (
+            With<WorldSfxVoice>,
+            Without<UiSfxVoice>,
+            Without<AmbientBedVoice>,
+        ),
+    >,
+    live_ui_voices: Query<
+        (Entity, Option<&AudioSink>),
+        (
+            With<UiSfxVoice>,
+            Without<WorldSfxVoice>,
+            Without<AmbientBedVoice>,
+        ),
+    >,
+    mut ambient_sinks: Query<
+        (Entity, Option<&mut AudioSink>),
+        (
+            With<AmbientBedVoice>,
+            Without<WorldSfxVoice>,
+            Without<UiSfxVoice>,
+        ),
+    >,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.25);
     obs.clock_secs += dt;
     let now = obs.clock_secs;
 
-    // 1. Reconcile pooled entity handles with live ECS entities.
-    pool.retain_entities(|e| live_world_voices.contains(e) || live_ui_voices.contains(e));
-    pool.prune(now);
-
-    // 2. Hard headless/mute gate: silence everything and emit 0 voices.
+    // 1. Hard headless/mute gate: silence & sweep every live ECS voice immediately.
     if cfg.headless_silent || cfg.muted {
-        let evicted = pool.silence_all();
-        for e in evicted {
-            if let Ok((_, sink)) = live_world_voices.get(e) {
-                if let Some(s) = sink {
-                    s.stop();
-                }
-                commands.entity(e).despawn();
-            } else if let Ok((_, sink)) = live_ui_voices.get(e) {
-                if let Some(s) = sink {
-                    s.stop();
-                }
-                commands.entity(e).despawn();
+        let _ = pool.silence_all();
+        for (e, sink) in &live_world_voices {
+            if let Some(s) = sink {
+                s.stop();
             }
+            commands.entity(e).despawn();
         }
-        if let Some(ae) = obs.ambient_entity.take() {
-            if let Ok((_, sink)) = ambient_sinks.get_mut(ae) {
-                if let Some(s) = sink {
-                    s.stop();
-                }
-                commands.entity(ae).despawn();
+        for (e, sink) in &live_ui_voices {
+            if let Some(s) = sink {
+                s.stop();
             }
+            commands.entity(e).despawn();
+        }
+        obs.ambient_entity = None;
+        for (ae, sink) in &mut ambient_sinks {
+            if let Some(s) = sink {
+                s.stop();
+            }
+            commands.entity(ae).despawn();
         }
         return;
     }
+
+    // 2. Reconcile pooled entity handles with live ECS entities and collect expired slots.
+    pool.retain_entities(|e| live_world_voices.contains(e) || live_ui_voices.contains(e));
+    let expired = pool.prune(now);
 
     let in_session = frontend::in_session(menu);
     let world_silent = scene.paused || !in_session;
@@ -725,24 +763,38 @@ fn observe_and_play(
     let sim = &scene.sim;
     let generation_changed = obs.generation != Some(scene.generation);
     let tick_rewound = obs.last_tick.is_some_and(|prev| sim.tick < prev);
-    if !obs.primed || generation_changed || tick_rewound {
+    let reset_world = !obs.primed || generation_changed || tick_rewound;
+    if reset_world {
         obs.reset_for_generation(scene.generation, sim);
-        let evicted = pool.silence_world();
-        for e in evicted {
-            if let Ok((_, sink)) = live_world_voices.get(e) {
+    }
+
+    // 4. Pause/menu/reset sweep + expired voice cleanup (despawns each entity at most once).
+    //    Stopping and despawning expired slots eliminates both the no-device ECS entity leak
+    //    (AudioOutput.stream == None) and any post-expires_at / custom-duration tail escape.
+    if reset_world || world_silent {
+        let _ = pool.silence_world();
+        for (e, sink) in &live_world_voices {
+            if let Some(s) = sink {
+                s.stop();
+            }
+            commands.entity(e).despawn();
+        }
+        for e in expired {
+            if let Ok((_, sink)) = live_ui_voices.get(e) {
                 if let Some(s) = sink {
                     s.stop();
                 }
                 commands.entity(e).despawn();
             }
         }
-    }
-
-    // 4. Pause/menu gate: silence all world combat & ambient voices immediately, keep UI active.
-    if world_silent {
-        let evicted = pool.silence_world();
-        for e in evicted {
+    } else {
+        for e in expired {
             if let Ok((_, sink)) = live_world_voices.get(e) {
+                if let Some(s) = sink {
+                    s.stop();
+                }
+                commands.entity(e).despawn();
+            } else if let Ok((_, sink)) = live_ui_voices.get(e) {
                 if let Some(s) = sink {
                     s.stop();
                 }
@@ -790,8 +842,9 @@ fn observe_and_play(
                 obs.ambient_entity = Some(entity);
             }
         }
-    } else if let Some(ae) = obs.ambient_entity.take() {
-        if let Ok((_, sink)) = ambient_sinks.get_mut(ae) {
+    } else {
+        obs.ambient_entity = None;
+        for (ae, sink) in &mut ambient_sinks {
             if let Some(s) = sink {
                 s.stop();
             }
@@ -1092,13 +1145,12 @@ fn observe_and_play(
                 if let Some(s) = sink {
                     s.stop();
                 }
-                commands.entity(victim_entity).despawn();
             } else if let Ok((_, sink)) = live_ui_voices.get(victim_entity) {
                 if let Some(s) = sink {
                     s.stop();
                 }
-                commands.entity(victim_entity).despawn();
             }
+            commands.entity(victim_entity).despawn();
         }
         let settings = PlaybackSettings::DESPAWN
             .with_volume(Volume::Linear(decision.gain))
@@ -1530,5 +1582,344 @@ mod tests {
             seen_max = seen_max.max(p);
         }
         assert!(seen_max - seen_min > 0.05, "pitch jitter must vary across seeds");
+    }
+
+    fn minimal_test_scene(paused: bool) -> Scene {
+        Scene {
+            sim: BlastRange::new(super::super::config(false, false)),
+            generation: 0,
+            energy: false,
+            anni: false,
+            paused,
+            frame: 0,
+            finish: 0,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 0,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: false,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: true,
+            notice: String::new(),
+        }
+    }
+
+    #[test]
+    fn voice_pool_prune_returns_expired_entities() {
+        let mut world = World::new();
+        let e_short = world.spawn_empty().id();
+        let e_long = world.spawn_empty().id();
+
+        let mut pool = VoicePool::default();
+        let focus = Vec3::ZERO;
+
+        let short = pool
+            .admit(
+                PlayRequest::ui(SfxKind::UiClick, 1),
+                0.0,
+                focus,
+                240.0,
+                false,
+                false,
+                false,
+                1.0,
+            )
+            .expect("UiClick admitted");
+        pool.bind_entity(short.voice_id, e_short);
+
+        let long = pool
+            .admit(
+                PlayRequest::world(SfxKind::NuclearDetonation, focus, 2),
+                0.0,
+                focus,
+                240.0,
+                false,
+                false,
+                false,
+                1.0,
+            )
+            .expect("Nuclear admitted");
+        pool.bind_entity(long.voice_id, e_long);
+
+        // Neither expired yet at t = 0.01s
+        assert!(pool.prune(0.01).is_empty());
+        assert_eq!(pool.active_count(), 2);
+
+        // UiClick (~0.048s) expires by t = 0.20s, Nuclear (~1.65s) stays alive
+        let expired_mid = pool.prune(0.20);
+        assert_eq!(expired_mid, vec![e_short]);
+        assert_eq!(pool.active_count(), 1);
+
+        // Nuclear expires by t = 3.0s
+        let expired_late = pool.prune(3.0);
+        assert_eq!(expired_late, vec![e_long]);
+        assert_eq!(pool.active_count(), 0);
+    }
+
+    #[test]
+    fn audio_plugin_app_update_has_zero_b0001_conflict_and_sweeps_expired_pause_mute() {
+        // 1. Headless mode: installs plugin, runs app.update() with zero B0001 panic and zero bank/voices.
+        let mut headless_app = App::new();
+        headless_app
+            .insert_resource(Time::<()>::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Assets<AudioSource>>()
+            .init_resource::<fire::Effects>()
+            .insert_resource(minimal_test_scene(false))
+            .add_plugins(plugin(AudioConfig::new(true, false)));
+        headless_app.update();
+        assert!(headless_app.world().get_resource::<SfxBank>().is_none());
+
+        // 2. Live mode: installs plugin, runs app.update() with zero B0001 panic & creates SfxBank.
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Assets<AudioSource>>()
+            .init_resource::<fire::Effects>()
+            .insert_resource(minimal_test_scene(false))
+            .add_plugins(plugin(AudioConfig::new(false, false)));
+        app.update();
+        assert!(app.world().get_resource::<SfxBank>().is_some());
+
+        // 3. No-device ECS entity expiration: voices without AudioSink (AudioOutput.stream == None)
+        //    must be despawned once their VoicePool slot expires.
+        let now = app.world().resource::<AudioObserver>().clock_secs;
+        let world_voice = app.world_mut().spawn(WorldSfxVoice).id();
+        let ui_voice = app.world_mut().spawn(UiSfxVoice).id();
+        {
+            let mut pool = app.world_mut().resource_mut::<VoicePool>();
+            let d_world = pool
+                .admit(
+                    PlayRequest::world(SfxKind::AutocannonBurst, Vec3::ZERO, 11),
+                    now,
+                    Vec3::ZERO,
+                    240.0,
+                    false,
+                    false,
+                    false,
+                    1.0,
+                )
+                .unwrap();
+            pool.bind_entity(d_world.voice_id, world_voice);
+            let d_ui = pool
+                .admit(
+                    PlayRequest::ui(SfxKind::UiClick, 12),
+                    now,
+                    Vec3::ZERO,
+                    240.0,
+                    false,
+                    false,
+                    false,
+                    1.0,
+                )
+                .unwrap();
+            pool.bind_entity(d_ui.voice_id, ui_voice);
+        }
+        // Advance clock past both durations (AutocannonBurst ~0.18s, UiClick ~0.048s)
+        app.world_mut()
+            .resource_mut::<Time<()>>()
+            .advance_by(std::time::Duration::from_millis(250));
+        app.update();
+        let world_count = app
+            .world_mut()
+            .query_filtered::<Entity, With<WorldSfxVoice>>()
+            .iter(app.world())
+            .count();
+        let ui_count = app
+            .world_mut()
+            .query_filtered::<Entity, With<UiSfxVoice>>()
+            .iter(app.world())
+            .count();
+        assert_eq!(world_count, 0, "expired WorldSfxVoice must be despawned");
+        assert_eq!(ui_count, 0, "expired UiSfxVoice must be despawned");
+
+        // 4. Pause sweep: even untracked/post-expiry WorldSfxVoice entities are swept on Pause,
+        //    while active UiSfxVoice remains alive.
+        let _orphan_world = app.world_mut().spawn(WorldSfxVoice).id();
+        let kept_ui = app.world_mut().spawn(UiSfxVoice).id();
+        {
+            let now = app.world().resource::<AudioObserver>().clock_secs;
+            let mut pool = app.world_mut().resource_mut::<VoicePool>();
+            let d_ui = pool
+                .admit(
+                    PlayRequest::ui(SfxKind::BuildComplete, 13),
+                    now,
+                    Vec3::ZERO,
+                    240.0,
+                    false,
+                    false,
+                    false,
+                    1.0,
+                )
+                .unwrap();
+            pool.bind_entity(d_ui.voice_id, kept_ui);
+        }
+        app.world_mut().resource_mut::<Scene>().paused = true;
+        app.world_mut()
+            .resource_mut::<Time<()>>()
+            .advance_by(std::time::Duration::from_millis(16));
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<WorldSfxVoice>>()
+                .iter(app.world())
+                .count(),
+            0,
+            "zero WorldSfxVoice entities may survive Pause"
+        );
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<AmbientBedVoice>>()
+                .iter(app.world())
+                .count(),
+            0,
+            "zero AmbientBedVoice entities may survive Pause"
+        );
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<UiSfxVoice>>()
+                .iter(app.world())
+                .count(),
+            1,
+            "active UiSfxVoice must survive Pause"
+        );
+
+        // 5. Mute sweep: sweeps ALL live WorldSfxVoice, UiSfxVoice, and AmbientBedVoice directly.
+        app.world_mut().spawn(WorldSfxVoice);
+        app.world_mut().spawn(AmbientBedVoice);
+        app.world_mut().resource_mut::<AudioConfig>().muted = true;
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<WorldSfxVoice>>()
+                .iter(app.world())
+                .count(),
+            0,
+            "zero WorldSfxVoice entities may survive Mute"
+        );
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<UiSfxVoice>>()
+                .iter(app.world())
+                .count(),
+            0,
+            "zero UiSfxVoice entities may survive Mute"
+        );
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<AmbientBedVoice>>()
+                .iter(app.world())
+                .count(),
+            0,
+            "zero AmbientBedVoice entities may survive Mute"
+        );
+    }
+
+    #[test]
+    fn override_pack_rejects_malformed_truncated_and_unplayable_payloads() {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let valid_wav = synth::synthesize_wav(SfxKind::UiClick);
+        let key_click = SfxKind::UiClick.pack_key().as_bytes();
+        let key_cannon = SfxKind::TankCannon.pack_key().as_bytes();
+
+        let write_and_load = |tag: &str, blob: &[u8]| {
+            let p = base.join(format!("rts-vox-asfx-{tag}-{pid}.vpak"));
+            std::fs::write(&p, blob).unwrap();
+            let loaded = synth::try_load_override_pack_from(&p);
+            let _ = std::fs::remove_file(&p);
+            loaded
+        };
+
+        // 1. Truncated trailing entry: must reject the ENTIRE pack atomically (entry 1 NOT applied).
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(b"ASFX");
+        truncated.extend_from_slice(&1u32.to_le_bytes());
+        truncated.extend_from_slice(&2u32.to_le_bytes()); // claims 2 entries
+        truncated.extend_from_slice(&(key_click.len() as u16).to_le_bytes());
+        truncated.extend_from_slice(key_click);
+        truncated.extend_from_slice(&(valid_wav.len() as u32).to_le_bytes());
+        truncated.extend_from_slice(&valid_wav);
+        truncated.extend_from_slice(&(key_cannon.len() as u16).to_le_bytes());
+        truncated.extend_from_slice(key_cannon);
+        truncated.extend_from_slice(&1024u32.to_le_bytes());
+        truncated.extend_from_slice(&[0u8; 16]); // truncated payload!
+        assert!(
+            write_and_load("truncated", &truncated).is_empty(),
+            "truncated pack must be rejected atomically without applying earlier entries"
+        );
+
+        // 2. Trailing garbage bytes (`pos != bytes.len()`): rejected atomically.
+        let mut trailing = Vec::new();
+        trailing.extend_from_slice(b"ASFX");
+        trailing.extend_from_slice(&1u32.to_le_bytes());
+        trailing.extend_from_slice(&1u32.to_le_bytes());
+        trailing.extend_from_slice(&(key_click.len() as u16).to_le_bytes());
+        trailing.extend_from_slice(key_click);
+        trailing.extend_from_slice(&(valid_wav.len() as u32).to_le_bytes());
+        trailing.extend_from_slice(&valid_wav);
+        trailing.extend_from_slice(b"EXTRA");
+        assert!(
+            write_and_load("trailing", &trailing).is_empty(),
+            "pack with trailing bytes must be rejected atomically"
+        );
+
+        // 3. Entry count > 256: rejected.
+        let mut too_many = Vec::new();
+        too_many.extend_from_slice(b"ASFX");
+        too_many.extend_from_slice(&1u32.to_le_bytes());
+        too_many.extend_from_slice(&257u32.to_le_bytes());
+        assert!(write_and_load("too-many", &too_many).is_empty());
+
+        // 4. Zero-length payload (`data_len == 0`): rejected.
+        let mut empty_entry = Vec::new();
+        empty_entry.extend_from_slice(b"ASFX");
+        empty_entry.extend_from_slice(&1u32.to_le_bytes());
+        empty_entry.extend_from_slice(&1u32.to_le_bytes());
+        empty_entry.extend_from_slice(&(key_click.len() as u16).to_le_bytes());
+        empty_entry.extend_from_slice(key_click);
+        empty_entry.extend_from_slice(&0u32.to_le_bytes());
+        assert!(write_and_load("empty-entry", &empty_entry).is_empty());
+
+        // 5. Unplayable/corrupt audio payload: caught safely without panicking, excluded from
+        //    overrides, and bank falls back cleanly to procedural decodable WAV.
+        let mut bad_audio = Vec::new();
+        bad_audio.extend_from_slice(b"ASFX");
+        bad_audio.extend_from_slice(&1u32.to_le_bytes());
+        bad_audio.extend_from_slice(&1u32.to_le_bytes());
+        bad_audio.extend_from_slice(&(key_click.len() as u16).to_le_bytes());
+        bad_audio.extend_from_slice(key_click);
+        let corrupt_payload = b"NOT_A_VALID_WAV_OR_OGG_PAYLOAD_1234567890";
+        bad_audio.extend_from_slice(&(corrupt_payload.len() as u32).to_le_bytes());
+        bad_audio.extend_from_slice(corrupt_payload);
+        let loaded = write_and_load("bad-audio", &bad_audio);
+        assert!(
+            !loaded.contains_key(&SfxKind::UiClick),
+            "unplayable audio payload must be rejected before insertion"
+        );
+        let bank = synth::build_wav_bank_with_overrides(loaded);
+        let mut decoder = AudioSource {
+            bytes: Arc::clone(&bank[SfxKind::UiClick.index()]),
+        }
+        .decoder();
+        assert!(
+            decoder.next().is_some(),
+            "procedural fallback WAV must decode cleanly after rejecting bad override"
+        );
     }
 }
