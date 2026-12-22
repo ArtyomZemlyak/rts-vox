@@ -112,9 +112,17 @@ fn plume_hot_radiance(weapon_x:f32,t:f32)->vec3<f32> {
         return mix(mix(vec3(0.045,0.09,0.17),vec3(0.20,0.55,1.8),smoothstep(0.9,1.8,t)),
             vec3(0.45,1.65,5.2),smoothstep(2.2,3.2,t));
     }
-    let red=vec3(1.3,0.025,0.001);let orange=vec3(3.8,0.42,0.008);
-    let gold=vec3(4.8,1.25,0.04);let white=vec3(9.0,5.8,2.0);
-    return mix(mix(red,orange,smoothstep(0.7,1.4,t)),mix(gold,white,smoothstep(2.5,3.1,t)),smoothstep(1.6,2.4,t));
+    // High-contrast blackbody incandescence: deep crimson cracks -> molten amber ->
+    // bright gold -> blinding > 6.0 HDR white-gold core.
+    let crimson=vec3(1.15,0.045,0.004);
+    let amber=vec3(4.2,0.52,0.025);
+    let gold=vec3(7.4,2.65,0.28);
+    let white_gold=vec3(13.5,9.6,4.4);
+    return mix(
+        mix(crimson,amber,smoothstep(0.65,1.35,t)),
+        mix(gold,white_gold,smoothstep(2.05,2.85,t)),
+        smoothstep(1.35,2.10,t),
+    );
 }
 
 // Dual-lobe Henyey-Greenstein phase function (normalized, clamped for numerical safety):
@@ -262,13 +270,16 @@ fn shade_organic_plume_sample(
     age:f32,
     is_steam:bool,
     light_mask:u32,
-    wisp_noise:f32,
+    curl_worley:vec2<f32>,
 )->vec4<f32> {
-    let billow=clamp(sample.detail.x*0.78+wisp_noise*0.22,0.0,1.0);
-    let fine=sample.detail.y;
-    // Continuous subcell billow erosion completely dissolves voxel cell silhouettes.
-    let wisp_erode=mix(0.62,1.32,wisp_noise);
-    let density=max(0.0,sample.detail.w*wisp_erode-0.018*(1.0-billow));
+    let worley=curl_worley.x;
+    let curl=curl_worley.y;
+    let billow=clamp(sample.detail.x*0.52+worley*0.36+curl*0.12,0.0,1.0);
+    let fine=clamp(sample.detail.y*0.45+curl*0.55,0.0,1.0);
+    // Sharp Perlin-Worley cauliflower lobe (R) + curl filament (G) outer smoke erosion:
+    let lobe_cut=smoothstep(0.16,0.84,worley*0.72+curl*0.28);
+    let edge_erode=mix(0.24,0.04,smoothstep(0.08,0.55,sample.detail.w));
+    let density=max(0.0,sample.detail.w*mix(0.45,1.48,lobe_cut)-edge_erode*(1.0-lobe_cut));
     if density<=0.0015 {
         return vec4(0.0);
     }
@@ -287,8 +298,10 @@ fn shade_organic_plume_sample(
     let ground_amb=vec3(0.14,0.10,0.065)*(0.55-0.45*clamp(lobe_up,-1.0,1.0));
 
     let dust=1.0-smoothstep(24.0,50.0,world_pos.y);
-    // Rich dark burning-oil charcoal soot aloft transitioning to warm kicked-up earth dust near ground.
-    let soot_albedo=mix(vec3(0.088,0.098,0.112),vec3(0.215,0.162,0.098),dust);
+    // Deep charcoal-grey pyroclastic soot mantle aloft with cauliflower crevice depth,
+    // transitioning to warm kicked-up earth dust near ground.
+    let cavity=mix(0.76,1.12,worley);
+    let soot_albedo=mix(vec3(0.052,0.058,0.068),vec3(0.185,0.142,0.088),dust)*cavity;
     let silver_lining=sun_col*self_shadow*phase*powder*2.85*exp(-density*0.52);
     let direct_lobe=sun_col*(shade*self_shadow*0.58);
     let thinness=0.35+0.65*exp(-density*1.4);
@@ -300,11 +313,12 @@ fn shade_organic_plume_sample(
         let steam=vec3(0.72,0.77,0.82)*(sky_amb*1.25+direct_lobe*0.85+silver_lining*1.15+dyn_light*0.65);
         return vec4(steam,density);
     }
-    var inner_colour=select(vec3(0.28,0.052,0.005),vec3(0.04,0.07,0.12),weapon_x>0.5);
+    var inner_colour=select(vec3(0.32,0.042,0.004),vec3(0.04,0.07,0.12),weapon_x>0.5);
     if weapon_x>1.5 {inner_colour=vec3(0.07,0.03,0.13);}
+    let fissure=smoothstep(0.32,0.78,curl*0.64+(1.0-worley)*0.36);
     var fire_phase=1.0;
     if weapon_x<=0.5 {
-        let flame_pattern=smoothstep(0.40,0.78,billow*0.78+fine*0.22);
+        let flame_pattern=smoothstep(0.34,0.76,billow*0.45+fissure*0.55);
         let fire_end=mix(0.65,1.20,clamp((source_w-24.0)/56.0,0.0,1.0));
         fire_phase=(1.0-smoothstep(0.06,fire_end,age+(fine-0.5)*0.36))*flame_pattern;
     }
@@ -317,12 +331,13 @@ fn shade_organic_plume_sample(
         +dyn_light*0.085
         +inner_colour*interior_glow*exp(-age*0.45)*fire_phase;
 
-    let temperature=sample.matter.x*1.6+0.3+(billow-0.45)*0.8;
+    let core_heat=sample.matter.x*1.85+0.25+(fissure-0.42)*0.95;
+    let temperature=select(core_heat,sample.matter.x*1.6+0.3+(billow-0.45)*0.8,weapon_x>0.5);
     let energy_mottle=smoothstep(0.36,0.79,billow*0.55+fine*0.45);
-    let glow=select(smoothstep(0.7,1.18,temperature)*fire_phase,
+    let glow=select(smoothstep(0.88,1.52,temperature)*fire_phase,
         smoothstep(1.15,2.55,temperature)*mix(0.08,1.0,energy_mottle),weapon_x>0.5);
-    let radiance=plume_hot_radiance(weapon_x,select(min(temperature,2.35),temperature,weapon_x>0.5));
-    let flame_light=select(0.30+shade*0.40,0.48+shade*0.52,weapon_x>0.5);
+    let radiance=plume_hot_radiance(weapon_x,select(min(temperature,2.95),temperature,weapon_x>0.5));
+    let flame_light=select(0.62+0.38*fissure+shade*0.24,0.48+shade*0.52,weapon_x>0.5);
     let colour=mix(smoke,radiance*flame_light,glow);
     return vec4(colour,density);
 }

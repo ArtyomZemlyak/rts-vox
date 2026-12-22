@@ -24,7 +24,10 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
         swell+=delta/max(r,0.001)*env*(x*cos(phase)/9.0+1.208305*sin(phase));
         crest+=env*smoothstep(0.25,1.0,cos(phase));
     }
-    let wave=clamp(swell,vec2(-0.45),vec2(0.45))+a.yz*0.064+b.yz*0.037+vec2(0.028,0.015)*sin(dot(pw.xz,vec2(0.48,0.22))+time*2.7);
+    let wn1=textureSampleLevel(water_normal_tex,vfx_sampler,pw.xz*0.075+vec2(time*0.032,time*0.017),0.0).xy*2.0-vec2(1.0);
+    let wn2=textureSampleLevel(water_normal_tex,vfx_sampler,pw.xz*0.135-vec2(time*0.021,time*0.039),0.0).xy*2.0-vec2(1.0);
+    let cap_wave=(wn1*0.62+wn2*0.48)*0.115;
+    let wave=clamp(swell,vec2(-0.45),vec2(0.45))+a.yz*0.042+b.yz*0.022+cap_wave+vec2(0.022,0.012)*sin(dot(pw.xz,vec2(0.48,0.22))+time*2.7);
     var base_n=vec3(0.0,select(-1.0,1.0,rd.y<=0.0),0.0);
     let px_r=min(px+vec2(1,0),size-vec2(1));
     let px_d=min(px+vec2(0,1),size-vec2(1));
@@ -82,7 +85,7 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     var glitter=vec3(0.0);
     if above && align>0.55 && p.sun.w>0.0 && sun.y>0.0 {
         let sun_vis=select(0.0,mesh_sun_visibility(pw,vec3(0.0,1.0,0.0)),trace_shadow_voxel(pw+base_n*0.22,sun,240.0,true));
-        glitter=p.key_rgb.rgb*(p.sun.w*sun_vis*cloud_light(pw))*(pow(align,260.0)*1.6+pow(align,32.0)*0.07);
+        glitter=p.key_rgb.rgb*(p.sun.w*sun_vis*cloud_light(pw))*(pow(align,380.0)*2.4+pow(align,42.0)*0.08);
     }
     var edge=0.0;
     if above {
@@ -105,6 +108,10 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     }
     let lap=0.5+0.5*sin(2.2*thickness+5.0*a.x-time*2.8);
     let beach=select(0.0,1.0-smoothstep(0.12,1.15+0.55*lap,thickness),above);
-    let foam=max(beach,edge*(0.30+0.45*lap))*smoothstep(0.22,0.74,0.6*b.x+0.4*a.x);
-    return mix(surface_rgb+glitter,vec3(0.69,0.83,0.88),saturate(0.78*foam+crest*(0.78+0.44*b.x)));
+    let foam_tex=textureSampleLevel(water_foam_tex,vfx_sampler,pw.xz*0.09+vec2(time*0.012,-time*0.009),0.0).r;
+    let foam_lace=smoothstep(0.26,0.78,foam_tex*0.76+(0.6*b.x+0.4*a.x)*0.34);
+    let shore_mask=max(beach,edge*(0.30+0.45*lap));
+    let foam=shore_mask*mix(0.32,1.15,foam_lace)*smoothstep(0.14,0.62,foam_tex+shore_mask*0.42);
+    let crest_foam=crest*(0.52+0.68*foam_tex+0.24*b.x);
+    return mix(surface_rgb+glitter,vec3(0.74,0.86,0.91),saturate(0.84*foam+crest_foam));
 }

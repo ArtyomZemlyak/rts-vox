@@ -11,6 +11,7 @@ pub mod ground_detail;
 mod regions;
 pub(crate) mod shadows;
 pub mod terrain_pbr;
+pub mod world_vfx;
 pub use regions::{Atmosphere, SuspendedAtmosphere};
 use regions::REGIONS;
 
@@ -1864,6 +1865,7 @@ struct Pipeline {
     terrain_prepass: CachedRenderPipelineId,
     water: crate::water_optics::WaterDepth,
     terrain_pbr: terrain_pbr::TerrainPbrGpu,
+    world_vfx: world_vfx::WorldVfxGpu,
 }
 impl Pipeline {
     fn ensure_half_targets(&mut self, device: &RenderDevice, full_size: Extent3d) -> &HalfResTargets {
@@ -1991,6 +1993,40 @@ fn composite_layout() -> BindGroupLayoutDescriptor {
                 (19, texture_2d(TextureSampleType::Uint)),
                 (21, texture_2d(TextureSampleType::Uint)),
                 (23, texture_depth_2d()),
+                // Phase 5 WFX1 world VFX textures + linear-repeat sampler (10 + 3 = 13/16 sampled textures).
+                (29, texture_2d(TextureSampleType::Float { filterable: true })),
+                (30, texture_2d(TextureSampleType::Float { filterable: true })),
+                (31, texture_3d(TextureSampleType::Float { filterable: true })),
+                (32, sampler(SamplerBindingType::Filtering)),
+            ),
+        ),
+    )
+}
+
+fn plume_half_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "gas plume half-res",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            (
+                (2, texture_depth_2d()),
+                (3, uniform_buffer::<GasParams>(false)),
+                (4, storage_buffer_read_only::<Vec<GpuCell>>(false)),
+                (5, storage_buffer_read_only::<Vec<u32>>(false)),
+                (7, storage_buffer_read_only::<Vec<u32>>(false)),
+                (8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
+                (12, storage_buffer_read_only::<Vec<u32>>(false)),
+                (14, uniform_buffer::<GpuRegionsUniform>(false)),
+                (
+                    17,
+                    texture_storage_2d_array(
+                        TextureFormat::Rgba16Float,
+                        StorageTextureAccess::WriteOnly,
+                    ),
+                ),
+                (23, texture_depth_2d()),
+                (31, texture_3d(TextureSampleType::Float { filterable: true })),
+                (32, sampler(SamplerBindingType::Filtering)),
             ),
         ),
     )
@@ -2168,30 +2204,7 @@ fn init(
         entry_point: Some("build".into()),
         ..default()
     });
-    let plume_half_layout = BindGroupLayoutDescriptor::new(
-        "gas plume half-res",
-        &BindGroupLayoutEntries::with_indices(
-            ShaderStages::COMPUTE,
-            (
-                (2, texture_depth_2d()),
-                (3, uniform_buffer::<GasParams>(false)),
-                (4, storage_buffer_read_only::<Vec<GpuCell>>(false)),
-                (5, storage_buffer_read_only::<Vec<u32>>(false)),
-                (7, storage_buffer_read_only::<Vec<u32>>(false)),
-                (8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
-                (12, storage_buffer_read_only::<Vec<u32>>(false)),
-                (14, uniform_buffer::<GpuRegionsUniform>(false)),
-                (
-                    17,
-                    texture_storage_2d_array(
-                        TextureFormat::Rgba16Float,
-                        StorageTextureAccess::WriteOnly,
-                    ),
-                ),
-                (23, texture_depth_2d()),
-            ),
-        ),
-    );
+    let plume_half_layout = plume_half_layout();
     let plume_half_build = cache.queue_compute_pipeline(ComputePipelineDescriptor {
         label: Some("gas plume half-res".into()),
         layout: vec![plume_half_layout.clone()],
@@ -2404,6 +2417,7 @@ fn init(
         terrain_prepass,
         water: crate::water_optics::WaterDepth::new(&device,&cache,shaders.terrain.clone()),
         terrain_pbr: terrain_pbr::TerrainPbrGpu::load(&device, &queue),
+        world_vfx: world_vfx::WorldVfxGpu::load(&device, &queue),
     });
 }
 
@@ -3423,6 +3437,8 @@ fn draw_gas(
                         (14, pipeline.regions_uniform.binding().unwrap()),
                         (17, &half_targets.plume_half_view),
                         (23, &pipeline.water.view),
+                        (31, &pipeline.world_vfx.curl_worley_3d_view),
+                        (32, &pipeline.world_vfx.sampler),
                     )),
                 );
                 pipeline.cached_plume_half_group = Some((plume_tex, plume_buf, bg));
@@ -3736,6 +3752,10 @@ fn composite(
                     (17, &half_targets.plume_half_view),
                     (18, pipeline.tile_lights.as_entire_binding()),
                     (19, &half_targets.surf_half_view),
+                    (29, &pipeline.world_vfx.water_normal_view),
+                    (30, &pipeline.world_vfx.water_foam_view),
+                    (31, &pipeline.world_vfx.curl_worley_3d_view),
+                    (32, &pipeline.world_vfx.sampler),
                 )),
             );
             pipeline.cached_composite_groups[idx] = Some((comp_tex, comp_smp, comp_buf, bg));
@@ -3806,13 +3826,24 @@ mod lighting_tests {
     fn composite_layout_exposes_gi_to_fragment_stage() {
         let layout = composite_layout();
         assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 21, 23]);
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 21, 23, 29, 30, 31, 32]);
         let comp_textures = layout
             .entries
             .iter()
             .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
             .count();
-        assert_eq!(comp_textures, 10, "composite_layout must stay at 10/16 sampled textures");
+        assert_eq!(comp_textures, 13, "composite_layout must stay at 13/16 sampled textures");
+        let plume_layout = plume_half_layout();
+        assert_eq!(
+            plume_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
+            [2, 3, 4, 5, 7, 8, 12, 14, 17, 23, 31, 32]
+        );
+        let plume_textures = plume_layout
+            .entries
+            .iter()
+            .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
+            .count();
+        assert!(plume_textures <= 16, "plume_half_layout must stay <= 16 sampled textures");
         for e in layout.entries.iter().filter(|e| matches!(e.binding, 15 | 16)) {
             assert_eq!(e.visibility, ShaderStages::FRAGMENT);
             assert!(matches!(e.ty, BindingType::Texture {
@@ -3831,9 +3862,11 @@ mod lighting_tests {
             .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
             .count();
         assert_eq!(terrain_textures, 11, "terrain_colour_layout must stay <= 16 sampled textures");
-        // Verify fragment entry point never references terrain_pbr bindings 24..28.
+        // Verify fragment entry point never references terrain_pbr bindings 24..28,
+        // and terrain_fragment never references world_vfx bindings 29..32.
         let draw = include_str!("gas_draw.wgsl");
-        let (_, composite) = draw.split_once("@fragment fn fragment(").unwrap();
+        let (terrain_part, composite) = draw.split_once("@fragment fn fragment(").unwrap();
+        let (_, terrain_body) = terrain_part.split_once("@fragment fn terrain_fragment(").unwrap();
         for forbidden in [
             "terrain_albedo_h",
             "terrain_normal",
@@ -3845,6 +3878,17 @@ mod lighting_tests {
             assert!(
                 !composite.contains(forbidden),
                 "fragment entry point must never reference {forbidden}"
+            );
+        }
+        for forbidden in [
+            "water_normal_tex",
+            "water_foam_tex",
+            "curl_worley_3d",
+            "vfx_sampler",
+        ] {
+            assert!(
+                !terrain_body.contains(forbidden),
+                "terrain_fragment entry point must never reference {forbidden}"
             );
         }
     }
@@ -3862,6 +3906,7 @@ mod lighting_tests {
             ("gas_plume_sampling.wgsl", include_str!("gas_plume_sampling.wgsl")),
             ("gas_plume_half.wgsl", include_str!("gas_plume_half.wgsl")),
             ("gas_draw.wgsl", draw_src),
+            ("water_optics.wgsl", include_str!("water_optics.wgsl")),
             ("fragment_shade.wgsl", include_str!("fragment_shade.wgsl")),
         ] {
             for (line_no, line) in src.lines().enumerate() {

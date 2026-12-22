@@ -156,6 +156,70 @@ impl std::ops::BitAnd for GroupMask {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct IntactPbrMeshKey {
+    pack_index: u8,
+    surface_kind: u8,
+    segment: Option<usize>,
+    turret: bool,
+    dead: bool,
+    team_tint_bits: [u32; 3],
+}
+
+impl IntactPbrMeshKey {
+    fn for_surface(
+        finish: Surface,
+        segment: Option<usize>,
+        turret: bool,
+        dead: bool,
+        team_tint: [f32; 3],
+    ) -> Option<Self> {
+        if dead {
+            return None;
+        }
+        let (pack_index, surface_kind) = match finish {
+            Surface::Shell(pack_index) => (pack_index, 0),
+            Surface::Energy(pack_index) => (pack_index, 1),
+            Surface::Finish(_) | Surface::Cut => return None,
+        };
+        Some(Self {
+            pack_index,
+            surface_kind,
+            segment,
+            turret,
+            dead,
+            team_tint_bits: team_tint.map(f32::to_bits),
+        })
+    }
+}
+
+/// Shared intact `Handle<Mesh>` cache for undamaged `VXM2`/`VXM3` hero units so
+/// identical intact hulls/turrets/shields share a single GPU mesh for Bevy
+/// automatic instancing without duplicate intact uploads.
+#[derive(Default)]
+struct IntactPbrMeshCache {
+    entries: std::collections::BTreeMap<IntactPbrMeshKey, Handle<Mesh>>,
+}
+
+impl IntactPbrMeshCache {
+    fn get_or_insert(
+        &mut self,
+        key: IntactPbrMeshKey,
+        mut mesh: Mesh,
+        meshes: &mut Assets<Mesh>,
+    ) -> Handle<Mesh> {
+        if let Some(handle) = self.entries.get(&key) {
+            if meshes.contains(handle) {
+                return handle.clone();
+            }
+        }
+        mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+        let handle = meshes.add(mesh);
+        self.entries.insert(key, handle.clone());
+        handle
+    }
+}
+
 #[derive(Default)]
 struct ModelParts {
     epoch: u64,
@@ -228,12 +292,24 @@ impl ModelParts {
     /// first handle wins and other units reuse it without a second upload.
     /// Returns `None` if this slot was cleared or invalidated after the job
     /// started, so a partial build cannot mark `ready` with no parts behind it.
+    #[cfg(test)]
     fn publish(
         &mut self,
         built: Vec<Built>,
         reusable: GroupMask,
         epoch: u64,
         meshes: &mut Assets<Mesh>,
+    ) -> Option<Vec<Built>> {
+        self.publish_with_pbr_cache(built, reusable, epoch, meshes, None)
+    }
+
+    fn publish_with_pbr_cache(
+        &mut self,
+        built: Vec<Built>,
+        reusable: GroupMask,
+        epoch: u64,
+        meshes: &mut Assets<Mesh>,
+        mut pbr_cache: Option<(&mut IntactPbrMeshCache, [f32; 3])>,
     ) -> Option<Vec<Built>> {
         if epoch != self.epoch {
             return None;
@@ -244,9 +320,25 @@ impl ModelParts {
             if !reusable.contains(group) {
                 unique.push(part);
             } else if !self.ready.contains(group) {
-                part.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                let handle = if let Some((ref mut cache, tint)) = pbr_cache {
+                    if let Some(key) = IntactPbrMeshKey::for_surface(
+                        part.finish,
+                        part.segment,
+                        part.turret,
+                        false,
+                        tint,
+                    ) {
+                        cache.get_or_insert(key, part.mesh, meshes)
+                    } else {
+                        part.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                        meshes.add(part.mesh)
+                    }
+                } else {
+                    part.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                    meshes.add(part.mesh)
+                };
                 self.parts.push(CachedPart {
-                    handle: meshes.add(part.mesh),
+                    handle,
                     finish: part.finish,
                     local: part.local,
                     segment: part.segment,
@@ -1023,6 +1115,45 @@ mod foundry_crawler_drum_tests {
         assert!(tools_252.is_empty());
         assert_ne!(normal.parts[1].handle.id(), tools.parts[1].handle.id());
     }
+
+    #[test]
+    fn intact_pbr_mesh_cache_shares_handles_and_guards_dead_f3_and_cuts() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut cache = IntactPbrMeshCache::default();
+        let tint_blue = [0.14, 0.30, 0.40];
+        let tint_red = [0.44, 0.17, 0.12];
+
+        // Dead units, F3 voxel finishes, and Cut scars never enter IntactPbrMeshCache.
+        assert!(IntactPbrMeshKey::for_surface(Surface::Shell(3), None, false, true, tint_blue).is_none());
+        assert!(IntactPbrMeshKey::for_surface(Surface::Finish(0), None, false, false, tint_blue).is_none());
+        assert!(IntactPbrMeshKey::for_surface(Surface::Cut, None, false, false, tint_blue).is_none());
+
+        let k_hull_blue = IntactPbrMeshKey::for_surface(Surface::Shell(3), None, false, false, tint_blue).unwrap();
+        let k_turret_blue = IntactPbrMeshKey::for_surface(Surface::Shell(3), None, true, false, tint_blue).unwrap();
+        let k_shield_blue = IntactPbrMeshKey::for_surface(Surface::Energy(3), None, false, false, tint_blue).unwrap();
+        let k_hull_red = IntactPbrMeshKey::for_surface(Surface::Shell(3), None, false, false, tint_red).unwrap();
+
+        let h1 = cache.get_or_insert(k_hull_blue, mesh(&mut MeshBuf::default()), &mut meshes);
+        let h2 = cache.get_or_insert(k_hull_blue, mesh(&mut MeshBuf::default()), &mut meshes);
+        assert_eq!(h1.id(), h2.id(), "identical intact PBR instances must share one Handle<Mesh>");
+        assert!(
+            meshes.get(&h1).unwrap().asset_usage.contains(RenderAssetUsages::MAIN_WORLD),
+            "cached intact PBR mesh preserves MAIN_WORLD for Laboratory section cuts"
+        );
+
+        let h_turret = cache.get_or_insert(k_turret_blue, mesh(&mut MeshBuf::default()), &mut meshes);
+        let h_shield = cache.get_or_insert(k_shield_blue, mesh(&mut MeshBuf::default()), &mut meshes);
+        let h_red = cache.get_or_insert(k_hull_red, mesh(&mut MeshBuf::default()), &mut meshes);
+        assert_ne!(h1.id(), h_turret.id());
+        assert_ne!(h1.id(), h_shield.id());
+        assert_ne!(h1.id(), h_red.id());
+
+        // Evicting from Assets<Mesh> rebuilds cleanly instead of returning a dangling handle.
+        meshes.remove(&h1);
+        let h3 = cache.get_or_insert(k_hull_blue, mesh(&mut MeshBuf::default()), &mut meshes);
+        assert_ne!(h3.id(), h1.id());
+        assert!(meshes.contains(&h3));
+    }
 }
 
 #[cfg(all(test, feature = "foundry"))]
@@ -1127,6 +1258,7 @@ pub(super) struct PristineTemplateCache {
     polygonal: bool,
     lab_active: bool,
     model_parts: std::collections::BTreeMap<ModelKey, ModelParts>,
+    intact_pbr: IntactPbrMeshCache,
     entries: [[Option<Vec<CachedPart>>; TINT_BUCKETS]; RangeUnitKind::COUNT],
 }
 
@@ -1136,6 +1268,7 @@ impl Default for PristineTemplateCache {
             polygonal: false,
             lab_active: false,
             model_parts: default(),
+            intact_pbr: default(),
             entries: std::array::from_fn(|_| std::array::from_fn(|_| None)),
         }
     }
@@ -2065,7 +2198,12 @@ pub(super) fn update(
             let bucket = tint_bucket(allied, id);
             let parts = if let Some((template,pack)) = custom {
                 let key = ModelKey::new(pack, polygonal, batched, bucket);
-                let slot = cache.model_parts.entry(key).or_default();
+                let PristineTemplateCache {
+                    model_parts,
+                    intact_pbr,
+                    ..
+                } = &mut *cache;
+                let slot = model_parts.entry(key).or_default();
                 slot.validate(&meshes);
                 slot.configure_crawler_tools(key, template);
                 let all = GroupMask::all_groups(template.segments.len());
@@ -2079,7 +2217,13 @@ pub(super) fn update(
                         &snapshot, template, &SkinBindings::structural(template), Some(""), StockView::Imported,
                         Some(ModelDraw { pack, polygonal, shared: slot.ready, atlas:batched }),
                     );
-                    let extra = slot.publish(parts, all, epoch, &mut meshes);
+                    let extra = slot.publish_with_pbr_cache(
+                        parts,
+                        all,
+                        epoch,
+                        &mut meshes,
+                        Some((intact_pbr, tint_of_bucket(bucket))),
+                    );
                     debug_assert!(extra.as_ref().is_some_and(Vec::is_empty));
                 }
                 slot.parts.as_slice()
@@ -2136,7 +2280,12 @@ pub(super) fn update(
             if art.pending[id].take().is_some() { active -= 1; }
             let mut shared = Vec::new();
             let parts = if let Some((key, reusable, epoch)) = publish {
-                let slot = cache.model_parts.entry(key).or_default();
+                let PristineTemplateCache {
+                    model_parts,
+                    intact_pbr,
+                    ..
+                } = &mut *cache;
+                let slot = model_parts.entry(key).or_default();
                 slot.validate(&meshes);
                 if let Some(template) = scene
                     .sim
@@ -2146,7 +2295,13 @@ pub(super) fn update(
                 {
                     slot.configure_crawler_tools(key, template);
                 }
-                let Some(rest) = slot.publish(parts, reusable, epoch, &mut meshes) else {
+                let Some(rest) = slot.publish_with_pbr_cache(
+                    parts,
+                    reusable,
+                    epoch,
+                    &mut meshes,
+                    Some((intact_pbr, tint_of_bucket(key.tint as u8))),
+                ) else {
                     // Cache slot was cleared/invalidated while this build was
                     // in flight; discard the stale result so the unit keeps its
                     // current meshes and re-queues cleanly on the next slot.
@@ -2181,16 +2336,40 @@ pub(super) fn update(
                     Witness(id, part.local, part.segment, part.turret),
                 ));
             }
+            let allied = battle_mode.then(|| scene.sim.allied(id));
+            let team_tint = body_tint(allied, id);
             for mut b in parts {
                 // Sections need damaged shell vertices too. Retain them only
                 // in the laboratory, not across the whole battle roster.
-                if matches!(b.finish, Surface::Finish(_)) || lab.as_ref().is_some_and(|l| l.active()) {
-                    b.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
-                }
+                let handle = if unit.revision.damage == 0 && !unit.revision.dead {
+                    if let Some(key) = IntactPbrMeshKey::for_surface(
+                        b.finish,
+                        b.segment,
+                        b.turret,
+                        unit.revision.dead,
+                        team_tint,
+                    ) {
+                        cache.intact_pbr.get_or_insert(key, b.mesh, &mut meshes)
+                    } else {
+                        if matches!(b.finish, Surface::Finish(_))
+                            || lab.as_ref().is_some_and(|l| l.active())
+                        {
+                            b.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                        }
+                        meshes.add(b.mesh)
+                    }
+                } else {
+                    if matches!(b.finish, Surface::Finish(_))
+                        || lab.as_ref().is_some_and(|l| l.active())
+                    {
+                        b.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                    }
+                    meshes.add(b.mesh)
+                };
                 let mut transform = b.local;
                 transform.translation += base;
                 commands.spawn((
-                    Mesh3d(meshes.add(b.mesh)),
+                    Mesh3d(handle),
                     MeshMaterial3d(material(art,b.finish,unit.revision.dead,heat)),
                     transform,
                     Witness(id, b.local, b.segment, b.turret),

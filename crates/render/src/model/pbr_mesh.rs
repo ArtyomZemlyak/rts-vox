@@ -57,6 +57,18 @@ pub struct PbrTri {
     pub flags: u8,
 }
 
+#[derive(Clone, Copy)]
+pub struct IntactTri {
+    pub v: [u32; 3],
+    pub layer: u8,
+    pub flags: u8,
+}
+
+pub struct IntactGroup {
+    pub vertices: Box<[PbrVertex]>,
+    pub tris: Box<[IntactTri]>,
+}
+
 pub struct PbrGroup {
     depth: Box<[u8]>,
     pub vertices: Box<[PbrVertex]>,
@@ -66,6 +78,8 @@ pub struct PbrGroup {
     /// CSR offsets into `tris` sorted by `owner`: triangles of `owner` live at
     /// `tris[owner_offsets[owner] as usize..owner_offsets[owner + 1] as usize]`.
     pub owner_offsets: Box<[u32]>,
+    /// Optional unsliced intact fast-path mesh present on `VXM2 v3` frames.
+    pub intact: Option<IntactGroup>,
 }
 
 pub struct PbrPack {
@@ -111,6 +125,105 @@ struct Budget {
     volume: usize,
     vertices: usize,
     triangles: usize,
+}
+
+fn read_pbr_vertex(r: &mut Reader<'_>, bounds: [f32; 3]) -> Option<PbrVertex> {
+    let pos = [read_f32(r)?, read_f32(r)?, read_f32(r)?];
+    let nrm = [read_f32(r)?, read_f32(r)?, read_f32(r)?];
+    let uv = [read_f32(r)?, read_f32(r)?];
+    let tan = [read_f32(r)?, read_f32(r)?, read_f32(r)?, read_f32(r)?];
+    for a in 0..3 {
+        if !(-0.001..=bounds[a]).contains(&pos[a]) {
+            return None;
+        }
+    }
+    let nrm_len_sq = nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2];
+    if !(0.98..=1.02).contains(&nrm_len_sq) {
+        return None;
+    }
+    let tan_len_sq = tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2];
+    if !(0.98..=1.02).contains(&tan_len_sq)
+        || tan[3].abs() != 1.0
+        || Vec3::from(nrm).dot(Vec3::new(tan[0], tan[1], tan[2])).abs() >= 0.01
+        || uv.iter().any(|v| v.abs() > 65536.0)
+    {
+        return None;
+    }
+    Some(PbrVertex { pos, nrm, uv, tan })
+}
+
+fn parse_intact_frame(
+    r: &mut Reader<'_>,
+    size: Cell,
+    split: u8,
+    budget: &mut Budget,
+) -> Option<Option<IntactGroup>> {
+    let vert_count = r.number()?;
+    let tri_count = r.number()?;
+    if vert_count == 0 {
+        return (tri_count == 0).then_some(None);
+    }
+    budget.vertices = budget.vertices.checked_add(vert_count)?;
+    budget.triangles = budget.triangles.checked_add(tri_count)?;
+    let vert_bytes = vert_count.checked_mul(48)?;
+    if vert_count < 3
+        || tri_count == 0
+        || budget.vertices > MAX_VERTS
+        || budget.triangles > MAX_TRIS
+        || vert_bytes > r.data.len() - r.at
+    {
+        return None;
+    }
+    let bounds = size.map(|d| f32::from(d) + 0.001);
+    let mut vertices = Vec::with_capacity(vert_count);
+    for _ in 0..vert_count {
+        vertices.push(read_pbr_vertex(r, bounds)?);
+    }
+    let tri_bytes = tri_count.checked_mul(14)?;
+    if tri_bytes > r.data.len() - r.at {
+        return None;
+    }
+    let max_layer = u8::from(split != 0);
+    let split_f = f32::from(split);
+    let mut tris = Vec::with_capacity(tri_count);
+    for _ in 0..tri_count {
+        let v0 = r.number()? as u32;
+        let v1 = r.number()? as u32;
+        let v2 = r.number()? as u32;
+        let layer = r.byte()?;
+        let flags = r.byte()?;
+        if (v0 as usize) >= vert_count
+            || (v1 as usize) >= vert_count
+            || (v2 as usize) >= vert_count
+            || layer > max_layer
+            || (flags & !(TEAM_TINT_FLAG | ENERGY_SHIELD_FLAG)) != 0
+        {
+            return None;
+        }
+        let points = [v0, v1, v2].map(|i| Vec3::from(vertices[i as usize].pos));
+        if split != 0 {
+            if layer == 0 {
+                if points.iter().any(|p| p.y > split_f + 0.001) {
+                    return None;
+                }
+            } else if points.iter().any(|p| p.y < split_f - 0.001) {
+                return None;
+            }
+        }
+        let [a, b, c] = points.map(|p| p.as_dvec3());
+        if (b - a).cross(c - a).length_squared() < 4e-16 {
+            return None;
+        }
+        tris.push(IntactTri {
+            v: [v0, v1, v2],
+            layer,
+            flags,
+        });
+    }
+    Some(Some(IntactGroup {
+        vertices: vertices.into_boxed_slice(),
+        tris: tris.into_boxed_slice(),
+    }))
 }
 
 fn parse_frame(
@@ -163,28 +276,7 @@ fn parse_frame(
     let bounds = size.map(|d| f32::from(d) + 0.001);
     let mut vertices = Vec::with_capacity(vert_count);
     for _ in 0..vert_count {
-        let pos = [read_f32(r)?, read_f32(r)?, read_f32(r)?];
-        let nrm = [read_f32(r)?, read_f32(r)?, read_f32(r)?];
-        let uv = [read_f32(r)?, read_f32(r)?];
-        let tan = [read_f32(r)?, read_f32(r)?, read_f32(r)?, read_f32(r)?];
-        for a in 0..3 {
-            if !(-0.001..=bounds[a]).contains(&pos[a]) {
-                return None;
-            }
-        }
-        let nrm_len_sq = nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2];
-        if !(0.98..=1.02).contains(&nrm_len_sq) {
-            return None;
-        }
-        let tan_len_sq = tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2];
-        if !(0.98..=1.02).contains(&tan_len_sq)
-            || tan[3].abs() != 1.0
-            || Vec3::from(nrm).dot(Vec3::new(tan[0], tan[1], tan[2])).abs() >= 0.01
-            || uv.iter().any(|v| v.abs() > 65536.0)
-        {
-            return None;
-        }
-        vertices.push(PbrVertex { pos, nrm, uv, tan });
+        vertices.push(read_pbr_vertex(r, bounds)?);
     }
 
     let tri_count = r.number()?;
@@ -304,6 +396,7 @@ fn parse_frame(
         tris: tris.into_boxed_slice(),
         cell_grid: cell_grid.into_boxed_slice(),
         owner_offsets: owner_offsets.into_boxed_slice(),
+        intact: None,
     };
     Some((rigid, group))
 }
@@ -317,7 +410,7 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
         return None;
     }
     let version = r.byte()?;
-    if !matches!(version, 1 | 2) {
+    if !matches!(version, 1 | 2 | 3) {
         return None;
     }
     let flags = r.byte()?;
@@ -346,7 +439,7 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
         super::bc::valid(data, vk, side)?;
         Some(Box::<[u8]>::from(data))
     };
-    let (albedo, normal, orm, emissive_qoi, burned_orm) = if version == 2 {
+    let (albedo, normal, orm, emissive_qoi, burned_orm) = if version >= 2 {
         let a = block(146, 4096)?;
         let n = block(141, 4096)?;
         let o = block(145, 4096)?;
@@ -385,6 +478,15 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
         let (rigid, pg) = parse_frame(&mut r, dims, split, &mut budget)?;
         groups.push(rigid);
         pbr_groups.push(pg);
+    }
+    if version == 3 {
+        let mut intact_budget = Budget::default();
+        for frame in 0..usize::from(frame_count) {
+            let dims = groups[frame].origin;
+            let split = if frame == 0 { turret_y } else { 0 };
+            pbr_groups[frame].intact =
+                parse_intact_frame(&mut r, dims, split, &mut intact_budget)?;
+        }
     }
     if r.at != bytes.len() {
         return None;
@@ -694,6 +796,81 @@ impl PbrGroup {
     }
 }
 
+fn intact_tri_cell(
+    tri: &IntactTri,
+    vertices: &[PbrVertex],
+    split: u8,
+    size: Cell,
+    cell_grid: &[u16],
+) -> Cell {
+    let [nx, ny, nz] = size.map(usize::from);
+    let want_lower = split != 0 && tri.layer == 0;
+    let p0 = Vec3::from(vertices[tri.v[0] as usize].pos);
+    let p1 = Vec3::from(vertices[tri.v[1] as usize].pos);
+    let p2 = Vec3::from(vertices[tri.v[2] as usize].pos);
+    let cen = (p0 + p1 + p2) * (1.0 / 3.0);
+    let fnrm = (p1 - p0).cross(p2 - p0).normalize_or_zero();
+    let probe = |pt: Vec3| -> Option<Cell> {
+        let x = pt.x.floor() as i32;
+        let y = pt.y.floor() as i32;
+        let z = pt.z.floor() as i32;
+        if x < 0 || y < 0 || z < 0 || x >= nx as i32 || y >= ny as i32 || z >= nz as i32 {
+            return None;
+        }
+        let c = [x as u8, y as u8, z as u8];
+        if split != 0 && (c[1] < split) != want_lower {
+            return None;
+        }
+        let owner = cell_grid[x as usize + nx * (y as usize + ny * z as usize)];
+        (owner != OUTSIDE).then_some(c)
+    };
+    for pt in [
+        cen - fnrm * 0.02,
+        cen,
+        (p0 + cen) * 0.5 - fnrm * 0.02,
+        (p1 + cen) * 0.5 - fnrm * 0.02,
+        (p2 + cen) * 0.5 - fnrm * 0.02,
+    ] {
+        if let Some(c) = probe(pt) {
+            return c;
+        }
+    }
+    let cx = (cen.x.floor() as i32).clamp(0, nx as i32 - 1);
+    let cy = (cen.y.floor() as i32).clamp(0, ny as i32 - 1);
+    let cz = (cen.z.floor() as i32).clamp(0, nz as i32 - 1);
+    let mut best: Option<(f32, Cell)> = None;
+    for dz in -1..=1 {
+        let z = cz + dz;
+        if z < 0 || z >= nz as i32 {
+            continue;
+        }
+        for dy in -1..=1 {
+            let y = cy + dy;
+            if y < 0 || y >= ny as i32 {
+                continue;
+            }
+            if split != 0 && ((y as u8) < split) != want_lower {
+                continue;
+            }
+            for dx in -1..=1 {
+                let x = cx + dx;
+                if x < 0 || x >= nx as i32 {
+                    continue;
+                }
+                if cell_grid[x as usize + nx * (y as usize + ny * z as usize)] == OUTSIDE {
+                    continue;
+                }
+                let center = Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
+                let dsq = center.distance_squared(cen);
+                if best.is_none_or(|(bd, _)| dsq < bd) {
+                    best = Some((dsq, [x as u8, y as u8, z as u8]));
+                }
+            }
+        }
+    }
+    best.map_or([cx as u8, cy as u8, cz as u8], |(_, c)| c)
+}
+
 #[inline]
 fn pos_key(p: [f32; 3]) -> [u32; 3] {
     p.map(|v| if v == 0.0 { 0 } else { v.to_bits() })
@@ -997,6 +1174,107 @@ impl Pack {
         let pristine =
             (0..2).all(|i| present_cells[i] == 0 || present_cells[i] == rigid.frame_cells[i]);
 
+        // Vivid linear team accent multiplier for triangles flagged `team_tintable`
+        // (matches `polygon.rs::team_colours` contrast on neutral light-silver panels).
+        let peak = tint.into_iter().fold(0.001_f32, f32::max);
+        let team_srgb = tint.map(|v| {
+            let c = (v / peak).clamp(0.0, 1.0);
+            let p = c * (0.45 + 0.55 * c);
+            0.20 + 0.80 * p
+        });
+        let team_col = look::to_linear(team_srgb);
+
+        // VXM2 v3 unsliced intact fast-path: emit directly from `IntactGroup` when all
+        // cells of the requested layer(s) are present with zero denting and no fragment
+        // selection; seamlessly falls back to CSR owner-sliced + torn-lip breach on hit.
+        if let Some(intact) = &pgroup.intact {
+            let any_present = present_cells[0] > 0 || present_cells[1] > 0;
+            if selected.is_none() && !any_dented && pristine && any_present {
+                let emit_layer = if split == 0 {
+                    [present_cells[0] > 0, false]
+                } else {
+                    [present_cells[1] > 0, present_cells[0] > 0]
+                };
+                let both_layers = emit_layer[0] && emit_layer[1];
+                let stride = if both_layers { 4 } else { 2 };
+                let mut shell_remap = vec![u32::MAX; intact.vertices.len() * stride];
+                let mut energy_remap: HashMap<u32, u32> = HashMap::new();
+                for tri in intact.tris.iter() {
+                    if !emit_layer[usize::from(tri.layer)] {
+                        continue;
+                    }
+                    if partitioned {
+                        let cell = intact_tri_cell(
+                            tri,
+                            &intact.vertices,
+                            split,
+                            rigid.origin,
+                            grid,
+                        );
+                        if !want_cell(cell) {
+                            continue;
+                        }
+                    }
+                    let below_split = split != 0 && tri.layer == 0;
+                    let team_tinted = (tri.flags & TEAM_TINT_FLAG) != 0;
+                    let base_col = if team_tinted {
+                        team_col
+                    } else {
+                        [1.0, 1.0, 1.0, 1.0]
+                    };
+                    if (tri.flags & ENERGY_SHIELD_FLAG) != 0 {
+                        let mut out_tri = [0u32; 3];
+                        for (corner, &vi) in tri.v.iter().enumerate() {
+                            let key = (vi << 2)
+                                | (u32::from(below_split) << 1)
+                                | u32::from(team_tinted);
+                            let slot = energy_remap.entry(key).or_insert(u32::MAX);
+                            if *slot != u32::MAX {
+                                out_tri[corner] = *slot;
+                                continue;
+                            }
+                            let v = intact.vertices[vi as usize];
+                            let emitted_idx = energy_buf.pos.len() as u32;
+                            energy_buf.pos.push((Vec3::from(v.pos) - pivot_v).to_array());
+                            energy_buf.nrm.push(v.nrm);
+                            energy_buf.uv.push(v.uv);
+                            energy_buf.tan.push(v.tan);
+                            energy_buf.col.push(base_col);
+                            *slot = emitted_idx;
+                            out_tri[corner] = emitted_idx;
+                        }
+                        energy_buf.idx.extend_from_slice(&out_tri);
+                        continue;
+                    }
+                    let mut out_tri = [0u32; 3];
+                    for (corner, &vi) in tri.v.iter().enumerate() {
+                        let sub = if stride == 4 {
+                            (usize::from(below_split) << 1) | usize::from(team_tinted)
+                        } else {
+                            usize::from(team_tinted)
+                        };
+                        let slot = &mut shell_remap[(vi as usize) * stride + sub];
+                        if *slot != u32::MAX {
+                            out_tri[corner] = *slot;
+                            continue;
+                        }
+                        let v = intact.vertices[vi as usize];
+                        let emitted_idx = pbr_buf.pos.len() as u32;
+                        pbr_buf.pos.push((Vec3::from(v.pos) - pivot_v).to_array());
+                        pbr_buf.nrm.push(v.nrm);
+                        pbr_buf.uv.push(v.uv);
+                        pbr_buf.tan.push(v.tan);
+                        pbr_buf.col.push(base_col);
+                        *slot = emitted_idx;
+                        out_tri[corner] = emitted_idx;
+                    }
+                    pbr_buf.idx.extend_from_slice(&out_tri);
+                }
+                scratch.release();
+                return;
+            }
+        }
+
         if !pristine {
             // Sum integer weights on original lattice corners. All incident
             // faces in one layer receive exactly the same modulation.
@@ -1039,16 +1317,6 @@ impl Pack {
                 *col = [col[0] * v, col[1] * v, col[2] * v, 1.];
             }
         }
-
-        // Vivid linear team accent multiplier for triangles flagged `team_tintable`
-        // (matches `polygon.rs::team_colours` contrast on neutral light-silver panels).
-        let peak = tint.into_iter().fold(0.001_f32, f32::max);
-        let team_srgb = tint.map(|v| {
-            let c = (v / peak).clamp(0.0, 1.0);
-            let p = c * (0.45 + 0.55 * c);
-            0.20 + 0.80 * p
-        });
-        let team_col = look::to_linear(team_srgb);
 
         // Smooth O(1) spatial dent lookup so vertices lying on sliced voxel-plane
         // seams share identical displacement and scorch shading across adjacent
@@ -2053,6 +2321,382 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    fn synth_strict_v2_ktx2(vk: u32, side: u32) -> Vec<u8> {
+        let count = side.ilog2() + 1;
+        let dfd_off = 80 + 24 * count;
+        let dfd_len = if vk == 141 { 60u32 } else { 44u32 };
+        let mut dfd = [0u8; 60];
+        dfd[0] = dfd_len as u8;
+        dfd[8] = 2;
+        dfd[10] = dfd_len as u8 - 4;
+        dfd[12..17].copy_from_slice(&[
+            if vk == 141 { 132 } else { 134 },
+            1,
+            if vk == 146 { 2 } else { 1 },
+            0,
+            3,
+        ]);
+        dfd[17] = 3;
+        dfd[20] = 16;
+        dfd[30] = if vk == 141 { 63 } else { 127 };
+        dfd[40..44].fill(255);
+        if vk == 141 {
+            dfd[44..48].copy_from_slice(&[64, 0, 63, 1]);
+            dfd[56..].fill(255);
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\xabKTX 20\xbb\r\n\x1a\n");
+        let hdr = [
+            vk, 1, side, side, 0, 0, 1, count, 2, dfd_off, dfd_len, 0, 0, 0, 0, 0, 0,
+        ];
+        for w in hdr {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+        let zstd_rle_frame = |raw_len: usize| -> Vec<u8> {
+            let mut f = Vec::new();
+            f.extend_from_slice(b"\x28\xb5\x2f\xfd");
+            // fcs_flag=2 (4-byte FCS), single=1, checksum=1 -> 0x80 | 0x20 | 0x04 = 0xA4.
+            f.push(0xA4);
+            f.extend_from_slice(&(raw_len as u32).to_le_bytes());
+            let mut rem = raw_len;
+            while rem > 0 {
+                let chunk = rem.min(128 * 1024);
+                rem -= chunk;
+                let last = u32::from(rem == 0);
+                // kind = 1 (RLE block): (len << 3) | (1 << 1) | last
+                let blk_hdr = ((chunk as u32) << 3) | 2 | last;
+                f.push((blk_hdr & 0xff) as u8);
+                f.push(((blk_hdr >> 8) & 0xff) as u8);
+                f.push(((blk_hdr >> 16) & 0xff) as u8);
+                f.push(0x80);
+            }
+            f.extend_from_slice(&[0u8; 4]); // 4-byte checksum trailer
+            f
+        };
+        let mut frames = Vec::with_capacity(count as usize);
+        for level in (0..count as usize).rev() {
+            let raw_len = (side as usize >> level).max(4).pow(2);
+            frames.push((level, zstd_rle_frame(raw_len), raw_len));
+        }
+        let mut offset = (dfd_off + dfd_len) as u64;
+        let mut index = vec![[0u64; 3]; count as usize];
+        for (level, frame, raw_len) in &frames {
+            index[*level] = [offset, frame.len() as u64, *raw_len as u64];
+            offset += frame.len() as u64;
+        }
+        for entry in index {
+            for field in entry {
+                out.extend_from_slice(&field.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&dfd[..dfd_len as usize]);
+        for (_, frame, _) in frames {
+            out.extend_from_slice(&frame);
+        }
+        out
+    }
+
+    fn build_test_vxm2_v3(
+        turret_y: u8,
+        csr_verts: &[PbrVertex],
+        csr_tris: &[([u32; 3], u16, u8, u8)],
+        intact_verts: &[PbrVertex],
+        intact_tris: &[([u32; 3], u8, u8)],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(MAGIC);
+        out.push(3); // version 3
+        out.push(1); // flags: has_emissive
+        out.extend_from_slice(&200u16.to_le_bytes());
+        out.push(turret_y);
+        out.push(1); // frame_count
+        out.extend_from_slice(&4.5f32.to_le_bytes());
+        out.extend_from_slice(&1.0f32.to_le_bytes());
+        out.extend_from_slice(&1.0f32.to_le_bytes());
+        let title = b"Nimbus T-3000";
+        out.push(title.len() as u8);
+        out.extend_from_slice(title);
+        let call = b"NMB-3K";
+        out.push(call.len() as u8);
+        out.extend_from_slice(call);
+
+        let k_albedo = synth_strict_v2_ktx2(146, 4096);
+        let k_normal = synth_strict_v2_ktx2(141, 4096);
+        let k_orm = synth_strict_v2_ktx2(145, 4096);
+        let q_emissive = make_solid_qoi(256);
+        let k_burned = synth_strict_v2_ktx2(145, 2048);
+        for blob in [&k_albedo, &k_normal, &k_orm, &q_emissive, &k_burned] {
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            out.extend_from_slice(blob);
+        }
+
+        // Frame 0: 2x2x1 (cells (0,0,0), (1,0,0), (0,1,0), (1,1,0))
+        out.extend_from_slice(&[2u8, 2, 1]);
+        out.extend_from_slice(&4u16.to_le_bytes());
+        for y in 0..2u32 {
+            for x in 0..2u32 {
+                let idx = y * 2 + x;
+                out.extend_from_slice(&idx.to_le_bytes());
+                out.push((1u8 << 4) | 1u8);
+            }
+        }
+        out.extend_from_slice(&(csr_verts.len() as u32).to_le_bytes());
+        for v in csr_verts {
+            for f in v.pos {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in v.nrm {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in v.uv {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in v.tan {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&(csr_tris.len() as u32).to_le_bytes());
+        for &(v, owner, layer, flags) in csr_tris {
+            for vi in v {
+                out.extend_from_slice(&vi.to_le_bytes());
+            }
+            out.extend_from_slice(&owner.to_le_bytes());
+            out.push(layer);
+            out.push(flags);
+        }
+
+        // Intact Frame Block 0
+        out.extend_from_slice(&(intact_verts.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(intact_tris.len() as u32).to_le_bytes());
+        for v in intact_verts {
+            for f in v.pos {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in v.nrm {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in v.uv {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in v.tan {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        for &(v, layer, flags) in intact_tris {
+            for vi in v {
+                out.extend_from_slice(&vi.to_le_bytes());
+            }
+            out.push(layer);
+            out.push(flags);
+        }
+        out
+    }
+
+    #[test]
+    fn vxm2_v3_intact_fast_path_swaps_to_csr_on_first_hit_and_rejects_corrupt() {
+        let mk_v = |pos: [f32; 3], uv: [f32; 2]| PbrVertex {
+            pos,
+            nrm: [0.0, 0.0, 1.0],
+            uv,
+            tan: [1.0, 0.0, 0.0, 1.0],
+        };
+        // CSR pre-sliced mesh has 4 tris across 2 lower cells + 2 upper cells (6 verts).
+        let csr_verts = vec![
+            mk_v([0.0, 0.0, 0.0], [0.0, 0.0]), // 0
+            mk_v([1.0, 0.0, 0.0], [0.5, 0.0]), // 1
+            mk_v([2.0, 0.0, 0.0], [1.0, 0.0]), // 2
+            mk_v([0.0, 1.0, 0.0], [0.0, 0.5]), // 3
+            mk_v([1.0, 1.0, 0.0], [0.5, 0.5]), // 4
+            mk_v([2.0, 1.0, 0.0], [1.0, 0.5]), // 5
+            mk_v([0.0, 2.0, 0.0], [0.0, 1.0]), // 6
+            mk_v([1.0, 2.0, 0.0], [0.5, 1.0]), // 7
+            mk_v([2.0, 2.0, 0.0], [1.0, 1.0]), // 8
+        ];
+        let csr_tris = vec![
+            ([0, 1, 4], 0, 0, 0),
+            ([0, 4, 3], 0, 0, 0),
+            ([1, 2, 5], 1, 0, 0),
+            ([1, 5, 4], 1, 0, 0),
+            ([3, 4, 7], 2, 1, TEAM_TINT_FLAG),
+            ([4, 5, 8], 3, 1, ENERGY_SHIELD_FLAG),
+        ];
+        // Unsliced intact fast-path mesh spans [0..2] with ONLY 1 lower tri + 1 upper shell tri + 1 upper energy tri!
+        let intact_verts = vec![
+            mk_v([0.0, 0.0, 0.0], [0.0, 0.0]), // 0
+            mk_v([2.0, 0.0, 0.0], [1.0, 0.0]), // 1
+            mk_v([2.0, 1.0, 0.0], [1.0, 0.5]), // 2
+            mk_v([0.0, 1.0, 0.0], [0.0, 0.5]), // 3
+            mk_v([0.0, 2.0, 0.0], [0.0, 1.0]), // 4
+            mk_v([2.0, 2.0, 0.0], [1.0, 1.0]), // 5
+        ];
+        let intact_tris = vec![
+            ([0, 1, 2], 0, 0),                  // lower unsliced opaque (1 tri vs 4 CSR!)
+            ([3, 2, 4], 1, TEAM_TINT_FLAG),     // upper unsliced tinted opaque
+            ([2, 5, 4], 1, ENERGY_SHIELD_FLAG), // upper unsliced translucent energy shield
+        ];
+
+        let bytes = build_test_vxm2_v3(1, &csr_verts, &csr_tris, &intact_verts, &intact_tris);
+        let pack = Pack::parse(bytes.into_boxed_slice()).expect("valid VXM2 v3 must parse");
+        assert!(pack.is_pbr());
+        assert!(pack.pbr.as_ref().unwrap().groups[0].intact.is_some());
+
+        // 1. Intact lower layer takes fast-path: 1 tri (3 indices) instead of 4 CSR tris (12 indices), 0 scars.
+        let lower_surfaces: Vec<_> = pack
+            .pbr_surfaces(None, [0.0; 3], [0.1, 0.4, 0.9], |p| p[1] == 0, |_| 0.0, None)
+            .collect();
+        assert_eq!(lower_surfaces.len(), 1);
+        assert_eq!(lower_surfaces[0].0, Surface::Shell(pack.catalog_index()));
+        assert_eq!(lower_surfaces[0].1.idx.len(), 3, "expected unsliced intact lower fast-path");
+        assert_eq!(lower_surfaces[0].1.pos.len(), 3);
+
+        // 2. Intact upper layer routes ENERGY_SHIELD_FLAG to Surface::Energy and TEAM_TINT_FLAG to Shell.
+        let upper_surfaces: Vec<_> = pack
+            .pbr_surfaces(None, [0.0; 3], [0.1, 0.4, 0.9], |p| p[1] == 1, |_| 0.0, None)
+            .collect();
+        assert_eq!(upper_surfaces.len(), 2);
+        assert_eq!(upper_surfaces[0].0, Surface::Shell(pack.catalog_index()));
+        assert_eq!(upper_surfaces[1].0, Surface::Energy(pack.catalog_index()));
+        assert_eq!(upper_surfaces[0].1.idx.len(), 3);
+        assert_eq!(upper_surfaces[1].1.idx.len(), 3);
+        assert!(
+            upper_surfaces[0].1.col[0][2] > upper_surfaces[0].1.col[0][0] * 3.0,
+            "intact team tint applied"
+        );
+
+        // 3. Partitioned upper layer conserves exact intact triangles across partitions.
+        let part0: Vec<_> = pack
+            .pbr_surfaces_partitioned_by(
+                None,
+                [0.0; 3],
+                [0.1, 0.4, 0.9],
+                |p| p[1] == 1,
+                |p| p[0],
+                0,
+                |_| 0.0,
+            )
+            .collect();
+        let part1: Vec<_> = pack
+            .pbr_surfaces_partitioned_by(
+                None,
+                [0.0; 3],
+                [0.1, 0.4, 0.9],
+                |p| p[1] == 1,
+                |p| p[0],
+                1,
+                |_| 0.0,
+            )
+            .collect();
+        let part_tris: usize = part0
+            .iter()
+            .chain(part1.iter())
+            .map(|(_, m)| m.idx.len() / 3)
+            .sum();
+        assert_eq!(part_tris, 2, "partitioned intact fast-path must conserve exact intact tris");
+
+        // 4. First dent (dent > 0.0) seamlessly falls back to CSR (4 lower tris = 12 indices)!
+        let dented_lower: Vec<_> = pack
+            .pbr_surfaces(
+                None,
+                [0.0; 3],
+                [0.1, 0.4, 0.9],
+                |p| p[1] == 0,
+                |p| if p == [0, 0, 0] { 0.25 } else { 0.0 },
+                None,
+            )
+            .collect();
+        assert_eq!(dented_lower.len(), 1);
+        assert_eq!(dented_lower[0].1.idx.len(), 12, "dent must swap to CSR sliced mesh");
+
+        // 5. First missing cell swaps to CSR sliced + torn-lip breach cap!
+        let hit_lower: Vec<_> = pack
+            .pbr_surfaces(None, [0.0; 3], [0.1, 0.4, 0.9], |p| p == [0, 0, 0], |_| 0.0, None)
+            .collect();
+        assert_eq!(hit_lower.len(), 2);
+        assert_eq!(hit_lower[0].0, Surface::Shell(pack.catalog_index()));
+        assert_eq!(hit_lower[0].1.idx.len(), 6, "CSR owner 0 has 2 tris");
+        assert_eq!(hit_lower[1].0, Surface::Cut);
+        assert_eq!(hit_lower[1].1.pos.len(), SCAR_FACE_VERTS);
+
+        // 6. Selected subset always uses CSR.
+        let sel_lower: Vec<_> = pack
+            .pbr_surfaces(
+                None,
+                [0.0; 3],
+                [0.1, 0.4, 0.9],
+                |p| p[1] == 0,
+                |_| 0.0,
+                Some(&[[0, 0, 0], [1, 0, 0]]),
+            )
+            .collect();
+        assert_eq!(sel_lower[0].1.idx.len(), 12, "selected must use CSR");
+
+        // 7. Empty intact block (0 verts, 0 tris) parses cleanly with intact == None and uses CSR.
+        let empty_intact = build_test_vxm2_v3(1, &csr_verts, &csr_tris, &[], &[]);
+        let pack_empty = Pack::parse(empty_intact.into_boxed_slice()).expect("empty intact valid");
+        assert!(pack_empty.pbr.as_ref().unwrap().groups[0].intact.is_none());
+        let csr_fallback: Vec<_> = pack_empty
+            .pbr_surfaces(None, [0.0; 3], [0.1, 0.4, 0.9], |p| p[1] == 0, |_| 0.0, None)
+            .collect();
+        assert_eq!(csr_fallback[0].1.idx.len(), 12);
+
+        // 8. Corruption rejection cases:
+        // (a) Cross-split intact triangle (layer 0 vertex above split=1)
+        {
+            let mut bad_v = intact_verts.clone();
+            bad_v[2].pos[1] = 1.5;
+            let blob = build_test_vxm2_v3(1, &csr_verts, &csr_tris, &bad_v, &intact_tris);
+            assert!(Pack::parse(blob.into_boxed_slice()).is_none(), "cross-split lower tri");
+        }
+        // (b) Cross-split intact triangle (layer 1 vertex below split=1)
+        {
+            let mut bad_t = intact_tris.clone();
+            bad_t[1].0 = [0, 2, 4]; // vert 0 has y=0.0 < split=1
+            let blob = build_test_vxm2_v3(1, &csr_verts, &csr_tris, &intact_verts, &bad_t);
+            assert!(Pack::parse(blob.into_boxed_slice()).is_none(), "cross-split upper tri");
+        }
+        // (c) Degenerate intact triangle
+        {
+            let mut bad_t = intact_tris.clone();
+            bad_t[0].0 = [0, 1, 1];
+            let blob = build_test_vxm2_v3(1, &csr_verts, &csr_tris, &intact_verts, &bad_t);
+            assert!(Pack::parse(blob.into_boxed_slice()).is_none(), "degenerate intact tri");
+        }
+        // (d) Unknown intact flag bit
+        {
+            let mut bad_t = intact_tris.clone();
+            bad_t[0].2 = 4;
+            let blob = build_test_vxm2_v3(1, &csr_verts, &csr_tris, &intact_verts, &bad_t);
+            assert!(Pack::parse(blob.into_boxed_slice()).is_none(), "unknown intact flag");
+        }
+        // (e) Invalid layer (layer=2 when split=1, or layer=1 when split=0)
+        {
+            let mut bad_t = intact_tris.clone();
+            bad_t[0].1 = 2;
+            let blob = build_test_vxm2_v3(1, &csr_verts, &csr_tris, &intact_verts, &bad_t);
+            assert!(Pack::parse(blob.into_boxed_slice()).is_none(), "invalid intact layer");
+        }
+        // (f) Out-of-bounds intact vertex index
+        {
+            let mut bad_t = intact_tris.clone();
+            bad_t[0].0 = [0, 1, 99];
+            let blob = build_test_vxm2_v3(1, &csr_verts, &csr_tris, &intact_verts, &bad_t);
+            assert!(Pack::parse(blob.into_boxed_slice()).is_none(), "oob intact vert");
+        }
+        // (g) Zero intact verts with non-zero intact tris
+        {
+            let blob = build_test_vxm2_v3(1, &csr_verts, &csr_tris, &[], &[([0, 1, 2], 0, 0)]);
+            assert!(Pack::parse(blob.into_boxed_slice()).is_none(), "zero verts nonzero tris");
+        }
+        // (h) Truncated intact block / trailing garbage
+        {
+            let good = build_test_vxm2_v3(1, &csr_verts, &csr_tris, &intact_verts, &intact_tris);
+            assert!(Pack::parse(good[..good.len() - 1].into()).is_none(), "truncated v3");
+            let mut extra = good;
+            extra.push(0);
+            assert!(Pack::parse(extra.into_boxed_slice()).is_none(), "trailing byte v3");
         }
     }
 }

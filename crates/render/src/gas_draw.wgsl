@@ -31,6 +31,11 @@ struct GasRegions {
 @group(0) @binding(26) var terrain_rough_ao:texture_2d_array<f32>;
 @group(0) @binding(27) var terrain_macro_tread:texture_2d_array<f32>;
 @group(0) @binding(28) var terrain_pbr_sampler:sampler;
+// Bound exclusively in composite_layout (fragment ONLY — never terrain_fragment!).
+@group(0) @binding(29) var water_normal_tex:texture_2d<f32>;
+@group(0) @binding(30) var water_foam_tex:texture_2d<f32>;
+@group(0) @binding(31) var curl_worley_3d:texture_3d<f32>;
+@group(0) @binding(32) var vfx_sampler:sampler;
 
 fn eval_sky_sh(n:vec3<f32>)->vec3<f32> {
     let v=vec4(n,1.0);
@@ -2070,10 +2075,15 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
             if sample.detail.w>0.001 {
                 let sample_world=ro+rd*sample_t;
                 let gas_pos=pos_rel/reg.origin.w;
-                let wisp=noise(pos_rel/(edge*1.15)-vec3(0.0,p.weapon.y*1.05,0.0));
+                let cw=textureSampleLevel(
+                    curl_worley_3d,
+                    vfx_sampler,
+                    sample_world*0.028+vec3(0.0,-p.world_quality.y*0.06,0.0),
+                    0.0,
+                ).rg;
                 let shaded=shade_organic_plume_sample(
                     sample,gas_base,gas_pos,sample_world,rd,sun,reg.origin.w,
-                    reg.source.xyz,reg.source.w,reg.charge.w,reg.weapon.x,age,is_steam,plume_lights,wisp
+                    reg.source.xyz,reg.source.w,reg.charge.w,reg.weapon.x,age,is_steam,plume_lights,cw
                 );
                 if shaded.w>0.0015 {
                     let ext_scale=select(select(0.58,0.78,reg.weapon.x>0.5),0.36,is_steam);

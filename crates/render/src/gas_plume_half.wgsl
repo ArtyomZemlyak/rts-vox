@@ -18,6 +18,8 @@ struct GasRegions {
 };
 @group(0) @binding(14) var<uniform> gas_regions: GasRegions;
 @group(0) @binding(17) var plume_out: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(31) var curl_worley_3d: texture_3d<f32>;
+@group(0) @binding(32) var vfx_sampler: sampler;
 
 @compute @workgroup_size(8, 8, 1)
 fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -103,7 +105,12 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         let world_pos = ro + rd * sample_t;
         let gas_pos = pos_rel / reg.origin.w;
-        let wisp = noise(pos_rel / (edge * 1.15) - vec3(0.0, p.weapon.y * 1.05, 0.0));
+        let cw = textureSampleLevel(
+            curl_worley_3d,
+            vfx_sampler,
+            world_pos * 0.028 + vec3(0.0, -p.world_quality.y * 0.06, 0.0),
+            0.0,
+        ).rg;
         let shaded = shade_organic_plume_sample(
             sample,
             reg.offsets.x,
@@ -119,7 +126,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
             age,
             is_steam,
             light_mask,
-            wisp,
+            cw,
         );
         if shaded.w > 0.0015 {
             let ext_scale = select(select(0.58, 0.78, reg.weapon.x > 0.5), 0.36, is_steam);
