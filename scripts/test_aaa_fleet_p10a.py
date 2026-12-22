@@ -158,7 +158,20 @@ class Published(unittest.TestCase):
                             image.verify()
 
     def test_pack_and_variants(self):
-        self.assertEqual(len(wave.inventory()),32)
+        published = set()
+        legacy = set()
+        for key in pack.catalog(FOUNDRY):
+            with (FOUNDRY/key/"model.vxm").open("rb") as stream:
+                head = stream.read(5)
+            if head[:4]==b"VXM1":
+                legacy.add(key)
+            else:
+                self.assertEqual(head,b"VXM2\x03",key)
+                published.add(key)
+        self.assertGreaterEqual(len(published),34)
+        self.assertLessEqual(len(legacy),3)
+        self.assertTrue(wave.UNITS.keys()<=published)
+        self.assertGreaterEqual(sum("/" not in k for k in published),32)
         fleet.validate_existing_kind(FOUNDRY,"SkobaDrone")
         pack.verify()
 

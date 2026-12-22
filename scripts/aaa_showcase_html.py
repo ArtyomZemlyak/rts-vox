@@ -191,6 +191,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
                     concept_uri=_b64_uri(e.get("concept"), "image/jpeg"),
                     shots=slots(e),
                     views=e.get("views"),
+                    rest_pose=bool(e.get("phase10B")),
                     glb_uri=_b64_uri(glb, "model/gltf-binary"),
                     cold_uri=_b64_uri(cold, "image/webp") if cold.exists() else None,
                     stats=stats,
@@ -200,8 +201,13 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
     generation = "V9" if all((Path(e["baked_dir"])/"story.json").is_file() for e in entries) else "V8"
     phase4 = all(e.get("phase4") for e in entries)
     if phase4:
-        generation = next((f"Phase {n}" for n in ("10A",9,8,7,6,4)
+        generation = next((f"Phase {n}" for n in ("10B","10A",9,8,7,6,4)
                            if any(e.get(f"phase{n}") for e in entries)), "Phase 4")
+    coverage = ""
+    if generation == "Phase 10B":
+        if len(cards_data)!=37 or any(card["stats"]["version"]!=3 for card in cards_data):
+            raise ValueError("Expected 37 VXM2 v3 models in the full showcase")
+        coverage = "Весь парк в VXM2 v3 · 35 видов техники и сооружений · 37 моделей."
     shots_title = "Ракурсы модели · VXM2" if phase4 else "Игровые кадры · blast.exe · AgX"
     # Keep the large binary strings out of the initial JSON parse. The viewer
     # reads only the selected GLB, and the builder writes them one at a time.
@@ -276,11 +282,12 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
 <body>
 <h1>rts-vox · {generation} · Мастерская техники и сооружений · {len(entries)}</h1>
 <div class="lead">
+  {coverage}
   Материалы <b>BC7 / BC5</b> из опубликованных пакетов <code>model.vxm</code>. Один активный контекст WebGL.
   Нажмите на 3D-панель для осмотра модели или на снимок для увеличения.
 </div>
 <nav id="fleet-nav" hidden></nav>
-<div id="root" class="{'fleet' if generation in ('Phase 6','Phase 7','Phase 8','Phase 9','Phase 10A') else ''}"></div>
+<div id="root" class="{'fleet' if generation in ('Phase 6','Phase 7','Phase 8','Phase 9','Phase 10A','Phase 10B') else ''}"></div>
 <div id="lightbox"><img id="lightbox-img" src="" alt="Zoomed view"></div>
 
 <!-- embedded models -->
@@ -644,7 +651,7 @@ for (const item of DATA) {{
   let studio = selected && link.get('strip') === '1';
   let allied = true, powered = true, cold = false, neutral = false;
   let useBloom = true;
-  let spinTurret = !studio && !(selected && link.has('yaw'));
+  let spinTurret = !item.rest_pose && !studio && !(selected && link.has('yaw'));
   let snap = (!spinTurret && selected) ? THREE.MathUtils.degToRad(Number(link.get('yaw')) || 0) : 0;
   let tSpin = 0, sweep = 0;
 
@@ -1268,6 +1275,7 @@ def main() -> None:
             from aaa_fleet_p8 import UNITS as WAVE3, PROOF as P8, VIEWS
             from aaa_fleet_p9 import UNITS as WAVE4, PROOF as P9, VIEWS as VIEWS9
             from aaa_fleet_p10a import UNITS as WAVE5, PROOF as P10, VIEWS as VIEWS10, stem
+            from aaa_fleet_p10b import UNITS as WAVE6, PROOF as P10B, VIEWS as VIEWS10B
             from aaa_fleet_surface import LIBRARY
             frontline = []
             waves = [(WAVE3,P8),(WAVE2,P7),(UNITS,P6)]
@@ -1276,6 +1284,8 @@ def main() -> None:
                 waves.insert(0,(WAVE4,P9))
             if all((P10/f"{stem(kind)}-damage.preview.jpg").is_file() for kind in WAVE5):
                 waves.insert(0,(WAVE5,P10))
+            if all((P10B/f"{kind}-damage.preview.jpg").is_file() for kind in WAVE6):
+                waves.insert(0,(WAVE6,P10B))
             for wave,proof in waves:
                 for kind,(title,call,*_) in wave.items():
                     folder = str(FOUNDRY/kind)
@@ -1284,14 +1294,20 @@ def main() -> None:
                     card = dict(id=stem(kind),title=title,subtitle=call,phase4=True,phase6=proof==P6,
                                 phase7=proof==P7,studio_dir=folder,baked_dir=folder,
                                 glb_name="model.glb",slots=shots)
-                    if proof in (P8,P9,P10):
+                    if proof in (P8,P9,P10,P10B):
                         shots["breach"] = shots.pop("damage_mesh")
                         card.update(phase8=proof==P8, phase9=proof==P9, phase10A=proof==P10,
-                                    views={P8:VIEWS,P9:VIEWS9,P10:VIEWS10}[proof][kind][:2])
+                                    phase10B=proof==P10B,
+                                    views={P8:VIEWS,P9:VIEWS9,P10:VIEWS10,P10B:VIEWS10B}[proof][kind][:2])
                     if kind=="EidolonTank":
                         card["concept"] = LIBRARY/".user_uploaded/media_1797687510369_dd91328c.jpg"
                     frontline.append(card)
             entries = frontline+entries
+            if any(e.get("phase10B") for e in entries):
+                from pack_fleet_vpak import catalog
+                folders = [Path(e["studio_dir"]).relative_to(FOUNDRY).as_posix() for e in entries]
+                if sorted(folders)!=catalog(FOUNDRY):
+                    raise ValueError("Phase 10B showcase must include each fleet entry exactly once")
     build_showcase(entries, args.out, args.web_root)
 
 
