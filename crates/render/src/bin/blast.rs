@@ -2239,6 +2239,10 @@ fn setup(
     }
     pbr_bank.hardware_bc = device.features().contains(
         bevy::render::render_resource::WgpuFeatures::TEXTURE_COMPRESSION_BC);
+    commands.insert_resource(model_atlas::FactionPbrHandles::load(
+        &mut images,
+        pbr_bank.hardware_bc,
+    ));
     studio_maps.finish(&mut pbr_bank, &mut images, &mut materials);
     let [meridian, iris, fumarole, eclipse, aegis, behemoth, nimbus] =
         [RangeUnitKind::Meridian, RangeUnitKind::Iris, RangeUnitKind::Fumarole,

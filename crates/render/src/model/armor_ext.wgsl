@@ -1,4 +1,5 @@
-// Forward, opaque VXM2 shells only. Bevy 0.19.1 owns all PBR lighting.
+// Forward, opaque VXM2 shells (layered_mode == 0.0) and VXM1 Faction PBR Array
+// fleet units (layered_mode == 1.0). Bevy 0.19.1 owns all PBR lighting.
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
@@ -7,64 +8,319 @@
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var grain_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var grain_sampler: sampler;
-@group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> cavity_enabled: f32;
+// x = cavity_enabled, y = layered_mode (0.0 = VXM2 legacy, 1.0 = VXM1 Faction PBR Array),
+// z = burned_mode (0.0 = live, 1.0 = charred wreck), w = detail_scale (default 0.45 tiles/m).
+@group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> params: vec4<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(103) var faction_albedo: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(104) var faction_normal: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(105) var faction_orm: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(106) var faction_grime: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107) var faction_sampler: sampler;
 
-fn armor_unit(v:vec3<f32>,fallback:vec3<f32>)->vec3<f32> {
-    let len2=dot(v,v);
-    return select(fallback,v*inverseSqrt(max(len2,1e-10)),len2>1e-10);
+fn armor_unit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let len2 = dot(v, v);
+    return select(fallback, v * inverseSqrt(max(len2, 1e-10)), len2 > 1e-10);
+}
+
+struct FactionSample {
+    albedo: vec3<f32>,
+    orm: vec3<f32>,
+    normal_delta: vec3<f32>,
+}
+
+fn sample_faction_layer(
+    layer: i32,
+    wn: vec3<f32>,
+    tw: vec3<f32>,
+    uv_x: vec2<f32>,
+    dux_dx: vec2<f32>,
+    dux_dy: vec2<f32>,
+    uv_y: vec2<f32>,
+    duy_dx: vec2<f32>,
+    duy_dy: vec2<f32>,
+    uv_z: vec2<f32>,
+    duz_dx: vec2<f32>,
+    duz_dy: vec2<f32>,
+) -> FactionSample {
+    var acc_albedo = vec3<f32>(0.0);
+    var acc_orm = vec3<f32>(0.0);
+    var acc_delta = vec3<f32>(0.0);
+    var acc_w = 0.0;
+
+    if tw.x > 0.01 {
+        let a = textureSampleGrad(faction_albedo, faction_sampler, uv_x, layer, dux_dx, dux_dy).rgb;
+        let n_xy = textureSampleGrad(faction_normal, faction_sampler, uv_x, layer, dux_dx, dux_dy).rg * 2.0 - vec2<f32>(1.0);
+        let o = textureSampleGrad(faction_orm, faction_sampler, uv_x, layer, dux_dx, dux_dy).rgb;
+        let sx = select(-1.0, 1.0, wn.x >= 0.0);
+        acc_albedo += a * tw.x;
+        acc_orm += o * tw.x;
+        acc_delta += vec3<f32>(0.0, n_xy.y, n_xy.x * sx) * tw.x;
+        acc_w += tw.x;
+    }
+    if tw.y > 0.01 {
+        let a = textureSampleGrad(faction_albedo, faction_sampler, uv_y, layer, duy_dx, duy_dy).rgb;
+        let n_xy = textureSampleGrad(faction_normal, faction_sampler, uv_y, layer, duy_dx, duy_dy).rg * 2.0 - vec2<f32>(1.0);
+        let o = textureSampleGrad(faction_orm, faction_sampler, uv_y, layer, duy_dx, duy_dy).rgb;
+        let sy = select(-1.0, 1.0, wn.y >= 0.0);
+        acc_albedo += a * tw.y;
+        acc_orm += o * tw.y;
+        acc_delta += vec3<f32>(n_xy.x, 0.0, n_xy.y * sy) * tw.y;
+        acc_w += tw.y;
+    }
+    if tw.z > 0.01 {
+        let a = textureSampleGrad(faction_albedo, faction_sampler, uv_z, layer, duz_dx, duz_dy).rgb;
+        let n_xy = textureSampleGrad(faction_normal, faction_sampler, uv_z, layer, duz_dx, duz_dy).rg * 2.0 - vec2<f32>(1.0);
+        let o = textureSampleGrad(faction_orm, faction_sampler, uv_z, layer, duz_dx, duz_dy).rgb;
+        let sz = select(-1.0, 1.0, wn.z >= 0.0);
+        acc_albedo += a * tw.z;
+        acc_orm += o * tw.z;
+        acc_delta += vec3<f32>(n_xy.x * sz, n_xy.y, 0.0) * tw.z;
+        acc_w += tw.z;
+    }
+
+    let inv_w = 1.0 / max(acc_w, 1e-5);
+    return FactionSample(acc_albedo * inv_w, acc_orm * inv_w, acc_delta * inv_w);
+}
+
+fn sample_grime_triplanar(
+    tw: vec3<f32>,
+    p_g: vec3<f32>,
+    dg_dx: vec3<f32>,
+    dg_dy: vec3<f32>,
+) -> vec3<f32> {
+    var acc = vec3<f32>(0.0);
+    var acc_w = 0.0;
+    if tw.x > 0.01 {
+        acc += textureSampleGrad(
+            faction_grime, faction_sampler,
+            vec2<f32>(p_g.z, p_g.y), vec2<f32>(dg_dx.z, dg_dx.y), vec2<f32>(dg_dy.z, dg_dy.y),
+        ).rgb * tw.x;
+        acc_w += tw.x;
+    }
+    if tw.y > 0.01 {
+        acc += textureSampleGrad(
+            faction_grime, faction_sampler,
+            vec2<f32>(p_g.x, p_g.z), vec2<f32>(dg_dx.x, dg_dx.z), vec2<f32>(dg_dy.x, dg_dy.z),
+        ).rgb * tw.y;
+        acc_w += tw.y;
+    }
+    if tw.z > 0.01 {
+        acc += textureSampleGrad(
+            faction_grime, faction_sampler,
+            vec2<f32>(p_g.x, p_g.y), vec2<f32>(dg_dx.x, dg_dx.y), vec2<f32>(dg_dy.x, dg_dy.y),
+        ).rgb * tw.z;
+        acc_w += tw.z;
+    }
+    return acc / max(acc_w, 1e-5);
 }
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var p = pbr_input_from_standard_material(in, front);
-    let rough = p.material.perceptual_roughness;
     let emissive_peak = max(p.material.emissive.r, max(p.material.emissive.g, p.material.emissive.b));
     let coat = 1.0 - smoothstep(0.05, 0.35, emissive_peak);
+
+    if params.y >= 0.5 {
+#ifdef VERTEX_UVS_A
+#ifdef VERTEX_POSITIONS
+        let col = i32(floor(clamp(in.uv.x, 0.0, 0.9999) * 7.0));
+        let row = i32(floor(clamp(in.uv.y, 0.0, 0.9999) * 4.0));
+        var layer: i32 = 0;
+        var is_glass = false;
+        var is_rubber = false;
+        let is_livery = col >= 4;
+        if !is_livery {
+            let finish = row * 4 + col;
+            switch finish {
+                case 0: { layer = 0; }             // Plate -> MilitaryPaint
+                case 1: { layer = 1; }             // Gun -> GunSteel
+                case 5, 12: { layer = 2; }         // Steel, Alloy -> BrushedTitanium
+                case 13, 14: { layer = 3; }        // Slate, Iris -> AnodizedObsidian
+                case 7, 15: { layer = 4; }         // Ivory, Ceramic -> CeramicComposite
+                case 8: { layer = 5; }             // Enamel -> IndustrialEnamel
+                case 3: {                          // Rubber -> VulcanizedRubber
+                    layer = 6;
+                    is_rubber = true;
+                }
+                case 9: { layer = 7; }             // Copper -> OxidizedCopper
+                case 2, 10, 11: {                  // Optic, Smoked, Display -> ArmoredGlass
+                    layer = 8;
+                    is_glass = (finish != 11);
+                }
+                case 4, 6: { layer = 2; }          // Core, Energy -> BrushedTitanium (emissive protected by coat)
+                default: { layer = 0; }
+            }
+        }
+
+        let wn = armor_unit(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+        let wp = in.world_position.xyz;
+        let dwp_dx = dpdx(wp);
+        let dwp_dy = dpdy(wp);
+        let dwn_dx = dpdx(in.world_normal);
+        let dwn_dy = dpdy(in.world_normal);
+
+        let scale = max(params.w, 0.05);
+        let p_s = wp * scale;
+        let dp_dx = dwp_dx * scale;
+        let dp_dy = dwp_dy * scale;
+
+        let abs_n = abs(wn);
+        let w_sq = abs_n * abs_n;
+        let w_raw = w_sq * w_sq;
+        let tw = w_raw / max(w_raw.x + w_raw.y + w_raw.z, 1e-5);
+
+        let uv_x = vec2<f32>(p_s.z, p_s.y);
+        let dux_dx = vec2<f32>(dp_dx.z, dp_dx.y);
+        let dux_dy = vec2<f32>(dp_dy.z, dp_dy.y);
+
+        let uv_y = vec2<f32>(p_s.x, p_s.z);
+        let duy_dx = vec2<f32>(dp_dx.x, dp_dx.z);
+        let duy_dy = vec2<f32>(dp_dy.x, dp_dy.z);
+
+        let uv_z = vec2<f32>(p_s.x, p_s.y);
+        let duz_dx = vec2<f32>(dp_dx.x, dp_dx.y);
+        let duz_dy = vec2<f32>(dp_dy.x, dp_dy.y);
+
+        var scan = sample_faction_layer(
+            layer, wn, tw,
+            uv_x, dux_dx, dux_dy,
+            uv_y, duy_dx, duy_dy,
+            uv_z, duz_dx, duz_dy,
+        );
+        let burned = select(0.0, 1.0, params.z >= 0.5);
+        if params.z >= 0.5 {
+            let scorch = sample_faction_layer(
+                9, wn, tw,
+                uv_x, dux_dx, dux_dy,
+                uv_y, duy_dx, duy_dy,
+                uv_z, duz_dx, duz_dy,
+            );
+            let burn_mix = 0.82 * coat;
+            scan.albedo = mix(scan.albedo, scorch.albedo, burn_mix);
+            scan.orm = mix(scan.orm, scorch.orm, burn_mix);
+            scan.normal_delta = mix(scan.normal_delta, scorch.normal_delta, burn_mix);
+        }
+
+        // Broad grime (R) & edge-wear grain (B) at 0.18 * pos; vertical rain streaks (G) on side faces.
+        let grime_tri = sample_grime_triplanar(tw, wp * 0.18, dwp_dx * 0.18, dwp_dy * 0.18);
+        let rain_uv = vec2<f32>((wp.x + wp.z) * 0.32, wp.y * 0.22);
+        let drain_dx = vec2<f32>((dwp_dx.x + dwp_dx.z) * 0.32, dwp_dx.y * 0.22);
+        let drain_dy = vec2<f32>((dwp_dy.x + dwp_dy.z) * 0.32, dwp_dy.y * 0.22);
+        let side_mask = 1.0 - abs_n.y;
+        let rain_g = textureSampleGrad(faction_grime, faction_sampler, rain_uv, drain_dx, drain_dy).g;
+        let rain_streaks = rain_g * side_mask * side_mask;
+
+        let curvature = clamp((length(dwn_dx) + length(dwn_dy)) * 1.35, 0.0, 1.0);
+        let grime_val = clamp(grime_tri.r * 0.65 + rain_streaks * 0.55, 0.0, 1.0);
+        let edge_eligible = select(1.0, 0.0, is_glass || is_rubber);
+        let edge_wear = clamp(
+            curvature * (0.45 + 0.85 * grime_tri.b) * coat * edge_eligible * (1.0 - burned),
+            0.0,
+            0.65,
+        );
+
+        // Smooth scanned albedo contrast modulation keeping team IFF & value hierarchy clear.
+        let scan_luma = dot(scan.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let chroma_mod = clamp(scan.albedo / max(scan_luma, 0.08), vec3<f32>(0.72), vec3<f32>(1.32));
+        let contrast_gain = clamp(0.74 + 0.68 * (scan_luma - 0.28), 0.58, 1.38);
+        let chroma_weight = select(0.32, 0.18, is_livery || layer == 0);
+        let detail_tint = mix(vec3<f32>(1.0), chroma_mod, chroma_weight) * contrast_gain;
+        var rgb = p.material.base_color.rgb * mix(vec3<f32>(1.0), detail_tint, coat);
+        rgb = rgb * (1.0 - grime_val * 0.22 * coat);
+        rgb = mix(rgb, max(rgb, vec3<f32>(0.36, 0.39, 0.44)), edge_wear * 0.42);
+        rgb = rgb * mix(1.0, 0.50, burned * 0.85 * coat);
+        p.material.base_color = vec4<f32>(rgb, p.material.base_color.a);
+
+        // Blend world-space scanned normal relief into p.N.
+        let normal_gain = select(0.55, 0.14, is_glass) * coat;
+        let tan_delta = scan.normal_delta - p.N * dot(p.N, scan.normal_delta);
+        p.N = armor_unit(p.N + tan_delta * normal_gain, wn);
+
+        // Apply scanned AO, roughness, and metallic while protecting glass & emissives.
+        let ao_mod = mix(1.0, clamp(scan.orm.r, 0.35, 1.0), 0.75 * coat)
+            * (1.0 - grime_val * 0.16 * coat)
+            * mix(1.0, 0.78, burned * coat);
+        p.diffuse_occlusion = p.diffuse_occlusion * ao_mod;
+
+        var r_new = p.material.perceptual_roughness;
+        var m_new = p.material.metallic;
+        if is_glass {
+            r_new = clamp(mix(r_new, scan.orm.g, 0.35 * coat), 0.06, 0.24);
+            m_new = 0.0;
+        } else {
+            r_new = clamp(
+                mix(r_new, clamp(scan.orm.g, 0.14, 0.96), 0.65 * coat)
+                    + grime_val * 0.16 * coat
+                    - edge_wear * 0.22,
+                0.12,
+                0.98,
+            );
+            if is_rubber {
+                m_new = min(m_new, 0.08);
+            } else {
+                m_new = clamp(mix(m_new, scan.orm.b, 0.55 * coat) + edge_wear * 0.35, 0.0, 0.98);
+            }
+        }
+        if params.z >= 0.5 {
+            r_new = max(r_new, mix(r_new, 0.86, coat));
+            m_new = m_new * mix(1.0, 0.25, coat);
+        }
+        p.material.perceptual_roughness = r_new;
+        p.material.metallic = m_new;
+#endif
+#endif
+    }
+
+    let rough = p.material.perceptual_roughness;
 #ifndef SCREEN_SPACE_AMBIENT_OCCLUSION
     // Bevy already estimates specular visibility in its SSAO variant. Else
     // reuse the filtered ORM read, excluding glass, lights and cold wrecks.
     let cavity = 1.0 - clamp(p.diffuse_occlusion.r, 0.0, 1.0);
     // Glossy titanium is metallic. Unpowered optical swatches are dielectric.
     let opaque = max(smoothstep(0.13, 0.17, rough), smoothstep(0.15, 0.55, p.material.metallic));
-    let shell = coat * cavity_enabled * opaque;
+    let shell = coat * params.x * opaque;
     let visibility = 1.0 - shell * cavity * (0.40 + 0.40 * cavity);
     p.specular_occlusion = min(p.specular_occlusion, visibility);
 #endif
+
+    if params.y < 0.5 {
 #ifdef VERTEX_TANGENTS
 #ifdef VERTEX_UVS_A
-    let coord = in.uv * 100.0;
-    let dcdx = dpdx(coord);
-    let dcdy = dpdy(coord);
-    let footprint = max(length(dcdx), length(dcdy)) * 512.0;
-    var scale_guard = 1.0;
+        let coord = in.uv * 100.0;
+        let dcdx = dpdx(coord);
+        let dcdy = dpdy(coord);
+        let footprint = max(length(dcdx), length(dcdy)) * 512.0;
+        var scale_guard = 1.0;
 #ifdef VERTEX_POSITIONS
-    let w_deriv = max(max(length(dpdx(in.world_position.xyz)), length(dpdy(in.world_position.xyz))), 1e-4);
-    let uv_per_world = max(length(dcdx), length(dcdy)) / w_deriv;
-    scale_guard = smoothstep(0.12, 0.55, uv_per_world);
+        let w_deriv = max(max(length(dpdx(in.world_position.xyz)), length(dpdy(in.world_position.xyz))), 1e-4);
+        let uv_per_world = max(length(dcdx), length(dcdy)) / w_deriv;
+        scale_guard = smoothstep(0.12, 0.55, uv_per_world);
 #endif
-    let surface_mask = smoothstep(0.14, 0.42, rough) * coat;
-    let fade = (1.0 - smoothstep(0.65, 3.5, footprint)) * surface_mask * scale_guard;
-    if fade > 0.001 {
-        let g = textureSampleGrad(grain_texture, grain_sampler, coord, dcdx, dcdy);
-        let n = armor_unit(in.world_normal, vec3(0.0, 1.0, 0.0));
-        let axis = select(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), abs(n.y) > 0.9);
-        let ortho = armor_unit(cross(n, axis), vec3(1.0, 0.0, 0.0));
-        let t = armor_unit(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz), ortho);
-        let frame = mat3x3<f32>(t, cross(n, t) * select(1.0, -1.0, in.world_tangent.w < 0.0), n);
-        let base_raw = transpose(frame) * p.N;
-        let base = armor_unit(vec3<f32>(base_raw.xy, max(base_raw.z, 0.05)), vec3<f32>(0.0, 0.0, 1.0));
-        let rnm_gain = mix(0.20, 0.68, smoothstep(0.20, 0.65, rough));
-        let xy = (g.rg * 2.0 - 1.0) * (fade * rnm_gain);
-        let r = base + vec3<f32>(0.0, 0.0, 1.0);
-        let u = vec3<f32>(-xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
-        p.N = armor_unit(frame * (r * (dot(r, u) / max(r.z, 0.05)) - u), n);
-        let gain = mix(0.08, 0.18, smoothstep(0.24, 0.55, rough));
-        let floor_r = select(0.105, 0.78, rough >= 0.78);
-        p.material.perceptual_roughness = clamp(rough + (g.b - 0.5) * gain * fade, floor_r, 1.0);
-        p.material.base_color = vec4<f32>(p.material.base_color.rgb * (1.0 + (g.a - 0.5) * 0.035 * fade), p.material.base_color.a);
+        let surface_mask = smoothstep(0.14, 0.42, rough) * coat;
+        let fade = (1.0 - smoothstep(0.65, 3.5, footprint)) * surface_mask * scale_guard;
+        if fade > 0.001 {
+            let g = textureSampleGrad(grain_texture, grain_sampler, coord, dcdx, dcdy);
+            let n = armor_unit(in.world_normal, vec3(0.0, 1.0, 0.0));
+            let axis = select(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+            let ortho = armor_unit(cross(n, axis), vec3(1.0, 0.0, 0.0));
+            let t = armor_unit(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz), ortho);
+            let frame = mat3x3<f32>(t, cross(n, t) * select(1.0, -1.0, in.world_tangent.w < 0.0), n);
+            let base_raw = transpose(frame) * p.N;
+            let base = armor_unit(vec3<f32>(base_raw.xy, max(base_raw.z, 0.05)), vec3<f32>(0.0, 0.0, 1.0));
+            let rnm_gain = mix(0.20, 0.68, smoothstep(0.20, 0.65, rough));
+            let xy = (g.rg * 2.0 - 1.0) * (fade * rnm_gain);
+            let r = base + vec3<f32>(0.0, 0.0, 1.0);
+            let u = vec3<f32>(-xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
+            p.N = armor_unit(frame * (r * (dot(r, u) / max(r.z, 0.05)) - u), n);
+            let gain = mix(0.08, 0.18, smoothstep(0.24, 0.55, rough));
+            let floor_r = select(0.105, 0.78, rough >= 0.78);
+            p.material.perceptual_roughness = clamp(rough + (g.b - 0.5) * gain * fade, floor_r, 1.0);
+            p.material.base_color = vec4<f32>(p.material.base_color.rgb * (1.0 + (g.a - 0.5) * 0.035 * fade), p.material.base_color.a);
+        }
+#endif
+#endif
     }
-#endif
-#endif
+
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(p, apply_pbr_lighting(p));
     return out;

@@ -68,6 +68,38 @@ pub struct PbrMaterialBank {
     entries: std::collections::BTreeMap<u8, Option<Variants>>,
 }
 
+/// Shared 10-layer CC0 Faction PBR Array + 2D Grime handles loaded once at startup
+/// from `assets/packs/faction_pbr.vpak` (`FPBR v1`), or a deterministic 16x16 fallback.
+#[derive(Resource, Clone)]
+pub struct FactionPbrHandles {
+    pub albedo: Handle<Image>,
+    pub normal: Handle<Image>,
+    pub orm: Handle<Image>,
+    pub grime: Handle<Image>,
+}
+
+impl FactionPbrHandles {
+    pub fn load(images: &mut Assets<Image>, hardware_bc: bool) -> Self {
+        Self::from_set(images, render::model::vpak::load_faction_pbr(hardware_bc))
+    }
+
+    pub fn fallback(images: &mut Assets<Image>) -> Self {
+        Self::from_set(images, render::model::vpak::FactionPbrSet::fallback())
+    }
+
+    fn from_set(
+        images: &mut Assets<Image>,
+        set: render::model::vpak::FactionPbrSet,
+    ) -> Self {
+        Self {
+            albedo: images.add(set.albedo),
+            normal: images.add(set.normal),
+            orm: images.add(set.orm),
+            grime: images.add(set.grime),
+        }
+    }
+}
+
 /// Keep the state machine's original handle while the renderer owns exactly
 /// one material component. Diagnostics and molten cuts stay on StandardMaterial.
 #[derive(Component)]
@@ -77,25 +109,40 @@ type Armor = render::model::armor_ext::ArmorMaterial;
 type Standard = MeshMaterial3d<StandardMaterial>;
 
 /// Resolve only new draws and material changes, including diagnostic restoration.
-/// Handles share all five atlas images and the one linear detail tile.
+/// Wraps BOTH `PbrMaterialBank` (`VXM2`, `layered_mode = 0.0`) AND `Atlas` (`VXM1`,
+/// `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`) onto `ArmorMaterial` while
+/// sharing the single micro-grain image and 4 Shared Faction PBR Bank textures.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sync_armor(
     mut commands: Commands,
     bank: Res<PbrMaterialBank>,
+    atlas: Option<Res<Atlas>>,
+    faction: Option<Res<FactionPbrHandles>>,
     materials: Res<Assets<StandardMaterial>>,
     mut extended: ResMut<Assets<Armor>>,
     mut images: ResMut<Assets<Image>>,
     mut grain: Local<Option<Handle<Image>>>,
+    mut fallback_faction: Local<Option<FactionPbrHandles>>,
     mut cache: Local<std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>>,
     changes: Query<(Entity, Option<&Standard>, Option<&ShellBase>),
         (Or<(With<Witness>, With<fragments::Surface>)>, Or<(Changed<Standard>, Changed<ShellBase>)>)>,
 ) {
-    use render::model::armor_ext::{ArmorExt, detail_image};
-    if bank.entries.is_empty() { return; }
+    use render::model::armor_ext::{ArmorExt, DEFAULT_DETAIL_SCALE, detail_image};
+    if bank.entries.is_empty() && atlas.is_none() { return; }
     for (entity, plain, source) in &changes {
         let Some(current) = plain.or_else(|| source.map(|s| &s.0)) else { continue };
-        let shell = bank.entries.values().flatten().any(|v|
-            [ &v.clean, &v.unpowered, &v.burned ].contains(&&current.0));
-        if !shell {
+        let vxm2_shell = bank.entries.values().flatten().any(|v|
+            [&v.clean, &v.unpowered, &v.burned].contains(&&current.0));
+        let vxm1_atlas = atlas.as_deref().and_then(|a| {
+            if current.0 == a.clean {
+                Some(false)
+            } else if current.0 == a.burned {
+                Some(true)
+            } else {
+                None
+            }
+        });
+        if !vxm2_shell && vxm1_atlas.is_none() {
             if source.is_some() {
                 commands.entity(entity).remove::<(ShellBase, MeshMaterial3d<Armor>)>().insert(current.clone());
             }
@@ -104,9 +151,36 @@ pub(super) fn sync_armor(
         let Some(base) = materials.get(&current.0) else { continue };
         let handle = cache.entry(current.0.id()).or_insert_with(|| {
             let grain = grain.get_or_insert_with(|| images.add(detail_image())).clone();
-            let burned = bank.entries.values().flatten().any(|v| v.burned == current.0);
-            let cavity_enabled = if burned { 0.0 } else { 1.0 };
-            extended.add(Armor { base:base.clone(), extension: ArmorExt { grain, cavity_enabled } })
+            let bank_tex = faction
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| {
+                    fallback_faction
+                        .get_or_insert_with(|| FactionPbrHandles::fallback(&mut images))
+                        .clone()
+                });
+            let params = if let Some(burned) = vxm1_atlas {
+                Vec4::new(
+                    if burned { 0.0 } else { 1.0 },
+                    1.0,
+                    if burned { 1.0 } else { 0.0 },
+                    DEFAULT_DETAIL_SCALE,
+                )
+            } else {
+                let burned = bank.entries.values().flatten().any(|v| v.burned == current.0);
+                Vec4::new(if burned { 0.0 } else { 1.0 }, 0.0, 0.0, DEFAULT_DETAIL_SCALE)
+            };
+            extended.add(Armor {
+                base: base.clone(),
+                extension: ArmorExt {
+                    grain,
+                    params,
+                    faction_albedo: bank_tex.albedo,
+                    faction_normal: bank_tex.normal,
+                    faction_orm: bank_tex.orm,
+                    faction_grime: bank_tex.grime,
+                },
+            })
         });
         let mut draw = commands.entity(entity);
         if plain.is_some() {
@@ -684,7 +758,74 @@ mod tests {
             }
         }
         assert_eq!(app.world().resource::<Assets<Armor>>().len(), 3);
-        assert_eq!(app.world().resource::<Assets<Image>>().len(), 1);
+        // 1 shared micro-grain image + 4 shared Faction PBR Bank textures (albedo, normal, orm, grime).
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 5);
+    }
+
+    #[test]
+    fn sync_armor_wraps_vxm1_atlas_with_layered_faction_pbr_and_restores_diagnostics() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Armor>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<PbrMaterialBank>()
+            .add_systems(Last, sync_armor);
+
+        let faction = {
+            let mut imgs = app.world_mut().resource_mut::<Assets<Image>>();
+            FactionPbrHandles::fallback(&mut imgs)
+        };
+        app.insert_resource(faction);
+
+        let [clean, burned, diagnostic] = {
+            let mut bases = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            std::array::from_fn(|_| bases.add(StandardMaterial::default()))
+        };
+        app.insert_resource(Atlas {
+            clean: clean.clone(),
+            burned: burned.clone(),
+        });
+
+        let id = app
+            .world_mut()
+            .spawn((fragments::Surface, MeshMaterial3d(clean.clone())))
+            .id();
+        app.update();
+        let clean_armor = {
+            let e = app.world().entity(id);
+            assert!(!e.contains::<Standard>());
+            assert_eq!(e.get::<ShellBase>().unwrap().0.0, clean);
+            e.get::<MeshMaterial3d<Armor>>().unwrap().0.clone()
+        };
+        let clean_ext = &app.world().resource::<Assets<Armor>>().get(&clean_armor).unwrap().extension;
+        assert_eq!(clean_ext.params.x, 1.0); // cavity enabled
+        assert_eq!(clean_ext.params.y, 1.0); // layered_mode = VXM1
+        assert_eq!(clean_ext.params.z, 0.0); // live
+        assert!((clean_ext.params.w - render::model::armor_ext::DEFAULT_DETAIL_SCALE).abs() < 1e-6);
+
+        // Switch to burned VXM1 Atlas -> layered_mode = 1.0, burned_mode = 1.0, cavity = 0.0.
+        app.world_mut().entity_mut(id).insert(MeshMaterial3d(burned.clone()));
+        app.update();
+        let burned_armor = {
+            let e = app.world().entity(id);
+            assert!(!e.contains::<Standard>());
+            assert_eq!(e.get::<ShellBase>().unwrap().0.0, burned);
+            e.get::<MeshMaterial3d<Armor>>().unwrap().0.clone()
+        };
+        let burned_ext = &app.world().resource::<Assets<Armor>>().get(&burned_armor).unwrap().extension;
+        assert_eq!(burned_ext.params.x, 0.0);
+        assert_eq!(burned_ext.params.y, 1.0);
+        assert_eq!(burned_ext.params.z, 1.0);
+
+        // Switch to diagnostic / F3 / Plate fallback -> cleanly restores StandardMaterial!
+        app.world_mut().entity_mut(id).insert(MeshMaterial3d(diagnostic.clone()));
+        app.update();
+        let e = app.world().entity(id);
+        assert!(!e.contains::<MeshMaterial3d<Armor>>());
+        assert!(!e.contains::<ShellBase>());
+        assert_eq!(e.get::<Standard>().unwrap().0, diagnostic);
+        assert_eq!(app.world().resource::<Assets<Armor>>().len(), 2);
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 5);
     }
 
     #[test]

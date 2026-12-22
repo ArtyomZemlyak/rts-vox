@@ -1,10 +1,12 @@
 //! Complete per-unit VXM1 and VXM2 meshes bound to Foundry templates.
 //!
-//! Each registered kind embeds its own immutable VXM byte stream and is
-//! decoded lazily once on first bind. No legacy VXP gallery or VXF overlay
-//! data is consulted or mixed for Foundry templates.
+//! Each registered kind loads its immutable VXM byte stream lazily once on first
+//! bind from external `assets/packs/fleet.vpak` (`FLPK v1`) or the fallback
+//! `data/asset-studio/foundry/<Unit>/model.vxm` path on disk (zero embedded
+//! `.vxm` blobs in the binary). No legacy VXP gallery or VXF overlay data is
+//! consulted or mixed for Foundry templates.
 use super::{Cell, Pack, Portion, Reader, Rigid, UnitBody, MAX_BYTES, OUTSIDE};
-use crate::look;
+use crate::{look, model::vpak};
 use modding::range::RangeUnitKind;
 use std::sync::OnceLock;
 
@@ -19,22 +21,12 @@ static PACKS: [OnceLock<Option<Pack>>; RangeUnitKind::COUNT] =
     [const { OnceLock::new() }; RangeUnitKind::COUNT];
 static SKOBA_PACKS: [OnceLock<Option<Pack>>; 2] = [const { OnceLock::new() }; 2];
 
-fn raw(kind: RangeUnitKind) -> Option<&'static [u8]> {
+fn vxm_key(kind: RangeUnitKind) -> Option<&'static str> {
     macro_rules! foundry_models {
         ($($unit:ident),* $(,)?) => {
             #[allow(unreachable_patterns)]
             match kind {
-                $(
-                    RangeUnitKind::$unit => Some(
-                        include_bytes!(concat!(
-                            env!("CARGO_MANIFEST_DIR"),
-                            "/../../data/asset-studio/foundry/",
-                            stringify!($unit),
-                            "/model.vxm"
-                        ))
-                        .as_slice(),
-                    ),
-                )*
+                $(RangeUnitKind::$unit => Some(stringify!($unit)),)*
                 _ => None,
             }
         };
@@ -45,57 +37,43 @@ fn raw(kind: RangeUnitKind) -> Option<&'static [u8]> {
     ))
 }
 
-fn raw_skoba_variants() -> Option<[&'static [u8]; 2]> {
-    macro_rules! pick_skoba {
-        () => {
-            None
-        };
-        (SkobaDrone $(, $rest:ident)*) => {
-            Some([
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../data/asset-studio/foundry/SkobaDrone/compact/model.vxm"
-                ))
-                .as_slice(),
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../data/asset-studio/foundry/SkobaDrone/cargo/model.vxm"
-                ))
-                .as_slice(),
-            ])
-        };
-        ($other:ident $(, $rest:ident)*) => {
-            pick_skoba!($($rest),*)
-        };
-    }
-    macro_rules! foundry_models {
-        ($($unit:ident),* $(,)?) => {
-            pick_skoba!($($unit),*)
-        };
-    }
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../data/asset-studio/foundry/catalog.in"
-    ))
+/// Returns `true` if `kind` is listed in the Foundry catalog (`catalog.in`).
+pub fn registered(kind: RangeUnitKind) -> bool {
+    vxm_key(kind).is_some()
 }
 
-fn raw_skoba_variant(form: u8) -> Option<&'static [u8]> {
-    let [compact, cargo] = raw_skoba_variants()?;
+fn skoba_variant_keys(form: u8) -> Option<[&'static str; 2]> {
+    if !registered(RangeUnitKind::SkobaDrone) {
+        return None;
+    }
     match form {
-        1 => Some(compact),
-        2 => Some(cargo),
+        1 => Some(["SkobaDrone/compact", "SkobaDrone_compact"]),
+        2 => Some(["SkobaDrone/cargo", "SkobaDrone_cargo"]),
+        _ => None,
+    }
+}
+
+fn load_bytes(kind: RangeUnitKind, variant: u8) -> Option<Box<[u8]>> {
+    match (kind, variant) {
+        (_, 0) => vpak::load_fleet_vxm(vxm_key(kind)?),
+        (RangeUnitKind::SkobaDrone, 1 | 2) => {
+            let [primary, alt] = skoba_variant_keys(variant)?;
+            vpak::load_fleet_vxm(primary).or_else(|| vpak::load_fleet_vxm(alt))
+        }
         _ => None,
     }
 }
 
 pub fn available(kind: RangeUnitKind) -> bool {
-    raw(kind).is_some()
+    vxm_key(kind).is_some_and(vpak::has_fleet_vxm)
 }
 
 pub fn available_variant(kind: RangeUnitKind, variant: u8) -> bool {
     match (kind, variant) {
-        (_, 0) => raw(kind).is_some(),
-        (RangeUnitKind::SkobaDrone, 1 | 2) => raw_skoba_variant(variant).is_some(),
+        (_, 0) => available(kind),
+        (RangeUnitKind::SkobaDrone, 1 | 2) => {
+            skoba_variant_keys(variant).is_some_and(|keys| keys.into_iter().any(vpak::has_fleet_vxm))
+        }
         _ => false,
     }
 }
@@ -349,12 +327,8 @@ pub(super) fn matches(pack: &Pack, body: &UnitBody) -> bool {
 }
 
 fn load_variant(kind: RangeUnitKind, variant: u8, template: &UnitBody) -> Option<Pack> {
-    let bytes = match (kind, variant) {
-        (_, 0) => raw(kind)?,
-        (RangeUnitKind::SkobaDrone, 1 | 2) => raw_skoba_variant(variant)?,
-        _ => return None,
-    };
-    let pack = parse_variant(bytes, kind, variant)?;
+    let bytes = load_bytes(kind, variant)?;
+    let pack = parse_variant(&bytes, kind, variant)?;
     matches(&pack, template).then_some(pack)
 }
 
@@ -469,19 +443,19 @@ mod skoba_variant_tests {
             assert!(available_variant(RangeUnitKind::SkobaDrone, 1));
             assert!(available_variant(RangeUnitKind::SkobaDrone, 2));
             let p0 = parse_variant(
-                raw(RangeUnitKind::SkobaDrone).unwrap(),
+                &load_bytes(RangeUnitKind::SkobaDrone, 0).unwrap(),
                 RangeUnitKind::SkobaDrone,
                 0,
             )
             .expect("SkobaDrone base VXM");
             let p1 = parse_variant(
-                raw_skoba_variant(1).unwrap(),
+                &load_bytes(RangeUnitKind::SkobaDrone, 1).unwrap(),
                 RangeUnitKind::SkobaDrone,
                 1,
             )
             .expect("SkobaDrone compact VXM");
             let p2 = parse_variant(
-                raw_skoba_variant(2).unwrap(),
+                &load_bytes(RangeUnitKind::SkobaDrone, 2).unwrap(),
                 RangeUnitKind::SkobaDrone,
                 2,
             )
@@ -499,10 +473,13 @@ mod skoba_variant_tests {
         } else {
             assert!(!available_variant(RangeUnitKind::SkobaDrone, 1));
             assert!(!available_variant(RangeUnitKind::SkobaDrone, 2));
-            if let Some(sample) = RangeUnitKind::ALL.into_iter().find_map(raw) {
-                let p1 = parse_variant(sample, RangeUnitKind::SkobaDrone, 1)
+            if let Some(sample) = RangeUnitKind::ALL
+                .into_iter()
+                .find_map(|k| load_bytes(k, 0))
+            {
+                let p1 = parse_variant(&sample, RangeUnitKind::SkobaDrone, 1)
                     .expect("variant 1 parse");
-                let p2 = parse_variant(sample, RangeUnitKind::SkobaDrone, 2)
+                let p2 = parse_variant(&sample, RangeUnitKind::SkobaDrone, 2)
                     .expect("variant 2 parse");
                 assert!(is_foundry(&p1) && is_foundry(&p2));
                 assert_eq!(p1.index, VARIANT_INDEX_BASE);
@@ -939,7 +916,7 @@ mod tests {
             }
 
             // Confirm mismatching metadata is rejected by matches().
-            let mut mutated = parse(raw(kind).unwrap(), kind).unwrap();
+            let mut mutated = parse(&load_bytes(kind, 0).unwrap(), kind).unwrap();
             mutated.mm = mutated.mm.wrapping_add(1).max(1);
             assert!(!mutated.matches(&unit.body));
             mutated.mm = unit.body.mm;

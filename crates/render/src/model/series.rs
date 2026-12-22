@@ -21,6 +21,14 @@ struct Assembly {
     pack: Pack,
 }
 
+#[cfg(feature = "foundry")]
+fn data(_kind: RangeUnitKind) -> &'static [u8] {
+    // Under Foundry every playable unit is served by external VXM1/VXM2 packs;
+    // omitting the legacy 32.40 MB VXF series keeps blast.exe lean.
+    &[]
+}
+
+#[cfg(not(feature = "foundry"))]
 fn data(kind: RangeUnitKind) -> &'static [u8] {
     macro_rules! assets {
         ($($tag:ident),* $(,)?) => {
@@ -342,7 +350,18 @@ mod tests {
 
     #[test]
     fn malformed_equipment_is_not_accepted_as_a_partial_model() {
-        let bytes = data(RangeUnitKind::Tank);
+        #[cfg(feature = "foundry")]
+        let owned = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/asset-studio/fleet/series/Tank.vxf"
+        ))
+        .expect("read Tank.vxf from disk");
+        #[cfg(feature = "foundry")]
+        let bytes: &[u8] = &owned;
+        #[cfg(not(feature = "foundry"))]
+        let bytes: &[u8] = data(RangeUnitKind::Tank);
+
+        assert!(decode(bytes).is_some(), "valid Tank.vxf must decode");
         for n in [0, 1, 4, 5, 7, 25, bytes.len() / 2, bytes.len() - 1] {
             assert!(decode(&bytes[..n]).is_none());
         }

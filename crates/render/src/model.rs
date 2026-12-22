@@ -67,6 +67,7 @@ pub use towers::tower_mesh;
 pub mod polygon;
 pub mod pbr_cut;
 pub mod armor_ext;
+pub mod vpak;
 use pbr_cut::Surface;
 mod raster;
 mod scars;

@@ -203,6 +203,55 @@ pub fn decode_array(bytes: &[u8], layers: u32, srgb: bool, allow_alpha: bool) ->
     Some(image)
 }
 
+/// Validate and decode a single 2D KTX2 map (`layerCount == 0` or `1`, full mip chain,
+/// Zstd with optional checksum) enforcing exact Vulkan format, resolution, and BC5/BC7 Mode-6
+/// block validity.
+pub fn decode_2d(
+    bytes: &[u8],
+    expected_vk: u32,
+    expected_side: u32,
+    srgb: bool,
+    allow_alpha: bool,
+) -> Option<Image> {
+    if bytes.len() < 80 {
+        return None;
+    }
+    let vk = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?);
+    let side = u32::from_le_bytes(bytes.get(20..24)?.try_into().ok()?);
+    let header_layers = u32::from_le_bytes(bytes.get(32..36)?.try_into().ok()?);
+    if vk != expected_vk || side != expected_side || header_layers > 1 {
+        return None;
+    }
+    valid_inner(bytes, expected_vk, expected_side, header_layers, false)?;
+    let expected_format = match expected_vk {
+        141 => TextureFormat::Bc5RgUnorm,
+        145 => TextureFormat::Bc7RgbaUnorm,
+        146 => TextureFormat::Bc7RgbaUnormSrgb,
+        _ => return None,
+    };
+    let mut image = ktx2_buffer_to_image(bytes, CompressedImageFormats::BC, srgb).ok()?;
+    if image.texture_descriptor.format != expected_format
+        || image.width() != expected_side
+        || image.height() != expected_side
+    {
+        return None;
+    }
+    image.texture_descriptor.size.depth_or_array_layers = 1;
+    image.texture_view_descriptor = None;
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    image.sampler = crate::tex::tile_sampler();
+    let data = image.data.as_ref()?;
+    let side_usize = expected_side as usize;
+    let expected: usize = (0..image.texture_descriptor.mip_level_count)
+        .map(|i| (side_usize >> i).max(4).pow(2))
+        .sum();
+    if data.len() != expected || !validate_blocks(data, image.texture_descriptor.format, allow_alpha)
+    {
+        return None;
+    }
+    Some(image)
+}
+
 fn color(bits: u128, i: usize) -> [u8; 4] {
     const W: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
     let index = if i == 0 {

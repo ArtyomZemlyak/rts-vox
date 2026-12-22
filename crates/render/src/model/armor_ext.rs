@@ -1,4 +1,4 @@
-//! Render-only forward PBR adapter. Base material ownership stays in the atlas.
+//! Render-only forward PBR adapter (`ArmorExt v2`). Base material ownership stays in the atlas.
 use super::polygon::qoi;
 use bevy::{
     asset::uuid_handle,
@@ -9,6 +9,7 @@ use bevy::{
 };
 
 const SHADER: Handle<Shader> = uuid_handle!("e84bc830-8407-4ee3-bc77-544ec93dae91");
+pub const DEFAULT_DETAIL_SCALE: f32 = 0.45;
 pub type ArmorMaterial = ExtendedMaterial<StandardMaterial, ArmorExt>;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -16,9 +17,19 @@ pub struct ArmorExt {
     #[texture(100)]
     #[sampler(101)]
     pub grain: Handle<Image>,
-    /// Burned ORM and dusty paint overlap in roughness, even at mip zero.
+    /// `x = cavity_enabled`, `y = layered_mode` (`0.0` = VXM2 legacy, `1.0` = VXM1 Faction PBR Array),
+    /// `z = burned_mode` (`0.0` = live, `1.0` = charred wreck), `w = detail_scale` (default `0.45` tiles/m).
     #[uniform(102)]
-    pub cavity_enabled: f32,
+    pub params: Vec4,
+    #[texture(103, dimension = "2d_array")]
+    pub faction_albedo: Handle<Image>,
+    #[texture(104, dimension = "2d_array")]
+    pub faction_normal: Handle<Image>,
+    #[texture(105, dimension = "2d_array")]
+    pub faction_orm: Handle<Image>,
+    #[texture(106)]
+    #[sampler(107)]
+    pub faction_grime: Handle<Image>,
 }
 
 impl MaterialExtension for ArmorExt {
@@ -92,6 +103,7 @@ pub fn detail_image() -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::vpak::FactionPbrSet;
     use bevy::{
         camera::RenderTarget,
         material::descriptor::PipelineDescriptor,
@@ -117,7 +129,10 @@ mod tests {
         assert!(correction.contains("min(p.specular_occlusion, visibility)"));
         assert!(!correction.contains("textureSample"));
         assert!(lighting.contains("apply_pbr_lighting(p)"));
-        assert_eq!(shader.matches("textureSample").count(), 1);
+        // Every texture read in ArmorExt v2 uses explicit gradients (`textureSampleGrad`),
+        // with zero bare implicit-derivative `textureSample(` calls.
+        assert_eq!(shader.matches("textureSample(").count(), 0);
+        assert!(shader.matches("textureSampleGrad(").count() >= 14);
     }
 
     #[test]
@@ -135,9 +150,11 @@ mod tests {
     #[test]
     fn armor_ext_shader_cache_naga_vulkan() {
         // Use the real forward mesh specialization, bind group layouts, shader
-        // defs and imports. PipelineCache invokes ShaderCache and Naga validation.
+        // defs and imports. PipelineCache invokes ShaderCache and Naga validation
+        // for BOTH layered_mode=0.0 (VXM2 legacy) and layered_mode=1.0 (VXM1 Faction PBR Array).
         assert!(include_str!("../../Cargo.toml").contains("bevy = { version = \"=0.19.1\""));
         assert!(!include_str!("armor_ext.wgsl").contains('%'));
+        assert!(!include_str!("armor_ext.wgsl").contains("normalize("));
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
@@ -174,23 +191,62 @@ mod tests {
             None,
         ));
         let grain = images.add(detail_image());
+        let fb = FactionPbrSet::fallback();
+        let faction_albedo = images.add(fb.albedo);
+        let faction_normal = images.add(fb.normal);
+        let faction_orm = images.add(fb.orm);
+        let faction_grime = images.add(fb.grime);
         let mut cube = Mesh::from(Cuboid::default());
         cube.generate_tangents().unwrap();
         let mesh = world.resource_mut::<Assets<Mesh>>().add(cube);
-        let material = world
+
+        let legacy_material = world
             .resource_mut::<Assets<ArmorMaterial>>()
             .add(ArmorMaterial {
                 base: StandardMaterial {
                     normal_map_texture: Some(grain.clone()),
                     ..default()
                 },
-                extension: ArmorExt { grain, cavity_enabled: 1.0 },
+                extension: ArmorExt {
+                    grain: grain.clone(),
+                    params: Vec4::new(1.0, 0.0, 0.0, DEFAULT_DETAIL_SCALE),
+                    faction_albedo: faction_albedo.clone(),
+                    faction_normal: faction_normal.clone(),
+                    faction_orm: faction_orm.clone(),
+                    faction_grime: faction_grime.clone(),
+                },
             });
-        world.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
+        let layered_material = world
+            .resource_mut::<Assets<ArmorMaterial>>()
+            .add(ArmorMaterial {
+                base: StandardMaterial {
+                    normal_map_texture: Some(grain.clone()),
+                    ..default()
+                },
+                extension: ArmorExt {
+                    grain,
+                    params: Vec4::new(1.0, 1.0, 0.0, DEFAULT_DETAIL_SCALE),
+                    faction_albedo,
+                    faction_normal,
+                    faction_orm,
+                    faction_grime,
+                },
+            });
+
+        world.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(legacy_material),
+            Transform::from_xyz(-0.8, 0.0, 0.0),
+        ));
+        world.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(layered_material),
+            Transform::from_xyz(0.8, 0.0, 0.0),
+        ));
         world.spawn((
             Camera3d::default(),
             RenderTarget::Image(target.into()),
-            Transform::from_xyz(0., 0., 3.).looking_at(Vec3::ZERO, Vec3::Y),
+            Transform::from_xyz(0., 0., 3.5).looking_at(Vec3::ZERO, Vec3::Y),
         ));
         for _ in 0..32 {
             app.update();

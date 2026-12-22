@@ -1,0 +1,1171 @@
+//! External binary asset pack loaders for Phase 3 fleet delivery:
+//! - `FLPK v1` (`assets/packs/fleet.vpak`): indexed external `.vxm` container with
+//!   header/bounds validation, streaming trailer SHA-256 verification on open, and
+//!   per-entry SHA-256 verification on read.
+//! - `FPBR v1` (`assets/packs/faction_pbr.vpak`): Shared 10-layer CC0 Faction PBR
+//!   `D2Array` bank (albedo BC7_SRGB, normal BC5_UNORM, ORM BC7_UNORM) + 2D grime
+//!   mask (BC7_UNORM), with software `bc::expand` fallback and a deterministic
+//!   10-layer 16x16 procedural fallback for headless/CI tests.
+
+use super::polygon::bc;
+use crate::gas::terrain_pbr::sha256;
+use bevy::{
+    asset::RenderAssetUsages,
+    image::Image,
+    render::render_resource::{
+        Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
+        TextureViewDimension,
+    },
+};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+pub const FLPK_MAGIC: &[u8; 4] = b"FLPK";
+pub const FLPK_VERSION: u32 = 1;
+pub const FLPK_HEADER_BYTES: usize = 32;
+pub const FLPK_ENTRY_BYTES: usize = 80;
+pub const FLPK_MAX_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+
+pub const FPBR_MAGIC: &[u8; 4] = b"FPBR";
+pub const FPBR_VERSION: u32 = 1;
+pub const FPBR_LAYERS: u32 = 10;
+pub const FPBR_HEADER_BYTES: usize = 32;
+pub const FPBR_SECTION_COUNT: usize = 4;
+pub const FPBR_DIR_BYTES: usize = FPBR_SECTION_COUNT * 8;
+
+pub const TRAILER_BYTES: usize = 32;
+
+const ENV_FLEET_VPAK: &str = "RTS_VOX_FLEET_VPAK";
+const ENV_FACTION_PBR_VPAK: &str = "RTS_VOX_FACTION_PBR_VPAK";
+
+/// Incremental FIPS 180-4 SHA-256 hasher (zero external Cargo dependencies) so
+/// large `fleet.vpak` containers verify their trailer digest without loading
+/// hundreds of megabytes into resident memory.
+struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+
+    fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
+                0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[4 * i],
+                block[4 * i + 1],
+                block[4 * i + 2],
+                block[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(Self::K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (dst, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *dst = dst.wrapping_add(add);
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::compress(&mut self.h, &block);
+                self.buf_len = 0;
+            }
+        }
+        let mut chunks = data.chunks_exact(64);
+        for chunk in &mut chunks {
+            Self::compress(&mut self.h, chunk.try_into().unwrap());
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            self.buf[..rem.len()].copy_from_slice(rem);
+            self.buf_len = rem.len();
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        let mut pad = [0u8; 128];
+        pad[..self.buf_len].copy_from_slice(&self.buf[..self.buf_len]);
+        pad[self.buf_len] = 0x80;
+        let total_blocks = if self.buf_len < 56 { 1 } else { 2 };
+        let bit_len = self.total_len.wrapping_mul(8);
+        pad[total_blocks * 64 - 8..total_blocks * 64].copy_from_slice(&bit_len.to_be_bytes());
+        for b in 0..total_blocks {
+            Self::compress(&mut self.h, pad[b * 64..(b + 1) * 64].try_into().unwrap());
+        }
+        let mut out = [0u8; 32];
+        for (i, word) in self.h.into_iter().enumerate() {
+            out[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+fn read_u32(bytes: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
+}
+
+fn read_u64(bytes: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())
+}
+
+fn search_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::with_capacity(6);
+    roots.push(PathBuf::new()); // CWD
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(mut dir) = exe.parent() {
+            roots.push(dir.to_path_buf());
+            for _ in 0..3 {
+                if let Some(parent) = dir.parent() {
+                    roots.push(parent.to_path_buf());
+                    dir = parent;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    roots.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(".."));
+    roots
+}
+
+fn pack_candidate_paths(env_var: &str, filename: &str) -> Vec<PathBuf> {
+    let rel = Path::new("assets").join("packs").join(filename);
+    let mut paths = Vec::with_capacity(10);
+    if let Ok(explicit) = std::env::var(env_var) {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            paths.push(PathBuf::from(trimmed));
+        }
+    }
+    for root in search_roots() {
+        paths.push(if root.as_os_str().is_empty() {
+            rel.clone()
+        } else {
+            root.join(&rel)
+        });
+    }
+    for var in ["RTS_VOX_ASSET_CACHE", "RTS_VOX_ASSET_DIR"] {
+        if let Ok(root) = std::env::var(var) {
+            let trimmed = root.trim();
+            if !trimmed.is_empty() {
+                paths.push(Path::new(trimmed).join("packs").join(filename));
+            }
+        }
+    }
+    paths
+}
+
+// ---------------------------------------------------------------------------
+// FLPK v1 — External `.vxm` fleet pack container
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlpkError {
+    Io(String),
+    TooShort,
+    BadMagic,
+    BadVersion(u32),
+    BadFlags(u32),
+    BadReserved,
+    DirectoryOverflow,
+    InvalidKey,
+    DuplicateKey(String),
+    InvalidBounds,
+    BadTrailerSha256,
+    BadEntrySha256(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FlpkEntry {
+    offset: u64,
+    length: u64,
+    sha256: [u8; 32],
+}
+
+/// Validated `FLPK v1` directory handle backed by an external file on disk.
+#[derive(Debug, Clone)]
+pub struct FleetPack {
+    path: PathBuf,
+    entries: BTreeMap<String, FlpkEntry>,
+}
+
+fn parse_flpk_header_and_dir(
+    header: &[u8; FLPK_HEADER_BYTES],
+    file_len: u64,
+) -> Result<(usize, u64, u64), FlpkError> {
+    if file_len < (FLPK_HEADER_BYTES + TRAILER_BYTES) as u64 {
+        return Err(FlpkError::TooShort);
+    }
+    if &header[0..4] != FLPK_MAGIC {
+        return Err(FlpkError::BadMagic);
+    }
+    let version = read_u32(header, 4);
+    if version != FLPK_VERSION {
+        return Err(FlpkError::BadVersion(version));
+    }
+    let entry_count = read_u32(header, 8) as usize;
+    let flags = read_u32(header, 12);
+    if flags != 0 {
+        return Err(FlpkError::BadFlags(flags));
+    }
+    if header[16..32].iter().any(|&b| b != 0) {
+        return Err(FlpkError::BadReserved);
+    }
+    let dir_bytes = (entry_count as u64)
+        .checked_mul(FLPK_ENTRY_BYTES as u64)
+        .ok_or(FlpkError::DirectoryOverflow)?;
+    let dir_end = (FLPK_HEADER_BYTES as u64)
+        .checked_add(dir_bytes)
+        .ok_or(FlpkError::DirectoryOverflow)?;
+    let payload_end = file_len
+        .checked_sub(TRAILER_BYTES as u64)
+        .ok_or(FlpkError::TooShort)?;
+    if dir_end > payload_end {
+        return Err(FlpkError::DirectoryOverflow);
+    }
+    Ok((entry_count, dir_end, payload_end))
+}
+
+fn parse_flpk_entries(
+    dir_buf: &[u8],
+    entry_count: usize,
+    dir_end: u64,
+    payload_end: u64,
+) -> Result<BTreeMap<String, FlpkEntry>, FlpkError> {
+    let mut entries = BTreeMap::new();
+    for i in 0..entry_count {
+        let rec = &dir_buf[i * FLPK_ENTRY_BYTES..(i + 1) * FLPK_ENTRY_BYTES];
+        let raw_key = &rec[0..32];
+        let end = raw_key.iter().position(|&b| b == 0).unwrap_or(32);
+        if end == 0 || raw_key[end..].iter().any(|&b| b != 0) {
+            return Err(FlpkError::InvalidKey);
+        }
+        let key = std::str::from_utf8(&raw_key[..end])
+            .map_err(|_| FlpkError::InvalidKey)?
+            .to_owned();
+        let offset = read_u64(rec, 32);
+        let length = read_u64(rec, 40);
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(&rec[48..80]);
+        let end_off = offset.checked_add(length).ok_or(FlpkError::InvalidBounds)?;
+        if offset < dir_end
+            || length == 0
+            || length > FLPK_MAX_ENTRY_BYTES as u64
+            || end_off > payload_end
+        {
+            return Err(FlpkError::InvalidBounds);
+        }
+        if entries
+            .insert(
+                key.clone(),
+                FlpkEntry {
+                    offset,
+                    length,
+                    sha256: digest,
+                },
+            )
+            .is_some()
+        {
+            return Err(FlpkError::DuplicateKey(key));
+        }
+    }
+    Ok(entries)
+}
+
+impl FleetPack {
+    /// Open and validate an `FLPK v1` pack from disk (header, directory, bounds,
+    /// and streaming full-file trailer SHA-256 verification).
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, FlpkError> {
+        let path = path.as_ref().to_path_buf();
+        let mut file = File::open(&path).map_err(|e| FlpkError::Io(e.to_string()))?;
+        let file_len = file
+            .metadata()
+            .map_err(|e| FlpkError::Io(e.to_string()))?
+            .len();
+        if file_len < (FLPK_HEADER_BYTES + TRAILER_BYTES) as u64 {
+            return Err(FlpkError::TooShort);
+        }
+
+        let mut header = [0u8; FLPK_HEADER_BYTES];
+        file.read_exact(&mut header)
+            .map_err(|e| FlpkError::Io(e.to_string()))?;
+        let (entry_count, dir_end, payload_end) = parse_flpk_header_and_dir(&header, file_len)?;
+
+        let dir_len = usize::try_from(dir_end - FLPK_HEADER_BYTES as u64)
+            .map_err(|_| FlpkError::DirectoryOverflow)?;
+        let mut dir_buf = vec![0u8; dir_len];
+        file.read_exact(&mut dir_buf)
+            .map_err(|e| FlpkError::Io(e.to_string()))?;
+        let entries = parse_flpk_entries(&dir_buf, entry_count, dir_end, payload_end)?;
+
+        // Stream-hash `[0 .. payload_end]` and verify 32-byte SHA-256 trailer.
+        let mut hasher = Sha256::new();
+        hasher.update(&header);
+        hasher.update(&dir_buf);
+        let mut remaining = payload_end - dir_end;
+        let mut chunk = vec![0u8; 64 * 1024];
+        while remaining > 0 {
+            let want = (remaining as usize).min(chunk.len());
+            file.read_exact(&mut chunk[..want])
+                .map_err(|e| FlpkError::Io(e.to_string()))?;
+            hasher.update(&chunk[..want]);
+            remaining -= want as u64;
+        }
+        let mut trailer = [0u8; TRAILER_BYTES];
+        file.read_exact(&mut trailer)
+            .map_err(|e| FlpkError::Io(e.to_string()))?;
+        if hasher.finalize() != trailer {
+            return Err(FlpkError::BadTrailerSha256);
+        }
+
+        Ok(Self { path, entries })
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Read one entry by key, validating its per-entry SHA-256 digest before returning.
+    pub fn read_entry(&self, key: &str) -> Result<Option<Box<[u8]>>, FlpkError> {
+        let Some(&entry) = self.entries.get(key) else {
+            return Ok(None);
+        };
+        let len = usize::try_from(entry.length).map_err(|_| FlpkError::InvalidBounds)?;
+        let mut file = File::open(&self.path).map_err(|e| FlpkError::Io(e.to_string()))?;
+        file.seek(SeekFrom::Start(entry.offset))
+            .map_err(|e| FlpkError::Io(e.to_string()))?;
+        let mut buf = vec![0u8; len];
+        file.read_exact(&mut buf)
+            .map_err(|e| FlpkError::Io(e.to_string()))?;
+        if sha256(&buf) != entry.sha256 {
+            return Err(FlpkError::BadEntrySha256(key.to_owned()));
+        }
+        Ok(Some(buf.into_boxed_slice()))
+    }
+}
+
+/// Validate an in-memory `FLPK v1` buffer and return `(key -> payload slice)`.
+pub fn parse_flpk_slice(bytes: &[u8]) -> Result<BTreeMap<String, &[u8]>, FlpkError> {
+    let file_len = bytes.len() as u64;
+    if bytes.len() < FLPK_HEADER_BYTES + TRAILER_BYTES {
+        return Err(FlpkError::TooShort);
+    }
+    let header: &[u8; FLPK_HEADER_BYTES] = bytes[..FLPK_HEADER_BYTES].try_into().unwrap();
+    let (entry_count, dir_end, payload_end) = parse_flpk_header_and_dir(header, file_len)?;
+    let dir_end_usize = usize::try_from(dir_end).map_err(|_| FlpkError::DirectoryOverflow)?;
+    let payload_end_usize =
+        usize::try_from(payload_end).map_err(|_| FlpkError::DirectoryOverflow)?;
+    let entries = parse_flpk_entries(
+        &bytes[FLPK_HEADER_BYTES..dir_end_usize],
+        entry_count,
+        dir_end,
+        payload_end,
+    )?;
+    if sha256(&bytes[..payload_end_usize]) != bytes[payload_end_usize..] {
+        return Err(FlpkError::BadTrailerSha256);
+    }
+    let mut out = BTreeMap::new();
+    for (key, entry) in entries {
+        let start = entry.offset as usize;
+        let end = start + entry.length as usize;
+        let slice = &bytes[start..end];
+        if sha256(slice) != entry.sha256 {
+            return Err(FlpkError::BadEntrySha256(key));
+        }
+        out.insert(key, slice);
+    }
+    Ok(out)
+}
+
+fn open_default_fleet_pack() -> Option<FleetPack> {
+    for path in pack_candidate_paths(ENV_FLEET_VPAK, "fleet.vpak") {
+        if !path.is_file() {
+            continue;
+        }
+        match FleetPack::open(&path) {
+            Ok(pack) => {
+                bevy::log::info!(
+                    "Opened fleet.vpak at {} ({} entries)",
+                    path.display(),
+                    pack.len()
+                );
+                return Some(pack);
+            }
+            Err(err) => {
+                bevy::log::error!(
+                    "Rejecting corrupt/invalid fleet.vpak at {}: {:?}",
+                    path.display(),
+                    err
+                );
+            }
+        }
+    }
+    None
+}
+
+fn cached_fleet_pack() -> Option<&'static FleetPack> {
+    static FLEET_PACK: OnceLock<Option<FleetPack>> = OnceLock::new();
+    FLEET_PACK.get_or_init(open_default_fleet_pack).as_ref()
+}
+
+fn disk_vxm_path(key: &str) -> Option<PathBuf> {
+    if key.is_empty() || key.contains('\\') || key.starts_with('/') {
+        return None;
+    }
+    let mut rel = PathBuf::from("data").join("asset-studio").join("foundry");
+    for seg in key.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return None;
+        }
+        rel.push(seg);
+    }
+    rel.push("model.vxm");
+    for root in search_roots() {
+        let candidate = if root.as_os_str().is_empty() {
+            rel.clone()
+        } else {
+            root.join(&rel)
+        };
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Fast availability check: `true` if `key` is indexed in the validated `fleet.vpak`
+/// or present on disk at `data/asset-studio/foundry/<key>/model.vxm`.
+pub fn has_fleet_vxm(key: &str) -> bool {
+    if let Some(pack) = cached_fleet_pack() {
+        if pack.contains(key) {
+            return true;
+        }
+    }
+    disk_vxm_path(key).is_some()
+}
+
+/// Load a Foundry `.vxm` payload by key (`"Tank"`, `"SkobaDrone/compact"`, etc.):
+/// tries validated `fleet.vpak` first; if absent/unreadable, falls back to reading
+/// `data/asset-studio/foundry/<key>/model.vxm` from disk; returns `None` if neither exists.
+pub fn load_fleet_vxm(key: &str) -> Option<Box<[u8]>> {
+    if let Some(pack) = cached_fleet_pack() {
+        match pack.read_entry(key) {
+            Ok(Some(bytes)) => return Some(bytes),
+            Ok(None) => {}
+            Err(err) => {
+                bevy::log::error!(
+                    "Rejecting corrupt fleet.vpak entry '{}': {:?}",
+                    key,
+                    err
+                );
+                return None;
+            }
+        }
+    }
+    let path = disk_vxm_path(key)?;
+    match std::fs::read(&path) {
+        Ok(bytes) if !bytes.is_empty() && bytes.len() <= FLPK_MAX_ENTRY_BYTES => {
+            Some(bytes.into_boxed_slice())
+        }
+        Ok(_) => None,
+        Err(err) => {
+            bevy::log::error!(
+                "Failed reading fallback VXM '{}' at {}: {}",
+                key,
+                path.display(),
+                err
+            );
+            None
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FPBR v1 — Shared 10-layer CC0 Faction PBR Bank
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FpbrError {
+    TooShort,
+    BadMagic,
+    BadVersion(u32),
+    BadLayerCount(u32),
+    BadSide(u32),
+    BadGrimeSide(u32),
+    BadFlags(u32),
+    BadReserved,
+    BadSectionBounds(usize),
+    BadSha256,
+    InvalidKtx2(&'static str),
+}
+
+/// Decoded Shared Faction PBR textures ready to register in `Assets<Image>`
+/// and bind into `ArmorExt` v2 (`@binding(103..=107)`).
+pub struct FactionPbrSet {
+    pub side: u32,
+    pub grime_side: u32,
+    pub albedo: Image,
+    pub normal: Image,
+    pub orm: Image,
+    pub grime: Image,
+    pub loaded: bool,
+}
+
+fn configure_d2_array_view(image: &mut Image) {
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    image.sampler = crate::tex::tile_sampler();
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+}
+
+impl FactionPbrSet {
+    /// Parse, SHA-256 verify, and decode an `FPBR v1` `.vpak` buffer.
+    pub fn parse(bytes: &[u8]) -> Result<Self, FpbrError> {
+        let min_len = FPBR_HEADER_BYTES + FPBR_DIR_BYTES + TRAILER_BYTES;
+        if bytes.len() < min_len {
+            return Err(FpbrError::TooShort);
+        }
+        if &bytes[0..4] != FPBR_MAGIC {
+            return Err(FpbrError::BadMagic);
+        }
+        let version = read_u32(bytes, 4);
+        if version != FPBR_VERSION {
+            return Err(FpbrError::BadVersion(version));
+        }
+        let layers = read_u32(bytes, 8);
+        if layers != FPBR_LAYERS {
+            return Err(FpbrError::BadLayerCount(layers));
+        }
+        let side = read_u32(bytes, 12);
+        if !side.is_power_of_two() || !(16..=4096).contains(&side) {
+            return Err(FpbrError::BadSide(side));
+        }
+        let grime_side = read_u32(bytes, 16);
+        if !grime_side.is_power_of_two() || !(16..=4096).contains(&grime_side) {
+            return Err(FpbrError::BadGrimeSide(grime_side));
+        }
+        let flags = read_u32(bytes, 20);
+        if flags != 0 {
+            return Err(FpbrError::BadFlags(flags));
+        }
+        if bytes[24..32].iter().any(|&b| b != 0) {
+            return Err(FpbrError::BadReserved);
+        }
+
+        let dir_end = FPBR_HEADER_BYTES + FPBR_DIR_BYTES;
+        let payload_end = bytes.len() - TRAILER_BYTES;
+        let mut sections = [(0usize, 0usize); FPBR_SECTION_COUNT];
+        for (i, slot) in sections.iter_mut().enumerate() {
+            let base = FPBR_HEADER_BYTES + i * 8;
+            let off = read_u32(bytes, base) as usize;
+            let len = read_u32(bytes, base + 4) as usize;
+            let end = off.checked_add(len).ok_or(FpbrError::BadSectionBounds(i))?;
+            if off < dir_end || len == 0 || end > payload_end {
+                return Err(FpbrError::BadSectionBounds(i));
+            }
+            *slot = (off, end);
+        }
+
+        if sha256(&bytes[..payload_end]) != bytes[payload_end..] {
+            return Err(FpbrError::BadSha256);
+        }
+
+        let s_albedo = &bytes[sections[0].0..sections[0].1];
+        let s_normal = &bytes[sections[1].0..sections[1].1];
+        let s_orm = &bytes[sections[2].0..sections[2].1];
+        let s_grime = &bytes[sections[3].0..sections[3].1];
+
+        bc::valid_array(s_albedo, 146, side, FPBR_LAYERS)
+            .ok_or(FpbrError::InvalidKtx2("albedo header/mip"))?;
+        bc::valid_array(s_normal, 141, side, FPBR_LAYERS)
+            .ok_or(FpbrError::InvalidKtx2("normal header/mip"))?;
+        bc::valid_array(s_orm, 145, side, FPBR_LAYERS)
+            .ok_or(FpbrError::InvalidKtx2("orm header/mip"))?;
+
+        let mut albedo = bc::decode_array(s_albedo, FPBR_LAYERS, true, true)
+            .ok_or(FpbrError::InvalidKtx2("albedo decode"))?;
+        let mut normal = bc::decode_array(s_normal, FPBR_LAYERS, false, false)
+            .ok_or(FpbrError::InvalidKtx2("normal decode"))?;
+        let mut orm = bc::decode_array(s_orm, FPBR_LAYERS, false, true)
+            .ok_or(FpbrError::InvalidKtx2("orm decode"))?;
+        let grime = bc::decode_2d(s_grime, 145, grime_side, false, true)
+            .ok_or(FpbrError::InvalidKtx2("grime decode"))?;
+
+        configure_d2_array_view(&mut albedo);
+        configure_d2_array_view(&mut normal);
+        configure_d2_array_view(&mut orm);
+
+        Ok(Self {
+            side,
+            grime_side,
+            albedo,
+            normal,
+            orm,
+            grime,
+            loaded: true,
+        })
+    }
+
+    /// Expand BC5/BC7 textures to RGBA8 when the GPU lacks `TEXTURE_COMPRESSION_BC`.
+    pub fn expand_if_needed(&mut self, hardware_bc: bool) {
+        if !hardware_bc {
+            bc::expand(&mut self.albedo);
+            bc::expand(&mut self.normal);
+            bc::expand(&mut self.orm);
+            bc::expand(&mut self.grime);
+        }
+    }
+
+    /// Deterministic 10-layer 16x16 procedural fallback so headless/CI tests and
+    /// missing-pack runs always bind valid `D2Array` + 2D textures.
+    pub fn fallback() -> Self {
+        // 10 Faction PBR layers matching FPBR v1 contract:
+        // 0: MilitaryPaint, 1: GunSteel, 2: BrushedTitanium, 3: AnodizedObsidian,
+        // 4: CeramicComposite, 5: IndustrialEnamel, 6: VulcanizedRubber,
+        // 7: OxidizedCopper, 8: ArmoredGlass, 9: IndustrialConcreteScorched
+        const ALBEDO: [[u8; 4]; 10] = [
+            [175, 178, 174, 255],
+            [118, 122, 128, 255],
+            [172, 176, 182, 255],
+            [108, 114, 124, 255],
+            [196, 194, 188, 255],
+            [184, 182, 178, 255],
+            [96, 98, 100, 255],
+            [176, 146, 124, 255],
+            [110, 130, 148, 255],
+            [78, 74, 70, 255],
+        ];
+        const NORMAL: [[u8; 4]; 10] = [[128, 128, 255, 255]; 10];
+        const ORM: [[u8; 4]; 10] = [
+            [240, 140, 85, 255],
+            [235, 108, 210, 255],
+            [242, 92, 224, 255],
+            [238, 86, 200, 255],
+            [244, 152, 28, 255],
+            [242, 118, 46, 255],
+            [228, 232, 0, 255],
+            [236, 106, 218, 255],
+            [250, 26, 0, 255],
+            [196, 228, 26, 255],
+        ];
+
+        const SIDE: u32 = 16;
+        let synth_array = |format: TextureFormat, layers: &[[u8; 4]; 10], vary: bool| -> Image {
+            let mips = SIDE.ilog2() + 1;
+            let mut data = Vec::new();
+            for level in 0..mips {
+                let s = (SIDE >> level).max(1);
+                for (l, &base) in layers.iter().enumerate() {
+                    for y in 0..s {
+                        for x in 0..s {
+                            let mut px = base;
+                            if vary && level == 0 {
+                                let h = (x.wrapping_mul(73_856_093)
+                                    ^ y.wrapping_mul(19_349_663)
+                                    ^ (l as u32).wrapping_mul(83_492_791))
+                                    >> 24;
+                                let delta = (h as i32 & 15) - 8;
+                                for c in 0..3 {
+                                    px[c] = (i32::from(px[c]) + delta).clamp(0, 255) as u8;
+                                }
+                            }
+                            data.extend_from_slice(&px);
+                        }
+                    }
+                }
+            }
+            let mut img = Image::new_uninit(
+                Extent3d {
+                    width: SIDE,
+                    height: SIDE,
+                    depth_or_array_layers: FPBR_LAYERS,
+                },
+                TextureDimension::D2,
+                format,
+                RenderAssetUsages::RENDER_WORLD,
+            );
+            img.texture_descriptor.mip_level_count = mips;
+            img.data_order = TextureDataOrder::MipMajor;
+            img.data = Some(data);
+            configure_d2_array_view(&mut img);
+            img
+        };
+
+        let synth_grime = || -> Image {
+            let mips = SIDE.ilog2() + 1;
+            let mut data = Vec::new();
+            for level in 0..mips {
+                let s = (SIDE >> level).max(1);
+                for y in 0..s {
+                    for x in 0..s {
+                        let h = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(2_246_822_519)) >> 24;
+                        let r = (72 + (h as i32 & 31)).clamp(0, 255) as u8;
+                        let g = (48 + ((x.wrapping_mul(37) & 31) as i32)).clamp(0, 255) as u8;
+                        let b = (112 + (((h >> 3) & 31) as i32)).clamp(0, 255) as u8;
+                        data.extend_from_slice(&[r, g, b, 255]);
+                    }
+                }
+            }
+            let mut img = Image::new_uninit(
+                Extent3d {
+                    width: SIDE,
+                    height: SIDE,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                TextureFormat::Rgba8Unorm,
+                RenderAssetUsages::RENDER_WORLD,
+            );
+            img.texture_descriptor.mip_level_count = mips;
+            img.data = Some(data);
+            img.sampler = crate::tex::tile_sampler();
+            img
+        };
+
+        Self {
+            side: SIDE,
+            grime_side: SIDE,
+            albedo: synth_array(TextureFormat::Rgba8UnormSrgb, &ALBEDO, true),
+            normal: synth_array(TextureFormat::Rgba8Unorm, &NORMAL, false),
+            orm: synth_array(TextureFormat::Rgba8Unorm, &ORM, false),
+            grime: synth_grime(),
+            loaded: false,
+        }
+    }
+}
+
+/// Load `assets/packs/faction_pbr.vpak` (`FPBR v1`) from disk with SHA-256 & KTX2
+/// validation and optional software BC expansion; falls back cleanly to
+/// `FactionPbrSet::fallback()` if absent or corrupt.
+pub fn load_faction_pbr(hardware_bc: bool) -> FactionPbrSet {
+    for path in pack_candidate_paths(ENV_FACTION_PBR_VPAK, "faction_pbr.vpak") {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        match FactionPbrSet::parse(&bytes) {
+            Ok(mut set) => {
+                set.expand_if_needed(hardware_bc);
+                bevy::log::info!(
+                    "Loaded faction_pbr.vpak from {} ({}x{}, grime {}x{}, hardware_bc={})",
+                    path.display(),
+                    set.side,
+                    set.side,
+                    set.grime_side,
+                    set.grime_side,
+                    hardware_bc
+                );
+                return set;
+            }
+            Err(err) => {
+                bevy::log::error!(
+                    "Rejecting corrupt/invalid faction_pbr.vpak at {}: {:?}",
+                    path.display(),
+                    err
+                );
+            }
+        }
+    }
+    FactionPbrSet::fallback()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn build_flpk(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(FLPK_MAGIC);
+        out.extend_from_slice(&FLPK_VERSION.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&[0u8; 16]);
+        assert_eq!(out.len(), FLPK_HEADER_BYTES);
+
+        let dir_end = (FLPK_HEADER_BYTES + entries.len() * FLPK_ENTRY_BYTES) as u64;
+        let mut offset = dir_end;
+        for &(key, payload) in entries {
+            let mut key_buf = [0u8; 32];
+            key_buf[..key.len()].copy_from_slice(key.as_bytes());
+            out.extend_from_slice(&key_buf);
+            out.extend_from_slice(&offset.to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+            out.extend_from_slice(&sha256(payload));
+            offset += payload.len() as u64;
+        }
+        for &(_, payload) in entries {
+            out.extend_from_slice(payload);
+        }
+        let trailer = sha256(&out);
+        out.extend_from_slice(&trailer);
+        out
+    }
+
+    fn zstd_raw_frame(raw: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(raw.len() + 32);
+        out.extend_from_slice(b"\x28\xb5\x2f\xfd");
+        out.push(0x80 | 0x20);
+        out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        let mut pos = 0;
+        while pos < raw.len() {
+            let chunk = (raw.len() - pos).min(128 * 1024);
+            let last = u32::from(pos + chunk == raw.len());
+            let hdr = ((chunk as u32) << 3) | last;
+            out.push((hdr & 0xff) as u8);
+            out.push(((hdr >> 8) & 0xff) as u8);
+            out.push(((hdr >> 16) & 0xff) as u8);
+            out.extend_from_slice(&raw[pos..pos + chunk]);
+            pos += chunk;
+        }
+        out
+    }
+
+    fn synth_ktx2(vk: u32, side: u32, header_layers: u32, block: [u8; 16]) -> Vec<u8> {
+        let layers = header_layers.max(1);
+        let count = side.ilog2() + 1;
+        let dfd_off = 80 + 24 * count;
+        let dfd_len = if vk == 141 { 60u32 } else { 44u32 };
+        let mut dfd = [0u8; 60];
+        dfd[0] = dfd_len as u8;
+        dfd[8] = 2;
+        dfd[10] = dfd_len as u8 - 4;
+        dfd[12..17].copy_from_slice(&[
+            if vk == 141 { 132 } else { 134 },
+            1,
+            if vk == 146 { 2 } else { 1 },
+            0,
+            3,
+        ]);
+        dfd[17] = 3;
+        dfd[20] = 16;
+        dfd[30] = if vk == 141 { 63 } else { 127 };
+        dfd[40..44].fill(255);
+        if vk == 141 {
+            dfd[44..48].copy_from_slice(&[64, 0, 63, 1]);
+            dfd[56..].fill(255);
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\xabKTX 20\xbb\r\n\x1a\n");
+        let hdr = [
+            vk,
+            1,
+            side,
+            side,
+            0,
+            header_layers,
+            1,
+            count,
+            2,
+            dfd_off,
+            dfd_len,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        for w in hdr {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+        let mut frames = Vec::with_capacity(count as usize);
+        for level in (0..count as usize).rev() {
+            let s = (side as usize >> level).max(4);
+            let nblocks = layers as usize * (s / 4) * (s / 4);
+            let mut raw = Vec::with_capacity(nblocks * 16);
+            for _ in 0..nblocks {
+                raw.extend_from_slice(&block);
+            }
+            frames.push((level, zstd_raw_frame(&raw), raw.len()));
+        }
+        let mut offset = (dfd_off + dfd_len) as u64;
+        let mut index = vec![[0u64; 3]; count as usize];
+        for (level, frame, raw_len) in &frames {
+            index[*level] = [offset, frame.len() as u64, *raw_len as u64];
+            offset += frame.len() as u64;
+        }
+        for entry in index {
+            for field in entry {
+                out.extend_from_slice(&field.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&dfd[..dfd_len as usize]);
+        for (_, frame, _) in frames {
+            out.extend_from_slice(&frame);
+        }
+        out
+    }
+
+    fn build_fpbr(side: u32, grime_side: u32, grime_header_layers: u32) -> Vec<u8> {
+        let mut mode6 = [0u8; 16];
+        mode6[0] = 0x40;
+        let mut bc5 = [128u8; 16];
+        bc5[2..8].fill(0);
+        bc5[10..16].fill(0);
+
+        let secs = [
+            synth_ktx2(146, side, FPBR_LAYERS, mode6),
+            synth_ktx2(141, side, FPBR_LAYERS, bc5),
+            synth_ktx2(145, side, FPBR_LAYERS, mode6),
+            synth_ktx2(145, grime_side, grime_header_layers, mode6),
+        ];
+
+        let mut out = Vec::new();
+        out.extend_from_slice(FPBR_MAGIC);
+        out.extend_from_slice(&FPBR_VERSION.to_le_bytes());
+        out.extend_from_slice(&FPBR_LAYERS.to_le_bytes());
+        out.extend_from_slice(&side.to_le_bytes());
+        out.extend_from_slice(&grime_side.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&[0u8; 8]);
+        assert_eq!(out.len(), FPBR_HEADER_BYTES);
+
+        let mut off = (FPBR_HEADER_BYTES + FPBR_DIR_BYTES) as u32;
+        for sec in &secs {
+            out.extend_from_slice(&off.to_le_bytes());
+            out.extend_from_slice(&(sec.len() as u32).to_le_bytes());
+            off += sec.len() as u32;
+        }
+        assert_eq!(out.len(), FPBR_HEADER_BYTES + FPBR_DIR_BYTES);
+        for sec in &secs {
+            out.extend_from_slice(sec);
+        }
+        let digest = sha256(&out);
+        out.extend_from_slice(&digest);
+        out
+    }
+
+    #[test]
+    fn incremental_sha256_matches_slice_sha256() {
+        for len in [0usize, 1, 3, 55, 56, 63, 64, 65, 127, 128, 129, 4097] {
+            let data: Vec<u8> = (0..len).map(|i| ((i * 31 + 7) & 0xff) as u8).collect();
+            let mut h = Sha256::new();
+            for chunk in data.chunks(17) {
+                h.update(chunk);
+            }
+            assert_eq!(h.finalize(), sha256(&data), "mismatch for len={len}");
+        }
+    }
+
+    #[test]
+    fn flpk_v1_roundtrip_open_and_corruption_rejection() {
+        let blob = build_flpk(&[
+            ("Tank", b"VXM1_TANK_PAYLOAD"),
+            ("SkobaDrone/compact", b"VXM1_SKOBA_COMPACT_DATA_123456"),
+        ]);
+
+        // Slice roundtrip.
+        let parsed = parse_flpk_slice(&blob).expect("valid FLPK v1");
+        assert_eq!(parsed.get("Tank").copied(), Some(b"VXM1_TANK_PAYLOAD".as_slice()));
+        assert_eq!(
+            parsed.get("SkobaDrone/compact").copied(),
+            Some(b"VXM1_SKOBA_COMPACT_DATA_123456".as_slice())
+        );
+
+        // Disk open + per-entry read roundtrip.
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp_path = std::env::temp_dir().join(format!("rts_vox_test_flpk_{nonce}.vpak"));
+        std::fs::write(&tmp_path, &blob).unwrap();
+        let pack = FleetPack::open(&tmp_path).expect("open valid FLPK");
+        assert_eq!(pack.len(), 2);
+        assert!(pack.contains("Tank"));
+        assert!(!pack.contains("Missing"));
+        assert_eq!(
+            pack.read_entry("Tank").unwrap().as_deref(),
+            Some(b"VXM1_TANK_PAYLOAD".as_slice())
+        );
+        assert_eq!(pack.read_entry("Missing").unwrap(), None);
+
+        // Tamper payload after open -> per-entry SHA-256 must fail!
+        let mut tampered = blob.clone();
+        let last_payload_idx = tampered.len() - TRAILER_BYTES - 1;
+        tampered[last_payload_idx] ^= 0xFF;
+        std::fs::write(&tmp_path, &tampered).unwrap();
+        assert_eq!(
+            pack.read_entry("SkobaDrone/compact").err(),
+            Some(FlpkError::BadEntrySha256("SkobaDrone/compact".into()))
+        );
+        // Re-opening tampered file must fail trailer SHA-256!
+        assert_eq!(FleetPack::open(&tmp_path).err(), Some(FlpkError::BadTrailerSha256));
+        let _ = std::fs::remove_file(&tmp_path);
+
+        // Corrupt magic, version, flags, reserved, truncation, entry digest, duplicate key.
+        let mut bad_magic = blob.clone();
+        bad_magic[0] = b'X';
+        assert_eq!(parse_flpk_slice(&bad_magic).err(), Some(FlpkError::BadMagic));
+
+        let mut bad_ver = blob.clone();
+        bad_ver[4] = 2;
+        assert_eq!(parse_flpk_slice(&bad_ver).err(), Some(FlpkError::BadVersion(2)));
+
+        let mut bad_flags = blob.clone();
+        bad_flags[12] = 1;
+        assert_eq!(parse_flpk_slice(&bad_flags).err(), Some(FlpkError::BadFlags(1)));
+
+        let mut bad_res = blob.clone();
+        bad_res[20] = 1;
+        assert_eq!(parse_flpk_slice(&bad_res).err(), Some(FlpkError::BadReserved));
+
+        assert_eq!(
+            parse_flpk_slice(&blob[..blob.len() - 1]).err(),
+            Some(FlpkError::InvalidBounds)
+        );
+        assert_eq!(parse_flpk_slice(&blob[..16]).err(), Some(FlpkError::TooShort));
+
+        // Corrupt entry digest (with recomputed valid trailer) -> per-entry SHA-256 rejection.
+        let mut bad_entry_sha = blob.clone();
+        bad_entry_sha[FLPK_HEADER_BYTES + 48] ^= 0x01;
+        let pay_end = bad_entry_sha.len() - TRAILER_BYTES;
+        let new_trailer = sha256(&bad_entry_sha[..pay_end]);
+        bad_entry_sha[pay_end..].copy_from_slice(&new_trailer);
+        assert_eq!(
+            parse_flpk_slice(&bad_entry_sha).err(),
+            Some(FlpkError::BadEntrySha256("Tank".into()))
+        );
+
+        let dup = build_flpk(&[("Tank", b"aaa"), ("Tank", b"bbb")]);
+        assert_eq!(
+            parse_flpk_slice(&dup).err(),
+            Some(FlpkError::DuplicateKey("Tank".into()))
+        );
+
+        // Missing key returns None cleanly.
+        assert!(load_fleet_vxm("NonExistentUnit_XYZ_999").is_none());
+        assert!(load_fleet_vxm("../escape").is_none());
+    }
+
+    #[test]
+    fn fpbr_v1_roundtrip_expansion_corruption_and_fallback() {
+        for grime_layers in [0u32, 1u32] {
+            let blob = build_fpbr(16, 16, grime_layers);
+            let mut set = FactionPbrSet::parse(&blob).expect("valid FPBR v1");
+            assert!(set.loaded);
+            assert_eq!(set.side, 16);
+            assert_eq!(set.grime_side, 16);
+            assert_eq!(set.albedo.texture_descriptor.size.depth_or_array_layers, 10);
+            assert_eq!(set.normal.texture_descriptor.size.depth_or_array_layers, 10);
+            assert_eq!(set.orm.texture_descriptor.size.depth_or_array_layers, 10);
+            assert_eq!(set.grime.texture_descriptor.size.depth_or_array_layers, 1);
+            assert_eq!(set.albedo.texture_descriptor.format, TextureFormat::Bc7RgbaUnormSrgb);
+            assert_eq!(set.normal.texture_descriptor.format, TextureFormat::Bc5RgUnorm);
+            assert_eq!(set.orm.texture_descriptor.format, TextureFormat::Bc7RgbaUnorm);
+            assert_eq!(set.grime.texture_descriptor.format, TextureFormat::Bc7RgbaUnorm);
+
+            set.expand_if_needed(false);
+            assert_eq!(set.albedo.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+            assert_eq!(set.normal.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+            assert_eq!(set.orm.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+            assert_eq!(set.grime.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        }
+
+        let blob = build_fpbr(16, 16, 0);
+        let mut bad_magic = blob.clone();
+        bad_magic[0] = b'X';
+        assert_eq!(FactionPbrSet::parse(&bad_magic).err(), Some(FpbrError::BadMagic));
+
+        let mut bad_layers = blob.clone();
+        bad_layers[8] = 8;
+        assert_eq!(FactionPbrSet::parse(&bad_layers).err(), Some(FpbrError::BadLayerCount(8)));
+
+        let mut bad_sha = blob.clone();
+        bad_sha[FPBR_HEADER_BYTES + FPBR_DIR_BYTES + 4] ^= 0x01;
+        assert_eq!(FactionPbrSet::parse(&bad_sha).err(), Some(FpbrError::BadSha256));
+
+        let mut bad_flags = blob.clone();
+        bad_flags[20] = 1;
+        assert_eq!(FactionPbrSet::parse(&bad_flags).err(), Some(FpbrError::BadFlags(1)));
+
+        assert_eq!(FactionPbrSet::parse(&blob[..32]).err(), Some(FpbrError::TooShort));
+
+        // Deterministic procedural fallback check.
+        let fb = FactionPbrSet::fallback();
+        assert!(!fb.loaded);
+        assert_eq!(fb.side, 16);
+        assert_eq!(fb.albedo.texture_descriptor.size.depth_or_array_layers, 10);
+        assert_eq!(fb.albedo.texture_descriptor.mip_level_count, 5);
+        assert_eq!(
+            fb.albedo.texture_view_descriptor.as_ref().and_then(|d| d.dimension),
+            Some(TextureViewDimension::D2Array)
+        );
+        assert_eq!(fb.grime.texture_descriptor.size.depth_or_array_layers, 1);
+        assert!(fb.grime.texture_view_descriptor.is_none());
+    }
+}
