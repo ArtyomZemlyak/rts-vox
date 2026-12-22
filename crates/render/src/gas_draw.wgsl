@@ -1473,22 +1473,27 @@ fn terrain_pbr_specular(
 
 fn cloud_light(pos:vec3<f32>)->f32 {
     if p.key_rgb.w<=0.0 || p.look.y!=0.0 {return 1.0;}
-    let uv=pos.xz+p.sun.xz*((1600.0-pos.y)/max(0.12,p.sun.y))+vec2(11.0,4.0)*p.world_quality.y;
-    let cover=mix(noise2_grad(uv/900.0).x,noise2_grad(uv/2300.0).x,0.38);
-    return 1.0-p.key_rgb.w*smoothstep(0.38,0.72,cover);
+    let uv=pos.xz+p.sun.xz*((2200.0-pos.y)/max(0.16,p.sun.y))+vec2(11.0,4.0)*p.world_quality.y;
+    let uv_rot=rot_anti_tile(uv)*(1.0/2900.0);
+    let cover=mix(noise2_grad(uv*(1.0/1180.0)).x,noise2_grad(uv_rot).x,0.40);
+    return 1.0-p.key_rgb.w*smoothstep(0.36,0.70,cover);
 }
 
 struct AerialHaze { inscatter:vec3<f32>, transmittance:f32 };
 
 fn horizon_sky_radiance(rd:vec3<f32>,sun_dir:vec3<f32>,sun_strength:f32)->vec3<f32> {
-    let h_dir=safe_direction(vec3(rd.x,0.08,rd.z));
+    let h_dir=safe_direction(vec3(rd.x,0.14,rd.z));
     let sh_h=select(p.sky.rgb*1.25,eval_sky_sh(h_dir),p.sky_sh[6].w>0.5);
-    let sh_gain=mix(1.62,2.15,smoothstep(0.12,0.45,sun_dir.y));
+    let dusk_t=1.0-smoothstep(0.16,0.36,sun_dir.y);
+    let overcast_t=smoothstep(0.02,0.08,p.key_rgb.b-p.key_rgb.r);
+    let sh_gain=mix(2.12,2.52,smoothstep(0.14,0.45,sun_dir.y));
     let cos_sun=dot(h_dir,sun_dir);
     let mie_broad=pow(clamp(cos_sun*0.5+0.5,0.0,1.0),3.0);
     let mie_tight=pow(max(0.0,cos_sun),8.0);
-    let sun_scale=clamp(sun_strength*(1.0/3.0),0.35,1.35);
-    return sh_h*sh_gain+p.key_rgb.rgb*((0.20*mie_broad+0.36*mie_tight)*sun_scale);
+    let sun_scale=clamp(sun_strength*(1.0/3.0),0.35,1.35)*mix(1.0,0.42,overcast_t);
+    let horizon_lift=mix(vec3(0.075,0.082,0.095),vec3(0.135,0.088,0.062),dusk_t)*(1.0-0.55*overcast_t);
+    let mie_gain=mix(0.22,0.28,dusk_t)*mie_broad+mix(0.38,0.48,dusk_t)*mie_tight;
+    return sh_h*sh_gain+horizon_lift+p.key_rgb.rgb*(mie_gain*sun_scale);
 }
 
 fn aerial_haze_factors(
@@ -1503,15 +1508,31 @@ fn aerial_haze_factors(
     let delta=world_pos-ray_origin;
     let dist=length(delta);
     if sky_param.w<=0.0 {
-        // Modern moods: zero haze closer than 1800 voxels (180 m) or in ortho views so
-        // foreground/midground stays razor-sharp; subtle horizon perspective beyond 180 m.
-        if is_ortho || p.world_quality.z<=0.5 || dist<=1800.0 {
+        // Modern moods: strictly 0% haze/mist closer than 1400 voxels (140 m) or in ortho views so
+        // foreground/midground stays razor-sharp; subtle height-dependent valley mist beyond 140 m
+        // and seamless horizon perspective beyond 180 m.
+        if is_ortho || p.world_quality.z<=0.5 || dist<=1400.0 {
             return AerialHaze(vec3(0.0),1.0);
         }
         let rd_far=delta/max(dist,1e-4);
-        let far_fog=clamp(1.0-exp(-(dist-1800.0)*0.00022),0.0,0.72);
+        let valley_y=select(32.0,max(p.terrain_wrap.w-1.0,0.0),p.terrain_wrap.w>0.5);
+        let y_start=ray_origin.y+rd_far.y*1400.0;
+        let h0=clamp(max(y_start-valley_y,0.0)*(1.0/115.0),0.0,6.0);
+        let h1=clamp(max(world_pos.y-valley_y,0.0)*(1.0/115.0),0.0,6.0);
+        let dh=h1-h0;
+        var valley_int=exp(-0.5*(h0+h1));
+        if abs(dh)>1e-3 {
+            valley_int=(exp(-h0)-exp(-h1))/dh;
+        }
+        let ridge_fade=exp(-h1*0.72);
+        let mist_tau=max(dist-1400.0,0.0)*0.00019*valley_int*(0.40+0.60*ridge_fade);
+        let far_tau=max(dist-1800.0,0.0)*0.00022;
+        let total_fog=clamp(1.0-exp(-(far_tau+mist_tau)),0.0,0.78);
         let h_rad=horizon_sky_radiance(rd_far,sun_dir,sun_strength);
-        return AerialHaze(h_rad*far_fog,1.0-far_fog);
+        let mist_share=mist_tau/max(far_tau+mist_tau,1e-5);
+        let sun_glow=pow(clamp(dot(rd_far,sun_dir)*0.5+0.5,0.0,1.0),2.0);
+        let mist_rad=mix(h_rad,h_rad*vec3(1.04,1.02,0.98)+p.key_rgb.rgb*(0.045*sun_glow),mist_share*0.65);
+        return AerialHaze(mist_rad*total_fog,1.0-total_fog);
     }
     let clear_offset=select(45.0,290.0,is_ortho);
     let eff_dist=max(0.0,dist-clear_offset);

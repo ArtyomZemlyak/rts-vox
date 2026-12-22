@@ -952,10 +952,22 @@ fn sync_grass(
         set_tiles_visibility(false, &mut field, &mut tile_vis);
         return;
     }
+    let was_visible = field.visible;
     set_tiles_visibility(true, &mut field, &mut tile_vis);
 
     // 3. Detect terrain edits / cratering and mark affected tiles dirty.
     let mut marked_dirty = false;
+    if !was_visible
+        && (gas.terrain_revision != field.last_terrain_revision
+            || scene.sim.removed != field.last_removed)
+    {
+        for rec in field.tiles.values_mut() {
+            rec.dirty = true;
+        }
+        field.last_terrain_revision = gas.terrain_revision;
+        field.last_removed = scene.sim.removed;
+        marked_dirty = true;
+    }
     if !scene.sim.world.edits().is_empty() {
         for edit in scene.sim.world.edits() {
             field.mark_dirty_world_pos(edit.x as i32, edit.z as i32);
@@ -1411,6 +1423,65 @@ mod tests {
         assert!(
             old_entities.is_disjoint(&new_entities),
             "generation reset must despawn old tile entities and spawn fresh ones"
+        );
+    }
+
+    #[test]
+    fn grass_hidden_crater_rebuilds_all_tiles_on_reshow() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<Mesh>();
+        app.init_asset::<StandardMaterial>();
+        app.insert_resource(test_scene(make_sim(vec![])));
+        let mut gas = GasInput::default();
+        gas.terrain_valid = true;
+        gas.params.world_quality.x = 1.0;
+        app.insert_resource(gas);
+        app.insert_resource(streaming::Streaming::default());
+        app.add_plugins(plugin);
+
+        app.update();
+        let tris_before = app.world().resource::<GrassField>().total_triangles();
+        assert!(tris_before > 0);
+
+        // Hide grass via `props_suspended`, then dig a crater in tile [0, 0] and advance
+        // `terrain_revision` with empty `edits()` and an unrelated `terrain_dirty` word in tile [2, 2].
+        app.world_mut().resource_mut::<streaming::Streaming>().props_suspended = true;
+        app.update();
+        {
+            let mut sc = app.world_mut().resource_mut::<Scene>();
+            for z in 60..100u32 {
+                for x in 60..100u32 {
+                    for y in 30..32u32 {
+                        sc.sim.world.queue_edit(Edit::dig(x, y, z));
+                    }
+                }
+            }
+            flush_all(&mut sc.sim);
+            // Flush once more on an empty queue so `edits()` no longer lists the crater.
+            let _ = sc.sim.world.flush();
+            assert!(sc.sim.world.edits().is_empty());
+        }
+        {
+            let mut gas = app.world_mut().resource_mut::<GasInput>();
+            gas.terrain_revision += 1;
+            // Point `terrain_dirty` at an unrelated word in tile [2, 2] (simulating a later edit
+            // elsewhere) so narrow dirtying would miss tile [0, 0] without the `!was_visible` fix.
+            gas.window = render::gas::TerrainWindow {
+                origin: [320, 0, 320],
+                dims: [256, 64, 256],
+            };
+            gas.terrain_dirty = vec![0..1];
+        }
+        app.update();
+
+        // Re-showing grass must mark live tiles dirty and clear crater tufts.
+        app.world_mut().resource_mut::<streaming::Streaming>().props_suspended = false;
+        app.update();
+        let tris_after = app.world().resource::<GrassField>().total_triangles();
+        assert!(
+            tris_after < tris_before,
+            "craters dug while hidden must rebuild grass on re-show ({tris_after} < {tris_before})"
         );
     }
 }

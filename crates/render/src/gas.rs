@@ -4237,4 +4237,37 @@ mod lighting_tests {
         assert!(gi.contains("fn is_bounce_ground("));
         assert!(gi.contains("42.0"));
     }
+
+    #[test]
+    fn phase20a_sky_clouds_valley_mist_and_horizon_invariants() {
+        let sky = include_str!("../../../patches/bevy_pbr/src/atmosphere/render_sky.wgsl");
+        let sky_code: String = sky
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(sky_code.contains("fn shade_sky_clouds("));
+        assert!(sky_code.contains("fn cloud_shell_dist("));
+        assert!(sky_code.contains("fn cloud_fbm4("));
+        assert!(sky_code.contains("fn cloud_fbm3("));
+        assert!(sky_code.contains("fn cloud_hg("));
+        assert!(sky_code.contains("2200.0"));
+        assert!(sky_code.contains("7500.0"));
+        assert!(sky_code.contains("view.clip_from_view[3].w == 1.0"));
+        assert!(sky_code.contains("smoothstep(0.015, 0.11, ray_dir_ws.y)"));
+        assert!(!sky_code.contains('%'), "render_sky.wgsl must contain zero modulo ops");
+        assert!(!sky_code.contains("dpdx"), "render_sky.wgsl must not use dpdx");
+        assert!(!sky_code.contains("dpdy"), "render_sky.wgsl must not use dpdy");
+        assert!(!sky_code.contains("fwidth"), "render_sky.wgsl must not add fwidth");
+        // Keep Bevy's bind group layout 100% untouched: only the two #ifdef variants of @binding(13).
+        assert_eq!(sky_code.matches("@binding(").count(), 2);
+        assert_eq!(sky_code.matches("@binding(13)").count(), 2);
+
+        let draw = include_str!("gas_draw.wgsl");
+        assert!(draw.contains("if is_ortho || p.world_quality.z<=0.5 || dist<=1400.0"));
+        assert!(draw.contains("let ridge_fade=exp(-h1*0.72);"));
+        assert!(draw.contains("let mist_tau=max(dist-1400.0,0.0)"));
+        assert!(draw.contains("let dusk_t=1.0-smoothstep(0.16,0.36,sun_dir.y);"));
+        assert!(draw.contains("let uv=pos.xz+p.sun.xz*((2200.0-pos.y)/max(0.16,p.sun.y))"));
+    }
 }

@@ -184,7 +184,7 @@ impl Mood {
                 [1., 0.91, 0.79],
                 [1., 0.97, 0.93],
                 [0.180, 0.245, 0.348],
-                0.14,
+                0.22,
             ),
             Self::Overcast => (
                 0.63,
@@ -206,7 +206,7 @@ impl Mood {
                 [1., 0.80, 0.56],
                 [1., 0.92, 0.82],
                 [0.132, 0.175, 0.290],
-                0.18,
+                0.24,
             ),
         };
         s.sun_elevation = e;
@@ -306,6 +306,11 @@ fn sky_sh_matches_mood_photometry_and_lifts_dusk_grazing_fill() {
         if mood == Mood::Dusk {
             let side_luma = side.dot(Vec3::new(0.2126, 0.7152, 0.0722));
             assert!(side_luma > 0.045, "Dusk grazing sky fill too dark: {side_luma}");
+            assert!((gas.key_rgb.w - 0.24).abs() < 1e-5);
+        } else if mood == Mood::Golden {
+            assert!((gas.key_rgb.w - 0.22).abs() < 1e-5);
+        } else if mood == Mood::Overcast {
+            assert!((gas.key_rgb.w - 0.42).abs() < 1e-5);
         }
     }
     let mut legacy = crate::gas::GasParams::default();
