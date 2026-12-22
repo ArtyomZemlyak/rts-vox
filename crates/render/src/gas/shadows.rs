@@ -2,7 +2,11 @@
 //! The pinned 0.19.1 light layout is mirrored in mesh_shadows.wgsl; array
 //! lengths come from the same public constants as the host buffer.
 use super::*;
-use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder};
+use bevy::light::{
+    cascade::Cascade, CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades,
+    DirectionalLightShadowMap,
+};
+use bevy::math::Vec3A;
 
 pub(crate) fn source(text: &str) -> String {
     text.replace("$CASCADES", &bevy::pbr::MAX_CASCADES_PER_LIGHT.to_string())
@@ -19,21 +23,65 @@ fn shadow_distance(far: f32) -> f32 {
     (far.max(650.0) / 64.0).ceil() * 64.0
 }
 
+fn viewport_inside_local(
+    o: &OrthographicProjection,
+    pose: &GlobalTransform,
+    origin: Vec3,
+    local: Vec3,
+    ceil_y: f32,
+) -> bool {
+    let forward = *pose.forward();
+    if forward.y >= -0.05 {
+        return false;
+    }
+    let right = *pose.right();
+    let up = *pose.up();
+    let eye = pose.translation();
+    let min_x = origin.x + 8.0;
+    let max_x = origin.x + local.x - 8.0;
+    let min_z = origin.z + 8.0;
+    let max_z = origin.z + local.z - 8.0;
+    for sx in [o.area.min.x, o.area.max.x] {
+        for sy in [o.area.min.y, o.area.max.y] {
+            let ray = eye + right * sx + up * sy;
+            for y in [origin.y, ceil_y] {
+                let t = (y - ray.y) / forward.y;
+                let p = ray + forward * t;
+                if p.x < min_x || p.x > max_x || p.z < min_z || p.z > max_z {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 // Intersect the camera's parallel ray bundle with a conservative world box.
 // Each axis gives a necessary depth interval for *any* ray in the viewport.
 // This also handles off-centre viewports and horizontal/rolled cameras.
 fn slab(o: &OrthographicProjection, pose: &GlobalTransform, gas: &GasParams) -> Option<(f32, f32)> {
     let size = gas.distant_bounds.truncate();
     let local = gas.terrain.truncate();
-    if local.y <= 0.0 { return None; }
+    if local.y <= 0.0 {
+        return None;
+    }
     let full = size.min_element() > 0.0;
     let extent = if full { size } else { local };
-    let origin = if full { Vec3::ZERO } else { gas.terrain_origin.truncate() };
+    let origin = if full {
+        Vec3::ZERO
+    } else {
+        gas.terrain_origin.truncate()
+    };
+    let local_origin = gas.terrain_origin.truncate();
     let lo = origin - Vec3::splat(16.0);
     let mut hi = origin + extent + Vec3::splat(16.0);
-    // The local ceiling includes moving occupancy. Distant columns can
-    // exceed it, so retain the entire map height when they participate.
-    if gas.distant.w < 0.5 && gas.terrain_origin.w > origin.y {
+    // The local ceiling includes moving occupancy. Distant columns can exceed
+    // it only when viewport rays leave the local window; when the active
+    // frustum stays inside the local window, clamp sky headroom tightly.
+    let clamp_local_ceil = gas.terrain_origin.w > local_origin.y
+        && (gas.distant.w < 0.5
+            || viewport_inside_local(o, pose, local_origin, local, gas.terrain_origin.w));
+    if clamp_local_ceil {
         hi.y = hi.y.min(gas.terrain_origin.w);
     }
     hi.y += 64.0;
@@ -47,18 +95,23 @@ fn slab(o: &OrthographicProjection, pose: &GlobalTransform, gas: &GasParams) -> 
     let mut near = o.near.max(1.0);
     let mut far = o.far;
     for axis in 0..3 {
-        if forward[axis].abs() < 1e-5 { continue; }
+        if forward[axis].abs() < 1e-5 {
+            continue;
+        }
         let a = (lo[axis] - radius[axis] - eye[axis]) / forward[axis];
         let b = (hi[axis] + radius[axis] - eye[axis]) / forward[axis];
         near = near.max(a.min(b));
         far = far.min(a.max(b));
     }
-    if far <= near { return None; }
+    if far <= near {
+        return None;
+    }
     let start = (((near - 16.0) / 32.0).floor() * 32.0).max(o.near.max(1.0));
     let end = (((far + 32.0) / 32.0).ceil() * 32.0).min(shadow_distance(o.far));
     (end > start).then_some((start, end))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn linear_config(start: f32, end: f32, count: usize) -> CascadeShadowConfig {
     let step = (end - start) / count as f32;
     CascadeShadowConfig {
@@ -69,6 +122,190 @@ fn linear_config(start: f32, end: f32, count: usize) -> CascadeShadowConfig {
     }
 }
 
+/// Compute the tight depth interval where active visible ground, units, and
+/// structures intersect the orthographic viewport ray bundle.
+fn viewport_focus_slab(
+    o: &OrthographicProjection,
+    pose: &GlobalTransform,
+    gas: &GasParams,
+    start: f32,
+    end: f32,
+) -> Option<(f32, f32)> {
+    let forward = *pose.forward();
+    if forward.y >= -0.05 {
+        return None;
+    }
+    let local_y0 = gas.terrain_origin.y;
+    let ceil_y = if gas.terrain_origin.w > local_y0 {
+        gas.terrain_origin.w + 8.0
+    } else if gas.terrain.y > 0.0 {
+        local_y0 + gas.terrain.y
+    } else {
+        return None;
+    };
+    let floor_y = if gas.terrain_wrap.w > 1.0 {
+        (gas.terrain_wrap.w - 1.0 - 16.0).clamp(local_y0, ceil_y - 1.0)
+    } else {
+        local_y0.min(ceil_y - 1.0)
+    };
+    let right = *pose.right();
+    let up = *pose.up();
+    let eye = pose.translation();
+    let mut near = f32::INFINITY;
+    let mut far = f32::NEG_INFINITY;
+    for sx in [o.area.min.x, o.area.max.x] {
+        for sy in [o.area.min.y, o.area.max.y] {
+            let ray = eye + right * sx + up * sy;
+            for y in [floor_y, ceil_y] {
+                let d = (y - ray.y) / forward.y;
+                near = near.min(d);
+                far = far.max(d);
+            }
+        }
+    }
+    if !near.is_finite() || !far.is_finite() || far <= near {
+        return None;
+    }
+    // Quantise to 16-voxel steps so panning across flat ground stays stable.
+    let q_near = ((near - 8.0) / 16.0).floor() * 16.0;
+    let q_far = ((far + 8.0) / 16.0).ceil() * 16.0;
+    let focus_near = q_near.clamp(start, end - 16.0);
+    let focus_far = q_far.clamp(focus_near + 16.0, end);
+    Some((focus_near, focus_far))
+}
+
+/// Allocate a tight foreground Cascade 0 depth slice around the visible ground
+/// while keeping Cascades 1..N covering the full conservative world slab smoothly.
+fn ortho_config(
+    start: f32,
+    end: f32,
+    focus: Option<(f32, f32)>,
+    viewport_diag: f32,
+    count: usize,
+) -> CascadeShadowConfig {
+    if count <= 1 {
+        return linear_config(start, end, count);
+    }
+    let (c0_start, c0_end) = if let Some((fn_near, fn_far)) = focus {
+        let focus_span = fn_far - fn_near;
+        // Cover the active viewport ground band tightly (capped so distant-only
+        // wide views still split smoothly across all cascades).
+        let cap = if viewport_diag > 1.0 {
+            (viewport_diag * 0.95).max(64.0)
+        } else {
+            (end - start) * 0.35
+        };
+        let c0_span = focus_span.min(cap).max(16.0).min(end - fn_near);
+        (fn_near, (fn_near + c0_span).min(end))
+    } else {
+        let span = end - start;
+        let raw = if viewport_diag > 1.0 {
+            (viewport_diag * 0.45).clamp(span * 0.14, span * 0.24)
+        } else {
+            span * 0.20
+        };
+        let c0_span = ((raw / 16.0).ceil() * 16.0)
+            .min(span * 0.25)
+            .max(16.0_f32.min(span * 0.25));
+        (start, start + c0_span)
+    };
+    let c0_span = (c0_end - c0_start).max(1.0);
+    let mut bounds = Vec::with_capacity(count);
+    bounds.push(c0_end);
+    let rem = (end - c0_end).max(0.0);
+    if rem <= 1e-3 {
+        for _ in 1..count {
+            bounds.push(end);
+        }
+    } else if count == 4 {
+        bounds.push(c0_end + rem * 0.26);
+        bounds.push(c0_end + rem * 0.58);
+        bounds.push(end);
+    } else {
+        let rest = (count - 1) as f32;
+        for i in 1..count {
+            let t = i as f32 / rest;
+            bounds.push(if i + 1 == count {
+                end
+            } else {
+                c0_end + rem * t.powf(1.25)
+            });
+        }
+    }
+    let overlap_span = c0_span.min((end - start) * 0.25);
+    CascadeShadowConfig {
+        minimum_distance: c0_start,
+        overlap_proportion: 0.2 * overlap_span / end,
+        bounds,
+    }
+}
+
+/// Tighten Ortho Cascade 0's light-space bounding box to the actual projected
+/// viewport frustum corners instead of Bevy's conservative 3D body-diagonal
+/// bounding sphere, while preserving discrete bucket + texel-snapped stability.
+fn tighten_cascade0_box(
+    corners: [Vec3A; 8],
+    shadow_map_size: f32,
+    world_from_light: Mat4,
+    light_from_camera: Mat4,
+    current_texel_size: f32,
+) -> Option<Cascade> {
+    let mut min = Vec3A::splat(f32::MAX);
+    let mut max = Vec3A::splat(f32::MIN);
+    for corner in corners {
+        let p = light_from_camera.transform_point3a(corner);
+        min = min.min(p);
+        max = max.max(p);
+    }
+    let span_xy = (max.x - min.x).max(max.y - min.y);
+    if !span_xy.is_finite() || span_xy <= 1e-3 {
+        return None;
+    }
+    // 4% margin + 16-voxel bucket quantisation keeps diameter invariant during pan.
+    let tight_diameter = (((span_xy * 1.04 + 4.0) / 16.0).ceil() * 16.0).max(16.0);
+    let current_diameter = current_texel_size * shadow_map_size;
+    if tight_diameter >= current_diameter * 0.98 {
+        return None;
+    }
+    let texel_size = tight_diameter / shadow_map_size;
+    // Extend depth generously along light axis so tall casters outside Cascade 0's
+    // tight ground slice still cast crisp shadows into Cascade 0 without clipping.
+    let min_z = min.z - 192.0;
+    let max_z = max.z + 192.0;
+    let near_plane_center = Vec3A::new(
+        (0.5 * (min.x + max.x) / texel_size).floor() * texel_size,
+        (0.5 * (min.y + max.y) / texel_size).floor() * texel_size,
+        max_z,
+    );
+    let light_from_world = world_from_light.transpose();
+    let cascade_from_world = Mat4::from_cols(
+        light_from_world.x_axis,
+        light_from_world.y_axis,
+        light_from_world.z_axis,
+        (-near_plane_center).extend(1.0),
+    );
+    let world_from_cascade = Mat4::from_cols(
+        world_from_light.x_axis,
+        world_from_light.y_axis,
+        world_from_light.z_axis,
+        world_from_light * near_plane_center.extend(1.0),
+    );
+    let r = (max_z - min_z).recip();
+    let clip_from_cascade = Mat4::from_cols(
+        Vec4::new(2.0 / tight_diameter, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 2.0 / tight_diameter, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, r, 0.0),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+    );
+    let clip_from_world = clip_from_cascade * cascade_from_world;
+    Some(Cascade {
+        world_from_cascade,
+        clip_from_cascade,
+        clip_from_world,
+        texel_size,
+    })
+}
+
 pub(super) fn fit(
     cameras: Query<(&Projection, Option<&GlobalTransform>), With<GasCamera>>,
     gas: Option<Res<GasInput>>,
@@ -76,12 +313,29 @@ pub(super) fn fit(
 ) {
     let mut start = f32::INFINITY;
     let mut end = 0.0_f32;
+    let mut viewport_diag = 0.0_f32;
+    let mut focus: Option<(f32, f32)> = None;
     let mut perspective = false;
     for (projection, pose) in &cameras {
         let (near, far) = match projection {
-            Projection::Orthographic(o) => pose.zip(gas.as_deref())
-                .and_then(|(pose, gas)| slab(o, pose, &gas.params))
-                .unwrap_or((1.0, shadow_distance(o.far))),
+            Projection::Orthographic(o) => {
+                viewport_diag = viewport_diag.max(o.area.size().length());
+                if let Some((pose, gas)) = pose.zip(gas.as_deref()) {
+                    let bounds = slab(o, pose, &gas.params)
+                        .unwrap_or((1.0, shadow_distance(o.far)));
+                    if let Some((fn_near, fn_far)) =
+                        viewport_focus_slab(o, pose, &gas.params, bounds.0, bounds.1)
+                    {
+                        focus = Some(match focus {
+                            Some((a, b)) => (a.min(fn_near), b.max(fn_far)),
+                            None => (fn_near, fn_far),
+                        });
+                    }
+                    bounds
+                } else {
+                    (1.0, shadow_distance(o.far))
+                }
+            }
             Projection::Perspective(p) => {
                 perspective = true;
                 (1.0, shadow_distance(p.far))
@@ -91,26 +345,81 @@ pub(super) fn fit(
         start = start.min(near);
         end = end.max(far);
     }
-    if end <= start { return; }
+    if end <= start {
+        return;
+    }
     let sc = crate::look::scene();
     let count = sc.shadow_cascades.min(bevy::pbr::MAX_CASCADES_PER_LIGHT);
+    let desired = if perspective {
+        CascadeShadowConfigBuilder {
+            num_cascades: count,
+            minimum_distance: 1.0,
+            first_cascade_far_bound: end * sc.shadow_first_frac,
+            maximum_distance: end,
+            overlap_proportion: 0.2,
+        }
+        .build()
+    } else {
+        ortho_config(start, end, focus, viewport_diag, count)
+    };
     for mut light in &mut lights {
-        let overlap = if perspective { 0.2 } else { 0.2 * ((end - start) / count as f32) / end };
-        if light.bounds.len() == count && light.bounds.last() == Some(&end)
-            && light.minimum_distance == start && light.overlap_proportion == overlap {
+        if light.bounds == desired.bounds
+            && light.minimum_distance == desired.minimum_distance
+            && light.overlap_proportion == desired.overlap_proportion
+        {
             continue;
         }
-        *light = if perspective {
-            CascadeShadowConfigBuilder {
-                num_cascades: count,
-                minimum_distance: 1.0,
-                first_cascade_far_bound: end * sc.shadow_first_frac,
-                maximum_distance: end,
-                overlap_proportion: 0.2,
-            }.build()
-        } else {
-            linear_config(start, end, count)
-        };
+        *light = desired.clone();
+    }
+}
+
+/// Runs right after Bevy's `UpdateDirectionalLightCascades` and before
+/// `UpdateLightFrusta` so Cascade 0 gets tight viewport-fitted texel density
+/// while Bevy's own frustum culler picks up the updated Cascade 0 bounds.
+pub(super) fn tighten_ortho_cascade0(
+    shadow_map: Option<Res<DirectionalLightShadowMap>>,
+    cameras: Query<(Entity, &GlobalTransform, &Projection, &Camera), With<GasCamera>>,
+    mut lights: Query<(
+        &GlobalTransform,
+        &DirectionalLight,
+        &CascadeShadowConfig,
+        &mut Cascades,
+    )>,
+) {
+    let map_size = shadow_map.map_or(2048.0, |m| m.size as f32).max(256.0);
+    for (light_pose, light, config, mut cascades) in &mut lights {
+        if !light.shadow_maps_enabled || config.bounds.len() < 2 {
+            continue;
+        }
+        let world_from_light = Mat4::from_quat(light_pose.rotation());
+        let light_from_world = world_from_light.transpose();
+        for (view_entity, cam_pose, projection, camera) in &cameras {
+            if !camera.is_active {
+                continue;
+            }
+            if !matches!(projection, Projection::Orthographic(_)) {
+                continue;
+            }
+            let Some(view_cascades) = cascades.cascades.get_mut(&view_entity) else {
+                continue;
+            };
+            if view_cascades.len() < 2 {
+                continue;
+            }
+            let near0 = config.minimum_distance;
+            let far0 = config.bounds[0];
+            let corners = projection.get_frustum_corners(-near0, -far0);
+            let light_from_camera = light_from_world * cam_pose.to_matrix();
+            if let Some(tight) = tighten_cascade0_box(
+                corners,
+                map_size,
+                world_from_light,
+                light_from_camera,
+                view_cascades[0].texel_size,
+            ) {
+                view_cascades[0] = tight;
+            }
+        }
     }
 }
 
@@ -138,7 +447,9 @@ mod tests {
     #[test]
     fn slab_contains_visible_ground_and_limits_absolute_overlap() {
         let o = OrthographicProjection {
-            near: 1.0, far: 1200.0, area: Rect::new(-120.0, -70.0, 120.0, 70.0),
+            near: 1.0,
+            far: 1200.0,
+            area: Rect::new(-120.0, -70.0, 120.0, 70.0),
             ..OrthographicProjection::default_3d()
         };
         let mut gas = GasParams::default();
@@ -149,7 +460,10 @@ mod tests {
         let pose = Transform::from_translation(eye).looking_at(target, Vec3::Y);
         let (start, end) = slab(&o, &pose.into(), &gas).unwrap();
         assert!(start > 1.0 && end < o.far && (start..end).contains(&eye.distance(target)));
-        assert_eq!((start, end), slab(&o, &pose.with_translation(eye + Vec3::X).into(), &gas).unwrap());
+        assert_eq!(
+            (start, end),
+            slab(&o, &pose.with_translation(eye + Vec3::X).into(), &gas).unwrap()
+        );
         for x in [-120.0, 120.0] {
             for y in [-70.0, 70.0] {
                 let ray = eye + pose.rotation * Vec3::new(x, y, 0.0);
@@ -159,9 +473,99 @@ mod tests {
                 }
             }
         }
-        let config = linear_config(start, end, 4);
-        assert!(config.overlap_proportion * end <= (end-start) * 0.051);
+        let config = ortho_config(start, end, None, o.area.size().length(), 4);
+        assert!(config.overlap_proportion * end <= (end - start) * 0.051);
         assert_eq!(config.bounds[3], end);
+        assert!(config.bounds[0] <= start + (end - start) * 0.251);
+    }
+
+    #[test]
+    fn tight_ortho_cascade0_improves_texel_density_and_stays_pan_stable() {
+        let o = OrthographicProjection {
+            near: 1.0,
+            far: 2400.0,
+            area: Rect::new(-64.0, -36.0, 64.0, 36.0),
+            ..OrthographicProjection::default_3d()
+        };
+        let mut gas = GasParams::default();
+        gas.terrain = Vec4::new(768.0, 320.0, 768.0, 0.0);
+        gas.terrain_origin = Vec4::new(0.0, 0.0, 0.0, 64.0);
+        gas.terrain_wrap = Vec4::new(0.0, 0.0, 0.0, 41.0); // ground at y=40
+        gas.distant = Vec4::new(160.0, 160.0, 8.0, 1.0);
+        gas.distant_bounds = Vec4::new(1280.0, 320.0, 1280.0, 0.0);
+
+        let proj = Projection::Orthographic(o.clone());
+        let eye = Vec3::new(350.0, 260.0, 520.0);
+        let target = Vec3::new(350.0, 40.0, 350.0);
+        let cam_pose = Transform::from_translation(eye).looking_at(target, Vec3::Y);
+        let gpose: GlobalTransform = cam_pose.into();
+        let (start, end) = slab(&o, &gpose, &gas).unwrap();
+        let focus = viewport_focus_slab(&o, &gpose, &gas, start, end).unwrap();
+        let config = ortho_config(start, end, Some(focus), o.area.size().length(), 4);
+        let target_depth = eye.distance(target);
+        // Active battle ground at viewport center must land inside Cascade 0!
+        assert!(
+            (config.minimum_distance..=config.bounds[0]).contains(&target_depth),
+            "target depth {target_depth} not inside cascade 0 [{}..{}]",
+            config.minimum_distance,
+            config.bounds[0]
+        );
+
+        let light_pose = Transform::default()
+            .looking_to(Vec3::from(crate::look::sun_dir_at(0.21, -2.60)), Vec3::Y);
+        let world_from_light = Mat4::from_quat(light_pose.rotation);
+        let light_from_world = world_from_light.transpose();
+
+        // Compare against un-tightened full-world linear cascade (old 1..2400/4 = 600 slab).
+        let old_corners = proj.get_frustum_corners(-1.0, -600.0);
+        let old_diag = (old_corners[0] - old_corners[6])
+            .length_squared()
+            .max((old_corners[4] - old_corners[6]).length_squared())
+            .sqrt()
+            .ceil();
+        let map_size = 4096.0;
+        let old_texel = old_diag / map_size;
+
+        let corners = proj.get_frustum_corners(-config.minimum_distance, -config.bounds[0]);
+        let bevy_c0_diag = (corners[0] - corners[6])
+            .length_squared()
+            .max((corners[4] - corners[6]).length_squared())
+            .sqrt()
+            .ceil();
+        let bevy_c0_texel = bevy_c0_diag / map_size;
+
+        let light_from_cam = light_from_world * cam_pose.to_matrix();
+        let tight = tighten_cascade0_box(
+            corners,
+            map_size,
+            world_from_light,
+            light_from_cam,
+            bevy_c0_texel,
+        );
+        let final_texel = tight.as_ref().map_or(bevy_c0_texel, |c| c.texel_size);
+        assert!(
+            final_texel < old_texel * 0.40,
+            "expected >= 2.5x sharper cascade 0: new={final_texel} vs old={old_texel}"
+        );
+        if let Some(ref tight) = tight {
+            for c in corners {
+                let world_pt = cam_pose.to_matrix().transform_point3a(c);
+                let clip = tight.clip_from_world * world_pt.extend(1.0);
+                let ndc = clip.truncate() / clip.w;
+                assert!(ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0 && (0.0..=1.0).contains(&ndc.z));
+            }
+            // Panning must keep texel_size bit-identical (zero popping on pan).
+            let panned = cam_pose.with_translation(eye + Vec3::new(13.7, 0.0, -9.3));
+            let tight_pan = tighten_cascade0_box(
+                corners,
+                map_size,
+                world_from_light,
+                light_from_world * panned.to_matrix(),
+                bevy_c0_texel,
+            )
+            .expect("panned cascade 0");
+            assert_eq!(tight.texel_size, tight_pan.texel_size);
+        }
     }
 
     #[test]

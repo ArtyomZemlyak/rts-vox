@@ -10,6 +10,7 @@ pub mod distant;
 pub mod ground_detail;
 mod regions;
 pub(crate) mod shadows;
+pub mod terrain_pbr;
 pub use regions::{Atmosphere, SuspendedAtmosphere};
 use regions::REGIONS;
 
@@ -148,6 +149,11 @@ pub struct GasParams {
     pub ripples: [Vec4; 8],
     pub pressure: [Vec4; 8],
     pub pressure_age: [Vec4; 2],
+    /// Terrain PBR pack state: `x` = `.vpak` loaded (`1.0`/`0.0`), `y` = contact shadow strength,
+    /// `z` = macro tile inverse scale, `w` = base PBR tile inverse scale.
+    pub terrain_pbr: Vec4,
+    /// Sloan 7-`Vec4` L2 Spherical Harmonics sky-hemisphere irradiance (`sky_sh[6].w` enables SH).
+    pub sky_sh: [Vec4; 7],
 }
 impl Default for GasParams {
     fn default() -> Self {
@@ -181,6 +187,8 @@ impl Default for GasParams {
             pressure: [Vec4::ZERO; 8],
             pressure_age: [Vec4::ZERO; 2],
             gi_knobs: Vec4::new(sc.canopy_transmittance, sc.voxel_sky_ao, sc.bounce_strength, 0.0),
+            terrain_pbr: Vec4::new(0.0, 0.85, 1.0 / 160.0, 1.0 / 16.0),
+            sky_sh: [Vec4::ZERO; 7],
         }
     }
 }
@@ -1633,10 +1641,15 @@ impl Plugin for GasPlugin {
         ));
         app.add_systems(
             PostUpdate,
-            (crate::presentation::sync_ssao, shadows::fit)
-                .after(bevy::transform::TransformSystems::Propagate)
-                .after(bevy::camera::CameraUpdateSystems)
-                .before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades),
+            (
+                (crate::presentation::sync_ssao, shadows::fit)
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .after(bevy::camera::CameraUpdateSystems)
+                    .before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades),
+                shadows::tighten_ortho_cascade0
+                    .after(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades)
+                    .before(bevy::light::SimulationLightSystems::UpdateLightFrusta),
+            ),
         );
         let Some(r) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -1850,6 +1863,7 @@ struct Pipeline {
     terrain_layout: BindGroupLayoutDescriptor,
     terrain_prepass: CachedRenderPipelineId,
     water: crate::water_optics::WaterDepth,
+    terrain_pbr: terrain_pbr::TerrainPbrGpu,
 }
 impl Pipeline {
     fn ensure_half_targets(&mut self, device: &RenderDevice, full_size: Extent3d) -> &HalfResTargets {
@@ -2009,6 +2023,26 @@ fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
                 (20, storage_buffer_read_only::<Vec<u32>>(false)),
                 (21, texture_2d(TextureSampleType::Uint)),
                 (23, texture_depth_2d()),
+                // Scanned CC0 terrain PBR arrays + 16x anisotropic repeat sampler.
+                // Bound EXCLUSIVELY in terrain_colour_layout (11/16 sampled textures);
+                // composite_layout stays at 10/16 and NEVER binds 24..28.
+                (
+                    24,
+                    texture_2d_array(TextureSampleType::Float { filterable: true }),
+                ),
+                (
+                    25,
+                    texture_2d_array(TextureSampleType::Float { filterable: true }),
+                ),
+                (
+                    26,
+                    texture_2d_array(TextureSampleType::Float { filterable: true }),
+                ),
+                (
+                    27,
+                    texture_2d_array(TextureSampleType::Float { filterable: true }),
+                ),
+                (28, sampler(SamplerBindingType::Filtering)),
             ),
         ),
     )
@@ -2017,6 +2051,7 @@ fn terrain_colour_layout() -> BindGroupLayoutDescriptor {
 fn init(
     mut commands: Commands,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     shaders: Res<Shaders>,
     fullscreen: Res<FullscreenShader>,
@@ -2368,6 +2403,7 @@ fn init(
         terrain_layout,
         terrain_prepass,
         water: crate::water_optics::WaterDepth::new(&device,&cache,shaders.terrain.clone()),
+        terrain_pbr: terrain_pbr::TerrainPbrGpu::load(&device, &queue),
     });
 }
 
@@ -2472,6 +2508,13 @@ fn prepare(
         .then(std::time::Instant::now);
     let mut allocated_ns = 0;
     let mut params = input.params;
+    params.terrain_pbr.x = if pipeline.terrain_pbr.loaded { 1.0 } else { 0.0 };
+    if params.terrain_pbr.z <= 0.0 {
+        params.terrain_pbr.z = 1.0 / 160.0;
+    }
+    if params.terrain_pbr.w <= 0.0 {
+        params.terrain_pbr.w = 1.0 / 16.0;
+    }
     if !input.prop_mask.is_empty() && params.world_quality.x > 0.5 {
         params.terrain.w = 1.0;
         if input.prop_revision != pipeline.prop_revision {
@@ -3566,6 +3609,11 @@ fn shade_terrain(
                     (16, &half_targets.gi_bounce_view),
                     (18, pipeline.tile_lights.as_entire_binding()),
                     (20, pipeline.ground_detail_buf.as_entire_binding()),
+                    (24, &pipeline.terrain_pbr.albedo_h_view),
+                    (25, &pipeline.terrain_pbr.normal_view),
+                    (26, &pipeline.terrain_pbr.rough_ao_view),
+                    (27, &pipeline.terrain_pbr.macro_tread_view),
+                    (28, &pipeline.terrain_pbr.sampler),
                 )),
             );
             pipeline.cached_colour_group = Some((col_tex, col_smp, col_buf, bg));
@@ -3738,7 +3786,7 @@ mod lighting_tests {
         );
         assert_eq!(
             GasParams::min_size().get(),
-            128 + (22 + 4 * 24 + 8 + 8 + 2) * 16
+            128 + (22 + 4 * 24 + 8 + 8 + 2 + 1 + 7) * 16
         );
         for src in [
             include_str!("terrain_common.wgsl"),
@@ -3746,6 +3794,7 @@ mod lighting_tests {
             include_str!("tile_lights.wgsl"),
         ] {
             assert!(src.contains("section:vec4<f32>,\n    gi_knobs:vec4<f32>,"));
+            assert!(src.contains("terrain_pbr:vec4<f32>, sky_sh:array<vec4<f32>,7>,"));
         }
         let gi = include_str!("voxel_gi_common.wgsl");
         for knob in ["p.gi_knobs.x", "p.gi_knobs.y", "p.gi_knobs.z"] {
@@ -3758,6 +3807,12 @@ mod lighting_tests {
         let layout = composite_layout();
         assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 21, 23]);
+        let comp_textures = layout
+            .entries
+            .iter()
+            .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
+            .count();
+        assert_eq!(comp_textures, 10, "composite_layout must stay at 10/16 sampled textures");
         for e in layout.entries.iter().filter(|e| matches!(e.binding, 15 | 16)) {
             assert_eq!(e.visibility, ShaderStages::FRAGMENT);
             assert!(matches!(e.ty, BindingType::Texture {
@@ -3768,8 +3823,30 @@ mod lighting_tests {
         let terrain_layout = terrain_colour_layout();
         assert_eq!(
             terrain_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20, 21, 23]
+            [2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 16, 18, 20, 21, 23, 24, 25, 26, 27, 28]
         );
+        let terrain_textures = terrain_layout
+            .entries
+            .iter()
+            .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
+            .count();
+        assert_eq!(terrain_textures, 11, "terrain_colour_layout must stay <= 16 sampled textures");
+        // Verify fragment entry point never references terrain_pbr bindings 24..28.
+        let draw = include_str!("gas_draw.wgsl");
+        let (_, composite) = draw.split_once("@fragment fn fragment(").unwrap();
+        for forbidden in [
+            "terrain_albedo_h",
+            "terrain_normal",
+            "terrain_rough_ao",
+            "terrain_macro_tread",
+            "terrain_pbr_sampler",
+            "evaluate_terrain_pbr(",
+        ] {
+            assert!(
+                !composite.contains(forbidden),
+                "fragment entry point must never reference {forbidden}"
+            );
+        }
     }
 
     #[test]

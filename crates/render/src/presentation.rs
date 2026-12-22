@@ -158,8 +158,8 @@ pub fn daylight_scaled(
             color: rgb(sc.sun_srgb),
             illuminance: sc.sun_lux,
             shadow_maps_enabled: true,
-            shadow_depth_bias: 0.06,
-            shadow_normal_bias: 1.0,
+            shadow_depth_bias: 0.04,
+            shadow_normal_bias: 0.9,
             ..default()
         },
         SunDisk {

@@ -13,6 +13,7 @@ struct Params {
     gi_knobs:vec4<f32>,
     key_rgb:vec4<f32>, world_quality:vec4<f32>, ripples:array<vec4<f32>,8>,
     pressure:array<vec4<f32>,8>, pressure_age:array<vec4<f32>,2>,
+    terrain_pbr:vec4<f32>, sky_sh:array<vec4<f32>,7>,
 };
 
 @group(0) @binding(0) var depth_tex: texture_depth_2d;

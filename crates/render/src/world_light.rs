@@ -11,6 +11,148 @@ pub enum Mood {
     Dusk,
 }
 
+/// Integrate the sky-hemisphere + ground-bounce radiance model matching Bevy's
+/// `Atmosphere::earth` + `AtmosphereEnvironmentMapLight` into Sloan's 7-`Vec4`
+/// L2 Spherical Harmonics irradiance representation (`E(n) / pi`).
+pub fn compute_sky_sh(
+    mood: Mood,
+    sun_dir: Vec3,
+    key_rgb: Vec3,
+    sky_fill: Vec3,
+    sky_ibl: f32,
+) -> [Vec4; 7] {
+    if mood == Mood::Legacy {
+        return [Vec4::ZERO; 7];
+    }
+    const SAMPLES: usize = 64;
+    const GOLDEN_ANGLE: f32 = 2.39996323; // pi * (3 - sqrt(5))
+    const Y00: f32 = 0.28209479;
+    const Y1: f32 = 0.48860251;
+    const Y2: f32 = 1.09254843;
+    const Y20: f32 = 0.31539157;
+    const Y22: f32 = 0.54627422;
+
+    let sun = sun_dir.normalize_or_zero();
+    // Calibrate zenith, horizon, solar Mie scatter, and ground bounce to the
+    // active mood's photometric `sky_fill` so terrain and PBR unit IBL agree.
+    let (zenith_mul, horizon_mul, mie_gain, ground_tint) = match mood {
+        Mood::Golden => (
+            Vec3::new(0.74, 0.88, 1.18),
+            Vec3::new(1.38, 1.24, 1.04),
+            0.34,
+            Vec3::new(0.24, 0.20, 0.14),
+        ),
+        Mood::Overcast => (
+            Vec3::new(0.96, 1.00, 1.06),
+            Vec3::new(1.06, 1.05, 1.04),
+            0.08,
+            Vec3::new(0.22, 0.22, 0.21),
+        ),
+        Mood::Dusk => (
+            // Lift twilight grazing horizon so dark metallic hulls never crush.
+            Vec3::new(0.68, 0.82, 1.24),
+            Vec3::new(1.52, 1.26, 1.14),
+            0.46,
+            Vec3::new(0.22, 0.17, 0.15),
+        ),
+        Mood::Legacy => unreachable!(),
+    };
+    let ibl_norm = (sky_ibl / 1.45).clamp(0.75, 1.40);
+    let mut coeffs = [Vec3::ZERO; 9];
+    let weight = 4.0 * std::f32::consts::PI / SAMPLES as f32;
+
+    for i in 0..SAMPLES {
+        let y = 1.0 - (2.0 * (i as f32 + 0.5)) / SAMPLES as f32;
+        let r = (1.0 - y * y).max(0.0).sqrt();
+        let phi = GOLDEN_ANGLE * i as f32;
+        let d = Vec3::new(r * phi.cos(), y, r * phi.sin());
+
+        let radiance = if d.y >= 0.0 {
+            let zenith_t = d.y.powf(0.62);
+            let base = sky_fill * horizon_mul.lerp(zenith_mul, zenith_t);
+            let cos_sun = d.dot(sun).clamp(-1.0, 1.0);
+            let mie = (0.5 * cos_sun + 0.5).powi(3) * (1.0 - 0.55 * zenith_t);
+            (base + key_rgb * (sky_fill.y * mie_gain * mie)) * ibl_norm
+        } else {
+            let down_t = (-d.y).clamp(0.0, 1.0);
+            let horizon = sky_fill * horizon_mul * 0.82;
+            let ground = sky_fill * ground_tint * (1.1 + 0.5 * sun.y.max(0.0));
+            horizon.lerp(ground, down_t.sqrt()) * ibl_norm
+        };
+
+        let basis = [
+            Y00,
+            Y1 * d.y,
+            Y1 * d.z,
+            Y1 * d.x,
+            Y2 * d.x * d.y,
+            Y2 * d.y * d.z,
+            Y20 * (3.0 * d.z * d.z - 1.0),
+            Y2 * d.x * d.z,
+            Y22 * (d.x * d.x - d.y * d.y),
+        ];
+        for k in 0..9 {
+            coeffs[k] += radiance * (basis[k] * weight);
+        }
+    }
+
+    // Fold cosine-lobe convolution (A0/pi=1, A1/pi=2/3, A2/pi=1/4) and basis constants.
+    let c0 = Y00;
+    let c1 = Y1 * (2.0 / 3.0);
+    let c2 = Y2 * 0.25;
+    let c3 = Y20 * 0.25;
+    let c4 = Y22 * 0.25;
+
+    // Normalize overall upward irradiance to match `sky_fill` photometrically so
+    // terrain ambient matches existing exposure without blowing out highlights.
+    let raw_up = c0 * coeffs[0] + c1 * coeffs[1] - c3 * coeffs[6] - c4 * coeffs[8];
+    let target_luma = sky_fill.dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(1e-4);
+    let raw_luma = raw_up.dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(1e-4);
+    let norm = (target_luma / raw_luma).clamp(0.45, 2.2);
+    for c in &mut coeffs {
+        *c *= norm;
+    }
+
+    let ch = |c: usize| {
+        Vec4::new(
+            c1 * coeffs[3][c],
+            c1 * coeffs[1][c],
+            c1 * coeffs[2][c],
+            c0 * coeffs[0][c] - c3 * coeffs[6][c],
+        )
+    };
+    let q = |c: usize| {
+        Vec4::new(
+            c2 * coeffs[4][c],
+            c2 * coeffs[5][c],
+            3.0 * c3 * coeffs[6][c],
+            c2 * coeffs[7][c],
+        )
+    };
+    [
+        ch(0),
+        ch(1),
+        ch(2),
+        q(0),
+        q(1),
+        q(2),
+        Vec4::new(c4 * coeffs[8].x, c4 * coeffs[8].y, c4 * coeffs[8].z, 1.0),
+    ]
+}
+
+/// CPU mirror of WGSL `eval_sky_sh(n)` for unit verification.
+pub fn eval_sky_sh(sh: &[Vec4; 7], n: Vec3) -> Vec3 {
+    let v = n.extend(1.0);
+    let q = Vec4::new(n.x * n.y, n.y * n.z, n.z * n.z, n.z * n.x);
+    let c1 = n.x * n.x - n.y * n.y;
+    Vec3::new(
+        sh[0].dot(v) + sh[3].dot(q) + sh[6].x * c1,
+        sh[1].dot(v) + sh[4].dot(q) + sh[6].y * c1,
+        sh[2].dot(v) + sh[5].dot(q) + sh[6].z * c1,
+    )
+    .max(Vec3::ZERO)
+}
+
 impl Mood {
     pub fn parse(name: &str) -> Option<Self> {
         Some(match name {
@@ -29,6 +171,8 @@ impl Mood {
                     .extend(1.8);
                 gas.sky = Vec4::new(0.28, 0.38, 0.50, 0.00048);
                 gas.key_rgb = Vec4::new(1.0, 0.89, 0.74, 0.0);
+                gas.terrain_pbr.y = 0.0;
+                gas.sky_sh = [Vec4::ZERO; 7];
                 return s;
             }
             Self::Golden => (
@@ -58,9 +202,9 @@ impl Mood {
                 -2.60,
                 18000.,
                 11.55,
-                1.56,
+                1.72,
                 [1., 0.608, 0.366],
-                [0.124, 0.168, 0.288],
+                [0.148, 0.192, 0.318],
                 0.00022,
                 0.20,
             ),
@@ -99,9 +243,17 @@ impl Mood {
         s.dof_f_stops = 0.0;
         // Match Bevy's exposed Lambert response to the same incident lux.
         let key = lux * bevy::camera::Exposure { ev100: ev }.exposure() / std::f32::consts::PI;
-        gas.sun = (-Vec3::from(crate::look::sun_dir_at(e, a))).extend(key);
+        let sun_dir = -Vec3::from(crate::look::sun_dir_at(e, a));
+        gas.sun = sun_dir.extend(key);
         gas.sky = Vec3::from(fill).extend(sigma);
         gas.key_rgb = Vec3::from(rgb).extend(cloud);
+        gas.terrain_pbr.y = match self {
+            Self::Overcast => 0.92,
+            Self::Dusk => 0.88,
+            Self::Golden => 0.85,
+            Self::Legacy => 0.0,
+        };
+        gas.sky_sh = compute_sky_sh(self, sun_dir, Vec3::from(rgb), Vec3::from(fill), ibl);
         s
     }
 }
@@ -114,4 +266,28 @@ fn golden_key_and_exposure_match_camera() {
     assert!((gas.sun.w / scale - 1.0).abs() < 0.002);
     assert!((gas.sun.y - 0.35227).abs() < 0.001);
     assert!((gas.sun.truncate().length() - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn sky_sh_matches_mood_photometry_and_lifts_dusk_grazing_fill() {
+    for mood in [Mood::Golden, Mood::Overcast, Mood::Dusk] {
+        let mut gas = crate::gas::GasParams::default();
+        Mood::apply(mood, crate::look::scene(), &mut gas);
+        assert_eq!(gas.sky_sh[6].w, 1.0);
+        let up = eval_sky_sh(&gas.sky_sh, Vec3::Y);
+        let side = eval_sky_sh(&gas.sky_sh, Vec3::X);
+        let down = eval_sky_sh(&gas.sky_sh, Vec3::NEG_Y);
+        assert!(up.is_finite() && side.is_finite() && down.is_finite());
+        assert!(up.length() > down.length());
+        let up_luma = up.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let sky_luma = gas.sky.truncate().dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        assert!((up_luma - sky_luma).abs() < 0.02, "{mood:?}: {up_luma} vs {sky_luma}");
+        if mood == Mood::Dusk {
+            let side_luma = side.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+            assert!(side_luma > 0.08, "Dusk grazing sky fill too dark: {side_luma}");
+        }
+    }
+    let mut legacy = crate::gas::GasParams::default();
+    Mood::Legacy.apply(crate::look::scene(), &mut legacy);
+    assert_eq!(legacy.sky_sh[6].w, 0.0);
 }

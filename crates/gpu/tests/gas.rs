@@ -64,7 +64,12 @@ fn visible_gas_bounds_reset_and_cover_sparse_boundary_cells() {
 #[test]
 fn both_shader_declarations_of_the_params_agree() {
     let solver = common::Layout::of(include_str!("../../render/src/gas.wgsl"));
-    let view = common::Layout::of(include_str!("../../render/src/terrain_common.wgsl"));
+    let common_wgsl = concat!(
+        include_str!("../../render/src/terrain_common.wgsl"),
+        "\n",
+        include_str!("../../render/src/terrain_surface.wgsl")
+    );
+    let view = common::Layout::of(common_wgsl);
     let tiles = common::Layout::of(include_str!("../../render/src/tile_lights.wgsl"));
     assert_eq!(solver.fields(), view.fields());
     assert_eq!(solver.floats, view.floats);
@@ -93,24 +98,32 @@ fn check_field(energy: bool, wide: bool) {
     // Gas field tests validate the fragment module but never bind/render mesh
     // shadows. Include the real helper with minimal test-only light arrays;
     // omitting it leaves mesh_sun_visibility undefined before solver tests run.
+    let common_wgsl = concat!(
+        include_str!("../../render/src/terrain_common.wgsl"),
+        "\n",
+        include_str!("../../render/src/terrain_surface.wgsl")
+    );
+    let sampling = include_str!("../../render/src/gas_sampling.wgsl");
+    let plume_sampling = include_str!("../../render/src/gas_plume_sampling.wgsl");
+    let gi_common = include_str!("../../render/src/voxel_gi_common.wgsl");
     let mesh_shadows = include_str!("../../render/src/mesh_shadows.wgsl")
         .replace("$CASCADES", "1")
         .replace("$DIRECTIONAL", "1")
         .replace("$RECT", "1");
     // Validate all field-rendering entry points too, before a window can hang
     // waiting for a shader that will never compile.
-    for body in [
-        include_str!("../../render/src/gas_draw.wgsl"),
-        include_str!("../../render/src/terrain_prepass.wgsl"),
-    ] {
-        let full = format!(
-            "{}\n{}\n{}\n{}\n{}",
-            include_str!("../../render/src/terrain_common.wgsl"),
-            include_str!("../../render/src/gas_sampling.wgsl"),
+    for full in [
+        format!(
+            "{common_wgsl}\n{sampling}\n{}\n{mesh_shadows}\n{gi_common}\n{plume_sampling}\n{}\n{}",
             include_str!("../../render/src/energy.wgsl"),
-            mesh_shadows,
-            body
-        );
+            include_str!("../../render/src/gas_draw.wgsl"),
+            include_str!("../../render/src/water_optics.wgsl"),
+        ),
+        format!(
+            "{common_wgsl}\n{}",
+            include_str!("../../render/src/terrain_prepass.wgsl"),
+        ),
+    ] {
         let _ = g.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gas visual validation"),
             source: wgpu::ShaderSource::Wgsl(full.into()),
@@ -120,20 +133,15 @@ fn check_field(energy: bool, wide: bool) {
         include_str!("../../render/src/distant_mip.wgsl").to_owned(),
         include_str!("../../render/src/tile_lights.wgsl").to_owned(),
         format!(
-            "{}\n{}",
-            include_str!("../../render/src/terrain_common.wgsl"),
+            "{common_wgsl}\n{gi_common}\n{}",
             include_str!("../../render/src/voxel_gi.wgsl")
         ),
         format!(
-            "{}\n{}\n{}",
-            include_str!("../../render/src/terrain_common.wgsl"),
-            include_str!("../../render/src/gas_sampling.wgsl"),
+            "{common_wgsl}\n{sampling}\n{plume_sampling}\n{}",
             include_str!("../../render/src/gas_plume_half.wgsl")
         ),
         format!(
-            "{}\n{}\n{}",
-            include_str!("../../render/src/terrain_common.wgsl"),
-            include_str!("../../render/src/gas_sampling.wgsl"),
+            "{common_wgsl}\n{sampling}\n{}",
             include_str!("../../render/src/gas_surf_half.wgsl")
         ),
     ] {

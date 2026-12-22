@@ -231,9 +231,14 @@ fn compressed(data: &[u8], tables: &mut [Table; 3]) -> Option<usize> {
     (cursor == 0).then_some(output)
 }
 
-pub(super) fn fits(mut blocks: &[u8], mut remaining: usize) -> bool {
+#[cfg(test)]
+pub(super) fn fits(blocks: &[u8], remaining: usize) -> bool {
+    fits_with_trailer(blocks, remaining, 4)
+}
+
+pub(super) fn fits_with_trailer(mut blocks: &[u8], mut remaining: usize, trailer: usize) -> bool {
     let mut tables = Default::default();
-    while blocks.len() >= 7 {
+    while blocks.len() >= 3 + trailer {
         let header =
             usize::from(blocks[0]) + (usize::from(blocks[1]) << 8) + (usize::from(blocks[2]) << 16);
         let len = header >> 3;
@@ -259,7 +264,7 @@ pub(super) fn fits(mut blocks: &[u8], mut remaining: usize) -> bool {
         remaining -= bytes;
         blocks = &blocks[end..];
         if header & 1 != 0 {
-            return remaining == 0 && blocks.len() == 4;
+            return remaining == 0 && blocks.len() == trailer;
         }
     }
     false
