@@ -254,6 +254,29 @@ impl Effects {
             ))
         })
     }
+    pub(super) fn nuclear_illumination(
+        &self,
+        now: f32,
+    ) -> impl Iterator<Item = (Vec3, Color, f32, f32)> + '_ {
+        self.nuclear.iter().filter_map(move |&(at, born)| {
+            let age = now - born;
+            if !age.is_finite() || age < 0.0 || age >= 5.5 {
+                return None;
+            }
+            let sample = nuclear::illumination(age);
+            if sample.intensity <= 0.0 {
+                return None;
+            }
+            let norm = (sample.intensity / 80_000_000_000.0).clamp(0.0, 1.5);
+            let pos = at + Vec3::Y * sample.height.min(120.0);
+            let color = Color::srgb(sample.colour[0], sample.colour[1], sample.colour[2]);
+            Some((pos, color, norm, born))
+        })
+    }
+    #[cfg(test)]
+    pub(super) fn push_nuclear_for_test(&mut self, at: Vec3, born: f32) {
+        self.nuclear.push((at, born));
+    }
     pub fn clear(&mut self) {
         self.timeline.reset();
         self.alive.clear();

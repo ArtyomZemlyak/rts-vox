@@ -243,16 +243,23 @@ pub(super) struct AegisHoverGlow {
 }
 
 /// Strictly bounded cap on unit-attached non-shadow-casting ambient `PointLight` beacons
-/// (hover grav-drive bounce + Citadel Base + PowerPlant + KilFactory welding bays).
+/// (hover grav-drive bounce + Citadel Base + PowerPlant + KilFactory + GrebenStorage
+/// + LightningTank Tesla coil + NimbusT4 quantum core).
 pub const MAX_UNIT_GLOWS: usize = 16;
 
-const AEGIS_HOVER_GLOW_INTENSITY: f32 = 24_000.0;
-const AEGIS_HOVER_GLOW_RANGE: f32 = 5.5;
+// World coordinates are 100 mm voxels (10 units = 1 m); AegisVortexT1 / EidolonTank hulls span
+// ~36-54 units wide so a 34-unit radius ventral emitter casts a crisp cyan hover puddle past
+// the skirt edges without blowing out Golden daylight.
+const AEGIS_HOVER_GLOW_INTENSITY: f32 = 145_000.0;
+const AEGIS_HOVER_GLOW_RANGE: f32 = 34.0;
 
 const HOVER_GLOW_COLOR: Color = Color::srgb(0.22, 0.85, 1.0);
 const BASE_BEACON_COLOR: Color = Color::srgb(0.24, 0.88, 1.0);
 const POWER_PLANT_BEACON_COLOR: Color = Color::srgb(0.18, 0.82, 1.0);
 const KIL_FACTORY_BEACON_COLOR: Color = Color::srgb(1.0, 0.62, 0.22);
+const GREBEN_STORAGE_BEACON_COLOR: Color = Color::srgb(1.0, 0.68, 0.28);
+const LIGHTNING_TANK_BEACON_COLOR: Color = Color::srgb(0.26, 0.88, 1.0);
+const NIMBUS_T4_BEACON_COLOR: Color = Color::srgb(0.20, 0.84, 1.0);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct UnitGlowProfile {
@@ -272,8 +279,8 @@ fn unit_glow_profile(kind: RangeUnitKind) -> Option<UnitGlowProfile> {
             color: HOVER_GLOW_COLOR,
             intensity: AEGIS_HOVER_GLOW_INTENSITY,
             range: AEGIS_HOVER_GLOW_RANGE,
-            radius: 0.5,
-            local_offset: Vec3::new(0.0, 0.6, 0.0),
+            radius: 2.5,
+            local_offset: Vec3::new(0.0, 2.2, 0.0),
             priority: 2,
             requires_engine: true,
         }),
@@ -349,6 +356,33 @@ fn unit_glow_profile(kind: RangeUnitKind) -> Option<UnitGlowProfile> {
             priority: 1,
             requires_engine: false,
         }),
+        RangeUnitKind::GrebenStorage => Some(UnitGlowProfile {
+            color: GREBEN_STORAGE_BEACON_COLOR,
+            intensity: 165_000.0,
+            range: 46.0,
+            radius: 3.0,
+            local_offset: Vec3::new(0.0, 12.0, 0.0),
+            priority: 2,
+            requires_engine: false,
+        }),
+        RangeUnitKind::LightningTank => Some(UnitGlowProfile {
+            color: LIGHTNING_TANK_BEACON_COLOR,
+            intensity: 135_000.0,
+            range: 36.0,
+            radius: 2.2,
+            local_offset: Vec3::new(0.0, 16.0, 0.0),
+            priority: 2,
+            requires_engine: true,
+        }),
+        RangeUnitKind::NimbusT4 => Some(UnitGlowProfile {
+            color: NIMBUS_T4_BEACON_COLOR,
+            intensity: 280_000.0,
+            range: 68.0,
+            radius: 4.0,
+            local_offset: Vec3::new(0.0, 18.0, 0.0),
+            priority: 1,
+            requires_engine: true,
+        }),
         _ => None,
     }
 }
@@ -387,9 +421,10 @@ fn apply_unit_glow(candidate: &UnitGlowCandidate, light: &mut PointLight, transf
 
 /// Strictly bounded (`MAX_UNIT_GLOWS = 16`, zero shadow maps) unit-attached ambient
 /// `PointLight` beacons covering `AegisVortexT1`/`EidolonTank` ventral cyan hover bounce,
-/// `Base` Citadel cyan dome beacons, `PowerPlantT1..T3` cyan plasma-condenser glows, and
-/// `KilFactoryT1..T4` warm amber welding-bay glows. Gated off when dead, unpowered, in
-/// `F3` voxel mode, or in metric diagnostic overlays.
+/// `Base` Citadel cyan dome beacons, `PowerPlantT1..T3` cyan plasma-condenser glows,
+/// `KilFactoryT1..T4` warm amber welding-bay glows, `GrebenStorage` industrial amber dock
+/// markers, `LightningTank` electric-cyan Tesla coil auras, and `NimbusT4` cyan quantum-core
+/// auras. Gated off when dead, unpowered, in `F3` voxel mode, or in metric diagnostic overlays.
 #[allow(clippy::too_many_arguments)]
 pub fn aegis_hover_glow(
     mut commands: Commands,
@@ -6405,5 +6440,88 @@ mod tests {
         );
         assert!(rows2.iter().all(|r| r.2 > 0.0));
         assert!(rows2.iter().all(|r| r.1 != base_a && r.1 != base_b));
+    }
+
+    #[test]
+    fn aegis_hover_glow_phase8_greben_lightning_nimbus_and_hover_scale() {
+        // Verify audited world-unit scale of hover ventral bounce (`10 units = 1 m`).
+        let hover = unit_glow_profile(RangeUnitKind::AegisVortexT1).expect("hover profile");
+        assert_eq!(hover, unit_glow_profile(RangeUnitKind::EidolonTank).unwrap());
+        assert!(
+            hover.range >= 24.0 && hover.range <= 48.0,
+            "hover glow range must span hull footprint in world voxels, got {}",
+            hover.range
+        );
+        assert!(
+            hover.intensity >= 80_000.0 && hover.intensity < 180_000.0,
+            "hover glow intensity must illuminate ventral bounce without overpowering PowerPlantT1, got {}",
+            hover.intensity
+        );
+        assert!(hover.local_offset.y >= 1.5);
+
+        let greben = unit_glow_profile(RangeUnitKind::GrebenStorage).expect("GrebenStorage profile");
+        assert_eq!(greben.color, GREBEN_STORAGE_BEACON_COLOR);
+        assert_eq!(greben.priority, 2);
+        assert!(!greben.requires_engine);
+
+        let lightning = unit_glow_profile(RangeUnitKind::LightningTank).expect("LightningTank profile");
+        assert_eq!(lightning.color, LIGHTNING_TANK_BEACON_COLOR);
+        assert_eq!(lightning.priority, 2);
+        assert!(lightning.requires_engine);
+
+        let nimbus = unit_glow_profile(RangeUnitKind::NimbusT4).expect("NimbusT4 profile");
+        assert_eq!(nimbus.color, NIMBUS_T4_BEACON_COLOR);
+        assert_eq!(nimbus.priority, 1);
+        assert!(nimbus.requires_engine);
+
+        let mut scene = stationary_test_scene();
+        scene.sim.units = vec![
+            RangeUnit::of_kind(RangeUnitKind::GrebenStorage, [200, 16, 200]),
+            RangeUnit::of_kind(RangeUnitKind::LightningTank, [280, 16, 200]),
+            RangeUnit::of_kind(RangeUnitKind::NimbusT4, [360, 16, 200]),
+        ];
+        // GrebenStorage is a static building: stays lit when `status.engine == false`.
+        scene.sim.units[0].status.engine = false;
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .init_resource::<Visual>()
+            .insert_resource(PolygonModels(true))
+            .add_systems(Update, aegis_hover_glow);
+
+        let snapshot = |app: &mut App| -> Vec<(usize, Color, f32, bool)> {
+            let mut q = app.world_mut().query::<(&AegisHoverGlow, &PointLight)>();
+            let mut rows: Vec<_> = q
+                .iter(app.world())
+                .map(|(g, l)| (g.unit, l.color, l.intensity, l.shadow_maps_enabled))
+                .collect();
+            rows.sort_by_key(|r| r.0);
+            rows
+        };
+
+        app.update();
+        let rows = snapshot(&mut app);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| !r.3 && r.2 > 0.0));
+        assert_eq!(rows[0].1, GREBEN_STORAGE_BEACON_COLOR);
+        assert_eq!(rows[1].1, LIGHTNING_TANK_BEACON_COLOR);
+        assert_eq!(rows[2].1, NIMBUS_T4_BEACON_COLOR);
+
+        // Unpower mobile units -> LightningTank & NimbusT4 drop to 0.0 while GrebenStorage stays lit.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.sim.units[1].status.engine = false;
+            s.sim.units[2].status.engine = false;
+        }
+        app.update();
+        let unpowered = snapshot(&mut app);
+        assert!(unpowered[0].2 > 0.0, "GrebenStorage must remain lit without engine");
+        assert_eq!(unpowered[1].2, 0.0, "LightningTank must shut off when unpowered");
+        assert_eq!(unpowered[2].2, 0.0, "NimbusT4 must shut off when unpowered");
+
+        // F3 voxel mode -> all beacons shut off cleanly.
+        app.world_mut().resource_mut::<PolygonModels>().0 = false;
+        app.update();
+        assert!(snapshot(&mut app).iter().all(|r| r.2 == 0.0));
     }
 }

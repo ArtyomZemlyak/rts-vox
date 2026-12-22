@@ -196,13 +196,14 @@ pub fn classify_chassis(unit: &RangeUnit) -> ChassisClass {
         return ChassisClass::None;
     }
     match unit.kind {
-        RangeUnitKind::AegisVortexT1 | RangeUnitKind::Iris => ChassisClass::Hover,
+        RangeUnitKind::AegisVortexT1 | RangeUnitKind::EidolonTank | RangeUnitKind::Iris => {
+            ChassisClass::Hover
+        }
         RangeUnitKind::Tank
         | RangeUnitKind::Artillery
         | RangeUnitKind::ArtilleryT2
         | RangeUnitKind::Crawler
         | RangeUnitKind::LightningTank
-        | RangeUnitKind::EidolonTank
         | RangeUnitKind::EclipseT1
         | RangeUnitKind::BehemothT3
         | RangeUnitKind::NimbusT4
@@ -1166,5 +1167,36 @@ mod tests {
             held = detail.extract_snapshot();
         }
         assert_eq!(held.active_stamps, 8);
+    }
+
+    #[test]
+    fn classify_chassis_distinguishes_hover_and_tracked_vehicles() {
+        for hover_kind in [RangeUnitKind::EidolonTank, RangeUnitKind::AegisVortexT1] {
+            let unit = RangeUnit::of_kind(hover_kind, [170, 16, 336]);
+            assert_eq!(
+                classify_chassis(&unit),
+                ChassisClass::Hover,
+                "{hover_kind:?} must classify as ChassisClass::Hover"
+            );
+        }
+        // Iris is matched in the Hover arm when legless; walking rigs with legs return None.
+        let mut iris = RangeUnit::of_kind(RangeUnitKind::Iris, [170, 16, 336]);
+        if !iris.body.legs.is_empty() {
+            assert_eq!(classify_chassis(&iris), ChassisClass::None);
+            iris.body.legs.clear();
+        }
+        assert_eq!(
+            classify_chassis(&iris),
+            ChassisClass::Hover,
+            "legless Iris must classify as ChassisClass::Hover"
+        );
+        for tracked_kind in [RangeUnitKind::Tank, RangeUnitKind::BehemothT3] {
+            let unit = RangeUnit::of_kind(tracked_kind, [170, 16, 336]);
+            assert_eq!(
+                classify_chassis(&unit),
+                ChassisClass::Tracked,
+                "{tracked_kind:?} must classify as ChassisClass::Tracked"
+            );
+        }
     }
 }

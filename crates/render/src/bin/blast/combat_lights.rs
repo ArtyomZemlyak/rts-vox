@@ -17,6 +17,8 @@ pub const AMBER_ORANGE: Color = Color::srgb(1.0, 0.56, 0.16);
 pub const ELECTRIC_CYAN: Color = Color::srgb(0.24, 0.86, 1.0);
 /// Violet-magenta for annihilation muzzle flashes & blasts.
 pub const VIOLET_MAGENTA: Color = Color::srgb(0.82, 0.36, 1.0);
+/// Warm incandescent white-amber for in-flight nuclear munitions & flashes.
+pub const NUCLEAR_AMBER: Color = Color::srgb(1.0, 0.86, 0.52);
 
 #[derive(Component)]
 pub(super) struct CombatLightSlot(pub usize);
@@ -55,6 +57,7 @@ fn eval_intensity(peak: f32, decay_rate: f32, max_age: f32, age: f32) -> f32 {
 fn muzzle_color_and_profile(weapon: Option<BattleWeapon>, energy: bool, anni: bool) -> (Color, f32, f32, f32, f32, f32) {
     // Returns `(color, base_peak, base_range, radius, decay_rate, max_age)`.
     match weapon {
+        Some(BattleWeapon::Nuclear) => (NUCLEAR_AMBER, 12_000_000.0, 68.0, 2.8, 8.0, 0.46),
         Some(BattleWeapon::Annihilation) => (VIOLET_MAGENTA, 11_000_000.0, 60.0, 2.5, 9.0, 0.42),
         Some(BattleWeapon::Energy) => (ELECTRIC_CYAN, 7_500_000.0, 48.0, 2.0, 11.0, 0.34),
         Some(_) => (AMBER_ORANGE, 5_500_000.0, 42.0, 1.8, 14.0, 0.28),
@@ -64,7 +67,27 @@ fn muzzle_color_and_profile(weapon: Option<BattleWeapon>, energy: bool, anni: bo
     }
 }
 
-fn collect_active(scene: &Scene, fx: &fire::Effects, now: f32, out: &mut Vec<ActiveLight>) {
+/// Intensity/range profile for active in-flight energetic & nuclear rounds.
+/// Strictly lower intensity than fresh blasts (`>= 13.2M`) and fresh muzzles (`>= 3.85M`)
+/// so impacts and muzzles always claim slots first inside `MAX_COMBAT_LIGHTS = 12`.
+#[inline]
+fn in_flight_round_profile(weapon: BattleWeapon) -> Option<(Color, f32, f32, f32)> {
+    // Returns `(color, intensity, range, radius)`.
+    match weapon {
+        BattleWeapon::Nuclear => Some((NUCLEAR_AMBER, 3_600_000.0, 54.0, 2.4)),
+        BattleWeapon::Annihilation => Some((VIOLET_MAGENTA, 3_200_000.0, 46.0, 2.0)),
+        BattleWeapon::Energy => Some((ELECTRIC_CYAN, 2_400_000.0, 36.0, 1.4)),
+        _ => None,
+    }
+}
+
+fn collect_active(
+    scene: &Scene,
+    fx: &fire::Effects,
+    now: f32,
+    fraction: f32,
+    out: &mut Vec<ActiveLight>,
+) {
     out.clear();
     let sim = &scene.sim;
     let battle = sim.battle_mode();
@@ -153,6 +176,46 @@ fn collect_active(scene: &Scene, fx: &fire::Effects, now: f32, out: &mut Vec<Act
         }
     }
 
+    // Active nuclear flash illumination from `fx.nuclear` (pure sim-time age curve).
+    for (pos, color, norm, born) in fx.nuclear_illumination(now) {
+        let intensity = 90_000_000.0 * norm;
+        if intensity > 1.0 {
+            out.push(ActiveLight {
+                pos,
+                color,
+                intensity,
+                range: 360.0,
+                radius: 18.0,
+                born,
+            });
+        }
+    }
+
+    // Active in-flight energetic (`Energy` / `Annihilation`) and `Nuclear` rounds,
+    // interpolated with the exact `start.lerp(curr, fraction)` path used by `fire.rs::battle_energy`.
+    if battle {
+        let round_born = timeline::seconds(sim.tick, 0.0);
+        for r in &sim.battle.rounds {
+            if !(r.weapon.energetic() || r.weapon == BattleWeapon::Nuclear) {
+                continue;
+            }
+            let Some((color, intensity, range, radius)) = in_flight_round_profile(r.weapon) else {
+                continue;
+            };
+            let start = Vec3::from(r.previous.map(|v| v.to_f64_lossy() as f32));
+            let curr = Vec3::from(r.pos.map(|v| v.to_f64_lossy() as f32));
+            let pos = start.lerp(curr, fraction);
+            out.push(ActiveLight {
+                pos,
+                color,
+                intensity,
+                range,
+                radius,
+                born: round_born,
+            });
+        }
+    }
+
     // Solo-range (`!battle_mode`) direct energy/annihilation bolts on layout maps
     // (where legacy `BlastLight` is disabled).
     if !battle && sim.layout.is_some() && (scene.energy || scene.anni) {
@@ -237,7 +300,8 @@ pub(super) fn sync(
 ) {
     let diagnostic = geometry.is_some_and(|g| !g.0)
         || lab.as_ref().is_some_and(|l| l.metric_mode() != 0);
-    let now = timeline::seconds(scene.sim.tick, scene.visual_fraction());
+    let fraction = scene.visual_fraction();
+    let now = timeline::seconds(scene.sim.tick, fraction);
 
     if pool.generation != Some(scene.generation) {
         pool.generation = Some(scene.generation);
@@ -248,7 +312,7 @@ pub(super) fn sync(
         pool.scratch.clear();
     } else {
         let mut scratch = std::mem::take(&mut pool.scratch);
-        collect_active(&scene, &fx, now, &mut scratch);
+        collect_active(&scene, &fx, now, fraction, &mut scratch);
         pool.scratch = scratch;
     }
 
@@ -596,5 +660,255 @@ mod tests {
         let replayed = snapshot_lights(&mut app);
         assert_eq!(replayed.iter().map(|r| r.0).collect::<Vec<_>>(), entities);
         assert_eq!(replayed[0].3, before[0].3);
+    }
+
+    fn battle_scene_with_round_template() -> (Scene, sim_core::blast::battle::Round) {
+        let mut sim =
+            BlastRange::with_layout(config(false, false), fire::effects_battle_layout()).unwrap();
+        sim.start_battle().unwrap();
+        sim.battle.actors[0].weapon = Some(BattleWeapon::Energy);
+        assert!(sim.battle_order(0, sim_core::blast::battle::Order::Attack(1), None));
+        sim.battle.actors[1].order = sim_core::blast::battle::Order::Hold;
+        for _ in 0..160 {
+            sim.step();
+            if sim.battle.rounds.iter().any(|r| r.weapon.energetic()) {
+                break;
+            }
+        }
+        let template = *sim
+            .battle
+            .rounds
+            .iter()
+            .find(|r| r.weapon.energetic())
+            .expect("expected live energetic battle round");
+        sim.battle.rounds.clear();
+        let tick = sim.tick;
+        let scene = Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: false,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: Some((1, tick, 0.0f32.to_bits(), 0.0)),
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        };
+        (scene, template)
+    }
+
+    fn make_round(
+        mut base: sim_core::blast::battle::Round,
+        weapon: BattleWeapon,
+        previous: [i32; 3],
+        pos: [i32; 3],
+    ) -> sim_core::blast::battle::Round {
+        base.weapon = weapon;
+        base.previous = previous.map(fx::Fx::from_int);
+        base.pos = pos.map(fx::Fx::from_int);
+        base
+    }
+
+    #[test]
+    fn combat_lights_in_flight_energetic_and_nuclear_rounds_colors_interp_and_pause() {
+        let (mut scene, template) = battle_scene_with_round_template();
+        let tick = scene.sim.tick;
+        scene.sim.battle.rounds = vec![
+            make_round(template, BattleWeapon::Energy, [100, 20, 100], [140, 20, 100]),
+            make_round(template, BattleWeapon::Annihilation, [200, 24, 120], [260, 24, 120]),
+            make_round(template, BattleWeapon::Nuclear, [300, 30, 140], [380, 30, 140]),
+            // Kinetic shell round must NOT emit an in-flight energetic light.
+            make_round(template, BattleWeapon::Blast, [400, 20, 160], [440, 20, 160]),
+        ];
+        // Set visual fraction = 0.5 via `acc` + `present_alpha`.
+        let half_acc = 0.5 / sim_core::TICKS_PER_SECOND as f32;
+        scene.acc = half_acc;
+        scene.present_alpha = Some((1, tick, half_acc.to_bits(), 0.5));
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .insert_resource(fire::Effects::default())
+            .insert_resource(PolygonModels(true))
+            .init_resource::<CombatLightPool>()
+            .add_systems(Update, sync);
+
+        app.update();
+        let rows = snapshot_lights(&mut app);
+        let active: Vec<_> = rows.iter().filter(|r| r.3 > 0.0).collect();
+        assert_eq!(active.len(), 3, "only Energy, Annihilation, and Nuclear rounds emit in-flight lights");
+        assert!(rows.iter().all(|r| !r.5), "shadow_maps_enabled must remain false");
+
+        // Brightest-first ordering among in-flight rounds: Nuclear > Annihilation > Energy.
+        assert_eq!(active[0].2, NUCLEAR_AMBER);
+        assert!((active[0].6 - Vec3::new(340.0, 30.0, 140.0)).length() < 1e-3);
+        assert_eq!(active[1].2, VIOLET_MAGENTA);
+        assert!((active[1].6 - Vec3::new(230.0, 24.0, 120.0)).length() < 1e-3);
+        assert_eq!(active[2].2, ELECTRIC_CYAN);
+        assert!((active[2].6 - Vec3::new(120.0, 20.0, 100.0)).length() < 1e-3);
+
+        // Pause invariance: repeated updates while paused keep interpolated position & intensity bitwise identical.
+        app.world_mut().resource_mut::<Scene>().paused = true;
+        app.update();
+        let paused_1 = snapshot_lights(&mut app);
+        app.update();
+        let paused_2 = snapshot_lights(&mut app);
+        for slot in 0..3 {
+            assert_eq!(paused_1[slot].3.to_bits(), active[slot].3.to_bits());
+            assert_eq!(paused_1[slot].6, active[slot].6);
+            assert_eq!(paused_2[slot].3.to_bits(), paused_1[slot].3.to_bits());
+            assert_eq!(paused_2[slot].6, paused_1[slot].6);
+        }
+
+        // Active `fx.nuclear` flash illumination claims slot 0, freezes while paused, and shuts off on F3.
+        let now = timeline::seconds(tick, 0.5);
+        app.world_mut()
+            .resource_mut::<fire::Effects>()
+            .push_nuclear_for_test(Vec3::new(520.0, 16.0, 260.0), now - 0.1);
+        app.update();
+        let with_nuke = snapshot_lights(&mut app);
+        assert_eq!(with_nuke.iter().filter(|r| r.3 > 0.0).count(), 4);
+        assert!(
+            with_nuke[0].3 > with_nuke[1].3 && (with_nuke[0].6.x - 520.0).abs() < 1.0,
+            "active nuclear flash must claim top slot above in-flight rounds"
+        );
+
+        app.world_mut().resource_mut::<PolygonModels>().0 = false;
+        app.update();
+        assert!(snapshot_lights(&mut app).iter().all(|r| r.3 == 0.0));
+    }
+
+    #[test]
+    fn combat_lights_priority_blast_over_muzzle_over_in_flight_and_cap() {
+        let (mut scene, template) = battle_scene_with_round_template();
+        let tick = scene.sim.tick;
+        let now = timeline::seconds(tick, 0.0);
+        // 8 in-flight energetic rounds (Energy, Annihilation, Nuclear).
+        for i in 0..8 {
+            let weapon = match i % 3 {
+                0 => BattleWeapon::Nuclear,
+                1 => BattleWeapon::Annihilation,
+                _ => BattleWeapon::Energy,
+            };
+            scene.sim.battle.rounds.push(make_round(
+                template,
+                weapon,
+                [800 + i * 10, 22, 100],
+                [820 + i * 10, 22, 100],
+            ));
+        }
+        // 6 fresh blasts + 6 fresh muzzles = 12 higher-priority events competing against 8 rounds.
+        let mut fx = fire::Effects::default();
+        for i in 0..6u32 {
+            fx.timeline.push(
+                Kind::Blast,
+                i,
+                Vec3::new(100.0 + i as f32 * 10.0, 16.0, 100.0),
+                Vec3::Y,
+                22.0,
+                now,
+            );
+            fx.timeline.push(
+                Kind::Muzzle,
+                u32::MAX,
+                Vec3::new(400.0 + i as f32 * 10.0, 18.0, 100.0),
+                Vec3::X,
+                1.0,
+                now,
+            );
+        }
+
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .insert_resource(fx)
+            .insert_resource(PolygonModels(true))
+            .init_resource::<CombatLightPool>()
+            .add_systems(Update, sync);
+
+        app.update();
+        let full = snapshot_lights(&mut app);
+        assert_eq!(full.len(), MAX_COMBAT_LIGHTS);
+        assert!(full.iter().all(|r| r.3 > 0.0 && !r.5));
+        // Slots 0..6 must be the 6 fresh blasts (x in 100..200).
+        for slot in 0..6 {
+            assert!(
+                (100.0..200.0).contains(&full[slot].6.x),
+                "slot {slot} should hold a fresh blast, got pos {:?}",
+                full[slot].6
+            );
+        }
+        // Slots 6..12 must be the 6 fresh muzzles (x in 400..500), ahead of all 8 in-flight rounds (x >= 800).
+        for slot in 6..12 {
+            assert!(
+                (400.0..500.0).contains(&full[slot].6.x),
+                "slot {slot} should hold a fresh muzzle ahead of in-flight rounds, got pos {:?}",
+                full[slot].6
+            );
+        }
+        for w in full.windows(2) {
+            assert!(w[0].3 >= w[1].3, "intensity ordering violated: {} < {}", w[0].3, w[1].3);
+        }
+
+        // Now free 6 slots by leaving only 3 blasts + 3 muzzles: the remaining 6 slots must be
+        // filled by the 6 brightest in-flight rounds with ZERO entity churn!
+        let entities_before: Vec<Entity> = full.iter().map(|r| r.0).collect();
+        {
+            let mut fx = app.world_mut().resource_mut::<fire::Effects>();
+            fx.clear();
+            for i in 0..3u32 {
+                fx.timeline.push(
+                    Kind::Blast,
+                    i,
+                    Vec3::new(100.0 + i as f32 * 10.0, 16.0, 100.0),
+                    Vec3::Y,
+                    22.0,
+                    now,
+                );
+                fx.timeline.push(
+                    Kind::Muzzle,
+                    u32::MAX,
+                    Vec3::new(400.0 + i as f32 * 10.0, 18.0, 100.0),
+                    Vec3::X,
+                    1.0,
+                    now,
+                );
+            }
+        }
+        app.update();
+        let mixed = snapshot_lights(&mut app);
+        assert_eq!(mixed.len(), MAX_COMBAT_LIGHTS);
+        assert_eq!(mixed.iter().map(|r| r.0).collect::<Vec<_>>(), entities_before);
+        for slot in 0..3 {
+            assert!((100.0..200.0).contains(&mixed[slot].6.x), "slot {slot} blast");
+        }
+        for slot in 3..6 {
+            assert!((400.0..500.0).contains(&mixed[slot].6.x), "slot {slot} muzzle");
+        }
+        for slot in 6..12 {
+            assert!(mixed[slot].6.x >= 800.0, "slot {slot} in-flight round, got {:?}", mixed[slot].6);
+        }
+        for w in mixed.windows(2) {
+            assert!(w[0].3 >= w[1].3);
+        }
     }
 }

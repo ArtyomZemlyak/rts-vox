@@ -106,12 +106,20 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
             }
         }
     }
-    let lap=0.5+0.5*sin(2.2*thickness+5.0*a.x-time*2.8);
-    let beach=select(0.0,1.0-smoothstep(0.12,1.15+0.55*lap,thickness),above);
-    let foam_tex=textureSampleLevel(water_foam_tex,vfx_sampler,pw.xz*0.09+vec2(time*0.012,-time*0.009),0.0).r;
-    let foam_lace=smoothstep(0.26,0.78,foam_tex*0.76+(0.6*b.x+0.4*a.x)*0.34);
-    let shore_mask=max(beach,edge*(0.30+0.45*lap));
-    let foam=shore_mask*mix(0.32,1.15,foam_lace)*smoothstep(0.14,0.62,foam_tex+shore_mask*0.42);
+    let vfx_smooth=p.world_quality.x>0.5;
+    let lap_a=0.5+0.5*sin(2.2*thickness+5.0*a.x-time*2.65);
+    let lap_b=0.5+0.5*sin(3.7*thickness+4.2*b.x-time*1.75+1.9);
+    let lap=0.62*lap_a+0.38*lap_b;
+    let shore_reach=1.05+0.62*lap+(a.x-0.5)*0.32;
+    let beach=select(0.0,1.0-smoothstep(0.08,shore_reach,thickness),above);
+    let foam_base=textureSampleLevel(water_foam_tex,vfx_sampler,pw.xz*0.09+vec2(time*0.012,-time*0.009),0.0).r;
+    let foam_fine=textureSampleLevel(water_foam_tex,vfx_sampler,pw.xz*0.21-vec2(time*0.016,time*0.011)+a.yz*0.18,0.0).r;
+    let foam_tex=select(foam_base,clamp(foam_base*0.64+foam_fine*0.52,0.0,1.0),vfx_smooth);
+    let foam_lace=smoothstep(0.30,0.74,foam_tex*0.80+(0.55*b.x+0.45*a.x)*0.30);
+    let shore_mask=max(beach,edge*(0.28+0.48*lap));
+    let meniscus=select(0.0,(1.0-smoothstep(0.04,0.44,thickness))*smoothstep(0.26,0.72,foam_fine*0.76+b.x*0.34),above && vfx_smooth);
+    let foam_body=shore_mask*mix(0.18,1.18,foam_lace)*smoothstep(0.18,0.64,foam_tex+shore_mask*0.36);
+    let foam=select(shore_mask*0.45*foam_lace,saturate(foam_body+meniscus*0.42),vfx_smooth);
     let crest_foam=crest*(0.52+0.68*foam_tex+0.24*b.x);
     return mix(surface_rgb+glitter,vec3(0.74,0.86,0.91),saturate(0.84*foam+crest_foam));
 }
