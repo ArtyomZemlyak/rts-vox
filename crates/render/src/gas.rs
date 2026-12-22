@@ -187,7 +187,7 @@ impl Default for GasParams {
             pressure: [Vec4::ZERO; 8],
             pressure_age: [Vec4::ZERO; 2],
             gi_knobs: Vec4::new(sc.canopy_transmittance, sc.voxel_sky_ao, sc.bounce_strength, 0.0),
-            terrain_pbr: Vec4::new(0.0, 0.85, 1.0 / 160.0, 1.0 / 16.0),
+            terrain_pbr: Vec4::new(0.0, 0.85, 1.0 / 320.0, 1.0 / 48.0),
             sky_sh: [Vec4::ZERO; 7],
         }
     }
@@ -2510,10 +2510,10 @@ fn prepare(
     let mut params = input.params;
     params.terrain_pbr.x = if pipeline.terrain_pbr.loaded { 1.0 } else { 0.0 };
     if params.terrain_pbr.z <= 0.0 {
-        params.terrain_pbr.z = 1.0 / 160.0;
+        params.terrain_pbr.z = 1.0 / 320.0;
     }
     if params.terrain_pbr.w <= 0.0 {
-        params.terrain_pbr.w = 1.0 / 16.0;
+        params.terrain_pbr.w = 1.0 / 48.0;
     }
     if !input.prop_mask.is_empty() && params.world_quality.x > 0.5 {
         params.terrain.w = 1.0;

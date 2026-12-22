@@ -654,19 +654,19 @@ fn terrain_splat_eligible(code:u32)->bool {
 }
 
 fn layer_inv_scale(layer:u32)->f32 {
-    let base=p.terrain_pbr.w*16.0;
-    if layer==4u || layer==8u || layer==9u || layer==10u || layer==11u {return base*(1.0/13.0);}
-    if layer==5u {return base*(1.0/20.0);}
-    if layer==6u {return base*(1.0/26.0);}
-    if layer==7u {return base*(1.0/24.0);}
-    if layer==2u {return base*(1.0/14.0);}
-    return base*(1.0/16.0);
+    let base=p.terrain_pbr.w*48.0;
+    if layer==4u || layer==8u || layer==9u || layer==10u || layer==11u {return base*(1.0/36.0);}
+    if layer==5u {return base*(1.0/56.0);}
+    if layer==6u {return base*(1.0/64.0);}
+    if layer==7u {return base*(1.0/58.0);}
+    if layer==2u {return base*(1.0/40.0);}
+    return base*(1.0/48.0);
 }
 
 fn voxel_to_terrain_layer(code:u32,macro_g:f32,canopy_w:f32,water_near:f32)->u32 {
     if code==1u {
         if canopy_w>0.55 {return 2u;}
-        if water_near>0.35 || macro_g>0.74 {return 3u;}
+        if water_near>0.35 {return 3u;}
         return 0u;
     }
     if code==7u {
@@ -674,7 +674,7 @@ fn voxel_to_terrain_layer(code:u32,macro_g:f32,canopy_w:f32,water_near:f32)->u32
     }
     if code==8u {return 4u;}
     if code==2u {return 5u;}
-    if code==6u {return select(6u,7u,macro_g<0.44);}
+    if code==6u {return 6u;}
     if code==12u {return 10u;}
     if code==13u || code==14u || code==16u {return 11u;}
     return 0u;
@@ -682,9 +682,12 @@ fn voxel_to_terrain_layer(code:u32,macro_g:f32,canopy_w:f32,water_near:f32)->u32
 
 fn sample_pbr_layer(layer:u32,uv:vec2<f32>,ddx:vec2<f32>,ddy:vec2<f32>)->PbrLayerSample {
     let idx=i32(min(layer,11u));
-    let ah=textureSampleGrad(terrain_albedo_h,terrain_pbr_sampler,uv,idx,ddx,ddy);
-    let n_xy=textureSampleGrad(terrain_normal,terrain_pbr_sampler,uv,idx,ddx,ddy).rg*2.0-vec2(1.0);
-    let ra=textureSampleGrad(terrain_rough_ao,terrain_pbr_sampler,uv,idx,ddx,ddy);
+    // Slight negative mip bias (0.78x footprint) keeps 1K scanned soil/grass crisp at RTS overview zoom.
+    let gx=ddx*0.78;
+    let gy=ddy*0.78;
+    let ah=textureSampleGrad(terrain_albedo_h,terrain_pbr_sampler,uv,idx,gx,gy);
+    let n_xy=textureSampleGrad(terrain_normal,terrain_pbr_sampler,uv,idx,gx,gy).rg*2.0-vec2(1.0);
+    let ra=textureSampleGrad(terrain_rough_ao,terrain_pbr_sampler,uv,idx,gx,gy);
     return PbrLayerSample(ah.rgb,ah.a,n_xy,clamp(ra.r,0.12,0.96),clamp(ra.g,0.45,1.0),ra.b);
 }
 
@@ -731,18 +734,19 @@ fn sample_planar_ground(
         let sc=layer_inv_scale(center_layer);
         s=sample_pbr_layer(center_layer,uv_base*sc,ddx_base*sc,ddy_base*sc);
     } else {
-        // Gentle organic domain warp so biome borders dissolve off integer grid lines.
-        let fade=octave_fade(0.32,px_fp);
-        let warp=(noise2_grad(pos.xz*0.28+vec2(4.1,9.7)).yz*0.36)*fade;
-        let spos=pos.xz+warp-vec2(0.5);
-        let b=vec2<i32>(floor(spos));
+        // Multi-voxel organic domain warp & 4-voxel (0.4m) biome splat stride so grass/road borders
+        // feather naturally across 6-14 screen pixels at RTS zoom instead of hard 1-voxel cutouts.
+        let warp=noise2_grad(pos.xz*0.055+vec2(4.1,9.7)).yz*2.4+noise2_grad(pos.xz*0.19+vec2(11.3,2.7)).yz*0.75;
+        let stride=4.0;
+        let spos=(pos.xz+warp)/stride-vec2(0.5);
+        let bi=vec2<i32>(floor(spos))*4;
         let f=fract(spos);
         let by=i32(floor(pos.y-normal.y*0.18));
 
-        let m00=raw_material(vec3(b.x,by,b.y));
-        let m10=raw_material(vec3(b.x+1,by,b.y));
-        let m01=raw_material(vec3(b.x,by,b.y+1));
-        let m11=raw_material(vec3(b.x+1,by,b.y+1));
+        let m00=raw_material(vec3(bi.x,by,bi.y));
+        let m10=raw_material(vec3(bi.x+4,by,bi.y));
+        let m01=raw_material(vec3(bi.x,by,bi.y+4));
+        let m11=raw_material(vec3(bi.x+4,by,bi.y+4));
 
         let c00=select(code,m00,terrain_splat_eligible(m00));
         let c10=select(code,m10,terrain_splat_eligible(m10));
@@ -783,9 +787,22 @@ fn sample_planar_ground(
             } else {
                 let scb=layer_inv_scale(lb);
                 let sb=sample_pbr_layer(lb,uv_base*scb,ddx_base*scb,ddy_base*scb);
-                s=height_blend_pbr(sa,sb,wb/max(wa+wb,1e-4),0.16);
+                s=height_blend_pbr(sa,sb,wb/max(wa+wb,1e-4),0.26);
             }
         }
+    }
+
+    // Smoothly height-blend dry sand patches (3) into steppe loam (0) instead of a binary macro cut.
+    if code==1u && canopy_w<=0.55 && water_near<=0.35 && macro_g>0.60 {
+        let sc_s=layer_inv_scale(3u);
+        let ss=sample_pbr_layer(3u,uv_base*sc_s,ddx_base*sc_s,ddy_base*sc_s);
+        s=height_blend_pbr(s,ss,smoothstep(0.60,0.88,macro_g)*0.72,0.24);
+    }
+    // Smoothly height-blend quarry basalt (7) into sedimentary rock (6) instead of a hard binary macro cut.
+    if code==6u && macro_g<0.58 {
+        let sc_b=layer_inv_scale(7u);
+        let sb=sample_pbr_layer(7u,uv_base*sc_b,ddx_base*sc_b,ddy_base*sc_b);
+        s=height_blend_pbr(s,sb,smoothstep(0.58,0.30,macro_g),0.24);
     }
 
     // Softly feather pine-needle forest floor (layer 2) around forest canopy fringes.
@@ -1173,7 +1190,7 @@ fn evaluate_terrain_pbr(
         wet_bias=samp.wet_bias;
         height_val=samp.height;
         // Right-handed OpenGL NormalGL basis on horizontal ground: T=(1,0,0), B=(0,0,-1).
-        let n_xz=vec3(samp.normal_xy.x,0.0,-samp.normal_xy.y)*0.86;
+        let n_xz=vec3(samp.normal_xy.x,0.0,-samp.normal_xy.y)*1.18;
         n_world=safe_direction(face_n+n_xz-vec3(stamps.normal_xz.x,0.0,stamps.normal_xz.y));
     } else {
         // 2-axis triplanar cliff / steep crater wall projection.
