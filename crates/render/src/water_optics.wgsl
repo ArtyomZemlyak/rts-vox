@@ -1,22 +1,209 @@
 // Resolve the nearest real liquid boundary against immutable opaque depth.
 // Scene HDR already includes contact AO of the *bed*. Only transmission
-// carries that occlusion. Sky, glint and foam are added independently.
+// carries that occlusion. Beer-Lambert volume absorption, bounded reverse-Z
+// SSR with sky/cloud fallback, GGX solar glitter, and wet shoreline foam are
+// composed here strictly on `wet_pixel` fragments (0.00 ms on dry pixels).
+
+struct WaterSsrHit {
+    rgb:vec3<f32>,
+    weight:f32,
+};
+
+fn water_sky_reflection(refl:vec3<f32>,pw:vec3<f32>,sun:vec3<f32>)->vec3<f32> {
+    let time=p.world_quality.y;
+    let modern=p.world_quality.z>0.5 && p.sky_sh[6].w>0.5;
+    let up_t=saturate(refl.y);
+    let hor_band=pow(1.0-up_t,3.0);
+    var sh_dir=p.sky.rgb;
+    var base_sky:vec3<f32>;
+    if modern {
+        sh_dir=eval_sky_sh(refl);
+        let h_rad=horizon_sky_radiance(refl,sun,p.sun.w);
+        base_sky=mix(sh_dir*1.42,h_rad*0.92,hor_band);
+    } else {
+        let hor_col=p.sky.rgb*vec3(1.85,1.82,1.65)+p.key_rgb.rgb*0.06;
+        base_sky=mix(p.sky.rgb*1.25,hor_col,pow(1.0-up_t,2.5));
+    }
+    let cos_sun=dot(refl,sun);
+    let mie_broad=pow(saturate(cos_sun*0.5+0.5),4.0);
+    let mie_halo=pow(max(0.0,cos_sun),16.0);
+    let sun_vis_h=smoothstep(-0.04,0.14,sun.y);
+    let sun_scale=clamp(p.sun.w*(1.0/3.0),0.15,1.25)*sun_vis_h;
+    var sky_col=base_sky+p.key_rgb.rgb*((0.14*mie_broad+0.34*mie_halo)*sun_scale);
+    // Synchronized sunlit cloud-glow reflection on the y=1600 cloud deck
+    // matching `cloud_light(pos)` in `gas_draw.wgsl`.
+    if p.key_rgb.w>0.01 && refl.y>0.03 {
+        let cloud_t=clamp((1600.0-pw.y)/max(refl.y,0.08),0.0,14000.0);
+        let cloud_uv=pw.xz+refl.xz*cloud_t+vec2(11.0,4.0)*time;
+        let c_lo=noise2_grad(cloud_uv*(1.0/900.0)).x;
+        let c_hi=noise2_grad(cloud_uv*(1.0/2300.0)).x;
+        let c_cov=mix(c_lo,c_hi,0.38);
+        let c_mask=smoothstep(0.42,0.74,c_cov)*smoothstep(0.03,0.22,refl.y)*clamp(p.key_rgb.w*2.4,0.0,0.85);
+        let cloud_lit=mix(sh_dir*1.12,p.key_rgb.rgb*(0.52+0.55*sun_scale)+sh_dir*0.72,0.35+0.65*mie_broad);
+        sky_col=mix(sky_col,cloud_lit,c_mask*0.65);
+    }
+    return max(sky_col,vec3(0.0));
+}
+
+fn trace_water_ssr(pw:vec3<f32>,refl:vec3<f32>,rd:vec3<f32>,size:vec2<i32>,dims:vec2<f32>)->WaterSsrHit {
+    let cam_align=dot(refl,-rd);
+    if cam_align>0.94 {
+        return WaterSsrHit(vec3(0.0),0.0);
+    }
+    let max_px=max(size-vec2(1),vec2(0));
+    // 14-step exponential reverse-Z march spanning 3.5..420 voxels (0.35..42 m).
+    let growth=1.44505;
+    var t=3.5;
+    var prev_t=0.5;
+    var hit=false;
+    var hit_t=0.0;
+    var hit_prev_t=0.0;
+    var hit_thick=6.0;
+    var best_px=vec2(0,0);
+    var best_uv=vec2(0.5,0.5);
+    for(var i=0u;i<14u;i++) {
+        let sample_pos=pw+refl*t;
+        let clip=p.clip_from_world*vec4(sample_pos,1.0);
+        if clip.w<=0.001 {break;}
+        let ray_ndc=clip.xyz/clip.w;
+        let ray_uv=ray_ndc.xy*vec2(0.5,-0.5)+vec2(0.5);
+        if any(ray_uv<vec2(0.0)) || any(ray_uv>vec2(1.0)) || ray_ndc.z<=0.0 || ray_ndc.z>=1.0 {break;}
+        let sample_px=clamp(vec2<i32>(ray_uv*dims),vec2(0),max_px);
+        let scene_z=textureLoad(depth,sample_px,0);
+        if scene_z>0.0 && ray_ndc.z<=scene_z && scene_z>=water_front(sample_px) {
+            let hw=p.world_from_clip*vec4(ray_ndc.xy,scene_z,1.0);
+            let hpos=hw.xyz/max(abs(hw.w),1e-6);
+            let step_len=max(t-prev_t,2.5);
+            let thick=clamp(step_len*2.15,5.5,110.0);
+            if length(sample_pos-hpos)<=thick && hpos.y>=pw.y-1.2 {
+                hit=true;
+                hit_t=t;
+                hit_prev_t=prev_t;
+                hit_thick=thick;
+                best_px=sample_px;
+                best_uv=ray_uv;
+                break;
+            }
+        }
+        prev_t=t;
+        t*=growth;
+    }
+    if !hit {
+        return WaterSsrHit(vec3(0.0),0.0);
+    }
+    // 2 binary-refinement steps tighten the intersection to sub-step accuracy.
+    var lo_t=hit_prev_t;
+    var hi_t=hit_t;
+    for(var b=0u;b<2u;b++) {
+        let mid_t=0.5*(lo_t+hi_t);
+        let mid_pos=pw+refl*mid_t;
+        let mid_clip=p.clip_from_world*vec4(mid_pos,1.0);
+        if mid_clip.w<=0.001 {
+            lo_t=mid_t;
+            continue;
+        }
+        let mid_ndc=mid_clip.xyz/mid_clip.w;
+        let mid_uv=mid_ndc.xy*vec2(0.5,-0.5)+vec2(0.5);
+        if any(mid_uv<vec2(0.0)) || any(mid_uv>vec2(1.0)) || mid_ndc.z<=0.0 || mid_ndc.z>=1.0 {
+            lo_t=mid_t;
+            continue;
+        }
+        let mid_px=clamp(vec2<i32>(mid_uv*dims),vec2(0),max_px);
+        let mid_sz=textureLoad(depth,mid_px,0);
+        if mid_sz>0.0 && mid_ndc.z<=mid_sz && mid_sz>=water_front(mid_px) {
+            let mid_hw=p.world_from_clip*vec4(mid_ndc.xy,mid_sz,1.0);
+            let mid_hp=mid_hw.xyz/max(abs(mid_hw.w),1e-6);
+            if length(mid_pos-mid_hp)<=hit_thick && mid_hp.y>=pw.y-1.2 {
+                hi_t=mid_t;
+                best_px=mid_px;
+                best_uv=mid_uv;
+            } else {
+                lo_t=mid_t;
+            }
+        } else {
+            lo_t=mid_t;
+        }
+    }
+    // Depth-aware 2x2 bilinear textureLoad prevents silhouette bleed and stairstepping.
+    let fpos=clamp(best_uv,vec2(0.0),vec2(1.0))*dims-vec2(0.5);
+    let p0=clamp(vec2<i32>(floor(fpos)),vec2(0),max_px);
+    let p1=min(p0+vec2(1,1),max_px);
+    let frac=clamp(fpos-vec2<f32>(p0),vec2(0.0),vec2(1.0));
+    let tap_pts=array<vec2<i32>,4>(p0,vec2(p1.x,p0.y),vec2(p0.x,p1.y),p1);
+    let tap_w=array<f32,4>(
+        (1.0-frac.x)*(1.0-frac.y),
+        frac.x*(1.0-frac.y),
+        (1.0-frac.x)*frac.y,
+        frac.x*frac.y,
+    );
+    let ref_z=textureLoad(depth,best_px,0);
+    let z_tol=max(ref_z*0.18,0.002);
+    var col_acc=vec3(0.0);
+    var w_acc=0.0;
+    for(var k=0u;k<4u;k++) {
+        let tp=tap_pts[k];
+        let tz=textureLoad(depth,tp,0);
+        if tz>0.0 && tz>=water_front(tp) && abs(tz-ref_z)<=z_tol {
+            let c=clamp(textureLoad(scene,tp,0).rgb,vec3(0.0),vec3(8.0));
+            col_acc+=c*tap_w[k];
+            w_acc+=tap_w[k];
+        }
+    }
+    let fallback_c=clamp(textureLoad(scene,best_px,0).rgb,vec3(0.0),vec3(8.0));
+    let refl_rgb=select(fallback_c,col_acc/max(w_acc,1e-4),w_acc>1e-4);
+    let border=min(min(best_uv.x,1.0-best_uv.x),min(best_uv.y*0.85,1.0-best_uv.y));
+    let edge_fade=smoothstep(0.0,0.085,border);
+    let dist_fade=1.0-smoothstep(260.0,420.0,hi_t);
+    let cam_fade=1.0-smoothstep(0.55,0.92,cam_align);
+    return WaterSsrHit(refl_rgb,clamp(edge_fade*dist_fade*cam_fade,0.0,1.0));
+}
+
 fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f32>,
                 rd:vec3<f32>,sun:vec3<f32>,under:vec3<f32>)->vec3<f32> {
     let time=p.world_quality.y;
-    let dims=vec2<f32>(size);
+    let dims=max(vec2<f32>(size),vec2(1.0));
+    let max_px=max(size-vec2(1),vec2(0));
     // Exact analytical XZ screen gradients on the water plane (uniform-flow-safe
     // for Naga inside `if wet_pixel`, with full 16x anisotropic mip selection).
     let ndc_w=vec2(uv.x*2.0-1.0,1.0-uv.y*2.0);
     let wf_cur=max(water_front(px),0.00001);
     let near_w=p.world_from_clip*vec4(ndc_w,1.0,1.0);
     let op_w=p.world_from_clip*vec4(ndc_w,wf_cur,1.0);
-    let op_w_dy=p.world_from_clip*vec4(ndc_w+vec2(0.0,2.0/max(dims.y,1.0)),wf_cur,1.0);
-    let water_gi_fp=max(0.02,length(op_w_dy.xyz/op_w_dy.w-pw));
+    let op_w_dy=p.world_from_clip*vec4(ndc_w+vec2(0.0,2.0/dims.y),wf_cur,1.0);
+    let water_gi_fp=max(0.02,length(op_w_dy.xyz/max(abs(op_w_dy.w),1e-6)-pw));
     let w_derivs=world_plane_derivs(near_w,op_w,pw,vec3(0.0,1.0,0.0),size,water_gi_fp);
     let wx_dx=w_derivs.dpos_dx.xz;
     let wx_dy=w_derivs.dpos_dy.xz;
     let water_fp=max(length(wx_dx),length(wx_dy));
+
+    // Optical path depth along view ray & vertical column depth (10 voxels = 1.0 m).
+    let water_depth=min(max(length(pw-bed),0.0),120.0);
+    let col_depth=min(max(pw.y-bed.y,0.0),120.0);
+
+    var base_n=vec3(0.0,select(-1.0,1.0,rd.y<=0.0),0.0);
+    let px_r=min(px+vec2(1,0),max_px);
+    let px_d=min(px+vec2(0,1),max_px);
+    let wf_r=water_front(px_r);
+    let wf_d=water_front(px_d);
+    if wf_r>0.0 && wf_d>0.0 && px_r.x!=px.x && px_d.y!=px.y {
+        let ndc_r=vec2(((f32(px_r.x)+0.5)/dims.x)*2.0-1.0,1.0-((f32(px_r.y)+0.5)/dims.y)*2.0);
+        let ndc_d=vec2(((f32(px_d.x)+0.5)/dims.x)*2.0-1.0,1.0-((f32(px_d.y)+0.5)/dims.y)*2.0);
+        let wr=p.world_from_clip*vec4(ndc_r,wf_r,1.0);
+        let wd=p.world_from_clip*vec4(ndc_d,wf_d,1.0);
+        let dx=wr.xyz/max(abs(wr.w),1e-6)-pw;
+        let dy=wd.xyz/max(abs(wd.w),1e-6)-pw;
+        if dot(dx,dx)<4.0 && dot(dy,dy)<4.0 && dot(cross(dy,dx),cross(dy,dx))>1e-8 {
+            let gn=safe_direction(cross(dy,dx));
+            let oriented=select(-gn,gn,dot(gn,-rd)>=0.0);
+            if abs(oriented.y)<0.5 {base_n=oriented;}
+        }
+    }
+    let above=base_n.y>=-0.05;
+    let horiz_top=above && base_n.y>0.5;
+    // Feather shoreline contact (< 1.8 voxels = 18 cm) smoothly into wet darkened bank.
+    let shore_feather=select(1.0,smoothstep(0.06,1.85,col_depth),horiz_top);
+    let wave_damp=select(1.0,smoothstep(0.15,2.6,col_depth),horiz_top);
+
     let a=noise2_grad(pw.xz*0.19+vec2(time*0.53,time*0.19));
     let b=noise2_grad(pw.xz*0.48-vec2(time*0.22,time*0.74));
     var swell=vec2(0.0);
@@ -40,65 +227,85 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     let wn2=textureSampleGrad(water_normal_tex,vfx_sampler,pw.xz*0.135-vec2(time*0.021,time*0.039),wx_dx*0.135,wx_dy*0.135).xy*2.0-vec2(1.0);
     let ripple_fade_a=octave_fade(0.19,water_fp);
     let ripple_fade_b=octave_fade(0.48,water_fp);
-    let cap_wave=(wn1*0.62+wn2*0.48)*0.115;
-    let wave=clamp(swell,vec2(-0.45),vec2(0.45))
-        +a.yz*(0.042*ripple_fade_a)
-        +b.yz*(0.022*ripple_fade_b)
+    let cap_wave=(wn1*0.62+wn2*0.48)*0.105;
+    let ambient_wave=a.yz*(0.038*ripple_fade_a)
+        +b.yz*(0.020*ripple_fade_b)
         +cap_wave
-        +vec2(0.022,0.012)*(sin(dot(pw.xz,vec2(0.48,0.22))+time*2.7)*ripple_fade_b);
-    var base_n=vec3(0.0,select(-1.0,1.0,rd.y<=0.0),0.0);
-    let px_r=min(px+vec2(1,0),size-vec2(1));
-    let px_d=min(px+vec2(0,1),size-vec2(1));
-    let wf_r=water_front(px_r);
-    let wf_d=water_front(px_d);
-    if wf_r>0.0 && wf_d>0.0 && px_r.x!=px.x && px_d.y!=px.y {
-        let ndc_r=vec2(((f32(px_r.x)+0.5)/dims.x)*2.0-1.0,1.0-((f32(px_r.y)+0.5)/dims.y)*2.0);
-        let ndc_d=vec2(((f32(px_d.x)+0.5)/dims.x)*2.0-1.0,1.0-((f32(px_d.y)+0.5)/dims.y)*2.0);
-        let wr=p.world_from_clip*vec4(ndc_r,wf_r,1.0);
-        let wd=p.world_from_clip*vec4(ndc_d,wf_d,1.0);
-        let dx=wr.xyz/max(abs(wr.w),1e-6)-pw;
-        let dy=wd.xyz/max(abs(wd.w),1e-6)-pw;
-        if dot(dx,dx)<4.0 && dot(dy,dy)<4.0 && dot(cross(dy,dx),cross(dy,dx))>1e-8 {
-            let gn=safe_direction(cross(dy,dx));
-            let oriented=select(-gn,gn,dot(gn,-rd)>=0.0);
-            if abs(oriented.y)<0.5 {base_n=oriented;}
-        }
-    }
-    let above=base_n.y>=-0.05;
+        +vec2(0.018,0.010)*(sin(dot(pw.xz,vec2(0.48,0.22))+time*2.7)*ripple_fade_b);
+    let wave=clamp(swell,vec2(-0.45),vec2(0.45))+ambient_wave*(0.28+0.72*wave_damp);
+
     var n=safe_direction(vec3(wave.x,1.0,wave.y))*select(-1.0,1.0,base_n.y>=0.0);
     if abs(base_n.y)<0.5 {
         let vwave=noise2_grad(vec2(dot(pw.xz,vec2(0.7,0.7)),pw.y*0.55+time*3.4)).yz*0.08;
         n=safe_direction(base_n+vec3(vwave.x,vwave.y*0.35,vwave.x));
     }
     let outgoing=reflect(rd,n);
+    let refl=safe_direction(vec3(outgoing.x,max(outgoing.y,0.02),outgoing.z));
     let transmitted=refract(rd,n,select(1.333,1.0/1.333,above));
     let has_refract=dot(transmitted,transmitted)>0.001;
     let cos_i=clamp(dot(n,-rd),0.0,1.0);
-    let f=select(1.0,0.02037+0.97963*pow(1.0-cos_i,5.0),has_refract);
-    let thickness=min(90.0,min(length(bed-pw),abs(bed.y-pw.y)/max(0.15,abs(transmitted.y))));
-    let absorption=exp(-vec3(0.96,0.39,0.19)*(thickness*0.1));
-    let clip=p.clip_from_world*vec4(pw+transmitted*thickness,1.0);
-    let projected=(clip.xy/max(clip.w,0.001))*vec2(0.5,-0.5)+vec2(0.5);
-    let shift=(projected-uv)*dims;
-    let offset=shift*min(1.0,(dims.y/180.0)/max(0.0001,length(shift)));
-    let tap=px+vec2<i32>(round(offset));
+    // Physical Schlick Fresnel for air-water dielectric interface (F0 = 0.02).
+    let f=select(1.0,0.02+0.98*pow(1.0-cos_i,5.0),has_refract);
+
+    // True physical Beer-Lambert depth absorption (red fastest, green medium, blue slowest).
+    let sigma_rgb=vec3(0.140,0.055,0.042);
+    let absorption=exp(-sigma_rgb*water_depth);
+
+    // Bounded depth-guarded refraction tap (dampened smoothly at shallow shoreline).
+    let refr_dist=min(water_depth,min(60.0,col_depth/max(0.20,abs(transmitted.y))));
+    let refr_clip=p.clip_from_world*vec4(pw+transmitted*(refr_dist*shore_feather),1.0);
     var floor_rgb=under;
-    if all(tap>=vec2(0)) && all(tap<size) {
-        let d=textureLoad(depth,tap,0);
-        if d>0.0 && water_front(tap)>d {
+    if refr_clip.w>0.001 {
+        let projected=clamp((refr_clip.xy/refr_clip.w)*vec2(0.5,-0.5)+vec2(0.5),vec2(0.0),vec2(1.0));
+        let shift=(projected-uv)*dims;
+        let offset=shift*min(1.0,(dims.y/200.0)/max(0.0001,length(shift)))*shore_feather;
+        let tap=clamp(px+vec2<i32>(round(offset)),vec2(0),max_px);
+        let tap_d=textureLoad(depth,tap,0);
+        if tap_d>0.0 && water_front(tap)>tap_d {
             floor_rgb=textureLoad(scene,tap,0).rgb;
         }
     }
-    let deep=vec3(0.009,0.112,0.164)*(0.48+p.sun.w*max(0.0,sun.y));
-    let body=mix(deep,floor_rgb,absorption);
-    let horizon=p.sky.rgb*vec3(2.55,2.52,2.20)+p.key_rgb.rgb*0.072;
-    let sky=mix(horizon,p.sky.rgb*1.35,smoothstep(0.0,0.72,outgoing.y));
-    var surface_rgb=mix(body,sky,f);
+
+    // Actual incident sky + sun irradiance (never artificially over-brightened).
+    let cloud_vis=cloud_light(pw);
+    let sky_irr=select(p.sky.rgb,eval_sky_sh(vec3(0.0,1.0,0.0)),p.world_quality.z>0.5 && p.sky_sh[6].w>0.5);
+    let sun_irr=p.key_rgb.rgb*(p.sun.w*max(0.0,sun.y)*cloud_vis);
+    let irrad=sky_irr*0.65+sun_irr*0.20;
+
+    // Angstrom wet darkening of submerged gravel/sand bed + subtle shallow sunlight caustics.
+    let wet_darken=mix(vec3(0.58,0.60,0.62),vec3(0.46,0.50,0.54),smoothstep(0.0,5.0,col_depth));
+    let caustic_env=smoothstep(0.8,3.2,col_depth)*(1.0-smoothstep(10.0,22.0,col_depth))*smoothstep(0.04,0.22,sun.y)*cloud_vis;
+    var caustic_mul=vec3(1.0);
+    if above && caustic_env>0.005 {
+        let cuv=bed.xz+sun.xz*(col_depth/max(sun.y,0.25));
+        let c1=sin(dot(cuv,vec2(0.62,0.39))+time*1.85+a.x*3.1);
+        let c2=sin(dot(cuv,vec2(-0.44,0.71))-time*1.45+b.x*2.9);
+        let c_ridge=pow(saturate(1.0-abs(c1+c2)*0.5),3.0);
+        caustic_mul+=p.key_rgb.rgb*(0.16*caustic_env*c_ridge*ripple_fade_a);
+    }
+    let floor_wet=floor_rgb*wet_darken*caustic_mul;
+
+    // Mid-depth (0.5-2.0 m) dark olive-teal volume scatter -> deep basin (2.5+ m) dark slate-navy.
+    let deep_t=smoothstep(8.0,28.0,col_depth);
+    let scatter_albedo=mix(vec3(0.018,0.044,0.040),vec3(0.005,0.014,0.024),deep_t);
+    let water_scatter=scatter_albedo*irrad;
+    let body=mix(water_scatter,floor_wet,absorption);
+
+    // Bounded reverse-Z SSR blended cleanly into sky + horizon + cloud-glow fallback.
+    let sky_refl=water_sky_reflection(refl,pw,sun);
+    var env_refl=sky_refl;
+    if above {
+        let ssr=trace_water_ssr(pw,refl,rd,size,dims);
+        env_refl=mix(sky_refl,ssr.rgb,ssr.weight);
+    }
+    var surface_rgb=mix(body,env_refl,f);
     if !above {
-        let sky_snell=mix(horizon,p.sky.rgb*1.35,smoothstep(0.0,0.72,transmitted.y))*vec3(0.72,0.88,0.94);
-        let tir_under=mix(deep,floor_rgb,0.28);
+        let snell_dir=safe_direction(vec3(transmitted.x,max(transmitted.y,0.02),transmitted.z));
+        let sky_snell=water_sky_reflection(snell_dir,pw,sun)*vec3(0.68,0.84,0.90);
+        let tir_under=mix(water_scatter,floor_wet,0.32);
         surface_rgb=mix(sky_snell,tir_under,f);
     }
+
     let v_w=-rd;
     let nl_w=saturate(dot(n,sun));
     let nv_w=max(0.04,saturate(dot(n,v_w)));
@@ -107,24 +314,26 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
     var glitter=vec3(0.0);
     if above && nl_w>0.0 && nh_w>0.55 && p.sun.w>0.0 && sun.y>0.0 {
         let sun_vis=select(0.0,mesh_sun_visibility(pw,vec3(0.0,1.0,0.0)),trace_shadow_voxel(pw+base_n*0.22,sun,240.0,true));
-        // Footprint-broadened GGX solar specular replaces un-antialiased pow(380) strobe.
-        let r_w=sqrt(clamp(0.065*0.065+clamp(water_fp*0.024,0.0,0.28),0.004,0.45));
+        // Footprint-broadened GGX solar specular (anti-aliased across distance).
+        let r_w=sqrt(clamp(0.062*0.062+clamp(water_fp*0.024,0.0,0.28),0.004,0.45));
         let a_w=r_w*r_w;
         let a2_w=max(a_w*a_w,0.0004);
         let denom_w=1.0+nh_w*nh_w*(a2_w-1.0);
         let d_ggx_w=a2_w/(3.14159265*denom_w*denom_w);
         let vh_w=saturate(dot(v_w,h_w));
-        let f_w=0.02037+0.97963*pow(1.0-vh_w,5.0);
+        let f_w=0.02+0.98*pow(1.0-vh_w,5.0);
         let vis_w=0.5/(nl_w*sqrt(nv_w*nv_w*(1.0-a2_w)+a2_w)+nv_w*sqrt(nl_w*nl_w*(1.0-a2_w)+a2_w));
         let spec_w=min(d_ggx_w*vis_w*f_w,2.2);
-        glitter=p.key_rgb.rgb*(p.sun.w*sun_vis*cloud_light(pw)*nl_w*spec_w);
+        glitter=p.key_rgb.rgb*(p.sun.w*sun_vis*cloud_vis*nl_w*spec_w);
     }
+
+    // Detect nearby dry shoreline contact (bounded 4-tap neighbor check).
     var edge=0.0;
     if above {
         let radius=max(1,i32(round(dims.y/460.0)));
+        let side=array<vec2<i32>,4>(vec2(1,0),vec2(-1,0),vec2(0,1),vec2(0,-1));
         for(var i=0u;i<4u;i++) {
-            let side=array<vec2<i32>,4>(vec2(1,0),vec2(-1,0),vec2(0,1),vec2(0,-1));
-            let nb=clamp(px+side[i]*radius,vec2(0),size-vec2(1));
+            let nb=clamp(px+side[i]*radius,vec2(0),max_px);
             let nb_d=textureLoad(depth,nb,0);
             if nb_d>0.0 && nb_d>=water_front(nb) {
                 let nb_uv=(vec2<f32>(nb)+vec2(0.5))/dims;
@@ -133,25 +342,32 @@ fn liquid_light(uv:vec2<f32>,px:vec2<i32>,size:vec2<i32>,pw:vec3<f32>,bed:vec3<f
                 let nb_pos=nb_w.xyz/max(abs(nb_w.w),1e-6);
                 let dy=abs(nb_pos.y-pw.y);
                 let dxz=length(nb_pos.xz-pw.xz);
-                let near_contact=(1.0-smoothstep(0.65,1.45,dy))*(1.0-smoothstep(1.8,3.4,dxz));
+                let near_contact=(1.0-smoothstep(0.55,1.35,dy))*(1.0-smoothstep(1.4,3.0,dxz));
                 edge=max(edge,near_contact);
             }
         }
     }
+
+    // Organic, noise-broken local foam along shallow lapping edges & active wakes
+    // (never a flat uniform bright cyan border; lit physically by sky + sun).
     let vfx_smooth=p.world_quality.x>0.5;
-    let lap_a=0.5+0.5*sin(2.2*thickness+5.0*a.x-time*2.65);
-    let lap_b=0.5+0.5*sin(3.7*thickness+4.2*b.x-time*1.75+1.9);
-    let lap=0.62*lap_a+0.38*lap_b;
-    let shore_reach=1.05+0.62*lap+(a.x-0.5)*0.32;
-    let beach=select(0.0,1.0-smoothstep(0.08,shore_reach,thickness),above);
+    let lap_a=0.5+0.5*sin(2.4*col_depth+4.8*a.x-time*2.35);
+    let lap_b=0.5+0.5*sin(3.9*col_depth+4.1*b.x-time*1.65+1.7);
+    let lap=0.60*lap_a+0.40*lap_b;
+    let shore_reach=0.72+0.58*lap+(a.x-0.5)*0.45;
+    let shallow_band=select(0.0,smoothstep(0.05,0.34,col_depth)*(1.0-smoothstep(0.28,shore_reach,col_depth)),horiz_top);
     let foam_base=textureSampleGrad(water_foam_tex,vfx_sampler,pw.xz*0.09+vec2(time*0.012,-time*0.009),wx_dx*0.09,wx_dy*0.09).r;
     let foam_fine=textureSampleGrad(water_foam_tex,vfx_sampler,pw.xz*0.21-vec2(time*0.016,time*0.011)+a.yz*0.18,wx_dx*0.21,wx_dy*0.21).r;
-    let foam_tex=select(foam_base,clamp(foam_base*0.64+foam_fine*0.52,0.0,1.0),vfx_smooth);
-    let foam_lace=smoothstep(0.30,0.74,foam_tex*0.80+(0.55*b.x+0.45*a.x)*0.30);
-    let shore_mask=max(beach,edge*(0.28+0.48*lap));
-    let meniscus=select(0.0,(1.0-smoothstep(0.04,0.44,thickness))*smoothstep(0.26,0.72,foam_fine*0.76+b.x*0.34),above && vfx_smooth);
-    let foam_body=shore_mask*mix(0.18,1.18,foam_lace)*smoothstep(0.18,0.64,foam_tex+shore_mask*0.36);
-    let foam=select(shore_mask*0.45*foam_lace,saturate(foam_body+meniscus*0.42),vfx_smooth);
-    let crest_foam=crest*(0.52+0.68*foam_tex+0.24*b.x);
-    return mix(surface_rgb+glitter,vec3(0.74,0.86,0.91),saturate(0.84*foam+crest_foam));
+    let foam_tex=select(foam_base,clamp(foam_base*0.62+foam_fine*0.54,0.0,1.0),vfx_smooth);
+    // Strong organic breakup ensures calm pond shorelines stay subtle & patchy.
+    let breakup=smoothstep(0.46,0.82,foam_tex*0.72+a.x*0.32+b.x*0.22);
+    let edge_patch=edge*smoothstep(0.38,0.84,lap*0.65+a.x*0.45)*smoothstep(0.08,0.45,col_depth);
+    let shore_foam=max(shallow_band*0.58,edge_patch*0.42)*breakup*smoothstep(0.26,0.74,foam_tex+lap*0.24);
+    let wake_foam=crest*(0.48+0.64*foam_tex+0.22*b.x);
+    let foam_alpha=saturate(shore_foam*0.46+wake_foam*0.85);
+    let foam_lit=vec3(0.78,0.80,0.81)*(sky_irr*0.92+sun_irr*0.42);
+
+    let wet_bank_rgb=under*vec3(0.56,0.58,0.60)+env_refl*(f*0.32)+glitter*0.35;
+    let water_lit=mix(wet_bank_rgb,surface_rgb+glitter,shore_feather);
+    return mix(water_lit,foam_lit,foam_alpha);
 }
