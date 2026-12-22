@@ -66,6 +66,71 @@ def pine_trunk():
     return out
 
 
+def pine_stump():
+    """One closed shell in pine_trunk space, with a split rim and recessed end grain."""
+    sides = 32
+    roots = ((0, 1), (6, .76), (13, .64), (19, .9), (26, .8))
+    splinters = {2: .031, 3: .012, 8: .019, 15: .048, 16: .022, 18: .033, 25: .026, 30: .014}
+    checks = {5: .36, 12: .61, 21: .21, 28: .5}
+    bark, wood = [], []
+    for index in range(sides):
+        offset = .72 * ((index + 1 in checks) - (index - 1 in checks))
+        angle = math.tau * (index + offset) / sides
+        dx, dz = math.cos(angle), math.sin(angle)
+        root = max(strength * max(0, 1 - min(abs(index-axis), sides-abs(index-axis))/3.5)**2
+                   for axis, strength in roots)
+        furrow = math.sin(11*angle + .4) + .6*math.cos(7*angle)
+        radius = .048 + .002*furrow + .002*math.cos(3*angle)
+        moss = .5 + .3*math.sin(3*angle) - .2*dz
+        cut = .102 + .011*dx - .006*dz
+        tear = splinters.get(index, 0) + .006*furrow
+        strip = []
+        for height, flare, lean, tint in (
+                (-.045, .048, 0, 0x645447),
+                (.002, .041, .001, 0x93AB64 if moss > .25 else 0xAE9978),
+                (.032 + .018*moss, .019, .002, 0xA7BE79 if moss > .54 else 0xD6C7AB),
+                (.071, .006, .003, 0xE2D6C2),
+                (cut + tear, 0, .003, 0xCAB79B)):
+            width = radius + flare*(.18 + root)
+            point = (lean + width*dx, height, width*dz)
+            strip.append((point, shade(tint, .93 + .07*furrow + .08*root)))
+        bark.append(strip)
+        grain = [(strip[-1][0], 0xB68C62)]
+        for fraction, lift, tint in ((.89, .93, 0xFFEFCA), (.78, .29, 0xFFF9E5),
+                                     (.69, .08, 0xDBAD79), (.64, .06, 0xFFE8BF),
+                                     (.47, .04, 0xFFDEA8), (.42, .03, 0xD5A16B),
+                                     (.36, .02, 0xFFE8BC), (.18, 0, 0xEECA91)):
+            split = fraction > checks.get(index, 1)
+            width = radius * fraction
+            height = .102 + (cut - .102)*fraction + tear*lift - (.006 if split else 0)
+            point = (.003 + width*dx, height, width*dz)
+            grain.append((point, 0x775033 if split else shade(tint, .98 + .04*furrow)))
+        wood.append(grain)
+
+    out = []
+    for index, strip in enumerate(bark):
+        other = bark[(index+1) % sides]
+        for band in range(len(strip)-1):
+            points, colors = zip(strip[band], strip[band+1], other[band+1], other[band])
+            uvs = [((index + (corner >= 2))/sides, -4*point[1]) for corner, point in enumerate(points)]
+            quad(out, *points, 0xFFFFFF, uvs=uvs, colors=colors)
+        triangle(out, strip[0][0], other[0][0], (0, -.045, 0), 0x645447)
+    weld_normals(out, crease_cos=.78)
+
+    def cut_uv(point):
+        """Project the pale exposed fibre patch of the locked 1K Bark scan."""
+        return ((954 + 165*(point[0] - .003))/1024, (78 + 165*point[2])/1024)
+
+    for index, grain in enumerate(wood):
+        other = wood[(index+1) % sides]
+        for band in range(len(grain)-1):
+            points, colors = zip(grain[band], grain[band+1], other[band+1], other[band])
+            quad(out, *points, 0xFFFFFF, uvs=list(map(cut_uv, points)), colors=colors)
+        points, colors = zip(grain[-1], ((.003, .102, 0), 0xB88052), other[-1])
+        triangle(out, *points, 0xFFFFFF, uvs=list(map(cut_uv, points)), colors=colors)
+    return out
+
+
 def _uv(cell, u, v):
     # The green boughs and sparse twig grow down the sheet from the cut stem.
     # Inset a few texels to protect the atlas gutter at distance.

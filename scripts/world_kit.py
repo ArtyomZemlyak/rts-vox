@@ -64,6 +64,7 @@ MATERIALS = {
     "rubble_skirt_01": (.94, 0, 9, 0),
     "rubble_skirt_02": (.94, 0, 9, 0),
     "rubble_skirt_03": (.94, 0, 9, 0),
+    "pine_stump": (.91, 0, 5, 0),
 }
 NON_OWNER_MODULES = frozenset((
     "gable_roof", "hip_roof", "gable_zinc", "hip_zinc",
@@ -71,6 +72,7 @@ NON_OWNER_MODULES = frozenset((
     "pine_mid", "pine_far", "shrub", "grass",
     "pine_trunk", "boulder", "boulder_slab", "boulder_angular", "boulder_tall", "boulder_flat",
     "rubble_skirt_01", "rubble_skirt_02", "rubble_skirt_03",
+    "pine_stump",
 ))
 
 
@@ -113,7 +115,7 @@ def mesh(name):
         vertices = nature.pine(("pine", "pine_mid", "pine_far").index(name))
     elif name.startswith("rubble_skirt_"):
         vertices = nature.rubble(int(name[-2:]))
-    elif name.startswith("boulder") or name in ("shrub", "grass", "pine_trunk"):
+    elif name.startswith("boulder") or name in ("shrub", "grass", "pine_trunk", "pine_stump"):
         vertices = getattr(nature, name)()
     else:
         vertices = architecture.module(name)
@@ -163,7 +165,7 @@ def read_meshes(raw):
                 raise ValueError(f"normal/winding in {name}")
         library[name] = vertices
         at = end
-    if library.keys() != MATERIALS.keys():
+    if library.keys() not in (MATERIALS.keys(), MATERIALS.keys() - {"pine_stump"}):
         raise ValueError("incomplete WKM3 library")
     return library
 

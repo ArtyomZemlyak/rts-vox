@@ -145,6 +145,30 @@ def quadrants(a):
             yield a[y:y+half, x:x+half]
 
 
+def preserve_coverage(alpha, target):
+    """Fit whole texels with a BC7 guard band, retaining the last nonempty sample."""
+    values = alpha.flatten()
+    count = round(target * values.size)
+    if values.size == 1 and target > 0:
+        count = 1
+    count = min(np.count_nonzero(values), count)
+    margin = .05 if values.size <= 256 else 1 / 255
+    if not count:
+        np.minimum(alpha, CUTOFF - margin, out=alpha)
+        return
+    order = np.argsort(-values, kind="stable")
+    solid, empty = order[:count], order[count:]
+    threshold = values[solid[-1]]
+    if empty.size:
+        threshold = (threshold + values[empty[0]]) * .5
+    else:
+        threshold = min(threshold, CUTOFF)
+    values *= CUTOFF / threshold
+    values[solid] = np.maximum(values[solid], CUTOFF + margin)
+    values[empty] = np.minimum(values[empty], CUTOFF - margin)
+    alpha[:] = values.reshape(alpha.shape)
+
+
 def mips(maps, cutout):
     albedo, normal, orm, emissive = maps
     rgb, alpha = codec.linear(albedo[..., :3]), albedo[..., 3:4]
@@ -156,12 +180,12 @@ def mips(maps, cutout):
     orm[..., 1] **= 4
     while True:
         a = alpha.copy()
-        if cutout and 4 <= len(a) < len(albedo):
-            # Preserve Mask(0.42) area per bough without feeding adjusted alpha
-            # back into the next level. Tiny mips have too few samples to fit it.
-            for q, target in zip(quadrants(a), coverage):
-                threshold = np.quantile(q, 1 - target)
-                q *= min(3.0, CUTOFF / max(.01, threshold))
+        if cutout and len(a) < len(albedo):
+            if len(a) >= 4:
+                for part, target in zip(quadrants(a), coverage):
+                    preserve_coverage(part, target)
+            else:
+                preserve_coverage(a, np.mean(coverage))
         variance = np.maximum(0, 1 - np.linalg.norm(normal, axis=2))
         surface = orm.copy()
         surface[..., 1] = (surface[..., 1] + .35 * variance)**.25
@@ -178,7 +202,7 @@ def mips(maps, cutout):
             # dilated RGB even where the entire footprint is transparent.
             weighted = codec.bc.reduce(rgb * alpha)
             alpha = codec.bc.reduce(alpha)
-            rgb = np.where(alpha > 0, weighted / np.maximum(alpha, 1e-8), codec.bc.reduce(rgb))
+            rgb = np.divide(weighted, alpha, out=codec.bc.reduce(rgb), where=alpha > 0)
         else:
             rgb, alpha = map(codec.bc.reduce, (rgb, alpha))
         normal, orm = map(codec.bc.reduce, (normal, orm))

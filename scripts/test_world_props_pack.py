@@ -74,6 +74,21 @@ class PackTests(unittest.TestCase):
         for level in range(6):
             pixels = w.decode_level(blobs[0], level)
             self.assertGreater(pixels[..., 1].min(), 120)
+            self.assertEqual(np.count_nonzero(pixels[..., 3] >= 108), max(1, len(pixels)**2 // 4))
+
+    def test_cutout_filters_linear_color_before_adjusting_coverage(self):
+        maps = w.foliage(np.full((8, 8, 3), .5, "f"))
+        albedo = maps[0]
+        albedo[:] = (0, 0, 1, 0)
+        albedo[::2, ::2] = (1, 0, 0, 1)
+        albedo[1::2, 1::2] = (0, 1, 0, .25)
+        expected = w.codec.quant(w.codec.srgb(np.array([.8, .2, 0])))
+        for row in list(w.mips(maps, True))[1:]:
+            np.testing.assert_allclose(row[0][..., :3], np.broadcast_to(expected, row[0][..., :3].shape), atol=1)
+        albedo[:] = (.5, .25, 0, 0)
+        for row in w.mips(maps, True):
+            self.assertFalse(row[0][..., 3].any())
+            self.assertTrue(np.all(row[0][..., :3] == [128, 64, 0]))
 
     def test_emissive_selection_and_gl_slope(self):
         rgb = np.full((32, 32, 3), .16, "f")
@@ -160,18 +175,31 @@ class PackTests(unittest.TestCase):
                 with self.subTest(surface=i, channel=j):
                     self.check_texture(blob, 1024,
                                        (146, 141, 145, 146)[j], i == 6 and j == 0)
-        card = w.decode_level(rows[6][0])
-        base = [np.mean(q[..., 3] >= 108) for q in w.quadrants(card)]
-        self.assertTrue(all(.04 < c < .8 for c in base))
-        for level in range(1, 5):
-            mip = w.decode_level(rows[6][0], level)
-            for q, target in zip(w.quadrants(mip), base):
-                self.assertLess(abs(np.mean(q[..., 3] >= 108) - target), .055)
         emission = w.decode_level(rows[8][3])[..., :3]
         self.assertLessEqual(emission[776:].max(), 2)
         for row in np.split(emission, 4)[:3]:
             self.assertGreater(row.max(), 200)
             self.assertLess(np.mean(row.max(axis=2) > 40), .32)
+
+    def test_foliage_cards_bc7_mask_coverage(self):
+        if w.OUTPUT.exists():
+            blob = w.unpack(w.OUTPUT.read_bytes())[w.NAMES.index("FoliageCards")][0]
+        else:
+            rgb = np.zeros((1024, 1024, 3), "f")
+            rgb[::2, ::2] = (.16, .44, .1)
+            blob = w.encode(w.foliage(rgb), True)[0]
+        base = w.decode_level(blob)[..., 3] >= 108
+        targets = [part.mean() for part in w.quadrants(base)]
+        self.assertTrue(all(.04 < target < .8 for target in targets))
+        for level in range(1, 9):
+            with self.subTest(level=level):
+                mask = w.decode_level(blob, level)[..., 3] >= 108
+                self.assertAlmostEqual(mask.mean(), base.mean(), delta=.01)
+                for part, target in zip(w.quadrants(mask), targets):
+                    self.assertAlmostEqual(part.mean(), target, delta=.01 + .5/part.size)
+        for level in (9, 10):
+            mask = w.decode_level(blob, level)[..., 3] >= 108
+            self.assertEqual(mask.sum(), max(1, round(base.mean()*mask.size)))
 
 
 if __name__ == "__main__":

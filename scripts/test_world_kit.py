@@ -1,3 +1,4 @@
+from collections import Counter
 import json
 import math
 from pathlib import Path
@@ -57,12 +58,20 @@ class WorldKitTests(unittest.TestCase):
     def test_wkm3_abi_and_materials(self):
         raw = (self.home / "mesh.bin").read_bytes()
         self.assertEqual(raw[:4], b"WKM3")
-        self.assertEqual(len(self.generated), 38)
+        legacy = ("wall wall_plain hangar hangar_plain masonry masonry_plain brick stone chimney "
+                  "window door roof gable_roof hip_roof zinc gable_zinc hip_zinc deck deck_center "
+                  "deck_line deck_edge pier rail frame pine pine_mid pine_far pine_trunk shrub grass "
+                  "boulder boulder_slab boulder_angular boulder_tall boulder_flat rubble_skirt_01 "
+                  "rubble_skirt_02 rubble_skirt_03").split()
+        self.assertEqual(list(self.generated), legacy + ["pine_stump"])
+        prefix = b"WKM3" + b"".join(map(kit.mesh, legacy))
+        self.assertEqual(list(kit.read_meshes(prefix)), legacy)
+        self.assertEqual(raw, prefix + kit.mesh("pine_stump"))
         expected = {}
         for surface, names in enumerate((
             "wall wall_plain", "masonry masonry_plain brick stone pier chimney",
             "roof gable_roof hip_roof", "zinc gable_zinc hip_zinc rail",
-            "deck deck_center deck_edge deck_line", "pine_trunk",
+            "deck deck_center deck_edge deck_line", "pine_trunk pine_stump",
             "pine pine_mid pine_far shrub grass",
             "boulder boulder_tall boulder_flat boulder_slab boulder_angular",
             "window", "rubble_skirt_01 rubble_skirt_02 rubble_skirt_03",
@@ -174,6 +183,38 @@ class WorldKitTests(unittest.TestCase):
                  for level in sorted({v[1] for v in trunk})]
         self.assertGreaterEqual(len(radii), 5)
         self.assertTrue(all(a > b for a, b in zip(radii, radii[1:])))
+
+    def test_pine_stump_closed_shell(self):
+        vertices = self.generated["pine_stump"]
+        self.assertIn("pine_stump", kit.NON_OWNER_MODULES)
+        edges = Counter()
+        positions = {vertex[:3] for vertex in vertices}
+        for start in range(0, len(vertices), 3):
+            face = vertices[start:start+3]
+            for first, second in zip(face, face[1:] + face[:1]):
+                edges[first[:3], second[:3]] += 1
+                self.assertAlmostEqual(math.hypot(*first[3:6]), 1, places=5)
+            first, second, third = face
+            determinant = ((second[6]-first[6])*(third[7]-first[7])
+                           - (second[7]-first[7])*(third[6]-first[6]))
+            self.assertGreater(abs(determinant), 1e-8)
+            if all(vertex[1] > .075 and vertex[7] > 0 for vertex in face):
+                self.assertTrue(all(vertex[4] > 0 for vertex in face))
+        self.assertEqual(set(edges.values()), {1})
+        self.assertTrue(all((end, start) in edges for start, end in edges))
+        self.assertEqual(len(positions) - len(edges)//2 + len(vertices)//3, 2)
+
+        bottom = min(point[1] for point in positions)
+        self.assertAlmostEqual(bottom, -.045)
+        self.assertTrue(.13 < max(point[1] for point in positions) < .18)
+        roots = [math.hypot(x, z) for x, height, z in positions if height == bottom]
+        crown = [math.hypot(x, z) for x, height, z in positions if height > .08]
+        self.assertTrue(.045 < max(crown) < .06)
+        self.assertTrue(.09 < max(roots) < .12)
+        self.assertGreaterEqual(sum(radius > .08 for radius in roots), 4)
+        cut = [vertex for vertex in vertices if vertex[1] > .075 and vertex[7] > 0]
+        self.assertTrue(cut and all(.92 < vertex[6] < .95 and .06 < vertex[7] < .09 for vertex in cut))
+        self.assertGreater(len({vertex[8] for vertex in cut}), 20)
 
     def test_rock_ledges_and_rubble(self):
         lib = self.generated
