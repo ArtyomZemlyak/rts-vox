@@ -37,3 +37,4 @@ __pycache__/
 /target-nav/
 /.venv-ml/
 /mnist-weights/
+/assets/packs/*.vpak

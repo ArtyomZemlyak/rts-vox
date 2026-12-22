@@ -1,0 +1,390 @@
+{
+  "version": 1,
+  "licenses": {
+    "ambientCG": "https://docs.ambientcg.com/license/",
+    "Poly Haven": "https://polyhaven.com/license"
+  },
+  "layers": [
+    {
+      "index": 0,
+      "name": "steppe_loam",
+      "provider": "ambientCG",
+      "id": "Ground048",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Ground048_1K-JPG.zip",
+          "sha256": "3decfdd20e6c8f8c1ff02840cbd336922fca678e23987111af4bebb0a7a89c96"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.124,
+        "tint": [
+          1.27,
+          0.95,
+          0.69
+        ],
+        "saturation": 0.61,
+        "roughness": 0.8,
+        "normal_gain": 0.83,
+        "flatten": 0.62,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    },
+    {
+      "index": 1,
+      "name": "meadow_turf",
+      "provider": "Poly Haven",
+      "id": "sparse_grass",
+      "license": "CC0-1.0",
+      "files": {
+        "Color": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/sparse_grass/sparse_grass_diff_1k.jpg",
+          "sha256": "ae94f2b34597b9108eefd88217f55eccaec6d6b382e858a478ee92df90e66617"
+        },
+        "NormalGL": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/sparse_grass/sparse_grass_nor_gl_1k.jpg",
+          "sha256": "1c840a24807346ddaaf94a5057aee4078fcec3a4cd84bfe45da7d3b480ef460b"
+        },
+        "Displacement": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/sparse_grass/sparse_grass_disp_1k.jpg",
+          "sha256": "b38a605af66737ebe078ef5fdffe79e59f17a5ee4ed9dd187caaef67e4f8ac2a"
+        },
+        "Roughness": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/sparse_grass/sparse_grass_rough_1k.jpg",
+          "sha256": "9ebe6d03a9551c17d1802835c92c1442acb8f5d38d4874ee8c37770f11c4bed1"
+        },
+        "AmbientOcclusion": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/sparse_grass/sparse_grass_ao_1k.jpg",
+          "sha256": "6916d55e1de6a0bbebd6360a28548163a8da1ad217f63624e44db70b22563f7a"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.142,
+        "tint": [
+          0.88,
+          1.13,
+          0.42
+        ],
+        "saturation": 0.72,
+        "roughness": 0.76,
+        "normal_gain": 0.72,
+        "flatten": 0.72,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    },
+    {
+      "index": 2,
+      "name": "forest_floor",
+      "provider": "ambientCG",
+      "id": "Ground077",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Ground077_1K-JPG.zip",
+          "sha256": "1edd866848ad581446ba97f99026127bdbbf56bccf36f419766ea7ceef2508e4"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.097,
+        "tint": [
+          1.32,
+          0.93,
+          0.58
+        ],
+        "saturation": 0.48,
+        "roughness": 0.84,
+        "normal_gain": 0.82,
+        "flatten": 0.67,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    },
+    {
+      "index": 3,
+      "name": "dry_sand",
+      "provider": "ambientCG",
+      "id": "Ground055S",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Ground055S_1K-JPG.zip",
+          "sha256": "fd6e6e18af63b517533122c933c4b47de8d0a1b27199287e40f0219610664fe7"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.268,
+        "tint": [
+          1.18,
+          1,
+          0.71
+        ],
+        "saturation": 0.6,
+        "roughness": 0.79,
+        "normal_gain": 1.1,
+        "flatten": 0.38,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    },
+    {
+      "index": 4,
+      "name": "road_gravel",
+      "provider": "ambientCG",
+      "id": "Gravel043",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Gravel043_1K-JPG.zip",
+          "sha256": "bca54835c7c71bea4b4b9f27fbef127d666fa1cf7de16f2b04f0ceb4294e784c"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.173,
+        "tint": [
+          1.07,
+          1,
+          0.9
+        ],
+        "saturation": 0.59,
+        "roughness": 0.77,
+        "normal_gain": 0.9,
+        "flatten": 0.61,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    },
+    {
+      "index": 5,
+      "name": "weathered_road",
+      "provider": "Poly Haven",
+      "id": "asphalt_04",
+      "license": "CC0-1.0",
+      "files": {
+        "Color": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_04/asphalt_04_diff_1k.jpg",
+          "sha256": "837a78bb1e94864c221f847c85480484e953a9ee958772481dd2c501e18def2e"
+        },
+        "NormalGL": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_04/asphalt_04_nor_gl_1k.jpg",
+          "sha256": "18b91c2a6d83a8fbaa8d7fe84e80a66bd6451e4ec2774a09bf4429498c8f3912"
+        },
+        "Displacement": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_04/asphalt_04_disp_1k.jpg",
+          "sha256": "e66308d69d3e32275c7d37f45ebfc672482617306327af8b43c9f90131a299d0"
+        },
+        "Roughness": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_04/asphalt_04_rough_1k.jpg",
+          "sha256": "0e91a8117a8ec8c89e210dcd680186e66058b92028e89a858cc2fbde4bbfe6da"
+        },
+        "AmbientOcclusion": {
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_04/asphalt_04_ao_1k.jpg",
+          "sha256": "ee3c100ee9f8eb60c9e9a48ca6be9c828662978e733ece01a7cb87d53f2fba42"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.094,
+        "tint": [
+          0.99,
+          1,
+          1.02
+        ],
+        "saturation": 0.48,
+        "roughness": 0.71,
+        "normal_gain": 0.98,
+        "flatten": 0.78,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    },
+    {
+      "index": 6,
+      "name": "sedimentary_cliff",
+      "provider": "ambientCG",
+      "id": "Rock051",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Rock051_1K-JPG.zip",
+          "sha256": "036c5c18beb3c63cca9411c898d3a42a6a0dd923b5672ee35b021cd81b888aa9"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.199,
+        "tint": [
+          1.11,
+          1,
+          0.83
+        ],
+        "saturation": 0.42,
+        "roughness": 0.78,
+        "normal_gain": 0.85,
+        "flatten": 0.66,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    },
+    {
+      "index": 7,
+      "name": "quarry_basalt",
+      "provider": "ambientCG",
+      "id": "Rock026",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Rock026_1K-JPG.zip",
+          "sha256": "42217ec3ac5798b423ad86811062a247e7324c993b04d755889a0a8fbdf0381b"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.106,
+        "tint": [
+          0.94,
+          1,
+          1.07
+        ],
+        "saturation": 0.42,
+        "roughness": 0.69,
+        "normal_gain": 0.88,
+        "flatten": 0.66,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    },
+    {
+      "index": 8,
+      "name": "wet_mud",
+      "provider": "ambientCG",
+      "id": "Ground025",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Ground025_1K-JPG.zip",
+          "sha256": "67dd86ad8372dd53b7378c4895ca7e44cb63dd9811a47353b951dcb14f715f71"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.084,
+        "tint": [
+          1.31,
+          0.94,
+          0.65
+        ],
+        "saturation": 0.55,
+        "roughness": 0.36,
+        "normal_gain": 0.83,
+        "flatten": 0.56,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    },
+    {
+      "index": 9,
+      "name": "charred_ash",
+      "provider": "ambientCG",
+      "id": "Ground068",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Ground068_1K-JPG.zip",
+          "sha256": "f2404d148ba3fd04c753bd84e2c5bfd1743bf439ae147d8114308ce96336d91d"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.048,
+        "tint": [
+          1.04,
+          1,
+          0.97
+        ],
+        "saturation": 0.12,
+        "roughness": 0.88,
+        "normal_gain": 0.78,
+        "flatten": 0.78,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    },
+    {
+      "index": 10,
+      "name": "concrete_rubble",
+      "provider": "ambientCG",
+      "id": "Ground111",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Ground111_1K-JPG.zip",
+          "sha256": "ca2ce3b1fb92db615225b6b2f7ecf14cd2d3d8374e070fedfb092bba62b35084"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.189,
+        "tint": [
+          1.075,
+          1,
+          0.91
+        ],
+        "saturation": 0.24,
+        "roughness": 0.81,
+        "normal_gain": 0.95,
+        "flatten": 0.69,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    },
+    {
+      "index": 11,
+      "name": "cooled_slag",
+      "provider": "ambientCG",
+      "id": "Rock041",
+      "license": "CC0-1.0",
+      "files": {
+        "zip": {
+          "url": "https://ambientcg.com/get?file=Rock041_1K-JPG.zip",
+          "sha256": "e47df5417abdd72456b86c95d948222e4b5c8116ef6698f2735503e9b61932e3"
+        }
+      },
+      "calibration": {
+        "reflectance": 0.082,
+        "tint": [
+          0.92,
+          1,
+          1.11
+        ],
+        "saturation": 0.2,
+        "roughness": 0.46,
+        "normal_gain": 1.16,
+        "flatten": 0.65,
+        "height_percentiles": [
+          1,
+          99
+        ]
+      }
+    }
+  ],
+  "macro_seed": 710446
+}

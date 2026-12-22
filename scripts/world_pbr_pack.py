@@ -1,0 +1,511 @@
+r"""Compile locked CC0 scans into TPBR v1. Run with the asset tools venv.
+
+python -B scripts/world_pbr_pack.py [--offline] [--cache D:\rts-vox-asset-cache]
+Add --report-dir PATH for the contact sheet and measured readback report.
+Reference build: numpy 1.26.4, scipy 1.17.1, Pillow 13.0.0, zstandard 0.26.0.
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+from urllib.request import Request, urlopen
+from zipfile import ZipFile
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from scipy.ndimage import uniform_filter, zoom
+import zstandard as zstd
+
+if __package__:
+    from . import aaa_bc as bc
+else:
+    import aaa_bc as bc
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCK = ROOT / "data/pbr-sources.lock.json"
+OUTPUT = ROOT / "assets/packs/terrain_pbr.vpak"
+CACHE = Path(os.environ.get("RTS_VOX_ASSET_CACHE", r"D:\rts-vox-asset-cache"))
+HEADER = struct.Struct("<4s9IQ")
+PROFILES = ((146, 1024, 12), (141, 1024, 12), (145, 1024, 12), (145, 512, 2))
+NAMES = ("steppe_loam", "meadow_turf", "forest_floor", "dry_sand", "road_gravel",
+         "weathered_road", "sedimentary_cliff", "quarry_basalt", "wet_mud",
+         "charred_ash", "concrete_rubble", "cooled_slag")
+LUMA = np.array([.2126, .7152, .0722], "f")
+W = bc.WEIGHTS
+
+
+def source(entry, cache, offline):
+    url = entry["url"]
+    name = url.split("=")[-1].split("/")[-1]
+    path = cache / "cc0" / name
+    if path.exists() or offline:
+        raw = path.read_bytes()
+    else:
+        request = Request(url, headers={"User-Agent": "rts-vox terrain asset authoring/1.0"})
+        with urlopen(request, timeout=90) as response:
+            raw = response.read()
+    if hashlib.sha256(raw).hexdigest() != entry["sha256"]:
+        raise ValueError(f"SHA-256 mismatch for {name}")
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+    return raw
+
+
+def load_maps(layer, cache, offline):
+    files = {k: source(v, cache, offline) for k, v in layer["files"].items()}
+    keys = ("Color", "NormalGL", "Displacement", "Roughness", "AmbientOcclusion")
+    if "zip" in files:
+        with ZipFile(io.BytesIO(files["zip"])) as archive:
+            files = {k: archive.read(f"{layer['id']}_1K-JPG_{k}.jpg") for k in keys}
+    maps = []
+    for key in keys:
+        with Image.open(io.BytesIO(files[key])) as im:
+            channels = "RGB" if key in keys[:2] else "L"
+            a = np.asarray(im.convert(channels), dtype="f") / 255
+            if im.size == (1024, 512):  # panoramic Rock041, interpolate across the wrap
+                a = zoom(a, (2, 1) + (1,) * (a.ndim-2), mode="grid-wrap", grid_mode=True)
+                a = a.clip(0, 1)
+            elif im.size != (1024, 1024):
+                raise ValueError(f"Unexpected dimensions for {key}")
+            maps.append(a)
+    return maps
+
+
+def linear(rgb):
+    return np.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055)**2.4)
+
+
+def srgb(rgb):
+    return np.where(rgb <= .0031308, rgb * 12.92, 1.055 * rgb**(1/2.4) - .055)
+
+
+def quant(a):
+    return np.rint(a.clip(0, 1) * 255).astype("u1")
+
+
+def unit(v):
+    return v / np.maximum(1e-8, np.linalg.norm(v, axis=-1, keepdims=True))
+
+
+def lowpass(a, width=129):
+    for _ in range(3):
+        a = uniform_filter(a, width, mode="wrap")
+    return a
+
+
+def calibrate(maps, c):
+    rgb, norm, height, rough, ao = maps
+    # Keep chromatic detail, set the palette in linear light and remove only
+    # slow variation in exposure. A shoulder retains bright mineral flecks.
+    rgb = linear(rgb)
+    rgb /= np.maximum(.001, rgb.mean((0, 1), dtype="d")).astype("f")
+    lum = (rgb * LUMA).sum(2)
+    rgb = lum[..., None] + c["saturation"] * (rgb - lum[..., None])
+    rgb *= np.asarray(c["tint"], "f")
+    exposure = lowpass(np.log(.03 + lum))
+    rgb *= np.exp(c["flatten"] * (exposure.mean() - exposure))[..., None]
+    gain = c["reflectance"] / (rgb * LUMA).sum(2).mean()
+    for _ in range(5):
+        albedo = .006 + .84 * np.tanh(rgb * (gain / .84))
+        gain *= c["reflectance"] / (albedo * LUMA).sum(2).mean()
+
+    normal = 2 * norm - 1
+    normal[..., :2] *= c["normal_gain"]
+    normal[..., 2] = np.maximum(.03, normal[..., 2])
+    normal = unit(normal)
+    # Displacement is white-high. Suppress scanned tilt without losing ledges.
+    h = height - .52 * lowpass(height)
+    lo, hi = np.percentile(h, c["height_percentiles"])
+    if hi <= lo:
+        raise ValueError("Flat displacement")
+    h = ((h - lo) / (hi - lo)).clip(0, 1)
+    ao = .24 + .76 * ao
+    wet = (.62 * (1 - h) + .38 * (1 - ao)).clip(0, 1)
+    rough = (c["roughness"] + .72 * (rough - rough.mean()) - .07 * (wet - wet.mean())).clip(.18, .98)
+    return np.dstack((albedo, h)), normal, np.dstack((rough**4, ao, wet))
+
+
+def terrain_mips(albedo, normals, surface):
+    # Carry the unnormalized first moment and E[roughness^4] separately.
+    # This includes the full footprint exactly once, even in the final 1x1.
+    while True:
+        length = np.linalg.norm(normals, axis=2)
+        variance = np.maximum(0, 1 - length) / np.maximum(length, 1e-6)
+        rough = np.minimum(1, surface[..., 0] + .35 * variance)**.25
+        yield (quant(np.dstack((srgb(albedo[..., :3]), albedo[..., 3]))),
+               quant(.5 + .5 * unit(normals)[..., :2]),
+               quant(np.dstack((rough, surface[..., 1:], np.ones_like(rough)))))
+        if len(normals) == 1:
+            break
+        albedo, normals, surface = map(bc.reduce, (albedo, normals, surface))
+
+
+def macro_tread(seed):
+    rng = np.random.default_rng(seed)
+
+    def noise():
+        a = np.zeros((512, 512), "f")
+        for size, gain in ((4, 1), (9, .58), (19, .32), (41, .18), (97, .09)):
+            field = rng.standard_normal((size, size), dtype="f")
+            a += gain * zoom(field, 512 / size, mode="grid-wrap", grid_mode=True)
+        return np.tanh((a - a.mean()) / (1.7 * a.std()))
+
+    tint, luma, grain = noise(), noise(), noise()
+    macro = np.dstack((.5 + .36*tint, .5 + .38*luma,
+                       .5 + .23*grain - .09*luma, np.ones_like(tint)))
+    y, x = np.indices((512, 512), dtype="f") + .5
+    x = abs(x - 256)
+    # Raised bevels, recessed centre joints and staggered shoulder pads.
+    rib = abs((y - .43*x + 64) % 128 - 64) - 25
+    lug = np.maximum.reduce((rib, x - 184, 10 - x, 6 - abs(x - 112)))
+    pad = np.maximum(abs(x - 216) - 21, abs((y + 22) % 128 - 64) - 36)
+    ramp = np.clip(.5 - np.minimum(lug, pad) / 13, 0, 1)
+    h = ramp*ramp*(3 - 2*ramp)
+    dx, dy = [np.roll(h, -1, k) - np.roll(h, 1, k) for k in (1, 0)]
+    n = unit(np.dstack((-5*dx, 5*dy, np.ones_like(h))))
+    while True:
+        yield quant(macro), quant(np.dstack((.5 + .5*unit(n)[..., :2], h, .5 - .32*h)))
+        if len(h) == 1:
+            break
+        macro, n = bc.reduce(macro), bc.reduce(n)
+        h = bc.reduce(h[..., None])[..., 0]
+
+
+def bc5(pixels):
+    # The Rust validator bounds the entire rectangle spanned by the four
+    # endpoints, even if no selector pair reaches a corner of that rectangle.
+    xy = pixels.astype("f") - 127.5
+    radius = np.linalg.norm(abs(xy).max(1), axis=1)
+    scale = np.where(radius > 127.5, 126.75 / np.maximum(1, radius), 1)
+    safe = np.rint(xy * scale[:, None, None] + 127.5)
+    return np.stack([bc.bc4(safe[..., k]) for k in (0, 1)], axis=1).astype("<u8")
+
+
+def pack_mode6(ends, idx):
+    # Each endpoint has a shared parity bit. The anchor omits its high bit.
+    reverse = idx[:, 0] >= 8
+    ends = ends.astype("<u8")
+    ends[reverse] = ends[reverse, ::-1]
+    idx = idx.astype("<u8")
+    idx[reverse] = 15 - idx[reverse]
+    lo = np.full(len(ends), 64, "<u8")
+    for ch in range(4):
+        for i in range(2):
+            lo |= (ends[:, i, ch] >> 1) << (7 + 14*ch + 7*i)
+    lo |= (ends[:, 0, 0] & 1) << 63
+    hi = (idx << np.arange(0, 64, 4, dtype="<u8")).sum(1)
+    hi += idx[:, 0] + (ends[:, 1, 0] & 1)
+    return np.stack((lo, hi), 1).astype("<u8")
+
+
+def bc7(pixels, opaque=False, albedo=False):
+    """Weighted RGBA principal axis, least-squares refit, then test P0/P1 pairs."""
+    p = pixels.astype("f")
+    scale = np.array([1, 1, 1, 1.55 if albedo else 1], "f")
+    mean = p.mean(1, keepdims=True)
+    d = (p - mean) * scale
+    axis = d[np.arange(len(p)), np.argmax((d*d).sum(2), axis=1)]
+    cov = np.einsum("nic,nid->ncd", d, d)
+    for _ in range(5):
+        axis = unit(np.einsum("ncd,nd->nc", cov, axis))
+    proj = np.einsum("nic,nc->ni", d, axis)
+    span = np.stack((proj.min(1), proj.max(1)), 1)
+    ends = mean + span[..., None] * axis[:, None] / scale
+
+    def selectors(e):
+        v = (e[:, 1] - e[:, 0]) * scale**2
+        denom = np.maximum(1, ((e[:, 1] - e[:, 0])*v).sum(1))
+        t = np.einsum("nic,nc->ni", p - e[:, :1], v) / denom[:, None]
+        return np.rint(15*t).clip(0, 15).astype("i")
+
+    for _ in range(2):
+        w = W[selectors(ends)].astype("f") / 64
+        avg = w.mean(1, keepdims=True)
+        w -= avg
+        slope = np.einsum("ni,nic->nc", w, p - mean) / np.maximum(1e-6, (w*w).sum(1, keepdims=True))
+        a = mean[:, 0] - avg * slope
+        ends = np.stack((a, a + slope), 1).clip(0, 255)
+
+    if albedo:
+        ends[..., :3] = ends[..., :3].clip(10, 248)
+    if opaque:
+        ends[..., 3] = 255
+    best = np.full(len(p), np.inf)
+    out = np.empty((len(p), 2), "<u8")
+    for parity in ([(1, 1)] if opaque else [(0, 0), (0, 1), (1, 0), (1, 1)]):
+        bits = np.array(parity, "f")[None, :, None]
+        e = 2 * np.rint((ends - bits) * .5).clip(0, 127) + bits
+        idx = selectors(e)
+        # Score the actual rounded interpolation, including both P-bits.
+        rec = e[:, :1] + np.floor((W[idx][..., None] * (e[:, 1:] - e[:, :1]) + 32) / 64)
+        diff = (rec - p) * scale
+        error = np.einsum("nic,nic->n", diff, diff)
+        take = error < best
+        out[take] = pack_mode6(e[take], idx[take])
+        best[take] = error[take]
+    return out
+
+
+def compress(image, fmt, opaque=False):
+    n, _, channels = image.shape
+    if n < 4:
+        image = np.pad(image, ((0, 4-n), (0, 4-n), (0, 0)), mode="edge")
+    tiles = image.reshape(-1, 4, max(1, n//4), 4, channels).transpose(0, 2, 1, 3, 4)
+    pixels = tiles.reshape(-1, 16, channels)
+    result = bytearray()
+    for start in range(0, len(pixels), 8192):
+        p = pixels[start:start+8192]
+        blocks = bc5(p) if fmt == 141 else bc7(p, opaque, fmt == 146)
+        result.extend(blocks.tobytes())
+    return bytes(result)
+
+
+def decode(raw, side, fmt):
+    blocks = np.frombuffer(raw, "<u8").reshape(-1, 2)
+    if fmt == 141:
+        pixels = bc.decode(blocks, True)[..., :2]
+    else:
+        lo, hi = blocks.T
+        if np.any(lo & 127 != 64):
+            raise ValueError("Expected BC7 mode 6")
+        idx = hi[:, None] >> np.arange(0, 64, 4, dtype="<u8") & 15
+        idx[:, 0] = hi >> 1 & 7
+        w = W[idx][..., None]
+        pairs = (lo[:, None] >> np.arange(7, 63, 7, dtype="<u8") & 127).astype("i")
+        a = 2*pairs[:, ::2] + (lo >> 63).astype("i")[:, None]
+        b = 2*pairs[:, 1::2] + (hi & 1).astype("i")[:, None]
+        pixels = ((a[:, None]*(64-w) + b[:, None]*w + 32) >> 6).astype("u1")
+    n = max(4, side)
+    grid = pixels.reshape(n//4, n//4, 4, 4, -1).transpose(0, 2, 1, 3, 4)
+    return grid.reshape(n, n, -1)[:side, :side]
+
+
+def ktx(profile, levels):
+    fmt, side, layers = profile
+    count = side.bit_length()
+    if len(levels) != count:
+        raise ValueError("Incomplete chain")
+    # bc.rs requires one 44-byte BC7 DFD or a 60-byte two-sample BC5 DFD.
+    dfd = bc._expected_dfd(fmt, fmt == 141)
+    offset = 80 + 24*count
+    header = bc.MAGIC + struct.pack("<13I2Q", fmt, 1, side, side, 0, layers, 1, count,
+                                    2, offset, len(dfd), 0, 0, 0, 0)
+    compressor = zstd.ZstdCompressor(level=12, write_checksum=True, write_content_size=True)
+    data = bytearray(dfd)
+    index = []
+    for m in reversed(range(count)):
+        raw = levels[m]
+        if len(raw) != layers * max(4, side >> m)**2:
+            raise ValueError(f"Incorrect mip {m} extent")
+        frame = compressor.compress(raw)
+        index.append(struct.pack("<QQQ", offset + len(data), len(frame), len(raw)))
+        data.extend(frame)
+    return header + b"".join(reversed(index)) + data
+
+
+def package(blobs):
+    header = HEADER.pack(b"TPBR", 1, 12, 1024, 512, 0, *map(len, blobs), 0)
+    body = header + b"".join(blobs)
+    return body + hashlib.sha256(body).digest()
+
+
+def unpack(data):
+    fields = HEADER.unpack_from(data)
+    if fields[:6] != (b"TPBR", 1, 12, 1024, 512, 0) or fields[-1] != 0:
+        raise ValueError("Invalid TPBR header")
+    lengths = fields[6:10]
+    if len(data) != 80 + sum(lengths) or hashlib.sha256(data[:-32]).digest() != data[-32:]:
+        raise ValueError("Invalid TPBR length or SHA-256")
+    at = HEADER.size
+    blobs = []
+    for size in lengths:
+        blobs.append(data[at:at+size])
+        at += size
+    return blobs
+
+
+def psnr(a, b):
+    mse = np.mean((a.astype("f") - b)**2, dtype="d")
+    return 10*np.log10(255**2 / mse) if mse else float("inf")
+
+
+def seam_ratio(p):
+    """Compare like boundaries. Every wrap crosses independently fitted BC blocks."""
+    p = p.astype("f")
+    ratios = []
+    for axis in (0, 1):
+        rows = np.moveaxis(p, axis, 0)
+        interior = abs(rows[4::4] - rows[3:-1:4]).mean()
+        ratios.append(abs(rows[0] - rows[-1]).mean() / max(.05, interior))
+    return max(ratios)
+
+
+def measure(layer, originals, decoded):
+    a, n, s = decoded
+    y = (linear(a[..., :3].astype("f") / 255) * LUMA).sum(2).mean(dtype="d")
+    h = a[..., 3]
+    lo, hi = np.percentile(h, (5, 95))
+    seam = max(map(seam_ratio, (a[..., :3], h, n, s)))
+    bounds = {"charred_ash": (.035, .06), "dry_sand": (.24, .30)}.get(layer["name"], (.08, .28))
+    if not bounds[0] <= y <= bounds[1] or hi - lo < 75 or seam > 2.2:
+        raise ValueError(f"{layer['name']} out of spec: Y={y} H={lo}..{hi} wrap={seam}")
+    scores = [psnr(src, result) for src, result in zip(originals, decoded)]
+    return (f"| {layer['index']:02} {layer['name']} | {layer['id']} | {y:.5f} | "
+            f"{s[..., 0].mean()/255:.4f} | {h.min()}–{h.max()} | {lo:.0f}–{hi:.0f} | "
+            f"{scores[0]:.2f} | {psnr(originals[0][..., 3], h):.2f} | "
+            f"{scores[1]:.2f} | {scores[2]:.2f} | {seam:.2f} |")
+
+
+def normal_rgb(n):
+    xy = n[..., :2].astype("f") / 127.5 - 1
+    z = np.sqrt(np.maximum(0, 1 - (xy*xy).sum(2)))
+    return np.dstack((n[..., :2], quant(.5 + .5*z)))
+
+
+class Sheet:
+    """Preview actual block reconstruction. All materials share one light."""
+    def __init__(self):
+        self.image = Image.new("RGB", (3520, 2950), "#141a20")
+        self.draw = ImageDraw.Draw(self.image)
+        self.label(42, 24, "TERRAIN   /   01      SCANNED SURFACES", 52)
+        self.label(2330, 42, "TPBR v1     /     BC7 + BC5     /     MIP 00", 30, "#82c9bf")
+        for x in (42, 1786):
+            for j, title in enumerate(("ALBEDO", "NORMAL  +Y", "HEIGHT", "ROUGH / AO / WET", "2 × 2   LIT")):
+                self.label(x + 340*j, 115, title, 26, "#9faeba")
+
+    def label(self, x, y, text, size, fill="#ecf1f3"):
+        try:
+            font = ImageFont.truetype("arialbd.ttf", size)
+        except OSError:
+            font = ImageFont.load_default(size=size)
+        self.draw.text((x, y), text, font=font, fill=fill)
+
+    def tile(self, x, y, array, repeat=False):
+        side = 164 if repeat else 328
+        view = Image.fromarray(array).convert("RGB").resize((side, side), Image.Resampling.LANCZOS)
+        for i in range(1 + repeat):
+            for j in range(1 + repeat):
+                self.image.paste(view, (x + side*i, y + side*j))
+
+    def terrain(self, layer, maps):
+        a, n, s = maps
+        i = layer["index"]
+        x, y = 42 + (i % 2)*1744, 168 + (i//2)*398
+        self.label(x, y, f"{i:02}    {layer['name'].replace('_', ' ').upper()}", 31)
+        self.label(x+1050, y, f"{layer['provider']}   /   {layer['id']}", 28, "#82c9bf")
+        normal = normal_rgb(n)
+        light = ((normal.astype("f")/127.5-1) * [-.58, .38, .72]).sum(2)
+        lit = linear(a[..., :3]/255) * ((.42 + np.maximum(light, 0)) * (.5 + s[..., 1]/510))[..., None]
+        for j, tile in enumerate((a[..., :3], normal, a[..., 3], s[..., :3], quant(srgb(lit)))):
+            self.tile(x + 340*j, y + 44, tile, j == 4)
+
+    def extras(self, macro, tread):
+        for j, (name, view) in enumerate((
+                ("MACRO  RGB", macro[..., :3]), ("WARM / COOL", macro[..., 0]),
+                ("LUMA", macro[..., 1]), ("ROUGH OFFSET", macro[..., 2]), ("2 × 2   MACRO", macro[..., :3]),
+                ("CHEVRON  +Y", normal_rgb(tread)), ("STAMP HEIGHT", tread[..., 2]),
+                ("ROUGH DELTA", tread[..., 3]), ("2 × 2   NORMAL", normal_rgb(tread)),
+                ("2 × 2   HEIGHT", tread[..., 2]))):
+            x = 42 + 340*j + (44 if j >= 5 else 0)
+            self.label(x, 2555, name, 26, "#82c9bf")
+            self.tile(x, 2598, view, j in (4, 8, 9))
+
+
+def report(directory, sheet, rows, pack, extra_scores):
+    directory.mkdir(parents=True, exist_ok=True)
+    png = directory / "terrain_12layer_swatches.png"
+    sheet.image.save(png)
+    subprocess.run([sys.executable, str(ROOT / "scripts/image-preview.py"), str(png)], check=True)
+    summary = f"""# Phase 1 terrain visuals
+
+The pack contains {len(pack):,} bytes. Its complete SHA-256 is `{hashlib.sha256(pack).hexdigest()}`.
+The embedded SHA-256 over the header and payload is `{pack[-32:].hex()}`.
+
+[Swatch preview]({png.with_suffix('.preview.jpg').name}) · [Full sheet]({png.name})
+
+The table measures mip 0 after decoding. Y is mean linear Rec.709 reflectance.
+R is mean perceptual roughness. H is 8-bit height. PSNR uses a 255 peak and the calibrated
+uncompressed maps. The last column compares the worst mean wrap step with interior BC block boundaries.
+
+| Layer | Scan | Y | R | H range | H p05–95 | BC7 RGBA dB | H dB | BC5 XY dB | BC7 surface dB | Wrap |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+{chr(10).join(rows)}
+
+The two authored 512² tiles score {extra_scores[0]:.2f} dB for macro variation and
+{extra_scores[1]:.2f} dB for the chevron stamp in BC7 RGBA.
+
+[ambientCG](https://docs.ambientcg.com/license/) supplies the capitalized IDs.
+[Poly Haven](https://polyhaven.com/license) supplies sparse_grass and asphalt_04.
+All sources are CC0-1.0. The lockfile records each URL, SHA-256 and calibration.
+The selections replace procedural or mismatched suggestions with soil, turf, pine litter,
+sand, crushed gravel, cracked asphalt, layered stone, wet clay and construction debris.
+Rock041 uses periodic vertical resampling from 1024×512. The 2×2 views use diffuse
+lighting for inspection. In-engine lighting and blending are outside this asset pass.
+
+Rebuild with the asset tools venv and `python -B scripts/world_pbr_pack.py --offline`.
+Pass `--report-dir` to regenerate the sheet and report. The KTX2 arrays use the engine's
+44-byte BC7 and 60-byte two-channel BC5 descriptors. All levels have checksummed Zstd frames.
+"""
+    (directory / "ASTRA_PHASE1_VISUALS_REPORT.md").write_text(summary, encoding="utf-8")
+
+
+def build(cache, offline, report_dir):
+    lock = json.loads(LOCK.read_text(encoding="utf-8"))
+    layers = lock["layers"]
+    if lock["version"] != 1 or [(l["index"], l["name"]) for l in layers] != list(enumerate(NAMES)):
+        raise ValueError("Unexpected terrain layer order")
+    levels = [[bytearray() for _ in range(side.bit_length())] for _, side, _ in PROFILES]
+    sheet = Sheet() if report_dir else None
+    rows = []
+    for layer in layers:
+        maps = load_maps(layer, cache, offline)
+        for m, images in enumerate(terrain_mips(*calibrate(maps, layer["calibration"]))):
+            decoded = []
+            for j, image in enumerate(images):
+                fmt = PROFILES[j][0]
+                raw = compress(image, fmt, opaque=j == 2)
+                levels[j][m].extend(raw)
+                if m == 0:
+                    decoded.append(decode(raw, len(image), fmt))
+            if m == 0:
+                rows.append(measure(layer, images, decoded))
+                print(rows[-1], flush=True)
+                if sheet:
+                    sheet.terrain(layer, decoded)
+
+    extra_scores = []
+    for m, images in enumerate(macro_tread(lock["macro_seed"])):
+        decoded = []
+        for j, image in enumerate(images):
+            raw = compress(image, 145, opaque=j == 0)
+            levels[3][m].extend(raw)
+            if m == 0:
+                decoded.append(decode(raw, len(image), 145))
+                extra_scores.append(psnr(image, decoded[-1]))
+        if m == 0 and sheet:
+            sheet.extras(*decoded)
+
+    pack = package([ktx(p, chain) for p, chain in zip(PROFILES, levels)])
+    unpack(pack)
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    tmp = OUTPUT.with_suffix(".tmp.vpak")
+    tmp.write_bytes(pack)
+    tmp.replace(OUTPUT)
+    print(f"{OUTPUT}  {len(pack)} bytes  sha256={hashlib.sha256(pack).hexdigest()}", flush=True)
+    if report_dir:
+        report(report_dir, sheet, rows, pack, extra_scores)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cache", type=Path, default=CACHE)
+    parser.add_argument("--offline", action="store_true", help="Require all locked inputs in cache")
+    parser.add_argument("--report-dir", type=Path)
+    args = parser.parse_args()
+    build(args.cache, args.offline, args.report_dir)
