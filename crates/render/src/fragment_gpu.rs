@@ -2492,6 +2492,12 @@ mod tests {
             |_, _, _| Ok(()),
         );
 
+        let shade_src = include_str!("fragment_shade.wgsl");
+        assert!(!shade_src.contains("pow(n_dot_h, 18.0)"), "legacy Phong removed");
+        assert!(shade_src.contains("d_ggx") && shade_src.contains("vis_ggx"));
+        assert!(shade_src.contains("molten_blackbody("));
+        assert!(!shade_src.contains('%'), "fragment_shade.wgsl must not use %");
+
         for (i, (name, src)) in sources.iter().enumerate() {
             assert!(!src.contains("#import"), "{name} contains forbidden #import");
             assert!(!src.contains("#ifdef"), "{name} contains forbidden #ifdef");

@@ -133,7 +133,7 @@ fn hg_lobe(cos_theta:f32,g:f32)->f32 {
     return (1.0-g2)/(4.0*3.14159265*denom*sqrt(denom));
 }
 fn smoke_phase_sun(cos_theta:f32)->f32 {
-    return 0.72*hg_lobe(cos_theta,0.58)+0.28*hg_lobe(cos_theta,-0.22);
+    return 0.74*hg_lobe(cos_theta,0.62)+0.26*hg_lobe(cos_theta,-0.22);
 }
 
 // Pre-filter active battle energy sources (bolts, muzzles, flashes) against the ray
@@ -350,4 +350,27 @@ fn plume_result(light:vec3<f32>, transmit:f32, steam:bool)->vec4<f32> {
     let coverage=1.0-transmit;
     let scale=select(1.0-0.115*coverage*coverage,1.0,steam);
     return vec4(light*scale,1.0-coverage*scale);
+}
+
+// Strictly bounded Henyey-Greenstein (g = 0.62) backlit silver-lining rim on
+// optically thin sunlit smoke wisps when viewing toward a low Golden/Dusk sun.
+// Dense soot cores (low transmit or low sunlit rim exposure) stay dark charcoal.
+fn plume_silver_lining(
+    rd:vec3<f32>,
+    sun:vec3<f32>,
+    transmit:f32,
+    rim_exposure:f32,
+    is_steam:bool,
+)->vec3<f32> {
+    if rim_exposure<=0.001 || transmit<=0.05 {return vec3(0.0);}
+    let cos_sun=dot(rd,sun);
+    let hg=max(hg_lobe(cos_sun,0.62)-0.025,0.0);
+    let phase=clamp(hg/(1.0+0.35*hg),0.0,0.88);
+    if phase<=0.001 {return vec3(0.0);}
+    let low_sun=1.0-smoothstep(0.18,0.62,sun.y);
+    let rim_gate=smoothstep(0.06,0.42,transmit)*min(rim_exposure,0.75);
+    let sun_col=p.key_rgb.rgb*p.sun.w;
+    let warm_tint=mix(vec3(0.92,0.86,0.78),vec3(1.18,0.72,0.32),low_sun);
+    let strength=select(0.55,0.30,is_steam)*mix(0.65,1.35,low_sun);
+    return min(sun_col*warm_tint*phase*rim_gate*strength,vec3(1.10));
 }

@@ -1,5 +1,6 @@
-// Forward, opaque VXM2 shells (layered_mode == 0.0) and VXM1 Faction PBR Array
-// fleet units (layered_mode == 1.0). Bevy 0.19.1 owns all PBR lighting.
+// Forward, opaque VXM2 shells (layered_mode == 0.0), VXM1 Faction PBR Array
+// fleet units (layered_mode == 1.0), and translucent holographic Surface::Energy
+// shields (layered_mode == 2.0). Bevy 0.19.1 owns all PBR lighting.
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
@@ -8,8 +9,9 @@
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var grain_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var grain_sampler: sampler;
-// x = cavity_enabled, y = layered_mode (0.0 = VXM2 legacy, 1.0 = VXM1 Faction PBR Array),
-// z = burned_mode (0.0 = live, 1.0 = charred wreck), w = detail_scale (default 0.45 tiles/m).
+// x = cavity_enabled, y = layered_mode (0.0 = VXM2 legacy, 1.0 = VXM1 Faction PBR Array,
+// 2.0 = Holographic Surface::Energy shield), z = burned_mode (0.0 = live, 1.0 = charred wreck),
+// w = detail_scale (default 0.45 tiles/m) or sim_time seconds when layered_mode == 2.0.
 @group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> params: vec4<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(103) var faction_albedo: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(104) var faction_normal: texture_2d_array<f32>;
@@ -120,7 +122,36 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let emissive_peak = max(p.material.emissive.r, max(p.material.emissive.g, p.material.emissive.b));
     let coat = 1.0 - smoothstep(0.05, 0.35, emissive_peak);
 
-    if params.y >= 0.5 {
+    if params.y >= 1.5 {
+        let ndotv = saturate(abs(dot(p.N, p.V)));
+        let fresnel = pow(1.0 - ndotv, 2.35);
+        var wave_y = 0.0;
+#ifdef VERTEX_POSITIONS
+        wave_y = in.world_position.y;
+#endif
+        let sim_t = params.w;
+        // Subtle simulation-time-locked vertical harmonic pulse wave sweeping across the hex lattice.
+        let primary = sin(wave_y * 0.42 - sim_t * 2.15);
+        let harmonic = sin(wave_y * 0.95 + sim_t * 1.10);
+        let sweep = 0.5 + 0.5 * (0.72 * primary + 0.28 * harmonic);
+        let pulse_mod = mix(0.84, 1.24, sweep);
+        let rim_boost = 1.0 + fresnel * (0.34 + 0.14 * sweep);
+        let edge_glow = vec3<f32>(0.12, 0.72, 1.35) * fresnel * (0.55 + 0.25 * sweep);
+        p.material.emissive = vec4<f32>(
+            p.material.emissive.rgb * (pulse_mod * rim_boost) + edge_glow,
+            p.material.emissive.a,
+        );
+        let center_clear = mix(0.76, 1.0, fresnel);
+        let rim_alpha = clamp(
+            p.material.base_color.a * center_clear + fresnel * (0.30 + 0.08 * sweep),
+            0.14,
+            0.86,
+        );
+        p.material.base_color = vec4<f32>(
+            p.material.base_color.rgb * mix(0.92, 1.14, fresnel),
+            rim_alpha,
+        );
+    } else if params.y >= 0.5 {
 #ifdef VERTEX_UVS_A
 #ifdef VERTEX_POSITIONS
         let col = i32(floor(clamp(in.uv.x, 0.0, 0.9999) * 7.0));

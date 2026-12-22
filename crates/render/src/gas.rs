@@ -3968,8 +3968,10 @@ mod lighting_tests {
         assert!(draw.contains("if allow_half && (smooth_depth"));
         let sampling = include_str!("gas_sampling.wgsl");
         assert!(sampling.find("if is_steam").unwrap() < sampling.find("if fire_phase>0.0").unwrap());
+        assert!(sampling.contains("hg_lobe(cos_sun,0.62)"));
         for shader in [draw, include_str!("gas_plume_half.wgsl")] {
             assert!(shader.contains("sample_display_smooth("));
+            assert!(shader.contains("plume_silver_lining("));
         }
     }
 

@@ -89,6 +89,7 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var light = vec3(0.0);
     var transmit = 1.0;
+    var rim_exposure = 0.0;
     t += ign * min(step_base * 0.65, (seg_end - t) * 0.5);
 
     for (var step_i = 0; step_i < 256; step_i++) {
@@ -132,9 +133,11 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
             let ext_scale = select(select(0.58, 0.78, reg.weapon.x > 0.5), 0.36, is_steam);
             let opacity = 1.0 - exp(-shaded.w * dt * reg.control.z * ext_scale * p.weapon.w);
             light += transmit * shaded.xyz * opacity;
+            rim_exposure += transmit * opacity * clamp(sample.detail.z, 0.0, 1.0) * exp(-shaded.w * 1.9);
             transmit *= 1.0 - opacity;
         }
         t += dt;
     }
+    light += plume_silver_lining(rd, sun, transmit, rim_exposure, is_steam);
     textureStore(plume_out, hp, i32(ri), plume_result(light, transmit, is_steam));
 }

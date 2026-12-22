@@ -112,15 +112,19 @@ type Armor = render::model::armor_ext::ArmorMaterial;
 type Standard = MeshMaterial3d<StandardMaterial>;
 
 /// Resolve only new draws and material changes, including diagnostic restoration.
-/// Wraps BOTH `PbrMaterialBank` (`VXM2`, `layered_mode = 0.0`) AND `Atlas` (`VXM1`,
-/// `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`) onto `ArmorMaterial` while
-/// sharing the single micro-grain image and 4 Shared Faction PBR Bank textures.
+/// Wraps `PbrMaterialBank` (`VXM2`, `layered_mode = 0.0`), `Atlas` (`VXM1`,
+/// `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`), and `Surface::Energy`
+/// `Powered` shields (`layered_mode = 2.0`, `AlphaMode::Blend`, `params.w = sim_time`)
+/// onto `ArmorMaterial` while sharing the single micro-grain image and 4 Shared
+/// Faction PBR Bank textures. Unpowered/burned shields and diagnostics stay on
+/// static `StandardMaterial`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sync_armor(
     mut commands: Commands,
     bank: Res<PbrMaterialBank>,
     atlas: Option<Res<Atlas>>,
     faction: Option<Res<FactionPbrHandles>>,
+    scene: Option<Res<Scene>>,
     materials: Res<Assets<StandardMaterial>>,
     mut extended: ResMut<Assets<Armor>>,
     mut images: ResMut<Assets<Image>>,
@@ -131,7 +135,10 @@ pub(super) fn sync_armor(
         (Or<(With<Witness>, With<fragments::Surface>)>, Or<(Changed<Standard>, Changed<ShellBase>)>)>,
 ) {
     use render::model::armor_ext::{ArmorExt, DEFAULT_DETAIL_SCALE, detail_image};
-    if bank.entries.is_empty() && atlas.is_none() { return; }
+    if bank.entries.is_empty() && bank.energy.is_none() && atlas.is_none() { return; }
+    let sim_time = scene
+        .as_deref()
+        .map_or(0.0, |s| fire::timeline::seconds(s.sim.tick, s.visual_fraction()));
     for (entity, plain, source) in &changes {
         let Some(current) = plain.or_else(|| source.map(|s| &s.0)) else { continue };
         let vxm2_shell = bank.entries.values().flatten().any(|v|
@@ -145,7 +152,8 @@ pub(super) fn sync_armor(
                 None
             }
         });
-        if !vxm2_shell && vxm1_atlas.is_none() {
+        let energy_powered = bank.energy.as_ref().is_some_and(|v| v.clean == current.0);
+        if !vxm2_shell && vxm1_atlas.is_none() && !energy_powered {
             if source.is_some() {
                 commands.entity(entity).remove::<(ShellBase, MeshMaterial3d<Armor>)>().insert(current.clone());
             }
@@ -162,7 +170,9 @@ pub(super) fn sync_armor(
                         .get_or_insert_with(|| FactionPbrHandles::fallback(&mut images))
                         .clone()
                 });
-            let params = if let Some(burned) = vxm1_atlas {
+            let params = if energy_powered {
+                Vec4::new(1.0, 2.0, 0.0, sim_time)
+            } else if let Some(burned) = vxm1_atlas {
                 Vec4::new(
                     if burned { 0.0 } else { 1.0 },
                     1.0,
@@ -195,6 +205,18 @@ pub(super) fn sync_armor(
             draw.remove::<Standard>().insert(ShellBase(current.clone()));
         }
         draw.insert(MeshMaterial3d(handle.clone()));
+    }
+    if let Some(energy) = bank.energy.as_ref() {
+        if let Some(armor_h) = cache.get(&energy.clean.id()) {
+            let needs_update = extended
+                .get(armor_h)
+                .is_some_and(|m| (m.extension.params.w - sim_time).abs() > 1e-6);
+            if needs_update {
+                if let Some(mut mat) = extended.get_mut(armor_h) {
+                    mat.extension.params.w = sim_time;
+                }
+            }
+        }
     }
 }
 
@@ -1405,7 +1427,7 @@ mod tests {
     }
 
     #[test]
-    fn energy_surface_powered_vs_unpowered_burned_and_skips_armor_ext() {
+    fn energy_surface_powered_uses_holographic_armor_ext_while_unpowered_and_burned_stay_static() {
         let mut app = App::new();
         app.init_resource::<Assets<Image>>()
             .init_resource::<Assets<Armor>>()
@@ -1413,7 +1435,7 @@ mod tests {
             .init_resource::<PbrMaterialBank>()
             .add_systems(Last, sync_armor);
 
-        let (powered, unpowered, burned) = {
+        let (powered, unpowered, burned, diagnostic) = {
             let w = app.world_mut();
             let mut bank = w.remove_resource::<PbrMaterialBank>().unwrap();
             let mut images = w.remove_resource::<Assets<Image>>().unwrap();
@@ -1427,8 +1449,9 @@ mod tests {
             let b = bank
                 .surface(Surface::Energy(2), PbrState::Burned, &mut images, &mut mats)
                 .unwrap();
+            let d = mats.add(StandardMaterial::default());
             assert_eq!(images.len(), 2, "shield albedo + emissive uploaded once");
-            assert_eq!(mats.len(), 3, "powered + unpowered + burned energy materials");
+            assert_eq!(mats.len(), 4, "powered + unpowered + burned + diagnostic materials");
             assert_eq!(bank.burned_for(&p), Some(b.clone()));
             assert_eq!(bank.burned_for(&u), Some(b.clone()));
             assert_eq!(bank.burned_for(&b), None);
@@ -1464,22 +1487,105 @@ mod tests {
                 "burned shield wreck must be more matte than unpowered emitter"
             );
 
-            // Also insert a dummy opaque shell so sync_armor does not early-out.
-            let [s_live, s_off, s_burned] =
-                std::array::from_fn(|_| mats.add(StandardMaterial::default()));
-            bank.insert_variants(1, s_live, s_off, s_burned);
             w.insert_resource(bank);
             w.insert_resource(images);
             w.insert_resource(mats);
-            (p, u, b)
+            (p, u, b, d)
         };
 
-        // sync_armor must NEVER wrap Surface::Energy (AlphaMode::Blend) onto opaque ArmorMaterial.
+        // Insert a Scene so sync_armor drives params.w from authoritative sim time.
+        let mut sim = BlastRange::new(config(false, false));
+        sim.tick = 15;
+        let scene = Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        };
+        let t_paused = fire::timeline::seconds(15, scene.visual_fraction());
+        app.insert_resource(scene);
+
+        // Powered Surface::Energy wraps through ArmorExt (layered_mode == 2.0, AlphaMode::Blend, double_sided).
         let id = app
             .world_mut()
             .spawn((fragments::Surface, MeshMaterial3d(powered.clone())))
             .id();
-        for mat in [powered, unpowered, burned] {
+        app.update();
+        let shield_armor_h = {
+            let e = app.world().entity(id);
+            assert!(!e.contains::<Standard>());
+            assert_eq!(e.get::<ShellBase>().unwrap().0.0, powered);
+            e.get::<MeshMaterial3d<Armor>>().unwrap().0.clone()
+        };
+        {
+            let armor = app.world().resource::<Assets<Armor>>().get(&shield_armor_h).unwrap();
+            assert_eq!(armor.base.alpha_mode, AlphaMode::Blend);
+            assert!(armor.base.double_sided);
+            assert!(armor.base.cull_mode.is_none());
+            assert_eq!(armor.extension.params.x, 1.0);
+            assert_eq!(armor.extension.params.y, 2.0);
+            assert_eq!(armor.extension.params.z, 0.0);
+            assert!((armor.extension.params.w - t_paused).abs() < 1e-6);
+        }
+
+        // While paused, subsequent updates keep params.w frozen identically.
+        app.update();
+        let frozen_t = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&shield_armor_h)
+            .unwrap()
+            .extension
+            .params
+            .w;
+        assert_eq!(frozen_t, t_paused);
+
+        // Advancing authoritative simulation time advances params.w in lockstep.
+        let t_later = {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.sim.tick = 45;
+            fire::timeline::seconds(s.sim.tick, s.visual_fraction())
+        };
+        assert!(t_later > t_paused);
+        app.update();
+        let updated_t = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&shield_armor_h)
+            .unwrap()
+            .extension
+            .params
+            .w;
+        assert!((updated_t - t_later).abs() < 1e-6);
+
+        // Unpowered, Burned, and F3 diagnostic cleanly strip ArmorMaterial and stay static StandardMaterial.
+        for mat in [unpowered, burned, diagnostic] {
             app.world_mut().entity_mut(id).insert(MeshMaterial3d(mat.clone()));
             app.update();
             let e = app.world().entity(id);
@@ -1487,7 +1593,7 @@ mod tests {
             assert!(!e.contains::<ShellBase>());
             assert_eq!(e.get::<Standard>().unwrap().0, mat);
         }
-        assert!(app.world().resource::<Assets<Armor>>().is_empty());
+        assert_eq!(app.world().resource::<Assets<Armor>>().len(), 1);
     }
 
     #[cfg(feature = "foundry")]

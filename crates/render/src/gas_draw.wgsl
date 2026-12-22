@@ -2098,7 +2098,7 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
             bg=vec4(samp.xyz+bg.rgb*samp.w,1.0);
             continue;
         }
-        var light=vec3(0.0);var transmit=1.0;
+        var light=vec3(0.0);var transmit=1.0;var rim_exposure=0.0;
         let edge=max(reg.charge.z,0.5);
         let step_base=edge*0.92;
         let gas_base=reg.offsets.x;
@@ -2135,11 +2135,13 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
                     let ext_scale=select(select(0.58,0.78,reg.weapon.x>0.5),0.36,is_steam);
                     let opacity=1.0-exp(-shaded.w*dt*reg.control.z*ext_scale*p.weapon.w);
                     light+=transmit*shaded.xyz*opacity;
+                    rim_exposure+=transmit*opacity*clamp(sample.detail.z,0.0,1.0)*exp(-shaded.w*1.9);
                     transmit*=1.0-opacity;
                 }
             }
             t+=dt;
         }
+        light+=plume_silver_lining(rd,sun,transmit,rim_exposure,is_steam);
         let plume=plume_result(light,transmit,is_steam);
         bg=vec4(plume.xyz+bg.rgb*plume.w,1.0);
     }

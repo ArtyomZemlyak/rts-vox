@@ -53,6 +53,48 @@ fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + q.w * t + cross(q.xyz, t);
 }
 
+fn frag_hash3(q: vec3<i32>) -> f32 {
+    var h = (u32(q.x) * 73856093u) ^ (u32(q.y) * 19349663u) ^ (u32(q.z) * 83492791u);
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return f32((h ^ (h >> 16u)) & 65535u) * (1.0 / 65535.0);
+}
+
+fn frag_noise3(p3: vec3<f32>) -> f32 {
+    let q = vec3<i32>(floor(p3));
+    let a = fract(p3);
+    let f = a * a * (vec3<f32>(3.0) - 2.0 * a);
+    return mix(
+        mix(
+            mix(frag_hash3(q), frag_hash3(q + vec3<i32>(1, 0, 0)), f.x),
+            mix(frag_hash3(q + vec3<i32>(0, 1, 0)), frag_hash3(q + vec3<i32>(1, 1, 0)), f.x),
+            f.y,
+        ),
+        mix(
+            mix(frag_hash3(q + vec3<i32>(0, 0, 1)), frag_hash3(q + vec3<i32>(1, 0, 1)), f.x),
+            mix(frag_hash3(q + vec3<i32>(0, 1, 1)), frag_hash3(q + vec3<i32>(1, 1, 1)), f.x),
+            f.y,
+        ),
+        f.z,
+    );
+}
+
+fn molten_blackbody(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, mat_id: u32) -> vec3<f32> {
+    // Two-octave ridged cellular fracture pattern: blazing white-hot seams inside cooling slag crust.
+    let n0 = frag_noise3(world_pos * 1.15);
+    let n1 = frag_noise3(world_pos * 2.85 + vec3<f32>(7.3, 13.1, 4.7));
+    let ridge0 = 1.0 - abs(n0 * 2.0 - 1.0);
+    let ridge1 = 1.0 - abs(n1 * 2.0 - 1.0);
+    let seam = clamp(pow(ridge0, 2.2) * 0.68 + pow(ridge1, 2.6) * 0.42, 0.0, 1.0);
+    let ndotv = saturate(dot(normal, view_dir));
+    let mat_bias = select(select(0.0, -0.08, mat_id == 14u), 0.10, mat_id == 16u);
+    let heat = clamp(seam * 0.85 + n0 * 0.25 + ndotv * 0.14 + mat_bias, 0.0, 1.0);
+    let ember = vec3<f32>(0.55, 0.032, 0.004);
+    let orange_gold = vec3<f32>(2.45, 0.48, 0.025);
+    let white_hot = vec3<f32>(5.40, 2.85, 0.85);
+    let lower = mix(ember, orange_gold, smoothstep(0.18, 0.62, heat));
+    return mix(lower, white_hot, smoothstep(0.66, 0.94, heat));
+}
+
 @vertex
 fn vs_shade(
     @builtin(vertex_index) vertex_index: u32,
@@ -137,32 +179,66 @@ fn fs_shade(in: ShadeVertexOut) -> @location(0) vec4<f32> {
     if n_dot_l > 0.0 {
         visibility = mesh_sun_visibility(in.world_pos, normal);
     }
-    let diffuse = n_dot_l * mix(0.04, 1.0, visibility);
 
     let hemi = 0.5 + 0.5 * normal.y;
-    let sky_hemi = select(vec3<f32>(0.26, 0.34, 0.44),p.sky.rgb,p.key_rgb.w>0.0);
+    let sky_hemi = select(vec3<f32>(0.26, 0.34, 0.44), p.sky.rgb, p.key_rgb.w > 0.0);
     let ground_hemi = vec3<f32>(0.15, 0.11, 0.075);
     let ambient = mix(ground_hemi, sky_hemi, hemi);
     let sun_colour = p.key_rgb.rgb * p.sun.w;
 
+    // World-space procedural micro-roughness breakup so tumbling steel and masonry
+    // fragments catch varied glints rather than reading as flat uniform cubes.
+    let micro_n = frag_noise3(in.world_pos * 1.45) * 0.65
+        + frag_noise3(in.world_pos * 4.10 + vec3<f32>(3.7, 9.2, 5.1)) * 0.35;
     let is_steel = in.material == 3u;
-    var lit: vec3<f32>;
+    let is_damaged_steel = in.material == 9u || in.material == 10u;
+    var metallic = 0.0;
+    var roughness = clamp(mix(0.78, 0.94, micro_n), 0.78, 0.94);
     if is_steel {
-        // Metallic steel (metallic = 0.65, perceptual_roughness = 0.63).
-        let diffuse_part = in.albedo * 0.35 * (ambient + sun_colour * diffuse);
-        let env_refl = mix(in.albedo, vec3<f32>(0.30, 0.38, 0.48), 0.35) * 0.65 * (0.32 + 0.68 * hemi);
-        let half_vec = safe_normalize_v3(sun + view_dir);
-        let n_dot_h = max(0.0, dot(normal, half_vec));
-        let f0 = mix(vec3<f32>(0.04), in.albedo, 0.65);
-        let spec = f0 * pow(n_dot_h, 18.0) * 0.75 * n_dot_l * visibility * sun_colour;
-        lit = diffuse_part + env_refl + spec;
-    } else {
-        lit = in.albedo * (ambient + sun_colour * diffuse);
+        metallic = 0.78;
+        roughness = clamp(mix(0.26, 0.48, micro_n), 0.26, 0.48);
+    } else if is_damaged_steel {
+        metallic = 0.48;
+        roughness = clamp(mix(0.48, 0.72, micro_n), 0.48, 0.72);
     }
 
-    // HDR emissive for molten slag/metal materials (13 | 14 | 16).
+    // Full GGX Cook-Torrance microfacet PBR with height-correlated Smith visibility
+    // and Schlick Fresnel rim.
+    let n_dot_v = max(dot(normal, view_dir), 0.001);
+    let half_vec = safe_normalize_v3(sun + view_dir);
+    let n_dot_h = saturate(dot(normal, half_vec));
+    let v_dot_h = saturate(dot(view_dir, half_vec));
+
+    let a = roughness * roughness;
+    let a2 = max(a * a, 0.0004);
+    let denom = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+    let d_ggx = a2 / (3.14159265 * denom * denom);
+    let vis_v = n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - a2) + a2);
+    let vis_l = n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - a2) + a2);
+    let vis_ggx = 0.5 / max(vis_v + vis_l, 1e-4);
+
+    let f0 = mix(vec3<f32>(0.04), in.albedo, metallic);
+    let f_spec = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - v_dot_h, 5.0);
+    let spec_brdf = min(vec3<f32>(8.0), d_ggx * vis_ggx * f_spec);
+    let kd = (vec3<f32>(1.0) - f_spec) * (1.0 - metallic);
+
+    let direct_vis = mix(0.04, 1.0, visibility);
+    let direct_diff = kd * in.albedo * sun_colour * (n_dot_l * direct_vis);
+    let direct_spec = spec_brdf * sun_colour * (n_dot_l * visibility);
+
+    let fresnel_v = pow(1.0 - n_dot_v, 5.0);
+    let f_env = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * fresnel_v;
+    let refl_dir = reflect(-view_dir, normal);
+    let refl_hemi = 0.5 + 0.5 * refl_dir.y;
+    let env_sky = mix(ground_hemi, sky_hemi * 1.15, refl_hemi);
+    let env_diff = in.albedo * (1.0 - metallic) * ambient;
+    let env_spec = f_env * env_sky * mix(1.0, 0.35, roughness * roughness);
+
+    var lit = env_diff + env_spec + direct_diff + direct_spec;
+
+    // Multi-tone cellular blackbody incandescence for molten slag/shrapnel (13 | 14 | 16).
     if in.material == 13u || in.material == 14u || in.material == 16u {
-        lit += vec3<f32>(2.0, 0.3, 0.025);
+        lit += molten_blackbody(in.world_pos, normal, view_dir, in.material);
     }
 
     // The composite applies local shadows, flash response and aerial haze once.

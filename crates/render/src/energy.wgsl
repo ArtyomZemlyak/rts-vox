@@ -37,7 +37,11 @@ fn energy_unit(v:vec3<f32>,fallback:vec3<f32>)->vec3<f32> {
 fn energy_path(ro:vec3<f32>,rd:vec3<f32>,a:vec3<f32>,b:vec3<f32>,limit:f32,time:f32)->vec3<f32> {
     let d=energy_segment(ro,rd,a,b,limit);
     if d>8.0 {return vec3(0.0);}
-    var glow=vec3(0.05,0.10,0.22)*exp(-d*d*0.32);
+    // Tight white-hot axial plasma core + chromatic outer cyan/violet corona.
+    let axis_pulse=0.84+0.16*sin(time*22.0);
+    var glow=vec3(1.45,1.85,2.35)*exp(-d*d*24.0)*axis_pulse
+        +vec3(0.08,0.22,0.48)*exp(-d*d*0.55)
+        +vec3(0.05,0.025,0.16)*exp(-d*d*0.18);
     var last=a;
     let direction=energy_unit(b-a,vec3(1.0,0.0,0.0));
     let ref_up=select(vec3(0.13,1.0,0.31),vec3(1.0,0.0,0.0),abs(direction.y)>0.92);
@@ -48,12 +52,18 @@ fn energy_path(ro:vec3<f32>,rd:vec3<f32>,a:vec3<f32>,b:vec3<f32>,limit:f32,time:
         let spread=sin(u*3.14159)*(0.8+1.3*abs(sin(phase*2.17)));
         let next=mix(a,b,u)+(side*sin(phase)+up*cos(phase*1.39))*spread;
         let s=energy_segment(ro,rd,last,next,limit);
-        let flicker=(0.25+0.75*abs(sin(phase*0.71)))*(0.55+0.45*abs(sin(f32(j)*3.71)));
-        glow+=(vec3(1.8,2.7,4.5)*exp(-s*s*45.0)+vec3(0.10,0.28,0.8)*exp(-s*s*2.5))*flicker;
+        let pulse=0.78+0.22*sin(u*15.708-time*26.0);
+        let flicker=(0.25+0.75*abs(sin(phase*0.71)))*(0.55+0.45*abs(sin(f32(j)*3.71)))*pulse;
+        let s2=s*s;
+        glow+=(vec3(3.4,3.8,4.6)*exp(-s2*135.0)
+            +vec3(0.65,2.15,4.4)*exp(-s2*32.0)
+            +vec3(0.16,0.24,0.88)*exp(-s2*2.6)
+            +vec3(0.11,0.05,0.36)*exp(-s2*0.75))*flicker;
         if (j&3)==0 {
             let branch=next+(side*cos(phase*2.3)+up*sin(phase*3.1))*3.4-direction*2.0;
             let bs=energy_segment(ro,rd,next,branch,limit);
-            glow+=vec3(0.4,0.8,1.8)*exp(-bs*bs*55.0)*flicker;
+            let bs2=bs*bs;
+            glow+=(vec3(1.1,1.5,2.4)*exp(-bs2*140.0)+vec3(0.32,0.55,1.55)*exp(-bs2*38.0))*flicker;
         }
         last=next;
     }
@@ -73,12 +83,22 @@ fn energy_ball(ro:vec3<f32>,rd:vec3<f32>,centre:vec3<f32>,radius:f32,limit:f32,t
         let q=v+warp*0.85;let r=length(q);
         let n=energy_noise(q*4.9+drift*2.0);
         let pockets=energy_noise(q*3.2-drift.yzx);
-        let core=exp(-dot(q*vec3(0.78,1.2,1.0),q*vec3(0.78,1.2,1.0))*9.0)*(0.5+pockets);
-        // Broken advected filaments, without orbital rings.
+        let q_core=q*vec3(0.78,1.2,1.0);
+        let core=exp(-dot(q_core,q_core)*9.0)*(0.5+pockets);
+        let q_pinch=q*vec3(0.95,1.35,1.15);
+        let pulse=0.86+0.14*sin(r*7.5-time*18.0+q.y*3.0);
+        let inner_core=exp(-dot(q_pinch,q_pinch)*24.0)*pulse;
+        // Broken advected filaments with crisp white-hot axial ridges and cyan/violet corona.
         let skin=exp(-(r-1.08)*(r-1.08)*10.0);
         let filaments=exp(-abs(n-0.52)*95.0)*smoothstep(0.35,0.68,pockets)*skin;
         let haze=exp(-r*r*1.5)*0.027*(0.3+n);
-        result+=(vec3(15.0,18.0,22.0)*core+vec3(0.7,3.5,18.0)*filaments+vec3(0.12,0.4,2.0)*haze)*dt/radius;
+        let corona=exp(-(r-1.38)*(r-1.38)*3.2)*0.022*(0.4+n);
+        result+=(vec3(18.0,19.5,22.0)*inner_core
+            +vec3(11.0,14.5,20.0)*core
+            +vec3(6.5,11.0,20.0)*(filaments*filaments)
+            +vec3(0.65,3.4,17.5)*filaments
+            +vec3(0.10,0.42,2.05)*haze
+            +vec3(0.42,0.14,1.85)*corona)*dt/radius;
     }
     return result;
 }
