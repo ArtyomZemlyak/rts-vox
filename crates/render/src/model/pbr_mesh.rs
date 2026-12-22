@@ -235,7 +235,9 @@ fn parse_frame(
     let [nx, ny, nz] = size.map(usize::from);
     let volume = nx.checked_mul(ny)?.checked_mul(nz)?;
     budget.volume = budget.volume.checked_add(volume)?;
-    if size.iter().any(|&axis| axis > 128) || budget.volume > 64 * 64 * 64 {
+    // Per-pack voxel volume budget (`96^3 = 884,736`) accommodates large Foundry
+    // structures such as `PowerPlantT3` `[80, 76, 80]` and `KilFactoryT1` `[80, 26, 60]`.
+    if size.iter().any(|&axis| axis > 128) || budget.volume > 96 * 96 * 96 {
         return None;
     }
     let count = r.short()?;
@@ -417,7 +419,7 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
     let mm = r.short()?;
     let turret_y = r.byte()?;
     let frame_count = r.byte()?;
-    if !matches!(mm, 100 | 200) || frame_count == 0 || flags & !1 != 0 {
+    if !matches!(mm, 100 | 200 | 250 | 300 | 400 | 500) || frame_count == 0 || flags & !1 != 0 {
         return None;
     }
     let emissive_strength = read_f32(&mut r)?;
@@ -433,22 +435,29 @@ pub(super) fn parse(bytes: &[u8], index: u8) -> Option<Pack> {
     let callsign = read_label(&mut r)?;
 
     let mut total_tex_pixels = 0usize;
-    let mut block = |vk, side| {
+    let block = |r: &mut Reader<'_>, vk, side| {
         let len = r.number()?;
         let data = r.take(len)?;
         super::bc::valid(data, vk, side)?;
         Some(Box::<[u8]>::from(data))
     };
     let (albedo, normal, orm, emissive_qoi, burned_orm) = if version >= 2 {
-        let a = block(146, 4096)?;
-        let n = block(141, 4096)?;
-        let o = block(145, 4096)?;
+        let a_len = r.number()?;
+        let a_data = r.take(a_len)?;
+        let side = u32::from_le_bytes(a_data.get(20..24)?.try_into().ok()?);
+        if !matches!(side, 2048 | 4096) {
+            return None;
+        }
+        super::bc::valid(a_data, 146, side)?;
+        let a = Box::<[u8]>::from(a_data);
+        let n = block(&mut r, 141, side)?;
+        let o = block(&mut r, 145, side)?;
         let e = read_qoi_blob(&mut r, true, &mut total_tex_pixels)??;
-        if total_tex_pixels != 256*256 { return None; }
-        let len = r.number()?;
-        let cold = r.take(len)?;
-        super::bc::valid(cold, 145, 2048)?;
-        (a, Some(n), Some(o), Some(e), Some(cold.into()))
+        if total_tex_pixels != 256 * 256 {
+            return None;
+        }
+        let cold = block(&mut r, 145, side / 2)?;
+        (a, Some(n), Some(o), Some(e), Some(cold))
     } else {
         (read_qoi_blob(&mut r, true, &mut total_tex_pixels)??,
          read_qoi_blob(&mut r, false, &mut total_tex_pixels)?,
@@ -2698,5 +2707,176 @@ mod tests {
             extra.push(0);
             assert!(Pack::parse(extra.into_boxed_slice()).is_none(), "trailing byte v3");
         }
+    }
+
+    #[test]
+    fn vxm2_v3_accepts_2048_textures_and_all_foundry_pitches_and_rejects_mismatched_sides() {
+        let mk_v = |pos: [f32; 3], uv: [f32; 2]| PbrVertex {
+            pos,
+            nrm: [0.0, 0.0, 1.0],
+            uv,
+            tan: [1.0, 0.0, 0.0, 1.0],
+        };
+        let csr_verts = vec![
+            mk_v([0.0, 0.0, 0.0], [0.0, 0.0]),
+            mk_v([1.0, 0.0, 0.0], [1.0, 0.0]),
+            mk_v([1.0, 1.0, 0.0], [1.0, 1.0]),
+        ];
+        let csr_tris = [([0u32, 1, 2], 0u16, 0u8, 0u8)];
+        let intact_tris = [([0u32, 1, 2], 0u8, 0u8)];
+        let q_emissive = make_solid_qoi(256);
+
+        let build = |version: u8,
+                     mm: u16,
+                     albedo_side: u32,
+                     normal_side: u32,
+                     orm_side: u32,
+                     burned_side: u32,
+                     dims: [u8; 3]|
+         -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(MAGIC);
+            out.push(version);
+            out.push(1); // flags: has_emissive
+            out.extend_from_slice(&mm.to_le_bytes());
+            out.push(0); // turret_y
+            out.push(1); // frame_count
+            out.extend_from_slice(&3.5f32.to_le_bytes());
+            out.extend_from_slice(&1.0f32.to_le_bytes());
+            out.extend_from_slice(&1.0f32.to_le_bytes());
+            let title = b"Nimbus-H";
+            out.push(title.len() as u8);
+            out.extend_from_slice(title);
+            let call = b"NMB-H";
+            out.push(call.len() as u8);
+            out.extend_from_slice(call);
+
+            let k_albedo = synth_strict_v2_ktx2(146, albedo_side);
+            let k_normal = synth_strict_v2_ktx2(141, normal_side);
+            let k_orm = synth_strict_v2_ktx2(145, orm_side);
+            let k_burned = synth_strict_v2_ktx2(145, burned_side);
+            for blob in [&k_albedo, &k_normal, &k_orm, &q_emissive, &k_burned] {
+                out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+                out.extend_from_slice(blob);
+            }
+
+            // Frame 0 with 1 solid cell at (0, 0, 0).
+            out.extend_from_slice(&dims);
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.push((1u8 << 4) | 1u8);
+
+            out.extend_from_slice(&(csr_verts.len() as u32).to_le_bytes());
+            for v in &csr_verts {
+                for f in v.pos {
+                    out.extend_from_slice(&f.to_le_bytes());
+                }
+                for f in v.nrm {
+                    out.extend_from_slice(&f.to_le_bytes());
+                }
+                for f in v.uv {
+                    out.extend_from_slice(&f.to_le_bytes());
+                }
+                for f in v.tan {
+                    out.extend_from_slice(&f.to_le_bytes());
+                }
+            }
+            out.extend_from_slice(&(csr_tris.len() as u32).to_le_bytes());
+            for &(v, owner, layer, flags) in &csr_tris {
+                for vi in v {
+                    out.extend_from_slice(&vi.to_le_bytes());
+                }
+                out.extend_from_slice(&owner.to_le_bytes());
+                out.push(layer);
+                out.push(flags);
+            }
+
+            if version == 3 {
+                out.extend_from_slice(&(csr_verts.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(intact_tris.len() as u32).to_le_bytes());
+                for v in &csr_verts {
+                    for f in v.pos {
+                        out.extend_from_slice(&f.to_le_bytes());
+                    }
+                    for f in v.nrm {
+                        out.extend_from_slice(&f.to_le_bytes());
+                    }
+                    for f in v.uv {
+                        out.extend_from_slice(&f.to_le_bytes());
+                    }
+                    for f in v.tan {
+                        out.extend_from_slice(&f.to_le_bytes());
+                    }
+                }
+                for &(v, layer, flags) in &intact_tris {
+                    for vi in v {
+                        out.extend_from_slice(&vi.to_le_bytes());
+                    }
+                    out.push(layer);
+                    out.push(flags);
+                }
+            }
+            out
+        };
+
+        // 1. All canonical Foundry pitches parse cleanly on both 2048^2 and 4096^2 for v2 & v3.
+        for version in [2u8, 3u8] {
+            for mm in [100u16, 200, 250, 300, 400, 500] {
+                for (side, burned) in [(2048u32, 1024u32), (4096u32, 2048u32)] {
+                    let bytes = build(version, mm, side, side, side, burned, [2, 2, 1]);
+                    let pack = Pack::parse(bytes.into_boxed_slice())
+                        .unwrap_or_else(|| panic!("v{version} mm={mm} side={side} must parse"));
+                    assert_eq!(pack.mm, mm);
+                    let tex = pack.pbr_textures().unwrap();
+                    assert_eq!(
+                        u32::from_le_bytes(tex.albedo[20..24].try_into().unwrap()),
+                        side
+                    );
+                    assert_eq!(
+                        u32::from_le_bytes(tex.burned_orm.as_ref().unwrap()[20..24].try_into().unwrap()),
+                        burned
+                    );
+                }
+            }
+        }
+
+        // 2. Invalid voxel pitches are rejected cleanly.
+        for bad_mm in [0u16, 50, 150, 201, 350, 600] {
+            let bytes = build(3, bad_mm, 2048, 2048, 2048, 1024, [2, 2, 1]);
+            assert!(
+                Pack::parse(bytes.into_boxed_slice()).is_none(),
+                "invalid pitch mm={bad_mm} must be rejected"
+            );
+        }
+
+        // 3. Unsupported albedo sides and mismatched normal/orm/burned_orm sides are rejected.
+        for (a, n, o, b, label) in [
+            (1024, 1024, 1024, 512, "unsupported 1024 albedo"),
+            (512, 512, 512, 256, "unsupported 512 albedo"),
+            (2048, 4096, 2048, 1024, "2048 albedo + 4096 normal"),
+            (2048, 2048, 4096, 1024, "2048 albedo + 4096 orm"),
+            (2048, 2048, 2048, 2048, "2048 albedo + 2048 burned_orm"),
+            (4096, 2048, 4096, 2048, "4096 albedo + 2048 normal"),
+            (4096, 4096, 2048, 2048, "4096 albedo + 2048 orm"),
+            (4096, 4096, 4096, 1024, "4096 albedo + 1024 burned_orm"),
+        ] {
+            let bytes = build(3, 200, a, n, o, b, [2, 2, 1]);
+            assert!(
+                Pack::parse(bytes.into_boxed_slice()).is_none(),
+                "{label} must be rejected"
+            );
+        }
+
+        // 4. Expanded 96^3 volume budget accepts PowerPlantT3 [80, 76, 80] and rejects > 96^3.
+        let large_building = build(3, 300, 2048, 2048, 2048, 1024, [80, 76, 80]);
+        assert!(
+            Pack::parse(large_building.into_boxed_slice()).is_some(),
+            "[80, 76, 80] must fit within 96^3 budget"
+        );
+        let oversized = build(3, 300, 2048, 2048, 2048, 1024, [100, 100, 100]);
+        assert!(
+            Pack::parse(oversized.into_boxed_slice()).is_none(),
+            "[100, 100, 100] exceeds 96^3 budget and must be rejected"
+        );
     }
 }

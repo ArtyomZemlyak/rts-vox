@@ -1,0 +1,600 @@
+//! Pooled dynamic combat muzzle-flash and explosion ground-bounce point lights.
+//!
+//! Strictly bounded to `MAX_COMBAT_LIGHTS` (`12`) non-shadow-casting `PointLight`
+//! entities reused in-place with zero per-shot entity spawn/despawn churn.
+//! All decay curves are pure functions of authoritative simulation time so lights
+//! freeze cleanly on pause, survive replay restore identically, and shut off in
+//! `F3` voxel or metric diagnostic views.
+use super::*;
+use fire::timeline::{self, Kind};
+use sim_core::blast::battle::Weapon as BattleWeapon;
+
+pub const MAX_COMBAT_LIGHTS: usize = 12;
+
+/// Warm incandescent amber-orange for kinetic/shell blasts & artillery muzzle flashes.
+pub const AMBER_ORANGE: Color = Color::srgb(1.0, 0.56, 0.16);
+/// Electric cyan for energy/quantum railgun muzzle flashes & blasts.
+pub const ELECTRIC_CYAN: Color = Color::srgb(0.24, 0.86, 1.0);
+/// Violet-magenta for annihilation muzzle flashes & blasts.
+pub const VIOLET_MAGENTA: Color = Color::srgb(0.82, 0.36, 1.0);
+
+#[derive(Component)]
+pub(super) struct CombatLightSlot(pub usize);
+
+#[derive(Clone, Copy, Debug)]
+struct ActiveLight {
+    pos: Vec3,
+    color: Color,
+    intensity: f32,
+    range: f32,
+    radius: f32,
+    born: f32,
+}
+
+#[derive(Resource, Default)]
+pub(super) struct CombatLightPool {
+    spawned: bool,
+    generation: Option<u64>,
+    scratch: Vec<ActiveLight>,
+}
+
+/// Pure simulation-aged exponential decay with a smooth final-15% taper so
+/// pooled lights never pop off abruptly at `max_age`.
+#[inline]
+fn eval_intensity(peak: f32, decay_rate: f32, max_age: f32, age: f32) -> f32 {
+    if !age.is_finite() || age < 0.0 || age >= max_age || peak <= 0.0 || max_age <= 0.0 {
+        return 0.0;
+    }
+    let exp_decay = (-age * decay_rate).exp();
+    let tail = ((max_age - age) / (max_age * 0.15)).clamp(0.0, 1.0);
+    let smooth_tail = tail * tail * (3.0 - 2.0 * tail);
+    peak * exp_decay * smooth_tail
+}
+
+#[inline]
+fn muzzle_color_and_profile(weapon: Option<BattleWeapon>, energy: bool, anni: bool) -> (Color, f32, f32, f32, f32, f32) {
+    // Returns `(color, base_peak, base_range, radius, decay_rate, max_age)`.
+    match weapon {
+        Some(BattleWeapon::Annihilation) => (VIOLET_MAGENTA, 11_000_000.0, 60.0, 2.5, 9.0, 0.42),
+        Some(BattleWeapon::Energy) => (ELECTRIC_CYAN, 7_500_000.0, 48.0, 2.0, 11.0, 0.34),
+        Some(_) => (AMBER_ORANGE, 5_500_000.0, 42.0, 1.8, 14.0, 0.28),
+        None if anni => (VIOLET_MAGENTA, 11_000_000.0, 60.0, 2.5, 9.0, 0.42),
+        None if energy => (ELECTRIC_CYAN, 7_500_000.0, 48.0, 2.0, 11.0, 0.34),
+        None => (AMBER_ORANGE, 5_500_000.0, 42.0, 1.8, 14.0, 0.28),
+    }
+}
+
+fn collect_active(scene: &Scene, fx: &fire::Effects, now: f32, out: &mut Vec<ActiveLight>) {
+    out.clear();
+    let sim = &scene.sim;
+    let battle = sim.battle_mode();
+
+    for e in &fx.timeline.events {
+        let age = now - e.born;
+        if age < 0.0 {
+            continue;
+        }
+        match e.kind {
+            Kind::Blast => {
+                let scale = (e.radius / 22.0).clamp(0.6, 2.2);
+                let intensity = eval_intensity(22_000_000.0 * scale, 4.2, 0.85, age);
+                if intensity > 1.0 {
+                    out.push(ActiveLight {
+                        pos: e.at + Vec3::Y * (3.5 * scale.min(1.5)),
+                        color: AMBER_ORANGE,
+                        intensity,
+                        range: (75.0 * scale).clamp(55.0, 145.0),
+                        radius: 4.0,
+                        born: e.born,
+                    });
+                }
+            }
+            Kind::Muzzle => {
+                let weapon = if battle && e.source != u32::MAX {
+                    sim.battle_weapon(e.source as usize)
+                } else {
+                    None
+                };
+                let (color, base_peak, base_range, radius, decay_rate, max_age) =
+                    muzzle_color_and_profile(weapon, scene.energy, scene.anni);
+                let scale = e.radius.clamp(0.7, 2.0);
+                let intensity = eval_intensity(base_peak * scale, decay_rate, max_age, age);
+                if intensity > 1.0 {
+                    out.push(ActiveLight {
+                        pos: e.at + e.axis.normalize_or_zero() * 1.2 + Vec3::Y * 0.6,
+                        color,
+                        intensity,
+                        range: (base_range * scale).clamp(32.0, 96.0),
+                        radius,
+                        born: e.born,
+                    });
+                }
+            }
+            Kind::Metal => {
+                let intensity = eval_intensity(4_000_000.0, 18.0, 0.22, age);
+                if intensity > 1.0 {
+                    out.push(ActiveLight {
+                        pos: e.at + e.axis.normalize_or(Vec3::Y) * 1.5,
+                        color: AMBER_ORANGE,
+                        intensity,
+                        range: 32.0,
+                        radius: 1.5,
+                        born: e.born,
+                    });
+                }
+            }
+            // Unit wrecks (`Kind::Wreck`) already have dedicated `fire::DeathLight` slots.
+            Kind::Wreck | Kind::Splash | Kind::Wake => {}
+        }
+    }
+
+    // Energy & annihilation battle impacts recorded in `fire::Effects`.
+    for &(impact, tick) in fx.energy_impacts() {
+        let born = timeline::seconds(tick, 0.0);
+        let age = now - born;
+        if age < 0.0 {
+            continue;
+        }
+        let (color, peak, range, radius, decay_rate, max_age, lift) = match impact.weapon {
+            BattleWeapon::Annihilation => (VIOLET_MAGENTA, 42_000_000.0, 115.0, 5.0, 3.4, 1.0, 5.5),
+            BattleWeapon::Energy => (ELECTRIC_CYAN, 28_000_000.0, 88.0, 4.0, 5.0, 0.72, 4.5),
+            _ => continue,
+        };
+        let intensity = eval_intensity(peak, decay_rate, max_age, age);
+        if intensity > 1.0 {
+            out.push(ActiveLight {
+                pos: Vec3::from(impact.at.map(|v| v as f32)) + Vec3::Y * lift,
+                color,
+                intensity,
+                range,
+                radius,
+                born,
+            });
+        }
+    }
+
+    // Solo-range (`!battle_mode`) direct energy/annihilation bolts on layout maps
+    // (where legacy `BlastLight` is disabled).
+    if !battle && sim.layout.is_some() && (scene.energy || scene.anni) {
+        if let Some(at) = sim.impact {
+            let born = timeline::seconds(sim.impact_tick.saturating_add(1), 0.0);
+            let age = now - born;
+            let (color, peak, range, radius, decay_rate, max_age, lift) = if scene.anni {
+                (VIOLET_MAGENTA, 42_000_000.0, 115.0, 5.0, 3.4, 1.0, 5.5)
+            } else {
+                (ELECTRIC_CYAN, 28_000_000.0, 88.0, 4.0, 5.0, 0.72, 4.5)
+            };
+            let intensity = eval_intensity(peak, decay_rate, max_age, age);
+            if intensity > 1.0 {
+                out.push(ActiveLight {
+                    pos: Vec3::from(at.map(|v| v as f32)) + Vec3::Y * lift,
+                    color,
+                    intensity,
+                    range,
+                    radius,
+                    born,
+                });
+            }
+        }
+        if sim.fire_tick > 0 {
+            let born = timeline::seconds(sim.fire_tick.saturating_add(1), 0.0);
+            let age = now - born;
+            let (color, peak, range, radius, decay_rate, max_age) =
+                muzzle_color_and_profile(None, scene.energy, scene.anni);
+            let intensity = eval_intensity(peak, decay_rate, max_age, age);
+            if intensity > 1.0 {
+                let muzzle = sim.muzzle();
+                let pos = Vec3::from(muzzle.map(|v| v.to_f64_lossy() as f32)) + Vec3::Y * 0.6;
+                out.push(ActiveLight {
+                    pos,
+                    color,
+                    intensity,
+                    range,
+                    radius,
+                    born,
+                });
+            }
+        }
+    }
+
+    // Prioritize brightest active flashes first, then newest, then deterministic position order.
+    out.sort_by(|a, b| {
+        b.intensity
+            .total_cmp(&a.intensity)
+            .then_with(|| b.born.total_cmp(&a.born))
+            .then_with(|| a.pos.x.to_bits().cmp(&b.pos.x.to_bits()))
+            .then_with(|| a.pos.y.to_bits().cmp(&b.pos.y.to_bits()))
+            .then_with(|| a.pos.z.to_bits().cmp(&b.pos.z.to_bits()))
+    });
+    out.truncate(MAX_COMBAT_LIGHTS);
+}
+
+#[inline]
+fn apply_slot(active: Option<&ActiveLight>, light: &mut PointLight, transform: &mut Transform) {
+    if let Some(sample) = active {
+        light.color = sample.color;
+        light.intensity = sample.intensity;
+        light.range = sample.range;
+        light.radius = sample.radius;
+        light.shadow_maps_enabled = false;
+        transform.translation = sample.pos;
+    } else {
+        light.intensity = 0.0;
+        light.shadow_maps_enabled = false;
+    }
+}
+
+/// Synchronize the fixed `MAX_COMBAT_LIGHTS` (`12`) non-shadow-casting `PointLight`
+/// pool from authoritative simulation-timed combat events.
+pub(super) fn sync(
+    mut commands: Commands,
+    scene: Res<Scene>,
+    fx: Res<fire::Effects>,
+    geometry: Option<Res<PolygonModels>>,
+    lab: Option<Res<laboratory::Laboratory>>,
+    mut pool: ResMut<CombatLightPool>,
+    mut lights: Query<(&CombatLightSlot, &mut PointLight, &mut Transform)>,
+) {
+    let diagnostic = geometry.is_some_and(|g| !g.0)
+        || lab.as_ref().is_some_and(|l| l.metric_mode() != 0);
+    let now = timeline::seconds(scene.sim.tick, scene.visual_fraction());
+
+    if pool.generation != Some(scene.generation) {
+        pool.generation = Some(scene.generation);
+        pool.scratch.clear();
+    }
+
+    if diagnostic {
+        pool.scratch.clear();
+    } else {
+        let mut scratch = std::mem::take(&mut pool.scratch);
+        collect_active(&scene, &fx, now, &mut scratch);
+        pool.scratch = scratch;
+    }
+
+    if !pool.spawned {
+        pool.spawned = true;
+        for slot in 0..MAX_COMBAT_LIGHTS {
+            let mut light = PointLight {
+                color: AMBER_ORANGE,
+                intensity: 0.0,
+                range: 64.0,
+                radius: 2.0,
+                shadow_maps_enabled: false,
+                ..default()
+            };
+            let mut transform = Transform::default();
+            apply_slot(pool.scratch.get(slot), &mut light, &mut transform);
+            commands.spawn((CombatLightSlot(slot), light, transform));
+        }
+        return;
+    }
+
+    for (slot, mut light, mut transform) in &mut lights {
+        apply_slot(pool.scratch.get(slot.0), &mut light, &mut transform);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim_core::blast::battle::Impact;
+
+    fn test_scene_at(tick: u32, acc: f32, paused: bool) -> Scene {
+        let mut sim =
+            BlastRange::with_layout(config(false, false), fire::effects_battle_layout()).unwrap();
+        sim.tick = tick;
+        Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc,
+            present_alpha: Some((
+                1,
+                tick,
+                acc.to_bits(),
+                (acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0),
+            )),
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        }
+    }
+
+    fn snapshot_lights(app: &mut App) -> Vec<(Entity, usize, Color, f32, f32, bool, Vec3)> {
+        let mut q = app
+            .world_mut()
+            .query::<(Entity, &CombatLightSlot, &PointLight, &Transform)>();
+        let mut rows: Vec<_> = q
+            .iter(app.world())
+            .map(|(e, s, l, t)| {
+                (
+                    e,
+                    s.0,
+                    l.color,
+                    l.intensity,
+                    l.range,
+                    l.shadow_maps_enabled,
+                    t.translation,
+                )
+            })
+            .collect();
+        rows.sort_by_key(|r| r.1);
+        rows
+    }
+
+    #[test]
+    fn combat_lights_pool_cap_zero_churn_and_priority() {
+        let mut app = App::new();
+        let scene = test_scene_at(20, 0.0, false);
+        let now = timeline::seconds(20, 0.0);
+        let mut fx = fire::Effects::default();
+        // Push 20 concurrent events: 15 older dimmer blasts + 5 newer larger blasts.
+        for i in 0..15u32 {
+            fx.timeline.push(
+                Kind::Blast,
+                i,
+                Vec3::new(i as f32 * 5.0, 16.0, 100.0),
+                Vec3::Y,
+                16.0,
+                now - 0.35,
+            );
+        }
+        for i in 0..5u32 {
+            fx.timeline.push(
+                Kind::Blast,
+                100 + i,
+                Vec3::new(500.0 + i as f32 * 5.0, 16.0, 200.0),
+                Vec3::Y,
+                34.0,
+                now - 0.01,
+            );
+        }
+
+        app.insert_resource(scene)
+            .insert_resource(fx)
+            .insert_resource(PolygonModels(true))
+            .init_resource::<CombatLightPool>()
+            .add_systems(Update, sync);
+
+        app.update();
+        let frame0 = snapshot_lights(&mut app);
+        assert_eq!(frame0.len(), MAX_COMBAT_LIGHTS);
+        assert!(frame0.iter().all(|r| !r.5), "shadow_maps_enabled must be false");
+        assert!(frame0.iter().all(|r| r.3 > 0.0), "all 12 slots populated under saturation");
+        // The 5 freshest/brightest blasts (x >= 500) must claim slots 0..5 ahead of older blasts.
+        for slot in 0..5 {
+            assert!(
+                frame0[slot].6.x >= 500.0,
+                "brightest/newest blast should occupy top slot {slot}, got pos {:?}",
+                frame0[slot].6
+            );
+        }
+        for w in frame0.windows(2) {
+            assert!(
+                w[0].3 >= w[1].3,
+                "active lights must be ordered brightest-first: {} < {}",
+                w[0].3,
+                w[1].3
+            );
+        }
+
+        // Advance with additional bursts and verify ZERO entity spawn/despawn churn!
+        let entities_before: Vec<Entity> = frame0.iter().map(|r| r.0).collect();
+        {
+            let mut fx = app.world_mut().resource_mut::<fire::Effects>();
+            for i in 0..10u32 {
+                fx.timeline.push(
+                    Kind::Muzzle,
+                    u32::MAX,
+                    Vec3::new(800.0 + i as f32, 18.0, 300.0),
+                    Vec3::X,
+                    1.5,
+                    now + 0.05,
+                );
+            }
+        }
+        app.world_mut().resource_mut::<Scene>().sim.tick = 21;
+        app.update();
+        let frame1 = snapshot_lights(&mut app);
+        let entities_after: Vec<Entity> = frame1.iter().map(|r| r.0).collect();
+        assert_eq!(frame1.len(), MAX_COMBAT_LIGHTS);
+        assert_eq!(
+            entities_before, entities_after,
+            "combat light pool must reuse the exact 12 pre-spawned entities with zero churn"
+        );
+    }
+
+    #[test]
+    fn combat_lights_sim_time_decay_pause_freeze_and_f3_off() {
+        let mut app = App::new();
+        let scene = test_scene_at(40, 0.0, false);
+        let born = timeline::seconds(40, 0.0);
+        let mut fx = fire::Effects::default();
+        fx.timeline
+            .push(Kind::Blast, 1, Vec3::new(120.0, 16.0, 120.0), Vec3::Y, 22.0, born);
+
+        app.insert_resource(scene)
+            .insert_resource(fx)
+            .insert_resource(PolygonModels(true))
+            .init_resource::<CombatLightPool>()
+            .add_systems(Update, sync);
+
+        app.update();
+        let i_t0 = snapshot_lights(&mut app)[0].3;
+        assert!(i_t0 > 20_000_000.0, "fresh blast should be at peak intensity, got {i_t0}");
+
+        // Pause: calling update repeatedly without advancing sim tick/acc freezes intensity bitwise.
+        app.world_mut().resource_mut::<Scene>().paused = true;
+        app.update();
+        let i_paused_1 = snapshot_lights(&mut app)[0].3;
+        app.update();
+        let i_paused_2 = snapshot_lights(&mut app)[0].3;
+        assert_eq!(i_t0, i_paused_1);
+        assert_eq!(i_paused_1, i_paused_2);
+
+        // Advance simulation time by 0.25s (5 ticks @ 20 TPS) -> smooth exponential decay.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.paused = false;
+            s.sim.tick = 45;
+        }
+        app.update();
+        let i_t25 = snapshot_lights(&mut app)[0].3;
+        assert!(i_t25 > 0.0 && i_t25 < i_t0 * 0.5, "expected smooth decay at +0.25s: {i_t25} vs {i_t0}");
+
+        // F3 voxel mode turns off all pooled combat lights cleanly without despawning them.
+        app.world_mut().resource_mut::<PolygonModels>().0 = false;
+        app.update();
+        let f3_rows = snapshot_lights(&mut app);
+        assert_eq!(f3_rows.len(), MAX_COMBAT_LIGHTS);
+        assert!(f3_rows.iter().all(|r| r.3 == 0.0));
+
+        // Leaving F3 restores the exact sim-timed intensity!
+        app.world_mut().resource_mut::<PolygonModels>().0 = true;
+        app.update();
+        assert_eq!(snapshot_lights(&mut app)[0].3, i_t25);
+
+        // Past max_age (0.85s = 17 ticks) -> cleanly decays to 0.0.
+        app.world_mut().resource_mut::<Scene>().sim.tick = 60;
+        app.update();
+        assert_eq!(snapshot_lights(&mut app)[0].3, 0.0);
+    }
+
+    #[test]
+    fn combat_lights_color_differentiation_blast_energy_and_anni() {
+        let mut app = App::new();
+        let scene = test_scene_at(30, 0.0, false);
+        let born = timeline::seconds(30, 0.0);
+        let mut fx = fire::Effects::default();
+
+        // 1. Kinetic/shell blast -> AMBER_ORANGE
+        fx.timeline
+            .push(Kind::Blast, 1, Vec3::new(100.0, 16.0, 100.0), Vec3::Y, 22.0, born);
+        // 2. Energy impact -> ELECTRIC_CYAN
+        fx.push_energy_impact_for_test(
+            Impact {
+                at: [200, 16, 100],
+                from: [180, 16, 100],
+                weapon: BattleWeapon::Energy,
+            },
+            30,
+        );
+        // 3. Annihilation impact -> VIOLET_MAGENTA
+        fx.push_energy_impact_for_test(
+            Impact {
+                at: [300, 16, 100],
+                from: [280, 16, 100],
+                weapon: BattleWeapon::Annihilation,
+            },
+            30,
+        );
+
+        app.insert_resource(scene)
+            .insert_resource(fx)
+            .insert_resource(PolygonModels(true))
+            .init_resource::<CombatLightPool>()
+            .add_systems(Update, sync);
+
+        app.update();
+        let rows = snapshot_lights(&mut app);
+        let active: Vec<_> = rows.iter().filter(|r| r.3 > 0.0).collect();
+        assert_eq!(active.len(), 3);
+
+        let color_near = |target_x: f32| {
+            active
+                .iter()
+                .find(|r| (r.6.x - target_x).abs() < 1.0)
+                .map(|r| r.2)
+                .expect("expected active combat light at target_x")
+        };
+        assert_eq!(color_near(100.0), AMBER_ORANGE);
+        assert_eq!(color_near(200.0), ELECTRIC_CYAN);
+        assert_eq!(color_near(300.0), VIOLET_MAGENTA);
+
+        // Verify muzzle weapon profiles match the same 3-color palette.
+        assert_eq!(
+            muzzle_color_and_profile(Some(BattleWeapon::Siege), false, false).0,
+            AMBER_ORANGE
+        );
+        assert_eq!(
+            muzzle_color_and_profile(Some(BattleWeapon::Energy), false, false).0,
+            ELECTRIC_CYAN
+        );
+        assert_eq!(
+            muzzle_color_and_profile(Some(BattleWeapon::Annihilation), false, false).0,
+            VIOLET_MAGENTA
+        );
+    }
+
+    #[test]
+    fn combat_lights_clean_reset_and_replay() {
+        let mut app = App::new();
+        let scene = test_scene_at(50, 0.0, false);
+        let born = timeline::seconds(50, 0.0);
+        let mut fx = fire::Effects::default();
+        fx.timeline
+            .push(Kind::Blast, 1, Vec3::new(150.0, 16.0, 150.0), Vec3::Y, 24.0, born);
+        let saved_fx = fx.clone();
+
+        app.insert_resource(scene)
+            .insert_resource(fx)
+            .insert_resource(PolygonModels(true))
+            .init_resource::<CombatLightPool>()
+            .add_systems(Update, sync);
+
+        app.update();
+        let before = snapshot_lights(&mut app);
+        assert!(before[0].3 > 0.0);
+        let entities: Vec<Entity> = before.iter().map(|r| r.0).collect();
+
+        // Scene reset (`generation` bumps + `fx.clear()`) -> all 12 pooled lights drop cleanly to 0.0.
+        app.world_mut().resource_mut::<fire::Effects>().clear();
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.generation += 1;
+            s.sim.tick = 0;
+        }
+        app.update();
+        let reset = snapshot_lights(&mut app);
+        assert_eq!(reset.len(), MAX_COMBAT_LIGHTS);
+        assert_eq!(reset.iter().map(|r| r.0).collect::<Vec<_>>(), entities);
+        assert!(reset.iter().all(|r| r.3 == 0.0));
+
+        // Replay restore brings back the exact intensity at tick 50 with zero entity churn.
+        app.world_mut()
+            .resource_mut::<fire::Effects>()
+            .restore_replay(saved_fx);
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.generation += 1;
+            s.sim.tick = 50;
+        }
+        app.update();
+        let replayed = snapshot_lights(&mut app);
+        assert_eq!(replayed.iter().map(|r| r.0).collect::<Vec<_>>(), entities);
+        assert_eq!(replayed[0].3, before[0].3);
+    }
+}

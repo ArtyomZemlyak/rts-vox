@@ -834,7 +834,10 @@ mod tests {
             assert!(is_foundry(pack));
             assert!(matches(pack, source), "{kind:?}");
             assert!(std::ptr::eq(super::super::catalog_pack(pack.catalog_index()).unwrap(), pack));
-            assert_eq!(pack.pbr_textures().is_some(), kind.fleet_tank());
+            assert_eq!(pack.pbr_textures().is_some(), pack.is_pbr());
+            if kind.fleet_tank() {
+                assert!(pack.is_pbr(), "{kind:?} must remain a VXM2 PBR pack");
+            }
             assert_eq!(pack.catalog_index(), INDEX_BASE + kind.index() as u8);
             assert!(pack.matches(&unit.body), "{kind:?} pack mismatch");
             assert!(!pack.title.is_empty() && !pack.callsign.is_empty());

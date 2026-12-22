@@ -48,6 +48,8 @@ mod damage_art;
 mod fire;
 #[path = "blast/camera_impulse.rs"]
 mod camera_impulse;
+#[path = "blast/combat_lights.rs"]
+mod combat_lights;
 #[path = "blast/fragments.rs"]
 mod fragments;
 #[path = "blast/battle_maps.rs"]
@@ -1644,6 +1646,7 @@ fn main() {
         })
         .init_resource::<fragments::batches::Enabled>()
         .init_resource::<fire::Effects>()
+        .init_resource::<combat_lights::CombatLightPool>()
         .init_resource::<camera_impulse::ImpulseState>()
         .init_resource::<workbench::ShieldFlashes>()
         .init_resource::<workbench::ControlGroups>()
@@ -1752,7 +1755,7 @@ fn main() {
                         laboratory::metrics_terrain_offset,
                     )
                         .chain(),
-                    fire::draw,
+                    (fire::draw, combat_lights::sync).chain(),
                     weapon_art,
                     animate_energy,
                     overview::sync,

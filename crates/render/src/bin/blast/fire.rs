@@ -234,6 +234,17 @@ impl Effects {
             })
             .collect()
     }
+    pub(super) fn energy_impacts(&self) -> &[(sim_core::blast::battle::Impact, u32)] {
+        &self.energy_impacts
+    }
+    #[cfg(test)]
+    pub(super) fn push_energy_impact_for_test(
+        &mut self,
+        impact: sim_core::blast::battle::Impact,
+        tick: u32,
+    ) {
+        self.energy_impacts.push((impact, tick));
+    }
     pub(super) fn nuclear_focus(&self, now: f32) -> Option<(Vec3, f32)> {
         self.nuclear.last().and_then(|&(at, born)| {
             let age = (now - born).max(0.0);
@@ -2118,7 +2129,7 @@ fn fire_mesh(mut buf: MeshBuf) -> Mesh {
 // A level, unobstructed battle field for effects tests. The old cover
 // layout places current Foundry hulls against the wall and course ramps.
 #[cfg(test)]
-fn effects_battle_layout() -> RangeLayout {
+pub(super) fn effects_battle_layout() -> RangeLayout {
     let mut layout = RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
     layout.battle = true;
     layout.clear_min = [64, 64];

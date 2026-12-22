@@ -1104,16 +1104,34 @@ mod tests {
         let mut bank = PbrMaterialBank::default();
         StudioMaps::start(None).finish(&mut bank, &mut images, &mut materials);
         assert!(bank.entries.is_empty() && images.is_empty());
-        let packs: Vec<_> = RangeUnitKind::ALL.into_iter().filter(|k| k.fleet_tank()).map(|kind| {
-            let template = sim_core::blast::foundry::template(kind).unwrap();
-            render::model::polygon::bound(template).unwrap().catalog_index()
-        }).collect();
+        let pbr_kinds: Vec<_> = RangeUnitKind::ALL
+            .into_iter()
+            .filter(|&kind| {
+                sim_core::blast::foundry::template(kind)
+                    .and_then(render::model::polygon::bound)
+                    .is_some_and(|pack| pack.is_pbr())
+            })
+            .collect();
+        for kind in RangeUnitKind::ALL.into_iter().filter(|k| k.fleet_tank()) {
+            assert!(
+                pbr_kinds.contains(&kind),
+                "fleet hero {kind:?} must remain a VXM2 PBR pack"
+            );
+        }
+        let packs: Vec<_> = pbr_kinds
+            .iter()
+            .map(|&kind| {
+                let template = sim_core::blast::foundry::template(kind).unwrap();
+                render::model::polygon::bound(template).unwrap().catalog_index()
+            })
+            .collect();
+        let n = packs.len();
         bank.hardware_bc = true;
         let mut warm = StudioMaps::start(packs.iter().chain(&packs).copied());
         assert_eq!(warm.0.len(), 2);
         warm.finish(&mut bank, &mut images, &mut materials);
-        assert_eq!(bank.entries.len(), 4);
-        for kind in RangeUnitKind::ALL.into_iter().filter(|k| k.fleet_tank()) {
+        assert_eq!(bank.entries.len(), n);
+        for kind in pbr_kinds {
             let template = sim_core::blast::foundry::template(kind).unwrap();
             let pack = render::model::polygon::bound(template).unwrap();
             let shell = Surface::Shell(pack.catalog_index());
@@ -1125,13 +1143,30 @@ mod tests {
             assert_eq!(bank.burned_for(&cold), Some(dead.clone()));
             assert_eq!(bank.surface(shell, PbrState::Powered, &mut images, &mut materials), Some(live.clone()));
             assert_eq!(count, images.len());
-            assert!(materials.get(&live).unwrap().emissive_texture.is_some());
+            let tex = pack.pbr_textures().unwrap();
+            assert_eq!(
+                materials.get(&live).unwrap().emissive_texture.is_some(),
+                tex.emissive_qoi.is_some(),
+                "{kind:?}"
+            );
+            let albedo_handle = materials.get(&live).unwrap().base_color_texture.as_ref().unwrap();
+            let albedo_side = images.get(albedo_handle).unwrap().texture_descriptor.size.width;
             let orm = materials.get(&dead).unwrap().metallic_roughness_texture.as_ref().unwrap();
             let burned = images.get(orm).unwrap();
-            if pack.pbr_textures().unwrap().burned_orm.is_some() {
-                assert_eq!(burned.texture_descriptor.size.width, 2048);
-                assert_eq!(burned.texture_descriptor.mip_level_count, 12);
-                assert_eq!(burned.data.as_ref().unwrap().len(), 5_592_432);
+            if tex.burned_orm.is_some() {
+                match albedo_side {
+                    2048 => {
+                        assert_eq!(burned.texture_descriptor.size.width, 1024, "{kind:?}");
+                        assert_eq!(burned.texture_descriptor.mip_level_count, 11, "{kind:?}");
+                        assert_eq!(burned.data.as_ref().unwrap().len(), 1_398_128, "{kind:?}");
+                    }
+                    4096 => {
+                        assert_eq!(burned.texture_descriptor.size.width, 2048, "{kind:?}");
+                        assert_eq!(burned.texture_descriptor.mip_level_count, 12, "{kind:?}");
+                        assert_eq!(burned.data.as_ref().unwrap().len(), 5_592_432, "{kind:?}");
+                    }
+                    other => panic!("unexpected VXM2 v2/v3 albedo side {other} for {kind:?}"),
+                }
             } else {
                 assert_eq!(burned.texture_descriptor.size.width, 1024);
                 assert_eq!(burned.texture_descriptor.mip_level_count, 11);
@@ -1141,14 +1176,14 @@ mod tests {
                 assert!(materials.get(&handle).unwrap().emissive_texture.is_none());
             }
         }
-        assert_eq!(bank.entries.len(), 4);
-        // Four shell packs (three states, five images each), plus exactly
+        assert_eq!(bank.entries.len(), n);
+        // `n` shell packs (three states, five images each), plus exactly
         // one shared cut (two cold states and eight hot, four images).
-        assert_eq!((materials.len(), images.len()), (4 * 3 + 10, 4 * 5 + 4));
+        assert_eq!((materials.len(), images.len()), (n * 3 + 10, n * 5 + 4));
         let hot = bank.cut.as_ref().unwrap().hot[0].clone();
         assert_eq!(bank.surface_at(Surface::Cut, PbrState::Unpowered, Some(0),
             &mut images, &mut materials), Some(hot));
-        assert_eq!((materials.len(), images.len()), (22, 24));
+        assert_eq!((materials.len(), images.len()), (n * 3 + 10, n * 5 + 4));
     }
 
     #[test]

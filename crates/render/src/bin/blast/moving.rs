@@ -245,8 +245,17 @@ pub(super) struct AegisHoverGlow {
 const AEGIS_HOVER_GLOW_INTENSITY: f32 = 24_000.0;
 const AEGIS_HOVER_GLOW_RANGE: f32 = 5.5;
 
+#[inline]
+fn has_hover_glow(kind: RangeUnitKind) -> bool {
+    matches!(
+        kind,
+        RangeUnitKind::AegisVortexT1 | RangeUnitKind::EidolonTank
+    )
+}
+
 /// Non-shadow-casting ventral cyan grav-drive bounce light under alive, powered
-/// `AegisVortexT1` hover tanks; disabled when dead, unpowered, or in `F3` voxel mode.
+/// `AegisVortexT1` and `EidolonTank` (`NIMBUS-H`) hover tanks; disabled when
+/// dead, unpowered, or in `F3` voxel mode.
 pub fn aegis_hover_glow(
     mut commands: Commands,
     scene: Res<Scene>,
@@ -263,7 +272,7 @@ pub fn aegis_hover_glow(
     }
     let f3_voxels = geometry.is_some_and(|g| !g.0);
     for id in state.1..scene.sim.units.len() {
-        if scene.sim.units[id].kind != RangeUnitKind::AegisVortexT1 {
+        if !has_hover_glow(scene.sim.units[id].kind) {
             continue;
         }
         let unit = &scene.sim.units[id];
@@ -294,7 +303,7 @@ pub fn aegis_hover_glow(
             continue;
         };
         if f3_voxels
-            || unit.kind != RangeUnitKind::AegisVortexT1
+            || !has_hover_glow(unit.kind)
             || !unit.status.alive
             || !unit.status.engine
         {
@@ -5999,7 +6008,8 @@ mod tests {
         let mut scene = stationary_test_scene();
         scene.sim.units = vec![
             RangeUnit::of_kind(RangeUnitKind::AegisVortexT1, [200, 16, 200]),
-            RangeUnit::of_kind(RangeUnitKind::Tank, [220, 16, 200]),
+            RangeUnit::of_kind(RangeUnitKind::EidolonTank, [212, 16, 200]),
+            RangeUnit::of_kind(RangeUnitKind::Tank, [224, 16, 200]),
         ];
         let mut app = App::new();
         app.insert_resource(scene)
@@ -6007,39 +6017,60 @@ mod tests {
             .insert_resource(PolygonModels(true))
             .add_systems(Update, aegis_hover_glow);
 
-        let query_light = |app: &mut App| -> Vec<(f32, f32, bool)> {
+        let query_lights = |app: &mut App| -> Vec<(usize, f32, f32, bool)> {
             let mut q = app.world_mut().query::<(&AegisHoverGlow, &PointLight)>();
-            q.iter(app.world())
-                .map(|(_, l)| (l.intensity, l.range, l.shadow_maps_enabled))
-                .collect()
+            let mut rows: Vec<_> = q
+                .iter(app.world())
+                .map(|(g, l)| (g.unit, l.intensity, l.range, l.shadow_maps_enabled))
+                .collect();
+            rows.sort_by_key(|r| r.0);
+            rows
         };
 
-        // Alive + powered + polygonal -> active cyan PointLight on Aegis only.
+        // Alive + powered + polygonal -> active cyan PointLight on Aegis & Eidolon only (not Tank).
         app.update();
-        assert_eq!(query_light(&mut app), vec![(AEGIS_HOVER_GLOW_INTENSITY, AEGIS_HOVER_GLOW_RANGE, false)]);
+        assert_eq!(
+            query_lights(&mut app),
+            vec![
+                (0, AEGIS_HOVER_GLOW_INTENSITY, AEGIS_HOVER_GLOW_RANGE, false),
+                (1, AEGIS_HOVER_GLOW_INTENSITY, AEGIS_HOVER_GLOW_RANGE, false),
+            ]
+        );
 
-        // F3 voxel inspection active -> intensity drops to 0.0.
+        // F3 voxel inspection active -> both hover lights drop to 0.0.
         app.world_mut().resource_mut::<PolygonModels>().0 = false;
         app.update();
-        assert_eq!(query_light(&mut app)[0].0, 0.0);
+        assert_eq!(query_lights(&mut app)[0].1, 0.0);
+        assert_eq!(query_lights(&mut app)[1].1, 0.0);
 
-        // Restoring polygonal mode -> intensity returns.
+        // Restoring polygonal mode -> both return.
         app.world_mut().resource_mut::<PolygonModels>().0 = true;
         app.update();
-        assert_eq!(query_light(&mut app)[0].0, AEGIS_HOVER_GLOW_INTENSITY);
+        assert_eq!(query_lights(&mut app)[0].1, AEGIS_HOVER_GLOW_INTENSITY);
+        assert_eq!(query_lights(&mut app)[1].1, AEGIS_HOVER_GLOW_INTENSITY);
 
-        // Engine destroyed (unpowered) -> intensity drops to 0.0.
+        // Engine destroyed on EidolonTank only -> Eidolon drops to 0.0 while Aegis stays lit.
+        app.world_mut().resource_mut::<Scene>().sim.units[1].status.engine = false;
+        app.update();
+        assert_eq!(query_lights(&mut app)[0].1, AEGIS_HOVER_GLOW_INTENSITY);
+        assert_eq!(query_lights(&mut app)[1].1, 0.0);
+
+        // Engine destroyed on Aegis -> both off.
         app.world_mut().resource_mut::<Scene>().sim.units[0].status.engine = false;
         app.update();
-        assert_eq!(query_light(&mut app)[0].0, 0.0);
+        assert_eq!(query_lights(&mut app)[0].1, 0.0);
+        assert_eq!(query_lights(&mut app)[1].1, 0.0);
 
-        // Restore engine, then kill unit -> intensity drops to 0.0.
+        // Restore engines, then kill both units -> both drop to 0.0.
         {
             let mut s = app.world_mut().resource_mut::<Scene>();
             s.sim.units[0].status.engine = true;
             s.sim.units[0].status.alive = false;
+            s.sim.units[1].status.engine = true;
+            s.sim.units[1].status.alive = false;
         }
         app.update();
-        assert_eq!(query_light(&mut app)[0].0, 0.0);
+        assert_eq!(query_lights(&mut app)[0].1, 0.0);
+        assert_eq!(query_lights(&mut app)[1].1, 0.0);
     }
 }
