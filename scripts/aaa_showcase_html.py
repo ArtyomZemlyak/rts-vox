@@ -55,6 +55,7 @@ def _bundle(source: str, web_root: Path) -> str:
 
 CAPTIONS = {"clean":"Целая модель · вид спереди", "rear":"Корма", "duel":"Дуэль", "ready":"Исходная позиция",
             "scene_break":"Разрушение · центральный удар",
+            "damage_mesh":"Сетка повреждений · привязка к вокселям",
             "cells":"F3 · Воксели", "grid":"F4 · Сетка", "break":"Момент разрушения",
             "after6":"Через 6 тиков", "after180":"Через 180 тиков", "cold":"Остывший остов",
             "survival":"Повреждённая машина · ядро цело",
@@ -197,7 +198,7 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
     generation = "V9" if all((Path(e["baked_dir"])/"story.json").is_file() for e in entries) else "V8"
     phase4 = all(e.get("phase4") for e in entries)
     if phase4:
-        generation = "Phase 4"
+        generation = "Phase 6" if any(e.get("phase6") for e in entries) else "Phase 4"
     shots_title = "Ракурсы модели · VXM2" if phase4 else "Игровые кадры · blast.exe · AgX"
     payload = json.dumps(cards_data, ensure_ascii=False).replace("<", "\\u003c")
     html = f"""<!doctype html>
@@ -244,15 +245,36 @@ def build_showcase(entries: list[dict], out_html: Path, web_root: Path = Path(".
   button.ctrl:hover {{ border-color: var(--accent); color: #fff; }}
   #lightbox {{ position: fixed; inset: 0; background: rgba(4, 7, 13, 0.92); display: none; align-items: center; justify-content: center; z-index: 9999; padding: 24px; cursor: zoom-out; }}
   #lightbox img {{ max-width: 96vw; max-height: 94vh; border-radius: 10px; border: 1px solid #334155; box-shadow: 0 20px 60px rgba(0,0,0,0.8); }}
+  #fleet-nav:not([hidden]) {{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:18px }}
+  #fleet-nav .ctrl {{ padding:7px 12px }}
+  #root.fleet {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px }}
+  .fleet .unit-section {{ margin:0; min-width:0 }}
+  .fleet .grid {{ grid-template-columns:repeat(2,minmax(0,1fr)) }}
+  .fleet .panel:first-child, .fleet .panel:nth-child(2):last-child {{ grid-column:1/-1 }}
+  .fleet .vp-poster img {{ object-fit:contain }}
+  .fleet .viewport {{ height:clamp(320px,29vw,600px) }}
+  .fleet .shot-wrap img {{ max-height:190px }}
+  .fleet .unit-head {{ min-height:110px; gap:8px }}
+  .fleet .panel:first-child .panel-hdr {{ min-height:136px }}
+  .fleet .vp-badge {{ white-space:normal; text-align:center; width:max-content; max-width:90% }}
+  @media(min-width:861px) and (max-width:1180px) {{
+    .fleet .unit-head {{ min-height:140px }}
+    .fleet .panel:first-child .panel-hdr {{ min-height:186px }}
+    .fleet .viewport {{ height:290px }}
+    .fleet .grid {{ display:flex; flex-direction:column }}
+  }}
+  @media(max-width:860px) {{ #root.fleet {{ grid-template-columns:minmax(0,1fr) }} }}
+  @media(max-width:650px) {{ .fleet .grid {{ display:flex; flex-direction:column }} body {{padding:10px}} }}
 </style>
 </head>
 <body>
 <h1>rts-vox · {generation} · Танковая мастерская</h1>
 <div class="lead">
-  Честный показ декодированных карт <b>BC7 / BC5</b> напрямую из опубликованных пакетов <code>model.vxm</code> с единым активным WebGL-контекстом (~320 МиБ VRAM вместо 4× контекстов).
+  Материалы <b>BC7 / BC5</b> из опубликованных пакетов <code>model.vxm</code>. Один активный контекст WebGL.
   Нажмите на 3D-панель для осмотра модели или на снимок для увеличения.
 </div>
-<div id="root"></div>
+<nav id="fleet-nav" hidden></nav>
+<div id="root" class="{'fleet' if generation=='Phase 6' else ''}"></div>
 <div id="lightbox"><img id="lightbox-img" src="" alt="Zoomed view"></div>
 
 <script id="unit-data" type="application/json">{payload}</script>
@@ -332,7 +354,25 @@ const macroViews = new Map([
 ]);
 
 // Single shared WebGL2 Renderer + HDR EffectComposer + Sky/Strip PMREM (1 context total!)
-const renderer = new THREE.WebGLRenderer({{ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true }});
+const canvas = document.createElement('canvas');
+const context = canvas.getContext('webgl2', {{antialias:true, powerPreference:'high-performance', preserveDrawingBuffer:true}});
+if (!context) {{
+  document.querySelector('.lead').textContent = 'Для вращения модели нужен WebGL 2. Доступны ракурсы спереди и сзади.';
+  for (const item of DATA) {{
+    const sec = document.createElement('section');
+    sec.className = 'unit-section';
+    sec.innerHTML = '<h2>' + item.title + '</h2>';
+    for (const shot of item.shots) {{
+      const img = new Image();
+      img.src = shot.uri;
+      img.alt = shot.caption;
+      img.style.width = '100%';
+      sec.appendChild(img);
+    }}
+    root.appendChild(sec);
+  }}
+}} else {{
+const renderer = new THREE.WebGLRenderer({{canvas,context}});
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2.5));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -481,7 +521,7 @@ for (const item of DATA) {{
         <span class="pill accent">VXM2 v${{st.version || 1}} · ${{item.tex_origin || 'BC7/BC5'}} · AgX</span>
         <span class="pill">Текстуры: ${{st.tex_size || '?'}}px · Em ${{st.map_sizes?.emissive || st.tex_size}}px</span>
         <span class="pill">Вокселей: ${{st.cells || '?'}} @ ${{st.mm || '?'}}мм</span>
-        <span class="pill">Слайс: ${{st.sliced_tris || '?'}} tris (out_owner=${{st.audit ? st.audit.outside_owner_tris : '?'}})</span>
+        <span class="pill">Треугольники · целая ${{st.intact_tris || '—'}} · срезы ${{st.sliced_tris || '?'}}</span>
         <span class="pill">Pivot err: ${{st.pivot_error_m != null ? st.pivot_error_m.toFixed(4) + 'м' : '—'}}</span>
         <span class="pill">VXM2: ${{vxmMb}}</span>
       </div>
@@ -493,7 +533,7 @@ for (const item of DATA) {{
           <div style="display:flex;gap:5px;flex-wrap:wrap">
             <select class="ctrl channel" aria-label="Канал текстуры">${{modes.map(m=>`<option>${{m}}</option>`).join('')}}</select>
             <button class="ctrl btn-micro" aria-pressed="true">Micro-Detail: ВКЛ</button>
-            ${{macroViews.has(item.id) && st.version===2 ? '<button class="ctrl btn-macro">Макро · крепёж</button>' : ''}}
+            ${{macroViews.has(item.id) && st.version>=2 ? '<button class="ctrl btn-macro">Макро · крепёж</button>' : ''}}
             <button class="ctrl btn-bump">Bump ON</button>
             <button class="ctrl btn-strip">Strip-Light Studio</button>
             <button class="ctrl btn-front">3/4 Фронт</button>
@@ -531,6 +571,7 @@ for (const item of DATA) {{
     </div>
   `;
   if (!item.concept_uri) sec.querySelector('.grid').lastElementChild.remove();
+  if (!st.turret_y) sec.querySelectorAll('.btn-spin,.snap').forEach(button => button.hidden = true);
   root.appendChild(sec);
 
   for (const imgEl of sec.querySelectorAll('img.zoomable')) {{
@@ -1092,12 +1133,49 @@ for (const api of cards.values()) {{
   scrollObs.observe(api.vp);
 }}
 
+if (root.classList.contains('fleet')) {{
+  const nav = document.getElementById('fleet-nav');
+  nav.hidden = false;
+  const selectors = ['Слева','Справа'].map((label,i) => {{
+    const el = document.createElement('select');
+    el.className = 'ctrl';
+    el.setAttribute('aria-label',label);
+    for (const item of DATA) el.add(new Option(item.title,item.id));
+    el.selectedIndex = i;
+    nav.append(label,el);
+    return el;
+  }});
+  const compare = document.createElement('button');
+  compare.className = 'ctrl';
+  compare.textContent = 'Сравнить';
+  compare.onclick = () => selectors[0].onchange();
+  nav.appendChild(compare);
+  const all = document.createElement('button');
+  all.className = 'ctrl';
+  all.textContent = 'Показать все';
+  all.onclick = () => {{
+    for (const card of cards.values()) {{ card.sec.hidden = false; card.sec.style.order = ''; }}
+  }};
+  nav.appendChild(all);
+  selectors.forEach((select,index) => select.onchange = () => {{
+    const other = selectors[1-index];
+    if (other.value === select.value) other.selectedIndex = (select.selectedIndex+1)%DATA.length;
+    const selected = selectors.map(el => el.value);
+    for (const card of cards.values()) {{
+      card.sec.hidden = !selected.includes(card.id);
+      card.sec.style.order = String(selected.indexOf(card.id));
+    }}
+    cards.get(select.value).activate();
+    selectors[index].focus({{preventScroll:true}});
+  }});
+}}
 const initial = cards.get(link.get('model')) || cards.values().next().value;
 if (initial) {{
   initial.activate(() => {{
     if (link.get('model') === initial.id) initial.sec.scrollIntoView();
     initialLoading = false;
   }});
+}}
 }}
 </script>
 </body>
@@ -1117,6 +1195,7 @@ def main() -> None:
     source.add_argument("--config", type=Path)
     source.add_argument("--manifest", type=Path)
     source.add_argument("--heroes", type=Path, help="Phase 4 using the V9 concept config and published foundry GLBs")
+    ap.add_argument("--fleet", action="store_true", help="Include Phase 6 alongside --heroes")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--web-root", type=Path, default=Path("."),
                     help="Local npm prefix containing three@0.170.0 and esbuild@0.25.12")
@@ -1125,6 +1204,8 @@ def main() -> None:
         ap.error("Expected a V5 run manifest.json")
     entries = [manifest_entry(args.manifest.parent)] if args.manifest else json.loads(
         (args.heroes or args.config).read_text(encoding="utf-8-sig"))
+    if args.fleet and not args.heroes:
+        ap.error("--fleet requires --heroes")
     if args.heroes:
         from vxm2_to_foundry import FOUNDRY, MODELS
         from hero_fx_pack import PROOF
@@ -1134,6 +1215,19 @@ def main() -> None:
             entry.update(phase4=True, studio_dir=str(FOUNDRY/kind), baked_dir=str(FOUNDRY/kind),
                          glb_name="model.glb", slots={"clean":PROOF/f"{kind}-front.preview.jpg",
                                                       "rear":PROOF/f"{kind}-rear.preview.jpg"})
+        if args.fleet:
+            from aaa_fleet_p6 import UNITS, PROOF as P6
+            from aaa_fleet_surface import LIBRARY
+            frontline = []
+            for kind,(title,call,*_) in UNITS.items():
+                folder = str(FOUNDRY/kind)
+                frontline.append(dict(id=kind,title=title,subtitle=call,phase4=True,phase6=True,
+                                      studio_dir=folder,baked_dir=folder,glb_name="model.glb",
+                                      slots={"clean":P6/f"{kind}-front.preview.jpg",
+                                             "rear":P6/f"{kind}-rear.preview.jpg",
+                                             "damage_mesh":P6/f"{kind}-damage.preview.jpg"}))
+            frontline[0]["concept"] = LIBRARY/".user_uploaded/media_1797687510369_dd91328c.jpg"
+            entries = frontline+entries
     build_showcase(entries, args.out, args.web_root)
 
 

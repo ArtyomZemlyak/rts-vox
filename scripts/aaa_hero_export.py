@@ -18,7 +18,7 @@ import hero_fx_pack as fx
 from vxm2_compile import ENERGY_SHIELD_FLAG, TEAM_TINT_FLAG
 
 
-def glb(v, t, maps, shield, stats, provenance):
+def glb(v, t, maps, shield, stats, provenance, *, intact=None):
     buf = bytearray()
     views, accessors, nodes, meshes, materials, images, textures = [], [], [], [], [], [], []
 
@@ -48,9 +48,9 @@ def glb(v, t, maps, shield, stats, provenance):
     base, normal, orm, light = [image(maps[k][..., :3]) for k in MAPS]
     if shield:
         veil, bloom = image(shield[0]), image(shield[1][..., :3])
-    for layer, node in enumerate(("hull_body", "turret_body")):
+    scenes = []
+    def layer_mesh(v, subset, layer, node):
         primitives = []
-        subset = t[t["l"] == layer]
         offset = stats["turret_pivot_glb"] if layer else [0,0,0]
         for flag in np.unique(subset["f"]):
             use, ix = np.unique(subset["v"][subset["f"] == flag].ravel(),return_inverse=True)
@@ -68,11 +68,21 @@ def glb(v, t, maps, shield, stats, provenance):
                 mat = dict(name=name,pbrMetallicRoughness=dict(baseColorTexture=base,metallicRoughnessTexture=orm),
                            normalTexture=normal,occlusionTexture=orm,emissiveTexture=light,emissiveFactor=[1,1,1])
             materials.append(mat)
+        scenes[-1]["nodes"].append(len(nodes))
         nodes.append(dict(name=node, mesh=len(meshes), translation=offset))
         meshes.append(dict(name=node, primitives=primitives))
+    for vertices, triangles in ([intact, (v, t)] if intact else [(v, t)]):
+        scenes.append(dict(nodes=[]))
+        for layer, node in enumerate(("hull_body", "turret_body")):
+            subset = triangles[triangles["l"] == layer]
+            if len(subset):
+                layer_mesh(vertices, subset, layer, node)
+    if intact:
+        scenes[0]["name"], scenes[1]["name"] = "Intact", "Damage"
+        provenance = dict(provenance, intact_scene=True)
     buf.extend(bytes(-len(buf)%4))
-    doc = dict(asset=dict(version="2.0",generator="RTS VOX / Phase 5"),
-               scenes=[dict(nodes=[0,1])],scene=0,nodes=nodes,meshes=meshes,materials=materials,
+    doc = dict(asset=dict(version="2.0",generator="RTS VOX / Phase 6" if intact else "RTS VOX / Phase 5"),
+               scenes=scenes,scene=0,nodes=nodes,meshes=meshes,materials=materials,
                buffers=[dict(byteLength=len(buf))],bufferViews=views,accessors=accessors,
                images=images,textures=textures,extensionsUsed=["EXT_texture_webp"],
                extensionsRequired=["EXT_texture_webp"],extras=dict(vxm2=stats,**provenance))
@@ -148,9 +158,26 @@ def render(v, t, maps, shield, path, direction):
             env = (sky+strip*(1-r)**2)*[.64,.82,1.]
             canvas[pix] = ao*(c*illumination*(1-.65*m) + (.038+m*c)*(spec*1.85+env) + fresnel*[.11,.16,.22])
             glow[pix] = tex(maps["emissive"])[:,:3]**2.2 * 3.2
+    if path.name.endswith(".preview.jpg"):
+        # Depth-aware contact shading on the decoded mesh. Ignore the backdrop
+        # and large discontinuities, where a silhouette is not an occluder.
+        depth = z.reshape(height,width)
+        occ = np.zeros_like(depth)
+        for radius in (4,13,35):
+            for dx,dy in ((1,0),(0,1),(-1,0),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)):
+                gap = (np.roll(depth,(radius*dy,radius*dx),(0,1))-depth)*scale/radius
+                occ += np.clip(gap-.48,0,1)*np.clip(2-gap*.23,0,1)
+        canvas *= np.exp(-occ.reshape(-1,1)*.063)
+        yy,xx = np.indices(depth.shape)
+        foot = (xy[:,1].max()-height*.022)
+        shadow = np.exp(-((xx-width*.5)/(width*.31))**2-((yy-foot)/(height*.085))**2)
+        canvas[z==0] *= (1-.76*shadow.reshape(-1,1)[z==0])
     canvas = (canvas+glow).reshape(height,width,3)
     canvas += .22*nd.gaussian_filter(glow.reshape(canvas.shape),(5,5,0))
     im = Image.fromarray(fx.codec.quant(fx.codec.srgb(canvas/(1+canvas*.72))))
+    if path.name.endswith(".preview.jpg"):
+        im.resize((1152,648),Image.Resampling.LANCZOS).save(path,quality=95,subsampling=0)
+        return
     im.save(path)
     subprocess.run([sys.executable,"-B",str(Path(__file__).with_name("image-preview.py")),
                     str(path),"--max-dimension","1080"],check=True)

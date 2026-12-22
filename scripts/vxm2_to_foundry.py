@@ -16,7 +16,7 @@ MODELS = {
 FOUNDRY = Path(__file__).resolve().parents[1] / "data/asset-studio/foundry"
 
 
-def visual_stats(folder, data):
+def visual_stats(folder, data, *, require_binding=False):
     """Keep immutable physical control metadata separate from new shell measurements.
 
     Phase 4 GLBs carry the measurements of the sliced mesh, with a binding to
@@ -25,7 +25,7 @@ def visual_stats(folder, data):
     baseline = (folder/"stats.json").read_bytes()
     control = json.loads(baseline)
     path = folder/"model.glb"
-    if not path.exists():
+    if not path.exists() and not require_binding:
         return control
     with path.open("rb") as stream:
         magic, version, size, length, tag = struct.unpack("<4sIII4s", stream.read(20))
@@ -34,6 +34,8 @@ def visual_stats(folder, data):
         doc = json.loads(stream.read(length))
     meta = doc.get("extras", {})
     if "vxm2" not in meta:
+        if require_binding:
+            raise ValueError("Missing GLB binding")
         return control
     for key, raw in (("control",baseline),("body",(folder/"body.json").read_bytes()),("vxm",data)):
         if meta[key+"_sha256"] != hashlib.sha256(raw).hexdigest():
@@ -49,7 +51,8 @@ def visual_stats(folder, data):
     parts = current["sections"]
     if (sum(parts.values()) != len(data) or current["vxm_bytes"] != len(data)
             or current["pivot_error_m"] != 0 or current["audit"]["outside_owner_tris"]
-            or current["audit"]["cross_turret_y_tris"]):
+            or current["audit"]["cross_turret_y_tris"] or current["audit"]["wrong_layer_tris"]
+            or current["audit"]["degenerate_tris"]):
         raise ValueError("Invalid hero visual measurements")
     end = len(data)
     if data[4] == 3:
@@ -66,11 +69,24 @@ def visual_stats(folder, data):
             or nt != current["sliced_tris"] or 16*nt != parts["triangles"]):
         raise ValueError("Stale VXM2 mesh counts")
     counts = [0]*4
-    for mesh in doc["meshes"]:
+    intact_counts = [0]*4
+    dual = meta.get("intact_scene") is True
+    if dual:
+        if data[4] != 3 or len(doc["scenes"]) != 2 or doc["scene"] != 0:
+            raise ValueError("Invalid intact GLB scene")
+        groups = [{doc["nodes"][i]["mesh"] for i in scene["nodes"]} for scene in doc["scenes"]]
+        if groups[0] & groups[1] or groups[0] | groups[1] != set(range(len(doc["meshes"]))):
+            raise ValueError("Invalid GLB scene partition")
+    for i, mesh in enumerate(doc["meshes"]):
+        target = intact_counts if dual and i in groups[0] else counts
         for prim in mesh["primitives"]:
             name = doc["materials"][prim["material"]]["name"]
             flag = int("team" in name) | (2 if "shield_dome" in name else 0)
-            counts[flag] += doc["accessors"][prim["indices"]]["count"]//3
+            target[flag] += doc["accessors"][prim["indices"]]["count"]//3
+    if dual:
+        intact_flags = data[len(data)-parts["intact_triangles"]+13::14]
+        if intact_counts != [intact_flags.count(i) for i in range(4)]:
+            raise ValueError("GLB and intact material groups disagree")
     flags = data[end-16*nt+15:end:16]
     if (sum(counts) != nt or any(flags.count(i) != n for i,n in enumerate(counts))
             or current["audit"]["energy_shield_tris"] != counts[2]+counts[3]

@@ -61,6 +61,20 @@ REGISTRY: dict[str, list[str]] = {
 }
 
 EXTERNAL_VXM2_KINDS = ("EclipseT1", "AegisVortexT1", "BehemothT3", "NimbusT4")
+REMASTERED = ("EidolonTank", "Tank", "Base", "Artillery")
+
+
+def _published_vxm2(root: Path, kind: str) -> bool:
+    # Keep the original module registry/order and legacy builds in scratch directories.
+    if kind in EXTERNAL_VXM2_KINDS or (kind in REMASTERED and root.resolve() == DEFAULT_OUT_DIR.resolve()):
+        return True
+    path = root / kind / "model.vxm"
+    if path.is_file():
+        with path.open("rb") as stream:
+            return stream.read(4) == b"VXM2"
+    return False
+
+
 CANONICAL_KINDS: tuple[str, ...] = tuple(
     kind for kinds in REGISTRY.values() for kind in kinds
 ) + EXTERNAL_VXM2_KINDS
@@ -1306,8 +1320,8 @@ def _validate_intact_hero(data: bytes, stats: dict[str, Any]) -> None:
         _require(max(a, b, c) < nv and a != b and b != c and c != a and flags <= 3,
                  "Invalid intact indices or material flags")
         y = heights[a], heights[b], heights[c]
-        _require((layer == 0 and min(y) < split and max(y) <= split)
-                 or (layer == 1 and min(y) >= split), "Invalid intact turret split")
+        _require((layer == 0 and (not split or min(y) < split and max(y) <= split))
+                 or (layer == 1 and split and min(y) >= split), "Invalid intact turret split")
         groups.add(flags)
     sliced_flags = data[start-16*stats["sliced_tris"]+15:start:16]
     _require(groups == set(sliced_flags), "Intact and sliced material groups disagree")
@@ -1315,14 +1329,14 @@ def _validate_intact_hero(data: bytes, stats: dict[str, Any]) -> None:
 
 def validate_existing_kind(out_dir: Path, kind: str) -> dict[str, Any]:
     """Validate an already-compiled kind directory and required forms without recompiling."""
-    if kind in EXTERNAL_VXM2_KINDS:
+    if _published_vxm2(out_dir, kind):
         from vxm2_to_foundry import read_cells, visual_stats
 
         folder = out_dir / kind
         body = json.loads((folder / "body.json").read_text("utf8"))
         validate_body_json(body, expected_kind=kind)
         data = (folder / "model.vxm").read_bytes()
-        stats = visual_stats(folder, data)
+        stats = visual_stats(folder, data, require_binding=True)
         cells = read_cells(data, stats)
         if data[4] == 3:
             _validate_intact_hero(data, stats)
@@ -1581,7 +1595,7 @@ def _compile_kind_worker(
     single_kind: bool,
 ) -> KindOutcome:
     """Top-level picklable worker entry point for ProcessPoolExecutor."""
-    if kind in EXTERNAL_VXM2_KINDS:
+    if _published_vxm2(Path(out_dir_str), kind):
         try:
             if from_glb_str:
                 raise ValueError("use vxm2_to_foundry.py to import VXM2 packs")
@@ -1602,7 +1616,8 @@ def _compile_kind_worker(
 def _publish_catalog(path: Path, valid: list[str], text: str) -> str | None:
     # Never turn a failed/missing external import into a destructive registry edit.
     old = path.read_text("utf8") if path.exists() else ""
-    lost = [k for k in EXTERNAL_VXM2_KINDS if k not in valid and
+    lost = [k for k in EXTERNAL_VXM2_KINDS + REMASTERED if k not in valid and
+            _published_vxm2(path.parent, k) and
             (k in old or (path.parent / k).exists() or path.parent.resolve() == DEFAULT_OUT_DIR.resolve())]
     if lost:
         return "refusing to drop VXM2 packs: " + ", ".join(lost)

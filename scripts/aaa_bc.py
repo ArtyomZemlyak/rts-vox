@@ -301,6 +301,14 @@ def decode(blocks, normal):
     return ((pairs[:,None,::2]*(64-w[:,:,None])+pairs[:,None,1::2]*w[:,:,None]+32)>>6).astype('u1')
 
 
+def outside_disc(blocks):
+    """Rust normal_block tests the entire Cartesian product of BC4 endpoints."""
+    a = (blocks & 255).astype(np.int32)
+    b = ((blocks >> 8) & 255).astype(np.int32)
+    mx, my = np.maximum(abs(2*a-255), abs(2*b-255)).T
+    return mx*mx + my*my > 255**2
+
+
 def compress(image, normal):
     n = len(image)
     if n < 4:
@@ -315,13 +323,7 @@ def compress(image, normal):
             # the unit disc checked by crates/render/src/model/bc.rs::normal_block.
             for _ in range(12):
                 xy = decode(blocks,True)[:,:,:2].astype('f')-127.5
-                ax = (blocks[:,0] & 255).astype(np.int32)
-                bx = ((blocks[:,0] >> 8) & 255).astype(np.int32)
-                ay = (blocks[:,1] & 255).astype(np.int32)
-                by = ((blocks[:,1] >> 8) & 255).astype(np.int32)
-                mx = np.maximum(np.abs(2*ax - 255), np.abs(2*bx - 255))
-                my = np.maximum(np.abs(2*ay - 255), np.abs(2*by - 255))
-                bad = (((xy*xy).sum(2) > 126.5**2).any(1)) | (mx*mx + my*my > 255*255)
+                bad = (((xy*xy).sum(2) > 126.5**2).any(1)) | outside_disc(blocks)
                 if not bad.any():
                     break
                 safe = np.rint(xy[bad]*.90+127.5)
@@ -343,8 +345,24 @@ def _expected_dfd(fmt, normal):
                        3,3,0,0,16,0,0,0,0,0,0,0)+samples
 
 
-def ktx(name, levels):
-    fmt, side = PROFILE[name]
+def profile(side):
+    if side == PROFILE["albedo"][1]:
+        return PROFILE
+    if side != 2048:
+        raise ValueError("Expected a 2048 or 4096 BC profile")
+    return {name: (fmt, side//2 if name == "burned_orm" else side)
+            for name, (fmt, _) in PROFILE.items()}
+
+
+def texture_profile(albedo):
+    if len(albedo) < 28 or not albedo.startswith(MAGIC):
+        raise ValueError("Invalid KTX2 header")
+    return profile(struct.unpack_from("<I", albedo, 20)[0])
+
+
+def ktx(name, levels, *, side=None):
+    fmt, default = PROFILE[name]
+    side = default if side is None else side
     normal = name == "normal"
     if len(levels) != side.bit_length():
         raise ValueError("Incomplete mip chain")
@@ -362,7 +380,12 @@ def ktx(name, levels):
 
 def read_ktx(name, blob, *, side=None):
     fmt, default_side = PROFILE[name]
-    side = default_side if side is None else side
+    if side is None:
+        if len(blob)<28:
+            raise ValueError("Truncated KTX2 header")
+        side, = struct.unpack_from("<I",blob,20)
+        if side not in (default_side,profile(2048)[name][1]):
+            raise ValueError("Unsupported KTX2 side")
     normal = name == "normal"
     count = side.bit_length()
     dfd = _expected_dfd(fmt, normal)
@@ -386,13 +409,7 @@ def read_ktx(name, blob, *, side=None):
             raise ValueError("Invalid mip payload")
         blocks = np.frombuffer(raw,'<u8').reshape(-1,2)
         if normal:
-            ax = (blocks[:,0] & 255).astype(np.int32)
-            bx = ((blocks[:,0] >> 8) & 255).astype(np.int32)
-            ay = (blocks[:,1] & 255).astype(np.int32)
-            by = ((blocks[:,1] >> 8) & 255).astype(np.int32)
-            mx = np.maximum(np.abs(2*ax - 255), np.abs(2*bx - 255))
-            my = np.maximum(np.abs(2*ay - 255), np.abs(2*by - 255))
-            if np.any(mx*mx + my*my > 255*255):
+            if outside_disc(blocks).any():
                 raise ValueError("BC5 block exceeds engine normal_block disc")
             # Six-value BC4 blocks reserve selectors 6 and 7 for 0 and 255.
             words = blocks[(blocks & 255) <= ((blocks >> 8) & 255)]
@@ -418,16 +435,23 @@ def reduce(a):
     return a.reshape(n,2,n,2,-1).mean((1,3),dtype='f')
 
 
-def encode(maps):
+def encode(maps, *, side=None):
+    if side is None:
+        if isinstance(maps["albedo"], np.ndarray):
+            side = len(maps["albedo"])
+        else:
+            with Image.open(maps["albedo"]) as im:
+                side = im.width
+    spec = profile(side)
     def load(key):
         if isinstance(maps[key], np.ndarray):
             image = maps[key]
-            if image.shape != (4096,4096,3) or image.dtype != np.uint8:
-                raise ValueError("V2 requires opaque 4096-square RGB8 inputs")
+            if image.shape != (side,side,3) or image.dtype != np.uint8:
+                raise ValueError(f"V2 requires opaque {side}-square RGB8 inputs")
             return image
         with Image.open(maps[key]) as im:
-            if im.size!=(4096,4096) or ("A" in im.getbands() and im.getextrema()[3]!=(255,255)):
-                raise ValueError("V2 requires opaque 4096-square inputs")
+            if im.size!=(side,side) or ("A" in im.getbands() and im.getchannel("A").getextrema()!=(255,255)):
+                raise ValueError(f"V2 requires opaque {side}-square inputs")
             return np.array(im.convert("RGB"))
     def quant(a):
         return np.clip(a*255+.5,0,255).astype('u1')
@@ -436,7 +460,7 @@ def encode(maps):
     while True:
         for name,base in (("albedo",albedo),("normal",norm),("orm",orm)):
             levels[name].append(compress(base,name=="normal"))
-        if len(orm)<=2048:
+        if len(orm)<=spec["burned_orm"][1]:
             cold = orm.copy()
             cold[:,:,1] = np.maximum(200,cold[:,:,1])
             cold[:,:,2] //= 2
@@ -455,4 +479,4 @@ def encode(maps):
         o = reduce(o)
         o[:,:,1] = (o[:,:,1]+.35*np.maximum(0,1-length))**.25
         orm = quant(o)
-    return {name:ktx(name,data) for name,data in levels.items()}
+    return {name:ktx(name,data,side=spec[name][1]) for name,data in levels.items()}

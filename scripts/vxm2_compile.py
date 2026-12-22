@@ -5,9 +5,9 @@ Supports ANY smooth/hard-surface triangulated mesh (Blender, C++, Python) while 
 alignment, unconditional per-voxel triangle slicing with Gram-Schmidt orthonormal MikkTSpace
 tangents, canonical finish codes and `team_tint` faction accents.
 
-V1 stores four length-prefixed QOI slots. With all three 4096 maps and a
+V1 stores four length-prefixed QOI slots. With all three 2048 or 4096 maps and a
 256 emissive palette, v2 writes KTX2/Zstd BC7 sRGB, BC5 XY and BC7 ORM,
-then QOI emission and an extra 2048 BC7 burned ORM slot. Both versions use
+then QOI emission and an extra half-size BC7 burned ORM slot. Both versions use
 the same physical frames and vertex/triangle streams. V3 appends intact
 meshes after all v2 frames, split only at the turret bearing.
 
@@ -1263,11 +1263,16 @@ def map_sizes(tex_size, emissive_size, maps):
         if not isinstance(value, int) or not 16 <= value <= 4096 or value & (value - 1):
             raise ValueError("Texture side must be a power of two in [16, 4096]")
     sizes = {k: (side if k == "emissive" else tex_size) for k, v in maps.items() if v is not None}
-    if sizes == dict(albedo=4096, normal=4096, orm=4096, emissive=256):
+    if bc_profile(sizes):
         return sizes
     if sum(s*s for s in sizes.values()) > MAX_TOTAL_TEX_PIXELS:
         raise ValueError("Texture pixel budget exceeded")
     return sizes
+
+
+def bc_profile(sizes):
+    s = sizes.get("albedo")
+    return s in (2048,4096) and sizes == dict(albedo=s, normal=s, orm=s, emissive=256)
 
 
 def check_qoi(blob):
@@ -1452,13 +1457,14 @@ def write_vxm2(
             raise ValueError("Total texture pixels exceed budget")
     else:
         version = 2
-        from aaa_bc import read_ktx
+        from aaa_bc import read_ktx, texture_profile
+        spec = texture_profile(albedo_qoi)
         if check_qoi(emissive_qoi) != 256**2:
             raise ValueError("Invalid v2 emissive palette")
         blobs += (burned_orm,)
         for name, blob in zip(("albedo","normal","orm","emissive","burned_orm"),blobs):
             if name != "emissive":
-                read_ktx(name, blob)
+                read_ktx(name, blob, side=spec[name][1])
 
     buf = bytearray()
     flags = 1 if len(emissive_qoi) > 0 else 0
@@ -1516,13 +1522,13 @@ def main() -> int:
     ap.add_argument("--turret-y-glb", type=float, default=None, help="Exact split plane Y in GLB metres (overrides --turret-y-frac)")
     ap.add_argument("--turret-pivot-x", type=float, default=None, help="Authored turret bearing pivot X in GLB metres")
     ap.add_argument("--turret-pivot-z", type=float, default=None, help="Authored turret bearing pivot Z in GLB metres")
-    ap.add_argument("--tex-size", type=int, default=1024, help="Power-of-two texture resolution (4096 uses v2 with 256px emission)")
+    ap.add_argument("--tex-size", type=int, default=1024, help="Power-of-two texture resolution (2048/4096 use BC with 256px emission)")
     ap.add_argument("--emissive-strength", type=float, default=4.5)
     ap.add_argument("--roughness-scale", type=float, default=1.0)
     ap.add_argument("--metallic-scale", type=float, default=1.0)
     ap.add_argument("--no-slice", action="store_true", help="Diagnostic only: skip voxel-plane slicing")
     ap.add_argument("--intact", action="store_true", help="Append a VXM2 v3 intact frame to a BC package")
-    ap.add_argument("--emissive-size", type=int, help="Override emissive side, defaults to --tex-size")
+    ap.add_argument("--emissive-size", type=int, help="Override emissive side, defaults to 256 for intact BC packages or --tex-size for QOI")
     stats = compile_model(**vars(ap.parse_args()))
     if "audit" not in stats:
         print(json.dumps(stats, indent=2))
@@ -1543,13 +1549,14 @@ def refine_orm_level(blob, source):
     """Refit the full-resolution BC7 map while keeping its mip chain intact."""
     import zstandard as zstd
     offset, count, size = struct.unpack_from("<3Q", blob, 80)
-    if offset+count != len(blob) or size != 4096**2:
+    side = aaa_bc.texture_profile(blob)["orm"][1]
+    if offset+count != len(blob) or size != side**2:
         raise ValueError("Expected the V8 KTX2 base level at the end of the file")
     raw = zstd.ZstdDecompressor().decompress(blob[offset:], max_output_size=size)
     blocks = np.frombuffer(raw, "<u8").reshape(-1, 2).copy()
     with Image.open(source) as image:
         rgb = np.asarray(image.convert("RGB"))
-    samples = rgb.reshape(1024,4,1024,4,3).transpose(0,2,1,3,4).reshape(-1,16,3)
+    samples = rgb.reshape(side//4,4,side//4,4,3).transpose(0,2,1,3,4).reshape(-1,16,3)
     for start in range(0, len(blocks), 32768):
         refine_orm_blocks(samples[start:start+32768], blocks[start:start+32768])
     frame = zstd.ZstdCompressor(level=12, write_checksum=True).compress(blocks.tobytes())
@@ -1597,7 +1604,11 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
     """Compile a one-frame v1 QOI or v2/v3 BC package. Diagnostic slicing never writes files."""
     manual_y = turret_y_glb
     maps = dict(albedo=albedo, normal=normal, orm=orm, emissive=emissive)
+    if intact and emissive_size is None:
+        emissive_size = 256
     sizes = map_sizes(tex_size, emissive_size, maps)
+    if intact and not bc_profile(sizes):
+        raise ValueError("Intact frames require 2048 or 4096 PBR maps and 256px emission")
     if albedo is None:
         raise ValueError("Albedo is required")
     if any(v is not None and not math.isfinite(v) for v in (turret_y_glb, turret_pivot_x, turret_pivot_z)):
@@ -1764,12 +1775,12 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
                               mode={"normal": "normal", "orm": "linear"}.get(name, "srgb"))
 
     burned = None
-    if tex_size == 4096 and "normal" in sizes:
+    if bc_profile(sizes):
         import aaa_bc
-        packed = aaa_bc.encode(maps)
+        packed = aaa_bc.encode(maps, side=tex_size)
         albedo_qoi, normal_qoi, orm_qoi, burned = (packed[k] for k in aaa_bc.PROFILE)
         emissive_qoi = encode("emissive")
-        sizes["burned_orm"] = 2048
+        sizes["burned_orm"] = tex_size//2
     else:
         albedo_qoi, normal_qoi, orm_qoi, emissive_qoi = map(encode, maps)
     out.mkdir(parents=True, exist_ok=True)

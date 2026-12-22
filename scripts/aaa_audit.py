@@ -136,14 +136,18 @@ def read_vxm(path, *, include_mesh=False):
         blob = take(unpack("I")[0])
         sizes[name] = len(blob)
         if version>=2 and name!="emissive":
-            from aaa_bc import read_ktx
-            maps[name] = read_ktx(name,blob)
+            from aaa_bc import read_ktx, texture_profile
+            if name == "albedo":
+                spec = texture_profile(blob)
+            maps[name] = read_ktx(name,blob,side=spec[name][1])
         elif blob:
             require(len(blob) >= 14, "Short QOI")
             pixels += math.prod(struct.unpack_from(">II", blob, 4))
             require(pixels <= 16777216, "Decoded pixel budget")
             maps[name] = decode_qoi(blob)
     require("albedo" in maps and bool(flags) == ("emissive" in maps), "Map flags")
+    if version >= 2:
+        require(flags and maps["emissive"].shape[:2] == (256,256), "Invalid BC emission palette")
     for frame in range(count):
         x, y, z, n = unpack("BBBH")
         split_y = 0 if frame else split
