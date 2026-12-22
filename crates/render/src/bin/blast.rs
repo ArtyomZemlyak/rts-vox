@@ -1724,6 +1724,7 @@ fn main() {
                         moving::buildings::animate,
                         moving::crawler_mechanisms,
                         moving::skoba_thrusters,
+                        moving::aegis_hover_glow,
                         moving::pryaha::animate,
                         moving::kupel::animate,
                         laboratory::section_clip_units,

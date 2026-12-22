@@ -237,6 +237,82 @@ pub fn skoba_thrusters(
     }
 }
 
+#[derive(Component)]
+pub(super) struct AegisHoverGlow {
+    unit: usize,
+}
+
+const AEGIS_HOVER_GLOW_INTENSITY: f32 = 24_000.0;
+const AEGIS_HOVER_GLOW_RANGE: f32 = 5.5;
+
+/// Non-shadow-casting ventral cyan grav-drive bounce light under alive, powered
+/// `AegisVortexT1` hover tanks; disabled when dead, unpowered, or in `F3` voxel mode.
+pub fn aegis_hover_glow(
+    mut commands: Commands,
+    scene: Res<Scene>,
+    visual: Res<Visual>,
+    geometry: Option<Res<PolygonModels>>,
+    mut state: Local<(Option<u64>, usize)>,
+    mut lights: Query<(Entity, &AegisHoverGlow, &mut PointLight, &mut Transform)>,
+) {
+    if state.0 != Some(scene.generation) || state.1 > scene.sim.units.len() {
+        for (entity, _, _, _) in &mut lights {
+            commands.entity(entity).despawn();
+        }
+        *state = (Some(scene.generation), 0);
+    }
+    let f3_voxels = geometry.is_some_and(|g| !g.0);
+    for id in state.1..scene.sim.units.len() {
+        if scene.sim.units[id].kind != RangeUnitKind::AegisVortexT1 {
+            continue;
+        }
+        let unit = &scene.sim.units[id];
+        let active = !f3_voxels && unit.status.alive && unit.status.engine;
+        let (pos, rot) = visual.frame_poses.get(id).map_or_else(
+            || {
+                let p = pose(unit);
+                (p.pos, Quat::from_rotation_y(p.yaw))
+            },
+            |f| (f.pos, f.hull),
+        );
+        commands.spawn((
+            PointLight {
+                color: Color::srgb(0.22, 0.85, 1.0),
+                intensity: if active { AEGIS_HOVER_GLOW_INTENSITY } else { 0.0 },
+                range: AEGIS_HOVER_GLOW_RANGE,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(pos + rot * Vec3::new(0.0, 0.6, 0.0)),
+            AegisHoverGlow { unit: id },
+        ));
+    }
+    state.1 = scene.sim.units.len();
+    for (_, glow, mut light, mut transform) in &mut lights {
+        let Some(unit) = scene.sim.units.get(glow.unit) else {
+            light.intensity = 0.0;
+            continue;
+        };
+        if f3_voxels
+            || unit.kind != RangeUnitKind::AegisVortexT1
+            || !unit.status.alive
+            || !unit.status.engine
+        {
+            light.intensity = 0.0;
+            continue;
+        }
+        let (pos, rot) = visual.frame_poses.get(glow.unit).map_or_else(
+            || {
+                let p = pose(unit);
+                (p.pos, Quat::from_rotation_y(p.yaw))
+            },
+            |f| (f.pos, f.hull),
+        );
+        light.intensity = AEGIS_HOVER_GLOW_INTENSITY;
+        *transform = Transform::from_translation(pos + rot * Vec3::new(0.0, 0.6, 0.0));
+    }
+}
+
 #[path = "moving/buildings.rs"]
 pub(crate) mod buildings;
 #[path = "moving/pryaha.rs"]
@@ -5916,5 +5992,54 @@ mod tests {
         );
         let classic_active: Vec<_> = (0..6).filter_map(|n| skoba_jet_cell(&classic, n)).collect();
         assert_eq!(classic_active.len(), 6);
+    }
+
+    #[test]
+    fn aegis_hover_glow_syncs_and_disables_on_dead_unpowered_and_f3() {
+        let mut scene = stationary_test_scene();
+        scene.sim.units = vec![
+            RangeUnit::of_kind(RangeUnitKind::AegisVortexT1, [200, 16, 200]),
+            RangeUnit::of_kind(RangeUnitKind::Tank, [220, 16, 200]),
+        ];
+        let mut app = App::new();
+        app.insert_resource(scene)
+            .init_resource::<Visual>()
+            .insert_resource(PolygonModels(true))
+            .add_systems(Update, aegis_hover_glow);
+
+        let query_light = |app: &mut App| -> Vec<(f32, f32, bool)> {
+            let mut q = app.world_mut().query::<(&AegisHoverGlow, &PointLight)>();
+            q.iter(app.world())
+                .map(|(_, l)| (l.intensity, l.range, l.shadow_maps_enabled))
+                .collect()
+        };
+
+        // Alive + powered + polygonal -> active cyan PointLight on Aegis only.
+        app.update();
+        assert_eq!(query_light(&mut app), vec![(AEGIS_HOVER_GLOW_INTENSITY, AEGIS_HOVER_GLOW_RANGE, false)]);
+
+        // F3 voxel inspection active -> intensity drops to 0.0.
+        app.world_mut().resource_mut::<PolygonModels>().0 = false;
+        app.update();
+        assert_eq!(query_light(&mut app)[0].0, 0.0);
+
+        // Restoring polygonal mode -> intensity returns.
+        app.world_mut().resource_mut::<PolygonModels>().0 = true;
+        app.update();
+        assert_eq!(query_light(&mut app)[0].0, AEGIS_HOVER_GLOW_INTENSITY);
+
+        // Engine destroyed (unpowered) -> intensity drops to 0.0.
+        app.world_mut().resource_mut::<Scene>().sim.units[0].status.engine = false;
+        app.update();
+        assert_eq!(query_light(&mut app)[0].0, 0.0);
+
+        // Restore engine, then kill unit -> intensity drops to 0.0.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.sim.units[0].status.engine = true;
+            s.sim.units[0].status.alive = false;
+        }
+        app.update();
+        assert_eq!(query_light(&mut app)[0].0, 0.0);
     }
 }

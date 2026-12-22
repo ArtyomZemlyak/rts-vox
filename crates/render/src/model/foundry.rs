@@ -856,7 +856,13 @@ mod tests {
                                 surface
                             }).collect::<Vec<_>>()
                     };
-                    assert_eq!(draw(false, None), [Surface::Shell(pack.catalog_index())]);
+                    let intact = draw(false, None);
+                    assert!(intact.contains(&Surface::Shell(pack.catalog_index())));
+                    assert!(!intact.contains(&Surface::Cut));
+                    assert!(intact.iter().all(|&s| {
+                        s == Surface::Shell(pack.catalog_index())
+                            || s == Surface::Energy(pack.catalog_index())
+                    }));
                     assert!(draw(true, None).contains(&Surface::Cut));
                     assert!(draw(true, Some(&[sample])).contains(&Surface::Cut));
                     continue;

@@ -683,7 +683,7 @@ pub fn draw(
                             match *finish {
                                 MaterialSurface::Shell(_) => wreck::charred_pbr(buf),
                                 MaterialSurface::Finish(k) => wreck::charred(buf, k),
-                                MaterialSurface::Cut => {}
+                                MaterialSurface::Energy(_) | MaterialSurface::Cut => {}
                             }
                         }
                     }

@@ -7,7 +7,8 @@
 //!   mask (BC7_UNORM), with software `bc::expand` fallback and a deterministic
 //!   10-layer 16x16 procedural fallback for headless/CI tests.
 
-use super::polygon::bc;
+use super::pbr_cut;
+use super::polygon::{bc, qoi::{self, MipMode, QoiImage}};
 use crate::gas::terrain_pbr::sha256;
 use bevy::{
     asset::RenderAssetUsages,
@@ -38,10 +39,17 @@ pub const FPBR_HEADER_BYTES: usize = 32;
 pub const FPBR_SECTION_COUNT: usize = 4;
 pub const FPBR_DIR_BYTES: usize = FPBR_SECTION_COUNT * 8;
 
+pub const HFX1_MAGIC: &[u8; 4] = b"HFX1";
+pub const HFX1_VERSION: u32 = 1;
+pub const HFX1_HEADER_BYTES: usize = 32;
+pub const HFX1_SECTION_COUNT: usize = 6;
+pub const HFX1_DIR_BYTES: usize = HFX1_SECTION_COUNT * 8;
+
 pub const TRAILER_BYTES: usize = 32;
 
 const ENV_FLEET_VPAK: &str = "RTS_VOX_FLEET_VPAK";
 const ENV_FACTION_PBR_VPAK: &str = "RTS_VOX_FACTION_PBR_VPAK";
+const ENV_HERO_FX_VPAK: &str = "RTS_VOX_HERO_FX_VPAK";
 
 /// Incremental FIPS 180-4 SHA-256 hasher (zero external Cargo dependencies) so
 /// large `fleet.vpak` containers verify their trailer digest without loading
@@ -843,6 +851,294 @@ pub fn load_faction_pbr(hardware_bc: bool) -> FactionPbrSet {
     FactionPbrSet::fallback()
 }
 
+// ---------------------------------------------------------------------------
+// HFX1 v1 — Hero FX Pack (4-quadrant Cut Atlas + Holographic Hex Shield Maps)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HfxError {
+    TooShort,
+    BadMagic,
+    BadVersion(u32),
+    BadCutSide(u32),
+    BadShieldSide(u32),
+    BadFlags(u32),
+    BadReserved,
+    BadSectionBounds(usize),
+    BadSha256,
+    InvalidKtx2(&'static str),
+}
+
+/// Decoded Hero FX textures (`cut_*` 4-quadrant breach atlas + `shield_*` translucent
+/// hex lattice maps) loaded from `assets/packs/hero_fx_pbr.vpak` (`HFX1 v1`), or
+/// generated deterministically via `HeroFxSet::fallback()`.
+pub struct HeroFxSet {
+    pub cut_side: u32,
+    pub shield_side: u32,
+    pub cut_albedo: Image,
+    pub cut_normal: Image,
+    pub cut_orm: Image,
+    pub cut_rim: Image,
+    pub shield_albedo: Image,
+    pub shield_emissive: Image,
+    pub loaded: bool,
+}
+
+fn procedural_hex_shield_images() -> (Image, Image) {
+    const SIDE: usize = 128;
+    const COLS: f32 = 7.0;
+    const ROWS: f32 = 4.0;
+    const SQRT3: f32 = 1.732_050_8;
+    // Periodic staggered hex lattice centers in a 1x1 unit brick containing two rows.
+    const CENTERS: [(f32, f32); 11] = [
+        (0.5, 0.25),
+        (-0.5, 0.25),
+        (1.5, 0.25),
+        (0.5, 1.25),
+        (0.5, -0.75),
+        (0.0, 0.75),
+        (1.0, 0.75),
+        (0.0, -0.25),
+        (1.0, -0.25),
+        (0.0, 1.75),
+        (1.0, 1.75),
+    ];
+
+    let mut albedo = QoiImage {
+        width: SIDE as u32,
+        height: SIDE as u32,
+        rgba: Vec::with_capacity(SIDE * SIDE * 4),
+    };
+    let mut emissive = QoiImage {
+        width: SIDE as u32,
+        height: SIDE as u32,
+        rgba: Vec::with_capacity(SIDE * SIDE * 4),
+    };
+
+    for y in 0..SIDE {
+        let fy = ((y as f32 + 0.5) / SIDE as f32 * ROWS).fract();
+        for x in 0..SIDE {
+            let fx = ((x as f32 + 0.5) / SIDE as f32 * COLS).fract();
+            let mut d1 = f32::INFINITY;
+            let mut d2 = f32::INFINITY;
+            for &(cx, cy) in &CENTERS {
+                let dx = fx - cx;
+                let dy = (fy - cy) * SQRT3;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist < d1 {
+                    d2 = d1;
+                    d1 = dist;
+                } else if dist < d2 {
+                    d2 = dist;
+                }
+            }
+            let edge = (d2 - d1) * 0.5;
+            // Crisp hexagonal strut line + soft plasma halo + translucent membrane interior.
+            let line = (1.0 - ((edge - 0.025) / 0.042).clamp(0.0, 1.0)).powi(2);
+            let halo = (1.0 - ((edge - 0.055) / 0.11).clamp(0.0, 1.0)).powi(2);
+            let core = (1.0 - (d1 / 0.55).clamp(0.0, 1.0)) * 0.14;
+
+            let ar = (70.0 + 135.0 * line + 45.0 * halo).clamp(0.0, 255.0) as u8;
+            let ag = (210.0 + 45.0 * line + 25.0 * halo).clamp(0.0, 255.0) as u8;
+            let ab = (240.0 + 15.0 * line).clamp(0.0, 255.0) as u8;
+            let aa = (54.0 + 188.0 * line + 62.0 * halo + 22.0 * core).clamp(0.0, 255.0) as u8;
+            albedo.rgba.extend_from_slice(&[ar, ag, ab, aa]);
+
+            let er = (12.0 + 115.0 * line + 30.0 * halo).clamp(0.0, 255.0) as u8;
+            let eg = (26.0 + 210.0 * line + 85.0 * halo + 24.0 * core).clamp(0.0, 255.0) as u8;
+            let eb = (40.0 + 215.0 * line + 105.0 * halo + 32.0 * core).clamp(0.0, 255.0) as u8;
+            emissive.rgba.extend_from_slice(&[er, eg, eb, 255]);
+        }
+    }
+
+    (
+        crate::tex::tile_image(qoi::build_tile(albedo, MipMode::SrgbColor), true),
+        crate::tex::tile_image(qoi::build_tile(emissive, MipMode::SrgbColor), true),
+    )
+}
+
+impl HeroFxSet {
+    /// Parse, SHA-256 verify, and decode an `HFX1 v1` `.vpak` buffer.
+    pub fn parse(bytes: &[u8]) -> Result<Self, HfxError> {
+        let min_len = HFX1_HEADER_BYTES + HFX1_DIR_BYTES + TRAILER_BYTES;
+        if bytes.len() < min_len {
+            return Err(HfxError::TooShort);
+        }
+        if &bytes[0..4] != HFX1_MAGIC {
+            return Err(HfxError::BadMagic);
+        }
+        let version = read_u32(bytes, 4);
+        if version != HFX1_VERSION {
+            return Err(HfxError::BadVersion(version));
+        }
+        let cut_side = read_u32(bytes, 8);
+        if !cut_side.is_power_of_two() || !(16..=4096).contains(&cut_side) {
+            return Err(HfxError::BadCutSide(cut_side));
+        }
+        let shield_side = read_u32(bytes, 12);
+        if !shield_side.is_power_of_two() || !(16..=4096).contains(&shield_side) {
+            return Err(HfxError::BadShieldSide(shield_side));
+        }
+        let flags = read_u32(bytes, 16);
+        if flags != 0 {
+            return Err(HfxError::BadFlags(flags));
+        }
+        if read_u32(bytes, 20) != 0 || bytes[24..32].iter().any(|&b| b != 0) {
+            return Err(HfxError::BadReserved);
+        }
+
+        let dir_end = HFX1_HEADER_BYTES + HFX1_DIR_BYTES;
+        let payload_end = bytes.len() - TRAILER_BYTES;
+        let mut sections = [(0usize, 0usize); HFX1_SECTION_COUNT];
+        for (i, slot) in sections.iter_mut().enumerate() {
+            let base = HFX1_HEADER_BYTES + i * 8;
+            let off = read_u32(bytes, base) as usize;
+            let len = read_u32(bytes, base + 4) as usize;
+            let end = off.checked_add(len).ok_or(HfxError::BadSectionBounds(i))?;
+            if off < dir_end || len == 0 || end > payload_end {
+                return Err(HfxError::BadSectionBounds(i));
+            }
+            *slot = (off, end);
+        }
+
+        if sha256(&bytes[..payload_end]) != bytes[payload_end..] {
+            return Err(HfxError::BadSha256);
+        }
+
+        let cut_albedo = bc::decode_2d(
+            &bytes[sections[0].0..sections[0].1],
+            146,
+            cut_side,
+            true,
+            true,
+        )
+        .ok_or(HfxError::InvalidKtx2("cut_albedo decode"))?;
+        let cut_normal = bc::decode_2d(
+            &bytes[sections[1].0..sections[1].1],
+            141,
+            cut_side,
+            false,
+            false,
+        )
+        .ok_or(HfxError::InvalidKtx2("cut_normal decode"))?;
+        let cut_orm = bc::decode_2d(
+            &bytes[sections[2].0..sections[2].1],
+            145,
+            cut_side,
+            false,
+            true,
+        )
+        .ok_or(HfxError::InvalidKtx2("cut_orm decode"))?;
+        let cut_rim = bc::decode_2d(
+            &bytes[sections[3].0..sections[3].1],
+            146,
+            cut_side,
+            true,
+            true,
+        )
+        .ok_or(HfxError::InvalidKtx2("cut_rim decode"))?;
+        let shield_albedo = bc::decode_2d(
+            &bytes[sections[4].0..sections[4].1],
+            146,
+            shield_side,
+            true,
+            true,
+        )
+        .ok_or(HfxError::InvalidKtx2("shield_albedo decode"))?;
+        let shield_emissive = bc::decode_2d(
+            &bytes[sections[5].0..sections[5].1],
+            146,
+            shield_side,
+            true,
+            true,
+        )
+        .ok_or(HfxError::InvalidKtx2("shield_emissive decode"))?;
+
+        Ok(Self {
+            cut_side,
+            shield_side,
+            cut_albedo,
+            cut_normal,
+            cut_orm,
+            cut_rim,
+            shield_albedo,
+            shield_emissive,
+            loaded: true,
+        })
+    }
+
+    /// Expand BC5/BC7 textures to RGBA8 when the GPU lacks `TEXTURE_COMPRESSION_BC`.
+    pub fn expand_if_needed(&mut self, hardware_bc: bool) {
+        if !hardware_bc {
+            bc::expand(&mut self.cut_albedo);
+            bc::expand(&mut self.cut_normal);
+            bc::expand(&mut self.cut_orm);
+            bc::expand(&mut self.cut_rim);
+            bc::expand(&mut self.shield_albedo);
+            bc::expand(&mut self.shield_emissive);
+        }
+    }
+
+    /// Deterministic procedural fallback reusing `pbr_cut::tiles()` and a clean
+    /// 128x128 seamless cyan hexagonal lattice RGBA + emissive pair.
+    pub fn fallback() -> Self {
+        let (a, n, o, rim) = pbr_cut::tiles();
+        let (shield_albedo, shield_emissive) = procedural_hex_shield_images();
+        Self {
+            cut_side: pbr_cut::SIDE as u32,
+            shield_side: 128,
+            cut_albedo: crate::tex::tile_image(a, true),
+            cut_normal: crate::tex::tile_image(n, false),
+            cut_orm: crate::tex::tile_image(o, false),
+            cut_rim: crate::tex::tile_image(rim, true),
+            shield_albedo,
+            shield_emissive,
+            loaded: false,
+        }
+    }
+}
+
+/// Load `assets/packs/hero_fx_pbr.vpak` (`HFX1 v1`) from disk without BC expansion
+/// (useful on background loader threads before `hardware_bc` is queried); falls
+/// back cleanly to `HeroFxSet::fallback()` if absent or corrupt.
+pub fn load_hero_fx_compressed() -> HeroFxSet {
+    for path in pack_candidate_paths(ENV_HERO_FX_VPAK, "hero_fx_pbr.vpak") {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        match HeroFxSet::parse(&bytes) {
+            Ok(set) => {
+                bevy::log::info!(
+                    "Loaded hero_fx_pbr.vpak from {} (cut {}x{}, shield {}x{})",
+                    path.display(),
+                    set.cut_side,
+                    set.cut_side,
+                    set.shield_side,
+                    set.shield_side,
+                );
+                return set;
+            }
+            Err(err) => {
+                bevy::log::error!(
+                    "Rejecting corrupt/invalid hero_fx_pbr.vpak at {}: {:?}",
+                    path.display(),
+                    err
+                );
+            }
+        }
+    }
+    HeroFxSet::fallback()
+}
+
+/// Load `assets/packs/hero_fx_pbr.vpak` (`HFX1 v1`) from disk with SHA-256 & KTX2
+/// validation and optional software BC expansion; falls back cleanly to
+/// `HeroFxSet::fallback()` if absent or corrupt.
+pub fn load_hero_fx(hardware_bc: bool) -> HeroFxSet {
+    let mut set = load_hero_fx_compressed();
+    set.expand_if_needed(hardware_bc);
+    set
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1167,5 +1463,150 @@ mod tests {
         );
         assert_eq!(fb.grime.texture_descriptor.size.depth_or_array_layers, 1);
         assert!(fb.grime.texture_view_descriptor.is_none());
+    }
+
+    fn build_hfx1(cut_side: u32, shield_side: u32, header_layers: u32) -> Vec<u8> {
+        // Mode 6 BC7 block with non-trivial translucent alpha (e0.a = 30, e1.a = 110).
+        let mut mode6_rgba = [0u8; 16];
+        let mut bits: u128 = 0x40;
+        for (c, (e0, e1)) in [(20u128, 90u128), (80, 120), (100, 127), (30, 110)]
+            .into_iter()
+            .enumerate()
+        {
+            bits |= (e0 & 127) << (7 + 14 * c);
+            bits |= (e1 & 127) << (14 + 14 * c);
+        }
+        bits |= 1u128 << 64; // p1 = 1
+        bits |= 15u128 << 68; // pixel 1 uses endpoint 1
+        mode6_rgba.copy_from_slice(&bits.to_le_bytes());
+
+        let mut bc5 = [128u8; 16];
+        bc5[2..8].fill(0);
+        bc5[10..16].fill(0);
+
+        let secs = [
+            synth_ktx2(146, cut_side, header_layers, mode6_rgba),
+            synth_ktx2(141, cut_side, header_layers, bc5),
+            synth_ktx2(145, cut_side, header_layers, mode6_rgba),
+            synth_ktx2(146, cut_side, header_layers, mode6_rgba),
+            synth_ktx2(146, shield_side, header_layers, mode6_rgba),
+            synth_ktx2(146, shield_side, header_layers, mode6_rgba),
+        ];
+
+        let mut out = Vec::new();
+        out.extend_from_slice(HFX1_MAGIC);
+        out.extend_from_slice(&HFX1_VERSION.to_le_bytes());
+        out.extend_from_slice(&cut_side.to_le_bytes());
+        out.extend_from_slice(&shield_side.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // flags
+        out.extend_from_slice(&0u32.to_le_bytes()); // reserved_u32
+        out.extend_from_slice(&[0u8; 8]); // reserved8
+        assert_eq!(out.len(), HFX1_HEADER_BYTES);
+
+        let mut off = (HFX1_HEADER_BYTES + HFX1_DIR_BYTES) as u32;
+        for sec in &secs {
+            out.extend_from_slice(&off.to_le_bytes());
+            out.extend_from_slice(&(sec.len() as u32).to_le_bytes());
+            off += sec.len() as u32;
+        }
+        assert_eq!(out.len(), HFX1_HEADER_BYTES + HFX1_DIR_BYTES);
+        for sec in &secs {
+            out.extend_from_slice(sec);
+        }
+        let digest = sha256(&out);
+        out.extend_from_slice(&digest);
+        out
+    }
+
+    #[test]
+    fn hfx1_v1_roundtrip_expansion_corruption_and_fallback() {
+        for header_layers in [0u32, 1u32] {
+            let blob = build_hfx1(32, 16, header_layers);
+            let mut set = HeroFxSet::parse(&blob).expect("valid HFX1 v1");
+            assert!(set.loaded);
+            assert_eq!(set.cut_side, 32);
+            assert_eq!(set.shield_side, 16);
+            assert_eq!(set.cut_albedo.texture_descriptor.format, TextureFormat::Bc7RgbaUnormSrgb);
+            assert_eq!(set.cut_normal.texture_descriptor.format, TextureFormat::Bc5RgUnorm);
+            assert_eq!(set.cut_orm.texture_descriptor.format, TextureFormat::Bc7RgbaUnorm);
+            assert_eq!(set.cut_rim.texture_descriptor.format, TextureFormat::Bc7RgbaUnormSrgb);
+            assert_eq!(set.shield_albedo.texture_descriptor.format, TextureFormat::Bc7RgbaUnormSrgb);
+            assert_eq!(set.shield_emissive.texture_descriptor.format, TextureFormat::Bc7RgbaUnormSrgb);
+            assert_eq!(set.cut_albedo.width(), 32);
+            assert_eq!(set.shield_albedo.width(), 16);
+
+            set.expand_if_needed(false);
+            assert_eq!(set.cut_albedo.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+            assert_eq!(set.cut_normal.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+            assert_eq!(set.cut_orm.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+            assert_eq!(set.cut_rim.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+            assert_eq!(set.shield_albedo.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+            assert_eq!(set.shield_emissive.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+            // Verify translucent alpha survived BC7 Mode-6 RGBA decode + expand.
+            let shield_px = set.shield_albedo.data.as_deref().unwrap();
+            assert_eq!(shield_px[3], 60);
+            assert_eq!(shield_px[7], 221);
+        }
+
+        let blob = build_hfx1(32, 16, 0);
+        assert_eq!(HeroFxSet::parse(&blob[..32]).err(), Some(HfxError::TooShort));
+
+        let mut bad_magic = blob.clone();
+        bad_magic[0] = b'X';
+        assert_eq!(HeroFxSet::parse(&bad_magic).err(), Some(HfxError::BadMagic));
+
+        let mut bad_ver = blob.clone();
+        bad_ver[4] = 2;
+        assert_eq!(HeroFxSet::parse(&bad_ver).err(), Some(HfxError::BadVersion(2)));
+
+        let mut bad_cut_side = blob.clone();
+        bad_cut_side[8..12].copy_from_slice(&24u32.to_le_bytes());
+        assert_eq!(HeroFxSet::parse(&bad_cut_side).err(), Some(HfxError::BadCutSide(24)));
+
+        let mut bad_shield_side = blob.clone();
+        bad_shield_side[12..16].copy_from_slice(&8u32.to_le_bytes());
+        assert_eq!(HeroFxSet::parse(&bad_shield_side).err(), Some(HfxError::BadShieldSide(8)));
+
+        let mut bad_flags = blob.clone();
+        bad_flags[16] = 1;
+        assert_eq!(HeroFxSet::parse(&bad_flags).err(), Some(HfxError::BadFlags(1)));
+
+        let mut bad_res = blob.clone();
+        bad_res[20] = 1;
+        assert_eq!(HeroFxSet::parse(&bad_res).err(), Some(HfxError::BadReserved));
+
+        let mut bad_res8 = blob.clone();
+        bad_res8[31] = 1;
+        assert_eq!(HeroFxSet::parse(&bad_res8).err(), Some(HfxError::BadReserved));
+
+        let mut bad_sha = blob.clone();
+        bad_sha[HFX1_HEADER_BYTES + HFX1_DIR_BYTES + 4] ^= 0x01;
+        assert_eq!(HeroFxSet::parse(&bad_sha).err(), Some(HfxError::BadSha256));
+
+        // Truncated payload rejects cleanly with bounds error (never panics).
+        assert_eq!(
+            HeroFxSet::parse(&blob[..blob.len() - 1]).err(),
+            Some(HfxError::BadSectionBounds(5))
+        );
+
+        // Deterministic procedural fallback check: 512^2 cut + 128^2 hex lattice RGBA/emissive.
+        let fb = HeroFxSet::fallback();
+        let fb2 = HeroFxSet::fallback();
+        assert!(!fb.loaded);
+        assert_eq!(fb.cut_side, pbr_cut::SIDE as u32);
+        assert_eq!(fb.shield_side, 128);
+        assert_eq!(fb.cut_albedo.width(), pbr_cut::SIDE as u32);
+        assert_eq!(fb.shield_albedo.width(), 128);
+        assert_eq!(fb.shield_albedo.texture_descriptor.mip_level_count, 8);
+        assert_eq!(fb.shield_albedo.data, fb2.shield_albedo.data);
+        assert_eq!(fb.shield_emissive.data, fb2.shield_emissive.data);
+        let sa = fb.shield_albedo.data.as_deref().unwrap();
+        let level0 = &sa[..128 * 128 * 4];
+        let min_a = level0.chunks_exact(4).map(|p| p[3]).min().unwrap();
+        let max_a = level0.chunks_exact(4).map(|p| p[3]).max().unwrap();
+        assert!(min_a < 90 && max_a > 200, "hex lattice alpha contrast: {min_a}..{max_a}");
+        let se = fb.shield_emissive.data.as_deref().unwrap();
+        let max_emissive_b = se[..128 * 128 * 4].chunks_exact(4).map(|p| p[2]).max().unwrap();
+        assert!(max_emissive_b > 220, "hex lattice cyan emissive peak: {max_emissive_b}");
     }
 }

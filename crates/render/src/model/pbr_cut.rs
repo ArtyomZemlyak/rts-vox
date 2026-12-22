@@ -8,6 +8,7 @@ use bevy::math::Vec3;
 pub enum Surface {
     Finish(usize),
     Shell(u8),
+    Energy(u8),
     Cut,
 }
 

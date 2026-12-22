@@ -22,6 +22,12 @@ const MAX_TRIS: usize = 500_000;
 const MAX_TEX_PIXELS: usize = 16_777_216;
 const MAX_EMISSIVE_STRENGTH: f32 = 24.0;
 const TEAM_TINT_FLAG: u8 = 1;
+/// Bit 1 of `PbrTri.flags`: routes translucent holographic energy forcefield triangles
+/// into `Surface::Energy` (keeping `Surface::Shell` strictly opaque).
+pub const ENERGY_SHIELD_FLAG: u8 = 2;
+/// Vertices emitted per exposed breach face (1 recessed bulkhead + 4 torn-armor lip quads).
+const SCAR_FACE_VERTS: usize = 20;
+const SCAR_FACE_QUADS: usize = 5;
 
 pub struct PbrTextures {
     /// Present only on v2. First three slots then carry KTX2, in the same order as v1.
@@ -199,7 +205,7 @@ fn parse_frame(
             || (v1 as usize) >= vert_count
             || (v2 as usize) >= vert_count
             || owner >= count
-            || (flags & !TEAM_TINT_FLAG) != 0
+            || (flags & !(TEAM_TINT_FLAG | ENERGY_SHIELD_FLAG)) != 0
         {
             return None;
         }
@@ -456,6 +462,22 @@ pub(super) fn matches(pack: &Pack, body: &UnitBody) -> bool {
     true
 }
 
+/// Select one of 4 role/depth UV quadrants `(q_u, q_v)` in the `HFX1` Interior Cut Atlas:
+/// - TL `(0.0, 0.0)`: Outer laminated armor (`role == 1` [Armour] && `depth <= 1`)
+/// - TR `(0.5, 0.0)`: Machinery / propulsion / weapon (`role == 3` [Engine] || `role == 4` [Weapon])
+/// - BL `(0.0, 0.5)`: Power core / sensors (`role == 2` [Core] || `role == 5` [Sensor])
+/// - BR `(0.5, 0.5)`: Deep interior hull skeleton (`depth >= 2`)
+#[inline]
+pub(crate) fn cut_uv_quadrant(role: u8, depth: u8) -> (f32, f32) {
+    match role {
+        3 | 4 => (0.5, 0.0),
+        2 | 5 => (0.0, 0.5),
+        1 if depth <= 1 => (0.0, 0.0),
+        _ => (0.5, 0.5),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_scar_quad(
     buf: &mut MeshBuf,
     cell: Cell,
@@ -463,7 +485,17 @@ fn emit_scar_quad(
     pivot: Vec3,
     col: [f32; 4],
     mm: u16,
+    role: u8,
+    depth: u8,
 ) {
+    // 20mm recessed bulkhead at 200mm pitch (0.10 cell inward along `-n_vec`) with
+    // 4 beveled torn-armor lip skirt quads inset 0.06 in u/v, strictly inside `[0..1]`.
+    const RECESS: f32 = 0.10;
+    const INSET: f32 = 0.06;
+    const QUAD_PAD: f32 = 0.02;
+    const QUAD_SPAN: f32 = 0.46;
+    const LIP_SCORCH: [f32; 3] = [0.42, 0.36, 0.32];
+
     let (n, axis, positive) = super::super::SIDES[side_idx];
     let u_axis = (axis + if positive { 1 } else { 2 }) % 3;
     let v_axis = (axis + if positive { 2 } else { 1 }) % 3;
@@ -473,37 +505,113 @@ fn emit_scar_quad(
     let n_vec = Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32);
     let n_arr = n_vec.to_array();
 
-    // Adjacent perpendicular cuts must share their boundary edge.
+    // Outer boundary sits on the surviving cell's exact `[0..1]` face so adjacent
+    // perpendicular cuts and shell rim vertices share their outer edge.
     let mut origin = Vec3::from_array(cell.map(f32::from));
     if positive {
         origin += a_vec;
     }
 
-    // Match `unit_surface.rs` physical UV scale (`PERIOD_METRES = 1.6 m`) at any
-    // pitch (100mm -> 1/16, 200mm -> 1/8) and tangent handedness (`+1.0`).
-    let uv_scale = f32::from(mm) / 1600.0;
-    let handedness = if n_vec.cross(u_vec).dot(v_vec) < 0.0 {
-        -1.0
-    } else {
-        1.0
+    let (q_u, q_v) = cut_uv_quadrant(role, depth);
+    // Keep physical texture density (~0.8m across each quadrant) while clamping
+    // strictly inside `[q_u + 0.02 .. q_u + 0.48]` for zero cross-quadrant mip bleed.
+    let tiles = (800 / usize::from(mm).max(100)).clamp(2, 8);
+    let cu = (usize::from(cell[u_axis]) % tiles) as f32;
+    let cv = (usize::from(cell[v_axis]) % tiles) as f32;
+    let step = QUAD_SPAN / tiles as f32;
+    let uv_at = |lu: f32, lv: f32| -> [f32; 2] {
+        [
+            q_u + QUAD_PAD + (cu + lu) * step,
+            q_v + QUAD_PAD + (cv + lv) * step,
+        ]
     };
-    let tan = u_vec.extend(handedness).to_array();
-    let base = buf.pos.len() as u32;
-    for local in [
-        origin,
-        origin + u_vec,
-        origin + u_vec + v_vec,
-        origin + v_vec,
-    ] {
-        buf.pos.push((local - pivot).to_array());
-        buf.nrm.push(n_arr);
-        buf.uv
-            .push([local.dot(u_vec) * uv_scale, local.dot(v_vec) * uv_scale]);
-        buf.tan.push(tan);
-        buf.col.push(col);
+
+    let o0 = origin;
+    let o1 = origin + u_vec;
+    let o2 = origin + u_vec + v_vec;
+    let o3 = origin + v_vec;
+
+    let inner_origin = origin - n_vec * RECESS;
+    let i0 = inner_origin + u_vec * INSET + v_vec * INSET;
+    let i1 = inner_origin + u_vec * (1.0 - INSET) + v_vec * INSET;
+    let i2 = inner_origin + u_vec * (1.0 - INSET) + v_vec * (1.0 - INSET);
+    let i3 = inner_origin + u_vec * INSET + v_vec * (1.0 - INSET);
+
+    let uv_o = [
+        uv_at(0.0, 0.0),
+        uv_at(1.0, 0.0),
+        uv_at(1.0, 1.0),
+        uv_at(0.0, 1.0),
+    ];
+    let uv_i = [
+        uv_at(INSET, INSET),
+        uv_at(1.0 - INSET, INSET),
+        uv_at(1.0 - INSET, 1.0 - INSET),
+        uv_at(INSET, 1.0 - INSET),
+    ];
+
+    let outer_col = [
+        col[0] * LIP_SCORCH[0],
+        col[1] * LIP_SCORCH[1],
+        col[2] * LIP_SCORCH[2],
+        col[3],
+    ];
+
+    let push_quad = |buf: &mut MeshBuf,
+                     pts: [Vec3; 4],
+                     uvs: [[f32; 2]; 4],
+                     cols: [[f32; 4]; 4],
+                     nrm_override: Option<Vec3>,
+                     tan_axis_override: Option<Vec3>| {
+        let e1 = pts[1] - pts[0];
+        let e2 = pts[3] - pts[0];
+        let qn = nrm_override.unwrap_or_else(|| e1.cross(e2).normalize());
+        let tu = tan_axis_override.unwrap_or_else(|| e1.normalize());
+        let handedness = if qn.cross(tu).dot(e2) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let qn_arr = qn.to_array();
+        let tan = tu.extend(handedness).to_array();
+        let base = buf.pos.len() as u32;
+        for k in 0..4 {
+            buf.pos.push((pts[k] - pivot).to_array());
+            buf.nrm.push(qn_arr);
+            buf.uv.push(uvs[k]);
+            buf.tan.push(tan);
+            buf.col.push(cols[k]);
+        }
+        buf.idx
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    };
+
+    // Quad 0: recessed interior bulkhead (`-0.10` along `n_vec`, inset `0.06` in u/v).
+    let _ = n_arr;
+    push_quad(
+        buf,
+        [i0, i1, i2, i3],
+        uv_i,
+        [col; 4],
+        Some(n_vec),
+        Some(u_vec),
+    );
+
+    // Quads 1..=4: 4 beveled torn-armor lip skirts sloping from outer boundary (`0.0`)
+    // down to the recessed interior bulkhead (`-0.10`).
+    let outer = [o0, o1, o2, o3];
+    let inner = [i0, i1, i2, i3];
+    for edge in 0..4 {
+        let next = (edge + 1) & 3;
+        push_quad(
+            buf,
+            [outer[edge], outer[next], inner[next], inner[edge]],
+            [uv_o[edge], uv_o[next], uv_i[next], uv_i[edge]],
+            [outer_col, outer_col, col, col],
+            None,
+            None,
+        );
     }
-    buf.idx
-        .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
 #[derive(Default)]
@@ -551,7 +659,7 @@ fn open_mask(rigid: &Rigid, i: usize, split: u8, present: impl Fn(usize) -> bool
 
 impl PbrGroup {
     fn rim(&self, pos: [f32; 3], lower: bool, split: u8, size: Cell, masks: &[u8]) -> f32 {
-        const WIDTH: f32 = 0.35;
+        const WIDTH: f32 = 0.45;
         let [nx, ny, _] = size.map(usize::from);
         let range = |a: usize| {
             (pos[a] - WIDTH).floor() as usize
@@ -705,14 +813,14 @@ impl Pack {
             for &i in &s.touched {
                 let cuts = open_mask(rigid, i, split, |j| s.state[j] >= 0.).count_ones();
                 bytes += 204 * (group.owner_offsets[i + 1] - group.owner_offsets[i]) as usize
-                    + 280 * cuts as usize;
+                    + 280 * SCAR_FACE_QUADS * cuts as usize;
             }
             s.release();
         }
         bytes
     }
 
-    /// The two batches share the same pivot, scale, and rigid transform.
+    /// The batches share the same pivot, scale, and rigid transform.
     pub fn pbr_surfaces(
         &self,
         segment: Option<usize>,
@@ -722,12 +830,14 @@ impl Pack {
         dent: impl Fn(Cell) -> f32,
         selected: Option<&[Cell]>,
     ) -> impl Iterator<Item = (Surface, MeshBuf)> {
-        let (mut shell, mut cut) = (MeshBuf::default(), MeshBuf::default());
+        let (mut shell, mut energy, mut cut) =
+            (MeshBuf::default(), MeshBuf::default(), MeshBuf::default());
         self.emit_pbr(
             segment,
             pivot,
             tint,
             &mut shell,
+            &mut energy,
             &mut cut,
             present,
             dent,
@@ -738,6 +848,7 @@ impl Pack {
         );
         [
             (Surface::Shell(self.catalog_index()), shell),
+            (Surface::Energy(self.catalog_index()), energy),
             (Surface::Cut, cut),
         ]
         .into_iter()
@@ -760,12 +871,14 @@ impl Pack {
         want: u8,
         dent: impl Fn(Cell) -> f32,
     ) -> impl Iterator<Item = (Surface, MeshBuf)> {
-        let (mut shell, mut cut) = (MeshBuf::default(), MeshBuf::default());
+        let (mut shell, mut energy, mut cut) =
+            (MeshBuf::default(), MeshBuf::default(), MeshBuf::default());
         self.emit_pbr(
             segment,
             pivot,
             tint,
             &mut shell,
+            &mut energy,
             &mut cut,
             present,
             dent,
@@ -776,6 +889,7 @@ impl Pack {
         );
         [
             (Surface::Shell(self.catalog_index()), shell),
+            (Surface::Energy(self.catalog_index()), energy),
             (Surface::Cut, cut),
         ]
         .into_iter()
@@ -796,11 +910,13 @@ impl Pack {
         selected: Option<&[Cell]>,
     ) {
         let start = scars.pos.len();
+        let mut energy = MeshBuf::default();
         self.emit_pbr(
             segment,
             pivot,
             tint,
             shell,
+            &mut energy,
             scars,
             present,
             dent,
@@ -809,8 +925,8 @@ impl Pack {
             false,
             |_| true,
         );
-        for i in (start..scars.pos.len()).step_by(4) {
-            scars.scars.push((i..i + 4, 0.));
+        for i in (start..scars.pos.len()).step_by(SCAR_FACE_VERTS) {
+            scars.scars.push((i..i + SCAR_FACE_VERTS, 0.));
         }
     }
 
@@ -821,6 +937,7 @@ impl Pack {
         pivot: [f32; 3],
         tint: [f32; 3],
         pbr_buf: &mut MeshBuf,
+        energy_buf: &mut MeshBuf,
         scar_buf: &mut MeshBuf,
         present: impl Fn(Cell) -> bool,
         dent: impl Fn(Cell) -> f32,
@@ -889,17 +1006,19 @@ impl Pack {
             for &i in sel_owners.iter() {
                 let mask = open_mask(rigid, i, split, |j| state[j] >= 0.);
                 masks[i] = mask;
-                let cell = rigid.cells[i].0;
+                let (cell, code) = rigid.cells[i];
                 if mask == 0 || (partitioned && !want_cell(cell)) {
                     continue;
                 }
-                let weight = 82 + 5 * mask.count_ones() - 9 * u32::from(pgroup.depth[i]);
+                let role = code & 15;
+                let depth = pgroup.depth[i];
+                let weight = 82 + 5 * mask.count_ones() - 9 * u32::from(depth);
                 for side in 0..6 {
                     if mask & (1 << side) == 0 {
                         continue;
                     }
                     let base = scar_buf.pos.len();
-                    emit_scar_quad(scar_buf, cell, side, pivot_v, [1.; 4], self.mm);
+                    emit_scar_quad(scar_buf, cell, side, pivot_v, [1.; 4], self.mm, role, depth);
                     for &p in &scar_buf.pos[base..] {
                         let key = (
                             (Vec3::from(p) + pivot_v)
@@ -917,7 +1036,7 @@ impl Pack {
             for (col, key) in scar_buf.col[start..].iter_mut().zip(keys) {
                 let (sum, count) = corners[&key];
                 let v = sum as f32 / (100 * count) as f32;
-                *col = [v, v, v, 1.];
+                *col = [col[0] * v, col[1] * v, col[2] * v, 1.];
             }
         }
 
@@ -986,6 +1105,7 @@ impl Pack {
         };
         let mut dented_verts: Vec<(usize, ([u32; 3], bool))> = Vec::new();
         let mut dent_shared: HashMap<([u32; 3], bool), (Vec3, f32)> = HashMap::new();
+        let mut energy_remap: HashMap<u32, u32> = HashMap::new();
 
         let mut rims = HashMap::new();
         let mut emit_owner = |owner_idx: usize| {
@@ -1006,6 +1126,29 @@ impl Pack {
                 } else {
                     [1.0, 1.0, 1.0, 1.0]
                 };
+                if (tri.flags & ENERGY_SHIELD_FLAG) != 0 {
+                    let mut out_tri = [0u32; 3];
+                    for (corner, &vi) in tri.v.iter().enumerate() {
+                        let key =
+                            (vi << 2) | (u32::from(below_split) << 1) | u32::from(team_tinted);
+                        let slot = energy_remap.entry(key).or_insert(u32::MAX);
+                        if *slot != u32::MAX {
+                            out_tri[corner] = *slot;
+                            continue;
+                        }
+                        let v = pgroup.vertices[vi as usize];
+                        let emitted_idx = energy_buf.pos.len() as u32;
+                        energy_buf.pos.push((Vec3::from(v.pos) - pivot_v).to_array());
+                        energy_buf.nrm.push(v.nrm);
+                        energy_buf.uv.push(v.uv);
+                        energy_buf.tan.push(v.tan);
+                        energy_buf.col.push(base_col);
+                        *slot = emitted_idx;
+                        out_tri[corner] = emitted_idx;
+                    }
+                    energy_buf.idx.extend_from_slice(&out_tri);
+                    continue;
+                }
                 let mut out_tri = [0u32; 3];
                 for (corner, &vi) in tri.v.iter().enumerate() {
                     let slot = remap.get_mut(vi, below_split, team_tinted);
@@ -1281,9 +1424,10 @@ mod tests {
             pbr_dmg.col.iter().all(|c| c[0] > 0.5),
             "dented PBR vertex colour must stay legible"
         );
-        assert_eq!(scar_dmg.idx.len(), 6); // 1 quad = 2 tris = 6 indices
+        assert_eq!(scar_dmg.idx.len(), 30); // 5 quads (1 recessed bulkhead + 4 torn lips) = 10 tris = 30 indices
+        assert_eq!(scar_dmg.pos.len(), SCAR_FACE_VERTS);
         assert_eq!(scar_dmg.scars.len(), 1);
-        // Scar quad UVs must use physical 8-cell period (0.125 span per cell, not 1.0 tile-per-cell)
+        // Scar quad UVs stay cleanly inside TL quadrant [0.02..0.48] at 4-cell physical scale (0.46/4 = 0.115)
         let uv_span_u = scar_dmg
             .uv
             .iter()
@@ -1295,11 +1439,13 @@ mod tests {
                 .map(|u| u[0])
                 .fold(f32::INFINITY, f32::min);
         assert!(
-            (uv_span_u - 0.125).abs() < 1e-5,
+            (uv_span_u - 0.46 / 4.0).abs() < 1e-5,
             "scar quad UV span={uv_span_u}"
         );
-        // Scar quad on +X of cell (0,0,0) with pivot_x=1.0 meets the adjacent cap at x = 0
-        assert!(scar_dmg.pos[0][0].abs() < 1e-5);
+        // Recessed bulkhead on +X of cell (0,0,0) with pivot_x=1.0 is recessed -0.10 inward;
+        // outer torn-armor lip meets the adjacent cap boundary at x = 0.
+        assert!((scar_dmg.pos[0][0] + 0.10).abs() < 1e-5);
+        assert!(scar_dmg.pos[4][0].abs() < 1e-5);
 
         // F3 voxel cells view still works seamlessly.
         let mut cell_bufs = std::array::from_fn(|_| MeshBuf::default());
@@ -1611,19 +1757,55 @@ mod tests {
     fn all_cut_directions_have_outward_winding_and_positive_uv_basis() {
         for side in 0..6 {
             let mut buf = MeshBuf::default();
-            emit_scar_quad(&mut buf, [1; 3], side, Vec3::ZERO, [1.; 4], 100);
+            emit_scar_quad(&mut buf, [1; 3], side, Vec3::ZERO, [1.; 4], 100, 1, 0);
+            assert_eq!(buf.pos.len(), SCAR_FACE_VERTS);
+            assert_eq!(buf.idx.len(), SCAR_FACE_QUADS * 6);
+            let face_nrm = Vec3::from(buf.nrm[0]);
             let u = Vec3::from(buf.pos[1]) - Vec3::from(buf.pos[0]);
             let v = Vec3::from(buf.pos[3]) - Vec3::from(buf.pos[0]);
-            assert_eq!(u.cross(v), Vec3::from(buf.nrm[0]));
-            assert_eq!(u.extend(1.).to_array(), buf.tan[0]);
-            assert_eq!(buf.uv[1][0] - buf.uv[0][0], 0.0625);
-            assert_eq!(buf.uv[3][1] - buf.uv[0][1], 0.0625);
+            assert!(u.cross(v).normalize().abs_diff_eq(face_nrm, 1e-5));
+            assert!(u
+                .normalize()
+                .extend(1.)
+                .abs_diff_eq(bevy::math::Vec4::from(buf.tan[0]), 1e-5));
+            let expected_inner = 0.88 * (0.46 / 8.0);
+            assert!((buf.uv[1][0] - buf.uv[0][0] - expected_inner).abs() < 1e-5);
+            assert!((buf.uv[3][1] - buf.uv[0][1] - expected_inner).abs() < 1e-5);
+            // Every vertex must remain strictly inside the surviving cell's [1..2]^3 bounds
+            // and inside the TL quadrant safe box [0.02..0.48].
+            for &p in &buf.pos {
+                for a in 0..3 {
+                    assert!(
+                        (1.0 - 1e-5..=2.0 + 1e-5).contains(&p[a]),
+                        "side={side} vertex out of cell bounds: {p:?}"
+                    );
+                }
+            }
+            for &uv in &buf.uv {
+                assert!((0.02 - 1e-5..=0.48 + 1e-5).contains(&uv[0]), "uv.u={uv:?}");
+                assert!((0.02 - 1e-5..=0.48 + 1e-5).contains(&uv[1]), "uv.v={uv:?}");
+            }
+            // All 4 torn-armor lip bevel quads must wind outward, carry valid orthogonal tangents,
+            // and darken the outer boundary relative to the recessed bulkhead.
+            for q in 1..SCAR_FACE_QUADS {
+                let b = q * 4;
+                let e1 = Vec3::from(buf.pos[b + 1]) - Vec3::from(buf.pos[b]);
+                let e2 = Vec3::from(buf.pos[b + 3]) - Vec3::from(buf.pos[b]);
+                let qn = Vec3::from(buf.nrm[b]);
+                assert!(e1.cross(e2).normalize().abs_diff_eq(qn, 1e-5));
+                assert!(qn.dot(face_nrm) > 0.0, "lip quad must face outward");
+                let tan_v = Vec3::new(buf.tan[b][0], buf.tan[b][1], buf.tan[b][2]);
+                assert!((tan_v.length() - 1.0).abs() < 1e-5);
+                assert!(tan_v.dot(qn).abs() < 1e-5);
+                assert!((buf.tan[b][3] - 1.0).abs() < 1e-5);
+                assert!(buf.col[b][0] < buf.col[b + 2][0], "outer lip must be darker scorched");
+            }
         }
     }
 
     #[test]
     fn vxm2_r8_scar_cap_handedness_cut_semantics_and_pitch_uv_scale() {
-        for (mm, expected_span) in [(200u16, 0.125f32), (100u16, 0.0625f32)] {
+        for (mm, expected_span) in [(200u16, 0.46 / 4.0_f32), (100u16, 0.46 / 8.0_f32)] {
             let mut opts = TestVxm2Opts {
                 mm,
                 ..Default::default()
@@ -1716,15 +1898,16 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(caps.pos.len(), expected.len() * 4);
+            assert_eq!(caps.pos.len(), expected.len() * SCAR_FACE_VERTS);
             for (i, (cell, d)) in expected.iter().enumerate() {
-                let k = i * 4;
+                let k = i * SCAR_FACE_VERTS;
                 let centre = (Vec3::from(caps.pos[k]) + Vec3::from(caps.pos[k + 2])) * 0.5
                     + Vec3::from(pivot);
                 let normal = Vec3::from(d.map(|x| x as f32));
                 assert_eq!(Vec3::from(caps.nrm[k]), normal);
+                // Recessed 0.10 cell inward from the outer face (`0.5 - 0.10 = 0.40`).
                 assert!(centre.abs_diff_eq(
-                    Vec3::from(cell.map(f32::from)) + Vec3::splat(0.5) + normal * 0.5,
+                    Vec3::from(cell.map(f32::from)) + Vec3::splat(0.5) + normal * 0.4,
                     1e-5
                 ));
             }
@@ -1736,7 +1919,7 @@ mod tests {
             .filter(|p| p[0] != 1 || p[1] != 1)
             .collect();
         let cut = test(&tunnel, [0.; 3], [1., 0., 0.]);
-        assert_eq!(cut.idx.len(), 12 * 6);
+        assert_eq!(cut.idx.len(), 12 * SCAR_FACE_QUADS * 6);
         for i in 0..cut.pos.len() {
             for j in 0..i {
                 if cut.pos[i] == cut.pos[j] {
@@ -1756,14 +1939,14 @@ mod tests {
             assert!((yaw * Vec3::from(*p) + yaw * Vec3::from(pivot))
                 .abs_diff_eq(yaw * Vec3::from(cut.pos[i]), 1e-5));
         }
-        assert_eq!(test(&[[1; 3]], [0.; 3], [1.; 3]).pos.len(), 24);
+        assert_eq!(test(&[[1; 3]], [0.; 3], [1.; 3]).pos.len(), 6 * SCAR_FACE_VERTS);
         assert_eq!(
             test(&[[2; 3]], [0.; 3], [1.; 3])
                 .pos
                 .iter()
                 .filter(|p| **p == [2.; 3])
                 .count(),
-            3
+            6
         );
         assert!(test(&[], pivot, [1.; 3]).idx.is_empty());
         assert!(test(&cells, pivot, [1.; 3]).idx.is_empty());
@@ -1794,7 +1977,82 @@ mod tests {
         let g = &pack.pbr.as_ref().unwrap().groups[0];
         let weight = |x| g.rim([x, 0.5, 0.], true, 1, [2, 2, 1], &[1, 0, 0, 0]);
         assert_eq!(weight(1.), 1.);
-        assert!((weight(0.825) - 0.5).abs() < 1e-5);
-        assert_eq!(weight(0.6), 0.);
+        assert!((weight(0.775) - 0.5).abs() < 1e-5);
+        assert_eq!(weight(0.5), 0.);
+    }
+
+    #[test]
+    fn energy_shield_flag_routes_to_isolated_energy_surface_and_rejects_unknown_flags() {
+        // Unknown flag bit 2 (`4`) must be rejected cleanly.
+        let mut bad = TestVxm2Opts {
+            turret_y: 0,
+            ..Default::default()
+        };
+        bad.tris = vec![([0, 1, 2], 0, 0, 4)];
+        assert!(Pack::parse(build_custom_vxm2(&bad).into()).is_none());
+
+        // Mix opaque shell tri (0) and translucent ENERGY_SHIELD_FLAG tri (1) sharing vertices 0 & 2.
+        let mut opts = TestVxm2Opts {
+            turret_y: 0,
+            ..Default::default()
+        };
+        opts.tris = vec![
+            ([0, 1, 2], 0, 0, 0),
+            ([0, 2, 3], 2, 0, ENERGY_SHIELD_FLAG),
+        ];
+        let pack = Pack::parse(build_custom_vxm2(&opts).into()).expect("valid VXM2 with ENERGY_SHIELD_FLAG");
+        let surfaces: Vec<_> = pack
+            .pbr_surfaces(None, [0.; 3], [0.2, 0.5, 0.9], |_| true, |_| 0., None)
+            .collect();
+        assert_eq!(surfaces.len(), 2);
+        assert_eq!(surfaces[0].0, Surface::Shell(pack.catalog_index()));
+        assert_eq!(surfaces[1].0, Surface::Energy(pack.catalog_index()));
+        assert_eq!(surfaces[0].1.idx, [0, 1, 2]);
+        assert_eq!(surfaces[0].1.pos.len(), 3);
+        assert_eq!(surfaces[1].1.idx, [0, 1, 2]);
+        assert_eq!(surfaces[1].1.pos.len(), 3);
+        // Energy vertices are completely isolated from Shell remap and preserve authored UVs/positions.
+        assert_eq!(surfaces[1].1.pos[0], [0.0, 1.0, 0.0]);
+        assert_eq!(surfaces[1].1.pos[2], [0.0, 2.0, 0.0]);
+        assert_eq!(surfaces[1].1.col[0], [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn four_quadrant_cut_uv_mapping_respects_role_depth_and_zero_mip_bleed() {
+        let cases: [(u8, u8, f32, f32); 9] = [
+            (1, 0, 0.0, 0.0), // Outer laminated armor (TL)
+            (1, 1, 0.0, 0.0), // Shallow armor (TL)
+            (1, 2, 0.5, 0.5), // Deep interior hull skeleton (BR)
+            (3, 0, 0.5, 0.0), // Engine machinery (TR)
+            (3, 2, 0.5, 0.0), // Deep engine machinery (TR)
+            (4, 1, 0.5, 0.0), // Weapon mechanism (TR)
+            (2, 2, 0.0, 0.5), // Power core (BL)
+            (5, 0, 0.0, 0.5), // Sensor array (BL)
+            (5, 2, 0.0, 0.5), // Deep sensor (BL)
+        ];
+        for (role, depth, q_u, q_v) in cases {
+            assert_eq!(cut_uv_quadrant(role, depth), (q_u, q_v));
+            for cell in [[0, 0, 0], [3, 5, 7], [15, 9, 12]] {
+                let mut buf = MeshBuf::default();
+                emit_scar_quad(&mut buf, cell, 0, Vec3::ZERO, [1.; 4], 200, role, depth);
+                assert_eq!(buf.pos.len(), SCAR_FACE_VERTS);
+                for uv in &buf.uv {
+                    assert!(
+                        uv[0] >= q_u + 0.02 - 1e-5 && uv[0] <= q_u + 0.48 + 1e-5,
+                        "role={role} depth={depth} uv.u={} outside [{}, {}]",
+                        uv[0],
+                        q_u + 0.02,
+                        q_u + 0.48
+                    );
+                    assert!(
+                        uv[1] >= q_v + 0.02 - 1e-5 && uv[1] <= q_v + 0.48 + 1e-5,
+                        "role={role} depth={depth} uv.v={} outside [{}, {}]",
+                        uv[1],
+                        q_v + 0.02,
+                        q_v + 0.48
+                    );
+                }
+            }
+        }
     }
 }

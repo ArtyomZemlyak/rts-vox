@@ -1656,7 +1656,7 @@ fn build_body(
                 *p = p.map(|v| v * scale);
             }
             // Match detached sections: sample soot after conversion to world units.
-            if unit.revision.dead && pbr_finish != Surface::Cut {
+            if unit.revision.dead && matches!(pbr_finish, Surface::Shell(_)) {
                 wreck::charred_pbr(&mut pbuf);
             }
             result.push(Built {

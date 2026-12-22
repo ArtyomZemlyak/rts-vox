@@ -3,7 +3,8 @@
 use super::*;
 
 pub const CHANNEL: usize = look::FINISHES;
-use render::model::pbr_cut::{self, Surface};
+use render::model::pbr_cut::Surface;
+use render::model::vpak::{self, HeroFxSet};
 const SIDE: usize = 4;
 const WIDTH: usize = 256;
 const COLUMNS: usize = SIDE + 3;
@@ -65,6 +66,8 @@ impl Variants {
 pub struct PbrMaterialBank {
     pub hardware_bc: bool,
     cut: Option<CutMaterials>,
+    energy: Option<Variants>,
+    pending_shield: Option<(Image, Image)>,
     entries: std::collections::BTreeMap<u8, Option<Variants>>,
 }
 
@@ -195,18 +198,16 @@ struct CutMaterials {
     hot: [Handle<StandardMaterial>; 8],
 }
 
-type CutTiles = (look::Tile, look::Tile, look::Tile, look::Tile);
-
 impl CutMaterials {
     fn build(
-        (a, n, o, rim): CutTiles,
+        (albedo, normal, orm, rim): (Image, Image, Image, Image),
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
     ) -> Self {
-        let orm = images.add(render::tex::tile_image(o, false));
+        let orm = images.add(orm);
         let live = StandardMaterial {
-            base_color_texture: Some(images.add(render::tex::tile_image(a, true))),
-            normal_map_texture: Some(images.add(render::tex::tile_image(n, false))),
+            base_color_texture: Some(images.add(albedo)),
+            normal_map_texture: Some(images.add(normal)),
             metallic_roughness_texture: Some(orm.clone()),
             occlusion_texture: Some(orm),
             metallic: 1.0,
@@ -216,7 +217,7 @@ impl CutMaterials {
         };
         let mut cold = live.clone();
         cold.base_color = Color::linear_rgb(0.82, 0.77, 0.72);
-        let mask = images.add(render::tex::tile_image(rim, true));
+        let mask = images.add(rim);
         let hot = std::array::from_fn(|i| {
             let t = i as f32 / 7.0;
             materials.add(StandardMaterial {
@@ -234,6 +235,50 @@ impl CutMaterials {
             cold: Variants { unpowered: clean.clone(), clean, burned: materials.add(cold) },
             hot,
         }
+    }
+}
+
+fn build_energy_variants(
+    (shield_albedo, shield_emissive): (Image, Image),
+    images: &mut Assets<Image>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Variants {
+    let albedo = images.add(shield_albedo);
+    let emissive = images.add(shield_emissive);
+    let clean = materials.add(StandardMaterial {
+        alpha_mode: AlphaMode::Blend,
+        base_color: Color::srgba(0.28, 0.90, 1.0, 0.48),
+        base_color_texture: Some(albedo),
+        emissive: LinearRgba::rgb(2.6, 7.6, 10.5),
+        emissive_texture: Some(emissive),
+        cull_mode: None,
+        perceptual_roughness: 0.08,
+        reflectance: 0.90,
+        double_sided: true,
+        ..default()
+    });
+    let unpowered = materials.add(StandardMaterial {
+        alpha_mode: AlphaMode::Opaque,
+        base_color: Color::srgb(0.09, 0.11, 0.14),
+        perceptual_roughness: 0.45,
+        metallic: 0.25,
+        emissive: LinearRgba::BLACK,
+        emissive_texture: None,
+        ..default()
+    });
+    let burned = materials.add(StandardMaterial {
+        alpha_mode: AlphaMode::Opaque,
+        base_color: Color::srgb(0.09, 0.11, 0.14),
+        perceptual_roughness: 0.85,
+        metallic: 0.10,
+        emissive: LinearRgba::BLACK,
+        emissive_texture: None,
+        ..default()
+    });
+    Variants {
+        clean,
+        unpowered,
+        burned,
     }
 }
 
@@ -308,7 +353,7 @@ impl PreparedMaps {
 
 /// Resolve each original template before looking up its lazy Foundry slot.
 /// Two bounded workers overlap QOI/mip preparation with renderer startup.
-type DecodeWorker = std::thread::JoinHandle<(Vec<(u8, PreparedMaps)>, Option<CutTiles>)>;
+type DecodeWorker = std::thread::JoinHandle<(Vec<(u8, PreparedMaps)>, Option<HeroFxSet>)>;
 #[derive(Resource, Default)]
 pub struct StudioMaps(Vec<DecodeWorker>);
 
@@ -336,8 +381,8 @@ impl StudioMaps {
                 let maps = batch.into_iter()
                     .filter_map(|(id, tex)| Some((id, PreparedMaps::decode(tex)?)))
                     .collect();
-                // Generate the shared mip pyramids once, before the first hit.
-                (maps, (i == 0).then(pbr_cut::tiles))
+                // Load HFX1 v1 (or procedural fallback) once on worker 0 before the first hit.
+                (maps, (i == 0).then(vpak::load_hero_fx_compressed))
             }).ok()
         }).collect())
     }
@@ -346,9 +391,27 @@ impl StudioMaps {
         // Keep a failed spawn/decode out of the cache so the normal synchronous
         // resolution path can retry. A missing slot must not poison the bank.
         for worker in self.0.drain(..) {
-            let (packs, cut) = worker.join().unwrap_or_default();
-            if let Some(tiles) = cut {
-                bank.cut.get_or_insert_with(|| CutMaterials::build(tiles, images, materials));
+            let (packs, hero_fx) = worker.join().unwrap_or_default();
+            if let Some(mut hfx) = hero_fx {
+                hfx.expand_if_needed(bank.hardware_bc);
+                let HeroFxSet {
+                    cut_albedo,
+                    cut_normal,
+                    cut_orm,
+                    cut_rim,
+                    shield_albedo,
+                    shield_emissive,
+                    ..
+                } = hfx;
+                bank.cut.get_or_insert_with(|| {
+                    CutMaterials::build(
+                        (cut_albedo, cut_normal, cut_orm, cut_rim),
+                        images,
+                        materials,
+                    )
+                });
+                bank.pending_shield
+                    .get_or_insert((shield_albedo, shield_emissive));
             }
             for (id, maps) in packs {
                 let Some(tex) = render::model::polygon::catalog_pack(id).and_then(|p| p.pbr_textures()) else { continue };
@@ -403,10 +466,29 @@ impl PbrMaterialBank {
         let handle = match surface {
             Surface::Finish(_) => None,
             Surface::Shell(id) => self.material(id, state, images, materials),
+            Surface::Energy(_) => Some(self.energy_material(state, images, materials)),
             Surface::Cut => {
-                let variants = self.cut.get_or_insert_with(|| {
-                    CutMaterials::build(pbr_cut::tiles(), images, materials)
-                });
+                if self.cut.is_none() {
+                    let HeroFxSet {
+                        cut_albedo,
+                        cut_normal,
+                        cut_orm,
+                        cut_rim,
+                        shield_albedo,
+                        shield_emissive,
+                        ..
+                    } = vpak::load_hero_fx(self.hardware_bc);
+                    self.cut = Some(CutMaterials::build(
+                        (cut_albedo, cut_normal, cut_orm, cut_rim),
+                        images,
+                        materials,
+                    ));
+                    if self.energy.is_none() {
+                        self.pending_shield
+                            .get_or_insert((shield_albedo, shield_emissive));
+                    }
+                }
+                let variants = self.cut.as_ref().unwrap();
                 Some(match heat {
                     Some(i) if state != PbrState::Burned => variants.hot[i].clone(),
                     _ => variants.cold.select(state),
@@ -422,11 +504,30 @@ impl PbrMaterialBank {
                 mat.emissive_texture.is_some() && mat.emissive != LinearRgba::BLACK);
             match surface {
                 Surface::Shell(id) => eprintln!("STUDIO shell state={state:?} lit={lit} pack={id}"),
+                Surface::Energy(id) => eprintln!("STUDIO energy state={state:?} lit={lit} pack={id}"),
                 Surface::Cut => eprintln!("STUDIO pbr_cut state={state:?} lit={lit}"),
                 Surface::Finish(_) => unreachable!(),
             }
         }
         Some(handle)
+    }
+
+    fn energy_material(
+        &mut self,
+        state: PbrState,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Handle<StandardMaterial> {
+        let hardware_bc = self.hardware_bc;
+        let pending = self.pending_shield.take();
+        let variants = self.energy.get_or_insert_with(|| {
+            let pair = pending.unwrap_or_else(|| {
+                let hfx = vpak::load_hero_fx(hardware_bc);
+                (hfx.shield_albedo, hfx.shield_emissive)
+            });
+            build_energy_variants(pair, images, materials)
+        });
+        variants.select(state)
     }
 
     fn get_or_insert_with(
@@ -449,6 +550,7 @@ impl PbrMaterialBank {
             .values()
             .flatten()
             .chain(self.cut.iter().map(|cut| &cut.cold))
+            .chain(self.energy.iter())
             .find(|v| &v.clean == handle || &v.unpowered == handle)
             .map(|v| v.burned.clone())
     }
@@ -1193,6 +1295,76 @@ mod tests {
             assert_eq!(m.emissive,LinearRgba::BLACK);
             assert!(m.normal_map_texture.is_some());
         }
+    }
+
+    #[test]
+    fn energy_surface_powered_vs_unpowered_burned_and_skips_armor_ext() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Armor>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<PbrMaterialBank>()
+            .add_systems(Last, sync_armor);
+
+        let (powered, unpowered, burned) = {
+            let w = app.world_mut();
+            let mut bank = w.remove_resource::<PbrMaterialBank>().unwrap();
+            let mut images = w.remove_resource::<Assets<Image>>().unwrap();
+            let mut mats = w.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let p = bank
+                .surface(Surface::Energy(1), PbrState::Powered, &mut images, &mut mats)
+                .unwrap();
+            let u = bank
+                .surface(Surface::Energy(1), PbrState::Unpowered, &mut images, &mut mats)
+                .unwrap();
+            let b = bank
+                .surface(Surface::Energy(2), PbrState::Burned, &mut images, &mut mats)
+                .unwrap();
+            assert_eq!(images.len(), 2, "shield albedo + emissive uploaded once");
+            assert_eq!(mats.len(), 3, "powered + unpowered + burned energy materials");
+            assert_eq!(bank.burned_for(&p), Some(b.clone()));
+            assert_eq!(bank.burned_for(&u), Some(b.clone()));
+            assert_eq!(bank.burned_for(&b), None);
+
+            let pm = mats.get(&p).unwrap();
+            assert_eq!(pm.alpha_mode, AlphaMode::Blend);
+            assert!(pm.base_color_texture.is_some());
+            assert!(pm.emissive_texture.is_some());
+            assert!(pm.emissive.blue > 9.0);
+            assert!(pm.cull_mode.is_none());
+            assert!(pm.double_sided);
+
+            for h in [&u, &b] {
+                let dm = mats.get(h).unwrap();
+                assert_eq!(dm.alpha_mode, AlphaMode::Opaque);
+                assert_eq!(dm.emissive, LinearRgba::BLACK);
+                assert!(dm.emissive_texture.is_none());
+            }
+
+            // Also insert a dummy opaque shell so sync_armor does not early-out.
+            let [s_live, s_off, s_burned] =
+                std::array::from_fn(|_| mats.add(StandardMaterial::default()));
+            bank.insert_variants(1, s_live, s_off, s_burned);
+            w.insert_resource(bank);
+            w.insert_resource(images);
+            w.insert_resource(mats);
+            (p, u, b)
+        };
+
+        // sync_armor must NEVER wrap Surface::Energy (AlphaMode::Blend) onto opaque ArmorMaterial.
+        let id = app
+            .world_mut()
+            .spawn((fragments::Surface, MeshMaterial3d(powered.clone())))
+            .id();
+        for mat in [powered, unpowered, burned] {
+            app.world_mut().entity_mut(id).insert(MeshMaterial3d(mat.clone()));
+            app.update();
+            let e = app.world().entity(id);
+            assert!(!e.contains::<MeshMaterial3d<Armor>>());
+            assert!(!e.contains::<ShellBase>());
+            assert_eq!(e.get::<Standard>().unwrap().0, mat);
+        }
+        assert!(app.world().resource::<Assets<Armor>>().is_empty());
     }
 
 }
