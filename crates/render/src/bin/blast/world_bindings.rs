@@ -12,6 +12,9 @@ const TILE_CELLS: i32 = 64;
 const TILE_GRID: usize = 20;
 const TILE_WORDS: usize = (TILE_GRID * TILE_GRID + 63) / 64;
 const MAX_PROPS: usize = 8192;
+pub(super) const MAX_VILLAGE_LIGHTS: usize = 8;
+const VILLAGE_LIGHT_DEDUP_DIST: f32 = 25.0;
+const VILLAGE_LIGHT_COLOR: Color = Color::srgb(1.0, 0.70, 0.34);
 
 #[derive(Resource)]
 pub(super) struct Recipes {
@@ -272,6 +275,7 @@ struct Slot {
 struct LibraryAsset {
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
+    foliage_tones: Option<[Handle<StandardMaterial>; 4]>,
     cast_shadow: bool,
     is_window: bool,
 }
@@ -285,7 +289,27 @@ pub(super) struct WorldProp;
 pub(super) struct BreachRubble;
 
 #[derive(Component, Default, Clone, Copy, Debug)]
-pub(super) struct FacadeWindow;
+pub(super) struct FacadeWindow {
+    pub spill_pos: Vec3,
+    pub seed: u32,
+}
+
+#[derive(Component, Clone, Copy, Debug)]
+pub(super) struct VillageLightSlot(pub usize);
+
+#[derive(Clone, Copy)]
+struct VillageLightCandidate {
+    pos: Vec3,
+    seed: u32,
+    dist_sq: f32,
+}
+
+#[derive(Resource, Default)]
+pub(super) struct VillageLightPool {
+    spawned: bool,
+    scratch: Vec<VillageLightCandidate>,
+    selected: Vec<VillageLightCandidate>,
+}
 
 #[derive(Resource, Default)]
 pub(super) struct Batch {
@@ -827,10 +851,19 @@ fn spawn_instances(
             "pine_far" => 2,
             _ => 0,
         };
+        let material = if let Some(tones) = asset.foliage_tones.as_ref() {
+            let tone = pack::foliage_tone_index(
+                i.pose.translation.x.floor() as i32,
+                i.pose.translation.z.floor() as i32,
+            );
+            tones[tone].clone()
+        } else {
+            asset.material.clone()
+        };
         let mut entity = commands.spawn((
             WorldProp,
             Mesh3d(asset.mesh.clone()),
-            MeshMaterial3d(asset.material.clone()),
+            MeshMaterial3d(material),
             i.pose,
             Visibility::Inherited,
         ));
@@ -855,10 +888,21 @@ fn spawn_instances(
         // Pair `wall` and `masonry` bays with synthesized `WindowInterior` casement panes
         // as a child entity so transforms, damage teardown, and F3 voxel toggles stay in lockstep.
         if let Some(win_asset) = facade_window_asset(library, &i.kind, i.pose) {
+            let window_center = i.pose.transform_point(Vec3::new(0.5, 0.55, 1.0));
+            let outward = i.pose.rotation * Vec3::Z;
+            let spill_pos = window_center + outward * 4.5;
+            let win_seed = mix32(
+                (window_center.x.round() as i32 as u32).wrapping_mul(0x9e37_79b9)
+                    ^ (window_center.y.round() as i32 as u32).wrapping_mul(0x85eb_ca6b)
+                    ^ (window_center.z.round() as i32 as u32).wrapping_mul(0xc2b2_ae3d),
+            );
             entity.with_children(|parent| {
                 let mut pane = parent.spawn((
                     WorldProp,
-                    FacadeWindow,
+                    FacadeWindow {
+                        spill_pos,
+                        seed: win_seed,
+                    },
                     Mesh3d(win_asset.mesh.clone()),
                     MeshMaterial3d(win_asset.material.clone()),
                     Transform::IDENTITY,
@@ -1897,8 +1941,23 @@ pub(super) fn publish(
             .get("window")
             .filter(|entry| entry.is_window)
             .map(|entry| materials.add(entry.material.clone()));
+        let shared_foliage_tones = lib
+            .get("pine")
+            .or_else(|| lib.get("shrub"))
+            .map(|entry| {
+                pack::foliage_tone_materials(&entry.material)
+                    .map(|variant| materials.add(variant))
+            });
         for (k, entry) in lib {
-            let material = if entry.is_window {
+            let is_foliage = pack::is_woodland_foliage_kind(&k);
+            let foliage_tones = if is_foliage {
+                shared_foliage_tones.clone()
+            } else {
+                None
+            };
+            let material = if let Some(ref tones) = foliage_tones {
+                tones[1].clone()
+            } else if entry.is_window {
                 shared_window_mat
                     .clone()
                     .unwrap_or_else(|| materials.add(entry.material))
@@ -1910,6 +1969,7 @@ pub(super) fn publish(
                 LibraryAsset {
                     mesh: meshes.add(entry.mesh),
                     material,
+                    foliage_tones,
                     cast_shadow: entry.cast_shadow,
                     is_window: entry.is_window,
                 },
@@ -2403,7 +2463,15 @@ pub(super) fn animate(
                 if let Some(asset) = batch.library.get(lod_names[lod]) {
                     mesh.0 = asset.mesh.clone();
                     if let Some(mut mat) = mat_opt {
-                        mat.0 = asset.material.clone();
+                        mat.0 = if let Some(tones) = asset.foliage_tones.as_ref() {
+                            let tone = pack::foliage_tone_index(
+                                pose.translation.x.floor() as i32,
+                                pose.translation.z.floor() as i32,
+                            );
+                            tones[tone].clone()
+                        } else {
+                            asset.material.clone()
+                        };
                     }
                     // Only near Cascade-0 `pine` crowns cast foliage shadows; `pine_mid`/`pine_far` skip shadow pass
                     // while the opaque paired `pine_trunk` continues casting crisp shadows.
@@ -2441,6 +2509,141 @@ pub(super) fn animate(
         if pose.rotation.dot(rotation).abs() < 0.999_999 {
             pose.rotation = rotation;
         }
+    }
+}
+
+#[inline]
+fn village_light_params(seed: u32) -> (f32, f32) {
+    let range = 36.0 + (seed & 255) as f32 * (8.0 / 255.0);
+    let intensity = 110_000.0 + ((seed >> 8) & 255) as f32 * (40_000.0 / 255.0);
+    (range, intensity)
+}
+
+#[inline]
+fn apply_village_light_slot(
+    candidate: Option<&VillageLightCandidate>,
+    light: &mut PointLight,
+    transform: &mut Transform,
+) {
+    if let Some(c) = candidate {
+        let (range, intensity) = village_light_params(c.seed);
+        if light.color != VILLAGE_LIGHT_COLOR {
+            light.color = VILLAGE_LIGHT_COLOR;
+        }
+        if (light.intensity - intensity).abs() > 1e-2 {
+            light.intensity = intensity;
+        }
+        if (light.range - range).abs() > 1e-3 {
+            light.range = range;
+        }
+        if (light.radius - 1.5).abs() > 1e-3 {
+            light.radius = 1.5;
+        }
+        if light.shadow_maps_enabled {
+            light.shadow_maps_enabled = false;
+        }
+        if transform.translation.distance_squared(c.pos) > 1e-6 {
+            transform.translation = c.pos;
+        }
+    } else {
+        if light.intensity != 0.0 {
+            light.intensity = 0.0;
+        }
+        if light.shadow_maps_enabled {
+            light.shadow_maps_enabled = false;
+        }
+    }
+}
+
+/// Maintain a strictly bounded `MAX_VILLAGE_LIGHTS` (`8`) zero-churn pool of warm tungsten
+/// non-shadow-casting `PointLight`s attached to up to 8 nearest intact `FacadeWindow` bays
+/// around the camera in `Mood::Dusk` (spatially deduplicated by `25` world cells).
+/// Strictly `intensity = 0.0` in `Golden`, `Overcast`, `Legacy`, `F3` voxel mode, or metric mode.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sync_village_lights(
+    mut commands: Commands,
+    gas: Res<GasInput>,
+    mood: Option<Res<render::world_light::Mood>>,
+    lab: Option<Res<laboratory::Laboratory>>,
+    cameras: Query<&Transform, (With<GasCamera>, Without<VillageLightSlot>)>,
+    windows: Query<(&FacadeWindow, &Transform), Without<VillageLightSlot>>,
+    mut pool: ResMut<VillageLightPool>,
+    mut lights: Query<(&VillageLightSlot, &mut PointLight, &mut Transform)>,
+) {
+    let active_mood = mood.as_deref().copied().unwrap_or_default();
+    let metric_active = gas.params.look.y != 0.0
+        || lab.as_ref().is_some_and(|l| l.metric_mode() != 0);
+    let active = active_mood == render::world_light::Mood::Dusk
+        && gas.params.world_quality.x > 0.5
+        && !metric_active;
+
+    let VillageLightPool {
+        ref mut spawned,
+        ref mut scratch,
+        ref mut selected,
+    } = *pool;
+
+    scratch.clear();
+    selected.clear();
+
+    if active {
+        let cam_pos = cameras
+            .iter()
+            .next()
+            .map_or(Vec3::ZERO, |t| t.translation);
+        for (win, tr) in &windows {
+            let pos = if win.spill_pos != Vec3::ZERO {
+                win.spill_pos
+            } else {
+                tr.translation
+            };
+            scratch.push(VillageLightCandidate {
+                pos,
+                seed: win.seed,
+                dist_sq: pos.distance_squared(cam_pos),
+            });
+        }
+        scratch.sort_by(|a, b| {
+            a.dist_sq
+                .total_cmp(&b.dist_sq)
+                .then_with(|| a.pos.x.to_bits().cmp(&b.pos.x.to_bits()))
+                .then_with(|| a.pos.y.to_bits().cmp(&b.pos.y.to_bits()))
+                .then_with(|| a.pos.z.to_bits().cmp(&b.pos.z.to_bits()))
+        });
+        let min_sep_sq = VILLAGE_LIGHT_DEDUP_DIST * VILLAGE_LIGHT_DEDUP_DIST;
+        for cand in scratch.iter() {
+            if selected.len() >= MAX_VILLAGE_LIGHTS {
+                break;
+            }
+            if selected
+                .iter()
+                .all(|prev| prev.pos.distance_squared(cand.pos) >= min_sep_sq)
+            {
+                selected.push(*cand);
+            }
+        }
+    }
+
+    if !*spawned {
+        *spawned = true;
+        for slot in 0..MAX_VILLAGE_LIGHTS {
+            let mut light = PointLight {
+                color: VILLAGE_LIGHT_COLOR,
+                intensity: 0.0,
+                range: 40.0,
+                radius: 1.5,
+                shadow_maps_enabled: false,
+                ..default()
+            };
+            let mut transform = Transform::default();
+            apply_village_light_slot(selected.get(slot), &mut light, &mut transform);
+            commands.spawn((VillageLightSlot(slot), light, transform));
+        }
+        return;
+    }
+
+    for (slot, mut light, mut transform) in &mut lights {
+        apply_village_light_slot(selected.get(slot.0), &mut light, &mut transform);
     }
 }
 
@@ -2972,6 +3175,7 @@ mod tests {
                     LibraryAsset {
                         mesh: dummy_mesh.clone(),
                         material: dummy_mat.clone(),
+                        foliage_tones: None,
                         cast_shadow: true,
                         is_window: false,
                     },
@@ -3099,6 +3303,7 @@ mod tests {
                     LibraryAsset {
                         mesh,
                         material: mat,
+                        foliage_tones: None,
                         cast_shadow: shadow,
                         is_window: false,
                     },
@@ -3201,6 +3406,7 @@ mod tests {
             LibraryAsset {
                 mesh: Handle::default(),
                 material: win_handle.clone(),
+                foliage_tones: None,
                 cast_shadow: true,
                 is_window: true,
             },
@@ -3210,6 +3416,7 @@ mod tests {
             LibraryAsset {
                 mesh: Handle::default(),
                 material: wall_handle.clone(),
+                foliage_tones: None,
                 cast_shadow: true,
                 is_window: false,
             },
@@ -3409,5 +3616,346 @@ mod tests {
             .count();
         assert_eq!(panes_after_f3, 0, "F3 must despawn all FacadeWindow entities");
         assert_eq!(props_after_f3, 0, "F3 must despawn all WorldProp entities");
+    }
+
+    #[test]
+    fn world_bindings_dusk_village_lights_cap_dedup_mood_and_blast_teardown() {
+        let mut app = App::new();
+        let mut gas = GasInput::default();
+        gas.params.world_quality.x = 1.0;
+        app.insert_resource(gas);
+        app.insert_resource(render::world_light::Mood::Dusk);
+        app.init_resource::<VillageLightPool>();
+        app.add_systems(Update, sync_village_lights);
+
+        app.world_mut().spawn((
+            GasCamera,
+            Transform::from_xyz(0.0, 40.0, 0.0),
+            Projection::default(),
+        ));
+
+        // Spawn 12 well-spaced windows (every 30 cells) PLUS 2 stacked windows only 10 cells
+        // from the first house so we test both the MAX_VILLAGE_LIGHTS=8 cap and 25-cell dedup.
+        let mut window_entities = Vec::new();
+        for i in 0..12 {
+            let pos = Vec3::new((i as f32) * 30.0, 24.0, 0.0);
+            let e = app
+                .world_mut()
+                .spawn((
+                    FacadeWindow {
+                        spill_pos: pos,
+                        seed: mix32(i as u32 + 1),
+                    },
+                    Transform::from_translation(pos),
+                ))
+                .id();
+            window_entities.push((e, pos));
+        }
+        // Two close neighbors on house 0 (distances 10 and 15 < 25) must be deduplicated out.
+        for dx in [10.0_f32, 15.0_f32] {
+            let pos = Vec3::new(dx, 24.0, 0.0);
+            app.world_mut().spawn((
+                FacadeWindow {
+                    spill_pos: pos,
+                    seed: mix32(999 + dx as u32),
+                },
+                Transform::from_translation(pos),
+            ));
+        }
+
+        let snapshot_lights = |app: &mut App| -> Vec<(Entity, usize, Color, f32, f32, bool, Vec3)> {
+            let mut q = app
+                .world_mut()
+                .query::<(Entity, &VillageLightSlot, &PointLight, &Transform)>();
+            let mut rows: Vec<_> = q
+                .iter(app.world())
+                .map(|(e, s, l, t)| {
+                    (
+                        e,
+                        s.0,
+                        l.color,
+                        l.intensity,
+                        l.range,
+                        l.shadow_maps_enabled,
+                        t.translation,
+                    )
+                })
+                .collect();
+            rows.sort_by_key(|r| r.1);
+            rows
+        };
+
+        // 1. Dusk mode -> exactly 8 non-shadow-casting tungsten lights, all >= 25 cells apart!
+        app.update();
+        let dusk_rows = snapshot_lights(&mut app);
+        assert_eq!(dusk_rows.len(), MAX_VILLAGE_LIGHTS);
+        let pool_ids: Vec<Entity> = dusk_rows.iter().map(|r| r.0).collect();
+        for r in &dusk_rows {
+            assert_eq!(r.2, VILLAGE_LIGHT_COLOR);
+            assert!(
+                (110_000.0..=150_000.0).contains(&r.3),
+                "expected warm intensity 110k..150k, got {}",
+                r.3
+            );
+            assert!(
+                (36.0..=44.0).contains(&r.4),
+                "expected cozy range 36..44, got {}",
+                r.4
+            );
+            assert!(!r.5, "village lights must never cast shadows");
+        }
+        for i in 0..dusk_rows.len() {
+            for j in (i + 1)..dusk_rows.len() {
+                let d = dusk_rows[i].6.distance(dusk_rows[j].6);
+                assert!(
+                    d >= VILLAGE_LIGHT_DEDUP_DIST - 1e-3,
+                    "village lights {i} and {j} stacked closer than 25 cells: {d}"
+                );
+            }
+        }
+        // Nearest 8 spaced windows (x = 0, 30, 60, ..., 210) selected deterministically.
+        assert!((dusk_rows[0].6.x - 0.0).abs() < 1e-3);
+        assert!((dusk_rows[7].6.x - 210.0).abs() < 1e-3);
+
+        // 2. Non-Dusk moods (Golden, Overcast, Legacy) -> strictly intensity 0.0, zero pool churn!
+        for inactive_mood in [
+            render::world_light::Mood::Golden,
+            render::world_light::Mood::Overcast,
+            render::world_light::Mood::Legacy,
+        ] {
+            *app.world_mut().resource_mut::<render::world_light::Mood>() = inactive_mood;
+            app.update();
+            let rows = snapshot_lights(&mut app);
+            assert_eq!(rows.len(), MAX_VILLAGE_LIGHTS);
+            assert_eq!(
+                rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+                pool_ids,
+                "zero-churn pool must reuse the exact same light entities"
+            );
+            assert!(
+                rows.iter().all(|r| r.3 == 0.0 && !r.5),
+                "{inactive_mood:?} must keep all village lights strictly at 0.0 intensity"
+            );
+        }
+
+        // 3. Return to Dusk, then test F3 voxel mode & metric mode -> strictly 0.0 intensity!
+        *app.world_mut().resource_mut::<render::world_light::Mood>() =
+            render::world_light::Mood::Dusk;
+        app.world_mut()
+            .resource_mut::<GasInput>()
+            .params
+            .world_quality
+            .x = 0.0;
+        app.update();
+        assert!(
+            snapshot_lights(&mut app).iter().all(|r| r.3 == 0.0),
+            "F3 voxel mode must disable all village lights"
+        );
+
+        app.world_mut()
+            .resource_mut::<GasInput>()
+            .params
+            .world_quality
+            .x = 1.0;
+        app.world_mut().resource_mut::<GasInput>().params.look.y = 2.0;
+        app.update();
+        assert!(
+            snapshot_lights(&mut app).iter().all(|r| r.3 == 0.0),
+            "metric overlay mode must disable all village lights"
+        );
+
+        // 4. Restore Dusk normal mode and blast house 0 (despawn its window + close neighbors)
+        //    -> slot reassigns cleanly to the next intact house (x = 240)!
+        app.world_mut().resource_mut::<GasInput>().params.look.y = 0.0;
+        app.update();
+        assert_eq!(
+            snapshot_lights(&mut app)
+                .iter()
+                .filter(|r| r.3 > 0.0)
+                .count(),
+            MAX_VILLAGE_LIGHTS
+        );
+
+        // Blast all 12 spaced windows and 2 close windows except 2 remaining intact houses.
+        let all_wins: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, With<FacadeWindow>>()
+            .iter(app.world())
+            .collect();
+        for e in all_wins {
+            if e != window_entities[10].0 && e != window_entities[11].0 {
+                app.world_mut().entity_mut(e).despawn();
+            }
+        }
+        app.update();
+        let after_blast = snapshot_lights(&mut app);
+        assert_eq!(
+            after_blast.iter().map(|r| r.0).collect::<Vec<_>>(),
+            pool_ids
+        );
+        let active_after: Vec<_> = after_blast.iter().filter(|r| r.3 > 0.0).collect();
+        assert_eq!(
+            active_after.len(),
+            2,
+            "blasted houses must turn off/reassign so only 2 intact houses stay lit"
+        );
+        assert!((active_after[0].6.x - 300.0).abs() < 1e-3);
+        assert!((active_after[1].6.x - 330.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn world_bindings_woodland_foliage_uses_deterministic_four_tone_shared_handles() {
+        let layout = modding::range::RangeLayout::from_ron(
+            r#"(
+                size: (256, 128, 256),
+                ground_level: 16,
+                gun: (180, 16, 180),
+                gun_point: true,
+                target: (180, 16, 128),
+                airburst_on_target: false,
+                clear_min: (0, 0),
+                clear_max: (256, 256),
+                units: [],
+                power_milli: [1000],
+                unit_resistance: 100,
+                procedural_relief: false,
+                forest_regions: Some([]),
+                blocks: [
+                    (min: (24, 16, 40), max: (72, 46, 46), material: 2),
+                ],
+            )"#,
+        )
+        .unwrap();
+        let kit = pack::Kit {
+            schema: "world-kit/1".into(),
+            ground: 16,
+            blocks: vec![[24, 16, 40, 72, 46, 46, 2]],
+            kinds: vec!["wall".into()],
+        };
+        let sim =
+            BlastRange::with_layout(super::super::config(false, false), layout.clone()).unwrap();
+        let mut gas = GasInput::default();
+        gas.params.world_quality.x = 1.0;
+        let win = TerrainWindow {
+            origin: [0, 0, 0],
+            dims: [128, 64, 128],
+        };
+        gas.terrain_words = Arc::new(vec![0u32; win.words()]);
+        gas.terrain_column_top = vec![0; (win.dims[0] * win.dims[2]) as usize];
+        super::super::write_window(&sim, &mut gas, win, None);
+
+        let mut app = App::new();
+        app.insert_resource(test_scene(sim));
+        app.insert_resource(Recipes {
+            maps: vec![kit],
+            shapes: pack::SHAPES.to_vec(),
+        });
+        app.insert_resource(gas);
+        app.init_resource::<Batch>();
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.init_resource::<Assets<Image>>();
+        app.add_systems(Update, (publish, animate).chain());
+        app.world_mut().spawn((
+            GasCamera,
+            Transform::from_xyz(0.0, 20.0, 1400.0),
+            Projection::Perspective(PerspectiveProjection {
+                fov: 75_f32.to_radians(),
+                ..default()
+            }),
+        ));
+        app.update();
+
+        let lib = app.world().resource::<Batch>().library.clone();
+        let pine_tones = lib["pine"]
+            .foliage_tones
+            .as_ref()
+            .expect("pine must have 4 shared foliage tones");
+        for k in ["pine_mid", "pine_far", "shrub"] {
+            assert_eq!(
+                lib[k].foliage_tones.as_ref(),
+                Some(pine_tones),
+                "{k} must share the exact same 4 FoliageCards material handles as pine"
+            );
+        }
+
+        // Spawn 16 woodland foliage instances on a 4x4 world-cell grid across pine/pine_mid/pine_far/shrub
+        // and verify deterministic hash assignment and total unique material handle count <= 4.
+        let mut instances = Vec::new();
+        let kinds = ["pine", "pine_mid", "pine_far", "shrub"];
+        for row in 0..4i32 {
+            for col in 0..4i32 {
+                let idx = (row * 4 + col) as usize;
+                let x = 10 + col * 7;
+                let z = 13 + row * 11;
+                instances.push(Instance {
+                    kind: kinds[idx % kinds.len()].into(),
+                    pose: Transform::from_xyz(x as f32 + 0.5, 16.0, z as f32 + 0.5)
+                        .with_scale(Vec3::new(12.0, 24.0, 12.0)),
+                });
+            }
+        }
+        let mut spawned = Vec::new();
+        {
+            let mut commands = app.world_mut().commands();
+            spawn_instances(&mut commands, &lib, instances, &mut spawned);
+        }
+        app.world_mut().flush();
+
+        let mut unique_foliage_handles = BTreeSet::new();
+        for &e in &spawned {
+            let Some(plant) = app.world().get::<Plant>(e) else {
+                continue;
+            };
+            if plant.trunk {
+                continue;
+            }
+            let pos = app.world().get::<Transform>(e).unwrap().translation;
+            let expected_idx = pack::foliage_tone_index(pos.x.floor() as i32, pos.z.floor() as i32);
+            let mat_h = &app
+                .world()
+                .get::<MeshMaterial3d<StandardMaterial>>(e)
+                .unwrap()
+                .0;
+            assert_eq!(
+                *mat_h, pine_tones[expected_idx],
+                "foliage entity at {pos:?} must deterministically use tone {expected_idx}"
+            );
+            unique_foliage_handles.insert(mat_h.id());
+        }
+        assert!(
+            !unique_foliage_handles.is_empty() && unique_foliage_handles.len() <= 4,
+            "shared woodland foliage material handles must be <= 4, got {}",
+            unique_foliage_handles.len()
+        );
+        assert_eq!(
+            unique_foliage_handles.len(),
+            4,
+            "16 varied world cells should exercise all 4 woodland foliage tones"
+        );
+
+        // Run animate() with far camera -> pine switches to LOD 2 (`pine_far`) while
+        // preserving its exact assigned foliage tone handle!
+        app.update();
+        for &e in &spawned {
+            let Some(plant) = app.world().get::<Plant>(e) else {
+                continue;
+            };
+            if !plant.pine {
+                continue;
+            }
+            assert_eq!(plant.lod, 2, "far camera should switch pine to pine_far");
+            let pos = app.world().get::<Transform>(e).unwrap().translation;
+            let expected_idx = pack::foliage_tone_index(pos.x.floor() as i32, pos.z.floor() as i32);
+            let mat_h = &app
+                .world()
+                .get::<MeshMaterial3d<StandardMaterial>>(e)
+                .unwrap()
+                .0;
+            assert_eq!(
+                *mat_h, pine_tones[expected_idx],
+                "LOD transition must preserve pine's deterministic foliage tone"
+            );
+        }
     }
 }

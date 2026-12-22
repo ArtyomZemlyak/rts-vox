@@ -10,6 +10,7 @@ use bevy::{
 
 const SHADER: Handle<Shader> = uuid_handle!("e84bc830-8407-4ee3-bc77-544ec93dae91");
 pub const DEFAULT_DETAIL_SCALE: f32 = 0.45;
+pub const SHIELD_IMPACT_IDLE: Vec4 = Vec4::new(0.0, 0.0, 0.0, -1.0);
 pub type ArmorMaterial = ExtendedMaterial<StandardMaterial, ArmorExt>;
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -31,6 +32,11 @@ pub struct ArmorExt {
     #[texture(106)]
     #[sampler(107)]
     pub faction_grime: Handle<Image>,
+    /// Live shield impact ripple source: `xyz` = world position of the freshest blast/hit near an
+    /// active `Surface::Energy` shield, `w` = simulation-time age in seconds (`< 0.0` when idle,
+    /// active window `[0.0, 0.75]`).
+    #[uniform(108)]
+    pub impact: Vec4,
 }
 
 impl MaterialExtension for ArmorExt {
@@ -139,10 +145,12 @@ mod tests {
         assert!(vxm2_branch.contains("sample_grime_triplanar("));
         assert!(vxm2_branch.contains("wp * 0.14"));
         assert!(vxm2_branch.contains("smoothstep(0.45, 0.92, abs_n.y)"));
-        // Holographic Surface::Energy Fresnel + sim-time scanline shield branch (params.y >= 1.5).
+        // Holographic Surface::Energy Fresnel + sim-time scanline + impact ripple branch (params.y >= 1.5).
         assert!(shader.contains("params.y >= 1.5"));
         assert!(shader.contains("pow(max(1.0 - ndotv, 0.0), 2.35)"));
         assert!(shader.contains("mix(0.84, 1.26, sweep)"));
+        assert!(shader.contains("@binding(108) var<uniform> impact: vec4<f32>;"));
+        assert!(shader.contains("exp(-band * band)"));
     }
 
     #[test]
@@ -279,6 +287,7 @@ mod tests {
                     faction_normal: faction_normal.clone(),
                     faction_orm: faction_orm.clone(),
                     faction_grime: faction_grime.clone(),
+                    impact: SHIELD_IMPACT_IDLE,
                 },
             });
         let layered_material = world
@@ -295,6 +304,7 @@ mod tests {
                     faction_normal: faction_normal.clone(),
                     faction_orm: faction_orm.clone(),
                     faction_grime: faction_grime.clone(),
+                    impact: SHIELD_IMPACT_IDLE,
                 },
             });
         let shield_material = world
@@ -315,6 +325,7 @@ mod tests {
                     faction_normal,
                     faction_orm,
                     faction_grime,
+                    impact: Vec4::new(0.4, 0.0, 0.0, 0.18),
                 },
             });
         let std_blend = world

@@ -4103,6 +4103,9 @@ mod lighting_tests {
         assert!(draw.contains("fn physical_aerial_haze("));
         assert!(draw.contains("fn sample_ground_stamps("));
         assert!(draw.contains("fn sample_water_wetness("));
+        assert!(draw.contains("fn thermal_haze_bg("));
+        assert!(draw.contains("if plume_hot>0.04"));
+        assert!(draw.contains("smoothstep(0.04,0.45,plume_hot)"));
         let frag_shade = crate::fragment_gpu::shade_shader_source();
         assert!(!frag_shade.contains("energy_sources"));
         assert!(!frag_shade.contains("physical_aerial_haze("));

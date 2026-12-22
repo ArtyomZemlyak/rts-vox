@@ -111,13 +111,74 @@ pub(super) struct ShellBase(pub MeshMaterial3d<StandardMaterial>);
 type Armor = render::model::armor_ext::ArmorMaterial;
 type Standard = MeshMaterial3d<StandardMaterial>;
 
+const SHIELD_IMPACT_WINDOW: f32 = 0.75;
+const SHIELD_IMPACT_REACH_SQ: f32 = 96.0 * 96.0;
+
+#[derive(Default)]
+pub(super) struct ArmorSyncLocals {
+    grain: Option<Handle<Image>>,
+    fallback_faction: Option<FactionPbrHandles>,
+    cache: std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>,
+    shield_positions: Vec<Vec3>,
+}
+
+fn select_shield_impact(
+    sim_time: f32,
+    fx: Option<&fire::Effects>,
+    shield_positions: &[Vec3],
+) -> Vec4 {
+    use render::model::armor_ext::SHIELD_IMPACT_IDLE;
+    let Some(fx) = fx else {
+        return SHIELD_IMPACT_IDLE;
+    };
+    let mut best: Option<(bool, bool, f32, f32, Vec3)> = None;
+    for e in &fx.timeline.events {
+        if !matches!(
+            e.kind,
+            fire::timeline::Kind::Blast | fire::timeline::Kind::Muzzle
+        ) {
+            continue;
+        }
+        let age = sim_time - e.born;
+        if !(0.0..SHIELD_IMPACT_WINDOW).contains(&age) {
+            continue;
+        }
+        let is_blast = e.kind == fire::timeline::Kind::Blast;
+        let dist_sq = if shield_positions.is_empty() {
+            0.0
+        } else {
+            shield_positions
+                .iter()
+                .map(|p| p.distance_squared(e.at))
+                .fold(f32::INFINITY, f32::min)
+        };
+        let near_shield = shield_positions.is_empty() || dist_sq <= SHIELD_IMPACT_REACH_SQ;
+        let better = match best {
+            None => true,
+            Some((best_near, best_blast, best_age, best_dist_sq, _)) => {
+                (near_shield, is_blast) > (best_near, best_blast)
+                    || ((near_shield, is_blast) == (best_near, best_blast)
+                        && (age + 1e-4 < best_age
+                            || ((age - best_age).abs() <= 1e-4 && dist_sq < best_dist_sq)))
+            }
+        };
+        if better {
+            best = Some((near_shield, is_blast, age, dist_sq, e.at));
+        }
+    }
+    match best {
+        Some((_, _, age, _, at)) => Vec4::new(at.x, at.y, at.z, age),
+        None => SHIELD_IMPACT_IDLE,
+    }
+}
+
 /// Resolve only new draws and material changes, including diagnostic restoration.
 /// Wraps `PbrMaterialBank` shells (`VXM2`, `layered_mode = 0.0`), `Atlas` hulls
 /// (`VXM1`, `layered_mode = 1.0`, `burned_mode = 0.0 / 1.0`), and `Surface::Energy`
-/// `Powered` shields (`layered_mode = 2.0`, `AlphaMode::Blend`, `params.w = sim_time`)
-/// onto `ArmorMaterial` while sharing the single micro-grain image and 4 Shared
-/// Faction PBR Bank textures. `Unpowered`/`Burned` shields, Lab metric diagnostics,
-/// and `F3` stay on static opaque non-emissive `StandardMaterial`.
+/// `Powered` shields (`layered_mode = 2.0`, `AlphaMode::Blend`, `params.w = sim_time`,
+/// `impact = xyz + age`) onto `ArmorMaterial` while sharing the single micro-grain
+/// image and 4 Shared Faction PBR Bank textures. `Unpowered`/`Burned` shields, Lab
+/// metric diagnostics, and `F3` stay on static opaque non-emissive `StandardMaterial`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sync_armor(
     mut commands: Commands,
@@ -125,24 +186,74 @@ pub(super) fn sync_armor(
     atlas: Option<Res<Atlas>>,
     faction: Option<Res<FactionPbrHandles>>,
     scene: Option<Res<Scene>>,
+    fx: Option<Res<fire::Effects>>,
     materials: Res<Assets<StandardMaterial>>,
     mut extended: ResMut<Assets<Armor>>,
     mut images: ResMut<Assets<Image>>,
-    mut grain: Local<Option<Handle<Image>>>,
-    mut fallback_faction: Local<Option<FactionPbrHandles>>,
-    mut cache: Local<std::collections::BTreeMap<AssetId<StandardMaterial>, Handle<Armor>>>,
-    changes: Query<(Entity, Option<&Standard>, Option<&ShellBase>),
-        (Or<(With<Witness>, With<fragments::Surface>)>, Or<(Changed<Standard>, Changed<ShellBase>)>)>,
+    mut locals: Local<ArmorSyncLocals>,
+    changes: Query<
+        (Entity, Option<&Standard>, Option<&ShellBase>),
+        (
+            Or<(With<Witness>, With<fragments::Surface>)>,
+            Or<(Changed<Standard>, Changed<ShellBase>)>,
+        ),
+    >,
+    shield_entities: Query<
+        (&ShellBase, Option<&GlobalTransform>, Option<&Transform>),
+        Or<(With<Witness>, With<fragments::Surface>)>,
+    >,
 ) {
-    use render::model::armor_ext::{ArmorExt, DEFAULT_DETAIL_SCALE, detail_image};
-    if bank.entries.is_empty() && bank.energy.is_none() && atlas.is_none() { return; }
+    use render::model::armor_ext::{
+        ArmorExt, DEFAULT_DETAIL_SCALE, SHIELD_IMPACT_IDLE, detail_image,
+    };
+    if bank.entries.is_empty() && bank.energy.is_none() && atlas.is_none() {
+        return;
+    }
     let sim_time = scene
         .as_deref()
         .map_or(0.0, |s| fire::timeline::seconds(s.sim.tick, s.visual_fraction()));
+
+    locals.shield_positions.clear();
+    if let Some(energy) = bank.energy.as_ref() {
+        for (base, gt, tr) in &shield_entities {
+            if base.0.0 == energy.clean {
+                if let Some(pos) = gt
+                    .filter(|g| g.translation() != Vec3::ZERO)
+                    .map(|g| g.translation())
+                    .or_else(|| tr.map(|t| t.translation))
+                {
+                    locals.shield_positions.push(pos);
+                }
+            }
+        }
+        if let Some(s) = scene.as_deref() {
+            for sh in &s.sim.shields {
+                if sh.charge > 0 {
+                    locals
+                        .shield_positions
+                        .push(Vec3::from(sh.at.map(|v| v as f32)));
+                }
+            }
+            if locals.shield_positions.is_empty() {
+                for u in &s.sim.units {
+                    if u.status.alive {
+                        locals.shield_positions.push(moving::pose(u).pos);
+                    }
+                }
+            }
+        }
+    }
+    let shield_impact = select_shield_impact(sim_time, fx.as_deref(), &locals.shield_positions);
+
     for (entity, plain, source) in &changes {
-        let Some(current) = plain.or_else(|| source.map(|s| &s.0)) else { continue };
-        let vxm2_shell = bank.entries.values().flatten().any(|v|
-            [&v.clean, &v.unpowered, &v.burned].contains(&&current.0));
+        let Some(current) = plain.or_else(|| source.map(|s| &s.0)) else {
+            continue;
+        };
+        let vxm2_shell = bank
+            .entries
+            .values()
+            .flatten()
+            .any(|v| [&v.clean, &v.unpowered, &v.burned].contains(&&current.0));
         let vxm1_atlas = atlas.as_deref().and_then(|a| {
             if current.0 == a.clean {
                 Some(false)
@@ -155,37 +266,57 @@ pub(super) fn sync_armor(
         let energy_powered = bank.energy.as_ref().is_some_and(|v| v.clean == current.0);
         if !vxm2_shell && vxm1_atlas.is_none() && !energy_powered {
             if source.is_some() {
-                commands.entity(entity).remove::<(ShellBase, MeshMaterial3d<Armor>)>().insert(current.clone());
+                commands
+                    .entity(entity)
+                    .remove::<(ShellBase, MeshMaterial3d<Armor>)>()
+                    .insert(current.clone());
             }
             continue;
         }
-        let Some(base) = materials.get(&current.0) else { continue };
+        let Some(base) = materials.get(&current.0) else {
+            continue;
+        };
+        let ArmorSyncLocals {
+            ref mut grain,
+            ref mut fallback_faction,
+            ref mut cache,
+            ..
+        } = *locals;
         let handle = cache.entry(current.0.id()).or_insert_with(|| {
-            let grain = grain.get_or_insert_with(|| images.add(detail_image())).clone();
-            let bank_tex = faction
-                .as_deref()
-                .cloned()
-                .unwrap_or_else(|| {
-                    fallback_faction
-                        .get_or_insert_with(|| FactionPbrHandles::fallback(&mut images))
-                        .clone()
-                });
-            let params = if energy_powered {
-                Vec4::new(0.0, 2.0, 0.0, sim_time)
+            let grain = grain
+                .get_or_insert_with(|| images.add(detail_image()))
+                .clone();
+            let bank_tex = faction.as_deref().cloned().unwrap_or_else(|| {
+                fallback_faction
+                    .get_or_insert_with(|| FactionPbrHandles::fallback(&mut images))
+                    .clone()
+            });
+            let (params, impact) = if energy_powered {
+                (Vec4::new(0.0, 2.0, 0.0, sim_time), shield_impact)
             } else if let Some(burned) = vxm1_atlas {
-                Vec4::new(
-                    if burned { 0.0 } else { 1.0 },
-                    1.0,
-                    if burned { 1.0 } else { 0.0 },
-                    DEFAULT_DETAIL_SCALE,
+                (
+                    Vec4::new(
+                        if burned { 0.0 } else { 1.0 },
+                        1.0,
+                        if burned { 1.0 } else { 0.0 },
+                        DEFAULT_DETAIL_SCALE,
+                    ),
+                    SHIELD_IMPACT_IDLE,
                 )
             } else {
-                let burned = bank.entries.values().flatten().any(|v| v.burned == current.0);
-                Vec4::new(
-                    if burned { 0.0 } else { 1.0 },
-                    0.0,
-                    if burned { 1.0 } else { 0.0 },
-                    DEFAULT_DETAIL_SCALE,
+                let burned = bank
+                    .entries
+                    .values()
+                    .flatten()
+                    .any(|v| v.burned == current.0);
+                (
+                    Vec4::new(
+                        if burned { 0.0 } else { 1.0 },
+                        0.0,
+                        if burned { 1.0 } else { 0.0 },
+                        DEFAULT_DETAIL_SCALE,
+                    ),
+                    SHIELD_IMPACT_IDLE,
                 )
             };
             extended.add(Armor {
@@ -197,6 +328,7 @@ pub(super) fn sync_armor(
                     faction_normal: bank_tex.normal,
                     faction_orm: bank_tex.orm,
                     faction_grime: bank_tex.grime,
+                    impact,
                 },
             })
         });
@@ -206,16 +338,18 @@ pub(super) fn sync_armor(
         }
         draw.insert(MeshMaterial3d(handle.clone()));
     }
-    // Strictly frozen while paused: only touch `Assets<Armor>` when authoritative
-    // sim_time actually advances.
+    // Strictly frozen while paused or idle: only touch `Assets<Armor>` when authoritative
+    // sim_time or the live shield impact ripple uniform meaningfully changes.
     if let Some(energy) = bank.energy.as_ref() {
-        if let Some(armor_h) = cache.get(&energy.clean.id()) {
-            let needs_update = extended
-                .get(armor_h)
-                .is_some_and(|m| (m.extension.params.w - sim_time).abs() > 1e-6);
+        if let Some(armor_h) = locals.cache.get(&energy.clean.id()) {
+            let needs_update = extended.get(armor_h).is_some_and(|m| {
+                (m.extension.params.w - sim_time).abs() > 1e-6
+                    || (m.extension.impact - shield_impact).abs().max_element() > 1e-4
+            });
             if needs_update {
                 if let Some(mut mat) = extended.get_mut(armor_h) {
                     mat.extension.params.w = sim_time;
+                    mat.extension.impact = shield_impact;
                 }
             }
         }
@@ -1811,6 +1945,202 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shield_impact_ripple_propagates_freezes_on_pause_and_resets_when_idle() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Armor>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<PbrMaterialBank>()
+            .init_resource::<fire::Effects>()
+            .add_systems(Last, sync_armor);
+
+        let powered = {
+            let w = app.world_mut();
+            let mut bank = w.remove_resource::<PbrMaterialBank>().unwrap();
+            let mut images = w.remove_resource::<Assets<Image>>().unwrap();
+            let mut mats = w.remove_resource::<Assets<StandardMaterial>>().unwrap();
+            let p = bank
+                .surface(Surface::Energy(1), PbrState::Powered, &mut images, &mut mats)
+                .unwrap();
+            w.insert_resource(bank);
+            w.insert_resource(images);
+            w.insert_resource(mats);
+            p
+        };
+
+        let mut sim = BlastRange::new(config(false, false));
+        sim.tick = 31; // 1.0s at 30 TPS
+        app.insert_resource(Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 600,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            present_alpha: None,
+            repeat: false,
+            view: 0,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: false,
+            notice: String::new(),
+        });
+
+        // Spawn a powered holographic shield entity at (120, 20, 120).
+        let shield_pos = Vec3::new(120.0, 20.0, 120.0);
+        let id = app
+            .world_mut()
+            .spawn((
+                fragments::Surface,
+                MeshMaterial3d(powered.clone()),
+                Transform::from_translation(shield_pos),
+            ))
+            .id();
+        app.update();
+        let armor_h = app
+            .world()
+            .entity(id)
+            .get::<MeshMaterial3d<Armor>>()
+            .unwrap()
+            .0
+            .clone();
+
+        // 1. Idle state: impact.w < 0.0 and zero Assets<Armor> mutation on repeated idle frames.
+        assert!(
+            app.world()
+                .resource::<Assets<Armor>>()
+                .get(&armor_h)
+                .unwrap()
+                .extension
+                .impact
+                .w
+                < 0.0
+        );
+        let tick_idle = app
+            .world()
+            .get_resource_ref::<Assets<Armor>>()
+            .unwrap()
+            .last_changed();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get_resource_ref::<Assets<Armor>>()
+                .unwrap()
+                .last_changed(),
+            tick_idle,
+            "idle frame must not mutate Assets<Armor>"
+        );
+
+        // 2. Push two simultaneous blasts (one far, one near shield) + a distant fresher muzzle:
+        //    near-shield blast must win cleanly!
+        let t_now = {
+            let s = app.world().resource::<Scene>();
+            fire::timeline::seconds(s.sim.tick, s.visual_fraction())
+        };
+        let near_hit = Vec3::new(124.0, 21.0, 118.0);
+        let far_hit = Vec3::new(400.0, 20.0, 400.0);
+        {
+            let mut fx = app.world_mut().resource_mut::<fire::Effects>();
+            fx.timeline.push(
+                fire::timeline::Kind::Blast,
+                1,
+                far_hit,
+                Vec3::Y,
+                16.0,
+                t_now - 0.10,
+            );
+            fx.timeline.push(
+                fire::timeline::Kind::Blast,
+                2,
+                near_hit,
+                Vec3::Y,
+                16.0,
+                t_now - 0.10,
+            );
+            fx.timeline.push(
+                fire::timeline::Kind::Muzzle,
+                3,
+                far_hit,
+                Vec3::X,
+                1.0,
+                t_now - 0.02,
+            );
+        }
+        app.update();
+        let imp = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&armor_h)
+            .unwrap()
+            .extension
+            .impact;
+        assert!((imp.truncate() - near_hit).length() < 1e-4, "expected near hit {near_hit:?}, got {imp:?}");
+        assert!((imp.w - 0.10).abs() < 1e-4, "expected age ~0.10s, got {}", imp.w);
+
+        // 3. Pause freeze: unchanged sim_time must keep exact impact and NEVER mutate Assets<Armor>.
+        let tick_paused = app
+            .world()
+            .get_resource_ref::<Assets<Armor>>()
+            .unwrap()
+            .last_changed();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get_resource_ref::<Assets<Armor>>()
+                .unwrap()
+                .last_changed(),
+            tick_paused,
+            "paused frame during active ripple must not mutate Assets<Armor>"
+        );
+
+        // 4. Advance sim_time past the 0.75s active window -> impact cleanly resets to idle (< 0.0).
+        app.world_mut().resource_mut::<Scene>().sim.tick += 30; // +1.0s
+        app.update();
+        let reset_imp = app
+            .world()
+            .resource::<Assets<Armor>>()
+            .get(&armor_h)
+            .unwrap()
+            .extension
+            .impact;
+        assert!(
+            reset_imp.w < 0.0,
+            "expired impact must reset to idle (< 0.0), got {reset_imp:?}"
+        );
+        let tick_after_reset = app
+            .world()
+            .get_resource_ref::<Assets<Armor>>()
+            .unwrap()
+            .last_changed();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get_resource_ref::<Assets<Armor>>()
+                .unwrap()
+                .last_changed(),
+            tick_after_reset,
+            "subsequent idle frame after reset must not mutate Assets<Armor>"
+        );
     }
 
 }

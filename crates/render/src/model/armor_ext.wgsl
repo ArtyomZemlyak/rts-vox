@@ -19,6 +19,9 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(105) var faction_orm: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(106) var faction_grime: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(107) var faction_sampler: sampler;
+// xyz = freshest blast/hit world position near an active Surface::Energy shield,
+// w = simulation-time age in seconds (< 0.0 when idle, active window [0.0, 0.75]).
+@group(#{MATERIAL_BIND_GROUP}) @binding(108) var<uniform> impact: vec4<f32>;
 
 fn armor_unit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     let len2 = dot(v, v);
@@ -127,8 +130,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let ndotv = saturate(abs(dot(p.N, p.V)));
         let fresnel = pow(max(1.0 - ndotv, 0.0), 2.35);
         var wave_y = 0.0;
+        var world_pos = vec3<f32>(0.0);
 #ifdef VERTEX_POSITIONS
         wave_y = in.world_position.y;
+        world_pos = in.world_position.xyz;
 #endif
         let sim_t = params.w;
         // Sim-time-locked vertical harmonic hex scan-wave (strictly frozen while paused).
@@ -139,16 +144,30 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let pulse_mod = mix(0.84, 1.26, sweep);
         let rim_boost = 1.0 + fresnel * (0.38 + 0.16 * sweep);
         let edge_glow = vec3<f32>(0.14, 0.76, 1.42) * fresnel * (0.58 + 0.26 * scan_crest);
+        var ripple = 0.0;
+        var ripple_glow = vec3<f32>(0.0);
+#ifdef VERTEX_POSITIONS
+        if impact.w >= 0.0 && impact.w < 0.75 {
+            let dist = length(world_pos - impact.xyz);
+            let radius = impact.w * 28.0;
+            let band = (dist - radius) / 2.6;
+            ripple = exp(-band * band) * (1.0 - impact.w / 0.75) * exp(-dist * 0.035);
+            let hex_mask = clamp(0.35 + 0.65 * saturate(emissive_peak / 4.5), 0.35, 1.0);
+            ripple_glow = vec3<f32>(1.15, 2.6, 3.8) * ripple * hex_mask;
+        }
+#endif
         p.material.emissive = vec4<f32>(
-            p.material.emissive.rgb * (pulse_mod * rim_boost) + edge_glow,
+            p.material.emissive.rgb * (pulse_mod * rim_boost) + edge_glow + ripple_glow,
             p.material.emissive.a,
         );
         // Crystal-clear transparent center revealing inner reactors/cores with crisp Fresnel rim.
         let center_clear = mix(0.70, 1.0, fresnel);
         let rim_alpha = clamp(
-            p.material.base_color.a * center_clear + fresnel * (0.32 + 0.08 * scan_crest),
+            p.material.base_color.a * center_clear
+                + fresnel * (0.32 + 0.08 * scan_crest)
+                + ripple * 0.34,
             0.14,
-            0.86,
+            0.94,
         );
         p.material.base_color = vec4<f32>(
             p.material.base_color.rgb * mix(0.90, 1.16, fresnel),

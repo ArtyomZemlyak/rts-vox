@@ -1581,6 +1581,7 @@ fn main() {
             ..default()
         })
         .init_resource::<world_bindings::Batch>()
+        .init_resource::<world_bindings::VillageLightPool>()
         .insert_resource(world_bindings::Recipes::load(world_kit, &sim))
         .insert_resource(sim_worker_client)
         .insert_resource(Scene {
@@ -1675,7 +1676,7 @@ fn main() {
         .insert_resource(StudioCamera(studio_camera))
         .insert_resource(studio_maps)
         .insert_resource(mood)
-        .add_systems(PostUpdate, (world_quality::publish, world_bindings::publish, world_bindings::animate, camera_impulse::post_apply)
+        .add_systems(PostUpdate, (world_quality::publish, world_bindings::publish, world_bindings::animate, world_bindings::sync_village_lights, camera_impulse::post_apply)
             .chain().before(bevy::transform::TransformSystems::Propagate))
         .insert_resource(PolygonModels(std::env::var("RTS_VOX_MODEL").as_deref() != Ok("voxels")))
         .init_resource::<ModelFeedback>()

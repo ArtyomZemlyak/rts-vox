@@ -61,6 +61,43 @@ pub fn window_emissive_for_mood(mood: Mood) -> LinearRgba {
     }
 }
 
+/// 4 subtle natural botanical tint multipliers for woodland foliage (`pine`, `pine_mid`,
+/// `pine_far`, and `shrub`), sharing the exact same `FoliageCards` PBR textures.
+pub const FOLIAGE_TONE_TINTS: [[f32; 3]; 4] = [
+    [0.90, 0.95, 0.92], // 0: deep spruce
+    [1.00, 1.00, 1.00], // 1: sunlit pine
+    [1.06, 1.01, 0.86], // 2: alpine olive
+    [1.12, 0.96, 0.78], // 3: warm autumn-tinted spruce
+];
+
+/// Deterministic 4-tone woodland foliage variant index from integer world-cell `(x, z)`.
+#[inline]
+pub const fn foliage_tone_index(x: i32, z: i32) -> usize {
+    (((x as u32).wrapping_mul(73_856_093) ^ (z as u32).wrapping_mul(19_349_663)) & 3) as usize
+}
+
+/// True for woodland canopy/understory props that share the 4-tone `FoliageCards` palette.
+#[inline]
+pub fn is_woodland_foliage_kind(kind: &str) -> bool {
+    matches!(kind, "pine" | "pine_mid" | "pine_far" | "shrub")
+}
+
+/// Build 4 pre-baked `StandardMaterial` variants from a base `FoliageCards` material,
+/// sharing every texture handle while applying subtle natural botanical tints.
+pub fn foliage_tone_materials(base: &StandardMaterial) -> [StandardMaterial; 4] {
+    let base_lin = base.base_color.to_linear();
+    FOLIAGE_TONE_TINTS.map(|[r, g, b]| {
+        let mut m = base.clone();
+        m.base_color = Color::LinearRgba(LinearRgba::new(
+            base_lin.red * r,
+            base_lin.green * g,
+            base_lin.blue * b,
+            base_lin.alpha,
+        ));
+        m
+    })
+}
+
 fn fallback_uv(p: [f32; 3], n: [f32; 3]) -> [f32; 2] {
     let [ax, ay, az] = n.map(f32::abs);
     if ay >= ax && ay >= az {
@@ -782,4 +819,44 @@ fn world_props_synthesized_facade_windows_match_casements_and_glow_at_dusk() {
     assert!(ww.material.emissive_texture.is_some());
     assert_eq!(ww.material.emissive, window_emissive_for_mood(Mood::Dusk));
     assert!(ww.material.emissive.red > 2.0 && ww.material.emissive.red > ww.material.emissive.blue);
+}
+
+#[test]
+fn world_props_foliage_four_tone_variants_share_textures_and_hash_deterministically() {
+    let mut lib = decode(SHAPES).expect("builtin SHAPES");
+    let mut images = Assets::<Image>::default();
+    let sets = surface::SurfaceKind::ALL.map(surface::build_surface);
+    attach_surface_sets(&mut lib, sets, &mut images, Mood::Golden);
+
+    let pine = &lib["pine"];
+    let variants = foliage_tone_materials(&pine.material);
+    assert_eq!(variants.len(), 4);
+    for (i, mat) in variants.iter().enumerate() {
+        assert_eq!(mat.base_color_texture, pine.material.base_color_texture);
+        assert_eq!(mat.normal_map_texture, pine.material.normal_map_texture);
+        assert_eq!(
+            mat.metallic_roughness_texture,
+            pine.material.metallic_roughness_texture
+        );
+        assert_eq!(mat.occlusion_texture, pine.material.occlusion_texture);
+        let lin = mat.base_color.to_linear();
+        assert!((lin.red - FOLIAGE_TONE_TINTS[i][0]).abs() < 1e-5);
+        assert!((lin.green - FOLIAGE_TONE_TINTS[i][1]).abs() < 1e-5);
+        assert!((lin.blue - FOLIAGE_TONE_TINTS[i][2]).abs() < 1e-5);
+    }
+
+    let mut seen = [false; 4];
+    for z in 0..16 {
+        for x in 0..16 {
+            let idx = foliage_tone_index(x, z);
+            assert_eq!(idx, foliage_tone_index(x, z));
+            seen[idx] = true;
+        }
+    }
+    assert!(seen.iter().all(|&v| v), "hash must cover all 4 botanical tones");
+    for k in ["pine", "pine_mid", "pine_far", "shrub"] {
+        assert!(is_woodland_foliage_kind(k));
+    }
+    assert!(!is_woodland_foliage_kind("grass"));
+    assert!(!is_woodland_foliage_kind("pine_trunk"));
 }

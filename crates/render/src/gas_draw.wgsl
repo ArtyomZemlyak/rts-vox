@@ -2133,7 +2133,7 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
                 }
                 samp=mix(samp,row,0.5);
             }
-            bg=vec4(samp.xyz+bg.rgb*samp.w,1.0);
+            bg=composite_plume(samp,bg.rgb,base,input.uv,full_dims,age,reg.control.z,is_steam,wet_pixel);
             continue;
         }
         var light=vec3(0.0);var transmit=1.0;var rim_exposure=0.0;
@@ -2181,7 +2181,55 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
         }
         light+=plume_silver_lining(rd,sun,transmit,rim_exposure,is_steam);
         let plume=plume_result(light,transmit,is_steam);
-        bg=vec4(plume.xyz+bg.rgb*plume.w,1.0);
+        bg=composite_plume(plume,bg.rgb,base,input.uv,full_dims,age,reg.control.z,is_steam,wet_pixel);
     }
     return bg;
+}
+
+fn thermal_haze_bg(
+    uv:vec2<f32>,
+    full_dims:vec2<i32>,
+    bg_rgb:vec3<f32>,
+    base_rgb:vec3<f32>,
+    plume_hot:f32,
+    sim_t:f32,
+)->vec3<f32> {
+    let strength=smoothstep(0.04,0.45,plume_hot);
+    let dims_f=max(vec2<f32>(full_dims),vec2(1.0));
+    let inv_dims=vec2(1.0)/dims_f;
+    let px_f=uv*dims_f;
+    // Smooth high-frequency convective thermal shimmer bounded strictly <= 2.2 texels.
+    let t=sim_t*7.5;
+    let w1=sin(px_f.y*0.24-t+sin(px_f.x*0.09+t*0.45)*2.2);
+    let w2=cos(px_f.x*0.21+px_f.y*0.13-t*1.18);
+    let grad=noise2_grad(px_f*0.065+vec2(0.0,sim_t*2.4)).yz;
+    let raw_off=vec2(w1*0.65+grad.x*0.45,w2*0.55+grad.y*0.45);
+    let px_off=clamp(raw_off*(2.2*strength),vec2(-2.2),vec2(2.2));
+    let uv_off=clamp(uv+px_off*inv_dims,vec2(0.0),vec2(1.0));
+    let refracted=textureSampleLevel(scene,scene_sampler,uv_off,0.0).rgb;
+    let refracted_lit=max(refracted+(bg_rgb-base_rgb),vec3(0.0));
+    return mix(bg_rgb,refracted_lit,strength*0.72);
+}
+
+fn composite_plume(
+    plume:vec4<f32>,
+    bg_rgb:vec3<f32>,
+    base_rgb:vec3<f32>,
+    uv:vec2<f32>,
+    full_dims:vec2<i32>,
+    age:f32,
+    control_z:f32,
+    is_steam:bool,
+    wet_pixel:bool,
+)->vec4<f32> {
+    var back=bg_rgb;
+    if p.world_quality.x>0.5 && !is_steam && !wet_pixel && plume.w>0.02 {
+        let plume_peak=max(plume.r,max(plume.g,plume.b));
+        let plume_cov=clamp(1.0-plume.w,0.0,1.0);
+        let plume_hot=(max(plume_peak-0.28,0.0)*0.55+plume_cov*exp(-age*0.85)*0.45)*control_z;
+        if plume_hot>0.04 {
+            back=thermal_haze_bg(uv,full_dims,back,base_rgb,plume_hot,p.world_quality.y);
+        }
+    }
+    return vec4(plume.xyz+back*plume.w,1.0);
 }
