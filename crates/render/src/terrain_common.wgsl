@@ -232,7 +232,7 @@ fn distant_tile_step(
     var ty_target=-1.0;
     if !do_exit {
         let pos_y=ro.y+rd.y*t;
-        let max_y=f32(mip_word>>16u)+select(0.0,2.0*edge,p.world_quality.x>0.5);
+        let max_y=f32(mip_word>>16u)+select(0.0,3.5*edge,p.world_quality.x>0.5);
         if pos_y>max_y+0.01 {
             if rd.y>=0.0 {
                 do_exit=true;
@@ -287,14 +287,22 @@ fn distant_tile_step(
 fn distant_cap(q:vec2<u32>,k:u32,top:f32,org:vec3<f32>,rd:vec3<f32>,span:f32,material:u32)->TerrainHit {
     let edge=p.distant.z;
     let fallback=TerrainHit(-2.0,vec3(0.0),0u);
-    var h:mat3x3<f32>;var low=2.0;var high= -2.0;
+    var h:mat3x3<f32>;var low=16.0;var high= -16.0;
     for(var i=0u;i<9u;i++) {
         let w=distant_word(q+vec2(i%3u,i/3u)-vec2(1u),k);
         let y=f32(w.x>>16u);
         let dh=(y-top)/edge;
-        if abs(dh)>2.0 || !earth(span_material(w,y-0.5)) || y-f32(w.x&65535u)<2.0*edge {return fallback;}
+        if abs(dh)>4.5 || !earth(span_material(w,y-0.5)) || y-f32(w.x&65535u)<2.0*edge {return fallback;}
         h[i/3u][i%3u]=dh;low=min(low,dh);high=max(high,dh);
     }
+    // Bilateral continuity check: smooth steep mountain slopes cancel across
+    // opposite neighbours, whereas sheer vertical cliffs have high curvature.
+    let c_x=abs(h[1][0]+h[1][2]);
+    let c_z=abs(h[0][1]+h[2][1]);
+    let c_d1=abs(h[0][0]+h[2][2]);
+    let c_d2=abs(h[0][2]+h[2][0]);
+    let max_curv=max(max(c_x,c_z),max(c_d1,c_d2));
+    if max(abs(low),abs(high))>2.0 && max_curv>3.2 {return fallback;}
     let off=org/edge-vec3(f32(q.x),top/edge,f32(q.y));
     let entry=patch_hit(off,rd,span/edge,h,low,high,material|16u);
     if entry.material==0u {return entry;}
@@ -390,7 +398,7 @@ fn trace_distant(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
             let stop=min(column_end,min(end,best.t));
             if p.world_quality.x>0.5 && earth(cap) && all(q>vec2(0)) && all(vec2<u32>(q)+vec2(1u)<cols)
                && stop>t && (ro.y+rd.y*t)>y_lo && y_hi-y_lo>=2.0*edge {
-                if min(ro.y+rd.y*t,ro.y+rd.y*stop)>y_hi+2.0*edge {continue;}
+                if min(ro.y+rd.y*t,ro.y+rd.y*stop)>y_hi+3.5*edge {continue;}
                 let c=distant_cap(vec2<u32>(q),k,y_hi,ro+rd*t,rd,stop-t,cap);
                 if c.t> -1.5 {
                     if c.material!=0u && !local_contains(ro+rd*(t+c.t)) {best=TerrainHit(t+c.t,c.normal,c.material);}
@@ -458,18 +466,10 @@ fn trace_shadow_voxel(ro:vec3<f32>,rd:vec3<f32>,limit:f32,actors:bool)->bool {
     return close.material==0u;
 }
 fn trace_ground_sun(ro:vec3<f32>,rd:vec3<f32>,limit:f32)->TerrainHit {
-    var close:TerrainHit;
-    if rd.y>=0.0 && limit>3.5 {
-        let near=trace_local(ro,rd,3.5,true,false);
-        if near.material>0u {
-            close=near;
-        } else {
-            let far=trace_local_voxel(ro+rd*3.5,rd,limit-3.5,true,false);
-            close=TerrainHit(select(limit,3.5+far.t,far.material>0u),far.normal,far.material);
-        }
-    } else {
-        close=trace_local(ro,rd,limit,true,false);
-    }
+    // Keep smooth relief patch_hit active for the full sun shadow ray so dusk
+    // hillside shadows match the primary smooth slope surface without stair-steps
+    // (3D stencil fallback is already skipped past t > 3.5 inside trace_local).
+    let close=trace_local(ro,rd,limit,true,false);
     if !distant_can_precede(ro,rd,close) {return close;}
     let distant=trace_distant(ro,rd,close.t);
     if distant.material>0u {return distant;}

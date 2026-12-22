@@ -912,6 +912,12 @@ fn sample_planar_ground(
     return s;
 }
 
+struct TriplanarCliff {
+    pbr:TerrainPbr,
+    height:f32,
+    wet_bias:f32,
+};
+
 // 2-axis vertical triplanar projection (ZY + XY) for cliffs & steep crater walls.
 // Uses analytical tangent-plane gradients (zero mip-seam artifacts, zero pow()).
 fn sample_triplanar_cliff(
@@ -919,7 +925,7 @@ fn sample_triplanar_cliff(
     pos:vec3<f32>,
     normal:vec3<f32>,
     derivs:WorldDerivs,
-)->TerrainPbr {
+)->TriplanarCliff {
     let sc=layer_inv_scale(layer);
     let ax=abs(normal.x);
     let az=abs(normal.z);
@@ -932,8 +938,10 @@ fn sample_triplanar_cliff(
     let tz_w=wz4/w_sum;
 
     var albedo=vec3(0.0);
+    var height=0.0;
     var roughness=0.0;
     var ao=0.0;
+    var wet_bias=0.0;
     var n_perturb=vec3(0.0);
 
     if tx_w>0.01 {
@@ -943,8 +951,10 @@ fn sample_triplanar_cliff(
         let ddy_x=vec2(-derivs.dpos_dy.z*sx,derivs.dpos_dy.y)*sc;
         let sx_samp=sample_pbr_layer(layer,uv_x,ddx_x,ddy_x);
         albedo+=sx_samp.albedo*tx_w;
+        height+=sx_samp.height*tx_w;
         roughness+=sx_samp.roughness*tx_w;
         ao+=sx_samp.ao*tx_w;
+        wet_bias+=sx_samp.wet_bias*tx_w;
         // Right-handed OpenGL NormalGL basis for +-X cliff face: T=(0,0,-sx), B=(0,1,0).
         n_perturb+=(vec3(0.0,0.0,-sx)*sx_samp.normal_xy.x+vec3(0.0,1.0,0.0)*sx_samp.normal_xy.y)*tx_w;
     }
@@ -955,13 +965,51 @@ fn sample_triplanar_cliff(
         let ddy_z=vec2(derivs.dpos_dy.x*sz,derivs.dpos_dy.y)*sc;
         let sz_samp=sample_pbr_layer(layer,uv_z,ddx_z,ddy_z);
         albedo+=sz_samp.albedo*tz_w;
+        height+=sz_samp.height*tz_w;
         roughness+=sz_samp.roughness*tz_w;
         ao+=sz_samp.ao*tz_w;
+        wet_bias+=sz_samp.wet_bias*tz_w;
         // Right-handed OpenGL NormalGL basis for +-Z cliff face: T=(sz,0,0), B=(0,1,0).
         n_perturb+=(vec3(sz,0.0,0.0)*sz_samp.normal_xy.x+vec3(0.0,1.0,0.0)*sz_samp.normal_xy.y)*tz_w;
     }
     let n_world=safe_direction(normal+n_perturb*0.82);
-    return TerrainPbr(albedo,n_world,clamp(roughness,0.14,0.96),0.044,clamp(ao,0.48,1.0));
+    return TriplanarCliff(
+        TerrainPbr(albedo,n_world,clamp(roughness,0.14,0.96),0.044,clamp(ao,0.48,1.0)),
+        height,
+        wet_bias,
+    );
+}
+
+fn evaluate_planar_pbr_sample(
+    code:u32,
+    pos:vec3<f32>,
+    face_n:vec3<f32>,
+    px_fp:f32,
+    stamps:GroundStampSample,
+    wet:f32,
+    derivs:WorldDerivs,
+    macro_g:f32,
+    canopy_w:f32,
+    water_near:f32,
+)->PbrLayerSample {
+    var samp=sample_planar_ground(code,pos,face_n,derivs,macro_g,canopy_w,water_near,px_fp);
+    let uv_xz=vec2(pos.x,-pos.z);
+    let ddx_xz=vec2(derivs.dpos_dx.x,-derivs.dpos_dx.z);
+    let ddy_xz=vec2(derivs.dpos_dy.x,-derivs.dpos_dy.z);
+
+    // Height-splat exposed crater mud (layer 8) & charred blast ash (layer 9).
+    if stamps.blast_fracture>0.04 {
+        let sc_ash=layer_inv_scale(9u);
+        let ash=sample_pbr_layer(9u,uv_xz*sc_ash,ddx_xz*sc_ash,ddy_xz*sc_ash);
+        samp=height_blend_pbr(samp,ash,clamp(stamps.blast_fracture*0.70,0.0,0.84),0.16);
+    }
+    if wet>0.04 {
+        let sc_mud=layer_inv_scale(8u);
+        let mud=sample_pbr_layer(8u,uv_xz*sc_mud,ddx_xz*sc_mud,ddy_xz*sc_mud);
+        let mud_w=clamp(wet*(0.45+0.40*samp.wet_bias),0.0,0.82);
+        samp=height_blend_pbr(samp,mud,mud_w,0.16);
+    }
+    return samp;
 }
 
 // Single screen-space depth occlusion probe used by `screen_contact_shadow`.
@@ -1308,25 +1356,12 @@ fn evaluate_terrain_pbr(
     var height_val=0.5;
     var f0=0.042;
 
-    if abs(face_n.y)>=0.78 {
-        var samp=sample_planar_ground(code,pos,face_n,derivs,macro_s.g,canopy_w,water_near,px_fp);
-        let uv_xz=vec2(pos.x,-pos.z);
-        let ddx_xz=vec2(derivs.dpos_dx.x,-derivs.dpos_dx.z);
-        let ddy_xz=vec2(derivs.dpos_dy.x,-derivs.dpos_dy.z);
-
-        // Height-splat exposed crater mud (layer 8) & charred blast ash (layer 9).
-        if stamps.blast_fracture>0.04 {
-            let sc_ash=layer_inv_scale(9u);
-            let ash=sample_pbr_layer(9u,uv_xz*sc_ash,ddx_xz*sc_ash,ddy_xz*sc_ash);
-            samp=height_blend_pbr(samp,ash,clamp(stamps.blast_fracture*0.70,0.0,0.84),0.16);
-        }
-        if wet>0.04 {
-            let sc_mud=layer_inv_scale(8u);
-            let mud=sample_pbr_layer(8u,uv_xz*sc_mud,ddx_xz*sc_mud,ddy_xz*sc_mud);
-            let mud_w=clamp(wet*(0.45+0.40*samp.wet_bias),0.0,0.82);
-            samp=height_blend_pbr(samp,mud,mud_w,0.16);
-        }
-
+    let is_natural=natural_ground(code);
+    if (is_natural && face_n.y>=0.88) || (!is_natural && abs(face_n.y)>=0.78) {
+        // Pure planar ground fast path (flat plains, valley floors, architectural roofs).
+        let samp=evaluate_planar_pbr_sample(
+            code,pos,face_n,px_fp,stamps,wet,derivs,macro_s.g,canopy_w,water_near,
+        );
         albedo=samp.albedo;
         roughness=samp.roughness;
         ao=samp.ao;
@@ -1337,35 +1372,76 @@ fn evaluate_terrain_pbr(
         let n_gain=mix(0.95,0.55,smoothstep(0.35,2.2,px_fp));
         let n_xz=vec3(samp.normal_xy.x,0.0,-samp.normal_xy.y)*n_gain;
         n_world=safe_direction(face_n+n_xz-vec3(stamps.normal_xz.x,0.0,stamps.normal_xz.y));
-    } else {
-        // 2-axis triplanar cliff / steep crater wall projection.
-        var cliff_layer=select(6u,7u,code==6u && macro_s.g<0.44);
+    } else if (is_natural && face_n.y<=0.42) || !is_natural {
+        // Pure 2-axis triplanar cliff / steep crater wall / crisp architectural wall fast path.
+        var cliff_layer=select(6u,7u,(code==6u && macro_s.g<0.44) || (is_natural && pos.y>240.0 && macro_s.g<0.36));
         if code==2u || code==12u {cliff_layer=10u;}
         else if code==13u || code==14u || code==16u {cliff_layer=11u;}
         else if stamps.blast_fracture>0.48 && code!=6u {cliff_layer=8u;}
         let cliff=sample_triplanar_cliff(cliff_layer,pos,face_n,derivs);
-        albedo=cliff.albedo;
-        n_world=cliff.normal;
-        roughness=cliff.roughness;
-        ao=cliff.ao;
-        f0=cliff.f0;
-
-        // Top-cap ledge height-splat: turf/loam settles into horizontal cliff ledges.
-        if face_n.y>0.42 && code!=12u && code!=13u && code!=14u && code!=16u {
-            let top=sample_planar_ground(code,pos,face_n,derivs,macro_s.g,canopy_w,water_near,px_fp);
-            let top_w=smoothstep(0.42,0.78,face_n.y);
-            let cliff_samp=PbrLayerSample(albedo,0.52,vec2(0.0),roughness,ao,0.45);
-            let blended=height_blend_pbr(cliff_samp,top,top_w,0.16);
-            let top_n=safe_direction(face_n+vec3(top.normal_xy.x,0.0,-top.normal_xy.y)*0.86);
-            albedo=blended.albedo;
-            roughness=blended.roughness;
-            ao=blended.ao;
-            n_world=safe_direction(mix(n_world,top_n,top_w));
-        }
+        albedo=cliff.pbr.albedo;
+        n_world=cliff.pbr.normal;
+        roughness=cliff.pbr.roughness;
+        ao=cliff.pbr.ao;
+        f0=cliff.pbr.f0;
+        wet_bias=cliff.wet_bias;
+        height_val=cliff.height;
         if stamps.blast_fracture>0.12 {
             albedo*=1.0-0.28*stamps.blast_fracture;
             roughness=clamp(roughness+0.12*stamps.blast_fracture,0.14,0.96);
         }
+    } else {
+        // Smooth geological slope transition (0.42 < face_n.y < 0.88 on natural terrain):
+        // height-splat turf/loam organically with triplanar scree/granite/basalt,
+        // C1-continuous at both fast-path boundaries to eliminate horizontal zebra banding.
+        let samp=evaluate_planar_pbr_sample(
+            code,pos,face_n,px_fp,stamps,wet,derivs,macro_s.g,canopy_w,water_near,
+        );
+        let n_gain=mix(0.95,0.55,smoothstep(0.35,2.2,px_fp));
+        let top_n=safe_direction(
+            face_n+vec3(samp.normal_xy.x,0.0,-samp.normal_xy.y)*n_gain
+            -vec3(stamps.normal_xz.x,0.0,stamps.normal_xz.y),
+        );
+
+        var cliff_layer=select(6u,7u,(code==6u && macro_s.g<0.44) || (pos.y>240.0 && macro_s.g<0.36));
+        if stamps.blast_fracture>0.48 && code!=6u {cliff_layer=8u;}
+        let cliff=sample_triplanar_cliff(cliff_layer,pos,face_n,derivs);
+        var cliff_albedo=cliff.pbr.albedo;
+        var cliff_rough=cliff.pbr.roughness;
+        if stamps.blast_fracture>0.12 {
+            cliff_albedo*=1.0-0.28*stamps.blast_fracture;
+            cliff_rough=clamp(cliff_rough+0.12*stamps.blast_fracture,0.14,0.96);
+        }
+
+        let band_t=clamp((face_n.y-0.42)*(1.0/0.46),0.0,1.0);
+        let edge_env=4.0*band_t*(1.0-band_t);
+        let alt_scree=smoothstep(130.0,320.0,pos.y)*0.08;
+        let top_w=smoothstep(0.44,0.86,face_n.y+((macro_s.g-0.5)*0.14-alt_scree)*edge_env);
+
+        let cliff_samp=PbrLayerSample(
+            cliff_albedo,
+            mix(0.5,cliff.height,edge_env),
+            vec2(0.0),
+            cliff_rough,
+            cliff.pbr.ao,
+            cliff.wet_bias,
+        );
+        let top_samp=PbrLayerSample(
+            samp.albedo,
+            mix(0.5,samp.height,edge_env),
+            samp.normal_xy,
+            samp.roughness,
+            samp.ao,
+            samp.wet_bias,
+        );
+        let blended=height_blend_pbr(cliff_samp,top_samp,top_w,0.22);
+        albedo=blended.albedo;
+        roughness=blended.roughness;
+        ao=blended.ao;
+        wet_bias=blended.wet_bias;
+        height_val=mix(cliff.height,samp.height,top_w);
+        f0=mix(cliff.pbr.f0,0.042,top_w);
+        n_world=safe_direction(mix(cliff.pbr.normal,top_n,top_w));
     }
 
     // Macro albedo/luma/roughness variation breaks repetition across 1280x1280 maps.

@@ -102,40 +102,74 @@ fn relief_filter(@builtin(workgroup_id) g:vec3<u32>,@builtin(local_invocation_id
     if h==0 || any(q<vec2(4u)) || any(q+vec2(4u)>=dims) {
         bricks[FIT_HEIGHT+id]=0u;return;
     }
+    let centre_scar=(centre&0x100000u)!=0u;
     let border_dist=min(min(q.x,q.y),min(dims.x-1u-q.x,dims.y-1u-q.y));
     var min_zero_dist=min(5u,border_dist-2u);
-    var lo2=h;var hi2=h;
-    var sum=0.0;var mass=0.0;var valid=true;var flat_tile=true;
-    for(var dz=-4;dz<=4;dz++) {
-        for(var dx=-4;dx<=4;dx++) {
-            let cheb=u32(max(abs(dx),abs(dz)));
-            let at=vec2<u32>(vec2<i32>(v+dims)+vec2(dx,dz))%dims;
-            let nh=i32(bricks[RAW_HEIGHT+at.x+config.x*at.y]&65535u);
-            let d=nh-h;
-            flat_tile=flat_tile && d==0;
-            if nh==0 {
+    var curv1=0;
+    var curv2=0;
+    var scar_edge=false;
+    var sum=0.0;
+    var mass=25.0;
+    var valid=true;
+    var flat_tile=true;
+    // Bilateral opposite-pair relief filter: smooths continuous natural slopes up
+    // to ~68 deg (where opposite pairs cancel and second differences stay small)
+    // while keeping vertical cliffs, non-earth walls, overhangs, and sharp blast
+    // crater rims crisp. Zero extra buffer loads (40 opposite pairs = 80 taps).
+    for(var dz=0;dz<=4;dz++) {
+        let dx_start=select(-4,1,dz==0);
+        for(var dx=dx_start;dx<=4;dx++) {
+            let cheb=u32(max(abs(dx),dz));
+            let at_p=vec2<u32>(vec2<i32>(v+dims)+vec2(dx,dz))%dims;
+            let at_m=vec2<u32>(vec2<i32>(v+dims)-vec2(dx,dz))%dims;
+            let wp=bricks[RAW_HEIGHT+at_p.x+config.x*at_p.y];
+            let wm=bricks[RAW_HEIGHT+at_m.x+config.x*at_m.y];
+            let nhp=i32(wp&65535u);
+            let nhm=i32(wm&65535u);
+            let dp=nhp-h;
+            let dm=nhm-h;
+            flat_tile=flat_tile && dp==0 && dm==0;
+            let ok_p=nhp!=0 && abs(dp)<=20;
+            let ok_m=nhm!=0 && abs(dm)<=20;
+            if !ok_p || !ok_m {
                 min_zero_dist=min(min_zero_dist,cheb);
                 if cheb<=1u {valid=false;}
-                continue;
             }
-            if cheb<=2u {
-                lo2=min(lo2,nh);
-                hi2=max(hi2,nh);
+            let w=f32((5-abs(dx))*(5-dz));
+            if ok_p && ok_m {
+                let sec=abs(dp+dm);
+                if cheb==1u {
+                    curv1=max(curv1,sec);
+                    let sp=(wp&0x100000u)!=0u;
+                    let sm=(wm&0x100000u)!=0u;
+                    if sp!=sm || sp!=centre_scar {scar_edge=true;}
+                } else if cheb==2u {
+                    curv2=max(curv2,sec);
+                    if ((wp^wm)&0x100000u)!=0u {scar_edge=true;}
+                }
+                let step_jump=min(sec,max(abs(dp),abs(dm)));
+                let pair_w=select(1.0-smoothstep(6.0,9.0,f32(step_jump)),1.0,cheb<=2u);
+                let pw=w*pair_w;
+                sum+=pw*f32(dp+dm);
+                mass+=2.0*pw;
+            } else if ok_p {
+                sum+=w*f32(dp);
+                mass+=w;
+            } else if ok_m {
+                sum+=w*f32(dm);
+                mass+=w;
             }
-            if abs(d)>16 {
-                min_zero_dist=min(min_zero_dist,cheb);
-                if cheb<=1u {valid=false;}
-                continue;
-            }
-            let w=f32((5-abs(dx))*(5-abs(dz)));
-            sum+=w*f32(d);mass+=w;
         }
     }
     var zero_taper=1.0;
     if min_zero_dist<=2u {zero_taper=0.0;}
     else if min_zero_dist==3u {zero_taper=0.25;}
     else if min_zero_dist==4u {zero_taper=0.65;}
-    let steep_taper=1.0-smoothstep(7.0,10.0,f32(hi2-lo2));
+    var curv=max(f32(curv1)*1.25,f32(curv2));
+    if scar_edge {
+        curv+=max(0.0,curv-4.5)*0.5;
+    }
+    let steep_taper=1.0-smoothstep(5.5,9.5,curv);
     let delta=clamp(sum/max(mass,1.0),-2.9,2.9)*min(zero_taper,steep_taper);
     let encoded=u32(round(delta*128.0+512.0))<<21u;
     bricks[FIT_HEIGHT+id]=select(0u,centre|encoded|select(0u,0x80000000u,flat_tile),valid);

@@ -4270,4 +4270,237 @@ mod lighting_tests {
         assert!(draw.contains("let dusk_t=1.0-smoothstep(0.16,0.36,sun_dir.y);"));
         assert!(draw.contains("let uv=pos.xz+p.sun.xz*((2200.0-pos.y)/max(0.16,p.sun.y))"));
     }
+
+    #[test]
+    fn phase21a_bilateral_smooth_slopes_distant_cap_and_geological_blend_invariants() {
+        let relief = include_str!("terrain_relief.wgsl");
+        let surface = include_str!("terrain_surface.wgsl");
+        let common = include_str!("terrain_common.wgsl");
+        let draw = include_str!("gas_draw.wgsl");
+
+        // 1. Shader source invariants & zero signed modulo / directive / NaN traps.
+        assert!(!relief.contains("hi2-lo2"), "blunt hi2-lo2 taper must be replaced");
+        assert!(relief.contains("abs(dp+dm)"));
+        assert!(relief.contains("abs(dp)<=20"));
+        assert!(relief.contains("let steep_taper=1.0-smoothstep(5.5,9.5,curv);"));
+        assert!(relief.contains("clamp(sum/max(mass,1.0),-2.9,2.9)"));
+
+        assert!(surface.contains("abs(dy_n)>18"));
+        assert!(surface.contains("abs(dy)>18"));
+        assert!(surface.contains("cache_low=32.0;"));
+        assert!(surface.contains("if use_volume && (!shadow || t<=3.5) {bits=stencil(q);}"));
+
+        assert!(common.contains("var low=16.0;var high= -16.0;"));
+        assert!(common.contains("abs(dh)>4.5"));
+        assert!(common.contains("if max(abs(low),abs(high))>2.0 && max_curv>3.2 {return fallback;}"));
+        assert!(common.contains("y_hi+3.5*edge"));
+        assert!(common.contains("select(0.0,3.5*edge,p.world_quality.x>0.5)"));
+        // Shadow rays must keep smooth patch_hit active rather than dropping to raw voxels at 3.5.
+        let sun_fn = common.split_once("fn trace_ground_sun(").unwrap().1;
+        let sun_body = sun_fn.split_once("fn safe_direction(").unwrap().0;
+        assert!(!sun_body.contains("trace_local_voxel("));
+        assert!(sun_body.contains("trace_local(ro,rd,limit,true,false)"));
+
+        assert!(draw.contains("(is_natural && face_n.y>=0.88) || (!is_natural && abs(face_n.y)>=0.78)"));
+        assert!(draw.contains("(is_natural && face_n.y<=0.42) || !is_natural"));
+        assert!(draw.contains("smoothstep(0.44,0.86,face_n.y+((macro_s.g-0.5)*0.14-alt_scree)*edge_env)"));
+        assert!(draw.contains("let alt_scree=smoothstep(130.0,320.0,pos.y)*0.08;"));
+
+        for (name, src) in [
+            ("terrain_relief.wgsl", relief),
+            ("terrain_surface.wgsl", surface),
+            ("terrain_common.wgsl", common),
+            ("gas_draw.wgsl", draw),
+        ] {
+            for (line_no, line) in src.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                assert!(!code.trim_start().starts_with('#'), "{name}:{line_no} directive");
+                for (idx, _) in code.match_indices('%') {
+                    let prev = code[..idx].trim_end();
+                    assert!(
+                        prev.ends_with('u') || prev.ends_with(')') || prev.ends_with("id") || prev.ends_with("y") || prev.ends_with("i") || prev.ends_with("j") || prev.ends_with("origin.xz"),
+                        "{name}:{line_no} suspicious modulo in `{code}`"
+                    );
+                }
+            }
+        }
+
+        // 2. Numerical mirror of bilateral relief filter across slopes, ridges, cliffs, craters.
+        let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let eval_relief = |grid: &[[i32; 32]; 32], scar: &[[bool; 32]; 32], x: usize, z: usize| -> (f32, f32, bool) {
+            let h = grid[z][x];
+            if h == 0 {
+                return (0.0, 0.0, false);
+            }
+            let centre_scar = scar[z][x];
+            let mut min_zero = 5u32;
+            let mut curv1 = 0i32;
+            let mut curv2 = 0i32;
+            let mut scar_edge = false;
+            let mut sum = 0.0f32;
+            let mut mass = 25.0f32;
+            let mut valid = true;
+            for dz in 0..=4i32 {
+                let dx_start = if dz == 0 { 1 } else { -4 };
+                for dx in dx_start..=4i32 {
+                    let cheb = dx.abs().max(dz) as u32;
+                    let nhp = grid[(z as i32 + dz) as usize][(x as i32 + dx) as usize];
+                    let nhm = grid[(z as i32 - dz) as usize][(x as i32 - dx) as usize];
+                    let sp = scar[(z as i32 + dz) as usize][(x as i32 + dx) as usize];
+                    let sm = scar[(z as i32 - dz) as usize][(x as i32 - dx) as usize];
+                    let dp = nhp - h;
+                    let dm = nhm - h;
+                    let ok_p = nhp != 0 && dp.abs() <= 20;
+                    let ok_m = nhm != 0 && dm.abs() <= 20;
+                    if !ok_p || !ok_m {
+                        min_zero = min_zero.min(cheb);
+                        if cheb <= 1 {
+                            valid = false;
+                        }
+                    }
+                    let w = ((5 - dx.abs()) * (5 - dz)) as f32;
+                    if ok_p && ok_m {
+                        let sec = (dp + dm).abs();
+                        if cheb == 1 {
+                            curv1 = curv1.max(sec);
+                            if sp != sm || sp != centre_scar {
+                                scar_edge = true;
+                            }
+                        } else if cheb == 2 {
+                            curv2 = curv2.max(sec);
+                            if sp != sm {
+                                scar_edge = true;
+                            }
+                        }
+                        let step_jump = sec.min(dp.abs().max(dm.abs()));
+                        let pair_w = if cheb <= 2 { 1.0 } else { 1.0 - smoothstep(6.0, 9.0, step_jump as f32) };
+                        let pw = w * pair_w;
+                        sum += pw * (dp + dm) as f32;
+                        mass += 2.0 * pw;
+                    } else if ok_p {
+                        sum += w * dp as f32;
+                        mass += w;
+                    } else if ok_m {
+                        sum += w * dm as f32;
+                        mass += w;
+                    }
+                }
+            }
+            let zero_taper: f32 = match min_zero {
+                0..=2 => 0.0,
+                3 => 0.25,
+                4 => 0.65,
+                _ => 1.0,
+            };
+            let mut curv = (curv1 as f32 * 1.25).max(curv2 as f32);
+            if scar_edge {
+                curv += (curv - 4.5).max(0.0) * 0.5;
+            }
+            let steep_taper = 1.0 - smoothstep(5.5, 9.5, curv);
+            let delta = (sum / mass.max(1.0)).clamp(-2.9, 2.9) * zero_taper.min(steep_taper);
+            assert!(delta.is_finite() && (-2.9..=2.9).contains(&delta));
+            let enc = (delta * 128.0 + 512.0).round();
+            assert!((0.0..=1023.0).contains(&enc), "10-bit relief encoding overflow: {enc}");
+            (delta, steep_taper, valid)
+        };
+
+        // Smooth 68-deg diagonal slope must stay 100% smoothed (steep_taper == 1.0).
+        let mut slope_grid = [[0i32; 32]; 32];
+        let no_scar = [[false; 32]; 32];
+        let s68 = 68.0_f32.to_radians().tan() / std::f32::consts::SQRT_2;
+        for z in 0..32 {
+            for x in 0..32 {
+                slope_grid[z][x] = 40 + (s68 * (x + z) as f32).floor() as i32;
+            }
+        }
+        for z in 8..24 {
+            for x in 8..24 {
+                let (_, taper, valid) = eval_relief(&slope_grid, &no_scar, x, z);
+                assert!(valid && (taper - 1.0).abs() < 1e-6, "68-deg slope lost smoothing at ({x},{z}): taper={taper}");
+            }
+        }
+
+        // True 90-deg 12-voxel vertical cliff must taper cleanly to 0.0 with zero bleed.
+        let mut cliff_grid = [[20i32; 32]; 32];
+        for row in &mut cliff_grid {
+            for cell in &mut row[16..] {
+                *cell = 32;
+            }
+        }
+        for x in 14..=17 {
+            let (delta, taper, _) = eval_relief(&cliff_grid, &no_scar, x, 16);
+            assert_eq!(taper, 0.0, "vertical cliff edge x={x} should have taper=0");
+            assert_eq!(delta, 0.0, "vertical cliff edge x={x} should have delta=0");
+        }
+        assert!(eval_relief(&cliff_grid, &no_scar, 13, 16).0.abs() < 1e-5, "cliff must not bleed onto flat ground");
+
+        // 3. Numerical mirror of distant_cap bilateral continuity.
+        let distant_accepts = |h: [[f32; 3]; 3]| -> bool {
+            let mut low = 16.0_f32;
+            let mut high = -16.0_f32;
+            for row in h {
+                for dh in row {
+                    if dh.abs() > 4.5 {
+                        return false;
+                    }
+                    low = low.min(dh);
+                    high = high.max(dh);
+                }
+            }
+            let c_x = (h[1][0] + h[1][2]).abs();
+            let c_z = (h[0][1] + h[2][1]).abs();
+            let c_d1 = (h[0][0] + h[2][2]).abs();
+            let c_d2 = (h[0][2] + h[2][0]).abs();
+            let max_curv = c_x.max(c_z).max(c_d1.max(c_d2));
+            !(low.abs().max(high.abs()) > 2.0 && max_curv > 3.2)
+        };
+        // Continuous 68-deg distant mountain slope (dh = +-2.5 axial, +-4.2 diagonal) must be accepted.
+        let steep_mountain = [
+            [-4.2, -2.5, -0.8],
+            [-2.5, 0.0, 2.5],
+            [0.8, 2.5, 4.2],
+        ];
+        assert!(distant_accepts(steep_mountain), "continuous steep distant slope must be smooth");
+        // Sheer 4-cell quarry cliff must be rejected symmetrically on both sides.
+        let quarry_top = [[0.0, 0.0, -4.0], [0.0, 0.0, -4.0], [0.0, 0.0, -4.0]];
+        let quarry_bot = [[4.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 0.0, 0.0]];
+        assert!(!distant_accepts(quarry_top) && !distant_accepts(quarry_bot));
+
+        // 4. Numerical mirror of geological slope blend C1 boundary continuity & zero NaN.
+        let height_blend_t = |ha: f32, hb: f32, wb: f32, depth: f32| -> f32 {
+            let wb = wb.clamp(0.0, 1.0);
+            let wa = 1.0 - wb;
+            let a = ha + wa;
+            let b = hb + wb;
+            let ma = a.max(b) - depth;
+            let ba = (a - ma).max(0.0);
+            let bb = (b - ma).max(0.0);
+            bb / (ba + bb).max(1e-4)
+        };
+        for macro_g in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            for pos_y in [60.0_f32, 160.0, 260.0, 400.0] {
+                let alt_scree = smoothstep(130.0, 320.0, pos_y) * 0.08;
+                let eval_blend = |ny: f32, ch: f32, th: f32| -> (f32, f32) {
+                    let band_t = ((ny - 0.42) / 0.46).clamp(0.0, 1.0);
+                    let edge_env = 4.0 * band_t * (1.0 - band_t);
+                    let top_w = smoothstep(0.44, 0.86, ny + ((macro_g - 0.5) * 0.14 - alt_scree) * edge_env);
+                    let t = height_blend_t(0.5 + (ch - 0.5) * edge_env, 0.5 + (th - 0.5) * edge_env, top_w, 0.22);
+                    (top_w, t)
+                };
+                for (ch, th) in [(0.0, 1.0), (1.0, 0.0), (0.3, 0.7)] {
+                    let (w_lo, t_lo) = eval_blend(0.42, ch, th);
+                    let (w_hi, t_hi) = eval_blend(0.88, ch, th);
+                    assert_eq!(w_lo, 0.0);
+                    assert_eq!(t_lo, 0.0);
+                    assert_eq!(w_hi, 1.0);
+                    assert_eq!(t_hi, 1.0);
+                }
+                let (w_mid_low, _) = eval_blend(0.65, 0.5, 0.5);
+                assert!(w_mid_low.is_finite() && (0.0..=1.0).contains(&w_mid_low));
+            }
+        }
+    }
 }

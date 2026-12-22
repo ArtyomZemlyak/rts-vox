@@ -113,12 +113,12 @@ fn relief_root(q:vec3<i32>,u:vec3<f32>,rd:vec3<f32>,span:f32,centre:u32)->Terrai
     let fallback=TerrainHit(-2.0,vec3(0.0),0u);
     var h:mat3x3<f32>;
     let y=i32(centre&65535u);
-    var low=5.0;var high= -5.0;
+    var low=32.0;var high= -32.0;
     for(var k=0u;k<3u;k++) {
         for(var j=0u;j<3u;j++) {
             let code=relief_at(vec2<u32>(q.xz)+vec2(j,k)-vec2(1u));
             let dy=i32(code&65535u)-y;
-            if code==0u || abs(dy)>10 {return fallback;}
+            if code==0u || abs(dy)>18 {return fallback;}
             let delta=f32(i32((code>>21u)&1023u)-512)/128.0;
             let v=f32(dy+y-q.y)+delta;
             low=min(low,v);high=max(high,v);h[k][j]=v;
@@ -240,10 +240,11 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
         let margin_xz=min(margin_lo.xz,margin_hi.xz);
         let need_hi_y=select(2.0,0.0,skip.high.y>=ceiling);
         let border=vec3(margin_xz.x<1.0,false,margin_xz.y<1.0);
-        let empty=skip.empty && margin_lo.y>=3.0 && margin_hi.y>=need_hi_y &&
-            dot(select(vec3(0.0),vec3(1.0),border),vec3(1.0))<=1.0;
+        let border_count=dot(select(vec3(0.0),vec3(1.0),border),vec3(1.0));
+        let need_lo_y=select(3.0,12.0,border_count>0.5);
+        let empty=skip.empty && margin_lo.y>=need_lo_y && margin_hi.y>=need_hi_y && border_count<=1.0;
         if empty {
-            let inset_lo=select(vec3(1.0,3.0,1.0),vec3(0.0),border);
+            let inset_lo=select(vec3(1.0,need_lo_y,1.0),vec3(0.0),border);
             let inset_hi=select(vec3(1.0,need_hi_y,1.0),vec3(0.0),border);
             low=skip.low+inset_lo;high=skip.high-inset_hi;
         }
@@ -268,16 +269,16 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
                 if (col&0x80000000u)!=0u && dy>= -2 {
                     use_volume=false;
                     if solid {bits=0x80000000u;} else {bits=0u;}
-                } else if col!=0u && ((dy>= -4 || (dy>= -8 && solid && packed_material(q-vec3(0,1,0)).y!=0u)) && dy<=8) {
+                } else if col!=0u && ((dy>= -4 || (dy>= -14 && solid && packed_material(q-vec3(0,1,0)).y!=0u)) && dy<=14) {
                     if cache_state==0 {
                         cache_state=1;
-                        cache_low=20.0;
-                        cache_high= -20.0;
+                        cache_low=32.0;
+                        cache_high= -32.0;
                         for(var k=0u;k<3u;k++) {
                             for(var jj=0u;jj<3u;jj++) {
                                 let code_n=relief_at(vec2<u32>(q.xz)+vec2(jj,k)-vec2(1u));
                                 let dy_n=i32(code_n&65535u)-y0;
-                                if code_n==0u || abs(dy_n)>10 {cache_state= -1;break;}
+                                if code_n==0u || abs(dy_n)>18 {cache_state= -1;break;}
                                 let delta_n=f32(i32((code_n>>21u)&1023u)-512)/128.0;
                                 let v_rel=f32(dy_n)+delta_n;
                                 cache_low=min(cache_low,v_rel);
@@ -300,7 +301,7 @@ fn trace_local(ro:vec3<f32>,rd:vec3<f32>,limit:f32,shadow:bool,actors:bool)->Ter
                         bits=0u;
                     }
                 }
-                if use_volume {bits=stencil(q);}
+                if use_volume && (!shadow || t<=3.5) {bits=stencil(q);}
             }
             if bits==0x80000000u || protected_cell(bits) || bits==0x7ffffffu || bits==0x3ffffu || bits==0x1ffu {
                 if solid {
