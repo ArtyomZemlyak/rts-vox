@@ -311,13 +311,20 @@ def compress(image, normal):
         p = pixels[start:start+32768]
         if normal:
             blocks = np.stack([bc4(p[:,:,i]) for i in range(2)],1).astype('<u8')
-            # Independent XY quantization can overshoot near the horizon.
-            for _ in range(4):
+            # Independent XY quantization and 4x4 endpoint bounding boxes can overshoot
+            # the unit disc checked by crates/render/src/model/bc.rs::normal_block.
+            for _ in range(12):
                 xy = decode(blocks,True)[:,:,:2].astype('f')-127.5
-                bad = ((xy*xy).sum(2) > 126.5**2).any(1)
+                ax = (blocks[:,0] & 255).astype(np.int32)
+                bx = ((blocks[:,0] >> 8) & 255).astype(np.int32)
+                ay = (blocks[:,1] & 255).astype(np.int32)
+                by = ((blocks[:,1] >> 8) & 255).astype(np.int32)
+                mx = np.maximum(np.abs(2*ax - 255), np.abs(2*bx - 255))
+                my = np.maximum(np.abs(2*ay - 255), np.abs(2*by - 255))
+                bad = (((xy*xy).sum(2) > 126.5**2).any(1)) | (mx*mx + my*my > 255*255)
                 if not bad.any():
                     break
-                safe = np.rint(xy[bad]*.96+127.5)
+                safe = np.rint(xy[bad]*.90+127.5)
                 blocks[bad] = np.stack([bc4(safe[:,:,i]) for i in range(2)],1)
             else:
                 raise ValueError("Unsafe BC5 normals")
@@ -376,6 +383,15 @@ def read_ktx(name, blob):
         if len(raw)!=size:
             raise ValueError("Invalid mip payload")
         blocks = np.frombuffer(raw,'<u8').reshape(-1,2)
+        if normal:
+            ax = (blocks[:,0] & 255).astype(np.int32)
+            bx = ((blocks[:,0] >> 8) & 255).astype(np.int32)
+            ay = (blocks[:,1] & 255).astype(np.int32)
+            by = ((blocks[:,1] >> 8) & 255).astype(np.int32)
+            mx = np.maximum(np.abs(2*ax - 255), np.abs(2*bx - 255))
+            my = np.maximum(np.abs(2*ay - 255), np.abs(2*by - 255))
+            if np.any(mx*mx + my*my > 255*255):
+                raise ValueError("BC5 block exceeds engine normal_block disc")
         pixels = np.concatenate([decode(blocks[i:i+32768],normal)
                                  for i in range(0,len(blocks),32768)])
         if normal and np.any(((pixels[:,:,:2].astype('f')-127.5)**2).sum(2)>127.5**2):
