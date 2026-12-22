@@ -31,7 +31,12 @@ LOCK = ROOT / "data/pbr-sources.lock.json"
 OUTPUT = ROOT / "assets/packs/terrain_pbr.vpak"
 CACHE = Path(os.environ.get("RTS_VOX_ASSET_CACHE", r"D:\rts-vox-asset-cache"))
 HEADER = struct.Struct("<4s9IQ")
-PROFILES = ((146, 1024, 12), (141, 1024, 12), (145, 1024, 12), (145, 512, 2))
+MACRO_SIDE = 1024
+PROFILES = ((146, 1024, 12), (141, 1024, 12), (145, 1024, 12), (145, MACRO_SIDE, 2))
+TPBR_PREFIX = (b"TPBR", 1, 12, 1024, MACRO_SIDE, 0)
+# Local detail only. Keep the lockfile's broad slopes and reflectance targets.
+RELIEF = {"steppe_loam": .14, "meadow_turf": .10, "forest_floor": .10,
+          "road_gravel": .16, "sedimentary_cliff": .12, "quarry_basalt": .12}
 NAMES = ("steppe_loam", "meadow_turf", "forest_floor", "dry_sand", "road_gravel",
          "weathered_road", "sedimentary_cliff", "quarry_basalt", "wet_mud",
          "charred_ash", "concrete_rubble", "cooled_slag")
@@ -99,7 +104,7 @@ def lowpass(a, width=129):
     return a
 
 
-def calibrate(maps, c):
+def calibrate(maps, c, layer_name=None):
     rgb, norm, height, rough, ao = maps
     # Keep chromatic detail, set the palette in linear light and remove only
     # slow variation in exposure. A shoulder retains bright mineral flecks.
@@ -116,11 +121,18 @@ def calibrate(maps, c):
         gain *= c["reflectance"] / (albedo * LUMA).sum(2).mean()
 
     normal = 2 * norm - 1
+    detail = RELIEF.get(layer_name, 0)
+    if detail:
+        # A periodic 5-texel unsharp mask, never filtering between X and Y.
+        xy = normal[..., :2]
+        xy += detail * (xy - uniform_filter(xy, (5, 5, 1), mode="wrap"))
     normal[..., :2] *= c["normal_gain"]
     normal[..., 2] = np.maximum(.03, normal[..., 2])
     normal = unit(normal)
     # Displacement is white-high. Suppress scanned tilt without losing ledges.
     h = height - .52 * lowpass(height)
+    if detail:
+        h += detail * (height - uniform_filter(height, 5, mode="wrap"))
     lo, hi = np.percentile(h, c["height_percentiles"])
     if hi <= lo:
         raise ValueError("Flat displacement")
@@ -148,27 +160,41 @@ def terrain_mips(albedo, normals, surface):
 
 def macro_tread(seed):
     rng = np.random.default_rng(seed)
+    side = MACRO_SIDE
+
+    def field(size):
+        samples = rng.standard_normal((size, size), dtype="f")
+        return zoom(samples, side / size, mode="grid-wrap", grid_mode=True)
 
     def noise():
-        a = np.zeros((512, 512), "f")
+        a = np.zeros((side, side), "f")
         for size, gain in ((4, 1), (9, .58), (19, .32), (41, .18), (97, .09)):
-            field = rng.standard_normal((size, size), dtype="f")
-            a += gain * zoom(field, 512 / size, mode="grid-wrap", grid_mode=True)
+            a += gain * field(size)
         return np.tanh((a - a.mean()) / (1.7 * a.std()))
 
+    # Draw the original low octaves first so the locked seed keeps its landmarks.
     tint, luma, grain = noise(), noise(), noise()
-    macro = np.dstack((.5 + .36*tint, .5 + .38*luma,
-                       .5 + .23*grain - .09*luma, np.ones_like(tint)))
-    y, x = np.indices((512, 512), dtype="f") + .5
-    x = abs(x - 256)
-    # Raised bevels, recessed centre joints and staggered shoulder pads.
-    rib = abs((y - .43*x + 64) % 128 - 64) - 25
-    lug = np.maximum.reduce((rib, x - 184, 10 - x, 6 - abs(x - 112)))
-    pad = np.maximum(abs(x - 216) - 21, abs((y + 22) % 128 - 64) - 36)
-    ramp = np.clip(.5 - np.minimum(lug, pad) / 13, 0, 1)
-    h = ramp*ramp*(3 - 2*ramp)
+    flecks = np.tanh(.65 * field(193) + .32 * field(389))
+    macro = np.dstack((.5 + .36*tint + .012*flecks, .5 + .38*luma + .023*flecks,
+                       .5 + .23*grain - .09*luma - .025*flecks, np.ones_like(tint)))
+
+    # Four pitches along V, U across the track. Distances in mip-0 texels.
+    # Keep the centre joint, split outer lugs and staggered shoulder pads.
+    y, x = np.indices((side, side), dtype="f") + .5
+    x = abs(x - side/2)
+    pitch = side // 4
+    rib = abs((y - .43*x + pitch/2) % pitch - pitch/2) - 50
+    lug = np.maximum.reduce((rib, x - 368, 20 - x, 12 - abs(x - 224)))
+    pad = np.maximum(abs(x - 432) - 42, abs((y + 44) % pitch - pitch/2) - 72)
+    grit = np.tanh(.72*field(151) + .42*field(367))
+    distance = np.minimum(lug, pad) + 1.25*grit
+    ramp = np.clip(.5 - distance/14, 0, 1)
+    stamp = ramp*ramp*(3 - 2*ramp)
+    # Compacted faces are smoother than the broken soil between them.
+    h = stamp + (.038 - .018*stamp)*grit
+    h = h.clip(0, 1)
     dx, dy = [np.roll(h, -1, k) - np.roll(h, 1, k) for k in (1, 0)]
-    n = unit(np.dstack((-5*dx, 5*dy, np.ones_like(h))))
+    n = unit(np.dstack((-8*dx, 8*dy, np.ones_like(h))))
     while True:
         yield quant(macro), quant(np.dstack((.5 + .5*unit(n)[..., :2], h, .5 - .32*h)))
         if len(h) == 1:
@@ -310,14 +336,14 @@ def ktx(profile, levels):
 
 
 def package(blobs):
-    header = HEADER.pack(b"TPBR", 1, 12, 1024, 512, 0, *map(len, blobs), 0)
+    header = HEADER.pack(*TPBR_PREFIX, *map(len, blobs), 0)
     body = header + b"".join(blobs)
     return body + hashlib.sha256(body).digest()
 
 
 def unpack(data):
     fields = HEADER.unpack_from(data)
-    if fields[:6] != (b"TPBR", 1, 12, 1024, 512, 0) or fields[-1] != 0:
+    if fields[:6] != TPBR_PREFIX or fields[-1] != 0:
         raise ValueError("Invalid TPBR header")
     lengths = fields[6:10]
     if len(data) != 80 + sum(lengths) or hashlib.sha256(data[:-32]).digest() != data[-32:]:
@@ -437,7 +463,7 @@ uncompressed maps. The last column compares the worst mean wrap step with interi
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 {chr(10).join(rows)}
 
-The two authored 512² tiles score {extra_scores[0]:.2f} dB for macro variation and
+The two authored {MACRO_SIDE}² tiles score {extra_scores[0]:.2f} dB for macro variation and
 {extra_scores[1]:.2f} dB for the chevron stamp in BC7 RGBA.
 
 [ambientCG](https://docs.ambientcg.com/license/) supplies the capitalized IDs.
@@ -465,7 +491,8 @@ def build(cache, offline, report_dir):
     rows = []
     for layer in layers:
         maps = load_maps(layer, cache, offline)
-        for m, images in enumerate(terrain_mips(*calibrate(maps, layer["calibration"]))):
+        calibrated = calibrate(maps, layer["calibration"], layer["name"])
+        for m, images in enumerate(terrain_mips(*calibrated)):
             decoded = []
             for j, image in enumerate(images):
                 fmt = PROFILES[j][0]

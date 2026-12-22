@@ -1,13 +1,19 @@
 """Offline TPBR conformance. Also inspect the external pack whenever present."""
 import hashlib
 import json
+from pathlib import Path
 import struct
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import zstandard as zstd
 
-from scripts import world_pbr_pack as t
+if __package__:
+    from . import world_pbr_pack as t
+else:
+    import world_pbr_pack as t
 
 
 def check_normals(test, raw):
@@ -86,12 +92,60 @@ class Codec(unittest.TestCase):
             self.assertTrue(np.all(surface[..., 0] == round(r*255)))
 
     def test_seam_detector_and_macro(self):
-        macro, tread = next(t.macro_tread(710446))
+        seed = json.loads(t.LOCK.read_text())["macro_seed"]
+        mips = t.macro_tread(seed)
+        macro, tread = next(mips)
+        self.assertEqual(macro.shape, (1024, 1024, 4))
+        self.assertEqual(tread.shape, macro.shape)
+        self.assertTrue(np.all(macro[..., 3] == 255))
         self.assertLess(t.seam_ratio(macro), 1.6)
         self.assertLess(t.seam_ratio(tread), 1.6)
         self.assertGreater(np.ptp(tread[..., 2]), 240)
+        # A vertical cut through either arm must see four distinct impressions.
+        for column in (352, 671):
+            height = tread[:, column, 2]
+            inside = height > 127
+            self.assertEqual(np.count_nonzero(inside & ~np.roll(inside, 1)), 4)
+            self.assertLess(np.count_nonzero((height > 25) & (height < 230)), 96)
+        self.assertLess(tread[:, 511:513, 2].max(), 12)
+        self.assertGreater(np.ptp(tread[..., 1]), 200)
+        self.assertGreater(tread[:, :30, 2].std(), 1)
+        # Exercise the actual BC7 encoder even without an external pack.
+        for image, opaque in ((macro, True), (tread, False)):
+            patch = image[:128, 512:640]
+            raw = t.compress(patch, 145, opaque=opaque)
+            self.assertEqual(len(raw), 128**2)
+            decoded = t.decode(raw, 128, 145)
+            if opaque:
+                self.assertTrue(np.all(decoded[..., 3] == 255))
+            else:
+                self.assertGreater(np.ptp(decoded[..., 2]), 240)
+                self.assertGreater(np.ptp(decoded[..., 3]), 60)
+        for side in (512, 256, 128, 64, 32, 16, 8, 4, 2, 1):
+            for image in next(mips):
+                self.assertEqual(image.shape, (side, side, 4))
+        self.assertIsNone(next(mips, None))
         macro[0] = 0
         self.assertGreater(t.seam_ratio(macro), 3)
+
+    def test_micro_relief_and_bc5_bounds(self):
+        y, x = np.indices((32, 32), dtype="f")
+        grit = ((x + y) % 2 - .5)
+        h = .5 + .32*np.sin(x*np.pi/16) + .05*grit
+        normal = np.dstack((.5 + .25*grit, .5 - .16*grit, np.ones_like(h)))
+        maps = [np.dstack((h, h, h)), normal, h, h, h]
+        for layer in json.loads(t.LOCK.read_text())["layers"]:
+            name, c = layer["name"], layer["calibration"]
+            if name not in ("steppe_loam", "meadow_turf", "road_gravel", "sedimentary_cliff"):
+                continue
+            base, smooth, _ = t.calibrate(maps, c)
+            a, n, s = t.calibrate(maps, c, name)
+            np.testing.assert_array_equal(a[..., :3], base[..., :3])
+            self.assertGreater(n[..., 0].std(), smooth[..., 0].std())
+            self.assertGreater(abs(np.diff(a[..., 3], axis=0)).mean(),
+                               abs(np.diff(base[..., 3], axis=0)).mean())
+            for _, xy, _ in t.terrain_mips(a, n, s):
+                check_normals(self, t.compress(xy, 141))
 
     def test_calibration(self):
         y, x = np.indices((64, 64), dtype="f")
@@ -99,16 +153,23 @@ class Codec(unittest.TestCase):
         maps = [np.dstack((h, h, h)), np.full((64, 64, 3), [.5, .5, 1], "f"), h, h, h]
         for layer in json.loads(t.LOCK.read_text())["layers"]:
             c = layer["calibration"]
-            a, _, _ = t.calibrate(maps, c)
+            a, _, _ = t.calibrate(maps, c, layer["name"])
             self.assertAlmostEqual((a[..., :3]*t.LUMA).sum(2).mean(), c["reflectance"], delta=.002)
             self.assertEqual(np.ptp(a[..., 3]), 1)
             # Flat-field correction must be invariant to the position of the seam.
             shifted = [np.roll(v, (7, 11), axis=(0, 1)) for v in maps]
-            result, _, _ = t.calibrate(shifted, c)
+            result, _, _ = t.calibrate(shifted, c, layer["name"])
             np.testing.assert_allclose(result, np.roll(a, (7, 11), axis=(0, 1)), atol=1e-6)
 
 
 class Container(unittest.TestCase):
+    def test_offline_cache_miss_never_fetches(self):
+        files = json.loads(t.LOCK.read_text())["layers"][0]["files"]
+        with TemporaryDirectory() as cache, patch.object(t, "urlopen") as request:
+            with self.assertRaises(FileNotFoundError):
+                t.source(next(iter(files.values())), Path(cache), offline=True)
+            request.assert_not_called()
+
     def test_provenance(self):
         self.assertLess(t.LOCK.stat().st_size, 25*1024)
         layers = json.loads(t.LOCK.read_text())["layers"]
@@ -125,7 +186,7 @@ class Container(unittest.TestCase):
     def test_header_digest_and_corruption(self):
         blobs = [bytes([i])*i for i in range(1, 5)]
         data = t.package(blobs)
-        self.assertEqual(struct.unpack("<4s9IQ", data[:48]), (b"TPBR", 1, 12, 1024, 512, 0, 1, 2, 3, 4, 0))
+        self.assertEqual(struct.unpack("<4s9IQ", data[:48]), (b"TPBR", 1, 12, 1024, 1024, 0, 1, 2, 3, 4, 0))
         self.assertEqual(hashlib.sha256(data[:-32]).digest(), data[-32:])
         self.assertEqual(t.unpack(data), blobs)
         for i in (0, 4, 8, 12, 16, 20, 24, 40, 48, -1):
@@ -199,7 +260,8 @@ class Container(unittest.TestCase):
         # Clean checkout has no external pack. Exercise the exact production
         # extents there too, using tiny repeated-block fixtures in memory.
         real = t.OUTPUT.is_file()
-        profiles = [(146, 1024, 12), (141, 1024, 12), (145, 1024, 12), (145, 512, 2)]
+        profiles = ((146, 1024, 12), (141, 1024, 12), (145, 1024, 12), (145, 1024, 2))
+        self.assertEqual(t.PROFILES, profiles)
         if real:
             blobs = t.unpack(t.OUTPUT.read_bytes())
         else:
@@ -236,6 +298,8 @@ class Container(unittest.TestCase):
                     if j == 2:
                         self.assertAlmostEqual(p[..., 0].mean()/255, layers[i]["calibration"]["roughness"], delta=.01)
                     if j == 3 and i == 1:
+                        self.assertGreater(np.ptp(p[..., 2]), 240)
+                        self.assertGreater(np.ptp(p[..., 1]), 200)
                         self.assertGreater(np.ptp(p[..., 3]), 60)
 
 
