@@ -64,6 +64,8 @@ mod construction;
 mod economy_display;
 #[path = "blast/frame_limit.rs"]
 mod frame_limit;
+#[path = "blast/grass.rs"]
+mod grass;
 #[path = "blast/gun_art.rs"]
 mod gun_art;
 #[cfg(test)]
@@ -1717,6 +1719,7 @@ fn main() {
             ui_motion::MotionPlugin,
             ui_acceptance::AcceptancePlugin,
             audio::plugin(audio::AudioConfig::new(headless_audio_silent, audio_muted)),
+            grass::plugin,
         ))
         .init_resource::<model_atlas::PbrMaterialBank>()
         .add_systems(Last, model_atlas::sync_armor)
