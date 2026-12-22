@@ -613,15 +613,15 @@ fn sample_ground_stamps(pos:vec3<f32>,face_n:vec3<f32>,px_fp:f32,dpos_dx_xz:vec2
             let rim=smoothstep(secondary*0.38,secondary*0.98,r)*(1.0-smoothstep(secondary*1.05,max(secondary*1.12,outer_mod),r));
             let w=strength*max(h_gate*n_gate*rim,pit*(0.62+0.38*ash_grit));
             let is_energy=sdir.y>0.5;
-            let soot_cap=select(0.64,0.28,is_energy);
+            let soot_cap=select(0.74,0.30,is_energy);
             darkening=max(darkening,w*soot_cap*(0.68+0.32*ash_grit));
             out.blast_fracture=max(out.blast_fracture,max(pit,w));
             out.scorch_matte=max(out.scorch_matte,w*select(1.0,0.65,is_energy));
             out.normal_xz+=r_dir*((ash_grit-0.5)*0.16*w*octave_fade(0.28,px_fp));
-            out.roughness_delta+=0.14*w;
+            out.roughness_delta+=0.16*w;
         }
     }
-    out.albedo_mul=1.0-clamp(darkening,0.0,0.68);
+    out.albedo_mul=1.0-clamp(darkening,0.0,0.76);
     out.normal_xz=clamp(out.normal_xz,vec2(-0.48),vec2(0.48));
     return out;
 }
@@ -1001,7 +1001,7 @@ fn evaluate_planar_pbr_sample(
     if stamps.blast_fracture>0.04 {
         let sc_ash=layer_inv_scale(9u);
         let ash=sample_pbr_layer(9u,uv_xz*sc_ash,ddx_xz*sc_ash,ddy_xz*sc_ash);
-        samp=height_blend_pbr(samp,ash,clamp(stamps.blast_fracture*0.70,0.0,0.84),0.16);
+        samp=height_blend_pbr(samp,ash,clamp(stamps.blast_fracture*0.78,0.0,0.88),0.16);
     }
     if wet>0.04 {
         let sc_mud=layer_inv_scale(8u);
@@ -1101,6 +1101,26 @@ fn screen_contact_shadow(
     let soft_mesh=max(mesh_occ,(pen_a.y+pen_b.y)*0.5);
     let final_ambient=clamp(1.0-soft_mesh*strength*0.30-crevice_occ*strength*0.22,0.55,1.0);
     return vec2(1.0-final_sun_occ*strength,final_ambient);
+}
+
+// Multi-frequency ridged slag fracture crevices for scorched crater rims (13, 14, 16).
+fn slag_crevice_mask(pos:vec3<f32>,height_val:f32)->f32 {
+    let n0=noise2_grad(pos.xz*0.68+vec2(pos.y*0.42,-pos.y*0.31)).x;
+    let n1=noise2_grad(pos.xz*1.55+vec2(-pos.y*0.75,pos.y*0.58)+vec2(9.3,4.1)).x;
+    let r0=max(1.0-abs(n0*2.0-1.0),0.0);
+    let r1=max(1.0-abs(n1*2.0-1.0),0.0);
+    let ridge=clamp(r0*r0*0.64+r1*r1*0.46,0.0,1.0);
+    return smoothstep(0.38,0.82,(1.0-height_val)*0.56+ridge*0.56);
+}
+
+// Physically bounded cooling slag incandescence (deep crimson -> molten amber -> warm gold)
+// with zero neon blowout.
+fn slag_cooling_glow(code:u32,crevice:f32)->vec3<f32> {
+    let ember=vec3(0.42,0.045,0.006);
+    let molten=select(select(vec3(0.88,0.24,0.032),vec3(1.18,0.52,0.095),code==16u),vec3(1.12,0.22,0.022),code==13u);
+    let hot_core=select(select(vec3(1.15,0.44,0.075),vec3(1.42,0.82,0.22),code==16u),vec3(1.38,0.48,0.065),code==13u);
+    let mid=mix(ember,molten,smoothstep(0.12,0.68,crevice));
+    return mix(mid,hot_core,smoothstep(0.72,0.98,crevice));
 }
 
 // Analytical procedural fallback retained for F3 voxel mode, Legacy mood,
@@ -1275,8 +1295,11 @@ fn evaluate_terrain_pbr_procedural(
             grad_uv+=wd.yz*vec2(0.18,0.85)*(0.32*w_wd);
         }
     } else if code==13u || code==14u || code==16u {
-        roughness=0.28;
-        f0=0.058;
+        let crevice=slag_crevice_mask(pos,0.45);
+        albedo=mix(albedo*vec3(0.28,0.26,0.25),slag_cooling_glow(code,crevice),0.14+0.86*crevice);
+        roughness=mix(0.86,0.30,crevice);
+        micro_ao*=mix(0.78,1.0,crevice);
+        f0=mix(0.038,0.062,crevice);
         let w_sl=octave_fade(0.44,px_fp);
         if w_sl>0.001 {
             let sl=noise2_grad(uv*0.44);
@@ -1387,8 +1410,10 @@ fn evaluate_terrain_pbr(
         wet_bias=cliff.wet_bias;
         height_val=cliff.height;
         if stamps.blast_fracture>0.12 {
-            albedo*=1.0-0.28*stamps.blast_fracture;
-            roughness=clamp(roughness+0.12*stamps.blast_fracture,0.14,0.96);
+            let ash_char=smoothstep(0.12,0.86,stamps.blast_fracture);
+            albedo*=mix(1.0,0.56,ash_char);
+            roughness=clamp(roughness+0.16*ash_char,0.14,0.96);
+            ao*=mix(1.0,0.82,ash_char);
         }
     } else {
         // Smooth geological slope transition (0.42 < face_n.y < 0.88 on natural terrain):
@@ -1408,9 +1433,12 @@ fn evaluate_terrain_pbr(
         let cliff=sample_triplanar_cliff(cliff_layer,pos,face_n,derivs);
         var cliff_albedo=cliff.pbr.albedo;
         var cliff_rough=cliff.pbr.roughness;
+        var cliff_ao=cliff.pbr.ao;
         if stamps.blast_fracture>0.12 {
-            cliff_albedo*=1.0-0.28*stamps.blast_fracture;
-            cliff_rough=clamp(cliff_rough+0.12*stamps.blast_fracture,0.14,0.96);
+            let ash_char=smoothstep(0.12,0.86,stamps.blast_fracture);
+            cliff_albedo*=mix(1.0,0.56,ash_char);
+            cliff_rough=clamp(cliff_rough+0.16*ash_char,0.14,0.96);
+            cliff_ao*=mix(1.0,0.82,ash_char);
         }
 
         let band_t=clamp((face_n.y-0.42)*(1.0/0.46),0.0,1.0);
@@ -1423,7 +1451,7 @@ fn evaluate_terrain_pbr(
             mix(0.5,cliff.height,edge_env),
             vec2(0.0),
             cliff_rough,
-            cliff.pbr.ao,
+            cliff_ao,
             cliff.wet_bias,
         );
         let top_samp=PbrLayerSample(
@@ -1451,12 +1479,15 @@ fn evaluate_terrain_pbr(
         roughness=clamp(roughness+0.16*macro_rough,0.10,0.96);
     }
 
-    // Preserve hot glowing magma/slag crevices for scorched impact crust codes.
+    // Preserve rich carbonized slag crust & incandescent cooling crevices on scorched impact rims.
     if code==13u || code==14u || code==16u {
-        let crack=smoothstep(0.28,0.62,1.0-height_val);
-        let glow=select(select(vec3(0.72,0.24,0.065),vec3(1.05,0.52,0.11),code==16u),vec3(1.3,0.27,0.035),code==13u);
-        albedo=mix(albedo,glow,0.35+0.65*crack);
-        f0=0.058;
+        let crevice=slag_crevice_mask(pos,height_val);
+        let crust=albedo*vec3(0.28,0.26,0.25);
+        let glow=slag_cooling_glow(code,crevice);
+        albedo=mix(crust,glow,0.12+0.88*crevice);
+        roughness=mix(max(roughness,0.86),0.30,crevice);
+        ao*=mix(0.78,1.0,crevice);
+        f0=mix(0.038,0.062,crevice);
     }
 
     albedo*=stamps.albedo_mul;
@@ -1791,6 +1822,10 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
         lit+=terrain_pbr_specular(shade_m,pbr,v,sun,visibility,ambient,footprint,sky_occ);
         let bounce_tint=select(vec3(0.06,0.042,0.025),vec3(0.012,0.008,0.0045)*sky_vis,p.world_quality.z>0.5);
         lit+=c*bounce_tint*(1.0-saturate(shade_n.y))*pbr.ao*contact_ambient;
+        if metric_mode==0u && (shade_m==13u || shade_m==14u || shade_m==16u) {
+            let crevice=slag_crevice_mask(pos,0.35);
+            lit+=slag_cooling_glow(shade_m,crevice)*(crevice*crevice*0.62)*p.look.x;
+        }
     }
     if metric_mode==0u && !section_face && p.world_quality.z<0.5 && shade_m==6u {
         // Cool indirect fill on shadowed cliff faces. Use the existing sky
@@ -1889,6 +1924,51 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
     let m=surface_material(fp);
     if (m==0u || m==15u)!=check.mesh {return 0.0;}
     return (ndot*ndot)*(1.0-0.5*err/check.plane_tol);
+}
+
+fn plume_depth_weight(z_c:f32,z_i:f32,depth_scale:f32)->f32 {
+    if (z_c<=0.0)!=(z_i<=0.0) {return 0.0;}
+    if z_c<=0.0 {return 1.0;}
+    return exp(-abs(z_i-z_c)*depth_scale);
+}
+
+// Fast depth- and transmittance-aware 5-tap cross bilateral denoise of `plume_half_tex`
+// (center + 4 half-res neighbors): eliminates half-res IGN stipple into creamy billowing
+// pyroclastic plumes while preventing smoke halos across sharp tank/building silhouettes.
+fn sample_plume_bilateral(
+    ri:i32,
+    hp_c:vec2<i32>,
+    hp_odd:vec2<f32>,
+    half_dims:vec2<i32>,
+    wz_cross:vec4<f32>,
+)->vec4<f32> {
+    let c=textureLoad(plume_half_tex,hp_c,ri,0);
+    let max_hp=half_dims-vec2(1);
+    let hp_xm=max(hp_c-vec2(1,0),vec2(0));
+    let hp_xp=min(hp_c+vec2(1,0),max_hp);
+    let hp_ym=max(hp_c-vec2(0,1),vec2(0));
+    let hp_yp=min(hp_c+vec2(0,1),max_hp);
+    // Fast early-out when empty/transparent so empty AABB corners skip neighbor taps.
+    if c.w>0.999 && dot(c.rgb,c.rgb)<=1e-8 {
+        if all(hp_odd==vec2(0.0)) {return c;}
+        let hp_f=vec2(select(hp_c.x,hp_xp.x,hp_odd.x>0.0),select(hp_c.y,hp_yp.y,hp_odd.y>0.0));
+        let f_tap=textureLoad(plume_half_tex,hp_f,ri,0);
+        if f_tap.w>0.999 && dot(f_tap.rgb,f_tap.rgb)<=1e-8 {return c;}
+    }
+    let s_xm=textureLoad(plume_half_tex,hp_xm,ri,0);
+    let s_xp=textureLoad(plume_half_tex,hp_xp,ri,0);
+    let s_ym=textureLoad(plume_half_tex,hp_ym,ri,0);
+    let s_yp=textureLoad(plume_half_tex,hp_yp,ri,0);
+    let ws_xm=select(0.55,0.25,hp_odd.x>0.0);
+    let ws_xp=select(0.55,0.85,hp_odd.x>0.0);
+    let ws_ym=select(0.55,0.25,hp_odd.y>0.0);
+    let ws_yp=select(0.55,0.85,hp_odd.y>0.0);
+    let w_xm=ws_xm*wz_cross.x*exp(-abs(s_xm.w-c.w)*6.5);
+    let w_xp=ws_xp*wz_cross.y*exp(-abs(s_xp.w-c.w)*6.5);
+    let w_ym=ws_ym*wz_cross.z*exp(-abs(s_ym.w-c.w)*6.5);
+    let w_yp=ws_yp*wz_cross.w*exp(-abs(s_yp.w-c.w)*6.5);
+    let w_sum=1.0+w_xm+w_xp+w_ym+w_yp;
+    return (c+s_xm*w_xm+s_xp*w_xp+s_ym*w_ym+s_yp*w_yp)*(1.0/w_sum);
 }
 
 @fragment fn fragment(input:In)->@location(0) vec4<f32> {
@@ -2161,6 +2241,27 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
     }
     let smooth_depth=same_surface && (d<=0.0 ||
         max(max_neighbor_dist-maxdist,maxdist-min_neighbor_dist)<=plume_depth_tol);
+    let hp_c=min(hp_base,half_dims-vec2(1));
+    var plume_wz_cross=vec4(1.0);
+    if allow_half && volumes!=0u {
+        let max_hp=half_dims-vec2(1);
+        let max_fp=full_dims-vec2(1);
+        let depth_scale=select(28.0/max(d,1e-5),420.0,is_ortho);
+        let fp_xm=min(max(hp_c-vec2(1,0),vec2(0))*2,max_fp);
+        let fp_xp=min(min(hp_c+vec2(1,0),max_hp)*2,max_fp);
+        let fp_ym=min(max(hp_c-vec2(0,1),vec2(0))*2,max_fp);
+        let fp_yp=min(min(hp_c+vec2(0,1),max_hp)*2,max_fp);
+        let z_xm=max(textureLoad(depth,fp_xm,0),water_front(fp_xm));
+        let z_xp=max(textureLoad(depth,fp_xp,0),water_front(fp_xp));
+        let z_ym=max(textureLoad(depth,fp_ym,0),water_front(fp_ym));
+        let z_yp=max(textureLoad(depth,fp_yp,0),water_front(fp_yp));
+        plume_wz_cross=vec4(
+            plume_depth_weight(d,z_xm,depth_scale),
+            plume_depth_weight(d,z_xp,depth_scale),
+            plume_depth_weight(d,z_ym,depth_scale),
+            plume_depth_weight(d,z_yp,depth_scale),
+        );
+    }
 
     var surf_w=vec4(0.0);
     var surf_w_sum=0.0;
@@ -2321,62 +2422,76 @@ fn surface_quality(hp:vec2<i32>,check:SurfaceCheck)->f32 {
         let beyond=any(select(max_hit<=reg.origin.xyz+low*reg.origin.w-padding,
                               min_hit>=reg.origin.xyz+high*reg.origin.w+padding,rd>vec3(0.0)));
         if allow_half && (smooth_depth || (box_far<=min_neighbor_dist && beyond)) {
-            let hp00=min(hp_base,half_dims-vec2(1));
-            let hp11=min(hp00+vec2(1),half_dims-vec2(1));
-            var samp=textureLoad(plume_half_tex,hp00,i32(ri),0);
-            if hp_odd.x>0.0 {
-                samp=mix(samp,textureLoad(plume_half_tex,vec2(hp11.x,hp00.y),i32(ri),0),0.5);
+            let samp=sample_plume_bilateral(i32(ri),hp_c,hp_odd,half_dims,plume_wz_cross);
+            if samp.w<=0.999 || dot(samp.rgb,samp.rgb)>1e-8 {
+                bg=composite_plume(samp,bg.rgb,base,input.uv,full_dims,age,reg.control.z,is_steam,wet_pixel,d,plume_depth);
             }
-            if hp_odd.y>0.0 {
-                var row=textureLoad(plume_half_tex,vec2(hp00.x,hp11.y),i32(ri),0);
-                if hp_odd.x>0.0 {
-                    row=mix(row,textureLoad(plume_half_tex,hp11,i32(ri),0),0.5);
-                }
-                samp=mix(samp,row,0.5);
-            }
-            bg=composite_plume(samp,bg.rgb,base,input.uv,full_dims,age,reg.control.z,is_steam,wet_pixel,d,plume_depth);
             continue;
         }
         var light=vec3(0.0);var transmit=1.0;var rim_exposure=0.0;
         let edge=max(reg.charge.z,0.5);
-        let step_base=edge*0.92;
+        let step_base=edge*mix(0.95,1.55,smoothstep(180.0,900.0,seg_start));
+        let reg_noise_off=plume_region_noise_offset(reg.source.xyz);
         let gas_base=reg.offsets.x;
         let reg_cells=max(vec3(1),vec3<i32>(round(vec3(f32(N)*reg.origin.w/edge))));
         let ro_rel=ro-reg.origin.xyz;
         let plume_lights=plume_ray_energy_mask(ro,rd,seg_start,seg_end);
         let ign=fract(52.9829189*fract(dot(vec2<f32>(px),vec2(0.06711056,0.00583715))));
         t=seg_start+ign*min(step_base*0.65,(seg_end-seg_start)*0.5);
-        for(var step_i=0;step_i<256;step_i++) {
+        var empty_run=0u;
+        var last_empty_stride=0.0;
+        var refine_until=seg_start;
+        for(var step_i=0;step_i<160;step_i++) {
             let rem=seg_end-t;
-            if rem<=1e-3 || transmit<0.012 {break;}
+            if rem<=1e-3 || transmit<0.020 {break;}
             let dt=min(step_base,rem);
             let sample_t=t+0.5*dt;
             let pos_rel=ro_rel+rd*sample_t;
             let sample=sample_display_smooth(pos_rel,edge,reg_cells,reg);
             if sample.detail.w<=0.001 {
-                t+=min(step_base*1.45,rem);
+                if t<refine_until {
+                    t+=dt;
+                    last_empty_stride=0.0;
+                    empty_run=0u;
+                } else {
+                    let empty_mul=min(3.0,1.5+0.375*f32(empty_run));
+                    let stride=min(step_base*empty_mul,rem);
+                    t+=stride;
+                    last_empty_stride=stride;
+                    empty_run=min(empty_run+1u,8u);
+                }
                 continue;
             }
-            if sample.detail.w>0.001 {
-                let sample_world=ro+rd*sample_t;
-                let gas_pos=pos_rel/reg.origin.w;
-                let cw=textureSampleLevel(
-                    curl_worley_3d,
-                    vfx_sampler,
-                    sample_world*0.011+vec3(0.0,-p.world_quality.y*0.025,0.0),
-                    0.0,
-                ).rg;
-                let shaded=shade_organic_plume_sample(
-                    sample,gas_base,gas_pos,sample_world,rd,sun,reg.origin.w,
-                    reg.source.xyz,reg.source.w,reg.charge.w,reg.weapon.x,age,is_steam,plume_lights,cw
-                );
-                if shaded.w>0.0015 {
-                    let ext_scale=select(select(0.58,0.78,reg.weapon.x>0.5),0.36,is_steam);
-                    let opacity=1.0-exp(-shaded.w*dt*reg.control.z*ext_scale*p.weapon.w);
-                    light+=transmit*shaded.xyz*opacity;
-                    rim_exposure+=transmit*opacity*clamp(sample.detail.z,0.0,1.0)*exp(-shaded.w*1.9);
-                    transmit*=1.0-opacity;
+            if last_empty_stride>step_base*1.01 {
+                let back=min(0.5*last_empty_stride,t-seg_start);
+                refine_until=t;
+                last_empty_stride=0.0;
+                empty_run=0u;
+                if back>1e-3 {
+                    t-=back;
+                    continue;
                 }
+            }
+            empty_run=0u;
+            last_empty_stride=0.0;
+            let sample_world=ro+rd*sample_t;
+            let gas_pos=pos_rel/reg.origin.w;
+            let cw=textureSampleLevel(
+                curl_worley_3d,
+                vfx_sampler,
+                sample_world*0.011+reg_noise_off+vec3(0.0,-p.world_quality.y*0.025,0.0),
+                0.0,
+            ).rg;
+            let shaded=shade_organic_plume_sample(
+                sample,gas_base,gas_pos,sample_world,rd,sun,reg.origin.w,
+                reg.source.xyz,reg.source.w,reg.charge.w,reg.weapon.x,age,is_steam,plume_lights,cw
+            );
+            if shaded.w>0.0015 {
+                let ext_scale=select(select(0.58,0.78,reg.weapon.x>0.5),0.36,is_steam);
+                let opacity=1.0-exp(-shaded.w*dt*reg.control.z*ext_scale*p.weapon.w);
+                light+=transmit*shaded.xyz*opacity;
+                rim_exposure+=transmit*opacity*clamp(sample.detail.z,0.0,1.0)*exp(-shaded.w*1.9);
+                transmit*=1.0-opacity;
             }
             t+=dt;
         }

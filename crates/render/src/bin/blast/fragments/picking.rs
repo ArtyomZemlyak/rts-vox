@@ -113,7 +113,7 @@ pub(super) fn pick_with(scene: &Scene, ray: Ray3d, limit: f32, polygonal: impl F
             vec![if variant == 0 {
                 render::model::fragment_to_mesh(f.shape, f.side, [1.0; 4])
             } else {
-                render::model::rubble_pile_to_mesh(variant - 1, [1.0; 4])
+                variant_mesh_buf(variant, [1.0; 4])
             }]
         };
         for buf in buffers {
@@ -156,7 +156,7 @@ pub fn surface(scene: &Scene, f: &Fragment, polygonal: bool) -> Vec<render::geom
         vec![if variant == 0 {
             render::model::fragment_to_mesh(f.shape, f.side, [1.0; 4])
         } else {
-            render::model::rubble_pile_to_mesh(variant - 1, [1.0; 4])
+            variant_mesh_buf(variant, [1.0; 4])
         }]
     }
 }

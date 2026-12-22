@@ -242,3 +242,122 @@ pub fn wood_splinter_to_mesh(variant: u8, half_extent: f32, colour: [f32; 4]) ->
     }
     out
 }
+
+/// Number of deterministic chipped irregular single-voxel debris shard archetypes.
+pub const DEBRIS_SHARD_VARIANTS: u8 = 6;
+
+/// Deterministic chipped irregular single-voxel debris shard (beveled concrete chunk,
+/// jagged armor splinter, fractured wedge, chipped slab, broken corner block, tapered
+/// shrapnel) strictly enclosed within `[-0.49, 0.49]^3` (matching unit voxel physical
+/// bounds so debris never floats or clips) with exact 12-triangle / 1-meshlet budget.
+pub fn debris_shard_to_mesh(variant: u8, colour: [f32; 4]) -> MeshBuf {
+    const E: f32 = 0.49;
+    // Closed 8-vertex hexahedron topology (12 triangles = 36 indices = 1 GPU meshlet).
+    // Corner index bits: bit0 = +X, bit1 = +Y, bit2 = +Z.
+    const FACES: [[usize; 3]; 12] = [
+        [0, 2, 3],
+        [0, 3, 1],
+        [4, 5, 7],
+        [4, 7, 6],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 6, 7],
+        [2, 7, 3],
+        [0, 4, 6],
+        [0, 6, 2],
+        [1, 3, 7],
+        [1, 7, 5],
+    ];
+    // Per-facet tonal variation so chipped fracture diagonals catch directional light.
+    const FACET_SHADE: [f32; 12] = [
+        0.92, 0.96, 1.00, 0.94, 0.88, 0.91, 1.04, 0.98, 0.93, 0.89, 1.02, 0.95,
+    ];
+
+    // Each archetype preserves at least one vertex on all six bounds `+-E`, guaranteeing
+    // exact `[-0.49, 0.49]^3` AABB bounds and a closed watertight outward-facing manifold.
+    let corners: [[f32; 3]; 8] = match variant % DEBRIS_SHARD_VARIANTS {
+        // 0: Beveled concrete chunk (broad base on -Y, asymmetric chipped top corners)
+        0 => [
+            [-E, -E, -E],
+            [E, -E, -0.78 * E],
+            [-E, 0.72 * E, -E],
+            [0.48 * E, E, -0.62 * E],
+            [-0.82 * E, -E, E],
+            [E, -E, E],
+            [-0.70 * E, E, 0.76 * E],
+            [0.36 * E, 0.34 * E, 0.58 * E],
+        ],
+        // 1: Jagged armor splinter (oblique tapered metallic shard)
+        1 => [
+            [-E, -E, -0.42 * E],
+            [E, -0.58 * E, -0.26 * E],
+            [-0.64 * E, 0.74 * E, -E],
+            [0.86 * E, E, -0.30 * E],
+            [-0.88 * E, -0.62 * E, 0.32 * E],
+            [0.72 * E, -0.44 * E, E],
+            [-0.42 * E, 0.86 * E, 0.68 * E],
+            [E, 0.62 * E, 0.52 * E],
+        ],
+        // 2: Fractured wedge (steep roof-to-side masonry cleavage)
+        2 => [
+            [-E, -E, -E],
+            [E, -E, -0.84 * E],
+            [-E, E, -0.78 * E],
+            [0.14 * E, 0.08 * E, -0.72 * E],
+            [-E, -E, E],
+            [E, -0.74 * E, E],
+            [-0.72 * E, E, E],
+            [0.28 * E, -0.05 * E, 0.82 * E],
+        ],
+        // 3: Chipped slab (angled plate bevels & undercut rear edge)
+        3 => [
+            [-E, -E, -E],
+            [E, -0.82 * E, -E],
+            [-0.76 * E, 0.42 * E, -0.82 * E],
+            [0.82 * E, 0.24 * E, -0.68 * E],
+            [-0.74 * E, -0.72 * E, E],
+            [E, -E, 0.80 * E],
+            [-0.54 * E, E, 0.62 * E],
+            [0.64 * E, 0.38 * E, E],
+        ],
+        // 4: Broken corner block (three recessed blasted corners)
+        4 => [
+            [-0.52 * E, -0.58 * E, -0.54 * E],
+            [E, -E, -E],
+            [-E, E, -0.76 * E],
+            [0.62 * E, 0.68 * E, -E],
+            [-E, -E, E],
+            [0.68 * E, -0.64 * E, E],
+            [-0.64 * E, E, 0.56 * E],
+            [E, 0.44 * E, 0.66 * E],
+        ],
+        // 5: Tapered shrapnel shard (skewed multi-faceted blast splinter)
+        _ => [
+            [-E, -0.66 * E, -0.74 * E],
+            [0.58 * E, -E, -E],
+            [-0.48 * E, E, -0.52 * E],
+            [E, 0.52 * E, -0.60 * E],
+            [-0.62 * E, -E, 0.64 * E],
+            [E, -0.46 * E, E],
+            [-0.82 * E, 0.60 * E, E],
+            [0.40 * E, 0.78 * E, 0.48 * E],
+        ],
+    };
+
+    let mut out = MeshBuf::default();
+    for (face_idx, face) in FACES.into_iter().enumerate() {
+        let verts = face.map(|i| corners[i]);
+        let [a, b, c] = verts.map(Vec3::from);
+        let normal = (b - a).cross(c - a).normalize();
+        let shade = FACET_SHADE[face_idx];
+        let tint = [
+            colour[0] * shade,
+            colour[1] * shade,
+            colour[2] * shade,
+            colour[3],
+        ];
+        tri(verts, normal.to_array(), tint, &mut out);
+    }
+    debug_assert_eq!(out.idx.len(), 36);
+    out
+}

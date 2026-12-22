@@ -808,3 +808,144 @@ fn paused_frames_run_single_cleanup_pass_then_cache_until_scene_or_render_seq_ch
     assert_eq!(gpu.cpu_mirror()[0].pos_scale[0], 25.0);
     assert!(gpu.revision() > rev_after_pause_cleanup);
 }
+
+#[test]
+fn chipped_irregular_debris_shards_are_watertight_bounded_distinct_and_match_gpu_and_picking() {
+    let mut seen_positions = Vec::new();
+    let count = render::model::DEBRIS_SHARD_VARIANTS;
+    assert!((4..=6).contains(&count), "expected 4..=6 shard variants, got {count}");
+
+    let mut mega = render::fragment_gpu::MegaMesh::new();
+    for v in 0..count {
+        let buf = render::model::debris_shard_to_mesh(v, [0.4, 0.35, 0.3, 1.0]);
+        assert!(
+            !buf.idx.is_empty() && buf.idx.len() % 3 == 0,
+            "shard variant {v} has invalid index buffer"
+        );
+        let tri_count = buf.idx.len() / 3;
+        assert!(
+            (12..=32).contains(&tri_count),
+            "shard variant {v} triangle budget out of bounds: {tri_count}"
+        );
+        assert!(
+            !seen_positions.contains(&buf.pos),
+            "duplicate chipped shard geometry at variant {v}"
+        );
+        seen_positions.push(buf.pos.clone());
+
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        let mut centroid = Vec3::ZERO;
+        for p in &buf.pos {
+            let vp = Vec3::from(*p);
+            assert!(vp.is_finite());
+            assert!(
+                vp.abs().max_element() <= 0.5,
+                "shard variant {v} exceeds unit voxel cell [-0.5, 0.5]^3: {vp:?}"
+            );
+            lo = lo.min(vp);
+            hi = hi.max(vp);
+            centroid += vp;
+        }
+        centroid /= buf.pos.len() as f32;
+        assert!(
+            (lo - Vec3::splat(-0.49)).abs().max_element() < 1e-4,
+            "shard variant {v} min bound mismatch: {lo:?}"
+        );
+        assert!(
+            (hi - Vec3::splat(0.49)).abs().max_element() < 1e-4,
+            "shard variant {v} max bound mismatch: {hi:?}"
+        );
+
+        let mut edges: BTreeMap<([u32; 3], [u32; 3]), (i32, i32)> = BTreeMap::new();
+        let mut oblique_faces = 0usize;
+        for tri in buf.idx.chunks_exact(3) {
+            let p = [tri[0], tri[1], tri[2]].map(|i| Vec3::from(buf.pos[i as usize]));
+            let cross = (p[1] - p[0]).cross(p[2] - p[0]);
+            assert!(
+                cross.is_finite() && cross.length_squared() > 1e-6,
+                "shard variant {v} degenerate triangle"
+            );
+            let n = Vec3::from(buf.nrm[tri[0] as usize]);
+            assert!(
+                n.is_finite() && (n.length() - 1.0).abs() < 1e-5,
+                "shard variant {v} non-unit normal: {n:?}"
+            );
+            assert!(
+                cross.normalize().dot(n) > 0.999,
+                "shard variant {v} normal/winding mismatch"
+            );
+            let tri_center = (p[0] + p[1] + p[2]) / 3.0;
+            assert!(
+                (tri_center - centroid).dot(n) > 0.0,
+                "shard variant {v} inward-facing triangle"
+            );
+            if n.abs().max_element() < 0.99 {
+                oblique_faces += 1;
+            }
+            for [a, b] in [[0, 1], [1, 2], [2, 0]] {
+                let ka = p[a].to_array().map(f32::to_bits);
+                let kb = p[b].to_array().map(f32::to_bits);
+                let (key, dir) = if ka < kb { ((ka, kb), 1) } else { ((kb, ka), -1) };
+                let e = edges.entry(key).or_insert((0, 0));
+                e.0 += 1;
+                e.1 += dir;
+            }
+        }
+        assert!(
+            oblique_faces >= 2,
+            "shard variant {v} lacks chipped oblique fracture facets"
+        );
+        assert!(
+            edges.values().all(|&(cnt, dir)| cnt == 2 && dir == 0),
+            "shard variant {v} is not a closed watertight 2-manifold"
+        );
+
+        let (mesh_id, radius) = mega.ensure_shape(1, 1, 65 + v);
+        assert_eq!(mega.mesh_triangle_count(mesh_id), tri_count);
+        assert!(radius > 0.5 && radius <= 0.49 * 3.0_f32.sqrt() + 1e-4);
+        let lod1 = mega.lod1_vertices(mesh_id);
+        assert_eq!(lod1.len(), MESHLET_VERTICES);
+    }
+
+    // Verify deterministic multi-variant selection across materials & exact picking parity.
+    let app = lifecycle_tests::app();
+    let scene = app.world().resource::<Scene>();
+    for (mat, paint) in [
+        (2u16, None),
+        (3u16, None),
+        (3u16, Some([1, 42, 0])),
+        (13u16, None),
+        (16u16, None),
+    ] {
+        let mut seen = std::collections::BTreeSet::new();
+        for id in 1..=256u64 {
+            let mut f = lifecycle_tests::piece(id);
+            f.material = mat;
+            f.paint = paint;
+            let var = rubble_variant(&f);
+            assert!(
+                (65..=70).contains(&var),
+                "single-voxel mat={mat} paint={paint:?} id={id} expected shard variant 65..=70, got {var}"
+            );
+            assert_eq!(rubble_variant(&f), var, "non-deterministic shard selection");
+            seen.insert(var);
+            if id <= 6 {
+                let picked = picking::surface(scene, &f, false);
+                assert_eq!(picked.len(), 1);
+                let expected = variant_mesh_buf(var, [1.0; 4]);
+                assert_eq!(picked[0].pos, expected.pos);
+                assert_eq!(picked[0].nrm, expected.nrm);
+            }
+        }
+        assert_eq!(seen.len(), usize::from(count));
+    }
+
+    // Foliage & wood single-voxel debris keep their organic tuft/splinter variants (33..=48).
+    for mat in [4u16, 5u16] {
+        let mut f = lifecycle_tests::piece(19);
+        f.material = mat;
+        let var = rubble_variant(&f);
+        assert!((33..=48).contains(&var), "organic mat={mat} lost tuft/splinter variant: {var}");
+    }
+}

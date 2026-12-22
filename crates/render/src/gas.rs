@@ -4525,4 +4525,146 @@ mod lighting_tests {
         assert!((shadow_near_len(golden_y) - 3.5).abs() < 1e-6);
         assert!((shadow_near_len(overcast_y) - 3.5).abs() < 1e-6);
     }
+
+    #[test]
+    fn phase22b_cinematic_pyroclastic_plume_bilateral_and_scorched_rim_invariants() {
+        let sampling = include_str!("gas_sampling.wgsl");
+        let half = include_str!("gas_plume_half.wgsl");
+        let draw = include_str!("gas_draw.wgsl");
+
+        // 1. Per-region deterministic 3D curl-worley phase offset & 4K adaptive stepping invariants.
+        assert!(sampling.contains("fn plume_region_noise_offset("));
+        assert!(sampling.contains("let cavity=mix(0.58,1.08,worley);"));
+        for src in [half, draw] {
+            assert!(src.contains("plume_region_noise_offset(reg.source.xyz)"));
+            assert!(src.contains("smoothstep(180.0, 900.0, seg_start)") || src.contains("smoothstep(180.0,900.0,seg_start)"));
+            assert!(src.contains("transmit < 0.020") || src.contains("transmit<0.020"));
+            assert!(src.contains("step_i < 160") || src.contains("step_i<160"));
+            assert!(src.contains("refine_until"));
+            assert!(src.contains("last_empty_stride"));
+        }
+
+        // 2. 5-tap cross bilateral denoise & scorched crater rim cooling slag invariants.
+        assert!(draw.contains("fn plume_depth_weight("));
+        assert!(draw.contains("fn sample_plume_bilateral("));
+        assert!(draw.contains("exp(-abs(z_i-z_c)*depth_scale)"));
+        assert!(draw.contains("exp(-abs(s_xm.w-c.w)*6.5)"));
+        assert!(draw.contains("if c.w>0.999 && dot(c.rgb,c.rgb)<=1e-8"));
+        assert!(draw.contains("fn slag_crevice_mask("));
+        assert!(draw.contains("fn slag_cooling_glow("));
+
+        // 3. Numerical mirror of per-region noise offset: distinct simultaneous explosions get distinct offsets in [0,1]^3.
+        let wgsl_hash = |q: [i32; 3]| -> f32 {
+            let mut h = (q[0] as u32).wrapping_mul(73_856_093)
+                ^ (q[1] as u32).wrapping_mul(19_349_663)
+                ^ (q[2] as u32).wrapping_mul(83_492_791);
+            h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+            (h & 65_535) as f32 / 65_535.0
+        };
+        let region_offset = |src: [f32; 3]| -> [f32; 3] {
+            let q = [
+                (src[0] * 2.0).floor() as i32,
+                (src[1] * 2.0).floor() as i32,
+                (src[2] * 2.0).floor() as i32,
+            ];
+            [
+                wgsl_hash([q[0] + 11, q[1] + 23, q[2] + 37]),
+                wgsl_hash([q[0] + 53, q[1] + 71, q[2] + 89]),
+                wgsl_hash([q[0] + 107, q[1] + 131, q[2] + 157]),
+            ]
+        };
+        let off_a = region_offset([120.0, 24.0, 180.0]);
+        let off_b = region_offset([160.0, 24.0, 180.0]);
+        let off_c = region_offset([120.0, 24.0, 220.0]);
+        for off in [off_a, off_b, off_c] {
+            assert!(off.iter().all(|v| (0.0..=1.0).contains(v)));
+        }
+        assert_ne!(off_a, off_b);
+        assert_ne!(off_a, off_c);
+        assert_ne!(off_b, off_c);
+
+        // 4. Numerical mirror of adaptive empty-space acceleration + half-interval boundary refinement:
+        //    must accelerate through long empty gaps, never miss thin 1-unit wisps, and never loop/stall.
+        let march = |seg_start: f32, seg_end: f32, wisp_lo: f32, wisp_hi: f32| -> (usize, usize) {
+            let step_base = 1.0_f32;
+            let mut t = seg_start;
+            let mut empty_run = 0u32;
+            let mut last_empty_stride = 0.0_f32;
+            let mut refine_until = seg_start;
+            let mut steps = 0usize;
+            let mut hits = 0usize;
+            while steps < 160 {
+                let rem = seg_end - t;
+                if rem <= 1e-3 {
+                    break;
+                }
+                steps += 1;
+                let dt = step_base.min(rem);
+                let sample_t = t + 0.5 * dt;
+                let non_empty = sample_t >= wisp_lo && sample_t <= wisp_hi;
+                if !non_empty {
+                    if t < refine_until {
+                        t += dt;
+                        last_empty_stride = 0.0;
+                        empty_run = 0;
+                    } else {
+                        let empty_mul = (1.5 + 0.375 * empty_run as f32).min(3.0);
+                        let stride = (step_base * empty_mul).min(rem);
+                        t += stride;
+                        last_empty_stride = stride;
+                        empty_run = (empty_run + 1).min(8);
+                    }
+                    continue;
+                }
+                if last_empty_stride > step_base * 1.01 {
+                    let back = (0.5 * last_empty_stride).min(t - seg_start);
+                    refine_until = t;
+                    last_empty_stride = 0.0;
+                    empty_run = 0;
+                    if back > 1e-3 {
+                        t -= back;
+                        continue;
+                    }
+                }
+                empty_run = 0;
+                last_empty_stride = 0.0;
+                hits += 1;
+                t += dt;
+            }
+            (steps, hits)
+        };
+        // Empty 60-unit ray completes in <= 24 steps (vs 60 fixed steps -> >= 2.5x fewer iterations).
+        let (empty_steps, empty_hits) = march(0.0, 60.0, 99.0, 100.0);
+        assert_eq!(empty_hits, 0);
+        assert!(empty_steps <= 24, "adaptive empty skip took too many steps: {empty_steps}");
+        // Every dense boundary wisp positioned anywhere along [10..50] is hit cleanly without stalling.
+        for start in 10..48 {
+            let w0 = start as f32 + 0.1;
+            let w1 = w0 + 3.2;
+            let (steps, hits) = march(0.0, 60.0, w0, w1);
+            assert!(hits >= 3, "boundary wisp [{w0}..{w1}] under-sampled: hits={hits}");
+            assert!(steps < 45, "adaptive march stalled on [{w0}..{w1}]: steps={steps}");
+        }
+
+        // 5. Numerical mirror of bilateral depth-edge protection:
+        //    foreground tank silhouette rejects background smoke bleed, smooth surface averages cleanly.
+        let depth_w = |z_c: f32, z_i: f32, is_ortho: bool| -> f32 {
+            if (z_c <= 0.0) != (z_i <= 0.0) {
+                return 0.0;
+            }
+            if z_c <= 0.0 {
+                return 1.0;
+            }
+            let scale = if is_ortho { 420.0 } else { 28.0 / z_c.max(1e-5) };
+            (-(z_i - z_c).abs() * scale).exp()
+        };
+        // Sky vs solid silhouette: strictly 0.0 (zero halo bleed).
+        assert_eq!(depth_w(0.01, 0.0, false), 0.0);
+        assert_eq!(depth_w(0.0, 0.01, false), 0.0);
+        assert_eq!(depth_w(0.0, 0.0, false), 1.0);
+        // Tank at dist=100 (z=0.01) vs ground behind at dist=150 (z=0.00667): strongly rejected (< 0.001).
+        assert!(depth_w(0.01, 0.00667, false) < 0.001);
+        // Smooth ground neighbor at dist=100 vs dist=101: strongly accepted (> 0.70).
+        assert!(depth_w(0.01, 0.0099, false) > 0.70);
+    }
 }

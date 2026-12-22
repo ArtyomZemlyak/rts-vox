@@ -80,7 +80,8 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     let is_steam = reg.weapon.x < -0.5;
     let age = reg.control.y / 60.0;
     let edge = max(reg.charge.z, 0.5);
-    let step_base = edge * 0.92;
+    let step_base = edge * mix(0.95, 1.55, smoothstep(180.0, 900.0, seg_start));
+    let reg_noise_off = plume_region_noise_offset(reg.source.xyz);
     // Spatial-only interleaved gradient jitter eliminates slice banding while freezing 100% on pause.
     let ign = fract(52.9829189 * fract(dot(vec2<f32>(fp), vec2(0.06711056, 0.00583715))));
     let reg_cells = max(vec3(1), vec3<i32>(round(vec3(f32(N) * reg.origin.w / edge))));
@@ -92,24 +93,53 @@ fn build(@builtin(global_invocation_id) gid: vec3<u32>) {
     var rim_exposure = 0.0;
     t += ign * min(step_base * 0.65, (seg_end - t) * 0.5);
 
-    for (var step_i = 0; step_i < 256; step_i++) {
+    var empty_run = 0u;
+    var last_empty_stride = 0.0;
+    var refine_until = seg_start;
+
+    for (var step_i = 0; step_i < 160; step_i++) {
         let rem = seg_end - t;
-        if rem <= 1e-3 || transmit < 0.012 { break; }
+        if rem <= 1e-3 || transmit < 0.020 { break; }
         let dt = min(step_base, rem);
         let sample_t = t + 0.5 * dt;
         let pos_rel = ro_rel + rd * sample_t;
         let sample = sample_display_smooth(pos_rel, edge, reg_cells, reg);
         if sample.detail.w <= 0.001 {
-            // Coarse empty space: take a slightly wider stride without skipping thin boundary wisps.
-            t += min(step_base * 1.45, rem);
+            if t < refine_until {
+                t += dt;
+                last_empty_stride = 0.0;
+                empty_run = 0u;
+            } else {
+                // Adaptive empty-space acceleration: ramp stride from 1.5x up to 3.0x step_base
+                // across consecutive empty samples so large empty AABB corners skip rapidly.
+                let empty_mul = min(3.0, 1.5 + 0.375 * f32(empty_run));
+                let stride = min(step_base * empty_mul, rem);
+                t += stride;
+                last_empty_stride = stride;
+                empty_run = min(empty_run + 1u, 8u);
+            }
             continue;
         }
+        if last_empty_stride > step_base * 1.01 {
+            // Step back half the preceding accelerated empty interval on first non-empty hit
+            // so thin smoke wisps at the cloud boundary are never missed.
+            let back = min(0.5 * last_empty_stride, t - seg_start);
+            refine_until = t;
+            last_empty_stride = 0.0;
+            empty_run = 0u;
+            if back > 1e-3 {
+                t -= back;
+                continue;
+            }
+        }
+        empty_run = 0u;
+        last_empty_stride = 0.0;
         let world_pos = ro + rd * sample_t;
         let gas_pos = pos_rel / reg.origin.w;
         let cw = textureSampleLevel(
             curl_worley_3d,
             vfx_sampler,
-            world_pos * 0.011 + vec3(0.0, -p.world_quality.y * 0.025, 0.0),
+            world_pos * 0.011 + reg_noise_off + vec3(0.0, -p.world_quality.y * 0.025, 0.0),
             0.0,
         ).rg;
         let shaded = shade_organic_plume_sample(

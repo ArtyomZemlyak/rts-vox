@@ -27,6 +27,16 @@ fn hash(q:vec3<i32>)->f32 {
     var h=u32(q.x)*73856093u^u32(q.y)*19349663u^u32(q.z)*83492791u;
     h=(h^(h>>13u))*1274126177u;return f32(h&65535u)/65535.0;
 }
+// Deterministic per-region 3D phase offset in [0, 1]^3 hashed from the blast
+// source origin so simultaneous explosions never mirror identical curl/worley lobes.
+fn plume_region_noise_offset(source_xyz:vec3<f32>)->vec3<f32> {
+    let q=vec3<i32>(floor(source_xyz*2.0));
+    return vec3(
+        hash(q+vec3(11,23,37)),
+        hash(q+vec3(53,71,89)),
+        hash(q+vec3(107,131,157)),
+    );
+}
 fn noise(v:vec3<f32>)->f32 {
     let q=vec3<i32>(floor(v));let a=fract(v);let f=a*a*(vec3(3.0)-2.0*a);
     return mix(mix(mix(hash(q),hash(q+vec3(1,0,0)),f.x),mix(hash(q+vec3(0,1,0)),hash(q+vec3(1,1,0)),f.x),f.y),
@@ -300,7 +310,7 @@ fn shade_organic_plume_sample(
     let dust=1.0-smoothstep(24.0,50.0,world_pos.y);
     // Deep charcoal-grey pyroclastic soot mantle aloft with cauliflower crevice depth,
     // transitioning to warm kicked-up earth dust near ground.
-    let cavity=mix(0.66,1.06,worley);
+    let cavity=mix(0.58,1.08,worley);
     let soot_albedo=mix(vec3(0.036,0.040,0.047),vec3(0.115,0.094,0.070),dust)*cavity;
     let silver_lining=sun_col*self_shadow*phase*powder*1.75*exp(-density*0.58);
     let direct_lobe=sun_col*(shade*self_shadow*0.48);

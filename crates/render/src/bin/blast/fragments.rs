@@ -257,17 +257,18 @@ pub(super) fn variant_mesh_buf(variant: u8, colour: [f32; 4]) -> render::geom::M
         41..=48 => render::model::wood_splinter_to_mesh(variant - 41, 0.56, colour),
         49..=56 => render::model::foliage_tuft_to_mesh(variant - 49, 1.05, colour),
         57..=64 => render::model::wood_splinter_to_mesh(variant - 57, 1.05, colour),
+        65..=70 => render::model::debris_shard_to_mesh(variant - 65, colour),
         _ => render::model::rubble_pile_to_mesh(0, colour),
     }
 }
 fn rubble_variant(f: &sim_core::burst::Fragment) -> u8 {
-    if f.chunk.is_some() || f.paint.is_some() {
+    if f.chunk.is_some() {
         return 0;
     }
     let mut hash = f.id.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     let h = hash ^ (hash >> 27);
-    if matches!(f.material, 4 | 5) {
+    if f.paint.is_none() && matches!(f.material, 4 | 5) {
         let is_wood = f.material == 5;
         let sub = (h & 7) as u8;
         return match f.side {
@@ -277,11 +278,20 @@ fn rubble_variant(f: &sim_core::burst::Fragment) -> u8 {
             _ => 0,
         };
     }
-    if f.side != 4 || f.shape != u64::MAX || !matches!(f.material, 1 | 2 | 6 | 7 | 8) {
-        return 0;
+    if f.paint.is_none()
+        && f.side == 4
+        && f.shape == u64::MAX
+        && matches!(f.material, 1 | 2 | 6 | 7 | 8)
+    {
+        // Stable per-piece variety, with just sixteen shared meshes per material.
+        return 1 + (h & 15) as u8;
     }
-    // Stable per-piece variety, with just sixteen shared meshes per material.
-    1 + (h & 15) as u8
+    // Single-voxel non-foliage/non-wood debris (concrete, earth, rock, armor steel,
+    // painted hull chips, molten slag shrapnel): 6 deterministic chipped irregular shards.
+    if f.shape.count_ones() == 1 && (f.paint.is_some() || !matches!(f.material, 4 | 5)) {
+        return 65 + (h % u64::from(render::model::DEBRIS_SHARD_VARIANTS)) as u8;
+    }
+    0
 }
 fn piece_colour(f: &sim_core::burst::Fragment) -> [f32; 4] {
     piece_colour_with_tone(f, None)
@@ -886,7 +896,11 @@ pub fn draw(
                 meshes.add(if variant == 0 {
                     piece_mesh(f.shape, f.side, colour)
                 } else {
-                    retained_mesh(&variant_mesh_buf(variant, colour))
+                    let mut buf = variant_mesh_buf(variant, colour);
+                    if diagnostic {
+                        buf.col.fill([1.0; 4]);
+                    }
+                    retained_mesh(&buf)
                 })
             })
             .clone();

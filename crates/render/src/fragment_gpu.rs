@@ -262,6 +262,9 @@ pub struct MegaMesh {
     /// - `40..48`: wood splinters (`side=2`, variant `57..=64`)
     organic_ids: [u32; 48],
     organic_radii: [f32; 48],
+    /// Deterministic chipped irregular single-voxel debris shard variants (`65..=70`).
+    shard_ids: [u32; 6],
+    shard_radii: [f32; 6],
     shapes: HashMap<(u64, u8), (u32, f32)>,
     lod1_boxes: HashMap<[i16; 6], u32>,
 }
@@ -281,6 +284,8 @@ impl MegaMesh {
             rubble_radii: [0.0; 16],
             organic_ids: [0; 48],
             organic_radii: [0.0; 48],
+            shard_ids: [0; 6],
+            shard_radii: [0.0; 6],
             shapes: HashMap::default(),
             lod1_boxes: HashMap::default(),
         };
@@ -321,6 +326,13 @@ impl MegaMesh {
                 me.organic_ids[base + i as usize] = id;
                 me.organic_radii[base + i as usize] = radius;
             }
+        }
+        for i in 0..crate::model::DEBRIS_SHARD_VARIANTS {
+            let buf = crate::model::debris_shard_to_mesh(i, [1.0; 4]);
+            let (first_meshlet, meshlet_count, tri_count, radius) = me.append_raw_meshlets(&buf);
+            let id = me.push_mesh_info(first_meshlet, meshlet_count, tri_count, lod1_box1);
+            me.shard_ids[i as usize] = id;
+            me.shard_radii[i as usize] = radius;
         }
         me
     }
@@ -419,6 +431,10 @@ impl MegaMesh {
         if (17..=64).contains(&rubble_variant) {
             let idx = (rubble_variant - 17) as usize;
             return (self.organic_ids[idx], self.organic_radii[idx]);
+        }
+        if (65..=70).contains(&rubble_variant) {
+            let idx = (rubble_variant - 65) as usize;
+            return (self.shard_ids[idx], self.shard_radii[idx]);
         }
         let key = (shape, side.clamp(1, 4));
         if let Some(&entry) = self.shapes.get(&key) {
