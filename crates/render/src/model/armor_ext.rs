@@ -17,9 +17,10 @@ pub struct ArmorExt {
     #[texture(100)]
     #[sampler(101)]
     pub grain: Handle<Image>,
-    /// `x = cavity_enabled`, `y = layered_mode` (`0.0` = VXM2 legacy, `1.0` = VXM1 Faction PBR Array,
-    /// `2.0` = Holographic `Surface::Energy` shield), `z = burned_mode` (`0.0` = live, `1.0` = charred wreck),
-    /// `w = detail_scale` (default `0.45` tiles/m) or `sim_time` seconds when `layered_mode == 2.0`.
+    /// `x = cavity_enabled`, `y = layered_mode` (`0.0` = VXM2 legacy, `1.0` = VXM1 Faction PBR Array),
+    /// `z = burned_mode` (`0.0` = live, `1.0` = charred wreck), `w = detail_scale` (default `0.45` tiles/m).
+    /// Strictly for opaque meshes (`Opaque3d`); translucent `AlphaMode::Blend` surfaces must stay on
+    /// `StandardMaterial` in Bevy 0.19.1 to avoid `Transparent3d` `DrawIndirect` group-3 mismatches.
     #[uniform(102)]
     pub params: Vec4,
     #[texture(103, dimension = "2d_array")]
@@ -139,14 +140,9 @@ mod tests {
         assert!(vxm2_branch.contains("sample_grime_triplanar("));
         assert!(vxm2_branch.contains("wp * 0.14"));
         assert!(vxm2_branch.contains("smoothstep(0.45, 0.92, abs_n.y)"));
-        // Holographic Surface::Energy shield branch (layered_mode == 2.0) computes
-        // Schlick Fresnel edge glow and simulation-time-locked pulse modulation from params.w.
-        let (_, holo_rest) = shader.split_once("if params.y >= 1.5").unwrap();
-        let (holo_branch, _) = holo_rest.split_once("} else if params.y >= 0.5").unwrap();
-        assert!(holo_branch.contains("saturate(abs(dot(p.N, p.V)))"));
-        assert!(holo_branch.contains("pow(1.0 - ndotv, 2.35)"));
-        assert!(holo_branch.contains("params.w"));
-        assert!(holo_branch.contains("mix(0.84, 1.24, sweep)"));
+        // ArmorExt is strictly opaque (VXM2 params.y < 0.5 and VXM1 params.y >= 0.5);
+        // translucent AlphaMode::Blend surfaces stay on StandardMaterial in Bevy 0.19.1.
+        assert!(!shader.contains("params.y >= 1.5"));
     }
 
     #[test]
@@ -238,31 +234,8 @@ mod tests {
                     ..default()
                 },
                 extension: ArmorExt {
-                    grain: grain.clone(),
-                    params: Vec4::new(1.0, 1.0, 0.0, DEFAULT_DETAIL_SCALE),
-                    faction_albedo: faction_albedo.clone(),
-                    faction_normal: faction_normal.clone(),
-                    faction_orm: faction_orm.clone(),
-                    faction_grime: faction_grime.clone(),
-                },
-            });
-        let shield_material = world
-            .resource_mut::<Assets<ArmorMaterial>>()
-            .add(ArmorMaterial {
-                base: StandardMaterial {
-                    alpha_mode: AlphaMode::Blend,
-                    base_color: Color::srgba(0.32, 0.88, 1.0, 0.56),
-                    emissive: LinearRgba::rgb(0.65, 3.45, 5.40),
-                    cull_mode: None,
-                    double_sided: true,
-                    metallic: 0.0,
-                    perceptual_roughness: 0.14,
-                    reflectance: 0.62,
-                    ..default()
-                },
-                extension: ArmorExt {
                     grain,
-                    params: Vec4::new(1.0, 2.0, 0.0, 1.25),
+                    params: Vec4::new(1.0, 1.0, 0.0, DEFAULT_DETAIL_SCALE),
                     faction_albedo,
                     faction_normal,
                     faction_orm,
@@ -276,14 +249,9 @@ mod tests {
             Transform::from_xyz(-0.8, 0.0, 0.0),
         ));
         world.spawn((
-            Mesh3d(mesh.clone()),
+            Mesh3d(mesh),
             MeshMaterial3d(layered_material),
             Transform::from_xyz(0.8, 0.0, 0.0),
-        ));
-        world.spawn((
-            Mesh3d(mesh),
-            MeshMaterial3d(shield_material),
-            Transform::from_xyz(0.0, 0.6, 0.0),
         ));
         world.spawn((
             Camera3d::default(),
@@ -293,8 +261,6 @@ mod tests {
         for _ in 0..32 {
             app.update();
             let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
-            let mut opaque_ok = false;
-            let mut blend_ok = false;
             for pipeline in cache.pipelines() {
                 let PipelineDescriptor::RenderPipelineDescriptor(d) = &pipeline.descriptor else {
                     continue;
@@ -308,21 +274,15 @@ mod tests {
                                 .and_then(|f| f.targets.first())
                                 .and_then(|t| t.as_ref())
                                 .is_some_and(|t| t.blend.is_some());
-                            if is_blend {
-                                blend_ok = true;
-                            } else {
-                                opaque_ok = true;
-                            }
+                            assert!(!is_blend, "ArmorExt pipeline must remain opaque");
+                            return;
                         }
                         CachedPipelineState::Err(e) => panic!("ArmorExt shader compilation: {e:?}"),
                         _ => (),
                     }
                 }
             }
-            if opaque_ok && blend_ok {
-                return;
-            }
         }
-        panic!("no compiled opaque + translucent ArmorExt pipelines");
+        panic!("no compiled opaque ArmorExt pipeline");
     }
 }
