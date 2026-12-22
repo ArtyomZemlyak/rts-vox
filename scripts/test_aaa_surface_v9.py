@@ -1,16 +1,18 @@
 """GPU-free coupons for physical ownership, shading and V9 packaging."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
 
-from aaa_panels import identity
-from aaa_panel_check import compare
+from aaa_panels import identity, physical_id
+from aaa_panel_check import compare, patches, tangent_plane
 from aaa_measure import validate_v9
 from aaa_recipe import FINISHES
 from aaa_sources import preflight
-from aaa_surface_v9 import condition_blocks, edges, runoff, relief_normal, stencil
+from aaa_surface_v9 import condition_blocks, edges, fit_box, runoff, relief_normal, stencil, window_relief
+from vxm2_compile import model_scale
 from aaa_uv import raster
 
 
@@ -33,7 +35,7 @@ class BespokeTests(unittest.TestCase):
     def test_readback_rejects_bad_ownership_leaks_or_bc_errors(self):
         audit = dict(layout=dict(shared_texels=0),overlap=0)
         metrics = dict(layout=dict(mirror_charts=0),buried_visible=0,emission_leaks=[0]*6,
-                       albedo=dict(over64=0),orm=dict(over64=0))
+                       albedo=dict(over64=0),orm=dict(over64=0),panel_ncc=dict(passed=True))
         validate_v9(metrics,audit)
         for target,key in ((metrics["layout"],"mirror_charts"), (audit["layout"],"shared_texels"),
                            (audit,"overlap"), (metrics,"buried_visible"), (metrics["emission_leaks"],5),
@@ -42,6 +44,66 @@ class BespokeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_v9(metrics,audit)
             target[key] = 0
+        metrics["panel_ncc"]["passed"] = False
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            validate_v9(metrics,audit)
+
+    def test_vertical_plate_keeps_both_tangent_axes(self):
+        tri = np.array([[[0.,1.,0.],[2.,1.,0.],[0.,1.,1.]]])
+        plane,normal = tangent_plane(tri,np.array([[0.,1.,0.]]),np.ones(1))
+        np.testing.assert_allclose(normal, [0,1,0])
+        self.assertAlmostEqual(abs(np.linalg.det((tri[0,1:]-tri[0,0]) @ plane)),2)
+
+    def test_decoded_vertical_secondary_twins_fail_even_after_contact_correction(self):
+        rng = np.random.default_rng(42)
+        maps = {}
+        for name in ("albedo","orm"):
+            tile = rng.integers(30,225,(256,128,3),dtype=np.uint8)
+            maps[name] = np.tile(tile,(1,2,1))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            baked = root/"baked"
+            (baked/"samples").mkdir(parents=True)
+            (baked/"surface-plan.json").write_text(json.dumps([{"id":"a"},{"id":"b"}]))
+            (baked/"story.json").write_text(json.dumps(dict(serial=None,other=[])))
+            corners = np.array([[0.,0.],[1.,0.],[1.,1.],[0.,1.]])
+            square = corners[[[0,1,2],[0,2,3]]]
+            xyz = np.insert(square,1,1.,axis=2)
+            uv = square*.375+[.0625,.375]
+            np.savez(baked/"samples/surface.npz",xyz=np.vstack((xyz,xyz+[2,0,0])),
+                     uv=np.vstack((uv,uv+[.5,0])),panel=[0,0,1,1],
+                     materials=["carapace_slate"]*4,normals=[[0.,1.,0.]]*4)
+            result = compare(patches(root,"nimbus",maps))
+            self.assertEqual(result["pairs"],1)
+            self.assertFalse(result["passed"])
+            self.assertGreater(result["worst"]["light"]["score"],.99)
+
+    def test_duplicate_suffix_is_not_a_physical_identity(self):
+        bounds = ([0.,-.5,0.],[1.,0.,1.])
+        self.assertEqual(physical_id("skirt",*bounds),physical_id("skirt.035",*bounds))
+        self.assertNotEqual(physical_id("skirt",*bounds),physical_id("skirt",[0,0,0],[1,.5,1]))
+
+    def test_offset_bearing_and_unarmed_scale(self):
+        lo,hi = np.array([0.,-1.,0.]),np.array([8.,1.,3.])
+        self.assertEqual(model_scale(lo,hi,6.6,.2,0.,False),(.8,4))
+        self.assertEqual(model_scale(lo,hi,6.6,.2,None,False,0),(.825,0))
+
+    def test_stencil_clears_the_whole_overlaid_stripe(self):
+        mask = np.ones((100,200),bool)
+        mask[:,50:85] = False
+        (x,y),(w,h) = fit_box(mask,.005,4,.72)
+        self.assertGreaterEqual(x-w/.01,92)
+        self.assertLess(x+w/.01,193)
+        self.assertGreaterEqual(y-h/.01,7)
+        self.assertLess(y+h/.01,93)
+
+    def test_raised_weld_has_no_shadow_or_border_step(self):
+        a = np.ones((300,300),dtype="f")
+        a[130:160] = -1
+        weld = window_relief(a,True)
+        self.assertTrue((weld >= 0).all())
+        self.assertFalse(weld[[0,-1]].any() or weld[:,[0,-1]].any())
+        self.assertLess(weld[1].max(),.01)
 
     def test_identity_independent_of_order_and_frame(self):
         names = ["left", "right", "aft"]
@@ -100,7 +162,10 @@ class BespokeTests(unittest.TestCase):
         np.testing.assert_array_equal(a[4:],old[4:])
 
     def test_all_serial_paths_are_asymmetric(self):
+        self.assertFalse(FINISHES["nimbus"].serial)
         for recipe in FINISHES.values():
+            if not recipe.serial:
+                continue
             a = stencil(recipe.serial)
             self.assertGreater(a.max(),.95)
             self.assertFalse(np.array_equal(a,a[:,::-1]))

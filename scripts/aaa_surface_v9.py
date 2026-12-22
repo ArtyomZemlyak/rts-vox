@@ -14,8 +14,8 @@ from aaa_uv import raster
 
 # Reviewed interiors in normalized, upper-left image coordinates. No baked legends.
 CROPS = dict(eclipse=(.59,.18,.72,.28), aegis=(.38,.10,.55,.215),
-             behemoth=(.11,.26,.29,.41), nimbus=(.48,.105,.555,.166))
-CLOUDS = ((.18,.23,.42,.45), (.50,.55,.78,.79), (.48,.02,.66,.16))
+             behemoth=(.11,.26,.29,.41), nimbus=(.48,.105,.532,.145))
+FINISH_CROPS = ((.18,.23,.42,.45), (.50,.55,.78,.79), (.48,.02,.66,.16))
 SILVER = {"carapace_silver", "carapace_slate", "smoked_titanium"}
 GLYPHS = {
     "0": "10 40 51 56 47 17 06 01 10", "1": "02 20 27|07 47",
@@ -42,6 +42,28 @@ def lookup(a, u, v):
     return nd.map_coordinates(a, (v*(len(a)-1), u*(a.shape[1]-1)), order=1, mode="constant")
 
 
+def window_relief(a, raised=False):
+    """Remove illustrated weld shadows, then bring height and slope to zero at the border."""
+    def taper(n):
+        t = np.linspace(0, 1, n, dtype="f")
+        return .5-.5*np.cos(np.pi*sat(np.minimum(t, 1-t)/.06))
+    h = nd.gaussian_filter(np.maximum(a, 0) if raised else a, .9)
+    return h*taper(len(a))[:, None]*taper(a.shape[1])
+
+
+def brushed_fields(seed):
+    """Periodic cutting marks. The two passes have different pitches and run lengths."""
+    rng = np.random.default_rng(seed)
+    def grain(sigma):
+        f = nd.gaussian_filter(rng.standard_normal((192,192), dtype="f"), sigma, mode="wrap")
+        return np.clip(f / f.std(), -3, 3)
+    return grain((1.35, 18)), grain((.78, 5)), grain((1.25, 1.25)), grain((2.3, 10))
+
+
+def metric(tile, u, v):
+    return nd.map_coordinates(tile, (v*len(tile), u*len(tile)), order=1, mode="grid-wrap")
+
+
 def fields(root, recipe):
     def read(name, pigment=False):
         with Image.open(root/(name+".jpg")) as im:
@@ -54,11 +76,12 @@ def fields(root, recipe):
         x,y,r,b = np.rint(np.array(box)*len(a)).astype(int)
         return a[y:b,x:r]
 
-    def cloud(a):
+    def texture(a):
         y,x = np.indices(a.shape, dtype="f")
         plane = np.stack((x.ravel(),y.ravel(),np.ones(a.size,dtype="f")), 1)
         flat = a.ravel() - plane @ np.linalg.lstsq(plane,a.ravel(),rcond=None)[0]
-        f = nd.gaussian_filter(flat.reshape(a.shape), 1.15)
+        f = flat.reshape(a.shape)
+        f -= nd.gaussian_filter(f, 3.2)
         return np.clip(f/max(f.std(),1e-6), -2.6, 2.6)
 
     def cells(a, n):
@@ -70,14 +93,14 @@ def fields(root, recipe):
     dye = crop(read(recipe["pigment"]+"_albedo",True),CROPS[recipe["pigment"]])
     breakup = read("roughness_breakup")
     relief = cells(read("09_mechanical_relief"),3)
-    relief = [nd.gaussian_filter(a-np.median(a[:6,:6]), 1.8) for a in relief]
+    relief = [window_relief(a-np.median(a[:6,:6]), i < 2) for i,a in enumerate(relief)]
     # The score pair is a pit, independent of the illustrated bevel's bright side.
     score = crop(read("armor_height"),(.56,.115,.645,.19))
-    relief.append(-nd.gaussian_filter(sat((np.median(score)-score)*2),.9))
-    return dict(clean=cloud(np.log2(clean+.004)), dye=cloud(np.log2(dye+.004)),
-                clouds=[cloud(crop(breakup,b)) for b in CLOUDS],
+    relief.append(window_relief(-sat((np.median(score)-score)*2)))
+    return dict(clean=texture(np.log2(clean+.004)), dye=texture(np.log2(dye+.004)),
+                grain=brushed_fields(recipe["seed"]), breakup=[texture(crop(breakup,b)) for b in FINISH_CROPS],
                 deposits=cells(read("08_deposit_masks"),3), relief=relief,
-                serial=stencil(recipe["serial"]))
+                serial=stencil(recipe["serial"]) if recipe["serial"] else None)
 
 
 def edges(xyz, normals, panel):
@@ -118,7 +141,8 @@ def prepare(rows, recipe, xyz, panel, names, normals):
     frame = np.array([r["frame"]=="turret" for r in rows])
     sources = {}
     for kind,pattern in (("drip","fastener|stud|lock_head|bolt|hinge|hatch"),
-                         ("plume","exhaust|outlet|cooler|gill"), ("oil","race|bearing|collar|hatch|seal")):
+                         ("plume","exhaust|outlet|cooler|gill"), ("oil","_race|bearing|collar|hatch|seal"),
+                         ("bolt", "fastener|stud|lock_head|hatch_lock|flush_head")):
         for turret in (False,True):
             ids = [i for i,r in enumerate(rows) if frame[i]==turret and re.search(pattern,r["name"])]
             if ids:
@@ -139,6 +163,7 @@ def prepare(rows, recipe, xyz, panel, names, normals):
         return score[i]*(1+5*bonus)
     options.sort(key=rank, reverse=True)
     if q==2:
+        options.sort(key=lambda i: center[i,0], reverse=True)
         # The repaired cassette, impact warnings and service hatch belong to
         # three distinct pods, even when the geometric areas are identical.
         options = [next(i for i in options if pod in rows[i]["name"])
@@ -146,11 +171,57 @@ def prepare(rows, recipe, xyz, panel, names, normals):
     return center,scale,frame,sources,options
 
 
+def fit_box(mask, pitch, aspect, limit):
+    """Fit the entire printed rectangle on exposed paint, clear of cuts and hardware."""
+    margin = .04 + pitch
+    distance = nd.distance_transform_edt(np.pad(mask, 1))[1:-1,1:-1]*pitch
+    inside = distance >= margin
+    for width in np.arange(limit, .19, -.02):
+        half = np.ceil(np.array([width/aspect, width])/(2*pitch)).astype(int)
+        valid = nd.minimum_filter(inside, size=2*half+1, mode="constant")
+        if valid.any():
+            y,x = np.unravel_index(np.argmax(distance*valid), mask.shape)
+            return np.array([x,y]), [float(width),float(width/aspect)]
+
+
+def place_serial(recipe, xyz, panel, normals, options, center):
+    from aaa_measure import front_faces
+    pitch = .005
+    origin = xyz[:,:,:2].min((0,1))
+    xy = (xyz[:,:,:2]-origin)/pitch
+    width,height = np.ceil(xy.max((0,1))).astype(int)
+    pixels,faces,_ = front_faces(xy,xyz[:,:,2]+1,width,height)
+    top = np.full(width*height,-1)
+    top[pixels] = np.where(normals[faces,2]>.58,panel[faces],-1)
+    top = top.reshape(height,width)
+    q = recipe["quadrant"]
+    candidates = []
+    for i in options:
+        if center[i,1] < 0:
+            continue
+        y,x = np.nonzero(top==i)
+        if not len(x):
+            continue
+        offset = np.array([x.min(), y.min()])
+        mask = top[y.min():y.max()+1,x.min():x.max()+1]==i
+        fit = fit_box(mask,pitch,len(recipe["serial"])*.83,(.73,.72,.44)[q])
+        if fit:
+            pos,size = fit
+            anchor = origin+(pos+offset+.5)*pitch
+            candidates.append((size[0]+.025*anchor[0],i,anchor,size))
+    if not candidates:
+        raise ValueError("No unobstructed stencil rectangle with 40 mm clearance")
+    _,i,anchor,size = max(candidates,key=lambda row:row[0])
+    options.remove(i)
+    options.insert(0,i)
+    return anchor,size
+
+
 def weather(p, n, frame, sources, sheets):
-    rain,soot,oil = np.zeros((3,len(p)),dtype="f")
+    rain,soot,oil,collar = np.zeros((4,len(p)),dtype="f")
     for (kind,turret),tree in sources.items():
         pick = np.flatnonzero(frame==turret)
-        d,idx = tree.query(p[pick],distance_upper_bound=.55 if kind!="oil" else 1.08)
+        d,idx = tree.query(p[pick],distance_upper_bound={"bolt":.075,"oil":1.20}.get(kind,.55))
         valid = np.isfinite(d)
         i = pick[valid]
         if not len(i):
@@ -160,12 +231,16 @@ def weather(p, n, frame, sources, sheets):
         if kind=="drip":
             u,v,gate = runoff(p[i],n[i],origin)
             rain[i] = gate*np.maximum(lookup(sheets[0],u,v),lookup(sheets[1],u+.08,v*1.22))
+        elif kind=="bolt":
+            depth = abs(((p[i]-origin)*n[i]).sum(1))
+            radius = np.sqrt(np.maximum(0,d[valid]**2-depth**2))
+            collar[i] = np.exp(-((radius-.029)/.015)**2)*sat(1-depth/.039)
         elif kind=="plume":
             # Aft emission along -X. Project the fan on the return behind the mouth.
             soot[i] = lookup(sheets[2],.14-x/.55,.91-(z+.16*abs(y))/.44)*sat(1-abs(y)/.31)
         else:
             oil[i] = lookup(sheets[5],.5+x/1.6,.5+y/1.6)*sat(1-abs(z)/.24)
-    return rain,soot,oil
+    return rain,soot,oil,collar
 
 
 def reduce_tile(values, count):
@@ -210,11 +285,12 @@ def balance(maps, samples, names, recipe, folder, surface, meta):
     """
     from aaa_measure import visible
     from aaa_recipe import MODELS
-    from vxm2_compile import load_glb_merged
+    from vxm2_compile import load_glb_merged, model_scale
     spec = MODELS[surface["model"]]
     p,_,u,_,f,*_ = load_glb_merged(Path(folder)/spec.glb)
-    scale = 1 if spec.physics.scale=="authored_metres" else spec.physics.mm*round(
-        spec.physics.bearing[1]*1000/spec.physics.mm)/1000/spec.physics.bearing[1]
+    physics = spec.physics
+    scale,_ = model_scale(p.min(0),p.max(0),physics.length,physics.mm/1000,
+                          physics.bearing[1],physics.scale=="authored_metres")
     side = len(maps["orm"])
     owner = raster(samples,side,owners=True)
     primary = np.r_[False,names==recipe["primary"]][owner]
@@ -225,7 +301,7 @@ def balance(maps, samples, names, recipe, folder, surface, meta):
     mid,span = recipe["roughness"],recipe["spread"]
     dst = 255*np.array([mid-span*.5,mid,mid+span*.5])
     if recipe["quadrant"]==3:
-        dst = 255*np.array([.18,.255,.365])
+        dst = 255*np.array([.115,.175,.265])
     if np.min(np.diff(src))<4:
         raise ValueError("Flat primary finish")
     meta["roughness_curve"] = dict(input=src.tolist(),output=dst.tolist())
@@ -264,9 +340,15 @@ def resolve(folder, size, emission, surface):
     steel = np.isin(names,list(STEEL|{"titanium","tread_steel","graphite_mech","black_oxide"}))
     rubber = np.isin(names,list(RUBBER))
     primary = names==recipe["primary"]
-    meta = dict(serial=rows[options[0]]["id"], other=[rows[i]["id"] for i in options[1:3]],
+    boxes = {}
+    serial = None
+    if recipe["serial"]:
+        pos,extent = place_serial(recipe,xyz,panel,normals,options,center)
+        serial = rows[options[0]]["id"]
+        boxes[serial] = dict(center=pos.tolist(),size=extent)
+    meta = dict(serial=serial, decal_boxes=boxes, other=[rows[i]["id"] for i in options[1:3]],
                 sources={str(k):v.n for k,v in sources.items()}, marks=0, runoff=0, grease=0,
-                relief=0, panels=len(rows), crops=CROPS, clouds=CLOUDS)
+                relief=0, panels=len(rows), crops=CROPS, breakup=FINISH_CROPS)
     print("V9 panel plan",meta,flush=True)
     # Choose the broadest upward-facing triangle cluster on the actual receiver.
     # Area-weighting follows the top skin even on swept or chamfered armor.
@@ -276,6 +358,8 @@ def resolve(folder, size, emission, surface):
         tri = xyz[keep]
         area = np.linalg.norm(np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]),axis=1)
         anchor[i] = np.average(tri.mean(1),axis=0,weights=area)
+    if serial:
+        anchor[options[0]] = pos
     zmin = xyz[:,:,2].min()
     span = np.percentile(xyz[:,:,2],98)-zmin
     side = size*2
@@ -293,6 +377,15 @@ def resolve(folder, size, emission, surface):
         return np.array([bool(re.search(pattern,r["name"])) for r in rows])
     repaired = row_flags(("chin|upper_glacis","scute","pod_fl_shield","_hatch")[q])
     machined = row_flags("barrel|mantlet|recoil|race|gill|guide")
+    facets = row_flags("swept_cheek|swept_skirt|wing")
+    lids = row_flags("pod_.*(shield|fender|cassette)")
+    warning_plates = np.zeros(len(rows),bool)
+    if q==2:
+        warning_plates = lids & (center[:,0]>2.65) & (scale[:,0]>.40) & (scale[:,0]<.65)
+        warning_plates[options[0]] = False
+        for i in np.flatnonzero(warning_plates):
+            boxes[rows[i]["id"]] = dict(center=[float(center[i,0]+.1325),float(center[i,1])],
+                                        size=[.14,.335])
     # Render one packed strip at a time. Two extra rows on each side for height derivatives.
     for start in range(0,side,256):
         stop = min(side,start+256)
@@ -320,27 +413,42 @@ def resolve(folder, size, emission, surface):
         U,V = .56*s+.43*a, .56*h+.43*b
         coat = lookup(data["clean"],U,V)
         dye = lookup(data["dye"],.58*s+.41*c,.58*h+.41*d)
-        cloud = lookup(data["clouds"][0],.72*h+.27*d,.70*s+.29*a)
-        wipe = lookup(data["clouds"][1],.78*s+.21*b,.72*h+.27*c)
-        grit = lookup(data["clouds"][2],.80*h+.19*c,.70*s+.29*d)
-        broad = .74*cloud+.55*wipe+.39*coat+.25*grit
-        broad = np.clip(broad,-2.35,2.35)
+        # Fixed metric pitches across UV cuts. Brush along the hull, with a
+        # gentle sweep on titanium. Avoid locking either octave to a panel edge.
+        along = px+.27*pz+.08*py
+        across = py-.68*pz+(.025*px*px if fluid else .037*px)
+        brush = metric(data["grain"][0],along/.49+a,across/.49+b)
+        fine = metric(data["grain"][1],along/.37+c,across/.37+d)
+        grit = metric(data["grain"][2],along/.63+b,across/.63+c)
+        # Centimetre-scale tool passes survive the tactical mip chain. Offset
+        # and cant each pass independently, including on mirrored hardware.
+        stroke = metric(data["grain"][3],along/1.26+d,(across+(.21*b-.105)*along)/1.26+a)
+        scuff = sat((stroke+.33*grit-1.10)*2.8)
+        patina = lookup(data["breakup"][0],.72*h+.27*d,.70*s+.29*a)
+        wipe = lookup(data["breakup"][1],.78*s+.21*b,.72*h+.27*c)
+        mineral = lookup(data["breakup"][2],.80*h+.19*c,.70*s+.29*d)
+        grain = .63*brush+.37*fine+(.46 if q==1 else .18)*grit
+        broad = np.clip(grain+.42*stroke+.11*patina+.12*wipe+.09*mineral,-2.35,2.35)
         iscoat,ismetal,isrubber = paint[f],steel[f],rubber[f]
         eligible = iscoat|ismetal|isrubber
         face = n[:,2]>.42
         wide,near,inside = (raw["contact"][y,x].astype("f")/255).T
         control = raw["ao"][y,x].astype("f")/255
-        band = np.exp(-np.maximum(0,bary*altitude[f])/.014)
+        band = np.exp(-np.maximum(0,bary*altitude[f])/(.028,.028,.035,.021)[q])
         signed = band*curve[f]
         edge = np.maximum(0,signed.max(1))
         seat = np.maximum(0,-signed.min(1))
         exposure = edge*(.7+.3*(1-inside))*near
-        rain,soot,oil = weather(p,n,frame[idx],sources,data["deposits"])
-        dust = recipe["dust"]*sat((.34-(pz-zmin)/span)/.29)*sat(.82+.21*cloud+.13*grit)
+        rain,soot,oil,collar = weather(p,n,frame[idx],sources,data["deposits"])
+        dust = recipe["dust"]*sat((.22-(pz-zmin)/span)/.18)*sat(.82+.13*patina+.13*grit)
         dust *= eligible
         rain *= eligible
         soot *= eligible
         oil *= eligible
+        collar *= eligible*sat(.89+.14*grit)
+        if q==2:
+            soot = sat(soot*(1.55+.25*brush))
+            oil = sat(oil*1.35)
         # Local top-surface details. Suppress on IFF, optical and unpowered swatches.
         cap = iscoat & face & (scale[idx,0]>.40) & (scale[idx,1]>.22)
         dx,dy = (p-center[idx])[:,:2].T
@@ -352,19 +460,23 @@ def resolve(folder, size, emission, surface):
             take = np.flatnonzero((idx==i)&face&iscoat)
             if not len(take):
                 continue
-            # Read looking from starboard: +X goes right, +Y goes up.
+            # The native front three-quarter view looks across the port deck.
             length = min(.68,scale[i,0]*.54,scale[i,1]*1.3)
-            X,Y = (p[take]-anchor[i])[:,:2].T/length
+            X,Y = (p[take,:2]-anchor[i][:2]).T/length
             if k==0:
-                mark[take] = lookup(data["serial"],X+.5,.5-Y*len(recipe["serial"])*.83)
+                if serial:
+                    X,Y = ((p[take,:2]-anchor[i])/extent).T
+                    mark[take] = lookup(data["serial"],.5-X,.5+Y)*(n[take,2]>.58)
             elif k==1:
+                if fluid or q==2:
+                    continue
                 if q==1:
                     hazard[take] = sat(30*(.052-abs(X+.57*abs(Y))))*(abs(Y)<.23)*(abs(Y)>.021)
                 else:
                     for offset in (-.14,0,.14):
                         hazard[take] += sat(45*(.038-abs(X+.38*Y-offset)))*(abs(Y)<.15)
             else:
-                height[take] += .005*lookup(data["relief"][5],X+.5,.5-Y*1.35)
+                height[take] += .008*lookup(data["relief"][5],X+.5,.5-Y*1.35)
         subset = np.flatnonzero(cap)
         if len(subset):
             i = subset
@@ -382,7 +494,11 @@ def resolve(folder, size, emission, surface):
                     length = (.34,.42,.095,.135,.30,.23)[k]
                     X = .5+(dx[pick]-.19*scale[idx[pick],0])/length
                     Y = .5-(dy[pick]+.18*scale[idx[pick],1])/length
-                    height[pick] += .004*lookup(data["relief"][stamp],X,Y)
+                    height[pick] += .008*lookup(data["relief"][stamp],X,Y)
+        if q==2:
+            # Front fender warning band, inset from the lip of both cassettes.
+            warning = cap & warning_plates[idx] & (dx>.075) & (dx<.19) & (abs(dy)<.155)
+            hazard[warning] = ((dx[warning]+.57*abs(dy[warning]))%.135 < .072)
         mud = lookup(data["deposits"][8],s,1-sat(.5+t))
         dust *= 1+.57*mud
         if fluid:
@@ -393,70 +509,101 @@ def resolve(folder, size, emission, surface):
         meta["runoff"] += int((rain>.05).sum())
         meta["grease"] += int((oil>.08).sum())
         meta["relief"] += int((abs(height)>.0001).sum())
-        pit = sat(-height*520)
-        cavity = sat((1-near)*(.72+.28*seat)+.34*seat+.48*pit)
+        pit = sat(-height*750)
+        crest = sat(height*570)
+        cavity = sat((1-near)*(.91+.09*seat)+.54*seat+.62*pit+.34*collar)
         # Mix alternative visibility estimates once, never multiply two AO bakes.
-        ao = np.clip((.76*control+.24*wide)**1.39*(1-.76*cavity),.105,1)
+        ao = np.clip((.76*control+.24*wide)**1.52*(1-.82*cavity),.105,1)
         ao = np.where(eligible,ao,control)
-        wear = exposure*sat((grit+.54*coat+.23)*1.08)*(1-cavity)*iscoat
+        chips = sat((grit+.45*mineral-.15)*2.2)
+        wear = (exposure*(.74+.26*chips)+.25*crest)*(1-cavity)*iscoat
+        wear = sat(wear*1.35)
+        if q==0:
+            # Interrupt long straight rims with independently worn sections.
+            wear *= np.where(facets[idx],.43+.57*sat(.63+stroke*.8),1.)
         if fluid:
             wear *= .14
-        exposed = sat((wear-.34)*1.42)
+        exposed = sat((wear-.29)*1.62)*chips
         r = raw["rough"][y,x].astype("f")/255
         metal = raw["metal"][y,x].astype("f")/255
         # Color and roughness have partly independent manufacturing and service histories.
         service = (phase-.5)*1.72
-        rough = recipe["roughness"]+recipe["spread"]*((.287 if q==2 else .243)*broad+.52*service)+bias*.59
+        rough = recipe["roughness"]+recipe["spread"]*(.145*broad+.38*service)+bias*.38
         if fluid:
-            path = abs(v+.30*u*u-.055)
-            rough += .067*sat((.72-n[:,2])*2)-.048*np.exp(-((path-.21)/.091)**2)
-        rough += .12*cavity+.20*dust+.19*soot-.22*oil-.17*rain-.16*boot-.145*wear
+            path = abs(v+.30*u*u-.055+.14*(a-.5))
+            ribbon = .067*sat((.72-n[:,2])*2)-.048*np.exp(-((path-.21)/.091)**2)
+            # Only the main casting carries the full curved polish ribbon.
+            # Slate fins and splitter plates have their own linear tooling.
+            rough += np.where(primary[f],ribbon,.28*ribbon+.029*stroke+.028)
+        rough -= (.018 if fluid else .05)*scuff
+        rough += .18*cavity+.20*dust+.22*soot-.22*oil-.17*rain-.13*boot-.24*wear-.052*crest
+        if q==0:
+            rough = np.minimum(rough,.50-.24*wear+.17*cavity+.06*broad)
+        if q==2:
+            lid = lids[idx] & face & (exposed<.1) & (oil<.08)
+            rough = np.where(lid,np.maximum(.39,.55+.036*broad+.07*service+.12*cavity-.11*wear),rough)
         r = np.where(iscoat,rough,r)
-        r = np.where(ismetal,.35+.093*broad+.22*cavity-.07*machined[idx]-.18*oil+.24*dust+.17*soot,r)
+        r = np.where(ismetal,.35+.038*broad+.22*cavity-.07*machined[idx]-.18*oil+.24*dust+.17*soot,r)
         r = np.where(isrubber,.835+.032*broad,r)
+        r -= .24*collar
         metal = np.where(iscoat,(.905 if fluid else .077)+hue*.56,metal)
         metal += exposed*(.84-metal)
         metal *= 1-sat(.86*dust+.37*soot+.24*rain)
         rgb = raw["albedo"][y,x].astype("f")/255
         base = np.maximum(.016,rgb@np.float32([.2126,.7152,.0722]))
-        light = recipe["lightness"] + (4,6,7,5)[q]*(service+ev*1.7)
-        light += (2.05,3.0,3.6,1.9)[q]*(.77*coat+.45*dye+.32*cloud)
-        light += repaired[idx]*(1.5+2.6*(py>0)) + .82*wear - 1.8*cavity
-        if q==1:
-            light = 68.7+1.50*(light-71)
-        elif q==2:
-            light = 36+1.07*(light-35)
-        elif fluid:
-            # Separate the lighter hull casting from the swept turret. Avoid
-            # creating a fixed white fan across either curved reflection.
-            light = 72+2.04*(light-71.85)+np.where(frame[idx],-3.85,3.55)
+        light = recipe["lightness"] + (4,7,7,3.8)[q]*(service+ev*1.7)
+        light += (1.45,2.4,2.35,1.05)[q]*(.36*coat+.21*dye+.62*grain+.16*patina)
+        abrasion = np.clip(1.75*stroke+1.6*scuff,-4,5)
+        light += (.95,1.30,1.38,.42)[q]*abrasion
+        if q==0:
+            light += facets[idx]*(.42*abrasion+1.1*scuff)
+        light += repaired[idx]*(1.5+2.6*(py>0)) + .82*wear - 3.2*cavity
         target = 1.055*(np.maximum(10,light+16)/116)**1.25-.055
         # Retain undertone and authored secondary values, remove old mark contrast.
-        tone = np.where(primary[f],target,base*(1+ev*.45+.064*coat+.035*dye))
-        pigment = np.clip(rgb/base[:,None],.65,1.35)*tone[:,None]
-        if q==0:
-            pigment[primary[f]] = tone[primary[f],None]*np.float32([.93,.995,1.075])
-        pigment[:,0] += hue*.55
-        pigment[:,2] -= hue*.63
+        tone = np.where(primary[f],target,base*(1+ev*.35+.025*grain+.014*dye+.018*abrasion))
+        pigment = rgb*(tone/base)[:,None]
+        pigment[:,0] += hue*.45*tone
+        pigment[:,2] -= hue*.50*tone
+        if q==0 or fluid:
+            tint = (.90,.99,1.13) if q==0 else (.94,.99,1.06)
+            cold = iscoat if q==0 else primary[f]
+            pigment[cold] = tone[cold,None]*np.float32(tint)
+        if q==2:
+            light_steel = names[f]=="armor_light"
+            pigment[light_steel] = (target[light_steel,None]+.045)*np.float32([.98,1.,1.035])
+        if q==1:
+            orange = names[f]=="ochre"
+            pigment[orange] = np.float32([.91,.355,.067])*(.96+.054*grain[orange,None]+.05*service[orange,None])
         rgb = np.where(iscoat[:,None],pigment,rgb)
-        rgb += ((.052*wear+.15*exposed)-(.092*pit))[:,None]
-        rgb *= (1-.32*rain-.43*soot-.26*oil-.14*boot)[:,None]
-        rgb += dust[:,None]*(np.float32([.52,.417,.303])-rgb)
-        ink = (.44,.46,.48) if q==0 else (.77,.74,.62) if q==2 else (.16,.195,.21)
-        mark *= sat(.95+.22*grit)
-        hazard *= sat(.89+.24*coat)
+        rgb += (.16*wear+.24*exposed+.037*crest-.092*pit)[:,None]
+        rgb *= (1-.32*rain-.53*soot-.31*oil-.13*boot-.28*collar)[:,None]
+        rgb *= (1-.23*cavity*eligible)[:,None]
+        dust_color = [.32,.345,.39] if q==0 else [.52,.417,.303]
+        rgb += dust[:,None]*(np.float32(dust_color)-rgb)
+        ink = (.66,.73,.79) if q==0 else (.94,.91,.77) if q==2 else (.105,.12,.115)
+        mark *= sat(.99+.09*grit)
+        hazard *= sat(.96+.12*grit)
+        if q==2:
+            rgb[warning] = [.085,.09,.10]
         rgb += mark[:,None]*(np.float32(ink)-rgb)
-        rgb += hazard[:,None]*(np.float32((.71,.465,.17) if q in (1,2) else ink)-rgb)
+        rgb += hazard[:,None]*(np.float32((.96,.68,.14) if q==2 else (.76,.47,.12) if q==1 else ink)-rgb)
         decal = np.maximum(mark,hazard)
         r += decal*(.52-r)
         metal *= 1-.86*decal
         # Work at supersample frequency and differentiate signed metric relief only.
         ht = np.zeros_like(block,dtype="f")
-        ht[j,x] = height+.00052*iscoat*(coat+.57*grit)
+        mill = (.000032 if fluid else .00019)*grain
+        if q==0:
+            mill += facets[idx]*(.00034*stroke-.00021*scuff)
+        ht[j,x] = height+iscoat*mill
         pxm = np.zeros((*block.shape,2),dtype="f")
         pxm[j,x] = pitch[f]
         tangent = raw["normal"][top:bottom].astype("f")/127.5-1
         tangent[:,:,2] = np.maximum(.38,tangent[:,:,2])
+        if fluid:
+            # Polished titanium magnifies inherited substrate slopes under a
+            # moving key. Keep the independent relief and socket edges intact.
+            tangent[j[iscoat],x[iscoat],:2] *= .48
         island = np.r_[0,panel+1][block]
         tangent = relief_normal(ht,island,pxm,tangent)
         sl = slice(start-top,stop-top)
@@ -471,12 +618,13 @@ def resolve(folder, size, emission, surface):
         N[length<.001] = (0,0,1)
         N /= np.linalg.norm(N,axis=2,keepdims=True)
         layer = np.zeros_like(tangent)
-        layer[j,x] = np.stack((ao,np.clip(r,.135,.94)**4,sat(metal)),1)
+        layer[j,x] = np.stack((ao,np.clip(r,.105,.94)**4,sat(metal)),1)
         orm = reduce_tile(layer[sl],count)
         orm[:,:,1] = (orm[:,:,1]+.35*sat(1-length))**.25
         layer[j,x] = np.where(rgb<.04045,rgb/12.92,((np.maximum(rgb,0)+.055)/1.055)**2.4)
         linear = reduce_tile(layer[sl],count)
-        albedo = np.where(linear<.0031308,12.92*linear,1.055*linear**(1/2.4)-.055)
+        # NumPy evaluates both branches, even for below-black pits.
+        albedo = np.where(linear<.0031308,12.92*linear,1.055*np.maximum(linear,0)**(1/2.4)-.055)
         for k,val in (("normal",N*.5+.5),("orm",orm),("albedo",albedo)):
             maps[k][out] = np.uint8(sat(val)*255+.5)
     balance(maps,uv,names,recipe,folder,surface,meta)

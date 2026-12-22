@@ -259,7 +259,8 @@ window.addEventListener('keydown', (e) => {{ if (e.key === 'Escape') lightbox.st
 
 const loader = new GLTFLoader();
 const grainPixels = Uint8Array.from(atob('{grain_data}'), c => c.charCodeAt(0));
-function armorShader(shader, grain, strength, metres) {{
+function armorShader(shader, grain, strength, metres, cavityEnabled) {{
+  shader.uniforms.cavityEnabled = cavityEnabled;
   shader.uniforms.armorGrain = {{value: grain}};
   shader.uniforms.armorStrength = strength;
   shader.uniforms.armorMetres = {{value: metres}};
@@ -270,17 +271,19 @@ function armorShader(shader, grain, strength, metres) {{
   shader.fragmentShader = `uniform sampler2D armorGrain;
 uniform float armorStrength;
 uniform float armorMetres;
+uniform float cavityEnabled;
 ` + once(shader.fragmentShader, '#include <emissivemap_fragment>', `
 #include <emissivemap_fragment>
 float armorR = roughnessFactor;
 float armorPeak = max(totalEmissiveRadiance.r, max(totalEmissiveRadiance.g, totalEmissiveRadiance.b));
 float coat = 1.0 - smoothstep(0.05, 0.35, armorPeak);
-float shell = coat * smoothstep(0.12, 0.20, armorR) * (1.0 - smoothstep(0.72, 0.78, armorR));
+float opaque = max(smoothstep(0.13, 0.17, armorR), smoothstep(0.15, 0.55, metalnessFactor));
+float shell = coat * cavityEnabled * opaque;
 #ifdef USE_NORMALMAP_TANGENTSPACE
   vec2 coord = vNormalMapUv * 100.0;
   vec2 dx9 = dFdx(coord), dy9 = dFdy(coord);
   float grad9 = max(length(dx9), length(dy9));
-  float metres9 = max(max(length(dFdx(vViewPosition)), length(dFdy(vViewPosition))) * armorMetres, 1e-4);
+  float metres9 = max(max(length(dFdx(vViewPosition)), length(dFdy(vViewPosition))) * (10.0 * armorMetres), 1e-4);
   float fade = armorStrength * (1.0 - smoothstep(0.65, 3.5, grad9 * 512.0))
              * smoothstep(0.14, 0.42, armorR) * coat * smoothstep(0.12, 0.55, grad9 / metres9);
   if (fade > 0.001) {{
@@ -300,7 +303,7 @@ float shell = coat * smoothstep(0.12, 0.20, armorR) * (1.0 - smoothstep(0.72, 0.
   const ao = once(THREE.ShaderChunk.aomap_fragment,
     'reflectedLight.indirectSpecular *= computeSpecularOcclusion( dotNV, ambientOcclusion, material.roughness );',
     `float cavity = 1.0 - clamp(ambientOcclusion, 0.0, 1.0);
-     reflectedLight.indirectSpecular *= 1.0 - shell * cavity * (0.32 + 0.48 * cavity);`);
+     reflectedLight.indirectSpecular *= 1.0 - shell * cavity * (0.40 + 0.40 * cavity);`);
   shader.fragmentShader = once(shader.fragmentShader, '#include <aomap_fragment>', ao);
 }}
 
@@ -545,8 +548,10 @@ for (const item of DATA) {{
   let savedCamPos = null, savedTarget = null;
   let loading = false, loaded = false, cameraPresetApplied = false;
   const metres = Number(st.scale_m ?? 1);
+  const cavityEnabled = {{ value: 1 }};
   const ortho = sec.querySelector('.btn-ortho');
   let parallel = selected && link.get('ortho') === '1';
+  const homePosition = () => parallel ? new THREE.Vector3(190,170,-245).setLength(24).add(initTarget) : camFront;
 
   function resizeCamera(aspect) {{
     camera.aspect = aspect;
@@ -622,6 +627,7 @@ for (const item of DATA) {{
   }}
 
   function paint() {{
+    cavityEnabled.value = Number(!cold);
     if (cold && !coldORM && baseORM) {{
       coldORM = item.cold_uri ? new THREE.TextureLoader().load(item.cold_uri) : burned(baseORM);
       coldORM.flipY = false;
@@ -736,7 +742,7 @@ for (const item of DATA) {{
               throw new Error('Missing required PBR texture');
             const mat = obj.material = source.clone();
             mat.userData.team = /team/i.test([source.name, obj.name, obj.parent?.name].join(' '));
-            mat.onBeforeCompile = shader => armorShader(shader, sharedGrain, micro, Number(st.scale_m ?? 1));
+            mat.onBeforeCompile = shader => armorShader(shader, sharedGrain, micro, metres, cavityEnabled);
             mat.customProgramCacheKey = () => 'armor-v9';
             mat.aoMapIntensity = 1;
             mat.normalScale.set(1, obj.geometry.attributes.tangent ? 1 : -1);
@@ -772,7 +778,7 @@ for (const item of DATA) {{
             camera.position.copy(savedCamPos);
             controls.target.copy(savedTarget);
           }} else {{
-            camera.position.copy(camFront);
+            camera.position.copy(homePosition());
             controls.target.copy(initTarget);
           }}
         }}
@@ -916,7 +922,7 @@ for (const item of DATA) {{
   }};
   ortho.onclick = () => cardApi.activate(() => {{
     projection(!parallel);
-    camera.position.copy(parallel ? new THREE.Vector3(190,170,-245).setLength(24).add(initTarget) : camFront);
+    camera.position.copy(homePosition());
     controls.target.copy(initTarget);
     controls.update();
     save();
@@ -955,17 +961,18 @@ for (const item of DATA) {{
     sec.querySelector('.btn-spin').textContent = 'Башня: стоп';
     savedCamPos = new THREE.Vector3().fromArray(view, 1);
     savedTarget = new THREE.Vector3().fromArray(view, 4);
-    cardApi.activate();
-    if (camera && controls) {{
+    cardApi.activate(() => {{
       cameraPresetApplied = true;
-      projection(false);
+      if (parallel) projection(false);
+      sec.querySelector('.detail-size').value = '';
+      sec.querySelector('.distance').textContent = '';
       camera.position.copy(savedCamPos);
       controls.target.copy(savedTarget);
       controls.update();
       updateShadowFrustum();
       if (turretNode) turretNode.rotation.y = snap;
       save();
-    }}
+    }});
   }});
   sec.querySelector('.btn-front').addEventListener('click', () => {{
     cardApi.activate(() => {{

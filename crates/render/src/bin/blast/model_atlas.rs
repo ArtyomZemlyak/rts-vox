@@ -104,7 +104,9 @@ pub(super) fn sync_armor(
         let Some(base) = materials.get(&current.0) else { continue };
         let handle = cache.entry(current.0.id()).or_insert_with(|| {
             let grain = grain.get_or_insert_with(|| images.add(detail_image())).clone();
-            extended.add(Armor { base:base.clone(), extension: ArmorExt { grain } })
+            let burned = bank.entries.values().flatten().any(|v| v.burned == current.0);
+            let cavity_enabled = if burned { 0.0 } else { 1.0 };
+            extended.add(Armor { base:base.clone(), extension: ArmorExt { grain, cavity_enabled } })
         });
         let mut draw = commands.entity(entity);
         if plain.is_some() {

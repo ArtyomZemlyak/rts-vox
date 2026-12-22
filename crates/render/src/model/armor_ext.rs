@@ -16,6 +16,9 @@ pub struct ArmorExt {
     #[texture(100)]
     #[sampler(101)]
     pub grain: Handle<Image>,
+    /// Burned ORM and dusty paint overlap in roughness, even at mip zero.
+    #[uniform(102)]
+    pub cavity_enabled: f32,
 }
 
 impl MaterialExtension for ArmorExt {
@@ -181,7 +184,7 @@ mod tests {
                     normal_map_texture: Some(grain.clone()),
                     ..default()
                 },
-                extension: ArmorExt { grain },
+                extension: ArmorExt { grain, cavity_enabled: 1.0 },
             });
         world.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
         world.spawn((

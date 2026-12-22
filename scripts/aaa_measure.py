@@ -46,11 +46,21 @@ def visible(tr,uv,scale,zoom,side=2048):
     up=np.cross(right,front)
     v=(tr-eye)@np.stack([right,-up,front]).T
     xy=v[:,:,:2]*(height/(zoom*10))*scale+[width/2,height/2]
-    v[:,:,2]=1/(900-v[:,:,2])
+    depth_weights=900-v[:,:,2]
+    r,idx,inv=front_faces(xy,depth_weights,width,height)
+    w=np.einsum('ij,ijk->ik',np.stack([r%width+.5,r//width+.5],axis=1)-xy[idx,0],inv[idx])
+    weights=np.c_[1-w.sum(1),w]*depth_weights[idx]
+    coords=np.einsum('ij,ijk->ik',weights/weights.sum(1,keepdims=True),uv[idx])
+    us,vs=np.clip((coords*side).astype(int),0,side-1).T
+    return idx,us,vs
+
+
+def front_faces(xy, depth_weights, width, height):
+    """Rasterize projected triangles with the largest interpolated weight nearest."""
     # Span rasterizer at actual pixel centres. Keep nearest visible surface, two-sided.
     x,y=xy.transpose(2,0,1)
     lo,hi=[np.clip(np.ceil(op(y,axis=1)-.5).astype(int),0,height) for op in (np.min,np.max)]
-    ids=np.repeat(np.arange(len(tr)),hi-lo)
+    ids=np.repeat(np.arange(len(xy)),hi-lo)
     ys=np.arange(len(ids))-(np.cumsum(hi-lo)-hi)[ids]
     left=np.full(len(ids),np.inf);right=-left
     for i in range(3):
@@ -71,17 +81,13 @@ def visible(tr,uv,scale,zoom,side=2048):
         sl=slice(start,start+350000)
         idx=ii[sl]
         w=np.einsum('ij,ijk->ik',np.stack([px[sl]+.5,py[sl]+.5],axis=1)-xy[idx,0],inv[idx])
-        weights=np.c_[1-w.sum(1),w]/v[idx,:,2]
+        weights=np.c_[1-w.sum(1),w]*depth_weights[idx]
         depth=weights.sum(1)
         np.maximum.at(out,lin[sl],depth)
         hit=depth==out[lin[sl]]
         pick[lin[sl][hit]]=idx[hit]
     r=np.where(pick>=0)[0];idx=pick[r]
-    w=np.einsum('ij,ijk->ik',np.stack([r%width+.5,r//width+.5],axis=1)-xy[idx,0],inv[idx])
-    weights=np.c_[1-w.sum(1),w]/v[idx,:,2]
-    coords=np.einsum('ij,ijk->ik',weights/weights.sum(1,keepdims=True),uv[idx])
-    us,vs=np.clip((coords*side).astype(int),0,side-1).T
-    return idx,us,vs
+    return r,idx,inv
 
 
 def measure(root, model, shot=None):
@@ -183,6 +189,8 @@ def validate_v9(result, audit):
     if (result["layout"]["mirror_charts"] or audit["layout"]["shared_texels"]
             or audit["overlap"] or result["buried_visible"] or any(result["emission_leaks"])):
         raise ValueError("V9 exterior visibility or UV ownership violation")
+    if not result["panel_ncc"]["passed"]:
+        raise ValueError(f"V9 duplicate or insufficient panel coverage: {result['panel_ncc']}")
     for key in ("albedo","orm"):
         if result[key]["over64"]:
             raise ValueError(f"V9 occupied {key} error above 64 levels")
@@ -204,6 +212,9 @@ def compare_package(root, model):
     with np.load(baked/"samples/surface.npz") as samples:
         result = measure_v9(maps,samples,p[f],u[f],stats["scale_m"],.49 if model.endswith("t1") else .72,
                             FINISHES[model].primary,original)
+    # Build readback and collection both re-evaluate the decoded panel gate.
+    from aaa_panel_check import compare, patches
+    result["panel_ncc"] = compare(patches(root, model, maps))
     return dict(result, sha=sha(vx), size=vx.stat().st_size, cells=stats["cells"],
                 vertices=stats["sliced_verts"],triangles=stats["sliced_tris"],
                 layout=json.loads((baked/"layout.json").read_text()))

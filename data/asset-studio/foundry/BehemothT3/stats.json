@@ -113,23 +113,23 @@
   "emissive_strength": 6.5,
   "roughness_scale": 1.0,
   "metallic_scale": 1.0,
-  "vxm_bytes": 36465269,
+  "vxm_bytes": 38441703,
   "texture_bytes": {
-    "albedo": 6434734,
-    "normal": 5380328,
-    "orm": 7924137,
+    "albedo": 7170013,
+    "normal": 6208855,
+    "orm": 8265032,
     "emissive": 1279,
-    "burned_orm": 1709388
+    "burned_orm": 1781121
   },
   "sections": {
     "header": 78,
     "cells": 41805,
     "vertices": 11191920,
     "triangles": 3781600,
-    "albedo": 6434734,
-    "normal": 5380328,
-    "orm": 7924137,
+    "albedo": 7170013,
+    "normal": 6208855,
+    "orm": 8265032,
     "emissive": 1279,
-    "burned_orm": 1709388
+    "burned_orm": 1781121
   }
 }

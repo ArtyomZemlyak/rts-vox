@@ -7,6 +7,7 @@
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100) var grain_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101) var grain_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(102) var<uniform> cavity_enabled: f32;
 
 fn armor_unit(v:vec3<f32>,fallback:vec3<f32>)->vec3<f32> {
     let len2=dot(v,v);
@@ -23,8 +24,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     // Bevy already estimates specular visibility in its SSAO variant. Else
     // reuse the filtered ORM read, excluding glass, lights and cold wrecks.
     let cavity = 1.0 - clamp(p.diffuse_occlusion.r, 0.0, 1.0);
-    let shell = coat * smoothstep(0.12, 0.20, rough) * (1.0 - smoothstep(0.72, 0.78, rough));
-    let visibility = 1.0 - shell * cavity * (0.32 + 0.48 * cavity);
+    // Glossy titanium is metallic. Unpowered optical swatches are dielectric.
+    let opaque = max(smoothstep(0.13, 0.17, rough), smoothstep(0.15, 0.55, p.material.metallic));
+    let shell = coat * cavity_enabled * opaque;
+    let visibility = 1.0 - shell * cavity * (0.40 + 0.40 * cavity);
     p.specular_occlusion = min(p.specular_occlusion, visibility);
 #endif
 #ifdef VERTEX_TANGENTS

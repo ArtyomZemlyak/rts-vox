@@ -1,6 +1,7 @@
 """Pre-join panel identities and independent Cycles visibility probes."""
 from contextlib import contextmanager
 import hashlib
+import re
 import numpy as np
 
 
@@ -13,13 +14,23 @@ def identity(name, frame, seed):
                 rough=float(values[6] * .13 - .065), phase=float(values[7]))
 
 
+def physical_id(name, lo, hi):
+    """Keep the semantic stem and locate repeated parts to 0.1 mm, independent of join order."""
+    stem = re.sub(r"\.\d{3,}$", "", name)
+    bounds = np.rint(np.r_[lo, hi] * 10000).astype(int)
+    return stem + "@" + ",".join(map(str, bounds))
+
+
 def plan(objects, rotates, surface):
     rows = []
     for obj in objects:
-        row = identity(obj.get("part_id", obj.name), "turret" if rotates(obj) else "hull",
-                       surface["finish"]["seed"])
         points = np.array([tuple(obj.matrix_world @ v.co) for v in obj.data.vertices])
-        row.update(lo=points.min(0).tolist(), hi=points.max(0).tolist())
+        lo, hi = points.min(0), points.max(0)
+        if not obj.get("part_id"):
+            obj["part_id"] = physical_id(obj.name, lo, hi)
+        row = identity(obj["part_id"], "turret" if rotates(obj) else "hull",
+                       surface["finish"]["seed"])
+        row.update(lo=lo.tolist(), hi=hi.tolist())
         rows.append(row)
     if len({r["id"] for r in rows}) != len(rows):
         raise ValueError("Duplicate physical panel identity")

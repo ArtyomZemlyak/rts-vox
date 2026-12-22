@@ -25,10 +25,10 @@ class Bespoke:
 
 
 FINISHES = {
-    "eclipse_t1": Bespoke(61709, 0, "eclipse", "obsidian", .49, .26, 23, .19, "E-01", "wing|skirt|cheek"),
-    "aegis_vortex_t1": Bespoke(90217, 1, "aegis", "sand", .55, .30, 69, .28, "AV-17", "scute"),
-    "behemoth": Bespoke(61909, 2, "behemoth", "armor_primary", .53, .34, 36, .37, "07", "shield|cassette"),
-    "nimbus": Bespoke(61309, 3, "nimbus", "carapace_silver", .255, .185, 72, .08, "N-04", "cowl|carapace"),
+    "eclipse_t1": Bespoke(61709, 0, "eclipse", "obsidian", .49, .18, 23, .08, "E-01", "wing|skirt|cheek"),
+    "aegis_vortex_t1": Bespoke(90217, 1, "aegis", "sand", .55, .24, 69, .16, "AV-17", "scute"),
+    "behemoth": Bespoke(61909, 2, "behemoth", "armor_primary", .53, .26, 47, .31, "07", "shield|cassette"),
+    "nimbus": Bespoke(61309, 3, "nimbus", "carapace_silver", .175, .15, 77, .05, "", "cowl|carapace"),
 }
 
 # Hand-traced paint keep-outs in the 1024² source, including wrap partners.

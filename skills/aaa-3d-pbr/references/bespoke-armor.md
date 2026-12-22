@@ -12,10 +12,10 @@ when commissioning replacements. Review new crops before updating hashes.
 | Original JPEG | Use |
 | --- | --- |
 | eclipse_albedo, aegis_albedo, behemoth_albedo, nimbus_albedo | Interior rectangles in `CROPS`, normalized left/top/right/bottom. Decode sRGB, remove ramps and sample pigment independently. |
-| 07_clean_finish_fields | Read quadrants in row order as obsidian, ochre, military grey and titanium. Use the clean finish for broad variation. |
-| roughness_breakup | Three interior regions in `CLOUDS` supply mottling and directional wipes. Keep printed outlines and bolts outside crops. |
+| 07_clean_finish_fields | Read quadrants in row order as obsidian, ochre, military grey and titanium. Remove low frequencies before applying the pigment. |
+| roughness_breakup | Three interiors in `FINISH_CROPS` provide patina, wipes and mineral grain alongside the metric brush passes. Keep printed outlines and bolts outside crops. |
 | 08_deposit_masks | Black is clear. Use the 3×3 opacity cells for gravity trails, plume, seam, oil, wipe, scuff and thrown mud. |
-| 09_mechanical_relief, armor_height | Subtract each cell's neutral ground. Recess dark seats and raise light lips. Sample the isolated score pair from the height sheet. |
+| 09_mechanical_relief, armor_height | Subtract neutral ground and remove negative shadows from the raised welds. Taper the outer 6% of each cell with a raised cosine before differentiation. |
 
 The geometry builders also require the existing `textures/track_tread_albedo.jpg`
 where listed in `ModelSpec.sources`. Preserve the registered V8.1 geometry GLBs
@@ -70,22 +70,27 @@ that directory immutable. A V8 resolved `--from-baked` import cannot supply
 ownership. When selected runs live under separate parents use
 `--override eclipse_t1=<other-runs>` on the collector.
 
-The decoded pattern check compares every pair of primary upper surfaces with
-at least 0.09 square metres of projected area and 512 valid interior samples.
-It tests lightness and roughness on 64 × 64 physical XY grids under reflection,
-quarter turns and translations up to three samples. Review any correlation
-above 0.80. Use the ownership audit and native views for vertical and tiny parts.
+Readback and collection both recompute `panel_ncc` in `panel-metrics.json`.
+The check includes primary and secondary exterior plates with at least 0.09
+square metres of 3D area, including steep skirts and vertical fairings. It
+projects the outward skin onto the plate's dominant tangent plane and requires
+512 sampled interior cells on a 64 × 64 grid. It excludes markings and removes
+the fitted dependence on contact AO before comparing lightness and roughness
+under reflection, quarter turns and translations up to three samples. Scores
+above 0.80 fail publication. Inspect tiny parts separately in native views.
 
 ## Physical interpretation
 
 The generated `surface-plan.json` records a pre-join frame/name/seed key,
-bounds, crop, tint, value, roughness and phase. A renamed or automatically
-renumbered object can change the finish. Pin a unique `part_id` for newly
-authored parts. Share only constant optical and buried swatches. The two
+bounds, crop, tint, value, roughness and phase. Explicit `part_id` wins.
+Otherwise the semantic stem and bounds at 0.1 mm resolution identify the
+part independently of Blender duplicate numbering. Pin a unique `part_id`
+when a finish must survive geometry edits. Share only constant optical and buried swatches. The two
 raster checks reject collisions at 4096 and 8192. Model coordinates are
 +X forward, +Y port, +Z up. Meter the primary roughness distribution from
 the standard close view, apply one monotonic curve to the whole finish,
-then check the decoded result independently.
+then check the decoded result independently. Fit port-side stencils on the
+topmost visible painted polygons with 40 mm of clearance. Leave Nimbus unmarked.
 
 Wide contact uses 0.28 or 0.40 m. Near and inside probes use 35 mm. Retain
 the 64-sample control, blend alternative visibility estimates and deepen

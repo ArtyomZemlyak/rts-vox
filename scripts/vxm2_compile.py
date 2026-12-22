@@ -1413,6 +1413,36 @@ def refine_orm_level(blob, source):
     return bytes(header)+frame
 
 
+def model_scale(bmin, bmax, target_length, cell_m, turret_y_glb, authored_metres,
+                turret_y_frac=.52):
+    """Match the requested length, aligning an authored bearing relative to ground."""
+    ext = bmax - bmin
+    scale_m = target_length / max(float(ext[0]), 1e-4)
+
+    if authored_metres:
+        if (turret_y_glb is None or abs(float(bmin[1])) > .004
+                or abs(float(ext[0])-target_length) > .015):
+            raise ValueError("Authored scale or contact patch mismatch")
+        turret_y = round(turret_y_glb / cell_m)
+        scale_m = 1.
+    elif turret_y_glb is not None:
+        h_split = float(turret_y_glb) - float(bmin[1])
+        if h_split <= 1e-4 or turret_y_glb >= float(bmax[1]):
+            raise ValueError(f"--turret-y-glb={turret_y_glb} must be inside the model")
+        ty_raw = h_split * scale_m / cell_m
+        turret_y = max(1, int(round(ty_raw)))
+        # Snap isotropic scale_m so turret_y_glb maps to EXACT integer turret_y (0.000 cell split error!)
+        snapped_scale = (turret_y * cell_m) / h_split
+        if not 0.85 * scale_m <= snapped_scale <= 1.15 * scale_m:
+            raise ValueError("Cannot align turret bearing at this pitch within 15% of requested scale")
+        scale_m = snapped_scale
+    else:
+        ny_est = max(4, int(math.ceil(float(ext[1]) * scale_m / cell_m + 0.02)))
+        turret_y = int(round(ny_est * turret_y_frac)) if turret_y_frac > 0.0 else 0
+
+    return scale_m, turret_y
+
+
 def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, emissive=None,
                   title="T-3000 BEHEMOTH", callsign="BHM-3K", mm=200, target_length=6.6,
                   turret_y_frac=.52, turret_y_glb=None, turret_pivot_x=None, turret_pivot_z=None,
@@ -1453,32 +1483,12 @@ def compile_model(glb: Path, albedo: Path, out: Path, *, normal=None, orm=None, 
     bmax = pos.max(axis=0)
     ext = bmax - bmin
     cell_m = mm / 1000.0
-    scale_m = target_length / max(float(ext[0]), 1e-4)
-
     # Resolve authored turret split plane Y and align isotropic scale so Z_SPLIT lands EXACTLY on integer turret_y!
     if turret_y_glb is None and turret_y_frac > 0.0 and detected_pivot is not None and detected_pivot[1] > float(bmin[1]) + 1e-3:
         turret_y_glb = detected_pivot[1]
 
-    if authored_metres:
-        if (turret_y_glb is None or abs(float(bmin[1])) > .004
-                or abs(float(ext[0])-target_length) > .015):
-            raise ValueError("Authored scale or contact patch mismatch")
-        turret_y = round(turret_y_glb / cell_m)
-        scale_m = 1.
-    elif turret_y_glb is not None:
-        h_split = float(turret_y_glb) - float(bmin[1])
-        if h_split <= 1e-4 or turret_y_glb >= float(bmax[1]):
-            raise ValueError(f"--turret-y-glb={turret_y_glb} must be inside the model")
-        ty_raw = h_split * scale_m / cell_m
-        turret_y = max(1, int(round(ty_raw)))
-        # Snap isotropic scale_m so turret_y_glb maps to EXACT integer turret_y (0.000 cell split error!)
-        snapped_scale = (turret_y * cell_m) / h_split
-        if not 0.85 * scale_m <= snapped_scale <= 1.15 * scale_m:
-            raise ValueError("Cannot align turret bearing at this pitch within 15% of requested scale")
-        scale_m = snapped_scale
-    else:
-        ny_est = max(4, int(math.ceil(float(ext[1]) * scale_m / cell_m + 0.02)))
-        turret_y = int(round(ny_est * turret_y_frac)) if turret_y_frac > 0.0 else 0
+    scale_m, turret_y = model_scale(bmin, bmax, target_length, cell_m, turret_y_glb,
+                                    authored_metres, turret_y_frac)
 
     # Resolve authored turret bearing pivot (X, Z) in GLB metres so (nx/2, nz/2) aligns EXACTLY with pivot!
     has_turret = turret_y > 0

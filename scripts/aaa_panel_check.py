@@ -8,6 +8,8 @@ from scipy import fft, ndimage as nd
 
 from aaa_audit import read_vxm
 from aaa_recipe import FINISHES
+from aaa_materials import PAINT
+from aaa_surface_v9 import SILVER
 from aaa_uv import raster
 
 
@@ -74,21 +76,52 @@ def compare(panels):
                 passed=n >= 2 and max(row['score'] for row in worst.values()) <= .80)
 
 
-def patches(root, model):
-    """Average mip-zero samples onto 64² grids in panel-local physical XY."""
+def tangent_plane(tri, normals, area):
+    """Dominant face direction and long axis, weighted by physical triangle area."""
+    # The dyadic product keeps opposite faces of a closed slab from cancelling.
+    normal = np.linalg.eigh((normals.T * area) @ normals)[1][:, -1]
+    center = np.average(tri.mean(1), axis=0, weights=area)
+    outward = center if abs(normal[2]) < .55 else np.array([0, 0, 1])
+    if normal @ outward < 0:
+        normal = -normal
+    if area[normals @ normal > .35].sum() < .25 * area.sum():
+        normal = -normal
+    offsets = tri - center
+    planar = offsets - (offsets @ normal)[..., None] * normal
+    second = np.einsum("ijk,ijl,i->kl", planar, planar, area)
+    sums = planar.sum(1)
+    axis = np.linalg.eigh(second + (sums.T * area) @ sums)[1][:, -1]
+    return np.stack((axis, np.cross(normal, axis)), axis=1), normal
+
+
+def patches(root, model, maps=None):
+    """Average mip-zero samples onto physical tangent grids, including upright armor."""
     baked = root/'baked'
     rows = json.loads((baked/'surface-plan.json').read_text(encoding='utf8'))
     story = json.loads((baked/'story.json').read_text(encoding='utf8'))
-    decals = {story['serial'], *story['other'][:1]}
-    maps = read_vxm(root/'studio/model.vxm')['maps']
+    decals = set(story.get('decal_boxes', {}))
+    if story['serial']:
+        decals.add(story['serial'])
+    if model not in ('nimbus', 'behemoth'):
+        decals.update(story['other'][:1])
+    if maps is None:
+        maps = read_vxm(root/'studio/model.vxm')['maps']
     with np.load(baked/'samples/surface.npz') as data:
         xyz, uv, panel, names, normals = (data[key] for key in
             ('xyz', 'uv', 'panel', 'materials', 'normals'))
     edge = xyz[:, 1:] - xyz[:, :1]
-    area = np.abs(np.cross(edge[:, 0], edge[:, 1])[:, 2]) * .5
-    eligible = (names == FINISHES[model].primary) & (normals[:, 2] > .42)
+    area = np.linalg.norm(np.cross(edge[:, 0], edge[:, 1]), axis=1) * .5
+    # Include secondary armor (notably the vertical Nimbus slate fairings).
+    eligible = np.isin(names, list(PAINT | SILVER)) & (uv[:,:,1].min(1) > .205)
     hero = np.bincount(panel, area*eligible, minlength=len(rows)) >= .09
-    owner = raster(uv, 4096, owners=True)
+    planes = {}
+    for i in np.flatnonzero(hero):
+        take = eligible & (panel == i)
+        planes[i], normal = tangent_plane(xyz[take], normals[take], area[take])
+        # Keep the front skin, excluding steep returns and opposite faces.
+        eligible[take] = normals[take] @ normal > .70
+    side = len(maps['orm'])
+    owner = raster(uv, side, owners=True)
     use = np.r_[False, eligible & hero[panel]]
     y, x = np.nonzero(use[owner])
     faces = owner[y, x] - 1
@@ -102,16 +135,26 @@ def patches(root, model):
         if len(take) < 512:
             continue
         sx, sy, f = x[take], y[take], faces[take]
-        delta = (np.stack((sx, sy), 1)+.5)/4096 - uv[f, 0]
+        delta = (np.stack((sx, sy), 1)+.5)/side - uv[f, 0]
         w = np.einsum('ij,ijk->ik', delta, inverse[f])
-        p = xyz[f, 0, :2] + np.einsum('ij,ijk->ik', w, edge[f, :, :2])
+        world = xyz[f, 0] + np.einsum('ij,ijk->ik', w, edge[f])
+        p = world @ planes[i]
         gx, gy = np.minimum(63, 64*(p-p.min(0))/np.maximum(np.ptp(p, axis=0), .001)).astype(int).T
         index = 64*gy+gx
         count = np.bincount(index, minlength=4096)
-        mask = nd.binary_erosion(count.reshape(64, 64) > 0, iterations=2)
+        # Small plates may sample more sparsely than the comparison grid.
+        # Erode the footprint, then retain only genuinely sampled cells.
+        sampled = count.reshape(64, 64) > 0
+        footprint = nd.binary_closing(sampled)
+        mask = nd.binary_erosion(footprint, iterations=2) & sampled
         key = rows[i]['id']
         if key in decals:
-            mask[22:42, 12:52] = False
+            box = story.get('decal_boxes', {}).get(key)
+            if box:
+                inside = (np.abs(world[:, :2]-box['center']) <= np.array(box['size'])/2).all(1)
+                mask.flat[index[inside]] = False
+            else:
+                mask[22:42, 12:52] = False
         if mask.sum() < 512:
             continue
         rgb = maps['albedo'][sy, sx].astype(float)/255
@@ -121,6 +164,13 @@ def patches(root, model):
         rough = maps['orm'][sy, sx, 1]/255.
         fields = [(np.bincount(index, channel, minlength=4096)/np.maximum(1, count)).reshape(64, 64)
                   for channel in (light, rough)]
+        # Shared geometry casts the same contact pattern on both sides.
+        # Remove only its fitted contribution, preserving independent wear.
+        ao = np.bincount(index, maps['orm'][sy,sx,0]/255., minlength=4096)/np.maximum(1,count)
+        ao = ao.reshape(64,64)
+        design = np.stack((np.ones_like(ao),ao,ao*ao),axis=-1)
+        for field in fields:
+            field -= design @ np.linalg.lstsq(design[mask],field[mask],rcond=None)[0]
         out[key] = fields, mask
     return out
 
