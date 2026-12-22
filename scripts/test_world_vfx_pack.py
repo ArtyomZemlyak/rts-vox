@@ -64,9 +64,36 @@ class WorldEffects(unittest.TestCase):
         self.assertGreater(np.abs(np.diff(froth)).mean(), np.abs(np.diff(lace)).mean())
         self.assertLess(caustic.mean(), lace.mean())
         self.assertGreater(caustic.std(), 25)
-        self.assertTrue(np.all(self.volume.std((0, 1, 2)) > 60))
-        gradients = abs(np.diff(self.volume.astype(float), axis=2)).mean((0, 1, 2))
-        self.assertGreater(gradients[1], 1.5*gradients[0])
+
+    def test_smoke_contrast_and_direction(self):
+        gas = self.volume.astype(float)
+        self.assertGreater(gas.min(), 0)
+        self.assertLess(gas.max(), 255)
+        self.assertTrue(np.all(gas.std((0, 1, 2)) > 70))
+        # Filaments should be finer than the lobes along every axis, with
+        # comparable gradients across axes and across the three repeat seams.
+        gradients = []
+        for axis in range(3):
+            step = abs(gas-np.roll(gas, 1, axis))
+            mean = step.mean((0, 1, 2))
+            self.assertGreater(mean[1], 1.5*mean[0])
+            np.testing.assert_allclose(step.take(0, axis).mean((0, 1)), mean, rtol=.15)
+            gradients.append(mean)
+        self.assertTrue(np.all(np.max(gradients, 0) < 1.12*np.min(gradients, 0)))
+
+    def test_filtered_smoke(self):
+        # Sample halfway between texels on all axes, including across wrap.
+        # Even here gas_sampling.wgsl should see both ends of its lobe cutoff.
+        gas = self.volume.astype(float)/255
+        for axis in range(3):
+            gas = .5*(gas+np.roll(gas, 1, axis))
+        density, soot = np.moveaxis(gas, -1, 0)
+        self.assertGreater(soot.std(), .22)
+        self.assertLess(abs(np.corrcoef(density.ravel(), soot.ravel())[0, 1]), .2)
+        lobe = .72*density+.28*soot
+        self.assertGreater(np.mean(lobe < .16), .03)
+        self.assertGreater(np.mean(lobe > .84), .03)
+        self.assertAlmostEqual(lobe.mean(), .5, delta=.03)
 
     def test_reject_tampering(self):
         with self.assertRaisesRegex(ValueError, "digest"):

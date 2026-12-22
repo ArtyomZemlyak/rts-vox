@@ -9,7 +9,7 @@ import sys
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from scipy.ndimage import map_coordinates
+from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.spatial import cKDTree
 
 if __package__:
@@ -88,26 +88,65 @@ def foam():
 
 def volume():
     rng = np.random.default_rng(503)
-    coords = np.indices((GAS,)*3)/GAS  # Z, Y, X
-    potential = [perlin(rng, coords, 4)+.24*perlin(rng, coords, 9) for _ in coords]
+    grid = np.indices((GAS,)*3, dtype=float)  # Z, Y, X in texels
+    k = np.fft.fftfreq(GAS)*GAS
+    modes = np.meshgrid(k, k, k, indexing="ij", sparse=True)
+    radius2 = sum(axis**2 for axis in modes)
 
-    def derivative(field, axis):
-        return np.roll(field, -1, axis)-np.roll(field, 1, axis)
+    def noise(scale):
+        # Integer modes tile exactly. A radial spectrum avoids a preferred lattice
+        # direction, and the spherical cutoff excludes the Nyquist planes.
+        spectrum = np.fft.fftn(rng.standard_normal(radius2.shape))
+        return spectrum*np.exp(-.5*radius2/scale**2)*(radius2 < (GAS/2)**2)
 
-    curl = np.array([derivative(potential[k], j)-derivative(potential[j], k)
-                     for j, k in ((1, 2), (2, 0), (0, 1))])
-    q = coords+.021*curl/curl.std()
-    billow, _ = worley(rng, q, 4)
-    detail, second = worley(rng, q, 9)
-    small, _ = worley(rng, q, 17)
-    plume = perlin(rng, q, 4)+.44*perlin(rng, q, 8)+.20*perlin(rng, q, 16)
-    # Carve overlapping smaller lobes into the large billows. A narrow transfer
-    # curve gives the soot a distinct rim even after trilinear filtering.
-    density = .5+2.10*(.55-.54*billow-.30*detail-.16*small+.38*plume)
-    ridge = np.exp(-((second-detail)/.15)**2)
-    filament = np.exp(-((perlin(rng, q, 11)+.34*perlin(rng, q, 20))/.13)**2)
-    erosion = .69*filament+.38*ridge+.18*np.linalg.norm(curl, axis=0)
-    return codec.quant(np.stack((density, erosion), axis=-1))
+    def eddies(scale):
+        # Spectral curl of a random vector potential. The common derivative
+        # factor cancels when setting the RMS displacement in texels.
+        a = [noise(scale) for _ in modes]
+        curl = np.array([np.fft.ifftn(1j*(modes[i]*a[j]-modes[j]*a[i])).real
+                         for i, j in ((1, 2), (2, 0), (0, 1))])
+        return curl/curl.std()
+
+    flow = .80*eddies(2.4)+.19*eddies(5.2)
+
+    def velocity(p):
+        return np.array([map_coordinates(v, p, order=1, mode="grid-wrap") for v in flow])
+
+    def advect(p, steps):
+        # Midpoint tracing rolls the lobes around vortices without the folds
+        # produced by a single large offset. Keep positions unwrapped throughout.
+        for _ in range(steps):
+            p = p+velocity(p+.5*velocity(p))
+        return p
+
+    def band(scale, p):
+        field = np.fft.ifftn(noise(scale)).real
+        return map_coordinates((field-field.mean())/field.std(), p, order=3, mode="grid-wrap")
+
+    p = advect(grid, 3)
+    crown, neighbor = worley(rng, p/GAS, 4)
+    lobe, second = worley(rng, p/GAS, 8)
+    bud, _ = worley(rng, p/GAS, 15)
+    # Round the crowns, cutting narrow dark channels where adjacent lobes meet.
+    cracks = np.exp(-((neighbor-crown)/.11)**2)+.55*np.exp(-((second-lobe)/.09)**2)
+    fbm = band(2.6, p)+.48*band(5.5, p)+.22*band(11, p)
+    density = -.54*crown-.29*lobe-.14*bud-.075*cracks+.068*fbm
+
+    # Stretch thin sheets farther along the same flow. Vary their width and
+    # strength so the soot breaks into wisps rather than outlining every cell.
+    q = advect(p, 1)
+    sheet = band(5.1, q)+.22*band(10, q)
+    drift = band(3.5, q)
+    filament = np.exp(-(sheet/(.52+.16*np.tanh(drift)))**2)
+    # Soften isolated sub-texel flecks before expanding the contrast.
+    soot = gaussian_filter(filament, .43, mode="wrap")+.16*drift+.10*band(9, p)
+
+    # Preserve headroom at both ends of RG8. The shader mixes 72% R and 28% G
+    # before smoothstep(.16, .84), so keep both distributions near mid-grey.
+    def contrast(field, gain):
+        return .5+.495*np.tanh(gain*(field-field.mean())/field.std())
+
+    return codec.quant(np.stack((contrast(density, .96), contrast(soot, .94)), axis=-1))
 
 
 def texture(image, fmt):
