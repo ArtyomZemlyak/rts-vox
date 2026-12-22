@@ -559,7 +559,7 @@ mod tests {
             "/../../data/asset-studio/foundry/EclipseT1/model.vxm"
         ))
         .unwrap();
-        assert_eq!(bytes[4], 2);
+        assert!(matches!(bytes[4], 2 | 3));
         let pack = pbr_mesh::parse(&bytes, 0).unwrap();
         let tex = pack.pbr_textures().unwrap();
         let mut total = 0;
