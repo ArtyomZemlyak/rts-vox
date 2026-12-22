@@ -429,7 +429,7 @@ pub(crate) fn encode_wkm3_entry(
 #[test]
 fn world_props_readback_rejects_truncation_and_invalid_owners() {
     let lib = decode(SHAPES).unwrap();
-    assert_eq!(lib.len(), 32);
+    assert_eq!(lib.len(), 38);
     assert!(decode(&SHAPES[..SHAPES.len() - 1]).is_none());
     for (name, entry) in &lib {
         assert!(
@@ -440,7 +440,11 @@ fn world_props_readback_rejects_truncation_and_invalid_owners() {
             entry.mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some(),
             "{name} missing TANGENT"
         );
-        assert_eq!(entry.material.cull_mode.is_none(), name == "grass");
+        assert_eq!(
+            entry.material.cull_mode.is_none(),
+            matches!(entry.material.alpha_mode, AlphaMode::Mask(_)) || name == "grass",
+            "{name} cull_mode mismatch"
+        );
     }
     let tri_weights = pine_lod_triangles(&lib);
     assert!(tri_weights[0] > tri_weights[1] && tri_weights[1] > tri_weights[2]);
