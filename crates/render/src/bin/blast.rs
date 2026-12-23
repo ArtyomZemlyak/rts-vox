@@ -1735,7 +1735,7 @@ fn main() {
         .insert_resource(studio_maps)
         .insert_resource(preloaded_faction)
         .insert_resource(mood)
-        .add_systems(PostUpdate, (world_quality::publish, world_bindings::publish, world_bindings::animate, world_bindings::sync_village_lights, camera_impulse::post_apply)
+        .add_systems(PostUpdate, (world_quality::sync_lighting, world_quality::publish, world_bindings::publish, world_bindings::animate, world_bindings::sync_village_lights, camera_impulse::post_apply)
             .chain().before(bevy::transform::TransformSystems::Propagate))
         .insert_resource(PolygonModels(polygon_models))
         .init_resource::<ModelFeedback>()

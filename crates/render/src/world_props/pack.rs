@@ -9,6 +9,7 @@ use bevy::{
 use std::collections::BTreeMap;
 
 pub const SHAPES: &[u8] = include_bytes!("../../../../data/asset-studio/world/mesh.bin");
+pub const PROVING_GROUND: &[u8] = include_bytes!("../../../../data/asset-studio/world/proving-ground-v2.bin");
 pub const MAPS: [&[u8]; 9] = [
     include_bytes!("../../../../data/asset-studio/world/alpine.bin"),
     include_bytes!("../../../../data/asset-studio/world/quarries.bin"),
@@ -18,7 +19,7 @@ pub const MAPS: [&[u8]; 9] = [
     include_bytes!("../../../../data/asset-studio/world/wind-ridge.bin"),
     include_bytes!("../../../../data/asset-studio/world/basalt-rift.bin"),
     include_bytes!("../../../../data/asset-studio/world/caldera.bin"),
-    include_bytes!("../../../../data/asset-studio/world/proving-ground-v2.bin"),
+    PROVING_GROUND,
 ];
 
 /// `WKM3` per-mesh material flags (`mat_flags: u8`).

@@ -145,7 +145,7 @@ pub struct GasParams {
     /// Canopy transmission, sky occlusion, indirect gain and padding.
     pub gi_knobs: Vec4,
     pub key_rgb: Vec4, // linear RGB and cloud amplitude
-    pub world_quality: Vec4, // smooth, simulation seconds, modern lighting, optical water
+    pub world_quality: Vec4, // smooth, simulation seconds, lighting (0 legacy / 1 modern / 2 range), optical water
     /// xz centre, age and amplitude. Zero amplitude terminates the active prefix.
     pub ripples: [Vec4; 8],
     pub pressure: [Vec4; 8],
@@ -1864,6 +1864,7 @@ struct Pipeline {
     terrain_layout: BindGroupLayoutDescriptor,
     terrain_prepass: CachedRenderPipelineId,
     water: crate::water_optics::WaterDepth,
+    range_sky: TextureView,
     terrain_pbr: terrain_pbr::TerrainPbrGpu,
     world_vfx: world_vfx::WorldVfxGpu,
 }
@@ -1963,6 +1964,25 @@ struct DrawId {
     terrain: CachedRenderPipelineId,
 }
 
+/// Upper 90 degrees of the Kloofendal sky. Immutable for the pipeline's
+/// lifetime, like the water normals, so cached bind groups can share it.
+fn range_sky_view(device: &RenderDevice, queue: &RenderQueue) -> TextureView {
+    let pixels: &[u8; 4096 * 1024 * 2] =
+        include_bytes!("../../../data/asset-studio/world/range-sky.bin");
+    let desc = TextureDescriptor {
+        label: Some("range sky log radiance / warmth"),
+        size: Extent3d { width: 4096, height: 1024, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rg8Unorm,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    };
+    device.create_texture_with_data(queue, &desc, TextureDataOrder::MipMajor, pixels)
+        .create_view(&TextureViewDescriptor::default())
+}
+
 fn composite_layout() -> BindGroupLayoutDescriptor {
     BindGroupLayoutDescriptor::new(
         "gas composite",
@@ -1998,6 +2018,7 @@ fn composite_layout() -> BindGroupLayoutDescriptor {
                 (30, texture_2d(TextureSampleType::Float { filterable: true })),
                 (31, texture_3d(TextureSampleType::Float { filterable: true })),
                 (32, sampler(SamplerBindingType::Filtering)),
+                (33, texture_2d(TextureSampleType::Float { filterable: true })),
             ),
         ),
     )
@@ -2430,6 +2451,7 @@ fn init(
         terrain_layout,
         terrain_prepass,
         water: crate::water_optics::WaterDepth::new(&device,&cache,shaders.terrain.clone()),
+        range_sky: range_sky_view(&device, &queue),
         terrain_pbr: terrain_pbr::TerrainPbrGpu::load(&device, &queue),
         world_vfx: world_vfx::WorldVfxGpu::load(&device, &queue),
     });
@@ -3780,6 +3802,7 @@ fn composite(
                     (30, &pipeline.world_vfx.water_foam_view),
                     (31, &pipeline.world_vfx.curl_worley_3d_view),
                     (32, &pipeline.world_vfx.sampler),
+                    (33, &pipeline.range_sky),
                 )),
             );
             pipeline.cached_composite_groups[idx] = Some((comp_tex, comp_smp, comp_buf, bg));
@@ -3850,13 +3873,13 @@ mod lighting_tests {
     fn composite_layout_exposes_gi_to_fragment_stage() {
         let layout = composite_layout();
         assert_eq!(layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 21, 23, 29, 30, 31, 32]);
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 21, 23, 29, 30, 31, 32, 33]);
         let comp_textures = layout
             .entries
             .iter()
             .filter(|e| matches!(e.ty, BindingType::Texture { .. }))
             .count();
-        assert_eq!(comp_textures, 13, "composite_layout must stay at 13/16 sampled textures");
+        assert_eq!(comp_textures, 14, "13 scene/VFX textures plus the range sky");
         let plume_layout = plume_half_layout();
         assert_eq!(
             plume_layout.entries.iter().map(|e| e.binding).collect::<Vec<_>>(),
@@ -3907,6 +3930,7 @@ mod lighting_tests {
         for forbidden in [
             "water_normal_tex",
             "water_foam_tex",
+            "range_sky_tex",
             "curl_worley_3d",
             "vfx_sampler",
         ] {

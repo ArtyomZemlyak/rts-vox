@@ -3,7 +3,7 @@
 //! Strictly read-only observer of `Scene` / `sim.world` / `sim.water` / `GasInput`:
 //! - Maintains a bounded `6×6` ring of at most `36` batched `16×16 m` (`160×160` voxel) `Mesh3d` tiles
 //!   around the active camera focus (both `Orthographic` overview and `Perspective` views).
-//! - Shares **1** `Handle<StandardMaterial>` (`AlphaMode::Opaque`, `double_sided: true`,
+//! - Shares **1** `Handle<StandardMaterial>` (opaque blades or masked meadow sprays,
 //!   `cull_mode: None`, `NotShadowCaster`) so grass automatically receives real Bevy
 //!   `DirectionalLight` shadows, voxel terrain shadows, `Atmosphere` IBL, moving cloud shadows,
 //!   and `AgX` tone mapping with zero custom `.wgsl` shaders.
@@ -61,7 +61,7 @@ pub struct GrassTile {
 /// CPU-side record for one live tile in the bounded `6×6` ring.
 struct TileRecord {
     entity: Entity,
-    mesh: Handle<Mesh>,
+    mesh: Option<Handle<Mesh>>,
     triangles: usize,
     tufts: usize,
     dirty: bool,
@@ -71,6 +71,7 @@ struct TileRecord {
 #[derive(Resource, Default)]
 pub struct GrassField {
     material: Option<Handle<StandardMaterial>>,
+    meadow: bool,
     tiles: BTreeMap<[i32; 2], TileRecord>,
     generation: Option<u64>,
     last_terrain_revision: u64,
@@ -120,6 +121,7 @@ pub struct TileGeometry {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub colors: Vec<[f32; 4]>,
+    pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     pub tuft_count: usize,
     pub border_tuft_count: usize,
@@ -133,14 +135,18 @@ impl TileGeometry {
 
     /// Convert to a Bevy `Mesh` ready for `Mesh3d`.
     pub fn into_mesh(self) -> Mesh {
-        Mesh::new(
+        let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
-        .with_inserted_indices(Indices::U32(self.indices))
+        .with_inserted_indices(Indices::U32(self.indices));
+        if !self.uvs.is_empty() {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs);
+        }
+        mesh
     }
 }
 
@@ -616,6 +622,37 @@ fn choose_tuft_style(
     }
 }
 
+/// Two intersecting cutouts per site. This keeps the original triangle budget
+/// even with dense grass. Shade towards the ground and lean into the light so
+/// the same clumps read as a continuous canopy from above.
+fn emit_meadow(out: &mut TileGeometry, at: Vec3, clump: f32, trimmed: bool, seed: u32) {
+    let roll = |s| hash_u01(mix32(seed ^ s));
+    let high = (1.8 + 2.45 * clump) * (0.77 + 0.75 * roll(1)) * if trimmed { 0.77 } else { 1.0 };
+    let width = 3.9 + 1.65 * clump + roll(2) * 1.9;
+    let hay = ((0.60 - clump) * 1.55 + roll(3) * 0.22).clamp(0.0, 1.0);
+    let color = Vec3::new(0.29, 0.42, 0.49).lerp(Vec3::new(0.62, 0.44, 0.44), hay)
+        * (0.81 + 0.34 * roll(4));
+    let base = at - Vec3::Y * 0.52;
+    let tip = base + Vec3::new(0.34, 1.0, 0.16) * high;
+    let heading = roll(5) * std::f32::consts::PI;
+    for angle in [heading, heading + 1.34 + roll(6) * 0.5] {
+        let (s, c) = angle.sin_cos();
+        let axis = Vec3::new(s, 0.0, c);
+        let lean = Vec3::new(-c, 0.0, s) * high * 0.37;
+        let i = out.positions.len() as u32;
+        for (u, v) in [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)] {
+            let side = axis * (u * 2.0 - 1.0);
+            let pos = if v > 0.5 { base + side * width } else { tip + lean + side * width };
+            let n = (Vec3::Y + side * 0.28 + lean * 0.08).normalize();
+            out.positions.push(pos.to_array());
+            out.normals.push(n.to_array());
+            out.colors.push((color * (1.12 - 0.72 * v)).extend(1.0).to_array());
+            out.uvs.push([u, v]);
+        }
+        out.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+    }
+}
+
 /// Emit one photorealistic multi-blade tuft (`3..=5` curved 2-segment tapered blades,
 /// `9..=15` triangles) with root-to-tip AO/sunlit gradient and upward-biased spherical-bent normals.
 fn emit_tuft(
@@ -735,8 +772,10 @@ pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
         return out;
     }
 
-    let cells = TILE_SIZE / GRID_STEP;
     let layout = sim.layout.as_ref();
+    let meadow = layout.is_some_and(super::world_bindings::proving_ground);
+    let step = if meadow { 5 } else { GRID_STEP };
+    let cells = TILE_SIZE / step;
 
     for gz in 0..cells {
         for gx in 0..cells {
@@ -746,11 +785,16 @@ pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
             let cell_x = tx * cells + gx;
             let cell_z = tz * cells + gz;
             let seed = hash2i(cell_x, cell_z, 0x6c8e_9cf5);
-            let jx = 1 + (seed % (GRID_STEP as u32 - 2)) as i32;
-            let jz = 1 + ((seed >> 6) % (GRID_STEP as u32 - 2)) as i32;
-            let wx = origin_x + gx * GRID_STEP + jx;
-            let wz = origin_z + gz * GRID_STEP + jz;
+            let jx = 1 + (seed % (step as u32 - 2)) as i32;
+            let jz = 1 + ((seed >> 6) % (step as u32 - 2)) as i32;
+            let wx = origin_x + gx * step + jx;
+            let wz = origin_z + gz * step + jz;
 
+            // The narrow expansion joints between the slabs expose soil.
+            // Keep the entire firing apron and access aisles clear.
+            if meadow && (5312..5808).contains(&wx) && (3456..3692).contains(&wz) {
+                continue;
+            }
             let Some(sample) = validate_site(sim, wx, wz) else {
                 continue;
             };
@@ -761,16 +805,24 @@ pub fn build_tile_geometry(sim: &BlastRange, tx: i32, tz: i32) -> TileGeometry {
             let shelter = if sample.under_canopy { 0.65 } else { 0.0 };
             let verge = border.max(shelter) * (0.38 + 0.62 * site.verge);
             let fertility = if sample.mat == MAT_GRASS { 1.0 } else { 0.46 };
-            if spawn_roll >= (site.cover * fertility).max(verge) {
+            let cover = if meadow { 0.54 + 0.55 * site.cover } else { site.cover };
+            if spawn_roll >= (cover * fertility).max(verge) {
                 continue;
             }
 
             let clump = (0.68 * site.cover + 0.32 * site.clump).max(verge);
             let trimmed = in_cleared_range_apron(layout, wx, wz);
-            let style = choose_tuft_style(sample, clump, border, trimmed, seed);
             let sub_x = (wx - origin_x) as f32 + 0.5 + (hash_u01(mix32(seed ^ 0x101)) - 0.5) * 0.6;
             let sub_z = (wz - origin_z) as f32 + 0.5 + (hash_u01(mix32(seed ^ 0x202)) - 0.5) * 0.6;
 
+            if meadow {
+                let at = Vec3::new(sub_x, sample.y as f32, sub_z);
+                emit_meadow(&mut out, at, clump, trimmed && border < 0.5, seed);
+                out.tuft_count += 1;
+                out.border_tuft_count += usize::from(border > 0.0);
+                continue;
+            }
+            let style = choose_tuft_style(sample, clump, border, trimmed, seed);
             let before = out.triangle_count();
             emit_tuft(&mut out, sub_x, sample.y as f32, sub_z, style, seed);
             if out.triangle_count() > before {
@@ -907,7 +959,9 @@ fn grass_material() -> StandardMaterial {
 fn despawn_all_tiles(commands: &mut Commands, field: &mut GrassField, meshes: &mut Assets<Mesh>) {
     for (_, rec) in std::mem::take(&mut field.tiles) {
         commands.entity(rec.entity).despawn();
-        meshes.remove(rec.mesh.id());
+        if let Some(mesh) = rec.mesh {
+            meshes.remove(mesh.id());
+        }
     }
 }
 
@@ -944,10 +998,16 @@ fn sync_grass(
     mut field: ResMut<GrassField>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: Option<ResMut<Assets<Image>>>,
 ) {
     // 1. Cleanly despawn everything on scene generation reset (map switch / restart).
     if field.generation != Some(scene.generation) {
         despawn_all_tiles(&mut commands, &mut field, &mut meshes);
+        let meadow = scene.sim.layout.as_ref().is_some_and(super::world_bindings::proving_ground);
+        if field.meadow != meadow {
+            field.material = None;
+            field.meadow = meadow;
+        }
         field.generation = Some(scene.generation);
         field.last_terrain_revision = gas.terrain_revision;
         field.last_removed = scene.sim.removed;
@@ -1035,7 +1095,9 @@ fn sync_grass(
     for coord in to_remove {
         if let Some(rec) = field.tiles.remove(&coord) {
             commands.entity(rec.entity).despawn();
-            meshes.remove(rec.mesh.id());
+            if let Some(mesh) = rec.mesh {
+                meshes.remove(mesh.id());
+            }
         }
     }
 
@@ -1069,38 +1131,59 @@ fn sync_grass(
         LIVE_BUILD_BUDGET
     };
 
+    let meadow = field.meadow;
     let shared_mat = field
         .material
-        .get_or_insert_with(|| materials.add(grass_material()))
+        .get_or_insert_with(|| {
+            let mut mat = grass_material();
+            if let (true, Some(imgs)) = (meadow, images.as_mut()) {
+                let atlas = super::world_bindings::foliage_cutout(include_bytes!(
+                    "../../../../../data/asset-studio/world/range-meadow.rgba"
+                ));
+                mat.base_color_texture = Some(imgs.add(atlas));
+                mat.double_sided = false;
+                mat.alpha_mode = AlphaMode::Mask(0.42);
+            }
+            materials.add(mat)
+        })
         .clone();
 
     for (coord, _) in pending.into_iter().take(budget) {
         let geom = build_tile_geometry(&scene.sim, coord[0], coord[1]);
         let tris = geom.triangle_count();
         let tufts = geom.tuft_count;
-        let mesh_handle = meshes.add(geom.into_mesh());
+        // Bevy cannot allocate a zero-byte mesh. Keep the ring entry so a
+        // bare tile is cached and can become grassy again after an edit.
+        let mesh_handle = (tris != 0).then(|| meshes.add(geom.into_mesh()));
 
         if let Some(existing) = field.tiles.get_mut(&coord) {
             let old_mesh = std::mem::replace(&mut existing.mesh, mesh_handle.clone());
-            meshes.remove(old_mesh.id());
+            if let Some(mesh) = old_mesh {
+                meshes.remove(mesh.id());
+            }
             existing.triangles = tris;
             existing.tufts = tufts;
             existing.dirty = false;
-            commands
-                .entity(existing.entity)
-                .insert((Mesh3d(mesh_handle), Visibility::Inherited));
+            let mut entity = commands.entity(existing.entity);
+            if let Some(mesh) = mesh_handle {
+                entity.insert((Mesh3d(mesh), Visibility::Inherited));
+            } else {
+                entity.remove::<Mesh3d>();
+            }
         } else {
             let origin = Vec3::new((coord[0] * TILE_SIZE) as f32, 0.0, (coord[1] * TILE_SIZE) as f32);
-            let entity = commands
+            let mut tile = commands
                 .spawn((
                     GrassTile { coord },
-                    Mesh3d(mesh_handle.clone()),
                     MeshMaterial3d(shared_mat.clone()),
                     Transform::from_translation(origin),
                     Visibility::Inherited,
                     NotShadowCaster,
-                ))
-                .id();
+                ));
+            if let Some(mesh) = mesh_handle.clone() {
+                tile.insert(Mesh3d(mesh));
+            }
+            let entity = tile.id();
             field.tiles.insert(
                 coord,
                 TileRecord {

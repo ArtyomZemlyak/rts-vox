@@ -36,6 +36,7 @@ struct GasRegions {
 @group(0) @binding(30) var water_foam_tex:texture_2d<f32>;
 @group(0) @binding(31) var curl_worley_3d:texture_3d<f32>;
 @group(0) @binding(32) var vfx_sampler:sampler;
+@group(0) @binding(33) var range_sky_tex:texture_2d<f32>;
 
 fn eval_sky_sh(n:vec3<f32>)->vec3<f32> {
     let v=vec4(n,1.0);
@@ -889,7 +890,7 @@ fn sample_planar_ground(
 )->PbrLayerSample {
     let uv_base=vec2(pos.x,-pos.z);
     // Broaden only natural detail mips. Keep the macro tint and stamps sharp.
-    let detail_filter=select(1.0,1.0+0.72*smoothstep(0.48,2.4,px_fp),natural_ground(code));
+    let detail_filter=select(1.0,1.0+0.72*smoothstep(0.48,2.4,px_fp),natural_ground(code) && p.world_quality.z<1.5);
     let ddx_base=vec2(derivs.dpos_dx.x,-derivs.dpos_dx.z)*detail_filter;
     let ddy_base=vec2(derivs.dpos_dy.x,-derivs.dpos_dy.z)*detail_filter;
     let center_layer=voxel_to_terrain_layer(code,macro_g,canopy_w,water_near);
@@ -1189,6 +1190,35 @@ fn apron_finish(base:PbrLayerSample,xz:vec2<f32>,derivs:WorldDerivs)->PbrLayerSa
     return s;
 }
 
+// Paint and tyre polishing on the three 14.4 m wide pads. Evaluate only
+// at grade, on the concrete actually left after voxel edits.
+fn range_apron(base:PbrLayerSample,xz:vec2<f32>,fp:f32)->PbrLayerSample {
+    var s=base;
+    let bay=clamp(round((xz.x-5560.0)/160.0),-1.0,1.0);
+    let dx=xz.x-5560.0-bay*160.0;
+    let dz=xz.y-3460.0;
+    let aa=clamp(fp*0.68,0.12,2.1);
+    let wear=noise2_grad(xz/14.0).x*0.39+base.height*0.61;
+    s.albedo*=vec3(0.62,0.69,0.73)*(0.72+0.52*wear);
+    if abs(dx)<72.0 && dz>=0.0 && dz<228.0 {
+        let d=abs(dx);
+        let dash=abs(fract(dz/37.0)-0.5)*37.0;
+        let guide=max(d-0.8,dash-10.0);
+        let line=max(abs(d-28.0)-0.72,abs(dz-112.0)-102.0);
+        let bar=max(abs(dz-103.0)-1.5,d-28.0);
+        let edge=max(abs(d-60.0)-1.3,abs(dz-112.0)-102.0);
+        let paint=1.0-smoothstep(-aa,aa,min(min(guide,bar),min(line,edge)));
+        let stripe=select(vec3(0.51,0.51,0.45),vec3(0.76,0.41,0.055),d>46.0 || d<2.1);
+        let offset=dx+sin(dz*0.032+bay)*1.1;
+        let rubber=(1.0-smoothstep(1.7,5.7+aa,abs(abs(offset)-12.8)))
+            *smoothstep(0.14,0.72,wear);
+        s.albedo=mix(s.albedo,stripe,paint*smoothstep(0.24,0.59,wear)*0.82);
+        s.albedo*=1.0-rubber*0.63;
+        s.roughness=clamp(s.roughness-rubber*0.18-paint*0.08,0.32,0.93);
+    }
+    return s;
+}
+
 fn evaluate_planar_pbr_sample(
     code:u32,
     pos:vec3<f32>,
@@ -1206,6 +1236,9 @@ fn evaluate_planar_pbr_sample(
     // damaged concrete, slag and the entire blast deposit bypass it.
     if code==2u && face_n.y>=0.78 && stamps.blast_fracture==0.0 && stamps.scorch_matte==0.0 {
         samp=apron_finish(samp,pos.xz,derivs);
+        if p.world_quality.z>1.5 && abs(pos.y-(p.terrain_wrap.w-1.0))<1.0 {
+            samp=range_apron(samp,pos.xz,px_fp);
+        }
     }
     let uv_xz=vec2(pos.x,-pos.z);
     let ddx_xz=vec2(derivs.dpos_dx.x,-derivs.dpos_dx.z);
@@ -1571,6 +1604,75 @@ fn evaluate_terrain_pbr_procedural(
 // Scanned CC0 12-layer PBR evaluation with 1-layer fast path, Frostbite height-splat
 // biomes, 2-axis triplanar cliffs, macro variation, wet crater mud & charred ash.
 // Called EXCLUSIVELY from terrain_fragment (never composite `fragment`).
+// Combine the scans at boot, vehicle and hillside scales. All variation is
+// fixed in world coordinates, so it survives window moves and camera cuts.
+fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDerivs,
+    footprint:f32,grain:f32,wet:f32)->TerrainPbr {
+    var s=src;
+    let xy=pos.xz;
+    let valley=noise2_grad(rot_anti_tile(xy)/245.0+vec2(0.7,5.9)).x;
+    let swale=noise2_grad(xy/65.0+vec2(valley*1.6,-valley)).x;
+    let broken=noise2_grad(rot_anti_tile(xy)/17.0+vec2(swale,grain)).x;
+    let cover=saturate(valley*0.49+swale*0.32+broken*0.19+(grain-0.5)*0.27);
+    let rugged=smoothstep(0.17,0.59,1.0-n.y);
+    let rock=max(select(0.0,1.0,code==6u),rugged);
+    var meadow=select(0.0,1.0,code==7u || code==1u);
+    let shore=xy-vec2(4968.0,3800.0);
+    if abs(shore.x)<180.0 && abs(shore.y)<180.0 && rock<0.5 {
+        // The 1.6 m authored sample cells are much coarser than this bank.
+        // Blend silt to turf according to the submerged shelf and wash line.
+        let radius=length(vec2(shore.x-12.0*sin(shore.y/37.0),shore.y*0.78));
+        let shelf=smoothstep(29.0,64.0,radius+14.0*(swale-0.5)+16.0*(broken-0.5));
+        meadow=mix(shelf,meadow,smoothstep(96.0,164.0,radius));
+        meadow*=1.0-wet;
+    }
+    let live=1.0-smoothstep(0.32,0.68,cover);
+    let y=dot(s.albedo,vec3(0.2126,0.7152,0.0722));
+    let turf=mix(vec3(0.95,0.74,0.36),vec3(0.29,0.53,0.18),live);
+    let root=smoothstep(0.37,0.74,broken*0.48+grain*0.52);
+    let grass=min(y,0.135)*turf*mix(0.65,1.37,root);
+    s.albedo=mix(s.albedo,grass,meadow*(1.0-rock)*0.91);
+    if rock>0.0 {
+        // A second scale of fractured bedrock, projected obliquely to
+        // maintain detail on both the steep face and its horizontal ledges.
+        let wall=abs(n.y)<0.73;
+        let right=select(vec3(1.0,0.0,0.0),vec3(0.0,0.0,1.0),wall && abs(n.x)>abs(n.z));
+        let up=select(vec3(0.0,0.0,-1.0),vec3(0.0,1.0,0.0),wall);
+        let axis=right*0.943+up*0.333;
+        let dip=up*0.943-right*0.333;
+        let uv=vec2(dot(pos,axis),dot(pos,dip))/204.0;
+        let dx=vec2(dot(derivs.dpos_dx,axis),dot(derivs.dpos_dx,dip))/204.0;
+        let dy=vec2(dot(derivs.dpos_dy,axis),dot(derivs.dpos_dy,dip))/204.0;
+        let strata=sample_pbr_layer(6u,uv,dx,dy);
+        let groove=smoothstep(0.27,0.77,strata.height*0.72+grain*0.28);
+        let relief=axis*strata.normal_xy.x+dip*strata.normal_xy.y;
+        let chipped=safe_direction(s.normal+(relief-n*dot(n,relief))*0.84);
+        let stain=mix(vec3(0.21,0.25,0.27),vec3(0.85,0.76,0.62),groove);
+        let face=mix(s.albedo,strata.albedo,0.36)*stain*(0.62+0.68*swale);
+        s.albedo=mix(s.albedo,face,rock);
+        s.normal=safe_direction(mix(s.normal,chipped,rock));
+        s.ao*=mix(1.0,0.56+0.44*groove,rock);
+    }
+    if code==8u {
+        // Compacted fine aggregate in the three firing lanes. Two ruts
+        // follow each approach and peter out at the armoured door.
+        let bay=clamp(round((xy.x-5560.0)/160.0),-1.0,1.0);
+        let run=xy.y-3688.0;
+        let offset=xy.x-5560.0-bay*160.0+sin(run*0.021+bay)*2.7;
+        let width=abs(abs(offset)-12.8);
+        let aa=max(footprint,0.25);
+        let imprint=(1.0-smoothstep(2.2,4.7+aa,width+grain-0.5))
+            *smoothstep(-2.0,6.0,run)*(1.0-smoothstep(390.0+bay*85.0,442.0+bay*85.0,run));
+        let ribs=0.5+0.5*cos(3.55*run+offset*0.35);
+        let tread=imprint*(0.47+0.36*swale+0.17*ribs*octave_fade(0.57,aa));
+        let dirt=mix(vec3(0.47,0.37,0.29),vec3(0.91,0.80,0.67),cover);
+        s.albedo*=mix(dirt,vec3(1.0),meadow)*(1.0-0.59*tread);
+        s.roughness=clamp(s.roughness-0.21*tread,0.24,0.94);
+    }
+    s.f0=mix(s.f0,0.023,meadow*(1.0-wet)*(1.0-rock));
+    return s;
+}
+
 fn evaluate_terrain_pbr(
     code:u32,
     pos:vec3<f32>,
@@ -1741,6 +1843,15 @@ fn evaluate_terrain_pbr(
         f0=mix(0.040,0.068,crack);
     }
 
+    if p.world_quality.z>1.5 && is_natural && stamps.blast_fracture<0.02 && !submerged {
+        let local=range_ground(TerrainPbr(albedo,n_world,roughness,f0,ao,crevice),
+            code,pos,face_n,derivs,px_fp,height_val,wet);
+        albedo=local.albedo;
+        n_world=local.normal;
+        roughness=local.roughness;
+        ao=local.ao;
+        f0=local.f0;
+    }
     albedo*=stamps.albedo_mul;
     roughness=clamp(roughness+stamps.roughness_delta,0.08,0.96);
     if stamps.scorch_matte>0.01 {
@@ -1832,6 +1943,14 @@ fn terrain_pbr_specular(
 
 fn cloud_light(pos:vec3<f32>)->f32 {
     if p.key_rgb.w<=0.0 || p.look.y!=0.0 {return 1.0;}
+    if p.world_quality.z>1.5 {
+        // Two moving cloud scales cast common pools of shade across both
+        // voxel surfaces and forward-lit meshes. Units are decimetres.
+        let track=pos.xz+vec2(14.0,6.0)*p.world_quality.y;
+        let banks=noise2_grad(rot_anti_tile(track)*0.0016+vec2(11.9,3.8)).x;
+        let wisps=noise2_grad(track*0.0043+vec2(6.7,1.9)).x;
+        return 1.0-p.key_rgb.w*smoothstep(0.39,0.72,banks*0.74+wisps*0.26);
+    }
     let uv=pos.xz+p.sun.xz*((2200.0-pos.y)/max(0.16,p.sun.y))+vec2(11.0,4.0)*p.world_quality.y;
     let uv_rot=rot_anti_tile(uv)*(1.0/2900.0);
     let cover=mix(noise2_grad(uv*(1.0/1180.0)).x,noise2_grad(uv_rot).x,0.40);
@@ -1866,6 +1985,20 @@ fn aerial_haze_factors(
 )->AerialHaze {
     let delta=world_pos-ray_origin;
     let dist=length(delta);
+    if p.world_quality.z>1.5 && !is_ortho {
+        let view=delta/max(0.001,dist);
+        let sunward=pow(saturate(0.5+0.5*dot(view,sun_dir)),6.0);
+        let twilight=1.0-smoothstep(0.16,0.36,sun_dir.y);
+        let ground=max(0.0,p.terrain_wrap.w-1.0);
+        let altitude=max(0.0,(world_pos.y+ray_origin.y)*0.5-ground);
+        let depth=max(dist-470.0,0.0);
+        let tau=depth*(0.000047+0.000082*exp(-altitude*0.005))
+            +max(depth-1800.0,0.0)*0.00018;
+        let trans=exp(-tau);
+        let horizon=mix(vec3(0.21,0.33,0.51),vec3(0.32,0.31,0.41),twilight);
+        let glow=vec3(0.39,0.235,0.13)*sunward*(1.0+twilight);
+        return AerialHaze((horizon+glow)*(1.0-trans),trans);
+    }
     if sky_param.w<=0.0 {
         // Modern moods: strictly 0% haze/mist closer than 1400 voxels (140 m) or in ortho views so
         // foreground/midground stays razor-sharp; subtle height-dependent valley mist beyond 140 m
@@ -2386,6 +2519,9 @@ fn sample_plume_bilateral(
     }
     let vertical_scale=length(vec3(p.clip_from_world[0].y,p.clip_from_world[1].y,p.clip_from_world[2].y));
     var horizon_dist=maxdist;
+    if p.world_quality.z>1.5 && !is_ortho && d<=0.0 && rd.y>=0.0 && p.key_rgb.r>p.key_rgb.b {
+        bg=vec4(range_sky(rd,sun,bg.rgb),bg.a);
+    }
     if wet_pixel {
         let bed=p.world_from_clip*vec4(ndc,max(bed_depth,0.00001),1.0);
         let water=liquid_light(input.uv,px,full_dims,world_pos,bed.xyz/bed.w,rd,sun,bg.rgb);
@@ -2856,4 +2992,25 @@ fn composite_plume(
         }
     }
     return vec4(plume.xyz+back*plume.w,1.0);
+}
+
+// Upper-hemisphere HDR, aligned in azimuth and elevation to the live key.
+// Keep the atmosphere's solar disc and circumsolar glare. The scan has no
+// terrain or horizon geometry. Depth, shadows and fog remain camera-driven.
+fn range_sky(rd:vec3<f32>,sun:vec3<f32>,atmosphere:vec3<f32>)->vec3<f32> {
+    let azimuth=atan2(rd.x*sun.z-rd.z*sun.x,dot(rd.xz,sun.xz));
+    let elevation=asin(clamp(rd.y,0.0,1.0));
+    let key=asin(clamp(sun.y,0.01,0.99));
+    let latitude=select(0.660*elevation/key,0.660+0.9107963*(elevation-key)/(1.5707963-key),elevation>key);
+    let uv=vec2(fract(0.59949+azimuth*0.15915494),clamp(1.0-latitude*0.63661977,0.0005,0.9995));
+    let hdr=textureSampleLevel(range_sky_tex,vfx_sampler,uv,0.0).rg;
+    let light=exp2(hdr.r*6.0-4.0);
+    let blue=clamp((0.505-hdr.g)*4.5,-0.23,1.0);
+    let sky=vec3(1.0-blue*0.69,1.0-blue*0.12,1.0+blue*1.33)*light;
+    let dusk=1.0-smoothstep(0.16,0.37,sun.y);
+    let tint=mix(vec3(1.08,1.04,1.0),vec3(1.42,0.76,0.57),dusk*(1.0-saturate(blue)));
+    let haze=pow(saturate(dot(rd,sun)),16.0);
+    let air=sky*tint*mix(1.92,1.13,dusk)+vec3(1.6,0.58,0.17)*dusk*haze;
+    let disc=smoothstep(0.9988,0.99997,dot(rd,sun));
+    return mix(air,max(atmosphere,air),disc);
 }

@@ -54,9 +54,9 @@ SHORE_ROCKS = (
 # Backstop outcrops in dm. Crest X/Z, widths on either side of the
 # fracture, horizontal drift towards the toe, and uplift above the bank.
 RIDGE_SPURS = (
-    (5240,4504, 104,48, -56,48),
+    (5240,4504, 80,48, -56,66),
     (5512,4616,  48,80,  64,39),
-    (5784,4520,  64,40, -32,52),
+    (5784,4520,  64,40, -32,68),
     (5960,4600,  40,96,  72,43),
 )
 
@@ -94,15 +94,60 @@ WOODS = (
     (220,2870,1790,5020,78), (620,4880,2220,6770,62), (1260,6890,3180,9250,80),
     (3220,7380,5400,9720,68), (5240,8070,7080,9580,54), (3240,5830,3910,6490,67),
     (2800,160,4520,1580,72), (4600,740,6390,2500,66), (6560,320,9060,2680,78),
-    (7610,3200,9780,5100,73), (8030,5160,9740,7100,58), (6240,4140,6890,4800,76),
-    (4530,3440,4870,4200,89), (4890,3880,5290,4490,91),
-    (5830,3910,6120,4480,97), (6320,3430,6630,3980,74),
+    (7610,3200,9780,5100,73), (8030,5160,9740,7100,58), (6080,3990,6840,4890,94),
+    (4530,3440,4870,4200,89), (4780,3860,5310,4510,96),
+    (5830,3910,6120,4480,97), (6300,3400,6710,4090,88),
 )
 
 
 def smooth(t):
     t = min(1., max(0., t))
     return t * t * (3 - 2 * t)
+
+
+# Fault blocks behind the firing range. The road and base grading masks
+# still take precedence. Each block has a distinct strike and erosion fan.
+OUTCROPS = (
+    (6970, 5050, 1000, 740, 466, .38),
+    (6350, 4940, 520, 670, 315, -.29),
+    (8070, 4870, 860, 1140, 342, .62),
+    (4390, 4930, 820, 560, 353, -.55),
+    (3710, 4120, 590, 990, 272, .14),
+    (5250, 5930, 1080, 660, 342, .57),
+)
+
+
+def fault_blocks(x, z):
+    if not (2700 < x < 9300 and 2800 < z < 6900):
+        return 0
+    peak = 0
+    for cx, cz, width, length, lift, strike in OUTCROPS:
+        dx, dz = x - cx, z - cz
+        u = (dx + strike*dz) / width
+        v = (dz - strike*dx) / length
+        if abs(u) >= 1 or abs(v) >= 1:
+            continue
+        crest = .14*sin(5*u) + .065*sin(17*u + .8)
+        flank = abs(v - crest) * (1.35 if v < crest else .94)
+        ribs = abs(sin(16*u + 3*v + .48*sin(33*u - 5*v)))
+        ribs += .4*abs(sin(37*u - 9*v + cos(28*v)))
+        lobe = 1 - max(abs(u), flank) - .32*min(abs(u), flank)
+        taper = smooth((1-max(abs(u),abs(v)))*4)
+        peak = max(peak, lift * taper * max(0, lobe) * (1.16-.24*ribs))
+    return peak
+
+
+def rock_scarp(x, z, bank, crown):
+    # Jointed shelves on the exposed front. Keep the four buttresses
+    # dominant in silhouette while breaking the straight fall to the yard.
+    toe = smooth((z-4310)/105) * smooth((4640-z)/155)
+    slip = x + .32*z + 12*sin(z/51) + 4*sin(x/19)
+    split = abs(sin(slip/32 + .6*sin(slip/69)))
+    cuts = abs(sin((x-.27*z)/16.5 + .52*cos(z/19)))
+    ledge = smooth((sin((crown+.24*x-.13*z)/19)+.34)*1.45)
+    flank = .45 + .55*smooth((x-5250)/380)
+    return bank * (toe*(26*ledge - 45*split - 16*cuts)
+                   + flank*(17-14*split-8*cuts))
 
 
 def sample(x, z):
@@ -115,6 +160,11 @@ def sample(x, z):
     yard = max(abs(x-5700)-646, abs(z-3700)-580)
     relief = (40 + 64 * edge + 120 * edge**2) * (1.2 + .48*folds + .09*grain)
     rise = relief * smooth((base-2570)/590) * smooth(yard/490) * smooth((abs(x-z)-240)/540)
+    uplift = fault_blocks(x, z)
+    if uplift:
+        margin = smooth((yard-44)/235) * smooth((abs(x-z)-250)/450)
+        margin *= smooth((hypot(x-3380,z-5540)-680)/320)
+        rise = max(rise, uplift * margin)
     mat = 6 if rise > 275 + 55*grain else 0
 
     # Range fan. A scalloped rock face behind an earthen catch bank,
@@ -123,7 +173,8 @@ def sample(x, z):
         crest = 4560 + 46*sin(x/108) + 22*sin(x/51)
         bank = smooth((z-4290)/(crest-4290)) * smooth((5140-z)/(5140-crest))
         bank *= smooth((x-4860)/490) * smooth((6720-x)/720)
-        crown = bank * (214 + 36*grain + 48*sin(x/170))
+        crown = bank * (209 + 29*grain + 52*sin(x/170) + 32*sin(x/93))
+        crown += rock_scarp(x, z, bank, crown)
         # A long, slanting talus fan faces the bays. The shorter reverse
         # slope rejoins the existing skyline just behind each broken rib.
         for cx, cz, left, right, drift, lift in RIDGE_SPURS:
@@ -131,7 +182,7 @@ def sample(x, z):
             if -1 < t < 1:
                 dx = x - cx - drift*t
                 flank = abs(dx) / (left if dx < 0 else right)
-                crown += lift * (1-abs(t)) * max(0, 1-flank)
+                crown += (lift+13) * (1-abs(t)) * max(0, 1-flank)
         debris = 0.
         for cx, cz, drift, width, depth in GULLIES:
             t = (cz-z) / (cz-4290)
@@ -145,7 +196,7 @@ def sample(x, z):
         crown += debris
         if crown > 0:
             rise = max(rise, crown)
-            if crown > 65 + 31*grain + .9*debris:
+            if crown > 89 + 43*grain + .9*debris:
                 mat = 6
             elif debris > 6 + 3*grain:
                 mat = 8
@@ -237,7 +288,42 @@ def heightfield():
     return "".join(f"{h << 4 | m:04x}" for row in grid for h, m in row)
 
 
-def structures():
+# Mature trees in small groups along the drainage course, at the ends of
+# the service roads and behind the target emplacements. X, Z and height
+# in dm. These stems and tapered crowns are real destructible material.
+GROVES = (
+    (4824,3626,56), (4840,3835,58), (4892,3852,52), (4926,3904,68),
+    (4966,3958,61), (5006,3916,50), (5070,3888,57), (5112,3940,63),
+    (5088,3756,49), (5044,3668,62), (5084,3658,61), (5116,3618,53),
+    (4906,3588,65), (4980,3560,47), (5038,3518,61), (5116,3478,67),
+    (5170,3432,51), (5232,3388,65), (5272,3424,47), (5310,3344,55),
+    (5152,3898,55), (5222,3914,68), (5246,3968,49), (5202,4022,63),
+    (5180,4122,58), (5240,4182,68), (5286,4254,49), (5336,4282,61),
+    (5478,4258,53), (5522,4294,60), (5606,4298,51), (5654,4324,68),
+    (5806,4292,64), (5852,4236,68), (5920,4184,55), (5976,4226,58),
+    (5902,4094,67), (5905,4026,58), (5926,3970,52), (5994,3964,66),
+    (6068,4036,60), (6120,4076,57), (6216,4052,67), (6318,3998,57),
+    (6344,3890,58), (6380,3830,68), (6366,3768,63), (6336,3606,52),
+    (6304,3530,68), (6252,3502,56), (6200,3452,49), (6188,3382,61),
+    (6130,3350,53), (6018,3412,49), (5978,3464,64), (5932,3420,52),
+    (5892,3354,55), (5818,3400,50), (5754,3366,59), (5660,3352,54),
+    (5660,3148,55), (5582,3116,57), (5484,3110,63), (5380,3130,52),
+)
+
+
+def tree_root(field, x, z):
+    # Sample the final field, including road grading. The raw sample()
+    # can be one or more voxels higher on the sloping road shoulder.
+    u, du = divmod(x - CELL//2, CELL)
+    v, dv = divmod(z - CELL//2, CELL)
+    def row(j):
+        i = 4*(j*(SIDE//CELL)+u)
+        a,b = int(field[i:i+4],16)>>4, int(field[i+4:i+8],16)>>4
+        return a*(CELL-du)+b*du
+    return (row(v)*(CELL-dv)+row(v+1)*dv+CELL*CELL//2)//(CELL*CELL) - GROUND
+
+
+def structures(field):
     blocks, owners = [], {}
 
     def add(kind, material, x, y, z, u, v, w):
@@ -298,6 +384,15 @@ def structures():
     # Solid terrain clips the fill at seed time. The loader budgets the
     # entire bounding box (88 x 110 x 27), including its dry corners.
     add("", 11, POND_X-44,WATERLINE-27,POND_Z-55, POND_X+44,WATERLINE,POND_Z+55)
+    for x, z, h in GROVES:
+        foot = tree_root(field, x, z)
+        stem = foot + h*4//10
+        radius = h*27//100
+        add("pine", 5, x-2,foot,z-2, x+2,stem,z+2)
+        for low, high, r in ((stem,foot+h*7//10,radius),
+                             (foot+h*7//10,foot+h*9//10,radius*4//5),
+                             (foot+h*9//10,foot+h,radius//2)):
+            add("pine", 4, x-r,low,z-r, x+r,high,z+r)
     return blocks, owners
 
 
@@ -316,7 +411,8 @@ def scenes():
     alpine = (DATA / "range-alpine-pass.ron").read_text("utf8")
     roster = alpine[alpine.index("    units: ["):alpine.index("    roads: [")]
     economy = alpine[alpine.index("    ready:"):alpine.index("    shields:")]
-    blocks, owners = structures()
+    field = heightfield()
+    blocks, owners = structures(field)
     spec = dict(schema="world-kit/1", world_mm=100, map=MAP.relative_to(kit.ROOT).as_posix(),
                 blocks_sha256=sha256(json.dumps(blocks).encode()).hexdigest(), owners=owners)
     rows = [f"        (min: ({x},{y},{z}), max: ({u},{v},{w}), material: {m}),"
@@ -367,7 +463,7 @@ def scenes():
     ],
     heightfield: Some((
         origin: (0,0), cell: {CELL}, size: ({n},{n}),
-        packed: "{heightfield()}",
+        packed: "{field}",
     )),
     shields: [],
     power_milli: [500,1000,2000,4000],

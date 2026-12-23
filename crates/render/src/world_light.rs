@@ -164,7 +164,14 @@ impl Mood {
         })
     }
 
-    pub fn apply(self, mut s: Scene, gas: &mut crate::gas::GasParams) -> Scene {
+    pub fn apply(self, s: Scene, gas: &mut crate::gas::GasParams) -> Scene {
+        self.for_site(s, gas, false)
+    }
+
+    /// Keep mesh and voxel photometry in lockstep. This range faces north:
+    /// the daytime key rakes across the three lanes, and the low evening
+    /// sun falls into the saddle beyond the tower.
+    pub fn for_site(self, mut s: Scene, gas: &mut crate::gas::GasParams, range: bool) -> Scene {
         let (e, a, lux, ev, ibl, rgb, sun_srgb, fill, cloud) = match self {
             Self::Legacy => {
                 gas.sun = (-Vec3::from(crate::look::sun_dir_at(s.sun_elevation, s.sun_azimuth)))
@@ -175,6 +182,28 @@ impl Mood {
                 gas.sky_sh = [Vec4::ZERO; 7];
                 return s;
             }
+            Self::Golden if range => (
+                0.61,
+                -1.86,
+                108000.,
+                12.77,
+                1.15,
+                [1., 0.932, 0.809],
+                [1., 0.971, 0.926],
+                [0.193, 0.267, 0.39],
+                0.43,
+            ),
+            Self::Dusk if range => (
+                0.245,
+                -0.75,
+                48000.,
+                11.59,
+                1.24,
+                [1., 0.69, 0.39],
+                [1., 0.855, 0.691],
+                [0.16, 0.193, 0.305],
+                0.30,
+            ),
             Self::Golden => (
                 0.42,
                 -2.24,
@@ -246,6 +275,11 @@ impl Mood {
             ..Grade::NEUTRAL
         };
         s.bloom = 0.038;
+        if range {
+            s.grade.post_saturation = if self == Self::Dusk { 1.16 } else { 1.22 };
+            s.grade.midtones.contrast = 1.08;
+            s.grade.shadows.gamma = 1.015;
+        }
         s.dof_f_stops = 0.0;
         // Match Bevy's exposed Lambert response to the same incident lux.
         let key = lux * bevy::camera::Exposure { ev100: ev }.exposure() / std::f32::consts::PI;

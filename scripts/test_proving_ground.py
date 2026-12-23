@@ -41,8 +41,9 @@ class ProvingGroundTests(unittest.TestCase):
         blocks, ground = kit.legacy._parse_scene_blocks_and_ground(self.text)
         self.assertEqual(self.owners["blocks"], blocks)
         self.assertEqual(self.owners["ground"], ground)
-        self.assertEqual(len(blocks), 98)
-        self.assertEqual(sum(bool(k) for k in self.owners["kinds"]), 89)
+        self.assertEqual(len(blocks), 98 + 4*len(pg.GROVES))
+        self.assertLessEqual(len(blocks), 384)
+        self.assertEqual(sum(bool(k) for k in self.owners["kinds"]), 89 + 4*len(pg.GROVES))
         for block, kind in zip(blocks, self.owners["kinds"], strict=True):
             self.assertEqual(bool(kind), block[6] not in (0, 11))
             for lo, hi, limit in zip(block[:3], block[3:6], (10000, 1024, 10000)):
@@ -182,6 +183,42 @@ class ProvingGroundTests(unittest.TestCase):
             hits = [(z,m) for a,b,z,u,v,w,m in self.owners["blocks"]
                     if a <= x < u and b <= 290 < v and w > 3570 and m]
             self.assertEqual(min(hits), (target-1, 3))
+
+    def test_groves_keep_support_and_clear_sightlines(self):
+        blocks = self.owners["blocks"]
+        self.assertEqual(len(pg.GROVES), 64)
+        for i, (x,z,h) in enumerate(pg.GROVES):
+            start = 98 + i*4
+            tree = blocks[start:start+4]
+            self.assertEqual([box[-1] for box in tree], [5,4,4,4])
+            self.assertEqual(self.owners["kinds"][start:start+4], ["pine"]*4)
+            self.assertEqual(tree[0][1], self.ground_at(x,z))
+            # The hangar zone clamps ground after heightfield sampling.
+            if 5850 <= x < 6360 and 3390 <= z < 4020:
+                self.assertEqual(tree[0][1], pg.GROUND)
+            self.assertEqual(tree[-1][4] - tree[0][1], h)
+            for a,b in zip(tree,tree[1:]):
+                self.assertEqual(a[4], b[1])
+            for box in tree:
+                lo,y,z0,hi,top,z1,_ = box
+                for other in blocks[:start]:
+                    if not other[-1]:
+                        continue
+                    a,b,c,u,v,w,_ = other
+                    self.assertFalse(lo < u and hi > a and y < v and top > b
+                                     and z0 < w and z1 > c, (i,box,other))
+                for lane in (5400,5560,5720):
+                    self.assertFalse(lo < lane+12 and hi > lane-12 and z0<4210 and z1>3460)
+
+    def test_range_modules(self):
+        if __package__:
+            from .world_recipes import range_industrial
+        else:
+            from world_recipes import range_industrial
+        packed = range_industrial.build()
+        self.assertEqual(packed, range_industrial.DEST.read_bytes())
+        self.assertLess(len(packed), 6_000_000)
+        self.assertEqual((pg.HOME / 'range-sky.bin').stat().st_size, 4096*1024*2)
 
     def test_gallery_pair(self):
         scene, = [s for s in gallery.SCENES if s.path == pg.MAP]

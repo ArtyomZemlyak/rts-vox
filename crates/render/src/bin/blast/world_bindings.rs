@@ -163,6 +163,15 @@ const fn terrain_nibble(mat: u16) -> u32 {
     }
 }
 
+/// Match both the playable range and the solo kit by their destructible
+/// owners, independent of file name, active camera and current zone.
+pub(super) fn proving_ground(map: &RangeLayout) -> bool {
+    static KIT: std::sync::OnceLock<pack::Kit> = std::sync::OnceLock::new();
+    let kit = KIT.get_or_init(|| serde_json::from_slice(pack::PROVING_GROUND)
+        .expect("built-in proving ground kit"));
+    matches_map(kit, map)
+}
+
 fn matches_map(kit: &pack::Kit, map: &RangeLayout) -> bool {
     let Some(dy) = map.ground_level.checked_sub(kit.ground) else {
         return false;
@@ -424,6 +433,7 @@ pub(super) struct VillageLightPool {
 #[derive(Resource, Default)]
 pub(super) struct Batch {
     library: AssetsByName,
+    range_library: bool,
     pine_tris: [usize; 3],
     last_mood: Option<render::world_light::Mood>,
     generation: Option<u64>,
@@ -999,6 +1009,29 @@ fn facade_window_asset<'a>(
     }
 }
 
+/// Only authored tree slots use the large crowns. A shot through the stem
+/// still drives the original fall/stump transition for both paired meshes.
+fn planted_species(mut inst: Instance, library: &AssetsByName) -> Instance {
+    let [x, z] = inst.weather_anchor;
+    let seed = mix32((x as u32).wrapping_mul(0x9e37) ^ z as u32);
+    let name = if seed % 5 < 2 { "range_birch" } else { "range_ash" };
+    if library.contains_key(name) {
+        inst.kind = name.into();
+        // Keep the mature canopy below the commander, even on a tall
+        // seed. The two parts of the tree share this transform.
+        inst.pose.scale.y = inst.pose.scale.y.min(70.0);
+    }
+    inst
+}
+
+pub(super) fn foliage_cutout(bytes: &[u8; 1_398_100]) -> Image {
+    render::tex::tile_image(render::look::Tile {
+        size: 512,
+        mips: 10,
+        rgba: bytes.to_vec(),
+    }, true)
+}
+
 fn spawn_instances(
     commands: &mut Commands,
     library: &AssetsByName,
@@ -1006,7 +1039,15 @@ fn spawn_instances(
     out_entities: &mut Vec<Entity>,
 ) {
     for i in instances {
-        let Some(asset) = (if i.kind == "window" {
+        let custom = match (i.kind.as_str(), i.pose.scale.to_array()) {
+            ("window", [80.0, 24.0, 80.0]) => library.get("range_cabin"),
+            ("zinc", [112.0, 6.0, 142.0]) => library.get("range_gallery"),
+            ("rail", [4.0, 41.0, 4.0]) => library.get("range_mast"),
+            _ => None,
+        };
+        let Some(asset) = (if custom.is_some() {
+            custom
+        } else if i.kind == "window" {
             standalone_window_asset(library, i.weather_anchor, i.bay_index)
         } else {
             library.get(&i.kind)
@@ -1014,6 +1055,12 @@ fn spawn_instances(
             continue;
         };
         let is_pine = matches!(i.kind.as_str(), "pine" | "pine_mid" | "pine_far");
+        let bark = match i.kind.as_str() {
+            "range_ash" => Some("range_ash_bark"),
+            "range_birch" => Some("range_birch_bark"),
+            _ if is_pine => Some("pine_trunk"),
+            _ => None,
+        };
         let initial_lod = match i.kind.as_str() {
             "pine_mid" => 1,
             "pine_far" => 2,
@@ -1056,7 +1103,7 @@ fn spawn_instances(
             entity.insert(bevy::light::NotShadowCaster);
         }
         let is_boulder = i.kind.starts_with("boulder");
-        if is_boulder || is_pine || matches!(i.kind.as_str(), "grass" | "shrub") {
+        if is_boulder || bark.is_some() || matches!(i.kind.as_str(), "grass" | "shrub") {
             entity.insert(Plant {
                 rest: i.pose.rotation,
                 base_scale,
@@ -1100,8 +1147,8 @@ fn spawn_instances(
         out_entities.push(entity.id());
 
         // Pair alpha-masked pine crowns with the opaque solid `pine_trunk` at the exact same base transform & slot.
-        if is_pine {
-            if let Some(trunk) = library.get("pine_trunk") {
+        if let Some(name) = bark {
+            if let Some(trunk) = library.get(name) {
                 let mut trunk_entity = commands.spawn((
                     WorldProp,
                     Mesh3d(trunk.mesh.clone()),
@@ -1492,6 +1539,7 @@ fn eval_forest_slot_standing(
 /// masking ONLY voxels that are currently present (`mat=5` stem, `mat=4` crown).
 fn eval_planted_tree_standing(
     mask: &Mask,
+    world: &voxel::World,
     root: Bounds,
     crowns: &[Bounds],
     origin: [i32; 3],
@@ -1500,9 +1548,9 @@ fn eval_planted_tree_standing(
     seed: u32,
 ) -> Option<(Instance, i32, i32, Vec<([i32; 3], i32)>)> {
     let w = mask.window;
-    if !w.holds([origin[0], origin[1] - 1, origin[2]])
-        || mask.cell([origin[0], origin[1] - 1, origin[2]]) == 0
-        || !(root.lo[1]..root.hi[1]).all(|y| mask.cell([origin[0], y, origin[2]]) == 5)
+    let cell = |p| probe_voxel(mask, Some(world), p);
+    if cell([origin[0], origin[1] - 1, origin[2]]) == 0
+        || !(root.lo[1]..root.hi[1]).all(|y| cell([origin[0], y, origin[2]]) == 5)
     {
         return None;
     }
@@ -1514,10 +1562,10 @@ fn eval_planted_tree_standing(
             let mut start = None;
             for x in root.lo[0]..=root.hi[0] {
                 let inside = x < root.hi[0];
-                let owned = inside && w.holds([x, y, z]) && mask.cell([x, y, z]) == 5;
+                let owned = inside && cell([x, y, z]) == 5;
                 stem_expected += i32::from(inside);
                 stem_present += i32::from(owned);
-                if owned {
+                if owned && w.holds([x, y, z]) {
                     start.get_or_insert(x);
                 } else if let Some(first) = start.take() {
                     rows.push(([first, y, z], x));
@@ -1536,10 +1584,10 @@ fn eval_planted_tree_standing(
                 let mut start = None;
                 for x in cb.lo[0]..=cb.hi[0] {
                     let inside = x < cb.hi[0];
-                    let owned = inside && w.holds([x, y, z]) && mask.cell([x, y, z]) == 4;
+                    let owned = inside && cell([x, y, z]) == 4;
                     expected += i32::from(inside);
                     leaves += i32::from(owned);
-                    if owned {
+                    if owned && w.holds([x, y, z]) {
                         start.get_or_insert(x);
                     } else if let Some(first) = start.take() {
                         rows.push(([first, y, z], x));
@@ -1920,7 +1968,10 @@ fn slot_survives_window(slot: &Slot, old_w: TerrainWindow, new_w: TerrainWindow)
             origin,
             ..
         } => {
-            new_w.holds([origin[0], origin[1] - 1, origin[2]])
+            // Clipped rows must be rebuilt as soon as any of the tree
+            // moves into the local volume. Never reuse a partial mask.
+            !slot.out_of_window_y
+                && new_w.holds([origin[0], origin[1] - 1, origin[2]])
                 && new_w.holds(root.lo)
                 && new_w.holds(root.hi.map(|v| v - 1))
                 && crowns
@@ -1968,8 +2019,9 @@ fn sync_distant_vertical_caps(
             if !slot.out_of_window_y || slot.entities.is_empty() {
                 continue;
             }
+            let planted = matches!(slot.spec, SlotSpec::PlantedTree { .. });
             let record_box = |b: Bounds, map: &mut BTreeMap<[u32; 2], Vec<[i32; 2]>>| {
-                if b.lo[1] >= y_span.start && b.hi[1] <= y_span.end {
+                if !planted && b.lo[1] >= y_span.start && b.hi[1] <= y_span.end {
                     return;
                 }
                 let qx0 = (b.lo[0].max(0) as u32) / step;
@@ -1982,6 +2034,12 @@ fn sync_distant_vertical_caps(
                         let sz = (qz * step + step / 2).min(size[2] - 1) as i32;
                         if sx >= b.lo[0] && sx < b.hi[0] && sz >= b.lo[2] && sz < b.hi[2] {
                             let entry = map.entry([qx, qz]).or_default();
+                            if planted {
+                                // The same mesh covers a cut crown on both sides
+                                // of the streaming window, in all three axes.
+                                entry.push([b.lo[1], b.hi[1]]);
+                                continue;
+                            }
                             if b.lo[1] < y_span.start {
                                 entry.push([b.lo[1].max(0), b.hi[1].min(y_span.start)]);
                             }
@@ -1994,6 +2052,12 @@ fn sync_distant_vertical_caps(
             };
             match &slot.spec {
                 SlotSpec::ArchBay { bounds, .. } => record_box(*bounds, &mut wanted),
+                SlotSpec::PlantedTree { root, crowns, stump: false, .. } => {
+                    record_box(*root, &mut wanted);
+                    for &crown in crowns {
+                        record_box(crown, &mut wanted);
+                    }
+                }
                 SlotSpec::PitchedRoof { tiers, .. } => {
                     for (piece, _, _, _) in tiers {
                         record_box(*piece, &mut wanted);
@@ -2102,7 +2166,7 @@ fn slot_is_unchanged(
                         .is_some_and(|(_, rows)| rows == slot.masked_rows)
                 }
             } else {
-                eval_planted_tree_standing(mask, *root, crowns, *origin, *width, *height, *seed)
+                eval_planted_tree_standing(mask, sim_world, *root, crowns, *origin, *width, *height, *seed)
                     .is_some_and(|(_, next_leaves, _, _)| next_leaves == *leaves)
             }
         }
@@ -2209,7 +2273,7 @@ fn rebuild_damaged_slot(
             stump,
             ..
         } if !*stump => {
-            eval_planted_tree_standing(mask, *root, crowns, *origin, *width, *height, *seed).is_none()
+            eval_planted_tree_standing(mask, &sim.world, *root, crowns, *origin, *width, *height, *seed).is_none()
         }
         SlotSpec::ForestCell {
             cx,
@@ -2389,7 +2453,7 @@ fn rebuild_damaged_slot(
                     }
                 }
             } else if let Some((inst, next_leaves, _, rows)) =
-                eval_planted_tree_standing(mask, *root, crowns, *origin, *width, *height, *seed)
+                eval_planted_tree_standing(mask, &sim.world, *root, crowns, *origin, *width, *height, *seed)
             {
                 if mask_fits_rows(mask, &rows) {
                     *leaves = next_leaves;
@@ -2397,7 +2461,7 @@ fn rebuild_damaged_slot(
                         mask.mark_row(p, end);
                         slot.masked_rows.push((p, end));
                     }
-                    instances.push(inst);
+                    instances.push(planted_species(inst, library));
                 }
             }
         }
@@ -2712,13 +2776,35 @@ pub(super) fn publish(
         return;
     };
 
-    if batch.library.is_empty() {
+    let range = matches!(source, BindingSource::Layout(map, Some(_)) if proving_ground(map));
+    if batch.library.is_empty() || batch.range_library != range {
         let Some(mut lib) = pack::decode(&recipes.shapes) else {
             return;
         };
         pack::insert_facade_windows(&mut lib);
+        if range {
+            let modules = include_bytes!("../../../../../data/asset-studio/world/range-industrial.bin");
+            lib.extend(pack::decode(modules).expect("built-in range industrial modules"));
+        }
+        batch.library.clear();
+        batch.range_library = range;
         if let Some(ref mut imgs) = images {
             pack::attach_surfaces(&mut lib, imgs, hardware_bc, active_mood);
+            if range {
+                let leaves = imgs.add(foliage_cutout(include_bytes!(
+                    "../../../../../data/asset-studio/world/range-leaves.rgba"
+                )));
+                for name in ["range_ash", "range_birch"] {
+                    let mat = &mut lib.get_mut(name).expect("range canopy").material;
+                    mat.base_color_texture = Some(leaves.clone());
+                    mat.normal_map_texture = None;
+                    mat.metallic_roughness_texture = None;
+                    mat.occlusion_texture = None;
+                    mat.reflectance = 0.30;
+                    // Soft normals point away from the crown on both faces.
+                    mat.double_sided = false;
+                }
+            }
         }
         batch.pine_tris = pack::pine_lod_triangles(&lib);
         batch.last_mood = Some(active_mood);
@@ -2737,9 +2823,20 @@ pub(super) fn publish(
             (render::world_props::surface::SurfaceKind, u32, u32),
             [Handle<StandardMaterial>; pack::ARCH_WEATHER_COUNT],
         > = BTreeMap::new();
-        for (k, entry) in lib {
+        for (k, mut entry) in lib {
+            if k == "range_cabin" {
+                // Laminated control-room glass reflects the live environment.
+                entry.material.base_color_texture = None;
+                entry.material.normal_map_texture = None;
+                entry.material.metallic_roughness_texture = None;
+                entry.material.occlusion_texture = None;
+                entry.material.reflectance = 0.72;
+            }
             let is_foliage = pack::is_woodland_foliage_kind(&k);
-            let foliage_tones = if is_foliage {
+            let foliage_tones = if matches!(k.as_str(), "range_ash" | "range_birch") {
+                Some(pack::foliage_tone_materials(&entry.material)
+                    .map(|variant| materials.add(variant)))
+            } else if is_foliage {
                 shared_foliage_tones.clone()
             } else {
                 None
@@ -3036,12 +3133,26 @@ pub(super) fn publish(
 
             let block = &map.blocks[idx];
             let orig = bounds(block);
+            // Keep the entire flush apron on the terrain receiver. Its seams,
+            // wheel wear, impact decals and crater borders share one surface.
+            if range && matches!(k, "stone" | "deck") && orig.hi[1] == map.ground_level {
+                idx += 1;
+                continue;
+            }
             if let Some(pieces) = carve_block_pieces(map, idx, clip_xz) {
                 let orig_size = [0, 1, 2].map(|a| orig.hi[a] - orig.lo[a]);
                 let bridge_along_x = k == "deck" && orig_size[0] > orig_size[2];
                 for p in pieces {
                     let size = [0, 1, 2].map(|a| p.hi[a] - p.lo[a]);
-                    let step = if k == "deck" { 100 } else { 72 };
+                    // The gallery and cabin are single manufactured assemblies.
+                    // Damage subdivision still falls back to the normal modules.
+                    let step = if range && matches!(k, "window" | "zinc") {
+                        160
+                    } else if k == "deck" {
+                        100
+                    } else {
+                        72
+                    };
                     let count = size.map(|n| ((n + step - 1) / step).max(1));
                     let across_axis = if bridge_along_x { 2 } else { 0 };
                     for z in 0..count[2] {
@@ -3169,14 +3280,12 @@ pub(super) fn publish(
             let crowns: Vec<Bounds> = group[1..].iter().map(bounds).collect();
             let width = (crown.max[0] - crown.min[0]) as f32;
             let seed = p_idx as u32;
-            if root.lo[1] < root.hi[1]
-                && height > 0
-                && group
-                    .iter()
-                    .all(|b| w.holds(b.min) && w.holds(b.max.map(|v| v - 1)))
-            {
+            let clipped = !group.iter()
+                .all(|b| w.holds(b.min) && w.holds(b.max.map(|v| v - 1)));
+            if root.lo[1] < root.hi[1] && height > 0 && (range || !clipped) {
                 if let Some((inst, leaves, _expected_leaves, rows)) = eval_planted_tree_standing(
                     &mask,
+                    &scene.sim.world,
                     root,
                     &crowns,
                     origin,
@@ -3207,12 +3316,12 @@ pub(super) fn publish(
                                 stump: false,
                             },
                             footprint_xz: xz,
-                            out_of_window_y: false,
+                            out_of_window_y: clipped,
                             masked_rows: rows,
                             entities: Vec::new(),
                             visit_stamp: 0,
                         });
-                        pending_instances.push((slot_id, vec![inst]));
+                        pending_instances.push((slot_id, vec![planted_species(inst, &batch.library)]));
                     }
                 }
             }

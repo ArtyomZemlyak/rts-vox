@@ -1,0 +1,331 @@
+"""Additional WKM3 architecture and tree modules for the proving ground.
+
+Run python -B -m scripts.world_recipes.range_industrial to refresh the pack.
+All geometry is owner-local. Foliage atlases are made in range_foliage.py.
+"""
+from math import cos, sin, hypot, tau
+from pathlib import Path
+from random import Random
+import struct
+
+from .geometry import box, quad, shade, triangle
+
+DEST = Path(__file__).resolve().parents[2] / "data/asset-studio/world/range-industrial.bin"
+STEEL, SLATE, PALE = 0x7B8A8D, 0x39464E, 0xE5ECEA
+ORANGE, INK, MARK = 0xFF7428, 0x1C272A, 0xFFCC51
+
+
+def part(out, a, b, color, ao=.82, scale=(1., 1.)):
+    box(out, a, b, color, uv_scale=scale, ao_bottom=ao)
+
+
+def wall(hangar, plain):
+    out = []
+    # Drip edge, reinforced plinth, rebate at the lintel and base flashing.
+    part(out, (0, 0, 0), (1, 1, .95), 0xADB3AF, .44)
+    part(out, (0, 0, .95), (1, .155, 1.03), 0x979A93, .41)
+    part(out, (0, .155, .95), (1, .175, 1.04), SLATE)
+    part(out, (0, .175, .95), (1, .963, 1), 0xA6B6BE if hangar else PALE, .63)
+    part(out, (0, .963, .95), (1, 1, 1.07), SLATE)
+    if plain:
+        return out
+    if hangar:
+        # Standing seams, inset service grille and columns bolted to foot plates.
+        for i in range(1, 15):
+            x = i / 15
+            part(out, (x-.004, .175, 1), (x+.004, .957, 1.053), 0xC1CED1)
+        for x in (.018, .964):
+            part(out, (x, .04, 1), (x+.018, .95, 1.23), SLATE)
+            part(out, (x-.01, .04, 1.23), (x+.028, .95, 1.27), STEEL)
+            part(out, (x-.014, 0, 1.035), (x+.032, .17, 1.33), 0x6E7678, .45)
+        part(out, (.06, .69, 1.06), (.94, .72, 1.08), ORANGE)
+        part(out, (.06, .72, 1.061), (.94, .73, 1.08), PALE)
+        part(out, (.29, .75, 1.02), (.71, .90, 1.10), INK)
+        for i in range(5):
+            y = .76+i*.028
+            part(out, (.30, y, 1.10), (.70, y+.009, 1.17), STEEL)
+        part(out, (.27, .90, 1), (.73, .916, 1.35), PALE)
+    else:
+        # Horizontal strip glazing sits in a deep reveal above the service door.
+        for i in range(5):
+            x = i*.2
+            part(out, (x+.003, .178, 1), (x+.197, .566, 1.045), 0xDAE0DF)
+        part(out, (0, .566, 1), (1, .602, 1.09), ORANGE)
+        part(out, (.067, .628, 1), (.933, .864, 1.06), INK)
+        for x in (.067, .279, .491, .703, .915):
+            part(out, (x, .628, 1.06), (x+.018, .864, 1.16), SLATE)
+        for y in (.60, .864):
+            part(out, (.04, y, 1), (.96, y+.028, 1.32 if y > .8 else 1.18), SLATE)
+        # Exposed rainwater leader with stand-off clamps.
+        part(out, (.016, .014, 1.04), (.035, .96, 1.20), STEEL)
+        for y in (.09, .43, .81):
+            part(out, (.012, y, 1), (.04, y+.014, 1.23), SLATE)
+    return out
+
+
+def glazing(variant):
+    out = []
+    for i in range(4):
+        x = .085 + i*.212
+        cell = (variant*3+i) % 8
+        u, v = (cell % 4)*.25, (cell//4)*.25
+        color = (0x4F6F7F, 0x577D8D, 0x344D56, 0x86A2AE)[(i+variant) % 4]
+        quad(out, (x, .636, 1.07), (x+.194, .636, 1.07),
+             (x+.194, .856, 1.07), (x, .856, 1.07), color,
+             uvs=((u+.024,v+.18),(u+.226,v+.18),(u+.226,v+.04),(u+.024,v+.04)))
+    return out
+
+
+def cabin():
+    out = []
+    # The control room is a complete four-sided bay. Raked glass, folded
+    # steel parapet and mullions are all removed with the glass owner.
+    for side in range(4):
+        face = []
+        part(face, (0, 0, .94), (1, .14, 1), SLATE)
+        part(face, (0, .14, .96), (1, .18, 1.008), ORANGE)
+        part(face, (0, .94, .955), (1, 1, 1.027), INK)
+        for i in range(6):
+            x = i/6
+            col = (0x274251, 0x1F3743, 0x233541, 0x314858)[(i+side) % 4]
+            quad(face, (x,.18,.97), (x+1/6,.18,.97), (x+1/6,.94,1.012),
+                 (x,.94,1.012), col, colors=(shade(col,.52),shade(col,.52),col,col))
+        for i in range(7):
+            x = min(.988, i/6)
+            part(face, (x, .18, .967), (x+.012, .94, 1.019), SLATE)
+        for x,y,z,nx,ny,nz,u,v,color in face:
+            for _ in range(side):
+                x,z,nx,nz = z,1-x,nz,-nx
+            out.append((x,y,z,nx,ny,nz,u,v,color))
+    return out
+
+
+def gallery():
+    out = []
+    # Parapet, safety rails, crossover ladder and paired condenser boxes.
+    # This entire mesh belongs to the lower roof, with 0.6 m of slab.
+    part(out, (0, 0, 0), (1, .78, 1), SLATE, .56)
+    part(out, (0, .78, 0), (1, 1, 1), STEEL)
+    for x in (.015, .98):
+        for i in range(10):
+            z = .02 + i*.106
+            part(out, (x, 1, z), (x+.004, 1.99, z+.004), INK)
+        for y in (1.47, 1.93):
+            part(out, (x, y, .02), (x+.004, y+.06, .98), MARK if y > 1.8 else INK)
+    for z in (.02, .976):
+        for i in range(8):
+            x = .017 + i*.137
+            part(out, (x, 1, z), (x+.004, 1.99, z+.004), INK)
+        for y in (1.47, 1.93):
+            part(out, (.015, y, z), (.984, y+.06, z+.004), MARK if y > 1.8 else INK)
+    for x in (.10, .27):
+        part(out, (x, 1, .115), (x+.14, 1.87, .225), 0xBAC3C2)
+        part(out, (x+.012, 1.87, .13), (x+.128, 1.91, .21), INK)
+        for i in range(7):
+            z = .13 + .012*i
+            part(out, (x+.012, 1.91, z), (x+.128, 1.95, z+.004), STEEL)
+    return out
+
+
+def door():
+    out = []
+    part(out, (0, 0, 0), (1, 1, 1), INK)
+    for i in range(2):
+        x = .027+i*.48
+        for j in range(6):
+            y = .024+j*.154
+            part(out, (x, y, -.04), (x+.466, y+.146, 0), 0x677D83, .67)
+        for dx in (.018, .43):
+            part(out, (x+dx, .024, -.115), (x+dx+.022, .94, -.04), SLATE)
+        part(out, (x+.041, .54, -.068), (x+.429, .583, -.04), MARK)
+    part(out, (0, .946, -.14), (1, 1, 0), 0x758588)
+    return out
+
+
+def concrete(cap):
+    out = []
+    part(out, (0, 0, 0), (1, 1, 1), 0xBDC3C5 if cap else 0xCACFCE, .64 if cap else .52)
+    if not cap:
+        # Form-tie recesses in the casting. Paired at both exposed faces.
+        for i in range(4):
+            x = .09 + .27*i
+            for y in (.21, .77):
+                for z in (-.003, 1):
+                    part(out, (x, y, z), (x+.012, y+.018, z+.003), 0x4B4C47)
+    return out
+
+
+def roof():
+    out = []
+    part(out, (0, 0, 0), (1, .185, 1), SLATE, .56)
+    # Plain pitched industrial roof with longitudinal clerestory. No dormer.
+    for z, nz in ((0, -1), (1, 1)):
+        pts = [(0,.185,z), (1,.185,z), (.5,1,z)]
+        if nz < 0:
+            pts.reverse()
+        triangle(out, *pts, 0x87979A, uv_scale=(4., .6))
+    for sign in (-1, 1):
+        def p(t,z,h=0):
+            return (.5 + sign*t*.5, 1-.815*t+h, z)
+        def sheet(a,b,z0,z1,h,col):
+            pts = [p(a,z0,h),p(a,z1,h),p(b,z1,h),p(b,z0,h)]
+            if sign < 0:
+                pts.reverse()
+            quad(out, *pts, col, uv_scale=(5., 5.))
+        sheet(0, 1, 0, 1, 0, 0xADBDC3)
+        for i in range(1, 16):
+            t = i/16
+            sheet(t, t+.006, 0, 1, .015, 0x53626C)
+        for z in (.12, .39, .66):
+            sheet(.23, .42, z, z+.208, .026, INK)
+            for i in range(4):
+                v = z+.006+.05*i
+                sheet(.24, .41, v, v+.045, .031, 0x91ABB2)
+        x = .5 + .498*sign
+        part(out, (x-.004, .09, 0), (x+.004, .22, 1), STEEL)
+    # The upper fascia and folded capping are visible at grazing angles.
+    part(out, (.486, .965, -.004), (.514, 1.03, 1.004), STEEL)
+    for z in (.27,.69):
+        part(out, (.451, .91, z), (.549, 1.13, z+.094), SLATE)
+        part(out, (.445, 1.13, z-.004), (.555, 1.17, z+.098), PALE)
+    return out
+
+
+def girder():
+    out = []
+    part(out, (0, 0, 0), (1, 1, 1), SLATE)
+    for y in (.02,.87):
+        part(out, (0,y,-.035), (1,y+.11,1.035), STEEL)
+    part(out, (0,.42,-.01), (1,.59,1.01), 0x6C8088)
+    return out
+
+
+def mast():
+    out = []
+    for i in range(6):
+        w = .34-i*.034
+        part(out, (.5-w,i/6,.5-w), (.5+w,(i+1)/6,.5+w), PALE if i%2 else ORANGE)
+    part(out, (.445, 1, .445), (.555, 1.23, .555), SLATE)
+    part(out, (.36, 1.22, .36), (.64, 1.27, .64), 0xF33117)
+    return out
+
+
+def deciduous(seed, weeping):
+    """Split real branch forks from leaf sprays for opaque and cutout passes.
+
+    The trunk is rooted at the origin. Branch direction, card orientation and
+    the soft normal of the leaf clump are independent to avoid flat dark fans.
+    """
+    rng = Random(seed)
+    bark, leaves = [], []
+
+    def offset(p, axis, distance):
+        return tuple(v + a*distance for v, a in zip(p, axis))
+
+    def normalized(v):
+        scale = 1/hypot(*v)
+        return tuple(k*scale for k in v)
+
+    def branch(a, b, ra, rb, sides=6):
+        # Rings around the local axis keep secondary branches tapered even
+        # where they grow almost horizontally out from the main stem.
+        x,y,z = normalized(tuple(t-s for s,t in zip(a,b)))
+        u,v,w = normalized((y,-x,0.))
+        p,q,r = -v*z, u*z, v*x-u*y
+        def radial(i):
+            c, s = cos(tau*i/sides), sin(tau*i/sides)
+            return (u*c+p*s, v*c+q*s, w*c+r*s)
+        for i in range(sides):
+            l, h = radial(i), radial(i+1)
+            col = shade(0xC4C9CA if weeping else 0x8B8A7B, rng.uniform(.79,1.1))
+            quad(bark, offset(a,l,ra), offset(a,h,ra),
+                 offset(b,h,rb), offset(b,l,rb), col,
+                 uvs=((i/sides,1), ((i+1)/sides,1), ((i+1)/sides,0), (i/sides,0)))
+
+    def corymb(center, span, nod):
+        for j in range(19):
+            a = tau*(j*.38197 + rng.random()*.12)
+            dx, dz = cos(a), sin(a)
+            tilt = rng.uniform(-.63,1.13) - nod
+            spray = (cos(tilt)*dx, sin(tilt), cos(tilt)*dz)
+            start = offset(center, spray, span*rng.uniform(-.035,.25))
+            end = offset(start, spray, span*rng.uniform(.72,1.18))
+            roll = rng.uniform(-1.3,1.3)
+            across = (cos(roll)*dz-sin(roll)*sin(tilt)*dx,
+                      sin(roll)*cos(tilt), -cos(roll)*dx-sin(roll)*sin(tilt)*dz)
+            width = span*rng.uniform(.52,.92)
+            # A local round canopy normal, biased up for two-sided blades.
+            tint = rng.uniform(.9,1.14) * (.8 + .23*center[1])
+            col = shade(0xC4C9C4 if weeping else 0x9ABAC5, tint)
+            root = shade(col,.67)
+            quad(leaves, offset(start,across,-width), offset(start,across,width),
+                 offset(end,across,width), offset(end,across,-width), col,
+                 uvs=((0,1),(1,1),(1,0),(0,0)), colors=(root,root,col,col))
+            for idx in range(len(leaves)-6,len(leaves)):
+                v = leaves[idx]
+                n = normalized((.62*(v[0]-center[0]) + .26*v[0],
+                                .15 + (v[1]-center[1])*.81,
+                                .62*(v[2]-center[2]) + .26*v[2]))
+                leaves[idx] = v[:3] + n + v[6:]
+
+    foot, fork = (0, -.024, 0), (.018,.276,-.027)
+    middle, top = (-.03,.524,.048), (.06,.851,-.005)
+    branch(foot, fork, .047, .035, 10)
+    branch(fork, middle, .036, .026, 8)
+    branch(middle, top, .027, .009, 7)
+    for i in range(6):
+        a = i*tau/6
+        branch((0,.086,0), (.106*cos(a),-.02,.106*sin(a)), .034,.019)
+    # Stagger the outside of each crown along a phyllotactic spiral.
+    for i in range(17):
+        t = i/17
+        a = i*2.39996 + rng.uniform(-.32,.32)
+        radius = (.47 if weeping else .56)*(1.-.53*t*t)*rng.uniform(.82,1.09)
+        base = fork if i < 7 else middle
+        node = (.52*radius*cos(a-.22), .427+.32*t, .52*radius*sin(a-.22))
+        branch(base, node, .016-.007*t,.008)
+        for sign in (-1,1):
+            direction = a+sign*rng.uniform(.09,.39)
+            length = radius*(1. if sign>0 else .71)
+            height = .53+.35*t+rng.uniform(-.07,.04)
+            tip = (length*cos(direction),height,length*sin(direction))
+            branch(node, tip, .008,.0025, 5)
+            corymb(tip, rng.uniform(.125,.218), .42 if weeping and sign>0 else 0.)
+    corymb(top, .185, -.34)
+    return bark, leaves
+
+
+def build():
+    # Key, perceptual roughness, metallic factor, SurfaceKind, flags, vertices.
+    parts = [
+        ("masonry", .84, 0, 12, 0, wall(False, False)),
+        ("masonry_plain", .84, 0, 12, 0, wall(False, True)),
+        ("hangar", .72, .46, 3, 0, wall(True, False)),
+        ("hangar_plain", .72, .46, 3, 0, wall(True, True)),
+        ("gable_zinc", .69, .65, 3, 0, roof()),
+        ("door", .66, .52, 3, 0, door()),
+        ("frame", .63, .49, 3, 0, girder()),
+        ("stone", .91, 0, 12, 0, concrete(True)),
+        ("wall_plain", .88, 0, 12, 0, concrete(False)),
+        ("range_gallery", .79, .32, 3, 0, gallery()),
+        ("range_cabin", .16, .64, 3, 0, cabin()),
+        ("range_mast", .57, .38, 3, 0, mast()),
+    ]
+    for i in range(4):
+        key = "masonry_windows" + (f"_{i}" if i else "")
+        parts.append((key, .3, .25, 8, 2, glazing(i)))
+    for name, seed, weeping in (("range_ash", 594, False), ("range_birch", 714, True)):
+        bark, leaves = deciduous(seed, weeping)
+        parts.append((name + "_bark", .88, 0, 5, 0, bark))
+        parts.append((name, .82, 0, 6, 1, leaves))
+    data = bytearray(b"WKM3")
+    for name, rough, metal, surface, flags, verts in parts:
+        data.extend(struct.pack("<H", len(name)) + name.encode("ascii"))
+        data.extend(struct.pack("<ffBBI", rough, metal, surface, flags, len(verts)))
+        for v in verts:
+            data.extend(struct.pack("<8fI", *v))
+    return bytes(data)
+
+
+if __name__ == "__main__":
+    DEST.write_bytes(build())
