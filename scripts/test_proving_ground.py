@@ -122,9 +122,10 @@ class ProvingGroundTests(unittest.TestCase):
     def test_published_relief_is_local_smooth_and_matches_the_generator(self):
         authored = pg.finished_terrain(self.packed)
         self.assertEqual(authored.patches,self.patches)
-        self.assertEqual([p.cell for p in self.patches],[2,2,1])
+        self.assertEqual([p.cell for p in self.patches],[2,2,1,8,8])
         for p in self.patches:
-            self.assertGreater(sum(n != 0 for n in p.offsets),20_000)
+            minimum = 18_000 if p.cell == 8 else 20_000
+            self.assertGreater(sum(n != 0 for n in p.offsets),minimum)
             self.assertIn(p.ron(),self.text)
         for x,z,_ in pg.GROVES:
             self.assertEqual(authored.offset(x,z),0)
@@ -144,6 +145,39 @@ class ProvingGroundTests(unittest.TestCase):
                       for pair in ((r0,r1),(r0,r1[1:]),(r0[1:],r1),(r0[1:],r0))
                       for a,b in zip(*pair))
         self.assertLessEqual(biggest, 32)
+
+    def test_foreland_uses_the_same_profile_and_leaves_both_zones_level(self):
+        a,b = self.patches[-2:]
+        w,d = a.size
+        self.assertEqual(a.size,b.size)
+        self.assertEqual(a.offsets,b.offsets[::-1])
+        self.assertEqual(tuple(pg.SIDE-i-(n-1)*a.cell for i,n in zip(a.origin,a.size)), b.origin)
+        values = [(v^128)-128 for v in a.offsets]
+        self.assertTrue(-16 <= min(values) < -5)
+        self.assertTrue(68 < max(values) <= 100)
+        # One complete 8 dm interval clear of the 55 m levelled zones,
+        # including the left and bottom sides of each half-open rectangle.
+        for j in range(d):
+            for i in range(w):
+                if a.origin[0]+i*a.cell >= 536 and a.origin[1]+j*a.cell >= 536:
+                    self.assertEqual(values[j*w+i],0)
+        for t in range(550,2100):
+            self.assertEqual(a.at(550,t),0)
+            self.assertEqual(a.at(t,550),0)
+            self.assertEqual(b.at(pg.SIDE-550,pg.SIDE-t),0)
+            self.assertEqual(b.at(pg.SIDE-t,pg.SIDE-550),0)
+
+    def test_ridge_caps_expose_stone_and_suppress_regrowth(self):
+        stride = pg.SIDE//pg.CELL
+        survey = (pg.HOME/'range-ground.bin').read_bytes()
+        offset = 80 + 2*stride*stride*4
+        for start in (0,stride-130):
+            cells = [offset+4*(z*stride+x) for z in range(start,start+130)
+                     for x in range(start,start+130)]
+            rock = [survey[i] for i in cells if survey[i+1]>155]
+            plain = [survey[i] for i in cells if survey[i+1]<33]
+            self.assertGreater(len(rock),1100)
+            self.assertLess(sum(rock)/len(rock),.31*sum(plain)/len(plain))
 
     def test_runoff_conserves_each_bank_and_leaves_clearance(self):
         p = self.patches[2]
@@ -252,7 +286,7 @@ class ProvingGroundTests(unittest.TestCase):
             for j in range(z//pg.CELL-1,w//pg.CELL+2):
                 for i in range(x//pg.CELL-1,u//pg.CELL+2):
                     self.assertEqual(residual[j*stride+i], 0)
-        # The shader reads the ground survey as thirteen RGBA layers.
+        # The shader reads the ground survey as fourteen RGBA layers.
         survey = (pg.HOME/'range-ground.bin').read_bytes()
         self.assertEqual(survey[:8], b'RTSVGS05')
         self.assertEqual(len(survey), 80 + count*56)

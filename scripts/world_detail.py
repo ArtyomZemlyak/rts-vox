@@ -133,7 +133,35 @@ def quantify(before, after, box, pins=(), root_pins=()):
                 protected=pin_list, violations=guard)
 
 
-def review(first, second, box, *, pins=(), root_pins=(), sampler=None):
+def opposite_box(box, sums):
+    """Match integer columns under (x,z) -> (sum_x-x, sum_z-z).
+
+    These are the sums of paired coordinates, not dimensions. In particular
+    0..n-1 mirrored around a centre between cells uses n-1 rather than n.
+    """
+    validate(box, limit=2*MAX_COLUMNS)
+    x,z,w,d = box
+    other = sums[0]-x-w+1, sums[1]-z-d+1, w,d
+    validate(other, limit=2*MAX_COLUMNS)
+    return other
+
+
+def compare_heights(left, right, box, sums):
+    other = opposite_box(box, sums)
+    x,z,w,d = box
+    if left.shape != (d,w,4) or right.shape != left.shape:
+        raise ValueError("Unexpected height comparison dimensions")
+    delta = left[...,0].astype(np.int32) - right[::-1,::-1,0].astype(np.int32)
+    difference = np.abs(delta)
+    j,i = np.unravel_index(difference.argmax(), difference.shape)
+    maximum = int(difference[j,i])
+    return dict(box=list(other), sums=list(sums), pairs=w*d,
+                mismatched=int(np.count_nonzero(difference)), maximum_dm=maximum,
+                worst_pair=([x+int(i), z+int(j), sums[0]-x-int(i), sums[1]-z-int(j)]
+                            if maximum else None))
+
+
+def review(first, second, box, *, pins=(), root_pins=(), sampler=None, opposite_height=None):
     exe = ws.sampler(sampler)
     paths = [Path(p).resolve(strict=True) for p in (first, second, exe)]
     def inputs():
@@ -142,11 +170,22 @@ def review(first, second, box, *, pins=(), root_pins=(), sampler=None):
     hashes = inputs()
     a, left = sample_region(paths[0], box, exe)
     b, right = sample_region(paths[1], box, exe)
+    extra = {}
+    changes = quantify(left, right, box, pins, root_pins)
+    if opposite_height is not None:
+        del left
+        other = opposite_box(box, opposite_height)
+        metadata, opposite = sample_region(paths[1], other, exe)
+        if metadata["terrain_key"] != b["terrain_key"]:
+            raise ValueError("Different maps in opposite height comparison")
+        evidence = compare_heights(right, opposite, box, opposite_height)
+        extra["opposite_height"] = dict(sample=metadata, **evidence)
+        changes["violations"]["opposite_height"] = evidence["mismatched"]
     if hashes != inputs():
         raise ValueError("Inputs changed during native terrain sampling")
     schema = "terrain-window/3" if "strips" in a else "terrain-window/2"
     return dict(schema=schema, box=list(box), inputs=hashes, before=a, after=b,
-                changes=quantify(left, right, box, pins, root_pins))
+                changes=changes, **extra)
 
 
 def main():
@@ -161,13 +200,16 @@ def main():
     parser.add_argument("--protect-root", type=int, nargs=3, action="append", default=[],
                         metavar=("X", "Z", "RADIUS"),
                         help="Guard ground, material, water, road and exact root columns in this disc")
+    parser.add_argument("--opposite-height", type=int, nargs=2, metavar=("SUM_X","SUM_Z"),
+                        help="Require equal final heights at x,z and SUM_X-x,SUM_Z-z")
     parser.add_argument("--sampler", type=Path)
     parser.add_argument("--out", type=Path, help="New JSON report")
     parser.add_argument("--allow", choices=["road", "water", "rim"], action="append", default=[],
                         help="Allow deliberate edits to this class and still report them")
     args = parser.parse_args()
     report = review(args.before, args.after, args.window, pins=args.protect,
-                    root_pins=args.protect_root, sampler=args.sampler)
+                    root_pins=args.protect_root, sampler=args.sampler,
+                    opposite_height=args.opposite_height)
     report["allowed"] = sorted(set(args.allow))
     failures = [k for k, n in report["changes"]["violations"].items() if n and k not in args.allow]
     report["passed"] = not failures

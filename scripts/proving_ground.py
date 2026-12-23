@@ -15,10 +15,11 @@ from tempfile import TemporaryDirectory
 import zlib
 
 if __package__:
-    from . import world_kit as kit, range_cliffs as cliffs
+    from . import world_kit as kit, range_cliffs as cliffs, range_foreland as foreland
 else:
     import world_kit as kit
     import range_cliffs as cliffs
+    import range_foreland as foreland
 
 
 SLUG = "proving-ground-v2"
@@ -883,6 +884,7 @@ def finished_terrain(packed):
         cliffs.quarry_patch(rise),
         cliffs.ridge_patch(rise, RIDGE_SPURS),
         cliffs.bank_patch(rise, BERMS, GROVES),
+        *foreland.patches(SIDE),
     ))
 
 

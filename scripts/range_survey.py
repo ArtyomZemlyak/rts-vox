@@ -181,6 +181,14 @@ def art_fields(terrain, x, z, verge):
     ramp = np.minimum(np.hypot(x-centre,z-3520),np.hypot(x-6080,z-3660))
     service = yard.service_fields(x,z,pg.SIDE)
     regrowth, clearing = yard.ecology(x,z,pg.SIDE,service)
+    # A thin soil skin remains only on gentler steps of the two outer
+    # abutments. Material strength and plant growth share the same mask.
+    gz, gx = np.gradient(height, pg.CELL)
+    exposure = ease(7,35,height-pg.GROUND)*(1.-ease(2090.,2220.,pads))
+    abrasion = .69 + .18*np.sin(.028*x-.037*z) + .09*np.cos(.031*x+.046*z)
+    caprock = exposure*clip(abrasion+.38*np.hypot(gx,gz))
+    regrowth *= 1.-caprock
+    clearing = np.maximum(clearing,caprock)
     # Let true centre lines run into the yard. world_survey already stops
     # their marks before the dead ends, where the service spurs take over.
     traffic = ease(1480,1670,pads)*ease(32,84,ramp)
@@ -190,7 +198,7 @@ def art_fields(terrain, x, z, verge):
     extinction = [a + (b-a)*mineral for a,b in zip((2.18,1.33,1.09),(6.9,5.1,3.6))]
     return dict(hinterland=hinterland(height),
                 exterior_detail=lambda a,b: hinterland(height,a,b),
-                service=service, regrowth=regrowth, clearing=clearing,
+                service=service, regrowth=regrowth, clearing=clearing, caprock=caprock,
                 extinction_r=extinction[0], extinction_g=extinction[1], extinction_b=extinction[2],
                 mineral=mineral, shore=np.maximum(shore, base["shore"]), wash=wash, wear=wear, deposit=deposit,
                 litter=forest_floor(x,z,verge), traffic=traffic, embankment=bank, apron=aisle,
@@ -200,7 +208,8 @@ def art_fields(terrain, x, z, verge):
 def recipe():
     pg.kit.check_bindings(pg.MAP.read_bytes(), pg.BINDINGS.read_bytes())
     return dict(suns=((.448, -1.18), (.245, -.75)), recipe=art_fields, apron=APRON,
-                inputs=(Path(__file__), Path(pg.__file__), Path(pg.cliffs.__file__), Path(yard.__file__), Path(rock.__file__),
+                inputs=(Path(__file__), Path(pg.__file__), Path(pg.cliffs.__file__),
+                        Path(pg.foreland.__file__), Path(yard.__file__), Path(rock.__file__),
                         pg.EROSION, pg.MASSIF, pg.BINDINGS))
 
 

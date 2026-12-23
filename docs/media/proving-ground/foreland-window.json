@@ -1,0 +1,386 @@
+{
+  "ne": {
+    "after": {
+      "columns_sha256": "28ca90f17374a6a93687c9f16fdb29e0a9ff8ec6370b1affb79f308c72847540",
+      "strips": [
+        {
+          "box": [
+            7907,
+            7907,
+            1994,
+            1003
+          ],
+          "terrain_key": "a57eb0bbca10131b",
+          "window_sha256": "078e2d2d2f45aa700848c582029cd2f84ec60f7e9a35810444cff1e4bd134a6f"
+        },
+        {
+          "box": [
+            7907,
+            8910,
+            1994,
+            991
+          ],
+          "terrain_key": "a57eb0bbca10131b",
+          "window_sha256": "00d6917a1619f60bea777cabdc072bb906eddaac0c80f6d5119b852f5b048607"
+        }
+      ],
+      "terrain_key": "a57eb0bbca10131b"
+    },
+    "allowed": [],
+    "before": {
+      "columns_sha256": "3321f46c7af8203c45a0a3238194f3ab2563659c33ce22470870a933ef92b01a",
+      "strips": [
+        {
+          "box": [
+            7907,
+            7907,
+            1994,
+            1003
+          ],
+          "terrain_key": "dfe045fa40224375",
+          "window_sha256": "dfa0cb592383e61215881bc5c331fba28afcdb803db123d54d970bf3c62b82d2"
+        },
+        {
+          "box": [
+            7907,
+            8910,
+            1994,
+            991
+          ],
+          "terrain_key": "dfe045fa40224375",
+          "window_sha256": "18613d49c277ed412b0347768a153414142ba907b5a837db51f5a2dd9c55fb47"
+        }
+      ],
+      "terrain_key": "dfe045fa40224375"
+    },
+    "box": [
+      7907,
+      7907,
+      1994,
+      1994
+    ],
+    "changes": {
+      "added_voxels": 21599696,
+      "changed": 1256507,
+      "changed_bounds": [
+        7924,
+        7932,
+        9893,
+        9885
+      ],
+      "columns": 3976036,
+      "height": 1256507,
+      "maximum_dm": 84,
+      "minimum_dm": -9,
+      "nearest_road_dm": 908.5637,
+      "nearest_water_dm": null,
+      "protected": [
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 248,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 9100,
+          "z": 9000
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 161,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 8100,
+          "z": 9000
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 151,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 8800,
+          "z": 8500
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 156,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 8550,
+          "z": 8550
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 136,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 8100,
+          "z": 8300
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 160,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 8900,
+          "z": 8100
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 174,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 8400,
+          "z": 8100
+        }
+      ],
+      "removed_voxels": 432642,
+      "road_flag": 0,
+      "roots_added": 0,
+      "roots_removed": 0,
+      "terrain": 1256507,
+      "top_material": 0,
+      "tree_cell": 0,
+      "violations": {
+        "pins": 0,
+        "rim": 0,
+        "road": 0,
+        "water": 0
+      },
+      "water_level": 0
+    },
+    "inputs": {
+      "after": "ac323d1961a19b287838bb2288cc2de0e128f0c9a788ef2b66a6cb7e58ec106d",
+      "before": "662787d81051c240a0a040bc93203a322b8ea57183461d1db750ebc4ede0337d",
+      "sampler": "5a0e698ebfc305ef054d825b1067d34e4f0cdf3fb474fe2ad0f3418e5a3d0610"
+    },
+    "passed": true,
+    "schema": "terrain-window/3"
+  },
+  "note": "Полигон v2. Сравнение с 47edb3d8. Две области после выравнивания стартовых зон. Противоположные высоты на новой карте сверяются по координатам (10000-x, 10000-z). Геометрия за пределами окон и кадры игры не оцениваются.",
+  "sw": {
+    "after": {
+      "columns_sha256": "44dbeda18489bdb4482513f089d08fafc1768d7cddce5ce303cd825fd5f2fd0a",
+      "strips": [
+        {
+          "box": [
+            100,
+            100,
+            1994,
+            1003
+          ],
+          "terrain_key": "a57eb0bbca10131b",
+          "window_sha256": "f0130cdafeb3da6c451d562277a736d9d50142c926f982b45eb6e37d90e356ab"
+        },
+        {
+          "box": [
+            100,
+            1103,
+            1994,
+            991
+          ],
+          "terrain_key": "a57eb0bbca10131b",
+          "window_sha256": "891bfce73e6e53f20d6006eda7ce12229641ea69c60314024c2af3b0658a16b4"
+        }
+      ],
+      "terrain_key": "a57eb0bbca10131b"
+    },
+    "allowed": [],
+    "before": {
+      "columns_sha256": "c84196092c9541cb43ced4229431be526ad09fc97ef5aa1b85544dd5e20a9fb8",
+      "strips": [
+        {
+          "box": [
+            100,
+            100,
+            1994,
+            1003
+          ],
+          "terrain_key": "dfe045fa40224375",
+          "window_sha256": "376e66328a5a1e46b5576b11dabebfc4d1f95619fd3d2ae3364d3fe22f2586d3"
+        },
+        {
+          "box": [
+            100,
+            1103,
+            1994,
+            991
+          ],
+          "terrain_key": "dfe045fa40224375",
+          "window_sha256": "1d5814f05773b6e8b419fbda3c9f6368f039bdf8a05818bd8eaf175373cafde7"
+        }
+      ],
+      "terrain_key": "dfe045fa40224375"
+    },
+    "box": [
+      100,
+      100,
+      1994,
+      1994
+    ],
+    "changes": {
+      "added_voxels": 21599696,
+      "changed": 1256507,
+      "changed_bounds": [
+        108,
+        116,
+        2077,
+        2069
+      ],
+      "columns": 3976036,
+      "height": 1256507,
+      "maximum_dm": 84,
+      "minimum_dm": -9,
+      "nearest_road_dm": 908.5637,
+      "nearest_water_dm": null,
+      "protected": [
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 248,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 900,
+          "z": 1000
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 161,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 1900,
+          "z": 1000
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 151,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 1200,
+          "z": 1500
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 156,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 1450,
+          "z": 1450
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 136,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 1900,
+          "z": 1700
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 160,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 1100,
+          "z": 1900
+        },
+        {
+          "changed": 0,
+          "mode": "cell",
+          "radius": 174,
+          "roots": 0,
+          "terrain": 0,
+          "tree_cells": 0,
+          "x": 1600,
+          "z": 1900
+        }
+      ],
+      "removed_voxels": 432642,
+      "road_flag": 0,
+      "roots_added": 0,
+      "roots_removed": 0,
+      "terrain": 1256507,
+      "top_material": 0,
+      "tree_cell": 0,
+      "violations": {
+        "opposite_height": 0,
+        "pins": 0,
+        "rim": 0,
+        "road": 0,
+        "water": 0
+      },
+      "water_level": 0
+    },
+    "inputs": {
+      "after": "ac323d1961a19b287838bb2288cc2de0e128f0c9a788ef2b66a6cb7e58ec106d",
+      "before": "662787d81051c240a0a040bc93203a322b8ea57183461d1db750ebc4ede0337d",
+      "sampler": "5a0e698ebfc305ef054d825b1067d34e4f0cdf3fb474fe2ad0f3418e5a3d0610"
+    },
+    "opposite_height": {
+      "box": [
+        7907,
+        7907,
+        1994,
+        1994
+      ],
+      "maximum_dm": 0,
+      "mismatched": 0,
+      "pairs": 3976036,
+      "sample": {
+        "columns_sha256": "28ca90f17374a6a93687c9f16fdb29e0a9ff8ec6370b1affb79f308c72847540",
+        "strips": [
+          {
+            "box": [
+              7907,
+              7907,
+              1994,
+              1003
+            ],
+            "terrain_key": "a57eb0bbca10131b",
+            "window_sha256": "078e2d2d2f45aa700848c582029cd2f84ec60f7e9a35810444cff1e4bd134a6f"
+          },
+          {
+            "box": [
+              7907,
+              8910,
+              1994,
+              991
+            ],
+            "terrain_key": "a57eb0bbca10131b",
+            "window_sha256": "00d6917a1619f60bea777cabdc072bb906eddaac0c80f6d5119b852f5b048607"
+          }
+        ],
+        "terrain_key": "a57eb0bbca10131b"
+      },
+      "sums": [
+        10000,
+        10000
+      ],
+      "worst_pair": null
+    },
+    "passed": true,
+    "schema": "terrain-window/3"
+  }
+}

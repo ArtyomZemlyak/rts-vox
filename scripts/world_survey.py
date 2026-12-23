@@ -373,7 +373,7 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
     moist = clip(np.maximum(shore, wash) + .27*drainage + .12*(cavity-.5))
     turf = blur(np.where(mat == 7, 1., np.where(mat == 0, .58, .04)), 1.02)
     rock = blur((mat == 6).astype("f"), 1.15)
-    rock = clip(rock + wear*.38 - deposit*.34)
+    rock = np.maximum(clip(rock + wear*.38 - deposit*.34), clip(extra.get("caprock", 0.)))
     turf = clip(turf*(1-wear*.7)+deposit*.15)
     cavity = clip(cavity+.17*deposit-.13*wear)
     slope = np.hypot(gx, gz)

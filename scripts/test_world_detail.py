@@ -22,6 +22,45 @@ class WindowTests(unittest.TestCase):
     def encode(self, *box):
         return wd.HEADER.pack(b"RTSWIND2", 0xFF, *(box or self.box))+self.a.tobytes()
 
+    def test_opposite_uses_paired_integer_columns_and_signed_heights(self):
+        sums = 1023,1576
+        self.assertEqual(wd.opposite_box(self.box, sums), (890,1338,9,7))
+        self.a[6,1,0] = 123
+        self.a[0,8,0] = 491
+        b = self.a[::-1,::-1].copy()
+        b[4,5,1:] = 7,200,1  # Other channels have independent protections.
+        q = wd.compare_heights(self.a, b, self.box, sums)
+        self.assertEqual((q["mismatched"],q["worst_pair"]), (0,None))
+        b[0,7,0] = 65000
+        q = wd.compare_heights(self.a, b, self.box, sums)
+        self.assertEqual((q["mismatched"],q["maximum_dm"]), (1,64877))
+        self.assertEqual(q["worst_pair"], [126,238,897,1338])
+        with self.assertRaises(ValueError):
+            wd.opposite_box(self.box,(132,1576))
+        with self.assertRaises(ValueError):
+            wd.compare_heights(self.a,b[1:],self.box,sums)
+
+    def test_opposite_compares_final_surface_and_rejects_mixed_inputs(self):
+        with TemporaryDirectory() as work:
+            exe, a, b = [Path(work)/name for name in ("sample", "a", "b")]
+            for p in (exe,a,b):
+                p.write_bytes(b"fixture")
+            initial = self.a.copy()
+            initial[1,1,0] += 9
+            other = self.a.copy()
+            other[2,5,0] -= 3
+            results = [({"terrain_key":"aa"},initial),({"terrain_key":"bb"},self.a),
+                       ({"terrain_key":"bb"},other)]
+            with patch.object(wd,"sample",side_effect=results) as sample:
+                report = wd.review(a,b,self.box,sampler=exe,opposite_height=(1023,1576))
+                self.assertEqual(report["changes"]["violations"]["opposite_height"],1)
+                self.assertEqual(report["opposite_height"]["maximum_dm"],3)
+                self.assertEqual(sample.call_args.args[:2],(b.resolve(),(890,1338,9,7)))
+            results[-1] = ({"terrain_key":"stale"},other)
+            with patch.object(wd,"sample",side_effect=results):
+                with self.assertRaisesRegex(ValueError,"Different maps"):
+                    wd.review(a,b,self.box,sampler=exe,opposite_height=(1023,1576))
+
     def test_roundtrip_and_bounds(self):
         self.a[5, 3] = 289, 7, 318, 2
         k, grid = wd.decode(self.encode(), self.box)
