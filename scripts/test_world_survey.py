@@ -30,9 +30,9 @@ class GroundFields(unittest.TestCase):
         layers = ws.compile_layers(t)
         self.assertEqual(layers[0, -1, -1, 2:].tolist(), [9, 3])
         payload = ws.encode(t, layers)
-        self.assertEqual(len(payload), 80 + 48*19*37)
+        self.assertEqual(len(payload), 80 + 56*19*37)
         header = ws.HEADER.unpack_from(payload)
-        self.assertEqual(header[:8], (b"RTSVGS04", 592, 304, 16, 12, 0, 0, 0xabcd))
+        self.assertEqual(header[:8], (b"RTSVGS05", 592, 304, 16, 14, 0, 0, 0xabcd))
         self.assertEqual(header[8], ws.checksum(payload[:40], payload[48:]))
         self.assertEqual(payload, ws.encode(t, ws.compile_layers(t)))
 
@@ -40,6 +40,7 @@ class GroundFields(unittest.TestCase):
         t = sample_map()
         before = ws.compile_layers(t)
         self.assertFalse(before[11].any())
+        self.assertFalse(before[12].any())
         z,x = np.indices(t.height.shape)
         outside = (x*8+z*2+259).astype("f")
         def fn(*args):
@@ -56,6 +57,46 @@ class GroundFields(unittest.TestCase):
         for bad in (outside[:1],-outside,outside*1000,np.full(outside.shape,np.nan)):
             with self.assertRaises(ValueError):
                 ws.outer_relief(bad,t.height.shape)
+
+    def test_strip_vertices_follow_world_gradient_on_all_four_sides(self):
+        shape = (104,152)
+        nz,nx = shape
+        step = ws.PITCH
+        # The extra half-texel in the mapping puts samples at texel centres.
+        def plane(a,b):
+            return 3200.+2.*a-b
+        z,x = np.indices(shape)
+        y = plane(x,z)
+        src = ws.terrain_belt.encode(y,shape,step,plane)
+        a = ws.unorm_bytes(src)
+        sides = a.reshape(4,nz//4,nx,4)
+        for i,j,ii,jj in [(0,0,2,0),(0,-1,3,0),(1,0,2,-1),(1,-1,3,-1)]:
+            np.testing.assert_array_equal(sides[i,:,j],sides[ii,:,jj])
+        u,v = ws.terrain_belt.coordinates(z,x,nz,nx)
+        actual = a[:,:,0].astype(int)+256*a[:,:,1]
+        expect = plane(nx*(.4+.2*u)-.5,nz*(.4+.2*v)-.5)
+        np.testing.assert_allclose(actual,expect,atol=.51)
+        for side in sides:
+            normal = side[:,:,2:].astype(float)/127.5-1.
+            np.testing.assert_allclose(normal.mean(axis=(0,1)),[-.025,.0125],atol=.004)
+        self.assertEqual(ws.terrain_belt.preview(a,y).shape, shape)
+        self.assertIsNone(ws.terrain_belt.preview(a*0,y))
+        self.assertFalse(ws.terrain_belt.encode(None,shape,step).any())
+
+    def test_sculpted_belt_joins_coarse_rim_and_never_uses_spare_rows(self):
+        shape = (101,96)
+        plain = np.full(shape,310.,dtype="f")
+        def encode(fn):
+            return ws.terrain_belt.encode(plain,shape,ws.PITCH,fn)
+        field = ws.unorm_bytes(encode(lambda x,z: 410.+0.*x))
+        self.assertFalse(field[-1].any())
+        y = (field[:,:,0].astype(int)+256*field[:,:,1])[:-1].reshape(4,25,96)
+        self.assertTrue((y[:,3]==410).all())
+        self.assertTrue((y[:,-1]==310).all())
+        self.assertTrue((np.diff(y,axis=1)<=0.).all())
+        for fn in (lambda x,z:x[:1],lambda x,z:0*x-1,lambda x,z:z*0+np.nan):
+            with self.assertRaises(ValueError):
+                encode(fn)
 
     def test_normals_just_off_the_half_step_match_stacked_bakes(self):
         # Three values from the actual outer terrain, plus both endpoints.

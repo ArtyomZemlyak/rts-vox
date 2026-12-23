@@ -7,11 +7,13 @@ use modding::{
 };
 use std::borrow::Cow;
 
-// Surface masks 0..7, diffuse transfer 8..10, outlying terrain 11.
-pub const LAYERS: u32 = 12;
+// Surface masks 0..7, diffuse transfer 8..10, outlying terrain 11,
+// service routes and compacted work surfaces 12, fine exterior strips 13.
+pub const LAYERS: u32 = 14;
 pub const HEADER: usize = 80;
 pub const MAX_BYTES: usize = HEADER + 1024 * 1024 * LAYERS as usize * 4;
-const MAGIC: &[u8; 8] = b"RTSVGS04";
+const MAGIC: &[u8; 8] = b"RTSVGS05";
+const EXTERIOR_MAGIC: &[u8; 8] = b"RTSVGS04";
 const TRACK_MAGIC: &[u8; 8] = b"RTSVGS03";
 const OPTICS_MAGIC: &[u8; 8] = b"RTSVGS02";
 const LEGACY_MAGIC: &[u8; 8] = b"RTSVGS01";
@@ -39,6 +41,7 @@ impl GroundSurvey {
         }
         let layers = match &bytes[..8] {
             v if v == MAGIC => LAYERS,
+            v if v == EXTERIOR_MAGIC => 12,
             v if v == TRACK_MAGIC => 8,
             v if v == OPTICS_MAGIC => 7,
             v if v == LEGACY_MAGIC => 6,
@@ -93,6 +96,13 @@ impl GroundSurvey {
                 limits = [limits[0].min(h), limits[1].max(h)];
             }
             if limits[1] > 0 {
+                if layers >= 14 && nz / 4 >= 12 {
+                    let end = HEADER + 13 * plane + (nx * (nz / 4) * 4 * 4) as usize;
+                    for c in bytes[HEADER + 13 * plane..end].chunks_exact(4) {
+                        let h = u16::from_le_bytes([c[0], c[1]]);
+                        limits = [limits[0].min(h), limits[1].max(h)];
+                    }
+                }
                 for c in bytes[HEADER..HEADER + plane].chunks_exact(4) {
                     let h = u16::from_le_bytes([c[2], c[3]]);
                     limits = [limits[0].min(h), limits[1].max(h)];
@@ -140,6 +150,19 @@ impl GroundSurvey {
             / 255.
     }
 
+    /// Keep tall growth off compacted yards. A value of zero includes
+    /// maps with no work surfaces and old packs lacking the optional plane.
+    pub fn service_wear(&self, x: i32, z: i32) -> f32 {
+        if self.layers < 13 || self.cell(x, z, 12).is_none_or(|v| v == [0; 4]) {
+            return 0.;
+        }
+        let route_wear = ((self.filtered(x, z, 12, 0) - 0.22) * 2.5).clamp(0., 1.);
+        let spur_wear = ((self.filtered(x, z, 12, 1) - 0.25) / 0.43).clamp(0., 1.);
+        route_wear
+            .max(spur_wear * self.filtered(x, z, 12, 2))
+            .max(self.filtered(x, z, 12, 3))
+    }
+
     /// Linear, clamp-to-edge sampling at the centre of a world voxel,
     /// matching survey_at in the shader. Use cell for packed height bytes.
     pub fn filtered(&self, x: i32, z: i32, layer: u32, channel: usize) -> f32 {
@@ -166,6 +189,17 @@ impl GroundSurvey {
         (row(z0) * (1. - dz) + row(z1) * dz) / 255.
     }
 
+    /// One row per survey pixel to the end of the packed exterior strips.
+    /// Older atlases only have the ten rows needed to join the playable rim.
+    pub(crate) fn fine_rings(&self) -> u32 {
+        let rows = self.grid()[1] / 4;
+        if self.layers >= 14 && rows >= 12 {
+            rows - 1
+        } else {
+            10
+        }
+    }
+
     /// Position and slopes on a triangle emitted by exterior_vertex. Sampling
     /// the coarse field directly would place a tree above an interpolated
     /// saddle. Match the diagonal and the varying spacing of the actual strip.
@@ -184,12 +218,13 @@ impl GroundSurvey {
         let sign = if uv[axis] > 1. { 1. } else { -1. };
         let n = nx.max(nz) as f32;
         let row = run * n;
-        let r0 = if row < 10. {
+        let fine = self.fine_rings() as f32;
+        let r0 = if row < fine {
             row.floor()
         } else {
-            10. + ((row - 10.) / 5.).floor() * 5.
+            fine + ((row - fine) / 5.).floor() * 5.
         };
-        let r1 = (r0 + if r0 < 10. { 1. } else { 5. }).min(2. * n);
+        let r1 = (r0 + if r0 < fine { 1. } else { 5. }).min(2. * n);
         if r0 >= r1 {
             return None;
         }
@@ -203,7 +238,16 @@ impl GroundSurvey {
         let height = |p: f32, r: f32| {
             let outer = if sign < 0. { -r } else { 1. + r };
             let [u, v] = if axis == 0 { [outer, p] } else { [p, outer] };
-            let h = self.sample_height(u * 0.2 + 0.4, v * 0.2 + 0.4, 11, 0);
+            let ring = (r * n).round();
+            let h = if fine > 10. && ring < fine {
+                let side = (if axis == 0 { 2 } else { 0 }) + usize::from(sign > 0.);
+                let s = (p + r) / (1. + 2. * r);
+                let tx = (s * (nx - 1) as f32 + 0.5) / nx as f32;
+                let tz = (side as f32 * (fine + 1.) + ring + 0.5) / nz as f32;
+                self.sample_height(tx, tz, 13, 0)
+            } else {
+                self.sample_height(u * 0.2 + 0.4, v * 0.2 + 0.4, 11, 0)
+            };
             let f = (r * n * 0.1).min(1.);
             if f >= 1. {
                 return h;
@@ -324,6 +368,51 @@ mod tests {
     }
 
     #[test]
+    fn four_fine_strips_share_radius_and_direction_with_the_terrain_vertices() {
+        let n = 64;
+        let cells = n * n;
+        let mut bytes = miniature();
+        bytes.resize(HEADER + cells * LAYERS as usize * 4, 0);
+        for at in [8, 12] {
+            bytes[at..at + 4].copy_from_slice(&((n as u32) * PITCH).to_le_bytes());
+        }
+        for id in 0..cells {
+            for (layer, h, offset) in [
+                (0, 270u16, 2),
+                (11, 540, 0),
+                (
+                    13,
+                    600 + ((id / n / 16) * 100 + (id / n % 16) * 4) as u16,
+                    0,
+                ),
+            ] {
+                let i = HEADER + (layer * cells + id) * 4 + offset;
+                bytes[i..i + 2].copy_from_slice(&h.to_le_bytes());
+            }
+        }
+        seal(&mut bytes);
+        let s = GroundSurvey::decode(bytes.into()).unwrap();
+        assert_eq!(s.fine_rings(), 15);
+        assert_eq!(s.exterior, Some([270, 960]));
+        for (x, z, base, grade) in [
+            (500., -184., 600., [0., -0.25]),
+            (820., 1208., 700., [0., 0.25]),
+            (-184., 413., 800., [-0.25, 0.]),
+            (1208., 317., 900., [0.25, 0.]),
+        ] {
+            let (y, slope) = s.exterior_surface(x, z).unwrap();
+            assert!((y - base - 46.).abs() < 0.001);
+            for j in 0..2 {
+                assert!((slope[j] - grade[j]).abs() < 0.001);
+            }
+        }
+        let far = s.exterior_surface(500., -240.).unwrap();
+        assert!((far.0 - 540.).abs() < 0.001);
+        assert!(s.exterior_surface(512., 512.).is_none());
+    }
+
+    #[test]
+
     fn rectangular_ring_samples_both_triangles_and_rejects_the_map() {
         let mut bytes = miniature();
         let stride = 12 * 8 * 4;
@@ -374,6 +463,26 @@ mod tests {
         assert_eq!(p.cell(191, 127, LAYERS), None);
         assert_eq!(p.cell(0, 0, 6), Some([70, 42, 34, 128]));
         assert_eq!(p.cell(0, 0, 7), Some([11, 34, 157, 176]));
+    }
+
+    #[test]
+    fn exterior_pack_retains_its_domain_without_phantom_service_roads() {
+        let mut b = miniature();
+        let stride = 8 * 12 * 4;
+        b[HEADER + 11 * stride + 1] = 2;
+        b[HEADER + 12 * stride + 3] = 255;
+        seal(&mut b);
+        let full = GroundSurvey::decode(Cow::Owned(b.clone())).unwrap();
+        assert_eq!(full.cell(0, 0, 12).unwrap()[3], 255);
+
+        b[..8].copy_from_slice(EXTERIOR_MAGIC);
+        b[20..24].copy_from_slice(&12u32.to_le_bytes());
+        b.truncate(HEADER + 12 * stride);
+        seal(&mut b);
+        let old = GroundSurvey::decode(Cow::Owned(b)).unwrap();
+        assert_eq!(old.exterior, full.exterior);
+        assert_eq!(old.cell(0, 0, 11), full.cell(0, 0, 11));
+        assert_eq!(old.cell(0, 0, 12), None);
     }
 
     #[test]

@@ -431,13 +431,22 @@ fn border_proximity(sim: &BlastRange, x: i32, y: i32, z: i32) -> f32 {
 
 /// Evaluate whether `(x, z)` is a valid natural site for a grass tuft, returning its surface sample
 /// and local slope normal tilt.
-fn validate_site(sim: &BlastRange, x: i32, z: i32, bank: bool) -> Option<GroundSample> {
+fn validate_site(
+    sim: &BlastRange,
+    x: i32,
+    z: i32,
+    bank: bool,
+    regrowth: bool,
+) -> Option<GroundSample> {
     let layout = sim.layout.as_ref();
     if in_stock_firing_lane(layout, x, z) || on_layout_road(layout, x, z) {
         return None;
     }
     let sample = sample_ground(sim, x, z)?;
-    if !is_grass_substrate(sample.mat) && !(bank && matches!(sample.mat, MAT_ROAD_SAND | 10)) {
+    // A flat sand pad can support patches where traffic has ceased. The
+    // actual graded road was excluded above, and a crater must remain bare.
+    let reclaimed = regrowth && sample.mat == MAT_ROAD_SAND;
+    if !is_grass_substrate(sample.mat) && !reclaimed && !(bank && matches!(sample.mat, MAT_ROAD_SAND | 10)) {
         return None;
     }
 
@@ -641,6 +650,27 @@ fn stand_density(turf: f32, wild: f32, wet: f32, pocket: f32, debris: f32, roote
     let bed = (0.04 + 0.61 * turf + 0.21 * wet).max(0.67 * wild);
     let density = bed * (0.36 + 1.06 * pocket) * (1.0 - 0.87 * debris);
     (density * (0.025 + 0.975 * rooted)).clamp(0., 1.)
+}
+
+/// Preserve the woody and herbaceous silhouettes in range_scrub. This
+/// atlas adds individual blades, disappearing when the spray shrinks to
+/// a few pixels. Filter the alpha coverage along with the texel footprint
+/// instead of screen-door dithering over a 16 m square.
+fn detail_sprays(rgba: &[u8]) -> Vec<u8> {
+    let mut tex = rgba.to_vec();
+    let mut pos = 0;
+    for (level, alpha) in [255u16,255,255,242,196,111,59,25,0,0,0].into_iter().enumerate() {
+        let n = 1024 >> level;
+        let end = pos + n * n * 4;
+        if alpha < 255 {
+            for rgba in tex[pos..end].chunks_exact_mut(4) {
+                rgba[3] = ((u16::from(rgba[3]) * alpha + 127) / 255) as u8;
+            }
+        }
+        pos = end;
+    }
+    debug_assert_eq!(pos,tex.len());
+    tex
 }
 
 /// Three splayed fans from one root system. Dense herbs use a second
@@ -902,7 +932,8 @@ fn build_ring_tile(
                 continue;
             }
             let bank = fields.is_some_and(|f| f.channel(wx, wz, 3, 2) > 0.22);
-            let Some(sample) = validate_site(sim, wx, wz, bank) else {
+            let regrowth = fields.is_some_and(|f| f.layers() >= 13 && f.channel(wx, wz, 2, 0) > 0.18);
+            let Some(sample) = validate_site(sim, wx, wz, bank, regrowth) else {
                 continue;
             };
 
@@ -936,7 +967,10 @@ fn build_ring_tile(
                 let wear = 2. + (1. - site.verge) * 6. + (1. - site.clump) * 11.;
                 let rooted = ((shoulder - wear) / 12. + 0.42).clamp(0., 1.);
                 pocket = seed_pocket(wx, wz, site.verge, ecology);
-                density = stand_density(turf, density, wet_grass, pocket, debris, rooted);
+                let compacted = fields.service_wear(wx, wz);
+                let filling = (0.18 + 0.64 * pocket + 0.49 * wet_grass).min(1.);
+                density = stand_density(turf, density, wet_grass, pocket, debris, rooted)
+                    * (1. - compacted).powi(2) * filling;
             }
             if spawn_roll >= density * edge_cover([wx - origin_x, wz - origin_z], edge) {
                 continue;
@@ -980,7 +1014,7 @@ fn build_ring_tile(
                         && wz2 >= origin_z
                         && wz2 < origin_z + TILE_SIZE
                     {
-                        if let Some(sample2) = validate_site(sim, wx2, wz2, false) {
+                        if let Some(sample2) = validate_site(sim, wx2, wz2, false, false) {
                             let border2 = border_proximity(sim, wx2, sample2.y, wz2).max(border * 0.85);
                             let style2 = choose_tuft_style(sample2, clump, border2, trimmed, seed2);
                             let sub_x2 = (wx2 - origin_x) as f32 + 0.5;
@@ -1290,9 +1324,13 @@ fn sync_grass(
                 let rgba: &[u8; 5_592_404] = include_bytes!(
                     "../../../../../data/asset-studio/world/range-meadow.rgba"
                 );
-                let atlas = render::tex::tile_image(render::look::Tile {
-                    size: 1024, mips: 11, rgba: rgba.to_vec(),
+                let mut atlas = render::tex::tile_image(render::look::Tile {
+                    size: 1024, mips: 11, rgba: detail_sprays(rgba),
                 }, true);
+                if let bevy::image::ImageSampler::Descriptor(sampler) = &mut atlas.sampler {
+                    // Resolve the small *height* of a spray in a grazing view.
+                    sampler.anisotropy_clamp = 2;
+                }
                 mat.base_color_texture = Some(imgs.add(atlas));
                 mat.double_sided = false;
                 mat.perceptual_roughness = 0.96;
@@ -1415,6 +1453,24 @@ mod tests {
             }
         }
         assert!(kinds.into_iter().all(|seen| seen));
+    }
+
+    #[test]
+    fn projected_blades_fade_without_recoloring_the_source() {
+        let src = include_bytes!("../../../../../data/asset-studio/world/range-meadow.rgba");
+        let filtered = detail_sprays(src);
+        let mut start = 0;
+        for i in 0..11 {
+            let end = start + (1024 >> i) * (1024 >> i) * 4;
+            if i<3 { assert_eq!(src[start..end],filtered[start..end]); }
+            for (p,q) in src[start..end].chunks_exact(4).zip(filtered[start..end].chunks_exact(4)) {
+                assert_eq!(&p[..3],&q[..3]);
+                assert!(q[3]<=p[3]);
+                if i>=6 {assert!(q[3]<107);}
+            }
+            start=end;
+        }
+        assert_eq!(start,src.len());
     }
 
     #[test]

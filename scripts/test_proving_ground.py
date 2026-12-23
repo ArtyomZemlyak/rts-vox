@@ -252,10 +252,10 @@ class ProvingGroundTests(unittest.TestCase):
             for j in range(z//pg.CELL-1,w//pg.CELL+2):
                 for i in range(x//pg.CELL-1,u//pg.CELL+2):
                     self.assertEqual(residual[j*stride+i], 0)
-        # The shader reads the ground survey as twelve RGBA layers.
+        # The shader reads the ground survey as thirteen RGBA layers.
         survey = (pg.HOME/'range-ground.bin').read_bytes()
-        self.assertEqual(survey[:8], b'RTSVGS04')
-        self.assertEqual(len(survey), 80 + count*48)
+        self.assertEqual(survey[:8], b'RTSVGS05')
+        self.assertEqual(len(survey), 80 + count*56)
         survey = survey[80:]
         floor = survey[16*count:20*count]
         water = survey[24*count:28*count]

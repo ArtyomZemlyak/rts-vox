@@ -10,9 +10,9 @@ import numpy as np
 from scipy.ndimage import gaussian_filter as blur, map_coordinates
 
 if __package__:
-    from . import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world
+    from . import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock
 else:
-    import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world
+    import proving_ground as pg, terrain_relief_v6 as relief, world_survey as world, range_yard as yard, range_escarpments as rock
 
 DEST = pg.HOME / 'range-ground.bin'
 N = pg.SIDE // pg.CELL
@@ -90,7 +90,7 @@ def ease(a, b, x):
     return t*t*(3-2*t)
 
 
-def hinterland(ground):
+def hinterland(ground,x=None,z=None):
     """Continue the Zion relief outside the operational map.
 
     One 8 m sample per texel over a 5 km square. Heights stay in absolute
@@ -106,7 +106,8 @@ def hinterland(ground):
     ledges = np.frombuffer(raw,'i1',N*N,2*N*N).reshape(N,N).astype('f')
     def at(grid,x,z):
         return map_coordinates(grid,(z,x),mode='reflect',order=1)
-    z,x = np.indices((N,N),dtype='f')
+    if x is None:
+        z,x = np.indices((N,N),dtype='f')
     # Wedge the branches of the same drainage network into a series of
     # staggered mesas. Use independent rotations for the different scales.
     u,v = x-312.,z-312.
@@ -120,10 +121,10 @@ def hinterland(ground):
     pitch = pg.CELL*5
     i,j = 312.+5.*u,312.+5.*v
     # Blend back to the real edge, including the flat deployment zones.
-    edge = map_coordinates(ground,(j,i),mode='nearest',order=1)-pg.GROUND
     dx = np.maximum(0.,np.abs(u)*pitch-pg.SIDE/2)
     dz = np.maximum(0.,np.abs(v)*pitch-pg.SIDE/2)
     run = np.hypot(dx,dz)
+    edge = rock.continue_edge(ground,i,j,run,pg.CELL)-pg.GROUND
     land = run*(1.+.17*np.sin(u*.031+v*.025)+.13*np.cos(v*.033-u*.014))
     wall = np.maximum(.25*edge, .63*toes+.35*mid+.48*toe+.85*micro)
     wall *= (.54+.82*ease(1800.,4770.,land))
@@ -155,8 +156,8 @@ def hinterland(ground):
     strength = ease(55.,228.,cut+.25*skirt+cap)
     bedding = 70.*ease(-50.,43.,relief-dip)+53.*ease(-64.,85.,relief-dip-169.)
     relief += apron*strength*bedding*(1.-.84*ease(3200.,6380.,land))
-    relief = np.maximum(0.,relief)
-    return pg.GROUND+np.minimum(relief,4250.)
+    relief = rock.breakwalls((i+.5)*pg.CELL,(j+.5)*pg.CELL,pg.SIDE,relief,run)
+    return pg.GROUND+np.clip(relief,0.,4250.)
 
 
 def art_fields(terrain, x, z, verge):
@@ -178,12 +179,18 @@ def art_fields(terrain, x, z, verge):
     bank = ease(3680,3810,z)*(1-ease(4200,4340,z))*(1-ease(241,327,abs(x-centre)))
     pads = np.minimum(np.maximum(x,z), pg.SIDE-np.minimum(x,z))
     ramp = np.minimum(np.hypot(x-centre,z-3520),np.hypot(x-6080,z-3660))
-    traffic = ease(2080,2400,pads)*ease(32,84,ramp)
+    service = yard.service_fields(x,z,pg.SIDE)
+    regrowth, clearing = yard.ecology(x,z,pg.SIDE,service)
+    # Let true centre lines run into the yard. world_survey already stops
+    # their marks before the dead ends, where the service spurs take over.
+    traffic = ease(1480,1670,pads)*ease(32,84,ramp)
     # A shallow flooded excavation carries more fines than the east pond.
     # Feather between basins on land so overspill has no hard optical seam.
     mineral = (1.-ease(3875.,4460.,x))*ease(3690.,3990.,z)*(1.-ease(4680.,5120.,z))
     extinction = [a + (b-a)*mineral for a,b in zip((2.18,1.33,1.09),(6.9,5.1,3.6))]
     return dict(hinterland=hinterland(height),
+                exterior_detail=lambda a,b: hinterland(height,a,b),
+                service=service, regrowth=regrowth, clearing=clearing,
                 extinction_r=extinction[0], extinction_g=extinction[1], extinction_b=extinction[2],
                 mineral=mineral, shore=np.maximum(shore, base["shore"]), wash=wash, wear=wear, deposit=deposit,
                 litter=forest_floor(x,z,verge), traffic=traffic, embankment=bank, apron=aisle,
@@ -193,7 +200,7 @@ def art_fields(terrain, x, z, verge):
 def recipe():
     pg.kit.check_bindings(pg.MAP.read_bytes(), pg.BINDINGS.read_bytes())
     return dict(suns=((.448, -1.18), (.245, -.75)), recipe=art_fields, apron=APRON,
-                inputs=(Path(__file__), Path(pg.__file__), Path(pg.cliffs.__file__),
+                inputs=(Path(__file__), Path(pg.__file__), Path(pg.cliffs.__file__), Path(yard.__file__), Path(rock.__file__),
                         pg.EROSION, pg.MASSIF, pg.BINDINGS))
 
 

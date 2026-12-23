@@ -30,7 +30,7 @@ pub(super) enum Layer {
 
 // Match noise2_grad and the exterior ground shader. The soil colour lives
 // in the same hollows as the visible tree groups on either side of zero.
-fn patch(x: i32, z: i32, step: i32, offset: [i32; 2]) -> f32 {
+pub(super) fn patch(x: i32, z: i32, step: i32, offset: [i32; 2]) -> f32 {
     let curve = |a: i32| {
         let v = (a.rem_euclid(step) as f32 + 0.5) / step as f32;
         v * v * v * (v * (v * 6. - 15.) + 10.)
@@ -58,7 +58,7 @@ fn sites(s: &GroundSurvey, layer: Layer, mut place: impl FnMut(Site)) {
     let [w, d] = s.size.map(|v| v as i32);
     let pine = layer == Layer::Trees;
     let (pitch, reach, salt) = if pine {
-        (35, 9300, 0x6847ad03u32)
+        (26, 9300, 0x6847ad03u32)
     } else {
         (16, 1030, 0x345fcd18u32)
     };
@@ -85,7 +85,11 @@ fn sites(s: &GroundSurvey, layer: Layer, mut place: impl FnMut(Site)) {
             let field = patch(x, z, 67, [31, 43]);
             let mixture = 0.42 * basin + 0.43 * group + 0.15 * field;
             let cover = if pine {
-                ((mixture - 0.524) * 4.12).clamp(0., 0.96) * (distance / 720.).min(1.)
+                // The interior of a grove can close, while a few loose
+                // stands survive at its edge. Avoid rows on the open flats.
+                let shoulder = (distance / 500.).min(1.);
+                let penumbra = (0.32 + field * 1.18).min(1.);
+                ((mixture - 0.498) * 5.2).clamp(0., 0.94) * penumbra * shoulder
             } else {
                 let turf = s.filtered(
                     (2 * u - x).clamp(0, w - 1),
@@ -123,8 +127,12 @@ fn sites(s: &GroundSurvey, layer: Layer, mut place: impl FnMut(Site)) {
                 if altitude > 1650. + r(15) * 320. {
                     continue;
                 }
-                let grade_factor = (0.74 + 0.5 * moisture - 0.23 * slope).clamp(0.68, 1.1);
-                (16. + 57. * r(6).sqrt() + 5. * (group - 0.5)) * grade_factor
+                let grade_factor = (0.79 + 0.42 * moisture - 0.23 * slope).clamp(0.68, 1.065);
+                // Neighbouring crowns share a growing season. Individual
+                // saplings break up the canopy even in a mature hollow.
+                let mature = ((group - 0.36) * 1.66 + 0.29 * basin).clamp(0., 1.);
+                let age = r(6).powf(1.7 - 1.14 * mature);
+                (18. + 49. * age + 11. * mature) * grade_factor
             } else {
                 2.83 + 4.32 * r(7) + moisture * 1.31
             };
@@ -168,7 +176,7 @@ impl Patches {
             && p.survey_grid.x > 0.
             && p.look.y == 0.
             && p.section.truncate().length_squared() <= 0.5
-            && matches!(camera.single(), Ok(Projection::Perspective(_)));
+            && matches!(camera.single(), Ok(Projection::Perspective(_) | Projection::Orthographic(_)));
         if self
             .installed
             .as_ref()

@@ -52,8 +52,10 @@ button:disabled{opacity:.5;cursor:default}#tools p{font-size:13px;color:#a7c7c7}
 <script>
 const data=/*DATA*/;
 const names={height_dm:'Рельеф',water_dm:'Зеркало воды',surface_id:'Материал поверхности',normal_x:'Нормаль X',normal_z:'Нормаль Z',verge:'Обочина',road_axis:'Ось дороги',drainage:'Водосбор',cavity:'Углубления',grass:'Дёрн',bedrock:'Порода',moisture:'Влажность',sky:'Открытость неба',golden:'Прямой свет · день',dusk:'Прямой свет · сумерки',shore:'Влажный грунт у воды',wash:'Русло',forest_litter:'Лесной опад',scree:'Осыпь',water_margin:'Близость к воде',leeward:'Защищённость от ветра',traffic:'Проезды техники',embankment:'Насыпь',apron:'Площадка',oxidation:'Оксиды железа',
+service_route:'Большой проезд',service_spur:'Подъезд техники',service_fade:'Интенсивность на подъездах',hardstand:'Укатанный щебень',
     extinction_r:'Вода · ослабление красного',extinction_g:'Вода · ослабление зелёного',extinction_b:'Вода · ослабление синего',mineral:'Вода · взвесь',
     through:'Проезд прямо',turn_left:'Левый поворот',turn_right:'Правый поворот',junction:'Развилка',
+    belt_height_dm:'Ближние отроги и игровая карта',
     out_height_dm:'За границей карты · высота',out_normal_x:'За границей карты · нормаль X',out_normal_z:'За границей карты · нормаль Z',
     sky_access:'Открытая часть неба с учётом наклона',sky_direction_x:'Открытое небо по X',sky_direction_z:'Открытое небо по Z'};
 for(const [key,source] of [['sky','небо'],['golden','низкое солнце'],['dusk','закат']])
@@ -61,6 +63,7 @@ for(const [key,source] of [['sky','небо'],['golden','низкое солнц
 const el=id=>document.getElementById(id),keys=Object.keys(data.fields),nav=document.querySelector('nav'),map=el('map');
 el('title').textContent=data.scene;
 function extent(key){
+    if(key.startsWith('belt_')) return [data.belt_step_dm,...data.belt_origin_dm];
     return key.startsWith('out_')?[data.out_step_dm,...data.out_origin_dm]:[data.step_dm,...data.origin_dm];
 }
 // The photograph and heat map stay separate from the transparent author layer.
@@ -188,13 +191,13 @@ function show(i){
     const fmt=v=>k.endsWith('_dm')?(v/10).toFixed(2).replace('.',',')+' м':v.toFixed(3).replace('.',',');
     for(const [j,item] of [...nav.children].entries())item.setAttribute('aria-pressed',j===current);
     const [d,ox,oz]=extent(k),box=el('playable');
-    box.hidden=el('footprint').hidden=!k.startsWith('out_');
+    box.hidden=el('footprint').hidden=!(k.startsWith('out_')||k.startsWith('belt_'));
     if(!box.hidden){
         const [x,z]=data.origin_dm,[w,h]=data.size_dm;
         Object.assign(box.style,{left:100*(x-ox)/(width*d)+'%',top:100*(z-oz)/(height*d)+'%',
             width:100*w/(width*d)+'%',height:100*h/(height*d)+'%'});
     }
-    el('info').textContent=[width,height].map(n=>n*d/10).join(' × ')+' м · шаг '+(d/10).toLocaleString('ru')+' м';
+    el('info').textContent=[width,height].map(n=>+(n*d/10).toFixed(2)).join(' × ')+' м · шаг '+(d/10).toLocaleString('ru')+' м';
     el('coords').textContent='';
     el('name').textContent=names[k];
     el('value').textContent='Ненулевых ячеек '+f.nonzero.toLocaleString('ru');

@@ -5,6 +5,9 @@ use super::*;
 use render::ground_survey::GroundSurvey;
 use render::world_props::pack;
 
+#[path = "range_landscape/talus.rs"]
+mod talus;
+
 const STONE: &[u8] = include_bytes!("../../../../../data/asset-studio/world/range-rocks.bin");
 const DIFFUSE: &[u8] =
     include_bytes!("../../../../../data/asset-studio/world/range-rocks-diff.rgba");
@@ -22,6 +25,7 @@ struct Stone {
 
 struct Library {
     shapes: [[Handle<Mesh>; 2]; 4],
+    debris: talus::Palette,
     materials: [Handle<StandardMaterial>; 6],
 }
 
@@ -32,6 +36,11 @@ impl Library {
         images: &mut Assets<Image>,
     ) -> Self {
         let mut entries = pack::decode(STONE).expect("baked range outcrops");
+        let chips = [
+            entries.remove("talus").expect("low detail scree").mesh,
+            entries["outcrop_2_1"].mesh.clone(),
+            entries["outcrop_3_1"].mesh.clone(),
+        ];
         let shapes = std::array::from_fn(|i| {
             std::array::from_fn(|j| {
                 let name = format!("outcrop_{i}_{j}");
@@ -51,7 +60,7 @@ impl Library {
         let albedo = add(DIFFUSE, true);
         let normal = add(NORMAL, false);
         let orm = add(ORM, false);
-        let materials = [
+        let colors = [
             [0.91, 0.68, 0.54],
             [0.82, 0.59, 0.48],
             [0.88, 0.77, 0.65],
@@ -60,9 +69,10 @@ impl Library {
             [0.76, 0.69, 0.61],
             [0.57, 0.52, 0.43],
         ]
-        .map(|[r, g, b]| {
+        .map(|[r, g, b]| Color::srgb(r, g, b));
+        let mut stone = |base_color| {
             materials.add(StandardMaterial {
-                base_color: Color::srgb(r, g, b),
+                base_color,
                 base_color_texture: Some(albedo.clone()),
                 normal_map_texture: Some(normal.clone()),
                 metallic_roughness_texture: Some(orm.clone()),
@@ -71,8 +81,10 @@ impl Library {
                 reflectance: 0.32,
                 ..default()
             })
-        });
-        Self { shapes, materials }
+        };
+        let materials = colors.map(&mut stone);
+        let debris = talus::Palette::new(chips, colors, stone(Color::WHITE));
+        Self { shapes, materials, debris }
     }
 }
 
@@ -81,6 +93,7 @@ pub(super) struct Landscape {
     generation: Option<u64>,
     library: Option<Library>,
     rocks: Vec<Stone>,
+    apron: talus::Debris,
     removed: usize,
     tick: u32,
 }
@@ -726,6 +739,7 @@ pub(super) fn publish(
             state.removed = scene.sim.removed;
         }
     }
+    state.apron.sync(&mut commands, state.library.as_ref(), &gas, &mut meshes);
     state.tick = scene.sim.tick;
     if !active {
         return;
@@ -826,7 +840,8 @@ mod tests {
     #[test]
     fn range_outcrops_have_two_real_lods_and_complete_mips() {
         let lib = pack::decode(STONE).unwrap();
-        assert_eq!(lib.len(), 8);
+        assert_eq!(lib.len(), 9);
+        assert_eq!(lib["talus"].mesh.count_vertices(), 384);
         for i in 0..4 {
             let high = &lib[&format!("outcrop_{i}_0")].mesh;
             let low = &lib[&format!("outcrop_{i}_1")].mesh;

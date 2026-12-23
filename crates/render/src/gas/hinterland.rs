@@ -30,10 +30,9 @@ fn layout() -> BindGroupLayoutDescriptor {
     )
 }
 
-fn steps(n: u32) -> u32 {
-    // First ten rings at map pitch, then five times the pitch. The final
-    // ring is clipped to exactly two map widths on each side.
-    (n * 2).div_ceil(5) + 8
+fn steps(n: u32, fine: u32) -> u32 {
+    // The final ring is clipped to exactly two map widths on each side.
+    fine + (n * 2 - fine).div_ceil(5)
 }
 
 // Reject a whole sector only if all eight corners of its conservative
@@ -81,12 +80,21 @@ fn sectors(
     bounds: [f32; 2],
     size: Vec2,
     n: u32,
+    fine: u32,
     out: &mut Vec<(Range<u32>, Range<u32>)>,
 ) {
-    let rows = steps(n);
-    let at = |row: u32| (row.min(10) + row.saturating_sub(10) * 5).min(2 * n) as f32 / n as f32;
+    let rows = steps(n, fine);
+    let at = |row: u32| (row.min(fine) + row.saturating_sub(fine) * 5).min(2 * n) as f32 / n as f32;
     // Keep a narrow contact band independent from the rest of the mountains.
-    let bands = [0, 10, rows.min(44), rows.min(124), rows];
+    let bands = [
+        0,
+        10,
+        fine.min(76),
+        fine,
+        rows.min(fine + 34),
+        rows.min(fine + 114),
+        rows,
+    ];
     for side in 0..4 {
         for pair in bands.windows(2) {
             let [a, b] = [pair[0], pair[1]];
@@ -161,7 +169,6 @@ impl Exterior {
             || p.survey_grid.x <= 0.
             || p.look.y != 0.
             || p.section.truncate().length_squared() > 0.5
-            || p.clip_from_world.row(3).truncate().length_squared() < 0.25
         {
             return;
         }
@@ -171,6 +178,7 @@ impl Exterior {
             bounds.map(f32::from),
             Vec2::from_array(s.size.map(|s| s as f32)),
             nx.max(nz),
+            s.fine_rings(),
             &mut self.draws,
         );
     }
@@ -241,16 +249,26 @@ mod tests {
             Quat::IDENTITY,
             Vec3::new(0., 0., 0.5),
         );
-        for n in [8, 12, 16, 85, 625, 1024] {
-            let rows = steps(n);
-            assert!(10 + 5 * (rows - 10) >= n * 2);
-            assert!(10 + 5 * (rows - 11) < n * 2);
+        for (n, fine) in [
+            (8, 10),
+            (12, 10),
+            (16, 10),
+            (85, 10),
+            (85, 20),
+            (625, 10),
+            (625, 155),
+            (1024, 255),
+        ] {
+            let rows = steps(n, fine);
+            assert!(fine + 5 * (rows - fine) >= n * 2);
+            assert!(fine + 5 * (rows - fine - 1) < n * 2);
             let mut list = Vec::new();
             sectors(
                 clip,
                 [0., 65000.],
                 Vec2::new(16., 13.) * n as f32,
                 n,
+                fine,
                 &mut list,
             );
             let mut next = 0;
@@ -264,18 +282,47 @@ mod tests {
     }
 
     #[test]
+    fn overhead_view_only_draws_the_adjacent_exterior() {
+        let proj = Mat4::orthographic_rh(-950., 950., -540., 540., 15000., 0.);
+        let aim = |x| proj * Mat4::look_to_rh(Vec3::new(x, 3400., 5500.), Vec3::NEG_Y, Vec3::Z);
+        let mut draws = Vec::new();
+        sectors(
+            aim(5000.),
+            [240., 3900.],
+            Vec2::splat(10000.),
+            625,
+            155,
+            &mut draws,
+        );
+        assert!(draws.is_empty());
+        sectors(
+            aim(300.),
+            [240., 3900.],
+            Vec2::splat(10000.),
+            625,
+            155,
+            &mut draws,
+        );
+        assert!(!draws.is_empty());
+        assert!(draws
+            .iter()
+            .all(|(_, ring)| ring.start / steps(625, 155) == 2));
+    }
+
+    #[test]
+
     fn tactical_camera_drops_hidden_terrain_but_keeps_both_visible_sides() {
         let projection = Mat4::perspective_infinite_reverse_rh(0.9, 1.8, 0.1);
         let mut draws = Vec::new();
         let size = Vec2::splat(10000.);
         let aim =
             |x, z| projection * Mat4::look_to_rh(Vec3::new(x, 1000., z), Vec3::NEG_Y, Vec3::Z);
-        sectors(aim(5000., 5000.), [240., 3900.], size, 625, &mut draws);
+        sectors(aim(5000., 5000.), [240., 3900.], size, 625, 155, &mut draws);
         assert!(draws.is_empty());
-        sectors(aim(320., 200.), [240., 3900.], size, 625, &mut draws);
+        sectors(aim(320., 200.), [240., 3900.], size, 625, 155, &mut draws);
         let sides = draws
             .iter()
-            .map(|(_, r)| r.start / steps(625))
+            .map(|(_, r)| r.start / steps(625, 155))
             .collect::<Vec<_>>();
         assert!(sides.contains(&0) && sides.contains(&2));
         assert!(sides.iter().all(|side| *side == 0 || *side == 2));

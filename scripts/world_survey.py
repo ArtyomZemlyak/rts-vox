@@ -22,11 +22,11 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter as blur, map_c
 
 if __package__:
     from .world_files import publish
-    from . import terrain_light
+    from . import terrain_light, terrain_belt
     from . import terrain_relief_v6 as relief
 else:
     from world_files import publish
-    import terrain_light
+    import terrain_light, terrain_belt
     import terrain_relief_v6 as relief
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,11 +45,13 @@ LAYERS = (
     ("golden_return_r", "golden_return_g", "golden_return_b", "sky_direction_x"),
     ("dusk_return_r", "dusk_return_g", "dusk_return_b", "sky_direction_z"),
     ("out_low", "out_high", "out_normal_x", "out_normal_z"),
+    ("service_route", "service_spur", "service_fade", "hardstand"),
+    ("belt_low", "belt_high", "belt_normal_x", "belt_normal_z"),
 )
 NO_APRON = (0., 0., 0., 0.)
 SUNS = ((.42, -2.24), (.19, -2.60))
 EDITABLE = ("grass", "bedrock", "moisture", "wash", "shore", "forest_litter",
-            "scree", "leeward", "traffic", "embankment", "oxidation", *LAYERS[6])
+            "scree", "leeward", "traffic", "embankment", "oxidation", *LAYERS[6], "hardstand")
 # RGB extinction in inverse metres, and a unitless mineral scattering mix.
 # Keep these fields under dry land too so a shifting waterline samples a
 # continuous medium without changing a single cell of simulated water.
@@ -388,6 +390,16 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
     margin = clip(1-distance_transform_edt(~wet)*PITCH/40.) if wet.any() else np.zeros_like(height)
     leeward = clip(.42+blur(gx*.19-gz*.17, 1.7)+.52*(1-access)+.35*drainage)
     turf = meadow_cover(turf, moist, leeward, verge, wet)
+    service = extra.get("service")
+    if service is None:
+        service = np.zeros((*height.shape,4), dtype=np.float32)
+    else:
+        if service.shape != (*height.shape,4) or not np.all((service>=0.) & (service<=1.)):
+            raise ValueError("Invalid service route or hardstand field")
+        regrowth = extra.get("regrowth", 0.)
+        cap = .96*(1.-clip((26.-verge)/32.))
+        turf = np.maximum(turf, clip(regrowth)*cap*(~wet))
+        turf = turf*(1.-clip(extra.get("clearing",0.)))
     low, high = (height % 256)/255, np.floor(height/256)/255
     # Ordinary roads stop showing parallel tracks before each dead end.
     endpoints = np.zeros_like(height, dtype=bool)
@@ -415,6 +427,8 @@ def compile_layers(terrain, *, suns=SUNS, recipe=ecological_fields):
         junctions(terrain.roads, x, z),
         *terrain_light.transfer(r, mat, wet, PITCH, suns, (golden,dusk)),
         outer_relief(extra.get("hinterland"),height.shape),
+        service,
+        terrain_belt.encode(extra.get('hinterland'),height.shape,PITCH,extra.get('exterior_detail')),
     ])
     if data.shape != (len(LAYERS), *height.shape, 4) or not np.isfinite(data).all():
         raise ValueError("inconsistent or nonfinite ground fields")
@@ -426,7 +440,7 @@ def encode(terrain, layers, suns=SUNS, apron=NO_APRON):
     if layers.shape != (len(LAYERS), nz, nx, 4) or layers.dtype != np.uint8:
         raise ValueError("Invalid byte counts for a ground survey")
     payload = layers.tobytes()
-    header = HEADER.pack(b"RTSVGS04", nx*PITCH, nz*PITCH, PITCH, len(LAYERS),
+    header = HEADER.pack(b"RTSVGS05", nx*PITCH, nz*PITCH, PITCH, len(LAYERS),
                          0, 0, terrain.key, 0, *suns[0], *suns[1], *apron)
     integrity = checksum(header[:40], header[48:], payload)
     return header[:40] + struct.pack("<Q", integrity) + header[48:] + payload
@@ -438,7 +452,7 @@ def source_name(path):
 
 
 def provenance(scene, inputs):
-    sources = [scene, Path(__file__), Path(relief.__file__), Path(terrain_light.__file__),
+    sources = [scene, Path(__file__), Path(relief.__file__), Path(terrain_light.__file__), Path(terrain_belt.__file__),
                ROOT / "data/range-editor.ron",
                ROOT / "crates/sim-cli/src/bin/landscape-sample.rs",
                ROOT / "crates/sim-core/src/blast.rs", ROOT / "crates/modding/src/ground_survey.rs",
@@ -457,7 +471,7 @@ def diagnostics(folder, scene, terrain, data, layers, suns, inputs=()):
     fields = {"height_dm": height, "water_dm": terrain.water, "surface_id": terrain.mat}
     for l, channels in enumerate(LAYERS):
         for k, name in enumerate(channels):
-            if name in ("height_low", "height_high", "out_low", "out_high"):
+            if name.startswith("belt_") or name in ("height_low", "height_high", "out_low", "out_high"):
                 continue
             value = layers[l,:,:,k].astype("f") / 255.
             if "_return_" in name:
@@ -466,6 +480,8 @@ def diagnostics(folder, scene, terrain, data, layers, suns, inputs=()):
                 value = value*2.-1.
             fields[name] = value
     fields["out_height_dm"] = layers[11,:,:,0].astype("f")+256.*layers[11,:,:,1]
+    belt = terrain_belt.preview(layers[13],height)
+    fields["belt_height_dm"] = np.zeros_like(height) if belt is None else belt
     for name, field in fields.items():
         low, high = map(float, [field.min(), field.max()])
         stats[name] = {"min": low, "max": high, "mean": float(field.mean()), "nonzero": int(np.count_nonzero(field))}
@@ -477,7 +493,10 @@ def diagnostics(folder, scene, terrain, data, layers, suns, inputs=()):
             rgb = np.stack([np.interp(t, [0., .33, .66, 1.], a) for a in
                             ([16, 29, 128, 255], [29, 91, 178, 226], [42, 114, 147, 153])], axis=-1)
         Image.fromarray(rgb.astype("u1")).save(folder / (name + ".png"))
-    manifest = dict(format="RTSVGS04", scene=scene.name,
+    pad = terrain_belt.rings(height.shape[0])/max(height.shape)
+    manifest = dict(format="RTSVGS05",
+                    belt_origin_dm=[-pad*v*PITCH for v in reversed(height.shape)],
+                    belt_step_dm=(1.+2.*pad)*PITCH, scene=scene.name,
                     out_origin_dm=[-2*v*PITCH for v in reversed(height.shape)], out_step_dm=PITCH*5,
                     ground_key=f"{terrain.key:016x}",
                     size_dm=[v*PITCH for v in reversed(height.shape)], step_dm=PITCH,

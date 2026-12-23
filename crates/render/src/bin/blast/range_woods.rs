@@ -62,23 +62,30 @@ impl Tree {
     }
 
     fn emit(&self, geo: &mut grass::TileGeometry) {
-        Self::silhouette(geo,self.root,self.height,self.seed)
+        Self::silhouette(geo,self.root,self.height,self.seed,None)
     }
 
-    fn silhouette(geo:&mut grass::TileGeometry, [x,y,z]:[i32;3], height:i32, seed:u32) {
+    fn silhouette(geo:&mut grass::TileGeometry, [x,y,z]:[i32;3], height:i32, seed:u32,
+        outside:Option<(&render::ground_survey::GroundSurvey,f32)>) {
         let var = pine_variation(x, z);
-        let base = Vec3::new(
-            x as f32 + 0.5 + var.jitter_xz.x,
-            y as f32 + var.base_sink - 0.65,
-            z as f32 + 0.5 + var.jitter_xz.y,
-        );
-        let width = (height as f32 * 0.61).min(28.) * var.width_scale;
+        let px = x as f32 + 0.5 + var.jitter_xz.x;
+        let pz = z as f32 + 0.5 + var.jitter_xz.y;
+        let (floor, spread, tint) = match outside {
+            Some((surface, wet)) => {
+                let Some((h, _)) = surface.exterior_surface(px,pz) else {return;};
+                let tint = Vec3::new(0.87,0.83,0.58).lerp(Vec3::new(0.54,0.73,0.65),wet);
+                (h,1.08+0.29*wet,tint)
+            },
+            None => (y as f32,1.,Vec3::new(0.68,0.79,0.69)),
+        };
+        let base = Vec3::new(px,floor + var.base_sink - 0.65,pz);
+        let width = (height as f32 * 0.61).min(28.) * var.width_scale * spread;
         let height = (height as f32 * var.height_scale + 0.65).min(70.);
         let rot = var.rest_rotation();
         let tile = (seed >> 18) & 7;
         let pivot = root_pivots()[tile as usize];
         let tone = 0.66 + (seed & 255) as f32 * (0.50 / 255.);
-        let tone = Vec3::new(0.68, 0.79, 0.69) * tone;
+        let tone = tint * tone;
         let n = 3;
         for i in 0..n {
             let angle = (i as f32) * std::f32::consts::PI / (n as f32);
@@ -273,7 +280,8 @@ pub(super) fn publish(
         })
     });
     woods.fringe.sync(range_fringes::Layer::Trees,&gas,&camera,&mut commands,&mut meshes,canopy,
-        |geo,site|Tree::silhouette(geo,site.base,site.size.round() as i32,site.seed));
+        |geo,site|Tree::silhouette(geo,site.base,site.size.round() as i32,site.seed,
+            gas.ground_survey.as_deref().map(|s|(s,site.moisture))));
     let damaged = scene.sim.removed != woods.removed;
     let cut = streaming.rebase_lod(gas.window);
     let changed = reset || cut || woods.revision != gas.prop_revision;

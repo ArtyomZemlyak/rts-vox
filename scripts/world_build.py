@@ -93,7 +93,7 @@ def select_recipe(scene, terrain, mode, local_sampler):
 
 
 def cache_inputs(terrain, recipe, masks):
-    files = [Path(__file__), Path(ws.__file__), Path(ws.relief.__file__), Path(ws.terrain_light.__file__), *recipe["inputs"]]
+    files = [Path(__file__), Path(ws.__file__), Path(ws.relief.__file__), Path(ws.terrain_light.__file__), Path(ws.terrain_belt.__file__), *recipe["inputs"]]
     return dict(schema="world-build/1", physical=physical_digest(terrain),
                 recipe=recipe["recipe"].__name__, suns=[list(a) for a in recipe["suns"]],
                 apron=list(recipe["apron"]), dependencies={ws.source_name(f): digest(f.read_bytes()) for f in files},
@@ -129,9 +129,9 @@ def compile_map(scene, out, *, exe=None, verify=False, paint=None, mode="auto"):
     dependencies = ws.provenance(scene, sources)
     cached = previous(out)
     pack = out / PACK
-    report_fields = ("height_dm", "water_dm", "surface_id", "out_height_dm",
+    report_fields = ("height_dm", "water_dm", "surface_id", "out_height_dm", "belt_height_dm",
                      *(key for layer in ws.LAYERS for key in layer
-                       if key not in ("height_low", "height_high", "out_low", "out_high")))
+                       if not key.startswith("belt_") and key not in ("height_low", "height_high", "out_low", "out_high")))
     report = ("index.html", "manifest.json", *(key+".png" for key in report_fields))
     # Do not let a manifest supply paths. Only inspect the fixed output set.
     hashes = cached.get("outputs")

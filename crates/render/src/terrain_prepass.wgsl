@@ -108,17 +108,26 @@ struct OuterVertex {
                            @builtin(instance_index) strip:u32)->OuterVertex {
     let dim=textureDimensions(outer_survey,0);
     let n=max(dim.x,dim.y);
-    let steps=(2u*n+4u)/5u+8u;
+    let rows=dim.y/4u;
+    let fine=select(10u,max(rows,1u)-1u,rows>=12u && textureNumLayers(outer_survey)>=14u);
+    let steps=fine+(2u*n-fine+4u)/5u;
     let row=strip%steps+(vertex&1u);
     let side=strip/steps;
-    let run=min(2u*n,min(row,10u)+5u*(max(row,10u)-10u));
+    let run=min(2u*n,min(row,fine)+5u*(max(row,fine)-fine));
     let radial=f32(run)/f32(n);
     let along=f32(vertex>>1u)/f32(n)*(1.+2.*radial)-radial;
     let crosswise=select(-radial,1.+radial,(side&1u)!=0u);
     let uv=select(vec2(along,crosswise),vec2(crosswise,along),side>=2u);
     let xz=uv/p.survey_grid.xy;
     let inset=vec2(.5)/vec2<f32>(dim);
-    let far=textureSampleLevel(outer_survey,outer_sampler,clamp(uv*.2+vec2(.4),inset,vec2(1.)-inset),11,0.);
+    var far:vec4<f32>;
+    if fine>10u && row<fine {
+        let c=f32(vertex>>1u)/f32(n)*f32(dim.x-1u);
+        let texel=vec2(c,f32(side*rows+row))+vec2(.5);
+        far=textureSampleLevel(outer_survey,outer_sampler,texel/vec2<f32>(dim),13,0.);
+    } else {
+        far=textureSampleLevel(outer_survey,outer_sampler,clamp(uv*.2+vec2(.4),inset,vec2(1.)-inset),11,0.);
+    }
     let weights=vec2(255.,65280.);
     var y=dot(far.xy,weights);
     var tilt=far.zw*2.-1.;

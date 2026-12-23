@@ -1822,13 +1822,26 @@ fn range_plain(pos:vec3<f32>,d:WorldDerivs,grain:f32,canopy:f32,ny:f32)->PbrLaye
         s=height_blend_pbr(soil,turf,vegetation,0.37);
     }
     if eroded>0.003 {
-        let sc=1.0/296.0;
-        var cap=sample_pbr_layer(15u,rot_anti_tile(xz)*sc,rot_anti_tile(d.dpos_dx.xz)*sc,
-            rot_anti_tile(d.dpos_dy.xz)*sc);
-        let world_n=inv_rot_anti_tile(vec2(cap.normal_xy.x,-cap.normal_xy.y));
-        cap.normal_xy=vec2(world_n.x,-world_n.y);
-        cap.albedo*=clamp(0.53+0.46*soil.albedo/vec3(0.255,0.161,0.099),vec3(0.59),vec3(1.46));
-        let block=sample_pbr_layer(17u,xz/75.,d.dpos_dx.xz/75.,d.dpos_dy.xz/75.);
+        // Two independent displacements in metres across the crest. Carry
+        // their Jacobian into the footprint and tangent-space normals.
+        let fault=noise2_grad(xz/151.+vec2(26.,5.));
+        let shear=noise2_grad(xz/204.+vec2(12.,42.));
+        let a=fault.yz*(56./151.);
+        let b=shear.yz*(82./204.);
+        let strain=mat2x2<f32>(vec2(1.+a.x,b.x),vec2(a.y,1.+b.y));
+        let bent=xz+vec2(fault.x-.5,shear.x-.5)*vec2(56.,82.);
+        let sc=1./132.;
+        let X=strain*d.dpos_dx.xz;
+        let Y=strain*d.dpos_dy.xz;
+        var shelf=sample_pbr_layer(15u,rot_anti_tile(bent)*sc,rot_anti_tile(X)*sc,rot_anti_tile(Y)*sc);
+        let world_n=inv_rot_anti_tile(vec2(shelf.normal_xy.x,-shelf.normal_xy.y));
+        shelf.normal_xy=(transpose(strain)*world_n)*vec2(1.,-1.);
+        shelf.albedo*=clamp(.53+.46*soil.albedo/vec3(.255,.161,.099),vec3(.59),vec3(1.46));
+        var block=sample_pbr_layer(17u,(xz-(bent-xz)*.34)/101.,(d.dpos_dx.xz*1.34-.34*X)/101.,
+                                      (d.dpos_dy.xz*1.34-.34*Y)/101.);
+        let split=smoothstep(.15,.83,.49*fault.x+.34*shear.x+.34*meadow+.21*flecks-.16);
+        block.albedo*=vec3(1.09,.86,.65);
+        var cap=height_blend_pbr(shelf,block,.20+.74*split,.39);
         let joints=eroded*smoothstep(.20,.77,plant.g+.68*(1.-ny)+.32*(meadow-.5));
         // A cap kept at macro scale looked like smooth chalk over hard
         // sandstone. Carry the iron-rich bed colour and the grain of the
@@ -1836,8 +1849,8 @@ fn range_plain(pos:vec3<f32>,d:WorldDerivs,grain:f32,canopy:f32,ny:f32)->PbrLaye
         let rind=clamp(block.albedo/vec3(.158,.122,.096),vec3(.47),vec3(1.35));
         let broken=clamp(soil.albedo/vec3(.24,.16,.09),vec3(.55),vec3(1.6));
         let warm=vec3(1.09,.77,.57)*mix(vec3(1.),broken,.32);
-        cap.albedo*=mix(vec3(1.),rind*warm,joints*.92);
-        cap.normal_xy+=soil.normal_xy*(.48+.42*joints)+block.normal_xy*(.83*joints);
+        cap.albedo*=mix(vec3(1.),rind*warm,joints*.61);
+        cap.normal_xy+=soil.normal_xy*(.48+.42*joints)+block.normal_xy*((.72-.56*split)*joints);
         cap.ao*=mix(1.,block.ao,joints);
         s=height_blend_pbr(s,cap,eroded,0.41);
     }
@@ -1928,12 +1941,27 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         let fresh=smoothstep(.12,.79,moisture+.43*(1.-cover)+.28*plant.r-.28+.15*(biome.w-.5)+.22*litter);
         let hue=mix(vec3(1.05,.82,.59),vec3(.39,.71,.30),fresh);
         let crowns=smoothstep(.23,.82,straw.height+.28*ragged);
-        let bed=herb_bed*(.42+.41*crowns);
-        let lifting=clamp(.39+.61*swale+.45*broken+.39*(flake-.5),.44,1.26);
-        s.albedo=mix(s.albedo,straw.albedo*hue*lifting,bed);
-        s.normal=safe_direction(s.normal+vec3(straw.normal_xy.x,0.,-straw.normal_xy.y)*bed*.81);
+        // The rough seedbed is visible long after individual stems stop
+        // resolving. Long drifts cross the finer footprints of the live roots.
+        let drift=rot_anti_tile(xy)*vec2(.047,.094)+vec2(.82*swale,-.37*valley);
+        let pocket=noise2_grad(drift);
+        let dapple=noise2_grad(xy*.386+vec2(.54*pocket.x,.37*flake));
+        let near=1.-smoothstep(.73,3.8,footprint);
+        let crumbs=mix(.5,dapple.x,near);
+        let cracks=straw.height+.52*ragged+.34*(crowns-.5);
+        let density=.29*swale+.43*broken+.64*pocket.x+.23*crumbs+.23*cracks
+            +.24*roots.g+.09*roots.r;
+        let width=.16+.18*smoothstep(.72,4.,footprint);
+        let stand=smoothstep(.99-width,.99+width,density);
+        let bed=herb_bed*(.14+.15*crowns+.69*stand);
+        let lifting=clamp(.31+.61*swale+.45*broken+.55*(flake-.5),.39,1.27);
+        let blades=straw.albedo*hue*lifting*mix(vec3(1.,.92,.71),vec3(.62,.85,.58),stand);
+        s.albedo=mix(s.albedo,blades,bed);
+        s.albedo*=mix(1.,.76+.41*crumbs-.18*stand,herb_bed);
+        let slope=straw.normal_xy*1.22+.12*pocket.yz+.072*dapple.yz*near;
+        s.normal=safe_direction(s.normal+vec3(slope.x,0.,-slope.y)*bed);
         s.roughness=mix(s.roughness,straw.roughness,bed);
-        s.ao*=mix(1.,straw.ao*.82,herb_bed);
+        s.ao*=mix(1.,straw.ao*mix(.97,.68,stand),herb_bed);
         s.f0=mix(s.f0,.013,herb_bed);
     }
     let base_ao=roots.r*root_soil*(1.-smoothstep(5.,17.,footprint));
@@ -2124,9 +2152,79 @@ fn range_ground(src:TerrainPbr,code:u32,pos:vec3<f32>,n:vec3<f32>,derivs:WorldDe
         s.roughness=clamp(s.roughness+.065*part+.04*wheelway*(1.-packed),.25,.94);
         s.ao*=1.-.19*grit;
     }
+    // Existing service roads, surveyed separately from the roads that
+    // are physically graded. Interpolate the distance, then resolve the
+    // individual tread pads. The short spurs fade out before the last point.
+    var yard_run=0.;
+    var wet_rut=0.;
+    if textureNumLayers(range_ground_tex)>=13u {
+        let work=survey_at(xy,12);
+        if max(work.r,max(work.g*work.b,work.a))>.002 && n.y>.68 {
+            let on_ground=smoothstep(.70,.95,n.y);
+            let d=(1.-work.rg)*64.;
+            let apron=1.-smoothstep(.38,.97,work.a);
+            let age=vec2(apron,work.b)*on_ground;
+            let lanes=(1.-smoothstep(vec2(19.),vec2(49.),d+vec2(26.*ragged+8.*(swale-.5))))*age;
+            yard_run=1.-(1.-lanes.x)*(1.-lanes.y);
+            let rims=smoothstep(vec2(22.),vec2(41.),d)*(1.-smoothstep(vec2(42.),vec2(62.),d))*age;
+            let grit_edge=max(rims.x,rims.y);
+            let decay=smoothstep(.22,.74,.57*valley+.28*swale+.16*broken+.45*ragged);
+            let stone=work.a*(1.+ragged*.75+.42*(swale-.5))*on_ground;
+            let hard=smoothstep(.14,.92,stone);
+            let gravel_band=clamp(max(hard*1.10,yard_run*.92)+.55*grit_edge,0.,1.);
+            let scale=1./23.;
+            let gravel_uv=rot_anti_tile(xy)*scale;
+            let slag=sample_pbr_layer_broken(4u,gravel_uv,rot_anti_tile(derivs.dpos_dx.xz)*scale,
+                rot_anti_tile(derivs.dpos_dy.xz)*scale,1.-valley,footprint);
+            let chips=smoothstep(.27,.75,slag.height+.59*ragged);
+            let grade=saturate(.6*swale+.49*broken+.28*valley+.28*ragged-.18);
+            let fines=mix(vec3(.055,.041,.030),vec3(.222,.154,.095),grade);
+            let pallor=mix(vec3(.92,.73,.60),vec3(.78,.76,.74),hard);
+            let crushed=mix(fines,slag.albedo*pallor,.23+.47*chips)*(1.21-.48*decay);
+            let grit=clamp(gravel_band*(.83+.35*chips+.65*ragged),0.,1.);
+            s.albedo=mix(s.albedo,crushed,grit);
+            let normals=inv_rot_anti_tile(vec2(slag.normal_xy.x,-slag.normal_xy.y));
+            s.normal=safe_direction(s.normal+vec3(normals.x,0.,normals.y)*grit*(1.17-.43*hard));
+            s.roughness=mix(s.roughness,slag.roughness,grit);
+            s.ao*=mix(1.,slag.ao,grit);
+
+            let ax=d+vec2(wander*1.58,2.4*(broken-.5)+5.7*(valley-.5));
+            let offset_rut=ax-vec2(13.6,14.4);
+            let dist=abs(offset_rut);
+            let track_cut=(1.-smoothstep(vec2(1.82),vec2(5.16+footprint),dist+vec2(ragged)))*age;
+            let passage=.3*swale+.27*broken+.33*valley+.16*flake+.43*ragged;
+            let polish=smoothstep(.33,.74,passage);
+            let strength=age*vec2(.06+.91*polish,.22+.77*smoothstep(.18,.58,.96-passage))*(1.-packed*.67);
+            let pad_weight=vec2(.75,.85)*track_cut*strength;
+            let cut=1.-(1.-pad_weight.x)*(1.-pad_weight.y);
+            let age_offset=abs(ax-vec2(20.3-7.*(valley-.5),9.2+11.8*(swale-.5)));
+            let slip=1.-smoothstep(vec2(1.8),vec2(5.1+footprint),age_offset+vec2(1.75*ragged));
+            let erased=saturate(slip.x*lanes.x*.61+slip.y*lanes.y*.78)*(1.-polish)*(.2+.42*broken);
+            let tread_pad=mix(cut*(.54+.46*grade),1.,erased);
+            let lip=(1.-smoothstep(vec2(.52),vec2(2.4+footprint),abs(dist-vec2(5.))))*strength;
+            let torn=max(lip.x,lip.y)*(.63+.44*grade);
+            let rise=saturate(.36*grit_edge*torn+.48*torn+.34*grit_edge*chips);
+            s.albedo*=mix(vec3(1.),vec3(.48,.41,.36),tread_pad)*(1.+rise*.35);
+            s.normal=safe_direction(mix(s.normal,n,tread_pad*.45));
+            s.roughness=clamp(s.roughness+.04*rise-.18*tread_pad,.31,.93);
+            s.ao*=1.-.13*tread_pad;
+            if min(dist.x,dist.y)<10. && footprint<3. {
+                let step=vec2(4.,0.);
+                let du=survey_at(xy+step,12).rg-survey_at(xy-step,12).rg;
+                let dv=survey_at(xy+step.yx,12).rg-survey_at(xy-step.yx,12).rg;
+                let slope=strength*sign(offset_rut)*(smoothstep(vec2(.5),vec2(3.1),dist)
+                    -smoothstep(vec2(3.1),vec2(6.7),dist))*(1.-smoothstep(.75,3.,footprint));
+                s.normal=safe_direction(s.normal+vec3(dot(du,slope),0.,dot(dv,slope))*2.07);
+            }
+            let repair=smoothstep(.41,.70,grade*.73+.47*slag.height+.42*ragged-.23);
+            let puddled=hard*(1.-repair)*smoothstep(.59,.87,1.-valley+.39*ragged);
+            wet_rut=tread_pad+.74*puddled;
+            yard_run=max(yard_run,saturate(hard*1.16));
+        }
+    }
     // Capillary darkening and shallow films in the drainage fan. The large
     // bodies are actual simulated water with a separate refraction pass.
-    let puddle_mask=wash*0.46+shore*0.35+max(road,lane)*0.27+0.18*tread;
+    let puddle_mask=wash*.46+shore*.35+max(max(road,lane),yard_run*.68)*.27+.18*max(tread,wet_rut);
     let shallow=smoothstep(0.972,0.998,n.y);
     let pool=puddle_mask+0.64*(doline-0.5)+0.55*(swale-0.5)+0.38*(broken-0.5)
             +0.26*(flake-0.5)+0.25*(0.5-grain)+0.22*watercourse;
@@ -2477,13 +2575,19 @@ fn aerial_haze_factors(
         let sunward=pow(saturate(0.5+0.5*dot(view,sun_dir)),6.0);
         let twilight=1.0-smoothstep(0.16,0.36,sun_dir.y);
         let ground=max(0.0,p.terrain_wrap.w-1.0);
-        let altitude=max(0.0,(world_pos.y+ray_origin.y)*0.5-ground);
-        let depth=max(dist-535.0,0.0);
-        let tau=depth*(0.000016+0.000054*exp(-altitude*0.005))
-            +max(depth-1800.0,0.0)*0.000091;
+        // Integrate an exponentially thinning dust layer along the visible
+        // part of the ray. A long downward view through a valley must retain
+        // low haze even if the camera itself sits well above the dust.
+        let depth=max(dist-535.,0.);
+        let h0=clamp((ray_origin.y+min(535.,dist)*view.y-ground)/217.,0.,16.);
+        let h1=clamp((world_pos.y-ground)/217.,0.,16.);
+        let dh=abs(h1-h0);
+        let average=exp(-min(h0,h1))*select(1.-dh*.5,(1.-exp(-dh))/max(1e-4,dh),dh>.002);
+        let tau=depth*(.000019+.000031*average+.000048*smoothstep(1640.,7450.,depth))
+            +max(depth-8500.,0.)*.000019;
         let trans=exp(-tau);
-        let horizon=mix(vec3(0.29,0.339,0.444),vec3(0.29,0.272,0.40),twilight);
-        let glow=vec3(0.39,0.235,0.13)*sunward*(1.0+twilight);
+        let horizon=mix(vec3(.21,.272,.397),vec3(.317,.245,.321),twilight);
+        let glow=vec3(.34,.211,.152)*sunward*(1.+twilight);
         return AerialHaze((horizon+glow)*(1.0-trans),trans);
     }
     if sky_param.w<=0.0 {
@@ -2626,8 +2730,22 @@ fn biome_material(m:u32,pos:vec3<f32>,footprint:f32)->u32 {
 // Opaque colour is written before the mesh/sky passes. This entry point must
 // never read `scene`: the attachment is still being built, not postprocessed.
 fn exterior_relief(xz:vec2<f32>)->f32 {
-    let uv=xz*p.survey_grid.xy*.2+vec2(.4);
-    let margin=vec2(.5)/vec2<f32>(textureDimensions(range_ground_tex,0));
+    let map=xz*p.survey_grid.xy;
+    let dim=textureDimensions(range_ground_tex,0);
+    let rows=dim.y/4u;
+    let outwards=max(-map,map-vec2(1.));
+    let r=max(outwards.x,outwards.y);
+    let ring=r*f32(max(dim.x,dim.y));
+    if textureNumLayers(range_ground_tex)>=14u && rows>=12u && r>0. && ring<f32(rows)-1. {
+        let lateral=outwards.x>=outwards.y;
+        let side=select(select(0u,1u,map.y>1.),select(2u,3u,map.x>1.),lateral);
+        let along=(select(map.x,map.y,lateral)+r)/(1.+2.*r);
+        let at=vec2(along*f32(dim.x-1u),f32(side*rows)+ring)+vec2(.5);
+        let close=textureSampleLevel(range_ground_tex,terrain_pbr_sampler,at/vec2<f32>(dim),13,0.);
+        return dot(close.xy,vec2(255.,65280.));
+    }
+    let uv=map*.2+vec2(.4);
+    let margin=vec2(.5)/vec2<f32>(dim);
     let field=textureSampleLevel(range_ground_tex,terrain_pbr_sampler,clamp(uv,margin,vec2(1.)-margin),11,0.);
     return dot(field.xy,vec2(255.,65280.));
 }
@@ -2713,8 +2831,11 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
             let q=pos+sun*r;
             direct*=smoothstep(-.052,.008,(q.y-exterior_relief(q.xz)+8.)/r);
         }
-        if away<1700. {
-            direct*=mesh_sun_visibility_soft(pos,n,vec2<f32>(px),0.);
+        // The woodland runs out before the last cascade. Fade with
+        // the scattered crowns instead of cutting through the foothills.
+        if away<9450. {
+            let shade=mesh_sun_visibility_soft(pos,n,vec2<f32>(px),0.);
+            direct*=mix(shade,1.,smoothstep(7520.,9450.,away));
         }
     }
     let sky=surface_irradiance(scene_sky,lit_n,eval_sky_sh(lit_n));
@@ -2761,7 +2882,18 @@ fn exterior_surface(pos:vec3<f32>,n:vec3<f32>,rd:vec3<f32>,sun:vec3<f32>,
     if (sid_raw&32u)!=0u {
         let deriv=world_plane_derivs(near,opaque,pos,normal,full_dims,gi_footprint);
         let raw=exterior_surface(pos,safe_direction(normal),-v,sun,px,gi_footprint,deriv);
-        return vec4(physical_aerial_haze(raw,pos,ray_origin,sun,p.sun.w,p.sky,vertical_scale,false),1.);
+        let w=vec3(p.clip_from_world[0].w,p.clip_from_world[1].w,p.clip_from_world[2].w);
+        let plan=dot(w,w)<.25;
+        var outside=physical_aerial_haze(raw,pos,ray_origin,sun,p.sun.w,p.sky,vertical_scale,plan);
+        if plan {
+            // Keep the command boundary legible in a tactical top-down view.
+            // Picking, orders and minimap extents still end on the same line.
+            let away=length(pos.xz-clamp(pos.xz,vec2(0.),vec2(1.)/p.survey_grid.xy));
+            let ink=1.-smoothstep(.85,1.8,away/max(.9,min_footprint));
+            let grey=dot(outside,vec3(.2126,.7152,.0722));
+            outside=mix(outside,vec3(grey),.32)*vec3(.56,.60,.69)+vec3(.025,.16,.26)*ink;
+        }
+        return vec4(outside,1.);
     }
     var survey=vec4(0.5,0.5,0.0,0.0);
     var use_survey=0.0;

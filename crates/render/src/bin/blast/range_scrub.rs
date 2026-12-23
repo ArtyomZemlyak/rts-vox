@@ -123,28 +123,47 @@ fn emit_bunch(geo: &mut grass::TileGeometry, site: &Bush, fields: &GroundSurvey)
 fn emit_bunch_at(geo:&mut grass::TileGeometry,site:&Bush,grade:Vec2) {
     let r = |i| roll(site.seed, i);
     let [x, y, z] = site.base;
-    let base = Vec3::new(x as f32 + 0.5, y as f32 - 0.48, z as f32 + 0.5);
+    let base = Vec3::new(x as f32 + 0.5, y as f32 - 0.84, z as f32 + 0.5);
     let wet = site.moisture;
-    let variant = if r(8) < 0.78 {
-        3u32
-    } else if r(9) > 0.54 {
+    let hearty = ((site.radius - 3.2) * 0.29).clamp(0.,1.);
+    let sage = range_fringes::patch(x, z, 90, [17,31]);
+    let dry = (1. - 1.18*wet).clamp(0.19,1.);
+    let variant = if r(8) < (0.057 + 0.91 * hearty * sage) * dry {
+        6u32
+    } else if wet > 0.36 && r(66) < wet * 0.91 {
+        if r(67) < 0.46 { 1 } else { 2 }
+    } else if r(9) > 0.64 {
         4
+    } else if r(5) < 0.47 {
+        3
     } else {
         7
     };
     let tint =
-        Vec3::new(0.65, 0.53, 0.31).lerp(Vec3::new(0.28, 0.43, 0.17), wet) * (0.66 + 0.54 * r(3));
-    let width = site.radius;
-    let height = 0.85 + width * (0.33 + 0.40 * r(4));
+        if variant==6 {
+            Vec3::new(0.44,0.48,0.33).lerp(Vec3::new(0.18,0.33,0.16),wet)
+                * (0.71+0.59*r(3))
+        } else {
+            Vec3::new(0.65, 0.53, 0.31).lerp(Vec3::new(0.28, 0.43, 0.17), wet)
+                * (0.66 + 0.54 * r(3))
+        };
+    let broad = variant == 6 || variant == 1;
+    let width = site.radius * (0.92 + 0.38 * r(17));
+    let height = if broad {
+        1.10 + width * (0.55 + 0.45 * r(4))
+    } else {
+        0.91 + width * (0.41 + 0.42 * r(4))
+    };
     let heading = r(2) * std::f32::consts::TAU;
-    for i in 0..2 {
+    let fans = if broad && site.radius>5.5 {3} else {2};
+    for i in 0..fans {
         let angle = heading + (i as f32) * (1.91 + 0.74 * r(6));
         let axis = Vec3::new(angle.sin(), 0., angle.cos());
         let wind = Vec3::new(-axis.z, 0., axis.x);
         let j = geo.positions.len() as u32;
         for (u, t) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
             let side = axis * (u * 2. - 1.);
-            let offset = width * (side * (0.48 + 0.46 * t) + wind * (0.09 + 0.58 * t));
+            let offset = width * (side * (0.27 + 0.52 * t) + wind * (0.033 + 0.49 * t));
             let lift = height * t * (0.84 + 0.33 * r(11 + i)) + grade.dot(offset.xz());
             let normal = (Vec3::Y + side * 0.44 + wind * 0.59 * t).normalize();
             geo.positions
@@ -186,7 +205,12 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                 let seed = hash((u as u32 * 65536 + v as u32) ^ 0xea38_2def);
                 let cover = f32::from(turf) / 255.;
                 let wet = f32::from(water) / 255.;
-                let chance = cover * (0.19 + cover * 0.26 + 0.11 * wet);
+                let site = grass::habitat(u, v);
+                // Open soil separates windrows several metres across. These
+                // cohorts belong to the land even at the strategic distance.
+                let mass = (site.cover * 0.34 + site.clump * 0.78 + 0.21 * wet
+                    + 0.14 * cover - 0.22).clamp(0., 1.);
+                let chance = cover * (0.052 + 0.17 * cover + 0.22 * wet + 1.15 * mass);
                 if roll(seed, 1) > chance {
                     continue;
                 }
@@ -207,11 +231,14 @@ fn seed_bunches(fields: &GroundSurvey, mut plant: impl FnMut(i32, i32, f32, u32)
                     if px < tx || px >= (tx + TILE).min(w) || pz < tz || pz >= (tz + TILE).min(d) {
                         continue;
                     }
-                    if fields.filtered(px, pz, 1, 0) < 0.49 || fields.filtered(px, pz, 5, 2) > 0.09
+                    if fields.filtered(px, pz, 1, 0) < 0.49
+                        || fields.filtered(px, pz, 5, 2) > 0.09
+                        || fields.service_wear(px, pz) > 0.19
                     {
                         continue;
                     }
-                    let size = (2.9 + 3.8 * roll(s, 14) + 1.5 * wet) * (1. - 0.022 * len);
+                    let size = (3.3 + 4.2 * roll(s, 14) + 1.6 * wet + 2.5 * mass)
+                        * (1. - 0.018 * len);
                     if plant(px, pz, size, s) {
                         used += 1;
                         if used == BUNCH_LIMIT {
@@ -410,12 +437,15 @@ impl Understory {
     fn seed(&mut self, sim: &BlastRange, fields: &GroundSurvey, authored: bool) {
         seed_bunches(fields, |x, z, radius, seed| {
             let y = ground(sim, x, z);
-            if y <= 1
-                || !matches!(
-                    sim_core::blast::material(&sim.world, [x, y - 1, z]),
-                    1 | 7 | 10
-                )
-            {
+            if y <= 1 {
+                return false;
+            }
+            let top = sim_core::blast::material(&sim.world, [x, y - 1, z]);
+            let reclaimed = top == 8
+                && fields.layers() >= 13
+                && fields.filtered(x, z, 2, 0) > 0.18
+                && !grass::on_layout_road(sim.layout.as_ref(), x, z);
+            if !matches!(top, 1 | 7 | 10) && !reclaimed {
                 return false;
             }
             let bunch = Bush {
@@ -497,7 +527,7 @@ impl Understory {
                     let radial = along * angle.cos() + along.perp() * angle.sin() * 0.54;
                     let px = x + (radial.x * radius) as i32;
                     let pz = z + (radial.y * radius) as i32;
-                    if bank && !disturbed_bank(px, pz) {
+                    if (bank && !disturbed_bank(px, pz)) || fields.service_wear(px, pz) > 0.16 {
                         continue;
                     }
                     let Some(y) = site(sim, px, pz) else {
@@ -747,6 +777,7 @@ mod tests {
             seed_bunches(&map, |x, z, _, seed| {
                 assert!(map.filtered(x, z, 1, 0) >= 0.49);
                 assert!(map.filtered(x, z, 5, 2) <= 0.09);
+                assert!(map.service_wear(x, z) <= 0.19);
                 let n = tiles.entry([x / TILE, z / TILE]).or_insert(0);
                 *n += 1;
                 assert!(*n <= BUNCH_LIMIT);

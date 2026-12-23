@@ -4279,7 +4279,15 @@ mod lighting_tests {
     fn aerial_haze_horizon_and_biomes_respect_diagnostic_and_depth_paths() {
         let draw = include_str!("gas_draw.wgsl");
         let (terrain, composite) = draw.split_once("@fragment fn fragment(").unwrap();
-        assert_eq!(terrain.matches("=physical_aerial_haze(").count(), 1);
+        // Exterior returns before the playable material path. Each branch
+        // must apply aerial perspective exactly once, including in plan view.
+        let shade = terrain.split_once("@fragment fn terrain_fragment(").unwrap().1;
+        let (outer, playable) = shade.split_once("return vec4(outside,1.);").unwrap();
+        assert_eq!(outer.matches("physical_aerial_haze(").count(), 1);
+        assert!(outer.contains("if (sid_raw&32u)!=0u"));
+        assert!(outer.contains("p.sky,vertical_scale,plan)"));
+        assert_eq!(playable.matches("physical_aerial_haze(").count(), 1);
+        assert!(playable.contains("p.sky,vertical_scale,is_ortho)"));
         assert!(terrain.contains("metric_mode==0u && normal.y>0.5"));
         assert!(terrain.contains("select(m,neighbour,natural_ground(neighbour))"));
         assert!(terrain.contains("sample_voxel_gi(px,full_dims,pos,normal,sun,m,gi_footprint)"));

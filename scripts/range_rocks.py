@@ -102,7 +102,7 @@ def fit_face(mesh, name):
     return pos, normal, uv, indices
 
 
-def simplify(mesh, target):
+def simplify(mesh, target, tolerance=.06):
     """Preserve UV seams, sharp edges and silhouette using meshoptimizer."""
     import ctypes
     import meshoptimizer
@@ -117,17 +117,17 @@ def simplify(mesh, target):
     count = meshoptimizer.simplify_with_attributes(
         reduced, indices, np.ascontiguousarray(positions, 'f'), attrs,
         np.array([.04, .04, .04, .18, .18], 'f'),
-        target_index_count=3*target, target_error=ctypes.c_float(.06),
+        target_index_count=3*target, target_error=ctypes.c_float(tolerance),
         result_error=error,
     )
-    if count < 3 or count % 3 or count > 3*target+6 or error[0] > .0601:
+    if count < 3 or count % 3 or count > 3*target+6 or error[0] > tolerance+.0001:
         raise ValueError(f"Unable to simplify to {target} triangles, got {count//3}, error {error}")
     keep = reduced[:count]
     return positions[keep], normals[keep], uv[keep]
 
 
-def pack_mesh(source, tile, target, name):
-    xyz, normals, uv = simplify(source, target)
+def pack_mesh(source, tile, target, name, tolerance=.06):
+    xyz, normals, uv = simplify(source, target, tolerance)
     assert np.isfinite(normals).all() and len(xyz) < 100_000
     uv = (np.clip(uv, .002, .998) + [tile % 2, tile // 2]) * .5
     header = struct.pack("<H", len(name)) + name.encode("ascii")
@@ -201,6 +201,10 @@ def products(home):
         targets = ((4900, 1280), (4900, 1280), (2300, 640), (2300, 420))
         for lod, target in enumerate(targets[i]):
             data.extend(pack_mesh(mesh,i,target,f"outcrop_{i}_{lod}"))
+        if name == "namaqualand_boulder_05":
+            # Small fragments below the rim. Keep the two original LODs for
+            # playable rocks and the larger boulders at a cliff's foot.
+            data.extend(pack_mesh(mesh,i,128,"talus",tolerance=.142))
     yield DEST / "range-rocks.bin", data
     for kind in ("diff", "arm", "nor_gl"):
         yield DEST / f"range-rocks-{kind}.rgba", atlas(home,kind)

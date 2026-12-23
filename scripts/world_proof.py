@@ -55,7 +55,7 @@ def changes(before, after, terrain):
         raise ValueError("Truncated ground survey header")
     first = ws.HEADER.unpack_from(before)
     nz, nx = terrain.height.shape
-    count = {b"RTSVGS01":6,b"RTSVGS02":7,b"RTSVGS03":8,b"RTSVGS04":12}.get(first[0])
+    count = {b"RTSVGS01":6,b"RTSVGS02":7,b"RTSVGS03":8,b"RTSVGS04":12,b"RTSVGS05":14}.get(first[0])
     if (not count or first[1:7] != (nx*ws.PITCH, nz*ws.PITCH, ws.PITCH, count, 0, 0)
             or first[7] != terrain.key or before[:40] != after[:40]
             or before[48:ws.HEADER.size] != after[48:ws.HEADER.size]):
@@ -72,10 +72,12 @@ def changes(before, after, terrain):
               for j, key in enumerate(names) if counts[i,j]}
     if not fields:
         raise ValueError("The ground packs are identical")
-    # Plane 11 occupies a different domain. Never aim at an unrelated patch
+    # Planes 11 and 13 are outside the map. Never aim at an unrelated patch
     # of playable soil because a distant ridge shares its texel index.
     changed = delta[:11].any(axis=(0,3))
-    exterior = int(delta[11].any(axis=-1).sum()) if count==12 else 0
+    if count > 12:
+        changed |= delta[12].any(axis=2)
+    exterior = sum(int(delta[j].any(axis=2).sum()) for j in (11,13) if j<count)
     # Material properties also live in dry cells for future flooding. Prefer
     # the current free surface when the artist has changed only the medium.
     wet = changed & (terrain.water > 0)
@@ -89,14 +91,24 @@ def exterior_cameras(terrain, before, after):
     nz,nx = terrain.height.shape
     prefix = ws.HEADER.size+11*nz*nx*4
     def layer(raw):
-        return np.frombuffer(raw,"u1",offset=prefix).reshape(nz,nx,4)
+        return np.frombuffer(raw,"u1",offset=prefix,count=4*nz*nx).reshape(nz,nx,4)
     a,b = layer(before),layer(after)
     z,x = np.where((a!=b).any(axis=-1))
     u,v = (x+.5)*5/nx-2.,(z+.5)*5/nz-2.
+    def elevation(a,b,z,x):
+        return np.maximum(*(c[z,x,0].astype("f")+256.*c[z,x,1] for c in (a,b)))
+    heights = elevation(a,b,z,x)
+    if ws.HEADER.unpack_from(before)[4] >= 14:
+        prefix += 2*nz*nx*4
+        a,b = layer(before),layer(after)
+        z,x = np.where((a!=b).any(axis=-1))
+        if z.size:
+            pu,pv = ws.terrain_belt.coordinates(z,x,nz,nx)
+            u,v = np.r_[u,pu],np.r_[v,pv]
+            heights = np.r_[heights,elevation(a,b,z,x)]
     side = np.argmax(np.stack([-u,u-1.,-v,v-1.]),axis=0)
     size = np.array([nx,nz])*ws.PITCH
     top = float(np.maximum(terrain.height,terrain.water).max())
-    heights = np.maximum(*(c[:,:,0].astype("f")+256.*c[:,:,1] for c in (a,b)))
     routes = {}
     for k,name in enumerate(("west","east","north","south")):
         select = np.where(side==k)[0]
@@ -109,7 +121,7 @@ def exterior_cameras(terrain, before, after):
         eye = samples[at].clip(.14,.86)*size
         if np.linalg.norm(goal-eye)<ws.PITCH:
             eye[k//2] = size[k//2]*(.7 if k%2==0 else .3)
-        y = float(heights[z[idx],x[idx]])
+        y = float(heights[idx])
         routes["rim-"+name] = (round(eye[0],2),round(top+120.,2),round(eye[1],2),
                                round(goal[0],2),y,round(goal[1],2),0,49)
     return routes

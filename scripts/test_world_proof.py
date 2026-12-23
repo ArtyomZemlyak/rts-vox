@@ -79,10 +79,28 @@ class ProofCameras(unittest.TestCase):
         x,y,z,cx,cy,cz,span,_ = shots["rim-east"]
         self.assertTrue(0 < x < 58*16 and 0 < z < 36*16 and y > 280)
         self.assertEqual((cx, cy, cz, span), (49.5*80-2*58*16,776,12.5*80-2*36*16,0))
-        self.layers[1, 12, 49, 0] = 50
+        self.layers[12, 12, 49, 3] = 50
         mixed = ws.encode(self.terrain, self.layers)
         stats, mask = proof.changes(self.before, mixed, self.terrain)
         self.assertEqual((stats["cells"], int(mask.sum())), (2,1))
+
+    def test_unwrapped_strip_differences_stay_out_of_play(self):
+        # Column 30, row 6 of the right-hand strip, not a playable cell.
+        shape = (52,58)
+        self.terrain = ws.Terrain(42,np.full(shape,280.,dtype="f"),np.zeros(shape,"u2"),
+                                  np.zeros(shape,"u2"),np.zeros(shape,"u2"),[])
+        self.layers = np.zeros((len(ws.LAYERS),*shape,4),dtype="u1")
+        self.before = ws.encode(self.terrain,self.layers)
+        self.layers[13,3*(52//4)+6,30,:2] = [8,3]
+        after = ws.encode(self.terrain, self.layers)
+        stats, mask = proof.changes(self.before, after, self.terrain)
+        self.assertFalse(mask.any())
+        self.assertEqual(stats["exterior_cells"], 1)
+        shots = proof.exterior_cameras(self.terrain,self.before,after)
+        self.assertEqual(set(shots),{"rim-east"})
+        x,y,z,cx,cy,cz,span,_ = shots["rim-east"]
+        self.assertEqual((cx,cy,span), (64*16,776,0))
+        self.assertTrue(0<cz<52*16)
 
     def test_legacy_pairs_use_only_their_own_planes(self):
         def pack(magic,n):
